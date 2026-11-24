@@ -294,3 +294,29 @@ def test_long_head_uses_4096_byte_check(tmp_path: Path) -> None:
     second = _run(t, v, first.mark)
     assert [r.tool_use_id for r in second.reads] == ["tu1"]
     assert second.mark is not None and len(second.mark.head_sha1) == 40
+
+
+def test_first_at_is_first_timestamped_row_of_any_kind(tmp_path: Path) -> None:
+    v = _vault(tmp_path)
+    early = "2026-11-20T09:00:00.000Z"
+    t = _write(
+        tmp_path / "t.jsonl",
+        json.dumps({"type": "summary", "summary": "no stamp"}),
+        _row([{"type": "tool_result", "content": "ok"}], ts=early, kind="user"),
+        _row([{"type": "thinking", "thinking": "hmm"}], ts="2026-11-20T09:30:00.000Z"),
+        _row([_tool("tu1", "Read", file_path=str(v / NOTE))]),
+    )
+    ex = _run(t, v)
+    assert ex.first_at == early
+    assert [r.at for r in ex.reads] == [TS]
+
+
+def test_first_at_skips_invalid_timestamp(tmp_path: Path) -> None:
+    v = _vault(tmp_path)
+    t = _write(
+        tmp_path / "t.jsonl",
+        _row([{"type": "thinking", "thinking": "x"}], ts="not a time", kind="user"),
+        _row([{"type": "thinking", "thinking": "y"}], ts=TS2),
+        _row([_tool("tu1", "Read", file_path=str(v / NOTE))]),
+    )
+    assert _run(t, v).first_at == TS2

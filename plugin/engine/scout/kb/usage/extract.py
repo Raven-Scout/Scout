@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,6 +16,7 @@ from scout.sessions.model import parse_iso
 
 REASON_MAX = 200
 _HEAD_CHECK_BYTES = 4096
+_TS_RE = re.compile(rb'"timestamp"\s*:\s*"([^"]+)"')
 _WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit"})
 
 
@@ -132,6 +134,10 @@ def extract_file(
     last_text = mark.last_text if mark is not None and start else None
     first_at: str | None = None
     for line in data[:end].split(b"\n"):
+        if first_at is None and (m := _TS_RE.search(line)):
+            stamp = m.group(1).decode("utf-8", "replace")
+            if _valid_ts(stamp):
+                first_at = stamp
         if b'"tool_use"' not in line and b'"text"' not in line:
             continue
         obj = _decode(line)
@@ -139,8 +145,6 @@ def extract_file(
             continue
         ts = obj.get("timestamp")
         at = ts if _valid_ts(ts) else None
-        if first_at is None:
-            first_at = at
         raw_cwd = obj.get("cwd")
         cwd = Path(raw_cwd) if isinstance(raw_cwd, str) and raw_cwd else origin_cwd
         for block in _blocks(obj):
