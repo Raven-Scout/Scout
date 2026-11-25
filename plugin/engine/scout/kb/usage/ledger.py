@@ -67,6 +67,7 @@ def append_rows(cache_dir: Path, reads: Iterable[Read], works: Iterable[Work], s
     with safe_write.open_append(cache_dir / LEDGER_NAME, mode=0o600, binary=True) as fh:
         for line in lines:
             fh.write(line)
+            fh.flush()  # the handle is buffered: flush so each line is exactly one write(2)
 
 
 def _is_str(obj: dict[str, Any], *keys: str) -> bool:

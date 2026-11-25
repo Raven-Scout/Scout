@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import stat
 from datetime import UTC, datetime
@@ -92,6 +93,46 @@ def test_duplicate_rows_count_once_first_wins(tmp_path: Path) -> None:
     assert led.reads == [first]
     assert led.works == [_work()]
     assert led.kinds == {"s1": "run:a"}
+
+
+class _RecordingRaw(io.RawIOBase):
+    """A raw file that remembers every write(2) it is asked to make."""
+
+    def __init__(self, real: Any) -> None:
+        super().__init__()
+        self._real = real  # keeps the real handle (and its fd) alive
+        self._raw = real.raw
+        self.calls: list[bytes] = []
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, b: Any) -> int:
+        self.calls.append(bytes(b))
+        return int(self._raw.write(b))
+
+    def close(self) -> None:
+        self._real.close()
+        super().close()
+
+
+def test_every_line_is_one_write_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    recorders: list[_RecordingRaw] = []
+    real_open = ledger_mod.safe_write.open_append
+
+    def recording(path: Path, **kw: Any) -> Any:
+        rec = _RecordingRaw(real_open(path, **kw))
+        recorders.append(rec)
+        return io.BufferedWriter(rec)
+
+    monkeypatch.setattr(ledger_mod.safe_write, "open_append", recording)
+    # far more than one 8 KiB buffer of rows: without a flush per line they would be merged or split
+    reads = [Read("s1", f"t{i}", PAGE, NEW, False, "x" * 300) for i in range(100)]
+    append_rows(tmp_path, reads, [_work()], [SessionRow("s1", "run:a")])
+    calls = recorders[0].calls
+    assert len(calls) == 102
+    assert all(c.endswith(b"\n") and c.count(b"\n") == 1 for c in calls)
+    assert len(read_ledger(tmp_path).reads) == 100
 
 
 def test_same_call_different_pages_both_survive(tmp_path: Path) -> None:
