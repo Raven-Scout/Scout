@@ -1764,7 +1764,9 @@ def kb_usage(
     since: str = typer.Option("30d", "--since", help="How far back: <N>d (N >= 1) or an ISO date."),
     page: str | None = typer.Option(None, "--page", help="Also list who read this page, and why."),
     no_refresh: bool = typer.Option(False, "--no-refresh", help="Report from the ledger without refreshing it."),
-    backfill: bool = typer.Option(False, "--backfill", help="First load older sessions' transcripts into the ledger."),
+    backfill: bool = typer.Option(
+        False, "--backfill", help="First load the past year's transcripts into the ledger, whatever --since says."
+    ),
     reader: str | None = _R,
     as_json: bool = _J,
     repo: Path | None = _REPO,
@@ -1797,12 +1799,15 @@ def kb_usage(
                 print("scout: kb usage: refresh skipped: --repo is not the Scout data directory", file=sys.stderr)
         note: list[str] = []
         if backfill:
+            from scout.kb.usage.ledger import RETENTION
+
+            reach = now - RETENTION  # as far as the ledger keeps; --since only sets the report window
             try:
                 result = collect.backfill(
-                    vault, index.default_options(vault).claude_home, since=start, home=Path.home()
+                    vault, index.default_options(vault).claude_home, since=reach, home=Path.home()
                 )
                 note.append(
-                    f"Backfilled since {start.date()}: {result.files_read} transcripts, {result.rows} rows"
+                    f"Backfilled since {reach.date()}: {result.files_read} transcripts, {result.rows} rows"
                     + (f", {result.errors} errors" if result.errors else "")
                 )
             except Exception as e:

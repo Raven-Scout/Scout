@@ -4,6 +4,9 @@
   ],
   "misses": [
     {
+      "by_kind": {
+        "owner:atlas-api": 1
+      },
       "page": "knowledge-base/projects/atlas/atlas.md",
       "project": "atlas",
       "sessions": [
@@ -20,6 +23,9 @@
       ]
     },
     {
+      "by_kind": {
+        "owner:beacon": 1
+      },
       "page": "knowledge-base/projects/beacon/beacon.md",
       "project": "beacon",
       "sessions": [

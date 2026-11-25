@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -139,19 +139,21 @@ def test_refresh_failure_still_reports(vault: Path, monkeypatch: pytest.MonkeyPa
     assert ATLAS in result.stdout
 
 
-def test_backfill_runs_then_reports(vault: Path, _no_real_work: dict) -> None:
-    result = usage(vault, "--backfill", "--since", "2026-11-01", "--no-refresh")
+@pytest.mark.parametrize("window", [[], ["--since", "2026-11-01"], ["--since", "7d"]])
+def test_backfill_reaches_back_a_year_whatever_since_says(vault: Path, _no_real_work: dict, window: list) -> None:
+    result = usage(vault, "--backfill", *window, "--no-refresh")
     assert result.exit_code == 0
     (v, claude_home, since, home) = _no_real_work["backfill"][0]
-    assert v == vault and since == datetime(2026, 11, 1, tzinfo=UTC)
+    assert v == vault and abs(since - (datetime.now(UTC) - timedelta(days=365))) < timedelta(minutes=5)
     assert claude_home == Path.home() / ".claude" and home == Path.home()
     first = result.stdout.splitlines()[0]
-    assert "since 2026-11-01" in first and "3 transcripts" in first and "7 rows" in first
+    assert f"since {since.date()}" in first and "3 transcripts" in first and "7 rows" in first
 
 
 def test_backfill_not_in_json_document(vault: Path) -> None:
-    doc = json.loads(usage(vault, "--backfill", "--json", "--no-refresh").stdout)
+    doc = json.loads(usage(vault, "--backfill", "--since", "2026-11-01", "--json", "--no-refresh").stdout)
     assert doc["schema_version"] == 1
+    assert doc["since"] == datetime(2026, 11, 1, tzinfo=UTC).isoformat()  # --since still sets the report window
 
 
 def test_backfill_failure_still_reports(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:

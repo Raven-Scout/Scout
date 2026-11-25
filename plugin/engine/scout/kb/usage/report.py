@@ -18,6 +18,8 @@ MISSES_HEADING = "Misses: work on a project without reading its page"
 UNREAD_HEADING = "Important pages not read"
 PAGES_HEADING = "Important pages read"
 PAGE_READS_HEADING = "Reads of the page"
+UNKNOWN_KIND = "unknown"
+MISS_EXAMPLES = 3  # sessions listed per (project, kind) group in the text report
 _EPOCH = datetime.min.replace(tzinfo=UTC)
 
 
@@ -61,7 +63,11 @@ def _misses(
     out: list[dict[str, Any]] = []
     for slug, sessions in by_project.items():
         sessions.sort(key=lambda s: (_when(s["at"]), s["session"], s["did"]))
-        out.append({"project": slug, "page": fronts[slug], "sessions": sessions})
+        by_kind: dict[str, set[str]] = {}
+        for s in sessions:
+            by_kind.setdefault(s["kind"] or UNKNOWN_KIND, set()).add(s["session"])
+        counts = {k: len(v) for k, v in sorted(by_kind.items(), key=lambda kv: (-len(kv[1]), kv[0]))}
+        out.append({"project": slug, "page": fronts[slug], "sessions": sessions, "by_kind": counts})
     out.sort(key=lambda m: (-len({s["session"] for s in m["sessions"]}), m["project"]))
     return out
 
@@ -91,6 +97,9 @@ def usage_report(
     vault: Path, reader: str, *, since: datetime, now: datetime, page: str | None = None
 ) -> dict[str, Any]:
     """The report document. Pages ``reader`` can't see are dropped before any count.
+
+    ``summary.sessions`` counts the distinct sessions with a read in the window or work on a catalogued
+    project in it; ``summary.misses`` counts the distinct sessions per missed project, summed over projects.
 
     Windowing: ``summary``, ``important_unread``, ``pages`` and ``page_reads`` use reads with
     ``at >= since``; only work rows with ``at >= since`` can be a miss, but whether a session read the
@@ -142,6 +151,24 @@ def _did(entry: dict[str, Any]) -> str:
     return f"wrote {what}" if entry["did"] == "wrote" else f"worked in repo {what}"
 
 
+def _miss_groups(m: dict[str, Any]) -> list[str]:
+    """One line per session kind (count, latest date), then its newest ``MISS_EXAMPLES`` sessions."""
+    groups: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    for e in m["sessions"]:
+        groups.setdefault(e["kind"] or UNKNOWN_KIND, {}).setdefault(e["session"], []).append(e)
+    lines: list[str] = []
+    for kind in m["by_kind"]:
+        newest = sorted(groups[kind].values(), key=lambda es: max(_when(e["at"]) for e in es), reverse=True)
+        n = len(newest)
+        latest = max(_when(e["at"]) for e in newest[0]).date().isoformat()
+        lines.append(f"    {kind}: {n} session{'s' if n != 1 else ''}, latest {latest}")
+        for es in newest[:MISS_EXAMPLES]:
+            last = max(es, key=lambda e: _when(e["at"]))
+            note = " (read notes, not the page)" if any(e["read_notes"] for e in es) else ""
+            lines.append(f"      {last['at']}  {last['session']}  {'; '.join(_did(e) for e in es)}{note}")
+    return lines
+
+
 def render_text(doc: dict[str, Any]) -> list[str]:
     """The report as plain text lines: summary, misses, unread pages, page table, then page reads."""
     s = doc["summary"]
@@ -154,9 +181,7 @@ def render_text(doc: dict[str, Any]) -> list[str]:
     ]
     for m in doc["misses"]:
         lines.append(f"  {m['project']} ({m['page']})")
-        for e in m["sessions"]:
-            note = " (read notes, not the page)" if e["read_notes"] else ""
-            lines.append(f"    {e['at']}  {e['kind'] or 'unknown'}  {e['session']}  {_did(e)}{note}")
+        lines += _miss_groups(m)
     if not doc["misses"]:
         lines.append("  none")
     lines += ["", UNREAD_HEADING]

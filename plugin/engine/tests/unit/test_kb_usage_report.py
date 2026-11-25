@@ -123,6 +123,29 @@ def test_misses_sorted_by_session_count_then_slug_and_sessions_by_time(vault: Pa
     assert [s["session"] for s in misses[0]["sessions"]] == ["s1", "s2", "s4"]
 
 
+def test_misses_group_sessions_by_kind_with_three_examples(vault: Path) -> None:
+    works = [_work(f"s{i}", "atlas", f"2026-11-1{i}T10:00:00Z") for i in range(5)]
+    works += [
+        _work("s4", "atlas", "2026-11-14T09:00:00Z", "repo", ["atlas-api"]),
+        _work("o1", "atlas", "2026-11-09T10:00:00Z", "repo", ["atlas-api"]),
+    ]
+    kinds = {f"s{i}": "run:consolidation" for i in range(5)} | {"o1": "owner:atlas-api"}
+    _ledger(vault, [], works, kinds)
+    doc = _report(vault)
+    assert doc["misses"][0]["by_kind"] == {"run:consolidation": 5, "owner:atlas-api": 1}
+    assert len(doc["misses"][0]["sessions"]) == 7  # the JSON keeps every entry
+    lines = render_text(doc)
+    head = lines.index("    run:consolidation: 5 sessions, latest 2026-11-14")
+    x = "wrote knowledge-base/projects/atlas/x.md"
+    assert lines[head + 1 : head + 5] == [
+        f"      2026-11-14T10:00:00Z  s4  worked in repo atlas-api; {x}",  # one line per session, in time order
+        f"      2026-11-13T10:00:00Z  s3  {x}",
+        f"      2026-11-12T10:00:00Z  s2  {x}",
+        "    owner:atlas-api: 1 session, latest 2026-11-09",
+    ]
+    assert not any("  s1  " in ln or "  s0  " in ln for ln in lines)
+
+
 def test_important_unread_listed(vault: Path) -> None:
     _ledger(vault, [_read("s1", ATLAS, "2026-11-10T10:00:00Z")], [])
     doc = _report(vault)
