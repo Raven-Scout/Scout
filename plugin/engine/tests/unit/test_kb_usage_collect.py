@@ -261,6 +261,14 @@ def test_unchanged_transcripts_cost_one_stat(vault: Path, tmp_path: Path, monkey
 
     monkeypatch.setattr(builtins, "open", spy_open)
     monkeypatch.setattr(Path, "open", spy_path_open)
+    import scout.changes.vault as changes_vault
+
+    def no_vault_work(*_a: Any, **_k: Any) -> None:
+        raise AssertionError("vault-wide work on a no-change collect")
+
+    monkeypatch.setattr(collect_mod, "catalogue", no_vault_work)
+    monkeypatch.setattr(changes_vault, "vault_roots", no_vault_work)
+    monkeypatch.setattr(collect_mod, "context_links", no_vault_work)
     second = collect(vault=vault, sessions=[_src(t)], state=state, home=tmp_path / "home")
     assert second.rows == 0 and second.files_read == 0
     assert [o for o in opened if "jsonl" in str(o) and "claude" in str(o)] == []
@@ -315,6 +323,30 @@ def test_update_from_index_collects_looked_up_sessions_and_compacts(
     assert load_state(cache).compacted_at == stamp
     update_from_index(_opts(vault, NOW + timedelta(days=8)), [_sess()], BuildStats(), transcripts={"d1": t})
     assert load_state(cache).compacted_at != stamp
+
+
+def test_update_from_index_saves_state_only_when_it_changed(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    other = "/Users/alex/code/other"
+    t = _lines(_t(tmp_path), _row([_text("nothing to record")]))
+    sess = _sess()
+    sess.origin_cwd = sess.project_key = other
+    saves: list[int] = []
+    real = collect_mod.save_state
+    monkeypatch.setattr(collect_mod, "save_state", lambda *a: saves.append(1) or real(*a))
+    # A first read yields no rows but advances the mark (and stamps the compaction): saved.
+    update_from_index(_opts(vault), [sess], BuildStats(), transcripts={"d1": t})
+    assert saves and str(t) in load_state(vault / ".scout-cache").marks
+    # Nothing changed and no compaction is due: no save.
+    saves.clear()
+    update_from_index(_opts(vault), [sess], BuildStats(), transcripts={"d1": t})
+    assert saves == []
+    # The mark moves again with zero rows: saved.
+    _lines(t, _row([_text("still nothing")], ts=TS2), append=True)
+    update_from_index(_opts(vault), [sess], BuildStats(), transcripts={"d1": t})
+    assert len(saves) == 1
 
 
 def test_update_from_index_compacts_an_oversize_ledger(

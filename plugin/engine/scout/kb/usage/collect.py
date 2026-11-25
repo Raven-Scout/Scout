@@ -6,7 +6,7 @@ import json
 import os
 import re
 import sys
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -158,17 +158,24 @@ def collect(
     cache_dir: Path | None = None,
 ) -> CollectResult:
     """Append the new reads, work links and session rows of ``sessions``; update ``state`` in place."""
-    from scout.changes.vault import vault_roots
-
     result = CollectResult(0, 0, 0)
     cache = cache_dir or paths.cache_dir(vault)
-    roots = vault_roots(vault) if roots is None else roots
-    cat, projects_dir = _catalogue(vault)
-    links = context_links(vault)
+    ctx: list[tuple[Sequence[Path], Catalogue, str, Callable[[str], set[str]]]] = []
+
+    def vault_work() -> tuple[Sequence[Path], Catalogue, str, Callable[[str], set[str]]]:
+        """Roots, catalogue and context links: computed once, on the first session that changed."""
+        if not ctx:
+            from scout.changes.vault import vault_roots
+
+            cat, pdir = _catalogue(vault)
+            ctx.append((vault_roots(vault) if roots is None else roots, cat, pdir, context_links(vault)))
+        return ctx[0]
+
     for src in sessions:
         files = [(src.transcript, False), *((p, True) for p in subagent_paths(src.transcript))]
         if all(_current(p, state.marks.get(str(p))) for p, _ in files):
             continue
+        roots_, cat, projects_dir, links = vault_work()
         recorded = src.session in state.sessions
         kind = (
             "owner:"
@@ -179,7 +186,7 @@ def collect(
                 is_scout_run=src.is_scout_run,
                 title=src.title,
                 transcript=src.transcript,
-                roots=roots,
+                roots=roots_,
                 home=home,
             )
         )
@@ -196,7 +203,7 @@ def collect(
                 session=src.session,
                 subagent=is_sub,
                 origin_cwd=Path(src.origin_cwd),
-                roots=roots,
+                roots=roots_,
                 mark=prev,
                 fallback_reason=None if not is_sub or _current(path, prev) else _subagent_reason(path),
             )
@@ -223,7 +230,7 @@ def collect(
                 writes=writes,
                 catalogue=cat,
                 projects_dir=projects_dir,
-                roots=roots,
+                roots=roots_,
                 home=home,
                 action_item_links=links,
             )
@@ -269,9 +276,10 @@ def update_from_index(
         if s.id in transcripts
     ]
     state = load_state(cache)
+    before = (dict(state.marks), dict(state.sessions))
     result = collect(vault=vault, sessions=sources, state=state, home=Path.home(), cache_dir=cache)
     errors = result.errors
-    if not save_state(cache, state):
+    if (state.marks, state.sessions) != before and not save_state(cache, state):
         errors += 1
     if _compaction_due(cache, state, opts.now):
         compact(cache, now=opts.now)
