@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -323,6 +324,7 @@ def build_index(opts: BuildOptions, *, stats: BuildStats | None = None) -> Index
 
     # 3. Transcript facts, liveness, last activity.
     looked_up: set[str] = set()  # transcript-cache keys used this run; only these are written back
+    looked_paths: dict[str, Path] = {}  # session id -> transcript path looked up this run
     for sess in sessions:
         cli_uuid = sess.cli_session_id
         tpath = tpaths.get(cli_uuid) if cli_uuid else None
@@ -338,6 +340,7 @@ def build_index(opts: BuildOptions, *, stats: BuildStats | None = None) -> Index
                 sess.last_activity_at = bound if own is None or sess.id in no_transcript else own
                 if sess.id not in no_transcript and last is not None and opts.now - last <= window:
                     looked_up.add(str(tpath))
+                    looked_paths[sess.id] = tpath
                     sess.transcript = transcript_info(tpath, cache=tcache, stats=stats)
                     # "Last active" is the last record's time when it has one, not the mtime (#211).
                     if sess.transcript.last_turn.at is not None:
@@ -417,6 +420,14 @@ def build_index(opts: BuildOptions, *, stats: BuildStats | None = None) -> Index
         sess.state, sess.state_reasons = derive_state(
             sess, now=opts.now, stale_after=stale_after, running_window=running_window
         )
+
+    try:  # KB usage ledger: a failure is counted, never an index error (the app decodes the index)
+        from scout.kb.usage.collect import update_from_index
+
+        update_from_index(opts, sessions, stats, transcripts=looked_paths)
+    except Exception as exc:  # noqa: BLE001
+        stats.kb_usage_errors += 1
+        print(f"scout: kb usage: {type(exc).__name__}: {exc}", file=sys.stderr)
 
     sessions.sort(key=lambda x: (STATES.index(x.state), -_recency(x)))
     # Write back only what this run used, so deleted transcripts and unlinked PRs drop out,

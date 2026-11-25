@@ -487,6 +487,32 @@ def test_a_cli_only_transcript_that_fails_is_a_source_error(
     assert idx.source_counts["cli_only"] == 1
 
 
+def test_index_build_survives_collector_failure(
+    fake_data_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import scout.kb.usage.collect as usage_collect
+
+    baseline = build_index(_world(fake_data_dir))
+
+    def boom(*_a: object, **_k: object) -> None:
+        raise RuntimeError("usage broke")
+
+    monkeypatch.setattr(usage_collect, "update_from_index", boom)
+    stats = BuildStats()
+    idx = build_index(_world(fake_data_dir), stats=stats)
+    assert stats.kb_usage_errors == 1
+    assert idx.source_errors == baseline.source_errors
+    assert _ids(idx) == _ids(baseline)
+    assert "kb usage: RuntimeError: usage broke" in capsys.readouterr().err
+
+
+def test_index_build_fills_the_ledger_only_inside_its_data_dir(fake_data_dir: Path) -> None:
+    stats = BuildStats()
+    build_index(_world(fake_data_dir), stats=stats)
+    assert stats.kb_usage_errors == 0
+    assert (fake_data_dir / ".scout-cache" / "kb-usage.state.json").exists()
+
+
 def test_run_writes_index_and_caches_atomically(fake_data_dir: Path) -> None:
     opts = _world(fake_data_dir)
     idx, path = run(opts=opts)
