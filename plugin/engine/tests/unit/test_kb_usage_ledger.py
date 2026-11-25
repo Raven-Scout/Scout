@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import fcntl
 import io
 import json
 import stat
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -62,6 +66,19 @@ def _raw(tmp_path: Path, *rows: Any) -> None:
             f.write((r if isinstance(r, str) else json.dumps(r)) + "\n")
 
 
+def _unlocked(tmp_path: Path, row: Read) -> None:
+    """Append ``row`` the way a writer that takes no lock (an older engine) would."""
+    _raw(tmp_path, ledger_mod._encode("read", row).decode().strip())
+
+
+@contextmanager
+def _held(tmp_path: Path) -> Iterator[None]:
+    """Hold the ledger lock from another open file, as another process would."""
+    with (tmp_path / "kb-usage.jsonl.lock").open("a+b") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        yield
+
+
 def test_round_trip(tmp_path: Path) -> None:
     r1, w1, s1 = _read(), _work(), SessionRow("s1", "run:briefing")
     append_rows(tmp_path, [r1], [w1], [s1])
@@ -71,6 +88,7 @@ def test_round_trip(tmp_path: Path) -> None:
 def test_missing_ledger_is_empty(tmp_path: Path) -> None:
     assert read_ledger(tmp_path) == Ledger([], [], {}, 0)
     assert compact(tmp_path, now=NOW) == 0
+    assert compact(tmp_path / "no-such-dir", now=NOW) == 0  # the lock can't even be made
 
 
 def test_empty_append_creates_nothing(tmp_path: Path) -> None:
@@ -217,7 +235,7 @@ def test_compact_retries_when_ledger_grows(tmp_path: Path, monkeypatch: pytest.M
         data, size = real(path)
         calls["n"] += 1
         if calls["n"] == 1:
-            append_rows(tmp_path, [_read("late")], [], [])
+            _unlocked(tmp_path, _read("late"))
         return data, size
 
     monkeypatch.setattr(ledger_mod, "_snapshot", grow)
@@ -234,7 +252,7 @@ def test_compact_gives_up_when_ledger_keeps_growing(tmp_path: Path, monkeypatch:
     def always_grow(path: Path) -> tuple[bytes, int]:
         data, size = real(path)
         n["i"] += 1
-        append_rows(tmp_path, [_read(f"x{n['i']}")], [], [])
+        _unlocked(tmp_path, _read(f"x{n['i']}"))
         return data, size
 
     monkeypatch.setattr(ledger_mod, "_snapshot", always_grow)
@@ -243,6 +261,36 @@ def test_compact_gives_up_when_ledger_keeps_growing(tmp_path: Path, monkeypatch:
     assert tries == ledger_mod._COMPACT_TRIES
     monkeypatch.setattr(ledger_mod, "_snapshot", real)
     assert len(read_ledger(tmp_path).reads) == 1 + tries  # nothing lost, nothing rewritten
+
+
+def test_compact_skips_while_another_process_holds_the_lock(tmp_path: Path) -> None:
+    append_rows(tmp_path, [_read("old", at=OLD), _read("new")], [], [])
+    before = (tmp_path / LEDGER_NAME).read_bytes()
+    with _held(tmp_path):
+        assert compact(tmp_path, now=NOW) is None
+    assert (tmp_path / LEDGER_NAME).read_bytes() == before
+    assert compact(tmp_path, now=NOW) == 1  # the next try, with the lock free
+
+
+def test_an_append_during_compaction_is_not_lost(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    append_rows(tmp_path, [_read("old", at=OLD), _read("a")], [], [])
+    real = ledger_mod.atomic_write_text
+    late: list[threading.Thread] = []
+
+    def slow_rewrite(path: Path, text: str, **kw: Any) -> None:
+        # Between the snapshot and the rename another builder appends; without the lock its line
+        # would land now and the rename would drop it.
+        th = threading.Thread(target=append_rows, args=(tmp_path, [_read("late")], [], []))
+        th.start()
+        late.append(th)
+        th.join(timeout=0.5)
+        real(path, text, **kw)
+
+    monkeypatch.setattr(ledger_mod, "atomic_write_text", slow_rewrite)
+    assert compact(tmp_path, now=NOW) == 1
+    late[0].join(timeout=10)
+    assert not late[0].is_alive()
+    assert [r.tool_use_id for r in read_ledger(tmp_path).reads] == ["a", "late"]
 
 
 def test_compact_stat_failure_returns_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -278,6 +326,7 @@ def test_ledger_mode_is_0600(tmp_path: Path) -> None:
     assert stat.S_IMODE((tmp_path / LEDGER_NAME).stat().st_mode) == 0o600
     assert compact(tmp_path, now=NOW) == 1
     assert stat.S_IMODE((tmp_path / LEDGER_NAME).stat().st_mode) == 0o600
+    assert stat.S_IMODE((tmp_path / "kb-usage.jsonl.lock").stat().st_mode) == 0o600
 
 
 def test_state_round_trip_and_corrupt_is_empty(tmp_path: Path) -> None:
@@ -286,6 +335,8 @@ def test_state_round_trip_and_corrupt_is_empty(tmp_path: Path) -> None:
         {"/a/b.jsonl": FileMark(1, 2, 3, 4, 5, "abc", "text"), "/c.jsonl": FileMark(1, 2, 3, 4, 5, "d", None)},
         {"s1": NEW},
         "2026-11-24T00:00:00Z",
+        1234,
+        {"/x/excluded.jsonl"},
     )
     assert save_state(tmp_path, state) is True
     assert load_state(tmp_path) == state
@@ -307,12 +358,23 @@ def test_state_drops_malformed_entries_keeps_rest(tmp_path: Path) -> None:
         },
         "sessions": {"s1": NEW, "s2": 5},
         "compacted_at": 7,
+        "compacted_size": "big",
+        "excluded": ["/ok.jsonl", 5],
     }
     (tmp_path / STATE_NAME).write_text(json.dumps(doc))
     st = load_state(tmp_path)
     assert list(st.marks) == ["/ok"]
     assert st.sessions == {"s1": NEW}
-    assert st.compacted_at is None
+    assert st.compacted_at is None and st.compacted_size is None
+    assert st.excluded == {"/ok.jsonl"}
+    (tmp_path / STATE_NAME).write_text(json.dumps({**doc, "excluded": "nope"}))
+    assert load_state(tmp_path).excluded == set()
+
+
+def test_a_state_file_from_before_the_size_and_exclusions_loads(tmp_path: Path) -> None:
+    (tmp_path / STATE_NAME).write_text(json.dumps({"marks": {}, "sessions": {"s1": NEW}, "compacted_at": NEW}))
+    st = load_state(tmp_path)
+    assert (st.sessions, st.compacted_at, st.compacted_size, st.excluded) == ({"s1": NEW}, NEW, None, set())
 
 
 def test_save_state_failure_returns_false(tmp_path: Path) -> None:

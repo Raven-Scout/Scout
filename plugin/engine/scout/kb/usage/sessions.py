@@ -42,6 +42,16 @@ def _title_mode(title: str | None) -> str | None:
     return title[len("scout-") :].rsplit("-", 2)[0]
 
 
+def excluded_cwd(origin_cwd: str, home: Path) -> bool:
+    """Whether a session started in ``origin_cwd`` is left out: an empty cwd (it would resolve to this
+    process's cwd), or one under a temp dir or ``~/.scout-worktrees``. Paths only: no transcript is read."""
+    if not origin_cwd.strip():
+        return True
+    cwd = _resolved(origin_cwd)
+    excluded = (tempfile.gettempdir(), *_TEMP_DIRS, str(home / ".scout-worktrees"))
+    return any(_under(cwd, _resolved(d)) for d in excluded)
+
+
 def session_kind(
     *,
     origin_cwd: str,
@@ -53,11 +63,9 @@ def session_kind(
     home: Path,
 ) -> str | None:
     """``run:<mode>``, ``owner:<repo folder>``, or None for a session that is not counted."""
-    cwd = _resolved(origin_cwd)
-    excluded = (tempfile.gettempdir(), *_TEMP_DIRS, str(home / ".scout-worktrees"))
-    if any(_under(cwd, _resolved(d)) for d in excluded):
+    if excluded_cwd(origin_cwd, home):
         return None
-    if _inside_roots(cwd, roots):
+    if _inside_roots(_resolved(origin_cwd), roots):
         mode = (_title_mode(title) if is_scout_run else None) or mode_from_prompt(transcript)
         if mode:
             return f"run:{mode}"

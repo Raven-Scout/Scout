@@ -21,7 +21,8 @@ from scout.kb.usage.collect import (
     subagent_paths,
     update_from_index,
 )
-from scout.kb.usage.ledger import LEDGER_NAME, load_state, read_ledger, save_state
+from scout.kb.usage.extract import FileMark, reason_line
+from scout.kb.usage.ledger import LEDGER_NAME, UsageState, load_state, read_ledger, save_state
 from scout.sessions.stats import BuildStats
 
 TS = "2026-11-20T10:00:00.000Z"
@@ -274,6 +275,106 @@ def test_unchanged_transcripts_cost_one_stat(vault: Path, tmp_path: Path, monkey
     assert [o for o in opened if "jsonl" in str(o) and "claude" in str(o)] == []
 
 
+def test_an_excluded_session_costs_no_vault_work_afterwards(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    t = _lines(_t(tmp_path), _row([_read(vault)]))
+    ex = _lines(_t(tmp_path, "s2"), _row([_read(vault, "tx")]))
+    srcs = [_src(t), _src(ex, "s2", cwd=str(tmp_path / "scratch"))]  # a temp dir: excluded
+    _, state = _go(vault, tmp_path, srcs)
+    assert load_state(vault / ".scout-cache").excluded == {str(ex)} and str(ex) not in state.marks
+    opened: list[object] = []
+    real_path_open = Path.open
+
+    def spy_path_open(self: Path, *a: Any, **k: Any) -> Any:
+        opened.append(self)
+        return real_path_open(self, *a, **k)
+
+    def no_vault_work(*_a: Any, **_k: Any) -> None:
+        raise AssertionError("vault-wide work for an excluded session")
+
+    import scout.changes.vault as changes_vault
+
+    monkeypatch.setattr(Path, "open", spy_path_open)
+    monkeypatch.setattr(collect_mod, "catalogue", no_vault_work)
+    monkeypatch.setattr(changes_vault, "vault_roots", no_vault_work)
+    monkeypatch.setattr(collect_mod, "context_links", no_vault_work)
+    second = collect(vault=vault, sessions=srcs, state=load_state(vault / ".scout-cache"), home=tmp_path / "home")
+    assert second == CollectResult(0, 0, 0)
+    assert [o for o in opened if "jsonl" in str(o)] == []
+
+
+def test_an_empty_origin_cwd_is_excluded(vault: Path, tmp_path: Path) -> None:
+    t = _lines(_t(tmp_path), _row([_read(vault)]))
+    res, state = _go(vault, tmp_path, [_src(t, cwd="", project_key="")])
+    assert res.rows == 0 and not (vault / ".scout-cache" / LEDGER_NAME).exists()
+    assert state.excluded == {str(t)} and state.marks == {}
+
+
+def test_the_state_keeps_only_the_reason_line_of_the_last_text(vault: Path, tmp_path: Path) -> None:
+    long = "  First   line of a long answer " + "x" * 400 + "\nsecond line\n" + "y" * 5000
+    t = _lines(_t(tmp_path), _row([_read(vault), _text(long)]))
+    blank = _lines(_t(tmp_path, "s2"), _row([_text("   \n  ")]))
+    _go(vault, tmp_path, [_src(t), _src(blank, "s2")])
+    marks = load_state(vault / ".scout-cache").marks
+    kept = marks[str(t)].last_text
+    assert kept == reason_line(long) and kept is not None and len(kept) <= 200
+    assert marks[str(blank)].last_text is None
+
+
+def test_a_saving_build_prunes_gone_files_and_old_sessions(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    cache = vault / ".scout-cache"
+    gone = str(tmp_path / "gone.jsonl")
+    stale = _lines(_t(tmp_path, "stale"), "{}")
+    os.utime(stale, (1_500_000_000, 1_500_000_000))  # untouched for more than a year
+    mark = FileMark(1, 2, 3, 4, 5, "h", None)
+    state = UsageState(
+        {gone: mark, str(stale): mark},
+        {"ancient": "2025-01-01T00:00:00Z", "recent": TS},
+        "2026-11-24T11:00:00Z",
+        None,
+        {gone},
+    )
+    save_state(cache, state)
+    # Nothing changes and no compaction is due: the state file is left as it was.
+    update_from_index(_opts(vault), [], BuildStats(), transcripts={})
+    assert load_state(cache) == state
+    t = _lines(_t(tmp_path), _row([_read(vault)]))
+    update_from_index(_opts(vault), [_sess()], BuildStats(), transcripts={"d1": t})
+    after = load_state(cache)
+    assert set(after.marks) == {str(t)}
+    assert set(after.sessions) == {"recent", "s1"}
+    assert after.excluded == set()
+
+
+def test_prune_keeps_what_this_build_looked_up(tmp_path: Path) -> None:
+    t = _lines(_t(tmp_path), "{}")
+    sub = _lines(t.parent / "s1" / "subagents" / "agent-a.jsonl", "{}")
+    for p in (t, sub):
+        os.utime(p, (1_500_000_000, 1_500_000_000))
+    mark = FileMark(1, 2, 3, 4, 5, "h", None)
+    old = "2025-01-01T00:00:00Z"
+    state = UsageState({str(t): mark, str(sub): mark}, {"s1": old, "bad": "garbage"}, None, None, {str(t)})
+    collect_mod._prune(state, NOW, [_src(t)])
+    assert set(state.marks) == {str(t), str(sub)}
+    assert state.sessions == {"s1": old} and state.excluded == {str(t)}
+
+
+def test_collect_reads_only_project_front_pages(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.kb.usage import catalogue as catalogue_mod
+
+    _page(vault, "knowledge-base/people/sam.md", "name: Sam\nimportant: true")
+    seen: list[Path] = []
+    real = catalogue_mod._front_matter
+    monkeypatch.setattr(catalogue_mod, "_front_matter", lambda p: seen.append(p) or real(p))
+    cat, projects_dir = collect_mod._catalogue(vault)
+    assert set(cat.projects) == {"atlas"} and projects_dir == "knowledge-base/projects"
+    assert [p.relative_to(vault.resolve()).as_posix() for p in seen] == [ATLAS]
+
+
 def test_backfill_covers_old_transcripts_once(vault: Path, tmp_path: Path) -> None:
     home = tmp_path / "claude"
     old = _lines(_t(tmp_path, "old"), _row([_read(vault)]))
@@ -361,6 +462,58 @@ def test_update_from_index_compacts_an_oversize_ledger(
     save_state(cache, state)
     update_from_index(_opts(vault), [_sess()], BuildStats(), transcripts={"d1": t})
     assert load_state(cache).compacted_at == "2026-11-24T12:00:00Z"
+
+
+def test_an_oversize_ledger_with_nothing_to_drop_is_compacted_once(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setattr(collect_mod, "COMPACT_BYTES", 10)
+    runs: list[int] = []
+    real = collect_mod.compact
+    monkeypatch.setattr(collect_mod, "compact", lambda cache, **kw: runs.append(1) or real(cache, **kw))
+    t = _lines(_t(tmp_path), _row([_read(vault)]))
+    cache = vault / ".scout-cache"
+    state = load_state(cache)
+    state.compacted_at = "2026-11-24T11:00:00Z"
+    save_state(cache, state)
+    update_from_index(_opts(vault), [_sess()], BuildStats(), transcripts={"d1": t})
+    update_from_index(_opts(vault), [_sess()], BuildStats(), transcripts={"d1": t})
+    assert len(runs) == 1
+    assert load_state(cache).compacted_size == (cache / LEDGER_NAME).stat().st_size
+    # More than twice the size it had after that compaction: due again.
+    _lines(t, _row([_read(vault, f"tu{i}") for i in range(2, 12)], ts=TS2), append=True)
+    update_from_index(_opts(vault), [_sess()], BuildStats(), transcripts={"d1": t})
+    assert len(runs) == 2
+
+
+def test_a_compaction_skipped_for_the_lock_is_tried_next_build(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    real = collect_mod.compact
+    monkeypatch.setattr(collect_mod, "compact", lambda *_a, **_k: None)  # another process holds the lock
+    t = _lines(_t(tmp_path), _row([_read(vault)]))
+    cache = vault / ".scout-cache"
+    update_from_index(_opts(vault), [_sess()], BuildStats(), transcripts={"d1": t})
+    assert load_state(cache).compacted_at is None
+    monkeypatch.setattr(collect_mod, "compact", real)
+    update_from_index(_opts(vault), [_sess()], BuildStats(), transcripts={"d1": t})
+    assert load_state(cache).compacted_at == "2026-11-24T12:00:00Z"
+
+
+def test_compaction_due_by_age_or_by_growth(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    state = load_state(tmp_path)
+    state.compacted_at = "2026-11-24T11:00:00Z"
+    assert collect_mod._compaction_due(tmp_path, state, NOW) is False  # fresh stamp, no ledger
+    assert collect_mod._compaction_due(tmp_path, state, NOW + timedelta(days=8)) is True
+    (tmp_path / LEDGER_NAME).write_bytes(b"x" * 100)
+    monkeypatch.setattr(collect_mod, "COMPACT_BYTES", 10)
+    for size, due in ((60, False), (40, True), (None, True)):
+        state.compacted_size = size
+        assert collect_mod._compaction_due(tmp_path, state, NOW) is due, size
+    monkeypatch.setattr(collect_mod, "COMPACT_BYTES", 1000)
+    assert collect_mod._compaction_due(tmp_path, state, NOW) is False
 
 
 def test_update_from_index_counts_state_save_failures(

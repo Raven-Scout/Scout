@@ -17,6 +17,7 @@ from scout.kb.usage.catalogue import Catalogue, catalogue
 from scout.kb.usage.extract import Extract, FileMark, Read, Write, extract_file
 from scout.kb.usage.ledger import (
     LEDGER_NAME,
+    RETENTION,
     SessionRow,
     UsageState,
     Work,
@@ -25,7 +26,7 @@ from scout.kb.usage.ledger import (
     load_state,
     save_state,
 )
-from scout.kb.usage.sessions import context_links, session_kind, work_links
+from scout.kb.usage.sessions import context_links, excluded_cwd, session_kind, work_links
 from scout.sessions.model import dt_to_iso, parse_iso
 
 if TYPE_CHECKING:
@@ -134,11 +135,12 @@ def _subagent_reason(path: Path) -> str | None:
 
 
 def _catalogue(vault: Path) -> tuple[Catalogue, str]:
-    """The project catalogue and the projects dir; empty when the vault's KB can't be read."""
+    """The project catalogue (front pages only: all ``collect`` uses) and the projects dir; empty when
+    the vault's KB can't be read."""
     from scout.kb.structure import load_structure_config
 
     try:
-        return catalogue(vault, "owner"), load_structure_config(vault).projects_dir
+        return catalogue(vault, "owner", fronts_only=True), load_structure_config(vault).projects_dir
     except Exception:  # noqa: BLE001 - a broken KB must never stop the index build
         return Catalogue({}, frozenset(), frozenset()), ""
 
@@ -172,6 +174,12 @@ def collect(
         return ctx[0]
 
     for src in sessions:
+        key = str(src.transcript)
+        if key in state.excluded:
+            continue  # decided once, by path: no stat, no vault work
+        if excluded_cwd(src.origin_cwd, home):
+            state.excluded.add(key)
+            continue
         files = [(src.transcript, False), *((p, True) for p in subagent_paths(src.transcript))]
         if all(_current(p, state.marks.get(str(p))) for p, _ in files):
             continue
@@ -190,7 +198,7 @@ def collect(
                 home=home,
             )
         )
-        if kind is None:
+        if kind is None:  # pragma: no cover - excluded_cwd above already left these out
             continue
         reads: list[Read] = []
         writes: list[Write] = []
@@ -250,14 +258,44 @@ def collect(
     return result
 
 
-def _compaction_due(cache_dir: Path, state: UsageState, now: datetime) -> bool:
+def _ledger_size(cache_dir: Path) -> int | None:
     try:
-        if (cache_dir / LEDGER_NAME).stat().st_size > COMPACT_BYTES:
-            return True
+        return (cache_dir / LEDGER_NAME).stat().st_size
     except OSError:
-        pass
+        return None
+
+
+def _compaction_due(cache_dir: Path, state: UsageState, now: datetime) -> bool:
+    """Due when the last compaction is more than ``COMPACT_EVERY`` old, or the ledger is over
+    ``COMPACT_BYTES`` and more than twice the size it had right after the last compaction."""
     last = parse_iso(state.compacted_at) if state.compacted_at else None
-    return last is None or now - last > COMPACT_EVERY
+    if last is None or now - last > COMPACT_EVERY:
+        return True
+    size = _ledger_size(cache_dir)
+    return size is not None and size > COMPACT_BYTES and size > 2 * (state.compacted_size or 0)
+
+
+def _prune(state: UsageState, now: datetime, live: Sequence[SessionSource]) -> None:
+    """Drop the marks and exclusions of files that are gone or untouched for ``RETENTION``, and the
+    sessions first seen before it. What this build looked up (``live``, with its subagent files) stays."""
+    cutoff = now - RETENTION
+    cutoff_ns = int(cutoff.timestamp()) * 1_000_000_000
+    paths_ = {str(s.transcript) for s in live}
+    ids = {s.session for s in live}
+
+    def stale(key: str) -> bool:
+        if key in paths_ or f"{Path(key).parent.parent}.jsonl" in paths_:
+            return False
+        try:
+            return os.stat(key).st_mtime_ns < cutoff_ns
+        except OSError:
+            return True
+
+    state.marks = {k: m for k, m in state.marks.items() if not stale(k)}
+    state.excluded = {k for k in state.excluded if not stale(k)}
+    state.sessions = {
+        s: at for s, at in state.sessions.items() if s in ids or ((dt := parse_iso(at)) is not None and dt >= cutoff)
+    }
 
 
 def update_from_index(
@@ -276,14 +314,19 @@ def update_from_index(
         if s.id in transcripts
     ]
     state = load_state(cache)
-    before = (dict(state.marks), dict(state.sessions))
+    before = (dict(state.marks), dict(state.sessions), set(state.excluded))
     result = collect(vault=vault, sessions=sources, state=state, home=Path.home(), cache_dir=cache)
     errors = result.errors
-    if (state.marks, state.sessions) != before and not save_state(cache, state):
+    changed = (state.marks, state.sessions, state.excluded) != before
+    due = _compaction_due(cache, state, opts.now)
+    if changed or due:  # only a build that saves the state prunes it
+        _prune(state, opts.now, sources)
+    if changed and not save_state(cache, state):
         errors += 1
-    if _compaction_due(cache, state, opts.now):
-        compact(cache, now=opts.now)
+    # None: another process holds the ledger lock; no stamp, so the next build tries again.
+    if due and compact(cache, now=opts.now) is not None:
         state.compacted_at = dt_to_iso(opts.now)
+        state.compacted_size = _ledger_size(cache)  # recorded even when nothing was dropped
         if not save_state(cache, state):
             errors += 1
     stats.kb_usage_rows += result.rows

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
-from collections.abc import Iterable
-from dataclasses import asdict, dataclass
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
@@ -16,6 +18,7 @@ from scout.sessions.model import parse_iso
 
 LEDGER_NAME = "kb-usage.jsonl"
 STATE_NAME = "kb-usage.state.json"
+LOCK_NAME = "kb-usage.jsonl.lock"  # flock shared by appends and compaction
 RETENTION = timedelta(days=365)
 ROW_SCHEMA = 1
 _COMPACT_TRIES = 3
@@ -23,6 +26,10 @@ _COMPACT_TRIES = 3
 
 @dataclass(frozen=True)
 class Work:
+    """A session's work on a project. Dedupe key ``(session, project, how)``, first row wins: a session's
+    ``wrote`` link is written on the build that first sees a write there, so files it writes in later
+    builds are not added to ``detail``."""
+
     session: str
     project: str
     how: Literal["wrote", "repo"]
@@ -49,6 +56,8 @@ class UsageState:
     marks: dict[str, FileMark]  # keyed by absolute transcript path
     sessions: dict[str, str]  # session id -> first_at
     compacted_at: str | None
+    compacted_size: int | None = None  # the ledger's size right after the last compaction
+    excluded: set[str] = field(default_factory=set)  # transcripts of excluded sessions, never read
 
 
 def _encode(kind: str, row: Read | Work | SessionRow) -> bytes:
@@ -56,15 +65,35 @@ def _encode(kind: str, row: Read | Work | SessionRow) -> bytes:
     return (json.dumps(doc, sort_keys=True) + "\n").encode("utf-8")
 
 
+@contextmanager
+def _ledger_lock(cache_dir: Path, *, wait: bool) -> Iterator[bool]:
+    """Hold the ledger's flock (``kb-usage.jsonl.lock``, 0600) for the block.
+
+    Yields False, holding nothing, when ``wait`` is off and another process has it. Raises OSError when
+    the lock file can't be opened.
+    """
+    with safe_write.open_lock(cache_dir / LOCK_NAME, mode=0o600) as fh:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            yield False
+        else:
+            yield True  # closing the file releases the lock
+
+
 def append_rows(cache_dir: Path, reads: Iterable[Read], works: Iterable[Work], sessions: Iterable[SessionRow]) -> None:
-    """Append rows, one ``O_APPEND`` write per line, to a 0600 file. Raises OSError when it cannot."""
+    """Append rows, one ``O_APPEND`` write per line, to a 0600 file, under the ledger lock (waiting for a
+    compaction to finish). Raises OSError when it cannot."""
     lines = [_encode("read", r) for r in reads]
     lines += [_encode("work", w) for w in works]
     lines += [_encode("session", s) for s in sessions]
     if not lines:
         return
     cache_dir.mkdir(parents=True, exist_ok=True)
-    with safe_write.open_append(cache_dir / LEDGER_NAME, mode=0o600, binary=True) as fh:
+    with (
+        _ledger_lock(cache_dir, wait=True),
+        safe_write.open_append(cache_dir / LEDGER_NAME, mode=0o600, binary=True) as fh,
+    ):
         for line in lines:
             fh.write(line)
             fh.flush()  # the handle is buffered: flush so each line is exactly one write(2)
@@ -161,16 +190,28 @@ def read_ledger(cache_dir: Path, *, since: datetime | None = None) -> Ledger:
     return out
 
 
-def compact(cache_dir: Path, *, now: datetime) -> int:
+def compact(cache_dir: Path, *, now: datetime) -> int | None:
     """Rewrite the ledger without rows older than ``RETENTION`` and without duplicates; return the rows dropped.
 
     Dropped too: unparseable lines, rows whose ``at`` doesn't parse, and session rows no kept row refers
     to. Kept verbatim: rows with an unknown ``v`` or ``row`` (a newer version wrote them). The new file
-    is written beside the ledger and renamed over it (0600). A line appended between the snapshot and
-    the rename is lost, so the file's size is re-checked first and the compaction is retried, then given
-    up (returning 0, ledger untouched) if it keeps growing; only an append in the instant between that
-    check and the rename can still be lost. Returns 0 when the ledger can't be read or written.
+    is written beside the ledger and renamed over it (0600).
+
+    The ledger lock is taken without waiting and held from the snapshot to the rename. Every
+    ``append_rows`` takes it too, so no append is lost: one that comes during the compaction waits and
+    lands in the new file. When another process holds the lock this returns None and leaves the ledger
+    alone, for the next build to try again. A writer that takes no lock (an older engine) is caught by
+    re-checking the size after the snapshot: the compaction is retried, then given up (0, ledger
+    untouched) if the file keeps growing. Returns 0 when the ledger can't be read or written.
     """
+    try:
+        with _ledger_lock(cache_dir, wait=False) as held:
+            return _compact_locked(cache_dir, now) if held else None
+    except OSError:
+        return 0
+
+
+def _compact_locked(cache_dir: Path, now: datetime) -> int:
     path = cache_dir / LEDGER_NAME
     for _ in range(_COMPACT_TRIES):
         try:
@@ -241,12 +282,16 @@ def load_state(cache_dir: Path) -> UsageState:
     if not isinstance(doc, dict):
         return empty
     raw_marks, raw_sessions, stamp = doc.get("marks"), doc.get("sessions"), doc.get("compacted_at")
+    size, raw_excluded = doc.get("compacted_size"), doc.get("excluded")
     marks: dict[str, FileMark] = {}
     for key, raw in (raw_marks if isinstance(raw_marks, dict) else {}).items():
         if (mark := _mark(raw)) is not None:
             marks[key] = mark
     sessions = {k: v for k, v in (raw_sessions if isinstance(raw_sessions, dict) else {}).items() if isinstance(v, str)}
-    return UsageState(marks, sessions, stamp if isinstance(stamp, str) else None)
+    excluded = {p for p in (raw_excluded if isinstance(raw_excluded, list) else []) if isinstance(p, str)}
+    return UsageState(
+        marks, sessions, stamp if isinstance(stamp, str) else None, size if type(size) is int else None, excluded
+    )
 
 
 def save_state(cache_dir: Path, state: UsageState) -> bool:
@@ -255,6 +300,8 @@ def save_state(cache_dir: Path, state: UsageState) -> bool:
         "marks": {k: asdict(m) for k, m in state.marks.items()},
         "sessions": state.sessions,
         "compacted_at": state.compacted_at,
+        "compacted_size": state.compacted_size,
+        "excluded": sorted(state.excluded),
     }
     try:
         atomic_write_text(cache_dir / STATE_NAME, json.dumps(doc, sort_keys=True))

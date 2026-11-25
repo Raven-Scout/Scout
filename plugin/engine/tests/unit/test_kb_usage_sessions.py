@@ -46,6 +46,12 @@ def test_gettempdir_excluded(tmp_path):
     assert kind(origin_cwd=str(tmp_path / "x")) is None
 
 
+def test_empty_cwd_excluded():
+    assert kind(origin_cwd="", project_key="") is None
+    assert kind(origin_cwd="  ", project_key="") is None
+    assert sessions.excluded_cwd("", HOME) and not sessions.excluded_cwd("/code/atlas-api", HOME)
+
+
 def test_tmpfoo_is_not_under_tmp():
     assert kind(origin_cwd="/tmpfoo/atlas-api", project_key="/tmpfoo/atlas-api") == "owner:atlas-api"
 

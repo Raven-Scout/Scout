@@ -120,6 +120,14 @@ def test_a_reader_that_sees_nothing_gets_an_empty_catalogue(vault: Path) -> None
     assert (empty.projects, empty.important, empty.visible) == ({}, frozenset(), frozenset())
 
 
+def test_fronts_only_reads_just_the_project_front_pages(vault: Path, cat: Catalogue) -> None:
+    fronts = catalogue(vault, "owner", fronts_only=True)
+    assert fronts.projects == cat.projects
+    assert RUNBOOK not in fronts.visible and ATLAS in fronts.visible
+    assert all(len(Path(rel).parts) == 4 for rel in fronts.visible)  # <projects_dir>/*/*.md only
+    assert RUNBOOK not in fronts.important
+
+
 def test_norm_name() -> None:
     assert norm_name("Atlas_API  v2") == "atlas-api-v2"
     assert norm_name("a--b__c - d") == "a-b-c-d"

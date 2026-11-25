@@ -46,7 +46,7 @@ class FileMark:
     mtime_ns: int
     offset: int  # end of the last complete line consumed
     head_sha1: str  # SHA-1 of the first min(4096, offset) bytes
-    last_text: str | None  # the last assistant text seen, carried across resumes
+    last_text: str | None  # ``reason_line`` of the last assistant text seen, carried across resumes
 
 
 @dataclass(frozen=True)
@@ -138,7 +138,9 @@ def extract_file(
             stamp = m.group(1).decode("utf-8", "replace")
             if _valid_ts(stamp):
                 first_at = stamp
-        if b'"tool_use"' not in line and b'"text"' not in line:
+        # Decode only what can matter: a tool call, or an assistant row's text (a user row's big
+        # tool_result text is skipped undecoded).
+        if b'"tool_use"' not in line and not (b'"text"' in line and b'"assistant"' in line):
             continue
         obj = _decode(line)
         if obj is None or obj.get("type") != "assistant":
@@ -193,6 +195,6 @@ def extract_file(
         st.st_mtime_ns,
         offset,
         hashlib.sha1(head).hexdigest(),
-        last_text,
+        reason_line(last_text),  # all a resume needs, and at most REASON_MAX characters in the state
     )
     return Extract(reads, writes, new_mark, first_at)

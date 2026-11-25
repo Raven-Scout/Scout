@@ -7,6 +7,9 @@ import os
 from pathlib import Path
 from typing import Any
 
+import pytest
+
+from scout.kb.usage import extract as extract_mod
 from scout.kb.usage.extract import Extract, FileMark, Read, Write, extract_file, reason_line
 
 TS = "2026-11-20T10:00:00.000Z"
@@ -66,6 +69,18 @@ def test_read_of_kb_note_recorded_with_preceding_text(tmp_path: Path) -> None:
     assert ex.reads == [Read("s1", "tu1", NOTE, TS, False, "Checking the atlas page first.")]
     assert ex.first_at == TS
     assert ex.mark is not None and ex.mark.last_text == "Checking the atlas page first."
+
+
+def test_user_rows_with_text_are_not_decoded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    v = _vault(tmp_path)
+    result = {"type": "tool_result", "tool_use_id": "tu1", "content": [{"type": "text", "text": "big output"}]}
+    user = json.dumps({"type": "user", "message": {"role": "user", "content": [result]}})
+    t = _write(tmp_path / "t.jsonl", _row([_text("Look."), _tool("tu1", "Read", file_path=str(v / NOTE))]), user)
+    decoded: list[bytes] = []
+    real = extract_mod._decode
+    monkeypatch.setattr(extract_mod, "_decode", lambda line: decoded.append(line) or real(line))
+    ex = _run(t, v)
+    assert len(decoded) == 1 and [r.reason for r in ex.reads] == ["Look."]
 
 
 def test_bash_description_wins_over_text(tmp_path: Path) -> None:

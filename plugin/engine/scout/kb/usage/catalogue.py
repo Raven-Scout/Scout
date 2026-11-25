@@ -71,8 +71,12 @@ def _slug(rel: str, projects_dir: str) -> str | None:
     return folder if name == f"{folder}.md" else None
 
 
-def catalogue(vault: Path, reader: str) -> Catalogue:
-    """Projects and important pages among the pages ``reader`` may see."""
+def catalogue(vault: Path, reader: str, *, fronts_only: bool = False) -> Catalogue:
+    """Projects and important pages among the pages ``reader`` may see.
+
+    ``fronts_only`` looks at the project front pages alone (``<projects_dir>/*/*.md``): ``projects`` is
+    the same, and ``important`` and ``visible`` hold only front pages.
+    """
     from scout.kb.read import visible_files
     from scout.kb.structure import load_structure_config
 
@@ -81,7 +85,8 @@ def catalogue(vault: Path, reader: str) -> Catalogue:
     projects: dict[str, Project] = {}
     important: set[str] = set()
     visible: set[str] = set()
-    for rel, _label in visible_files(vault, reader, ["knowledge-base/**/*.md"]):
+    globs = [f"{projects_dir}/*/*.md"] if fronts_only else ["knowledge-base/**/*.md"]
+    for rel, _label in visible_files(vault, reader, globs):
         visible.add(rel)
         fm = _front_matter(root / rel)
         flag = fm.get("important")
