@@ -1,0 +1,77 @@
+{
+  "important_unread": [
+    "knowledge-base/projects/beacon/beacon.md"
+  ],
+  "misses": [
+    {
+      "page": "knowledge-base/projects/atlas/atlas.md",
+      "project": "atlas",
+      "sessions": [
+        {
+          "at": "2026-11-23T10:00:00Z",
+          "detail": [
+            "atlas-api"
+          ],
+          "did": "repo",
+          "kind": "owner:atlas-api",
+          "read_notes": false,
+          "session": "own-0003"
+        }
+      ]
+    },
+    {
+      "page": "knowledge-base/projects/beacon/beacon.md",
+      "project": "beacon",
+      "sessions": [
+        {
+          "at": "2026-11-23T08:30:00Z",
+          "detail": [
+            "knowledge-base/projects/beacon/knowledge/roadmap.md"
+          ],
+          "did": "wrote",
+          "kind": "owner:beacon",
+          "read_notes": true,
+          "session": "own-0002"
+        }
+      ]
+    }
+  ],
+  "now": "2026-11-24T12:00:00+00:00",
+  "page_reads": [
+    {
+      "at": "2026-11-22T09:30:00Z",
+      "kind": "owner:atlas-api",
+      "reason": "Check the plan before touching the API",
+      "session": "own-0001",
+      "subagent": false
+    },
+    {
+      "at": "2026-11-20T06:00:00Z",
+      "kind": "run:morning-briefing",
+      "reason": "Load the project page before the briefing",
+      "session": "run-0001",
+      "subagent": false
+    }
+  ],
+  "pages": [
+    {
+      "by_kind": {
+        "owner": 1,
+        "run": 1
+      },
+      "last_read": "2026-11-22T09:30:00Z",
+      "page": "knowledge-base/projects/atlas/atlas.md",
+      "reads": 2,
+      "sessions": 2
+    }
+  ],
+  "schema_version": 1,
+  "since": "2026-11-01T00:00:00+00:00",
+  "skipped_rows": 0,
+  "summary": {
+    "important_unread": 1,
+    "misses": 2,
+    "reads": 4,
+    "sessions": 4
+  }
+}

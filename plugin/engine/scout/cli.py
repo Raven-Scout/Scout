@@ -1759,6 +1759,60 @@ def kb_files(
     _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_files(vault, who, glob or ()))
 
 
+@kb_app.command("usage")
+def kb_usage(
+    since: str = typer.Option("30d", "--since", help="How far back: <N>d (N >= 1) or an ISO date."),
+    page: str | None = typer.Option(None, "--page", help="Also list who read this page, and why."),
+    no_refresh: bool = typer.Option(False, "--no-refresh", help="Report from the ledger without refreshing it."),
+    backfill: bool = typer.Option(False, "--backfill", help="First load older sessions' transcripts into the ledger."),
+    reader: str | None = _R,
+    as_json: bool = _J,
+    repo: Path | None = _REPO,
+) -> None:
+    """Which sessions read which KB pages, and why; flags work on a project without reading its page."""
+    args = _kb_args("usage", dict(locals()))
+
+    def body(who: str, vault: Path) -> object:
+        from datetime import UTC, datetime
+
+        from scout import paths
+        from scout.kb.read import Output, UsageError
+        from scout.kb.usage import collect
+        from scout.kb.usage.cli_args import parse_since, vault_page
+        from scout.kb.usage.report import render_text, usage_report
+        from scout.sessions import index
+
+        if who not in ("owner", "autonomous"):
+            raise UsageError("kb usage is only for the owner's own sessions")
+        now = datetime.now(UTC)
+        start = parse_since(since, now)
+        rel = vault_page(vault, page) if page is not None else None
+        if not no_refresh:
+            if paths.data_dir().resolve() == vault.resolve():
+                try:
+                    index.run(use_gh=False, render=False)
+                except Exception as e:
+                    print(f"scout: kb usage: refresh failed: {e}", file=sys.stderr)
+            else:
+                print("scout: kb usage: refresh skipped: --repo is not the Scout data directory", file=sys.stderr)
+        note: list[str] = []
+        if backfill:
+            try:
+                result = collect.backfill(
+                    vault, index.default_options(vault).claude_home, since=start, home=Path.home()
+                )
+                note.append(
+                    f"Backfilled since {start.date()}: {result.files_read} transcripts, {result.rows} rows"
+                    + (f", {result.errors} errors" if result.errors else "")
+                )
+            except Exception as e:
+                print(f"scout: kb usage: backfill failed: {e}", file=sys.stderr)
+        doc = usage_report(vault, who, since=start, now=now, page=rel)
+        return Output(data=doc, lines=[*note, *render_text(doc)], labels=[])
+
+    _kb_run(args, reader, repo, as_json, body)
+
+
 @kb_app.command("search")
 def kb_search(
     pattern: str = typer.Argument(..., help="A regex (ripgrep syntax; Python's when rg is absent)."),
