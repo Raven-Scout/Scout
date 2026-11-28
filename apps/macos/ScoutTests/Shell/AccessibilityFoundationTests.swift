@@ -111,6 +111,23 @@ struct AccessibilityFoundationTests {
         #expect(SidebarItem.allCases.allSatisfy { NSImage(systemSymbolName: $0.systemImage, accessibilityDescription: nil) != nil })
     }
 
+    @Test("the Lab row replaces Research at ⌘8")
+    func labRowReplacesResearch() {
+        #expect(SidebarItem.lab.title == "Lab")
+        #expect(SidebarItem.lab.accessibilityIdentifier == "sidebar-lab")
+        #expect(SidebarItem.lab.goShortcutKey == "8")
+        #expect(SidebarItem.lab.badgeDescription(3) == "3 for you")
+        #expect(SidebarItem.lab.statusLabel == "lab")
+        // Exhaustive on purpose: this stops compiling if a Research page comes back.
+        for item in SidebarItem.allCases {
+            switch item {
+            case .controlCenter, .health, .sessions, .actionItems, .schedules, .proposals, .wishlist, .lab,
+                 .knowledgeBase:
+                break
+            }
+        }
+    }
+
     @Test("a sidebar row's spoken value combines badge, attention and the gate")
     func sidebarAccessibilityValue() {
         #expect(SidebarView.accessibilityValue(for: .sessions, badge: 0, attention: false, tabsGated: false) == "")

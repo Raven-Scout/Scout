@@ -32,14 +32,4 @@ struct PerFileTabConfig: Sendable, Equatable {
         directoryDefaultRelative: "docs/wishlist",
         pathOverrideKey: "wishlistPath"
     )
-
-    static let research = PerFileTabConfig(
-        title: "Research",
-        priorities: [.urgent, .high, .medium, .low],
-        defaultPriority: .medium,
-        optionalField: .area(label: "Area"),
-        addNoun: "research topic",
-        directoryDefaultRelative: "knowledge-base/research-queue",
-        pathOverrideKey: "researchQueuePath"
-    )
 }

@@ -443,12 +443,10 @@ struct ComponentSmokeTests {
         }
     }
 
-    @Test("the add-item sheet renders for both tabs")
+    @Test("the add-item sheet renders for the wishlist")
     func addItemSheetRenders() {
-        for config in [PerFileTabConfig.wishlist, .research] {
-            ViewHost.render(
-                AddItemSheet(config: config, onSubmit: { _, _, _, _ in }, onCancel: {}),
-                size: CGSize(width: 560, height: 620))
-        }
+        ViewHost.render(
+            AddItemSheet(config: .wishlist, onSubmit: { _, _, _, _ in }, onCancel: {}),
+            size: CGSize(width: 560, height: 620))
     }
 }

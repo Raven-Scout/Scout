@@ -14,7 +14,7 @@ nonisolated extension SidebarItem {
         case .schedules:     return "Schedules"
         case .proposals:     return "Proposals"
         case .wishlist:      return "Wishlist"
-        case .research:      return "Research"
+        case .lab:           return "Lab"
         case .knowledgeBase: return "Knowledge Base"
         }
     }
@@ -28,7 +28,7 @@ nonisolated extension SidebarItem {
         case .schedules:     return "calendar.badge.clock"
         case .proposals:     return "lightbulb"
         case .wishlist:      return "star"
-        case .research:      return "magnifyingglass"
+        case .lab:           return "flask"
         case .knowledgeBase: return "books.vertical"
         }
     }
@@ -50,7 +50,7 @@ nonisolated extension SidebarItem {
         case .schedules:     return "5"
         case .proposals:     return "6"
         case .wishlist:      return "7"
-        case .research:      return "8"
+        case .lab:           return "8"
         case .knowledgeBase: return "9"
         }
     }
@@ -65,7 +65,7 @@ nonisolated extension SidebarItem {
         case .schedules:     return "sidebar-schedules"
         case .proposals:     return "sidebar-proposals"
         case .wishlist:      return "sidebar-wishlist"
-        case .research:      return "sidebar-research"
+        case .lab:           return "sidebar-lab"
         case .knowledgeBase: return "sidebar-knowledge-base"
         }
     }
@@ -75,7 +75,8 @@ nonisolated extension SidebarItem {
         switch self {
         case .sessions:  return "\(count) need\(count == 1 ? "s" : "") you"
         case .proposals: return "\(count) awaiting a decision"
-        case .wishlist, .research: return "\(count) active"
+        case .wishlist:  return "\(count) active"
+        case .lab:       return "\(count) for you"
         default:         return "\(count)"
         }
     }

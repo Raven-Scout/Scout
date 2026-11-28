@@ -16,7 +16,7 @@ final class AppState: ObservableObject {
     /// cleared on the next successful fire (issue #45 — previously swallowed).
     @Published var fireNowError: String? = nil
 
-    /// A run another tab asked to open (the Wishlist/Research history pane).
+    /// A run another tab asked to open (the Wishlist history pane).
     /// ControlCenterView opens its detail and clears this. (#43)
     @Published var pendingRunToOpen: Run.ID? = nil
 
@@ -32,6 +32,10 @@ final class AppState: ObservableObject {
     /// `sessionIndexService.needsYouCount` alone, so the window does not
     /// re-render on every index refresh.
     @Published private(set) var sessionsNeedsYouCount: Int = 0
+    /// The Lab sidebar badge: proposals, close proposals and Scout replies
+    /// the owner hasn't seen (`LabListModel.badge`). Recomputed when the list
+    /// changes and when a thread is marked seen, never forwarded wholesale.
+    @Published private(set) var labBadge: Int = 0
 
     // Existing Control Center services
     /// The FSEvents source every document service watches through. Production
@@ -136,10 +140,22 @@ final class AppState: ObservableObject {
     let proposalsDocumentService: ProposalsDocumentService
     let proposalsWriterBox: ProposalsWriterBox
 
-    // Per-file Wishlist + Research tabs
+    // Per-file Wishlist tab
     let wishlistDocumentService: PerFileDocumentService
-    let researchDocumentService: PerFileDocumentService
     let perFileWriterBox: PerFileItemWriterBox
+
+    // The Lab: Scout's research threads, read and written through `scoutctl lab`.
+    let labService: LabService
+    let labWriter: LabWriter
+    /// The newest Scout reply the owner has seen, per thread. Views mark a
+    /// thread seen through `markLabSeen`, which keeps the badge in step.
+    let labSeen: LabSeenStore
+    /// The `scoutctl` the Lab may run: nil while the engine gates the tabs or
+    /// is broken. A lock, not a main-actor read, because `LabWriter` asks for
+    /// it from its own actor. Updated in `engineStateDidChange`.
+    private let labScoutctl: OSAllocatedUnfairLock<URL?>
+    /// Whether the last engine state seen could run the Lab.
+    private var lastLabEngineReady: Bool
 
     // Knowledge Base (browse + edit ~/Scout/knowledge-base/)
     let knowledgeBaseService: KnowledgeBaseService
@@ -334,7 +350,7 @@ final class AppState: ObservableObject {
         )
         let proposalsWriterBox = ProposalsWriterBox(writer: proposalsWriter)
 
-        // Per-file Wishlist + Research: resolve directory (override key or default
+        // Per-file Wishlist: resolve directory (override key or default
         // relative path under scoutDir), matching the dreamingProposalsPath pattern.
         func perFileDir(_ config: PerFileTabConfig) -> URL {
             let override = defaults
@@ -346,7 +362,6 @@ final class AppState: ObservableObject {
             return scoutDir.appendingPathComponent(config.directoryDefaultRelative)
         }
         let wishlistDoc = PerFileDocumentService(directoryURL: perFileDir(.wishlist), fileEvents: events)
-        let researchDoc = PerFileDocumentService(directoryURL: perFileDir(.research), fileEvents: events)
         let perFileWriter = PerFileItemWriter(scoutDirectory: scoutDir, gitService: git)
         let perFileWriterBox = PerFileItemWriterBox(writer: perFileWriter)
 
@@ -359,6 +374,27 @@ final class AppState: ObservableObject {
             runner: runner,
             argumentsPrefix: scoutctlArgsPrefix,
             vault: kbService.scoutDirectory
+        )
+
+        // The Lab: the same scoutctl and runner as every other service, but
+        // none while the engine gates the tabs or is broken, so the page says
+        // the engine isn't ready instead of an error.
+        let labReady = Self.labEngineReady(configuration.initialEngineState)
+        let labScoutctl = OSAllocatedUnfairLock<URL?>(initialState: labReady ? scoutctlExe : nil)
+        let labService = LabService(
+            scoutctl: { labScoutctl.withLock { $0 } },
+            argumentsPrefix: scoutctlArgsPrefix,
+            runner: runner,
+            vault: scoutDir,
+            fileEvents: events
+        )
+        let labWriter = LabWriter(
+            scoutctl: { labScoutctl.withLock { $0 } },
+            argumentsPrefix: scoutctlArgsPrefix,
+            vault: scoutDir,
+            runner: runner,
+            git: git,
+            authorName: { CommentAuthor.configuredName(defaults) }
         )
 
         self.fileEvents = events
@@ -383,8 +419,12 @@ final class AppState: ObservableObject {
         self.proposalsDocumentService = proposalsDoc
         self.proposalsWriterBox = proposalsWriterBox
         self.wishlistDocumentService = wishlistDoc
-        self.researchDocumentService = researchDoc
         self.perFileWriterBox = perFileWriterBox
+        self.labService = labService
+        self.labWriter = labWriter
+        self.labSeen = LabSeenStore(defaults: defaults)
+        self.labScoutctl = labScoutctl
+        self.lastLabEngineReady = labReady
         self.knowledgeBaseService = kbService
         self.knowledgeBaseWriterBox = kbWriterBox
         self.knowledgeBasePrivacy = kbPrivacy
@@ -416,14 +456,10 @@ final class AppState: ObservableObject {
         self.fileDownloader = configuration.fileDownloader
 
         // Forward child-service changes so AppState.objectWillChange fires when
-        // wishlist/research item counts update (drives sidebar badge reactivity).
+        // wishlist item counts update (drives sidebar badge reactivity).
         // DispatchQueue.main avoids badge lag that can occur with RunLoop.main
         // during modal run-loop tracking.
         wishlistDoc.objectWillChange
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &cancellables)
-        researchDoc.objectWillChange
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
@@ -501,6 +537,12 @@ final class AppState: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] count in self?.sessionsNeedsYouCount = count }
             .store(in: &cancellables)
+        // The Lab badge, from the list the service just published (the value
+        // itself: `$list` fires before the property is set).
+        labService.$list
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] list in self?.updateLabBadge(list) }
+            .store(in: &cancellables)
         // Keep the menu-bar urgent badge live off the document the app has
         // already parsed (and re-parses on every write / watched change),
         // instead of relying solely on the panel's onAppear disk re-read —
@@ -540,6 +582,9 @@ final class AppState: ObservableObject {
         // Loads the last index from disk, then keeps it current: the sidebar
         // badge needs it before the Sessions page is ever opened.
         sessionIndex.start()
+        // The Lab badge needs the list before the Lab page is ever opened, and
+        // a research run's writes land while it is closed.
+        labService.start()
         displayProfile.startWatching()
         // A Done range the Topics board kept in UserDefaults moves into
         // scout-display.json once (UI audit #46).
@@ -582,9 +627,8 @@ final class AppState: ObservableObject {
                 // Load proposals at launch so the sidebar badge is populated
                 // before the user opens the Proposals section.
                 proposalsDoc.load()
-                // Load wishlist + research so their badges are ready on launch.
+                // Load the wishlist so its badge is ready on launch.
                 wishlistDoc.load()
-                researchDoc.load()
             }
             await self?.recomputeStatus()
             await self?.refreshUrgentActionCount()
@@ -682,6 +726,45 @@ final class AppState: ObservableObject {
         let becameUsable = lastGatesTabs && !gates
         lastGatesTabs = gates
         if becameUsable { Task { [weak self] in await self?.recheckActionItemsEnvironment() } }
+        syncLabEngine()
+    }
+
+    // MARK: - Lab
+
+    /// Whether the Lab may run `scoutctl` in `state`: not while the engine
+    /// gates the tabs, and not while it is broken (an engine someone else
+    /// manages can be broken without gating).
+    nonisolated static func labEngineReady(_ state: EngineState) -> Bool {
+        if case .broken = state { return false }
+        return !state.gatesTabs
+    }
+
+    /// Follows the engine: the Lab's scoutctl comes and goes with it, and a
+    /// Lab that already read "unavailable" (or failed) reads again once the
+    /// engine is ready, rather than waiting for a lab file to change. A Lab
+    /// not read yet (`.loading`) needs nothing: its first read asks for the
+    /// scoutctl only when it runs, so it sees the engine as it is then.
+    private func syncLabEngine() {
+        let ready = Self.labEngineReady(engineHealth.state)
+        let executable = scoutctlExecutable
+        labScoutctl.withLock { $0 = ready ? executable : nil }
+        let cameBack = ready && !lastLabEngineReady
+        lastLabEngineReady = ready
+        if cameBack && labService.availability != .loading {
+            Task { [weak self] in await self?.labService.refresh() }
+        }
+    }
+
+    /// Records that the owner has seen `slug`'s Scout replies up to `newest`,
+    /// and updates the badge. The only way a view marks a thread seen.
+    func markLabSeen(_ slug: String, newest: String?) {
+        labSeen.markSeen(slug, newest: newest)
+        updateLabBadge(labService.list)
+    }
+
+    private func updateLabBadge(_ list: LabListDocument?) {
+        let count = LabListModel.badge(list, seen: labSeen)
+        if count != labBadge { labBadge = count }
     }
 
     private func refreshEngineSwitchState() {

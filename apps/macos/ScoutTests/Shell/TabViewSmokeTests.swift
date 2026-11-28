@@ -78,7 +78,7 @@ struct TabViewSmokeTests {
                 .environmentObject(vault.state.vaultUndo))
     }
 
-    // MARK: - Wishlist / Research
+    // MARK: - Wishlist
 
     @Test("the wishlist tab renders")
     func wishlistRenders() throws {
@@ -92,15 +92,16 @@ struct TabViewSmokeTests {
                 .environmentObject(vault.state.vaultUndo))
     }
 
-    @Test("the research tab renders")
-    func researchRenders() throws {
-        let vault = try SmokeVault(); defer { vault.tearDown() }
-        vault.state.researchDocumentService.load()
+    // MARK: - Lab
 
+    /// Before its first read: the loading state, as the tab opens at launch.
+    @Test("the lab tab renders")
+    func labRenders() throws {
+        let vault = try SmokeVault(); defer { vault.tearDown() }
         ViewHost.render(
-            PerFileListView(config: .research)
-                .environmentObject(vault.state.researchDocumentService)
-                .environmentObject(vault.state.perFileWriterBox)
+            LabListView()
+                .environmentObject(vault.state.labService)
+                .environmentObject(vault.state)
                 .environmentObject(vault.state.vaultUndo))
     }
 

@@ -48,10 +48,10 @@ struct PageLayoutTests {
             view = AnyView(PerFileListView(config: .wishlist)
                 .environmentObject(state.wishlistDocumentService)
                 .environmentObject(state.perFileWriterBox))
-        case .research:
-            view = AnyView(PerFileListView(config: .research)
-                .environmentObject(state.researchDocumentService)
-                .environmentObject(state.perFileWriterBox))
+        case .lab:
+            view = AnyView(LabListView()
+                .environmentObject(state.labService)
+                .environment(\.openKBNote, StableAction { [state] in state.requestOpenKBNote($0) }))
         case .knowledgeBase:
             view = AnyView(KnowledgeBaseView()
                 .environmentObject(state.knowledgeBaseService)
@@ -78,7 +78,7 @@ struct PageLayoutTests {
         #expect(!state.knowledgeBaseService.tree.isEmpty)
         #expect((state.sessionIndexService.index?.sessions.count ?? 0) >= 100)
         #expect(state.wishlistDocumentService.activeCount > 0)
-        #expect(!state.researchDocumentService.items.isEmpty)
+        #expect(state.labService.list?.threads.isEmpty == false)
         #expect(state.proposalsDocumentService.pendingCount > 0)
         #expect(!state.scheduleEditService.slots.isEmpty)
         #expect(!state.sessionLogService.runs.isEmpty)

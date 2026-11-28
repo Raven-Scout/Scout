@@ -42,7 +42,6 @@ struct SettingsView: View {
     @AppStorage("customLaunchCommand") private var customLaunchCommand: String = ""
     @AppStorage("dreamingProposalsPath") private var dreamingProposalsPath: String = ""
     @AppStorage("wishlistPath")          private var wishlistPath: String = ""
-    @AppStorage("researchQueuePath")     private var researchQueuePath: String = ""
     @State private var detectedClaudePath: String?
     /// Settings ▸ Engine's Set up / Repair sheet. It shows `AppState`'s one
     /// onboarding flow, so it closes by itself when that flow finishes.
@@ -289,8 +288,6 @@ struct SettingsView: View {
                             defaultRelative: "dreaming-proposals", reads: "Proposals")
                 folderField("Wishlist folder", path: $wishlistPath,
                             defaultRelative: PerFileTabConfig.wishlist.directoryDefaultRelative, reads: "Wishlist")
-                folderField("Research queue folder", path: $researchQueuePath,
-                            defaultRelative: PerFileTabConfig.research.directoryDefaultRelative, reads: "Research")
             }
         }
     }

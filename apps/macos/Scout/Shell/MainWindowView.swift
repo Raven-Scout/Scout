@@ -29,7 +29,7 @@ struct MainWindowView: View {
                         sessionsBadge: appState.sessionsNeedsYouCount,
                         proposalsBadge: proposalsService.pendingCount,
                         wishlistBadge: appState.wishlistDocumentService.activeCount,
-                        researchBadge: appState.researchDocumentService.activeCount,
+                        labBadge: appState.labBadge,
                         settingsBadge: updates.availableCount,
                         settingsAttention: appState.engineHealth.needsAttention,
                         healthAttention: appState.runLedgerService.needsAttention,
@@ -146,10 +146,10 @@ struct MainWindowView: View {
             PerFileListView(config: .wishlist)
                 .environmentObject(appState.wishlistDocumentService)
                 .environmentObject(appState.perFileWriterBox)
-        case .research:
-            PerFileListView(config: .research)
-                .environmentObject(appState.researchDocumentService)
-                .environmentObject(appState.perFileWriterBox)
+        case .lab:
+            LabListView()
+                .environmentObject(appState.labService)
+                .environment(\.openKBNote, StableAction { [appState] in appState.requestOpenKBNote($0) })
         case .knowledgeBase:
             KnowledgeBaseView(pendingNote: $appState.pendingKBNote, privacy: appState.knowledgeBasePrivacy)
                 .environmentObject(appState.knowledgeBaseService)
@@ -163,7 +163,7 @@ struct MainWindowView: View {
 /// `nonisolated`: a plain value the pure dimming rule (`SidebarView.isDimmed`)
 /// compares off the main actor.
 nonisolated enum SidebarItem: Hashable, CaseIterable {
-    case controlCenter, health, sessions, actionItems, schedules, proposals, wishlist, research, knowledgeBase
+    case controlCenter, health, sessions, actionItems, schedules, proposals, wishlist, lab, knowledgeBase
 
     /// Short label shown in the bottom status bar's "view" cell.
     var statusLabel: String {
@@ -175,7 +175,7 @@ nonisolated enum SidebarItem: Hashable, CaseIterable {
         case .schedules:     return "schedules"
         case .proposals:     return "proposals"
         case .wishlist:      return "wishlist"
-        case .research:      return "research"
+        case .lab:           return "lab"
         case .knowledgeBase: return "knowledge"
         }
     }
