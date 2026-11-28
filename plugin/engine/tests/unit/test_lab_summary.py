@@ -9,6 +9,7 @@ import pytest
 
 from scout.errors import LabError
 from scout.lab import paths, summary
+from scout.lab.model import CLOSE_PREFIX, Comment, Thread
 from scout.scripts import session_context_kb as kbs
 
 FIXTURES = Path(__file__).parent.parent / "fixtures" / "lab"
@@ -91,6 +92,62 @@ def test_list_row_says_when_scout_proposes_closing(tmp_path: Path, monkeypatch: 
 
     monkeypatch.setattr(summary, "_experiment_ids", boom)
     assert _thread(summary.lab_list(vault, SEEN, full=False, now=BEFORE))["proposes_close"] is False
+
+
+def _with_comments(*comments: Comment) -> Thread:
+    return Thread(
+        slug="t",
+        frontmatter={"status": "active"},
+        title="T",
+        question="?",
+        understanding="",
+        open=[],
+        answered=[],
+        experiments=[],
+        evidence=[],
+        comments=list(comments),
+    )
+
+
+def _c(author: str, text: str, *replies: Comment) -> Comment:
+    return Comment(author=author, text=text, stamp="2026-11-21 01:11", line=1, replies=list(replies))
+
+
+PROPOSAL = f"{CLOSE_PREFIX}: nothing left to ask"
+
+
+def test_close_proposal_alone_proposes_close() -> None:
+    assert summary._proposes_close(_with_comments(_c("alex", "early note"), _c("scout", PROPOSAL))) is True
+
+
+def test_owner_comment_after_close_proposal_clears_it() -> None:
+    assert summary._proposes_close(_with_comments(_c("scout", PROPOSAL), _c("alex", "keep going"))) is False
+
+
+def test_owner_reply_under_close_proposal_clears_it() -> None:
+    proposal = _c("scout", PROPOSAL, _c("alex", "not yet, try E3"))
+    assert summary._proposes_close(_with_comments(proposal)) is False
+
+
+def test_scout_reply_under_close_proposal_does_not_clear_it() -> None:
+    proposal = _c("scout", PROPOSAL, _c("scout", "noted"))
+    assert summary._proposes_close(_with_comments(proposal)) is True
+
+
+def test_new_close_proposal_after_owner_comment_proposes_again() -> None:
+    thread = _with_comments(_c("scout", PROPOSAL), _c("alex", "keep going"), _c("scout", PROPOSAL))
+    assert summary._proposes_close(thread) is True
+
+
+def test_owner_comment_clears_close_proposal_in_list(tmp_path: Path) -> None:
+    from scout.lab import ops
+
+    vault = _vault(tmp_path)
+    ops.propose_close(vault, "summary-drift", "nothing left to ask")
+    ops.comment(vault, "summary-drift", "thread", "alex", "keep going")
+    doc = summary.lab_list(vault, SEEN, full=False, now=BEFORE)
+    assert _thread(doc)["proposes_close"] is False
+    assert doc["needs_you"]["close_proposals"] == 0
 
 
 def test_due_depends_on_not_before_only(tmp_path: Path) -> None:

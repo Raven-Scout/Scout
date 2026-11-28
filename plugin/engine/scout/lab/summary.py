@@ -112,8 +112,18 @@ def _scout_replies(thread: Thread, hidden: set[str]) -> list[dict[str, str]]:
 
 
 def _proposes_close(thread: Thread) -> bool:
-    last = next((c for c in reversed(thread.comments) if c.is_scout), None)
-    return last is not None and last.text.startswith(_CLOSE_PREFIX)
+    """Whether Scout's close proposal still waits on the owner: the last top-level Scout thread comment starts
+    with the close prefix, no owner thread comment comes after it, and nobody but Scout replied to it. The owner
+    clears it by closing the thread or by commenting to keep it going."""
+    index = next((i for i in range(len(thread.comments) - 1, -1, -1) if thread.comments[i].is_scout), None)
+    if index is None:
+        return False
+    last = thread.comments[index]
+    if not last.text.startswith(_CLOSE_PREFIX):
+        return False
+    if any(not c.is_scout for c in thread.comments[index + 1 :]):
+        return False
+    return all(r.is_scout for r in last.replies)
 
 
 def _hidden_experiments(vault: Path, thread: Thread, labels: Mapping[str, str] | None, full: bool) -> set[str]:

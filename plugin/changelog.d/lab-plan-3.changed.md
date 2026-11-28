@@ -1,1 +1,1 @@
-- `scoutctl lab list --json` says, for each thread, whether Scout proposes closing it.
+- `scoutctl lab list --json` says, for each thread, whether Scout proposes closing it. The proposal clears once the owner comments to keep the thread going, on the thread or as a reply to the proposal.
