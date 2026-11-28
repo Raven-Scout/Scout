@@ -169,7 +169,7 @@ def _kill(proc: subprocess.Popen[bytes]) -> None:
     """The CLI's whole process group: it may have exited and left children writing to the throwaway home."""
     try:
         os.killpg(proc.pid, signal.SIGKILL)
-    except (OSError, ProcessLookupError):
+    except (OSError, ProcessLookupError):  # pragma: no cover - the group already gone, or no permission
         if proc.poll() is None:
             proc.kill()
     proc.wait()

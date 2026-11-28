@@ -268,3 +268,14 @@ def test_a_gemini_run_cant_touch_a_env_gemini_loads(tool: str, tool_input: dict[
 )
 def test_a_gemini_run_may_still_touch_other_files(tool: str, tool_input: dict[str, Any], tmp_path: Path) -> None:
     assert _env_deny(tool, tool_input, tmp_path) is None
+
+
+def test_a_translation_with_no_call_raises() -> None:
+    with pytest.raises(ValueError):
+        gate_io.gate_payload("shell", "Bash", [], Path(CWD))
+
+
+@pytest.mark.parametrize("include", [None, [], [""], "", [1]])
+def test_gemini_read_many_files_without_include_paths_raises(include: object) -> None:
+    with pytest.raises(ValueError):
+        gemini_gate.to_gate_payload(_gemini("read_many_files", {"include": include}))

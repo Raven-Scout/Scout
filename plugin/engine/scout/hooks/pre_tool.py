@@ -93,7 +93,7 @@ def _kb_note_read(call: Mapping[str, Any]) -> bool:
     target = raw if os.path.isabs(raw) else os.path.join(str(call["cwd"]), raw)
     try:
         rel = os.path.relpath(os.path.realpath(target), os.path.realpath(vault))
-    except ValueError:
+    except ValueError:  # pragma: no cover - only Windows has paths on two drives
         return False
     return not rel.startswith("..") and is_kb_note_path(rel)
 
@@ -158,14 +158,14 @@ def main(argv: list[str]) -> int:
         return 2
     translator = import_module(RUNTIMES[rt])
 
-    def on_watchdog(_signum: int, _frame: object) -> None:
+    def on_watchdog(_signum: int, _frame: object) -> None:  # pragma: no cover - exits its process (a subprocess test)
         why = f"{MARK} Scout's gate took too long to check this call, so it is blocked."
         _emit(translator.reply(why, scheduled=True))
         os._exit(0)
 
     armed = hasattr(signal, "SIGALRM")
     previous = signal.signal(signal.SIGALRM, on_watchdog) if armed else None
-    if armed:
+    if armed:  # pragma: no branch - every platform Scout runs on has SIGALRM
         signal.alarm(PRE_TOOL_WATCHDOG_S)
     try:
         scheduled = True
@@ -186,6 +186,6 @@ def main(argv: list[str]) -> int:
             pass
         return out.exit_code
     finally:
-        if armed:
+        if armed:  # pragma: no branch
             signal.alarm(0)
             signal.signal(signal.SIGALRM, previous)

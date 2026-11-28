@@ -239,3 +239,27 @@ def test_the_launcher_runs_pre_tool_through_the_thin_entry(rt, vault):
     imported = re.findall(r"^import '([\w.]+)'", res.stderr.decode(), flags=re.MULTILINE)
     assert "scout.hooks.pre_tool" in imported
     assert not [m for m in imported if m == "scout.cli" or m.split(".")[0] in ("typer", "click")]
+
+
+def test_a_web_call_isnt_the_vault_gates_business(vault):
+    assert _decide("codex", _codex(vault, "web_search", {"query": "q"}), vault, run=True) is None
+
+
+def test_a_read_naming_no_path_isnt_a_kb_note_read(vault):
+    call = {"tool_name": "Read", "tool_input": {}, "cwd": str(vault), "session_id": ""}
+    assert pre_tool._kb_note_read(call) is False
+
+
+def test_a_lost_audit_row_doesnt_change_the_decision(vault, monkeypatch, capfd):
+    from scout.hooks import kb_read_gate
+
+    def boom():
+        raise OSError("disk full")
+
+    monkeypatch.setattr(kb_read_gate, "flush_audit", boom)
+    for key, value in RUN.items():
+        monkeypatch.setenv(key, value)
+    code, out, _ = _main(
+        ["--agent-runtime", "codex"], _codex(vault, "Bash", {"command": f"cat {NOTE}"}), monkeypatch, capfd
+    )
+    assert code == 0 and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"

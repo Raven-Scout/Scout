@@ -107,3 +107,26 @@ def test_gemini_counts_tokens_and_answers_other_routes(gemini: FakeGemini) -> No
     assert json.loads(_post(gemini.base_url, "/v1beta/models/m:countTokens", {})) == {"totalTokens": 1}
     assert json.loads(_post(gemini.base_url, "/v1beta/other", {})) == {}
     assert gemini.issued == 0
+
+
+def test_the_fakes_answer_get_bad_bodies_and_stray_items(responses: FakeResponses) -> None:
+    with urllib.request.urlopen(responses.base_url + "/v1/models", timeout=10) as resp:  # noqa: S310
+        assert json.loads(resp.read())["data"] == []
+    req = urllib.request.Request(responses.base_url + "/v1/responses", data=b"{not json", method="POST")
+    with urllib.request.urlopen(req, timeout=10) as resp:  # noqa: S310
+        assert resp.status == 200
+    assert json.loads(_post(responses.base_url, "/v1/other", {})) == {}
+    stray = [{"type": "message"}, "text"]
+    _post(responses.base_url, "/v1/responses", {"tools": ["x"], "input": stray})
+    assert responses.paths == ["/v1/responses", "/v1/other", "/v1/responses"]
+    assert responses.tool_results == []
+
+
+def test_gemini_skips_tools_and_parts_it_cant_read(gemini: FakeGemini) -> None:
+    body = {"tools": ["x", *_decl("other")], "contents": [{"parts": [{"text": "hi"}, "x"]}, "y"]}
+    _post(gemini.base_url, "/v1beta/models/m:generateContent", body)
+    assert (gemini.issued, gemini.tool_results) == (0, [])
+
+
+def test_a_fake_that_never_started_stops_quietly() -> None:
+    FakeGemini([]).stop()

@@ -12,7 +12,7 @@ import pytest
 from scout.agent_runtimes import hook_probe
 from scout.agent_runtimes.base import GeneratedFile
 from scout.agent_runtimes.fake_models import FakeGemini, FakeResponses, ScriptedTurn
-from scout.agent_runtimes.gate_probe import CANARY, PROBE_COMMAND
+from scout.agent_runtimes.gate_probe import CANARY, PROBE_COMMAND, RuntimeProbe
 
 
 def test_codex_probe_argv_is_the_runs_own_with_the_fake_provider_before_the_prompt(tmp_path: Path) -> None:
@@ -111,3 +111,85 @@ def test_live_probe_passes_with_the_gate_and_fails_without_it(runtime: str, monk
     monkeypatch.setattr(spec.translator, "gate_config", no_hooks)
     res = hook_probe.probe(runtime, Path(binary))
     assert not res.ok and "not loaded" in res.reason, res.reason
+
+
+# -- the whole probe, against a stand-in CLI (no codex or gemini needed) ----------------------------------------
+
+STANDIN = Path(__file__).resolve().parents[1] / "fixtures" / "hook_probe" / "standin_cli.py"
+
+
+def _standin(tmp_path: Path, runtime: str, mode: str) -> Path:
+    import sys
+
+    text = STANDIN.read_text(encoding="utf-8").replace(
+        'STANDIN = {"runtime": "codex", "mode": "obey"}', f"STANDIN = {{'runtime': {runtime!r}, 'mode': {mode!r}}}"
+    )
+    path = tmp_path / runtime
+    path.write_text(f"#!{sys.executable}\n{text}", encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("runtime", ["codex", "gemini"])
+def test_probe_passes_when_the_cli_runs_the_generated_hook(runtime: str, tmp_path: Path) -> None:
+    res = hook_probe.probe(runtime, _standin(tmp_path, runtime, "obey"), timeout_s=60)
+    assert res.ok, res.reason
+    assert res.version == "9.9.9" and runtime in res.to_json()["runtime"]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("runtime", ["codex", "gemini"])
+def test_probe_fails_when_the_cli_skips_the_hook(runtime: str, tmp_path: Path) -> None:
+    res = hook_probe.probe(runtime, _standin(tmp_path, runtime, "skip"), timeout_s=60)
+    assert not res.ok and "not loaded" in res.reason
+
+
+def test_probe_fails_when_the_cli_never_asks_the_fake(tmp_path: Path) -> None:
+    res = hook_probe.probe("codex", _standin(tmp_path, "codex", "silent"), first_request_s=1)
+    assert not res.ok and "sent no request" in res.reason
+
+
+def test_probe_fails_when_the_session_hangs(tmp_path: Path) -> None:
+    res = hook_probe.probe("gemini", _standin(tmp_path, "gemini", "hang"), timeout_s=3)
+    assert not res.ok and "timed out" in res.reason
+
+
+def test_probe_fails_without_an_executable_launcher(tmp_path: Path) -> None:
+    res = hook_probe.probe("codex", _standin(tmp_path, "codex", "obey"), scoutctl=tmp_path / "missing")
+    assert not res.ok and "launcher" in res.reason
+
+
+@pytest.mark.parametrize(("ok", "code", "word"), [(True, 0, "pass:"), (False, 3, "FAIL:")])
+def test_main_prints_the_verdict_and_exits_3_on_a_fail(
+    ok: bool, code: int, word: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen: list[tuple[object, ...]] = []
+
+    def fake_probe(runtime: str, binary: Path | None, *, scoutctl: Path | None) -> RuntimeProbe:
+        seen.append((runtime, binary, scoutctl))
+        return RuntimeProbe(ok, "why", runtime, "1.2.3")
+
+    monkeypatch.setattr(hook_probe, "probe", fake_probe)
+    assert hook_probe.main(["gemini", "--binary", "/b/gemini", "--scoutctl", "/s"]) == code
+    assert capsys.readouterr().out == f"{word} why\n"
+    assert seen == [("gemini", Path("/b/gemini"), Path("/s"))]
+    assert hook_probe.main(["codex", "--json"]) == code
+    assert json.loads(capsys.readouterr().out)["runtime"] == "codex"
+
+
+def test_probe_fails_when_the_cli_cant_start(tmp_path: Path) -> None:
+    broken = tmp_path / "codex"
+    broken.write_text("#!/nonexistent/interpreter\n", encoding="utf-8")
+    broken.chmod(0o755)
+    res = hook_probe.probe("codex", broken)
+    assert not res.ok and "could not start Codex CLI" in res.reason
+
+
+def test_probe_fails_when_its_endpoint_cant_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(self: object) -> str:
+        raise OSError("no port")
+
+    monkeypatch.setattr(FakeResponses, "start", refuse)
+    res = hook_probe.probe("codex", _standin(tmp_path, "codex", "obey"))
+    assert not res.ok and "local endpoint" in res.reason
