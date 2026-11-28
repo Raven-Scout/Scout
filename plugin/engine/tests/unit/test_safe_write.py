@@ -552,6 +552,9 @@ REVIEWED: dict[str, str] = {
     "scout/delegate_inbox_sync.py::_op_result::write_text": _TMP,  # a fresh TemporaryDirectory, 0700
     "scout/delegate_inbox_sync.py::_op_result::shutil.copyfile": _TMP,
     "scout/agent_runtimes/gate_probe.py::probe::open": _TMP,
+    "scout/agent_runtimes/hook_probe.py::fixture_vault::write_text": _TMP,  # only probe()'s TemporaryDirectory
+    "scout/agent_runtimes/hook_probe.py::write_home::write_text": _TMP,  # only probe()'s TemporaryDirectory
+    "scout/agent_runtimes/hook_probe.py::probe::open": _TMP,
     "scout/changes/actions.py::_merge_in::open": _TMP,
     "scout/kb/paths.py::_packaged_schema_path::write_bytes": _TMP,
     "scout/repo_sync.py::_merge3::write_bytes": _TMP,
