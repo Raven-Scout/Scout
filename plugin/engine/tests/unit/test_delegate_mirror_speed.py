@@ -230,14 +230,14 @@ def _new_way(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _spy_pool(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """How many files each :func:`_scan_texts` call handed to other processes."""
+    """How many text files each :func:`_scan_texts` call handed to other processes."""
     calls: list[int] = []
     real = dm._scan_texts
 
-    def spy(scan: dm.Scanner, files: list[tuple[str, str]], **kw: Any) -> Any:
-        got = real(scan, files, **kw)
+    def spy(scan: dm.Scanner, files: Any, count: int, **kw: Any) -> Any:
+        got = real(scan, files, count, **kw)
         if got is not None:
-            calls.append(len(files))
+            calls.append(len(got))
         return got
 
     monkeypatch.setattr(dm, "_scan_texts", spy)
@@ -302,13 +302,88 @@ def test_a_pool_that_cannot_start_scans_here_with_the_same_result(
     assert _plan(v, "grok-personal") == before
 
 
-@pytest.mark.parametrize(("raw", "want"), [("0", 1), ("1", 1), ("3", 3), (" 2 ", 2), ("lots", None), ("", None)])
+@pytest.mark.parametrize(
+    ("raw", "want"),
+    [
+        ("0", 1),
+        ("1", 1),
+        ("3", 3),
+        (" 2 ", 2),
+        ("+3", 3),
+        ("-1", 1),  # 0 or less: scan in this process only
+        ("-0", 1),
+        ("99999", dm.MAX_SCAN_WORKERS),
+        ("٣", 3),  # ARABIC-INDIC DIGIT THREE: a decimal digit int() reads
+        ("²", None),  # SUPERSCRIPT TWO passes isdigit() but int() refuses it
+        ("1_0", None),
+        ("--2", None),
+        ("lots", None),
+        ("", None),
+    ],
+)
 def test_scan_workers_reads_the_setting_or_counts_cores(
     monkeypatch: pytest.MonkeyPatch, raw: str, want: int | None
 ) -> None:
     monkeypatch.setenv(dm.SCAN_WORKERS_ENV, raw)
     monkeypatch.setattr(dm.os, "cpu_count", lambda: 64)
     assert dm.scan_workers() == (dm.MAX_SCAN_WORKERS if want is None else want)
+    monkeypatch.setattr(dm.os, "cpu_count", lambda: None)
+    assert dm.scan_workers() == (1 if want is None else want)
+
+
+def test_a_build_too_small_for_other_processes_reads_each_blob_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Below PARALLEL_MIN_FILES nothing is read ahead: the same reads as a build in one process, the same plan."""
+    v = _vault(tmp_path, monkeypatch, people=5, topics=5, daily=2, normal=20)
+    reads: list[str] = []
+    real = dm.BlobReader.read
+
+    def counting(self: dm.BlobReader, sha: str) -> bytes:
+        reads.append(sha)
+        return real(self, sha)
+
+    monkeypatch.setattr(dm.BlobReader, "read", counting)
+    monkeypatch.setenv(dm.SCAN_WORKERS_ENV, "1")
+    serial, serial_reads = _plan(v, "grok-personal"), list(reads)
+    reads.clear()
+    monkeypatch.setenv(dm.SCAN_WORKERS_ENV, "4")
+    pool = _spy_pool(monkeypatch)
+    clear_cache()
+    assert _plan(v, "grok-personal") == serial
+    assert reads == serial_reads and pool == []
+
+
+def test_scan_texts_draws_its_files_a_few_batches_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The texts aren't all read before the first is scanned, and every one is scanned, in any order of return."""
+    monkeypatch.setattr(dm, "PARALLEL_MIN_FILES", 1)
+    monkeypatch.setenv(dm.SCAN_WORKERS_ENV, "2")
+    terms = outbound.terms_of([outbound.note_from_text("people/zorblax-quint.md", "---\nvisibility: private\n---\n")])
+    scan = dm.Scanner(terms, ["people/zorblax-quint.md"])
+    drawn: list[int] = []
+    count = 64
+
+    def files() -> Any:
+        for n in range(count):
+            drawn.append(n)
+            yield f"notes/n{n}.txt", ("Lunch with Zorblax Quint.\n" if n % 5 == 0 else "Nothing here.\n")
+
+    import concurrent.futures
+
+    first_result: list[int] = []
+    real = concurrent.futures.Future.result
+
+    def result(self: concurrent.futures.Future[Any], timeout: float | None = None) -> Any:
+        if not first_result:
+            first_result.append(len(drawn))
+        return real(self, timeout)
+
+    monkeypatch.setattr(concurrent.futures.Future, "result", result)
+    got = dm._scan_texts(scan, files(), count, lines_only=True)
+    assert got == {f"notes/n{n}.txt": n % 5 == 0 for n in range(count)}
+    assert drawn == list(range(count))
+    # 2 workers: 8 batches of 8, and at most 4 out before the first is collected.
+    assert first_result == [32]
 
 
 # ----- the memo key -----------------------------------------------------------------------------------------
@@ -427,3 +502,127 @@ def test_check_tree_across_processes_still_refuses_a_line_that_names_a_hidden_no
         dm.check_tree(v, forged, "grok-personal", head)
     assert e.value.code == "delegate_mirror_unsafe"
     assert len(pool) >= 3, "the build and both checks scanned in other processes"
+
+
+# ----- the memo key across processes ------------------------------------------------------------------------
+#
+# A scheduled sync is a new process each tick, each with its own PYTHONHASHSEED. The memo and check_tree's trusted
+# skip only help if the fingerprint comes out the same in all of them: a set's order reaching a pattern's source
+# (outbound._alternation) once made every tick rescan every file.
+
+_FINGERPRINT = """
+import json, sys
+from pathlib import Path
+from scout import delegate_mirror as dm
+v = Path(sys.argv[1])
+blobs = dm.BlobReader(v)
+try:
+    seen = dm.visibility(v, dm._head(v), sys.argv[2], blobs)
+    scan = dm.hidden_terms(v, seen.entries, sorted(seen.hidden), blobs)
+    print(json.dumps([scan.digest(), dm.scan_fingerprint(v, seen.policy, scan)]))
+finally:
+    blobs.close()
+"""
+
+_SYNC = """
+import json, sys
+from pathlib import Path
+from scout import delegate_mirror as dm
+scanned, lines = [], []
+mirror_file, scanner_lines = dm._mirror_file, dm.Scanner.lines
+def counting_mirror(e, *a, **k):
+    scanned.append(e.path)
+    return mirror_file(e, *a, **k)
+def counting_lines(self, text, rel=""):
+    if rel:  # a vault file's scan; the config the build writes is scanned with no path, every time
+        lines.append(rel)
+    return scanner_lines(self, text, rel)
+dm._mirror_file = counting_mirror
+dm.Scanner.lines = counting_lines
+result = dm.sync(Path(sys.argv[1]), sys.argv[2])
+print(json.dumps({"unchanged": result.unchanged, "scanned": scanned, "lines": sorted(set(lines))}))
+"""
+
+
+def _in_process(script: str, seed: int, *args: str) -> Any:
+    """``script``'s last line of output, as JSON, run in a new Python under ``PYTHONHASHSEED=seed``."""
+    import json
+    import os
+    import sys
+
+    env = {**os.environ, "PYTHONHASHSEED": str(seed)}
+    out = subprocess.run(
+        [sys.executable, "-c", script, *args], env=env, capture_output=True, text=True, check=False, timeout=600
+    )
+    assert out.returncode == 0, out.stderr[-4000:]
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+@pytest.mark.parametrize("delegate", DELEGATES)
+def test_the_fingerprint_is_the_same_under_any_hash_seed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, delegate: str
+) -> None:
+    v = _vault(tmp_path, monkeypatch, people=30, topics=20, daily=5, normal=20)
+    one = _in_process(_FINGERPRINT, 1, str(v), delegate)
+    two = _in_process(_FINGERPRINT, 2, str(v), delegate)
+    assert one == two
+    assert one == _in_process(_FINGERPRINT, 3, str(v), delegate)
+    clear_cache()
+    assert _fingerprint(v, delegate) == one[1], "and the same as in this process"
+
+
+def test_alternation_is_the_same_whatever_order_its_forms_come_in() -> None:
+    forms = ["abcd", "wxyz", "dcba", "zyxw", "ab cd", "longer one", "mnop"]
+    want = outbound._alternation(forms)
+    assert want is not None
+    for shift in range(1, len(forms)):
+        got = outbound._alternation([*forms[shift:], *forms[:shift]])
+        assert got is not None and got.pattern == want.pattern
+
+
+def test_a_sync_in_a_new_process_reuses_the_memo_and_the_check(linked: Path) -> None:
+    v = linked
+
+    def edit_hidden_body(line: str) -> None:
+        note = _hidden(v, "daily")
+        note.write_text(note.read_text(encoding="utf-8") + f"\n{line}\n", encoding="utf-8")
+        git(v, "add", "--", str(note.relative_to(v)))
+        git(v, "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "edit a hidden body")
+
+    edit_hidden_body("A first line, naming nobody.")
+    _in_process(_SYNC, 1, str(v), "grok-personal")  # memo and checked fingerprint written under one seed
+    edit_hidden_body("A second line, naming nobody.")
+    second = _in_process(_SYNC, 2, str(v), "grok-personal")
+    assert second["unchanged"], "a hidden body edit leaves the mirror's tree as it was"
+    assert second["scanned"] == [], "every visible file's scan came from the memo"
+    assert second["lines"] == [], "and the tree wasn't checked again"
+    # A visible edit: the build scans that file alone, and check_tree trusts every other file it passed before.
+    visible = sorted((v / "knowledge-base/topics/t1").glob("*.md"))[0]
+    rel = str(visible.relative_to(v))
+    visible.write_text(visible.read_text(encoding="utf-8") + "\nOne more visible line.\n", encoding="utf-8")
+    git(v, "add", "--", rel)  # only the note: a sync may have changed .gitignore, a visible file
+    git(v, "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "edit a visible note")
+    third = _in_process(_SYNC, 3, str(v), "grok-personal")
+    assert not third["unchanged"]
+    assert third["scanned"] == [rel]
+    assert third["lines"] == [rel], "check_tree scanned only the file that changed"
+
+
+# ----- a deep prefix chain ----------------------------------------------------------------------------------
+
+
+def test_prefixes_nested_too_deep_for_one_pattern_are_searched_whole() -> None:
+    """516 hidden notes named qqqq … q×519: each name's prefix starts with the one before it, a trie too deep to
+    compile. Those notes are searched whole and find what the matcher before the combined one found."""
+    private = "---\nvisibility: private\n---\n"
+    notes = [outbound.note_from_text(f"people/{'q' * n}.md", private) for n in range(4, 520)]
+    notes.append(outbound.note_from_text("people/zorblax-quint.md", private))
+    terms = outbound.terms_of(notes)
+    index = outbound._Index(terms, outbound._keeps_promise)
+    assert index.term.scan is None and not index.term.promised, "the chain is too deep for one pattern"
+    assert len(index.term.whole) == len(notes)
+    text = "\n".join(["Lunch with Zorblax Quint.", "a qqqqqq b", "q" * 519, "qqq is too short", "[[qqqqq]] link"])
+    found = outbound._hits(text, terms)
+    assert found == _reference_hits(text, terms)
+    assert {line for _, line, _ in found} == {0, 1, 2, 4}
+    assert find_mentions(text, terms, allow_markers=False) == [1, 2, 3, 5]

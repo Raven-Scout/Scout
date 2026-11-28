@@ -151,7 +151,7 @@ import subprocess
 import tempfile
 import time
 import unicodedata
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
@@ -1531,19 +1531,25 @@ def _stat_key(path: Path) -> str:
 
 SCAN_WORKERS_ENV = "SCOUT_DELEGATE_SCAN_WORKERS"  # processes that scan text files; 0 or 1 scans in this one
 MAX_SCAN_WORKERS = 8
-# Below this many text files to scan, starting the processes costs more than they save: scan them here.
+# Below this many files to scan (no usable memo row), starting the processes costs more than they save: scan
+# them here, and read nothing ahead.
 PARALLEL_MIN_FILES = 200
 
 _WORKER_SCAN: Scanner | None = None  # the scanner a worker process scans with (_init_worker)
 
 
 def scan_workers() -> int:
-    """How many processes scan text files: :data:`SCAN_WORKERS_ENV` when set to a number, else one per core up to
-    :data:`MAX_SCAN_WORKERS`. 1 means no other process."""
+    """How many processes scan text files: :data:`SCAN_WORKERS_ENV` when set to a whole number, clamped to 1 …
+    :data:`MAX_SCAN_WORKERS` (0 or less means 1: everything is scanned in this process); else, unset or not a
+    number, one per core up to :data:`MAX_SCAN_WORKERS`. 1 means no other process."""
     raw = os.environ.get(SCAN_WORKERS_ENV, "").strip()
-    if raw.isdigit():
-        return max(int(raw), 1)
-    return max(min(os.cpu_count() or 1, MAX_SCAN_WORKERS), 1)
+    digits = raw[1:] if raw[:1] in ("-", "+") else raw
+    if digits.isdecimal():  # not isdigit(): "²" is a digit that int() refuses
+        try:
+            return min(max(int(raw), 1), MAX_SCAN_WORKERS)
+        except ValueError:  # pragma: no cover - int() reads every string isdecimal() passes
+            pass
+    return min(max(os.cpu_count() or 1, 1), MAX_SCAN_WORKERS)
 
 
 def _text_scan(scan: Scanner, rel: str, text: str) -> tuple[str, int] | None | bool:
@@ -1568,27 +1574,43 @@ def _scan_batch(lines_only: bool, batch: list[tuple[str, str]]) -> list[tuple[st
     return [_text_scan(_WORKER_SCAN, rel, text) for rel, text in batch]
 
 
-def _scan_texts(
-    scan: Scanner, files: list[tuple[str, str]], *, lines_only: bool = False
-) -> list[tuple[str, int] | None | bool] | None:
-    """:func:`_text_scan` of each ``(path, text)``, in order, on :func:`scan_workers` processes; with
-    ``lines_only``, whether :meth:`Scanner.lines` finds a line (what :func:`check_tree` asks).
+def _parallel(count: int) -> int:
+    """How many processes scan ``count`` files: 0 when it isn't worth it (one worker, or fewer than
+    :data:`PARALLEL_MIN_FILES` files), and then nothing is read or scanned ahead."""
+    workers = min(scan_workers(), count)
+    return 0 if workers <= 1 or count < PARALLEL_MIN_FILES else workers
 
-    None when it isn't worth it (one worker, or fewer than :data:`PARALLEL_MIN_FILES` files) or the processes
-    couldn't run: the caller then scans each file itself, as it always did. A worker scans with a copy of
-    ``scan`` and returns only what the scan decided, so the result is the same as scanning here, in the same
-    order; it only arrives sooner.
+
+def _scan_texts(
+    scan: Scanner, files: Iterable[tuple[str, str]], count: int, *, lines_only: bool = False
+) -> dict[str, tuple[str, int] | None | bool] | None:
+    """``path ->`` :func:`_text_scan` of each ``(path, text)`` in ``files`` (at most ``count`` of them), worked out
+    on :func:`scan_workers` processes; with ``lines_only``, whether :meth:`Scanner.lines` finds a line (what
+    :func:`check_tree` asks).
+
+    None when it isn't worth it (:func:`_parallel` of ``count``) or the processes couldn't run: the caller then
+    scans each file itself, as it always did. A worker scans with a copy of ``scan`` and returns only what the scan
+    decided, so the result is the same as scanning here; it only arrives sooner. ``files`` is drawn a batch at a
+    time and only a few batches are out at once, so its texts and their pickled copies aren't all held together.
     """
-    workers = min(scan_workers(), len(files))
-    if workers <= 1 or len(files) < PARALLEL_MIN_FILES:
+    workers = _parallel(count)
+    if not workers:
         return None
     # About four batches a worker, so a slow file doesn't hold one worker up while the others wait.
-    size = -(-len(files) // (workers * 4))
-    batches = [files[i : i + size] for i in range(0, len(files), size)]
+    size = -(-count // (workers * 4))
     # spawn, not fork: a fork of a process that runs threads (git readers, the run's progress) can deadlock,
     # and spawn is what macOS uses anyway.
+    import collections
     import concurrent.futures
+    import itertools
     import multiprocessing
+
+    out: dict[str, tuple[str, int] | None | bool] = {}
+    out_now: collections.deque[tuple[list[str], concurrent.futures.Future[list[Any]]]] = collections.deque()
+
+    def collect() -> None:
+        rels, done = out_now.popleft()
+        out.update(zip(rels, done.result(), strict=True))
 
     try:
         with concurrent.futures.ProcessPoolExecutor(
@@ -1597,7 +1619,14 @@ def _scan_texts(
             initializer=_init_worker,
             initargs=(scan,),
         ) as pool:
-            return [r for batch in pool.map(functools.partial(_scan_batch, lines_only), batches) for r in batch]
+            texts = iter(files)
+            while batch := list(itertools.islice(texts, size)):
+                out_now.append(([rel for rel, _ in batch], pool.submit(_scan_batch, lines_only, batch)))
+                if len(out_now) >= 2 * workers:
+                    collect()
+            while out_now:
+                collect()
+            return out
     except (OSError, RuntimeError, ValueError, TypeError, AttributeError, ImportError, EOFError):
         # BrokenProcessPool is a RuntimeError, a pickling failure a TypeError or AttributeError. Scanning here
         # gives the same answer, only later (and raises again if a file's scan itself fails).
@@ -1679,7 +1708,7 @@ def plan(
     out.agent_files = sorted(seen.agent_files)
     scan = hidden_terms(vault, seen.entries, sorted(seen.hidden), blobs)
     out.fingerprint = scan_fingerprint(vault, policy, scan)
-    held, scanned = _prescan(seen.visible, out.fingerprint, memo, scan, blobs)
+    scanned = _prescan(seen.visible, out.fingerprint, memo, scan, blobs)
     kept: list[tuple[MirrorFile, Label, str | None]] = []  # file, label, its text when it is text
     config: TreeEntry | None = None
     for e, label in seen.visible:
@@ -1700,8 +1729,7 @@ def plan(
             if memo is not None:
                 memo.put(e.path, [e.sha, "drop", None, 0])
             continue
-        data = held.pop(e.path) if e.path in held else blobs.read(e.sha)
-        made = _mirror_file(e, label, data, scan, policy, out, scanned.get(e.path, _UNSCANNED))
+        made = _mirror_file(e, label, blobs.read(e.sha), scan, policy, out, scanned.get(e.path, _UNSCANNED))
         if made is not None:
             kept.append(made)
         if memo is not None:
@@ -1782,28 +1810,31 @@ def _prescan(
     memo: ScanMemo | None,
     scan: Scanner,
     blobs: BlobReader,
-) -> tuple[dict[str, bytes], dict[str, Any]]:
-    """The text files :func:`plan` will scan (no usable memo row), read, and their :func:`_text_scan` worked out
-    across cores: ``(path -> blob, path -> scan)``. Both empty with one worker, and the scans empty when
-    :func:`_scan_texts` declines, so plan scans each file itself, as it always did.
+) -> dict[str, Any]:
+    """The :func:`_text_scan` of each text file :func:`plan` will scan (no usable memo row), worked out across
+    cores before plan gets to it: ``path -> scan``. Empty, with nothing read, when there are too few such files
+    for other processes to be worth it (:func:`_parallel`), and empty when :func:`_scan_texts` declines: plan
+    then scans each file itself, as it always did. Each file is read here as the processes take it, and again
+    by plan, so no blob waits in memory for its turn.
 
     Reading only, deciding nothing: plan still takes every file in order and applies each scan as it would
     its own, so what it builds doesn't depend on whether, or how, the scans ran ahead.
     """
-    if scan_workers() <= 1:
-        return {}, {}
-    held: dict[str, bytes] = {}
-    todo: list[tuple[str, str]] = []
-    for e, _label in visible:
-        if e.path == paths.VAULT_MARKER or (memo is not None and memo.get(fingerprint, e.path, e.sha) is not None):
-            continue
-        data = blobs.read(e.sha)
-        text = _content(e.path, data)[1]
-        if text is not None:
-            held[e.path] = data
-            todo.append((e.path, text))
-    results = _scan_texts(scan, todo)
-    return held, ({} if results is None else {rel: r for (rel, _), r in zip(todo, results, strict=True)})
+    todo = [
+        e
+        for e, _label in visible
+        if e.path != paths.VAULT_MARKER and (memo is None or memo.get(fingerprint, e.path, e.sha) is None)
+    ]
+    if not _parallel(len(todo)):
+        return {}
+
+    def texts() -> Iterator[tuple[str, str]]:
+        for e in todo:
+            text = _content(e.path, blobs.read(e.sha))[1]
+            if text is not None:
+                yield e.path, text
+
+    return _scan_texts(scan, texts(), len(todo)) or {}
 
 
 def _reuse(
@@ -2031,13 +2062,13 @@ def check_tree(vault: Path, rev: str, delegate: str, head: str, *, trusted: tupl
         folders = _folders([e.path for e in entries if e.mode != SYMLINK_MODE])
         tree_paths = {e.path for e in entries if e.path not in GENERATED}
         at_head = {e.path: e for e in seen.entries}
-        held, named_lines = _prescan_tree(entries, checked, scan, blobs)
+        named_lines = _prescan_tree(entries, checked, scan, blobs)
         labels: list[Label] = []
         bad = 0
         for e in entries:
             if e.path in GENERATED:
                 continue
-            data = held.pop(e.path) if e.path in held else (blobs.read(e.sha) if e.kind == "blob" else b"")
+            data = blobs.read(e.sha) if e.kind == "blob" else b""
             named = e.path != paths.VAULT_MARKER and scan.names(e.path)
             if e.kind != "blob" or e.path not in allowed or _refused(seen.rules, e.path) or named:
                 bad += 1
@@ -2107,27 +2138,27 @@ def check_tree(vault: Path, rev: str, delegate: str, head: str, *, trusted: tupl
 
 def _prescan_tree(
     entries: Sequence[TreeEntry], checked: Collection[tuple[str, str]], scan: Scanner, blobs: BlobReader
-) -> tuple[dict[str, bytes], dict[str, bool]]:
-    """:func:`check_tree`'s :func:`_prescan`: its text files read, and whether :meth:`Scanner.lines` finds a line
-    in each one it will scan (not ``checked``), worked out across cores. Both empty with one worker; the scans
-    empty when :func:`_scan_texts` declines. check_tree still runs every check on every file in order."""
-    if scan_workers() <= 1:
-        return {}, {}
-    held: dict[str, bytes] = {}
-    todo: list[tuple[str, str]] = []
-    for e in entries:
-        if e.path in GENERATED or e.kind != "blob" or e.mode == SYMLINK_MODE:
-            continue
-        data = blobs.read(e.sha)
-        text = _content(e.path, data)[1]
-        if text is None:
-            continue
-        held[e.path] = data
-        if (e.path, e.sha) not in checked:
-            todo.append((e.path, text))
-    results = _scan_texts(scan, todo, lines_only=True)
-    found = {} if results is None else {rel: bool(r) for (rel, _), r in zip(todo, results, strict=True)}
-    return held, found
+) -> dict[str, bool]:
+    """:func:`check_tree`'s :func:`_prescan`: whether :meth:`Scanner.lines` finds a line in each text file it will
+    scan (not ``checked``), worked out across cores. Empty, with nothing read, when too few files are left to
+    scan (:func:`_parallel`), and empty when :func:`_scan_texts` declines. check_tree still reads every file and
+    runs every check on it in order."""
+    todo = [
+        e
+        for e in entries
+        if e.path not in GENERATED and e.kind == "blob" and e.mode != SYMLINK_MODE and (e.path, e.sha) not in checked
+    ]
+    if not _parallel(len(todo)):
+        return {}
+
+    def texts() -> Iterator[tuple[str, str]]:
+        for e in todo:
+            text = _content(e.path, blobs.read(e.sha))[1]
+            if text is not None:
+                yield e.path, text
+
+    found = _scan_texts(scan, texts(), len(todo), lines_only=True)
+    return {} if found is None else {rel: bool(r) for rel, r in found.items()}
 
 
 # ----- link, sync, unlink --------------------------------------------------------------------

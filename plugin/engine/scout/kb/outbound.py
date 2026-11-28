@@ -249,7 +249,10 @@ def _alternation(forms: Iterable[str]) -> re.Pattern[str] | None:
     parts = {_SEP.join(re.escape(w) for w in words) for f in forms if (words := _words_of(f))}
     if not parts:
         return None
-    return re.compile(_BEFORE + "(?:" + "|".join(sorted(parts, key=len, reverse=True)) + ")" + _AFTER)
+    # Longest first, and equal lengths in code-point order: ``parts`` is a set, whose order follows PYTHONHASHSEED, and
+    # the pattern's source feeds the delegate mirror's memo key (``Scanner.digest``), so it must be the same in
+    # every process.
+    return re.compile(_BEFORE + "(?:" + "|".join(sorted(parts, key=lambda p: (-len(p), p))) + ")" + _AFTER)
 
 
 def _prefixes(forms: Iterable[str]) -> tuple[str, ...]:
@@ -646,12 +649,21 @@ class _Side:
             self.promised.add(k)
             for p in prefixes:
                 by_prefix.setdefault(p, []).append(k)
-        self.whole = tuple(whole)
+        try:
+            self.scan = _prefix_scan(by_prefix)
+        except (RecursionError, OverflowError, re.error):
+            # Prefixes nested hundreds deep (notes named qqqq, qqqqq, ... ) make a trie too deep to write or
+            # compile as one pattern. Then every note on this side is searched whole, as if it promised nothing:
+            # each pattern's own finditer, the same hits, only slower.
+            self.scan = None
+            whole += self.promised
+            self.promised = set()
+            by_prefix = {}
+        self.whole = tuple(sorted(whole))
         self.by_prefix = {p: tuple(ks) for p, ks in by_prefix.items()}
-        # Each prefix with every prefix it starts with (itself too). The scan below finds the longest prefix at each
+        # Each prefix with every prefix it starts with (itself too). The scan finds the longest prefix at each
         # index; the others there are exactly its own prefixes in this set (both start at that index).
         self.within = {p: tuple(p[:j] for j in range(1, len(p) + 1) if p[:j] in self.by_prefix) for p in self.by_prefix}
-        self.scan = _prefix_scan(self.by_prefix)
 
     def slot(self, note: PrivateNote) -> tuple[re.Pattern[str] | None, tuple[str, ...] | None]:
         return getattr(note, self.attr), getattr(note, self.prefix_attr)
