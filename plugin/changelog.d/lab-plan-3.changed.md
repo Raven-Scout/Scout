@@ -1,0 +1,1 @@
+- `scoutctl lab list --json` says, for each thread, whether Scout proposes closing it.

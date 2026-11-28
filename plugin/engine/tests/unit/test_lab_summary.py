@@ -78,6 +78,21 @@ def test_one_malformed_thread_does_not_empty_the_list(tmp_path: Path, monkeypatc
     assert set(rows["broken"]) - {"error"} == set(rows["summary-drift"])  # the same keys the app reads
 
 
+def test_list_row_says_when_scout_proposes_closing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.lab import ops
+
+    vault = _vault(tmp_path)
+    assert _thread(summary.lab_list(vault, SEEN, full=False, now=BEFORE))["proposes_close"] is False
+    ops.propose_close(vault, "summary-drift", "nothing left to ask")
+    assert _thread(summary.lab_list(vault, SEEN, full=False, now=BEFORE))["proposes_close"] is True
+
+    def boom(*_: object) -> dict[str, list[str]]:
+        raise ValueError("a value the summary can't handle")
+
+    monkeypatch.setattr(summary, "_experiment_ids", boom)
+    assert _thread(summary.lab_list(vault, SEEN, full=False, now=BEFORE))["proposes_close"] is False
+
+
 def test_due_depends_on_not_before_only(tmp_path: Path) -> None:
     vault = _vault(tmp_path)
     after = summary.lab_list(vault, SEEN, full=False, now=AFTER)

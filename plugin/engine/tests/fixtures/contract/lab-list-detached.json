@@ -33,6 +33,7 @@
       "last_run": "2026-11-21T01:11",
       "path": "knowledge-base/lab/summary-drift/summary-drift.md",
       "problems": 0,
+      "proposes_close": false,
       "question": "What is the cheapest signal that a stored summary no longer matches the page it summarises?",
       "scout_replies": [
         {
