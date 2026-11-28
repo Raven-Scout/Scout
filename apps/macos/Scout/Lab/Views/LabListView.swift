@@ -6,7 +6,11 @@ nonisolated enum LabListCopy {
     static let empty = "No research threads yet. Scout proposes some in its next research run."
     static let engineTooOld = "The Lab needs a newer Scout engine. Update Scout to see research threads."
     static let engineUnavailable = "The Lab appears once the Scout engine is ready."
-    static func failed(_ m: String) -> String { "Couldn't read the lab: \(m)" }
+    /// The engine's stderr line starts "Error: "; the banner already says it couldn't read.
+    static func failed(_ m: String) -> String {
+        let prefix = "Error: "
+        return "Couldn't read the lab: \(m.hasPrefix(prefix) ? String(m.dropFirst(prefix.count)) : m)"
+    }
     /// The chip on a row the engine couldn't read cleanly.
     static let broken = "Doesn't match the lab format"
     static let noSelection = "Choose a thread to read it."

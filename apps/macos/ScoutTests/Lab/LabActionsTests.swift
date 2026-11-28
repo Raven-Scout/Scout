@@ -159,6 +159,8 @@ struct LabActionsTests {
         #expect(h.undo.problem?.message.contains("cannot approve an active thread") == true)
         #expect(h.undo.problem?.title == "Couldn't approve thread")
         #expect(m.canUndo == false)
+        // A refusal still re-reads the list, so the page shows what's on disk now.
+        #expect(await h.listCalls() == 1)
     }
 
     @Test func performRefreshesTheList() async throws {

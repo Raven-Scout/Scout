@@ -53,6 +53,12 @@ nonisolated enum LabThreadModel {
         }
     }
 
+    /// Whether the owner can comment on a thread in `status`: the engine refuses every
+    /// comment on a rejected thread until it is reopened (ruling R5).
+    static func canComment(status: String) -> Bool {
+        status != "rejected"
+    }
+
     // MARK: - Experiments
 
     /// The running detail the list row carries for `eid`, if any.
@@ -89,7 +95,7 @@ nonisolated enum LabThreadModel {
         if live && (threadStatus == "active" || threadStatus == "paused") { actions.append(.veto) }
         if e.status == "running" && detail?.detached == true && detail?.finished != true { actions.append(.stop) }
         actions.append(.open)
-        actions.append(.comment)
+        if canComment(status: threadStatus) { actions.append(.comment) }
         return actions
     }
 

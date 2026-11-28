@@ -105,6 +105,19 @@ struct LabThreadModelTests {
 
         let done = try Self.experiment("E1")
         #expect(LabThreadModel.experimentActions(done, threadStatus: "active", detail: nil) == [.open, .comment])
+
+        // The engine refuses every comment on a rejected thread (ruling R5).
+        #expect(LabThreadModel.experimentActions(planned, threadStatus: "rejected", detail: nil) == [.open])
+        #expect(LabThreadModel.experimentActions(done, threadStatus: "rejected", detail: nil) == [.open])
+    }
+
+    /// The engine refuses comments on a rejected thread until it is reopened (ruling R5).
+    @Test func canCommentUnlessRejected() {
+        #expect(LabThreadModel.canComment(status: "proposed"))
+        #expect(LabThreadModel.canComment(status: "active"))
+        #expect(LabThreadModel.canComment(status: "paused"))
+        #expect(LabThreadModel.canComment(status: "closed"))
+        #expect(!LabThreadModel.canComment(status: "rejected"))
     }
 
     @Test func runningDetailIsFoundByEID() throws {

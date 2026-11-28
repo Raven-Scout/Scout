@@ -54,21 +54,19 @@ struct LabThreadView: View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .task(id: "\(slug)#\(lab.revision)#\(attempt)") { await load() }
+            // The button and message come from the presented op, so the dialog keeps its
+            // words while it closes after `confirming` is cleared.
             .confirmationDialog(
-                confirmation?.title ?? "",
+                confirming.flatMap(LabActions.confirmation(for:))?.title ?? "",
                 isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
                 titleVisibility: .visible,
                 presenting: confirming
             ) { op in
-                Button(confirmation?.button ?? "", role: .destructive) { run(op) }
+                Button(LabActions.confirmation(for: op)?.button ?? "", role: .destructive) { run(op) }
                 Button("Cancel", role: .cancel) {}
-            } message: { _ in
-                Text(confirmation?.message ?? "")
+            } message: { op in
+                Text(LabActions.confirmation(for: op)?.message ?? "")
             }
-    }
-
-    private var confirmation: (title: String, message: String, button: String)? {
-        confirming.flatMap(LabActions.confirmation(for:))
     }
 
     // MARK: - Writing
@@ -109,6 +107,11 @@ struct LabThreadView: View {
             _ = await actions.perform(op, undoManager: undoManager)
             writing = false
         }
+    }
+
+    /// A question row's composer, or none on a rejected thread (ruling R5).
+    private func questionComment(_ q: LabQuestion, in doc: LabThreadDocument) -> ((String) async -> Bool)? {
+        LabThreadModel.canComment(status: doc.status) ? comment(on: .question(q.qid)) : nil
     }
 
     /// The composer's send for a comment on `target`.
@@ -239,9 +242,16 @@ struct LabThreadView: View {
                     }
                 }
             }
-            section(LabThreadCopy.comments) {
-                LabCommentList(comments: doc.comments)
-                LabCommentComposer(target: .thread, onSubmit: comment(on: .thread))
+            // A rejected thread takes no comments until it is reopened (ruling R5).
+            if LabThreadModel.canComment(status: doc.status) {
+                section(LabThreadCopy.comments) {
+                    LabCommentList(comments: doc.comments)
+                    LabCommentComposer(target: .thread, onSubmit: comment(on: .thread))
+                }
+            } else if !doc.comments.isEmpty {
+                section(LabThreadCopy.comments) {
+                    LabCommentList(comments: doc.comments)
+                }
             }
         }
     }
@@ -297,14 +307,14 @@ struct LabThreadView: View {
         section(title) {
             ForEach(Array(doc.open.enumerated()), id: \.offset) { _, q in
                 LabQuestionRow(question: q, experimentIDs: LabThreadModel.experimentIDs(targeting: q.qid, in: doc),
-                               onComment: comment(on: .question(q.qid)))
+                               onComment: questionComment(q, in: doc))
             }
             if !doc.answered.isEmpty {
                 LabDisclosure(title: LabThreadModel.answeredTitle(doc), isOpen: $showsClosedQuestions)
                 if showsClosedQuestions {
                     ForEach(Array(doc.answered.enumerated()), id: \.offset) { _, q in
                         LabQuestionRow(question: q, experimentIDs: LabThreadModel.experimentIDs(targeting: q.qid, in: doc),
-                                       onComment: comment(on: .question(q.qid)))
+                                       onComment: questionComment(q, in: doc))
                     }
                 }
             }
@@ -322,7 +332,7 @@ struct LabThreadView: View {
                         line: LabThreadModel.experimentLine(e, detail: detail),
                         actions: LabThreadModel.experimentActions(e, threadStatus: doc.status, detail: detail),
                         onAction: verbHandler.map { run in { verb in run(verb, e.eid) } },
-                        onComment: comment(on: .experiment(e.eid)))
+                        onComment: LabThreadModel.canComment(status: doc.status) ? comment(on: .experiment(e.eid)) : nil)
                 }
                 if doc.privateExperiments > 0 {
                     Text(LabThreadModel.privateExperimentsLine(doc.privateExperiments))

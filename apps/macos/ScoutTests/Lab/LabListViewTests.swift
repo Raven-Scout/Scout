@@ -21,6 +21,8 @@ struct LabListViewTests {
         #expect(LabListCopy.engineTooOld == "The Lab needs a newer Scout engine. Update Scout to see research threads.")
         #expect(LabListCopy.engineUnavailable == "The Lab appears once the Scout engine is ready.")
         #expect(LabListCopy.failed("lab lock busy") == "Couldn't read the lab: lab lock busy")
+        // The engine's stderr line starts "Error: "; the banner already says it couldn't read.
+        #expect(LabListCopy.failed("Error: lab lock busy") == "Couldn't read the lab: lab lock busy")
     }
 
     /// What the engine answers `lab list` with, and the availability that leaves.
