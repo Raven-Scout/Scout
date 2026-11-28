@@ -139,12 +139,42 @@ struct LabListModelTests {
     @Test func badgeSumsProposalsCloseProposalsAndUnseen() throws {
         let (seen, cleanup) = Self.freshStore(); defer { cleanup() }
         var doc = try Self.list {
+            $0.proposesClose = true
             $0.scoutReplies = [LabReplyRef(target: "Q3", stamp: "2026-11-21 01:11"),
                                LabReplyRef(target: "Q1", stamp: "2026-11-20 09:00")]
         }
         doc.needsYou = LabNeedsYou(proposals: 1, closeProposals: 1)
         #expect(LabListModel.badge(doc, seen: seen) == 4)
         #expect(LabListModel.badge(nil, seen: seen) == 0)
+    }
+
+    @Test func pausedCloseProposalIsNeedsYouAndCounted() throws {
+        let (seen, cleanup) = Self.freshStore(); defer { cleanup() }
+        var doc = try Self.list { $0.status = "paused"; $0.proposesClose = true; $0.scoutReplies = [] }
+        let groups = LabListModel.groups(doc, seen: seen)
+        #expect(groups.map(\.0) == [.needsYou])
+        #expect(groups[0].1.first?.needsYouReason == "Scout proposes closing it")
+        doc.needsYou = LabNeedsYou(proposals: 0, closeProposals: 0)
+        #expect(LabListModel.badge(doc, seen: seen) == 1)
+    }
+
+    @Test func closedCloseProposalStaysClosedAndIsNotCounted() throws {
+        let (seen, cleanup) = Self.freshStore(); defer { cleanup() }
+        var doc = try Self.list {
+            $0.status = "closed"; $0.proposesClose = true; $0.experiments.planned = []; $0.scoutReplies = []
+        }
+        #expect(LabListModel.groups(doc, seen: seen).map(\.0) == [.closedAndRejected])
+        // The engine still counts the last Scout close comment on a thread the owner closed.
+        doc.needsYou = LabNeedsYou(proposals: 0, closeProposals: 1)
+        #expect(LabListModel.badge(doc, seen: seen) == 0)
+    }
+
+    @Test func pausedPlannedNotDueIsNeedsYou() throws {
+        let (seen, cleanup) = Self.freshStore(); defer { cleanup() }
+        let doc = try Self.list { $0.status = "paused"; $0.experiments.planned = ["E2"]; $0.experiments.due = [] }
+        let groups = LabListModel.groups(doc, seen: seen)
+        #expect(groups.map(\.0) == [.needsYou])
+        #expect(groups[0].1.first?.needsYouReason == "Experiment planned")
     }
 
     @Test func brokenRowIsKept() throws {

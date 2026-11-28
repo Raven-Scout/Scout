@@ -50,10 +50,15 @@ nonisolated enum LabListModel {
 
     /// Proposals, close proposals and Scout replies the owner hasn't seen. Unanswered owner
     /// comments are left out: they are Scout's to act on.
+    ///
+    /// Close proposals are counted from the rows (active or paused with `proposesClose`), not
+    /// from the engine's `needs_you.close_proposals`: the engine keeps counting the last Scout
+    /// close comment on a thread the owner already closed, so the badge would never clear.
     static func badge(_ list: LabListDocument?, seen: LabSeenStore) -> Int {
         guard let list else { return 0 }
         let unseenTotal = list.threads.reduce(0) { $0 + unseen($1, seen: seen) }
-        return list.needsYou.proposals + list.needsYou.closeProposals + unseenTotal
+        let closeProposals = list.threads.filter { isOpenToOwner($0.status) && $0.proposesClose }.count
+        return list.needsYou.proposals + closeProposals + unseenTotal
     }
 
     static func progress(_ counts: LabCounts) -> String {
@@ -75,17 +80,23 @@ nonisolated enum LabListModel {
 
     private static func needsYouReason(_ thread: LabThreadSummary) -> String? {
         if thread.status == "proposed" { return "Proposed" }
-        // A close proposal or a planned experiment only waits on the owner while the thread runs.
-        guard thread.status == "active" else { return nil }
+        // A thread can be closed from active or paused, and experiments vetoed in either, so a
+        // close proposal or planned experiment waits on the owner in both. Closed and rejected never do.
+        guard isOpenToOwner(thread.status) else { return nil }
         if thread.proposesClose { return "Scout proposes closing it" }
         let notYetDue = Set(thread.experiments.planned).subtracting(thread.experiments.due)
         return notYetDue.isEmpty ? nil : "Experiment planned"
+    }
+
+    private static func isOpenToOwner(_ status: String) -> Bool {
+        status == "active" || status == "paused"
     }
 
     private static func group(for status: String) -> LabGroup {
         switch status {
         case "paused": .paused
         case "closed", "rejected": .closedAndRejected
+        // An unknown status goes under Active, so a row is never dropped from the list.
         default: .active
         }
     }
