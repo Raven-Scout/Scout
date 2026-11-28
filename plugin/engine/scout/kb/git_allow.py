@@ -219,15 +219,15 @@ def _option(
 SCOUT_REMOTES = ("https://github.com/Raven-Scout/Scout.git", "git@github.com:Raven-Scout/Scout.git")
 WORKTREES = ".scout-worktrees"
 _ENGINE_BRANCH = re.compile(r"^scout/[A-Za-z0-9_-][A-Za-z0-9._-]*(?:/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$")
-CLONE, WORKTREE, PUSH = "clone", "worktree", "push"
-ENGINE_SUBCOMMANDS = ("clone", "switch", "checkout", "commit", "push")
+CLONE, WORKTREE = "clone", "worktree"
+ENGINE_SUBCOMMANDS = ("clone", "switch", "checkout", "commit")
 
 
 def engine_form(sub: str, args: list[str]) -> str | None:
-    """:data:`CLONE`, :data:`WORKTREE` or :data:`PUSH` for a form of the engine-change flow, else None. ``args`` as
-    git gets them, with the command's own variables put in (a ``$NAME`` it doesn't set stays, and may only follow
-    ``scout/`` or ``.scout-worktrees/``). A clone's source must be Scout's own remote, spelled out, and its folder
-    one in ``~/.scout-worktrees``; the caller checks the folder."""
+    """:data:`CLONE` or :data:`WORKTREE` for a form of the engine-change flow, else None. A run never pushes: the
+    run broker pushes an engine branch, checking the objects it sends (review of #817, round 8). ``args`` as
+    git gets them, with the command's own variables put in (a word with a ``$`` left is refused). A clone's source
+    must be Scout's own remote, spelled out, and its folder one in ``~/.scout-worktrees``; the caller checks it."""
     quiet = [a for a in args if a not in ("-q", "--quiet")]
     if sub == "clone":
         if len(quiet) == 2 and quiet[0] in SCOUT_REMOTES and not quiet[1].startswith("-"):
@@ -239,10 +239,6 @@ def engine_form(sub: str, args: list[str]) -> str | None:
         return WORKTREE if ok else None
     if sub == "commit":
         return WORKTREE if _commit_args(quiet) else None
-    if sub == "push":
-        rest = [a for a in quiet if a not in ("-u", "--set-upstream")]
-        ok = len(rest) == 2 and rest[0] == "origin" and _ENGINE_BRANCH.match(rest[1]) is not None
-        return PUSH if ok else None
     return None
 
 

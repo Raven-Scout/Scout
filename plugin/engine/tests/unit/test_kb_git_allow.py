@@ -73,7 +73,7 @@ def test_commit_files(args: list[str], files: list[str]) -> None:
         ("commit", ["-a", "-m", "x"], None),
         ("commit", ["-m", "x", "p"], None),
         ("commit", [], None),
-        ("push", ["-u", "origin", "scout/x"], git_allow.PUSH),
+        ("push", ["-u", "origin", "scout/x"], None),  # round 8: the run broker pushes
         ("push", ["origin", "main"], None),
         ("log", [], None),
     ],
@@ -244,13 +244,6 @@ def _init(path: Path) -> Path:
     return path / ".git"
 
 
-def test_engine_push_checks(tmp_path: Path) -> None:
-    git_dir = _init(tmp_path / "r")
-    assert "can't read" in (gate._engine_push(git_dir, "main") or "")
-    assert "can't read" in (gate._engine_push(git_dir, "scout/../main") or "")
-    assert "no origin/main" in (gate._engine_push(git_dir, "scout/a") or "")
-
-
 def test_engine_repo_refuses_linked_worktrees_and_odd_configs(tmp_path: Path) -> None:
     read = git_read.GitRead(sub="commit", reads=False, engine=git_allow.WORKTREE)
     env = {"HOME": str(tmp_path)}
@@ -308,24 +301,3 @@ def _commit(repo: Path, *args: str) -> str:
     }  # fmt: skip
     done = subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True, text=True)
     return done.stdout.strip()
-
-
-def test_engine_push_history(tmp_path: Path) -> None:
-    repo = tmp_path / "r"
-    git_dir = _init(repo)
-    (repo / "plugin").mkdir()
-    (repo / "plugin" / "x.md").write_text("x\n")
-    _commit(repo, "add", "-A")
-    _commit(repo, "commit", "-q", "-m", "init")
-    _commit(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
-    assert gate._engine_push(git_dir, "scout/none") is None  # no such branch: git refuses the push itself
-    # A branch that merges a root of its own into origin/main: it descends, but brings a history in.
-    tree = _commit(repo, "rev-parse", "HEAD^{tree}")
-    root = _commit(repo, "commit-tree", tree, "-m", "elsewhere")
-    merged = _commit(repo, "commit-tree", tree, "-p", "HEAD", "-p", root, "-m", "merge")
-    _commit(repo, "branch", "scout/merged", merged)
-    assert "history of its own" in (gate._engine_push(git_dir, "scout/merged") or "")
-    _commit(repo, "switch", "-q", "-c", "scout/ok")
-    (repo / "plugin" / "x.md").write_text("y\n")
-    _commit(repo, "commit", "-q", "-am", "better")
-    assert gate._engine_push(git_dir, "scout/ok") is None

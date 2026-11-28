@@ -126,8 +126,6 @@ class GitRead:
     objects: list[str] = field(default_factory=list)
     # A read the gate refuses when it can't bound it (`log -S/-G`: an oracle on the text of what it searches).
     strict: bool = False
-    # The branch an engine push sends (`push -u origin scout/<name>`), for the gate's history checks.
-    engine_ref: str = ""
 
 
 def split_global(args: list[str]) -> tuple[list[str], str | None, str | None, int]:

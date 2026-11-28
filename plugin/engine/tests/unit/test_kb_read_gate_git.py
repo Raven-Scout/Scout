@@ -516,7 +516,7 @@ def test_a_git_read_after_the_command_changes_folders_is_denied(home: Path, comm
 @pytest.mark.parametrize("command", MUST_DENY)
 def test_a_git_read_of_a_kb_note_is_denied(home: Path, command: str) -> None:
     reason = _denied(_run(home, command))
-    assert "knowledge-base/" in reason or GIT_FORMS_MESSAGE in reason  # a KB read, or a form off the allowlist
+    assert "knowledge-base/" in reason or GIT_FORMS_MESSAGE in reason or "doesn't push" in reason
 
 
 @pytest.mark.parametrize(
@@ -1123,7 +1123,7 @@ def test_step_0s_config_writes_are_for_the_vaults_repository_only(home: Path, co
     ],
 )
 def test_the_engine_change_flow_is_told_to_go_in_the_wrap(home: Path, command: str) -> None:
-    assert "in the wrap notification" in _denied(_run(home, command))
+    assert "wrap notification" in _denied(_run(home, command))
 
 
 SCOUT_REMOTE = "https://github.com/Raven-Scout/Scout.git"
@@ -1182,8 +1182,6 @@ ENGINE_FLOW = [
     "git -C ~/.scout-worktrees/done checkout -b scout/done",
     "cd ~/.scout-worktrees/done && git add plugin/x.md && git commit -q -m 'phases: a clearer rule'",
     "git -C ~/.scout-worktrees/done commit -q -F - <<'EOF'\nphases: a clearer rule\nEOF",
-    "git -C ~/.scout-worktrees/done push -u origin scout/done",
-    "cd ~/.scout-worktrees/done && git push -q -u origin scout/done",
     "git -C ~/.scout-worktrees/done remote get-url origin",
 ]
 
@@ -1241,6 +1239,8 @@ ENGINE_REFUSED = [
     "git -C ~/.scout-worktrees/done push -u origin scout/done scout/other",
     "git -C ~/.scout-worktrees/done push -u origin HEAD:main",
     "git push -u origin scout/x",  # the vault
+    "git -C ~/.scout-worktrees/done push -u origin scout/done",  # round 8: no push at all; the broker pushes
+    "cd ~/.scout-worktrees/done && git push -q -u origin scout/done",
     "for b in scout/a scout/b; do git -C ~/.scout-worktrees/done switch -c $b; done",  # more than one value
     "git -C ~/.scout-worktrees/done/.. commit -q -m x",  # the folder of clones, no clone
     # round 7: refspecs with a `$` left, writes into a clone's .git
@@ -1269,19 +1269,19 @@ def test_the_engine_clone_is_refused_when_the_engine_or_vault_origin_isnt_scouts
 
 
 def test_a_clone_that_isnt_a_plain_clone_of_scouts_is_refused(engine_home: Path) -> None:
-    """Round 7: the engine flow's checks of the clone itself, each set up by the owner's git (as earlier calls of a
-    run's could not: their writes into a clone's .git are refused)."""
+    """Rounds 7 and 8: the engine flow's checks of the clone itself, each set up by the owner's git (as earlier calls
+    of a run's could not: their writes into a clone's .git, or of a whole clone, are refused)."""
     wt = engine_home / ".scout-worktrees"
     done = wt / "done"
-    push = "git -C ~/.scout-worktrees/{} push -u origin scout/{}"
-    # a push refspec, push.default or a branch merging elsewhere
+    commit = "git -C ~/.scout-worktrees/{} commit -q -m x"
+    # a push refspec or a branch merging elsewhere: keys a clone doesn't write
     _git(done, "config", "remote.origin.push", "+refs/heads/scout/*:refs/heads/main")
-    assert "doesn't write" in _denied(_run(engine_home, push.format("done", "done")))
+    assert "doesn't write" in _denied(_run(engine_home, commit.format("done")))
     _git(done, "config", "--unset", "remote.origin.push")
     _git(done, "config", "branch.scout/done.merge", "refs/heads/main")
-    assert "doesn't write" in _denied(_run(engine_home, push.format("done", "done")))
+    assert "doesn't write" in _denied(_run(engine_home, commit.format("done")))
     _git(done, "config", "--unset", "branch.scout/done.merge")
-    assert _run(engine_home, push.format("done", "done")) is None
+    assert _run(engine_home, commit.format("done")) is None
     # hooks
     hook = done / ".git" / "hooks" / "post-checkout"
     hook.write_text("#!/bin/sh\n")
@@ -1290,34 +1290,68 @@ def test_a_clone_that_isnt_a_plain_clone_of_scouts_is_refused(engine_home: Path)
     # alternates into the vault
     alternates = done / ".git" / "objects" / "info" / "alternates"
     alternates.write_text(str(engine_home / "Vault" / ".git" / "objects") + "\n")
-    assert "vault's history" in _denied(_run(engine_home, push.format("done", "done")))
+    assert "vault's history" in _denied(_run(engine_home, commit.format("done")))
     alternates.unlink()
-    # a branch with a root of its own, one that doesn't descend from origin/main, one that adds a KB path
-    vault_head = subprocess.run(
-        ["git", "rev-parse", "HEAD^{tree}"], cwd=done, capture_output=True, text=True, check=True
-    ).stdout.strip()
-    orphan = subprocess.run(
-        ["git", "commit-tree", vault_head, "-m", "x"], cwd=done, capture_output=True, text=True, check=True,
-        env={**os.environ, "GIT_AUTHOR_NAME": "A", "GIT_AUTHOR_EMAIL": "a@example.com",
-             "GIT_COMMITTER_NAME": "A", "GIT_COMMITTER_EMAIL": "a@example.com"},
-    ).stdout.strip()  # fmt: skip
-    _git(done, "branch", "scout/orphan", orphan)
-    assert "descend" in _denied(_run(engine_home, push.format("done", "orphan")))
-    _git(done, "switch", "-q", "-c", "scout/kb")
-    (done / "knowledge-base").mkdir()
-    (done / "knowledge-base" / "a.md").write_text("x\n")
-    _git(done, "add", "knowledge-base/a.md")
-    _git(done, "commit", "-q", "-m", "x")
-    assert "outside Scout's folders" in _denied(_run(engine_home, push.format("done", "kb")))
-    # a .git file naming a folder elsewhere, a clone source from a folder of the run's
+    # a .git file naming a folder elsewhere, or a link to one; a clone reached through a link
     gitfile = wt / "g"
     gitfile.mkdir()
     (gitfile / ".git").write_text(f"gitdir: {done / '.git'}\n")
     assert "its own folder" in _denied(_run(engine_home, "git -C ~/.scout-worktrees/g switch -c scout/g"))
+    linked = wt / "l"
+    linked.mkdir()
+    (linked / ".git").symlink_to(done / ".git")
+    assert "its own folder" in _denied(_run(engine_home, "git -C ~/.scout-worktrees/l switch -c scout/l"))
+    (wt / "via").symlink_to(done)
+    assert "link" in _denied(_run(engine_home, "git -C ~/.scout-worktrees/via switch -c scout/v"))
+    # a clone source from a folder of the run's, or through a URL rewrite
     literal = 'git clone -q "$(git -C {} remote get-url origin)" ~/.scout-worktrees/n'.format(engine_home / "engine")
     _denied(_run(engine_home, literal))
     _git(engine_home / "engine", "config", f"url.{engine_home / 'Vault'}.insteadOf", SCOUT_REMOTE)
     _denied(_run(engine_home, PHASE_CLONE))
+
+
+def test_a_push_is_refused_and_pointed_to_the_broker(engine_home: Path) -> None:
+    reason = _denied(_run(engine_home, "git -C ~/.scout-worktrees/done push -u origin scout/done"))
+    assert "broker pushes it" in reason and "scout/<name>" in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cp -R ~/other ~/.scout-worktrees/y",
+        "cp -R ~/other/. ~/.scout-worktrees/",
+        "mv ~/.scout-worktrees/done /tmp/x",
+        "mv ~/other ~/.scout-worktrees/done2",
+        "rm -rf ~/.scout-worktrees/done",
+        "rm -rf ~/.scout-worktrees",
+    ],
+)
+def test_a_whole_clone_folder_cant_be_swapped(engine_home: Path, command: str) -> None:
+    """Round 8: copying, moving or removing a whole clone in ~/.scout-worktrees could swap in a repository the
+    clone checks never saw; only `git clone` makes one."""
+    _denied(_run(engine_home, command))
+
+
+def test_writes_inside_a_clone_but_outside_its_git_are_fine(engine_home: Path) -> None:
+    assert _run(engine_home, "printf 'better\\n' > ~/.scout-worktrees/done/plugin/x.md") is None
+
+
+def test_a_foreign_repositorys_object_the_vault_also_holds_is_refused(home: Path) -> None:
+    """Round 8: an object of the vault's in another store, by content (a fingerprint alone is beatable)."""
+    blob = subprocess.run(
+        ["git", "rev-parse", "HEAD:knowledge-base/a.md"], cwd=home / "Vault", capture_output=True, text=True,
+        check=True,
+    ).stdout.strip()  # fmt: skip
+    # ~/other's files hold the same bytes as the vault's, so the same blob is in both stores.
+    assert "vault's history" in _denied(_run(home, f"git -C ~/other show {blob}"))
+    assert _run(home, "git -C ~/other show --stat HEAD") is None
+    assert _run(home, "git -C ~/other log --oneline") is None
+
+
+def test_a_pickaxe_with_a_leading_dot_and_every_kb_exclusion_is_outside_the_kb(home: Path) -> None:
+    command = f"git log -S x --oneline -- . {gate._pickaxe_scope()}"
+    assert _run(home, command) is None
+    assert _events(home) == []
 
 
 def test_a_clone_whose_config_runs_commands_is_refused(engine_home: Path) -> None:

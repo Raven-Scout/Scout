@@ -109,3 +109,10 @@
   own PATH folders or add fixed system ones (`/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`, `/opt/homebrew/bin`), in
   every spelling (`path[1,0]=`, `${PATH::=…}`; `${(P)…}` is refused). `source`/`.` of stdin or a pipe is judged as
   a shell running that text.
+- **Review round 8: a scheduled run never pushes.** The engine-change flow is now clone, branch and commit only:
+  `git push` is refused in a run, with a message to commit on `scout/<name>` in `~/.scout-worktrees/<name>` and
+  name the branch in the wrap, for the run broker (or the owner) to push as a draft PR; `phases/core/git-setup.md`
+  says so. A clone whose `.git` is a link, or that is reached through a link below `~/.scout-worktrees`, is
+  refused, and so is a shell copy, move or removal of a whole clone folder (or of `~/.scout-worktrees` itself). In
+  another repository, a rev or object the vault's own store also holds is refused, by content, and a names-only
+  `show` of a blob is refused there too. A pickaxe search with `.` and every KB exclusion counts as outside the KB.

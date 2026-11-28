@@ -1985,13 +1985,12 @@ def _git_read(words: list[str], cwd: str, oldpwd: str | None = None) -> str | No
         sub = raw_read.fold(_unshield(git[at]))
         rest = [_unshield(w) for w in git[at + 1 :]]
         engine = _engine_kind(sub, git[at + 1 :])
-        engine = engine if engine in (git_allow.WORKTREE, git_allow.PUSH) else ""
+        engine = engine if engine == git_allow.WORKTREE else ""
         commit = sub == "commit" and _vault_commit(git[at + 1 :])  # allowed in the vault's repository
-        ref = ((_plain_args(git[at + 1 :]) or [""])[-1]) if engine == git_allow.PUSH else ""
         read = git_read.GitRead(
             sub=sub, chdirs=chdirs, git_dir=git_dir_, work_tree=work_tree_, reads=False,
             vault_only=(sub == "config" and git_allow.config_write(rest)) or (commit and not engine),
-            vault_ok=commit and bool(engine), engine=engine, engine_ref=ref,
+            vault_ok=commit and bool(engine), engine=engine,
             files=git_allow.commit_files(rest) if engine or commit else [], cloned=list(_STATE["engine_clones"]),
         )  # fmt: skip
     elif stripped.fed:  # `… | xargs git cat-file -p`: its objects or paths come from stdin, which the gate can't see
@@ -2065,7 +2064,7 @@ def _git_read(words: list[str], cwd: str, oldpwd: str | None = None) -> str | No
                     maybe_paths=lists[2], unbounded=read.unbounded, fs_changed=_STATE["fs_changed"],
                     links=list(_STATE["links"]), reads=read.reads, vault_only=read.vault_only,
                     engine=read.engine, cloned=read.cloned, vault_ok=read.vault_ok, objects=read.objects,
-                    strict=read.strict, engine_ref=read.engine_ref,
+                    strict=read.strict,
                 )  # fmt: skip
                 found = _GIT_READ(one, where)
                 if found is not None:

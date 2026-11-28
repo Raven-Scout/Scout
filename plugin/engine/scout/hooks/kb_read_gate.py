@@ -381,7 +381,14 @@ def _pickaxe_scope() -> str:
 
 def _deny_git_form(form: str) -> str:
     from scout.kb import git_allow
+    from scout.kb.live_run import GIT_FORM
 
+    if form.startswith(f"{GIT_FORM} (git push"):
+        return (
+            f"{MARK} A scheduled run doesn't push ({form}). For an engine or plugin change, commit on "
+            "`scout/<name>` in `~/.scout-worktrees/<name>`; the run broker pushes it, so name the branch in your wrap "
+            "notification."
+        )
     if form == PICKAXE_FORM:
         return (
             f"{MARK} A scheduled run's `git log -S`/`-G` may not search the KB's notes: it picks commits by their "
@@ -401,8 +408,9 @@ def _deny_git_form(form: str) -> str:
         "`scoutctl kb …`. "
         + (
             "To change the engine or plugin, follow git-setup's flow exactly: clone Scout's own remote into "
-            "`~/.scout-worktrees/<name>`, then `switch -c scout/<name>`, `commit -m`, `push -u origin scout/<name>` "
-            "there. If that can't work, describe the change you would make, and why, in the wrap notification. "
+            "`~/.scout-worktrees/<name>`, then `switch -c scout/<name>` and `commit -m` there; the run broker pushes "
+            "it, so name the branch in the wrap notification. If that can't work, describe the change you would make, "
+            "and why, in the wrap notification. "
             if engine
             else ""
         )
@@ -871,9 +879,17 @@ def _engine_repo(read: GitRead, folder: str | None, vault: Path, env: Mapping[st
         or git_read.rel_to(repo[0], home_vault) is not None
     ):
         return "engine:the vault's repository"
-    # Its own .git folder (no .git file naming one elsewhere, no linked worktree), as `git clone` makes it.
-    if not (repo[0] / ".git").is_dir() or not git_read.same_folder(repo[1], repo[0] / ".git"):
+    # Its own .git folder (no .git file naming one elsewhere, no link, no linked worktree), as `git clone` makes it,
+    # reached through no link below ~/.scout-worktrees (review of #817, round 8: is_dir() follows a link).
+    dotgit = repo[0] / ".git"
+    if dotgit.is_symlink() or not dotgit.is_dir() or not git_read.same_folder(repo[1], dotgit):
         return "engine:a repository whose .git isn't its own folder"
+    spelled_root = Path(os.path.normpath(Path(home) / git_allow.WORKTREES))
+    spelled = Path(os.path.normpath(folder))
+    if spelled_root.is_symlink() or any(
+        p.is_symlink() for p in (spelled, *spelled.parents) if p != spelled_root and spelled_root in p.parents
+    ):
+        return "engine:a clone reached through a link"
     if any((repo[1] / name).exists() for name in ("config.worktree", "worktrees", "commondir")):
         return "engine:a repository with linked worktrees"
     entries = git_read.read_config(repo[1] / "config")
@@ -889,8 +905,6 @@ def _engine_repo(read: GitRead, folder: str | None, vault: Path, env: Mapping[st
         return f"engine:a repository with {hook}"
     if ours is not None and git_read.holds_history(repo[1], ours[1]):
         return "engine:a repository holding the vault's history"
-    if read.engine == git_allow.PUSH:
-        return _engine_push(repo[1], read.engine_ref)
     return None
 
 
@@ -926,33 +940,6 @@ def _engine_config_odd(entries: list[tuple[str, str]]) -> str | None:
                 return key
             continue
         return key
-    return None
-
-
-def _engine_push(git_dir: Path, branch: str) -> str | None:
-    """Whether a push of ``branch`` sends only Scout's own history plus the run's commits: the branch descends from
-    origin/main, adds no root commit, and changes only paths under the folders origin/main already has, none a
-    KB path. "engine:<why>" when it doesn't."""
-    from scout.kb import git_read
-
-    if not branch or not re.fullmatch(r"scout/[A-Za-z0-9._/-]+", branch) or ".." in branch:
-        return "engine:a branch the gate can't read"
-    base, head = "refs/remotes/origin/main", f"refs/heads/{branch}"
-    if git_read.git_out(git_dir, ["rev-parse", "--verify", "-q", base]) is None:
-        return "engine:a clone with no origin/main"
-    if git_read.git_out(git_dir, ["rev-parse", "--verify", "-q", head]) is None:
-        return None  # no such branch: git refuses the push
-    if git_read.git_out(git_dir, ["merge-base", "--is-ancestor", base, head]) is None:
-        return "engine:a branch that doesn't descend from origin/main"
-    if git_read.git_out(git_dir, ["rev-list", "--max-parents=0", f"{base}..{head}"]):
-        return "engine:a branch with a history of its own"
-    top = set((git_read.git_out(git_dir, ["ls-tree", "--name-only", base]) or "").splitlines())
-    changed = git_read.git_out(git_dir, ["diff", "--name-only", "--no-renames", base, head])
-    if changed is None:
-        return "engine:a branch the gate can't compare"
-    for path in changed.splitlines():
-        if path.split("/", 1)[0] not in top or is_kb_path(path):
-            return "engine:a branch that adds files outside Scout's folders"
     return None
 
 
@@ -1042,6 +1029,17 @@ def _git_tree_reads_kb(
             return f"config:{runs}"
         if ours is not None and git_read.holds_history(repo[1], ours[1]):
             return "holds:"  # an alternate into the vault's objects, or a copy of them (review of #817, round 7)
+        if ours is not None and read.reads and read.sub in ("show", "diff", "log"):
+            # An object of the vault's, by content (round 8: a fingerprint alone is beatable): any rev the call
+            # names, or HEAD for a bare `show`, that the vault's own store holds too.
+            revs = [*read.objects, *read.maybe_paths] or (["HEAD"] if read.sub == "show" else [])
+            for word in revs:
+                text = text_of(word)
+                if text is None or os.path.lexists(here / _expand_home(text, env)):
+                    continue
+                oid = git_read.git_out(repo[1], ["rev-parse", "--verify", "-q", f"{text}^{{object}}"])
+                if oid and git_read.git_out(ours[1], ["cat-file", "-e", oid]) is not None:
+                    return "holds:"
         # Another repository whose work tree is the vault, or in or above it (`core.worktree`, `--work-tree`):
         # its index and history hold the vault's files at the same places (review of #817, round 5).
         vault_at = git_read.rel_to(repo[0], home)
@@ -1147,19 +1145,22 @@ def _git_tree_reads_kb(
         text = text_of(word) or word  # its revs hold no `$` (parse records a show with one as whole-repo)
         if not in_git_dir and os.path.lexists(here / _expand_home(text, env)):
             continue  # a path: names only
-        if not foreign and git_read.object_type(repo[1], text) == "blob":
+        if git_read.object_type(repo[1], text) == "blob":
             return "kb"
     excluded: list[str] = []
     included = False
+    for word in read.pathspecs:  # the exclusions first: `-- . ':!knowledge-base' …` reads what they leave
+        text = text_of(word)
+        if text is not None and _is_exclusion(text):
+            left = git_read.exclusion(text, prefix)
+            if left is not None and not git_read.WILD.search(left):
+                excluded.append(left.casefold())
     for word, sure in [*((w, True) for w in read.pathspecs), *((w, False) for w in read.maybe_paths)]:
         text = text_of(word)
         if text is None:
             unresolved = True
             continue
         if sure and _is_exclusion(text):
-            left = git_read.exclusion(text, prefix)
-            if left is not None and not git_read.WILD.search(left):
-                excluded.append(left.casefold())
             continue  # an exclusion reads nothing itself
         on_disk = not in_git_dir and os.path.lexists(here / _expand_home(text, env))  # .git/HEAD is no path
         if not sure and not (git_read.WILD.search(text) or on_disk):
@@ -1167,6 +1168,8 @@ def _git_tree_reads_kb(
         tree = git_read.tree_path(text, prefix, pathspec=True)
         bounded = included = True
         if tree is not None and reaches(tree):
+            if excluded and not foreign and not git_read.WILD.search(tree) and not left_in(tree, excluded):
+                continue  # every KB path below it is excluded
             return "kb"
     if not included and any(_is_exclusion(w) for w in read.pathspecs):
         # Only exclusions: git reads everything else, below its folder (grep, archive) or in the whole tree.

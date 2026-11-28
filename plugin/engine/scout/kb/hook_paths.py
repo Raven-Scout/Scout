@@ -641,7 +641,12 @@ def _engine_git_write(target: str | Path, env: Mapping[str, str]) -> str | None:
     for home in homes(env):
         for root in {canon(home / ".scout-worktrees", env), spelled(home / ".scout-worktrees", env)}:
             for key in keys:
-                if _under(key, root) and ".git" in key[len(root) :].split("/"):
+                if not _under(key, root):
+                    continue
+                rest = key[len(root) :].strip("/")
+                # The folder of clones itself, or a whole clone (a `cp -R`, `mv` or `rm -r` of one swaps in a
+                # repository the clone checks never saw: review of #817, round 8); else anything in a `.git`.
+                if "/" not in rest or ".git" in rest.split("/"):
                     return GIT_DIR
     return None
 
