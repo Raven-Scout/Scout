@@ -1038,8 +1038,12 @@ def _git_tree_reads_kb(
                 if text is None or os.path.lexists(here / _expand_home(text, env)):
                     continue
                 oid = git_read.git_out(repo[1], ["rev-parse", "--verify", "-q", f"{text}^{{object}}"])
-                if oid and git_read.git_out(ours[1], ["cat-file", "-e", oid]) is not None:
-                    return "holds:"
+                if not oid or git_read.git_out(ours[1], ["cat-file", "-e", oid]) is None:
+                    continue
+                kind = git_read.git_out(repo[1], ["cat-file", "-t", oid])
+                if kind in ("commit", "tag") and read.pathspecs:
+                    continue  # a commit whose output its pathspecs bound: those are judged by name below
+                return "holds:"
         # Another repository whose work tree is the vault, or in or above it (`core.worktree`, `--work-tree`):
         # its index and history hold the vault's files at the same places (review of #817, round 5).
         vault_at = git_read.rel_to(repo[0], home)
@@ -1146,7 +1150,14 @@ def _git_tree_reads_kb(
         if not in_git_dir and os.path.lexists(here / _expand_home(text, env)):
             continue  # a path: names only
         if git_read.object_type(repo[1], text) == "blob":
-            return "kb"
+            if foreign:
+                return "kb"  # another repository's blob: no tree of the vault's to place it in
+            oid = git_read.git_out(repo[1], ["rev-parse", "--verify", "-q", f"{text}^{{blob}}"]) or ""
+            places = git_read.blob_paths(repo[1], oid) if oid else None
+            # The vault's own blob prints a file: refused when it is a KB note's (anywhere in the history), or when
+            # git can't say whose it is; a blob only ever at other paths prints nothing of the KB.
+            if not places or any(in_kb(place) for place in places):
+                return "kb"
     excluded: list[str] = []
     included = False
     for word in read.pathspecs:  # the exclusions first: `-- . ':!knowledge-base' …` reads what they leave

@@ -428,6 +428,19 @@ def object_type(git_dir: Path, rev: str) -> str | None:
     return git_out(git_dir, ["cat-file", "-t", f"{rev}^{{}}"])
 
 
+def blob_paths(git_dir: Path, oid: str) -> list[str] | None:
+    """The paths a blob sits at: in HEAD's tree, else anywhere in the history (``log --find-object``); None when
+    git can't say."""
+    tree = git_out(git_dir, ["ls-tree", "-r", "--full-tree", "HEAD"])
+    if tree is None:
+        return None
+    found = [line.split("\t", 1)[1] for line in tree.splitlines() if "\t" in line and line.split()[2] == oid]
+    if found:
+        return found
+    history = git_out(git_dir, ["log", "--all", "--format=", "--name-only", f"--find-object={oid}"])
+    return None if history is None else sorted({p for p in history.splitlines() if p})
+
+
 _VAULT_ROOTS: dict[str, list[str]] = {}
 
 

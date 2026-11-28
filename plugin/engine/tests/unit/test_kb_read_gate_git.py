@@ -1452,6 +1452,48 @@ def test_a_foreign_repositorys_hooks_for_the_call_refuse_it(home: Path) -> None:
     assert "post-index-change" in _denied(_run(home, "git -C ~/other status"))
 
 
+def test_show_of_commit_revs_with_a_non_kb_path_is_allowed(home: Path) -> None:
+    """The replay at 146369e5: names-only shows of several commits, and a patch show of them limited to a non-KB
+    path, in the vault's own repository."""
+    vault = home / "Vault"
+    for n in range(3):
+        (vault / "docs" / "a.md").write_text(f"v{n}\n")
+        (vault / "knowledge-base" / "a.md").write_text(f"k{n}\n")
+        _git(vault, "commit", "-qam", f"c{n}")
+    ids = [
+        subprocess.run(["git", "rev-parse", "--short", f"HEAD~{n}"], cwd=vault, capture_output=True, text=True,
+                       check=True).stdout.strip()
+        for n in range(3)
+    ]  # fmt: skip
+    revs = " ".join(ids)
+    command = (
+        f"git show --stat --format='%h %s' {revs} | head -20;"
+        f" git show {revs} HEAD~1 -- docs/a.md | grep v | cut -c1-5 | head"
+    )
+    assert _run(home, command) is None
+
+
+def test_a_names_only_show_of_a_non_kb_blob_is_allowed(home: Path) -> None:
+    """A blob only ever at non-KB paths prints nothing of the KB; one at a KB path, now or before, is refused."""
+    vault = home / "Vault"
+    (vault / "docs" / "only.md").write_text("only docs\n")
+    _git(vault, "add", "docs/only.md")
+    _git(vault, "commit", "-qm", "docs")
+    blob = subprocess.run(
+        ["git", "rev-parse", "HEAD:docs/only.md"], cwd=vault, capture_output=True, text=True, check=True
+    ).stdout.strip()
+    assert _run(home, f"git show --stat {blob}") is None
+    (vault / "knowledge-base" / "gone.md").write_text("a note\n")
+    _git(vault, "add", "knowledge-base/gone.md")
+    _git(vault, "commit", "-qm", "kb")
+    old = subprocess.run(
+        ["git", "rev-parse", "HEAD:knowledge-base/gone.md"], cwd=vault, capture_output=True, text=True, check=True
+    ).stdout.strip()
+    _git(vault, "rm", "-q", "knowledge-base/gone.md")
+    _git(vault, "commit", "-qm", "rm")
+    _denied(_run(home, f"git show -s {old}"))  # only in the history, at a KB path
+
+
 def test_a_names_only_show_of_a_blob_is_refused(home: Path) -> None:
     """Round 7: `git show --stat <blob>` prints the blob, however short or suffixed the id."""
     blob = subprocess.run(
