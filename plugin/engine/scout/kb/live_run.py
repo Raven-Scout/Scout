@@ -2217,8 +2217,8 @@ GIT_FORM = "git form not allowed in a run"
 # from the whole command's text, set by any means (`read -r GIT_SSH_COMMAND`, `print -v`, an export): a git call in
 # it is refused (review of #817, round 6).
 _GIT_ENV_TEXT = re.compile(
-    r"(?<![A-Za-z0-9_])(?:GIT_[A-Za-z0-9_]+|EDITOR|VISUAL|PAGER|MANPAGER|LESSOPEN|LESSCLOSE|ARGV0)(?![A-Za-z0-9_])"
-    # `exec -a NAME git …` (and zsh's ARGV0): git takes its subcommand from the name it runs under (round 9)
+    r"(?<![A-Za-z0-9_])(?:GIT_[A-Za-z0-9_]+|EDITOR|VISUAL|PAGER|MANPAGER|LESSOPEN|LESSCLOSE)(?![A-Za-z0-9_])"
+    # `exec -a NAME git …`: git takes its subcommand from the name it runs under (round 9; zsh's ARGV0: _argv0_set)
     r"|(?<![\w/.-])exec\s+(?:-[A-Za-z]*\s+)*-[A-Za-z]*a"
     r"|(?<![\w/.-])(?:commands|aliases|galiases|saliases|functions|alias|unalias|unhash|enable|disable)"
     r"(?![\w/.-])"
@@ -2448,6 +2448,24 @@ def _git_copy_form(words: list[str]) -> str | None:
     return None
 
 
+_ARGV0 = re.compile(r"(?<![A-Za-z0-9_])ARGV0(?![A-Za-z0-9_])")
+
+
+def _argv0_set(masked: str) -> bool:
+    """Whether the command sets zsh's ``ARGV0`` (the name the next program runs under: git takes its subcommand from
+    it), as PATH is judged: an assignment at a word's start (``ARGV0=x``, ``"ARGV0"=x``), or the name given to a
+    builtin that sets it (``typeset ARGV0``). Anywhere else it is a word of data (``git log --grep=ARGV0``)."""
+    for m in _ARGV0.finditer(masked):
+        before = masked[: m.start()].rstrip("\"'$")
+        at_start = not before or before[-1] in " \t\n;&|(){}"
+        if at_start and re.match(r"[\"']?(?:\[[^\]]*\])?\+?=", masked[m.end() :]):
+            return True
+        segment = re.split(r"[;&|\n(){}`]", masked[: m.start()])[-1]
+        if _PATH_SETTER.search(segment) or re.search(r"(?:^|\s)env(?:\s|$)", segment):
+            return True
+    return False
+
+
 def _array_set(name: str) -> bool:
     """Whether the command makes ``name`` an array (``A=(…)``, ``A+=(…)``, ``set -A``, ``read -A``/``-a``…), whose
     value the gate doesn't keep as words."""
@@ -2516,7 +2534,7 @@ def _git_allowlist_form(words: list[str]) -> str | None:
     if stripped.fed:
         return f"{GIT_FORM} (words from xargs)"  # its input becomes git's options
     scanned = _scanned_texts()
-    if any(_GIT_ENV_TEXT.search(masked) for _text, masked in scanned):
+    if any(_GIT_ENV_TEXT.search(masked) or _argv0_set(masked) for _text, masked in scanned):
         return f"{GIT_FORM} (GIT_*, an editor or pager, or the command table set)"
     if any(_PATH_WORD.search(masked) and not _path_keeps_git(text, masked) for text, masked in scanned):
         return f"{GIT_FORM} (PATH set to where another git may run)"

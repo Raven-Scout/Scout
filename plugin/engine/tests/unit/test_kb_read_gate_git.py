@@ -1060,7 +1060,15 @@ def test_a_copy_of_git_under_another_name_is_refused(home: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "command", ["git request-pull HEAD~1 . HEAD", "exec git log --oneline", "git log --grep=ARGV --oneline"]
+    "command",
+    [
+        "git request-pull HEAD~1 . HEAD",
+        "exec git log --oneline",
+        "git log --grep=ARGV --oneline",
+        "git log --grep=ARGV0 --oneline",  # data in an option's value
+        "echo ARGV0; git status",
+        "git log --oneline -- docs/ARGV0.md",
+    ],
 )
 def test_round_9_neighbours_are_allowed(home: Path, command: str) -> None:
     assert _run(home, command) is None
