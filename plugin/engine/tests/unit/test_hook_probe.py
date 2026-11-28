@@ -178,7 +178,10 @@ def test_main_prints_the_verdict_and_exits_3_on_a_fail(
     assert json.loads(capsys.readouterr().out)["runtime"] == "codex"
 
 
-def test_probe_fails_when_the_cli_cant_start(tmp_path: Path) -> None:
+def test_probe_fails_when_the_cli_cant_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Without the macOS sandbox wrapper, so the launch itself fails on every platform (under sandbox-exec
+    # the wrapper starts and the CLI fails inside it: the probe still fails, as a CLI that never called).
+    monkeypatch.setattr(hook_probe, "sandbox_prefix", lambda _port: [])
     broken = tmp_path / "codex"
     broken.write_text("#!/nonexistent/interpreter\n", encoding="utf-8")
     broken.chmod(0o755)
