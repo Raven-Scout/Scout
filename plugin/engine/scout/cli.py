@@ -539,6 +539,24 @@ engine_app = typer.Typer(help="Engine changes a run made in its own clone of Sco
 app.add_typer(engine_app, name="engine")
 
 
+@engine_app.command("clone")
+def cli_engine_clone(
+    name: str = typer.Argument(..., help="The change's name: ~/.scout-worktrees/<name>, branch scout/<name>."),
+) -> None:
+    """Make ~/.scout-worktrees/<name> a fresh clone of Scout's main, for an engine change.
+
+    A scheduled run's write sandbox refuses the .git/config a clone writes, so its run broker makes the clone:
+    from Scout's own URL, with no hooks, and a config holding only what git clone writes. The run then edits, runs
+    `git switch -c scout/<name>` and `git commit` there, and `scoutctl engine push <name>`. A folder already there
+    is used only if it is a plain clone of Scout's. In the owner's own session this process does the same. Exits 0
+    made (or already a plain clone); 1 git or the remote failed; 2 refused (the check is named); 4 not run (no
+    broker answered); 5 this run has used its clones.
+    """
+    from scout.sandbox import broker
+
+    raise typer.Exit(broker.client_engine_clone(name))
+
+
 @engine_app.command("push")
 def cli_engine_push(
     name: str = typer.Argument(..., help="The change's name: ~/.scout-worktrees/<name>, branch scout/<name>."),

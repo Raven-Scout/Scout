@@ -57,9 +57,10 @@ SCOUT_URLS: frozenset[str] = frozenset(
     for repo in ("Scout", "scout-plugin")
     for suffix in ("", ".git")
 )
-# A change's name: the clone's folder and the branch's last part. Lowercase kebab-case, as git-setup.md asks.
-NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
-MAX_NAME_CHARS = 48
+# A change's name: the clone's folder and the branch's last part. Lowercase letters, digits and dashes, starting
+# with a letter or digit, at most 41 characters; `engine clone` and `engine push` take the same names.
+NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}\Z")
+MAX_NAME_CHARS = 41
 WORKTREES_DIR = ".scout-worktrees"
 EVENT = "engine_push"
 
@@ -396,7 +397,11 @@ def clone_dir(env: Mapping[str, str], name: str) -> Path:
 
 def check_name(name: object) -> str:
     if not isinstance(name, str) or len(name) > MAX_NAME_CHARS or not NAME.match(name):
-        raise Refusal(CHECK_REQUEST, f"the name must be lowercase kebab-case, at most {MAX_NAME_CHARS} characters")
+        raise Refusal(
+            CHECK_REQUEST,
+            f"the name must be lowercase letters, digits and dashes, starting with a letter or digit, at most "
+            f"{MAX_NAME_CHARS} characters",
+        )
     return name
 
 
@@ -405,6 +410,12 @@ def check_clone(env: Mapping[str, str], name: str, limits: PushLimits, git: Git)
     owner's URLs: where the branch goes."""
     clone = clone_dir(env, name)
     _lstat_dir(clone.parent, f"{WORKTREES_DIR} folder")
+    return check_repo(clone, name, limits, git)
+
+
+def check_repo(clone: Path, name: str, limits: PushLimits, git: Git) -> str:
+    """:func:`check_clone` for the clone at ``clone`` (``engine clone`` checks the one it made before handing it
+    over); its origin."""
     _lstat_dir(clone, "clone folder")
     dotgit = clone / ".git"
     try:
