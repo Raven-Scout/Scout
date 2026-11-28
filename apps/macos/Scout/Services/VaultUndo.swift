@@ -81,6 +81,8 @@ final class VaultUndoController: ObservableObject {
             return "\(done). Undo isn't available for multi-line comments."
         case .mixedEdit:
             return "\(done). Undo isn't available: the file also changed in another way at the same moment, probably in a Scout run."
+        case .ownerRecord:
+            return "A veto or a stop can't be undone. If the work is still wanted, Scout can plan a new experiment."
         }
     }
 

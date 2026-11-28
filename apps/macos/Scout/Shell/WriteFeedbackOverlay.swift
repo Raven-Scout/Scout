@@ -109,6 +109,7 @@ struct WriteProblemBanner: View {
     let problem: WriteProblem
     var onRetry: (() -> Void)? = nil
     let onDismiss: () -> Void
+    @Environment(\.openSettings) private var openSettings
 
     init(problem: WriteProblem, onRetry: (() -> Void)? = nil, onDismiss: @escaping () -> Void) {
         self.problem = problem
@@ -134,6 +135,13 @@ struct WriteProblemBanner: View {
                     if let onRetry, problem.retryable {
                         Button("Try again", action: onRetry)
                             .buttonStyle(.ds(.link, size: .small))
+                    }
+                    if let anchor = problem.settingsAnchor {
+                        Button("Open Settings…") {
+                            HelpActions.showSettings(openSettings, at: anchor)
+                        }
+                        .buttonStyle(.ds(.link, size: .small))
+                        .accessibilityHint("Opens Settings at the section that fixes this")
                     }
                     if let details = problem.details {
                         Button("Copy details") {

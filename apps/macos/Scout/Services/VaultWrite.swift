@@ -254,6 +254,9 @@ nonisolated enum UndoUnavailable: Equatable, Sendable {
     /// The file changed by more than this write: someone else wrote it at
     /// the same moment, probably a Scout run.
     case mixedEdit
+    /// The write also changed a record outside the vault (a veto, a stop), which undo can't
+    /// take back.
+    case ownerRecord
 }
 
 nonisolated struct LineDelta: Equatable, Sendable {
