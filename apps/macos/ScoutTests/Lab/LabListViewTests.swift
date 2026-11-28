@@ -106,6 +106,21 @@ struct LabListViewTests {
         #expect(LabThreadView.phase(for: LabServiceError.noSuchThread("summary-drift")) == .gone)
         #expect(LabThreadView.phase(for: LabServiceError.failed("lab lock busy")) == .failed("lab lock busy"))
         #expect(LabThreadView.phase(for: LabServiceError.engineTooOld) == .failed(LabListCopy.engineTooOld))
+        // The engine's own "Error: " prefix is dropped, so the banner doesn't say it twice.
+        #expect(LabThreadView.phase(for: LabServiceError.failed("Error: lab lock busy")) == .failed("lab lock busy"))
+        #expect(LabThreadCopy.failed("lab lock busy") == "Couldn't read this thread: lab lock busy")
+    }
+
+    /// Scout's mark follows `LabComment.isScout`, the rule the ink, the waiting
+    /// note and the reply count use, not Action Items' looser author match.
+    @Test func scoutMarkIsExactlyScout() {
+        let scout = LabComment(author: "scout", text: "ok", stamp: "2026-11-21 01:11", line: 1, replies: [])
+        #expect(LabCommentList.markGlyph(for: scout) == ">")
+        for author in ["scout-briefing", "dreaming", "Scout"] {
+            let other = LabComment(author: author, text: "ok", stamp: nil, line: 2, replies: [])
+            #expect(other.isScout == false)
+            #expect(LabCommentList.markGlyph(for: other) != ">", "\(author)")
+        }
     }
 
     /// A page that loads marks its replies seen; a gone or failed one doesn't.
@@ -132,7 +147,7 @@ struct LabListViewTests {
         let gone = await LabThreadView.read("gone-thread", lab: state.labService, appState: state)
         #expect(gone == .gone)
         let failed = await LabThreadView.read("busy-thread", lab: state.labService, appState: state)
-        #expect(failed == .failed("Error: lab lock busy"))
+        #expect(failed == .failed("lab lock busy"))
         #expect(state.labBadge == 2)
         #expect(state.labSeen.newestSeen("summary-drift") == nil)
 

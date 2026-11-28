@@ -68,7 +68,12 @@ struct LabThreadModelTests {
         #expect(LabThreadModel.experimentLine(running, detail: finished) == "finished, waiting for the next research run")
 
         let attached = LabRunningDetail(eid: "E2", detached: false, elapsed: nil, deadline: nil, finished: nil)
-        #expect(LabThreadModel.experimentLine(running, detail: attached) == "running, started 2026-11-21 13:05")
+        // The start stamp reads like the planned line's; one the app can't read stays as written.
+        #expect(LabThreadModel.experimentLine(running, detail: attached) == "running, started Nov 21 13:05")
+        running.when = "started 2026-11-21T13:05"
+        #expect(LabThreadModel.experimentLine(running, detail: nil) == "running, started Nov 21 13:05")
+        running.when = "started soon"
+        #expect(LabThreadModel.experimentLine(running, detail: attached) == "running, started soon")
 
         let e1 = try Self.experiment("E1")
         #expect(LabThreadModel.experimentLine(e1, detail: nil) == "done 2026-11-20 — length rule missed 7 rewrites")
@@ -129,6 +134,26 @@ struct LabThreadModelTests {
         // Q3 has one Scout reply, Q5 none.
         #expect(LabThreadModel.replyCount(doc.open[0].comments) == 1)
         #expect(LabThreadModel.replyCount(doc.open[1].comments) == 0)
+
+        // A thread with no questions at all has no section to head.
+        var none = doc
+        none.open = []
+        none.answered = []
+        #expect(LabThreadModel.openQuestionsTitle(none) == nil)
+        none.answered = [doc.answered[0]]
+        #expect(LabThreadModel.openQuestionsTitle(none) == "Open questions (0 of 1 open)")
+    }
+
+    @Test func closedQuestionLine() throws {
+        let doc = try Self.thread()
+        #expect(LabThreadModel.closedQuestionLine(doc.answered[1]) == "dropped 2026-11-21 — owner: not relevant")
+        var bare = doc.answered[0]
+        bare.when = ""
+        bare.note = nil
+        // No trailing space when the engine gives no date.
+        #expect(LabThreadModel.closedQuestionLine(bare) == "answered")
+        bare.note = "no"
+        #expect(LabThreadModel.closedQuestionLine(bare) == "answered — no")
     }
 
     // MARK: - Timeline
@@ -145,6 +170,15 @@ struct LabThreadModelTests {
         var doc = try Self.thread()
         doc.timeline.reverse()
         #expect(LabThreadModel.timelineNewestFirst(doc).map(\.stamp) == ["2026-11-21 01:11", "2026-11-20 13:05"])
+
+        // Both stamp forms on one date sort by time: as raw strings "T" sorts after " ".
+        doc.timeline = [
+            LabTimelineEntry(stamp: "2026-11-21T09:00", tag: "owner", bullets: []),
+            LabTimelineEntry(stamp: "2026-11-21 13:00", tag: "research run", bullets: []),
+            LabTimelineEntry(stamp: "2026-11-21T14:30", tag: "owner", bullets: []),
+        ]
+        #expect(LabThreadModel.timelineNewestFirst(doc).map(\.stamp)
+                == ["2026-11-21T14:30", "2026-11-21 13:00", "2026-11-21T09:00"])
     }
 
     // MARK: - Replies and seen

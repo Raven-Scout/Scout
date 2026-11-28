@@ -103,9 +103,7 @@ struct LabQuestionRow: View {
 
     /// "answered 2026-11-20 — no: it missed …" for an answered or dropped question.
     private var closedLine: some View {
-        var line = "\(question.status) \(question.when)"
-        if let note = question.note, !note.isEmpty { line += " — \(note)" }
-        return InlineMarkdownText(line)
+        InlineMarkdownText(LabThreadModel.closedQuestionLine(question))
             .font(DS.font(.caption))
             .foregroundStyle(DS.Ink.p3)
             .fixedSize(horizontal: false, vertical: true)

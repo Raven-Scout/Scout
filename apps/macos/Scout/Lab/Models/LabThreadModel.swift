@@ -73,7 +73,7 @@ nonisolated enum LabThreadModel {
                     return "running, \(elapsed) of \(deadline)"
                 }
             }
-            return e.when.isEmpty ? "running" : "running, \(e.when)"
+            return e.when.isEmpty ? "running" : "running, \(startedText(e.when))"
         default:
             // done, abandoned, vetoed: the status word, when, and the note.
             var line = e.when.isEmpty ? e.status : "\(e.status) \(e.when)"
@@ -93,6 +93,14 @@ nonisolated enum LabThreadModel {
         return actions
     }
 
+    /// The engine's "started 2026-11-21 13:05" with its stamp read like the planned
+    /// line's ("started Nov 21 13:05"). Anything else is shown as written.
+    private static func startedText(_ when: String) -> String {
+        let prefix = "started "
+        guard when.hasPrefix(prefix) else { return when }
+        return prefix + stampText(String(when.dropFirst(prefix.count)))
+    }
+
     static func privateExperimentsLine(_ count: Int) -> String {
         "\(count) private experiment\(count == 1 ? "" : "s") not shown"
     }
@@ -100,8 +108,19 @@ nonisolated enum LabThreadModel {
     // MARK: - Questions
 
     /// "Open questions (2 of 4 open)": answered and dropped count toward the total.
-    static func openQuestionsTitle(_ doc: LabThreadDocument) -> String {
-        "Open questions (\(doc.open.count) of \(doc.open.count + doc.answered.count) open)"
+    /// nil for a thread with no questions at all, which shows no Open questions section.
+    static func openQuestionsTitle(_ doc: LabThreadDocument) -> String? {
+        let total = doc.open.count + doc.answered.count
+        guard total > 0 else { return nil }
+        return "Open questions (\(doc.open.count) of \(total) open)"
+    }
+
+    /// "answered 2026-11-20 — <note>" under an answered or dropped question; the date
+    /// and the note each drop out when the engine gives none.
+    static func closedQuestionLine(_ q: LabQuestion) -> String {
+        var line = q.when.isEmpty ? q.status : "\(q.status) \(q.when)"
+        if let note = q.note, !note.isEmpty { line += " — \(note)" }
+        return line
     }
 
     /// "Answered (1) · Dropped (1)", the closed questions' disclosure.
@@ -132,11 +151,14 @@ nonisolated enum LabThreadModel {
         return text.isEmpty ? t.tag : "\(t.tag) — \(text)"
     }
 
-    /// The timeline, newest first. Stamps compare as strings (one format, one zone).
+    /// The timeline, newest first. Stamps compare as strings (one zone), with the
+    /// `T` form read as a space: raw, "…T09:00" would sort after "… 13:00".
     static func timelineNewestFirst(_ doc: LabThreadDocument) -> [LabTimelineEntry] {
-        doc.timeline.enumerated()
-            .sorted { $0.element.stamp != $1.element.stamp ? $0.element.stamp > $1.element.stamp : $0.offset < $1.offset }
-            .map(\.element)
+        func key(_ stamp: String) -> String { stamp.replacingOccurrences(of: "T", with: " ") }
+        return doc.timeline.enumerated()
+            .map { (key: key($0.element.stamp), offset: $0.offset, entry: $0.element) }
+            .sorted { $0.key != $1.key ? $0.key > $1.key : $0.offset < $1.offset }
+            .map(\.entry)
     }
 
     // MARK: - Replies and seen

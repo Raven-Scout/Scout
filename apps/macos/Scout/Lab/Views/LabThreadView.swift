@@ -166,11 +166,17 @@ struct LabThreadView: View {
     nonisolated static func phase(for error: Error) -> LabThreadPhase {
         switch error {
         case LabServiceError.noSuchThread: return .gone
-        case LabServiceError.failed(let message): return .failed(message)
+        case LabServiceError.failed(let message): return .failed(withoutErrorPrefix(message))
         case LabServiceError.engineTooOld: return .failed(LabListCopy.engineTooOld)
         case LabServiceError.engineUnavailable: return .failed(LabListCopy.engineUnavailable)
         default: return .failed(error.localizedDescription)
         }
+    }
+
+    /// The engine's stderr line starts "Error: "; the banner already says it couldn't read.
+    private nonisolated static func withoutErrorPrefix(_ message: String) -> String {
+        let prefix = "Error: "
+        return message.hasPrefix(prefix) ? String(message.dropFirst(prefix.count)) : message
     }
 
     // MARK: - Gone
@@ -279,8 +285,16 @@ struct LabThreadView: View {
         }
     }
 
+    @ViewBuilder
     private func questions(_ doc: LabThreadDocument) -> some View {
-        section(LabThreadModel.openQuestionsTitle(doc)) {
+        // A thread with no questions at all shows no section, not "(0 of 0 open)".
+        if let title = LabThreadModel.openQuestionsTitle(doc) {
+            questionsSection(doc, title: title)
+        }
+    }
+
+    private func questionsSection(_ doc: LabThreadDocument, title: String) -> some View {
+        section(title) {
             ForEach(Array(doc.open.enumerated()), id: \.offset) { _, q in
                 LabQuestionRow(question: q, experimentIDs: LabThreadModel.experimentIDs(targeting: q.qid, in: doc),
                                onComment: comment(on: .question(q.qid)))

@@ -37,7 +37,7 @@ private struct LabCommentRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 8) {
-                Text(Self.markGlyph(for: comment.author))
+                Text(LabCommentList.markGlyph(for: comment))
                     .font(DS.font(.caption, .mono, weight: .medium))
                     .foregroundStyle(DS.Ink.p4)
                     .padding(.top, 2)
@@ -79,11 +79,14 @@ private struct LabCommentRow: View {
         }
     }
 
-    /// The same marks `CommentListView` draws.
-    private static func markGlyph(for author: String) -> String {
-        let a = author.lowercased()
-        if a == "scout" || a.contains("briefing") || a.contains("dreaming") { return ">" }
-        if CommentAuthor.isOwn(commentAuthor: author, userName: CommentAuthor.configuredName()) { return "//" }
+}
+
+extension LabCommentList {
+    /// The marks `CommentListView` draws. Scout is `LabComment.isScout`, the same rule
+    /// the author's ink, the waiting note and the reply count use.
+    static func markGlyph(for comment: LabComment) -> String {
+        if comment.isScout { return ">" }
+        if CommentAuthor.isOwn(commentAuthor: comment.author, userName: CommentAuthor.configuredName()) { return "//" }
         return "·"
     }
 }
