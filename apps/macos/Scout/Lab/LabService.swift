@@ -1,0 +1,202 @@
+import Combine
+import Foundation
+
+enum LabAvailability: Equatable {
+    case loading
+    case ready
+    /// The engine has no `scoutctl lab` (older than the lab, or still updating).
+    case engineTooOld
+    /// No engine to run yet (the closure gave nil).
+    case engineUnavailable
+    case failed(String)
+}
+
+enum LabServiceError: Error, Equatable {
+    case engineTooOld
+    case engineUnavailable
+    case noSuchThread(String)
+    case failed(String)
+}
+
+/// The Lab's read store: `scoutctl lab list --json` for the list, `lab show <slug> --json`
+/// for one thread. The app never parses lab files itself; the engine owns that format.
+///
+/// The list refreshes when anything under `knowledge-base/lab/` changes (a research run,
+/// or the owner's own write). The store watches `knowledge-base/` rather than the lab
+/// folder, so a vault with no lab yet fills in when the folder first appears.
+@MainActor
+final class LabService: ObservableObject {
+    /// The last good list. A failed read keeps it.
+    @Published private(set) var list: LabListDocument?
+    @Published private(set) var availability: LabAvailability = .loading
+    /// Goes up by one each time a read returns a list different from the last, so an open
+    /// thread page knows to reload. Stays 0 until the first successful read.
+    @Published private(set) var revision = 0
+
+    static let listArguments = ["lab", "list", "--json"]
+
+    static func showArguments(_ slug: String) -> [String] { ["lab", "show", slug, "--json"] }
+
+    private let scoutctl: () -> URL?
+    private let argumentsPrefix: [String]
+    private let runner: any ProcessRunner
+    private let labDirectory: URL
+    private let watchedDirectory: URL
+    private let fileEvents: any FileSystemEventSource
+    private var watchTask: Task<Void, Never>?
+    private var inFlight: Task<Void, Never>?
+    private var readAgain = false
+
+    /// - Parameter scoutctl: the engine binary, or nil while it is gated (as `RunProtectionService`).
+    init(
+        scoutctl: @escaping () -> URL?,
+        argumentsPrefix: [String],
+        runner: any ProcessRunner,
+        vault: URL,
+        fileEvents: any FileSystemEventSource
+    ) {
+        self.scoutctl = scoutctl
+        self.argumentsPrefix = argumentsPrefix
+        self.runner = runner
+        self.watchedDirectory = vault.appendingPathComponent("knowledge-base")
+        self.labDirectory = vault.appendingPathComponent("knowledge-base/lab")
+        self.fileEvents = fileEvents
+    }
+
+    deinit { watchTask?.cancel() }
+
+    /// Watch for changes and do a first read.
+    func start() {
+        startWatching()
+        Task { await refresh() }
+    }
+
+    /// Re-read the list. Never two reads at once: a call while one is running asks for one
+    /// more read after it and waits (same shape as `ScoutUsageService.refresh`).
+    func refresh() async {
+        if let inFlight {
+            readAgain = true
+            await inFlight.value
+            return
+        }
+        // The flag is cleared here and after each read, never at the top of the task body:
+        // a caller that runs before the new task's first line would have its request wiped.
+        readAgain = false
+        let task = Task {
+            while true {
+                await self.read()
+                guard self.readAgain else { break }
+                self.readAgain = false
+            }
+            self.inFlight = nil
+        }
+        inFlight = task
+        await task.value
+    }
+
+    /// One thread's page, straight from the engine.
+    func thread(_ slug: String) async throws -> LabThreadDocument {
+        let data = try await run(Self.showArguments(slug))
+        do {
+            return try LabDecode.thread(data)
+        } catch {
+            throw LabServiceError.failed(Self.message(for: error))
+        }
+    }
+
+    // MARK: - Reading
+
+    private func read() async {
+        do {
+            let data = try await run(Self.listArguments)
+            let decoded: LabListDocument
+            do {
+                decoded = try LabDecode.list(data)
+            } catch {
+                throw LabServiceError.failed(Self.message(for: error))
+            }
+            if decoded != list {
+                list = decoded
+                revision += 1
+            }
+            setAvailability(.ready)
+        } catch LabServiceError.engineTooOld {
+            setAvailability(.engineTooOld)
+        } catch LabServiceError.engineUnavailable {
+            setAvailability(.engineUnavailable)
+        } catch LabServiceError.failed(let message) {
+            setAvailability(.failed(message))
+        } catch {
+            setAvailability(.failed(error.localizedDescription))
+        }
+    }
+
+    /// Runs `scoutctl` with the prefix and returns stdout, or throws what the failure means.
+    private func run(_ arguments: [String]) async throws -> Data {
+        guard let executable = scoutctl() else { throw LabServiceError.engineUnavailable }
+        let result: ProcessResult
+        do {
+            result = try await runner.run(
+                executable: executable,
+                arguments: argumentsPrefix + arguments,
+                environment: [:],
+                workingDirectory: nil
+            )
+        } catch {
+            throw LabServiceError.failed(error.localizedDescription)
+        }
+        guard result.exitCode == 0 else {
+            let stderr = String(data: result.stderr, encoding: .utf8) ?? ""
+            throw Self.failure(exitCode: result.exitCode, stderr: stderr)
+        }
+        return result.stdout
+    }
+
+    private func setAvailability(_ next: LabAvailability) {
+        if next != availability { availability = next }
+    }
+
+    /// What one failed `scoutctl lab` run means. An engine older than the lab exits 2 with
+    /// typer's "No such command" (exit 2 alone is any usage error, so the text must match).
+    nonisolated static func failure(exitCode: Int32, stderr: String) -> LabServiceError {
+        if exitCode == 2 && stderr.contains("No such command") { return .engineTooOld }
+        if let range = stderr.range(of: "no lab thread '") {
+            let rest = stderr[range.upperBound...]
+            if let end = rest.firstIndex(of: "'") { return .noSuchThread(String(rest[..<end])) }
+        }
+        let last = stderr
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .last { !$0.isEmpty }
+        return .failed(last ?? "Scout's engine couldn't read the lab (exit \(exitCode)).")
+    }
+
+    private nonisolated static func message(for error: Error) -> String {
+        if case LabDecodeError.unsupportedSchema(let version) = error {
+            return "Scout's engine reports the lab in a newer format (\(version)); update the app."
+        }
+        return "Scout's engine sent a lab the app can't read (\(error.localizedDescription))."
+    }
+
+    // MARK: - Watching
+
+    private func startWatching() {
+        watchTask?.cancel()
+        let stream = fileEvents.events(for: watchedDirectory)
+        let lab = labDirectory.standardizedFileURL.path
+        watchTask = Task { [weak self] in
+            var debounce: Task<Void, Never>?
+            for await event in stream {
+                guard self != nil else { return }
+                let path = event.url.standardizedFileURL.path
+                guard path == lab || path.hasPrefix(lab + "/") else { continue }
+                debounce?.cancel()
+                debounce = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    guard !Task.isCancelled else { return }
+                    await self?.refresh()
+                }
+            }
+        }
+    }
+}
