@@ -129,7 +129,8 @@ def _deny_bash() -> str:
         f"{MARK} Scheduled runs don't read knowledge-base/ or action-items/context/ with shell commands "
         f"(cat, grep, ls, find, head, tail, sed, awk, wc, git show …), directly or through a variable, a loop, "
         f"xargs or a recursive search from the vault: that skips the privacy labels. {_REPLACEMENT} "
-        "To change a note, Read it and Edit it. To search other folders, name one outside the KB "
+        "To change a note, Read it and Edit it, or change it by rule with `scripts/scoutctl kb edit <path> --ops -`. "
+        "To search other folders, name one outside the KB "
         "(e.g. `rg x scripts/`)."
     )
 
@@ -147,6 +148,14 @@ def _deny_run_env() -> str:
         f"{MARK} A scheduled run doesn't set, unset or blank SCOUT_MODE or SCOUT_READER, or clear its environment: "
         "they say this session is a scheduled run and not the owner. Commit with `scripts/git-safe-commit.sh` as "
         "usual; if a check refuses the commit, follow what it says."
+    )
+
+
+def _deny_home() -> str:
+    return (
+        f"{MARK} A scheduled run doesn't set, unset or export HOME, or set a variable whose name it builds at run "
+        "time (`export $v=…`, `read $v`): what `~` and `$HOME` name decides which files this gate protects. Use the "
+        "paths as they are, and name the variables you set; Scout's commands find their own folders."
     )
 
 
@@ -243,14 +252,17 @@ def _deny_unresolved(form: str) -> str:
 # until there's data to decide on. The KB reads the gate can work out are denied either way.
 DENY_UNRESOLVED_READS = False
 # What made a read unresolved, by the placeholder live_run left in its word.
-UNRESOLVED_CATEGORIES = ("xargs_input", "command_output", "unset_variable")
+# program_path: a file a program's text opens by a path it builds at run time (awk, perl; scout.kb.other_reads).
+UNRESOLVED_CATEGORIES = ("xargs_input", "command_output", "unset_variable", "program_path")
 
 
 def _unresolved_category(raw: str) -> str:
-    from scout.kb.live_run import SUBST, UNSEEN_INPUT
+    from scout.kb.live_run import PROGRAM_PATH, SUBST, UNSEEN_INPUT
 
     if UNSEEN_INPUT in raw:
         return "xargs_input"
+    if PROGRAM_PATH in raw:
+        return "program_path"
     if SUBST in raw or "`" in raw:
         return "command_output"  # a substitution, a backtick, `read`/`mapfile`, `$OLDPWD`
     return "unset_variable"
@@ -264,6 +276,24 @@ def _deny_unresolved_read() -> str:
         "in), and it may be a knowledge-base/ note. Write the "
         "path out, or set the variable in the same command (`d=docs; cat $d/a.md`); `$(date +%F)` in a file name "
         f"is fine. {_REPLACEMENT}"
+    )
+
+
+# A run's command word the gate can't name as written but can see the shape of (live_run.COMMAND_WORD_KINDS: a `for`
+# loop over words that aren't plain, a variable assigned a substitution or other variables, `$@` or `$1` as a
+# function body's program, whose calls are judged with their arguments put in). True denies it, as every other
+# command word built at run time is. Off for now: in 288 scheduled runs these were the only such command words, in
+# 12 runs, so each is allowed and recorded as a `kb_read_gate.unresolved_command_word` event with its kinds until a
+# replay shows what denying them would cost.
+DENY_UNRESOLVED_COMMAND_WORDS = False
+
+
+def _deny_command_word(form: str) -> str:
+    return (
+        f"{MARK} In a scheduled run, a shell command names its program in plain text: this one's is {form}, a glob, "
+        "a command substitution or backtick, or a variable that isn't set to a plain word once earlier in the same "
+        "command, so Scout's gate can't tell what runs. Write the program out (`git status`, `scripts/scoutctl kb "
+        "…`), or set the variable to it in the same command (`S=scripts/scoutctl; $S kb …`)."
     )
 
 
@@ -360,6 +390,12 @@ def _record_unresolved_read(vault: Path, categories: list[str], mode: str | None
     _PENDING_AUDIT.append((vault, "kb_read_gate.unresolved_read", {"categories": categories, "mode": mode}))
 
 
+def _record_unresolved_command_word(vault: Path, kinds: list[str], mode: str | None) -> None:
+    """Queue an allowed command word the gate couldn't name: its kinds and the run's mode, never the command (see
+    :data:`DENY_UNRESOLVED_COMMAND_WORDS`)."""
+    _PENDING_AUDIT.append((vault, "kb_read_gate.unresolved_command_word", {"kinds": kinds, "mode": mode}))
+
+
 def flush_audit() -> None:
     """Write the queued rows, best effort: the event writer refuses anything but a regular file (scout.events)."""
     from scout.events import append_event
@@ -410,7 +446,18 @@ def decide(
         if not isinstance(command, str):
             raise ValueError("Bash call without a command")
         from scout.kb import hook_paths
-        from scout.kb.live_run import DELEGATE_FORM, KB_READ, UNRESOLVED_READ, run_escape
+        from scout.kb.live_run import (
+            COMMAND_WORD_FORM,
+            DELEGATE_FORM,
+            HOME_FORM,
+            KB_READ,
+            RESOLVED,
+            UNRESOLVED_READ,
+            denied_word,
+            even_dollar_escape,
+            expansion_escape,
+            run_escape,
+        )
 
         if hook_paths.names_agy_server_env(command):
             return _deny_agy_server()  # before the path checks (runtime-agnostic Phase 2A.3)
@@ -461,8 +508,14 @@ def decide(
             the gate can't work out (a substitution, a variable the command doesn't set, unseen xargs input).
             ``how`` (live_run.KB_READ_HOW): a "file" reader never reads a KB folder it's given (``cat action-items/*``
             only prints an error for ``context/``), a "folder" reader does, and for "covers" (an xargs lister's root)
-            a folder holding the KB counts too."""
+            a folder holding the KB counts too. "dest" is no read: KB_READ when a copy's target is in the KB, and
+            None for one outside it or one the gate can't work out (nothing is recorded)."""
             target = resolve(raw)
+            if how == "dest":
+                if target is None:
+                    return None
+                rels = (_vault_rel(vault, paths.resolve_path(one)) for one in globs(target) or [target])
+                return KB_READ if any(rel is not None and rel != "." and is_kb_path(rel) for rel in rels) else None
             if target is None:
                 if DENY_UNRESOLVED_READS:
                     return UNRESOLVED_READ
@@ -488,15 +541,28 @@ def decide(
 
         memo: dict[str, list[str] | None] = {}
         unresolved: set[str] = set()
+        unresolved_words: set[str] = set()
+
+        def command_word(kind: str) -> str | None:
+            if DENY_UNRESOLVED_COMMAND_WORDS:
+                return denied_word(kind)
+            unresolved_words.add(kind)
+            return None
 
         def globs(target: str) -> list[str] | None:
             if target not in memo:
                 memo[target] = _literal_globs(target)
             return memo[target]
 
-        escape = run_escape(command, protect=protect, secret=secret, kb_read=kb_read)
+        escape = (
+            expansion_escape(command)
+            or run_escape(command, protect=protect, secret=secret, kb_read=kb_read, command_word=command_word)
+            or even_dollar_escape(command)
+        )
         if escape == "env":
             return _deny_run_env()
+        if escape == HOME_FORM:
+            return _deny_home()
         if escape == KB_READ:
             return _deny_bash()
         if escape == UNRESOLVED_READ:
@@ -505,14 +571,22 @@ def decide(
             return _deny_delegate_write()
         if escape == "detach":
             return _deny_detach()
+        if escape is not None and escape.startswith(COMMAND_WORD_FORM):
+            _record_hook_skip(vault, escape, mode)
+            return _deny_command_word(escape)
         if escape is not None:
             _record_hook_skip(vault, escape, mode)
             return _deny_skip_form(escape)
-        flagged = raw_kb_read(command, in_kb=_in_kb(cwd, vault), cwd=str(cwd), vault=str(vault), env=env)
+        flagged = raw_kb_read(command, in_kb=_in_kb(cwd, vault), cwd=str(cwd), vault=str(vault), env=env) or any(
+            raw_kb_read(text, in_kb=_in_kb(cwd, vault), cwd=str(cwd), vault=str(vault), env=env)
+            for text in list(RESOLVED)  # a program named at run time, as the gate filled it in
+        )
         if flagged:
             return _deny_bash()
         if unresolved:
             _record_unresolved_read(vault, sorted(unresolved), mode)
+        if unresolved_words:
+            _record_unresolved_command_word(vault, sorted(unresolved_words), mode)
         return None
     if tool in ("Grep", "Glob"):
         raw = tool_input.get("path")
