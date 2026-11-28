@@ -1,7 +1,7 @@
 import Foundation
 
 /// Rewrites inline markup that `InlineMarkdownText` can't render, so a card
-/// reads as text instead of showing raw symbols (UI audit R5). Research cards
+/// reads as text instead of showing raw symbols (UI audit R5). Cards
 /// on a real vault showed:
 ///
 /// - LaTeX-style math, `\(\ge 1.5\)`, which the markdown parser turned into

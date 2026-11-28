@@ -114,7 +114,7 @@ struct BigVault {
         try write(actionItems(scale: scale), to: root.appendingPathComponent("action-items/action-items-\(day).md"))
         try writeKB(at: root.appendingPathComponent("knowledge-base"), scale: scale)
         for i in 0..<scale.wishlist {
-            try write(perFileItem(i, kind: "wishlist"), to: root.appendingPathComponent(
+            try write(perFileItem(i), to: root.appendingPathComponent(
                 "\(PerFileTabConfig.wishlist.directoryDefaultRelative)/2026-06-\(String(format: "%02d", 1 + i % 28))-\(slug(longTitle(i), max: 70))-\(i).md"))
         }
         for i in 0..<scale.proposals {
@@ -225,7 +225,7 @@ struct BigVault {
 
     // MARK: - Wishlist, proposals
 
-    private static func perFileItem(_ i: Int, kind: String) -> String {
+    private static func perFileItem(_ i: Int) -> String {
         let statuses = ["open", "in-progress", "blocked", "done"]
         let priorities = ["high", "medium", "low"]
         var progress = ""
@@ -234,7 +234,7 @@ struct BigVault {
         }
         return """
             ---
-            title: \(longTitle(i + (kind == "research" ? 7 : 0)))
+            title: \(longTitle(i))
             status: \(statuses[i % statuses.count])
             priority: \(priorities[i % priorities.count])
             date: 2026-06-\(String(format: "%02d", 1 + i % 28))

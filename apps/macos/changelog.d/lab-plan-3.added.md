@@ -1,0 +1,1 @@
+- **The Lab tab.** Follow Scout's research threads: each thread's question, what is understood, its open questions, experiments and timeline. Approve or reject proposed threads, pause, resume, close or reopen them, comment on a thread or a single question, and veto or stop an experiment.

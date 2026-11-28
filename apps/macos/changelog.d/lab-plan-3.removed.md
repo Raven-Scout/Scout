@@ -1,0 +1,1 @@
+- **The Research tab** and its research-queue folder setting. The Lab tab replaces them.

@@ -8,7 +8,8 @@ Scout is an autonomous knowledge-management and daily-briefing system that runs 
 - **Action Items** — today's to-do list rendered from the daily markdown file, with inline comments and deep links to Linear / GitHub PRs / Slack threads.
 - **Agent handoff** — copy one or several action items as full context, concise text, or a Markdown checklist, or launch directly in Claude Code or Claude Desktop.
 - **Schedules** — full CRUD editor for `~/Scout/.scout-state/schedule.yaml`. Master/detail layout with Table + Cards view toggle, type-color palette (briefing/consolidation/dreaming/research/manual), filter chips, live header. Atomic saves via `scoutctl schedule validate --target` with mtime stale-check + header-comment preservation. Click a row to edit its time, weekdays, on-miss policy, cooldown, runner, etc.
-- **Proposals / Wishlist / Research** — review Scout's self-improvement proposals, its feature wishlist, and its research queue, one card per item.
+- **Proposals / Wishlist** — review Scout's self-improvement proposals and its feature wishlist, one card per item.
+- **Lab** — follow Scout's research threads: each thread's question, what is understood, open questions, experiments and timeline. Approve or reject proposed threads, pause, resume, close or reopen them, comment, and veto or stop an experiment.
 - **Knowledge Base** — browse the `~/Scout/knowledge-base` notes with backlinks and a graph view.
 - **Menu-bar control** — see current status and upcoming runs, fire a run, or open the full Control Center from a compact panel.
 - **Budget + notifications** — edit the daily budget and window from Settings, and get a macOS notification when a scheduled run fails or hits a rate limit.
@@ -107,7 +108,7 @@ Scout/                 # main target source
   ControlCenter/       # sessions dashboard, upcoming-runs strip, on-battery banner
   KnowledgeBase/       # KB browser: note view, backlinks, graph
   Models/              # shared types (Run, Slot, UpcomingRun, Schedule, …)
-  PerFileItems/        # Wishlist + Research tabs (one markdown file per item)
+  PerFileItems/        # Wishlist tab (one markdown file per item)
   Proposals/           # dreaming-proposals tab
   Schedules/           # master/detail editor for ~/Scout/.scout-state/schedule.yaml
   Services/            # file watcher, git, launchctl, plist I/O, ScheduleEditService
