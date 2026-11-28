@@ -528,6 +528,9 @@ _USER_GIT_CONFIG_FILE = re.compile(r"(?:^|/)\.gitconfig$|(?:^|/)\.config/git(?:/
 
 _WRITERS = {"tee", "rm", "unlink", "mv", "chmod", "chown", "chflags", "touch", "truncate", "rmdir", "shred"}
 _COPIERS = {"cp", "install", "ln", "rsync"}  # the last argument is the one written
+# GNU coreutils as Homebrew names them (gcp, gmv, grm, gsed…): judged as the program they are. A copy or extract
+# program's own spellings are scout.kb.other_reads.COPY_PROGRAMS' rows.
+_GNU_NAMES = {f"g{name}": name for name in (*_WRITERS, "cp", "install", "ln", "dd", "sed")}
 _SED_IN_PLACE = re.compile(r"^(?:--in-place|-[A-Za-z]*i)")
 
 
@@ -2147,17 +2150,28 @@ def _edited_files(args: list[str], script_flags: str) -> list[str]:
 
 
 def _hook_write_form(words: list[str], targets: list[str], cwd: str) -> str | None:
-    """Whether a command writes what decides which checks run: a redirect, or a command that writes files."""
+    """Whether a command writes what decides which checks run: a redirect, or a command that writes files. A copy
+    or extract program writes where :func:`scout.kb.other_reads.copy_writes` says: files, and folders it may write
+    anywhere below (an extract's, ditto's target), each judged as a removal is, so one that holds a protected path
+    is a protected write."""
+    from scout.kb.other_reads import copy_writes
+
     while words and (_ASSIGN.match(words[0]) or words[0] in _KEYWORDS or _program(words[0]) in _PREFIX):
         words = words[1:]
     written = list(targets)
     removed: list[str] = []
     linked: list[str] = []
+    trees: list[str] = []
     if words:
         name, args = _program(words[0]), words[1:]
+        name = _GNU_NAMES.get(name, name)
         plain = [a for a in args if not a.startswith("-")]
         if name in _REMOVERS:
             removed += plain[:-1] if name == "mv" else plain
+        copied = copy_writes(name, args)
+        if copied is not None:
+            written += copied.files
+            trees += copied.trees
         if name in ("cp", "mv", "install", "rsync"):
             written += _destinations(name, args)
         elif name == "ln":
@@ -2180,13 +2194,17 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str) -> str | No
                 if flag in ("-o", "--output", "-O", "--output-document"):
                     written.append(value)
     if _PROTECT is not None:
-        gone = set(removed)  # a removed path is checked once, the stricter way
-        written_only = list(dict.fromkeys(p for p in written if p not in gone))
-        for paths, removes in ((written_only, False), (linked, False), (list(dict.fromkeys(removed)), True)):
+        # A removed path, or a folder written below, is checked once, the stricter way.
+        below = list(dict.fromkeys([*removed, *trees]))
+        written_only = list(dict.fromkeys(p for p in written if p not in below))
+        for paths, removes in ((written_only, False), (linked, False), (below, True)):
             for path in paths:
                 found = _check(path, removes, cwd)
                 if found is not None:
                     return found
+    for path in trees:  # without a gate's rules: an extract into a .git folder, by its spelling
+        if re.search(r"(?:^|/)\.git/?$", path if path.startswith("/") else cwd + path):
+            return ".git/hooks"
     for path in written:
         m = _HOOK_FILE.search(path if path.startswith("/") else cwd + path)
         if m is not None:

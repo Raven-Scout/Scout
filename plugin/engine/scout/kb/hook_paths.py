@@ -562,8 +562,9 @@ def git_config_files(
 
 def runner_programs(env: Mapping[str, str], home: Path) -> list[str]:
     """Trees the runners and the gate probe run programs from, outside the sandbox, that the user can write: the
-    claude install the runner's claude resolves to (with its side-by-side versions), ``~/.local/bin``, and a
-    user-writable Homebrew prefix's bin/sbin/etc/lib (its python site-packages included)/opt/Cellar. Review of #642.
+    claude install the runner's claude resolves to (with its side-by-side versions), ``~/.local/bin``, and each
+    user-writable Homebrew bin/sbin/etc/lib (its python site-packages included)/opt/Cellar, in a prefix the user
+    can write or not (:data:`BREW_PREFIXES`). Review of #642.
     The PATH folders themselves are :func:`path_dirs`."""
     out: list[str] = []
 
@@ -583,12 +584,21 @@ def runner_programs(env: Mapping[str, str], home: Path) -> list[str]:
         holder = os.path.dirname(real)
         # ~/.local/share/claude/versions/<v>: the native installer keeps every version side by side.
         keep(os.path.dirname(holder) if os.path.basename(holder) == "versions" else holder)
-    for prefix in ("/opt/homebrew", "/usr/local", "/home/linuxbrew/.linuxbrew"):
-        if os.path.isdir(prefix) and os.access(prefix, os.W_OK):
-            for sub in ("bin", "sbin", "etc", "lib", "opt", "Cellar", "Caskroom", "Library"):
-                if os.path.isdir(os.path.join(prefix, sub)):
-                    keep(os.path.join(prefix, sub))
+    for prefix in BREW_PREFIXES:
+        if not os.path.isdir(prefix):
+            continue
+        whole = os.access(prefix, os.W_OK)
+        for sub in ("bin", "sbin", "etc", "lib", "opt", "Cellar", "Caskroom", "Library"):
+            folder = os.path.join(prefix, sub)
+            # Each folder the user can write, even under a prefix it can't: an old Intel Homebrew leaves
+            # /usr/local root's and chowns /usr/local/bin, where the vault's pre-commit hook finds tr and git.
+            if os.path.isdir(folder) and (whole or os.access(folder, os.W_OK)):
+                keep(folder)
     return out
+
+
+# Where Homebrew installs (Apple silicon, Intel, Linux): the hooks and runners resolve tools from its bin and sbin.
+BREW_PREFIXES: tuple[str, ...] = ("/opt/homebrew", "/usr/local", "/home/linuxbrew/.linuxbrew")
 
 
 def path_dirs(env: Mapping[str, str]) -> list[str]:

@@ -141,7 +141,8 @@ _TAR_VALUES = {"-f", "--file", "-C", "--directory", "-T", "--files-from", "-X", 
 _TAR_LETTER_VALUES = set("fCTXbHIKNLVFg")
 _ZIP_VALUES = {"-b", "-n", "-t", "-tt", "-P", "-O", "--out", "-Z", "-s", "-sp", "-ds", "-dd"}
 _PAX_VALUES = {"-f", "-s", "-x", "-o", "-b", "-B", "-G", "-T", "-U"}
-_CPIO_VALUES = {"-F", "-O", "-I", "-H", "-C", "-E", "-M", "-R", "--file", "--format", "--pattern-file"}
+_CPIO_VALUES = {"-F", "-O", "-I", "-H", "-C", "-E", "-M", "-R", "-D", "--file", "--format", "--pattern-file",
+                "--directory"}  # fmt: skip
 
 
 def _recursive(opts: list[tuple[str, str | None]], letters: str, longs: tuple[str, ...]) -> bool:
@@ -1081,13 +1082,257 @@ def _perl_rest(text: str, file_copy: bool, inc: list[str], out: OtherReads) -> N
     out.reads += [(posixpath.join(d, w), how) for d in chdirs for w, how in list(out.reads) if not w.startswith("/")]
 
 
+# ----- what a copy or an extract writes --------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CopyProgram:
+    """One row of :data:`COPY_PROGRAMS`: how a copy or extract program is read."""
+
+    kind: str  # the parse both its sources and its destinations come from (cp, tar, unzip, …)
+    # Whether this module judges its sources (``other_reads``); else raw_read's archive readers judge what it reads
+    # (an archive's members), and only its destinations are this module's (``copy_writes``).
+    sources: bool
+
+
+# The copy and extract programs, for both gates: what each reads (``other_reads``, and raw_read's archive readers
+# for the rows without ``sources``) and where it writes (``copy_writes``, which scout.kb.live_run judges by the
+# protected-write rules every write goes through). A program added here is judged both ways.
+COPY_PROGRAMS: dict[str, CopyProgram] = {
+    **{name: CopyProgram("cp", True) for name in ("cp", "gcp")},
+    **{name: CopyProgram("install", True) for name in ("install", "ginstall")},
+    "rsync": CopyProgram("rsync", True),
+    "scp": CopyProgram("scp", True),
+    "ditto": CopyProgram("ditto", True),
+    **{name: CopyProgram("tar", True) for name in ("tar", "gtar", "bsdtar")},
+    "pax": CopyProgram("pax", True),
+    "cpio": CopyProgram("cpio", True),
+    "bsdcpio": CopyProgram("cpio", False),
+    "zip": CopyProgram("zip", True),
+    "unzip": CopyProgram("unzip", False),
+    **{name: CopyProgram("7z", False) for name in ("7z", "7za", "7zz", "7zr")},
+}
+
+
+@dataclass
+class CopyWrites:
+    """Where one copy or extract command writes."""
+
+    files: list[str] = field(default_factory=list)  # a target file, or a source's name inside a target folder
+    # Folders it may write anywhere below (an extract's folder, ditto's target, a recursive copy's landing place):
+    # one that is, or holds, a protected path is a protected write. "." is the folder the command runs in.
+    trees: list[str] = field(default_factory=list)
+
+
+# What an extract that may write any path at all stands for (tar -P, bsdcpio --insecure, unzip -:, 7z -spf).
+EVERYWHERE = "/"
+
+
+def _remote(path: str) -> str:
+    """A local spelling of an scp/rsync remote operand (``host:x`` is ``~/x`` on a host that may be this one), or
+    ``path`` when it is local: a ``:`` before any ``/``."""
+    if path.startswith("rsync://"):
+        rest = path[len("rsync://") :].partition("/")[2]
+        return "~/" + rest
+    head, colon, rest = path.partition(":")
+    if not colon or "/" in head or not head:
+        return path
+    return rest if rest.startswith(("/", "~")) else "~/" + rest
+
+
+def _inside(dest: str, source: str) -> str:
+    return f"{dest.rstrip('/')}/{posixpath.basename(source.rstrip('/'))}"
+
+
+def _contents(source: str) -> bool:
+    """A source spelled to copy its contents, not itself (``dir/``, ``dir/.``): BSD cp -R, rsync and scp put
+    what is inside it straight into the target."""
+    return source.endswith("/") or source.endswith("/.") or source == "."
+
+
+def _copy_writes(kind: str, args: list[str]) -> CopyWrites:
+    """cp, install, rsync, scp: the target (``-t DIR`` or the last operand), and each source's name inside it."""
+    takes = {"cp": _CP_VALUES, "install": _INSTALL_VALUES, "rsync": _RSYNC_VALUES, "scp": _SCP_VALUES}[kind]
+    opts, plain = _getopt(args, takes)
+    out = CopyWrites()
+    if kind == "install" and _has(opts, "-d", "--directory"):
+        out.files += plain  # `install -d DIR…` makes each folder
+        return out
+    if kind == "rsync":
+        out.files += _values(opts, "--log-file")
+        out.trees += _values(opts, "--backup-dir", "--partial-dir", "-T", "--temp-dir")
+    target = _values(opts, "-t", "--target-directory")
+    if target:
+        dests, sources = target, plain
+    elif len(plain) >= 2:
+        dests, sources = plain[-1:], plain[:-1]
+    else:
+        return out  # `rsync -r src` lists what it would copy
+    dests = [_remote(d) for d in dests] if kind in ("rsync", "scp") else dests
+    recursive = kind != "install" and _recursive(opts, "rRa", ("--recursive", "--archive"))
+    for dest in dests:
+        out.files.append(dest)
+        landed = [_inside(dest, s) for s in sources]
+        if recursive:  # the copied folder's files land below it
+            out.trees += landed
+            if any(_contents(s) for s in sources):
+                out.trees.append(dest)
+        else:
+            out.files += landed
+    return out
+
+
+def _tar_writes(args: list[str]) -> CopyWrites:
+    """tar, gtar, bsdtar: an extract writes below each ``-C`` folder (else where it runs), the archive written by
+    ``c``/``r``/``u``, and an incremental snapshot file. ``-P`` (or bsdtar's ``--insecure``) extracts any path."""
+    words = list(args)
+    events: list[_Event] = []
+    if words and not words[0].startswith("-"):  # old style: `tar xvf out.tar -C dir`
+        bundle, words = words[0], words[1:]
+        for ch in bundle:
+            events.append(("-" + ch, words.pop(0) if ch in _TAR_LETTER_VALUES and words else None))
+    events += _events(words, _TAR_VALUES)
+    opts = [(f, v) for f, v in events if f is not None]
+    out = CopyWrites(files=_values(opts, "-g", "--listed-incremental"))
+    archive = [a for a in _values(opts, "-f", "--file") if a != "-"]
+    if _has(opts, "-c", "-r", "-u", "-A", "--create", "--append", "--update", "--catenate", "--concatenate",
+            "--delete"):  # fmt: skip
+        out.files += archive
+        return out
+    if not _has(opts, "-x", "--extract", "--get") or _has(opts, "-O", "--to-stdout", "--to-command"):
+        return out
+    out.trees += _values(opts, "-C", "--directory") or ["."]
+    if _has(opts, "-P", "--absolute-names", "--absolute-paths", "--insecure"):
+        out.trees.append(EVERYWHERE)
+    return out
+
+
+def _ditto_writes(args: list[str]) -> CopyWrites:
+    """ditto SRC… DST copies each source's contents into DST, and ``-x`` extracts there: below DST. ``-c`` writes
+    the archive DST."""
+    opts, plain = _getopt(args, _DITTO_VALUES)
+    if len(plain) < 2 or plain[-1] == "-":
+        return CopyWrites()
+    if _has(opts, "-c") and not _has(opts, "-x"):
+        return CopyWrites(files=plain[-1:])
+    return CopyWrites(trees=plain[-1:])
+
+
+def _pax_writes(args: list[str]) -> CopyWrites:
+    """pax -rw FILE… DIR copies below DIR, -r extracts below where it runs, -w writes the archive ``-f``."""
+    opts, plain = _getopt(args, _PAX_VALUES)
+    reads, writes = _has(opts, "-r"), _has(opts, "-w")
+    if reads and writes:
+        return CopyWrites(trees=plain[-1:])
+    if reads:
+        return CopyWrites(trees=["."])
+    return CopyWrites(files=[a for a in _values(opts, "-f") if a != "-"] if writes else [])
+
+
+def _cpio_writes(args: list[str]) -> CopyWrites:
+    """cpio -p DIR copies below DIR, -i extracts below where it runs (or ``-D DIR``), -o writes ``-O``/``-F``.
+    bsdcpio's ``--insecure`` extracts any path."""
+    opts, plain = _getopt(args, _CPIO_VALUES)
+    out = CopyWrites()
+    if _has(opts, "-o", "--create"):
+        out.files += [a for a in _values(opts, "-O", "-F", "--file") if a != "-"]
+    elif _has(opts, "-p", "--pass-through"):
+        out.trees += plain[:1]
+    elif _has(opts, "-i", "--extract") and not _has(opts, "-t", "--list"):
+        out.trees += _values(opts, "-D", "--directory") or ["."]
+    if out.trees and _has(opts, "--insecure"):
+        out.trees.append(EVERYWHERE)
+    return out
+
+
+# unzip's options that print or test an archive instead of extracting it.
+_UNZIP_NO_WRITE = set("pcltvzZ")
+
+
+def _unzip_writes(args: list[str]) -> CopyWrites:
+    """unzip extracts below ``-d DIR`` (else where it runs), unless it lists, tests or prints (-l, -t, -p, …);
+    ``-:`` lets members climb out with ``../``."""
+    dests: list[str] = []
+    letters = ""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a.startswith("-") and len(a) > 1 and not a.startswith("--"):
+            body = a[1:]
+            at = body.find("d")
+            if at < 0:
+                letters += body
+                continue
+            letters += body[:at]
+            if body[at + 1 :]:
+                dests.append(body[at + 1 :])  # `-dDIR`
+            elif i < len(args):
+                dests.append(args[i])  # `-d DIR`, `-qd DIR`
+                i += 1
+    if set(letters) & _UNZIP_NO_WRITE:
+        return CopyWrites()
+    trees = dests or ["."]
+    return CopyWrites(trees=[*trees, EVERYWHERE] if ":" in letters else trees)
+
+
+def _7z_writes(args: list[str]) -> CopyWrites:
+    """7z x|e extracts below ``-oDIR`` (else where it runs), unless ``-so`` prints it; a|u|d|rn write the archive
+    (its working folder ``-wDIR`` too). ``-spf`` keeps absolute paths."""
+    flags = [a for a in args if a.startswith("-")]
+    plain = [a for a in args if not a.startswith("-")]
+    command = plain[0].lower() if plain else ""
+    if command in ("x", "e"):
+        if "-so" in flags:
+            return CopyWrites()
+        trees = [f[2:] for f in flags if f.startswith("-o") and len(f) > 2] or ["."]
+        if any(f.startswith("-spf") for f in flags):
+            trees.append(EVERYWHERE)
+        return CopyWrites(trees=trees)
+    if command in ("a", "u", "d", "rn"):
+        return CopyWrites(files=plain[1:2], trees=[f[2:] for f in flags if f.startswith("-w") and len(f) > 2])
+    return CopyWrites()
+
+
+def _zip_writes(args: list[str]) -> CopyWrites:
+    """zip ARCHIVE …: the archive (zip adds ``.zip`` to a name without a suffix), or ``--out``'s."""
+    words = [a for a in args if a not in ("-x", "-i", "--exclude", "--include")]
+    opts, plain = _getopt(words, _ZIP_VALUES)
+    out = _values(opts, "-O", "--out") or [a for a in plain[:1] if a != "-"]
+    return CopyWrites(files=[*out, *(f"{a}.zip" for a in out if "." not in posixpath.basename(a))])
+
+
+def copy_writes(name: str, args: list[str]) -> CopyWrites | None:
+    """Where ``name args`` writes, for a :data:`COPY_PROGRAMS` program (else None). Destinations only: what it reads
+    is :func:`other_reads`' (or raw_read's)."""
+    program = COPY_PROGRAMS.get(name)
+    if program is None or any(a in ("--help", "--version") for a in args):
+        return None
+    kind = program.kind
+    if kind in ("cp", "install", "rsync", "scp"):
+        return _copy_writes(kind, args)
+    if kind == "tar":
+        return _tar_writes(args)
+    if kind == "ditto":
+        return _ditto_writes(args)
+    if kind == "pax":
+        return _pax_writes(args)
+    if kind == "cpio":
+        return _cpio_writes(args)
+    if kind == "unzip":
+        return _unzip_writes(args)
+    if kind == "7z":
+        return _7z_writes(args)
+    return _zip_writes(args)
+
+
 # ----- the table -------------------------------------------------------------------------------------------
 
-_COPIES = {"cp", "gcp", "install", "ginstall", "rsync", "scp", "ditto"}
-_TARS = {"tar", "gtar", "bsdtar"}
-NAMES = _COPIES | _TARS | _COMPRESSORS | {"zip", "pax", "cpio", "split", "gsplit", "csplit", "gcsplit", "diff",
-                                          "gdiff", "dd", "gdd", "source", ".", "sed", "gsed", "awk", "gawk", "mawk",
-                                          "nawk", "perl", "look"}  # fmt: skip
+_COPIES = {name for name, p in COPY_PROGRAMS.items() if p.kind in ("cp", "install", "rsync", "scp", "ditto")}
+_TARS = {name for name, p in COPY_PROGRAMS.items() if p.kind == "tar"}
+NAMES = ({name for name, p in COPY_PROGRAMS.items() if p.sources} | _COMPRESSORS
+         | {"split", "gsplit", "csplit", "gcsplit", "diff", "gdiff", "dd", "gdd", "source", ".", "sed", "gsed", "awk",
+            "gawk", "mawk", "nawk", "perl", "look"})  # fmt: skip
 
 
 def other_reads(name: str, args: list[str]) -> OtherReads | None:
@@ -1098,7 +1343,7 @@ def other_reads(name: str, args: list[str]) -> OtherReads | None:
     if any(a in ("--help", "--version") for a in args):
         return None
     if name in _COPIES:
-        return _copy(name.removeprefix("g"), args)
+        return _copy(COPY_PROGRAMS[name].kind, args)
     if name in _TARS:
         return _tar(args)
     if name in _COMPRESSORS:
