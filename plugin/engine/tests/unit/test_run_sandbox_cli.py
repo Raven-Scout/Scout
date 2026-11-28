@@ -208,7 +208,7 @@ def test_rules_serialise(vault: Path) -> None:
 def test_regex_rules_render_and_match(vault: Path) -> None:
     rules = sbx.build_rules(vault)
     rx = [r for r in rules if r.kind == "regex"]
-    assert rx and all(sbx.render([r]).count('(regex #"') == 1 for r in rx)
+    assert rx and all("\n".join(sbx.render_rules([r])).count('(regex #"') == 1 for r in rx)
     # Anchored at a path's start, except the anywhere-suffixes, which match a name at any depth.
     assert all(r.path.startswith("^") for r in rx if r.path not in sbx.ANYWHERE_SUFFIXES)
     git = os.path.realpath(vault / ".git")

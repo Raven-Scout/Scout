@@ -99,6 +99,16 @@ READER_ALTERNATIVES = (
     r"(^|[^A-Za-z0-9_.-]|\\[nt])g?diff[^;&|]* (-[A-Za-z]*r|--recursive)",
 )
 READER_PATTERN = "|".join(READER_ALTERNATIVES)
+# Appended after those (2026-11-28, scout.kb.egress): what sends off the machine. GitHub's CLI, httpie, raw
+# sockets, FTP and SFTP and the keychain tool by name; a push or a credential helper; zsh's ARGV0. Python lets a
+# read-only call through (`gh pr view`, `curl -s https://…`).
+EGRESS_ALTERNATIVES = (
+    r"(^|[^A-Za-z0-9_.-]|\\[nt])(gh|http|https|xh|xhs|nc|ncat|netcat|socat|telnet|sftp|ftp|lftp|tftp|security)"
+    r"([^A-Za-z0-9_.-]|$)",
+    r"git[^;&|]*(push|send-pack|http-push|receive-pack|credential|remote-)",
+    "ARGV0",
+)
+EGRESS_PATTERN = "|".join(EGRESS_ALTERNATIVES)
 # Rules prefilter.sh also applies ignoring letter case (its case_pattern), to the command value as is and again
 # with its quotes and backslashes gone: a program fed paths by another, a cd into action-items/, and each Bash
 # pattern rule that names a program, each with its word boundary in front. On macOS's case-insensitive disk
@@ -131,6 +141,9 @@ CASE_RULES = (
     # the readers that reach the KB from a folder holding it (READER_ALTERNATIVES), as PAX, ZIP or DIFF too
     _W + r"(pax|zip|cpio|ditto|scp|gzip|zstd|lz4)([^A-Za-z0-9_.-]|$)",
     _W + r"g?diff[^;&|]* (-[A-Za-z]*r|--recursive)",
+    # what sends off the machine (EGRESS_ALTERNATIVES), as GH, CURL or Git PUSH too
+    _W + r"(gh|http|https|xh|xhs|nc|ncat|netcat|socat|telnet|sftp|ftp|lftp|tftp|security)([^A-Za-z0-9_.-]|$)",
+    r"git[^;&|]*(push|send-pack|http-push|receive-pack|credential|remote-)",
     # Anything outside printable ASCII, or a JSON \u escape: the disk folds case the Unicode way (ﬁnd, xargſ, ßh).
     r"[^ -~]",
     r"\\u[0-9A-Fa-f]{4}",
@@ -156,7 +169,7 @@ ADDED_ALTERNATIVES = (
 ADDED_PATTERN = "|".join(ADDED_ALTERNATIVES)
 ADDED_PATTERN_RE = re.compile(ADDED_PATTERN)
 # Everything appended to the old pattern, in prefilter.sh's order: the expansions, HOME, then the readers.
-NEW_ALTERNATIVES_PATTERN = f"{EXPANSION_PATTERN}|{ADDED_PATTERN}|{READER_PATTERN}"
+NEW_ALTERNATIVES_PATTERN = f"{EXPANSION_PATTERN}|{ADDED_PATTERN}|{READER_PATTERN}|{EGRESS_PATTERN}"
 # What the last, case-sensitive match finds once quotes and backslashes are removed (\n and \t as spaces): the
 # names a run may not set, and, anywhere in the command, a builtin that sets or unsets what it names, its own name
 # perhaps quoted (`"read"`, `\export`), since its target may be built at run time (`read HOM?`, `export H$v=…`).
@@ -1012,6 +1025,7 @@ def test_the_bash_pattern_is_the_old_one_minus_its_repeated_block_plus_the_expan
     # The expansions only add whole alternatives at the end, so they can add matches and never remove one.
     assert all(_balanced(a) for a in EXPANSION_ALTERNATIVES)
     assert all(_balanced(a) for a in READER_ALTERNATIVES)
+    assert all(_balanced(a) for a in EGRESS_ALTERNATIVES)
     assert new == f"{_edited(f'{head}{block}{tail}')}|{NEW_ALTERNATIVES_PATTERN}"
     assert "'" not in new and "\n" not in new
 

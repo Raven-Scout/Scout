@@ -368,6 +368,8 @@ def test_live_run_still_matches_exec_launched_claude(tmp_path: Path, name: str, 
         ):  # fmt: skip
             env.pop(noise, None)
         env.pop("CLAUDE_OUT")
+        # Each attempt gets an empty gh folder of its own (claude-with-retry's NO PUSH): the name differs.
+        assert Path(env.pop("GH_CONFIG_DIR")).name.startswith("scout-run-gh.")
     assert x_env == d_env
     assert x_env["SCOUT_AGENT_RUNTIME"] == "claude-code"
     assert "SCOUT_AGENT_BIN" not in x_env  # the wrapper drops it before any attempt

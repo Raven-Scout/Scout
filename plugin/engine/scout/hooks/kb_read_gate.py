@@ -312,6 +312,34 @@ def _deny_secrets(form: str) -> str:
     )
 
 
+def _deny_egress(form: str) -> str:
+    """A run's network send, GitHub write, push or credential read (scout.kb.egress, 2026-11-28)."""
+    from scout.kb import egress
+
+    why = {
+        egress.UPLOAD: (
+            "it sends a file or a request body off the machine (curl or wget with a body, an upload or a method "
+            "other than GET or HEAD, httpie with body fields, a raw socket, FTP or SFTP, scp or rsync to another "
+            "host, or an inline program that posts). Read-only GETs are fine (`curl -s https://…`)"
+        ),
+        egress.GH_WRITE: (
+            "it writes to GitHub (gh pr, issue, gist or release create, edit, comment, merge or close, repo create, "
+            "fork or sync, gh api with a method other than GET or with -f, -F or --input, gh auth login). Reads are "
+            "fine: gh pr view, gh pr list, gh api /repos/…"
+        ),
+        egress.PUSH: (
+            "it pushes (git push, send-pack, a git-remote-* helper): a scheduled run never pushes, and engine branches "
+            "are pushed by the run broker. Commit locally and name the branch in the wrap notification"
+        ),
+        egress.TOKEN: (
+            "it reads a credential (gh auth token, gh auth status -t, git credential, a git-credential-* helper, "
+            "security find-*-password -w, or gh's and git's credential files). The scoutctl commands that need a key "
+            "read it themselves"
+        ),
+    }[form]
+    return f"{MARK} A scheduled run doesn't run this command: {why}. Put what you would send in the run notes."
+
+
 def _deny_delegate_state(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't change {form} (.scout-state/delegate-mirrors.json, "
@@ -353,8 +381,11 @@ def _deny_title_rewrites(form: str) -> str:
 
 
 def _deny_skip_form(form: str) -> str:
+    from scout.kb import egress
     from scout.kb import hook_paths as hp
 
+    if form in egress.FORMS:
+        return _deny_egress(form)
     by_form = {
         hp.TOO_MANY: _deny_too_many,
         hp.UNRESOLVED: _deny_unresolved,
@@ -445,7 +476,7 @@ def decide(
         command = tool_input.get("command")
         if not isinstance(command, str):
             raise ValueError("Bash call without a command")
-        from scout.kb import hook_paths
+        from scout.kb import egress, hook_paths
         from scout.kb.live_run import (
             COMMAND_WORD_FORM,
             DELEGATE_FORM,
@@ -498,7 +529,11 @@ def decide(
             if targets is None:
                 return hook_paths.TOO_MANY  # fail closed: a hook that times out allows the call
             for one in targets:
-                found = hook_paths.secret_read(one, env) or hook_paths.agent_text_read(one, vault, env)
+                found = (
+                    hook_paths.secret_read(one, env)
+                    or hook_paths.agent_text_read(one, vault, env)
+                    or egress.credential_read(one, env)
+                )
                 if found is not None:
                     return found
             return None
@@ -556,7 +591,9 @@ def decide(
 
         escape = (
             expansion_escape(command)
-            or run_escape(command, protect=protect, secret=secret, kb_read=kb_read, command_word=command_word)
+            or run_escape(
+                command, protect=protect, secret=secret, kb_read=kb_read, command_word=command_word, egress=True
+            )
             or even_dollar_escape(command)
         )
         if escape == "env":
@@ -693,13 +730,19 @@ def _secret_tool_read(tool: str, tool_input: Mapping[str, Any], cwd: Path, env: 
         expanded = hook_paths._expand(raw, env)
         return expanded if os.path.isabs(expanded) else str(cwd / expanded)
 
+    from scout.kb import egress
+
     if tool == "Read":
         raw = tool_input.get("file_path")
-        return hook_paths.secret_read(full(raw), env) if isinstance(raw, str) and raw else None
+        if not isinstance(raw, str) or not raw:
+            return None
+        return hook_paths.secret_read(full(raw), env) or egress.credential_read(full(raw), env)
     raw = tool_input.get("path")
     root = full(raw) if isinstance(raw, str) and raw else str(cwd)
     if hook_paths.secret_read(root, env) is not None:
         return hook_paths.SECRETS
+    if egress.credential_read(root, env) is not None:
+        return egress.TOKEN
     filters = " ".join(str(tool_input.get(k) or "") for k in ("glob", "pattern"))
     if hook_paths.holds_secrets(root, env) and "scout-secrets" in filters.casefold():
         return hook_paths.SECRETS

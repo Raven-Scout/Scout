@@ -741,7 +741,6 @@ def test_a_hook_skip_reaches_python_from_the_shell(vault, tmp_path, command):
         "git commit --amend --no-edit",
         "git commit -F notes/msg.txt",
         "git merge -n feature",
-        "git push origin main",
         "scripts/git-safe-commit.sh 'kb: note' notes/a.md",
         "scripts/scoutctl kb search commit",
         "ls notes -n",
@@ -751,6 +750,13 @@ def test_ordinary_git_stays_in_the_shell(vault, tmp_path, command):
     payload = _payload("Bash", {"command": command}, vault).getvalue()
     res = _sh({**RUN, "SCOUT_DATA_DIR": str(vault)}, payload, vault, root=tmp_path / "missing")
     assert res.returncode == 0 and res.stdout == "" and res.stderr == "", command
+
+
+def test_a_push_goes_to_python_which_refuses_it(vault, tmp_path):
+    """A run never pushes (2026-11-28, scout.kb.egress): `git push` reaches Python, which denies it."""
+    payload = _payload("Bash", {"command": "git push origin main"}, vault).getvalue()
+    assert _sh({**RUN, "SCOUT_DATA_DIR": str(vault)}, payload, vault, root=tmp_path / "missing").returncode == 2
+    assert "it pushes" in _denied(_decision(vault, "Bash", {"command": "git push origin main"}))
 
 
 @pytest.mark.parametrize("command", ["git mv notes/a.md notes/b.md", "git config user.email alex@example.com"])

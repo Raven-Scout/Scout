@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from scout.agent_runtimes.base import SandboxPaths
-from scout.kb import hook_paths
+from scout.kb import egress, hook_paths
 
 SANDBOX_EXEC = Path("/usr/bin/sandbox-exec")
 
@@ -139,6 +139,9 @@ SPAWN_EXECS: tuple[str, ...] = ("/bin/launchctl", "/usr/bin/open", "/usr/bin/osa
 SPAWN_MACH: tuple[str, ...] = ("com.apple.coreservices.launchservicesd",)
 SPAWN_SOCKETS: tuple[str, ...] = (r"docker\.sock$", r"^/private/tmp/tmux-[0-9]+/", r"/\.?screens?/")
 SPAWN_WRITE_TREES: tuple[str, ...] = ("/private/var/at", "/usr/lib/cron")
+# git's credential helpers (git-credential-osxkeychain reads a GitHub token out of the login keychain): a run never
+# needs one, since the retry wrapper empties credential.helper (2026-11-28). By name, wherever it is installed.
+CREDENTIAL_HELPER_EXEC = r"/git-credential-[^/]*$"
 LOOPBACK_SSH = "localhost:22"
 
 SELF_TEST_TIMEOUT_S = 10.0
@@ -325,6 +328,13 @@ def build_rules(
             readable += [Rule("allow", "file-read-data", "literal", f"{form}/{name}") for name in SECRETS_READABLE]
             # Listing the folder shows names, not secrets: runs check `ls ~/.scout-secrets/ | grep telegram`.
             readable.append(Rule("allow", "file-read-data", "literal", form))
+    # gh's and git's stored logins (scout.kb.egress.credential_stores): a run never pushes or reads a token
+    # (2026-11-28), and the retry wrapper hands it no credential; here neither a script nor a copied binary can read
+    # one off disk, or move the file to read it elsewhere. The account's keychain is not covered (see the spec).
+    for store in egress.credential_stores(env):
+        for form in _forms(str(store), env):
+            secrets.append(Rule("deny", "file-write*", "subpath", form))
+            secrets.append(Rule("deny", "file-read-data", "subpath", form))
     if vault is not None:
         # What the owner's agents proposed (#550 V4b): untrusted text a run never reads (spec §7.1b). Writes are
         # already denied above (hook_paths.AGENT_TEXT is a protected tree); this adds the kernel's read deny.
@@ -454,7 +464,9 @@ def render(rules: Sequence[Rule], *, network: str = "") -> str:
         "(deny file-mount)",
         "(deny job-creation)",
         "(deny appleevent-send)",
-        "(deny process-exec\n" + "\n".join(f"  (literal {_quote(p)})" for p in SPAWN_EXECS) + ")",
+        "(deny process-exec\n"
+        + "\n".join(f"  (literal {_quote(p)})" for p in SPAWN_EXECS)
+        + f'\n  (regex #"{CREDENTIAL_HELPER_EXEC}"))',
         "(deny mach-lookup\n" + "\n".join(f"  (global-name {_quote(n)})" for n in SPAWN_MACH) + ")",
         "(deny network-outbound\n"
         + "\n".join(f'  (remote unix-socket (path-regex #"{rx}"))' for rx in SPAWN_SOCKETS)

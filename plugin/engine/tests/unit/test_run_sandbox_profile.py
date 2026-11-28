@@ -208,7 +208,6 @@ def test_run_work_in_the_vault_is_allowed(world, rel: str) -> None:
         ".claude/todos/t.json",
         ".claude/shell-snapshots/s",
         ".claude/session-env/e",
-        ".config/gh/hosts.yml",
         ".local/state/scout/self-update.json",
     ],
 )

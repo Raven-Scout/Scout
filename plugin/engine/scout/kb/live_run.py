@@ -1340,6 +1340,8 @@ _PROTECT: Callable[[str, bool], str | None] | None = None
 _SECRET: Callable[[str], str | None] | None = None
 # And whether a reading command's file (scout.kb.raw_read's readers) is a KB note, by the path the shell hands it.
 _KB_READ: Callable[[str, str], str | None] | None = None
+# And whether network commands are judged (scout.kb.egress): a run's gate asks for it; the sandbox replay doesn't.
+_EGRESS = False
 # The forms that callback returns: a read of a KB note, and a read whose path the gate can't work out.
 KB_READ = "a knowledge-base read"
 UNRESOLVED_READ = "a read the gate can't resolve"
@@ -1606,6 +1608,12 @@ def _program_escape(program: str, cwd: str, depth: int = 0) -> str | None:
         for m in _SECRET_WORDS.finditer(joined):
             if not _TELEGRAM_AFTER.match(joined[m.end() : m.end() + 64]):
                 return hook_paths.SECRETS
+    if _EGRESS:
+        from scout.kb import egress
+
+        sent = egress.inline_send(joined)
+        if sent is not None:
+            return sent
     if not _program_writes(joined):
         return None
     if _RUNS_SHELL.search(joined):
@@ -3127,6 +3135,55 @@ def _dq_unescape(text: str) -> str:
     return re.sub(r'\\([$`\\"])', r"\1", text)
 
 
+# Programs that run a later word of theirs as a command (`flock /tmp/l curl …`, `find . -exec curl …`, `watch gh …`):
+# a network command behind one is judged as itself.
+_EGRESS_WRAPPERS = _GIT_WRAPPERS | {"nohup", "setsid", "watch"}
+
+
+def _egress_words(words: list[str]) -> tuple[str | None, list[str]]:
+    """:func:`scout.kb.egress.classify` of the command ``words`` run, past its prefixes and wrappers."""
+    from scout.kb import egress, raw_read
+
+    for i, word in enumerate(words[:-2]):  # `exec -a git-remote-ext git …`: git dispatches on that argv[0]
+        if _program(word) == "exec" and words[i + 1] == "-a":
+            form = egress.git_dashed(_program(words[i + 2]))
+            if form is not None:
+                return form, []
+    stripped = raw_read._strip(words)
+    for name, value in stripped.assignments:
+        if name == "ARGV0":  # zsh's `ARGV0=git-remote-ext git log …`
+            form = egress.git_dashed(_program(value))
+            if form is not None:
+                return form, []
+    rest = stripped.words
+    while rest:
+        name = _program(rest[0])
+        form, files = egress.classify(name, rest[1:])
+        if form is not None or files or name not in _EGRESS_WRAPPERS:
+            return form, files
+        later = [k for k, w in enumerate(rest[1:], 1) if _program(w) in egress.NETWORK_PROGRAMS or _program(w) == "git"]
+        later += [k for k, w in enumerate(rest[1:], 1) if egress.git_dashed(_program(w))]
+        if not later:
+            return None, []
+        rest = rest[min(later) :]
+    return None, []
+
+
+def _egress_escape(words: list[str], literal_words: list[str], cwd: str, oldpwd: str | None) -> str | None:
+    """A network command that sends, writes to GitHub, pushes or reads a credential (:mod:`scout.kb.egress`), or one
+    that names a KB path anywhere (:data:`KB_READ`, judged by the gate's ``kb_read`` as a file it reads)."""
+    from scout.kb.hook_paths import TOO_MANY
+
+    form, files = _egress_words(words)
+    literal = _egress_words(literal_words)[1] if literal_words is not words else []
+    if _KB_READ is not None:
+        for word in literal or files:
+            found = _judge_read(word, cwd, "file", oldpwd)
+            if found in (KB_READ, TOO_MANY):
+                return found
+    return form
+
+
 def _plain_escape(words: list[str], depth: int) -> str | None:
     name, args = _program(words[0]), words[1:]
     if name == "env":
@@ -3171,6 +3228,7 @@ def run_escape(
     secret: Callable[[str], str | None] | None = None,
     kb_read: Callable[[str, str], str | None] | None = None,
     command_word: Callable[[str], str | None] | None = None,
+    egress: bool = False,
 ) -> str | None:
     """Whether a run's shell command gets around the commit hook's checks: "env" (changes SCOUT_MODE/SCOUT_READER
     or clears the environment), "detach" (backgrounds or hands work to another process), else the name of the form
@@ -3190,12 +3248,14 @@ def run_escape(
     file a reading command reads (``cat``, ``ls``, ``grep``…, input redirects) by the path the shell hands it,
     returning :data:`KB_READ` or :data:`UNRESOLVED_READ` (see :func:`_kb_read`). ``command_word`` decides a
     command word of one of COMMAND_WORD_KINDS (a form to deny it, or None); every command word the gate can't
-    work out otherwise is denied as :func:`denied_word` says.
+    work out otherwise is denied as :func:`denied_word` says. With ``egress`` (a run's gate), a network command that
+    sends, a GitHub write, a push or a credential read is a form of :mod:`scout.kb.egress`, and a KB path anywhere in
+    a network command is :data:`KB_READ` (judged by ``kb_read``).
     """
-    global _PROTECT, _SECRET, _KB_READ, _COMMAND_WORD
+    global _PROTECT, _SECRET, _KB_READ, _COMMAND_WORD, _EGRESS
     outer = depth == 0
     if outer:
-        _PROTECT, _SECRET, _KB_READ, _COMMAND_WORD = protect, secret, kb_read, command_word
+        _PROTECT, _SECRET, _KB_READ, _COMMAND_WORD, _EGRESS = protect, secret, kb_read, command_word, egress
         _STATE.update(
             checked=0,
             secrets=0,
@@ -3246,6 +3306,7 @@ def run_escape(
     finally:
         if outer:
             _PROTECT = _SECRET = _KB_READ = _COMMAND_WORD = None
+            _EGRESS = False
 
 
 def _expanding_bodies(text: str, depth: int) -> list[str | None]:
@@ -3673,6 +3734,8 @@ def _segment_escape(
             words, literal_words, literal_reads, targets, cwd, oldpwd
         )
     found = _words_escape(words, depth) or _hook_write_form(words, targets, cwd)
+    if found is None and _EGRESS:
+        found = _egress_escape(words, literal_words, cwd, oldpwd)
     if found is None and next_op != "(":  # `f()` defines f
         for i in _command_word_indexes(words):
             if words[i] in _STATE["functions"]:
