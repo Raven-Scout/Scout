@@ -2384,6 +2384,193 @@ def kb_check_fact_check(
         raise typer.Exit(1)
 
 
+# ----- scoutctl query: the read interface other agents use (logic in scout/kb/agent_query.py) ----------
+
+query_app = typer.Typer(
+    help="Ask Scout from another agent (Codex, Gemini CLI, Antigravity, Claude Code...). JSON out; "
+    "name the agent with --as or SCOUT_AGENT. It sees what Scout's privacy policy lets that agent see."
+)
+app.add_typer(query_app, name="query")
+
+_AS = typer.Option(
+    None, "--as", help="The calling agent: claude-code, codex, gemini, antigravity, or any id. Default: $SCOUT_AGENT."
+)
+_TEXT = typer.Option(False, "--text", help="Print lines for a person instead of JSON.")
+_QREPO = typer.Option(None, "--repo", help="Vault (default: the configured vault, never the cwd's repository).")
+
+
+def _query_vault(repo: Path | None) -> Path | None:
+    """The vault a query reads: ``--repo``'s, else the configured one (``scoutctl kb vault``), never the cwd's."""
+    import os
+
+    from scout.kb.locate import locate_vault
+
+    if repo is not None:
+        return _kb_repo(repo)
+    try:
+        cwd: Path | None = Path.cwd()
+    except OSError:
+        cwd = None
+    return locate_vault(os.environ, cwd).vault
+
+
+def _query_run(
+    command: str,
+    agent: str | None,
+    repo: Path | None,
+    text: bool,
+    params: dict[str, object],
+    body: Callable[[Path, str, str], Any],
+    lines: Callable[[Any], list[str]],
+) -> None:
+    """Resolve the agent, its reader and the vault, run ``body(vault, reader, agent)``, audit, print the envelope."""
+    import json
+    import os
+
+    from scout.errors import KBError
+    from scout.kb import agent_query as aq
+    from scout.kb.read import Output, audit
+    from scout.kb.reader import resolve_reader
+
+    who: str | None = None
+    name: str | None = None
+    vault: Path | None = None
+    args = _kb_args(f"query-{command}", params)
+
+    def fail(err: aq.QueryError) -> NoReturn:
+        if vault is not None:  # a refused reader is logged as the ambient one
+            audit(
+                vault,
+                who or resolve_reader(None, os.environ),
+                f"query-{command}",
+                args,
+                Output(data=None, denied=1 if err.code == 3 else 0),
+                agent=name,
+            )
+        if text:
+            print(f"scoutctl query {command}: {err}", file=sys.stderr)
+        else:
+            print(json.dumps(aq.envelope(command, name, who, error=err), indent=2))
+        raise typer.Exit(err.code)
+
+    try:
+        name = aq.agent_id(agent, os.environ)
+        vault = _query_vault(repo)
+        if vault is None:
+            raise aq.QueryError("no_vault", "no Scout vault is configured on this machine", 1)
+        who = aq.reader_for(name, vault, os.environ)
+        result = body(vault, who, name)
+    except aq.QueryError as e:
+        fail(e)
+    except KBError as e:
+        fail(aq.QueryError("kb_error", str(e), 2))
+    audit(
+        vault, who, f"query-{command}", args, Output(data=None, labels=result.labels, denied=result.denied), agent=name
+    )
+    if text:
+        for line in lines(result):
+            print(line)
+    else:
+        print(json.dumps(aq.envelope(command, name, who, result), indent=2, default=str))
+    raise typer.Exit(result.code)
+
+
+def _private_mark(row: Mapping[str, Any]) -> str:
+    return "[private] " if row.get("private") else ""
+
+
+@query_app.command("info")
+def query_info(agent: str | None = _AS, text: bool = _TEXT, repo: Path | None = _QREPO) -> None:
+    """Who is asking, which view of the vault it gets, and how many notes it can see per folder."""
+    from scout.kb import agent_query as aq
+
+    def lines(r: Any) -> list[str]:
+        view = r.results["view"]
+        out = [f"view: {view['kind']}" + (" (includes private notes)" if view["includes_private"] else "")]
+        out += [f"  {folder}: {n}" for folder, n in r.results["notes_visible"].items()]
+        return out
+
+    _query_run("info", agent, repo, text, {}, lambda v, who, name: aq.info(v, who, name), lines)
+
+
+@query_app.command("search")
+def query_search(
+    words: str = typer.Argument(..., help="Plain words, not a regex: the notes holding the most of them rank first."),
+    scope: str = typer.Option(
+        "kb", "--in", help="kb (default), projects, people, topics, sources, meetings, action-items or all."
+    ),
+    limit: int = typer.Option(10, "--limit", help="Notes to return, 1-50."),
+    agent: str | None = _AS,
+    text: bool = _TEXT,
+    repo: Path | None = _QREPO,
+) -> None:
+    """The notes that best match some words, best first, each with its freshness and matching lines.
+
+    Exit 1 = nothing matched.
+    """
+    from scout.kb import agent_query as aq
+
+    def lines(r: Any) -> list[str]:
+        out = [f"{_private_mark(n)}{n['path']}  ({n['title']})" for n in r.results]
+        if r.extra.get("truncated"):
+            out.append(f"({r.extra['total_matching_notes'] - len(r.results)} more; raise --limit or narrow --in)")
+        return out or ["No notes matched."]
+
+    params = {"words": words, "scope": scope, "limit": limit}
+    _query_run("search", agent, repo, text, params, lambda v, who, _n: aq.search(v, who, words, scope, limit), lines)
+
+
+@query_app.command("get")
+def query_get(
+    ref: str = typer.Argument(..., help="A name, alias or slug (resolved), or a vault path."),
+    max_bytes: int = typer.Option(60_000, "--max-bytes", help="Cut the body here, in bytes."),
+    agent: str | None = _AS,
+    text: bool = _TEXT,
+    repo: Path | None = _QREPO,
+) -> None:
+    """One note: its frontmatter, freshness (last_updated, last_verified) and body.
+
+    Exit 1 = no note by that name; 3 = a path this agent can't see.
+    """
+    from scout.kb import agent_query as aq
+
+    def lines(r: Any) -> list[str]:
+        if r.results is None:
+            return [f"No note matches {ref!r}."]
+        n = r.results
+        fresh = n["freshness"]
+        head = [
+            f"{_private_mark(n)}{n['path']}",
+            f"last_updated: {fresh['last_updated']}  last_verified: {fresh['last_verified']}",
+            "",
+        ]
+        tail = ["", f"(cut at {max_bytes} bytes of {n['body_bytes']})"] if n["truncated"] else []
+        return head + n["body"].splitlines() + tail
+
+    params = {"ref": ref, "max_bytes": max_bytes}
+    _query_run("get", agent, repo, text, params, lambda v, who, _n: aq.get(v, who, ref, max_bytes), lines)
+
+
+@query_app.command("related")
+def query_related(
+    name: str = typer.Argument(..., help="An entity's name, alias or slug."),
+    hops: int = typer.Option(1, "--hops", help="Relationships to follow, 1-3."),
+    agent: str | None = _AS,
+    text: bool = _TEXT,
+    repo: Path | None = _QREPO,
+) -> None:
+    """The entities linked to one entity by typed relationships, nearest first. Exit 1 = no such entity."""
+    from scout.kb import agent_query as aq
+
+    def lines(r: Any) -> list[str]:
+        if not r.results:
+            return [f"Nothing related to {name!r}."]
+        return [f"  {_private_mark(row)}[{row['hops']}] {row['via']} → {row['entity']}" for row in r.results]
+
+    params = {"name": name, "hops": hops}
+    _query_run("related", agent, repo, text, params, lambda v, who, _n: aq.related(v, who, name, hops), lines)
+
+
 # Top-level command — `connector-health-report` is a script, not a hook
 # (it runs AFTER the scheduled session ends, mirroring the bash invocation
 # from run-scout.sh). Single-token name keeps the runner-side migration
@@ -7383,6 +7570,7 @@ _DELEGATE_COMMANDS = frozenset(
         ("pre-session", "data"),
         ("bootstrap", "doctor"),
         ("manifest", "show"),
+        *(("query", name) for name in ("info", "search", "get", "related")),
         ("delegate", "init"),  # writes only the clone's .git/scout-delegate.env, never the tree
         ("inbox", "propose"),  # writes only the agent's inbox clone, never the vault or the mirror
     }
