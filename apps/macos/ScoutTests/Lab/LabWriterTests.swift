@@ -86,6 +86,12 @@ actor LabCommitLog: GitServiceProtocol {
     }
 }
 
+/// A git whose commit always fails, as when a run holds git's lock.
+struct LabFailingGit: GitServiceProtocol {
+    struct Failure: LocalizedError { var errorDescription: String? { "index.lock exists" } }
+    func commitPaths(_ relPaths: [String], message: String) async throws { throw Failure() }
+}
+
 extension ProcessResult {
     static func labOK(_ stderr: String = "") -> ProcessResult {
         ProcessResult(exitCode: 0, stdout: Data("ok\n".utf8), stderr: Data(stderr.utf8))
@@ -194,6 +200,18 @@ struct LabWriterTests {
         #expect(Set(change.urls.map(\.lastPathComponent)) == ["summary-drift.md", "summary-drift-timeline.md"])
         #expect(result.undoUnavailable == nil)
         #expect(result.note == nil)
+        #expect(result.commitFailed == nil)
+    }
+
+    @Test func aFailedCommitIsReported() async throws {
+        let vault = try LabTempVault()
+        let result = try await LabWriter(
+            scoutctl: { scoutctlURL }, argumentsPrefix: prefix, vault: vault.root,
+            runner: verbRunner(vault), git: LabFailingGit(), authorName: { "alex" }
+        ).submit(.approve(slug: LabTempVault.slug))
+        #expect(result.commitFailed == "index.lock exists")
+        #expect(result.change != nil)
+        #expect(vault.read(LabTempVault.front)?.contains("<!-- approve by alex -->") == true)
     }
 
     @Test func aNewTimelineShardIsCommittedToo() async throws {
@@ -280,6 +298,7 @@ struct LabWriterTests {
             try await writer.restore(try #require(result.change), .undo)
         }
         #expect(vault.read(LabTempVault.timeline)?.hasSuffix(runLine) == true)
+        #expect(vault.read(LabTempVault.front)?.contains("<!-- approve by alex -->") == true)
     }
 
     @Test func vetoAndStopAreNotUndoable() async throws {
@@ -348,6 +367,7 @@ struct LabWriterTests {
         let refused = WriteProblem.from(LabWriterError.cliNonZeroExit(exitCode: 1, message: "cannot approve an active thread"), action: "approve thread")
         #expect(refused.title == "Couldn't approve thread")
         #expect(refused.message == "cannot approve an active thread")
+        #expect(!refused.retryable)   // the engine's refusal doesn't change on a retry
 
         let gated = WriteProblem.from(LabWriterError.processFailed("the Scout engine isn't ready"), action: "approve thread")
         #expect(gated.kind == .environment)

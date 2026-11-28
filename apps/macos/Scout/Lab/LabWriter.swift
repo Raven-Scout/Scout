@@ -105,6 +105,9 @@ nonisolated struct LabWriteResult: Sendable {
     let undoUnavailable: UndoUnavailable?
     /// A stop's "the stop is pending: …" line, when the engine printed one.
     let note: String?
+    /// Why the git commit failed (often a run holding git's lock), or nil when it worked.
+    /// The files are written either way; the next run's commit picks them up.
+    var commitFailed: String? = nil
 }
 
 /// Runs the owner's lab verbs through `scoutctl lab …`, one at a time.
@@ -269,23 +272,25 @@ actor LabWriter {
         let paths = ((change?.urls ?? []) + unreadable)
             .compactMap { BoardWriter.relativePath(of: $0, in: vault) }
             .sorted()
+        var commitFailed: String?
         if !paths.isEmpty {
             do {
                 try await git?.commitPaths(paths, message: op.commitMessage)
             } catch {
-                log.debug("Commit of \(op.commitMessage, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+                commitFailed = error.localizedDescription
+                log.error("Commit of \(op.commitMessage, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
             }
         }
 
         var note: String?
         if case .stop = op { note = stopPendingLine(stderr) }
         if !op.isUndoable {
-            return LabWriteResult(change: nil, undoUnavailable: .ownerRecord, note: note)
+            return LabWriteResult(change: nil, undoUnavailable: .ownerRecord, note: note, commitFailed: commitFailed)
         }
         if !unreadable.isEmpty {
-            return LabWriteResult(change: nil, undoUnavailable: .unreadable, note: note)
+            return LabWriteResult(change: nil, undoUnavailable: .unreadable, note: note, commitFailed: commitFailed)
         }
-        return LabWriteResult(change: change, undoUnavailable: nil, note: note)
+        return LabWriteResult(change: change, undoUnavailable: nil, note: note, commitFailed: commitFailed)
     }
 
     /// The files a write to `slug` may touch: `lab.md`, and the `*.md` directly in the

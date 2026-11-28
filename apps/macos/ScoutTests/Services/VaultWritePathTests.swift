@@ -196,10 +196,10 @@ struct ActionItemsWritePathTests {
     }
 
     @Test @MainActor func eachNoUndoReasonReadsDifferently() {
-        let messages = [UndoUnavailable.unreadable, .multiLineText, .mixedEdit].map {
+        let messages = [UndoUnavailable.unreadable, .multiLineText, .mixedEdit, .ownerRecord].map {
             VaultUndoController.notice(for: "Add Comment", $0)
         }
-        #expect(Set(messages).count == 3)
+        #expect(Set(messages).count == 4)
         #expect(messages[1] == "Comment added. Undo isn't available for multi-line comments.")
         #expect(messages[0].contains("couldn't read"))
     }

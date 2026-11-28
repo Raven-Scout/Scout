@@ -214,9 +214,10 @@ struct WriteProblem: Equatable, Identifiable {
                                 retryable: false, settingsAnchor: SettingsAnchor.authorship)
         case .cliNonZeroExit(let code, let message):
             // The engine's own words say what it refused (a status that changed, a lock
-            // timeout), so they are the message, not just the details.
+            // timeout), so they are the message, not just the details. A refusal doesn't
+            // change on a retry: the page reloads and the owner acts on what it shows.
             return WriteProblem(kind: .failed, title: title, message: message,
-                                details: "exit \(code)\n\(message)", retryable: true)
+                                details: "exit \(code)\n\(message)", retryable: false)
         case .processFailed(let m):
             return WriteProblem(kind: .environment, title: title,
                                 message: "Scout couldn't start its engine. Check Settings ▸ Engine.",
