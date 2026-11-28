@@ -80,3 +80,12 @@ def test_no_phase_hard_codes_a_live_engine_path() -> None:
         if re.search(r"(~|\$HOME|\$\{HOME\})/scout-plugin\b", line)
     ]
     assert hits == []
+
+
+def test_the_run_broker_pushes_the_engine_branch_never_the_run() -> None:
+    """#817: a run's `git push` is judged before its commits exist; the broker checks the objects it sends."""
+    rule = _section(*RULE)
+    assert "scripts/scoutctl engine push $NAME" in rule
+    assert "git push -u" not in rule
+    assert "can't `git push`" in rule
+    assert "never retry a refused push" in rule

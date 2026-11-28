@@ -16,6 +16,9 @@ in the vault's git dir and every read in the secrets dirs (:func:`scout.sandbox.
   :func:`scout.scripts.notify_telegram.send`, which reads the recipient from the owner's files.
 - When the broker doesn't answer, the client writes the request to a queue in the vault (:func:`enqueue`) and
   :func:`drain` applies it after the session, validated exactly like a live request.
+- ``scoutctl engine push <name>`` hands over to :func:`client_engine_push`: the broker checks the run's engine
+  clone and the exact objects it would send, and pushes its ``scout/<name>`` branch to Scout's repository
+  (:mod:`scout.sandbox.engine_push`). A run can't push itself (#817). Never queued.
 - ``scoutctl lab experiment run`` hands over to :func:`client_experiment`: the broker checks the experiment's
   committed note (:func:`validate_experiment`: notice, veto, holds, started, the owner's cap) and runs its script
   with :func:`scout.lab.runner.run_experiment`, from the commit it checked, since ``sandbox-exec`` can't nest
@@ -54,8 +57,8 @@ ENV_SOCKET = "SCOUT_RUN_BROKER"
 SOCKET_NAME = "b.sock"
 QUEUE_DIR = Path(".scout-state") / "broker-queue"
 FAILED_DIR = "failed"
-VERBS = ("commit", "telegram", "experiment")
-# What a client may queue for the drain. An experiment is never queued: it runs live or not at all.
+VERBS = ("commit", "telegram", "experiment", "engine_push")
+# What a client may queue for the drain. An experiment or an engine push is never queued: it runs live or not at all.
 QUEUE_VERBS = ("commit", "telegram")
 # Where the wrapper and `broker profile` say whether this run's brokers are on, next to .claude-sign-in.json.
 STATUS_FILE = ".run-broker.json"
@@ -1062,6 +1065,7 @@ class Broker:
     # The run a drain applies the queue for (the wrapper's drain as its run ends): what its commits are recorded under
     # in the changes map's run-commit ledger. A queued entry's own `run` is the run's claim, never used for that.
     commit_run: str | None = None
+    engine_pushes: int = 0
 
     def _send(self, fields: Mapping[str, Any]) -> Reply:
         return self.sender(fields) if self.sender is not None else send_telegram(fields, vault=self.vault)
@@ -1083,7 +1087,28 @@ class Broker:
             return self.telegram(req)
         if verb == "experiment":
             return self.experiment(req)
+        if verb == "engine_push":
+            return self.engine_push(req)
         return Reply(EXIT_REFUSED, "broker: unknown verb\n", kind=REFUSED)
+
+    def engine_push(self, req: Mapping[str, Any]) -> Reply:
+        """Push this run's engine branch after checking the clone and every object it sends (engine_push)."""
+        from scout.sandbox import engine_push
+
+        limits = engine_push.load_limits(self.env)
+        if self.engine_pushes >= limits.max_per_run:
+            result = engine_push.PushResult(
+                engine_push.EXIT_LIMIT,
+                "refused",
+                engine_push.CHECK_LIMITS,
+                f"this run has asked for its {plural.count(limits.max_per_run, 'push', 'pushes')}",
+            )
+        else:
+            # Counted whatever it answers: a refused request still makes the broker read the clone and the vault.
+            self.engine_pushes += 1
+            result = engine_push.push(req.get("name"), vault=self.vault, env=self.env, limits=limits)
+        engine_push.record(self.vault, result, run=self.run_id, source="broker")
+        return Reply(result.exit, result.line() + "\n", kind=REFUSED if result.status == "refused" else "")
 
     def experiment(self, req: Mapping[str, Any]) -> Reply:
         """Run one experiment for this run, outside its sandbox, under the experiment sandbox (lab Task 10)."""
@@ -1471,6 +1496,42 @@ def client_telegram(fields: Mapping[str, Any], env: Mapping[str, str] | None = N
 
 
 EXPERIMENT_CLIENT_SLACK_S = 60.0
+ENGINE_PUSH_CLIENT_TIMEOUT_S = 600.0  # the broker's snapshot fetch, its checks and the push, each bounded
+
+
+def client_engine_push(name: str, env: Mapping[str, str] | None = None) -> int:
+    """``scoutctl engine push <name>``: the run's broker pushes it, or, in the owner's own session, this process.
+
+    A scheduled run never pushes from its own process: without an answering broker it gets exit 4 and nothing is
+    pushed (the run names the clone in its wrap). The owner's own session, with no broker and no ``SCOUT_MODE``,
+    is checked the same way and pushed here. The last stderr line is ``engine push: pushed …``, ``engine push
+    refused [<check>]: …``, ``engine push failed [<check>]: …`` or ``engine push not run: …``.
+    """
+    from scout.sandbox import engine_push
+
+    env = os.environ if env is None else env
+    sock = env.get(ENV_SOCKET, "")
+    if sock:
+        try:
+            reply = call(
+                sock, {"v": PROTOCOL, "verb": "engine_push", "name": name}, timeout=ENGINE_PUSH_CLIENT_TIMEOUT_S
+            )
+        except Unreachable:
+            print("engine push not run: this run's broker didn't answer; name the clone in the wrap", file=sys.stderr)
+            return engine_push.EXIT_NOT_RUN
+        return _emit(reply)
+    if env.get("SCOUT_MODE"):
+        print(
+            "engine push not run: a scheduled run's engine branch is pushed by the run broker, and this run has none; "
+            "name the clone in the wrap",
+            file=sys.stderr,
+        )
+        return engine_push.EXIT_NOT_RUN
+    vault = _vault(env)
+    result = engine_push.push(name, vault=vault, env=env)
+    engine_push.record(vault, result, run=None, source="cli:engine_push")
+    print(result.line(), file=sys.stderr)
+    return result.exit
 
 
 def _outcome_reply(outcome: Any) -> Reply:

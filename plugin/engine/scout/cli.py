@@ -535,6 +535,27 @@ def cli_broker_drain(
         typer.echo(f"  failed: {reason}")
 
 
+engine_app = typer.Typer(help="Engine changes a run made in its own clone of Scout's repository.")
+app.add_typer(engine_app, name="engine")
+
+
+@engine_app.command("push")
+def cli_engine_push(
+    name: str = typer.Argument(..., help="The change's name: ~/.scout-worktrees/<name>, branch scout/<name>."),
+) -> None:
+    """Push the clone's scout/<name> to Scout's repository, after the run broker checks what it sends.
+
+    A scheduled run can't `git push`: its broker checks the clone, then every commit and object the branch adds
+    (no KB path, nothing outside main's folders, no file whose content is the vault's, the owner's size and type
+    limits), and pushes that exact commit, never forced. In the owner's own session this process does the same.
+    Exits 0 pushed; 1 git or the remote failed; 2 refused (the check is named, counts only); 4 not run (no broker
+    answered); 5 this run has used its pushes.
+    """
+    from scout.sandbox import broker
+
+    raise typer.Exit(broker.client_engine_push(name))
+
+
 changes_app = typer.Typer(
     help="The changes map: what changed in Scout's own brain, and why.", invoke_without_command=True
 )

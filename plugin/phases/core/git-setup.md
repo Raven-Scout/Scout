@@ -63,7 +63,7 @@ ROOT="$(python3 -I -c 'import json,os;print(json.load(open(os.path.expanduser("~
 git clone -q "$(git -C "$ROOT" remote get-url origin 2>/dev/null || echo https://github.com/Raven-Scout/Scout.git)" ~/.scout-worktrees/$NAME && git -C ~/.scout-worktrees/$NAME switch -c scout/$NAME
 ```
 
-Commit there, `git push -u origin scout/$NAME`, then `gh pr create --draft`. Never merge it, and never leave uncommitted work (push unfinished work as the draft). Name the PR, or the clone's path if the push fails, in the wrap notification. `scoutctl phases backport --apply` needs `--plugin-root ~/.scout-worktrees/$NAME/plugin`. The repo is public: no vault content (people, companies, issue IDs, channels). A run-health `engine.dirty` or `engine.off_release` finding means that checkout was changed: report it, and never clean or switch it yourself.
+Commit there. A run can't `git push`: run `{{SCOUT_DIR}}/scripts/scoutctl engine push $NAME`, and the run broker checks the clone and every commit and file it would send (no KB path, nothing outside main's folders, nothing that is vault content), then pushes `scout/$NAME`. On exit 0, `gh pr create --draft` from the clone. Never merge it, and never leave uncommitted work (push unfinished work as the draft). Name the PR in the wrap notification, or, if it wasn't pushed, the clone's path and the push's last line; never retry a refused push by other means. `scoutctl phases backport --apply` needs `--plugin-root ~/.scout-worktrees/$NAME/plugin`. The repo is public: no vault content (people, companies, issue IDs, channels). A run-health `engine.dirty` or `engine.off_release` finding means that checkout was changed: report it, and never clean or switch it yourself.
 
 ## Timezone Handling
 
