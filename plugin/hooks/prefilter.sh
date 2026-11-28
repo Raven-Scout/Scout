@@ -243,6 +243,13 @@ bash_pattern() {
     #    sed, perl and dd are matched above; any other reader needs a KB name, a glob, a `$` or a cd.)
     alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4)([^A-Za-z0-9_.-]|$)'
     alt "$word"'g?diff[^;&|]* (-[A-Za-z]*r|--recursive)'
+
+    # -- What sends off the machine (scout.kb.egress, 2026-11-28): GitHub's CLI, httpie, raw sockets, FTP and
+    #    SFTP, the keychain tool, a push or a credential helper, and zsh's ARGV0 (git dispatches on it). curl,
+    #    wget, rsync and scp are matched above.
+    alt "$word"'(gh|http|https|xh|xhs|nc|ncat|netcat|socat|telnet|sftp|ftp|lftp|tftp|security)([^A-Za-z0-9_.-]|$)'
+    alt 'git[^;&|]*(push|send-pack|http-push|receive-pack|credential|remote-)'
+    alt 'ARGV0'
 }
 
 # Sets $re: the rules bash_needs_python also applies ignoring letter case (grep -i). On a case-insensitive
@@ -272,6 +279,8 @@ case_pattern() {
     alt "$word_or_path"'(gstdbuf|xcrun|arch|caffeinate)([^A-Za-z0-9_./-]|$)'
     alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4)([^A-Za-z0-9_.-]|$)'
     alt "$word"'g?diff[^;&|]* (-[A-Za-z]*r|--recursive)'
+    alt "$word"'(gh|http|https|xh|xhs|nc|ncat|netcat|socat|telnet|sftp|ftp|lftp|tftp|security)([^A-Za-z0-9_.-]|$)'
+    alt 'git[^;&|]*(push|send-pack|http-push|receive-pack|credential|remote-)'
     # -- Any byte outside printable ASCII, or a JSON \u escape. The disk folds case the Unicode way, and grep
     #    cannot: ﬁnd (the ﬁ ligature), xargſ and ſh (long s) and ßh run find, xargs, sh and ssh. Python folds them.
     alt '[^ -~]'
@@ -619,6 +628,8 @@ kb-read-gate-read)
     s=
     case "$p" in *[Ss][Cc][Oo][Uu][Tt]-[Ss][Ee][Cc][Rr][Ee][Tt][Ss]*) s=1 ;; esac
     case "$p" in *[Ss][Cc][Oo][Uu][Tt]-[Ii]* | *[Aa][Gg][Ee][Nn][Tt][Ss]/*) s=1 ;; esac
+    # gh's and git's stored logins (scout.kb.egress.credential_stores).
+    case "$p" in *[Cc][Oo][Nn][Ff][Ii][Gg]/[Gg][Hh]* | *[Gg][Ii][Tt][-/][Cc][Rr][Ee][Dd]* | *[Nn][Ee][Tt][Rr][Cc]*) s=1 ;; esac
     [ -n "$SCOUT_SECRETS_DIR" ] && case "$p" in *"$SCOUT_SECRETS_DIR"*) s=1 ;; esac
     if [ -z "$s" ]; then
         [ -n "$r" ] || verdict 0
