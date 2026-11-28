@@ -1,0 +1,202 @@
+import Testing
+import Foundation
+@testable import Scout
+
+@Suite("Lab thread model")
+struct LabThreadModelTests {
+    private static func fixture(_ name: String) throws -> Data {
+        let url = try #require(Bundle(for: FixtureAnchor.self).url(forResource: name, withExtension: "json"))
+        return try Data(contentsOf: url)
+    }
+
+    private static func thread() throws -> LabThreadDocument {
+        try LabDecode.thread(fixture("lab-thread"))
+    }
+
+    private static func summary() throws -> LabThreadSummary {
+        try #require(LabDecode.list(fixture("lab-list")).threads.first)
+    }
+
+    private static func experiment(_ eid: String) throws -> LabExperiment {
+        try #require(thread().experiments.first { $0.eid == eid })
+    }
+
+    // MARK: - Header and verbs
+
+    @Test func headerText() throws {
+        let doc = try Self.thread()
+        // The fixture's `last_run` is "2026-11-21T01:11".
+        #expect(LabThreadModel.header(doc, summary: try Self.summary()) == "Active · last Nov 21 01:11")
+        #expect(LabThreadModel.header(doc, summary: nil) == "Active")
+
+        var noRun = try Self.summary()
+        noRun.lastRun = nil
+        #expect(LabThreadModel.header(doc, summary: noRun) == "Active")
+
+        // Both stamp forms read the same, and one the app can't read is shown as written.
+        #expect(LabThreadModel.stampText("2026-11-21 13:00") == "Nov 21 13:00")
+        #expect(LabThreadModel.stampText("2026-11-21T13:00") == "Nov 21 13:00")
+        #expect(LabThreadModel.stampText("soon") == "soon")
+    }
+
+    @Test func verbsByStatus() {
+        #expect(LabThreadModel.verbs(for: "proposed") == [.approve, .edit, .reject])
+        #expect(LabThreadModel.verbs(for: "active") == [.pause, .close])
+        #expect(LabThreadModel.verbs(for: "paused") == [.resume, .close])
+        #expect(LabThreadModel.verbs(for: "closed") == [.reopen])
+        #expect(LabThreadModel.verbs(for: "rejected") == [.reopen])
+        // The titles are the owner's words, capitalized.
+        #expect(LabVerb.approve.title == "Approve")
+        #expect(LabVerb.veto.title == "Veto")
+        #expect(LabVerb.comment.title == "Comment")
+    }
+
+    // MARK: - Experiments
+
+    @Test func experimentLines() throws {
+        let e2 = try Self.experiment("E2")
+        #expect(LabThreadModel.experimentLine(e2, detail: nil) == "planned, runs after Nov 21 13:00")
+
+        var running = e2
+        running.status = "running"
+        running.when = "started 2026-11-21 13:05"
+        let detached = LabRunningDetail(eid: "E2", detached: true, elapsed: "2h10m", deadline: "12h00m", finished: false)
+        #expect(LabThreadModel.experimentLine(running, detail: detached) == "running, 2h10m of 12h00m")
+
+        var finished = detached
+        finished.finished = true
+        #expect(LabThreadModel.experimentLine(running, detail: finished) == "finished, waiting for the next research run")
+
+        let attached = LabRunningDetail(eid: "E2", detached: false, elapsed: nil, deadline: nil, finished: nil)
+        #expect(LabThreadModel.experimentLine(running, detail: attached) == "running, started 2026-11-21 13:05")
+
+        let e1 = try Self.experiment("E1")
+        #expect(LabThreadModel.experimentLine(e1, detail: nil) == "done 2026-11-20 — length rule missed 7 rewrites")
+        var noNote = e1
+        noNote.note = nil
+        #expect(LabThreadModel.experimentLine(noNote, detail: nil) == "done 2026-11-20")
+    }
+
+    @Test func experimentActions() throws {
+        let planned = try Self.experiment("E2")
+        #expect(LabThreadModel.experimentActions(planned, threadStatus: "active", detail: nil) == [.veto, .open, .comment])
+        #expect(LabThreadModel.experimentActions(planned, threadStatus: "paused", detail: nil) == [.veto, .open, .comment])
+
+        var running = planned
+        running.status = "running"
+        let detached = LabRunningDetail(eid: "E2", detached: true, elapsed: "2h10m", deadline: "12h00m", finished: false)
+        #expect(LabThreadModel.experimentActions(running, threadStatus: "active", detail: detached)
+                == [.veto, .stop, .open, .comment])
+
+        var finished = detached
+        finished.finished = true
+        #expect(LabThreadModel.experimentActions(running, threadStatus: "active", detail: finished)
+                == [.veto, .open, .comment])
+
+        let attached = LabRunningDetail(eid: "E2", detached: false, elapsed: nil, deadline: nil, finished: nil)
+        #expect(LabThreadModel.experimentActions(running, threadStatus: "active", detail: attached) == [.veto, .open, .comment])
+
+        #expect(LabThreadModel.experimentActions(planned, threadStatus: "closed", detail: nil) == [.open, .comment])
+
+        let done = try Self.experiment("E1")
+        #expect(LabThreadModel.experimentActions(done, threadStatus: "active", detail: nil) == [.open, .comment])
+    }
+
+    @Test func runningDetailIsFoundByEID() throws {
+        var summary = try Self.summary()
+        let detail = LabRunningDetail(eid: "E2", detached: true, elapsed: "1h", deadline: "2h", finished: false)
+        summary.experiments.runningDetail = [detail]
+        #expect(LabThreadModel.detail(for: "E2", in: summary) == detail)
+        #expect(LabThreadModel.detail(for: "E1", in: summary) == nil)
+        #expect(LabThreadModel.detail(for: "E2", in: nil) == nil)
+    }
+
+    @Test func privateExperimentsLine() {
+        #expect(LabThreadModel.privateExperimentsLine(1) == "1 private experiment not shown")
+        #expect(LabThreadModel.privateExperimentsLine(3) == "3 private experiments not shown")
+    }
+
+    // MARK: - Questions
+
+    @Test func questionHeadings() throws {
+        let doc = try Self.thread()
+        // Q3 and Q5 open; Q1 answered, Q2 dropped.
+        #expect(LabThreadModel.openQuestionsTitle(doc) == "Open questions (2 of 4 open)")
+        #expect(LabThreadModel.answeredTitle(doc) == "Answered (1) · Dropped (1)")
+        // E2 targets Q3; nothing targets Q5.
+        #expect(LabThreadModel.experimentIDs(targeting: "Q3", in: doc) == ["E2"])
+        #expect(LabThreadModel.experimentIDs(targeting: "Q5", in: doc).isEmpty)
+        // Q3 has one Scout reply, Q5 none.
+        #expect(LabThreadModel.replyCount(doc.open[0].comments) == 1)
+        #expect(LabThreadModel.replyCount(doc.open[1].comments) == 0)
+    }
+
+    // MARK: - Timeline
+
+    @Test func timelineLineStripsLabels() {
+        let entry = LabTimelineEntry(stamp: "2026-11-21 01:11", tag: "research run",
+                                     bullets: ["**Did:** drafted E2", "**Found:** …"])
+        #expect(LabThreadModel.timelineLine(entry) == "research run — drafted E2")
+        let bare = LabTimelineEntry(stamp: "2026-11-20 13:05", tag: "owner", bullets: [])
+        #expect(LabThreadModel.timelineLine(bare) == "owner")
+    }
+
+    @Test func timelineIsNewestFirst() throws {
+        var doc = try Self.thread()
+        doc.timeline.reverse()
+        #expect(LabThreadModel.timelineNewestFirst(doc).map(\.stamp) == ["2026-11-21 01:11", "2026-11-20 13:05"])
+    }
+
+    // MARK: - Replies and seen
+
+    @Test func newestReplyFindsNestedReplies() throws {
+        var doc = try Self.thread()
+        // Every Scout reply in the fixture is stamped "2026-11-21 01:11".
+        #expect(LabThreadModel.newestReply(doc) == "2026-11-21 01:11")
+
+        // A later one two levels down, under an experiment's comment, wins.
+        let nested = LabComment(author: "scout", text: "Ran it.", stamp: "2026-11-22 09:30", line: 50, replies: [])
+        let owner = LabComment(author: "alex", text: "and the rest?", stamp: nil, line: 49, replies: [nested])
+        let top = LabComment(author: "alex", text: "how did it go?", stamp: nil, line: 48,
+                             replies: [LabComment(author: "scout", text: "Started.", stamp: "2026-11-22 08:00",
+                                                  line: 48, replies: [owner])])
+        doc.experiments[0].comments = [top]
+        #expect(LabThreadModel.newestReply(doc) == "2026-11-22 09:30")
+
+        doc.comments = []
+        doc.open = []
+        doc.answered = []
+        doc.experiments = []
+        #expect(LabThreadModel.newestReply(doc) == nil)
+    }
+
+    @Test func unansweredCommentIsWaiting() throws {
+        let doc = try Self.thread()
+        // The thread-level `alex` comment has Scout's reply.
+        #expect(LabThreadModel.isWaiting(doc.comments[0]) == false)
+        // Q3's second `alex` comment has none.
+        #expect(doc.open[0].comments[1].author == "alex")
+        #expect(LabThreadModel.isWaiting(doc.open[0].comments[1]) == true)
+        // Scout's own reply never waits.
+        #expect(LabThreadModel.isWaiting(doc.comments[0].replies[0]) == false)
+        let lone = LabComment(author: "alex", text: "anything?", stamp: nil, line: 1, replies: [])
+        #expect(LabThreadModel.isWaiting(lone) == true)
+    }
+
+    // MARK: - Copy and problems
+
+    @Test func goneAndProblemCopy() {
+        #expect(LabThreadModel.goneMessage == "This thread is gone. It may have been removed or made private.")
+        #expect(LabThreadModel.formatProblem
+                == "This thread doesn't match the lab format. Scout's lint names each line below.")
+        #expect(LabThreadModel.waiting == "Waiting for the next research run")
+        #expect(LabThreadModel.problemLine(LabProblem(line: 12, message: "missing status")) == "line 12: missing status")
+    }
+
+    @Test func aProblemThreadKeepsItsVerbs() throws {
+        var doc = try Self.thread()
+        doc.problems = [LabProblem(line: 12, message: "missing status")]
+        #expect(LabThreadModel.verbs(for: doc.status) == [.pause, .close])
+        #expect(LabThreadModel.verbs(for: "active") == [.pause, .close])
+    }
+}

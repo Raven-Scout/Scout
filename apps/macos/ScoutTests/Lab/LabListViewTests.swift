@@ -80,6 +80,72 @@ struct LabListViewTests {
             .environmentObject(vault.state.vaultUndo))
     }
 
+    /// The thread page in each state: the fixture loaded (and with a problem), gone and failed.
+    @Test func rendersTheThreadPage() async throws {
+        let vault = try SmokeVault(); defer { vault.tearDown() }
+        let lab = LabService(scoutctl: { URL(fileURLWithPath: "/usr/bin/scoutctl") }, argumentsPrefix: [],
+                             runner: StubRunner(result: try Answer.fixture.result()), vault: vault.root, fileEvents: NoopFS())
+        await lab.refresh()
+        var doc = try LabDecode.thread(labFixture("lab-thread"))
+        var withProblem = doc
+        withProblem.problems = [LabProblem(line: 12, message: "missing status")]
+        withProblem.privateExperiments = 2
+        doc.timeline = Array(repeating: doc.timeline[0], count: 7)
+        let phases: [LabThreadPhase] = [.loading, .loaded(doc), .loaded(withProblem), .gone, .failed("lab lock busy")]
+        for phase in phases {
+            for onVerb in [nil, { (_: LabVerb, _: String?) in }] as [((LabVerb, String?) -> Void)?] {
+                ViewHost.render(
+                    LabThreadView(slug: "summary-drift", initialPhase: phase, onVerb: onVerb)
+                        .environmentObject(lab)
+                        .environmentObject(vault.state))
+            }
+        }
+    }
+
+    @Test func aMissingThreadIsGone() {
+        #expect(LabThreadView.phase(for: LabServiceError.noSuchThread("summary-drift")) == .gone)
+        #expect(LabThreadView.phase(for: LabServiceError.failed("lab lock busy")) == .failed("lab lock busy"))
+        #expect(LabThreadView.phase(for: LabServiceError.engineTooOld) == .failed(LabListCopy.engineTooOld))
+    }
+
+    /// A page that loads marks its replies seen; a gone or failed one doesn't.
+    @Test func onlyALoadedThreadIsMarkedSeen() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lab-thread-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runner = RuleBasedRunner()
+        runner.on(tool: "false", prefix: ["lab", "list", "--json"],
+                  stdout: String(decoding: try labFixture("lab-list"), as: UTF8.self))
+        runner.on(tool: "false", prefix: ["lab", "show", "summary-drift", "--json"],
+                  stdout: String(decoding: try labFixture("lab-thread"), as: UTF8.self))
+        runner.on(tool: "false", prefix: ["lab", "show", "gone-thread"],
+                  stderr: "Error: no lab thread 'gone-thread'\n", exit: 1)
+        runner.on(tool: "false", prefix: ["lab", "show", "busy-thread"],
+                  stderr: "Error: lab lock busy\n", exit: 1)
+        let suite = "scout.tests.lab-thread.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = AppState(configuration: .testing(scoutDirectory: root, runner: runner, defaults: defaults))
+        await state.labService.refresh()
+        #expect(try await waitUntil { state.labBadge == 2 })
+
+        let gone = await LabThreadView.read("gone-thread", lab: state.labService, appState: state)
+        #expect(gone == .gone)
+        let failed = await LabThreadView.read("busy-thread", lab: state.labService, appState: state)
+        #expect(failed == .failed("Error: lab lock busy"))
+        #expect(state.labBadge == 2)
+        #expect(state.labSeen.newestSeen("summary-drift") == nil)
+
+        let loaded = await LabThreadView.read("summary-drift", lab: state.labService, appState: state)
+        guard case .loaded(let doc) = loaded else {
+            Issue.record("expected the fixture thread, got \(loaded)")
+            return
+        }
+        #expect(doc.slug == "summary-drift")
+        #expect(state.labSeen.newestSeen("summary-drift") == "2026-11-21 01:11")
+        #expect(state.labBadge == 0)
+    }
+
     @Test func closedAndRejectedStartsCollapsed() {
         for group in LabGroup.allCases {
             #expect(LabListView.startsCollapsed(group) == (group == .closedAndRejected), "\(group)")

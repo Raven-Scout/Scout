@@ -172,19 +172,17 @@ struct LabListView: View {
 
     @ViewBuilder
     private var detailColumn: some View {
-        if let selection, let row = selectedRow(selection) {
-            LabThreadPlaceholder(row: row)
+        // Any selection opens its page, even once the thread has left the list:
+        // the page then reads "gone" with a way back (Review Focus 4).
+        if let selection {
+            LabThreadView(slug: selection, onBack: { self.selection = nil })
+                .id(selection)
         } else {
             Text(LabListCopy.noSelection)
                 .dsFont(.headline, .serif)
                 .foregroundStyle(DS.Ink.p3)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-    }
-
-    private func selectedRow(_ slug: String) -> LabRow? {
-        guard let list = lab.list else { return nil }
-        return LabListModel.groups(list, seen: appState.labSeen).flatMap { $0.1 }.first { $0.id == slug }
     }
 
     // MARK: - Dates
@@ -254,25 +252,5 @@ private struct LabRowView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-/// Stands in for the thread page (Task 7's `LabThreadView`) until it lands:
-/// the chosen row's title and question.
-private struct LabThreadPlaceholder: View {
-    let row: LabRow
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(row.title)
-                .dsFont(.title, .serif, weight: .medium)
-                .foregroundStyle(DS.Ink.p1)
-            Text(row.question)
-                .font(DS.font(.body))
-                .foregroundStyle(DS.Ink.p2)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(28)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
