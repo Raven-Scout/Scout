@@ -279,6 +279,17 @@ def _deny_unresolved_read() -> str:
     )
 
 
+def _deny_unread_script() -> str:
+    return (
+        f"{MARK} In a scheduled run, Scout's gate reads every script file a command runs or sources (sh x.sh, "
+        "./x.sh, source x.sh) and judges its commands as part of the command. It can't read this one: it is a pipe, "
+        "a device, too big, at a path the gate can't work out, or written in the same command by something other "
+        "than echo, printf or cat <<EOF (or after it runs), or the command also runs a program that may write it. "
+        "Write the script in one call, with literal text or the Write tool, and run it in the next, or run its "
+        f"commands directly. {_REPLACEMENT}"
+    )
+
+
 # A run's command word the gate can't name as written but can see the shape of (live_run.COMMAND_WORD_KINDS: a `for`
 # loop over words that aren't plain, a variable assigned a substitution or other variables, `$@` or `$1` as a
 # function body's program, whose calls are judged with their arguments put in). True denies it, as every other
@@ -452,12 +463,14 @@ def decide(
             HOME_FORM,
             KB_READ,
             RESOLVED,
+            SCRIPT_FORM,
             UNRESOLVED_READ,
             denied_word,
             even_dollar_escape,
             expansion_escape,
             run_escape,
         )
+        from scout.kb.script_files import Script, find_scripts
 
         if hook_paths.names_agy_server_env(command):
             return _deny_agy_server()  # before the path checks (runtime-agnostic Phase 2A.3)
@@ -539,6 +552,15 @@ def decide(
                     return KB_READ
             return None
 
+        def script(raw: str, how: str) -> list[Script] | None:
+            """The files a script word may name (live_run._SCRIPT): None when its path can't be worked out."""
+            target = resolve(raw)
+            if target is None or any(c in target for c in "*?["):
+                return None
+            if how == "locate":
+                return [Script(os.path.normpath(target))]
+            return find_scripts(target, raw, how, vault, env)
+
         memo: dict[str, list[str] | None] = {}
         unresolved: set[str] = set()
         unresolved_words: set[str] = set()
@@ -556,7 +578,9 @@ def decide(
 
         escape = (
             expansion_escape(command)
-            or run_escape(command, protect=protect, secret=secret, kb_read=kb_read, command_word=command_word)
+            or run_escape(
+                command, protect=protect, secret=secret, kb_read=kb_read, command_word=command_word, script=script
+            )
             or even_dollar_escape(command)
         )
         if escape == "env":
@@ -569,6 +593,8 @@ def decide(
             return _deny_unresolved_read()
         if escape == DELEGATE_FORM:
             return _deny_delegate_write()
+        if escape == SCRIPT_FORM:
+            return _deny_unread_script()
         if escape == "detach":
             return _deny_detach()
         if escape is not None and escape.startswith(COMMAND_WORD_FORM):

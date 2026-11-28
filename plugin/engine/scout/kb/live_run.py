@@ -57,6 +57,7 @@ from scout.kb import shell_prefixes
 
 if TYPE_CHECKING:
     from scout.kb.raw_read import _Stripped
+    from scout.kb.script_files import Script
 
 LOCK_NAME = ".scout-session.lock"
 RUN_MARKER = LOCK_NAME + ".run"
@@ -1343,6 +1344,12 @@ _KB_READ: Callable[[str, str], str | None] | None = None
 # The forms that callback returns: a read of a KB note, and a read whose path the gate can't work out.
 KB_READ = "a knowledge-base read"
 UNRESOLVED_READ = "a read the gate can't resolve"
+# And the files a script word may name (scout.kb.script_files): `sh x.sh`, `./x.sh`, `source x.sh`. Given the word
+# (as the shell hands it over, from the folder it runs in) and how it is run ("run", "source", "word", or "locate"
+# for a path the command writes, which is only resolved), every file it may be; None when the gate can't work the
+# path out. The form a script the gate can't read is refused as:
+_SCRIPT: Callable[[str, str], list[Script] | None] | None = None
+SCRIPT_FORM = "a script the gate can't read"
 _REMOVERS = {"rm", "rmdir", "unlink", "shred", "mv"}
 # Per call: how many paths were checked (above the cap the command is denied as too complex to check, so a run
 # can't make the gate slow enough to time out: review of #637), the shell variables set so far
@@ -1356,6 +1363,7 @@ _STATE: dict[str, Any] = {
     "checked": 0, "secrets": 0, "reads": 0, "literal": 0, "vars": {}, "bodies": [], "unparsed": False, "capped": False,
     "parsing": False, "expanded": set(), "lists": [], "words": {}, "functions": {}, "calls": 0, "literals": 0,
     "defining": False, "aliased": set(), "sourced": False, "locals": [], "escaped": [], "body_depths": [],
+    "seq": 0, "writes": [], "blind": [], "script_runs": [], "script_cache": {}, "scripts": 0, "repeats": False,
 }  # fmt: skip
 _VAR = re.compile(r"\$\{(\w+)\}|\$(\w+)")
 # An interpreter given its program inline or on stdin.
@@ -3171,6 +3179,7 @@ def run_escape(
     secret: Callable[[str], str | None] | None = None,
     kb_read: Callable[[str, str], str | None] | None = None,
     command_word: Callable[[str], str | None] | None = None,
+    script: Callable[[str, str], list[Script] | None] | None = None,
 ) -> str | None:
     """Whether a run's shell command gets around the commit hook's checks: "env" (changes SCOUT_MODE/SCOUT_READER
     or clears the environment), "detach" (backgrounds or hands work to another process), else the name of the form
@@ -3190,12 +3199,14 @@ def run_escape(
     file a reading command reads (``cat``, ``ls``, ``grep``…, input redirects) by the path the shell hands it,
     returning :data:`KB_READ` or :data:`UNRESOLVED_READ` (see :func:`_kb_read`). ``command_word`` decides a
     command word of one of COMMAND_WORD_KINDS (a form to deny it, or None); every command word the gate can't
-    work out otherwise is denied as :func:`denied_word` says.
+    work out otherwise is denied as :func:`denied_word` says. ``script`` finds the files a script word names
+    (``sh x.sh``, ``./x.sh``, ``source x.sh``): each one's text is judged as part of the command
+    (:func:`_script_escape`), and a script the gate can't read is :data:`SCRIPT_FORM`.
     """
-    global _PROTECT, _SECRET, _KB_READ, _COMMAND_WORD
+    global _PROTECT, _SECRET, _KB_READ, _COMMAND_WORD, _SCRIPT
     outer = depth == 0
     if outer:
-        _PROTECT, _SECRET, _KB_READ, _COMMAND_WORD = protect, secret, kb_read, command_word
+        _PROTECT, _SECRET, _KB_READ, _COMMAND_WORD, _SCRIPT = protect, secret, kb_read, command_word, script
         _STATE.update(
             checked=0,
             secrets=0,
@@ -3221,9 +3232,13 @@ def run_escape(
             escaped=[],
             body_depths=[],
         )
+        _STATE.update(script_cache={}, scripts=0)
+        _reset_script_writes()
         RESOLVED.clear()
     try:
         found = _run_escape(command, depth)
+        if found is None and outer:
+            found = _script_writes_escape()
         if found is None and outer:
             # zsh joins `\<newline>` (`ca\<NL>t …` is cat): judge the joined command too. The written one stays
             # judged first, since a join inside a comment or a quoted here-document would hide what follows.
@@ -3231,7 +3246,8 @@ def run_escape(
 
             joined = raw_read.join_continuations(command)
             if joined != command:
-                found = _run_escape(joined, depth)
+                _reset_script_writes()
+                found = _run_escape(joined, depth) or _script_writes_escape()
         # Fail closed where the walk had to guess: an unclosed quote or a zsh group it can't rewrite (a run's
         # read), or a variable with more values than are checked (a read or a write).
         guessed = (_STATE["unparsed"] and kb_read is not None) or (
@@ -3245,7 +3261,7 @@ def run_escape(
         return found
     finally:
         if outer:
-            _PROTECT = _SECRET = _KB_READ = _COMMAND_WORD = None
+            _PROTECT = _SECRET = _KB_READ = _COMMAND_WORD = _SCRIPT = None
 
 
 def _expanding_bodies(text: str, depth: int) -> list[str | None]:
@@ -3322,6 +3338,8 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
     # Comments first, each to its raw newline (a backslash in one continues nothing: `true # \\<NL>cat x` runs
     # cat), then the line continuations, as zsh's lexer reads them.
     command = _strip_comments(_ansi_c(command)).replace("\\\n", " ")
+    if _SCRIPT is not None and not _STATE["repeats"]:
+        _STATE["repeats"] = bool(_REPEATS.search(_mask_quoted(command)))
     _scan_functions(command)
     if _KB_READ is not None:
         command = _zsh_groups(command)
@@ -3384,6 +3402,7 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
             in_body = inside
         _STATE["defining"] = outer_defining or (inside[2] if inside is not None else False)
         judge_bodies(position)
+        _STATE["seq"] += 1  # the order segments run in, for the scripts they write and run (_script_escape)
         # The here-documents this command takes run their substitutions now, with the variables set so far.
         results += [(here, found) for found in _expanding_bodies(segment, depth)]
         unparsed, _STATE["unparsed"], _STATE["parsing"] = _STATE["unparsed"], False, True
@@ -3475,6 +3494,8 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
                     break
             if found is not None:
                 break
+        if _SCRIPT is not None and not skip:
+            _record_script_writes(resolved, literal_words, segment, strings, cwd, fed)
         _after_segment(words)
         if found == "env":
             return "env"
@@ -3654,6 +3675,329 @@ def _unknown_reader_escape(
     return None
 
 
+# --- script files -------------------------------------------------------------------------------------------------
+# A file a run's command runs (`sh x.sh`, `bash x.sh`, `./x.sh`, `exec x.sh`, `env x.sh`, `xargs sh`, `find -exec sh
+# {} \;`) or sources (`source x.sh`, `. ./x.sh`) holds commands its text doesn't show (review of #817, round 8): the
+# gate reads it (_SCRIPT: scout.kb.script_files) and judges its text as part of the command, with the same rules and
+# its arguments put in for `$1`… as a function call's are, nested no deeper than MAX_DEPTH. Scout's own scripts are
+# trusted as scoutctl is. A FIFO, a device, a file too big, or a path the gate can't work out is refused
+# (SCRIPT_FORM), as is a file the command itself writes before it runs it, unless what it writes is a literal
+# (`printf '…' > x.sh`, `echo … >> x.sh`, `cat > x.sh <<'EOF'`), which is judged as the file's text. So is one it
+# writes after (a loop runs it again), and any script run in a command with a writer the gate can't follow (an
+# interpreter, an archive, a git checkout, a path it can't work out): what that writes may be the script. A script
+# that isn't there (and isn't written) only fails.
+
+# What xargs or find hands a script it runs as arguments: unknown to the gate.
+_FED = "$__scout_fed__"
+_COPIERS = {"cp", "mv", "ln", "install", "gcp", "gmv", "gln", "ginstall"}
+# Programs that write files the gate can't name: a script run in the same command may be one of them.
+_BLIND_WRITERS = {
+    "tar", "gtar", "bsdtar", "unzip", "funzip", "7z", "7za", "7zz", "7zr", "cpio", "bsdcpio", "pax", "ditto", "patch",
+    "rsync", "curl", "wget", "make", "gmake", "split", "csplit", "uudecode", "base64", "openssl", "xxd", "rename",
+}  # fmt: skip
+_GIT_WRITERS = {
+    "checkout", "restore", "switch", "reset", "stash", "apply", "am", "merge", "pull", "cherry-pick", "revert",
+    "rebase", "clone", "worktree", "read-tree", "checkout-index", "mv", "archive", "format-patch", "bisect",
+    "sparse-checkout", "submodule", "show", "cat-file",
+}  # fmt: skip
+_AWKS = {"awk", "gawk", "mawk", "nawk"}
+# A sed program's `w FILE` (or `s/a/b/w FILE`): it writes that file.
+_SED_WRITE = re.compile(r"(?:^|[;}\s/])[wW]\s")
+
+
+@dataclass(frozen=True)
+class _Write:
+    seq: int  # the segment it happens in (_STATE["seq"])
+    path: str  # absolute, as the gate resolved it
+    append: bool  # `>>`: added to what is there
+    content: list[str] | None  # what it writes (each way the shell may print it), None when the gate can't know
+    tree: bool = False  # a copy's target: everything below it may be written
+
+
+def _reset_script_writes() -> None:
+    _STATE.update(seq=0, writes=[], blind=[], script_runs=[], repeats=False)
+
+
+# What may run a segment again, or beside the ones after it: a loop, a pipe, a background job.
+_REPEATS = re.compile(r"(?<![\w.-])(?:for|while|until|select|repeat)(?![\w.-])|(?<!\|)\|(?!\|)|(?<![&>])&(?![&>])")
+
+
+def _script_lookup(raw: str, how: str) -> list[Script] | None:
+    cache: dict[tuple[str, str], list[Script] | None] = _STATE["script_cache"]
+    if (raw, how) not in cache:
+        assert _SCRIPT is not None
+        cache[(raw, how)] = _SCRIPT(raw, how)
+    return cache[(raw, how)]
+
+
+def _in_folder(path: str, cwd: str) -> str:
+    """``path`` as the shell hands it over, from the folder ``cwd`` (run_escape's) it runs in."""
+    return path if path.startswith(("/", "~", "$")) else cwd + path
+
+
+def _blind() -> None:
+    _STATE["blind"].append(_STATE["seq"])
+
+
+def _note_write(raw: str, cwd: str, append: bool, content: list[str] | None, *, tree: bool = False) -> None:
+    for value in _substitute(_tilde_dirs(raw)):
+        if not value or value.startswith("/dev/"):
+            continue
+        found = _script_lookup(_in_folder(value, cwd), "locate")
+        if not found:
+            _blind()  # a write the gate can't place may be the script
+            continue
+        _STATE["writes"] += [_Write(_STATE["seq"], one.path, append, content, tree) for one in found]
+
+
+def _write_redirects(segment: str) -> list[tuple[str, bool]]:
+    """The files ``segment``'s redirects write, each with whether it appends (``>>``)."""
+    masked = _mask_quoted(segment)
+    out: list[tuple[str, bool]] = []
+    for m in _REDIRECT.finditer(masked):
+        if ">" not in m[1]:
+            continue
+        for word in _tokens(segment[m.start(2) : m.end(2)]):
+            if m[1] == ">&" and (word.isdigit() or word == "-"):
+                continue  # `2>&1`, `>&-`: a descriptor, no file
+            out.append((word, m[1] == ">>"))
+    return out
+
+
+def _live(word: str) -> bool:
+    """Whether the shell fills in part of a word as its quotes leave it (a `$` or backtick outside single quotes)."""
+    return "$" in word or "`" in word
+
+
+def _written_text(command: list[str], literal: list[str] | None, segment: str, strings: list[str]) -> list[str] | None:
+    """What a command prints into the files its redirects write, where it is a literal: ``echo``/``print`` and
+    ``printf`` words, ``cat`` of a here-document or here-string, nothing (``: > x``). Each way the shell may print
+    it (zsh's echo reads backslash escapes, bash's doesn't); None for anything else."""
+    name = _program(command[0]) if command else ":"
+    if name in (":", "true") and len(command) <= 1:
+        return [""]
+    if name == "cat" and all(a.startswith("-") for a in command[1:]):
+        bodies: list[tuple[str, bool]] = _STATE["bodies"]
+        here = [bodies[int(m[1])] for m in _HD_MARK.finditer(segment) if int(m[1]) < len(bodies)]
+        if any(expands and _live(body) for body, expands in here) or any(_live(s) for s in strings):
+            return None
+        texts = [body for body, _ in here] + [s + "\n" for s in strings]
+        return ["".join(texts)] if texts else None
+    if literal is None or len(literal) != len(command) or any(_live(w) for w in literal[1:]):
+        return None
+    args = [_unshield(w) for w in literal[1:]]
+    if name in ("echo", "print"):
+        while args and re.fullmatch(r"-[neErR]+", args[0]):
+            args = args[1:]
+        text = " ".join(args)
+        return list(dict.fromkeys([text + "\n", _unescape(text) + "\n"]))
+    if name == "printf":
+        if args[:1] == ["--"]:
+            args = args[1:]
+        if not args or args[0].startswith("-v"):
+            return None
+        out = _printf(args[0], args[1:])
+        return [out] if out is not None else None
+    return None
+
+
+def _record_script_writes(
+    words: list[str], literal_words: list[str], segment: str, strings: list[str], cwd: str, fed: str | None
+) -> None:
+    """What a segment writes, for the scripts the command runs (see the section's comment)."""
+    i = 0
+    while i < len(words) and (_ASSIGN_ANY.match(words[i]) or words[i] in _KEYWORDS or _program(words[i]) in _PREFIX):
+        i += 1
+    command = words[i:]
+    literal = literal_words[i:] if len(literal_words) == len(words) else None
+    content = _written_text(command, literal, segment, strings)
+    for raw, append in _write_redirects(segment):
+        _note_write(raw, cwd, append, content)
+    if _UNKNOWN_READER in words:
+        _blind()  # a program the gate can't name may write anything
+        return
+    if not command:
+        return
+    name, args = _program(command[0]), command[1:]
+    operands = [a for a in args if not a.startswith("-")]
+    if name == "tee":
+        for a in operands:
+            _note_write(a, cwd, any(f in ("-a", "--append") for f in args), None)
+    elif name in _COPIERS:
+        for a in _destinations(name, args):
+            _note_write(a, cwd, False, None, tree=True)
+    elif name in ("sed", "gsed", "perl"):
+        flags = [a for a in args if a[:1] == "-"]
+        if any(a.startswith(("-i", "--in-place")) or (name == "perl" and "i" in a[1:]) for a in flags):
+            for a in operands:
+                _note_write(a, cwd, False, None)
+        if name == "perl" or any(_SED_WRITE.search(a) for a in operands):
+            _blind()  # perl can write any file; sed's `w FILE` writes one
+    elif name == "dd":
+        for a in args:
+            if a.startswith("of="):
+                _note_write(a[3:], cwd, False, None)
+    elif name in _AWKS:
+        if any(">" in a or "system" in a or "|" in a for a in args):
+            _blind()
+    elif name in _BLIND_WRITERS:
+        _blind()
+    elif name == "git":
+        git = _git_words(command)
+        sub = next((w for w in (git or []) if not w.startswith("-")), None)
+        if git is None or sub is None or sub in _GIT_WRITERS or any(a.startswith(("-o", "--output")) for a in git):
+            _blind()
+    elif _INTERPRETER.match(name):
+        programs = _interpreter_programs(command, segment, strings, fed)
+        if not programs or any(_program_writes(p) for p in programs):
+            _blind()  # a program from a file, or one that writes: any file may be the script
+
+
+def _shell_operand(args: list[str], shell: str) -> tuple[int | None, bool]:
+    """Where a shell's script file is among its words (no ``-c``), and whether it reads its stdin instead."""
+    j, values = 0, 0
+    while j < len(args):
+        a = args[j]
+        if values:
+            values -= 1
+            j += 1
+            continue
+        if a == "--":
+            j += 1
+            break
+        if a == "-":
+            return None, True
+        if a in ("--rcfile", "--init-file", "--emulate"):
+            j += 2
+            continue
+        if a.startswith("--"):
+            j += 1
+            continue
+        if a.startswith(("-", "+")) and len(a) > 1:
+            if a[0] == "-" and "s" in a[1:]:
+                return None, True
+            values = sum(ch in ("o" if shell == "zsh" else "oO") for ch in a[1:])
+            j += 1
+            continue
+        break
+    return (j, False) if j < len(args) else (None, False)
+
+
+def _covers(write: _Write, path: str) -> bool:
+    return write.path == path or (write.tree and path.startswith(write.path.rstrip("/") + "/"))
+
+
+def _script_texts(script: Script) -> list[str] | None:
+    """The text ``script`` runs: what is on disk, with what the command wrote into it before it runs (from its last
+    write that replaces it, adding each append). None when one of those writes isn't a literal."""
+    seq = _STATE["seq"]
+    writes: list[_Write] = _STATE["writes"]
+    earlier = [w for w in writes if w.seq < seq and _covers(w, script.path)]
+    start = max((k for k, w in enumerate(earlier) if not w.append), default=None)
+    if start is not None and earlier[start].tree:
+        return None
+    texts = [script.text or ""] if start is None else earlier[start].content
+    for w in earlier if start is None else earlier[start + 1 :]:
+        if texts is None or w.content is None or w.tree:
+            return None
+        texts = [a + b for a in texts for b in w.content][:4]
+    return texts
+
+
+def _script_text_escape(text: str, name: str, args: list[str], cwd: str, depth: int) -> str | None:
+    """A script's text judged as part of the command, run from the folder ``cwd`` with ``args`` for ``$1``…: as a
+    function's body is (_call_escape), each shift of the arguments too."""
+    own = bool(_SETS_ARGS.search(text))
+    shifts = range(len(args) + 1) if _SHIFTS.search(text) and not own else range(1)
+    results: list[str | None] = []
+    for k in shifts:
+        _STATE["calls"] += 1
+        if _STATE["calls"] > MAX_CALLS:
+            return denied_word("too_many")
+        body = _put_args(text, name, args[k:]) if not own and _substitutable(text) else text
+        body = f"cd {shlex.quote(cwd)}\n{body}" if cwd else body
+        RESOLVED.append(body)  # for the gate's text check (raw_read) too
+        results.append(_run_escape(body, depth + 1))
+    return _merge(results)
+
+
+def _run_script(operand: str, args: list[str], how: str, cwd: str, depth: int) -> str | None:
+    if "{}" in operand:
+        return SCRIPT_FORM  # find's or xargs's input: a file the gate can't read
+    for value in _substitute(_tilde_dirs(operand)):
+        scripts = _script_lookup(_in_folder(value, cwd), how)
+        if scripts is None:
+            return SCRIPT_FORM
+        for script in scripts:
+            if script.trusted or (script.missing and script.protected):
+                continue  # Scout's own, or a path no run may write: nothing a run put there
+            if script.other:
+                if not script.binary:
+                    _blind()  # another interpreter's script: what it writes may be a script the command runs
+                continue
+            if script.unreadable:
+                return SCRIPT_FORM
+            texts = _script_texts(script)
+            if texts is None:
+                return SCRIPT_FORM
+            _STATE["script_runs"].append((_STATE["seq"], script.path))
+            for text in texts:
+                found = _script_text_escape(text, script.path, args, cwd, depth)
+                if found is not None:
+                    return found
+    return None
+
+
+def _script_escape(words: list[str], cwd: str, depth: int) -> str | None:
+    """The scripts a segment runs or sources (see the section's comment), each judged as part of the command."""
+    fed = False  # after xargs, or as find's -exec: the script's arguments, or the script itself, are its input
+    for i in _command_word_indexes(words):
+        word, name = words[i], _program(words[i])
+        fed = fed or (i > 0 and words[i - 1] in _FIND_EXEC)
+        if word in (".", "source") or name == "source":
+            rest = words[i + 1 :]
+            rest = rest[1:] if rest[:1] == ["--"] else rest
+            if not rest:
+                continue
+            operand, args, how = rest[0], rest[1:], "source"
+        elif name in _SHELLS:
+            if _shell_script(words[i + 1 :], name) is not None:
+                continue  # `sh -c '…'`: its program is judged as a command
+            at, stdin = _shell_operand(words[i + 1 :], name)
+            if at is None:
+                if fed and not stdin:
+                    return SCRIPT_FORM  # `xargs sh`: the file it runs is xargs's input
+                continue
+            operand, args, how = words[i + 1 + at], words[i + 2 + at :], "run"
+        elif "/" in word:
+            operand, args, how = word, words[i + 1 :], "word"
+        else:
+            fed = fed or name in ("xargs", "parallel")
+            continue
+        found = _run_script(operand, [*args, _FED] if fed else args, how, cwd, depth)
+        if found is not None:
+            return found
+    return None
+
+
+def _script_writes_escape() -> str | None:
+    """After the walk: a script the command ran beside a writer the gate couldn't follow, or that it wrote after
+    the gate read it. Either counts before the run; after it only where the command may run the script again, or
+    at the same time (a loop, a pipe, a background job: _REPEATS), since a later call reads the file afresh."""
+    runs: list[tuple[int, str]] = _STATE["script_runs"]
+    if not runs:
+        return None
+    first = min(seq for seq, _ in runs)
+    repeats = _STATE["repeats"]
+    blind: list[int] = _STATE["blind"]
+    if any(b < first or repeats for b in blind):
+        return SCRIPT_FORM
+    writes: list[_Write] = _STATE["writes"]
+    if any(w.seq >= seq and (repeats or w.seq == seq) and _covers(w, path) for seq, path in runs for w in writes):
+        return SCRIPT_FORM
+    return None
+
+
 def _segment_escape(
     words: list[str],
     literal_words: list[str],
@@ -3673,6 +4017,8 @@ def _segment_escape(
             words, literal_words, literal_reads, targets, cwd, oldpwd
         )
     found = _words_escape(words, depth) or _hook_write_form(words, targets, cwd)
+    if found is None and _SCRIPT is not None and next_op != "(":
+        found = _script_escape(words, cwd, depth)
     if found is None and next_op != "(":  # `f()` defines f
         for i in _command_word_indexes(words):
             if words[i] in _STATE["functions"]:

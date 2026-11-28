@@ -99,6 +99,21 @@ READER_ALTERNATIVES = (
     r"(^|[^A-Za-z0-9_.-]|\\[nt])g?diff[^;&|]* (-[A-Za-z]*r|--recursive)",
 )
 READER_PATTERN = "|".join(READER_ALTERNATIVES)
+# A step of its own after the Bash pattern (prefilter.sh's script_pattern): a script file run or sourced by its path,
+# or sourced with `.` (`./x.sh`, `scripts/x.sh`, `exec ./x`, `. x.sh`), since the gate reads the file and judges its
+# commands (review of #817, round 8). `sh x.sh` and `source x.sh` were matched already, an absolute path by the
+# expansions. It is matched with the vault's runner scripts taken out when the session is at the vault's root and
+# changes no folder (runner_free), so `scripts/scoutctl …` stays in the shell there; the model here matches the
+# command as it is, which only ever sends more.
+_SCRIPT_START = r'(^|"command": *"|[;&|(){}!]|\\[nt])[[:space:]]*'
+SCRIPT_ALTERNATIVES = (
+    _SCRIPT_START + r"[^[:space:];&|(){}<>=]*/",
+    _SCRIPT_START + r"([A-Za-z_][A-Za-z0-9_]*=[^[:space:];&|]*[[:space:]]+)+[^[:space:];&|(){}<>=]*/",
+    r"(^|[^A-Za-z0-9_.-]|\\[nt])(exec|env|command|builtin|nohup|nice|time|sudo|xargs|then|do|else|-exec|-execdir|-ok"
+    r"|-okdir)[[:space:]]+[^[:space:];&|]*/",
+    r"(^|[^A-Za-z0-9_.-]|\\[nt])\.([[:space:]]|\\[nt])",
+)
+SCRIPT_PATTERN = "|".join(SCRIPT_ALTERNATIVES)
 # Rules prefilter.sh also applies ignoring letter case (its case_pattern), to the command value as is and again
 # with its quotes and backslashes gone: a program fed paths by another, a cd into action-items/, and each Bash
 # pattern rule that names a program, each with its word boundary in front. On macOS's case-insensitive disk
@@ -487,7 +502,7 @@ KNOWN_MISSED_FORMS: tuple[tuple[str, bool], ...] = (
     ("$'SCOUT\\x5fMODE'= git commit -m x", True),  # expansion: `$`
     ("git ci -m x", False),
     ("make commit", False),
-    ("./commit.sh", False),
+    ("./commit.sh", True),  # a script run by its path: the gate reads it (script_pattern)
     ("coproc sleep 9", False),
     ("crontab -l", False),
     ("crontab -", False),
@@ -893,7 +908,7 @@ def _expansion_matches(commands: list[str]) -> set[str]:
     EXPANSION_PATTERN and READER_PATTERN, LATE_RULES in any letter case, and STRIPPED_RULES once quotes and
     backslashes are gone; and the HOME rules (ADDED_ALTERNATIVES, STRIPPED_NAMES, STRIPPED_NAMERS)."""
     values = ['"command": ' + json.dumps(c) for c in commands]
-    matched = {commands[n - 1] for n in _matching_lines(NEW_ALTERNATIVES_PATTERN, values)}
+    matched = {commands[n - 1] for n in _matching_lines(f"{NEW_ALTERNATIVES_PATTERN}|{SCRIPT_PATTERN}", values)}
     for command, value in zip(commands, values, strict=True):
         stripped = re.sub(r"[\"'\\]", "", value)
         if re.search(LATE_RULES, value, re.I) or re.search(STRIPPED_RULES, stripped, re.I):
@@ -1697,3 +1712,23 @@ def test_a_payload_that_cannot_be_read_blocks_a_run(tmp_path: Path) -> None:
             timeout=30,  # cat blocking on a closed stdin hung here once; fail instead
         )
         assert out.returncode == 2 and "could not read" in out.stderr, (entry, out)
+
+
+def test_the_script_pattern_is_the_one_modelled_here() -> None:
+    out = subprocess.run(["sh", str(PREFILTER), "print-bash-pattern", "script"], capture_output=True, text=True)
+    assert out.stdout.strip() == SCRIPT_PATTERN
+
+
+SCRIPT_FORMS = ("./x.sh", "tmp/x.sh", "X=1 tmp/x.sh", "exec ./x", "true && ./x.sh", ". x.sh", "echo a; tmp/x.sh")
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_script_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    assert [c for c in SCRIPT_FORMS if not _judged(world, c, shell)] == []
+
+
+def test_the_vaults_runner_scripts_stay_in_the_shell_but_after_a_cd(world: World) -> None:
+    kept = ["scripts/scoutctl kb search widgets", "./scripts/git-safe-commit.sh 'm' notes/a.md", "scripts/scout-tz.sh"]
+    assert [c for c in kept if _judged(world, c)] == []
+    moved = ["cd tmp && scripts/scoutctl kb search widgets", "pushd tmp; ./scripts/scout-tz.sh", "scripts/other.sh"]
+    assert [c for c in moved if not _judged(world, c)] == []

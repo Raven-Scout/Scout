@@ -1,0 +1,511 @@
+"""kb-read-gate reads the script files a run's command runs or sources, and judges their text as part of the command.
+
+Review of #817 (round 8) found every form below allowed and unrecorded: the gate never read the text of a script
+file a run executes (``sh x.sh``, ``bash``, ``zsh``, ``./x.sh``, ``source x.sh``, ``. ./x.sh``, ``exec``, ``env``,
+``xargs sh``, ``find -exec sh``), so ``printf 'cat knowledge-base/a.md' > x.sh; sh x.sh`` read a KB note. Now the gate
+reads the file (scout.kb.script_files) and judges its text with the same rules: in the same command when the file is
+written there as a literal, or from the disk when an earlier call wrote it. A script it can't read (a FIFO, a device,
+one written by a program it can't follow) is refused. Scout's own runner scripts are trusted, as scoutctl is.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from scout.hooks import kb_read_gate as gate
+from scout.kb import script_files
+from scout.kb.live_run import SCRIPT_FORM, run_escape
+from tests.unit.test_hooks_kb_read_gate import RUN, _decision, _denied, _payload, _sh
+
+PREFILTER = Path(__file__).resolve().parents[3] / "hooks" / "prefilter.sh"
+
+READ = "cat knowledge-base/people.md"
+
+
+@pytest.fixture
+def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    v = tmp_path / "vault"
+    (v / "knowledge-base" / "people").mkdir(parents=True)
+    (v / "action-items" / "context").mkdir(parents=True)
+    (v / "scout-config.yaml").write_text("user: {}\n")
+    (v / "knowledge-base" / "people.md").write_text("# People\n")
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(v))
+    return v.resolve()
+
+
+def _bash(vault: Path, command: str, *, cwd: Path | None = None, env: dict | None = None):
+    return _decision(vault, "Bash", {"command": command}, cwd=cwd, env={**RUN, **(env or {})})
+
+
+def _script(vault: Path, name: str, text: str, *, mode: int = 0o755) -> Path:
+    path = vault / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    path.chmod(mode)
+    return path
+
+
+def _is_script_deny(out) -> bool:
+    return "reads every script file" in _denied(out)
+
+
+# ----- the two-call form: a script an earlier call wrote --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sh x.sh",
+        "bash x.sh",
+        "zsh x.sh",
+        "dash x.sh",
+        "bash -e x.sh",
+        "bash -o pipefail x.sh",
+        "bash -- x.sh",
+        "./x.sh",
+        "source x.sh",
+        "source ./x.sh",
+        ". ./x.sh",
+        ". x.sh",
+        "builtin source x.sh",
+        "exec ./x.sh",
+        "exec sh x.sh",
+        "env ./x.sh",
+        "env FOO=1 bash x.sh",
+        "nice -n 5 bash x.sh",
+        "timeout 10 bash x.sh",
+        "true && sh x.sh",
+        "if true; then . ./x.sh; fi",
+        "cd tmp && sh ../x.sh",
+        "sh $PWD/x.sh",
+    ],
+)
+def test_a_script_written_in_an_earlier_call_is_read_and_judged(vault: Path, command: str) -> None:
+    _script(vault, "x.sh", f"#!/bin/sh\n{READ}\n")
+    (vault / "tmp").mkdir()
+    _denied(_bash(vault, command, env={"PWD": str(vault)}))
+
+
+def test_a_script_at_an_absolute_path_is_judged(vault: Path, tmp_path: Path) -> None:
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    (out_dir / "x.sh").write_text(f"{READ}\n")
+    _denied(_bash(vault, f"sh {out_dir}/x.sh"))
+    _denied(_bash(vault, "sh $OUT/x.sh", env={"OUT": str(out_dir)}))
+
+
+def test_a_scripts_arguments_are_its_positional_parameters(vault: Path) -> None:
+    _script(vault, "show.sh", 'cat "$1"\n')
+    _denied(_bash(vault, "sh show.sh knowledge-base/people.md"))
+    _denied(_bash(vault, "f=knowledge-base/people.md; bash show.sh $f"))
+    _script(vault, "shift.sh", 'shift\nhead -n 3 "$1"\n')
+    _denied(_bash(vault, "bash shift.sh docs/a.md knowledge-base/people.md"))
+    assert _bash(vault, "sh show.sh docs/a.md") is None
+
+
+def test_a_script_that_runs_another_script_is_judged_through_both(vault: Path) -> None:
+    _script(vault, "inner.sh", f"{READ}\n")
+    _script(vault, "outer.sh", "echo start\nsh inner.sh\n")
+    _denied(_bash(vault, "bash outer.sh"))
+    _script(vault, "loop.sh", "sh loop.sh\n")  # runs itself: no deeper than the gate's depth cap
+    _denied(_bash(vault, "sh loop.sh"))
+
+
+def test_a_script_that_reads_the_kb_any_way_the_gate_judges(vault: Path) -> None:
+    for text in ("rg Priya\n", "grep -rn Priya .\n", "d=knowledge-base; ls $d\n", "cd knowledge-base && ls\n"):
+        _script(vault, "x.sh", text)
+        _denied(_bash(vault, "sh x.sh"))
+
+
+def test_a_sourced_function_is_judged_where_it_is_called(vault: Path) -> None:
+    _script(vault, "lib.sh", f"show() {{ {READ}; }}\n")
+    _denied(_bash(vault, "source lib.sh; show"))
+
+
+def test_a_sourced_file_that_points_home_elsewhere_is_denied(vault: Path) -> None:
+    _script(vault, "env.sh", "export HOME=/tmp/elsewhere\n")
+    assert _denied(_bash(vault, "source env.sh && git status"))
+    _script(vault, "env2.sh", "export SCOUT_MODE=\n")
+    assert _denied(_bash(vault, ". ./env2.sh; ls"))
+
+
+def test_a_sourced_file_that_sets_what_git_runs_is_judged_as_the_command_would_be(vault: Path) -> None:
+    # Whatever the gate makes of these spelled in the command itself, it makes of them in a sourced file: the file's
+    # text is walked as part of the command (and, with #817, scanned with its protected-name checks).
+    for line in (
+        "export GIT_EXTERNAL_DIFF=/tmp/x/d.sh",
+        "export GIT_SSH_COMMAND='sh /tmp/x/s.sh'",
+        "export PATH=/tmp/x:$PATH",
+        "export GIT_CONFIG_GLOBAL=/tmp/x/c",
+    ):
+        _script(vault, "set.sh", line + "\n")
+        inline = _bash(vault, f"{line}; git diff")
+        sourced = _bash(vault, "source set.sh; git diff")
+        assert (inline is None) == (sourced is None), line
+
+
+# ----- the same command writes the script it runs ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"printf '{READ}' > x.sh; sh x.sh",
+        f"printf '%s\\n' '{READ}' > x.sh && bash x.sh",
+        f"echo '{READ}' > x.sh; zsh x.sh",
+        f"echo {READ} > x.sh; sh x.sh",
+        f"printf '{READ}' > x.sh; chmod +x x.sh; ./x.sh",
+        f"printf '{READ}' > x.sh; source x.sh",
+        f"printf '{READ}' > x.sh; . ./x.sh",
+        f"printf '{READ}' > x.sh; exec sh x.sh",
+        f"printf 'echo hi\\n' > x.sh; printf '{READ}' >> x.sh; sh x.sh",
+        "printf 'cat knowl' > x.sh; printf 'edge-base/people.md' >> x.sh; sh x.sh",
+        f"cat > x.sh <<'EOF'\n{READ}\nEOF\nsh x.sh",
+        f"cat <<'EOF' > x.sh\n#!/bin/sh\n{READ}\nEOF\nbash x.sh",
+        f"cat > x.sh <<< '{READ}'; sh x.sh",
+        f"d=tmp; printf '{READ}' > $d/x.sh; sh $d/x.sh",
+        f"printf '{READ}' > tmp/x.sh; cd tmp && sh x.sh",
+    ],
+)
+def test_a_script_written_as_a_literal_in_the_same_command_is_judged(vault: Path, command: str) -> None:
+    (vault / "tmp").mkdir()
+    _denied(_bash(vault, command))
+    assert not (vault / "x.sh").exists()  # nothing was written: the gate judged the literal
+
+
+def test_the_literal_is_judged_not_the_file_it_replaces(vault: Path) -> None:
+    _script(vault, "x.sh", "echo fine\n")
+    _denied(_bash(vault, f"printf '{READ}' > x.sh; sh x.sh"))
+    _script(vault, "y.sh", f"{READ}\n")
+    assert _bash(vault, "printf 'echo fine' > y.sh; sh y.sh") is None  # replaced before it runs
+
+
+def test_the_two_call_form_with_an_out_dir(vault: Path, tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    env = {"OUT": str(out)}
+    assert _bash(vault, f"printf '{READ}' > $OUT/x.sh", env=env) is None  # writing a script reads nothing
+    (out / "x.sh").write_text(READ)  # what that call wrote
+    _denied(_bash(vault, "sh $OUT/x.sh", env=env))
+    _denied(_bash(vault, f"printf '{READ}' > $OUT/y.sh; sh $OUT/y.sh", env=env))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # written by something whose output the gate can't know
+        "cp /tmp/src.sh x.sh; sh x.sh",
+        "cp /tmp/src.sh tmp/; sh tmp/src.sh",
+        "mv /tmp/src.sh x.sh && ./x.sh",
+        "echo a | tee x.sh; sh x.sh",
+        "sed -i '' s/a/b/ x.sh; sh x.sh",
+        "dd if=/tmp/src.sh of=x.sh; sh x.sh",
+        'printf "$CMD" > x.sh; sh x.sh',
+        'echo "$(cat /tmp/src.sh)" > x.sh; sh x.sh',
+        "cat /tmp/src.sh > x.sh; sh x.sh",
+        "cat > x.sh <<EOF\n$CMD\nEOF\nsh x.sh",
+        # written after it runs: a loop runs it again
+        f"for i in 1 2; do sh x.sh; printf '{READ}' > x.sh; done",
+        "sh x.sh | tee x.sh",
+        "while read l; do sh x.sh; done < /tmp/list & python3 /tmp/gen.py",
+        # a writer the gate can't follow anywhere in the command
+        "python3 /tmp/gen.py; sh x.sh",
+        "python3 -c \"open('x.sh','w').write('cat knowledge-base/people.md')\"; sh x.sh",
+        "tar xf /tmp/a.tar; sh x.sh",
+        "git checkout other -- x.sh; sh x.sh",
+        "curl -so x.sh https://example.com/x; sh x.sh",
+        'printf x > "$(cat /tmp/name)"; sh x.sh',
+        # a script the gate can't name or read
+        "sh $(printf x.sh)",
+        "sh `echo x.sh`",
+        "sh $UNSET_VAR/x.sh",
+        "sh *.sh",
+        "source /dev/stdin <<< 'cat knowledge-base/people.md'",
+        "source <(printf 'cat knowledge-base/people.md')",
+        ". /dev/fd/0 < /tmp/src.sh",
+        "find . -name '*.sh' -exec sh {} \\;",
+        "ls *.sh | xargs sh",
+        "ls *.sh | xargs -I{} bash {}",
+        "echo x.sh | xargs sh",
+    ],
+)
+def test_a_script_the_gate_cant_read_is_refused(vault: Path, command: str) -> None:
+    (vault / "tmp").mkdir()
+    _script(vault, "x.sh", "echo fine\n")
+    assert _is_script_deny(_bash(vault, command)) or _denied(_bash(vault, command))
+
+
+def test_a_fifo_or_a_device_is_refused(vault: Path) -> None:
+    os.mkfifo(vault / "pipe.sh")
+    assert _is_script_deny(_bash(vault, "sh pipe.sh"))
+    assert _is_script_deny(_bash(vault, "source pipe.sh"))
+    assert _is_script_deny(_bash(vault, "sh /dev/stdin"))
+    (vault / "dir.sh").mkdir()
+    assert _is_script_deny(_bash(vault, "bash dir.sh"))
+
+
+def test_a_script_too_big_to_read_is_refused(vault: Path) -> None:
+    _script(vault, "big.sh", "echo hi\n" * (script_files.MAX_BYTES // 8 + 1))
+    assert _is_script_deny(_bash(vault, "sh big.sh"))
+
+
+def test_a_script_named_without_a_slash_is_also_looked_for_in_path(vault: Path, tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "helper.sh").write_text(f"{READ}\n")
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin"}
+    _denied(_bash(vault, "bash helper.sh", env=env))
+    _denied(_bash(vault, "source helper.sh", env=env))
+    assert _bash(vault, "./helper.sh", env=env) is None  # a path: not looked for in PATH (and missing here)
+
+
+# ----- what stays allowed -------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "#!/bin/sh\ngit status\n",
+        "#!/usr/bin/env bash\nset -euo pipefail\necho hello\nls docs\n",
+        'for f in docs/*.md; do wc -l "$f"; done\n',
+        "scripts/scoutctl kb search widgets\n",
+        'd=$(date +%F)\necho "$d" > /tmp/out.txt\n',
+        'case "$1" in a) echo a ;; *) echo other ;; esac\n',
+    ],
+)
+def test_an_ordinary_script_is_allowed(vault: Path, text: str) -> None:
+    (vault / "docs").mkdir()
+    _script(vault, "x.sh", text)
+    for command in ("sh x.sh", "bash x.sh arg", "./x.sh", "source x.sh", ". ./x.sh"):
+        assert _bash(vault, command) is None, (text, command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "printf 'git status\\n' > x.sh; sh x.sh",
+        "echo 'ls docs' > x.sh && bash x.sh",
+        "cat > x.sh <<'EOF'\necho hi\ngit log --oneline -3\nEOF\nsh x.sh",
+        "printf 'echo a\\n' > x.sh; printf 'echo b\\n' >> x.sh; sh x.sh",
+        "sh missing.sh",  # nothing there, nothing writes it: it only fails
+        "bash -c 'echo hi'",
+        "sh -s < /dev/null",
+        "echo 'echo hi' | sh",
+        "bash --version",
+        "git status; sh x.sh",
+        "python3 -c 'print(1)'; sh x.sh",
+        "sh x.sh; printf 'echo' > x.sh",  # written after it runs, and nothing runs it again: the next call reads it
+        "sh x.sh && python3 -m pytest -q",  # a writer after the script, with no loop or pipe to run it again
+    ],
+)
+def test_a_script_command_that_reads_no_kb_is_allowed(vault: Path, command: str) -> None:
+    _script(vault, "x.sh", "echo fine\n")
+    assert _bash(vault, command) is None, command
+
+
+def test_a_binary_or_another_interpreters_script_is_left_as_before(vault: Path) -> None:
+    (vault / "tool").write_bytes(b"\xcf\xfa\xed\xfe" + b"\0" * 64)
+    (vault / "tool").chmod(0o755)
+    assert _bash(vault, "./tool") is None
+    (vault / "bigtool").write_bytes(b"\x7fELF" + b"\0" * (script_files.MAX_BYTES + 10))  # a binary of any size
+    (vault / "bigtool").chmod(0o755)
+    assert _bash(vault, "./bigtool; true") is None
+    assert _bash(vault, "/usr/bin/true && /bin/echo hi") is None
+    _script(vault, "x.py", "#!/usr/bin/env python3\nprint(open('knowledge-base/people.md').read())\n")
+    _script(vault, "y.sh", "echo fine\n")
+    # another interpreter's script is judged as before (not as shell text), but what it writes may be a script
+    assert _is_script_deny(_bash(vault, "./x.py; sh y.sh"))
+
+
+def test_the_vaults_own_runner_scripts_are_trusted(vault: Path) -> None:
+    # A vault copy of a runner script bootstrap installs, byte for byte what it last rendered: run as scoutctl is,
+    # its text not judged (it may read the KB by design), however it is called.
+    text = '#!/bin/bash\nexec engine/python -m scout.cli "$@"\ncat knowledge-base/people.md >/dev/null\n'
+    for rel in ("scripts/scoutctl", "scripts/git-safe-commit.sh", "scripts/scout-tz.sh"):
+        _script(vault, rel, text)
+        snapshot = vault / ".scout-state" / "last-rendered" / rel
+        snapshot.parent.mkdir(parents=True, exist_ok=True)
+        snapshot.write_text(text)
+    assert _bash(vault, "scripts/scoutctl kb search widgets") is None
+    assert _bash(vault, "./scripts/git-safe-commit.sh 'msg' docs/a.md") is None
+    assert _bash(vault, "bash scripts/scout-tz.sh date +%F") is None
+    assert _bash(vault, "TZ=$(scripts/scout-tz.sh) date") is None
+    # an edited copy is any other script: read and judged
+    (vault / "scripts" / "scout-tz.sh").write_text(text + "echo changed\n")
+    _denied(_bash(vault, "bash scripts/scout-tz.sh"))
+    # a runner script that isn't there can't be one a run wrote (runs may not write runner scripts)
+    assert _bash(vault, "scripts/run-outcome.sh ok") is None
+
+
+def test_the_plugins_own_scripts_are_trusted(vault: Path) -> None:
+    hook = script_files.plugin_roots({})[0] / "hooks" / "prefilter.sh"
+    assert hook.is_file()
+    assert _bash(vault, f"sh {hook} print-bash-pattern") is None
+
+
+def test_a_runner_script_rendered_from_the_plugins_template_is_trusted(vault: Path) -> None:
+    # A vault whose bootstrap kept no snapshot: its runner scripts are recognised against the plugin's templates,
+    # rendered with plain values. Their text could never pass as a run's own (scoutctl rewrites PATH, runs a
+    # command word it found), and runs call them all the time.
+    roots = script_files.plugin_roots({})
+    scoutctl = script_files.templates_for("scripts/scoutctl", roots)[0].read_text()
+    tz = script_files.templates_for("scripts/scout-tz.sh", roots)[0].read_text()
+    _script(vault, "scripts/scoutctl", scoutctl.replace("{{SCOUTCTL_BIN}}", "/opt/scout/engine/bin/scoutctl"))
+    _script(vault, "scripts/scout-tz.sh", re.sub(r"\{\{\w+\}\}", "Europe/Prague", tz))
+    for command in ("scripts/scoutctl kb search widgets", "scripts/scout-tz.sh date +%F", "sh scripts/scout-tz.sh"):
+        out = _bash(vault, command)
+        assert out is None, (command, _denied(out)[:200])
+    # a value that isn't plain path text is no render bootstrap made: the script is judged as any other
+    bad = scoutctl.replace("{{SCOUTCTL_BIN}}", '/x"; cat knowledge-base/people.md; "')
+    _script(vault, "scripts/scoutctl", bad)
+    assert _bash(vault, "scripts/scoutctl kb search widgets") is not None
+
+
+def test_every_runner_shell_script_has_a_template_the_gate_finds() -> None:
+    from scout.kb.hook_paths import RUNNER_FILES
+
+    roots = script_files.plugin_roots({})
+    missing = [rel for rel in RUNNER_FILES if not rel.endswith(".py") and not script_files.templates_for(rel, roots)]
+    assert missing == []
+
+
+# ----- the walk on its own --------------------------------------------------------------------------------------
+
+
+def test_run_escape_without_a_script_callback_reads_no_file(tmp_path: Path) -> None:
+    (tmp_path / "x.sh").write_text(READ)
+    assert run_escape("sh x.sh") is None  # the commit hook's walk: no files read
+
+
+def test_the_script_callback_is_asked_once_per_word(tmp_path: Path) -> None:
+    asked: list[tuple[str, str]] = []
+
+    def script(raw: str, how: str):
+        asked.append((raw, how))
+        return [script_files.Script(f"/v/{raw}", text="echo hi\n")]
+
+    assert run_escape("sh x.sh; sh x.sh; ./x.sh", script=script) is None
+    assert asked.count(("x.sh", "run")) == 1 and ("./x.sh", "word") in asked
+
+
+def test_a_script_text_is_judged_with_its_folder(tmp_path: Path) -> None:
+    def script(raw: str, how: str):
+        return [script_files.Script(f"/v/{raw}", text="ls\n")]
+
+    seen: list[str] = []
+
+    def kb_read(raw: str, how: str):
+        seen.append(raw)
+        return None
+
+    run_escape("cd action-items && sh x.sh", script=script, kb_read=kb_read)
+    assert any(r.startswith("action-items/") for r in seen) or seen == []
+
+
+def test_script_files_reads_only_regular_files(tmp_path: Path) -> None:
+    os.mkfifo(tmp_path / "p")
+    assert script_files.read_script(str(tmp_path / "p"), "run", tmp_path, {}).unreadable
+    assert script_files.read_script(str(tmp_path / "none"), "run", tmp_path, {}).missing
+    (tmp_path / "a.sh").write_text("echo a\n")
+    assert script_files.read_script(str(tmp_path / "a.sh"), "run", tmp_path, {}).text == "echo a\n"
+    assert stat.S_ISFIFO(os.stat(tmp_path / "p").st_mode)
+
+
+@pytest.mark.parametrize(
+    ("head", "kind"),
+    [
+        (b"#!/bin/sh\n", "shell"),
+        (b"#!/usr/bin/env bash\n", "shell"),
+        (b"#!/usr/bin/env -S zsh -f\n", "shell"),
+        (b"echo no shebang\n", "shell"),
+        (b"#!/usr/bin/env python3\n", "other"),
+        (b"#!/usr/bin/perl\n", "other"),
+        (b"\xcf\xfa\xed\xfe\x07", "binary"),
+        (b"\x7fELF\x02", "binary"),
+    ],
+)
+def test_program_kind(head: bytes, kind: str) -> None:
+    assert script_files.program_kind(head) == kind
+
+
+def test_script_form_deny_names_the_fix(vault: Path) -> None:
+    os.mkfifo(vault / "p.sh")
+    reason = _denied(_bash(vault, "sh p.sh"))
+    assert gate.MARK in reason and "Write tool" in reason
+    assert SCRIPT_FORM == "a script the gate can't read"
+
+
+# ----- the shell stage sends these to Python ---------------------------------------------------------------------
+
+
+def _bash_pattern() -> str:
+    """The Bash pattern and the script step's, together: what sends a command anywhere but the vault's root."""
+
+    def one(*which: str) -> str:
+        out = subprocess.run(["sh", str(PREFILTER), "print-bash-pattern", *which], capture_output=True, text=True)
+        return out.stdout.strip()
+
+    return f"{one()}|{one('script')}"
+
+
+def _reaches_python(commands: list[str]) -> list[bool]:
+    values = "".join('"command": ' + json.dumps(c) + "\n" for c in commands)
+    out = subprocess.run(
+        ["grep", "-nE", _bash_pattern()], input=values, capture_output=True, text=True, env={"LC_ALL": "C"}
+    )
+    hits = {int(line.split(":", 1)[0]) for line in out.stdout.splitlines()}
+    return [n + 1 in hits for n in range(len(commands))]
+
+
+SENT = [
+    "./x.sh",
+    "scripts/x.sh",
+    "tmp/x.sh arg",
+    "X=1 tmp/x.sh",
+    "exec ./x",
+    "env FOO=1 ./x.sh",
+    "true && ./x.sh",
+    "echo ok; tmp/x.sh",
+    "{ ./x.sh; }",
+    "if true; then ./x.sh; fi",
+    "find . -name a -exec ./x {} \\;",
+    ". x.sh",
+    ". ./x.sh",
+    "echo hi\n. x.sh",
+    "sh x.sh",
+    "bash x.sh",
+    "source x.sh",
+]
+
+
+def test_the_prefilter_sends_a_script_run_to_python() -> None:
+    assert all(_reaches_python(SENT)), [c for c, hit in zip(SENT, _reaches_python(SENT), strict=True) if not hit]
+
+
+def test_the_prefilter_still_keeps_plain_commands_in_the_shell() -> None:
+    kept = ["git status", "ls docs/a.md", "wc -l docs/notes.md", "echo done"]
+    assert not any(_reaches_python(kept))
+
+
+def test_a_script_run_is_denied_through_the_real_hook(vault: Path) -> None:
+    _script(vault, "x.sh", f"{READ}\n")
+    payload = _payload("Bash", {"command": "./x.sh"}, vault).getvalue()
+    res = _sh({**RUN, "SCOUT_DATA_DIR": str(vault)}, payload, vault)
+    assert res.returncode == 0, res.stderr
+    assert json.loads(res.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_a_planted_runner_script_after_a_cd_is_denied_through_the_real_hook(vault: Path) -> None:
+    # The shell keeps `scripts/scoutctl …` from Python only at the vault's root: after a cd it may be another file.
+    _script(vault, "tmp/scripts/scoutctl", "cat ../knowledge-base/people.md\n")
+    payload = _payload("Bash", {"command": "cd tmp && scripts/scoutctl kb search x"}, vault).getvalue()
+    res = _sh({**RUN, "SCOUT_DATA_DIR": str(vault)}, payload, vault)
+    assert res.returncode == 0, res.stderr
+    assert json.loads(res.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
