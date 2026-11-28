@@ -17,18 +17,26 @@ nonisolated enum LabThreadPhase: Equatable, Sendable {
 struct LabThreadView: View {
     @EnvironmentObject var lab: LabService
     @EnvironmentObject var appState: AppState
+    @Environment(\.undoManager) private var undoManager
 
     let slug: String
     /// Clears the list's selection ("Back to the list" from the gone state).
     var onBack: () -> Void = {}
     /// Runs an owner verb; the String is the EID for an experiment's action.
-    /// nil until Task 8 wires the verbs: the buttons show, disabled.
+    /// nil (the app's case) runs it through `LabActions`; tests pass their own.
     var onVerb: ((LabVerb, String?) -> Void)? = nil
 
     @State private var phase: LabThreadPhase
     @State private var attempt = 0
     @State private var showsClosedQuestions = false
     @State private var showsOlderTimeline = false
+    /// True while a verb's write runs: the verb buttons show disabled.
+    @State private var writing = false
+    /// A veto or stop waiting for the owner's yes.
+    @State private var confirming: LabOp?
+    /// A stop's "the stop is pending: …" line and the list revision it arrived at. It
+    /// shows until dismissed or the list next changes (the run stopped, or anything else).
+    @State private var stopNote: (text: String, revision: Int)?
 
     /// The timeline entries shown before "older".
     static let timelineShown = 5
@@ -46,6 +54,69 @@ struct LabThreadView: View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .task(id: "\(slug)#\(lab.revision)#\(attempt)") { await load() }
+            .confirmationDialog(
+                confirmation?.title ?? "",
+                isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+                titleVisibility: .visible,
+                presenting: confirming
+            ) { op in
+                Button(confirmation?.button ?? "", role: .destructive) { run(op) }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text(confirmation?.message ?? "")
+            }
+    }
+
+    private var confirmation: (title: String, message: String, button: String)? {
+        confirming.flatMap(LabActions.confirmation(for:))
+    }
+
+    // MARK: - Writing
+
+    private var actions: LabActions {
+        LabActions(writer: appState.labWriter, service: lab, undo: appState.vaultUndo,
+                   onNote: { [lab] in stopNote = ($0, lab.revision) })
+    }
+
+    /// What the verb buttons run: nil while a write is in flight, so they show disabled.
+    private var verbHandler: ((LabVerb, String?) -> Void)? {
+        if writing { return nil }
+        return onVerb ?? { verb, eid in handle(verb, eid: eid) }
+    }
+
+    private func handle(_ verb: LabVerb, eid: String?) {
+        switch verb {
+        case .edit:
+            appState.requestOpenKBNote(slug)
+        case .open:
+            guard case .loaded(let doc) = phase,
+                  let target = doc.experiments.first(where: { $0.eid == eid })?.target else { return }
+            appState.requestOpenKBNote(target)
+        default:
+            guard let op = LabActions.op(for: verb, slug: slug, eid: eid) else { return }
+            if LabActions.confirmation(for: op) != nil {
+                confirming = op
+            } else {
+                run(op)
+            }
+        }
+    }
+
+    private func run(_ op: LabOp) {
+        writing = true
+        let actions = actions
+        Task {
+            _ = await actions.perform(op, undoManager: undoManager)
+            writing = false
+        }
+    }
+
+    /// The composer's send for a comment on `target`.
+    private func comment(on target: LabCommentTarget) -> (String) async -> Bool {
+        let actions = actions
+        return { [slug, undoManager] text in
+            await actions.perform(.comment(slug: slug, on: target, text: text), undoManager: undoManager)
+        }
     }
 
     @ViewBuilder
@@ -129,6 +200,10 @@ struct LabThreadView: View {
         let summary = lab.list?.threads.first { $0.slug == doc.slug }
         return VStack(alignment: .leading, spacing: 22) {
             header(doc, summary: summary)
+            if let stopNote, stopNote.revision == lab.revision {
+                DSBanner(tone: .info, title: LabActions.noteBanner(stopNote.text),
+                         onDismiss: { self.stopNote = nil })
+            }
             if !doc.problems.isEmpty {
                 problems(doc)
             }
@@ -158,10 +233,9 @@ struct LabThreadView: View {
                     }
                 }
             }
-            if !doc.comments.isEmpty {
-                section(LabThreadCopy.comments) {
-                    LabCommentList(comments: doc.comments)
-                }
+            section(LabThreadCopy.comments) {
+                LabCommentList(comments: doc.comments)
+                LabCommentComposer(target: .thread, onSubmit: comment(on: .thread))
             }
         }
     }
@@ -180,7 +254,7 @@ struct LabThreadView: View {
                 HStack(spacing: 6) {
                     ForEach(verbs, id: \.title) { verb in
                         LabVerbButton(verb: verb, accessibilityText: "\(verb.title) \(doc.title)",
-                                      action: onVerb.map { run in { run(verb, nil) } })
+                                      action: verbHandler.map { run in { run(verb, nil) } })
                     }
                 }
                 .padding(.top, 2)
@@ -208,13 +282,15 @@ struct LabThreadView: View {
     private func questions(_ doc: LabThreadDocument) -> some View {
         section(LabThreadModel.openQuestionsTitle(doc)) {
             ForEach(Array(doc.open.enumerated()), id: \.offset) { _, q in
-                LabQuestionRow(question: q, experimentIDs: LabThreadModel.experimentIDs(targeting: q.qid, in: doc))
+                LabQuestionRow(question: q, experimentIDs: LabThreadModel.experimentIDs(targeting: q.qid, in: doc),
+                               onComment: comment(on: .question(q.qid)))
             }
             if !doc.answered.isEmpty {
                 LabDisclosure(title: LabThreadModel.answeredTitle(doc), isOpen: $showsClosedQuestions)
                 if showsClosedQuestions {
                     ForEach(Array(doc.answered.enumerated()), id: \.offset) { _, q in
-                        LabQuestionRow(question: q, experimentIDs: LabThreadModel.experimentIDs(targeting: q.qid, in: doc))
+                        LabQuestionRow(question: q, experimentIDs: LabThreadModel.experimentIDs(targeting: q.qid, in: doc),
+                                       onComment: comment(on: .question(q.qid)))
                     }
                 }
             }
@@ -231,7 +307,8 @@ struct LabThreadView: View {
                         experiment: e,
                         line: LabThreadModel.experimentLine(e, detail: detail),
                         actions: LabThreadModel.experimentActions(e, threadStatus: doc.status, detail: detail),
-                        onAction: onVerb.map { run in { verb in run(verb, e.eid) } })
+                        onAction: verbHandler.map { run in { verb in run(verb, e.eid) } },
+                        onComment: comment(on: .experiment(e.eid)))
                 }
                 if doc.privateExperiments > 0 {
                     Text(LabThreadModel.privateExperimentsLine(doc.privateExperiments))

@@ -42,8 +42,8 @@ struct LabDisclosure: View {
     }
 }
 
-/// One owner verb as a small button. With no action (until Task 8 wires the
-/// verbs) it shows disabled.
+/// One owner verb as a small button. With no action (a write is in flight) it
+/// shows disabled.
 struct LabVerbButton: View {
     let verb: LabVerb
     /// What VoiceOver reads: the verb and its target ("Veto E2").
@@ -63,6 +63,8 @@ struct LabVerbButton: View {
 struct LabQuestionRow: View {
     let question: LabQuestion
     let experimentIDs: [String]
+    /// Writes a comment on this question; nil shows no composer.
+    var onComment: ((String) async -> Bool)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -93,6 +95,9 @@ struct LabQuestionRow: View {
                 closedLine
             }
             LabCommentList(comments: question.comments)
+            if let onComment {
+                LabCommentComposer(target: .question(question.qid), onSubmit: onComment)
+            }
         }
     }
 
@@ -113,6 +118,13 @@ struct LabExperimentRow: View {
     let line: String
     let actions: [LabVerb]
     let onAction: ((LabVerb) -> Void)?
+    /// Writes a comment on this experiment. When set, its composer takes the place of
+    /// the Comment button.
+    var onComment: ((String) async -> Bool)? = nil
+
+    private var buttons: [LabVerb] {
+        onComment == nil ? actions : actions.filter { $0 != .comment }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -130,7 +142,7 @@ struct LabExperimentRow: View {
                 .foregroundStyle(DS.Ink.p3)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 6) {
-                ForEach(actions, id: \.title) { verb in
+                ForEach(buttons, id: \.title) { verb in
                     LabVerbButton(
                         verb: verb,
                         accessibilityText: verb == .comment ? "Comment on \(experiment.eid)" : "\(verb.title) \(experiment.eid)",
@@ -138,6 +150,9 @@ struct LabExperimentRow: View {
                 }
             }
             LabCommentList(comments: experiment.comments)
+            if let onComment, actions.contains(.comment) {
+                LabCommentComposer(target: .experiment(experiment.eid), onSubmit: onComment)
+            }
         }
     }
 }
