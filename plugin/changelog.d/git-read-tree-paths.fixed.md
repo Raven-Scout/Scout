@@ -116,3 +116,9 @@
   refused, and so is a shell copy, move or removal of a whole clone folder (or of `~/.scout-worktrees` itself). In
   another repository, a rev or object the vault's own store also holds is refused, by content, and a names-only
   `show` of a blob is refused there too. A pickaxe search with `.` and every KB exclusion counts as outside the KB.
+- **Review round 9: git under another name.** In a run, a git call is refused when the command sets `ARGV0` or
+  uses `exec -a` (git takes its subcommand from the name it runs under); any `git-*` program, or one in git's
+  `libexec/git-core`, is judged as git (`git-remote-ext`, `git-subtree`, `git-http-push` by path are refused, and
+  `git-credential-*` too, since it prints a secret), the vault's `scripts/git-safe-commit.sh` excepted; copying a
+  git binary or git's helpers elsewhere is refused, and so is running a copy of git under another name (by file
+  identity or bytes). `git request-pull` (without `-p`) is allowed: it only prints a summary.

@@ -129,6 +129,8 @@ SPECS: dict[str, Spec] = {
         numbers=True,
     ),
     "shortlog": Spec(_longs("--summary --numbered --email --since= --until= --all --no-merges"), _shorts("sne")),
+    # It only prints a summary, a shortlog and a diffstat (`-p`, the patch, stays off the list).
+    "request-pull": Spec(_longs("")),
 }
 # `tag -n<N>`: a count glued to it, or none.
 _TAG_LINES = re.compile(r"^-n[0-9]*$")

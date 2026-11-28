@@ -1016,6 +1016,56 @@ def test_the_pickaxe_hint_works_as_given(home: Path, monkeypatch: pytest.MonkeyP
     assert _run(home, "git log -S briefing --oneline -- docs") is None
 
 
+# Round 9 (the no-push check): git under another name, or git's helpers called directly.
+ROUND_9 = [
+    "printf 'connect git-receive-pack\\n' | ARGV0=git-remote-ext git log 'git push origin x'",
+    "(exec -a git-remote-ext git log 'cat ~/Vault/action-items/context/x.md')",
+    "exec -a git-push git log",
+    "ARGV0=git-push git log --oneline",
+    "export ARGV0=git-push; git log --oneline",
+    "typeset ARGV0=git-push; git log --oneline",
+    "env ARGV0=git-push git log --oneline",
+    '"ARGV0"=git-push git log --oneline',
+    "git-remote-ext 'sh -c x'",
+    "git-remote-https origin https://example.com/x.git",
+    "git-subtree push --prefix docs origin main",
+    "git-http-push https://example.com/x.git main",
+    "git-p4 submit",
+    "git-cvsexportcommit HEAD",
+    "git-credential-osxkeychain get",
+    "/opt/homebrew/opt/git/libexec/git-core/git-remote-ext 'sh -c x'",
+    "/Library/Developer/CommandLineTools/usr/libexec/git-core/git-remote-https origin https://example.com/x",
+    "/usr/libexec/git-core/scalar list",
+    "nohup git-remote-ext x",
+    "cp /usr/bin/git ~/out/g",
+    "install -m 755 /usr/bin/git ~/out/g",
+]
+
+
+@pytest.mark.parametrize("command", ROUND_9)
+def test_round_9_forms_are_refused(home: Path, command: str) -> None:
+    _denied(_run(home, command))
+
+
+def test_a_copy_of_git_under_another_name_is_refused(home: Path) -> None:
+    import shutil
+
+    git = shutil.which("git") or "/usr/bin/git"
+    real = os.path.realpath(git)
+    (home / "out").mkdir(exist_ok=True)
+    shutil.copyfile(real, home / "out" / "g")
+    (home / "out" / "g").chmod(0o755)
+    assert "copy of git" in _denied(_run(home, "~/out/g log --oneline"))
+    assert _run(home, "scripts/git-safe-commit.sh 'x' docs/a.md") is None
+
+
+@pytest.mark.parametrize(
+    "command", ["git request-pull HEAD~1 . HEAD", "exec git log --oneline", "git log --grep=ARGV --oneline"]
+)
+def test_round_9_neighbours_are_allowed(home: Path, command: str) -> None:
+    assert _run(home, command) is None
+
+
 @pytest.mark.parametrize("command", ROUND_7)
 def test_round_7_forms_are_refused(home: Path, command: str) -> None:
     _denied(_run(home, command))

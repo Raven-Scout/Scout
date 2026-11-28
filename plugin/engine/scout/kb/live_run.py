@@ -2217,7 +2217,9 @@ GIT_FORM = "git form not allowed in a run"
 # from the whole command's text, set by any means (`read -r GIT_SSH_COMMAND`, `print -v`, an export): a git call in
 # it is refused (review of #817, round 6).
 _GIT_ENV_TEXT = re.compile(
-    r"(?<![A-Za-z0-9_])(?:GIT_[A-Za-z0-9_]+|EDITOR|VISUAL|PAGER|MANPAGER|LESSOPEN|LESSCLOSE)(?![A-Za-z0-9_])"
+    r"(?<![A-Za-z0-9_])(?:GIT_[A-Za-z0-9_]+|EDITOR|VISUAL|PAGER|MANPAGER|LESSOPEN|LESSCLOSE|ARGV0)(?![A-Za-z0-9_])"
+    # `exec -a NAME git …` (and zsh's ARGV0): git takes its subcommand from the name it runs under (round 9)
+    r"|(?<![\w/.-])exec\s+(?:-[A-Za-z]*\s+)*-[A-Za-z]*a"
     r"|(?<![\w/.-])(?:commands|aliases|galiases|saliases|functions|alias|unalias|unhash|enable|disable)"
     r"(?![\w/.-])"
     r"|(?<![\w/.-])hash(?![\w/.-])(?!\s*(?:-r\b|$|[;&|\n)]))"  # `hash -r` only forgets: fine
@@ -2255,7 +2257,7 @@ def _system_git(path: str) -> bool:
 # A quoted word that starts with a name the git checks watch stays visible to them (`export "GIT_DIR=x"`,
 # `read -r "PATH"`); any other quoted text (a commit message, a --grep pattern) is data to them.
 _WATCHED_START = re.compile(
-    r"\$?[\"']?(?:GIT_|PATH\b|path\b|EDITOR|VISUAL|PAGER|MANPAGER|LESSOPEN|LESSCLOSE|commands\b|aliases\b|galiases\b"
+    r"\$?[\"']?(?:GIT_|PATH\b|path\b|EDITOR|VISUAL|PAGER|MANPAGER|LESSOPEN|LESSCLOSE|ARGV0|commands\b|aliases\b|galiases\b"
     r"|saliases\b|functions\b|alias\b|unalias\b|hash\b|unhash\b|enable\b|disable\b|git\s*\()"
 )
 
@@ -2364,6 +2366,88 @@ def _path_keeps_git(command: str, masked: str | None = None) -> bool:
     return True
 
 
+# The vault's commit helper: the one git-* program that isn't git's.
+SAFE_COMMIT = "git-safe-commit.sh"
+_GIT_INSTALLS = ("/opt/homebrew/Cellar/git/", "/usr/local/Cellar/git/")
+
+
+def _in_git_core(word: str) -> bool:
+    """Whether a program word names a file in git's own libexec folder (``…/libexec/git-core/…``)."""
+    return "/git-core/" in word.casefold()
+
+
+def _home_path(word: str) -> str:
+    home = (_STATE["home"] or "").rstrip("/")
+    for start in ("~/", "$HOME/", "${HOME}/"):
+        if word.startswith(start) and home:
+            return home + "/" + word[len(start) :]
+    return word
+
+
+def _is_git_install(path: str) -> bool:
+    """A system git, or a file of git's install (its libexec helpers, Homebrew's git keg)."""
+    real = os.path.realpath(path)
+    return _system_git(path) or "/git-core/" in real or real.startswith(_GIT_INSTALLS)
+
+
+_GIT_DIGESTS: dict[tuple[str, int, int], str] = {}
+
+
+def _digest(path: str) -> str | None:
+    import hashlib
+
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    key = (os.path.realpath(path), st.st_size, st.st_mtime_ns)
+    if key not in _GIT_DIGESTS:
+        try:
+            _GIT_DIGESTS[key] = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        except OSError:
+            return None
+    return _GIT_DIGESTS[key]
+
+
+def _same_as_git(path: str) -> bool:
+    """Whether a program file is a system git under another name: the same file, or the same bytes (round 9)."""
+    if not os.path.isfile(path) or _is_git_install(path):
+        return False
+    size = os.path.getsize(path)
+    for git in _SYSTEM_GITS:
+        try:
+            if os.path.samefile(path, git):
+                return True
+            if os.path.getsize(os.path.realpath(git)) == size and _digest(path) == _digest(os.path.realpath(git)):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+_COPIERS_OF_GIT = {"cp", "install", "ditto", "rsync", "mv", "cat", "dd", "ln", "tee"}
+
+
+def _git_copy_form(words: list[str]) -> str | None:
+    """:data:`GIT_FORM` for a command that copies or links a git binary or git's helpers elsewhere, to run them
+    under another name (round 9), else None."""
+    from scout.kb import raw_read
+
+    stripped = raw_read._strip(words)
+    if not stripped.words or raw_read.fold(_program(_unshield(stripped.words[0]))) not in _COPIERS_OF_GIT:
+        return None
+    for word in stripped.words[1:]:
+        text = _unshield(word)
+        if text.startswith("if="):
+            text = text[3:]
+        if text.startswith("-") or _dynamic(text):
+            continue
+        path = _home_path(text)
+        if os.path.isabs(path) and os.path.lexists(path) and _is_git_install(path):
+            return f"{GIT_FORM} (a copy of git)"
+    return None
+
+
 def _array_set(name: str) -> bool:
     """Whether the command makes ``name`` an array (``A=(…)``, ``A+=(…)``, ``set -A``, ``read -A``/``-a``…), whose
     value the gate doesn't keep as words."""
@@ -2407,16 +2491,26 @@ def _git_allowlist_form(words: list[str]) -> str | None:
         args = stripped.words[1:]
         while args and _unshield(args[0]) == "git":
             args = args[1:]  # as _git_words reads it
-    elif name.startswith("git-") and name[4:] in _GIT_KNOWN_SUBCOMMANDS:
+    elif name.startswith("git-") or _in_git_core(_unshield(head)):
+        # Any git-* program, or one in git's own libexec folder, is git's (round 9: `git-remote-ext`, `git-subtree`,
+        # `git-http-push` by path); the vault's commit helper is the one exception.
+        if name == SAFE_COMMIT:
+            return None
+        if name.startswith("git-credential"):
+            return f"{GIT_FORM} (a credential helper: it prints a secret)"
+        if not name.startswith("git-"):
+            return f"{GIT_FORM} (git's {name})"
         args = [name[4:], *stripped.words[1:]]
     elif name in _GIT_WRAPPERS:  # `nohup git …`, `find … -exec git …`
         for at, word in enumerate(stripped.words[1:], 1):
             inner = raw_read.fold(_program(_unshield(word)))
-            if inner == "git" or (inner.startswith("git-") and inner[4:] in _GIT_KNOWN_SUBCOMMANDS):
+            if inner == "git" or (inner.startswith("git-") and inner != SAFE_COMMIT) or _in_git_core(_unshield(word)):
                 if name in ("xargs", "parallel"):  # pragma: no cover  # defence in depth: _strip takes xargs first
                     return f"{GIT_FORM} (words from {name})"  # its input becomes git's options
                 return _git_allowlist_form(stripped.words[at:])
         return None
+    elif "/" in head and not _dynamic(head) and _same_as_git(_home_path(_unshield(head))):
+        return f"{GIT_FORM} (a copy of git under another name)"  # round 9: `cp git $OUT/g; $OUT/g push`
     else:
         return None
     if stripped.fed:
@@ -4529,7 +4623,7 @@ def _segment_escape(
         if found is None and _GIT_READ is not None and _KB_READ is not None:
             found = _git_run_form(words)
         if found is None and _GIT_READ is not None and _KB_READ is not None:
-            found = _git_allowlist_form(literal_words)
+            found = _git_allowlist_form(literal_words) or _git_copy_form(literal_words)
         if found is None and _GIT_READ is not None and _KB_READ is not None:
             programs = _git_programs(words, cwd)
             if _EMBEDDED is not None:
