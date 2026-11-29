@@ -80,6 +80,7 @@ if [ ! -r "$LOCK_LIB" ]; then
 fi
 # shellcheck source=scout/scripts/scout-lock.sh
 . "$LOCK_LIB"
+scout_keep_awake
 if ! scout_lock_acquire; then
     scout_record_skip skipped_lock
     exit 0
