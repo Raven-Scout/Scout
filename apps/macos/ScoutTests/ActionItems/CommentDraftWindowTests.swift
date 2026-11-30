@@ -77,6 +77,30 @@ private struct DraftCardProbe: View {
     }
 }
 
+/// The task a card shows, swapped as a reparse swaps it, with the card staying
+/// where it is (same view, same `@State`).
+@MainActor
+@Observable
+private final class ReparsedTask {
+    var task: ActionTask
+    init(_ task: ActionTask) { self.task = task }
+}
+
+private struct ReparsedCardProbe: View {
+    let holder: ReparsedTask
+    let store: CommentDraftStore
+
+    var body: some View {
+        VStack {
+            TaskCardView(task: holder.task, kind: .urgent, displayedDate: SmokeFixtures.day,
+                         scoutDirectory: URL(fileURLWithPath: "/tmp/scout"), drafts: store, onOp: { _, _ in })
+                .environment(\.openKBNote, StableAction { _ in })
+            Spacer()
+        }
+        .padding(20)
+    }
+}
+
 /// A kept comment draft through a real collapse: the card's detail, and with
 /// it the composer, is torn down and built again.
 @Suite("Comment drafts in a window", .serialized, .timeLimit(.minutes(1)))
@@ -176,6 +200,46 @@ struct CommentDraftWindowTests {
             try await settle(600)
             #expect(editors(in: window.contentView).map(\.string) == ["Hello world"],
                     "coming back to Action Items lost the text")
+        }
+    }
+
+    /// Hand check of #789, item 7: an unsaved edit of comment 2, then comment
+    /// 1 deleted from the file while the card stays open. The rows are by
+    /// position, so the row that now shows the comment kept its old state
+    /// (not editing) and the kept edit vanished until the card was closed and
+    /// opened again, while the quit prompt still named it.
+    @Test("a reparse while the card is open keeps the comment editor open on the kept edit")
+    func reparseWhileOpenKeepsTheEdit() async throws {
+        try await KeyWindowGate.run {
+            let store = CommentDraftStore()
+            let day = ActionItemsDay.stem(for: SmokeFixtures.day)
+            @MainActor func task(_ comments: [String]) -> ActionTask {
+                SmokeFixtures.task(subject: "Reply to Priya", body: "About the rollout.",
+                                   comments: comments.enumerated().map {
+                                       TaskComment(author: "alex", timestamp: "", text: $1, engineIndex: $0 + 1)
+                                   })
+            }
+            let before = task(["First", "Sent the RFC"])
+            let edit = CommentDraftKey(task: CommentDraftTaskKey(day: day, task: before),
+                                       target: .edit(index: 2, original: "Sent the RFC"))
+            store.update("Sent the RFC to Alex", for: edit, task: before)
+            let holder = ReparsedTask(before)
+            let window = try await open(ReparsedCardProbe(holder: holder, store: store))
+            defer { window.close() }
+            try #require(editors(in: window.contentView).map(\.string) == ["Sent the RFC to Alex"],
+                         "the card didn't open on the kept edit")
+
+            // Comment 1 deleted elsewhere: the file reparses, the store
+            // follows the edit to its comment's new place, the card redraws.
+            let after = task(["Sent the RFC"])
+            store.reconcile(day: day, sections: [ActionSection(
+                id: UUID(), emoji: "", title: "Urgent", kind: .urgent, tasks: [after], bullets: [],
+                tables: [], subheads: [], collapsed: [])])
+            holder.task = after
+            try await settle(600)
+            #expect(editors(in: window.contentView).map(\.string) == ["Sent the RFC to Alex"],
+                    "the open card lost the kept edit on the reparse")
+            #expect(store.unsavedTaskNames == ["Reply to Priya"])
         }
     }
 

@@ -91,9 +91,23 @@ private struct CommentRow: View {
         // An edit kept from before the card collapsed opens again as it was,
         // with writes off too (Save waits for them): hiding it left a Draft
         // tag on the card and a quit prompt for text nowhere to be seen.
-        let kept = keeper.flatMap { $0.store.text(for: $0.key) }
+        let kept = Self.kept(keeper)
         _editing = State(initialValue: kept != nil)
         _draft = State(initialValue: kept ?? "")
+    }
+
+    private static func kept(_ keeper: (store: CommentDraftStore, key: CommentDraftKey, task: ActionTask)?) -> String? {
+        keeper.flatMap { $0.store.text(for: $0.key) }
+    }
+
+    /// Rows are by position, so a reparse that moves the comments (one above
+    /// deleted) hands this row another comment while it keeps its `@State`:
+    /// read that comment's kept edit, if any, instead of showing this row's
+    /// old one (hand check of #789).
+    private func reloadKept() {
+        let kept = Self.kept(keeper)
+        editing = kept != nil
+        draft = kept ?? ""
     }
     @Environment(\.cardClickFocus) private var clickFocus
 
@@ -141,6 +155,7 @@ private struct CommentRow: View {
             }
         }
         .onKeyWindowHover { hovering = $0 }
+        .onChange(of: keeper?.key) { reloadKept() }
         .alert("Delete this comment?", isPresented: $confirmingDelete) {
             Button("Delete", role: .destructive) { performDelete() }
             Button("Cancel", role: .cancel) {}
