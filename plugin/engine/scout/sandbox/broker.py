@@ -162,9 +162,10 @@ class Reply:
     stdout: str = ""
     kind: str = ""  # REFUSED | RUN_LIMIT | HOUR_LIMIT; the drain reads it, the socket never carries it
     ran: bool = False  # an experiment's script ran (its exit is the script's); the socket carries it when true
-    # A collect's `not run` that a later collect may answer differently (nothing was recorded): the status line says
-    # `[transient]`, else `[final]` (:func:`_emit_collect`). The socket carries it when true.
-    transient: bool = False
+    # A collect's `not run` that is the experiment's outcome (recorded, or no detached run was ever started): the
+    # status line says `[final]`; anything else, an unknown or older broker's reply included, `[transient]`
+    # (:func:`_emit_collect`). The socket carries it when true.
+    final: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -175,8 +176,8 @@ class Reply:
         }
         if self.ran:
             d["ran"] = True
-        if self.transient:
-            d["transient"] = True
+        if self.final:
+            d["final"] = True
         return d
 
     @classmethod
@@ -188,7 +189,7 @@ class Reply:
             str(data.get("stderr") or ""),
             str(data.get("stdout") or ""),
             ran=data.get("ran") is True,
-            transient=data.get("transient") is True,
+            final=data.get("final") is True,
         )
 
 
@@ -1784,7 +1785,7 @@ def _recorded_reply(outcome: Mapping[str, Any]) -> Reply:
         return Reply(code, err, out, ran=True)
     reason = _one_line(outcome.get("reason") or "the run recorded no reason")
     lead = err if not err or err.endswith("\n") else err + "\n"
-    return Reply(EXIT_NOT_RUN, f"{lead}experiment not run: {reason}\n", out, kind=REFUSED)
+    return Reply(EXIT_NOT_RUN, f"{lead}experiment not run: {reason}\n", out, kind=REFUSED, final=True)
 
 
 def _sweep_record(record: Any) -> str:
@@ -1841,14 +1842,14 @@ def _settle_gone(
     except runner.RunLockBusy:  # busy when tried, whatever it is a moment later
         return Reply(0, f"experiment running: another run of {eid} holds it\n")
     except LabError as e:  # nothing recorded: the next collect tries again
-        return Reply(EXIT_NOT_RUN, f"experiment not run: {_one_line(e)}\n", kind=REFUSED, transient=True)
+        return Reply(EXIT_NOT_RUN, f"experiment not run: {_one_line(e)}\n", kind=REFUSED)
     with hold:
         fresh = runs.read(path) or record
         if fresh.outcome is not None:  # written meanwhile, by a supervisor that has now let the lock go
             return _recorded_reply(fresh.outcome)
         swept = _sweep_record(fresh) if fresh.marker and fresh.outside else "no script started"
         if swept == "survivors":  # nothing recorded: the next collect sweeps again
-            return Reply(EXIT_NOT_RUN, f"experiment not run: {SURVIVED_SWEEP}\n", kind=REFUSED, transient=True)
+            return Reply(EXIT_NOT_RUN, f"experiment not run: {SURVIVED_SWEEP}\n", kind=REFUSED)
         outcome = {"status": "not run", "reason": reason, "swept": swept, "finished": now.isoformat()}
         runs.write(path, replace(fresh, outcome=outcome))
     return _recorded_reply(outcome)
@@ -1891,7 +1892,7 @@ def experiment_status(vault: Path, slug: str, eid: str, env: Mapping[str, str], 
 
     record = runs.read(runs.record_path(vault, slug, eid, env))
     if record is None:
-        return Reply(EXIT_NOT_RUN, f"experiment not run: {NO_DETACHED_RUN}\n", kind=REFUSED)
+        return Reply(EXIT_NOT_RUN, f"experiment not run: {NO_DETACHED_RUN}\n", kind=REFUSED, final=True)
     if record.outcome is not None:
         return _recorded_reply(record.outcome)
     started, deadline = runs.parse_time(record.started), runs.parse_time(record.deadline)
@@ -1923,8 +1924,9 @@ FINAL_MARK = "experiment not run [final]: "
 
 def _emit_collect(reply: Reply) -> int:
     """:func:`_emit_experiment` for ``lab experiment collect``: a ``not run`` status line comes out marked
-    ``experiment not run [transient]: <reason>`` (nothing was recorded; collect again next run) or ``experiment not
-    run [final]: <reason>`` (the outcome is recorded; abandon), from the reply's ``transient`` flag."""
+    ``experiment not run [final]: <reason>`` only for a reply that says it is final (the outcome is recorded, or no
+    detached run was started: abandon), else ``experiment not run [transient]: <reason>`` (collect again next run):
+    an unknown, malformed or older broker's reply is never taken for the experiment's end."""
     if reply.ran:
         return _emit_experiment(reply)
     lines = reply.stderr.rstrip("\n").split("\n") if reply.stderr.strip() else []
@@ -1933,7 +1935,7 @@ def _emit_collect(reply: Reply) -> int:
         return _emit_experiment(reply)
     reason = last[len(NOT_RUN) :] if last.startswith(NOT_RUN) else _one_line(last) or "the broker answered without one"
     head = lines[:-1] if last.startswith(NOT_RUN) else lines
-    mark = TRANSIENT_MARK if reply.transient else FINAL_MARK
+    mark = FINAL_MARK if reply.final else TRANSIENT_MARK
     return _emit(replace(reply, stderr="".join(f"{line}\n" for line in head) + f"{mark}{reason}\n"))
 
 
