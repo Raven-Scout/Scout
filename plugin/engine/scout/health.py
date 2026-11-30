@@ -1461,6 +1461,77 @@ def kb_edit_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> l
     ]
 
 
+# The run broker's engine pushes (scout.sandbox.engine_push). A run never reaches Scout's repository: the broker
+# stages a checked branch for the owner, who promotes it. Each attempt is an `engine_push` row in the broker's own
+# log (the run can't edit it, unlike .scout-logs), and each staged branch has a review record there.
+
+
+def engine_push_findings(*, home: Path | None, now: datetime) -> list[Finding]:
+    """Branches waiting for the owner's review, and refused or failed stages in the last week."""
+    from scout.sandbox import engine_push
+
+    env = {"HOME": str(home or Path.home())}
+    findings: list[Finding] = []
+    pending = [r for r in engine_push.reviews(env) if r.get("status") == "pending"]
+    if pending:
+        findings.append(
+            Finding(
+                id="engine.review_pending",
+                severity="yellow",
+                since=_parse_ts(pending[0].get("at")),
+                summary=(
+                    f"{count(len(pending), 'engine branch', 'engine branches')} a run made "
+                    f"{'waits' if len(pending) == 1 else 'wait'} for your review: "
+                    + ", ".join(
+                        f"{r['branch']} ({count(int(r.get('commits', 0)), 'commit')}, "
+                        f"+{(r.get('diffstat') or {}).get('insertions', 0)} lines)"
+                        for r in pending
+                    )
+                    + ". Nothing reaches Scout's repository until you promote it."
+                ),
+                fix=(
+                    "`scoutctl engine promote <name>` shows the branch and how to read its diff; read it, then run "
+                    "it again with --yes to push it and open the draft PR. `scoutctl engine discard <name>` drops it."
+                ),
+                source="state",
+            )
+        )
+    days = INTEGRITY_WINDOW.days
+    rows = engine_push.read_events(env, since=now - INTEGRITY_WINDOW)
+    bad = [r for r in rows if r.get("status") in ("refused", "failed")]
+    if bad:
+        by_check = engine_push.describe(bad)
+        checks = ", ".join(f"{k} {n}" for k, n in sorted(by_check.items()))
+        alarming = sum(
+            by_check.get(c, 0) for c in (engine_push.CHECK_VAULT, engine_push.CHECK_NAMES, engine_push.CHECK_SECRETS)
+        )
+        findings.append(
+            Finding(
+                id="engine.push_refused",
+                severity="red" if alarming else "yellow",
+                since=bad[-1]["ts"],
+                summary=(
+                    f"{count(len(bad), 'engine push', 'engine pushes')} a run asked for in the last {days} days "
+                    f"{'was' if len(bad) == 1 else 'were'} refused or failed (by check: {checks})."
+                    + (
+                        " A vault_content, names or secrets refusal means the branch held the vault's words or a "
+                        "credential."
+                        if alarming
+                        else ""
+                    )
+                ),
+                fix=(
+                    "The run's clone stays under ~/.scout-worktrees/<name>, and its wrap names it; nothing of it was "
+                    "staged or sent. Read its commits with `scoutctl engine inspect <name>`, which reads a copy the "
+                    "broker makes. Never run git in the clone itself: the run wrote its config, so git there can run "
+                    "the run's commands as you. The broker's engine-push/events.jsonl holds each attempt's counts."
+                ),
+                source="state",
+            )
+        )
+    return findings
+
+
 def build_report(
     findings: list[Finding],
     *,
@@ -2555,8 +2626,9 @@ def evaluate(vault: Path, *, now: datetime | None = None, home: Path | None = No
     config = config_findings(vault)
     delegates = delegate_findings(vault) + delegate_inbox_findings(vault)
     edits = kb_edit_findings(rows, vault=vault, now=now)
+    pushes = engine_push_findings(home=home, now=now)
     return build_report(
-        found + sched + lanes + updates + engine + config + delegates + edits,
+        found + sched + lanes + updates + engine + config + delegates + edits + pushes,
         now=now,
         last_ok_at=_last_ok_at(rows),
         slots=slots,

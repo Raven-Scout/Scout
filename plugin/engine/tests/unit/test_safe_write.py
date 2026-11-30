@@ -560,6 +560,10 @@ REVIEWED: dict[str, str] = {
     "scout/lab/weights.py::_step::os.open": "_DIR_FLAGS: a read-only folder fd, O_DIRECTORY | O_NOFOLLOW",
     "scout/lab/weights.py::_open_file::os.open": "_READ_FLAGS: read-only, O_NOFOLLOW, under a no-follow folder fd",
     "scout/lab/weights.py::read_index::os.open": "_READ_FLAGS: read-only, O_NOFOLLOW, under a no-follow folder fd",
+    # The broker's copy of a run's clone: each file into a fresh mkdtemp folder in the run brokers' folder, its
+    # source opened O_NOFOLLOW (engine_push.copy_git_dir).
+    "scout/sandbox/engine_push.py::copy_git_dir.copy_file::open": _TMP,
+    "scout/sandbox/engine_push.py::copy_git_dir::write_text": _TMP,
     "scout/setup_wizard.py::TtyPrompter.open::os.open": "/dev/tty, the controlling terminal",
     "scout/lab/vouch.py::load::os.open": "O_RDONLY | O_NOFOLLOW | O_NONBLOCK: a read, never a write",
     "scout/scripts/changelog.py::assemble_changelogs::write_text": _RELEASE,

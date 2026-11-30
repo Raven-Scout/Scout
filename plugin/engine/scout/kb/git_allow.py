@@ -100,6 +100,12 @@ SPECS: dict[str, Spec] = {
         ),
         _shorts("comdiszut"),
     ),
+    # Whether a path matches an ignore rule: it prints the paths (`-n`: the ones that don't match too), and with
+    # `-v` the rule that matched (its file, line and pattern), never a file's content. Its paths are names, as
+    # `ls-files`'s are; `--stdin` echoes what it is fed, which the gate judges where it comes from (a `< file`).
+    "check-ignore": Spec(_longs("--quiet --verbose --stdin --non-matching --no-index"), _shorts("qvnz")),
+    # Whether a ref name is well formed: it reads no file (`--branch @{-1}` names a branch from the reflog).
+    "check-ref-format": Spec(_longs("--normalize --allow-onelevel --no-allow-onelevel --refspec-pattern --branch")),
     "branch": Spec(
         _longs(
             "--all --remotes --verbose --show-current --list --sort= --format= --merged=> --no-merged=> "
@@ -131,6 +137,9 @@ SPECS: dict[str, Spec] = {
     "shortlog": Spec(_longs("--summary --numbered --email --since= --until= --all --no-merges"), _shorts("sne")),
     # It only prints a summary, a shortlog and a diffstat (`-p`, the patch, stays off the list).
     "request-pull": Spec(_longs("")),
+    # `check-attr` stays off: it prints the attribute words of each line of an attributes file whose pattern matches
+    # the path, and git follows a link at `info/attributes` (a `* a b c` line matches every path), so in a
+    # repository a run builds by hand it could print a note's words.
 }
 # `tag -n<N>`: a count glued to it, or none.
 _TAG_LINES = re.compile(r"^-n[0-9]*$")
@@ -227,7 +236,7 @@ ENGINE_SUBCOMMANDS = ("clone", "switch", "checkout", "commit")
 
 def engine_form(sub: str, args: list[str]) -> str | None:
     """:data:`CLONE` or :data:`WORKTREE` for a form of the engine-change flow, else None. A run never pushes: the
-    run broker pushes an engine branch, checking the objects it sends (review of #817, round 8). ``args`` as
+    run broker checks an engine branch and stages it for the owner to promote (#817 round 8, #837). ``args`` as
     git gets them, with the command's own variables put in (a word with a ``$`` left is refused). A clone's source
     must be Scout's own remote, spelled out, and its folder one in ``~/.scout-worktrees``; the caller checks it."""
     quiet = [a for a in args if a not in ("-q", "--quiet")]
@@ -373,7 +382,8 @@ def forms() -> str:
         "`git log` (--oneline, --format, --since, --stat, --name-only, -n …), `git show` (--stat, --format, "
         "--no-patch), `git status` (--short, --porcelain), `git diff` (--stat, --name-only, --cached), "
         "`git add <paths>`, `git config <key>` (reads), `git remote -v|get-url|show`, `git rev-parse`, "
-        "`git ls-files`, `git branch`/`git tag` (list), `git describe`, `git merge-base`, `git rev-list --count`, "
+        "`git ls-files`, `git check-ignore`, `git check-ref-format`, `git branch`/`git tag` (list), `git describe`, "
+        "`git merge-base`, `git rev-list --count`, "
         "`git shortlog -sn`, `git --version`, with at most `-C <dir>` and `--no-pager` before the subcommand and no "
         "GIT_* or PATH set; `git config user.email|user.name <value>` only in the vault's repository"
     )
