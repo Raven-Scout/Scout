@@ -581,12 +581,87 @@ def test_a_symlink_is_never_opened_as_a_folder(tmp_path: Path) -> None:
 
 def test_a_rename_that_fails_leaves_nothing(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     def refuse(*args: object, **kwargs: object) -> None:
-        raise OSError("cross-device")
+        raise OSError(18, "cross-device")
 
-    monkeypatch.setattr(engine_clone.os, "rename", refuse)
+    monkeypatch.setattr(engine_clone, "rename_no_replace", refuse)
     result = world.make()
     assert (result.status, result.check, result.exit) == ("failed", engine_clone.CHECK_FOLDER, 1), result.line()
     assert not world.clone.exists()
+    assert list((broker.owner_dir(world.env()) / "engine-clone").iterdir()) == []
+
+
+def test_an_empty_folder_made_while_the_clone_is_made_is_kept_never_replaced(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = engine_clone._clone
+
+    def racing(git: engine_push.Git, url: str, dest: Path, creds: tuple[str, ...]) -> None:
+        real(git, url, dest, creds)
+        world.clone.mkdir()  # an empty folder: a plain rename would replace it with the clone
+
+    monkeypatch.setattr(engine_clone, "_clone", racing)
+    result = world.make()
+    assert (result.status, result.check, result.exit) == ("refused", engine_clone.CHECK_FOLDER, 2), result.line()
+    assert world.clone.is_dir() and list(world.clone.iterdir()) == []
+
+
+def test_the_rename_never_replaces_anything(tmp_path: Path) -> None:
+    src_dir, dst_dir = tmp_path / "src", tmp_path / "dst"
+    src_dir.mkdir()
+    dst_dir.mkdir()
+    (src_dir / "repo").mkdir()
+    (src_dir / "repo" / "x").write_text("x\n")
+    for kind in ("empty folder", "file", "link"):
+        target = dst_dir / "name"
+        if kind == "empty folder":
+            target.mkdir()
+        elif kind == "file":
+            target.write_text("mine\n")
+        else:
+            target.symlink_to(tmp_path / "nowhere")
+        src_fd, dst_fd = os.open(src_dir, os.O_RDONLY), os.open(dst_dir, os.O_RDONLY)
+        try:
+            with pytest.raises(FileExistsError):
+                engine_clone.rename_no_replace(src_fd, "repo", dst_fd, "name")
+        finally:
+            os.close(src_fd)
+            os.close(dst_fd)
+        assert (src_dir / "repo" / "x").is_file(), kind
+        if kind == "empty folder":
+            target.rmdir()
+        else:
+            target.unlink()
+    src_fd, dst_fd = os.open(src_dir, os.O_RDONLY), os.open(dst_dir, os.O_RDONLY)
+    try:
+        engine_clone.rename_no_replace(src_fd, "repo", dst_fd, "name")
+        with pytest.raises(OSError) as missing:
+            engine_clone.rename_no_replace(src_fd, "repo", dst_fd, "other")
+    finally:
+        os.close(src_fd)
+        os.close(dst_fd)
+    assert (dst_dir / "name" / "x").read_text() == "x\n"
+    assert not isinstance(missing.value, FileExistsError)
+
+
+@pytest.mark.parametrize("where", ["mkdir", "mkdtemp"])
+def test_a_staging_folder_that_cant_be_made_fails_without_a_path(
+    world: World, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    def boom(*args: object, **kwargs: object) -> None:
+        raise OSError(28, "No space left on device", str(world.home / "secret-path"))
+
+    if where == "mkdir":
+        monkeypatch.setattr(engine_clone, "_private_dir", boom)
+    else:
+        monkeypatch.setattr(engine_clone.tempfile, "mkdtemp", boom)
+    b = broker.Broker.for_vault(world.vault, world.env())
+    reply = b.handle({"v": broker.PROTOCOL, "verb": "engine_clone", "name": NAME})
+    assert reply.exit == engine_clone.EXIT_FAILED, reply.stderr
+    assert "engine clone failed [folder]" in reply.stderr
+    assert "secret-path" not in reply.stderr and str(world.home) not in reply.stderr
+    assert not world.clone.exists()
+    logged = (engine_push.push_dir(world.env()) / engine_clone.EVENTS_NAME).read_text()
+    assert "secret-path" not in logged and '"failed"' in logged
 
 
 def test_a_staging_folder_that_isnt_the_brokers_fails(world: World, tmp_path: Path) -> None:

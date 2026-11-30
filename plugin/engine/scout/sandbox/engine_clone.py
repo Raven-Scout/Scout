@@ -256,8 +256,13 @@ def clone(
         url = source_url(env, limits, git)
         creds = ep.credential_args(env)
         base = owner_dir(env) / "engine-clone"
-        _private_dir(base)
-        stage = Path(tempfile.mkdtemp(prefix="stage.", dir=base))
+        try:
+            _private_dir(base)
+            stage = Path(tempfile.mkdtemp(prefix="stage.", dir=base))
+        except OSError as e:  # the owner's folder unwritable or full: no path in what the run reads or the record
+            raise ep.Refusal(
+                CHECK_FOLDER, f"the broker's staging folder can't be made ({type(e).__name__})", exit_code=EXIT_FAILED
+            ) from None
         try:
             repo = stage / "repo"
             _clone(git, url, repo, creds)
@@ -274,16 +279,19 @@ def clone(
 
 
 def _place(stage: Path, worktrees: Path, name: str) -> None:
-    """Move ``stage/repo`` to ``worktrees/name`` in one rename, by descriptors on both real folders: a folder the
-    run swaps in for either meanwhile is never written through. A name the run took meanwhile is refused."""
+    """Move ``stage/repo`` to ``worktrees/name`` in one rename that never replaces (:func:`rename_no_replace`), by
+    descriptors on both real folders: a folder the run swaps in for either meanwhile is never written through, and a
+    name the run took meanwhile, an empty folder included, is refused and kept."""
     src = _open_dir(stage, "broker's staging folder")
     try:
         dst = _open_dir(worktrees, f"~/{ep.WORKTREES_DIR} folder")
         try:
-            if _exists_at(dst, name):
-                raise ep.Refusal(CHECK_FOLDER, f"~/{ep.WORKTREES_DIR}/{name} appeared while the clone was made")
             try:
-                os.rename("repo", name, src_dir_fd=src, dst_dir_fd=dst)
+                rename_no_replace(src, "repo", dst, name)
+            except FileExistsError:
+                raise ep.Refusal(
+                    CHECK_FOLDER, f"~/{ep.WORKTREES_DIR}/{name} appeared while the clone was made; pick another name"
+                ) from None
             except OSError as e:
                 raise ep.Refusal(
                     CHECK_FOLDER, f"the clone couldn't be moved into place ({type(e).__name__})", exit_code=EXIT_FAILED
@@ -294,12 +302,40 @@ def _place(stage: Path, worktrees: Path, name: str) -> None:
         os.close(src)
 
 
-def _exists_at(dir_fd: int, name: str) -> bool:
-    try:
-        os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
-    except FileNotFoundError:
-        return False
-    return True
+# renameatx_np's RENAME_EXCL (macOS <sys/stdio.h>) and renameat2's RENAME_NOREPLACE (Linux <linux/fs.h>).
+_RENAME_EXCL = 0x00000004
+_RENAME_NOREPLACE = 1
+
+
+def rename_no_replace(src_fd: int, src: str, dst_fd: int, dst: str) -> None:
+    """``rename(src, dst)`` relative to the two folders, refusing with :class:`FileExistsError` whatever is at ``dst``
+    (a plain ``rename`` replaces an empty folder there). Atomic where the kernel offers it: ``renameatx_np`` with
+    ``RENAME_EXCL`` on macOS, ``renameat2`` with ``RENAME_NOREPLACE`` on Linux; elsewhere a check right before the
+    rename, which only the run's own empty folder could slip past, replaced by the clone."""
+    import ctypes
+    import errno
+    import sys
+
+    def call(fn: Any, flag: int) -> None:
+        fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        fn.restype = ctypes.c_int
+        if fn(src_fd, os.fsencode(src), dst_fd, os.fsencode(dst), flag) != 0:
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code), dst) if code != errno.EEXIST else FileExistsError(code, dst)
+
+    if sys.platform == "darwin":
+        call(ctypes.CDLL("/usr/lib/libSystem.dylib", use_errno=True).renameatx_np, _RENAME_EXCL)
+        return
+    try:  # pragma: no cover - Linux (CI): glibc 2.28+ has renameat2
+        fn = ctypes.CDLL(None, use_errno=True).renameat2
+    except (AttributeError, OSError):  # pragma: no cover - no renameat2: check, then rename
+        try:
+            os.stat(dst, dir_fd=dst_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            os.rename(src, dst, src_dir_fd=src_fd, dst_dir_fd=dst_fd)
+            return
+        raise FileExistsError(errno.EEXIST, dst) from None
+    call(fn, _RENAME_NOREPLACE)  # pragma: no cover - Linux
 
 
 def _private_dir(path: Path) -> None:
