@@ -817,6 +817,83 @@ def secret_read(target: str | Path, env: Mapping[str, str] | None = None) -> str
     return None
 
 
+# zsh's pattern syntax, outside a backslash escape: a component with none of it names one entry, as written.
+_GLOB_SYNTAX = re.compile(r"(?<!\\)[*?\[(|^#~<]")
+_UNESCAPE = re.compile(r"\\(.)")
+
+
+def secret_glob(pattern: str, env: Mapping[str, str] | None = None, *, dots: bool = False) -> str | None:
+    """:data:`SECRETS` when the shell glob ``pattern`` (absolute, ``~`` expanded; a backslash keeps the next
+    character literal) could name one of Scout's secrets, matched as a pattern against every secrets path rather than
+    against the disk, else None. The disk misses a secret that isn't there yet (``~/.scout-secr*/new-key``), and
+    Python's glob reads ``[^x]`` as ``^`` or ``x`` where the shell reads "not x" (security re-check of #831).
+
+    Each component is matched as zsh would (:func:`scout.kb.live_run._zsh_pattern`: brackets with ``^``/``!`` and
+    POSIX classes, case ignored, as the disk does); one with syntax it doesn't model (extendedglob's ``^``, ``~``,
+    ``#``, ``<1-5>``) may be any name, and ``**`` any run of folders. A wildcard doesn't match a name's leading ``.``
+    (the shell's default), unless ``dots`` (the command turns on zsh's GLOB_DOTS, bash's dotglob or a ``(D)``
+    qualifier). The pattern is matched as spelled and with the folders before its first wildcard resolved, so a link
+    on the way counts. A pattern that names a secrets folder, or anything below it, is a secret read, as its literal
+    spelling is (:func:`secret_read`); only the Telegram two, spelled whole below the folder, are a run's to read."""
+    from scout.kb.live_run import _zsh_pattern
+
+    env = os.environ if env is None else env
+    if not _GLOB_SYNTAX.search(pattern):
+        return None
+    readable = () if env.get(BROKER_ENV) else TELEGRAM_SECRETS
+    spelled_ = os.path.normpath(_expand(pattern, env))
+    parts = spelled_.split("/")
+    first = next((i for i, p in enumerate(parts) if _GLOB_SYNTAX.search(p)), None)
+    if first is None:
+        return None  # `x*/..` is gone: the literal spelling is what's left to judge
+    resolved = "/".join([os.path.realpath("/".join(parts[:first]) or "/").rstrip("/"), *parts[first:]])
+    roots = [r.split("/") for r in _secret_roots(env)]
+
+    def literal(part: str) -> str | None:
+        return None if _GLOB_SYNTAX.search(part) else _UNESCAPE.sub(r"\1", part)
+
+    def matches(part: str, name: str) -> bool:
+        if name.startswith(".") and not dots and not part.startswith((".", "\\.")):
+            return False
+        rx = _zsh_pattern(part)
+        # Both sides are case-folded; ignoring case too keeps `[[:upper:]]` matching a folded name.
+        return rx is None or re.fullmatch(rx.pattern, name, re.IGNORECASE) is not None
+
+    def reaches(p: list[str], i: int, r: list[str], j: int) -> bool:
+        """Whether ``p[i:]`` could name ``r[j:]``'s last entry or something below it."""
+        if j == len(r):  # the secrets path itself, or below it
+            rest = [literal(part) for part in p[i:]]
+            return not (len(rest) == 1 and rest[0] is not None and rest[0] in readable)
+        if i == len(p):
+            return False  # stops above it: names a folder holding the secrets, not them
+        if p[i] in ("**", "***"):  # any run of folders, dot folders only with dots
+            k = j
+            while True:
+                if reaches(p, i + 1, r, k):
+                    return True
+                if k == len(r) or (r[k].startswith(".") and not dots):
+                    return False
+                k += 1
+        return matches(p[i], r[j]) and reaches(p, i + 1, r, j + 1)
+
+    for form in dict.fromkeys([spelled_, resolved]):
+        p = _norm(form).split("/")
+        if any(reaches(p, 0, r, 0) for r in roots):
+            return SECRETS
+    return None
+
+
+# A command that lets a wildcard match a leading `.`: zsh's GLOB_DOTS (any case, any `_`; `no` to turn it off counts
+# too), bash's dotglob (or GLOBIGNORE, which sets it), or a zsh glob qualifier with `D` in it (`*(D)`, `*(#qD)`).
+_DOT_OPTIONS = re.compile(r"glob_*dots|dot_*glob|glob_*ignore", re.IGNORECASE)
+_DOT_QUALIFIER = re.compile(r"\([^()\s]*D[^()\s]*\)")
+
+
+def dot_globbing(command: str) -> bool:
+    """Whether ``command`` may make a wildcard match a name's leading ``.`` (see :func:`secret_glob`)."""
+    return bool(_DOT_OPTIONS.search(command) or _DOT_QUALIFIER.search(command))
+
+
 def _agent_text_roots(vault: Path, env: Mapping[str, str]) -> set[str]:
     root = vault.joinpath(*AGENT_TEXT_DIR)
     return {canon(root, env), spelled(root, env)}

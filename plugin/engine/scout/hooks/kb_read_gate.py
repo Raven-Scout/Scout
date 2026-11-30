@@ -573,7 +573,11 @@ def _decide_bash(
             found = hook_paths.secret_read(one, env) or hook_paths.agent_text_read(one, vault, env)
             if found is not None:
                 return found
-        return None
+        # And as a pattern: a secret the disk doesn't have yet, or a bracket Python's glob reads otherwise than the
+        # shell (`[^x]`), is still one the shell could hand the program (security re-check of #831).
+        return hook_paths.secret_glob(_escaped(target), env, dots=dots)
+
+    dots = hook_paths.dot_globbing(command)
 
     def kb_read(raw: str, how: str) -> str | None:
         """A reading command's file, as the shell hands it over: a KB note (after its glob, if any), or a path
@@ -1243,6 +1247,14 @@ def _literal_globs(target: str) -> list[str] | None:
     escaped = "".join(glob.escape(UNSHIELD[c]) if c in UNSHIELD else c for c in target)
     found = _glob_targets(escaped)
     return None if found is None else [literal, *found[1:]]
+
+
+def _escaped(target: str) -> str:
+    """``target`` with each character live_run marked quoted (``UNSHIELD``) written as a backslash escape, the
+    form :func:`scout.kb.hook_paths.secret_glob` reads as literal."""
+    from scout.kb.live_run import UNSHIELD
+
+    return "".join("\\" + UNSHIELD[c] if c in UNSHIELD else c for c in target)
 
 
 GLOB_BUDGET_S = 2.0  # how long a glob in a command may take to expand; the hook itself times out at 15 s
