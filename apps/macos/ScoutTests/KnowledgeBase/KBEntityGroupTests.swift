@@ -65,9 +65,15 @@ struct KBEntityGroupClassificationTests {
     func of_labFolderIsResearch() {
         #expect(KBEntityGroup.of("knowledge-base/lab/summary-drift/summary-drift.md") == .research)
         #expect(KBEntityGroup.of("knowledge-base/lab/lab.md") == .research)
-        #expect(KBEntityGroup.of("lab.md") == .research)
         // Whole components only: a note merely containing "lab" is not research.
         #expect(KBEntityGroup.of("knowledge-base/labels/x.md") == .other)
+    }
+
+    @Test("only knowledge-base/lab/ is the Lab: a lab folder elsewhere keeps its own group")
+    func of_labIsAnchoredToTheKnowledgeBase() {
+        #expect(KBEntityGroup.of("knowledge-base/personal/pet-vet/lab/result.md") == .personal)
+        #expect(KBEntityGroup.of("knowledge-base/topics/lab/x.md") == .topics)
+        #expect(KBEntityGroup.of("knowledge-base/personal/pet-vet/lab.md") == .personal)
     }
 
     @Test("ontology is a directory-only rule — an ontology.md stem is Other")

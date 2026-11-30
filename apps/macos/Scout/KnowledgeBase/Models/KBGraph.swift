@@ -30,8 +30,12 @@ nonisolated enum KBEntityGroup: String, Equatable, Hashable, CaseIterable {
         if dirs.contains("issues") || stem == "issues" { return .issues }
         if dirs.contains("channels") || stem == "channels" { return .channels }
         if dirs.contains("ontology") { return .ontology }
-        if dirs.contains("research-queue") || dirs.contains("review-queue") || dirs.contains("lab")
-            || stem == "research-queue" || stem == "review-queue" || stem == "lab" { return .research }
+        // The Lab is `knowledge-base/lab/` only: a `lab` folder elsewhere (a vet's lab
+        // results under personal/) keeps its own group.
+        let inLab = components.firstIndex(of: "knowledge-base")
+            .map { components.dropFirst($0 + 1).first == "lab" } ?? false
+        if dirs.contains("research-queue") || dirs.contains("review-queue") || inLab
+            || stem == "research-queue" || stem == "review-queue" { return .research }
         if dirs.contains("topics") || stem == "topics" { return .topics }
         if dirs.contains("sources") || stem == "sources" { return .sources }
         if dirs.contains("personal") { return .personal }
