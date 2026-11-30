@@ -43,7 +43,7 @@ from typing import Any
 
 from scout import __version__, safe_write
 from scout.errors import ConfigError
-from scout.kb.backend import Capabilities, _matches_scope
+from scout.kb.backend import Capabilities, _matches_scope, check_snapshot_sha
 from scout.kb.export_jsonl import PropertyGraph, build_property_graph
 from scout.kb.ontology import KnowledgeGraph
 from scout.kb.privacy import (
@@ -241,6 +241,27 @@ class RelateBackend:
         self._schema = schema
         self._include_body = include_body
         self._driver = driver
+        # Inside ``with backend:`` one snapshot is pinned and one read-only connection reused, so a
+        # caller making many queries pays the vault fingerprint walk and the open once.
+        self._pin_depth = 0
+        self._pinned_store: Path | None = None
+        self._conn: Any | None = None
+
+    def __enter__(self) -> RelateBackend:
+        self._pin_depth += 1
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._pin_depth = max(0, self._pin_depth - 1)
+        if self._pin_depth == 0:
+            self.close()
+
+    def close(self) -> None:
+        """Close the held read-only connection and release the pinned snapshot."""
+        conn, self._conn, self._pinned_store = self._conn, None, None
+        if conn is not None:
+            with contextlib.suppress(Exception):
+                conn.close()
 
     @property
     def kind(self) -> str:
@@ -355,6 +376,13 @@ class RelateBackend:
 
     def _query_ro(self, cypher: str, params: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
         relate_mod = self._relate()
+        if self._pin_depth > 0:
+            if self._pinned_store is None:
+                self._pinned_store, _ = self._ensure_snapshot(force=False)
+            conn = self._conn
+            if conn is None:
+                conn = self._conn = relate_mod.connect(str(self._pinned_store), read_only=True)
+            return list(conn.execute(cypher, dict(params or {})).data())
         store_path, _ = self._ensure_snapshot(force=False)
         conn = relate_mod.connect(str(store_path), read_only=True)
         try:
@@ -364,6 +392,8 @@ class RelateBackend:
 
     def build(self, *, snapshot_sha: str | None = None) -> dict[str, Any]:
         """Force an atomic rebuild-and-swap of this reader's RelateDB snapshot."""
+        check_snapshot_sha(self._vault, snapshot_sha)
+        self.close()  # a pinned block re-pins the fresh snapshot on its next query
         if not reads_any(self._reader):
             return {
                 "kind": self.kind,

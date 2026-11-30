@@ -379,7 +379,6 @@ def build_property_graph(
     # Body wikilink edges
     buckets: Counter[str] = Counter()
     agg: dict[tuple[str, str], dict[str, Any]] = {}
-    dropped_hidden = 0
 
     for rel, raw_text in texts.items():
         stripped = strip_code(raw_text)
@@ -419,7 +418,8 @@ def build_property_graph(
                 buckets["resolved"] += 1
                 dst_key = placeholder("Attachment", att_hit)
             elif not full and (target in hidden_keys or (norm_t and norm_t in hidden_keys)):
-                dropped_hidden += 1
+                # Dropped without a trace: not even a count, which would tell a restricted
+                # reader how much of the vault is hidden from it.
                 continue
             elif ISSUE_ID_RE.match(target):
                 buckets["issue-id-convention"] += 1
@@ -476,7 +476,6 @@ def build_property_graph(
         "edges": len(edges),
         "ontology_edges": ont_edge_count,
         "body_edges": body_edge_count,
-        "dropped_hidden_links": dropped_hidden,
         "buckets": dict(buckets),
     }
     return PropertyGraph(
