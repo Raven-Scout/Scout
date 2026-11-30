@@ -466,6 +466,17 @@ def hf_token_files(env: Mapping[str, str]) -> list[Path]:
     return [p for i, p in enumerate(out) if p not in out[:i]]
 
 
+def owner_state_folders(env: Mapping[str, str]) -> list[Path]:
+    """``~/.local``, ``~/.local/state`` and ``~/.local/state/scout`` under each of :func:`homes`: the folders every
+    owner store sits under (:data:`OWNER_STATE_NAMES`, ``engine.json``). Each is protected as its own name only, so
+    a run can't make a missing one a link to a folder of its own (or a folder it then fills) that an owner store's
+    next write would follow; what else sits in them stays a run's to write (round 3 of #831)."""
+    out: list[Path] = []
+    for home in homes(env):
+        out += [home / ".local", home / ".local" / "state", home / ".local" / "state" / "scout"]
+    return out
+
+
 def lab_weights_dirs(env: Mapping[str, str]) -> list[Path]:
     """The Lab's weights cache (:data:`LAB_WEIGHTS_REL`) under each of :func:`homes`: ``$HOME``'s is the one the
     supervisor writes (scout.lab.weights.cache_root), the account's in case a run starts with another HOME."""
@@ -540,6 +551,8 @@ def protected_specs(
         # The owner's stores sit among the engine's roots but aren't the engine (review of #649, N2).
         label = OWNER_STATE if root.parent.name == "scout" and root.name in OWNER_STATE_NAMES else ENGINE
         add(root, label, tree=root.is_dir() or root.suffix == "")
+    for folder in owner_state_folders(env):
+        add(folder, OWNER_STATE, tree=False)
     for home in user_homes:
         for name in SHELL_STARTUP:
             add(home / name, STARTUP, tree=False)

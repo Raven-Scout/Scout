@@ -902,6 +902,38 @@ def test_a_run_cant_write_the_owners_comment_record(vault: Path, home: Path, too
     _denied(_bash(vault, f"rm -f {store}"))
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ln -s /tmp/run-dir ~/.local/state/scout",
+        "ln -s /tmp/run-dir ~/.local/state",
+        "ln -s /tmp/run-dir ~/.local",
+        "mv /tmp/run-dir ~/.local/state/scout",
+        "ln -s /tmp/run-dir ~/.local/state/scout/run-brokers",
+    ],
+)
+def test_a_run_cant_plant_the_owner_state_folder(vault: Path, home: Path, command: str) -> None:
+    """Round 3 of #831: a link at a missing ~/.local/state/scout would take the owner stores' next writes into a
+    folder the run controls. (`mkdir` isn't a command the hook models; the kernel profile denies it, and a real folder
+    a run made holds nothing a run can write: each owner store's name below it is protected.)"""
+    _denied(_bash(vault, command))
+
+
+@pytest.mark.parametrize("tool", WRITE_TOOLS)
+@pytest.mark.parametrize("rel", [".local", ".local/state", ".local/state/scout"])
+def test_a_run_cant_write_the_owner_state_folder_names(vault: Path, home: Path, tool: str, rel: str) -> None:
+    from scout.kb import hook_paths
+
+    assert hook_paths.OWNER_STATE in _denied(_decision(vault, tool, _input(tool, str(home / rel))))
+
+
+def test_writing_beside_the_owner_state_folder_passes(vault: Path, home: Path) -> None:
+    from scout.kb import hook_paths
+
+    for rel in (".local/share/tool/x", ".local/state/other-tool/history"):
+        assert hook_paths.protected_write(home / rel, vault) is None, rel
+
+
 # The coordinator's addition (from #636's review): Scout's secrets and the vault's delegate state.
 
 

@@ -60,10 +60,15 @@ STORE_NAME = "lab-owner-acts.jsonl"
 _KEY_VERSION = "v1"
 
 
+# The folders from the account's home down to the record: every one is opened without following a link
+# (scout.safe_write.nofollow_dir), so a run that planted a link at a missing one can't take the record elsewhere.
+STORE_PARTS: tuple[str, ...] = (".local", "state", "scout", hook_paths.RUN_BROKERS_NAME)
+
+
 def store_path() -> Path:
     """The owner's record: under the account's home (:func:`scout.kb.hook_paths.account_home`), whatever ``HOME``
     says, in the run brokers' owner folder, which both run layers protect."""
-    return hook_paths.account_home() / ".local" / "state" / "scout" / hook_paths.RUN_BROKERS_NAME / STORE_NAME
+    return hook_paths.account_home().joinpath(*STORE_PARTS, STORE_NAME)
 
 
 def key(slug: str, anchor: str, author: str, stamp: str | None, text: str) -> str:
@@ -88,11 +93,13 @@ def record(
 ) -> None:
     """Vouch for an owner comment about to be written (:func:`scout.lab.ops.comment`, outside runs only).
 
-    Appended under an exclusive ``flock`` on the store, synced to disk, mode 0600, the name opened without following
-    a link (:func:`scout.safe_write.open_append`); a store whose last line has no newline gets one first. Raises
-    :class:`LabError` in a scheduled run, or when the row can't be written: then the comment isn't written either."""
+    Every folder from the account's home down is opened without following a link and made 0700 when missing
+    (:func:`scout.safe_write.nofollow_dir`), and the record itself is opened in the last one without following a link
+    (:func:`scout.safe_write.open_append_at`, mode 0600): a link planted anywhere on the way is refused, never
+    followed. Appended under an exclusive ``flock``, synced to disk; a store whose last line has no newline gets one
+    first. Raises :class:`LabError` in a scheduled run, or when the row can't be written: then the comment isn't
+    written either."""
     from scout.lab.ops import refuse_in_a_run
-    from scout.sandbox.broker import _torn_tail
 
     refuse_in_a_run(f"vouching for a comment by {author!r}", env)
     row = {
@@ -106,19 +113,34 @@ def record(
     }
     path = store_path()
     try:
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with safe_write.open_append(path, mode=0o600) as fh:
+        with (
+            safe_write.nofollow_dir(hook_paths.account_home(), STORE_PARTS, create=True) as folder,
+            safe_write.open_append_at(_must(folder), STORE_NAME, mode=0o600) as fh,
+        ):
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
             try:
-                fh.write(("\n" if _torn_tail(path) else "") + json.dumps(row, sort_keys=True) + "\n")
+                fh.write(("\n" if _torn_tail(fh.fileno()) else "") + json.dumps(row, sort_keys=True) + "\n")
                 fh.flush()
                 os.fsync(fh.fileno())
             finally:
                 fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
     except OSError as exc:
         raise LabError(
-            f"cannot record the owner's comment in {path} ({exc.__class__.__name__}); nothing was written"
+            f"cannot record the owner's comment in {path} ({exc.__class__.__name__}: {exc.strerror}); "
+            "nothing was written"
         ) from None
+
+
+def _must(fd: int | None) -> int:
+    if fd is None:  # nofollow_dir with create makes every folder, or raises
+        raise FileNotFoundError("the owner's state folder")
+    return fd
+
+
+def _torn_tail(fd: int) -> bool:
+    """Whether the open file is non-empty and its last byte isn't a newline."""
+    size = os.fstat(fd).st_size
+    return size > 0 and os.pread(fd, 1, size - 1) != b"\n"
 
 
 @dataclass
@@ -133,8 +155,9 @@ def load() -> Vouches:
     """Read the owner's record. A missing record vouches for nothing; one that can't be read, or can't be trusted,
     vouches for nothing and says why (``error``), so every owner comment reads as unverified until it is fixed.
 
-    Can't be trusted (defence in depth; both run layers already deny writes there): the name is a link (opened with
-    ``O_NOFOLLOW``), or the opened file isn't a regular file, isn't owned by this user, or is writable by group or
+    Can't be trusted (defence in depth; both run layers already deny writes there): a folder on the way is a link or
+    not a folder (each opened with ``O_NOFOLLOW``, :func:`scout.safe_write.nofollow_dir`), the record's own name is a
+    link, or the opened file isn't a regular file, isn't owned by this user, or is writable by group or
     others. Damage hides no row: every complete JSON object in the file counts
     (:func:`scout.sandbox.broker._json_objects`)."""
     from scout.sandbox.broker import _json_objects
@@ -143,8 +166,14 @@ def load() -> Vouches:
     out = Vouches()
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        fd = os.open(path, flags)
+        with safe_write.nofollow_dir(hook_paths.account_home(), STORE_PARTS) as folder:
+            if folder is None:
+                return out
+            fd = os.open(STORE_NAME, flags, dir_fd=folder)
     except FileNotFoundError:
+        return out
+    except safe_write.UnsafeFileError as exc:
+        out.error = f"{path} can't be trusted: {exc.filename} is {exc.why}"
         return out
     except OSError as exc:
         out.error = f"{path} can't be read ({exc.__class__.__name__})"

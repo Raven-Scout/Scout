@@ -265,6 +265,38 @@ def test_the_doctor_warns_about_an_untrusted_record_even_with_no_owner_comments(
     assert line.startswith("the Lab's record of the owner's comments can't be trusted")
 
 
+@pytest.mark.parametrize("planted", [".local/state/scout", ".local/state/scout/run-brokers", ".local/state", ".local"])
+def test_a_link_planted_on_the_way_to_the_record_is_never_followed(
+    vault: Path, tmp_path: Path, planted: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Round 3 of #831: with the owner's state folder missing, a run could put a link at any folder on the way to the
+    record. record() refuses (the comment isn't written) and load() fails closed; the run's folder gets nothing."""
+    from scout.kb import hook_paths
+
+    account = tmp_path / "account"
+    account.mkdir()
+    monkeypatch.setattr(hook_paths, "account_home", lambda: account)
+    run_dir = tmp_path / "run-dir"
+    run_dir.mkdir()
+    link = account / planted
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(run_dir, target_is_directory=True)
+    before = _front(vault).read_text(encoding="utf-8")
+    with pytest.raises(LabError, match="cannot record the owner's comment"):
+        ops.comment(vault, SLUG, "thread", "alex", "steer me", now=NOW)
+    assert _front(vault).read_text(encoding="utf-8") == before
+    assert list(run_dir.rglob("*")) == []
+    # A record the run wrote in its own folder vouches for nothing.
+    planted_store = run_dir.joinpath(*Path(".local/state/scout/run-brokers").parts[len(Path(planted).parts) :])
+    planted_store.mkdir(parents=True, exist_ok=True)
+    (planted_store / vouch.STORE_NAME).write_text(
+        json.dumps({"key": vouch.key(SLUG, "thread", "alex", STAMP, "steer me")}) + "\n"
+    )
+    (planted_store / vouch.STORE_NAME).chmod(0o600)
+    got = vouch.load()
+    assert got.counts == {} and got.error is not None and "link" in got.error
+
+
 def test_scout_comments_carry_null(vault: Path) -> None:
     ops.comment(vault, SLUG, "thread", "scout", "Scout's own note", now=NOW)
     doc = summary.lab_thread(vault, SLUG)

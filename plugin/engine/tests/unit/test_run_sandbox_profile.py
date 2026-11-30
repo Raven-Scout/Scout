@@ -726,6 +726,29 @@ def test_the_lab_weights_cache_is_read_only_to_a_run_under_both_homes(world, acc
         assert hook_paths.protected_write(cache.parent / "other" / "x", vault, env) is None
 
 
+def test_the_owner_state_folder_and_the_folders_above_it_cant_be_planted_under_both_homes(world, account) -> None:
+    """Round 3 of #831: with ``~/.local/state/scout`` missing, a run could make it (or ``~/.local/state``, or
+    ``~/.local``) a link to a folder of its own, and every owner store's next write (the Lab's comment record, the
+    vetoes, the changes map) would land there. Each of those names is denied as itself (no make, no link, no rename,
+    no removal); what else sits in ``~/.local`` and ``~/.local/state`` stays a run's to write."""
+    home, vault, env = world
+    rules = _rules(vault, env)
+    text = sbx.render(rules)
+    for base in (home, account):
+        for rel in (".local", ".local/state", ".local/state/scout"):
+            target = base / rel
+            assert target in hook_paths.owner_state_folders(env), rel
+            assert hook_paths.protected_write(target, vault, env) == hook_paths.OWNER_STATE, rel
+            assert sbx.decide(rules, str(target)) == "deny", rel
+            assert sbx.decide(rules, str(target), "unlink") == "deny", rel
+            assert sbx.decide(rules, str(target), "read") == "allow", rel
+            assert sbx.Rule("deny", "file-write*", "literal", str(target)) in rules, rel
+            assert f"(literal {sbx._quote(str(target))})" in text, rel
+        for rel in (".local/share/tool/x", ".local/state/other-tool/history", ".local/bin-not/x"):
+            assert sbx.decide(rules, str(base / rel)) == "allow", rel
+            assert hook_paths.protected_write(base / rel, vault, env) is None, rel
+
+
 def test_the_weights_module_and_both_sandboxes_share_one_cache_path(world) -> None:
     from scout.lab import weights
 
