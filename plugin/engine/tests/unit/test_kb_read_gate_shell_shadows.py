@@ -26,7 +26,7 @@ from pathlib import Path
 import pytest
 
 from scout.hooks import kb_read_gate as gate
-from scout.kb import raw_read, shell_shadows
+from scout.kb import live_run, raw_read, shell_shadows
 from tests.unit.test_hooks_kb_read_gate import RUN, _denied, _payload
 
 MARK = "kb-only-line"  # appears only in the KB notes
@@ -732,3 +732,119 @@ def test_decide_never_raises_on_tricky_shell_text(home: Path) -> None:
                 gate.decide(payload, reader="autonomous", mode="morning-briefing", env=env)
             except Exception as e:  # noqa: BLE001 - the failure names what raised
                 pytest.fail(f"decide() raised {type(e).__name__}: {e} on {command!r} from {where or 'the vault'}")
+
+
+# --- the helpers, edge by edge --------------------------------------------------------------------------------
+
+
+def test_an_archiver_with_no_other_model_is_judged_as_a_recursive_read(home: Path) -> None:
+    assert _denied(_gate(home, "7z a x.7z ."))  # from the vault root: the KB goes in
+    assert _gate(home, "7z a x.7z docs") is None
+
+
+@pytest.mark.parametrize(
+    ("inner", "listed"),
+    [
+        ("echo a; echo b", None),  # more than one statement
+        ("echo -n -e docs", [("docs", 0)]),
+        ("printf -- docs", [("docs", 0)]),
+        ("printf", None),
+        ("printf 'a%sb'", None),
+        ("printf '%s\\n' docs scripts", [("docs", 0), ("scripts", 0)]),
+        ("git -C docs ls-files", None),
+        ("git --work-tree=.. ls-files", None),
+        ("git ls-files -- docs", [("docs", None)]),
+        ("git ls-files -x '*.md' docs", [("docs", None)]),
+        ("git ls-files -o", [(".", None)]),
+        ("git status", None),
+        ("cat x", None),
+    ],
+)
+def test_listed_by(inner: str, listed: list[tuple[str, int | None]] | None) -> None:
+    assert raw_read._listed_by(inner) == listed
+
+
+def test_git_ls_files_pathspecs_are_placed_from_where_git_runs(home: Path) -> None:
+    vault = str((home / "Vault").resolve())
+    assert raw_read._git_ls_files(["../*.md"], f"{vault}/docs", vault) == [("..", None)]
+    assert raw_read._git_ls_files(["../*.py"], f"{vault}/docs", vault) == []
+    assert raw_read._git_ls_files(["../../*"], f"{vault}/docs", vault) == [("../..", None)]  # above the vault
+    assert raw_read._git_ls_files(["../*.py"], None, None) == [("..", None)]  # from a folder it can't place
+    assert raw_read._git_ls_files(["/x/*.py"], None, None) == [("/x", None)]
+    assert raw_read._git_ls_files([":/"], f"{vault}/docs", vault) == [("/", None)]
+
+
+def test_a_glob_inside_a_kb_folder_reaches_it(home: Path) -> None:
+    vault = str((home / "Vault").resolve())
+    assert raw_read._glob_reaches_kb(f"{vault}/knowledge-base/*.md", vault, raw_read._Recursive([], True, 0))
+
+
+def test_a_path_that_cant_be_resolved_is_kept_as_written() -> None:
+    assert raw_read._real("a/\0b") == "a/\0b"
+
+
+def test_a_link_walk_follows_a_link_to_a_folder_outside_its_root(home: Path) -> None:
+    vault = home / "Vault"
+    out = home / "elsewhere"
+    out.mkdir()
+    (out / "kb").symlink_to(vault / "knowledge-base")
+    (vault / "docs" / "out").symlink_to(out)
+    resolved = str(vault.resolve())
+    assert raw_read._links_reach_kb(f"{resolved}/docs", resolved) is True
+    (out / "kb").unlink()
+    assert raw_read._links_reach_kb(f"{resolved}/docs", resolved) is False
+
+
+def test_a_link_walk_that_errors_fails_closed(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*_a: object, **_k: object) -> None:
+        raise OSError("no")
+
+    monkeypatch.setattr(raw_read.os, "walk", boom)
+    vault = str((home / "Vault").resolve())
+    assert raw_read._links_reach_kb(f"{vault}/docs", vault) is True
+
+
+@pytest.mark.parametrize(
+    ("command", "left"),
+    [
+        ("cat <<A\n$(echo <<B)\nA\nls", "cat <<A\n: $(echo <<B)\nls"),  # a `<<` inside a body is the body's
+        ("cat <<EOF", "cat <<EOF"),  # no body at all
+        ("cat <<'EOF'\nx\nno end", "cat <<'EOF'"),
+        ("cat <<-X\n\tbody\n\tX\nls", "cat <<-X\nls"),
+    ],
+)
+def test_without_heredoc_bodies(command: str, left: str) -> None:
+    assert raw_read._without_heredoc_bodies(command) == left
+
+
+@pytest.mark.parametrize(
+    ("args", "target"),
+    [
+        (["--", "docs"], "docs"),
+        (["-P", "docs"], raw_read._UNPLACED),
+        (["+1"], raw_read._UNPLACED),
+        (["a", "b"], raw_read._UNPLACED),
+        ([], "~"),
+        (["~+"], raw_read._UNPLACED),
+    ],
+)
+def test_cd_target(args: list[str], target: str) -> None:
+    assert raw_read._cd_target(args, "cd x") == target
+    assert raw_read._cd_target([], "pushd", "pushd") == raw_read._UNPLACED
+
+
+@pytest.mark.parametrize(
+    ("words", "cwd"),
+    [
+        (["cd", "--", "docs"], "docs/"),
+        (["cd", "-P", "docs"], "docs/"),
+        (["pushd"], live_run.UNPLACED_CWD),
+        (["cd", "+1"], live_run.UNPLACED_CWD),
+        (["cd", "a", "b"], live_run.UNPLACED_CWD),
+        (["cd", "~2"], live_run.UNPLACED_CWD),
+        (["cd", "-"], "prev/"),
+        (["cd", "lnk/.."], ""),
+    ],
+)
+def test_live_run_cd_into(words: list[str], cwd: str) -> None:
+    assert live_run._cd_into("", "prev/", words) == cwd
