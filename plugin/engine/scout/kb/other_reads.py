@@ -26,6 +26,8 @@ import re
 import shlex
 from dataclasses import dataclass, field
 
+from scout.kb.copy_options import KNOWN
+
 # How a path is read (scout.kb.live_run.KB_READ_HOW): "file" opens it, "covers" reads every file below it.
 FILE, COVERS = "file", "covers"
 
@@ -168,34 +170,15 @@ _ZIP_OUT = ("-O", "--out", "--output-file", "--output")
 _PAX_VALUES = {"-f", "-s", "-x", "-o", "-b", "-B", "-G", "-T", "-U"}
 _CPIO_VALUES = {"-F", "-O", "-I", "-H", "-C", "-E", "-M", "-R", "-D", "--file", "--format", "--pattern-file",
                 "--directory", "--owner"}  # fmt: skip
-# Each copy or extract program's long options that change where it writes or whether it does (with the long
-# options of its value table above, which _events adds): what an abbreviation is matched against. One left out
-# changes no destination, so an abbreviation of it, unmatched here, is read as written.
-_LONGS: dict[str, frozenset[str]] = {
-    "cp": frozenset({"--recursive", "--archive", "--parents", "--no-target-directory", "--backup", "--link",
-                     "--symbolic-link", "--remove-destination", "--reflink", "--dereference", "--no-dereference"}),
-    "install": frozenset({"--directory", "--no-target-directory", "--backup", "--compare"}),
-    "rsync": frozenset({"--recursive", "--archive", "--relative", "--remove-source-files", "--write-batch",
-                        "--only-write-batch", "--backup", "--delete", "--dirs", "--links", "--copy-links",
-                        # Real options that are a prefix of one above: exact, not abbreviations (review of #842).
-                        "--del", "--group", "--partial"}),
-    "ditto": frozenset({"--keepParent", "--rsrc", "--norsrc", "--extattr", "--noextattr", "--acl", "--noacl",
-                        "--qtn", "--noqtn", "--clone", "--noclone", "--sequesterRsrc", "--hfsCompression",
-                        "--nohfsCompression", "--zlibCompressionLevel",
-                        "--keepBinaries"}),  # a real option, a prefix of --keepBinariesList
-    "tar": frozenset({"--extract", "--get", "--create", "--append", "--update", "--catenate", "--concatenate",
-                      "--delete", "--list", "--diff", "--compare", "--to-stdout", "--absolute-names",
-                      "--absolute-paths", "--insecure", "--remove-files", "--keep-directory-symlink",
-                      "--overwrite", "--unlink-first", "--recursive-unlink", "--dereference", "--one-top-level",
-                      "--xform",
-                      # Real options that are a prefix of one above: exact, not abbreviations (review of #842).
-                      "--checkpoint", "--unlink"}),
-    "cpio": frozenset({"--create", "--pass-through", "--extract", "--list", "--insecure", "--make-directories",
-                       "--no-absolute-filenames", "--absolute-filenames", "--unconditional", "--link"}),
-    "zip": frozenset({"--move", "--recurse-paths", "--recurse-patterns", "--names-stdin", "--logfile-path"}),
-    "split": frozenset({"--numeric-suffixes", "--hex-suffixes", "--elide-empty-files", "--unbuffered"}),
-    "csplit": frozenset({"--keep-files", "--elide-empty-files", "--suppress-matched", "--quiet", "--silent"}),
-}  # fmt: skip
+# Each copy or extract program's options (scout.kb.copy_options): an abbreviated long option is matched against
+# all of a program's long options, as the program does, and each value table above also holds every option the
+# program takes a value for. An option outside them fails closed (_unknown_option).
+_LONGS: dict[str, frozenset[str]] = {kind: known.longs for kind, known in KNOWN.items()}
+for _kind, _table in (("cp", _CP_VALUES), ("install", _INSTALL_VALUES), ("rsync", _RSYNC_VALUES),
+                      ("scp", _SCP_VALUES), ("ditto", _DITTO_VALUES), ("tar", _TAR_VALUES), ("pax", _PAX_VALUES),
+                      ("cpio", _CPIO_VALUES), ("zip", _ZIP_VALUES), ("split", _SPLIT_VALUES),
+                      ("csplit", _CSPLIT_VALUES)):  # fmt: skip
+    _table |= KNOWN[_kind].values()
 
 
 def _recursive(opts: list[tuple[str, str | None]], letters: str, longs: tuple[str, ...]) -> bool:
@@ -235,10 +218,10 @@ def _split(name: str, args: list[str]) -> OtherReads:
     # GNU split's --filter runs a shell command per chunk, with the chunk's name in $FILE: a command of its own,
     # $FILE in it the prefix (copy_writes judges the names the prefix starts), when that is a plain path.
     programs = _values(opts, "--filter") if split else []
-    # Only where $FILE starts a word, with no folder change in the filter: `> ~/.zsh$FILE` stays unresolved.
+    # Only in a simple filter, where $FILE starts a word: `> ~/.zsh$FILE` or `FILE=x; … $FILE` stays unresolved.
     stem = (plain[1:2] or ["x"])[0]
     if _PLAIN_STEM.fullmatch(stem):
-        programs = [p if _CHANGES_FOLDER.search(p) else _FILE_WORD.sub(stem, p) for p in programs]
+        programs = [_FILE_WORD.sub(stem, p) if _simple_filter(p) else p for p in programs]
     return OtherReads(reads=[(s, FILE) for s in source], dests=dests, programs=programs)
 
 
@@ -248,7 +231,21 @@ _FILE_WORD = re.compile(
     r"(?:^|(?<=[\s<>=\"'|&;(]))(?:\$\{FILE\}|\$FILE(?![A-Za-z0-9_]))(?=[^\s/\"';|&)]*(?:[\s\"';|&)]|$))"
 )
 # A folder change inside the filter: $FILE would then be a name in another folder.
-_CHANGES_FOLDER = re.compile(r"(?<![\w-])(?:cd|pushd|popd)(?![\w-])|(?<![\w-])-C(?![\w-])|--chdir")
+_CHANGES_FOLDER = re.compile(r"(?<![\w-])(?:cd|pushd|popd|eval)(?![\w-])|(?<![\w-])-C(?![\w-])|--chdir")
+# What a simple filter holds once its $FILE words are gone: one command, no quoting, no other variable.
+_SIMPLE_FILTER = re.compile(r"[A-Za-z0-9_./~+=<>,:%@ \t-]*")
+_FILE_NAME_WORD = re.compile(r"(?<![\w$])FILE(?!\w)")
+
+
+def _simple_filter(program: str) -> bool:
+    """Whether split's ``--filter`` is one simple command whose ``$FILE`` can be filled in: no ``;&|()``, backtick,
+    backslash or quote but around ``$FILE``, no ``$`` but ``$FILE``'s, no ``FILE`` it could set (``FILE=x``,
+    ``read FILE``), and no folder change (review of #842, round 4)."""
+    rest = _FILE_WORD.sub("", program).replace('""', "").replace("''", "")
+    simple = _SIMPLE_FILTER.fullmatch(rest) is not None
+    return simple and not _FILE_NAME_WORD.search(rest) and not _CHANGES_FOLDER.search(rest)
+
+
 _PRINTF_CONVERSION = re.compile(r"%[-#0 +'.0-9]*[diouxXcs%]")
 
 
@@ -1236,7 +1233,10 @@ def _copy_writes(kind: str, args: list[str]) -> CopyWrites:
         return out
     if kind == "rsync":
         out.files += _values(opts, "--log-file")
-        out.trees += _values(opts, "--backup-dir", "--partial-dir", "-T", "--temp-dir")
+        for batch in _values(opts, "--write-batch", "--only-write-batch"):
+            out.files += [batch, f"{batch}.sh"]  # the batch and the script that replays it
+        out.trees += _values(opts, "--backup-dir", "--partial-dir")
+        out.files += map(_temp_file, _values(opts, "-T", "--temp-dir"))
     target = _values(opts, "-t", "--target-directory")
     if target:
         dests, sources = target, plain
@@ -1269,7 +1269,7 @@ def _tar_writes(args: list[str]) -> CopyWrites:
             events.append(("-" + ch, words.pop(0) if ch in _TAR_LETTER_VALUES and words else None))
     events += _events(words, _TAR_VALUES, _LONGS["tar"])
     opts = [(f, v) for f, v in events if f is not None]
-    out = CopyWrites(files=_values(opts, "-g", "--listed-incremental"))
+    out = CopyWrites(files=_values(opts, "-g", "--listed-incremental", "--index-file", "--volno-file"))
     archive = [a for a in _values(opts, "-f", "--file") if a != "-"]
     if _has(opts, "-c", "-r", "-u", "-A", "--create", "--append", "--update", "--catenate", "--concatenate",
             "--delete"):  # fmt: skip
@@ -1277,7 +1277,14 @@ def _tar_writes(args: list[str]) -> CopyWrites:
         return out
     if not _has(opts, "-x", "--extract", "--get") or _has(opts, "-O", "--to-stdout", "--to-command"):
         return out
-    bases = _values(opts, *_TAR_DIRECTORY) or ["."]
+    # Each -C moves from the folder the one before it chose (`-C S -C ../home` is S/../home): every folder it
+    # passes through is judged, since members may follow any of them.
+    bases: list[str] = []
+    for flag, value in opts:
+        if flag in _TAR_DIRECTORY and value is not None:
+            here = bases[-1] if bases else None
+            bases.append(value if here is None or value.startswith(("/", "~")) else posixpath.join(here, value))
+    bases = bases or ["."]
     out.trees += bases
     # GNU tar's --one-top-level=DIR extracts into DIR (below the -C folder when relative).
     for top in _values(opts, "--one-top-level"):
@@ -1293,7 +1300,7 @@ def _ditto_writes(args: list[str]) -> CopyWrites:
     opts, plain = _getopt(args, _DITTO_VALUES, _LONGS["ditto"])
     if len(plain) < 2 or plain[-1] == "-":
         return CopyWrites()
-    boms = _values(opts, "--outBom")  # a bill of materials it writes
+    boms = _values(opts, "--outBom", "--keepBinariesList")  # files it writes
     if _has(opts, "-c") and not _has(opts, "-x"):
         return CopyWrites(files=[*plain[-1:], *boms])
     return CopyWrites(files=boms, trees=plain[-1:])
@@ -1385,16 +1392,28 @@ def _zip_writes(args: list[str]) -> CopyWrites:
     while i < len(rest):  # `-lf` is one option, not -l and -f
         a = rest[i]
         i += 1
-        if a in ("-lf", "--logfile-path") and i < len(rest):
-            logs.append(rest[i])
-            i += 1
-        elif a.startswith("--logfile-path="):
-            logs.append(a.partition("=")[2])
+        name, eq, value = a.partition("=")
+        if name.startswith("--"):
+            name = _long(name, _LONGS["zip"])  # `--logfile-p=`
+        if name in ("-lf", "--logfile-path"):
+            if eq:
+                logs.append(value)  # `-lf=PATH`, `--logfile-path=PATH`
+            elif i < len(rest):
+                logs.append(rest[i])
+                i += 1
         else:
             words.append(a)
     opts, plain = _getopt(words, _ZIP_VALUES, _LONGS["zip"])
     out = _values(opts, *_ZIP_OUT) or [a for a in plain[:1] if a != "-"]
-    return CopyWrites(files=[*out, *(f"{a}.zip" for a in out if "." not in posixpath.basename(a)), *logs])
+    files = [*out, *(f"{a}.zip" for a in out if "." not in posixpath.basename(a)), *logs]
+    return CopyWrites(files=[*files, *map(_temp_file, _values(opts, "-b", "--temp-path"))])
+
+
+def _temp_file(folder: str) -> str:
+    """The one file zip's ``-b`` or rsync's ``-T`` writes in its folder: a name the program makes up (``ziXXXXXX``,
+    ``.NAME.XXXXXX``), so the folder is judged as a place one new file lands, not as a tree (``/tmp`` holding a
+    repository's checkout doesn't make ``rsync -T /tmp`` a write into it)."""
+    return posixpath.join(folder, ".tmpXXXXXX")
 
 
 def _split_writes(kind: str, args: list[str]) -> CopyWrites:
@@ -1418,14 +1437,17 @@ def _split_writes(kind: str, args: list[str]) -> CopyWrites:
     return out
 
 
-def copy_writes(name: str, args: list[str]) -> CopyWrites | None:
+def copy_writes(name: str, args: list[str], *, guess: bool = False) -> CopyWrites | None:
     """Where ``name args`` writes, for a :data:`COPY_PROGRAMS` program (else None). Destinations only: what it reads
-    is :func:`other_reads`' (or raw_read's). ``--help`` or ``--version`` changes nothing: bsdcpio still copies."""
+    is :func:`other_reads`' (or raw_read's). ``--help`` or ``--version`` changes nothing: bsdcpio still copies.
+    An option the program doesn't have fails closed, unless ``name`` is only a ``guess`` at a command word the gate
+    can't name (live_run judges it as each program it may be): its options are the unknown program's, and every
+    operand is judged as a path on its own."""
     program = COPY_PROGRAMS.get(name)
     if program is None:
         return None
     out = _copy_writes_of(program.kind, args)
-    if _abbreviation_unclear(program.kind, args):
+    if not guess and _unknown_option(program.kind, args):
         out.trees.append(EVERYWHERE)
     return out
 
@@ -1435,12 +1457,62 @@ _VALUES_OF = {"cp": _CP_VALUES, "install": _INSTALL_VALUES, "rsync": _RSYNC_VALU
               "zip": _ZIP_VALUES, "split": _SPLIT_VALUES, "csplit": _CSPLIT_VALUES}  # fmt: skip
 
 
-def _abbreviation_unclear(kind: str, args: list[str]) -> bool:
-    """Whether ``args``, read as ``kind`` reads them, hold an :data:`AMBIGUOUS` long option: from the parse, so a
-    ``--`` that is an option's value (``--exclude --``) ends nothing."""
-    if kind not in _VALUES_OF:
+# zip's options of more than one letter (`-lf PATH` is one, not -l and -f), and its one-letter ones.
+_ZIP_MULTI = {"-tt", "-lf", "-la", "-li", "-ds", "-dd", "-dg", "-du", "-dv", "-db", "-dc", "-sc", "-sd", "-sf",
+              "-so", "-sp", "-su", "-sv", "-sb", "-ws", "-FS", "-FF", "-MM", "-nw", "-ic", "-AC", "-AS", "-TT",
+              "-TU", "-UN"}  # fmt: skip
+# zip -h2's letters, and the MS-DOS and Windows ones (-$, -!, -A, -S, -k); -Q is QDOS's only.
+_ZIP_SHORTS = set("0123456789@$!ABbcCdDeEfFgGhHiIjJkKlLmMnNoOpPqrRsStTuUvVwWxXyzZ")
+_UNZIP_SHORTS = set("ZpflcvtTuznojqdabBCDKLMNsUVWXY:^$2xPIO")
+# 7z's switches, by what they start with (case ignored), and its commands.
+_7Z_SWITCHES = ("-ai", "-an", "-ao", "-ax", "-bb", "-bd", "-bs", "-bt", "-i", "-m", "-o", "-p", "-r", "-sa", "-scc",
+                "-scrc", "-scs", "-sdel", "-seml", "-sfx", "-si", "-slp", "-slt", "-sni", "-sns", "-snh", "-snl",
+                "-so", "-spd", "-spe", "-spf", "-ssc", "-ssw", "-stl", "-stm", "-stx", "-t", "-u", "-v", "-w", "-x",
+                "-y")  # fmt: skip
+
+
+def _unknown_option(kind: str, args: list[str]) -> bool:
+    """Whether ``args`` hold an option ``kind`` doesn't know (scout.kb.copy_options), one that could be more than
+    one (:data:`AMBIGUOUS`), or a letter one implementation reads with a value and another without: the gate can't
+    say where such a call writes (review of #842, round 4). Read from the parse, so a ``--`` that is an option's
+    value (``--exclude --``) ends nothing."""
+    if kind == "unzip":
+        return any(
+            a.startswith("--") or not set(a[1:]) <= _UNZIP_SHORTS
+            for a in args
+            if a.startswith("-") and len(a) > 1 and not a.startswith("-d")
+        )
+    if kind == "7z":
+        return any(
+            a != "--" and not a.casefold().startswith(_7Z_SWITCHES) for a in args if a.startswith("-") and len(a) > 1
+        )
+    if kind == "zip":
+        for a in args:
+            name = a.partition("=")[0]
+            if name.startswith("--"):
+                if _long(name, _LONGS["zip"]) not in _LONGS["zip"]:
+                    return True
+            elif a.startswith("-") and len(a) > 1 and name not in _ZIP_MULTI and not set(name[1:]) <= _ZIP_SHORTS:
+                return True
         return False
-    return any(flag == AMBIGUOUS for flag, _ in _events(args, _VALUES_OF[kind], _LONGS.get(kind, frozenset())))
+    known = KNOWN.get(kind)
+    if known is None:
+        return False
+    words = list(args)
+    events: list[_Event] = []
+    if kind == "tar" and words and not words[0].startswith("-"):  # old style: `tar xvf out.tar`
+        events += [("-" + ch, None) for ch in words[0]]
+        words = words[1:]
+    events += _events(words, _VALUES_OF[kind], _LONGS.get(kind, frozenset()))
+    for flag, _value in events:
+        if flag is None:
+            continue
+        if flag.startswith("--"):
+            if flag not in known.longs and flag not in _VALUES_OF[kind]:
+                return True  # AMBIGUOUS, or no option of the program's
+        elif flag[1:] in known.unclear or flag[1:] not in known.shorts + known.short_values:
+            return True
+    return False
 
 
 def _copy_writes_of(kind: str, args: list[str]) -> CopyWrites:

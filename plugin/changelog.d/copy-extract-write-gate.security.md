@@ -15,8 +15,14 @@
   judged as a command. `--help` or `--version` doesn't turn the judging off. An abbreviated long option is
   read as the option it stands for (`tar --dir=` is `--directory`, `cpio --pass` is `--pass-through`), and one
   that could stand for several is denied. A folder named through `..` is judged where it lands, and a `.git`
-  spelled in any letter case counts, as does writing a `.git` pointer file. bsdtar's `--cd`, zip's
-  `--output-file` and log file, ditto's `--outBom` and GNU tar's `--one-top-level` are destinations too.
+  spelled in any letter case counts, as does writing a `.git` pointer file or anything inside a `.git` folder.
+  bsdtar's `--cd`, zip's `--output-file` and log file, ditto's `--outBom` and `--keepBinariesList`, rsync's
+  `--write-batch`, GNU tar's `--one-top-level`, `--index-file` and `--volno-file` are destinations too, and
+  zip's `-b` and rsync's `-T` folders each take one new file.
+- **An option a copy or extract program doesn't have fails closed** (`engine/scout/kb/copy_options.py`): each
+  program's options (long and short, which take a value, which name a written file) are listed from the tools'
+  help and man pages, an abbreviation is matched against all of them, and a call that uses an option outside
+  them, or a letter its implementations read differently (tar `-L`, `-H`, `-s`), is judged as writing anywhere.
 - **A user-writable Homebrew `bin` or `sbin` is protected even under a prefix the user can't write**
   (`engine/scout/kb/hook_paths.py`): an Intel Homebrew leaves `/usr/local` root's and gives the user
   `/usr/local/bin`, where the vault's pre-commit hook finds `tr`, `awk` and `git`.

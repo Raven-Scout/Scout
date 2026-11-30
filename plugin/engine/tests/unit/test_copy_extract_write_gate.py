@@ -21,6 +21,7 @@ import pytest
 
 from scout.hooks import kb_read_gate as gate
 from scout.kb import hook_paths, other_reads, raw_read
+from scout.kb.copy_options import KNOWN
 from scout.kb.other_reads import COPY_PROGRAMS, EVERYWHERE, copy_writes
 
 PLUGIN = Path(__file__).parent.parent.parent.parent
@@ -573,20 +574,23 @@ def test_long_options_are_read_as_getopt_long_reads_them(args: list[str], expect
 
 # ----- review of #842, round 3 -----------------------------------------------------------------------------
 
-REAL_LONG_OPTIONS = PLUGIN / "engine" / "tests" / "fixtures" / "copy-program-long-options.json"
+
+def test_every_real_option_is_read_as_itself() -> None:
+    """A program's own option is never read as an abbreviation of another (tar --checkpoint isn't
+    --checkpoint-action, rsync --group isn't --groupmap; round 3, blocker 1): abbreviations are matched against
+    every option the program has (scout.kb.copy_options)."""
+    for kind, known in KNOWN.items():
+        table = other_reads._LONGS.get(kind, frozenset())
+        assert [o for o in known.longs if other_reads._long(o, table) != o] == [], kind
 
 
-def test_no_real_option_is_read_as_an_abbreviation_of_another() -> None:
-    """A real option that is a prefix of a table entry (tar --checkpoint, rsync --group) is its own option: read as
-    an abbreviation it would swallow the next word as a value (round 3, blocker 1). The fixture holds the long
-    options of this Mac's tools and GNU tar's and rsync's; a new table entry that collides fails here."""
-    real = json.loads(REAL_LONG_OPTIONS.read_text())["options"]
-    for kind, options in real.items():
-        table = other_reads._LONGS.get(kind, frozenset()) | {
-            t for t in other_reads._VALUES_OF.get(kind, set()) if t.startswith("--")
-        }
-        rewritten = [o for o in options if o not in table and other_reads._long(o, table) != o]
-        assert rewritten == [], kind
+def test_every_option_that_takes_a_value_is_in_the_value_table() -> None:
+    """Each option a program takes a value for, and each that names a file it writes, is read with its value, so the
+    value is never taken for an operand (a destination). Round 4."""
+    for kind, known in KNOWN.items():
+        values = other_reads._VALUES_OF[kind]
+        assert sorted(known.values() - values) == [], kind
+        assert sorted(o for o in known.written if o not in values) == [], kind
 
 
 @pytest.mark.parametrize(
@@ -651,3 +655,87 @@ def test_round_three_forms_are_denied(vault: Path, home: Path, code: Path, scrat
 def test_round_three_ordinary_forms_pass(vault: Path, scratch: Path, form: str) -> None:
     command = form.format(S=scratch)
     assert _bash(vault, command) is None, command
+
+
+# ----- review of #842, round 4 -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        # 1: an option the program doesn't have, or a letter its implementations read differently, fails closed
+        "tar -x --frobnicate -f /tmp/a.tar -C {S}",
+        "cp -Q /tmp/x {S}/y",
+        "rsync -a --no-such-option /tmp/s/ {S}/",
+        "tar -cLf /tmp/o.tar notes",  # -L: a tape length to GNU tar, follow links to bsdtar
+        "cpio -p --frob {S} < /tmp/list",
+        "unzip -#q /tmp/a.zip -d {S}",
+        "7z x -qq /tmp/a.7z -o{S}",
+        "zip -Q9 {S}/a.zip /tmp/x",
+        "pax -rw --long /tmp/s {S}",
+        # A: ditto writes its binaries list
+        "ditto /tmp/st {S}/d --keepBinariesList {home}/.zshrc",
+        # B: $FILE only in a simple filter
+        "gsplit -a1 -l1 --filter='c\\d {home} && cat > $FILE' /tmp/x .zshr",
+        "gsplit -a1 -l1 --filter='\"c\"d {home}; cat > $FILE' /tmp/x .zshr",
+        'gsplit -a1 -l1 --filter=\'eval "c""d {home}"; cat > $FILE\' /tmp/x .zshr',
+        "gsplit -l1 --filter='FILE={home}/.zshrc; cat > $FILE' /tmp/x",
+        "gsplit -l1 --filter='export FILE={home}/.zshrc && cat > $FILE' /tmp/x",
+        "gsplit -l1 --filter='read FILE < /tmp/n; cat > $FILE' /tmp/x",
+        "gsplit -l1 --filter='for FILE in {home}/.zshrc; do cat > $FILE; done' /tmp/x",
+        "gsplit -l1 --filter='typeset FILE={home}/.zshrc; cat > $FILE' /tmp/x",
+        # D: options that name a file the program writes
+        "rsync -a --write-batch={home}/.zshrc /tmp/s/ {S}/",
+        "rsync -a --only-write-batch={home}/.zshrc /tmp/s/ {S}/",
+        "zip --logfile {home}/.zshrc {S}/a.zip /tmp/x",
+        "zip --logfile-p={home}/.zshrc {S}/a.zip /tmp/x",
+        "zip -lf={home}/.zshrc {S}/a.zip /tmp/x",
+        "tar -cf {S}/o.tar --index-file={home}/.zshrc notes",
+        "tar -cf {S}/o.tar --volno-file={home}/.zshrc notes",
+        "zip -b {C}/repo/.git {S}/a.zip /tmp/x",  # the temp archive is written in -b's folder
+        "zip --temp-path={C}/repo/.git/hooks {S}/a.zip /tmp/x",
+        "rsync -a -T {C}/repo/.git /tmp/s/ {S}/",  # rsync's temp files too
+        "rsync -a --temp-dir={home}/.git/hooks /tmp/s/ {S}/",
+        # E: each -C moves from the one before it
+        "tar -xf /tmp/a.tar -C {S} -C ../home",
+        # a destination ending in .git/
+        "cp /tmp/x {C}/repo/.git/",
+        "cp /tmp/x {C}/repo/.git/objects/x",
+    ],
+)
+def test_round_four_forms_are_denied(vault: Path, home: Path, code: Path, scratch: Path, form: str) -> None:
+    _denied(_bash(vault, form.format(home=home, C=code, S=scratch)))
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "rsync -a --delete /tmp/s/ {S}/",
+        "rsync -avz --exclude=.git /tmp/s/ {S}/",
+        "tar -czvf /tmp/o.tgz notes",
+        "tar -x --xform s,a,b, -C {S} -f /tmp/a.tar",  # --xform takes a value: -C is still read
+        "tar -xf /tmp/a.tar -C {S} -C sub",
+        "cp -pR /tmp/s {S}/",
+        "zip -r -q {S}/a.zip /tmp/s",
+        "zip -b /tmp -r {S}/a.zip /tmp/s",  # -b: the temp folder, judged as one new file in it
+        "rsync -a -T /tmp /tmp/s/ {S}/",  # even when /tmp holds a repository's checkout
+        "zip -b {T} -r {S}/a.zip /tmp/s",
+        "rsync -a --temp-dir={T} /tmp/s/ {S}/",
+        "unzip -oq /tmp/a.zip -d {S}",
+        "7z x -y -bd /tmp/a.7z -o{S}",
+        "ditto -V /tmp/s {S}/d",
+        "cd {S} && gsplit -l1 --filter='gzip > $FILE.gz' /tmp/x",
+    ],
+)
+def test_round_four_ordinary_forms_pass(vault: Path, scratch: Path, tmp_path: Path, form: str) -> None:
+    temp = tmp_path / "temp"  # a temp folder that holds a repository's checkout, as /tmp can
+    (temp / "clone" / ".git").mkdir(parents=True)
+    command = form.format(S=scratch, T=temp)
+    assert _bash(vault, command) is None, command
+
+
+def test_a_guessed_programs_unknown_option_does_not_fail_closed(vault: Path) -> None:
+    # An unknown command word is judged as each program it may be (live_run._GUARDED): `-m` is its option, not cp's.
+    assert copy_writes("cp", ["-m", "TMP_*"]).trees == [EVERYWHERE]
+    assert copy_writes("cp", ["-m", "TMP_*"], guess=True).trees == []
+    assert _bash(vault, "c=$(echo unset); $c -m 'TMP_*'") is None
