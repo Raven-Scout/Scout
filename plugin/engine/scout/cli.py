@@ -535,6 +535,141 @@ def cli_broker_drain(
         typer.echo(f"  failed: {reason}")
 
 
+engine_app = typer.Typer(help="Engine changes a run made in its own clone of Scout's repository.")
+app.add_typer(engine_app, name="engine")
+
+
+@engine_app.command("clone")
+def cli_engine_clone(
+    name: str = typer.Argument(..., help="The change's name: ~/.scout-worktrees/<name>, branch scout/<name>."),
+) -> None:
+    """Make ~/.scout-worktrees/<name> a fresh clone of Scout's main, for an engine change.
+
+    A scheduled run's write sandbox refuses the .git/config a clone writes, so its run broker makes the clone:
+    from Scout's own URL, with no hooks, and a config holding only what git clone writes. The run then edits, runs
+    `git switch -c scout/<name>` and `git commit` there, and `scoutctl engine push <name>`. A folder already there
+    is used only if it is a plain clone of Scout's (made in this run, for a run). In the owner's own session this
+    process does the same. Exits 0 made (or already a plain clone); 1 git or the remote failed; 2 refused (the check
+    is named); 4 not run (no broker answered, or not the owner); 5 this run has used its clones.
+    """
+    from scout.sandbox import broker
+
+    raise typer.Exit(broker.client_engine_clone(name))
+
+
+@engine_app.command("push")
+def cli_engine_push(
+    name: str = typer.Argument(..., help="The change's name: ~/.scout-worktrees/<name>, branch scout/<name>."),
+) -> None:
+    """Check the clone's scout/<name> and stage it for the owner's review; it never reaches Scout's repository.
+
+    A scheduled run can't `git push`: its broker checks the clone, then every commit and object the branch adds
+    (no KB path, .github/ or top-level file, no private name, secret or encoded run, nothing that is the vault's
+    content, the owner's limits), and stages it in the broker's folder and the owner's private staging remote, if
+    one is set. The owner promotes it (`scoutctl engine promote`). In the owner's own session this process does
+    the same. Exits 0 staged; 1 git or a remote failed; 2 refused (the check is named, counts only); 4 not run
+    (no broker answered); 5 this run has used its pushes.
+    """
+    from scout.sandbox import broker
+
+    raise typer.Exit(broker.client_engine_push(name))
+
+
+def _engine_owner_only(what: str) -> dict[str, str]:
+    """The owner's environment (``HOME`` the account's own) once the caller is shown to be the owner; else exit 4."""
+    import os
+
+    from scout import paths as _paths
+    from scout.sandbox import broker
+
+    env = broker.owner_env(os.environ)
+    why = broker.scheduled_caller(env, _paths.data_dir())
+    if why:
+        typer.echo(f"refused: {why}. Only the owner may {what}, from a terminal; nothing was changed.", err=True)
+        raise typer.Exit(4)
+    return env
+
+
+@engine_app.command("list")
+def cli_engine_list() -> None:
+    """The engine branches runs staged for the owner's review, newest last (the owner's own command)."""
+    from scout.sandbox import engine_push
+
+    env = _engine_owner_only("list staged engine branches")
+    rows = engine_push.reviews(env)
+    if not rows:
+        typer.echo("No engine branches are staged.")
+    for r in rows:
+        d = r.get("diffstat") or {}
+        typer.echo(
+            f"{r['branch']}  {r.get('status')}  {str(r.get('sha'))[:12]}  {r.get('commits', 0)} commits, "
+            f"{d.get('files', 0)} files, +{d.get('insertions', 0)} -{d.get('deletions', 0)}  "
+            f"staged {r.get('at')} ({r.get('where')})"
+        )
+
+
+@engine_app.command("promote")
+def cli_engine_promote(
+    name: str = typer.Argument(..., help="The staged branch's name (scout/<name>)."),
+    yes: bool = typer.Option(False, "--yes", help="Push it, after typing the branch's name at the terminal."),
+) -> None:
+    """Push a staged engine branch's checked commit to Scout's repository: the owner's own step, never a run's.
+
+    Checks the branch again against the vault as it is now, then shows its commit, diff stat, any encoded-looking
+    lines and how to read the whole diff. With --yes, at a terminal, and the branch's name typed back, it pushes
+    exactly that commit to scout/<name>, never forced. Refused inside a scheduled run or a sandbox, whatever the
+    environment says: those are the boundary. The terminal and the typed name are only a speed bump (a process can
+    make its own terminal). Exits 0 pushed; 3 shown, nothing pushed; 2 refused; 1 the push failed; 4 not the owner.
+    """
+    from scout import paths as _paths
+    from scout.sandbox import engine_push
+
+    env = _engine_owner_only("promote an engine branch to Scout's repository")
+    vault = _paths.data_dir()
+    shown = engine_push.promote(name, env=env, vault=vault, yes=False)
+    for line in shown.lines:
+        typer.echo(line, err=shown.exit not in (0, engine_push.EXIT_ASK))
+    if shown.exit != engine_push.EXIT_ASK or not yes:
+        raise typer.Exit(shown.exit)
+    if not _interactive():
+        typer.echo("refused: --yes needs a terminal, to type the branch's name; nothing pushed.", err=True)
+        raise typer.Exit(4)
+    typed = typer.prompt(f"Type scout/{name} to push it", default="", show_default=False)
+    if typed.strip() != f"scout/{name}":
+        typer.echo("Not the branch's name; nothing pushed.", err=True)
+        raise typer.Exit(engine_push.EXIT_ASK)
+    result = engine_push.promote(name, env=env, vault=vault, yes=True)
+    for line in result.lines[-1:]:
+        typer.echo(line, err=result.exit != 0)
+    raise typer.Exit(result.exit)
+
+
+@engine_app.command("inspect")
+def cli_engine_inspect(name: str = typer.Argument(..., help="The run's clone: ~/.scout-worktrees/<name>.")) -> None:
+    """Show a run's clone's commits since origin/main, read from a copy the broker makes, with nothing the run
+    wrote run as you (no config, hook, signature program or lazy fetch of the clone's); control characters escaped.
+    For a refused stage: read it here, never with git in the clone itself."""
+    from scout.sandbox import engine_push
+
+    env = _engine_owner_only("inspect a run's engine clone")
+    result = engine_push.inspect(name, env=env)
+    for line in result.lines:
+        typer.echo(line, err=result.exit != 0)
+    raise typer.Exit(result.exit)
+
+
+@engine_app.command("discard")
+def cli_engine_discard(name: str = typer.Argument(..., help="The staged branch's name (scout/<name>).")) -> None:
+    """Drop a staged engine branch, its review record and its branch on the staging remote (the owner's own)."""
+    from scout.sandbox import engine_push
+
+    env = _engine_owner_only("discard a staged engine branch")
+    result = engine_push.discard(name, env=env)
+    for line in result.lines:
+        typer.echo(line, err=result.exit != 0)
+    raise typer.Exit(result.exit)
+
+
 changes_app = typer.Typer(
     help="The changes map: what changed in Scout's own brain, and why.", invoke_without_command=True
 )

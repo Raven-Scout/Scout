@@ -190,6 +190,15 @@ def _deny_delegate_write() -> str:
     )
 
 
+def _deny_engine_owner() -> str:
+    return (
+        f"{MARK} A scheduled run doesn't promote, discard, list or inspect staged engine branches "
+        "(`scoutctl engine promote|discard|list|inspect`): sending a branch to Scout's public repository is the "
+        "owner's step. "
+        "Stage it with `scripts/scoutctl engine push <name>` and name the branch in your wrap notification."
+    )
+
+
 def _deny_hook_skip(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't skip or redirect git's commit hooks ({form}): their checks are what keep "
@@ -386,9 +395,9 @@ def _deny_git_form(form: str) -> str:
 
     if form.startswith(f"{GIT_FORM} (git push"):
         return (
-            f"{MARK} A scheduled run doesn't push ({form}). For an engine or plugin change, commit on "
-            "`scout/<name>` in `~/.scout-worktrees/<name>`; the run broker pushes it, so name the branch in your wrap "
-            "notification."
+            f"{MARK} A scheduled run doesn't push ({form}): commit on `scout/<name>` in `~/.scout-worktrees/<name>`, "
+            "then run `scripts/scoutctl engine push <name>`; the run broker checks the branch and stages it for the "
+            "owner to promote. Name the branch in your wrap notification."
         )
     if form == PICKAXE_FORM:
         return (
@@ -397,8 +406,8 @@ def _deny_git_form(form: str) -> str:
             "To find something in KB notes, use `scoutctl kb search …`."
         )
 
-    # The engine-change flow (phases/core/git-setup.md: clone, branch, commit, push in ~/.scout-worktrees) isn't
-    # a run's to make for now: as in the write sandbox, the change is described in the wrap.
+    # The engine-change flow (phases/core/git-setup.md: clone, branch and commit in ~/.scout-worktrees, then
+    # `scoutctl engine push`, which the run broker checks and stages for the owner, #837).
     engine = (
         any(f"(git {sub}" in form for sub in ("clone", "switch", "checkout", "commit", "push"))
         or "(branch a name" in form
@@ -409,9 +418,10 @@ def _deny_git_form(form: str) -> str:
         "`scoutctl kb …`. "
         + (
             "To change the engine or plugin, follow git-setup's flow exactly: clone Scout's own remote into "
-            "`~/.scout-worktrees/<name>`, then `switch -c scout/<name>` and `commit -m` there; the run broker pushes "
-            "it, so name the branch in the wrap notification. If that can't work, describe the change you would make, "
-            "and why, in the wrap notification. "
+            "`~/.scout-worktrees/<name>`, then `switch -c scout/<name>` and `commit -m` there, then run "
+            "`scripts/scoutctl engine push <name>`; the run broker checks the branch and stages it for the owner, so "
+            "name the branch and the push's last line in the wrap notification. If that can't work, describe the "
+            "change you would make, and why, in the wrap notification. "
             if engine
             else ""
         )
@@ -512,6 +522,7 @@ def _decide_bash(
     from scout.kb.live_run import (
         COMMAND_WORD_FORM,
         DELEGATE_FORM,
+        ENGINE_OWNER_FORM,
         GIT_FORM,
         HOME_FORM,
         KB_READ,
@@ -686,6 +697,8 @@ def _decide_bash(
         return _deny_unresolved_read()
     if escape == DELEGATE_FORM:
         return _deny_delegate_write()
+    if escape == ENGINE_OWNER_FORM:
+        return _deny_engine_owner()
     if escape == "detach":
         return _deny_detach()
     if escape is not None and escape.startswith(COMMAND_WORD_FORM):
