@@ -45,23 +45,29 @@ struct LabTempVault {
 
 /// Runs a fake `scoutctl`: records each call (and when it started and ended), then lets
 /// `respond` change files the way the real verb would and return its result.
-actor LabRecordingRunner: ProcessRunner {
+///
+/// Both actors here take their `nonisolated protocol` conformance in an extension, not on the
+/// declaration. Swift 6.2 (Xcode 26.6) copies the protocol's `nonisolated` onto a type that
+/// conforms in its declaration; when another file (LabActionsTests' main-actor harness) builds
+/// one of these actors before this file is checked, that copy is then rejected as written
+/// source: "'nonisolated' modifier cannot be applied to this declaration". Whether it fires
+/// depends on how the build batches files, so incremental builds hid it.
+actor LabRecordingRunner {
     struct Call: Sendable { let executable: URL; let arguments: [String]; let workingDirectory: URL? }
-    enum Event: Equatable, Sendable { case start([String]), end([String]) }
+    nonisolated enum Event: Equatable, Sendable { case start([String]), end([String]) }
 
     private(set) var calls: [Call] = []
     private(set) var events: [Event] = []
     private let delayMS: Int
     private let respond: @Sendable ([String]) throws -> ProcessResult
 
-    // A clean build with Xcode 26.6 rejects this actor ("'nonisolated' modifier cannot be
-    // applied") when the default calls the main-actor `.labOK()`, and `LabCommitLog` without
-    // an explicit `init`; incremental builds hid it.
     init(delayMS: Int = 0, respond: @escaping @Sendable ([String]) throws -> ProcessResult = { _ in ProcessResult(exitCode: 0, stdout: Data("ok\n".utf8), stderr: Data()) }) {
         self.delayMS = delayMS
         self.respond = respond
     }
+}
 
+extension LabRecordingRunner: ProcessRunner {
     func run(executable: URL, arguments: [String], environment: [String: String], workingDirectory: URL?) async throws -> ProcessResult {
         calls.append(Call(executable: executable, arguments: arguments, workingDirectory: workingDirectory))
         events.append(.start(arguments))
@@ -80,11 +86,14 @@ struct LabThrowingRunner: ProcessRunner {
     }
 }
 
-/// Records `commitPaths` calls.
-actor LabCommitLog: GitServiceProtocol {
-    struct Commit: Equatable, Sendable { let paths: [String]; let message: String }
+/// Records `commitPaths` calls. (Conforms in an extension: see `LabRecordingRunner`.)
+actor LabCommitLog {
+    nonisolated struct Commit: Equatable, Sendable { let paths: [String]; let message: String }
     private(set) var commits: [Commit] = []
     init() {}
+}
+
+extension LabCommitLog: GitServiceProtocol {
     func commitPaths(_ relPaths: [String], message: String) async throws {
         commits.append(Commit(paths: relPaths, message: message))
     }
