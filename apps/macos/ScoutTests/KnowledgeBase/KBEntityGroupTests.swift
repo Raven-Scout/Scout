@@ -61,6 +61,15 @@ struct KBEntityGroupClassificationTests {
         #expect(KBEntityGroup.of("review-queue.md") == .research)
     }
 
+    @Test("the lab folder groups under Research, beside the queues")
+    func of_labFolderIsResearch() {
+        #expect(KBEntityGroup.of("knowledge-base/lab/summary-drift/summary-drift.md") == .research)
+        #expect(KBEntityGroup.of("knowledge-base/lab/lab.md") == .research)
+        #expect(KBEntityGroup.of("lab.md") == .research)
+        // Whole components only: a note merely containing "lab" is not research.
+        #expect(KBEntityGroup.of("knowledge-base/labels/x.md") == .other)
+    }
+
     @Test("ontology is a directory-only rule — an ontology.md stem is Other")
     func of_ontologyHasNoStemRule() {
         #expect(KBEntityGroup.of("ontology.md") == .other)
@@ -130,6 +139,27 @@ struct KBEntityGroupClassificationTests {
                     "personal", "logs", "audits", "other"])
         #expect(KBEntityGroup(rawValue: "people") == .people)
         #expect(KBEntityGroup(rawValue: "nonsense") == nil)
+    }
+}
+
+/// The KB overview's hub quick links.
+@Suite("KBOverviewView — quick links")
+@MainActor
+struct KBOverviewQuickLinksTests {
+
+    @Test("the Lab tile targets lab.md with the sidebar's flask icon")
+    func labTile() throws {
+        let lab = try #require(KBOverviewView.quickLinks.first { $0.stem == "lab" })
+        #expect(lab.fallbackPath == "knowledge-base/lab/lab.md")
+        #expect(lab.label == "Lab")
+        #expect(lab.icon == "flask")
+    }
+
+    @Test("the research queue no longer has a tile; the review queue keeps one")
+    func queueTiles() {
+        let stems = KBOverviewView.quickLinks.map(\.stem)
+        #expect(!stems.contains("research-queue"))
+        #expect(stems.contains("review-queue"))
     }
 }
 

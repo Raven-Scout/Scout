@@ -47,7 +47,7 @@ struct LabTempVault {
 /// `respond` change files the way the real verb would and return its result.
 actor LabRecordingRunner: ProcessRunner {
     struct Call: Sendable { let executable: URL; let arguments: [String]; let workingDirectory: URL? }
-    enum Event: Equatable, Sendable { case start([String]), end([String]) }
+    nonisolated enum Event: Equatable, Sendable { case start([String]), end([String]) }
 
     private(set) var calls: [Call] = []
     private(set) var events: [Event] = []
@@ -82,7 +82,7 @@ struct LabThrowingRunner: ProcessRunner {
 
 /// Records `commitPaths` calls.
 actor LabCommitLog: GitServiceProtocol {
-    struct Commit: Equatable, Sendable { let paths: [String]; let message: String }
+    nonisolated struct Commit: Equatable, Sendable { let paths: [String]; let message: String }
     private(set) var commits: [Commit] = []
     init() {}
     func commitPaths(_ relPaths: [String], message: String) async throws {
