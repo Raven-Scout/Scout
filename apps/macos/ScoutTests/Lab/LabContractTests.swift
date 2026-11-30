@@ -154,6 +154,34 @@ struct LabContractTests {
         #expect(e2.frontmatter?.notBefore == "2026-11-21T13:00")
     }
 
+    /// `proposes_close` was added without a schema bump: a row from an engine that doesn't
+    /// send it still decodes, as not proposing to close. A key that was always there is
+    /// still required.
+    @Test func aRowWithoutProposesCloseDecodesAsFalse() throws {
+        let data = try Self.editedList { doc in
+            var threads = doc["threads"] as! [[String: Any]]
+            threads[0].removeValue(forKey: "proposes_close")
+            doc["threads"] = threads
+        }
+        let row = try #require(LabDecode.list(data).threads.first)
+        #expect(row.proposesClose == false)
+        #expect(row.slug == "summary-drift")
+
+        let missingSlug = try Self.editedList { doc in
+            var threads = doc["threads"] as! [[String: Any]]
+            threads[0].removeValue(forKey: "slug")
+            doc["threads"] = threads
+        }
+        #expect(throws: DecodingError.self) { try LabDecode.list(missingSlug) }
+
+        let proposing = try Self.editedList { doc in
+            var threads = doc["threads"] as! [[String: Any]]
+            threads[0]["proposes_close"] = true
+            doc["threads"] = threads
+        }
+        #expect(try LabDecode.list(proposing).threads.first?.proposesClose == true)
+    }
+
     @Test func aRowWithAnErrorAndNoLastRunDecodes() throws {
         let data = try Self.editedList { doc in
             var threads = doc["threads"] as! [[String: Any]]

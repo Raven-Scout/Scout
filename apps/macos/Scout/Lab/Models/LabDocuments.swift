@@ -59,6 +59,29 @@ nonisolated struct LabThreadSummary: Decodable, Equatable, Sendable {
     }
 }
 
+nonisolated extension LabThreadSummary {
+    /// `proposes_close` came later without a schema bump, so a row from an engine that
+    /// doesn't send it reads as false. Every other key is required, as before.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        slug = try c.decode(String.self, forKey: .slug)
+        path = try c.decode(String.self, forKey: .path)
+        title = try c.decode(String.self, forKey: .title)
+        question = try c.decode(String.self, forKey: .question)
+        status = try c.decode(String.self, forKey: .status)
+        visibility = try c.decode(String.self, forKey: .visibility)
+        counts = try c.decode(LabCounts.self, forKey: .counts)
+        unansweredComments = try c.decode(Int.self, forKey: .unansweredComments)
+        scoutReplies = try c.decode([LabReplyRef].self, forKey: .scoutReplies)
+        experiments = try c.decode(LabExperimentIDs.self, forKey: .experiments)
+        lastRun = try c.decodeIfPresent(String.self, forKey: .lastRun)
+        problems = try c.decode(Int.self, forKey: .problems)
+        checkpointBytes = try c.decode(Int.self, forKey: .checkpointBytes)
+        proposesClose = try c.decodeIfPresent(Bool.self, forKey: .proposesClose) ?? false
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+    }
+}
+
 nonisolated struct LabCounts: Decodable, Equatable, Sendable {
     var open: Int
     var answered: Int
