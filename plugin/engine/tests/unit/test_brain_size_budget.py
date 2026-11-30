@@ -86,13 +86,14 @@ PLUGIN_ROOT = Path(__file__).parent.parent.parent.parent
 # the lab-lock rationale. Net of the review's additions: a collected `not run` is final except three exact retry
 # answers, a `killed: <flag>` line and each model's repo, revision and sha256s go in the Result, and a missing
 # `lab.python` is not run. SKILL (48,201) stays over its literal pin, inside its headroom.
-# 2026-11-29, Lab plan 4: RESEARCH re-pinned to its measure (10,253 → 10,853). research-targets.md's Step 0, the
-# one-time grouping run that moves past research into 6–8 proposed Lab threads (`lab migration status|sources|finish`,
-# `lab propose --migration`, the privacy and cut-short rules, its explicit-path commit), is the only place a run
-# learns it (+~420); both wraps name the grouping run's proposals and where the open queue items went (+~72).
+# 2026-11-29, Lab plan 4: RESEARCH re-pinned to its measure (10,253 → 10,876). research-targets.md's Lab migration
+# check, the one-time grouping run that moves past research into 6–8 proposed Lab threads (`lab migration
+# status|sources|finish`, `lab propose --migration`, the privacy, failed-status and cut-short rules, its explicit-path
+# commit), is the only place a run learns it (+~443); both wraps name the grouping run's proposals and where the open
+# queue items went (+~72).
 # Trimmed first: deep-research.md's depth guidelines on one line (−~79). It also absorbs +183 of Lab plan 3 drift
 # already on the branch (measured 10,436 before this task). SKILL and DREAMING stay inside their headroom.
-PINS = {"SKILL": 48_138, "DREAMING": 23_954, "RESEARCH": 10_853, "RESPOND": 6_147}
+PINS = {"SKILL": 48_138, "DREAMING": 23_954, "RESEARCH": 10_876, "RESPOND": 6_147}
 GROWTH = 0.05
 SHRINK = 0.10
 

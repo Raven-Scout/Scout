@@ -417,6 +417,9 @@ def test_research_runner_prompt_follows_the_lab_phases() -> None:
     assert "research-queue" not in prompt and "score entities" not in prompt
     steps = [
         "Step 2: Execute Phase 1 (The Lab)",
+        "Lab migration check",
+        "grouping run",
+        "goes to Step 5",
         "owner comments first",
         "PHASE 2E",
         "Step 3: Execute Phase 2 (Deep Research)",
@@ -427,6 +430,8 @@ def test_research_runner_prompt_follows_the_lab_phases() -> None:
     ]
     at = [prompt.index(s) for s in steps]
     assert at == sorted(at), "the runner's steps are out of order"
+    # Ruling R6: the wrap step fits a grouping run too (it researched nothing).
+    assert "after a grouping run, the proposals it made" in prompt.split("Step 6:", 1)[1]
 
 
 def test_inbox_research_entries_go_to_the_lab() -> None:
@@ -462,20 +467,23 @@ def test_for_research_lines_have_an_exit() -> None:
 # --- Lab plan 4: the grouping run (ruling P4-f) and the last of the research queue ----------------------
 
 
+CHECK = "## Lab migration check (before Step 1a)"
+
+
 def _step0() -> str:
-    return _flat(TARGETS).split("## Step 0: The Lab migration", 1)[1].split("## Step 1a", 1)[0]
+    return _flat(TARGETS).split(CHECK, 1)[1].split("## Step 1a", 1)[0]
 
 
-def test_step0_runs_the_migration_check_first() -> None:
+def test_the_migration_check_runs_first() -> None:
     text = _flat(TARGETS)
-    assert "## Step 0: The Lab migration" in text
-    assert text.index("## Step 0") < text.index("## Step 1a")
+    assert CHECK in text and "## Step 0" not in text  # core's "Step 0: Git Setup" is the only Step 0
+    assert text.index(CHECK) < text.index("## Step 1a")
     step = _step0()
     for phrase in (
         "scripts/scoutctl lab migration status",
         "grouping pending",
         "scripts/scoutctl lab migration sources --json",
-        "scripts/scoutctl kb read",
+        "scripts/scoutctl kb read <path> --lines :40",
         "scripts/scoutctl lab propose --migration",
         "scripts/scoutctl lab migration finish",
         "On `not started` or `done`, go on to Step 1a",
@@ -487,12 +495,15 @@ def test_step0_runs_the_migration_check_first() -> None:
     # The commit names its paths: each new thread folder's files and the lab index.
     commit = step.split("lab migration finish", 1)[1]
     assert "{{SCOUT_DIR}}/scripts/git-safe-commit.sh" in commit and '"research [HH:MM]:' in commit
+    assert "<n> proposed threads" in commit  # <k> is status's count; <n> is the run's total
     for path in ("knowledge-base/lab/<slug>/<slug>.md", "knowledge-base/lab/<slug>/<slug>-timeline.md"):
         assert path in commit, path
     assert "knowledge-base/lab/lab.md" in commit
     # A run cut short leaves the migration pending; the next one continues where it stopped.
     assert "If the budget ends first, commit what was made but don't run `finish`" in step
     assert "an existing slug is refused" in step
+    # A corrupt marker never blocks the run: the error goes in the wrap and the run goes on.
+    assert "If `lab migration status` fails, name its error in the wrap and go on to Step 1a" in step
 
 
 def test_grouping_run_does_no_research() -> None:

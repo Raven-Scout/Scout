@@ -141,6 +141,19 @@ def test_upgrade_with_an_undecodable_gitignore_leaves_it_and_still_finishes(
     assert ".gitignore" in capsys.readouterr().err
 
 
+def test_gitignore_template_ignores_the_lab_migration_marker(vault: Path) -> None:
+    """Ruling R7: `.scout-state/lab-migration.json` is this host's state (the privacy policy makes `.scout-state/**`
+    local-only), so it never reaches git; another clone reads the committed `## Before the lab` section instead."""
+    upgrade(_config(vault, version="0.4.1"))
+    assert ".scout-state/lab-migration.json" in _lines(vault / ".gitignore")
+    marker = vault / ".scout-state" / "lab-migration.json"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("{}", encoding="utf-8")
+    subprocess.run(["git", "-C", str(vault), "init", "-q"], check=True)
+    rel = ".scout-state/lab-migration.json"
+    assert subprocess.run(["git", "-C", str(vault), "check-ignore", "-q", rel]).returncode == 0
+
+
 def test_gitignore_template_excludes_checkpoints(vault: Path) -> None:
     """Checkpoints (weights) and the runner's scratch dir stay out of git: the merged template ignores an
     experiment's checkpoints/ and .tmp/ folders, and nothing else in it."""

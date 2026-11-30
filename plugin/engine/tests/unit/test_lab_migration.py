@@ -305,6 +305,39 @@ def test_existing_threads_are_kept(tmp_path: Path) -> None:
     assert sections == ["## Needs you", "## Active", "## Paused", "## Closed", "## Before the lab"]
 
 
+def test_a_vault_migrated_on_another_clone_is_done_here(tmp_path: Path) -> None:
+    """Ruling R7: the marker is host state, so a second clone has none; the committed section says it's done."""
+    vault = _repo(tmp_path)
+    _planted(vault)
+    _write(vault, "knowledge-base/topics/ml/drift.md", "# Drift\n")
+    _commit(vault, "research [01:11]: drift notes", "knowledge-base")
+    ops.set_before_the_lab(vault, "Migrated on the other clone.\n")
+    _commit(vault, "research [02:00]: past research grouped into 6 proposed threads", "knowledge-base/lab")
+    index_before = paths.index_path(vault).read_bytes()
+    assert not _marker(vault).exists()
+
+    result = migration.migrate(vault, now=NOW)
+
+    assert result == {"migrated": False, "state": "done"}
+    assert paths.index_path(vault).read_bytes() == index_before
+    state = migration.read_state(vault)
+    assert state == migration.MigrationState("done", "2026-11-29T09:30", "2026-11-29T09:30", [], [])
+
+
+def test_a_section_cut_short_on_this_clone_migrates_in_full(tmp_path: Path) -> None:
+    """The section is written before the marker: if the step stops between them, the section isn't committed yet,
+    so the next update runs the step again in full rather than taking it for another clone's."""
+    vault = _repo(tmp_path)
+    _planted(vault)
+    ops.set_before_the_lab(vault, "Half-way.\n")
+    assert not _marker(vault).exists()
+
+    assert migration.migrate(vault, now=NOW) == {"migrated": True, "open_items": 2, "topic_notes": 0}
+    assert _section(vault).startswith(OPENING)
+    state = migration.read_state(vault)
+    assert state is not None and state.state == "grouping-pending"
+
+
 def test_set_before_the_lab_replaces_the_section_and_write_index_keeps_it(tmp_path: Path) -> None:
     vault = tmp_path / "vault"
     ops.set_before_the_lab(vault, "First version.\n")

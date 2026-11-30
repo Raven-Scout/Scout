@@ -210,6 +210,22 @@ def research_topic_notes(vault: Path) -> list[str]:
 # --- the step --------------------------------------------------------------------------
 
 
+def _migrated_on_another_clone(vault: Path) -> bool:
+    """``lab.md`` as committed at HEAD already has a ``## Before the lab`` section.
+
+    Read from HEAD, not the working tree: a section this clone wrote and never committed is a step cut short here.
+    No repository, no commits or no committed ``lab.md`` is False, and the step runs (its git reads raise on a real
+    failure).
+    """
+    if not (vault / ".git").exists():
+        return False
+    rel = paths.index_path(vault).relative_to(vault).as_posix()
+    proc = git_bytes(vault, "show", f"HEAD:{rel}")
+    if proc.returncode != 0:
+        return False
+    return bool(ops._before_the_lab(proc.stdout.decode("utf-8", errors="replace")))
+
+
 def before_the_lab_body(items: list[QueueItem]) -> str:
     """The ``## Before the lab`` text: private items are counted, never named."""
     lines = [OPENING, "", "Open when the Lab started:"]
@@ -225,14 +241,20 @@ def before_the_lab_body(items: list[QueueItem]) -> str:
 def migrate(vault: Path, *, now: _dt.datetime | None = None) -> dict[str, Any]:
     """Move ``vault`` onto the Lab once; with a marker present, read and write nothing.
 
-    "Before the lab" is written before the marker, so a step cut short between the two runs again in full. A queue
-    item is counted as private, never named, when its own text or the privacy policy says so (as ``sources`` reads
-    it). A git failure raises before anything is written, so the next update retries.
+    The marker is host state (gitignored), so another clone of a migrated vault has none: a ``## Before the lab``
+    section already committed in ``lab.md`` means the vault moved elsewhere, and the marker is written ``done`` with
+    ``lab.md`` untouched. "Before the lab" is written before the marker, so a step cut short between the two (the
+    section not yet committed) runs again in full. A queue item is counted as private, never named, when its own text
+    or the privacy policy says so (as ``sources`` reads it). A git failure raises before anything is written, so the
+    next update retries.
     """
     state = read_state(vault)
     if state is not None:
         return {"migrated": False, "state": state.state}
     when = ops.stamp(vault, now).replace(" ", "T")
+    if _migrated_on_another_clone(vault):
+        write_state(vault, MigrationState("done", when, when, [], []))
+        return {"migrated": False, "state": "done"}
     items, notes = _all_sources(vault)
     if not items and not notes:
         write_state(vault, MigrationState("done", when, when, [], []))
