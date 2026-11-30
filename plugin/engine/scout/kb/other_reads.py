@@ -164,8 +164,7 @@ _TAR_VALUES = {"-f", "--file", "-C", "--directory", "-T", "--files-from", "-X", 
 _TAR_DIRECTORY = ("-C", "--directory", "--cd")
 # Old-style tar (`tar cvf out.tar dir`): the bundle's letters that take the next words, in order.
 _TAR_LETTER_VALUES = set("fCTXbHIKNLVFg")
-_ZIP_VALUES = {"-b", "-n", "-t", "-tt", "-P", "-O", "--out", "--output-file", "--output", "--temp-path", "-Z", "-s",
-               "-sp", "-ds", "-dd"}  # fmt: skip
+_ZIP_VALUES = {"-b", "-n", "-t", "-P", "-O", "--out", "--output-file", "--output", "--temp-path", "-Z", "-s"}
 _ZIP_OUT = ("-O", "--out", "--output-file", "--output")
 _PAX_VALUES = {"-f", "-s", "-x", "-o", "-b", "-B", "-G", "-T", "-U"}
 _CPIO_VALUES = {"-F", "-O", "-I", "-H", "-C", "-E", "-M", "-R", "-D", "--file", "--format", "--pattern-file",
@@ -256,16 +255,43 @@ def _compressor(args: list[str]) -> OtherReads:
     return OtherReads(reads=[(p, how) for p in plain if p != "-"])
 
 
-def _tar(args: list[str]) -> OtherReads:
-    """tar: what ``c``/``r``/``u`` put in the archive (each from the folder ``-C`` names before it), the archive
-    ``x``/``t`` read, and the archive written (its dest)."""
+def _bsdtar_long(args: list[str]) -> list[str]:
+    """``args`` with bsdtar's ``-W NAME=VALUE`` (``-WNAME=VALUE``) spelled as the ``--NAME=VALUE`` it is (review of
+    #842, round 5: ``-W directory=DIR``). GNU tar's -W (--verify) takes no value, so it reads NAME=VALUE as a member
+    name: judging it as the long option only judges more. A -W in a bundle stays, and fails closed."""
+    out: list[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "--":
+            return [*out, *args[i - 1 :]]
+        if a.startswith("-W") and len(a) > 2:
+            out.append("--" + a[2:])
+        elif a == "-W" and i < len(args) and not args[i].startswith("-"):
+            out.append("--" + args[i])
+            i += 1
+        else:
+            out.append(a)
+    return out
+
+
+def _tar_events(args: list[str]) -> list[_Event]:
+    """tar's ``args`` read getopt-style, after an old-style bundle (``tar cvf out.tar dir``) whose letters take the
+    words after it in order."""
     words = list(args)
     events: list[_Event] = []
     if words and not words[0].startswith("-"):  # old style: `tar cvf out.tar dir`
         bundle, words = words[0], words[1:]
         for ch in bundle:
             events.append(("-" + ch, words.pop(0) if ch in _TAR_LETTER_VALUES and words else None))
-    events += _events(words, _TAR_VALUES, _LONGS["tar"])
+    return events + _events(_bsdtar_long(words), _TAR_VALUES, _LONGS["tar"])
+
+
+def _tar(args: list[str]) -> OtherReads:
+    """tar: what ``c``/``r``/``u`` put in the archive (each from the folder ``-C`` names before it), the archive
+    ``x``/``t`` read, and the archive written (its dest)."""
+    events = _tar_events(args)
     opts = [(f, v) for f, v in events if f is not None]
     # In order, so `-C dir` moves the sources after it.
     base = ""
@@ -298,11 +324,44 @@ def _tar(args: list[str]) -> OtherReads:
     return out
 
 
+# zip's options of more than one letter (`-lf PATH` is one, not -l and -f), and those of them that take a value.
+_ZIP_MULTI = {"-tt", "-lf", "-la", "-li", "-ds", "-dd", "-dg", "-du", "-dv", "-db", "-dc", "-sc", "-sd", "-sf",
+              "-so", "-sp", "-su", "-sv", "-sb", "-ws", "-FS", "-FF", "-MM", "-nw", "-ic", "-AC", "-AS", "-TT",
+              "-TU", "-UN"}  # fmt: skip
+_ZIP_MULTI_VALUES = {"-tt", "-TT", "-ds", "-lf", "--logfile-path"}
+
+
+def _zip_words(args: list[str]) -> tuple[list[str], list[str]]:
+    """zip's ``args`` without its options of more than one letter and their values, which getopt would read as
+    letters (``-tt DATE`` as -t with the value t, leaving DATE as the archive: review of #842, round 5), and the
+    log files ``-lf``/``--logfile-path`` name."""
+    words: list[str] = []
+    logs: list[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "--":
+            return [*words, *args[i - 1 :]], logs
+        name, eq, value = a.partition("=")
+        if name.startswith("--"):
+            name = _long(name, _LONGS["zip"])  # `--logfile-p=`
+        if name in _ZIP_MULTI_VALUES:
+            if not eq and i < len(args):
+                value = args[i]
+                i += 1
+            if name in ("-lf", "--logfile-path") and (eq or value):
+                logs.append(value)
+        elif name not in _ZIP_MULTI:
+            words.append(a)
+    return words, logs
+
+
 def _zip(args: list[str]) -> OtherReads:
     """zip ARCHIVE FILES…: the files (every file below each with ``-r``), ``-@`` names from stdin."""
     words: list[str] = []
     skipping = False
-    for a in args:  # `-x`/`-i` take patterns up to the next option
+    for a in _zip_words(args)[0]:  # `-x`/`-i` take patterns up to the next option
         if a in ("-x", "-i", "--exclude", "--include"):
             skipping = True
         elif skipping and not a.startswith("-"):
@@ -1232,6 +1291,8 @@ def _copy_writes(kind: str, args: list[str]) -> CopyWrites:
         out.files += plain  # `install -d DIR…` makes each folder
         return out
     if kind == "rsync":
+        if _has(opts, "--daemon"):
+            out.trees.append(EVERYWHERE)  # its config's modules, pid file and log are never in the command
         out.files += _values(opts, "--log-file")
         for batch in _values(opts, "--write-batch", "--only-write-batch"):
             out.files += [batch, f"{batch}.sh"]  # the batch and the script that replays it
@@ -1261,13 +1322,7 @@ def _copy_writes(kind: str, args: list[str]) -> CopyWrites:
 def _tar_writes(args: list[str]) -> CopyWrites:
     """tar, gtar, bsdtar: an extract writes below each ``-C`` folder (else where it runs), the archive written by
     ``c``/``r``/``u``, and an incremental snapshot file. ``-P`` (or bsdtar's ``--insecure``) extracts any path."""
-    words = list(args)
-    events: list[_Event] = []
-    if words and not words[0].startswith("-"):  # old style: `tar xvf out.tar -C dir`
-        bundle, words = words[0], words[1:]
-        for ch in bundle:
-            events.append(("-" + ch, words.pop(0) if ch in _TAR_LETTER_VALUES and words else None))
-    events += _events(words, _TAR_VALUES, _LONGS["tar"])
+    events = _tar_events(args)
     opts = [(f, v) for f, v in events if f is not None]
     out = CopyWrites(files=_values(opts, "-g", "--listed-incremental", "--index-file", "--volno-file"))
     archive = [a for a in _values(opts, "-f", "--file") if a != "-"]
@@ -1385,24 +1440,7 @@ def _7z_writes(args: list[str]) -> CopyWrites:
 def _zip_writes(args: list[str]) -> CopyWrites:
     """zip ARCHIVE …: the archive (zip adds ``.zip`` to a name without a suffix), or ``--out``'s, and the log
     ``-lf``/``--logfile-path`` names."""
-    words: list[str] = []
-    logs: list[str] = []
-    rest = [a for a in args if a not in ("-x", "-i", "--exclude", "--include")]
-    i = 0
-    while i < len(rest):  # `-lf` is one option, not -l and -f
-        a = rest[i]
-        i += 1
-        name, eq, value = a.partition("=")
-        if name.startswith("--"):
-            name = _long(name, _LONGS["zip"])  # `--logfile-p=`
-        if name in ("-lf", "--logfile-path"):
-            if eq:
-                logs.append(value)  # `-lf=PATH`, `--logfile-path=PATH`
-            elif i < len(rest):
-                logs.append(rest[i])
-                i += 1
-        else:
-            words.append(a)
+    words, logs = _zip_words([a for a in args if a not in ("-x", "-i", "--exclude", "--include")])
     opts, plain = _getopt(words, _ZIP_VALUES, _LONGS["zip"])
     out = _values(opts, *_ZIP_OUT) or [a for a in plain[:1] if a != "-"]
     files = [*out, *(f"{a}.zip" for a in out if "." not in posixpath.basename(a)), *logs]
@@ -1457,10 +1495,6 @@ _VALUES_OF = {"cp": _CP_VALUES, "install": _INSTALL_VALUES, "rsync": _RSYNC_VALU
               "zip": _ZIP_VALUES, "split": _SPLIT_VALUES, "csplit": _CSPLIT_VALUES}  # fmt: skip
 
 
-# zip's options of more than one letter (`-lf PATH` is one, not -l and -f), and its one-letter ones.
-_ZIP_MULTI = {"-tt", "-lf", "-la", "-li", "-ds", "-dd", "-dg", "-du", "-dv", "-db", "-dc", "-sc", "-sd", "-sf",
-              "-so", "-sp", "-su", "-sv", "-sb", "-ws", "-FS", "-FF", "-MM", "-nw", "-ic", "-AC", "-AS", "-TT",
-              "-TU", "-UN"}  # fmt: skip
 # zip -h2's letters, and the MS-DOS and Windows ones (-$, -!, -A, -S, -k); -Q is QDOS's only.
 _ZIP_SHORTS = set("0123456789@$!ABbcCdDeEfFgGhHiIjJkKlLmMnNoOpPqrRsStTuUvVwWxXyzZ")
 _UNZIP_SHORTS = set("ZpflcvtTuznojqdabBCDKLMNsUVWXY:^$2xPIO")
@@ -1503,6 +1537,8 @@ def _unknown_option(kind: str, args: list[str]) -> bool:
     if kind == "tar" and words and not words[0].startswith("-"):  # old style: `tar xvf out.tar`
         events += [("-" + ch, None) for ch in words[0]]
         words = words[1:]
+    if kind == "tar":
+        words = _bsdtar_long(words)
     events += _events(words, _VALUES_OF[kind], _LONGS.get(kind, frozenset()))
     for flag, _value in events:
         if flag is None:

@@ -22,7 +22,10 @@
 - **An option a copy or extract program doesn't have fails closed** (`engine/scout/kb/copy_options.py`): each
   program's options (long and short, which take a value, which name a written file) are listed from the tools'
   help and man pages, an abbreviation is matched against all of them, and a call that uses an option outside
-  them, or a letter its implementations read differently (tar `-L`, `-H`, `-s`), is judged as writing anywhere.
+  them, or a letter its implementations read differently (tar `-L`, `-H`, `-s`, `-W`, macOS `cp -S`, bsdcpio
+  `-f`), is judged as writing anywhere. bsdtar's `-W NAME=VALUE` is read as `--NAME=VALUE`, zip's options of more
+  than one letter (`-tt DATE`, `-TT CMD`) as whole words, rsync's `--no-OPTION` as an option it has, and
+  `rsync --daemon`, whose paths come from its config, as writing anywhere.
 - **A user-writable Homebrew `bin` or `sbin` is protected even under a prefix the user can't write**
   (`engine/scout/kb/hook_paths.py`): an Intel Homebrew leaves `/usr/local` root's and gives the user
   `/usr/local/bin`, where the vault's pre-commit hook finds `tr`, `awk` and `git`.

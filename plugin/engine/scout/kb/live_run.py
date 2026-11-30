@@ -3049,7 +3049,9 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: b
             copied_files += copied.files
             trees += copied.trees
             prefixes += copied.stems
-        if name in ("cp", "mv", "install", "rsync"):
+        # cp, install and rsync write where copy_writes says, read with their own options (`--exclude .git` names
+        # no source: review of #842, round 5).
+        if name == "mv":
             written += _destinations(name, args)
         elif name == "ln":
             linked += plain  # the link and what it points at: either may be a protected file
@@ -3062,7 +3064,7 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: b
             written += _edited_files(args, "eE")
         elif name in _WRITERS:
             written += args
-        elif name in _COPIERS:
+        elif name in _COPIERS and copied is None:  # ln
             written += args[-1:]
         elif name == "dd":
             written += [a[3:] for a in args if a.startswith("of=")]

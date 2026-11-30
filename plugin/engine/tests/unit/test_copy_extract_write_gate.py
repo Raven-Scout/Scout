@@ -739,3 +739,79 @@ def test_a_guessed_programs_unknown_option_does_not_fail_closed(vault: Path) -> 
     assert copy_writes("cp", ["-m", "TMP_*"]).trees == [EVERYWHERE]
     assert copy_writes("cp", ["-m", "TMP_*"], guess=True).trees == []
     assert _bash(vault, "c=$(echo unset); $c -m 'TMP_*'") is None
+
+
+# ----- review of #842, round 5 -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        # 1: bsdtar's -W NAME=VALUE is --NAME=VALUE
+        "tar -xf /tmp/a.tar -W directory={home}",
+        "tar -xf /tmp/a.tar -W cd={home}/.claude",
+        "tar -xf /tmp/a.tar -Wdirectory={home}",
+        "tar -xf /tmp/a.tar -W dir={home}",  # abbreviated, as bsdtar reads it
+        "tar -xWf /tmp/a.tar",  # in a bundle: GNU's --verify or bsdtar's NAME=VALUE, so it fails closed
+        # 2: macOS cp -S takes no value, so /tmp/src/ is a source
+        "cp -RS /tmp/src/ {home}",
+        # 3: bsdcpio's -f takes a pattern, so zz isn't the folder
+        "echo .zshrc | cpio -p -f zz {home}",
+        # 4: zip's options of more than one letter are whole words, and their values aren't the archive
+        "zip -q -tt 12312099 {home}/.zshrc /tmp/x",
+        "zip -q -TT true {home}/.zshrc /tmp/x",
+        "zip -q -ds 10m {home}/.zshrc /tmp/x",
+        "zip -q -db {home}/.zshrc /tmp/x",  # -db is one option, not -d and a -b taking the archive
+        "zip -q -sp {home}/.zshrc /tmp/x",
+        # zip has no --temp-dir (Info-ZIP 3.0 refuses it): an option it doesn't have
+        "zip --temp-dir={C}/repo/.git {S}/a.zip /tmp/x",
+        # rsync --daemon's modules, pid file and log come from its config
+        "rsync --daemon",
+        "rsync --daemon --config=/tmp/rsyncd.conf",
+    ],
+)
+def test_round_five_forms_are_denied(vault: Path, home: Path, code: Path, scratch: Path, form: str) -> None:
+    _denied(_bash(vault, form.format(home=home, C=code, S=scratch)))
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "rsync -a --no-perms /tmp/s/ {S}/",
+        "rsync -a --no-D --no-o --no-g /tmp/s/ {S}/",
+        "rsync -a --no-times --no-motd /tmp/s/ {S}/",
+        "rsync -am /tmp/s/ {S}/",
+        "rsync -aI /tmp/s/ {S}/",
+        "rsync -a --exclude .git notes/ {S}/n/",  # .git is --exclude's pattern, not a source
+        "rsync -a notes/ {S}/n/ --exclude .git",
+        "tar -xf /tmp/a.tar -W directory={S}",
+        "zip -q -tt 12312099 {S}/a.zip /tmp/x",
+        "zip -q -TT 'unzip -tqq' {S}/a.zip /tmp/x",
+        "zip -q -dd -ds 10m {S}/a.zip /tmp/x",
+        "zip -q -sp -sv {S}/a.zip /tmp/x",
+    ],
+)
+def test_round_five_ordinary_forms_pass(vault: Path, scratch: Path, form: str) -> None:
+    command = form.format(S=scratch)
+    assert _bash(vault, command) is None, command
+
+
+@pytest.mark.parametrize(
+    ("args", "files"),
+    [
+        (["-q", "-tt", "12312099", "out.zip", "x"], ["out.zip"]),
+        (["-q", "-TT", "true", "out", "x"], ["out", "out.zip"]),
+        (["-lf", "z.log", "-tt=12312099", "out.zip", "x"], ["out.zip", "z.log"]),
+    ],
+)
+def test_zip_reads_its_long_letter_options_as_whole_words(args: list[str], files: list[str]) -> None:
+    assert copy_writes("zip", args).files == files
+    assert other_reads._zip(args).dests == files[:1]
+
+
+def test_bsdtar_w_is_its_long_option() -> None:
+    assert other_reads._bsdtar_long(["-x", "-W", "directory=/d", "-Wcd=/e", "-f", "a.tar"]) == [
+        "-x", "--directory=/d", "--cd=/e", "-f", "a.tar",
+    ]  # fmt: skip
+    assert copy_writes("tar", ["-xf", "a.tar", "-W", "directory=/d"]).trees == ["/d"]
+    assert other_reads._bsdtar_long(["-x", "--", "-W", "x"]) == ["-x", "--", "-W", "x"]
