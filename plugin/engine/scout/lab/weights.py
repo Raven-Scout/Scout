@@ -392,9 +392,13 @@ def _write_index(root: Path, index: Mapping[str, Any]) -> None:
 def _locked(root: Path, should_stop: Callable[[], str | None] | None = None) -> Iterator[None]:
     """One fetch at a time per cache (two detached runs may start together). The wait for another fetch asks
     ``should_stop`` as a download does, so a veto, a stop or the deadline still ends it."""
+    # Write-only (0200), as the run brokers' locks are (scout.sandbox.broker._locked): a run may read the cache, but
+    # can't open this file to flock it and stall the owner's fetch (review of #831).
     with _dir(root, create=True) as folder:
         assert folder is not None  # made when missing
-        fd = os.open(LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=folder)
+        fd = os.open(LOCK_NAME, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o200, dir_fd=folder)
+    with contextlib.suppress(OSError):
+        os.fchmod(fd, 0o200)  # a lock file made readable by an older build
     try:
         while True:
             try:

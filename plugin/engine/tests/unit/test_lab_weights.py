@@ -374,6 +374,30 @@ def test_a_wait_for_another_fetch_still_hears_a_stop(root: Path) -> None:
         os.close(fd)
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a 0200 file anyway")
+def test_the_fetch_lock_is_write_only_so_a_reader_cant_flock_it(root: Path) -> None:
+    """Review of #831: a run may read the cache. A readable lock let it open the file read-only and hold a flock,
+    stalling every fetch; write-only (0200), as the brokers' locks are, it can't open it at all."""
+    import fcntl
+    import stat
+
+    root.mkdir(parents=True)
+    old = os.open(root / weights.LOCK_NAME, os.O_WRONLY | os.O_CREAT, 0o600)  # an older build's readable lock
+    os.close(old)
+    _fetch(root, FakeHub(GOOD))
+    lock = root / weights.LOCK_NAME
+    assert stat.S_IMODE(os.lstat(lock).st_mode) == 0o200
+    with pytest.raises(PermissionError):
+        os.open(lock, os.O_RDONLY)
+    # The owner's next fetch still takes it (write-only), and isn't held off by anything a reader did.
+    fd = os.open(lock, os.O_WRONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    finally:
+        os.close(fd)
+    assert _fetch(root, FakeHub(GOOD))
+
+
 def test_the_floor_is_checked_before_anything_is_evicted(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     size, one = 10_000, 10_000 + len(CONFIG)
     old, new = "a" * 40, "c" * 40
