@@ -388,7 +388,7 @@ def _deny_git_form(form: str) -> str:
         return (
             f"{MARK} A scheduled run doesn't push ({form}): commit on `scout/<name>` in `~/.scout-worktrees/<name>`, "
             "then run `scripts/scoutctl engine push <name>`; the run broker checks the branch and stages it for the "
-            "owner to promote."
+            "owner to promote. Name the branch in your wrap notification."
         )
     if form == PICKAXE_FORM:
         return (

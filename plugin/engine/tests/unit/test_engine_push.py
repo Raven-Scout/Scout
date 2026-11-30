@@ -500,7 +500,7 @@ def test_an_encoded_run_is_refused(world: World, data: str) -> None:
     _refused(world.push(), engine_push.CHECK_CONTENT)
 
 
-@pytest.mark.parametrize("data", [gzip.compress(NOTE.encode()), b"text\0with a nul\n", b"\xff\xfe latin\n"])
+@pytest.mark.parametrize("data", [gzip.compress(NOTE.encode(), mtime=0), b"text\0with a nul\n", b"\xff\xfe latin\n"])
 def test_a_file_that_isnt_utf8_text_is_refused(world: World, data: bytes) -> None:
     world.commit("plugin/docs/n.txt", data)  # A5
     _refused(world.push(), engine_push.CHECK_CONTENT)
@@ -637,15 +637,14 @@ def test_a_vault_that_could_fetch_lazily_is_refused_and_runs_nothing(world: Worl
     assert not pwned.exists()
 
 
-def test_a_tag_as_the_branch_never_sends_the_tag(world: World) -> None:
-    """Review A13: the branch ref pointing at an annotated tag object."""
+def test_a_tag_as_the_branch_is_refused(world: World) -> None:
+    """Review A13: the branch ref pointing at an annotated tag object (whose message could carry anything)."""
     world.commit("plugin/engine/scout/wrap.py", "x\n")
-    _git(world.clone, "tag", "-a", "t1", "-m", "a tag")
+    _git(world.clone, "tag", "-a", "t1", "-m", NOTE)
     tag = _git(world.clone, "rev-parse", "t1").strip()
     (world.clone / ".git" / "refs" / "heads" / "scout" / NAME).write_text(tag + "\n")  # git won't do this itself
-    result = world.push()
-    assert result.status == "staged", result.line()
-    assert _git(world.staged_repo(), "cat-file", "-t", result.sha).strip() == "commit"
+    _refused(world.push(), engine_push.CHECK_BRANCH)
+    assert engine_push.reviews(world.env()) == []
 
 
 @pytest.mark.parametrize(
