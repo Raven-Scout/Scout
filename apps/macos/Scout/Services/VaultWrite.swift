@@ -257,6 +257,9 @@ nonisolated enum UndoUnavailable: Equatable, Sendable {
     /// The write also changed a record outside the vault (a veto, a stop), which undo can't
     /// take back.
     case ownerRecord
+    /// A Lab comment: the engine records each owner comment so runs can tell it from a forged
+    /// one, and an undo that removed the line would leave that record vouching for a copy.
+    case labComment
 }
 
 nonisolated struct LineDelta: Equatable, Sendable {
