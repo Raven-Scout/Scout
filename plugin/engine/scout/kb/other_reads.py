@@ -1105,8 +1105,8 @@ class CopyProgram:
 # script at each volume's end, and the remote shell and rmt for a `host:archive`.
 _TAR_COMMANDS = ("-I", "--use-compress-program", "--to-command", "--checkpoint-action=exec", "-F", "--info-script",
                  "--new-volume-script", "--rsh-command", "--rmt-command")  # fmt: skip
-# ssh's options that run a command: `scp -o ProxyCommand=…` (and LocalCommand, KnownHostsCommand).
-_SSH_COMMANDS = ("-o=ProxyCommand", "-o=LocalCommand", "-o=KnownHostsCommand")
+# ssh's options that run a command: `scp -o ProxyCommand=…` (and LocalCommand, KnownHostsCommand, `Match exec`).
+_SSH_COMMANDS = ("-o=ProxyCommand", "-o=LocalCommand", "-o=KnownHostsCommand", "-o=Match exec")
 
 # The copy and extract programs, for both gates: what each reads (``other_reads``, and raw_read's archive readers
 # for the rows without ``sources``), where it writes (``copy_writes``, which scout.kb.live_run judges by the
@@ -1340,21 +1340,64 @@ def copy_commands(name: str, args: list[str]) -> list[str]:
     else:
         takes = {"rsync": _RSYNC_VALUES, "scp": _SCP_VALUES, "cpio": _CPIO_VALUES, "split": _SPLIT_VALUES}
         opts, _plain = _getopt(args, takes[program.kind])
-    specs = [spec.partition("=") for spec in program.commands]
+    return _option_commands(opts, program.commands)
+
+
+def _option_commands(opts: list[tuple[str, str | None]], specs: tuple[str, ...]) -> list[str]:
+    """The values of ``opts`` that ``specs`` name as commands (a ``CopyProgram.commands`` row), in order. A keyed
+    spec's key may be quoted (``-o '"ProxyCommand" cmd'``), and so may the command (``ProxyCommand="cmd"``)."""
+    split = [spec.partition("=") for spec in specs]
     out: list[str] = []
     for flag, value in opts:
         if value is None:
             continue
-        for option, keyed, key in specs:
+        for option, keyed, key in split:
             if flag != option:
                 continue
             if not keyed:
                 out.append(value)
                 break
-            m = re.match(rf"\s*{re.escape(key)}\s*(?:=|\s)\s*(.*)", value, re.I | re.S)
+            words = r"\s+".join(re.escape(w) for w in key.split())
+            m = re.match(rf"\s*\"?{words}\"?\s*(?:=|\s)\s*(.*)", value, re.I | re.S)
             if m is not None:
-                out.append(m[1])
+                command = m[1].strip()
+                quoted = len(command) > 1 and command[0] == command[-1] and command[0] in "\"'"
+                out.append(command[1:-1] if quoted else command)
                 break
+    return out
+
+
+# ssh's and sftp's options that take a value, their options that run a command on this machine (sftp's `-S`
+# program and `-D` server; ssh's `-S` is a socket), and the files they write: ssh's `-E` log, and the known-hosts
+# files `-o` names.
+_SSH_VALUES = {"-B", "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-P", "-p",
+               "-Q", "-R", "-S", "-W", "-w"}  # fmt: skip
+_SFTP_VALUES = {"-B", "-b", "-c", "-D", "-F", "-i", "-J", "-l", "-o", "-P", "-R", "-S", "-s", "-X"}
+_SSH_PROGRAMS = {"ssh": _SSH_COMMANDS, "sftp": ("-S", "-D", *_SSH_COMMANDS)}
+_KNOWN_HOSTS = re.compile(r"\s*\"?(?:User|Global)KnownHostsFile\"?\s*(?:=|\s)\s*(.*)", re.I | re.S)
+
+
+def ssh_commands(name: str, args: list[str]) -> list[str]:
+    """The commands ``ssh args`` or ``sftp args`` runs on this machine (``-o ProxyCommand=…`` and kin), in order."""
+    specs = _SSH_PROGRAMS.get(name)
+    if specs is None:
+        return []
+    opts, _plain = _getopt(args, _SSH_VALUES if name == "ssh" else _SFTP_VALUES)
+    return _option_commands(opts, specs)
+
+
+def ssh_writes(name: str, args: list[str]) -> list[str]:
+    """The files ``ssh``, ``sftp`` or ``scp`` writes beside what it copies: ssh's ``-E`` log, and each
+    known-hosts file an ``-o UserKnownHostsFile=…`` (or GlobalKnownHostsFile) names, where it adds a host."""
+    takes = {"ssh": _SSH_VALUES, "sftp": _SFTP_VALUES, "scp": _SCP_VALUES}.get(name)
+    if takes is None:
+        return []
+    opts, _plain = _getopt(args, takes)
+    out = _values(opts, "-E") if name == "ssh" else []
+    for value in _values(opts, "-o"):
+        m = _KNOWN_HOSTS.match(value)
+        if m is not None:
+            out += [w.strip("\"'") for w in m[1].split()]
     return out
 
 

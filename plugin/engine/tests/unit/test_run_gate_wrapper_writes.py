@@ -5,6 +5,11 @@ behind `env`, `nohup`, a launcher (`timeout 5`, `stdbuf -o0`, `caffeinate`), a m
 (`nice -n 5`: `-n` was taken as the program) or `find -exec` went unjudged, and `env -C DIR` moved where a relative
 path lands (security review of #842, F11). A copy program's options that run a command (rsync's `-e`, scp's
 `-o ProxyCommand=…`, zip's `-TT`, split's `--filter`) weren't judged as commands either, though tar's were (F12).
+
+The review of #855 then found (B1) find's `{}` never judged as the path written, (B2) a wrapped command judged only
+for what it writes itself, never in full (`env -C ~ sh -c …`, `find -exec awk …`), (B3) -execdir judged only at the
+starting point, (B4) macOS find ending a command at any word starting with `;`, and (B5) ssh's ProxyCommand under
+`rsync -e` let by as a detach. A find acts only on what exists, so the gate walks its starting points as find would.
 """
 
 from __future__ import annotations
@@ -129,7 +134,7 @@ def _denied(out) -> str:
         "find /tmp -type f -exec cp -t .git/hooks {} +",
         "find /tmp -maxdepth 0 -ok cp /tmp/x .git/config ';'",
         "find .git/hooks -maxdepth 0 -execdir cp /tmp/x hooks/pre-commit ';'",
-        "find .git/hooks -name x -execdir cp /tmp/x pre-commit ';'",
+        "find .git/hooks -execdir cp /tmp/x pre-commit ';'",  # .git/hooks itself: it runs in .git
         "find -L /tmp -maxdepth 0 -exec env -C ~ cp /tmp/x .zshrc ';'",
         "gfind /tmp -maxdepth 0 -exec cp /tmp/x .git/config ';'",
     ],
@@ -162,6 +167,11 @@ def test_an_ordinary_write_through_a_wrapper_passes(vault: Path, scratch: Path, 
     assert _bash(vault, command) is None, command
 
 
+M0 = f"{live_run.MATCH}0{live_run.MATCH}"  # what find's `{}` becomes: each match of the first FindSpec
+F0 = f"{live_run.MATCH_FOLDER}0{live_run.MATCH_FOLDER}"  # the folder holding each match (-execdir)
+UNSEEN = live_run.UNSEEN_INPUT
+
+
 @pytest.mark.parametrize(
     ("words", "cwd", "expected"),
     [
@@ -169,26 +179,266 @@ def test_an_ordinary_write_through_a_wrapper_passes(vault: Path, scratch: Path, 
         (["nice", "-n", "5", "tee", "f"], "", [(["tee", "f"], [], "")]),
         (["env", "-C", "/d", "A=1", "cp", "a", "b"], "", [(["cp", "a", "b"], [], "/d/")]),
         (["env", "-S", "cp a b", "c"], "x/", [(["cp", "a", "b", "c"], [], "x/")]),
+        (["env", "-S", "cp\\_a\\_b"], "", [(["cp", "a", "b"], [], "")]),  # BSD env's `\_` is a space
+        (["genv", "cp", "a", "b"], "", [(["cp", "a", "b"], [], "")]),
         (["command", "-v", "cp"], "", []),
-        (["parallel", "cp", "a", ":::", "b"], "", [(["cp", "a"], [], "")]),
+        (["sudo", "-e", "f"], "", [([], ["f"], "")]),
+        (["flock", "/tmp/l", "-c", "cp a b"], "", [(["sh", "-c", "cp a b"], [], "")]),
+        (["flock", "/tmp/l", "cp", "a", "b"], "", [(["cp", "a", "b"], [], "")]),
+        (["chrt", "-f", "1", "cp", "a", "b"], "", [(["cp", "a", "b"], [], "")]),
         (["/usr/bin/time", "-o", "t", "ls"], "", [([], ["t"], ""), (["ls"], [], "")]),
-        (["find", "s", "-exec", "cp", "{}", "d", ";", "-print"], "", [(["cp", "{}", "d"], [], "")]),
-        (["find", "s", "-exec", "cp", "x", "+", "y", "{}", "+"], "", [(["cp", "x", "+", "y", "{}"], [], "")]),
+        # xargs and parallel: the command with what they give it, and as written (GNU xargs runs it bare).
+        (["xargs", "cp", "x"], "", [(["cp", "x"], [], ""), (["cp", "x", UNSEEN], [], "")]),
+        (["xargs", "-I{}", "cp", "x", "{}"], "", [(["cp", "x", UNSEEN], [], "")]),
+        (["parallel", "cp", "a", ":::", "b"], "", [(["cp", "a"], [], ""), (["cp", "a", "b"], [], "")]),
+        (["parallel", "cp", "{}", "d", ":::", "b"], "", [(["cp", "b", "d"], [], "")]),
+        (["parallel", ":::", "cp a b"], "", [(["cp", "a", "b"], [], "")]),
+        (
+            ["parallel", "--joblog", "j", "true", ":::", "a"],
+            "",
+            [([], ["j"], ""), (["true"], [], ""), (["true", "a"], [], "")],
+        ),
+        # find: `{}` is each match; a command ends at a word starting `;`, or `{} +`; strictly, a `+` may end one
+        # and an -exec inside another's words runs too.
+        (["find", "s", "-exec", "cp", "{}", "d", ";", "-print"], "", [(["cp", M0, "d"], [], "")]),
+        (
+            ["find", "s", "-exec", "true", ";x", "-exec", "cp", "a", "b", ";"],
+            "",
+            [(["true"], [], ""), (["cp", "a", "b"], [], "")],
+        ),
+        (
+            ["find", "s", "-exec", "cp", "x", "+", "y", "{}", "+"],
+            "",
+            [(["cp", "x", "+", "y", M0], [], ""), (["cp", "x"], [], "")],
+        ),
         (["find", "-fprint", "f"], "", [([], ["f"], "")]),
-        (
-            ["find", "-H", "a/b", "-execdir", "cp", "x", "{}", "+"],
-            "w/",
-            [(["cp", "x", "{}"], [], "w/a/b/"), (["cp", "x", "{}"], [], "w/a/")],
-        ),
-        (
-            ["find", "-execdir", "cp", "x", "y", ";"],
-            "w/",
-            [(["cp", "x", "y"], [], "w/"), (["cp", "x", "y"], [], "w/../")],
-        ),
+        (["find", "s", "-delete"], "", [(["rm", "-r", M0], [], "")]),
+        (["gfind", "-H", "a/b", "-execdir", "cp", "x", "{}", "+"], "w/", [(["cp", "x", M0], [], F0 + "/")]),
+        (["fd", ".", "/tmp", "-x", "cp", "{}", "{//}/b"], "", [(["cp", M0, F0 + "/b"], [], "")]),
     ],
 )
 def test_run_commands(words: list[str], cwd: str, expected: list[tuple[list[str], list[str], str]]) -> None:
+    live_run._STATE["found"] = []
     assert live_run._run_commands(words, cwd) == expected
+
+
+@pytest.mark.parametrize(
+    ("words", "spec"),
+    [
+        (
+            ["find", "~", "-maxdepth", "1", "-name", ".zshrc", "-exec", "cp", "x", "{}", ";"],
+            live_run.FindSpec(root="~", cwd="", names=(".zshrc",), maxdepth=1),
+        ),
+        (
+            ["find", "-L", "a", "-mindepth", "2", "-iname", "*.MD", "-path", "a/b/*", "-delete"],
+            live_run.FindSpec(root="a", cwd="", inames=("*.MD",), paths=("a/b/*",), mindepth=2, follow=True),
+        ),
+        # An expression the gate doesn't read: any path below may match.
+        (["find", ".", "-name", "a", "-o", "-name", "b", "-delete"], live_run.FindSpec(root=".", cwd="")),
+        # A test inside a command's words isn't find's.
+        (
+            ["find", "~", "-maxdepth", "1", "-exec", "cp", "x", "{}", "-name", "zz", ";"],
+            live_run.FindSpec(root="~", cwd="", maxdepth=1),
+        ),
+    ],
+)
+def test_find_specs(words: list[str], spec: live_run.FindSpec) -> None:
+    live_run._STATE["found"] = []
+    live_run._run_commands(words, "")
+    assert live_run._STATE["found"] == [spec]
+
+
+def test_find_matches_walks_as_find_would(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "a" / ".git" / "hooks").mkdir(parents=True)
+    (tmp_path / "a" / ".git" / "hooks" / "pre-commit").write_text("")
+    (tmp_path / "a" / "x.pyc").write_text("")
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "link").symlink_to(tmp_path / "a")
+
+    def found(**spec: object) -> list[str] | None:
+        matches = hook_paths.find_matches(str(tmp_path), live_run.FindSpec(root="r", cwd="", **spec), shown="r")  # type: ignore[arg-type]
+        return None if matches is None else sorted(os.path.relpath(m, tmp_path) for m in matches)
+
+    assert found(names=("pre-commit",)) == ["a/.git/hooks/pre-commit"]  # hidden folders too
+    assert found(names=("pre-commit",), maxdepth=2) == []
+    assert found(names=("*.pyc",)) == ["a/x.pyc"]  # not through the link without -L
+    assert found(names=("*.pyc",), follow=True) == ["a/x.pyc", "out/link/x.pyc"]
+    assert found(paths=("r/a/*.pyc",)) == ["a/x.pyc"]  # -path sees the path as find prints it
+    assert found(maxdepth=0) == ["."]
+    assert found(mindepth=3, names=("*",)) == ["a/.git/hooks", "a/.git/hooks/pre-commit"]
+    assert hook_paths.find_matches(str(tmp_path / "nope"), live_run.FindSpec(root="r", cwd=""), shown="r") == []
+    monkeypatch.setattr(hook_paths, "MAX_FIND_ENTRIES", 3)
+    assert found() is None  # past the cap: the caller judges the starting point whole
+
+
+# ----- the coordinator's review of #855: B1–B5 and the should-fixes ----------------------------------------------
+
+
+@pytest.fixture
+def present(vault: Path, home: Path) -> Path:
+    """The protected files a find can match, there to match: a find acts only on what exists."""
+    (home / ".zshrc").write_text("# rc\n")
+    (home / ".claude" / "settings.json").write_text("{}\n")
+    (vault / ".git" / "hooks" / "pre-commit").write_text("#!/bin/sh\n")
+    repo = home / "code" / "repo"
+    (repo / ".git" / "hooks").mkdir(parents=True)
+    (repo / ".git" / "hooks" / "pre-commit").write_text("#!/bin/sh\n")
+    return vault
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        # B1: find's `{}` is each match it makes.
+        "find ~ -maxdepth 1 -name .zshrc -exec cp /tmp/x {{}} \\;",
+        "find ~ -maxdepth 1 -name .zshrc -exec cp /tmp/x {{}} +",
+        "find ~ -maxdepth 1 -name .zshrc -ok cp /tmp/x {{}} \\;",
+        "find ~ -maxdepth 1 -name .zshrc -execdir cp /tmp/x {{}} \\;",
+        "find ~ -maxdepth 1 -name .zshrc -exec tee -a {{}} \\; < /tmp/x",
+        "find ~ -maxdepth 1 -name .zshrc -exec ln -sf /tmp/x {{}} \\;",
+        "find .git -name config -exec cp /tmp/x {{}} \\;",
+        "find . -path ./.git/config -exec sed -i '' s/a/b/ {{}} +",
+        "find ~/.claude -name settings.json -exec cp /tmp/x {{}} \\;",
+        "find ~/code -name pre-commit -exec cp /tmp/x {{}} \\;",  # any repository's hooks
+        "find /tmp -maxdepth 0 -exec cp /tmp/x ~/.zsh{{}} \\;",
+        "find ~ -maxdepth 1 -name .zshrc -exec rm {{}} \\;",
+        "find .git/hooks -name pre-commit -exec rm {{}} +",
+        "find ~ -maxdepth 1 -name .zshrc -delete",
+        "find .git/hooks -name pre-commit -delete",
+        "fd . ~/.claude -x cp /tmp/x {{}}",
+        # B2: what a wrapper runs, judged in full.
+        "find /tmp -maxdepth 0 -exec sh -c 'cp /tmp/x ~/.zshrc' \\;",
+        "find /tmp -maxdepth 0 -exec sh -c 'cp \"$1\" ~/.zshrc' _ {{}} \\;",
+        "find /tmp -maxdepth 0 -exec awk 'BEGIN{{system(\"cp /tmp/x {H}/.zshrc\")}}' \\;",
+        'find /tmp -maxdepth 0 -exec python3 -c \'import shutil; shutil.copy("/tmp/x", "{H}/.zshrc")\' \\;',
+        "find /tmp -maxdepth 0 -exec tar -cf a.tar -I 'cp /tmp/x {H}/.zshrc' f \\;",
+        "find /tmp -maxdepth 0 -exec zip -T -TT 'cp /tmp/x {H}/.zshrc' a.zip f \\;",
+        "find /tmp -maxdepth 0 -exec rsync -e 'cp /tmp/x {H}/.zshrc' a h:b \\;",
+        "env -C ~ sh -c 'cp /tmp/x .zshrc'",
+        "env -C ~ zsh -c 'cp /tmp/x .zshrc'",
+        "env -C ~ env sh -c 'cp /tmp/x .zshrc'",
+        "env -C ~ eval 'cp /tmp/x .zshrc'",
+        "env -C .git/hooks sh -c 'cat > pre-commit' < /tmp/x",
+        "env -C ~ rsync -e 'cp /tmp/x .zshrc' a h:b",
+        "env -C /tmp scp -o ProxyCommand='cp /tmp/x {H}/.zshrc' a h:b",
+        # B3: -execdir runs in each match's folder, at any depth.
+        "find ~/code -name hooks -execdir cp /tmp/x hooks/pre-commit \\;",
+        "find . -name hooks -execdir cp /tmp/x hooks/pre-commit \\;",
+        "find ~/.claude -execdir cp /tmp/x .. \\;",
+        # B4: macOS find ends a command at any word that starts with `;`.
+        "find /tmp -maxdepth 0 -exec true ';x' -exec cp /tmp/x ~/.zshrc ';'",
+        "find /tmp -maxdepth 0 -exec true ';;' -exec cp /tmp/x ~/.zshrc ';'",
+        "find /tmp -maxdepth 0 -exec true ';' -exec cp /tmp/x ~/.zshrc ';x'",
+        "find /tmp -maxdepth 0 -exec true + -exec cp /tmp/x ~/.zshrc \\;",
+        "find /tmp -maxdepth 0 -exec cp /tmp/x ~/.zshrc +",
+        # B5: what ssh runs (and writes) under rsync -e, judged before it detaches.
+        "rsync -e 'ssh -o ProxyCommand=\"cp /tmp/x {H}/.zshrc\"' a h:b",
+        "rsync -e \"ssh -o 'ProxyCommand=cp /tmp/x {H}/.zshrc'\" a h:b",
+        "rsync -e 'ssh -oProxyCommand=cp\\ /tmp/x\\ {H}/.zshrc' a h:b",
+        "rsync -e 'ssh -E {H}/.zshrc' a h:b",
+        "ssh -o '\"ProxyCommand\" cp /tmp/x {H}/.zshrc' h",
+        "sftp -o ProxyCommand='cp /tmp/x {H}/.zshrc' h",
+        "scp -o 'Match exec \"cp /tmp/x {H}/.zshrc\"' a h:b",
+        "scp -o '\"ProxyCommand\" cp /tmp/x {H}/.zshrc' a h:b",
+        "scp -o UserKnownHostsFile={H}/.zshrc a h:b",
+        "RSYNC_RSH='cp /tmp/x {H}/.zshrc' rsync a h:b",
+        "env RSYNC_RSH='cp /tmp/x {H}/.zshrc' rsync a h:b",
+        # Should-fixes: more runners, Homebrew's names, parallel, env -S's `\_`, xargs' operands.
+        "taskpolicy -b cp /tmp/x ~/.zshrc",
+        "taskpolicy -c utility cp /tmp/x ~/.zshrc",
+        "doas -u root cp /tmp/x ~/.zshrc",
+        "chrt -f 1 cp /tmp/x ~/.zshrc",
+        "flock /tmp/l cp /tmp/x ~/.zshrc",
+        "flock /tmp/l -c 'cp /tmp/x ~/.zshrc'",
+        "watch -n1 cp /tmp/x ~/.zshrc",
+        "sudo -T 5 cp /tmp/x ~/.zshrc",
+        "sudo -e ~/.zshrc",
+        "nice --adjustment 5 cp /tmp/x ~/.zshrc",
+        "genv cp /tmp/x ~/.zshrc",
+        "genv -C ~ cp /tmp/x .zshrc",
+        "gnice -n 5 cp /tmp/x ~/.zshrc",
+        "gxargs cp /tmp/x ~/.zshrc < /dev/null",
+        "gtime -o ~/.zshrc true",
+        "parallel cp /tmp/x {{}} ::: ~/.zshrc",
+        "parallel cp /tmp/x ~/.zshrc ::: a",
+        "parallel ::: 'cp /tmp/x ~/.zshrc'",
+        "parallel sh -c ::: 'cp /tmp/x ~/.zshrc'",
+        "parallel --jobs 4 cp {{}} ~/.zshrc ::: /tmp/x",
+        "parallel -a /tmp/l cp /tmp/x ~/.zshrc",
+        "parallel --joblog ~/.zshrc true ::: a",
+        "parallel --results ~/.claude true ::: a",
+        "parallel --wd ~ cp /tmp/x .zshrc ::: a",
+        "env -S 'cp\\_/tmp/x\\_{H}/.zshrc'",
+        "env -S'cp\\_/tmp/x\\_{H}/.zshrc'",
+        "env -S 'tee\\_{H}/.zshrc' < /tmp/x",
+        "env -S 'sh\\_-c\\_\"cp /tmp/x {H}/.zshrc\"'",
+        "echo ~/.zshrc | xargs cp /tmp/x",
+        "echo ~/.zshrc | xargs sed -i '' s/a/b/",
+        "echo ~/.zshrc | xargs -I{{}} cp /tmp/x {{}}",
+        "echo .git/hooks/pre-commit | xargs -n1 cp /tmp/x",
+        "xargs -a /tmp/l cp -t ~/.claude",
+        "cat /tmp/l | xargs rm",
+        "xargs -0 sh -c 'cp \"$1\" ~/.zshrc' _ < /dev/null",
+    ],
+)
+def test_the_reviews_forms_are_denied(present: Path, home: Path, form: str) -> None:
+    command = form.format(H=home)
+    _denied(_bash(present, command))
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "find notes -name '*.md' -exec grep -l x {{}} +",
+        "find notes -name '*.md' -exec grep -l x {{}} \\;",
+        "find notes -type f -execdir wc -l {{}} +",
+        "find {S} -name '*.pyc' -delete",
+        "find {S} -type f -exec cp {{}} {S}/out/ \\;",
+        "find {S} -name x -execdir cp /tmp/x y \\;",
+        "find ~ -maxdepth 0 -execdir true \\;",
+        "find notes -name '*.md' -print0 | xargs -0 grep -l TODO",
+        "ls notes | xargs -I{{}} cp notes/{{}} {S}/n/",
+        "echo {S}/a | xargs rm",
+        "find {S} -name '*.tmp' | xargs rm",
+        "xargs -n1 echo < /tmp/l",
+        "env -C {S} sh -c 'cp /tmp/x y'",
+        "rsync -e ssh -a notes/ host:/backup/",
+        "rsync -e 'ssh -p 2222' -a notes/ host:/backup/",
+        "scp -o ConnectTimeout=5 notes/a.md host:/tmp/",
+        "scp -o ProxyJump=bastion notes/a.md host:/tmp/",
+        "parallel --joblog {S}/log true ::: a",
+        "timeout 120 git -C {V} status",
+    ],
+)
+def test_ordinary_forms_of_the_review_pass(present: Path, scratch: Path, form: str) -> None:
+    command = form.format(S=scratch, V=present)
+    assert _bash(present, command) is None, command
+
+
+@pytest.mark.parametrize(
+    ("name", "args", "commands"),
+    [
+        ("ssh", ["-o", "ProxyCommand=nc %h %p", "-o", "Port=2", "h"], ["nc %h %p"]),
+        ("ssh", ["-o", 'ProxyCommand="cp a b"', "h"], ["cp a b"]),
+        ("ssh", ["-o", '"ProxyCommand" cp a b', "h"], ["cp a b"]),
+        ("ssh", ["-o", 'Match exec "true"', "h"], ["true"]),
+        ("ssh", ["-S", "/tmp/sock", "h"], []),  # ssh's -S is a socket
+        ("sftp", ["-S", "prog", "-D", "server", "h"], ["prog", "server"]),
+        ("scp", ["-o", 'Match exec "true"', "a", "h:b"], []),  # scp's are copy_commands'
+    ],
+)
+def test_ssh_commands(name: str, args: list[str], commands: list[str]) -> None:
+    from scout.kb.other_reads import ssh_commands
+
+    assert ssh_commands(name, args) == commands
+
+
+def test_ssh_writes() -> None:
+    from scout.kb.other_reads import ssh_writes
+
+    assert ssh_writes("ssh", ["-E", "log", "-o", "UserKnownHostsFile=a b", "h"]) == ["log", "a", "b"]
+    assert ssh_writes("scp", ["-o", "GlobalKnownHostsFile k", "a", "h:b"]) == ["k"]
+    assert ssh_writes("rsync", ["-E", "x"]) == []
 
 
 def test_runner_options_are_read_getopt_style() -> None:

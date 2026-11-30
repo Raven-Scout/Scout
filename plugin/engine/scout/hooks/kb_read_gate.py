@@ -68,7 +68,18 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
 from scout import paths
-from scout.kb.live_run import _DIGIT_PARAMS, _PARAM, _SUBST_NAME, _VAR, PREFIX, TREE, WriteKind
+from scout.kb.live_run import (
+    _DIGIT_PARAMS,
+    _PARAM,
+    _SUBST_NAME,
+    _VAR,
+    MATCH,
+    MATCH_FOLDER,
+    PREFIX,
+    TREE,
+    FoundWrite,
+    WriteKind,
+)
 from scout.kb.raw_read import KB_DIRS, filter_reaches_kb, is_kb_note_path, is_kb_path, raw_kb_read
 
 if TYPE_CHECKING:
@@ -543,10 +554,43 @@ def _decide_bash(
         # `*/` is folders only: keep the slash a join drops, or the glob would match files too.
         return joined + "/" if text.endswith("/") and not joined.endswith("/") else joined
 
+    found_memo: dict[tuple[str, object], list[str] | None] = {}
+
+    def found_protected(root: str, raw: str, write: FoundWrite) -> str | None:
+        """Each path a find's command makes from what it matches below ``root`` (walked as find would), judged as a
+        folder written below: a match inside any repository's .git counts, not only the vault's."""
+        key = (root, write.spec)
+        if key not in found_memo:
+            found_memo[key] = hook_paths.find_matches(root, write.spec, shown=raw)
+        matches = found_memo[key]
+        if matches is None:
+            # More than the gate walks in time: judge the starting point as a folder written below (an extract's
+            # rule), and the folder holding it (an -execdir command's, for the starting point itself).
+            return hook_paths.tree_write_protected(root, vault, env) or (
+                hook_paths.tree_write_protected(os.path.dirname(root), vault, env)
+                if MATCH_FOLDER in write.template
+                else None
+            )
+        for match in matches:
+            made = write.template.replace(MATCH, match).replace(MATCH_FOLDER, os.path.dirname(match))
+            found = hook_paths.tree_write_protected(made, vault, env)
+            if found is not None:
+                return found
+        return None
+
     def protect(raw: str, removes: WriteKind) -> str | None:
         target = resolve(raw)
         if target is None:
             return hook_paths.UNRESOLVED  # round 3, must-fix 1: a run writes only paths the gate can read
+        if isinstance(removes, FoundWrite):  # a find's `{}`: each path it matches below this starting point
+            roots = _glob_targets(target)
+            if roots is None:
+                return hook_paths.TOO_MANY
+            for root in roots:
+                found = found_protected(root, raw, removes)
+                if found is not None:
+                    return found
+            return None
         # live_run's kinds: a folder written below (an extract), a name split extends, a removal, a write.
         check = {TREE: hook_paths.tree_write_protected, PREFIX: hook_paths.prefix_write_protected}.get(
             str(removes), hook_paths.removes_protected if removes else hook_paths.protected_write

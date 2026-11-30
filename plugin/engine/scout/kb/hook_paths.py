@@ -71,6 +71,7 @@ import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 GIT_HOOKS = ".git/hooks"
 GIT_CONFIG_FILE = ".git/config"
@@ -736,6 +737,58 @@ def tree_write_protected(target: str | Path, vault: Path | None, env: Mapping[st
     except OSError:
         pass  # not a folder yet: the extract makes it, and only what is above it was there to judge
     return None
+
+
+# How many paths below a find's starting point the gate looks at (find_matches), and for how long, before it refuses
+# the call as too many to check (a hook that times out allows the call).
+MAX_FIND_ENTRIES = 20000
+FIND_BUDGET_S = 0.75
+
+
+def find_matches(root: str, spec: Any, shown: str) -> list[str] | None:
+    """The paths ``find`` matches below ``root`` (its starting point, resolved; ``shown`` as written, which its
+    ``-path`` tests see), as find would walk it: to ``spec.maxdepth``, from ``spec.mindepth``, into linked folders
+    only with ``spec.follow``, each name fitting every ``-name``/``-iname`` pattern and each printed path every
+    ``-path``/``-ipath`` one (scout.kb.live_run.FindSpec). None past :data:`MAX_FIND_ENTRIES` paths or
+    :data:`FIND_BUDGET_S`: the caller judges the starting point as a whole instead. A starting point that isn't
+    there matches nothing."""
+    import fnmatch
+
+    deadline = time.monotonic() + FIND_BUDGET_S
+
+    def fits(path: str, printed: str, depth: int) -> bool:
+        if depth < spec.mindepth:
+            return False
+        name = os.path.basename(path.rstrip("/")) or path
+        return (
+            all(fnmatch.fnmatchcase(name, p) for p in spec.names)
+            and all(fnmatch.fnmatchcase(name.lower(), p.lower()) for p in spec.inames)
+            and all(fnmatch.fnmatchcase(printed, p) for p in spec.paths)
+            and all(fnmatch.fnmatchcase(printed.lower(), p.lower()) for p in spec.ipaths)
+        )
+
+    if not os.path.lexists(root):
+        return []
+    out: list[str] = []
+    stack = [(root, shown.rstrip("/") or shown, 0)]
+    seen = 0
+    while stack:
+        path, printed, depth = stack.pop()
+        seen += 1
+        if seen > MAX_FIND_ENTRIES or time.monotonic() > deadline:
+            return None
+        if fits(path, printed, depth):
+            out.append(path)
+        if spec.maxdepth is not None and depth >= spec.maxdepth:
+            continue
+        if not os.path.isdir(path) or (depth > 0 and not spec.follow and os.path.islink(path)):
+            continue
+        try:
+            with os.scandir(path) as entries:
+                stack += [(e.path, f"{printed}/{e.name}", depth + 1) for e in entries]
+        except OSError:
+            continue
+    return out
 
 
 def prefix_write_protected(prefix: str | Path, vault: Path | None, env: Mapping[str, str] | None = None) -> str | None:
