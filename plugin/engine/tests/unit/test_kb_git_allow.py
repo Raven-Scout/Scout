@@ -98,6 +98,34 @@ def test_option_values(args: list[str], values: list[str]) -> None:
     assert git_read.option_values(args, {"exec"}, {"x"}, frozenset("s")) == values
 
 
+@pytest.mark.parametrize(
+    ("sub", "args", "reason"),
+    [
+        # the replay's forms
+        ("check-ignore", ["-q", "docs/a.md"], None),
+        ("check-ignore", ["-v", "docs/a.md"], None),
+        ("check-ignore", ["-qvnz", "--stdin"], None),
+        ("check-ignore", ["--quiet", "--verbose", "--non-matching", "--no-index", "--", "a", "b"], None),
+        ("check-ignore", ["--", "-v"], None),  # a path after `--`
+        ("check-ignore", ["--index", "a"], "--index"),
+        ("check-ignore", ["--verb", "a"], "--verb"),  # no prefixes
+        ("check-ignore", ["--quiet=x", "a"], "--quiet"),
+        ("check-ignore", ["-qx", "a"], "-x"),
+        ("check-ref-format", ["--branch", "@{-1}"], None),
+        ("check-ref-format", ["--normalize", "--allow-onelevel", "main"], None),
+        ("check-ref-format", ["--no-allow-onelevel", "--refspec-pattern", "refs/heads/*"], None),
+        ("check-ref-format", ["--print", "main"], "--print"),
+        ("check-attr", ["-a", "a"], "check-attr"),  # off the list: it prints an attributes file's words
+    ],
+)
+def test_check_forms(sub: str, args: list[str], reason: str | None) -> None:
+    got = git_allow.judge(sub, args, dynamic=lambda w: False, expand=lambda w: [w], plain=lambda w: w)
+    assert got == reason
+    # Each allowed one prints no file's content: the gate judges only its repository's config.
+    if reason is None:
+        assert git_read.parse([sub, *args]) is None
+
+
 def _config(folder: Path, text: str) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "config").write_text(text)
