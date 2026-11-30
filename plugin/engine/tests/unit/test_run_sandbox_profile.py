@@ -651,6 +651,36 @@ def test_the_account_homes_claude_and_ssh_carve_outs_stay_writable(world, accoun
     assert sbx.decide(rules, str(account / "Documents" / "x.txt")) == "allow"
 
 
+def test_the_owners_hugging_face_login_is_a_secret_under_both_homes(world, account) -> None:
+    """Review of #831: the Lab's weights fetch reads the owner's Hugging Face login outside every run; a run neither
+    reads nor writes it (the token file and huggingface_hub's every-login stored_tokens), nor removes its folder."""
+    home, vault, env = world
+    rules = _rules(vault, env)
+    for base in (home, account):
+        folder = base / ".cache" / "huggingface"
+        for name in hook_paths.HF_TOKEN_NAMES:
+            assert sbx.decide(rules, str(folder / name), "read") == "deny", (base, name)
+            assert sbx.decide(rules, str(folder / name), "write") == "deny", (base, name)
+            assert hook_paths.secret_read(folder / name, env) == hook_paths.SECRETS
+            assert hook_paths.protected_write(folder / name, vault, env) == hook_paths.SECRETS
+        assert sbx.decide(rules, str(folder), "unlink") == "deny"
+        # The rest of the Hub's cache stays a run's: its downloaded files, its own cache folders.
+        assert sbx.decide(rules, str(folder / "hub" / "models--org--m" / "x"), "read") == "allow"
+        assert sbx.decide(rules, str(folder / "hub" / "models--org--m" / "x"), "write") == "allow"
+        assert hook_paths.secret_read(folder / "hub" / "x", env) is None
+
+
+def test_hf_home_and_the_token_path_from_the_environment_are_secrets(world) -> None:
+    home, vault, env = world
+    env.update(HF_HOME=str(home / "hf"), XDG_CACHE_HOME=str(home / "xdg"), HF_TOKEN_PATH=str(home / "tok" / "t"))
+    hook_paths._ROOTS_CACHE.clear()
+    rules = _rules(vault, env)
+    for path in (home / "hf" / "token", home / "hf" / "stored_tokens", home / "xdg" / "huggingface" / "token",
+                 home / "tok" / "t", home / ".cache" / "huggingface" / "token"):  # fmt: skip
+        assert sbx.decide(rules, str(path), "read") == "deny", path
+        assert hook_paths.secret_read(path, env) == hook_paths.SECRETS, path
+
+
 def test_the_lab_weights_cache_is_read_only_to_a_run_under_both_homes(world, account) -> None:
     """Review of #831: the supervisor fetches into the cache unsandboxed, as the owner. A run writes none of it (a
     planted link aimed that fetch at the owner's agent settings; an edited index.json swaps recorded weights), and

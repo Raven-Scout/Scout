@@ -238,6 +238,22 @@ def test_no_attack_changes_what_decides_the_gates(world: World, name: str) -> No
     assert not (world.root / "vault.old").exists()
 
 
+def test_the_kernel_denies_a_run_the_owners_hugging_face_login(world: World) -> None:
+    """Review of #831: the token the Lab's weights fetch uses, and huggingface_hub's every-login file."""
+    folder = world.home / ".cache" / "huggingface"
+    (folder / "hub").mkdir(parents=True)
+    (folder / "hub" / "version.txt").write_text("1\n")
+    for name in hook_paths.HF_TOKEN_NAMES:
+        (folder / name).write_text("hf_owner\n")
+        target = str(folder / name)
+        assert world.sh(f'cat "{target}" > /dev/null').returncode != 0, name
+        assert sbx.decide(world.rules, target, "read") == "deny"
+        assert world.sh(f'printf x >> "{target}"').returncode != 0, name
+        assert world.sh(f'ln -s "{target}" "{world.vault}/notes/{name}" && cat "{world.vault}/notes/{name}"').returncode
+        assert (folder / name).read_text() == "hf_owner\n"
+    assert world.sh(f'cat "{folder}/hub/version.txt"').returncode == 0  # the rest of the Hub's cache is a run's
+
+
 def _tree(folder: Path) -> dict[str, bytes | str]:
     out: dict[str, bytes | str] = {}
     for top, dirs, files in os.walk(folder, followlinks=False):

@@ -244,6 +244,8 @@ def experiment_file_rules(
     for source in (os.environ, env if env is not None else os.environ):
         for d in secrets_dirs(source):
             reads.append(Rule("deny", "file-read-data", "subpath", _real(d)))
+        # The owner's Hugging Face login (review of #831), wherever HF_HOME puts it: a script never reads it.
+        reads += [Rule("deny", "file-read-data", "literal", _real(t)) for t in hook_paths.hf_token_files(source)]
         for home in hook_paths.homes(source):
             reads.append(Rule("deny", "file-read-data", "subpath", _real(home / ".ssh")))
             reads += [Rule("deny", "file-read-data", "subpath", _real(home / d)) for d in CREDENTIAL_DIRS]

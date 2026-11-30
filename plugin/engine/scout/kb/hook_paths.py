@@ -36,9 +36,10 @@ Protected (each with the form name a deny and the audit row use):
 - ``startup files``: the shell's login and rc files and ``~/Library/LaunchAgents``;
 - ``ssh config``: ``~/.ssh`` (its config and keys decide what ``git push`` over ssh runs after a run; the OS
   sandbox lets ssh itself add to ``known_hosts``);
-- ``Scout's secrets``: ``~/.scout-secrets`` and ``$SCOUT_SECRETS_DIR`` (also read-gated in runs: Read, Grep, Glob,
-  and a Bash command that spells a secret's path, except :data:`TELEGRAM_SECRETS` when the run has no send-only
-  broker);
+- ``Scout's secrets``: ``~/.scout-secrets``, ``$SCOUT_SECRETS_DIR`` and the owner's Hugging Face login files
+  (:func:`hf_token_files`; the Lab's weights fetch reads them outside every run). Also read-gated in runs: Read, Grep,
+  Glob, and a Bash command that spells a secret's path, except :data:`TELEGRAM_SECRETS` when the run has no send-only
+  broker;
 - ``the Lab's weights cache``: ``~/Library/Caches/Scout/lab-weights`` (:data:`LAB_WEIGHTS_REL`, under each of
   :func:`homes`), all of it, and the ``Scout`` folder holding it (that one name only, not what else is in it). The
   supervisor fetches model weights into it outside every sandbox, as the owner (:mod:`scout.lab.weights`): a run that
@@ -378,7 +379,7 @@ HOOK_ROOTS_BUDGET_S = 4.0
 
 _ENV_KEYS = (
     "HOME", "GIT_CONFIG_GLOBAL", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_PLUGIN_ROOT", "SCOUT_SECRETS_DIR",
-    "GIT_CONFIG_SYSTEM", "PATH", "SCOUT_CLAUDE_BIN",
+    "GIT_CONFIG_SYSTEM", "PATH", "SCOUT_CLAUDE_BIN", "XDG_CACHE_HOME", "HF_HOME", "HF_TOKEN_PATH",
 )  # fmt: skip
 _ROOTS_CACHE: dict[tuple[str, ...], list[Root]] = {}
 
@@ -417,6 +418,27 @@ def secrets_dirs(env: Mapping[str, str]) -> list[Path]:
     if env.get("SCOUT_SECRETS_DIR"):
         dirs.append(Path(env["SCOUT_SECRETS_DIR"]))
     return dirs
+
+
+# The owner's Hugging Face login, which the Lab's weights fetch reads outside every run (scout.lab.weights.read_token)
+# and the owner's own `hf` CLI uses: `token` and `stored_tokens` (every saved login) in its home folder.
+HF_TOKEN_NAMES = ("token", "stored_tokens")
+
+
+def hf_token_files(env: Mapping[str, str]) -> list[Path]:
+    """The owner's Hugging Face login files: ``token`` and ``stored_tokens`` in ``~/.cache/huggingface`` under each
+    of :func:`homes`, in ``$XDG_CACHE_HOME/huggingface`` and ``$HF_HOME`` when set (huggingface_hub's own lookup;
+    :func:`scout.lab.weights.read_token` reads ``$HF_HOME/token`` or ``~/.cache/huggingface/token``), and
+    ``$HF_TOKEN_PATH`` when set. Scout's secrets to a run: never read, never written."""
+    folders = [home / ".cache" / "huggingface" for home in homes(env)]
+    if env.get("XDG_CACHE_HOME"):
+        folders.append(Path(env["XDG_CACHE_HOME"]) / "huggingface")
+    if env.get("HF_HOME"):
+        folders.append(Path(env["HF_HOME"]))
+    out = [folder / name for folder in folders for name in HF_TOKEN_NAMES]
+    if env.get("HF_TOKEN_PATH"):
+        out.append(Path(env["HF_TOKEN_PATH"]))
+    return [p for i, p in enumerate(out) if p not in out[:i]]
 
 
 def lab_weights_dirs(env: Mapping[str, str]) -> list[Path]:
@@ -499,6 +521,8 @@ def protected_specs(
         add(home / "Library" / "LaunchAgents", STARTUP, tree=True)
     for secrets in secrets_dirs(env):
         add(secrets, SECRETS, tree=True)
+    for token in hf_token_files(env):
+        add(token, SECRETS, tree=False)
     for cache in lab_weights_dirs(env):
         # The cache, all of it; and its parent's own name, so a run can't make a missing ~/Library/Caches/Scout a link
         # the supervisor's mkdir would follow (the parent's other entries stay a run's to write).
@@ -727,7 +751,8 @@ BROKER_ENV = "SCOUT_RUN_BROKER"
 
 
 def _secret_roots(env: Mapping[str, str]) -> set[str]:
-    return {key for d in secrets_dirs(env) for key in (canon(d, env), spelled(d, env))}
+    """Scout's secrets folders and the owner's Hugging Face login files (:func:`hf_token_files`), both spellings."""
+    return {key for d in [*secrets_dirs(env), *hf_token_files(env)] for key in (canon(d, env), spelled(d, env))}
 
 
 def secret_read(target: str | Path, env: Mapping[str, str] | None = None) -> str | None:

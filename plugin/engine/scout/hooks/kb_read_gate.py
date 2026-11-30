@@ -334,7 +334,8 @@ def _deny_inline_write(form: str) -> str:
 
 def _deny_secrets(form: str) -> str:
     return (
-        f"{MARK} A scheduled run doesn't read or change {form} (~/.scout-secrets): API keys and tokens. The "
+        f"{MARK} A scheduled run doesn't read or change {form} (~/.scout-secrets, the owner's Hugging Face login): "
+        "API keys and tokens. The "
         "scoutctl commands that need a key read it themselves; Telegram's token and chat id are the exception."
     )
 

@@ -145,6 +145,21 @@ def test_no_script_writes_the_weights_cache_named_or_not(tmp_path: Path, monkeyp
     assert profile.decide(rules, real(tmp_path / "elsewhere" / "exp" / "out.txt"), "write") == "deny"  # deny "/"
 
 
+def test_no_script_reads_the_owners_hugging_face_login(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review of #831: wherever HF_HOME puts it, and even inside a folder the script is allowed to read."""
+    from scout.kb import hook_paths
+
+    monkeypatch.setattr(hook_paths, "account_home", lambda: tmp_path / "account")
+    env = {"HOME": str(tmp_path / "home"), "HF_HOME": str(tmp_path / "vault" / "hf")}
+    exp = tmp_path / "exp"
+    (exp / ".tmp").mkdir(parents=True)
+    rules = sandbox.experiment_file_rules(exp, exp / ".tmp", [], env=env, allow_reads=[tmp_path / "vault"])
+    real = os.path.realpath
+    for path in (tmp_path / "vault" / "hf" / "token", tmp_path / "home" / ".cache" / "huggingface" / "stored_tokens"):
+        assert profile.decide(rules, real(path), "read") == "deny", path
+    assert profile.decide(rules, real(tmp_path / "vault" / "hf" / "hub" / "x"), "read") == "allow"
+
+
 def test_profile_allows_the_named_revision_only(tmp_path: Path) -> None:
     """The weights cache (spec §6.4) sits under the owner's home, which is denied by default (R32): the named revision
     of a model comes back to read, nothing else under the cache does, and none of it may be written."""
@@ -208,6 +223,8 @@ def _fixed_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **kw: object
     (tmp_path / "probe").write_text("")
     monkeypatch.setattr(hook_paths, "account_home", lambda: tmp_path / "account")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    for var in ("SCOUT_SECRETS_DIR", "XDG_CACHE_HOME", "HF_HOME", "HF_TOKEN_PATH"):
+        monkeypatch.delenv(var, raising=False)  # this machine's would land in the profile
     exp = tmp_path / "exp"
     text = sandbox.experiment_profile(
         exp, exp / ".tmp", tmp_path / "sock" / "m.sock", [tmp_path / "kb" / "p.md", tmp_path / "kb" / "private"], [],
