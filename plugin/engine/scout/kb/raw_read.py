@@ -2264,63 +2264,60 @@ _HEREDOC_DATA = frozenset({
     "column", "fold", "fmt", "nl", "rev", "paste", "read", "mapfile", "readarray", "grep", "egrep", "fgrep",
     "ugrep", "rg", "diff", "cmp", "comm", "md5", "md5sum", "shasum", "sha256sum", "pbcopy", "true", ":",
 })  # fmt: skip
-# The programs that run no program or file of their own: while every statement of a command is one of these, a
-# body it wrote to a file (`cat > x <<EOF`, `tee x <<EOF`) can't be run by it. A closed list, spelled literally:
-# anything else (a shell, an interpreter, awk, a `./x` or `$PWD/x`, `"sh"`, `$s`, a function or a `path` change)
-# may run what was written, so every body counts as run.
-_RUNS_NOTHING = frozenset({
-    "cat", "tee", "echo", "printf", "true", "false", ":", "wc", "head", "tail", "tr", "cut", "base64", "xxd", "od",
-    "jq", "column", "fold", "fmt", "nl", "rev", "paste", "uniq", "cmp", "comm",
-    "md5", "md5sum", "shasum", "sha256sum", "pbcopy", "mkdir", "chmod", "touch", "rm", "mv", "cp", "ls", "pwd",
-    "test", "[", "sleep", "date", "grep", "egrep", "fgrep", "cd", "wait",
-})  # fmt: skip
+# A command that surely runs nothing a here-document body could hold, so its data bodies stay data: a positive
+# grammar, everything else counts as running its bodies. Outside quotes, none of `$` (parameters, arithmetic,
+# substitutions), a backtick, a backslash, `=` (an assignment, `PATH=x cat`), `[` (a subscript is arithmetic:
+# `$PWD[PATH=5]`), `(`/`)` (subshells, `<(…)`, glob qualifiers, `$[…]`), `{`/`}`; quoted text without `$`, a
+# backslash or a backtick. Every statement starts with an external program from :data:`_QUIET_PROGRAMS` (no
+# builtin: `:`, `true`, `echo`, `printf`, `read` expand a body or their arguments in the shell itself, and
+# `printf %d PATH=5` assigns), no keyword (`for PATH in x`, `if`, `while`, `function`). An external program
+# expands an unquoted body in its own process, after the fork, so the shell's names don't move.
+_QUIET_PROGRAMS = frozenset({"cat", "tee", "wc", "head", "tail", "sort", "uniq", "tr", "cut", "mkdir"})
+_QUIET_UNQUOTED_STOP = frozenset("$`\\=[](){}")
 # git and gh read a body as a message (`git commit -F - <<EOF`, `gh pr create --body-file -`) and run nothing of it,
-# but they do run hooks, aliases and extensions: they count as running nothing only when every body goes to one of
-# them (none is written to a file) and only for these subcommands.
+# but they do run hooks, aliases and extensions: they count as quiet only when every body goes to one of them
+# (none is written to a file) and only for these subcommands, named straight after the program.
 _MESSAGE_TAKERS = {
     "git": frozenset({"commit", "add", "tag", "notes", "status", "log", "diff", "show", "push", "fetch", "pull"}),
     "gh": frozenset({"pr", "issue", "api", "release", "gist"}),
 }
-_LOOP_HEADS = frozenset({"for", "select"})  # `for f in a b`: its words are not a command
-# What sets a variable, and so may repoint a run-nothing name at a program (`PATH=scripts:$PATH cat`,
-# `: ${commands[cat]::=/bin/sh}`, `: ${functions[cat]::=sh}`): an assignment, prefix or bare (`x+=`, `a[1]=`), a
-# `${…=…}` expansion in any word, an arithmetic one, or `printf -v`. (`read`, `mapfile` aren't run-nothing.)
-_SETS_A_VARIABLE = re.compile(r"^[A-Za-z_]\w*(?:\[[^]]*\])?\+?=")
-_EXPANSION_SETS = re.compile(r"\$\{[^}]*=|\(\([^)]*=")
 _DELIMITER_END = " \t\n;&|)<>"
 
 
-def _runs_nothing(command: str, message_takers: bool, depth: int = 0) -> bool:
-    """Every command ``command`` runs, substitutions included, is one of :data:`_RUNS_NOTHING` spelled literally
-    (no quote, `$`, backslash, backtick or `/`), or with ``message_takers`` git or gh with a subcommand of
-    :data:`_MESSAGE_TAKERS`, and nothing sets a variable (:data:`_SETS_A_VARIABLE`, :data:`_EXPANSION_SETS`,
-    `printf -v`). Shell keywords before a command are skipped; a prefix program (`env`, `xargs`, `sh`) is not one
-    of them."""
-    if depth > 8 or _EXPANSION_SETS.search(command):
+def _quiet_text(command: str) -> bool:
+    """``command``'s text is in the quiet grammar: none of :data:`_QUIET_UNQUOTED_STOP` outside quotes, no `$`,
+    backtick or backslash inside them, every quote closed."""
+    quote = ""
+    for c in command:
+        if quote:
+            if c == quote:
+                quote = ""
+            elif c in "$`\\":
+                return False
+        elif c in "'\"":
+            quote = c
+        elif c in _QUIET_UNQUOTED_STOP:
+            return False
+    return not quote
+
+
+def _runs_nothing(command: str, message_takers: bool) -> bool:
+    """``command`` is in the quiet grammar (:data:`_QUIET_PROGRAMS`): its text barred nothing, and every statement
+    is an external program of that set (`sort` without an option, which may name a file to write or a program to
+    run), or with ``message_takers`` git or gh with a subcommand of :data:`_MESSAGE_TAKERS`."""
+    if not _quiet_text(command):
         return False
-    statements, substitutions = _shell_split(command)
-    if not all(_runs_nothing(s, message_takers, depth + 1) for s in substitutions):
-        return False
+    statements, _substitutions = _shell_split(command)
     for pieces in statements:
         for piece in pieces:
             words = _shell_words(piece)
-            while words and words[0] in _KEYWORDS:
-                words = words[1:]
-            if words and _SETS_A_VARIABLE.match(words[0]):
-                return False
-            if words[:1] == ["printf"] and any(w.startswith("-v") for w in words[1:]):
-                return False
-            if not words or words[0] in _BLOCK_CLOSE or words[0] in (_SUBSHELL_OPEN, _SUBSHELL_CLOSE):
+            if not words:
                 continue
-            first = words[0]
-            if _SUBST in first or any(c in first for c in "'\"$\\`/"):
-                return False
-            if first in _LOOP_HEADS and len(words) > 2 and words[2] == "in":
-                continue
+            first, rest = words[0], words[1:]
             takes = _MESSAGE_TAKERS.get(first) if message_takers else None
-            if takes is not None and len(words) > 1 and words[1] in takes:
+            if takes is not None and rest and rest[0] in takes:
                 continue
-            if first not in _RUNS_NOTHING:
+            if first not in _QUIET_PROGRAMS or (first == "sort" and any(w.startswith("-") for w in rest)):
                 return False
     return True
 

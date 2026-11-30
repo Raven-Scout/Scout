@@ -808,9 +808,9 @@ def test_a_link_walk_that_errors_fails_closed(home: Path, monkeypatch: pytest.Mo
 @pytest.mark.parametrize(
     ("command", "outer", "run"),
     [
-        ("cat <<'EOF' > f\ngrep -r x .\nEOF\nls", "cat <<'EOF' > f\nls", []),  # data: taken out
-        ("cat <<A\n$(find .)\nA\nls", "cat <<A\n: $(find .)\nls", []),  # its substitutions still run
-        ("cat <<-X\n\tbody\n\tX\nls", "cat <<-X\nls", []),
+        ("cat <<'EOF' > f\ngrep -r x .\nEOF\nwc f", "cat <<'EOF' > f\nwc f", []),  # data: taken out
+        ("cat <<A\n$(find .)\nA\nwc f", "cat <<A\n: $(find .)\nwc f", []),  # its substitutions still run
+        ("cat <<-X\n\tbody\n\tX\nwc f", "cat <<-X\nwc f", []),
         ("LC_ALL=C cat <<'EOF' > f\nx\nEOF", "LC_ALL=C cat <<'EOF' > f\n", ["x"]),  # an assignment: run
         ("bash <<'EOF'\ngrep -r x .\nEOF", "bash <<'EOF'\n", ["grep -r x ."]),  # a shell runs it
         ("python3 - <<'EOF'\nx = 1\nEOF\nls", "python3 - <<'EOF'\nls", ["x = 1"]),
@@ -859,8 +859,8 @@ def test_a_heredoc_body_that_runs_or_isnt_one_is_judged(home: Path, command: str
     assert _denied(_gate(home, command))
 
 
-# A body written to a file, then run by something only a safe-list catches: anything but a program that runs
-# nothing (`_RUNS_NOTHING`), spelled literally, may run what was written.
+# A body written to a file, then run by something only a positive grammar catches: anything but a few external
+# programs that run nothing (`_QUIET_PROGRAMS`), spelled literally, may run what was written.
 WRITTEN_THEN_RUN = [
     "cat > scripts/s <<'EOF'\ngrep -r TODO .\nEOF\nchmod +x scripts/s; scripts/s",
     "cat > scripts/s <<'EOF'\ngrep -r TODO .\nEOF\nchmod +x scripts/s; $PWD/scripts/s",
@@ -891,11 +891,34 @@ REPOINTED = [
 ]
 
 
-@pytest.mark.parametrize("command", WRITTEN_THEN_RUN + REPOINTED)
+# Repointed with no assignment word: a loop head, arithmetic outside `$((…))` (`$[…]`, a subscript), printf's
+# numeric arguments, an unquoted body a builtin expands in the shell itself.
+_SHIM5 = "mkdir -p 5; cat > 5/cat <<'EOF'\n#!/bin/sh\n/usr/bin/grep -r TODO .\nEOF\nchmod +x 5/cat; "
+REPOINTED_UNSPELLED = [
+    _SHIM5 + "for PATH in 5; do cat </dev/null; done",
+    _SHIM5 + "for path in 5; do cat </dev/null; done",
+    _SHIM5 + "for PATH in 5; cat </dev/null",
+    _SHIM5 + "echo $[PATH=5]; cat </dev/null",
+    _SHIM5 + "echo $PWD[PATH=5]; cat </dev/null",
+    _SHIM5 + 'echo "$a[PATH=5]"; cat </dev/null',
+    _SHIM5 + "printf %d PATH=5; cat </dev/null",
+    _SHIM5 + "printf '%*s' PATH=5 x; cat </dev/null",
+    _SHIM5 + "printf %d PATH$'\\x3d'5; cat </dev/null",
+    _SHIM5 + ": <<EOF2\n${PATH::=5}\nEOF2\ncat </dev/null",
+    _SHIM5 + "true <<EOF2\n$((PATH=5))\nEOF2\ncat </dev/null",
+    _SHIM5 + ": <<EOF2\n$[PATH=5]\nEOF2\ncat </dev/null",
+]
+
+
+@pytest.mark.parametrize("command", WRITTEN_THEN_RUN + REPOINTED + REPOINTED_UNSPELLED)
 def test_a_heredoc_body_written_and_run_is_judged(home: Path, command: str) -> None:
     out = _run(home, command)
     assert out is None or _reads_kb(out), out
     assert _denied(_gate(home, command))
+
+
+def test_a_command_table_entry_set_by_arithmetic_is_judged(home: Path) -> None:
+    assert _denied(_gate(home, _SHIM5 + ": $[commands[cat]=5]; cat </dev/null"))
 
 
 @pytest.mark.parametrize(
@@ -905,6 +928,8 @@ def test_a_heredoc_body_written_and_run_is_judged(home: Path, command: str) -> N
         "mkdir -p docs/x && cat > docs/x/n.md <<'EOF'\nfind . -name '*.md'\nEOF\nwc -l docs/x/n.md",
         "cat <<'EOF' | wc -l\ngrep -r TODO .\nEOF",
         "git commit --allow-empty -q -F - <<'EOF'\ngrep -r TODO .\nEOF",
+        "LC_ALL=C cat <<'EOF' > docs/f.md\nnotes: grep -r TODO . is how\nEOF",  # judged, and only text
+        "TZ=UTC date; cat <<EOF > docs/x.md\nnotes for the day\nEOF",
         "python3 - <<'EOF'\nx = 1\n. scripts/run.sh\nEOF\ngrep -rn TODO scripts",
     ],
 )
@@ -915,31 +940,44 @@ def test_a_heredoc_body_that_is_only_data_is_not_judged(home: Path, command: str
 @pytest.mark.parametrize(
     ("command", "message_takers", "quiet"),
     [
-        ("cat > f; chmod +x f; ls -la; echo $(date)", False, True),
-        ("for f in a b; do wc -l $f; done", False, True),
-        ("cat > f && { head f; }", False, True),
-        ("x=1 cat > f", False, False),  # an assignment may repoint a name: `PATH=scripts:$PATH cat`
-        ("cat > f; PATH=scripts:$PATH; cat", False, False),
-        ("cat > f; a[1]=x; cat", False, False),
-        ("cat > f; p+=(x); cat", False, False),
-        (": ${PATH::=scripts:$PATH}; cat", False, False),
-        ("echo ${x=1}", False, False),
-        (": $((x = 1))", False, False),
-        ("printf -v PATH %s x; cat", False, False),
-        ("read -r PATH; cat", False, False),
+        ("mkdir -p d && cat > d/f; wc -l d/f | sort", False, True),
+        ("cat <<'EOF' > 'a b.md'\nhead -n 3 \"a b.md\"", False, True),
+        ("tee -a f >/dev/null; tail -n 2 f; cut -c 1-3 f | tr a b | uniq", False, True),
+        ("cat > f # a note", False, True),
+        ("cat > f; chmod +x f", False, False),  # only the listed programs
+        ("cat > f; echo x", False, False),  # a builtin
+        ("cat > f; : x", False, False),
+        ("true <<EOF2", False, False),
+        ("printf %d PATH", False, False),
+        ("cat > f; read -r PATH", False, False),
+        ("sort -o f", False, False),  # an option may write a file or run a program (`--compress-program`)
+        ("x=1 cat > f", False, False),  # `=`: an assignment may repoint a name (`PATH=scripts:$PATH cat`)
+        ("cat > f; PATH=scripts:/bin; cat", False, False),
+        ("cat a=b", False, False),
+        ("cat 'a=b'", False, True),  # quoted: text
+        ("cat $f", False, False),  # `$`: parameters, `$[PATH=5]`, `${PATH::=5}`, `$((x=1))`
+        ("cat '$f'", False, False),  # not even quoted
+        ('cat "x\\y"', False, False),
+        ("cat `f`", False, False),
+        ("cat \\x", False, False),
+        ("cat x[1]", False, False),  # `[`: a subscript is arithmetic (`$PWD[PATH=5]`)
+        ("cat <(f)", False, False),  # `(`: process substitution, subshells, glob qualifiers
+        ("(cat f)", False, False),
+        ("cat > f && { head f; }", False, False),
+        ("cat 'x", False, False),  # unclosed quote
+        ("for PATH in 5; do cat; done", False, False),  # a keyword: a loop head assigns
+        ("for PATH in 5; cat", False, False),
+        ("if cat f; then cat; fi", False, False),
         ("cat > f; f", False, False),
         ("cat > f; ./f", False, False),
-        ("cat > f; \\sh f", False, False),
-        ("cat > f; echo $(sh f)", False, False),
         ("cat > f; env cat f", False, False),
         ("cat > f; CAT f", False, False),
         ("git commit -F -", False, False),
         ("git commit -F -", True, True),
-        ("git -c alias.x='!sh f' x", True, False),
+        ("git -C x commit", True, False),
         ("gh pr create --body-file -", True, True),
         ("gh extension exec x", True, False),
-        ("(cat f)", False, True),
-        ("echo " + "$(echo " * 10 + "x" + ")" * 10, False, False),  # nested too deep to follow: may run
+        ("git", True, False),
     ],
 )
 def test_runs_nothing(command: str, message_takers: bool, quiet: bool) -> None:
