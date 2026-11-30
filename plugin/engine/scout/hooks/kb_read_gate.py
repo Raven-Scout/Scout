@@ -674,6 +674,7 @@ def _decide_bash(
             git_read=git_read,
             embedded=embedded,
             home=env.get("HOME"),
+            session_cwd=str(cwd),
             command_word=command_word,
             run_path=env.get("PATH"),
         )

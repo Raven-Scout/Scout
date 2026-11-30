@@ -189,6 +189,50 @@ def test_ordinary_links_pass(vault: Path, code: Path, scratch: Path, form: str) 
     assert _bash(vault, command) is None, command
 
 
+@pytest.fixture
+def alias(tmp_path: Path, scratch: Path) -> Path:
+    """Another spelling of the scratch folder: a symlink to it, made before the command (as /tmp is /private/tmp)."""
+    a = tmp_path / "alias"
+    a.symlink_to(scratch)
+    return a
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        # The link spelled from the session's folder, the write spelled absolute, and the other way round.
+        "ln -s {C}/repo notes/s && tar -xf /tmp/a.tar -C {V}/notes/s",
+        "ln -s {C}/repo {V}/notes/s && tar -xf /tmp/a.tar -C notes/s",
+        "ln -s {C}/repo/.git/hooks notes/h && cp /tmp/x {V}/notes/h/pre-commit",
+        "cd notes && ln -s {C}/repo s && unzip /tmp/a.zip -d {V}/notes/s",
+        "ln -s {C}/repo {V}/notes/s && cd notes && tar -xf /tmp/a.tar -C ./s",
+        # A folder already on disk under another spelling (a symlink to it) is the same folder.
+        "ln -s {C}/repo {A}/s && tar -xf /tmp/a.tar -C {S}/s",
+        "ln -s {C}/repo {S}/s && tar -xf /tmp/a.tar -C {A}/s",
+        "ln -s {C}/repo/.git {A}/g && cp /tmp/x {S}/g/hooks/pre-commit",
+    ],
+)
+def test_a_link_is_matched_however_its_folder_is_spelled(
+    vault: Path, code: Path, scratch: Path, alias: Path, form: str
+) -> None:
+    command = form.format(V=vault, C=code, S=scratch, A=alias)
+    assert ".git" in _denied(_bash(vault, command)), command
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "ln -s {C}/plain notes/p && tar -xf /tmp/a.tar -C {V}/notes/p",
+        "ln -s {C}/repo {A}/s && tar -xf /tmp/a.tar -C {S}/t",
+    ],
+)
+def test_an_ordinary_link_spelled_two_ways_passes(
+    vault: Path, code: Path, scratch: Path, alias: Path, form: str
+) -> None:
+    command = form.format(V=vault, C=code, S=scratch, A=alias)
+    assert _bash(vault, command) is None, command
+
+
 def test_without_a_gate_a_write_through_a_link_into_a_git_folder_is_still_named() -> None:
     assert run_escape("ln -s r/.git/hooks h && cp /tmp/x h/pre-commit") == ".git/hooks"
     assert run_escape("ln -s r/.git g && tar -xf /tmp/a.tar -C g/hooks") == ".git/hooks"

@@ -1461,6 +1461,7 @@ _STATE: dict[str, Any] = {
     "checked": 0, "secrets": 0, "reads": 0, "literal": 0, "vars": {}, "bodies": [], "unparsed": False, "capped": False,
     "parsing": False, "fs_changed": "", "links": [], "expanded": set(), "lists": [], "git_env": False,
     "command": "", "home": None, "engine_clones": [], "texts": [], "run_path": "", "made_links": [],
+    "session_cwd": None,
     "words": {}, "functions": {}, "calls": 0, "literals": 0,
     "defining": False, "aliased": set(), "sourced": False, "locals": [], "escaped": [], "body_depths": [],
 }  # fmt: skip
@@ -3096,7 +3097,25 @@ def _link_key(path: str, cwd: str) -> str:
             whole = home + whole[len(start) :]
             break
     parts = [p for p in whole.split("/") if p not in ("", ".")]
-    return ("/" if whole.startswith("/") else "") + "/".join(parts)
+    key = ("/" if whole.startswith("/") else "") + "/".join(parts)
+    # The session's folder, so `ln -s r s` and a later `tar -C /abs/session/s` name the same link.
+    base = (_STATE["session_cwd"] or "").rstrip("/")
+    if base.startswith("/") and not key.startswith(("/", "~", "$")):
+        key = base + ("/" + key if key else "")
+    return _real_prefix(key) if key.startswith("/") else key
+
+
+def _real_prefix(path: str) -> str:
+    """``path`` with its longest part already on disk resolved (``/tmp`` is ``/private/tmp``; a symlinked folder is
+    its target), the rest as spelled: a link the command makes isn't on disk yet, and ``..`` past it climbs from
+    its target, which only the link's record knows."""
+    parts = path.split("/")[1:]
+    for n in range(len(parts), 0, -1):
+        head = "/" + "/".join(parts[:n])
+        if os.path.lexists(head):
+            real = os.path.realpath(head)
+            return "/".join([real.rstrip("/") or "", *parts[n:]]) if parts[n:] else real
+    return path
 
 
 def _record_made_links(words: list[str], cwd: str) -> None:
@@ -4199,6 +4218,7 @@ def run_escape(
     home: str | None = None,
     command_word: Callable[[str], str | None] | None = None,
     run_path: str | None = None,
+    session_cwd: str | None = None,
 ) -> str | None:
     """Whether a run's shell command gets around the commit hook's checks: "env" (changes SCOUT_MODE/SCOUT_READER
     or clears the environment), "detach" (backgrounds or hands work to another process), else the name of the form
@@ -4220,7 +4240,9 @@ def run_escape(
     judges what each git call reads, given as a :class:`scout.kb.git_read.GitRead` and the folder it runs in
     (see :func:`_git_read`), returning the same. The commands git runs for the call (:func:`_git_programs`) are
     added to ``embedded``, each with a ``cd`` to git's folder, for the caller to judge as commands of their own.
-    ``home`` (the run's HOME) places the engine-change flow's folders (:func:`_engine_kind`). ``command_word``
+    ``home`` (the run's HOME) places the engine-change flow's folders (:func:`_engine_kind`). ``session_cwd`` (the
+    folder the command runs in) places the links it makes, so a later write spelled absolute or relative matches
+    them alike (:func:`_link_key`). ``command_word``
     decides a command word of one of COMMAND_WORD_KINDS (a form to deny it, or None); every command word the gate
     can't work out otherwise is denied as :func:`denied_word` says.
     """
@@ -4249,6 +4271,7 @@ def run_escape(
             texts=[],
             command=command,
             home=home,
+            session_cwd=session_cwd,
             run_path=run_path or "",
             engine_clones=[],
         )
