@@ -622,7 +622,9 @@ because the gate needs a Claude login that neither the script nor CI has.
   - `front_page_no_narration`: no `kb_structure.narration_markers` hit; no new entry outside "What's
     next" and "Key decisions" matching the scenario's `front_page_narration` markers (a dated or
     "update" bullet, "this run", "checked gh"); no section gaining a prose paragraph or a heading.
-    The standard's "None right now." isn't a paragraph, and a lazily wrapped bullet is one entry.
+    A section the run emptied holds the standard's one bullet, `- None right now.`; dropping it,
+    leaving the heading bare, or a sentence or other placeholder in its place fails, with a detail
+    naming that bullet. A lazily wrapped bullet is one entry.
   - `front_page_bullets`: no new entry in `kb_structure.bullet_sections` over `max_bullet_chars`
     (#597's `page-bullet`), and at most 6 "Where it stands" bullets unless the fixture had more.
 - **"Before" is the fixture commit, "after" the working tree**, so uncommitted edits count.
