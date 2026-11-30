@@ -45,6 +45,7 @@ from scout import __version__, safe_write
 from scout.errors import ConfigError
 from scout.kb.backend import Capabilities, _matches_scope, check_snapshot_sha
 from scout.kb.export_jsonl import PropertyGraph, build_property_graph
+from scout.kb.file_walk import Scope, walk
 from scout.kb.ontology import KnowledgeGraph
 from scout.kb.privacy import (
     CLASSIFIER_VERSION,
@@ -54,7 +55,7 @@ from scout.kb.privacy import (
     normalize_rel,
     reads_any,
 )
-from scout.kb.read import Match, _dec, _enc, _NotJSON, _Scope, _walk, load_graph, policy_hash, resolve, search
+from scout.kb.read import Match, _dec, _enc, _NotJSON, load_graph, policy_hash, resolve, search
 from scout.kb.reader import ELSEWHERE_READER, delegate_id
 
 RELATE_CACHE_DIR = ".scout-cache/relate"
@@ -150,7 +151,7 @@ def vault_fingerprint(
     ).encode("utf-8")
     h.update(header)
 
-    entries = sorted(_walk(vault, _Scope(policy, ())), key=lambda item: item[0])
+    entries = sorted(walk(vault, Scope(policy, ())), key=lambda item: item[0])
     for rel, st in entries:
         h.update(f"\n{rel}:{st.st_mtime_ns}:{st.st_ctime_ns}:{st.st_size}:{st.st_ino}".encode())
 
