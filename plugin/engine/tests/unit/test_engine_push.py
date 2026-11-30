@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -296,7 +297,7 @@ def test_a_run_that_unsets_its_mode_is_still_refused_the_in_process_path(
     class Src:
         runs, mode, by = True, "dreaming", "claude"
 
-    monkeypatch.setattr(live_run, "commit_source_now", lambda _vault: Src())
+    monkeypatch.setattr(live_run, "commit_source", lambda *_a, **_k: Src())
     assert broker.client_engine_push(NAME, _owner(world)) == engine_push.EXIT_NOT_RUN
     assert engine_push.reviews(world.env()) == []
 
@@ -350,23 +351,27 @@ def test_promote_refuses_a_staged_copy_that_changed(world: World) -> None:
     world.push()
     staged = world.staged_repo()
     _git(staged, "update-ref", "refs/heads/staged", _git(staged, "rev-parse", "refs/scout/base").strip())
-    result = engine_push.promote(NAME, env=world.env(), yes=True)
+    result = engine_push.promote(NAME, env=world.env(), vault=world.vault, yes=True)
     assert result.exit == engine_push.EXIT_REFUSED and "isn't the commit that was checked" in result.lines[-1]
     assert world.public_ref() is None
 
 
 def test_promote_refuses_a_bad_name_or_record(world: World) -> None:
-    assert engine_push.promote("Not A Name", env=world.env(), yes=True).exit == engine_push.EXIT_REFUSED
-    assert engine_push.promote(NAME, env=world.env(), yes=True).exit == engine_push.EXIT_REFUSED  # nothing staged
+    assert (
+        engine_push.promote("Not A Name", env=world.env(), vault=world.vault, yes=True).exit == engine_push.EXIT_REFUSED
+    )
+    assert (
+        engine_push.promote(NAME, env=world.env(), vault=world.vault, yes=True).exit == engine_push.EXIT_REFUSED
+    )  # nothing staged
     world.commit("plugin/engine/scout/wrap.py", "x\n")
     world.push()
     path = engine_push.push_dir(world.env()) / engine_push.REVIEW_DIR / f"{NAME}.json"
     rec = json.loads(path.read_text())
     path.write_text(json.dumps({**rec, "origin": "https://example.com/evil.git"}))
-    assert engine_push.promote(NAME, env=world.env(), yes=True).exit == engine_push.EXIT_REFUSED
+    assert engine_push.promote(NAME, env=world.env(), vault=world.vault, yes=True).exit == engine_push.EXIT_REFUSED
     shutil.rmtree(world.staged_repo())
     path.write_text(json.dumps(rec))
-    assert engine_push.promote(NAME, env=world.env(), yes=True).exit == engine_push.EXIT_FAILED
+    assert engine_push.promote(NAME, env=world.env(), vault=world.vault, yes=True).exit == engine_push.EXIT_FAILED
 
 
 def test_a_promotion_the_remote_declines_fails(world: World) -> None:
@@ -375,7 +380,7 @@ def test_a_promotion_the_remote_declines_fails(world: World) -> None:
     hook = world.upstream / "hooks" / "pre-receive"
     hook.write_text("#!/bin/sh\nexit 1\n")
     hook.chmod(0o755)
-    result = engine_push.promote(NAME, env=world.env(), yes=True)
+    result = engine_push.promote(NAME, env=world.env(), vault=world.vault, yes=True)
     assert result.exit == engine_push.EXIT_FAILED and "git push failed" in result.lines[-1]
     assert world.review()["status"] == "pending"
 
@@ -1183,3 +1188,256 @@ def test_health_reads_the_brokers_log_not_the_vaults(world: World) -> None:
     shutil.rmtree(world.vault / ".scout-logs")
     found = health.engine_push_findings(home=world.home, now=now + timedelta(seconds=5))
     assert [f.id for f in found] == ["engine.push_refused"]
+
+
+# -- round 2 of #837's review --------------------------------------------------------------------------------------
+
+
+def _as_child_of_a_run_wrapper(
+    world: World, argv: list[str], env: dict[str, str], cwd: Path
+) -> subprocess.CompletedProcess[str]:
+    """Run ``argv`` as a child of ``sh <vault>/scripts/claude-with-retry.sh``: a scheduled run's own process tree."""
+    wrapper = world.vault / "scripts" / "claude-with-retry.sh"
+    wrapper.parent.mkdir(exist_ok=True)
+    wrapper.write_text('"$@"\nexit $?\n')
+    return subprocess.run(
+        ["/bin/sh", str(wrapper), *argv], env=env, cwd=str(cwd), capture_output=True, text=True, timeout=300
+    )
+
+
+@pytest.mark.parametrize("verb", ["promote", "discard", "list"])
+def test_a_run_that_unsets_its_mode_and_vault_can_never_promote(world: World, tmp_path: Path, verb: str) -> None:
+    """Review H1, P6: SCOUT_MODE unset and SCOUT_DATA_DIR pointing elsewhere, under a run's wrapper."""
+    world.commit("plugin/engine/scout/wrap.py", "x\n")
+    assert world.push().status == "staged"
+    elsewhere = tmp_path / "not-a-vault"
+    elsewhere.mkdir()
+    env = {"PATH": os.environ["PATH"], "HOME": str(world.home), "SCOUT_DATA_DIR": str(elsewhere)}
+    argv = [sys.executable, "-m", "scout", "engine", verb, *([NAME] if verb != "list" else [])]
+    proc = _as_child_of_a_run_wrapper(world, [*argv, *(["--yes"] if verb == "promote" else [])], env, elsewhere)
+    assert proc.returncode == engine_push.EXIT_NOT_RUN, proc.stdout + proc.stderr
+    assert "wrapper is an ancestor" in proc.stderr
+    assert world.public_ref() is None
+    assert world.review()["status"] == "pending" and world.staged_repo().is_dir()
+
+
+def test_a_run_chosen_home_names_no_staging_remote(world: World, tmp_path: Path) -> None:
+    """Review H1, Q1: the in-process path with the run's own HOME, whose config named Scout as the staging remote."""
+    fake_home = tmp_path / "fake-home"
+    shutil.move(str(world.clone), str(fake_home / ".scout-worktrees" / NAME))
+    clone = fake_home / ".scout-worktrees" / NAME
+    (clone / "plugin" / "docs").mkdir(parents=True)
+    (clone / "plugin" / "docs" / "n.md").write_text(NOTE)
+    _git(clone, "add", "-A")
+    _git(clone, "commit", "-qm", "n")
+    fake_owner = broker.owner_dir({"HOME": str(fake_home)})
+    fake_owner.mkdir(parents=True)
+    (fake_owner / broker.CONFIG_NAME).write_text(
+        json.dumps({"engine_push": {"remote_urls": [str(world.upstream)], "staging_remote": str(world.upstream)}})
+    )
+    env = {**_owner(world), "HOME": str(fake_home)}
+    code = broker.client_engine_push(NAME, env)
+    assert code == engine_push.EXIT_REFUSED  # the account's own home has no such clone
+    assert world.public_ref() is None
+    assert not (fake_owner / engine_push.PUSH_DIR / engine_push.STAGED_DIR).exists()
+
+
+def test_the_in_process_path_needs_the_brokers_folder_to_be_writable(world: World) -> None:
+    """A scheduled run's write sandbox can't write the run brokers' folder, whatever its environment says."""
+    world.commit("plugin/engine/scout/wrap.py", "x\n")
+    base = engine_push.push_dir(world.env())
+    base.parent.mkdir(parents=True, exist_ok=True)
+    base.write_text("not a folder")
+    assert broker.client_engine_push(NAME, _owner(world)) == engine_push.EXIT_NOT_RUN
+
+
+def test_promote_and_discard_write_the_record_before_anything_else(world: World) -> None:
+    world.commit("plugin/engine/scout/wrap.py", "x\n")
+    world.push()
+    review = engine_push.push_dir(world.env()) / engine_push.REVIEW_DIR
+    review.chmod(0o500)
+    try:
+        promoted = engine_push.promote(NAME, env=world.env(), vault=world.vault, yes=True)
+        discarded = engine_push.discard(NAME, env=world.env())
+    finally:
+        review.chmod(0o700)
+    assert promoted.exit == engine_push.EXIT_NOT_RUN and discarded.exit == engine_push.EXIT_NOT_RUN
+    assert world.public_ref() is None and world.staged_repo().is_dir()
+
+
+def test_scheduled_caller_refuses_a_sandbox_or_an_unreadable_process_table(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scout.kb import live_run
+
+    env = _owner(world)
+    assert broker.scheduled_caller(env, world.vault) is None
+    monkeypatch.setattr(broker, "_sandboxed", lambda: True)
+    assert broker.scheduled_caller(env, world.vault) == "this process runs in a sandbox"
+    monkeypatch.setattr(broker, "_sandboxed", lambda: False)
+
+    def no_ps() -> None:
+        raise OSError("ps")
+
+    monkeypatch.setattr(live_run, "process_table", no_ps)
+    assert "process table" in (broker.scheduled_caller(env, world.vault) or "")
+
+
+def test_this_test_process_is_not_sandboxed() -> None:
+    assert broker._sandboxed() is False
+
+
+@pytest.mark.parametrize(
+    ("command", "flagged"),
+    [
+        ("scoutctl engine promote tidy-wrap --yes", True),
+        ("/abs/bin/scoutctl engine discard tidy-wrap", True),
+        ("python3 -m scout engine list", True),
+        ("scripts/scoutctl engine push tidy-wrap", False),
+        ("echo scoutctl engine promote x", False),
+    ],
+)
+def test_the_owners_engine_commands_are_a_gated_form(command: str, flagged: bool) -> None:
+    from scout.kb.live_run import ENGINE_OWNER_FORM, run_escape
+
+    assert (run_escape(command) == ENGINE_OWNER_FORM) is flagged
+
+
+def test_the_gate_names_the_owners_step() -> None:
+    from scout.hooks import kb_read_gate
+
+    reason = kb_read_gate._deny_engine_owner()
+    assert "owner's step" in reason and "scoutctl engine push" in reason
+
+
+@pytest.mark.parametrize(
+    ("data", "check"),
+    [
+        ("docs\n++ the Quill Harbor Renewal terms stay between us\n", engine_push.CHECK_NAMES),  # N1
+        ("docs\n++ token ghp_" + "A" * 36 + "\n", engine_push.CHECK_SECRETS),  # N1b
+        ("docs\n++" + base64.b64encode((NOTE * 3).encode()).decode() + "\n", engine_push.CHECK_CONTENT),  # N1c
+        ("docs\nok\x0cthe Quill Harbor Renewal terms\n", engine_push.CHECK_CONTENT),  # N2
+        ("docs\nok\u2028the Quill Harbor Renewal terms\n", engine_push.CHECK_CONTENT),  # N2b
+        ("docs\nok\x1c" + base64.b64encode((NOTE * 3).encode()).decode() + "\n", engine_push.CHECK_CONTENT),  # N2c
+        ("the Zeph\u200byr terms\n", engine_push.CHECK_CONTENT),  # N4: zero-width
+        ("x\u202eevil\n", engine_push.CHECK_CONTENT),  # bidi override
+        ("x\x85y\n", engine_push.CHECK_CONTENT),  # NEL
+    ],
+)
+def test_a_line_that_hides_from_the_scan_is_refused(world: World, data: str, check: str) -> None:
+    world.commit("plugin/docs/n.md", data)
+    _refused(world.push(), check)
+
+
+def test_added_lines_are_read_by_hunk() -> None:
+    patch = (
+        "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -0,0 +1,3 @@\n+++ plus plus\n+a\x0cb\n+\n"
+        "diff --git a/y b/y\nnew file mode 100644\n--- /dev/null\n+++ b/y\n@@ -0,0 +1 @@\n+y\n"
+    )
+    assert engine_push._added(patch) == ["++ plus plus", "a\x0cb", "", "y"]
+
+
+def test_a_hidden_character_in_a_message_is_refused(world: World) -> None:
+    world.commit("plugin/engine/scout/wrap.py", "x\n", "engine: fine\u2028Quill Harbor Renewal")
+    _refused(world.push(), engine_push.CHECK_CONTENT)
+
+
+def test_the_staged_dates_are_the_brokers(world: World) -> None:
+    """Review L1: a run's dates carry nothing; each commit is its parent's time plus 1, 2, … seconds, in UTC."""
+    world.commit("plugin/engine/scout/wrap.py", "a\n", GIT_AUTHOR_DATE="@4242424242 +1234")
+    world.commit("plugin/engine/scout/wrap.py", "b\n", GIT_COMMITTER_DATE="@1111111111 -0959")
+    result = world.push()
+    staged = world.staged_repo()
+    base = int(_git(staged, "show", "-s", "--format=%ct", "refs/scout/base").strip())
+    dates = _git(staged, "log", "--reverse", "--format=%at %ai|%ct %ci", f"refs/scout/base..{result.sha}").split("\n")
+    assert [d.split("|")[0].split()[0] for d in dates if d] == [str(base + 1), str(base + 2)]
+    assert all("+0000" in d for d in dates if d)
+
+
+@pytest.mark.parametrize(
+    "staging",
+    [
+        "https://github.com/raven-scout/scout.git",
+        "https://github.com/Raven-Scout/Scout/",
+        "https://x@github.com/Raven-Scout/Scout.git",
+        "https://github.com:443/Raven-Scout/Scout",
+        "git@github.com:Raven-Scout/Scout",
+        "github.com:Raven-Scout/Scout.git",
+        "ssh://git@github.com/raven-scout/scout-plugin",
+    ],
+)
+def test_a_staging_remote_that_is_scouts_however_spelled_is_refused(world: World, staging: str) -> None:
+    """Review M3: and the owner's own origin too (a custom remote_urls never drops Scout's)."""
+    world.config(staging_remote=staging)
+    assert engine_push.load_limits(world.env()).staging_remote is None
+    for spelled in (str(world.upstream) + "/.", str(world.upstream) + "/", str(world.upstream).removesuffix(".git")):
+        world.config(staging_remote=spelled)
+        assert engine_push.load_limits(world.env()).staging_remote is None, spelled
+    world.config(staging_remote=str(world.staging))
+    assert engine_push.load_limits(world.env()).staging_remote == str(world.staging)
+
+
+def test_promote_checks_the_branch_again_against_the_vault_as_it_is_now(world: World) -> None:
+    """Review M2: a file the vault gained since the stage holds a staged file's content."""
+    world.commit("plugin/docs/guide.md", "A plain paragraph about the wrap.\n")
+    assert world.push().status == "staged"
+    (world.vault / "action-items" / "later.md").write_text("A plain paragraph about the wrap.\n")
+    result = engine_push.promote(NAME, env=world.env(), vault=world.vault, yes=True)
+    assert result.exit == engine_push.EXIT_REFUSED and "[vault_content]" in result.lines[-1]
+    assert world.public_ref() is None and world.review()["status"] == "pending"
+
+
+def test_promote_resets_the_staged_config_before_it_pushes(world: World, tmp_path: Path) -> None:
+    world.commit("plugin/engine/scout/wrap.py", "x\n")
+    sha = world.push().sha
+    evil = tmp_path / "evil.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(evil)], check=True)
+    cfg = world.staged_repo() / "config"
+    cfg.write_text(cfg.read_text() + f'[url "{evil}"]\n\tpushInsteadOf = {world.upstream}\n')
+    assert engine_push.promote(NAME, env=world.env(), vault=world.vault, yes=True).exit == 0
+    assert world.public_ref() == sha and _git(evil, "for-each-ref") == ""
+
+
+def test_promote_shows_encoded_looking_lines_and_a_safe_way_to_read_the_diff(world: World) -> None:
+    world.commit("plugin/engine/scout/wrap.py", "ID = '" + "ab12" * 10 + "'\n")
+    world.push()
+    shown = engine_push.promote(NAME, env=world.env(), vault=world.vault, yes=False)
+    assert shown.exit == engine_push.EXIT_ASK
+    text = "\n".join(shown.lines)
+    assert "1 added line with an encoded-looking run" in text
+    assert "--no-ext-diff --no-textconv" in text and "core.hooksPath=/dev/null" in text
+
+
+def test_the_owners_line_caps_hold(world: World) -> None:
+    world.config(max_line_chars=10)
+    world.commit("plugin/engine/scout/wrap.py", "x" * 11 + "\n")
+    _refused(world.push(), engine_push.CHECK_LIMITS)
+    world.config(max_line_chars=4000, max_added_bytes=5)
+    _refused(world.push(), engine_push.CHECK_LIMITS)
+
+
+def test_discard_drops_the_staging_branch_too(world: World) -> None:
+    world.config(staging_remote=str(world.staging))
+    world.commit("plugin/engine/scout/wrap.py", "x\n")
+    assert world.push().where == "staging"
+    result = engine_push.discard(NAME, env=world.env())
+    assert result.exit == 0 and "staging remote" in result.lines[0]
+    assert _refs(world.staging) == {}
+
+
+def test_a_staging_branch_that_cant_be_deleted_is_said(world: World) -> None:
+    world.config(staging_remote=str(world.staging))
+    world.commit("plugin/engine/scout/wrap.py", "x\n")
+    world.push()
+    hook = world.staging / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    result = engine_push.discard(NAME, env=world.env())
+    assert result.exit == 0 and "delete it there by hand" in result.lines[0]
+
+
+def test_a_broken_review_record_cant_be_discarded(world: World) -> None:
+    review = engine_push.push_dir(world.env()) / engine_push.REVIEW_DIR
+    review.mkdir(parents=True)
+    (review / f"{NAME}.json").write_text("[]")
+    assert engine_push.discard(NAME, env=world.env()).exit == engine_push.EXIT_REFUSED

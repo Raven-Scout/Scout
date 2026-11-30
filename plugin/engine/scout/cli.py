@@ -557,27 +557,28 @@ def cli_engine_push(
     raise typer.Exit(broker.client_engine_push(name))
 
 
-def _engine_owner_only(what: str) -> None:
+def _engine_owner_only(what: str) -> dict[str, str]:
+    """The owner's environment (``HOME`` the account's own) once the caller is shown to be the owner; else exit 4."""
     import os
 
     from scout import paths as _paths
     from scout.sandbox import broker
 
-    why = broker.scheduled_caller(os.environ, _paths.data_dir())
+    env = broker.owner_env(os.environ)
+    why = broker.scheduled_caller(env, _paths.data_dir())
     if why:
-        typer.echo(f"refused: {why}. Only the owner may {what}; nothing was changed.", err=True)
+        typer.echo(f"refused: {why}. Only the owner may {what}, from a terminal; nothing was changed.", err=True)
         raise typer.Exit(4)
+    return env
 
 
 @engine_app.command("list")
 def cli_engine_list() -> None:
     """The engine branches runs staged for the owner's review, newest last (the owner's own command)."""
-    import os
-
     from scout.sandbox import engine_push
 
-    _engine_owner_only("list staged engine branches")
-    rows = engine_push.reviews(os.environ)
+    env = _engine_owner_only("list staged engine branches")
+    rows = engine_push.reviews(env)
     if not rows:
         typer.echo("No engine branches are staged.")
     for r in rows:
@@ -596,16 +597,16 @@ def cli_engine_promote(
 ) -> None:
     """Push a staged engine branch's checked commit to Scout's repository: the owner's own step, never a run's.
 
-    Shows the branch, its commit and diff stat, and how to read the diff; with --yes, pushes exactly that commit to
-    scout/<name>, never forced. Refused inside a scheduled run, whatever its environment says. Exits 0 pushed;
-    3 shown, nothing pushed (no --yes); 2 refused; 1 the push failed; 4 not the owner.
+    Checks the branch again against the vault as it is now, then shows its commit, diff stat, any encoded-looking
+    lines and how to read the whole diff; with --yes, pushes exactly that commit to scout/<name>, never forced.
+    Refused inside a scheduled run or a sandbox, whatever the environment says. Exits 0 pushed; 3 shown, nothing
+    pushed (no --yes); 2 refused; 1 the push failed; 4 not the owner.
     """
-    import os
-
+    from scout import paths as _paths
     from scout.sandbox import engine_push
 
-    _engine_owner_only("promote an engine branch to Scout's repository")
-    result = engine_push.promote(name, env=os.environ, yes=yes)
+    env = _engine_owner_only("promote an engine branch to Scout's repository")
+    result = engine_push.promote(name, env=env, vault=_paths.data_dir(), yes=yes)
     for line in result.lines:
         typer.echo(line, err=result.exit not in (0, engine_push.EXIT_ASK))
     raise typer.Exit(result.exit)
@@ -613,13 +614,11 @@ def cli_engine_promote(
 
 @engine_app.command("discard")
 def cli_engine_discard(name: str = typer.Argument(..., help="The staged branch's name (scout/<name>).")) -> None:
-    """Drop a staged engine branch and its review record (the owner's own command)."""
-    import os
-
+    """Drop a staged engine branch, its review record and its branch on the staging remote (the owner's own)."""
     from scout.sandbox import engine_push
 
-    _engine_owner_only("discard a staged engine branch")
-    result = engine_push.discard(name, env=os.environ)
+    env = _engine_owner_only("discard a staged engine branch")
+    result = engine_push.discard(name, env=env)
     for line in result.lines:
         typer.echo(line, err=result.exit != 0)
     raise typer.Exit(result.exit)

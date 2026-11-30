@@ -190,6 +190,14 @@ def _deny_delegate_write() -> str:
     )
 
 
+def _deny_engine_owner() -> str:
+    return (
+        f"{MARK} A scheduled run doesn't promote, discard or list staged engine branches "
+        "(`scoutctl engine promote|discard|list`): sending a branch to Scout's public repository is the owner's step. "
+        "Stage it with `scripts/scoutctl engine push <name>` and name the branch in your wrap notification."
+    )
+
+
 def _deny_hook_skip(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't skip or redirect git's commit hooks ({form}): their checks are what keep "
@@ -513,6 +521,7 @@ def _decide_bash(
     from scout.kb.live_run import (
         COMMAND_WORD_FORM,
         DELEGATE_FORM,
+        ENGINE_OWNER_FORM,
         GIT_FORM,
         HOME_FORM,
         KB_READ,
@@ -687,6 +696,8 @@ def _decide_bash(
         return _deny_unresolved_read()
     if escape == DELEGATE_FORM:
         return _deny_delegate_write()
+    if escape == ENGINE_OWNER_FORM:
+        return _deny_engine_owner()
     if escape == "detach":
         return _deny_detach()
     if escape is not None and escape.startswith(COMMAND_WORD_FORM):

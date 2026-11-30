@@ -1113,7 +1113,7 @@ class Broker:
                 env=self.env,
                 limits=limits,
                 run=self.run_id,
-                not_before=self.started_at if self.run_id else None,
+                not_before=self.started_at,
             )
         engine_push.record(self.vault, result, run=self.run_id, source="broker", env=self.env)
         return Reply(result.exit, result.line() + "\n", kind=REFUSED if result.status == "refused" else "")
@@ -1530,6 +1530,7 @@ def client_engine_push(name: str, env: Mapping[str, str] | None = None) -> int:
             print("engine push not run: this run's broker didn't answer; name the clone in the wrap", file=sys.stderr)
             return engine_push.EXIT_NOT_RUN
         return _emit(reply)
+    env = owner_env(env)
     vault = _vault(env)
     why = scheduled_caller(env, vault)
     if why:
@@ -1539,25 +1540,75 @@ def client_engine_push(name: str, env: Mapping[str, str] | None = None) -> int:
             file=sys.stderr,
         )
         return engine_push.EXIT_NOT_RUN
+    try:
+        engine_push.owner_probe(env)
+    except engine_push.Refusal as r:
+        print(f"engine push not run: {r.reason}", file=sys.stderr)
+        return r.exit_code
     result = engine_push.push(name, vault=vault, env=env)
     engine_push.record(vault, result, run=None, source="cli:engine_push", env=env)
     print(result.line(), file=sys.stderr)
     return result.exit
 
 
+def owner_env(env: Mapping[str, str]) -> dict[str, str]:
+    """``env`` with ``HOME`` the account's own (``pwd``), never what the caller set: the broker's folder, its
+    config and the run's clone are found there (review H1, Q1: a run-chosen HOME named its own staging remote)."""
+    from scout.kb import hook_paths
+
+    return {**env, "HOME": str(hook_paths.account_home())}
+
+
 def scheduled_caller(env: Mapping[str, str], vault: Path) -> str | None:
-    """Why the caller isn't the owner: its environment says a scheduled run or another reader, or, whatever it
-    says (a run can ``env -u SCOUT_MODE``), a scheduled run is its process's ancestor."""
+    """Why the caller isn't the owner, or None. Not the environment alone (a run can unset ``SCOUT_MODE`` or point
+    ``SCOUT_DATA_DIR`` elsewhere, review H1):
+
+    - its environment says a scheduled run or another reader;
+    - it runs in a sandbox (a scheduled run's write sandbox; ``sandbox_check``);
+    - the process table can't be read (a sandboxed run can't start ``ps``), so a run can't be ruled out;
+    - a scheduled run's wrapper (``claude-with-retry``) or ``sandbox-exec`` is among its ancestors, for any vault;
+    - a scheduled run of ``vault`` is its ancestor or holds the vault's lock (``live_run.commit_source``).
+
+    A run that detached from its wrapper and runs unsandboxed gets past these; the callers' writes into the run
+    brokers' folder (``engine_push.owner_probe``) are what a sandboxed one can't."""
     from scout.kb import live_run
     from scout.scripts.privacy_migrate import headless_reason
 
     why = headless_reason(env)
     if why:
         return why
-    src = live_run.commit_source_now(vault)
+    if _sandboxed():
+        return "this process runs in a sandbox"
+    try:
+        table = live_run.process_table()
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return "the process table can't be read, so a scheduled run can't be ruled out"
+    for pid in live_run._ancestry(table, os.getpid()):
+        proc = table.get(pid)
+        if proc is not None and any(mark in proc.command for mark in _RUN_ANCESTORS):
+            return "a scheduled run's wrapper is an ancestor of this command"
+    src = live_run.commit_source(vault, table, start=os.getpid())
     if src is not None and src.runs:
         return f"this command runs inside a scheduled run ({src.mode}, by {src.by})"
     return None
+
+
+_RUN_ANCESTORS = ("claude-with-retry", "sandbox-exec")
+
+
+def _sandboxed() -> bool:
+    """Whether this process runs under a macOS sandbox profile; False where there is no sandbox to ask."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        import ctypes
+
+        check = ctypes.CDLL("/usr/lib/libSystem.dylib").sandbox_check
+        check.restype = ctypes.c_int
+        check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+        return bool(check(os.getpid(), None, 0))
+    except (OSError, AttributeError):  # pragma: no cover - no libSystem
+        return False
 
 
 def _outcome_reply(outcome: Any) -> Reply:

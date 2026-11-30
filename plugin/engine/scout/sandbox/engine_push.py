@@ -49,6 +49,7 @@ import stat
 import subprocess
 import tempfile
 import time
+import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -202,6 +203,8 @@ class PushLimits:
     max_blob_bytes: int = 1 << 20
     max_total_bytes: int = 4 << 20
     max_message_bytes: int = 2000
+    max_line_chars: int = 4000  # an added line (a phase file's paragraph is one line)
+    max_added_bytes: int = 256 << 10  # every added line together
     max_copy_bytes: int = 1 << 30  # the clone's git dir, copied before anything is read from it
     suffixes: frozenset[str] | None = DEFAULT_SUFFIXES  # None: any file type
 
@@ -251,7 +254,7 @@ def load_limits(env: Mapping[str, str]) -> PushLimits:
         suffixes = default.suffixes
     return PushLimits(
         remote_urls=remote_urls,
-        staging_remote=staging if text(staging) and staging not in remote_urls else None,
+        staging_remote=staging if text(staging) and not public_remote(str(staging), remote_urls) else None,
         identity=identity,
         max_per_run=number("max_per_run"),
         max_commits=number("max_commits"),
@@ -260,9 +263,37 @@ def load_limits(env: Mapping[str, str]) -> PushLimits:
         max_blob_bytes=number("max_blob_bytes"),
         max_total_bytes=number("max_total_bytes"),
         max_message_bytes=number("max_message_bytes"),
+        max_line_chars=number("max_line_chars"),
+        max_added_bytes=number("max_added_bytes"),
         max_copy_bytes=number("max_copy_bytes"),
         suffixes=suffixes,
     )
+
+
+def url_key(url: str) -> str:
+    """A remote's spelling folded to compare: no scheme, user, port separator, case, trailing ``/``, ``/.`` or
+    ``.git``; the scp form ``host:path`` as ``host/path``; a local path normalised (review M3)."""
+    u = url.strip()
+    scp = re.fullmatch(r"(?:[^@/:]+@)?([^/:]+):(?!//)(.*)", u)
+    if "://" in u:
+        u = u.split("://", 1)[1]
+        u = u.split("@", 1)[1] if "@" in u.split("/", 1)[0] else u
+        host, _, rest = u.partition("/")
+        u = f"{host.split(':', 1)[0]}/{rest}"
+    elif scp is not None and not u.startswith(("/", ".")):
+        u = f"{scp[1]}/{scp[2]}"
+    else:
+        u = os.path.normpath(os.path.expanduser(u))
+    u = u.casefold().rstrip("/")
+    while u.endswith(("/.", ".git", "/")):
+        u = u.removesuffix("/.").removesuffix(".git").rstrip("/")
+    return u
+
+
+def public_remote(url: str, remote_urls: Iterable[str]) -> bool:
+    """Whether ``url`` is Scout's repository (or one the owner listed as its origin), however it is spelled."""
+    keys = {url_key(u) for u in (*SCOUT_URLS, *remote_urls)}
+    return url_key(url) in keys
 
 
 def _control(text: str) -> bool:
@@ -848,19 +879,34 @@ def read_blobs(git: Git, snap: Path, ids: Iterable[str]) -> dict[str, bytes]:
     return out
 
 
+def hidden_chars(text: str) -> bool:
+    """A control character other than tab, LF and CR, or an invisible format or separator character (zero-width,
+    bidi, U+2028/9): what can hide text from a reader or from a line-by-line scan (review N2)."""
+    return any(c not in "\t\n\r" and unicodedata.category(c) in _HIDDEN_CATEGORIES for c in set(text))
+
+
+_HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
+
+
 def check_text(blobs: Mapping[str, bytes]) -> None:
-    """Every new file is UTF-8 text without a NUL: no binary or compressed payload."""
-    bad = 0
+    """Every new file is UTF-8 text with no NUL, other control character or invisible format character."""
+    binary = hidden = 0
     for content in blobs.values():
         try:
-            content.decode("utf-8")
+            text = content.decode("utf-8")
         except UnicodeDecodeError:
-            bad += 1
+            binary += 1
             continue
-        if b"\0" in content:
-            bad += 1
-    if bad:
-        raise Refusal(CHECK_CONTENT, f"{_count(bad, 'file')} that isn't UTF-8 text", binary=bad)
+        if "\0" in text:
+            binary += 1
+        elif hidden_chars(text):
+            hidden += 1
+    if binary:
+        raise Refusal(CHECK_CONTENT, f"{_count(binary, 'file')} that isn't UTF-8 text", binary=binary)
+    if hidden:
+        raise Refusal(
+            CHECK_CONTENT, f"{_count(hidden, 'file')} with a control or invisible format character", hidden=hidden
+        )
 
 
 def added_lines(git: Git, snap: Path, commits: Sequence[str]) -> list[str]:
@@ -879,7 +925,24 @@ def added_lines(git: Git, snap: Path, commits: Sequence[str]) -> list[str]:
             c,
             git_dir=snap,
         )
-        out.extend(line[1:] for line in patch.splitlines() if line.startswith("+") and not line.startswith("+++"))
+        out.extend(_added(patch))
+    return out
+
+
+def _added(patch: str) -> list[str]:
+    """The ``+`` lines of a patch's hunks. A file's headers (``+++ b/…``) come only before its first ``@@``, and every
+    line in a hunk starts with ``+``, ``-``, `` `` or ``\\``, so a ``diff --git`` line can only be the next file's.
+    Split on ``\\n`` only: ``splitlines`` would also split a line at a form feed, U+2028 and the like, and a piece
+    after one was dropped (review N1, N2)."""
+    out: list[str] = []
+    in_hunk = False
+    for line in patch.split("\n"):
+        if line.startswith("diff --git "):
+            in_hunk = False
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and line.startswith("+"):
+            out.append(line[1:])
     return out
 
 
@@ -899,7 +962,7 @@ def commit_infos(git: Git, snap: Path, commits: Sequence[str]) -> list[CommitInf
         raw = git.out("cat-file", "commit", c, git_dir=snap)
         head, _, message = raw.partition("\n\n")
         fields: dict[str, str] = {}
-        for line in head.splitlines():
+        for line in head.split("\n"):
             key, _, value = line.partition(" ")
             fields.setdefault(key, value)
         out.append(
@@ -922,6 +985,9 @@ def _git_date(ident: str) -> str:
 
 
 def check_messages(infos: Sequence[CommitInfo], limits: PushLimits) -> None:
+    hidden = sum(1 for i in infos if hidden_chars(i.message))
+    if hidden:
+        raise Refusal(CHECK_CONTENT, f"{_count(hidden, 'commit message')} with a control or invisible character")
     long = sum(1 for i in infos if len(i.message.encode("utf-8", "surrogateescape")) > limits.max_message_bytes)
     if long:
         raise Refusal(
@@ -1058,11 +1124,15 @@ def _hash_file(path: str) -> str | None:
 
 
 def rewrite(git: Git, s: Snapshot, infos: Sequence[CommitInfo], identity: tuple[str, str]) -> str:
-    """Make each commit again with the bot identity (same tree, message and dates); return the new tip."""
+    """Make each commit again with the bot identity, the same tree and message, and dates of its own: the first
+    commit's parent's commit time plus 1, 2, … seconds, in UTC, so a run's dates carry nothing (review L1). The
+    same branch makes the same commits, so a later stage fast-forwards. Return the new tip."""
     name, email = identity
+    base = int(git.out("show", "-s", "--format=%ct", infos[0].parent, git_dir=s.git_dir).strip())
     mapped: dict[str, str] = {}
     tip = ""
-    for info in infos:
+    for i, info in enumerate(infos, 1):
+        when = f"@{base + i} +0000"
         parent = mapped.get(info.parent, info.parent)
         tip = git.out(
             "commit-tree",
@@ -1076,8 +1146,8 @@ def rewrite(git: Git, s: Snapshot, infos: Sequence[CommitInfo], identity: tuple[
                 "GIT_AUTHOR_EMAIL": email,
                 "GIT_COMMITTER_NAME": name,
                 "GIT_COMMITTER_EMAIL": email,
-                "GIT_AUTHOR_DATE": info.author_date,
-                "GIT_COMMITTER_DATE": info.committer_date,
+                "GIT_AUTHOR_DATE": when,
+                "GIT_COMMITTER_DATE": when,
             },
         ).strip()
         mapped[info.sha] = tip
@@ -1188,6 +1258,55 @@ def _write_json(path: Path, data: Mapping[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+SUSPICIOUS_RUN = re.compile(r"[A-Za-z0-9+/=]{40,}|[0-9a-fA-F]{32,}")
+
+
+@dataclass
+class Verified:
+    commits: int
+    files: int
+    bytes: int
+    added_lines: int
+    suspicious: int  # lines with a shorter encoded-looking run: shown to the owner, not refused (review L2)
+    infos: list[CommitInfo]
+
+
+def verify(git: Git, s: Snapshot, vault: Path, limits: PushLimits, seen: dict[str, int] | None = None) -> Verified:
+    """Every check on ``s.main..s.tip`` (step 3): at the stage, and again when the owner promotes (review M2).
+    ``seen`` gets each count as it is known, for a refusal's report."""
+    seen = {} if seen is None else seen
+    found_commits = check_branch(git, s, limits)
+    seen["commits"] = len(found_commits)
+    found = changes(git, s.git_dir, found_commits)
+    files = seen["files"] = check_paths(git, s, found, limits)
+    objects = new_objects(git, s)
+    total = seen["bytes"] = check_sizes(objects, limits)
+    blobs = read_blobs(git, s.git_dir, [oid for oid, kind, _ in objects if kind == "blob"])
+    check_text(blobs)
+    infos = commit_infos(git, s.git_dir, found_commits)
+    check_messages(infos, limits)
+    added = added_lines(git, s.git_dir, found_commits)
+    seen["added_lines"] = len(added)
+    check_added(added, limits)
+    check_words(vault, [*added, *(i.message for i in infos), *(ch.path for ch in found)])
+    check_vault(git, vault, objects)
+    suspicious = sum(1 for line in added if SUSPICIOUS_RUN.search(line))
+    return Verified(len(found_commits), files, total, len(added), suspicious, infos)
+
+
+def check_added(added: Sequence[str], limits: PushLimits) -> None:
+    if len(added) > limits.max_added_lines:
+        raise Refusal(
+            CHECK_LIMITS, f"{len(added)} added lines, more than the owner's {limits.max_added_lines}; ask the owner"
+        )
+    long = sum(1 for line in added if len(line) > limits.max_line_chars)
+    if long:
+        raise Refusal(CHECK_LIMITS, f"{_count(long, 'added line')} longer than the owner's {limits.max_line_chars}")
+    size = sum(len(line.encode("utf-8", "surrogateescape")) + 1 for line in added)
+    if size > limits.max_added_bytes:
+        raise Refusal(CHECK_LIMITS, f"{size} bytes of added lines, more than the owner's {limits.max_added_bytes}")
+
+
 def push(
     name: object,
     *,
@@ -1201,7 +1320,7 @@ def push(
     limits = limits or load_limits(env)
     shown = str(name) if _good_name(name) else ""
     git = Git(git_env(env))
-    commits = files = total = lines = 0
+    seen: dict[str, int] = {}
     try:
         name = check_name(name)
         check_git_version(git)
@@ -1215,37 +1334,52 @@ def push(
             copy_git_dir(clone_dir(env, name) / ".git", copy, limits.max_copy_bytes)
             snap = work / "repo.git"
             s = _snapshot(git, snap, copy, name, origin, creds)
-            found_commits = check_branch(git, s, limits)
-            commits = len(found_commits)
-            found = changes(git, snap, found_commits)
-            files = check_paths(git, s, found, limits)
-            objects = new_objects(git, s)
-            total = check_sizes(objects, limits)
-            blobs = read_blobs(git, snap, [oid for oid, kind, _ in objects if kind == "blob"])
-            check_text(blobs)
-            infos = commit_infos(git, snap, found_commits)
-            check_messages(infos, limits)
-            added = added_lines(git, snap, found_commits)
-            lines = len(added)
-            if lines > limits.max_added_lines:
-                raise Refusal(
-                    CHECK_LIMITS, f"{lines} added lines, more than the owner's {limits.max_added_lines}; ask the owner"
-                )
-            check_words(vault, [*added, *(i.message for i in infos), *(ch.path for ch in found)])
-            check_vault(git, vault, objects)
-            tip = rewrite(git, s, infos, limits.identity)
-            counts = {"commits": commits, "files": files, "bytes": total, "added_lines": lines}
+            v = verify(git, s, vault, limits, seen)
+            tip = rewrite(git, s, v.infos, limits.identity)
+            counts = {
+                "commits": v.commits,
+                "files": v.files,
+                "bytes": v.bytes,
+                "added_lines": v.added_lines,
+                "suspicious_lines": v.suspicious,
+            }
             where = stage(git, env, snap, s, name, tip, origin, limits, creds, counts, run)
         finally:
             shutil.rmtree(work, ignore_errors=True)
     except Refusal as r:
         status = "refused" if r.exit_code == EXIT_REFUSED else "failed"
-        return PushResult(
-            r.exit_code, status, r.check, r.reason, shown, commits, files, total, lines, extra=dict(r.counts)
-        )
+        return _result(r.exit_code, status, r.check, r.reason, shown, seen, extra=dict(r.counts))
     except _GitFailed as e:
-        return PushResult(EXIT_FAILED, "failed", CHECK_GIT, f"a git check failed (exit {e.code})", shown, commits)
-    return PushResult(EXIT_STAGED, "staged", "", "", shown, commits, files, total, lines, sha=tip, where=where)
+        return _result(EXIT_FAILED, "failed", CHECK_GIT, f"a git check failed (exit {e.code})", shown, seen)
+    return _result(EXIT_STAGED, "staged", "", "", shown, seen, sha=tip, where=where)
+
+
+def _result(
+    exit_code: int,
+    status: str,
+    check: str,
+    reason: str,
+    name: str,
+    seen: Mapping[str, int],
+    *,
+    sha: str = "",
+    where: str = "",
+    extra: dict[str, int] | None = None,
+) -> PushResult:
+    return PushResult(
+        exit_code,
+        status,
+        check,
+        reason,
+        name,
+        commits=int(seen.get("commits", 0)),
+        files=int(seen.get("files", 0)),
+        bytes=int(seen.get("bytes", 0)),
+        added_lines=int(seen.get("added_lines", 0)),
+        sha=sha,
+        where=where,
+        extra=extra or {},
+    )
 
 
 def _private_dir(path: Path) -> None:
@@ -1342,8 +1476,46 @@ class Promotion:
     lines: list[str]
 
 
-def promote(name: object, *, env: Mapping[str, str], yes: bool) -> Promotion:
-    """Push a staged branch's exact commit to Scout's repository; the caller has checked it is the owner."""
+CHECK_OWNER = "owner"
+_STAGED_CONFIG = "[core]\n\trepositoryformatversion = 0\n\tbare = true\n"
+
+
+def owner_probe(env: Mapping[str, str]) -> None:
+    """Refuse unless this process can write the broker's folder: a scheduled run's write sandbox can't, whatever its
+    environment says (review H1). The one check a run can't talk its way past; the callers also ask
+    :func:`scout.sandbox.broker.scheduled_caller`."""
+    base = push_dir(env)
+    probe = base / f".owner-probe.{os.getpid()}"
+    try:
+        _private_dir(base)
+        fd = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        os.close(fd)
+        os.unlink(probe)
+    except (OSError, Refusal):
+        raise Refusal(
+            CHECK_OWNER,
+            "this process can't write the run brokers' folder: only the owner's own session can",
+            exit_code=EXIT_NOT_RUN,
+        ) from None
+
+
+def _review_path(env: Mapping[str, str], name: str) -> Path:
+    return push_dir(env) / REVIEW_DIR / f"{name}.json"
+
+
+def safe_log_command(git_dir: Path | str, base: str, sha: str) -> str:
+    """How the owner reads a branch's diff with nothing in the repository run: no pager, external diff, textconv,
+    hook or fsmonitor (review L3)."""
+    return (
+        "git --no-pager -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat "
+        f"--git-dir={git_dir} log -p --no-ext-diff --no-textconv {base}..{sha}"
+    )
+
+
+def promote(name: object, *, env: Mapping[str, str], vault: Path, yes: bool) -> Promotion:
+    """Push a staged branch's exact commit to Scout's repository after checking it again against the vault as it is
+    now; the caller has checked it is the owner. The record is written first (status ``promoting``): a run's write
+    sandbox can't, so a run never reaches the push."""
     if not _good_name(name):
         return Promotion(EXIT_REFUSED, ["engine promote refused: not a branch name"])
     assert isinstance(name, str)
@@ -1355,41 +1527,87 @@ def promote(name: object, *, env: Mapping[str, str], yes: bool) -> Promotion:
     git = Git(git_env(env))
     origin = str(rec.get("origin") or "")
     sha = str(rec.get("sha") or "")
-    if origin not in limits.remote_urls or not re.fullmatch(r"[0-9a-f]{40}", sha):
-        return Promotion(EXIT_REFUSED, ["engine promote refused: the record's origin or commit isn't one"])
+    base = str(rec.get("base") or "")
+    if (
+        origin not in limits.remote_urls
+        or not re.fullmatch(r"[0-9a-f]{40}", sha)
+        or not re.fullmatch(r"[0-9a-f]{40}", base)
+    ):
+        return Promotion(EXIT_REFUSED, ["engine promote refused: the record's origin or commits aren't ones"])
     try:
         check_git_version(git)
+        (staged / "config").write_text(_STAGED_CONFIG, encoding="utf-8")  # the broker's own, whatever is there
         have = git.out("rev-parse", "--verify", "-q", f"{_BRANCH_STAGED}^{{commit}}", git_dir=staged).strip()
-    except (Refusal, _GitFailed):
+    except (Refusal, _GitFailed, OSError):
         return Promotion(EXIT_FAILED, ["engine promote failed: the staged copy can't be read"])
     if have != sha:
         return Promotion(EXIT_REFUSED, ["engine promote refused: the staged copy isn't the commit that was checked"])
+    try:
+        v = verify(git, Snapshot(staged, sha, base, base), vault, limits)
+    except Refusal as r:
+        return Promotion(EXIT_REFUSED, [f"engine promote refused [{r.check}]: checked again, {r.reason}"])
+    except _GitFailed as e:
+        return Promotion(EXIT_FAILED, [f"engine promote failed: a git check failed (exit {e.code})"])
     stat_ = rec.get("diffstat") or {}
     shown = [
-        f"scout/{name} at {sha[:12]}: {_count(int(rec.get('commits', 0)), 'commit')}, "
-        f"{stat_.get('files', 0)} files, +{stat_.get('insertions', 0)} -{stat_.get('deletions', 0)}, to {origin}",
-        f"Review it first: git --git-dir={staged} log -p {rec.get('base')}..{sha}",
+        f"scout/{name} at {sha[:12]}: {_count(v.commits, 'commit')}, {stat_.get('files', 0)} files, "
+        f"+{stat_.get('insertions', 0)} -{stat_.get('deletions', 0)}, to {origin}",
+        f"{_count(v.suspicious, 'added line')} with an encoded-looking run of 32+ characters: read "
+        f"{'them' if v.suspicious != 1 else 'it'} closely."
+        if v.suspicious
+        else "No added line has an encoded-looking run.",
+        f"Read the whole diff first: {safe_log_command(staged, base, sha)}",
     ]
     if not yes:
         return Promotion(EXIT_ASK, [*shown, "Nothing pushed. Run again with --yes to push it."])
+    path = _review_path(env, name)
+    try:
+        _write_json(path, {**rec, "status": "promoting"})
+    except OSError:
+        return Promotion(EXIT_NOT_RUN, ["engine promote not run: the review record can't be written (not the owner)"])
     try:
         _push_exact(git, staged, origin, sha, name, credential_args(env))
     except Refusal as r:
+        _write_json(path, rec)
         return Promotion(r.exit_code, [*shown, f"engine promote failed: {r.reason}"])
-    rec["status"] = "promoted"
-    rec["promoted_at"] = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
-    _write_json(push_dir(env) / REVIEW_DIR / f"{name}.json", rec)
+    _write_json(
+        path, {**rec, "status": "promoted", "promoted_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds")}
+    )
     return Promotion(0, [*shown, f"engine promote: pushed scout/{name}; open the draft PR from it"])
 
 
 def discard(name: object, *, env: Mapping[str, str]) -> Promotion:
-    """Drop a staged branch and its record (the owner's own step)."""
+    """Drop a staged branch, its record and its branch on the staging remote (the owner's own step). The record is
+    written first (status ``discarding``): a run's write sandbox can't, so a run never removes anything."""
     if not _good_name(name):
         return Promotion(EXIT_REFUSED, ["engine discard refused: not a branch name"])
-    base = push_dir(env)
-    rec = base / REVIEW_DIR / f"{name}.json"
-    if not rec.exists():
+    assert isinstance(name, str)
+    path = _review_path(env, name)
+    try:
+        rec = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        rec = None
+    if not isinstance(rec, dict):
         return Promotion(EXIT_REFUSED, [f"engine discard refused: nothing is staged as scout/{name}"])
-    shutil.rmtree(base / STAGED_DIR / f"{name}.git", ignore_errors=True)
-    rec.unlink()
-    return Promotion(0, [f"engine discard: dropped scout/{name}"])
+    try:
+        _write_json(path, {**rec, "status": "discarding"})
+    except OSError:
+        return Promotion(EXIT_NOT_RUN, ["engine discard not run: the review record can't be written (not the owner)"])
+    staged = push_dir(env) / STAGED_DIR / f"{name}.git"
+    line = f"engine discard: dropped scout/{name}"
+    limits = load_limits(env)
+    if rec.get("where") == "staging" and limits.staging_remote and staged.is_dir():
+        git = Git(git_env(env), credential_args(env))
+        ref = _BRANCH_REF.format(name=name)
+        proc = git.run(
+            "push", "--no-verify", "--porcelain", limits.staging_remote, f":{ref}",
+            git_dir=staged, timeout=PUSH_TIMEOUT_S, check=False,
+        )  # fmt: skip
+        line += (
+            " and its branch on the staging remote"
+            if proc.returncode == 0
+            else "; its branch on the staging remote couldn't be deleted, so delete it there by hand"
+        )
+    shutil.rmtree(staged, ignore_errors=True)
+    path.unlink()
+    return Promotion(0, [line])
