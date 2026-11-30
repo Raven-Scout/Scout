@@ -448,15 +448,10 @@ def test_run_skips_when_the_budget_check_says_no(vault: Path, monkeypatch: pytes
     assert "skipped: budget_exhausted" in (vault / ".scout-logs" / "heartbeat.log").read_text()
 
 
-def test_run_picks_research_when_the_queue_has_an_open_item(
-    vault: Path, quiet_probes: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_run_picks_research_on_an_empty_lab(vault: Path, quiet_probes: None, monkeypatch: pytest.MonkeyPatch) -> None:
     """Both runners present and both gaps wide: research wins over dreaming."""
     research = _seed_runner(vault, "run-research.sh")
     _seed_runner(vault, "run-dreaming.sh")
-    queue_dir = vault / "knowledge-base" / "research-queue"
-    queue_dir.mkdir(parents=True)
-    (queue_dir / "topic.md").write_text("---\nstatus: open\n---\n", encoding="utf-8")
 
     launched: list[Path] = []
     monkeypatch.setattr(hb, "launch_runner", lambda runner, *, vault, log_path: launched.append(runner) or 99)
