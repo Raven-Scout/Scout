@@ -25,6 +25,8 @@ struct LabListView: View {
     /// The chosen thread's slug.
     @State var selection: String?
     @State private var collapsed: Set<LabGroup> = Set(LabGroup.allCases.filter(Self.startsCollapsed))
+    /// Keyboard focus on the list: Tab onto it, or a click on a row (see `rowButton`).
+    @FocusState private var listFocused: Bool
 
     /// `initialSelection` lets tests render the page with a thread open.
     init(initialSelection: String? = nil) {
@@ -70,15 +72,44 @@ struct LabListView: View {
 
     // MARK: - List
 
+    /// The rows as drawn: the groups in order, the collapsed ones left out.
+    private var groups: [(LabGroup, [LabRow])] {
+        guard let list = lab.list else { return [] }
+        return LabListModel.groups(list, seen: appState.labSeen)
+    }
+
     private var listColumn: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                listContent
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    listContent
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .scrollIndicators(.visible)
+            // ↑ ↓ Home End step through the open groups' rows, as in the other lists (#767).
+            .dsFocusContainer($listFocused)
+            .keyboardListNavigation(
+                when: listFocused,
+                ids: { Self.keyboardOrder(groups, collapsed: collapsed) },
+                selection: $selection,
+                announce: { slug in Self.rowTitle(slug, in: groups) }
+            ) { slug in
+                proxy.scrollTo(slug)
+            }
         }
-        .scrollIndicators(.visible)
+    }
+
+    /// The order the arrow keys walk: each open group's rows, top to bottom. A collapsed
+    /// group's rows aren't drawn, so the keys skip them.
+    nonisolated static func keyboardOrder(_ groups: [(LabGroup, [LabRow])], collapsed: Set<LabGroup>) -> [String] {
+        groups.filter { !collapsed.contains($0.0) }.flatMap { $0.1.map(\.id) }
+    }
+
+    /// What VoiceOver says when the keys move to `slug`.
+    nonisolated static func rowTitle(_ slug: String, in groups: [(LabGroup, [LabRow])]) -> String? {
+        groups.lazy.flatMap(\.1).first { $0.id == slug }?.title
     }
 
     @ViewBuilder
@@ -91,15 +122,19 @@ struct LabListView: View {
         case .loading where lab.list == nil:
             ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
         case .failed(let m) where lab.list == nil:
-            DSBanner(tone: .error, title: LabListCopy.failed(m))
+            DSBanner(tone: .error, title: LabListCopy.failed(m), actions: [Self.retry(lab)])
         default:
             // Ready, or a failed re-read over the last good list, which stays.
             if case .failed(let m) = lab.availability {
-                DSBanner(tone: .warning, title: LabListCopy.failed(m))
+                DSBanner(tone: .warning, title: LabListCopy.failed(m), actions: [Self.retry(lab)])
             }
             if let list = lab.list, !list.threads.isEmpty {
-                ForEach(LabListModel.groups(list, seen: appState.labSeen), id: \.0) { group, rows in
-                    groupSection(group, rows)
+                let groups = LabListModel.groups(list, seen: appState.labSeen)
+                // The row a focused list rings: the open thread while it's drawn, else the
+                // first, the one ↓ picks from nothing (`KeyboardListNavigation.ringed`).
+                let ringed = KeyboardListNavigation.ringed(selection, in: Self.keyboardOrder(groups, collapsed: collapsed))
+                ForEach(groups, id: \.0) { group, rows in
+                    groupSection(group, rows, ringed: ringed)
                 }
             } else {
                 message(icon: "flask", LabListCopy.empty)
@@ -107,7 +142,13 @@ struct LabListView: View {
         }
     }
 
-    private func groupSection(_ group: LabGroup, _ rows: [LabRow]) -> some View {
+    /// A failed read's "Try again": reads the list again (a read already running is
+    /// joined, not doubled: `LabService.refresh`).
+    static func retry(_ lab: LabService) -> ProblemAction {
+        .retry { Task { await lab.refresh() } }
+    }
+
+    private func groupSection(_ group: LabGroup, _ rows: [LabRow], ringed: String?) -> some View {
         let isCollapsed = collapsed.contains(group)
         return VStack(alignment: .leading, spacing: 8) {
             Button {
@@ -135,25 +176,33 @@ struct LabListView: View {
 
             if !isCollapsed {
                 ForEach(rows) { row in
-                    rowButton(row)
+                    rowButton(row, ringed: ringed == row.id)
                 }
             }
         }
     }
 
-    private func rowButton(_ row: LabRow) -> some View {
+    private func rowButton(_ row: LabRow, ringed: Bool) -> some View {
         let isSelected = selection == row.id
         return Button {
             selection = row.id
+            // In the click's own action, so the arrow keys then move from this row
+            // (see `SchedulesMasterTable.row`).
+            listFocused = true
         } label: {
             LabRowView(row: row)
                 .editorialCard(padding: 12, selected: isSelected)
         }
         .buttonStyle(.dsCard())
+        // The list's stop and arrows reach every row; a row isn't a stop of its own.
+        .dsContainerItem()
+        // Tab onto the list rings this row (UI audit T4).
+        .dsCursorRing(ringed, cornerRadius: 8)
         .accessibilityElement(children: .combine)
         .accessibilityHint("Opens \(row.title)")
         .accessibilitySelected(isSelected)
         .accessibilityIdentifier("lab-row-\(row.id)")
+        .id(row.id)
     }
 
     private func message(icon: String, _ text: String) -> some View {

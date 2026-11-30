@@ -256,13 +256,51 @@ struct LabListViewTests {
         #expect(state.labSeen.newestSeen("summary-drift") == "2026-11-21 01:11")
     }
 
-    /// The page reloads on the list's change, its own folder's edit, or Try again.
-    @Test func loadKeyMovesWithEachReason() {
-        let base = LabThreadView.loadKey(slug: "a", revision: 1, threadEdit: 0, attempt: 0)
-        #expect(base != LabThreadView.loadKey(slug: "a", revision: 2, threadEdit: 0, attempt: 0))
-        #expect(base != LabThreadView.loadKey(slug: "a", revision: 1, threadEdit: 1, attempt: 0))
-        #expect(base != LabThreadView.loadKey(slug: "a", revision: 1, threadEdit: 0, attempt: 1))
-        #expect(base == LabThreadView.loadKey(slug: "a", revision: 1, threadEdit: 0, attempt: 0))
+    // MARK: - Keyboard, retry, privacy
+
+    private static func row(_ id: String, _ title: String) -> LabRow {
+        LabRow(id: id, title: title, question: "?", progress: "", lastRun: nil, hasExperiment: false,
+               unseenReplies: 0, needsYouReason: nil, isBroken: false, isPrivate: false)
+    }
+
+    /// ↑ ↓ Home End walk the rows as drawn: groups in order, a collapsed group's rows
+    /// skipped. VoiceOver hears the row's title.
+    @Test func arrowKeysWalkTheOpenGroups() {
+        let groups: [(LabGroup, [LabRow])] = [
+            (.needsYou, [Self.row("p", "Proposed thread")]),
+            (.active, [Self.row("a1", "First active"), Self.row("a2", "Second active")]),
+            (.closedAndRejected, [Self.row("c", "Closed thread")]),
+        ]
+        let collapsed: Set<LabGroup> = [.closedAndRejected]
+        let order = LabListView.keyboardOrder(groups, collapsed: collapsed)
+        #expect(order == ["p", "a1", "a2"])
+        #expect(LabListView.keyboardOrder(groups, collapsed: []) == ["p", "a1", "a2", "c"])
+        #expect(KeyboardListNavigation.target(from: "p", in: order, move: .next) == "a1")
+        #expect(KeyboardListNavigation.target(from: nil, in: order, move: .next) == "p")
+        #expect(KeyboardListNavigation.target(from: "a1", in: order, move: .last) == "a2")
+        // An open thread in a collapsed group: the ring goes to the first row, where ↓ starts.
+        #expect(KeyboardListNavigation.ringed("c", in: order) == "p")
+        #expect(LabListView.rowTitle("a2", in: groups) == "Second active")
+        #expect(LabListView.rowTitle("gone", in: groups) == nil)
+    }
+
+    /// The list's failure banners offer Try again, which reads the list once more.
+    @Test func tryAgainRereadsTheList() async throws {
+        let vault = try SmokeVault(); defer { vault.tearDown() }
+        let runner = RuleBasedRunner()
+        runner.on(tool: "scoutctl", prefix: ["lab", "list", "--json"], stderr: "Error: lab lock busy\n", exit: 1)
+        let lab = LabService(scoutctl: { URL(fileURLWithPath: "/usr/bin/scoutctl") }, argumentsPrefix: [],
+                             runner: runner, vault: vault.root, fileEvents: NoopFS())
+        await lab.refresh()
+        #expect(lab.availability == .failed("Error: lab lock busy"))
+        #expect(runner.calls(to: "scoutctl").count == 1)
+        ViewHost.render(LabListView().environmentObject(lab).environmentObject(vault.state)
+            .environmentObject(vault.state.vaultUndo))
+
+        let retry = LabListView.retry(lab)
+        #expect(retry.title == "Try again")
+        retry.perform()
+        #expect(try await waitUntil { runner.calls(to: "scoutctl").count == 2 })
     }
 
     /// A private thread renders its pill in the list row and on its page.
@@ -285,6 +323,15 @@ struct LabListViewTests {
         ViewHost.render(LabThreadView(slug: "summary-drift", initialPhase: .loaded(doc))
             .environmentObject(lab).environmentObject(vault.state))
         ViewHost.render(LabPrivatePill())
+    }
+
+    /// The page reloads on the list's change, its own folder's edit, or Try again.
+    @Test func loadKeyMovesWithEachReason() {
+        let base = LabThreadView.loadKey(slug: "a", revision: 1, threadEdit: 0, attempt: 0)
+        #expect(base != LabThreadView.loadKey(slug: "a", revision: 2, threadEdit: 0, attempt: 0))
+        #expect(base != LabThreadView.loadKey(slug: "a", revision: 1, threadEdit: 1, attempt: 0))
+        #expect(base != LabThreadView.loadKey(slug: "a", revision: 1, threadEdit: 0, attempt: 1))
+        #expect(base == LabThreadView.loadKey(slug: "a", revision: 1, threadEdit: 0, attempt: 0))
     }
 
     private func waitUntil(_ condition: () -> Bool) async throws -> Bool {
