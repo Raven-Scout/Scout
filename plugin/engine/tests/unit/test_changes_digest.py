@@ -306,7 +306,8 @@ def test_cli_prints_text_and_json(tmp_path, monkeypatch):
     from scout.cli import app
 
     vault, env = _vault(tmp_path)
-    _change(vault, 1, 3)
+    # The CLI reads the real clock, so the change is dated from it, not from NOW: still testing whenever this runs.
+    _change(vault, 1, 0, ts=datetime.now(UTC) - timedelta(days=3))
     monkeypatch.setenv("SCOUT_DATA_DIR", str(vault))
     monkeypatch.setenv("HOME", env["HOME"])
     runner = CliRunner()
