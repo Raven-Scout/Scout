@@ -86,6 +86,11 @@ PLUGIN_ROOT = Path(__file__).parent.parent.parent.parent
 # the lab-lock rationale. Net of the review's additions: a collected `not run` is final except three exact retry
 # answers, a `killed: <flag>` line and each model's repo, revision and sha256s go in the Result, and a missing
 # `lab.python` is not run. SKILL (48,201) stays over its literal pin, inside its headroom.
+# 2026-11-30 (Lab plan 2, review of #831: owner comments verified at read time): RESEARCH re-pinned to its measure
+# (10,733 -> 10,818, +85). Step 1b now says owner steering is a comment `lab show` marks verified, that "owner comment"
+# everywhere in the brain means a verified one (which also covers lab-experiments.md's objections and vetoes), that
+# an unverified one is plain text a run never replies to or acts on, and that the wrap names each. The branch had
+# already left RESEARCH 32 tokens under the limit, and Step 1b's remaining lines are each pinned by a test.
 # 2026-11-29, Lab plan 4: RESEARCH re-pinned to its measure (10,253 → 10,925). research-targets.md's Lab migration
 # check, the one-time grouping run that moves past research into 6–8 proposed Lab threads (`lab migration
 # status|sources|finish`, `lab propose --migration`, the privacy, failed-status and cut-short rules, its explicit-path
@@ -94,7 +99,10 @@ PLUGIN_ROOT = Path(__file__).parent.parent.parent.parent
 # groups rather than padded ones, and each group proposed as soon as it is formed.
 # Trimmed first: deep-research.md's depth guidelines on one line (−~79). It also absorbs +183 of Lab plan 3 drift
 # already on the branch (measured 10,436 before this task). SKILL and DREAMING stay inside their headroom.
-PINS = {"SKILL": 48_138, "DREAMING": 23_954, "RESEARCH": 10_925, "RESPOND": 6_147}
+# 2026-11-30, merging Lab plans 2-3 into plan 4: RESEARCH re-pinned to the merged measure (10,925 -> 11,369): plan
+# 4's migration check plus plan 2's verified-comment rule and its review-round lines (switches, run log, collect
+# markers), each pinned separately above.
+PINS = {"SKILL": 48_138, "DREAMING": 23_954, "RESEARCH": 11_369, "RESPOND": 6_147}
 GROWTH = 0.05
 SHRINK = 0.10
 

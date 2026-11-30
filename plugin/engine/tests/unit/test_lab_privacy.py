@@ -25,6 +25,7 @@ from scout.lab import experiments, ops, paths, runner, summary, writer
 from scout.lab.lint import index_findings, lab_findings
 from scout.lab.parser import parse_experiment, parse_front_page
 from scout.sandbox import broker
+from tests.unit.lab_vouch_helpers import vouch_owner_comments
 
 FIXTURES = Path(__file__).parent.parent / "fixtures" / "lab"
 SLUG = "summary-drift"
@@ -42,6 +43,7 @@ cli_runner = CliRunner()
 def _vault(tmp_path: Path) -> Path:
     vault = tmp_path / "vault"
     shutil.copytree(FIXTURES / SLUG, paths.thread_dir(vault, SLUG))
+    vouch_owner_comments(vault, SLUG)  # as if the owner had posted them through the app
     return vault
 
 

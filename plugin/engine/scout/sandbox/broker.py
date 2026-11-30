@@ -16,6 +16,9 @@ in the vault's git dir and every read in the secrets dirs (:func:`scout.sandbox.
   :func:`scout.scripts.notify_telegram.send`, which reads the recipient from the owner's files.
 - When the broker doesn't answer, the client writes the request to a queue in the vault (:func:`enqueue`) and
   :func:`drain` applies it after the session, validated exactly like a live request.
+- ``scoutctl engine push <name>`` hands over to :func:`client_engine_push`: the broker checks the run's engine
+  clone and every commit and object of its ``scout/<name>`` branch, and stages it for the owner to promote
+  (:mod:`scout.sandbox.engine_push`); nothing from a run reaches Scout's repository. Never queued.
 - ``scoutctl lab experiment run`` hands over to :func:`client_experiment`: the broker checks the experiment's
   committed note (:func:`validate_experiment`: notice, veto, holds, started, the owner's cap) and runs its script
   with :func:`scout.lab.runner.run_experiment`, from the commit it checked, since ``sandbox-exec`` can't nest
@@ -60,8 +63,8 @@ ENV_SOCKET = "SCOUT_RUN_BROKER"
 SOCKET_NAME = "b.sock"
 QUEUE_DIR = Path(".scout-state") / "broker-queue"
 FAILED_DIR = "failed"
-VERBS = ("commit", "telegram", "experiment", "experiment-status")
-# What a client may queue for the drain. An experiment is never queued: it runs live or not at all.
+VERBS = ("commit", "telegram", "experiment", "experiment-status", "engine_push")
+# What a client may queue for the drain. An experiment or an engine push is never queued: it runs live or not at all.
 QUEUE_VERBS = ("commit", "telegram")
 # Where the wrapper and `broker profile` say whether this run's brokers are on, next to .claude-sign-in.json.
 STATUS_FILE = ".run-broker.json"
@@ -1220,6 +1223,8 @@ class Broker:
     # The run a drain applies the queue for (the wrapper's drain as its run ends): what its commits are recorded under
     # in the changes map's run-commit ledger. A queued entry's own `run` is the run's claim, never used for that.
     commit_run: str | None = None
+    engine_pushes: int = 0
+    started_at: float = field(default_factory=time.time)  # a run's clone must be made after this (engine_push)
 
     def _send(self, fields: Mapping[str, Any]) -> Reply:
         return self.sender(fields) if self.sender is not None else send_telegram(fields, vault=self.vault)
@@ -1243,6 +1248,8 @@ class Broker:
             return self.experiment(req)
         if verb == "experiment-status":
             return self.experiment_status(req)
+        if verb == "engine_push":
+            return self.engine_push(req)
         return Reply(EXIT_REFUSED, "broker: unknown verb\n", kind=REFUSED)
 
     def experiment_status(self, req: Mapping[str, Any]) -> Reply:
@@ -1253,6 +1260,32 @@ class Broker:
         if not _experiment_named(slug, eid):
             return Reply(EXIT_REFUSED, "experiment refused: bad thread slug or experiment ID\n", kind=REFUSED)
         return experiment_status(self.vault, str(slug), str(eid), self.env, self.clock())
+
+    def engine_push(self, req: Mapping[str, Any]) -> Reply:
+        """Check this run's engine branch and stage it for the owner's review (engine_push); never to Scout's repo."""
+        from scout.sandbox import engine_push
+
+        limits = engine_push.load_limits(self.env)
+        if self.engine_pushes >= limits.max_per_run:
+            result = engine_push.PushResult(
+                engine_push.EXIT_LIMIT,
+                "refused",
+                engine_push.CHECK_LIMITS,
+                f"this run has asked for its {plural.count(limits.max_per_run, 'push', 'pushes')}",
+            )
+        else:
+            # Counted whatever it answers: a refused request still makes the broker read the clone and the vault.
+            self.engine_pushes += 1
+            result = engine_push.push(
+                req.get("name"),
+                vault=self.vault,
+                env=self.env,
+                limits=limits,
+                run=self.run_id,
+                not_before=self.started_at,
+            )
+        engine_push.record(self.vault, result, run=self.run_id, source="broker", env=self.env)
+        return Reply(result.exit, result.line() + "\n", kind=REFUSED if result.status == "refused" else "")
 
     def experiment(self, req: Mapping[str, Any]) -> Reply:
         """Run one experiment for this run, outside its sandbox, under the experiment sandbox (lab Task 10)."""
@@ -1668,6 +1701,111 @@ def client_telegram(fields: Mapping[str, Any], env: Mapping[str, str] | None = N
 
 
 EXPERIMENT_CLIENT_SLACK_S = 60.0
+ENGINE_PUSH_CLIENT_TIMEOUT_S = 600.0  # the broker's snapshot fetch, its checks and the push, each bounded
+
+
+def client_engine_push(name: str, env: Mapping[str, str] | None = None) -> int:
+    """``scoutctl engine push <name>``: the run's broker checks and stages it for the owner, or, in the owner's own
+    session, this process does.
+
+    A scheduled run never stages from its own process: without an answering broker it gets exit 4 and nothing is
+    staged (the run names the clone in its wrap). Whatever its environment says, a caller inside a scheduled run is
+    refused the in-process path (``live_run.commit_source_now``). Nothing here reaches Scout's repository: the
+    owner promotes (``scoutctl engine promote``). The last stderr line is ``engine push: staged …``,
+    ``engine push refused [<check>]: …``, ``engine push failed [<check>]: …`` or ``engine push not run: …``.
+    """
+    from scout.sandbox import engine_push
+
+    env = os.environ if env is None else env
+    sock = env.get(ENV_SOCKET, "")
+    if sock:
+        try:
+            reply = call(
+                sock, {"v": PROTOCOL, "verb": "engine_push", "name": name}, timeout=ENGINE_PUSH_CLIENT_TIMEOUT_S
+            )
+        except Unreachable:
+            print("engine push not run: this run's broker didn't answer; name the clone in the wrap", file=sys.stderr)
+            return engine_push.EXIT_NOT_RUN
+        return _emit(reply)
+    env = owner_env(env)
+    vault = _vault(env)
+    why = scheduled_caller(env, vault)
+    if why:
+        print(
+            f"engine push not run: {why}; a scheduled run's engine branch is staged by the run broker, and this run "
+            "has none. Name the clone in the wrap",
+            file=sys.stderr,
+        )
+        return engine_push.EXIT_NOT_RUN
+    try:
+        engine_push.owner_probe(env)
+    except engine_push.Refusal as r:
+        print(f"engine push not run: {r.reason}", file=sys.stderr)
+        return r.exit_code
+    result = engine_push.push(name, vault=vault, env=env)
+    engine_push.record(vault, result, run=None, source="cli:engine_push", env=env)
+    print(result.line(), file=sys.stderr)
+    return result.exit
+
+
+def owner_env(env: Mapping[str, str]) -> dict[str, str]:
+    """``env`` with ``HOME`` the account's own (``pwd``), never what the caller set: the broker's folder, its
+    config and the run's clone are found there (review H1, Q1: a run-chosen HOME named its own staging remote)."""
+    from scout.kb import hook_paths
+
+    return {**env, "HOME": str(hook_paths.account_home())}
+
+
+def scheduled_caller(env: Mapping[str, str], vault: Path) -> str | None:
+    """Why the caller isn't the owner, or None. Not the environment alone (a run can unset ``SCOUT_MODE`` or point
+    ``SCOUT_DATA_DIR`` elsewhere, review H1):
+
+    - its environment says a scheduled run or another reader;
+    - it runs in a sandbox (a scheduled run's write sandbox; ``sandbox_check``);
+    - the process table can't be read (a sandboxed run can't start ``ps``), so a run can't be ruled out;
+    - a scheduled run's wrapper (``claude-with-retry``) or ``sandbox-exec`` is among its ancestors, for any vault;
+    - a scheduled run of ``vault`` is its ancestor or holds the vault's lock (``live_run.commit_source``).
+
+    A run that detached from its wrapper and runs unsandboxed gets past these; the callers' writes into the run
+    brokers' folder (``engine_push.owner_probe``) are what a sandboxed one can't."""
+    from scout.kb import live_run
+    from scout.scripts.privacy_migrate import headless_reason
+
+    why = headless_reason(env)
+    if why:
+        return why
+    if _sandboxed():
+        return "this process runs in a sandbox"
+    try:
+        table = live_run.process_table()
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return "the process table can't be read, so a scheduled run can't be ruled out"
+    for pid in live_run._ancestry(table, os.getpid()):
+        proc = table.get(pid)
+        if proc is not None and any(mark in proc.command for mark in _RUN_ANCESTORS):
+            return "a scheduled run's wrapper is an ancestor of this command"
+    src = live_run.commit_source(vault, table, start=os.getpid())
+    if src is not None and src.runs:
+        return f"this command runs inside a scheduled run ({src.mode}, by {src.by})"
+    return None
+
+
+_RUN_ANCESTORS = ("claude-with-retry", "sandbox-exec")
+
+
+def _sandboxed() -> bool:
+    """Whether this process runs under a macOS sandbox profile; False where there is no sandbox to ask."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        import ctypes
+
+        check = ctypes.CDLL("/usr/lib/libSystem.dylib").sandbox_check
+        check.restype = ctypes.c_int
+        check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+        return bool(check(os.getpid(), None, 0))
+    except (OSError, AttributeError):  # pragma: no cover - libSystem without sandbox_check: fail closed
+        return True
 
 
 # What killed a run, in the order a ``killed:`` line names them (the outcome's and the run log's flags).

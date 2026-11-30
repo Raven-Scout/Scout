@@ -70,10 +70,15 @@ nonisolated enum LabOp: Equatable, Sendable {
 
     /// A veto also lives in the owner's stores, and a stop kills a process: restoring the
     /// vault's bytes takes back neither (ruling P3-c).
-    var isUndoable: Bool {
+    var isUndoable: Bool { notUndoable == nil }
+
+    /// Why this verb has no undo, or nil when it has one. A veto or stop changes an owner record
+    /// outside the vault; a comment is vouched for by one (the engine's `scout.lab.vouch`).
+    var notUndoable: UndoUnavailable? {
         switch self {
-        case .veto, .stop: return false
-        default: return true
+        case .veto, .stop: return .ownerRecord
+        case .comment: return .labComment
+        default: return nil
         }
     }
 
@@ -286,8 +291,8 @@ actor LabWriter {
 
         var note: String?
         if case .stop = op { note = stopPendingLine(stderr) }
-        if !op.isUndoable {
-            return LabWriteResult(change: nil, undoUnavailable: .ownerRecord, note: note, commitFailed: commitFailed)
+        if let why = op.notUndoable {
+            return LabWriteResult(change: nil, undoUnavailable: why, note: note, commitFailed: commitFailed)
         }
         if !unreadable.isEmpty {
             return LabWriteResult(change: nil, undoUnavailable: .unreadable, note: note, commitFailed: commitFailed)

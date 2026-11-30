@@ -177,7 +177,8 @@ struct LabWriterTests {
         #expect(LabOp.stop(slug: s, eid: "E2").verb == "stop")
         #expect(LabOp.veto(slug: s, eid: "E2").slug == s)
         #expect(LabOp.approve(slug: s).isUndoable)
-        #expect(LabOp.comment(slug: s, on: .thread, text: "x").isUndoable)
+        #expect(!LabOp.comment(slug: s, on: .thread, text: "x").isUndoable)
+        #expect(LabOp.comment(slug: s, on: .thread, text: "x").notUndoable == .labComment)
         #expect(!LabOp.veto(slug: s, eid: "E2").isUndoable)
         #expect(!LabOp.stop(slug: s, eid: "E2").isUndoable)
     }
@@ -385,6 +386,11 @@ struct LabWriterTests {
         let gated = WriteProblem.from(LabWriterError.processFailed("the Scout engine isn't ready"), action: "approve thread")
         #expect(gated.kind == .environment)
         #expect(gated.details == "the Scout engine isn't ready")
+    }
+
+    @Test @MainActor func labCommentNoticeSaysWhy() {
+        #expect(VaultUndoController.notice(for: "Comment", .labComment).hasSuffix(
+            "A Lab comment can't be undone. To take it back, post a follow-up comment."))
     }
 
     @Test @MainActor func ownerRecordNoticeSaysWhy() {

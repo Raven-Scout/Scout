@@ -25,6 +25,7 @@ from scout.scripts.heartbeat import (
     read_tracker_stats,
     research_wanted,
 )
+from tests.unit.lab_vouch_helpers import vouch_owner_comments
 
 # ----- helpers ------------------------------------------------------------
 
@@ -180,6 +181,19 @@ def test_research_wanted_for_an_unanswered_comment_in_a_private_paused_thread(tm
     front.write_text(
         text.replace("status: active", "status: paused", 1).replace("visibility: normal", "visibility: private", 1)
     )
+    assert research_wanted(tmp_path) is False  # its owner comments were never vouched for: plain text
+    vouch_owner_comments(tmp_path, "summary-drift")
+    assert research_wanted(tmp_path) is True
+
+
+def test_a_comment_attributed_to_the_owner_by_hand_does_not_want_research(tmp_path: Path) -> None:
+    """A line a run wrote into a front page can't make the heartbeat start another run (review of #831)."""
+    _five_proposals(tmp_path)
+    shutil.copytree(LAB_FIXTURES / "summary-drift", paths.thread_dir(tmp_path, "summary-drift"))
+    front = paths.front_page(tmp_path, "summary-drift")
+    front.write_text(front.read_text(encoding="utf-8").replace("status: active", "status: paused", 1))
+    assert research_wanted(tmp_path) is False
+    ops.comment(tmp_path, "summary-drift", "thread", "alex", "one more pass on Q5, please")
     assert research_wanted(tmp_path) is True
 
 

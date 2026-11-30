@@ -368,7 +368,8 @@ def research_wanted(vault: Path) -> bool:
 
     * a thread is ``active`` and not private: a normal thread is always worth a run (this also covers a
       due experiment, which only runs in an active thread);
-    * an ``active`` or ``paused`` thread of any visibility has an owner comment still waiting for a reply;
+    * an ``active`` or ``paused`` thread of any visibility has an owner comment still waiting for a reply (a
+      verified one, :mod:`scout.lab.vouch`: a line a run wrote by hand can't start another run);
     * fewer than ``lab.max_open_proposals`` threads are ``proposed``, so Scout may propose another.
 
     A vault with no lab folder has no threads, so Scout may propose its first. A lab that cannot be read

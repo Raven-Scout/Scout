@@ -81,6 +81,9 @@ class Comment:
     stamp: str | None
     line: int
     replies: list[Comment] = field(default_factory=list)
+    # Whether the owner's record vouches for this comment (:mod:`scout.lab.vouch`): True or False for an author
+    # other than ``scout`` once :func:`scout.lab.vouch.annotate` has run, None for Scout's own and before it runs.
+    verified: bool | None = None
 
     @property
     def is_scout(self) -> bool:
@@ -123,8 +126,12 @@ class Problem:
     message: str
 
 
-def _unanswered(comments: list[Comment]) -> list[Comment]:
-    return [c for c in comments if not c.is_scout and not any(r.is_scout for r in c.replies)]
+def _unanswered(comments: list[Comment], verified_only: bool) -> list[Comment]:
+    return [
+        c
+        for c in comments
+        if not c.is_scout and not any(r.is_scout for r in c.replies) and (c.verified is True or not verified_only)
+    ]
 
 
 @dataclass
@@ -149,17 +156,31 @@ class Thread:
     def status(self) -> str:
         return str(self.frontmatter.get("status", ""))
 
-    def unanswered_owner_comments(self) -> list[tuple[str, Comment]]:
-        """Owner comments with no Scout reply, as ``(target, comment)``.
+    def comment_holders(self) -> list[tuple[str, list[Comment]]]:
+        """Each place comments sit, as ``(target, top-level comments)``: questions, experiments, then the thread."""
+        out: list[tuple[str, list[Comment]]] = [(q.qid, q.comments) for q in [*self.open, *self.answered]]
+        out += [(e.eid, e.comments) for e in self.experiments]
+        out.append(("thread", self.comments))
+        return out
 
-        ``target`` is a question ID, an experiment ID or ``"thread"``.
+    def unanswered_owner_comments(self, *, verified_only: bool = False) -> list[tuple[str, Comment]]:
+        """Top-level comments by an author other than ``scout`` with no Scout reply, as ``(target, comment)``.
+
+        ``target`` is a question ID, an experiment ID or ``"thread"``. ``verified_only`` keeps those the owner's
+        record vouches for (:mod:`scout.lab.vouch`; annotate first): owner steering, what a run must answer. Without
+        it every owner-attributed comment counts, which is what holds an experiment back: a hold only ever stops
+        work, so a comment the record can't vouch for still holds (fail closed).
         """
+        holders = self.comment_holders()
+        return [(target, c) for target, comments in holders for c in _unanswered(comments, verified_only)]
+
+    def unverified_owner_comments(self) -> list[tuple[str, Comment]]:
+        """Comments and replies attributed to an author other than ``scout`` that the owner's record doesn't vouch
+        for (``verified`` is False), as ``(target, comment)``, in the order of :meth:`unanswered_owner_comments`."""
         out: list[tuple[str, Comment]] = []
-        for q in [*self.open, *self.answered]:
-            out.extend((q.qid, c) for c in _unanswered(q.comments))
-        for e in self.experiments:
-            out.extend((e.eid, c) for c in _unanswered(e.comments))
-        out.extend(("thread", c) for c in _unanswered(self.comments))
+        for target, comments in self.comment_holders():
+            for c in comments:
+                out.extend((target, x) for x in (c, *c.replies) if x.verified is False)
         return out
 
 

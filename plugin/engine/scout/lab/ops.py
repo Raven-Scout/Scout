@@ -175,22 +175,41 @@ def front_mutate(vault: Path, slug: str, fn: Callable[[str], str]) -> None:
 # --- owner verbs -----------------------------------------------------------------------
 
 
-def refuse_in_a_run(what: str, env: Mapping[str, str] | None = None) -> None:
-    """Raise :class:`LabError` when this process is a scheduled run's (review of #831): a run never acts as the owner.
+def refuse_in_a_run(what: str, env: Mapping[str, str] | None = None, vault: Path | None = None) -> None:
+    """Raise :class:`LabError` unless this process is shown to be the owner's (review of #831): a run never acts as
+    the owner. ``env`` defaults to this process's environment, ``vault`` to :func:`scout.paths.data_dir`.
 
-    What this can and can't stop: :func:`scout.kb.reader.is_scheduled` reads this process's environment, so it
-    refuses a run that calls the CLI, or imports this module (``python -c 'from scout.lab import ops; …'``), with the
-    environment its runner gave it (``SCOUT_MODE`` set, or a reader other than exactly ``owner``). A run that unsets
-    or blanks those variables first is denied by its PreToolUse hook (kb-read-gate refuses any change to them), and
-    the same hook's Bash check denies the CLI commands by name (:data:`scout.kb.live_run.LAB_OWNER_FORM`).
+    The test is :func:`scout.sandbox.broker.scheduled_caller` (#837's, for the owner's engine commands), so not the
+    environment alone. Refused when:
 
-    Residual: a run that edits a thread file directly (its file tools) can still add a line attributed to the owner.
-    Tracked as a follow-up: verify owner comments at read time against an owner record, never by mutating files."""
-    from scout.kb.reader import is_scheduled
+    - the environment says a scheduled run or another reader (``SCOUT_MODE`` set, or ``SCOUT_READER`` anything but
+      exactly ``owner``);
+    - this process runs in a sandbox (a scheduled run's write sandbox; ``sandbox_check``), whatever its environment;
+    - the process table can't be read (a sandboxed run can't start ``ps``), so a run can't be ruled out;
+    - a scheduled run's wrapper (``claude-with-retry``) or ``sandbox-exec`` is among its ancestors, for any vault, so
+      a run that scrubbed its environment (``os.environ.pop('SCOUT_MODE')`` in python, or a child started with
+      ``env={}``) is still refused;
+    - a scheduled run of ``vault`` is its ancestor or holds the vault's lock (:func:`scout.kb.live_run.commit_source`).
 
-    if is_scheduled(os.environ if env is None else env):
+    What gets past it: a process a run started that detached from the run's wrapper (``setsid``, ``nohup … &``, a
+    launchd job) and runs outside the run's sandbox. A run's sandbox doesn't let it start one that escapes the
+    sandbox, and with the kernel sandbox on, the owner's record (:mod:`scout.lab.vouch`) can't be written from a run
+    anyway; with the sandbox off (``SCOUT_RUN_SANDBOX=off``), this check and the hook's are all there is.
+
+    Around it: the run's PreToolUse hook denies any change to ``SCOUT_MODE``/``SCOUT_READER`` in a Bash command, and
+    denies the owner's ``scoutctl lab`` verbs by name (:data:`scout.kb.live_run.LAB_OWNER_FORM`). A line a run writes
+    into a thread file with its file tools gets past all of these; it has no row in the owner's record, so it reads
+    as unverified and isn't owner steering (:mod:`scout.lab.vouch`)."""
+    from scout.sandbox import broker
+
+    if vault is None:
+        from scout import paths as _paths
+
+        vault = _paths.data_dir()
+    why = broker.scheduled_caller(os.environ if env is None else env, vault)
+    if why:
         raise LabError(
-            f"refused: {what} is the owner's; a scheduled run never acts as the owner "
+            f"refused: {what} is the owner's, and {why}; a scheduled run never acts as the owner "
             "(a run's comments are Scout's own: `--author scout`)"
         )
 
@@ -202,11 +221,12 @@ def owner_verb(
     author: str,
     reason: str | None = None,
     now: _dt.datetime | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> Thread:
-    """Apply an owner status transition: front page and timeline change under one lock. Refused in a scheduled run
-    (:func:`refuse_in_a_run`)."""
+    """Apply an owner status transition: front page and timeline change under one lock. Refused unless the caller is
+    the owner (:func:`refuse_in_a_run`, with ``env``, default this process's)."""
     paths.check_slug(slug)
-    refuse_in_a_run(f"`lab {verb}`")
+    refuse_in_a_run(f"`lab {verb}`", env, vault)
     if verb not in OWNER_TRANSITIONS:
         raise LabError(f"unknown owner verb '{verb}'")
     allowed, target = OWNER_TRANSITIONS[verb]
@@ -247,18 +267,26 @@ def comment(
     author: str,
     body: str,
     now: _dt.datetime | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> None:
     """Add a comment to ``thread``, a ``Q<n>`` or an ``E<n>``; allowed in every status but rejected.
 
-    Any author but ``scout`` is the owner's: refused in a scheduled run (:func:`refuse_in_a_run`)."""
+    Any author but ``scout`` is the owner's: refused in a scheduled run (:func:`refuse_in_a_run`), and vouched for in
+    the owner's record (:func:`scout.lab.vouch.record`) under the lab lock, after the page is checked and before it is
+    written, so it reads as verified; when the record can't be written, neither is the comment."""
     paths.check_slug(slug)
     when = stamp(vault, now)
     if author != "scout":
-        refuse_in_a_run(f"a comment by {author!r}")
+        refuse_in_a_run(f"a comment by {author!r}", env, vault)
 
     def fn(text: str) -> str:
         _check_commentable(guard_headings(slug, text))
-        return writer.add_comment(text, target, author, body, when)
+        out = writer.add_comment(text, target, author, body, when)
+        if author != "scout":
+            from scout.lab import vouch
+
+            vouch.record(vault, slug, target, author, when, body, env)
+        return out
 
     mutate(vault, paths.front_page(vault, slug), fn, slug=slug)
 
@@ -353,8 +381,18 @@ def question_drop(
     owner_comment: int | None = None,
     now: _dt.datetime | None = None,
 ) -> None:
+    """Drop an open question. One the owner commented on needs ``owner_comment`` naming one of those comments; a
+    comment the owner's record doesn't vouch for is plain text here (:mod:`scout.lab.vouch`): it neither needs naming
+    nor counts when named."""
+    from scout.lab import vouch
+
     day = stamp(vault, now)[:10]
-    _run_mutate(vault, slug, lambda text, _t: writer.drop_question(text, qid, reason, day, owner_comment))
+    vouches = vouch.load()
+    _run_mutate(
+        vault,
+        slug,
+        lambda text, _t: writer.drop_question(text, qid, reason, day, owner_comment, slug=slug, vouches=vouches),
+    )
 
 
 def understanding_set(vault: Path, slug: str, prose: str) -> None:
