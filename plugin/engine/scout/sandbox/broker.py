@@ -1607,8 +1607,8 @@ def _sandboxed() -> bool:
         check.restype = ctypes.c_int
         check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
         return bool(check(os.getpid(), None, 0))
-    except (OSError, AttributeError):  # pragma: no cover - no libSystem
-        return False
+    except (OSError, AttributeError):  # pragma: no cover - libSystem without sandbox_check: fail closed
+        return True
 
 
 def _outcome_reply(outcome: Any) -> Reply:

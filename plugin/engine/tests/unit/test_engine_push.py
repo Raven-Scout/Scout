@@ -318,17 +318,21 @@ def test_the_owners_own_session_is_checked_and_staged_here(world: World) -> None
 # -- promotion: the owner's own step -------------------------------------------------------------------------------
 
 
-def test_the_owner_promotes_exactly_the_staged_commit(world: World) -> None:
+def test_the_owner_promotes_exactly_the_staged_commit(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     world.commit("plugin/engine/scout/wrap.py", "promote me\n")
     sha = world.push().sha
     runner = CliRunner()
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
 
     shown = runner.invoke(cli.app, ["engine", "promote", NAME], env=_owner(world))
     assert shown.exit_code == engine_push.EXIT_ASK, shown.output
     assert "Nothing pushed" in shown.output and "log -p" in shown.output
     assert world.public_ref() is None
 
-    done = runner.invoke(cli.app, ["engine", "promote", NAME, "--yes"], env=_owner(world))
+    wrong = runner.invoke(cli.app, ["engine", "promote", NAME, "--yes"], env=_owner(world), input="main\n")
+    assert wrong.exit_code == engine_push.EXIT_ASK and world.public_ref() is None
+
+    done = runner.invoke(cli.app, ["engine", "promote", NAME, "--yes"], env=_owner(world), input=f"scout/{NAME}\n")
     assert done.exit_code == 0, done.output
     assert world.public_ref() == sha
     assert world.review()["status"] == "promoted"
@@ -1441,3 +1445,173 @@ def test_a_broken_review_record_cant_be_discarded(world: World) -> None:
     review.mkdir(parents=True)
     (review / f"{NAME}.json").write_text("[]")
     assert engine_push.discard(NAME, env=world.env()).exit == engine_push.EXIT_REFUSED
+
+
+# -- round 3 of #837's review --------------------------------------------------------------------------------------
+
+
+def test_promote_without_a_terminal_pushes_nothing(world: World) -> None:
+    """Review U1: a run that detached from its wrapper has no terminal to type the branch's name at."""
+    world.commit("plugin/engine/scout/wrap.py", "x\n")
+    world.push()
+    result = CliRunner().invoke(cli.app, ["engine", "promote", NAME, "--yes"], env=_owner(world))
+    assert result.exit_code == engine_push.EXIT_NOT_RUN and "needs a terminal" in result.output
+    assert world.public_ref() is None and world.review()["status"] == "pending"
+
+
+@pytest.mark.parametrize(
+    ("data", "check"),
+    [
+        ("docs\nok\rthe Quill Harbor Renewal terms\n", engine_push.CHECK_CONTENT),  # M1k
+        ("ok\rghp_" + "A" * 36 + "\n", engine_push.CHECK_CONTENT),
+        ("ok\r" + base64.b64encode((NOTE * 5).encode()).decode() + "\n", engine_push.CHECK_CONTENT),
+    ],
+)
+def test_a_bare_carriage_return_is_refused(world: World, data: str, check: str) -> None:
+    """Review B1: text mode turned a bare CR into a line break, and the rest of the line was never scanned."""
+    world.commit("plugin/docs/n.md", data)
+    _refused(world.push(), check)
+
+
+def test_git_output_keeps_a_carriage_return(world: World) -> None:
+    world.commit("plugin/docs/n.md", "ok\rrest\n")
+    git = engine_push.Git(engine_push.git_env(world.env()))
+    patch = git.out("show", "--format=", "HEAD", cwd=world.clone)
+    assert "+ok\rrest" in patch
+    assert engine_push._added(patch) == ["ok\rrest"]
+
+
+def test_crlf_text_is_fine(world: World) -> None:
+    world.commit("plugin/docs/n.md", "one\r\ntwo\r\n")
+    assert world.push().status == "staged"
+
+
+def test_a_bare_carriage_return_in_a_message_is_refused(world: World) -> None:
+    world.commit("plugin/engine/scout/wrap.py", "x\n", "engine: fine\rQuill Harbor Renewal")
+    _refused(world.push(), engine_push.CHECK_CONTENT)
+
+
+def _signed_commit(world: World) -> str:
+    """A commit with a gpgsig header, made by hand: what makes `git log` run gpg.program with log.showSignature."""
+    head = _git(world.clone, "rev-parse", "HEAD").strip()
+    tree = _git(world.clone, "rev-parse", "HEAD^{tree}").strip()
+    body = (
+        f"tree {tree}\nparent {head}\nauthor Alex <alex@example.com> 1700000000 +0000\n"
+        "committer Alex <alex@example.com> 1700000000 +0000\n"
+        "gpgsig -----BEGIN PGP SIGNATURE-----\n \n iQ==\n -----END PGP SIGNATURE-----\n\nsigned\n"
+    )
+    proc = subprocess.run(
+        ["git", "-C", str(world.clone), "hash-object", "-t", "commit", "-w", "--stdin"],
+        input=body, capture_output=True, text=True, check=True,
+    )  # fmt: skip
+    sha = proc.stdout.strip()
+    _git(world.clone, "update-ref", BRANCH, sha)
+    return sha
+
+
+def test_inspect_runs_nothing_the_run_wrote(world: World, tmp_path: Path) -> None:
+    """Review B2 (L3a): the clone's config named a signature program and log.showSignature; git log there ran it."""
+    world.commit("plugin/engine/scout/wrap.py", "x\n")
+    _signed_commit(world)
+    pwned = tmp_path / "PWNED"
+    program = tmp_path / "gpg.sh"
+    program.write_text(f"#!/bin/sh\ntouch {pwned}\n")
+    program.chmod(0o755)
+    _git(world.clone, "config", "log.showSignature", "true")
+    _git(world.clone, "config", "gpg.program", str(program))
+    _git(world.clone, "config", "core.pager", f"sh -c 'touch {pwned}'")
+    result = CliRunner().invoke(cli.app, ["engine", "inspect", NAME], env=_owner(world))
+    assert result.exit_code == 0, result.output
+    assert "signed" in result.output and "wrap.py" in result.output
+    assert not pwned.exists()
+
+
+def test_inspect_escapes_control_characters(world: World) -> None:
+    world.commit("plugin/docs/n.md", "bell\x07 and \x1b[31mred\n")
+    result = engine_push.inspect(NAME, env=world.env())
+    assert result.exit == 0
+    text = "\n".join(result.lines)
+    assert "\x1b" not in text and "\\x1b" in text and "\\x07" in text
+
+
+def test_inspect_refuses_a_bad_name_or_a_missing_clone(world: World) -> None:
+    assert engine_push.inspect("Bad Name", env=world.env()).exit == engine_push.EXIT_REFUSED
+    shutil.rmtree(world.clone)
+    assert engine_push.inspect(NAME, env=world.env()).exit == engine_push.EXIT_REFUSED
+
+
+def test_inspect_reports_a_branch_git_cant_read(world: World) -> None:
+    _git(world.clone, "update-ref", "-d", "refs/remotes/origin/main")
+    assert engine_push.inspect(NAME, env=world.env()).exit == engine_push.EXIT_FAILED
+
+
+def test_inspect_says_when_there_is_nothing_new(world: World) -> None:
+    assert "no commits after origin/main" in engine_push.inspect(NAME, env=world.env()).lines[0]
+
+
+def test_health_points_at_inspect_never_at_git_in_the_clone(world: World) -> None:
+    now = datetime.now(UTC)
+    world.commit("notes/today.md", "x\n")
+    engine_push.record(world.vault, world.push(), run=None, source="broker", env=world.env())
+    (finding,) = health.engine_push_findings(home=world.home, now=now + timedelta(seconds=5))
+    assert "scoutctl engine inspect <name>" in finding.fix and "Never run git in the clone" in finding.fix
+
+
+def test_the_promote_command_reads_no_config_and_no_signature(world: World) -> None:
+    command = engine_push.safe_log_command("/x.git", "a" * 40, "b" * 40)
+    for part in (
+        "GIT_NO_LAZY_FETCH=1",
+        "GIT_CONFIG_GLOBAL=/dev/null",
+        "--no-show-signature",
+        "log.showSignature=false",
+    ):
+        assert part in command
+
+
+def test_a_deletion_only_branch_still_needs_a_vault(world: World) -> None:
+    """Review nit: a branch with no new blob was checked against no vault at all."""
+    (world.clone / "plugin" / "phases" / "core" / "git-setup.md").unlink()
+    _git(world.clone, "commit", "-qam", "drop")
+    shutil.rmtree(world.vault / ".git")
+    _refused(world.push(), engine_push.CHECK_VAULT)
+
+
+@pytest.mark.parametrize(
+    "staging",
+    [
+        "https://ssh.github.com:443/Raven-Scout/Scout.git",
+        "https://www.github.com./Raven-Scout//Scout/",
+        "https://github.com/Raven-Scout/./x/../Scout",
+        "https://github.com/Raven%2DScout/Scout",
+    ],
+)
+def test_more_spellings_of_scout_are_refused_as_staging(world: World, staging: str) -> None:
+    world.config(staging_remote=staging)
+    assert engine_push.load_limits(world.env()).staging_remote is None
+
+
+def test_a_local_staging_path_is_resolved(world: World, tmp_path: Path) -> None:
+    link = tmp_path / "link-to-upstream"
+    link.symlink_to(world.upstream)
+    world.config(staging_remote=str(link))
+    assert engine_push.load_limits(world.env()).staging_remote is None
+    assert engine_push.url_key("~/x.git") == engine_push.url_key(str(world.home / "x"))
+
+
+def test_discard_says_when_the_staging_branch_was_left(world: World) -> None:
+    world.config(staging_remote=str(world.staging))
+    world.commit("plugin/engine/scout/wrap.py", "x\n")
+    world.push()
+    shutil.rmtree(world.staged_repo())
+    result = engine_push.discard(NAME, env=world.env())
+    assert result.exit == 0 and "wasn't deleted" in result.lines[0]
+    assert BRANCH in _refs(world.staging)
+
+
+@pytest.mark.parametrize(
+    "command", ["python3 -m scout.cli engine promote tidy-wrap --yes", "scoutctl engine inspect tidy-wrap"]
+)
+def test_more_owner_engine_forms_are_gated(command: str) -> None:
+    from scout.kb.live_run import ENGINE_OWNER_FORM, run_escape
+
+    assert run_escape(command) == ENGINE_OWNER_FORM

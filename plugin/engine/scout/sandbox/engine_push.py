@@ -43,6 +43,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 import stat
@@ -271,22 +272,36 @@ def load_limits(env: Mapping[str, str]) -> PushLimits:
 
 
 def url_key(url: str) -> str:
-    """A remote's spelling folded to compare: no scheme, user, port separator, case, trailing ``/``, ``/.`` or
-    ``.git``; the scp form ``host:path`` as ``host/path``; a local path normalised (review M3)."""
-    u = url.strip()
+    """A remote's spelling folded to compare (review M3): no scheme, user, port, case, ``www.``, ``ssh.`` or trailing
+    dot on the host, percent-encoding, ``//``, ``/./``, ``x/../``, trailing ``/`` or ``.git``; the scp form
+    ``host:path`` as ``host/path``; a local path resolved (``~`` is the account's home, never ``$HOME``)."""
+    from urllib.parse import unquote
+
+    from scout.kb import hook_paths
+
+    u = unquote(url.strip())
     scp = re.fullmatch(r"(?:[^@/:]+@)?([^/:]+):(?!//)(.*)", u)
     if "://" in u:
         u = u.split("://", 1)[1]
         u = u.split("@", 1)[1] if "@" in u.split("/", 1)[0] else u
         host, _, rest = u.partition("/")
-        u = f"{host.split(':', 1)[0]}/{rest}"
-    elif scp is not None and not u.startswith(("/", ".")):
-        u = f"{scp[1]}/{scp[2]}"
+    elif scp is not None and not u.startswith(("/", ".", "~")):
+        host, rest = scp[1], scp[2]
     else:
-        u = os.path.normpath(os.path.expanduser(u))
-    u = u.casefold().rstrip("/")
-    while u.endswith(("/.", ".git", "/")):
-        u = u.removesuffix("/.").removesuffix(".git").rstrip("/")
+        if u == "~" or u.startswith("~/"):
+            u = str(hook_paths.account_home()) + u[1:]
+        return _strip_git(os.path.realpath(u).casefold())
+    host = host.split(":", 1)[0].rstrip(".").casefold()
+    for prefix in ("www.", "ssh."):
+        host = host.removeprefix(prefix)
+    path = posixpath.normpath("/" + rest).lstrip("/")
+    return _strip_git(f"{host}/{path}".casefold())
+
+
+def _strip_git(u: str) -> str:
+    u = u.rstrip("/")
+    while u.endswith((".git", "/")):
+        u = u.removesuffix(".git").rstrip("/")
     return u
 
 
@@ -412,19 +427,25 @@ class Git:
             argv.append(f"--git-dir={git_dir}")
         argv.extend(args)
         try:
-            proc = subprocess.run(
+            # Bytes, decoded here: text mode's universal newlines turn a bare CR into a line break, and the rest of
+            # an added line then lost its "+" and was never scanned (review B1).
+            raw = subprocess.run(
                 argv,
                 cwd=str(cwd) if cwd is not None else "/",
                 env={**self.env, **(extra_env or {})},
-                input=stdin,
+                input=None if stdin is None else stdin.encode("utf-8", "surrogateescape"),
                 capture_output=True,
-                text=True,
                 timeout=timeout,
                 check=False,
-                errors="surrogateescape",
             )
         except (OSError, subprocess.TimeoutExpired) as e:  # pragma: no cover - git missing or hung
             raise Refusal(CHECK_GIT, f"git didn't finish ({type(e).__name__})", exit_code=EXIT_FAILED) from None
+        proc = subprocess.CompletedProcess(
+            raw.args,
+            raw.returncode,
+            raw.stdout.decode("utf-8", "surrogateescape"),
+            raw.stderr.decode("utf-8", "surrogateescape"),
+        )
         if check and proc.returncode != 0:
             raise _GitFailed(proc.returncode)
         return proc
@@ -880,9 +901,14 @@ def read_blobs(git: Git, snap: Path, ids: Iterable[str]) -> dict[str, bytes]:
 
 
 def hidden_chars(text: str) -> bool:
-    """A control character other than tab, LF and CR, or an invisible format or separator character (zero-width,
-    bidi, U+2028/9): what can hide text from a reader or from a line-by-line scan (review N2)."""
+    """A control character other than tab, LF and a CR before an LF, or an invisible format or separator character
+    (zero-width, bidi, U+2028/9): what can hide text from a reader or from a line-by-line scan (review N2, B1)."""
+    if _BARE_CR.search(text):
+        return True
     return any(c not in "\t\n\r" and unicodedata.category(c) in _HIDDEN_CATEGORIES for c in set(text))
+
+
+_BARE_CR = re.compile(r"\r(?!\n)")
 
 
 _HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
@@ -1037,10 +1063,10 @@ def _vault_git_dir(git: Git, vault: Path) -> Path:
 
 def check_vault(git: Git, vault: Path, objects: Sequence[tuple[str, str, int]]) -> None:
     """No new blob is in the vault's object store or, byte for byte, a file in the vault's folder."""
+    gd = _vault_git_dir(git, vault)  # first: a branch with no new blob still needs a vault to check against
     blobs = {oid: size for oid, kind, size in objects if kind == "blob" and oid != EMPTY_BLOB}
     if not blobs:
         return
-    gd = _vault_git_dir(git, vault)
     try:
         text = git.out(
             "cat-file", "--batch-check=%(objectname) %(objecttype)", git_dir=gd, stdin="\n".join(blobs) + "\n"
@@ -1253,8 +1279,13 @@ def stage(
 
 
 def _write_json(path: Path, data: Mapping[str, Any]) -> None:
+    _write_text(path, json.dumps(data, indent=2, sort_keys=True) + "\n")
+
+
+def _write_text(path: Path, text: str) -> None:
+    """Write ``path`` whole or not at all (a temp file renamed over it)."""
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
 
 
@@ -1503,13 +1534,61 @@ def _review_path(env: Mapping[str, str], name: str) -> Path:
     return push_dir(env) / REVIEW_DIR / f"{name}.json"
 
 
+_SAFE_LOG = (
+    "-c", "log.showSignature=false", "log", "-p", "--no-color", "--no-ext-diff", "--no-textconv", "--no-show-signature",
+)  # fmt: skip
+
+
 def safe_log_command(git_dir: Path | str, base: str, sha: str) -> str:
-    """How the owner reads a branch's diff with nothing in the repository run: no pager, external diff, textconv,
-    hook or fsmonitor (review L3)."""
+    """How the owner reads a staged branch's diff with nothing run: no pager, external diff, textconv, signature
+    program, lazy fetch, hook, fsmonitor, or global or system config (review L3, B2). The staged repository's config
+    is the broker's own (promote rewrites it)."""
     return (
-        "git --no-pager -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat "
-        f"--git-dir={git_dir} log -p --no-ext-diff --no-textconv {base}..{sha}"
+        "GIT_NO_LAZY_FETCH=1 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git --no-pager "
+        "-c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat "
+        f"--git-dir={git_dir} {' '.join(_SAFE_LOG)} {base}..{sha}"
     )
+
+
+def printable(text: str) -> str:
+    """``text`` with every control or invisible character but tab and LF shown as ``\\x..``/``\\u....``: a run's
+    text never reaches the owner's terminal as an escape sequence."""
+    out: list[str] = []
+    for c in text:
+        if c in "\t\n" or unicodedata.category(c) not in _HIDDEN_CATEGORIES:
+            out.append(c)
+        else:
+            out.append(f"\\x{ord(c):02x}" if ord(c) < 0x100 else f"\\u{ord(c):04x}")
+    return "".join(out)
+
+
+def inspect(name: object, *, env: Mapping[str, str]) -> Promotion:
+    """A run's clone's commits since its ``origin/main``, read from a copy the broker makes (its objects and refs,
+    no config, hook or promisor of the run's), so nothing the run wrote runs as the owner (review B2). For a
+    refused stage, whose clone is all there is."""
+    if not _good_name(name):
+        return Promotion(EXIT_REFUSED, ["engine inspect refused: not a branch name"])
+    assert isinstance(name, str)
+    git = Git(git_env(env))
+    try:
+        check_git_version(git)
+        base = push_dir(env)
+        _private_dir(base)
+        work = Path(tempfile.mkdtemp(prefix="snap.", dir=base))
+        try:
+            copy = work / "copy.git"
+            copy_git_dir(clone_dir(env, name) / ".git", copy, load_limits(env).max_copy_bytes)
+            text = git.out(
+                *_SAFE_LOG, f"refs/remotes/origin/main..{_BRANCH_REF.format(name=name)}", git_dir=copy,
+                timeout=PUSH_TIMEOUT_S,
+            )  # fmt: skip
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+    except Refusal as r:
+        return Promotion(r.exit_code, [f"engine inspect refused [{r.check}]: {r.reason}"])
+    except _GitFailed as e:
+        return Promotion(EXIT_FAILED, [f"engine inspect failed: git couldn't read the branch (exit {e.code})"])
+    return Promotion(0, [printable(text).rstrip("\n") or f"scout/{name} has no commits after origin/main"])
 
 
 def promote(name: object, *, env: Mapping[str, str], vault: Path, yes: bool) -> Promotion:
@@ -1536,7 +1615,7 @@ def promote(name: object, *, env: Mapping[str, str], vault: Path, yes: bool) -> 
         return Promotion(EXIT_REFUSED, ["engine promote refused: the record's origin or commits aren't ones"])
     try:
         check_git_version(git)
-        (staged / "config").write_text(_STAGED_CONFIG, encoding="utf-8")  # the broker's own, whatever is there
+        _write_text(staged / "config", _STAGED_CONFIG)  # the broker's own, whatever is there
         have = git.out("rev-parse", "--verify", "-q", f"{_BRANCH_STAGED}^{{commit}}", git_dir=staged).strip()
     except (Refusal, _GitFailed, OSError):
         return Promotion(EXIT_FAILED, ["engine promote failed: the staged copy can't be read"])
@@ -1596,11 +1675,17 @@ def discard(name: object, *, env: Mapping[str, str]) -> Promotion:
     staged = push_dir(env) / STAGED_DIR / f"{name}.git"
     line = f"engine discard: dropped scout/{name}"
     limits = load_limits(env)
-    if rec.get("where") == "staging" and limits.staging_remote and staged.is_dir():
+    remote = limits.staging_remote
+    if rec.get("where") == "staging" and not (remote and staged.is_dir()):
+        line += (
+            "; its branch on the staging remote wasn't deleted (no staged copy or no staging remote), "
+            "so delete it there by hand"
+        )
+    elif rec.get("where") == "staging":
         git = Git(git_env(env), credential_args(env))
         ref = _BRANCH_REF.format(name=name)
         proc = git.run(
-            "push", "--no-verify", "--porcelain", limits.staging_remote, f":{ref}",
+            "push", "--no-verify", "--porcelain", str(remote), f":{ref}",
             git_dir=staged, timeout=PUSH_TIMEOUT_S, check=False,
         )  # fmt: skip
         line += (

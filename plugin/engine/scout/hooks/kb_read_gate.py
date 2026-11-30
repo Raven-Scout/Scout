@@ -192,8 +192,9 @@ def _deny_delegate_write() -> str:
 
 def _deny_engine_owner() -> str:
     return (
-        f"{MARK} A scheduled run doesn't promote, discard or list staged engine branches "
-        "(`scoutctl engine promote|discard|list`): sending a branch to Scout's public repository is the owner's step. "
+        f"{MARK} A scheduled run doesn't promote, discard, list or inspect staged engine branches "
+        "(`scoutctl engine promote|discard|list|inspect`): sending a branch to Scout's public repository is the "
+        "owner's step. "
         "Stage it with `scripts/scoutctl engine push <name>` and name the branch in your wrap notification."
     )
 

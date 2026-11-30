@@ -593,22 +593,49 @@ def cli_engine_list() -> None:
 @engine_app.command("promote")
 def cli_engine_promote(
     name: str = typer.Argument(..., help="The staged branch's name (scout/<name>)."),
-    yes: bool = typer.Option(False, "--yes", help="Push it; without this, only show what would be pushed."),
+    yes: bool = typer.Option(False, "--yes", help="Push it, after typing the branch's name at the terminal."),
 ) -> None:
     """Push a staged engine branch's checked commit to Scout's repository: the owner's own step, never a run's.
 
     Checks the branch again against the vault as it is now, then shows its commit, diff stat, any encoded-looking
-    lines and how to read the whole diff; with --yes, pushes exactly that commit to scout/<name>, never forced.
-    Refused inside a scheduled run or a sandbox, whatever the environment says. Exits 0 pushed; 3 shown, nothing
-    pushed (no --yes); 2 refused; 1 the push failed; 4 not the owner.
+    lines and how to read the whole diff. With --yes, at a terminal, and the branch's name typed back, it pushes
+    exactly that commit to scout/<name>, never forced. Refused inside a scheduled run or a sandbox, whatever the
+    environment says. Exits 0 pushed; 3 shown, nothing pushed; 2 refused; 1 the push failed; 4 not the owner.
     """
     from scout import paths as _paths
     from scout.sandbox import engine_push
 
     env = _engine_owner_only("promote an engine branch to Scout's repository")
-    result = engine_push.promote(name, env=env, vault=_paths.data_dir(), yes=yes)
+    vault = _paths.data_dir()
+    shown = engine_push.promote(name, env=env, vault=vault, yes=False)
+    for line in shown.lines:
+        typer.echo(line, err=shown.exit not in (0, engine_push.EXIT_ASK))
+    if shown.exit != engine_push.EXIT_ASK or not yes:
+        raise typer.Exit(shown.exit)
+    if not _interactive():
+        typer.echo("refused: --yes needs a terminal, to type the branch's name; nothing pushed.", err=True)
+        raise typer.Exit(4)
+    typed = typer.prompt(f"Type scout/{name} to push it", default="", show_default=False)
+    if typed.strip() != f"scout/{name}":
+        typer.echo("Not the branch's name; nothing pushed.", err=True)
+        raise typer.Exit(engine_push.EXIT_ASK)
+    result = engine_push.promote(name, env=env, vault=vault, yes=True)
+    for line in result.lines[-1:]:
+        typer.echo(line, err=result.exit != 0)
+    raise typer.Exit(result.exit)
+
+
+@engine_app.command("inspect")
+def cli_engine_inspect(name: str = typer.Argument(..., help="The run's clone: ~/.scout-worktrees/<name>.")) -> None:
+    """Show a run's clone's commits since origin/main, read from a copy the broker makes, with nothing the run
+    wrote run as you (no config, hook, signature program or lazy fetch of the clone's); control characters escaped.
+    For a refused stage: read it here, never with git in the clone itself."""
+    from scout.sandbox import engine_push
+
+    env = _engine_owner_only("inspect a run's engine clone")
+    result = engine_push.inspect(name, env=env)
     for line in result.lines:
-        typer.echo(line, err=result.exit not in (0, engine_push.EXIT_ASK))
+        typer.echo(line, err=result.exit != 0)
     raise typer.Exit(result.exit)
 
 

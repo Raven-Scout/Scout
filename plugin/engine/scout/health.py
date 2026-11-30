@@ -1522,10 +1522,9 @@ def engine_push_findings(*, home: Path | None, now: datetime) -> list[Finding]:
                 ),
                 fix=(
                     "The run's clone stays under ~/.scout-worktrees/<name>, and its wrap names it; nothing of it was "
-                    "staged or sent. The run could write that clone, so read it with nothing in it run: "
-                    "`git --no-pager -c core.hooksPath=/dev/null -c core.fsmonitor=false --git-dir="
-                    "~/.scout-worktrees/<name>/.git log -p --no-ext-diff --no-textconv origin/main..`. The broker's "
-                    "engine-push/events.jsonl holds each attempt's counts."
+                    "staged or sent. Read its commits with `scoutctl engine inspect <name>`, which reads a copy the "
+                    "broker makes. Never run git in the clone itself: the run wrote its config, so git there can run "
+                    "the run's commands as you. The broker's engine-push/events.jsonl holds each attempt's counts."
                 ),
                 source="state",
             )

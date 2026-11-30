@@ -487,14 +487,20 @@ def _python_module(args: list[str]) -> tuple[str, list[str]] | None:
 
 # The owner's step for an engine branch a run staged (#837): only the owner sends it to Scout's public repository.
 ENGINE_OWNER_FORM = "scoutctl engine promote"
-_ENGINE_OWNER = {"promote", "discard", "list"}
+_ENGINE_OWNER = {"promote", "discard", "list", "inspect"}
 
 
 def _scoutctl_words(name: str, args: list[str]) -> list[str] | None:
-    """A scoutctl call's words (no options), by any path to scoutctl or as ``python -m scout``; else None."""
+    """A scoutctl call's words (no options), by any path to scoutctl or as ``python -m scout`` / ``-m scout.cli``;
+    else None. Other launchers (``-c``, runpy, a copied scoutctl) are left to the write sandbox and the commands'
+    own owner check."""
     if name == "scoutctl":
         rest = args
-    elif name.startswith("python") and (module := _python_module(args)) is not None and module[0] == "scout":
+    elif (
+        name.startswith("python")
+        and (module := _python_module(args)) is not None
+        and module[0] in ("scout", "scout.cli")
+    ):
         rest = module[1]
     else:
         return None
@@ -502,7 +508,7 @@ def _scoutctl_words(name: str, args: list[str]) -> list[str] | None:
 
 
 def _engine_owner(name: str, args: list[str]) -> bool:
-    """``scoutctl engine promote|discard|list``, by any path to scoutctl or as ``python -m scout``."""
+    """``scoutctl engine promote|discard|list|inspect``, by any path to scoutctl or as ``python -m scout``."""
     words = _scoutctl_words(name, args)
     return words is not None and len(words) >= 2 and words[0] == "engine" and words[1] in _ENGINE_OWNER
 
