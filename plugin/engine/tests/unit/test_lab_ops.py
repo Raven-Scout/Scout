@@ -188,6 +188,11 @@ N = 150
 
 
 def _comment_worker(vault: str, barrier: multiprocessing.synchronize.Barrier) -> None:
+    # This test is about concurrent writes, not run detection: skip the process-table read (`ps`) that each owner
+    # comment's run check makes, which made N comments take a minute (a spawned worker gets no monkeypatch).
+    from scout.sandbox import broker
+
+    broker.scheduled_caller = lambda env, vault: None
     barrier.wait(60)
     for i in range(N):
         ops.comment(Path(vault), "summary-drift", "thread", "alex", f"one {i}", now=NOW)
