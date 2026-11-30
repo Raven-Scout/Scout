@@ -51,14 +51,12 @@ nonisolated enum LabListModel {
     /// Proposals, close proposals and Scout replies the owner hasn't seen. Unanswered owner
     /// comments are left out: they are Scout's to act on.
     ///
-    /// Close proposals are counted from the rows (active or paused with `proposesClose`), not
-    /// from the engine's `needs_you.close_proposals`: the engine keeps counting the last Scout
-    /// close comment on a thread the owner already closed, so the badge would never clear.
+    /// Both counts are the engine's `needs_you`, which counts close proposals on active and
+    /// paused threads only (a closed thread keeps Scout's last close comment).
     static func badge(_ list: LabListDocument?, seen: LabSeenStore) -> Int {
         guard let list else { return 0 }
         let unseenTotal = list.threads.reduce(0) { $0 + unseen($1, seen: seen) }
-        let closeProposals = list.threads.filter { isOpenToOwner($0.status) && $0.proposesClose }.count
-        return list.needsYou.proposals + closeProposals + unseenTotal
+        return list.needsYou.proposals + list.needsYou.closeProposals + unseenTotal
     }
 
     static func progress(_ counts: LabCounts) -> String {

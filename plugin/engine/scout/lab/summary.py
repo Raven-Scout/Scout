@@ -320,7 +320,9 @@ def lab_list(
         "threads": [row for _, row in rows],
         "needs_you": {
             "proposals": sum(1 for t, _ in rows if t.status == "proposed"),
-            "close_proposals": sum(1 for t, _ in rows if _proposes_close(t)),
+            # Only a thread the owner can still close waits on them: a closed or rejected thread keeps
+            # Scout's last close comment, and counting it would never clear the app's badge.
+            "close_proposals": sum(1 for t, _ in rows if t.status in ("active", "paused") and _proposes_close(t)),
         },
     }
 

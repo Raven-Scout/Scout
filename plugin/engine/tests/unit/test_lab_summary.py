@@ -150,6 +150,18 @@ def test_owner_comment_clears_close_proposal_in_list(tmp_path: Path) -> None:
     assert doc["needs_you"]["close_proposals"] == 0
 
 
+@pytest.mark.parametrize(("status", "counted"), [("active", 1), ("paused", 1), ("closed", 0), ("rejected", 0)])
+def test_close_proposals_count_only_threads_the_owner_can_close(tmp_path: Path, status: str, counted: int) -> None:
+    from scout.lab import ops
+
+    vault = _vault(tmp_path)
+    ops.propose_close(vault, "summary-drift", "nothing left to ask")
+    _edit_front(vault, "status: active", f"status: {status}")
+    doc = summary.lab_list(vault, SEEN, full=False, now=BEFORE)
+    assert _thread(doc)["proposes_close"] is True  # the row still says what the comments say
+    assert doc["needs_you"]["close_proposals"] == counted
+
+
 def test_due_depends_on_not_before_only(tmp_path: Path) -> None:
     vault = _vault(tmp_path)
     after = summary.lab_list(vault, SEEN, full=False, now=AFTER)
