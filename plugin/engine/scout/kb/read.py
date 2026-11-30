@@ -83,13 +83,14 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from scout import __version__, safe_write
 from scout.errors import KBError
+from scout.kb.file_walk import Scope, walk
 from scout.kb.lint_config import glob_match
 from scout.kb.ontology import PARSE_ERROR_KEY, KnowledgeGraph, find_vault, parse_lookup_types
 from scout.kb.privacy import (
@@ -157,75 +158,6 @@ class PatternError(UsageError):
 
 def policy_hash(policy: Policy) -> str:
     return hashlib.sha256(json.dumps(policy.to_json(), sort_keys=True).encode("utf-8")).hexdigest()
-
-
-def _literal_prefix(glob: str) -> str:
-    """The part of a glob before its first wildcard."""
-    cut = [i for i in (glob.find("*"), glob.find("?")) if i >= 0]
-    return glob[: min(cut)] if cut else glob
-
-
-class _Scope:
-    """Which paths a listing walks and returns (ruling R13; see the module docstring)."""
-
-    def __init__(self, policy: Policy, globs: Sequence[str]) -> None:
-        self.always = policy.local_only_always
-        self.allow = policy.sync_allow
-        self.explicit = tuple(g for g in globs if g and g[0] not in "*?")
-        prefixes = tuple(_literal_prefix(g) for g in self.always)
-        # A cheap pre-check: a path that starts with none of these can't be plumbing.
-        self._always_prefixes = prefixes if all(prefixes) else ("",)
-        # Directories a `P/**` entry covers whole: never walked unless needed.
-        self._roots = tuple(g[:-3] for g in self.always if g.endswith("/**") and g[:-3] == _literal_prefix(g[:-3]))
-        self._needed = tuple(_literal_prefix(g) for g in (*self.allow, *self.explicit))
-
-    def plumbing(self, rel: str) -> bool:
-        """``local_only.always`` and not carved out by ``sync_allow``."""
-        if not rel.startswith(self._always_prefixes):
-            return False
-        return any(glob_match(g, rel) for g in self.always) and not any(glob_match(g, rel) for g in self.allow)
-
-    def skip_file(self, rel: str) -> bool:
-        return self.plumbing(rel) and not any(glob_match(g, rel) for g in self.explicit)
-
-    def skip_dir(self, rel: str) -> bool:
-        if rel.rsplit("/", 1)[-1] == ".git":
-            return True
-        if not any(rel == r or rel.startswith(r + "/") for r in self._roots):
-            return False
-        d = rel + "/"
-        return not any(p.startswith(d) or d.startswith(p) for p in self._needed)
-
-    def unwalked(self, rel: str) -> bool:
-        """Whether a file at ``rel`` is outside this listing (for keeping its index entry)."""
-        parts = rel.split("/")
-        if any(self.skip_dir("/".join(parts[:i])) for i in range(1, len(parts))):
-            return True
-        return self.skip_file(rel)
-
-
-def _walk(vault: Path, scope: _Scope) -> Iterator[tuple[str, os.stat_result]]:
-    """``(vault-relative path, lstat)`` for every regular file ``scope`` keeps."""
-    stack = [(str(vault), "")]
-    while stack:
-        directory, prefix = stack.pop()
-        try:
-            it = os.scandir(directory)
-        except OSError:
-            continue
-        with it:
-            for entry in it:
-                rel = prefix + entry.name
-                try:
-                    if entry.is_symlink():
-                        continue
-                    if entry.is_dir(follow_symlinks=False):
-                        if not scope.skip_dir(rel):
-                            stack.append((entry.path, rel + "/"))
-                    elif entry.is_file(follow_symlinks=False) and not scope.skip_file(rel):
-                        yield rel, entry.stat(follow_symlinks=False)
-                except OSError:
-                    continue
 
 
 def _stat_key(st: os.stat_result) -> list[int]:
@@ -382,13 +314,13 @@ def _write_index(path: Path, policy: str, files: dict[str, Any]) -> None:
 def all_labels(vault: Path, policy: Policy, globs: Sequence[str] = (), *, persist: bool = True) -> dict[str, Label]:
     """Every file a listing of ``vault`` (resolved) keeps → its label, through the privacy index.
 
-    ``globs`` only decide which plumbing paths are walked (:class:`_Scope`);
+    ``globs`` only decide which plumbing paths are walked (:class:`~scout.kb.file_walk.Scope`);
     callers filter by them. Index entries for paths this walk leaves out are kept.
     ``persist=False`` reads the index but never writes it, for a read-only pass
     that must leave the vault byte-for-byte as it found it (the upgrade's
     privacy report: repeated upgrades must be idempotent).
     """
-    scope = _Scope(policy, globs)
+    scope = Scope(policy, globs)
     index_path = vault / ".scout-cache" / INDEX_FILENAME
     want_policy = policy_hash(policy)
     old_policy, old = _read_index(index_path)
@@ -396,7 +328,7 @@ def all_labels(vault: Path, policy: Policy, globs: Sequence[str] = (), *, persis
     fresh: dict[str, Any] = {}
     labels: dict[str, Label] = {}
     now = time.time_ns()
-    for rel, st in _walk(vault, scope):
+    for rel, st in walk(vault, scope):
         if rel.startswith(_INDEX_PREFIXES):  # the index itself (and its temp files)
             continue
         key = _stat_key(st)
