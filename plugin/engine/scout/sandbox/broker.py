@@ -223,6 +223,9 @@ TELEGRAM_LOG_KEEP = timedelta(hours=48)
 # write open, so it can't hold a lock and stall the brokers.
 TELEGRAM_LOCK_NAME = "telegram.lock"
 DRAIN_LOCK_NAME = "drain.lock"
+# Held while a detached start counts the live supervisors and starts one (review of #831): two brokers starting at
+# once can't both see room under `max_detached`. In the owner folder, not the vault's run-writable lab.lock.
+DETACHED_LOCK_NAME = "lab-detached.lock"
 
 
 def load_limits(env: Mapping[str, str]) -> Limits:
@@ -1752,18 +1755,21 @@ def start_detached(
     # Config and capacity answers, not faults of the experiment's (ruling P2-R8): not run, the allowance kept.
     if limits.detached_max_hours <= 0 or limits.max_detached <= 0:
         return Reply(EXIT_NOT_RUN, f"experiment not run: {DETACHED_OFF}\n", kind=REFUSED)
-    if len(runs.live(vault, env)) >= limits.max_detached:
-        return Reply(EXIT_NOT_RUN, f"experiment not run: {DETACHED_BUSY}\n", kind=REFUSED)
     run_limits = replace(limits, max_total_bytes=plan.disk_budget_bytes)
-    try:
-        supervise.start(
-            vault, slug, eid, argv, commit=commit, cap_usd=cap, deadline_s=detached_deadline_s(plan, limits, requested),
-            limits=run_limits, env=env, models=plan.models,
-        )  # fmt: skip
-    except supervise.SupervisorNotStarted as e:  # transient: nothing ran, the run retries it (as P2-R8)
-        return Reply(EXIT_NOT_RUN, f"experiment not run: {_one_line(e)}\n", kind=REFUSED)
-    except LabError as e:
-        return Reply(e.exit_code, f"experiment refused: {_one_line(e)}\n", kind=REFUSED)
+    # The count and the start under one owner-side lock: supervise.start returns once the new supervisor's record
+    # exists (it holds its run lock by then), so the next start under the lock counts it.
+    with _locked(owner_dir(env) / DETACHED_LOCK_NAME):
+        if len(runs.live(vault, env)) >= limits.max_detached:
+            return Reply(EXIT_NOT_RUN, f"experiment not run: {DETACHED_BUSY}\n", kind=REFUSED)
+        try:
+            supervise.start(
+                vault, slug, eid, argv, commit=commit, cap_usd=cap,
+                deadline_s=detached_deadline_s(plan, limits, requested), limits=run_limits, env=env, models=plan.models,
+            )  # fmt: skip
+        except supervise.SupervisorNotStarted as e:  # transient: nothing ran, the run retries it (as P2-R8)
+            return Reply(EXIT_NOT_RUN, f"experiment not run: {_one_line(e)}\n", kind=REFUSED)
+        except LabError as e:
+            return Reply(e.exit_code, f"experiment refused: {_one_line(e)}\n", kind=REFUSED)
     return Reply(0, "experiment started: detached\n")
 
 

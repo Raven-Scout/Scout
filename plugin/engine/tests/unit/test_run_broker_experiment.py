@@ -1696,6 +1696,38 @@ def test_detach_refused_when_one_is_running(vault: Path, fake_run: FakeRun, no_s
     assert b.experiments_run == 0 and fake_run.calls == []
 
 
+def test_the_count_and_the_start_are_one_step_under_the_owners_lock(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #831: two brokers starting at once could both count room under `max_detached`. The count and the
+    start both run while the owner-side lock is held (a second open of it can't take it), so the next start counts
+    the supervisor this one started."""
+    from scout.lab import runs, supervise
+
+    _detached_on()
+    lock = broker.owner_dir(os.environ) / broker.DETACHED_LOCK_NAME
+    seen: list[str] = []
+
+    def held() -> bool:
+        with broker._locked(lock, blocking=False) as free:
+            return not free
+
+    real_live = runs.live
+
+    def live(*a: Any, **k: Any) -> list[runs.RunRecord]:
+        seen.append(f"count held={held()}")
+        return real_live(*a, **k)
+
+    def start(*_a: Any, **_k: Any) -> None:
+        seen.append(f"start held={held()}")
+
+    monkeypatch.setattr(runs, "live", live)
+    monkeypatch.setattr(supervise, "start", start)
+    assert _broker(vault).handle(dict(DETACH)).exit == 0
+    assert seen == ["count held=True", "start held=True"]
+    assert not held()  # let go once the start returns
+
+
 def test_a_record_whose_supervisor_is_gone_doesnt_count_as_running(vault: Path, fake_start: FakeStart) -> None:
     _detached_on()
     _record(vault, "E1", pid=_dead_pid())  # no outcome, but nothing holds E1's run lock

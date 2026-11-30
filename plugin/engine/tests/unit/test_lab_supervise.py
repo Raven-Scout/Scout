@@ -525,3 +525,55 @@ def test_kernel_killed_supervisor_leaves_nothing(
     after = runs.read(path)
     assert after is not None and after.outcome is not None and after.outcome["swept"] == "clean"
     assert not Path(rec.marker).parent.exists()  # the supervisor's private temp folder is gone too
+
+
+# --- finished records are pruned (review of #831) --------------------------------------------------------------
+
+
+def _old_record(vault: Path, eid: str, *, outcome: dict[str, Any] | None, days: float) -> Path:
+    path = runs.record_path(vault, SLUG, eid, os.environ)
+    runs.write(path, runs.RunRecord(NOW.isoformat(), NOW.isoformat(), 1, outcome=outcome))
+    for extra in (runs.log_path(path), runs.stop_path(path)):
+        extra.write_text("x")
+    when = time.time() - days * 86400
+    os.utime(path, (when, when))
+    return path
+
+
+def test_prune_drops_old_finished_records_only(tmp_path: Path) -> None:
+    """Kept: a recent one, one with no outcome (a supervisor may be alive, or a collect must sweep it), and one whose
+    note still says `running` (a later run must collect it). Dropped, with its log and stop files: an old finished
+    record of an experiment that isn't running, or whose note is gone."""
+    from tests.unit import lab_runner_helpers as h
+
+    done = {"status": "ran", "exit": 0}
+    vault = h.make_vault(tmp_path, status="done")  # E2's note says done
+    old_done = _old_record(vault, EID, outcome=done, days=runs.RETENTION_DAYS + 1)
+    gone = _old_record(vault, "E9", outcome=done, days=runs.RETENTION_DAYS + 5)  # no note for E9
+    unfinished = _old_record(vault, "E7", outcome=None, days=90)
+    recent = _old_record(vault, "E8", outcome=done, days=runs.RETENTION_DAYS - 1)
+    removed = runs.prune(vault, os.environ)
+    assert sorted(removed) == sorted([old_done.name, gone.name])
+    for path in (old_done, gone):
+        assert not path.exists() and not runs.log_path(path).exists() and not runs.stop_path(path).exists()
+    assert unfinished.exists() and recent.exists()
+
+
+def test_prune_keeps_an_old_outcome_nobody_has_collected(tmp_path: Path) -> None:
+    from tests.unit import lab_runner_helpers as h
+
+    vault = h.make_vault(tmp_path, status="running")
+    path = _old_record(vault, EID, outcome={"status": "not run", "reason": "x"}, days=400)
+    assert runs.prune(vault, os.environ) == [] and path.exists()
+
+
+def test_a_detached_start_prunes(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pruned: list[Path] = []
+    monkeypatch.setattr(runs, "prune", lambda v, env, now=None: pruned.append(v) or [])
+    monkeypatch.setattr(supervise.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(OSError("no launch")))
+    with pytest.raises(supervise.SupervisorNotStarted):
+        supervise.start(
+            vault, SLUG, EID, ["./x.sh"], commit=None, cap_usd=1.0, deadline_s=60.0,
+            limits=broker.LabLimits(detached_max_hours=1, max_detached=1), env=os.environ,
+        )  # fmt: skip
+    assert pruned == [vault]

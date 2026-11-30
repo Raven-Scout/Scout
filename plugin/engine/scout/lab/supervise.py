@@ -398,6 +398,8 @@ def start(
     """
     path = runs.record_path(vault, slug, eid, env)
     runs.ensure_dir(env)
+    with contextlib.suppress(OSError):
+        runs.prune(vault, env)  # finished records past their retention: housekeeping, never a reason not to start
     old = runs.read(path)
     if old is not None and old.outcome is None:
         if runs.alive(vault, slug, eid, old, env):
