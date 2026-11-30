@@ -1,0 +1,1 @@
+- **`scoutctl lab list --json` counts close proposals on active and paused threads only** (`engine/scout/lab/summary.py`). `needs_you.close_proposals` used to count Scout's last close comment on a thread the owner had already closed or rejected, so the count never cleared.

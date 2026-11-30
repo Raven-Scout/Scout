@@ -519,6 +519,7 @@ def test_a_vanished_holder_counts_zero_toward_memory(tmp_path: Path, monkeypatch
     assert out.exit == 0 and out.over_memory is False
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS only: reads hw.memsize with sysctl, a Mac's key")
 def test_default_memory_limit_is_half_the_mac() -> None:
     sysctl = subprocess.run(["/usr/sbin/sysctl", "-n", "hw.memsize"], capture_output=True, text=True, check=True)
     memsize = int(sysctl.stdout)
@@ -546,12 +547,26 @@ def test_the_default_limit_is_what_a_run_with_zero_is_held_to(tmp_path: Path, mo
     assert "(limit 1000 bytes)" in next(h.exp_dir(vault).glob("run-*.log")).read_text()
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="needs macOS libproc (proc_pid_rusage)")
 def test_footprint_bytes_reads_a_live_process_and_none_for_a_gone_one() -> None:
     mine = runner.footprint_bytes(os.getpid())
     assert mine is not None and mine > 1_000_000
     child = subprocess.Popen(["/usr/bin/true"])
     child.wait()
     assert runner.footprint_bytes(child.pid) is None
+
+
+def test_footprint_bytes_is_none_where_libproc_cant_load(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Off macOS (or with libproc gone) there is no footprint to read: None, never an error, so the memory limit
+    simply never fires there (Scout's experiments run only on a Mac)."""
+
+    def no_lib(*_a: object, **_k: object) -> object:
+        raise OSError("libproc.dylib: cannot open shared object file")
+
+    monkeypatch.setattr(runner, "_rusage", None)
+    monkeypatch.setattr(ctypes, "CDLL", no_lib)
+    assert runner.footprint_bytes(os.getpid()) is None
+    assert runner.memory_limit(0) == runner.physical_memory_bytes() // 2 > 0  # os.sysconf, no sysctl
 
 
 @pytest.mark.parametrize("field", ["disk_free_floor_bytes", "max_memory_bytes"])

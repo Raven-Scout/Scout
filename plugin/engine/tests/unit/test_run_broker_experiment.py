@@ -1696,6 +1696,38 @@ def test_detach_refused_when_one_is_running(vault: Path, fake_run: FakeRun, no_s
     assert b.experiments_run == 0 and fake_run.calls == []
 
 
+def test_the_count_and_the_start_are_one_step_under_the_owners_lock(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #831: two brokers starting at once could both count room under `max_detached`. The count and the
+    start both run while the owner-side lock is held (a second open of it can't take it), so the next start counts
+    the supervisor this one started."""
+    from scout.lab import runs, supervise
+
+    _detached_on()
+    lock = broker.owner_dir(os.environ) / broker.DETACHED_LOCK_NAME
+    seen: list[str] = []
+
+    def held() -> bool:
+        with broker._locked(lock, blocking=False) as free:
+            return not free
+
+    real_live = runs.live
+
+    def live(*a: Any, **k: Any) -> list[runs.RunRecord]:
+        seen.append(f"count held={held()}")
+        return real_live(*a, **k)
+
+    def start(*_a: Any, **_k: Any) -> None:
+        seen.append(f"start held={held()}")
+
+    monkeypatch.setattr(runs, "live", live)
+    monkeypatch.setattr(supervise, "start", start)
+    assert _broker(vault).handle(dict(DETACH)).exit == 0
+    assert seen == ["count held=True", "start held=True"]
+    assert not held()  # let go once the start returns
+
+
 def test_a_record_whose_supervisor_is_gone_doesnt_count_as_running(vault: Path, fake_start: FakeStart) -> None:
     _detached_on()
     _record(vault, "E1", pid=_dead_pid())  # no outcome, but nothing holds E1's run lock
@@ -2046,12 +2078,89 @@ def test_a_sweep_that_cant_confirm_clean_says_so_and_retries(
     for _ in range(2):
         reply = b.handle(dict(STATUS))
         assert reply.exit == broker.EXIT_NOT_RUN and reply.stderr == SURVIVED
+        assert not reply.final and not broker.Reply.from_dict(reply.to_dict()).final  # nothing recorded: transient
         rec = runs.read(path)
         assert rec is not None and rec.outcome is None  # not recorded: the next collect sweeps again
     assert len(swept) == (2 if why == "survivors" else 0)
     monkeypatch.setattr(runner, "_sweep", lambda *_a: True)
     monkeypatch.setattr(sandbox, "SandboxProbe", lambda: object())
-    assert b.handle(dict(STATUS)).stderr == "experiment not run: the supervisor stopped without a result\n"
+    final = b.handle(dict(STATUS))
+    assert final.stderr == "experiment not run: the supervisor stopped without a result\n" and final.final
+    assert broker.Reply.from_dict(final.to_dict()).final  # carried over the socket
+
+
+# --- a collect's not-run says transient or final (review of #831) ----------------------------------------------
+
+
+def _collected(reply: broker.Reply, capsys: pytest.CaptureFixture[str]) -> tuple[int, str]:
+    code = broker._emit_collect(reply)
+    return code, capsys.readouterr().err.rstrip("\n").splitlines()[-1]
+
+
+@pytest.mark.parametrize(
+    ("reply", "line"),
+    [
+        (
+            broker.Reply(broker.EXIT_NOT_RUN, SURVIVED, kind=broker.REFUSED),
+            "experiment not run [transient]: a process the experiment started survived the sweep; check ps",
+        ),
+        (
+            broker.Reply(broker.EXIT_NOT_RUN, "tail of stderr\nexperiment not run: stopped by the owner\n", final=True),
+            "experiment not run [final]: stopped by the owner",
+        ),
+        (
+            broker.Reply(broker.EXIT_NOT_RUN, "experiment not run: the weights cache is full\n", final=True),
+            "experiment not run [final]: the weights cache is full",
+        ),
+        # Review of #831, round 2: whatever doesn't say it is final is transient (retried), never the end of the
+        # experiment: an unknown reason, a reply with no status line, an older broker's reply without the flag.
+        (
+            broker.Reply(broker.EXIT_NOT_RUN, "experiment not run: a reason no one knows\n"),
+            "experiment not run [transient]: a reason no one knows",
+        ),
+        (broker.Reply(broker.EXIT_NOT_RUN, "something odd\n"), "experiment not run [transient]: something odd"),
+        (broker.Reply(broker.EXIT_NOT_RUN, ""), "experiment not run [transient]: the broker answered without one"),
+        (
+            broker.Reply.from_dict({"exit": 4, "stderr": "experiment not run: stopped by the owner\n"}),
+            "experiment not run [transient]: stopped by the owner",
+        ),
+        (broker.Reply(0, "experiment running: 1h00m of 12h00m\n"), "experiment running: 1h00m of 12h00m"),
+        (broker.Reply(3, "boom\n", "out\n", ran=True), "experiment ran: exit 3"),
+    ],
+)
+def test_a_collects_status_line_carries_the_marker(
+    reply: broker.Reply, line: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, last = _collected(reply, capsys)
+    assert last == line and code == reply.exit
+
+
+def test_a_collect_keeps_the_output_before_its_status_line(capsys: pytest.CaptureFixture[str]) -> None:
+    broker._emit_collect(
+        broker.Reply(4, "a\nkilled: stopped\nexperiment not run: stopped by the owner\n", "o\n", final=True)
+    )
+    out = capsys.readouterr()
+    assert out.out == "o\n" and out.err == "a\nkilled: stopped\nexperiment not run [final]: stopped by the owner\n"
+
+
+def test_a_collect_with_no_broker_to_ask_is_transient(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Nothing about the experiment is known (no broker answered; a run without one): a later collect may know."""
+    env = {"SCOUT_DATA_DIR": str(vault), "HOME": str(tmp_path / "home"), broker.ENV_SOCKET: str(tmp_path / "no.sock")}
+    assert broker.client_collect(SLUG, EID, env=env) == broker.EXIT_NOT_RUN
+    assert capsys.readouterr().err.strip() == f"experiment not run [transient]: {broker.NO_BROKER_ANSWER}"
+    env = {"SCOUT_DATA_DIR": str(vault), "HOME": str(tmp_path / "home"), "SCOUT_MODE": "research"}
+    assert broker.client_collect(SLUG, EID, env=env) == broker.EXIT_NOT_RUN
+    assert capsys.readouterr().err.strip() == f"experiment not run [transient]: {broker.COLLECT_NEEDS_BROKER}"
+
+
+def test_a_recorded_outcome_is_final(vault: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Whatever the supervisor recorded (a veto, a full cache, a stop, a gone supervisor) is the outcome: final."""
+    _record(vault, outcome={"status": "not run", "reason": "the weights cache is full"})
+    reply = _broker(vault).handle(dict(STATUS))
+    assert reply.final
+    assert _collected(reply, capsys)[1] == "experiment not run [final]: the weights cache is full"
 
 
 def test_a_probe_file_gone_records_the_outcome(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2304,3 +2413,10 @@ def test_record_is_out_of_the_runs_reach(vault: Path) -> None:
         assert profile.decide(rules, str(path)) == "deny"
         assert profile.decide(rules, str(path), "unlink") == "deny"
     assert runs.lock_path(vault, SLUG, EID, env) == runner.run_lock_path(vault, SLUG, EID, env)
+
+
+def test_no_detached_run_is_final(vault: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """No record at all: nothing will ever be collected, so the run abandons it rather than retrying forever."""
+    reply = _broker(vault).handle(dict(STATUS))
+    assert reply.final
+    assert _collected(reply, capsys)[1] == f"experiment not run [final]: {broker.NO_DETACHED_RUN}"

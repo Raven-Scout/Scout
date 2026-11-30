@@ -76,7 +76,7 @@ nonisolated extension SidebarItem {
         case .sessions:  return "\(count) need\(count == 1 ? "s" : "") you"
         case .proposals: return "\(count) awaiting a decision"
         case .wishlist:  return "\(count) active"
-        case .lab:       return "\(count) for you"
+        case .lab:       return "\(count) need\(count == 1 ? "s" : "") you"
         default:         return "\(count)"
         }
     }

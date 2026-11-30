@@ -103,6 +103,14 @@ struct LabListModelTests {
         #expect(row.hasExperiment)
         #expect(row.unseenReplies == 2)
         #expect(row.isBroken == false)
+        #expect(row.isPrivate == false)
+    }
+
+    @Test func privateThreadRowIsMarked() throws {
+        let (seen, cleanup) = Self.freshStore(); defer { cleanup() }
+        let doc = try Self.list { $0.visibility = "private" }
+        let row = try #require(LabListModel.groups(doc, seen: seen).first?.1.first)
+        #expect(row.isPrivate)
     }
 
     @Test func progressText() {
@@ -177,19 +185,23 @@ struct LabListModelTests {
         let groups = LabListModel.groups(doc, seen: seen)
         #expect(groups.map(\.0) == [.needsYou])
         #expect(groups[0].1.first?.needsYouReason == "Scout proposes closing it")
-        doc.needsYou = LabNeedsYou(proposals: 0, closeProposals: 0)
+        // The engine counts a paused thread's close proposal.
+        doc.needsYou = LabNeedsYou(proposals: 0, closeProposals: 1)
         #expect(LabListModel.badge(doc, seen: seen) == 1)
     }
 
-    @Test func closedCloseProposalStaysClosedAndIsNotCounted() throws {
+    /// The badge takes the engine's close-proposal count as given: the engine leaves out
+    /// closed and rejected threads, and the app no longer recounts the rows.
+    @Test func badgeUsesTheEnginesCloseProposalCount() throws {
         let (seen, cleanup) = Self.freshStore(); defer { cleanup() }
         var doc = try Self.list {
             $0.status = "closed"; $0.proposesClose = true; $0.experiments.planned = []; $0.scoutReplies = []
         }
         #expect(LabListModel.groups(doc, seen: seen).map(\.0) == [.closedAndRejected])
-        // The engine still counts the last Scout close comment on a thread the owner closed.
-        doc.needsYou = LabNeedsYou(proposals: 0, closeProposals: 1)
+        doc.needsYou = LabNeedsYou(proposals: 0, closeProposals: 0)
         #expect(LabListModel.badge(doc, seen: seen) == 0)
+        doc.needsYou = LabNeedsYou(proposals: 2, closeProposals: 3)
+        #expect(LabListModel.badge(doc, seen: seen) == 5)
     }
 
     @Test func pausedPlannedNotDueIsNeedsYou() throws {

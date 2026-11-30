@@ -264,6 +264,48 @@ struct LabServiceTests {
         #expect(await waitUntil { await runner.recorded().count == 2 })
     }
 
+    /// An Understanding, Evidence or comment edit leaves the list as it was: the open
+    /// thread still hears of it, after the list is re-read, and no other thread does.
+    @Test func anEditInAThreadFolderReachesThatThreadEvenWhenTheListIsUnchanged() async throws {
+        let runner = StubLabRunner([ok(try fixture("lab-list"))])
+        let events = PushedEvents()
+        let service = makeService(runner: runner, events: events)
+        service.start()
+        #expect(await waitUntil { await runner.recorded().count == 1 && service.revision == 1 })
+        #expect(service.threadEdit("summary-drift") == 0)
+
+        events.emit(vault.appendingPathComponent("knowledge-base/lab/summary-drift/summary-drift.md"))
+        #expect(await waitUntil { service.threadEdit("summary-drift") == 1 })
+        #expect(await runner.recorded().count == 2)
+        #expect(service.revision == 1)  // the same list: only the thread's own counter moved
+        #expect(service.threadEdit("other") == 0)
+
+        events.emit(vault.appendingPathComponent("knowledge-base/lab/summary-drift/summary-drift-timeline.md"))
+        #expect(await waitUntil { service.threadEdit("summary-drift") == 2 })
+
+        // An experiment's output folder is not the page's business; lab.md is no thread's.
+        events.emit(vault.appendingPathComponent("knowledge-base/lab/summary-drift/experiments/summary-drift-E2-x/run.log"))
+        events.emit(vault.appendingPathComponent("knowledge-base/lab/lab.md"))
+        #expect(await waitUntil { await runner.recorded().count == 3 })
+        try await Task.sleep(nanoseconds: 400_000_000)
+        #expect(service.threadEdit("summary-drift") == 2)
+    }
+
+    @Test func threadSlugIsTheFolderUnderTheLab() {
+        let lab = "/v/knowledge-base/lab"
+        func slug(_ rel: String) -> String? {
+            LabService.threadSlug(URL(fileURLWithPath: "/v/knowledge-base/" + rel), lab: lab)
+        }
+        #expect(slug("lab/summary-drift/summary-drift.md") == "summary-drift")
+        #expect(slug("lab/summary-drift/experiments/summary-drift-E2-section-hash.md") == "summary-drift")
+        #expect(slug("lab/summary-drift") == "summary-drift")
+        #expect(slug("lab/lab.md") == nil)
+        #expect(slug("lab") == nil)
+        #expect(slug("people/alex.md") == nil)
+        #expect(LabService.threadSlug(URL(fileURLWithPath: "/private/var/v/knowledge-base/lab/t/t.md"),
+                                      lab: "/var/v/knowledge-base/lab") == "t")
+    }
+
     @Test func showMapsAMissingThread() async {
         let service = makeService(runner: StubLabRunner([failed(1, "Error: no lab thread 'gone'")]))
         await #expect(throws: LabServiceError.noSuchThread("gone")) { try await service.thread("gone") }

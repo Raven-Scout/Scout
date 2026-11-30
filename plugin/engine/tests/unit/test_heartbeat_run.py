@@ -50,26 +50,67 @@ class _Proc:
 # ---------------------------------------------------------------------------
 
 
+# Fake `ps -axww -o ucomm=,args=` lines (no test reads or signals a live process).
+SESSION = (
+    "claude /Users/alex/.local/bin/claude --permission-mode auto --model opus --name scout-research-20261130-0100 -p x"
+)
+NODE_SESSION = (
+    "node node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js --name scout-briefing-20261130-0800"
+)
+WRAPPER = (
+    "bash /bin/bash /Users/alex/Scout/scripts/claude-with-retry.sh /Users/alex/Scout/.scout-logs/r.log "
+    "claude --name scout-x"
+)
+SUPERVISOR = (
+    "Python /Users/alex/.claude/plugins/cache/raven-scout/scout-0.18.30/engine/.venv/bin/python -m "
+    "scout.lab.supervise /Users/alex/.local/state/scout/lab-runs/inputs.json"
+)
+SUPERVISOR_LINUX = SUPERVISOR.replace("Python ", "python3.12 ", 1)
+OWNERS_CLAUDE = "claude /Users/alex/.local/bin/claude"  # the owner's interactive session: no run name
+EDITOR = "vim /Users/alex/Scout/scripts/claude-with-retry.sh scout-notes.md"
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        (SESSION, True),
+        (NODE_SESSION, True),
+        (WRAPPER, True),
+        (SUPERVISOR, False),
+        (SUPERVISOR_LINUX, False),
+        (OWNERS_CLAUDE, False),
+        (EDITOR, False),
+        ("", False),
+    ],
+)
+def test_only_a_claude_session_counts_never_the_supervisor(line: str, expected: bool) -> None:
+    """Review of #831: `pgrep -f 'claude.*scout-'` matched a detached supervisor's interpreter path on a
+    plugin-cache install, so a 12-hour detached run blocked every heartbeat launch."""
+    assert hb.is_session_process(line) is expected
+
+
 @pytest.mark.parametrize(
     ("returncode", "stdout", "expected"),
     [
-        (0, "4711\n", True),
-        (1, "", False),  # pgrep's "no match"
-        (0, "   \n", False),  # exit 0 but nothing named — treat as not running
+        (0, f"{SUPERVISOR}\n{OWNERS_CLAUDE}\n", False),  # a detached run alone never blocks a launch
+        (0, f"{SUPERVISOR}\n{SESSION}\n", True),
+        (0, f"{WRAPPER}\n", True),
+        (0, "", False),
+        (1, SESSION, False),  # ps failed: treat as not running
     ],
 )
-def test_scout_session_running_reads_pgrep(
+def test_scout_session_running_reads_the_process_list(
     monkeypatch: pytest.MonkeyPatch, returncode: int, stdout: str, expected: bool
 ) -> None:
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: _Proc(returncode, stdout))
     assert hb.scout_session_running() is expected
 
 
-@pytest.mark.parametrize("exc", [OSError("no pgrep"), subprocess.TimeoutExpired("pgrep", 2)])
+@pytest.mark.parametrize("exc", [OSError("no ps"), subprocess.TimeoutExpired("ps", 2)])
 def test_scout_session_running_treats_a_broken_probe_as_not_running(
     monkeypatch: pytest.MonkeyPatch, exc: Exception
 ) -> None:
-    """A missing or hung pgrep must not block the heartbeat forever — "unknown"
+    """A missing or hung ps must not block the heartbeat forever — "unknown"
     resolves to "not running" so a session can still fire."""
 
     def boom(*_a: object, **_k: object):
@@ -79,11 +120,13 @@ def test_scout_session_running_treats_a_broken_probe_as_not_running(
     assert hb.scout_session_running() is False
 
 
-def test_scout_session_running_passes_the_pattern_through(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_scout_session_running_asks_ps_and_passes_the_marker(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[list[str]] = []
-    monkeypatch.setattr(subprocess, "run", lambda argv, **k: seen.append(argv) or _Proc(1))
-    hb.scout_session_running("claude.*custom-")
-    assert seen == [["pgrep", "-f", "claude.*custom-"]]
+    custom = SESSION.replace("scout-", "custom-")
+    monkeypatch.setattr(subprocess, "run", lambda argv, **k: seen.append(argv) or _Proc(0, custom))
+    assert hb.scout_session_running("custom-") is True
+    assert hb.scout_session_running() is False
+    assert seen[0] == ["ps", "-axww", "-o", "ucomm=,args="]
 
 
 # ---------------------------------------------------------------------------

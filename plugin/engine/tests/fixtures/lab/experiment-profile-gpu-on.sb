@@ -11,6 +11,8 @@
 (allow file-write-data
   (literal "<TMP>/probe"))
 (deny file-write*
+  (subpath "<TMP>/home/Library/Caches/Scout/lab-weights")
+  (subpath "<TMP>/account/Library/Caches/Scout/lab-weights")
   (regex #"/\.git/hooks/")
   (regex #"/\.git/config$")
   (regex #"/\.claude/settings\.json$")
@@ -33,6 +35,10 @@
   (subpath "<TMP>/state")
   (subpath "<TMP>/home/.scout-secrets")
   (subpath "<TMP>/account/.scout-secrets")
+  (literal "<TMP>/home/.cache/huggingface/token")
+  (literal "<TMP>/home/.cache/huggingface/stored_tokens")
+  (literal "<TMP>/account/.cache/huggingface/token")
+  (literal "<TMP>/account/.cache/huggingface/stored_tokens")
   (subpath "<TMP>/home/.ssh")
   (subpath "<TMP>/home/.aws")
   (subpath "<TMP>/home/.config/gh")

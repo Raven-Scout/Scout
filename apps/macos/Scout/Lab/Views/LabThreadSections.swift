@@ -118,6 +118,8 @@ struct LabQuestionRow: View {
 struct LabExperimentRow: View {
     let experiment: LabExperiment
     let line: String
+    /// "cap $1.00 · targets Q3" (`LabThreadModel.experimentTerms`), under the line.
+    var terms: String? = nil
     let actions: [LabVerb]
     let onAction: ((LabVerb) -> Void)?
     /// The thread's status, for the comments' waiting line.
@@ -147,6 +149,12 @@ struct LabExperimentRow: View {
                 .font(DS.font(.caption))
                 .foregroundStyle(DS.Ink.p3)
                 .fixedSize(horizontal: false, vertical: true)
+            if let terms {
+                Text(terms)
+                    .font(DS.font(.caption))
+                    .foregroundStyle(DS.Ink.p3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack(spacing: 6) {
                 ForEach(buttons, id: \.title) { verb in
                     LabVerbButton(

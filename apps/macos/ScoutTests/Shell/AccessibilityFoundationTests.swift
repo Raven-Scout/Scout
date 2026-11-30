@@ -116,7 +116,8 @@ struct AccessibilityFoundationTests {
         #expect(SidebarItem.lab.title == "Lab")
         #expect(SidebarItem.lab.accessibilityIdentifier == "sidebar-lab")
         #expect(SidebarItem.lab.goShortcutKey == "8")
-        #expect(SidebarItem.lab.badgeDescription(3) == "3 for you")
+        #expect(SidebarItem.lab.badgeDescription(3) == "3 need you")
+        #expect(SidebarItem.lab.badgeDescription(1) == "1 needs you")
         #expect(SidebarItem.lab.statusLabel == "lab")
         // Exhaustive on purpose: this stops compiling if a Research page comes back.
         for item in SidebarItem.allCases {

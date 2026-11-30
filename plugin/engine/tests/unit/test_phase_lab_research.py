@@ -144,8 +144,8 @@ def test_experiments_phase_pins_the_rules() -> None:
 def test_experiments_phase_reads_each_status_line_the_right_way() -> None:
     text = _flat(EXPERIMENTS)
     collect = text.split("Collect detached experiments first", 1)[1].split("**Before running", 1)[0]
-    # A collected `not run` is the experiment's final outcome, except a survivor of the sweep.
-    assert "abandon" in collect and "survived the sweep" in collect
+    # A collected `not run` is abandoned when it says `[final]`, left running when it says `[transient]`.
+    assert "abandon" in collect and "[final]" in collect and "[transient]" in collect
     run = text.split("**Read the last stderr line", 1)[1].split("**Finish", 1)[0]
     refused = run.split("experiment refused:", 1)[1].split("experiment not run:", 1)[0]
     assert "abandon" in refused and "new EID" in refused
@@ -206,58 +206,26 @@ def test_a_held_experiment_runs_only_if_its_comment_doesnt_object() -> None:
     assert "refused `held:`" not in retry  # nothing records an earlier refusal
 
 
-def _collect_not_run() -> tuple[str, set[str]]:
-    """A collect's `not run` rule: the text before its exception list, and the reasons that list names exactly."""
+def _collect_lines() -> dict[str, str]:
+    """A collect's `not run` rules, by marker: ``{"final": text, "transient": text}``."""
     collect = _flat(EXPERIMENTS).split("Collect detached experiments first", 1)[1].split("**Before running", 1)[0]
-    rule = collect.split("`experiment not run: <reason>` →", 1)[1]
-    default, rest = rule.split("unless the reason is exactly one of", 1)
-    listed = rest.split(": then", 1)[0]
-    return default, set(re.findall(r"`([^`]+)`", listed))
+    out = {}
+    for mark in ("final", "transient"):
+        out[mark] = collect.split(f"`experiment not run [{mark}]: <reason>` →", 1)[1].split(" - `", 1)[0]
+        out[mark] = out[mark].split(" 2. **Then", 1)[0]
+    return out
 
 
-def test_collect_keeps_broker_side_answers_running() -> None:
-    """Ruling P2-R12, inverted in the final review: a collect `not run` is final, except the three answers that say
-    nothing about the experiment (no broker to ask, a sweep that left a survivor), which the next collect retries."""
-    default, listed = _collect_not_run()
-    assert "lab experiment abandon <slug> <EID> --reason" in default
+def test_collect_decides_retry_or_abandon_from_the_marker() -> None:
+    """Review of #831 (replacing ruling P2-R12's three exact reasons): the collect's status line says `[final]`
+    (abandon) or `[transient]` (leave it running, retry next run); the reason's words decide nothing."""
+    rules = _collect_lines()
+    assert "lab experiment abandon <slug> <EID> --reason" in rules["final"]
+    assert "leave it `running`" in rules["transient"] and "wrap" in rules["transient"]
+    assert "the next collect retries" in rules["transient"] and "abandon" not in rules["transient"]
     collect = _flat(EXPERIMENTS).split("Collect detached experiments first", 1)[1].split("**Before running", 1)[0]
-    after = collect.split("unless the reason is exactly one of", 1)[1]
-    assert "leave it `running`" in after and "wrap" in after and "the next collect retries" in after
-    assert listed  # the list exists and is backticked
-
-
-def test_collect_classifies_every_recorded_reason() -> None:
-    """Every reason the engine can record or answer on a collect is either final (abandon) or one of the exact
-    retry answers. A reason the text doesn't list is final, so nothing stays `running` forever."""
-    from scout.lab import supervise, weights
-    from scout.sandbox import broker
-
-    default, listed = _collect_not_run()
-    retry = {broker.NO_BROKER_ANSWER, broker.COLLECT_NEEDS_BROKER, broker.SURVIVED_SWEEP}
-    final = {
-        broker.SUPERVISOR_GONE,
-        broker.OVERRAN,
-        broker.NO_DETACHED_RUN,
-        supervise.STOPPED_BY_OWNER,
-        supervise.TERMINATED,
-        supervise.VETO_UNREADABLE,
-        weights.FLOOR_REASON,
-        weights.OFF_REASON,
-        weights.FULL_REASON,
-    }
-    assert listed == retry, listed  # exact: no paraphrase, no "or other wording"
-
-    def classify(reason: str) -> str:
-        return "retry" if reason in listed else "abandon"
-
-    for reason in retry:
-        assert classify(reason) == "retry", reason
-    for reason in final:
-        assert classify(reason) == "abandon", reason
-    # A veto that can't be ruled out is final here, and never re-planned.
-    veto = _flat(EXPERIMENTS).split("Collect detached experiments first", 1)[1].split("**Before running", 1)[0]
-    veto = veto.split("unless the reason is exactly one of", 1)[1]
-    assert "`a veto can't be ruled out`" in veto and "never re-plan" in veto.lower() and "**Vetoes**" in veto
+    assert "unless the reason is exactly" not in collect
+    assert "`a veto can't be ruled out`" in rules["final"] and "never re-plan" in rules["final"].lower()
 
 
 def test_the_result_names_kills_and_cites_model_files() -> None:
@@ -435,13 +403,15 @@ def test_research_runner_prompt_follows_the_lab_phases() -> None:
 
 
 def test_inbox_research_entries_go_to_the_lab() -> None:
-    """Ruling P2-R14: an inbox idea joins a matching thread as an owner comment, else waits for a proposal."""
+    """Ruling P2-R14: an inbox idea joins a matching thread, else waits for a proposal. Review of #831: it joins as
+    Scout's relay of the owner's words, never as an owner comment."""
     text = _flat(INBOX)
     assert "research-queue" not in text
     route = text.split("**Research/idea**", 1)[1].split("4. **Project-specific**", 1)[0]
     for phrase in (
         "`active` or `paused`",
-        "scripts/scoutctl lab comment <slug> --text 'Q: <entry>' --author {{USER_HANDLE}}",
+        "scripts/scoutctl lab comment <slug> --author scout --relayed-from inbox.md --text 'Q: <entry>'",
+        "A run never writes a comment as the owner",
         "without its `idea:`/`research:`/`explore:` prefix",
         "`'\\''`",  # an embedded single quote, escaped inside the single-quoted text
         "if `lab comment` exits non-zero, append ` [for research]` to the line instead",
@@ -460,7 +430,8 @@ def test_for_research_lines_have_an_exit() -> None:
     """A marked inbox line never sits forever: it joins a thread, becomes a proposal, or is removed and named."""
     proposals = _flat(TARGETS).split("## Step 1f", 1)[1].split("## Step 1g", 1)[0]
     line = proposals.split("`[for research]`", 1)[1].split("- an empty lab", 1)[0]
-    assert "scripts/scoutctl lab comment <slug> --text 'Q: <entry>' --author {{USER_HANDLE}}" in line
+    assert "scripts/scoutctl lab comment <slug> --author scout --relayed-from inbox.md --text 'Q: <entry>'" in line
+    assert "never as the owner" in line
     assert "not worth a thread" in line and "named in the wrap" in line
 
 
@@ -607,7 +578,22 @@ def test_user_handle_is_a_template_var() -> None:
     cfg = _config()
     assert _template_vars(cfg)["USER_HANDLE"] == "Test-User"
     skill = _assemble(cfg, "SKILL")
-    assert "{{USER_HANDLE}}" not in skill and "--author Test-User" in skill
+    assert "{{USER_HANDLE}}" not in skill
+    # Review of #831: a run never writes as the owner, so no phase hands it the owner's handle as a comment author.
+    assert "--author Test-User" not in skill and "--author scout --relayed-from inbox.md" in skill
+
+
+def test_only_the_owners_comments_steer_and_relays_are_leads() -> None:
+    """Review of #831: the research phase says who steers (the owner, outside runs) and what a relay is."""
+    text = _flat(TARGETS).split("## Step 1b", 1)[1].split("## Step 1c", 1)[0]
+    for phrase in (
+        "Only a comment by the owner's handle is owner steering",
+        "a run never writes one",
+        "`Relayed from inbox.md`",
+        "no reply, no priority",
+        "--by scout",
+    ):
+        assert phrase in text, phrase
 
 
 def test_run_sandbox_allows_lab_writes(tmp_path: Path) -> None:
@@ -637,3 +623,65 @@ def test_run_sandbox_allows_lab_writes(tmp_path: Path) -> None:
         vault / "knowledge-base" / "lab" / "lab.md",
     ):
         assert profile.decide(rules, str(path)) == "allow", path
+
+
+# --- finding an experiment's run log and checkpoints (review of #831) --------------------------------------------
+
+RUN_LOG_GLOB = "knowledge-base/lab/<slug>/experiments/<slug>-<EID>-*/run-*.log"
+CHECKPOINTS_GLOB = "knowledge-base/lab/<slug>/experiments/<slug>-<EID>-*/checkpoints/**"
+
+
+def test_the_phase_names_how_to_find_the_run_log_and_checkpoints() -> None:
+    """`ls` on the experiment folder is denied, so the phase names the `kb` calls that find both."""
+    text = _flat(EXPERIMENTS)
+    assert f"scripts/scoutctl kb files --glob '{RUN_LOG_GLOB}'" in text
+    assert "scripts/scoutctl kb read <path>" in text
+    assert f"kb files --glob '{CHECKPOINTS_GLOB}'" in text
+    assert "the `checkpoints-*.txt` the script writes has their sizes and sha256s" in text
+    assert "write a `checkpoints-<run>.txt` in their working directory" in text
+
+
+def test_the_named_globs_find_the_run_log_and_checkpoint_list_for_a_run(tmp_path: Path) -> None:
+    """Against a vault with the shipped ignore file: the run's reader lists the run log (untracked) and the
+    checkpoints (ignored) with the phase's globs, and reads the log and the script's checkpoint list."""
+    import subprocess
+
+    from scout.kb import read as kb_read
+
+    vault = tmp_path / "vault"
+    folder = vault / "knowledge-base" / "lab" / "t1" / "experiments" / "t1-E1-probe"
+    (folder / "checkpoints").mkdir(parents=True)
+    ignore = _text(PLUGIN / "templates" / ".gitignore.tmpl")
+    (vault / ".gitignore").write_text(ignore, encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(vault)], check=True)
+    (folder / "run.py").write_text("print(1)\n")
+    log = folder / "run-20261130-0101.log"
+    log.write_text(f"weights: org/m@{'1' * 40} model.safetensors sha256:{'a' * 64} (4 bytes)\n")
+    (folder / "checkpoints" / "step-1.safetensors").write_bytes(b"w")
+    (folder / "checkpoints-1.txt").write_text(f"checkpoints/step-1.safetensors 1 {'b' * 64}\n")
+
+    def glob(pattern: str) -> str:
+        return pattern.replace("<slug>", "t1").replace("<EID>", "E1")
+
+    listed = [row["path"] for row in kb_read.cmd_files(vault, "autonomous", [glob(RUN_LOG_GLOB)]).data]
+    assert listed == [log.relative_to(vault).as_posix()]
+    ckpt = [row["path"] for row in kb_read.cmd_files(vault, "autonomous", [glob(CHECKPOINTS_GLOB)]).data]
+    assert ckpt == ["knowledge-base/lab/t1/experiments/t1-E1-probe/checkpoints/step-1.safetensors"]
+    out = kb_read.cmd_read(vault, "autonomous", listed[0])
+    assert "weights: org/m@" in str(out.raw)
+    rel = "knowledge-base/lab/t1/experiments/t1-E1-probe/checkpoints-1.txt"
+    assert "checkpoints/step-1.safetensors 1 " in str(kb_read.cmd_read(vault, "autonomous", rel).raw)
+
+
+def test_detached_only_experiments_wait_for_the_owners_switch() -> None:
+    """Review of #831: detached runs are off by default, so a run plans and retries them only when the lab block's
+    `switches.detached` says the owner turned them on."""
+    text = _flat(EXPERIMENTS)
+    for phrase in (
+        "the lab block's `switches` (also in `lab list --json`)",
+        "only when `switches.detached` is true",
+        "`switches.weights` too for models",
+        "A detached one is retried only once `switches.detached` is true",
+    ):
+        assert phrase in text, phrase
+    assert "the owner's `switches`" in _flat(TARGETS)

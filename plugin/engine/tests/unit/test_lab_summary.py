@@ -150,6 +150,18 @@ def test_owner_comment_clears_close_proposal_in_list(tmp_path: Path) -> None:
     assert doc["needs_you"]["close_proposals"] == 0
 
 
+@pytest.mark.parametrize(("status", "counted"), [("active", 1), ("paused", 1), ("closed", 0), ("rejected", 0)])
+def test_close_proposals_count_only_threads_the_owner_can_close(tmp_path: Path, status: str, counted: int) -> None:
+    from scout.lab import ops
+
+    vault = _vault(tmp_path)
+    ops.propose_close(vault, "summary-drift", "nothing left to ask")
+    _edit_front(vault, "status: active", f"status: {status}")
+    doc = summary.lab_list(vault, SEEN, full=False, now=BEFORE)
+    assert _thread(doc)["proposes_close"] is True  # the row still says what the comments say
+    assert doc["needs_you"]["close_proposals"] == counted
+
+
 def test_due_depends_on_not_before_only(tmp_path: Path) -> None:
     vault = _vault(tmp_path)
     after = summary.lab_list(vault, SEEN, full=False, now=AFTER)
@@ -243,6 +255,36 @@ def test_session_context_has_lab_block(tmp_path: Path, monkeypatch: pytest.Monke
     assert data["lab"]["schema_version"] == 1
     assert [t["slug"] for t in data["lab"]["threads"]] == ["summary-drift"]
     assert list(data).index("lab") == list(data).index("people_context") + 1
+
+
+@pytest.mark.parametrize(
+    ("block", "expected"),
+    [
+        (None, {"experiments": False, "detached": False, "weights": False, "gpu": False}),
+        ({"experiments_enabled": True, "detached_max_hours": 12}, {"experiments": True, "detached": False}),
+        (
+            {"detached_max_hours": 12, "max_detached": 1, "weights_max_bytes": 10**9},
+            {"detached": True, "weights": True},
+        ),
+        ({"max_detached": 1}, {"detached": False}),
+        ({"gpu": True, "experiments_enabled": "yes"}, {"gpu": True, "experiments": False}),
+    ],
+)
+def test_the_session_contexts_lab_block_carries_the_owners_switches(
+    tmp_path: Path, block: dict | None, expected: dict[str, bool]
+) -> None:
+    """Review of #831: a run can tell detached runs are off (the default) and doesn't plan what can't run."""
+    from scout.sandbox import broker
+
+    env = {"HOME": str(tmp_path / "home")}
+    if block is not None:
+        owner = broker.owner_dir(env)
+        owner.mkdir(parents=True)
+        (owner / broker.CONFIG_NAME).write_text(json.dumps({"lab": block}), encoding="utf-8")
+    switches = summary.lab_list(_vault(tmp_path), {}, full=True, env=env)["switches"]
+    assert set(switches) == {"experiments", "detached", "weights", "gpu"}
+    for key, value in expected.items():
+        assert switches[key] is value, key
 
 
 def test_lab_block_is_trimmed_closed_first_then_oldest_run() -> None:

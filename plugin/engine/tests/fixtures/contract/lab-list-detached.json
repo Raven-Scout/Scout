@@ -4,6 +4,12 @@
     "proposals": 0
   },
   "schema_version": 1,
+  "switches": {
+    "detached": false,
+    "experiments": false,
+    "gpu": false,
+    "weights": false
+  },
   "threads": [
     {
       "checkpoint_bytes": 0,

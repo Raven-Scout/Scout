@@ -20,6 +20,11 @@ the reader may see (those folders are never committed). A left-out experiment's 
 (whether the owner's folder holds a detached run's record for it, :mod:`scout.lab.runs`), and for a detached one
 ``elapsed`` and ``deadline`` (both ``HhMm``, from its start) and ``finished`` (its supervisor recorded an outcome,
 which ``lab experiment collect`` reads). For one that isn't detached they are null.
+
+``lab list``'s ``switches`` are the owner's Lab switches a run plans by (:func:`switches`), all off by default:
+``experiments`` (the run broker runs scripts), ``detached`` (``lab.detached_max_hours`` and ``lab.max_detached``
+both set), ``weights`` (``lab.weights_max_bytes`` set) and ``gpu``. A run reads them in its session context's lab
+block, so it never plans what it can't run (review of #831).
 """
 
 from __future__ import annotations
@@ -318,10 +323,28 @@ def lab_list(
     return {
         "schema_version": SCHEMA_VERSION,
         "threads": [row for _, row in rows],
+        "switches": switches(env),
         "needs_you": {
             "proposals": sum(1 for t, _ in rows if t.status == "proposed"),
-            "close_proposals": sum(1 for t, _ in rows if _proposes_close(t)),
+            # Only a thread the owner can still close waits on them: a closed or rejected thread keeps
+            # Scout's last close comment, and counting it would never clear the app's badge.
+            "close_proposals": sum(1 for t, _ in rows if t.status in ("active", "paused") and _proposes_close(t)),
         },
+    }
+
+
+def switches(env: Mapping[str, str] | None = None) -> dict[str, bool]:
+    """The owner's Lab switches (``config.json``'s ``"lab"`` block, :func:`scout.sandbox.broker.load_lab_limits`),
+    with ``env``'s HOME (default this process's environment). Each is off until the owner sets it; a missing or
+    unreadable config reads as all off."""
+    from scout.sandbox.broker import load_lab_limits
+
+    limits = load_lab_limits(os.environ if env is None else env)
+    return {
+        "experiments": limits.experiments_enabled,
+        "detached": limits.detached_max_hours > 0 and limits.max_detached > 0,
+        "weights": limits.weights_max_bytes > 0,
+        "gpu": limits.gpu,
     }
 
 

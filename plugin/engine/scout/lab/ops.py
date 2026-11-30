@@ -12,9 +12,10 @@ import contextlib
 import dataclasses
 import datetime as _dt
 import fcntl
+import os
 import re
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -174,6 +175,25 @@ def front_mutate(vault: Path, slug: str, fn: Callable[[str], str]) -> None:
 # --- owner verbs -----------------------------------------------------------------------
 
 
+def refuse_in_a_run(what: str, env: Mapping[str, str] | None = None) -> None:
+    """Raise :class:`LabError` when this process is a scheduled run's (review of #831): a run never acts as the owner.
+
+    What this can and can't stop: :func:`scout.kb.reader.is_scheduled` reads this process's environment, so it
+    refuses a run that calls the CLI, or imports this module (``python -c 'from scout.lab import ops; …'``), with the
+    environment its runner gave it (``SCOUT_MODE`` set, or a reader other than exactly ``owner``). A run that unsets
+    or blanks those variables first is denied by its PreToolUse hook (kb-read-gate refuses any change to them), and
+    the same hook's Bash check denies the CLI commands by name (:data:`scout.kb.live_run.LAB_OWNER_FORM`). A line the
+    run writes into a front page with its file tools gets past all of these; the post-run guard
+    (:mod:`scout.lab.comment_guard`) finds it and takes it out."""
+    from scout.kb.reader import is_scheduled
+
+    if is_scheduled(os.environ if env is None else env):
+        raise LabError(
+            f"refused: {what} is the owner's; a scheduled run never acts as the owner "
+            "(a run's comments are Scout's own: `--author scout`)"
+        )
+
+
 def owner_verb(
     vault: Path,
     slug: str,
@@ -182,8 +202,11 @@ def owner_verb(
     reason: str | None = None,
     now: _dt.datetime | None = None,
 ) -> Thread:
-    """Apply an owner status transition: front page and timeline change under one lock."""
+    """Apply an owner status transition: front page and timeline change under one lock. Refused in a scheduled run
+    (:func:`refuse_in_a_run`); recorded in the owner's record first (:mod:`scout.lab.comment_guard`), so the
+    post-run guard never takes the change for a run's."""
     paths.check_slug(slug)
+    refuse_in_a_run(f"`lab {verb}`")
     if verb not in OWNER_TRANSITIONS:
         raise LabError(f"unknown owner verb '{verb}'")
     allowed, target = OWNER_TRANSITIONS[verb]
@@ -199,6 +222,9 @@ def owner_verb(
         thread = guard_headings(slug, text)
         if thread.status not in allowed:
             raise LabError(f"cannot {verb} {_article(thread.status)} {thread.status} thread")
+        from scout.lab import comment_guard
+
+        comment_guard.record_owner_status(vault, slug, target)
         fields: dict[str, str | int] = {"status": target}
         if verb == "approve":
             fields["approved"] = when[:10]
@@ -225,13 +251,24 @@ def comment(
     body: str,
     now: _dt.datetime | None = None,
 ) -> None:
-    """Add an owner comment to ``thread``, a ``Q<n>`` or an ``E<n>``; allowed in every status but rejected."""
+    """Add a comment to ``thread``, a ``Q<n>`` or an ``E<n>``; allowed in every status but rejected.
+
+    Any author but ``scout`` is the owner's: refused in a scheduled run (:func:`refuse_in_a_run`), and recorded in the
+    owner's record before it is written (:mod:`scout.lab.comment_guard`), so the post-run guard keeps it even when a
+    run's commit sweeps it in from the working tree."""
     paths.check_slug(slug)
     when = stamp(vault, now)
+    if author != "scout":
+        refuse_in_a_run(f"a comment by {author!r}")
 
     def fn(text: str) -> str:
         _check_commentable(guard_headings(slug, text))
-        return writer.add_comment(text, target, author, body, when)
+        out = writer.add_comment(text, target, author, body, when)
+        if author != "scout":
+            from scout.lab import comment_guard
+
+            comment_guard.record_owner_comment(vault, slug, author, when, body)
+        return out
 
     mutate(vault, paths.front_page(vault, slug), fn, slug=slug)
 

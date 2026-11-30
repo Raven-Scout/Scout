@@ -19,6 +19,16 @@ another host, and follows redirects only to ``huggingface.co`` and ``hf.co`` hos
 checked against the Hub's listing (the LFS ``sha256``, or the git blob id of a small file), and only then is it renamed
 to its final name. A fetch that fails partway keeps the files it finished, so the next fetch resumes.
 
+**No link is followed into or inside the cache.** Every folder from the cache's parent (``Scout``) down to a file's
+own folder is opened with ``O_NOFOLLOW`` and ``O_DIRECTORY``, one component at a time from the folder above it
+(:func:`_dir`), and every file is created, read, renamed and removed relative to that folder's descriptor, never by
+a path the kernel would resolve again. A symbolic link at any depth (the cache itself, a repo's owner or name folder,
+a revision, a sub-folder, a file) fails the fetch closed with a :class:`LabError` naming the path; the resolved
+folder is also checked to lie under the resolved cache before anything is written. The run sandbox (scheduled runs)
+and the experiment sandbox (scripts) both deny every write to the cache (:func:`scout.kb.hook_paths.lab_weights_dirs`),
+so a run can't plant a link or edit ``index.json`` in the first place; this is the supervisor's own check, since it
+writes here unsandboxed, as the owner.
+
 **The cache is capped** at the owner's ``lab.weights_max_bytes`` (0 = no fetching). When full it drops the least
 recently used revisions (:func:`evict`, by the last use in ``index.json``) that no ``planned`` or ``running``
 experiment names (:func:`in_use`); if that isn't enough, the fetch is refused. A fetch never takes the volume below
@@ -28,12 +38,14 @@ the owner's free-disk floor.
 from __future__ import annotations
 
 import contextlib
+import errno
 import fcntl
 import hashlib
 import json
 import os
 import re
 import shutil
+import stat
 import time
 import urllib.error
 import urllib.parse
@@ -45,6 +57,7 @@ from pathlib import Path
 from typing import IO, Any, Protocol
 
 from scout.errors import LabError
+from scout.kb.hook_paths import LAB_WEIGHTS_REL
 from scout.lab.model import ModelRef, model_repo_ok, model_revision_ok
 
 ALLOWED_SUFFIXES = (".safetensors", ".json", ".txt", ".model", ".tiktoken")
@@ -111,7 +124,119 @@ class Http(Protocol):
 def cache_root(env: Mapping[str, str]) -> Path:
     """``<HOME>/Library/Caches/Scout/lab-weights``, HOME taken from ``env`` (the owner's)."""
     home = env.get("HOME") or os.path.expanduser("~")
-    return Path(home) / "Library" / "Caches" / "Scout" / "lab-weights"
+    return Path(home).joinpath(*LAB_WEIGHTS_REL)
+
+
+# -- no link followed -----------------------------------------------------------------------------------------------
+
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+_READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+
+
+def _refuse(path: Path | str, why: str) -> LabError:
+    return LabError(f"the weights cache refuses {path}: {why}")
+
+
+def _why_not_a_dir(parent: int, name: str, shown: Path) -> LabError | None:
+    """The refusal for ``name`` in the folder ``parent`` when it is a link or not a folder; None when it is a folder
+    (or gone)."""
+    try:
+        st = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(st.st_mode):
+        return _refuse(shown, "it is a symbolic link")
+    if not stat.S_ISDIR(st.st_mode):
+        return _refuse(shown, "it isn't a folder")
+    return None
+
+
+def _step(parent: int, name: str, shown: Path, create: bool) -> int | None:
+    """An fd on the folder ``name`` in ``parent``, opened without following a link; made (0700) first when missing
+    and ``create``, else None when missing. Raises :class:`LabError` naming ``shown`` for a link or a non-folder."""
+    if name in ("", ".", "..") or "/" in name or "\0" in name:
+        raise _refuse(shown, "not a plain folder name")
+    if create:
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(name, 0o700, dir_fd=parent)
+    try:
+        return os.open(name, _DIR_FLAGS, dir_fd=parent)
+    except FileNotFoundError:
+        if create:
+            raise
+        return None
+    except OSError as exc:
+        if (why := _why_not_a_dir(parent, name, shown)) is not None:
+            raise why from None
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise _refuse(shown, "it is a symbolic link or not a folder") from None
+        raise
+
+
+def _inside(root: Path, path: Path) -> None:
+    """Raises :class:`LabError` unless ``path`` resolves to ``root`` (resolved) or below it."""
+    real_root, real = os.path.realpath(root), os.path.realpath(path)
+    if real != real_root and not real.startswith(real_root.rstrip(os.sep) + os.sep):
+        raise _refuse(path, "it resolves outside the cache")
+
+
+@contextlib.contextmanager
+def _dir(root: Path, parts: Sequence[str] = (), *, create: bool) -> Iterator[int | None]:
+    """An fd on the folder ``root/parts…``, or None when it (or a folder on the way) is missing and not ``create``.
+
+    Every folder from the cache's parent (``Scout``) down is opened from the one above it with ``O_NOFOLLOW`` and
+    ``O_DIRECTORY`` (:func:`_step`), so a link at any depth is refused, never followed; the folder above the cache's
+    parent is opened as it is (``~/Library/Caches``: the run sandbox denies renaming it). With ``create`` each missing
+    folder is made 0700. Before the fd is handed out, the folder's resolved path is checked to lie under the
+    cache's (:func:`_inside`). Raises :class:`LabError` naming the path that was refused."""
+    base = root.parent.parent
+    if create:
+        base.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        fd: int | None = os.open(base, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0))
+    except FileNotFoundError:
+        if create:
+            raise
+        fd = None
+    shown = base
+    try:
+        for name in (root.parent.name, root.name, *parts):
+            if fd is None:
+                break
+            shown = shown / name
+            nxt = _step(fd, name, shown, create)
+            os.close(fd)
+            fd = nxt
+        if fd is not None:
+            _inside(root, shown)
+        yield fd
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _split(model: ModelRef, name: str = "") -> tuple[list[str], str]:
+    """The folders from the cache root to ``name``'s folder (the repo's two, the revision, any of ``name``'s own),
+    and ``name``'s last component."""
+    head, _, last = name.rpartition("/")
+    return [*model.repo.split("/"), model.revision, *(head.split("/") if head else [])], last
+
+
+def _open_file(root: Path, model: ModelRef, name: str) -> int | None:
+    """An fd to read the cached file ``name`` of ``model`` (no link anywhere on the way, nor the file itself), or
+    None when it isn't there, isn't a regular file or is a link."""
+    parts, last = _split(model, name)
+    with _dir(root, parts, create=False) as folder:
+        if folder is None:
+            return None
+        try:
+            fd = os.open(last, _READ_FLAGS, dir_fd=folder)
+        except OSError:
+            return None
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        return None
+    return fd
 
 
 def free_bytes(path: Path) -> int | None:
@@ -238,8 +363,13 @@ def read_index(root: Path) -> dict[str, Any]:
     """``{"revisions": {"<repo>@<rev>": {"last_used", "complete", "files": {name: {size, sha256}}}}}``; empty when
     missing or unreadable."""
     try:
-        data = json.loads((root / INDEX_NAME).read_text(encoding="utf-8"))
-    except (OSError, ValueError, UnicodeDecodeError):
+        with _dir(root, create=False) as folder:
+            if folder is None:
+                return {"revisions": {}}
+            fd = os.open(INDEX_NAME, _READ_FLAGS, dir_fd=folder)
+        with os.fdopen(fd, "rb") as fh:
+            data = json.loads(fh.read().decode("utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError, LabError):
         return {"revisions": {}}
     if not isinstance(data, dict) or not isinstance(data.get("revisions"), dict):
         return {"revisions": {}}
@@ -247,20 +377,28 @@ def read_index(root: Path) -> dict[str, Any]:
 
 
 def _write_index(root: Path, index: Mapping[str, Any]) -> None:
-    tmp = root / f".{INDEX_NAME}{PART_SUFFIX}"
-    with contextlib.suppress(FileNotFoundError):
-        tmp.unlink()
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump(index, fh, sort_keys=True)
-    os.replace(tmp, root / INDEX_NAME)
+    tmp = f".{INDEX_NAME}{PART_SUFFIX}"
+    with _dir(root, create=True) as folder:
+        assert folder is not None  # made when missing
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp, dir_fd=folder)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(index, fh, sort_keys=True)
+        os.replace(tmp, INDEX_NAME, src_dir_fd=folder, dst_dir_fd=folder)
 
 
 @contextlib.contextmanager
 def _locked(root: Path, should_stop: Callable[[], str | None] | None = None) -> Iterator[None]:
     """One fetch at a time per cache (two detached runs may start together). The wait for another fetch asks
     ``should_stop`` as a download does, so a veto, a stop or the deadline still ends it."""
-    fd = os.open(root / LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    # Write-only (0200), as the run brokers' locks are (scout.sandbox.broker._locked): a run may read the cache, but
+    # can't open this file to flock it and stall the owner's fetch (review of #831).
+    with _dir(root, create=True) as folder:
+        assert folder is not None  # made when missing
+        fd = os.open(LOCK_NAME, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o200, dir_fd=folder)
+    with contextlib.suppress(OSError):
+        os.fchmod(fd, 0o200)  # a lock file made readable by an older build
     try:
         while True:
             try:
@@ -280,8 +418,9 @@ def _locked(root: Path, should_stop: Callable[[], str | None] | None = None) -> 
 
 def _revision_dirs(root: Path) -> list[tuple[str, str, Path]]:
     out: list[tuple[str, str, Path]] = []
-    if not root.is_dir():
-        return out
+    with _dir(root, create=False) as folder:  # a link at the cache or above it is refused, not listed through
+        if folder is None:
+            return out
     for owner in sorted(root.iterdir()):
         if owner.is_symlink() or not owner.is_dir():
             continue
@@ -309,10 +448,17 @@ def _cache_bytes(root: Path) -> int:
 
 
 def _remove_revision(root: Path, repo: str, revision: str) -> None:
-    shutil.rmtree(root / repo / revision, ignore_errors=True)
-    for folder in (root / repo, (root / repo).parent):
-        with contextlib.suppress(OSError):
-            folder.rmdir()  # only when empty
+    """Remove ``root/repo/revision`` and then its repo folders when empty, each relative to a folder opened with no
+    link followed (:func:`_dir`): a link anywhere on the way is refused, and ``rmtree`` itself never follows one."""
+    owner, name = repo.split("/")
+    with _dir(root, [owner, name], create=False) as folder:
+        if folder is None:
+            return
+        shutil.rmtree(revision, dir_fd=folder, ignore_errors=True)
+    for parts, child in (([owner], name), ([], owner)):
+        with _dir(root, parts, create=False) as folder, contextlib.suppress(OSError):
+            if folder is not None:
+                os.rmdir(child, dir_fd=folder)  # only when empty
 
 
 def _eviction_plan(root: Path, need: int, in_use: Collection[tuple[str, str]]) -> tuple[list[tuple[str, str]], int]:
@@ -466,15 +612,19 @@ def _read(model: ModelRef, resp: Response, n: int) -> bytes:
         raise _refused(model.repo, exc) from None
 
 
-def _check_json(model: ModelRef, path: Path, name: str, size: int) -> None:
-    """Raises :class:`_Unusable` when the JSON file at ``path`` asks for remote code (``auto_map``, or
-    ``"trust_remote_code": true``), or is a ``*config.json`` that can't be read, so its remote-code fields can't be
+def _check_json(model: ModelRef, root: Path, name: str, size: int) -> None:
+    """Raises :class:`_Unusable` when the cached JSON file ``name`` of ``model`` asks for remote code (``auto_map``,
+    or ``"trust_remote_code": true``), or is a ``*config.json`` that can't be read, so its remote-code fields can't be
     ruled out. Other JSON files over 8 MiB (a tokenizer's vocabulary) aren't read."""
     is_config = name.endswith("config.json")
     if size > CONFIG_PARSE_MAX_BYTES and not is_config:
         return
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        fd = _open_file(root, model, name)
+        if fd is None:
+            raise FileNotFoundError(name)
+        with os.fdopen(fd, "rb") as fh:
+            data = json.loads(fh.read().decode("utf-8"))
     except (OSError, ValueError, UnicodeDecodeError):
         if is_config:
             raise _Unusable(f"the Hub refused {model.repo}: unreadable {name}") from None
@@ -483,33 +633,34 @@ def _check_json(model: ModelRef, path: Path, name: str, size: int) -> None:
         raise _Unusable(f"{model.repo} asks for trust_remote_code")
 
 
-def _digests(path: Path, size: int) -> tuple[str, str]:
-    """The sha256 and the git blob id of the file at ``path`` (``size`` bytes)."""
+def _digests(fd: int, size: int) -> tuple[str, str]:
+    """The sha256 and the git blob id of the file open at ``fd`` (``size`` bytes); closes ``fd``."""
     sha, blob = hashlib.sha256(), hashlib.sha1(b"blob %d\0" % size)
-    with open(path, "rb") as fh:
+    with os.fdopen(fd, "rb") as fh:
         while chunk := fh.read(CHUNK_BYTES):
             sha.update(chunk)
             blob.update(chunk)
     return sha.hexdigest(), blob.hexdigest()
 
 
-def _have(folder: Path, remote: _Remote, files: Mapping[str, Any]) -> str | None:
-    """The sha256 of ``remote`` when it is already in ``folder``, whole and right; else None. A file the cache's own
+def _have(root: Path, model: ModelRef, remote: _Remote, files: Mapping[str, Any]) -> str | None:
+    """The sha256 of ``remote`` when it is already in the cache, whole and right; else None. A file the cache's own
     index recorded (its size and sha256, after that file was checked as it came in) is trusted as recorded; any other
-    file is read back and checked against the listing's checksum, as a download is."""
-    path = folder / remote.name
-    try:
-        st = os.lstat(path)
-    except OSError:
+    file is read back and checked against the listing's checksum, as a download is. A link on the way is refused
+    (:func:`_dir`); a file that is itself a link isn't there."""
+    fd = _open_file(root, model, remote.name)
+    if fd is None:
         return None
-    if not os.path.isfile(path) or os.path.islink(path) or st.st_size != remote.size:
+    if os.fstat(fd).st_size != remote.size:
+        os.close(fd)
         return None
     known = files.get(remote.name)
     if isinstance(known, dict) and known.get("size") == remote.size:
         sha = known.get("sha256")
         if isinstance(sha, str) and _HEX64.match(sha):
+            os.close(fd)
             return sha if remote.sha256 is None or sha == remote.sha256 else None
-    sha, blob = _digests(path, remote.size)
+    sha, blob = _digests(fd, remote.size)
     if remote.sha256 is not None:
         return sha if sha == remote.sha256 else None
     return sha if remote.blob is not None and blob == remote.blob else None
@@ -532,16 +683,24 @@ class _Checks:
             raise LabError(FLOOR_REASON)
 
 
-def _download(model: ModelRef, remote: _Remote, folder: Path, token: str | None, http: Http, checks: _Checks) -> str:
-    """Stream ``remote`` to a temp name beside its final one, check it, rename it; its sha256."""
-    final = folder / remote.name
-    final.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    tmp = final.parent / f".{final.name}{PART_SUFFIX}"
+def _download(model: ModelRef, remote: _Remote, root: Path, token: str | None, http: Http, checks: _Checks) -> str:
+    """Stream ``remote`` to a temp name beside its final one, check it, rename it; its sha256. The temp file is
+    created, and renamed, relative to its folder opened with no link followed (:func:`_dir`)."""
+    parts, last = _split(model, remote.name)
+    with _dir(root, parts, create=True) as folder:
+        assert folder is not None  # made when missing
+        return _download_into(model, remote, folder, last, token, http, checks)
+
+
+def _download_into(
+    model: ModelRef, remote: _Remote, folder: int, last: str, token: str | None, http: Http, checks: _Checks
+) -> str:
+    tmp = f".{last}{PART_SUFFIX}"
     with contextlib.suppress(FileNotFoundError):
-        tmp.unlink()
+        os.unlink(tmp, dir_fd=folder)
     url = f"{HUB}/{model.repo}/resolve/{model.revision}/{urllib.parse.quote(remote.name)}"
     sha, blob = hashlib.sha256(), hashlib.sha1(b"blob %d\0" % remote.size)
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder)
     try:
         got = 0
         resp = _get(model, url, token, http)
@@ -571,10 +730,11 @@ def _download(model: ModelRef, remote: _Remote, folder: Path, token: str | None,
     except BaseException:
         os.close(fd)
         with contextlib.suppress(OSError):
-            tmp.unlink()
+            os.unlink(tmp, dir_fd=folder)
         raise
     os.close(fd)
-    os.rename(tmp, final)
+    # A link put where the final name goes is replaced, never written through (rename swaps the name itself).
+    os.rename(tmp, last, src_dir_fd=folder, dst_dir_fd=folder)
     return digest
 
 
@@ -584,12 +744,13 @@ def _fetch_model(
     root: Path,
     index: dict[str, Any],
     present: Mapping[str, str],
-    fetcher: Callable[[_Remote, Path], str],
+    fetcher: Callable[[_Remote], str],
 ) -> list[Fetched]:
     """Every file of ``model``: ``present`` (name → sha256) as it is, the rest through ``fetcher``. The index is
     written after each file, so a fetch cut short resumes without reading back what it finished."""
     folder = root / model.repo / model.revision
-    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with _dir(root, _split(model)[0], create=True):
+        pass  # every folder down to the revision's, made with no link followed (a link raises)
     entry = index["revisions"].setdefault(_key(model.repo, model.revision), {})
     entry.pop("complete", None)
     files = entry.setdefault("files", {})
@@ -599,12 +760,12 @@ def _fetch_model(
             sha = present.get(remote.name)
             fetched = sha is None
             if sha is None:
-                sha = fetcher(remote, folder)
+                sha = fetcher(remote)
             files[remote.name] = {"size": remote.size, "sha256": sha}
             if fetched:
                 _write_index(root, index)
             if remote.name.endswith(".json"):
-                _check_json(model, folder / remote.name, remote.name, remote.size)
+                _check_json(model, root, remote.name, remote.size)
             out.append(Fetched(model.repo, model.revision, folder / remote.name, remote.size, sha))
     except _Unusable:
         _remove_revision(root, model.repo, model.revision)
@@ -628,12 +789,17 @@ def _cached(root: Path, index: Mapping[str, Any], model: ModelRef) -> list[Fetch
         if not _safe_name(name) or not _allowed(name) or not isinstance(meta, dict):
             return None
         size, sha = meta.get("size"), meta.get("sha256")
-        path = folder / name
         if not (isinstance(size, int) and isinstance(sha, str) and _HEX64.match(sha)):
             return None
-        if path.is_symlink() or not path.is_file() or path.stat().st_size != size:
+        fd = _open_file(root, model, name)  # no link on the way, nor the file itself
+        if fd is None:
             return None
-        out.append(Fetched(model.repo, model.revision, path, size, sha))
+        try:
+            if os.fstat(fd).st_size != size:
+                return None
+        finally:
+            os.close(fd)
+        out.append(Fetched(model.repo, model.revision, folder / name, size, sha))
     if not any(f.path.name.endswith(WEIGHTS_SUFFIX) for f in out):
         return None
     return out
@@ -670,13 +836,16 @@ def fetch(
         return []
     if max_bytes <= 0:
         raise LabError(OFF_REASON)
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with _dir(root, create=True):
+        pass  # the cache and its parent made, or refused for a link (LabError)
     keep = {*in_use, *((m.repo, m.revision) for m in wanted)}
     with _locked(root, should_stop):
         index = read_index(root)
         done: dict[ModelRef, list[Fetched]] = {}
         todo: list[tuple[ModelRef, list[_Remote]]] = []
         for model in wanted:
+            with _dir(root, _split(model)[0], create=False):
+                pass  # a link on the way to the revision's folder is refused before anything there is read
             cached = _cached(root, index, model)
             if cached is not None:
                 done[model] = cached
@@ -687,10 +856,9 @@ def fetch(
         for model, remotes in todo:
             entry = index["revisions"].get(_key(model.repo, model.revision))
             files = entry.get("files") if isinstance(entry, dict) else None
-            folder = root / model.repo / model.revision
             present[model] = {}
             for r in remotes:
-                sha = _have(folder, r, files if isinstance(files, dict) else {})
+                sha = _have(root, model, r, files if isinstance(files, dict) else {})
                 if sha is None:
                     need += r.size
                 else:
@@ -709,8 +877,8 @@ def fetch(
         checks = _Checks(root, floor_bytes, should_stop)
         for model, remotes in todo:
 
-            def fetcher(remote: _Remote, folder: Path, model: ModelRef = model) -> str:
-                return _download(model, remote, folder, token, http, checks)
+            def fetcher(remote: _Remote, model: ModelRef = model) -> str:
+                return _download(model, remote, root, token, http, checks)
 
             done[model] = _fetch_model(model, remotes, root, index, present[model], fetcher)
         for model in done:
