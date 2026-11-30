@@ -29,6 +29,8 @@ nonisolated struct LabRow: Identifiable, Equatable {
     let needsYouReason: String?
     /// The engine couldn't read the thread cleanly, or found problems in it.
     let isBroken: Bool
+    /// The thread's `visibility` is private: the row shows the Private pill.
+    let isPrivate: Bool
 }
 
 /// Pure logic behind the Lab list: its groups, row text and markers, and the sidebar badge.
@@ -110,7 +112,8 @@ nonisolated enum LabListModel {
             hasExperiment: !thread.experiments.planned.isEmpty || !thread.experiments.running.isEmpty,
             unseenReplies: unseen(thread, seen: seen),
             needsYouReason: reason,
-            isBroken: thread.error != nil || thread.problems > 0
+            isBroken: thread.error != nil || thread.problems > 0,
+            isPrivate: LabThreadModel.isPrivate(visibility: thread.visibility, path: thread.path)
         )
     }
 }

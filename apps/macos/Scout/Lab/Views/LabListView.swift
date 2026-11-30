@@ -210,6 +210,15 @@ struct LabListView: View {
     }
 }
 
+/// A private thread's pill, in its list row and on its page: the KB tree's lock
+/// (`KBPrivacyBadge`) with the word, as the Lab's other markers are pills.
+struct LabPrivatePill: View {
+    var body: some View {
+        DSPill(LabThreadModel.privatePill, tone: .neutral, symbol: KBPrivacyBadge.locked.systemImage)
+            .help(LabThreadModel.privateHelp)
+    }
+}
+
 /// One thread in the list: its title, its question on one line, its progress
 /// and last run, and its markers.
 private struct LabRowView: View {
@@ -243,13 +252,16 @@ private struct LabRowView: View {
                 .font(DS.font(.caption))
                 .foregroundStyle(DS.Ink.p3)
                 .lineLimit(1)
-            if row.needsYouReason != nil || row.isBroken {
+            if row.needsYouReason != nil || row.isBroken || row.isPrivate {
                 HStack(spacing: 6) {
                     if let reason = row.needsYouReason {
                         DSPill(reason, tone: .attention)
                     }
                     if row.isBroken {
                         DSPill(LabListCopy.broken, tone: .warn, symbol: "exclamationmark.triangle")
+                    }
+                    if row.isPrivate {
+                        LabPrivatePill()
                     }
                 }
                 .padding(.top, 2)

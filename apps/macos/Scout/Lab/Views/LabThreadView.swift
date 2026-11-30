@@ -294,9 +294,14 @@ struct LabThreadView: View {
                 .dsFont(.title, .serif, weight: .medium)
                 .foregroundStyle(DS.Ink.p1)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(LabThreadModel.header(doc, summary: summary))
-                .font(DS.font(.label))
-                .foregroundStyle(DS.Ink.p3)
+            HStack(spacing: 8) {
+                Text(LabThreadModel.header(doc, summary: summary))
+                    .font(DS.font(.label))
+                    .foregroundStyle(DS.Ink.p3)
+                if LabThreadModel.isPrivate(visibility: doc.visibility, path: doc.path) {
+                    LabPrivatePill()
+                }
+            }
             let verbs = LabThreadModel.verbs(for: doc.status)
             if !verbs.isEmpty {
                 HStack(spacing: 6) {
@@ -363,6 +368,7 @@ struct LabThreadView: View {
                     LabExperimentRow(
                         experiment: e,
                         line: LabThreadModel.experimentLine(e, detail: detail),
+                        terms: LabThreadModel.experimentTerms(e),
                         actions: LabThreadModel.experimentActions(e, threadStatus: doc.status, detail: detail),
                         onAction: verbHandler.map { run in { verb in run(verb, e.eid) } },
                         threadStatus: doc.status,

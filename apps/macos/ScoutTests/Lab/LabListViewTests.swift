@@ -265,6 +265,28 @@ struct LabListViewTests {
         #expect(base == LabThreadView.loadKey(slug: "a", revision: 1, threadEdit: 0, attempt: 0))
     }
 
+    /// A private thread renders its pill in the list row and on its page.
+    @Test func rendersAPrivateThread() async throws {
+        let vault = try SmokeVault(); defer { vault.tearDown() }
+        var list = try #require(JSONSerialization.jsonObject(with: labFixture("lab-list")) as? [String: Any])
+        var threads = try #require(list["threads"] as? [[String: Any]])
+        threads[0]["visibility"] = "private"
+        list["threads"] = threads
+        let data = try JSONSerialization.data(withJSONObject: list)
+        let lab = LabService(scoutctl: { URL(fileURLWithPath: "/usr/bin/scoutctl") }, argumentsPrefix: [],
+                             runner: StubRunner(result: ProcessResult(exitCode: 0, stdout: data, stderr: Data())),
+                             vault: vault.root, fileEvents: NoopFS())
+        await lab.refresh()
+        #expect(lab.list?.threads.first?.visibility == "private")
+        var doc = try LabDecode.thread(labFixture("lab-thread"))
+        doc.visibility = "private"
+        ViewHost.render(LabListView().environmentObject(lab).environmentObject(vault.state)
+            .environmentObject(vault.state.vaultUndo))
+        ViewHost.render(LabThreadView(slug: "summary-drift", initialPhase: .loaded(doc))
+            .environmentObject(lab).environmentObject(vault.state))
+        ViewHost.render(LabPrivatePill())
+    }
+
     private func waitUntil(_ condition: () -> Bool) async throws -> Bool {
         for _ in 0..<400 {
             if condition() { return true }

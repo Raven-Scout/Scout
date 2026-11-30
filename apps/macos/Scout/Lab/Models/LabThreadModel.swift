@@ -28,7 +28,20 @@ nonisolated enum LabVerb: Equatable, Sendable {
 /// Everything here reads `lab show` (and the list row, for `last_run` and
 /// `running_detail`); nothing parses a lab file.
 nonisolated enum LabThreadModel {
-    static let goneMessage = "This thread is gone. It may have been removed or made private."
+    /// The owner reads every thread, private ones too, so a thread is gone only when its
+    /// folder is: rejected and cleaned up, renamed, or deleted.
+    static let goneMessage = "This thread is gone. It may have been renamed or removed."
+    /// The pill on a private thread, in the list and on its page.
+    static let privatePill = "Private"
+    static let privateHelp = "Private: only you and your own scheduled runs see this thread"
+
+    /// Whether a thread shows the Private pill: its `visibility` read the way the KB tree
+    /// reads a note's (`KBPrivacyBadge`), so an odd value counts as private, as the engine
+    /// reads it.
+    static func isPrivate(visibility: String, path: String) -> Bool {
+        KBPrivacyBadge.badge(for: KBPrivacyLabel(path: path, visibility: visibility, localOnly: nil, denied: nil))
+            == .locked
+    }
     static let formatProblem = "This thread doesn't match the lab format. Scout's lint names each line below."
     /// Under an owner comment Scout hasn't answered yet, so it never seems to vanish.
     static let waiting = "Waiting for the next research run"
@@ -105,6 +118,21 @@ nonisolated enum LabThreadModel {
         let prefix = "started "
         guard when.hasPrefix(prefix) else { return when }
         return prefix + stampText(String(when.dropFirst(prefix.count)))
+    }
+
+    /// "cap $1.00 · targets Q3" under a planned or running experiment, from its note's
+    /// frontmatter; either half alone when the other is missing, nil when both are or the
+    /// experiment is over.
+    static func experimentTerms(_ e: LabExperiment) -> String? {
+        guard e.status == "planned" || e.status == "running" else { return nil }
+        var parts: [String] = []
+        if let cap = e.frontmatter?.costCapUsd {
+            parts.append("cap " + String(format: "$%.2f", locale: Locale(identifier: "en_US_POSIX"), cap))
+        }
+        if let questions = e.frontmatter?.questions, !questions.isEmpty {
+            parts.append("targets " + questions.joined(separator: ", "))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     static func privateExperimentsLine(_ count: Int) -> String {

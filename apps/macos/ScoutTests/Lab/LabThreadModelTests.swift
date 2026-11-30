@@ -82,6 +82,40 @@ struct LabThreadModelTests {
         #expect(LabThreadModel.experimentLine(noNote, detail: nil) == "done 2026-11-20")
     }
 
+    /// Spec section 8: "cap $1.00 · targets Q3" under a planned or running experiment.
+    @Test func experimentTermsLine() throws {
+        let e2 = try Self.experiment("E2")  // planned, cost_cap_usd 1.0, questions [Q3]
+        #expect(LabThreadModel.experimentTerms(e2) == "cap $1.00 · targets Q3")
+
+        var running = e2
+        running.status = "running"
+        running.frontmatter?.costCapUsd = 0.5
+        running.frontmatter?.questions = ["Q3", "Q5"]
+        #expect(LabThreadModel.experimentTerms(running) == "cap $0.50 · targets Q3, Q5")
+
+        var capOnly = e2
+        capOnly.frontmatter?.questions = []
+        #expect(LabThreadModel.experimentTerms(capOnly) == "cap $1.00")
+        var targetsOnly = e2
+        targetsOnly.frontmatter?.costCapUsd = nil
+        #expect(LabThreadModel.experimentTerms(targetsOnly) == "targets Q3")
+        var bare = e2
+        bare.frontmatter = nil
+        #expect(LabThreadModel.experimentTerms(bare) == nil)
+
+        // A finished experiment's line says what happened; its budget is history.
+        #expect(LabThreadModel.experimentTerms(try Self.experiment("E1")) == nil)
+    }
+
+    @Test func privateThreadsReadLikeKBNotes() {
+        let path = "knowledge-base/lab/t/t.md"
+        #expect(LabThreadModel.isPrivate(visibility: "private", path: path))
+        #expect(!LabThreadModel.isPrivate(visibility: "normal", path: path))
+        // An odd value reads as private, as the engine and the KB tree read it.
+        #expect(LabThreadModel.isPrivate(visibility: "Secret", path: path))
+        #expect(LabThreadModel.privatePill == "Private")
+    }
+
     @Test func experimentActions() throws {
         let planned = try Self.experiment("E2")
         #expect(LabThreadModel.experimentActions(planned, threadStatus: "active", detail: nil) == [.veto, .open, .comment])
@@ -270,7 +304,9 @@ struct LabThreadModelTests {
     // MARK: - Copy and problems
 
     @Test func goneAndProblemCopy() {
-        #expect(LabThreadModel.goneMessage == "This thread is gone. It may have been removed or made private.")
+        // The owner reads private threads too: a thread can't vanish by being made private.
+        #expect(LabThreadModel.goneMessage == "This thread is gone. It may have been renamed or removed.")
+        #expect(!LabThreadModel.goneMessage.contains("private"))
         #expect(LabThreadModel.formatProblem
                 == "This thread doesn't match the lab format. Scout's lint names each line below.")
         #expect(LabThreadModel.waiting == "Waiting for the next research run")

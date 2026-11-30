@@ -103,6 +103,14 @@ struct LabListModelTests {
         #expect(row.hasExperiment)
         #expect(row.unseenReplies == 2)
         #expect(row.isBroken == false)
+        #expect(row.isPrivate == false)
+    }
+
+    @Test func privateThreadRowIsMarked() throws {
+        let (seen, cleanup) = Self.freshStore(); defer { cleanup() }
+        let doc = try Self.list { $0.visibility = "private" }
+        let row = try #require(LabListModel.groups(doc, seen: seen).first?.1.first)
+        #expect(row.isPrivate)
     }
 
     @Test func progressText() {
