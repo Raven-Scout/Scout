@@ -480,7 +480,6 @@ BUILT = [
 # A program that opens what it lists, where the listing holds no KB note: allowed, and the built path recorded.
 LISTS_NO_NOTE = [
     """python3 -c 'import os; print([open(f).read() for f in os.listdir(".") if f.endswith(".md")])'""",
-    """python3 -c 'import glob; print([open(f).read() for f in glob.glob("docs/*.md")])'""",
     """ruby -e 'Dir.glob("docs/*.md").each { |f| puts File.read(f) }'""",
 ]
 
@@ -690,3 +689,10 @@ def test_perl_on_stdin_is_perl_e() -> None:
     assert found is not None and found.reads == [("f", FILE)]
     assert other_reads("perl", ["script.pl"], ["open(F, 'a')"]) == other_reads("perl", ["script.pl"])  # stdin is data
     assert other_reads("perl", ["-e", "1"], ["open(F, 'a')"]) is not None  # -e wins: stdin is data
+
+
+def test_a_program_opening_what_it_lists_in_a_folder_it_spells_records_nothing(home: Path) -> None:
+    """The gate knows the folder (scout.kb.program_reads: a loop over a listing): nothing built to record."""
+    command = """python3 -c 'import glob; print([open(f).read() for f in glob.glob("docs/*.md")])'"""
+    assert _run(home, command) is None
+    assert not [r for r in _events(home) if r["kind"] == "kb_read_gate.unresolved_read"]

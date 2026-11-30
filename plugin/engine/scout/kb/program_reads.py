@@ -354,7 +354,10 @@ def program_reads(name: str, args: list[str], stdin: Sequence[str] = ()) -> Prog
     if reads_operands or scan.argv_read:
         out.reads += [(o, FILE) for o in call.operands if o not in ("-", "--")]
     out.reads += [(f, FILE) for f in call.files]
-    out.operand_writes = call.in_place and bool(call.operands)
+    # `ruby -i`, or a program writing to its one operand (`open(sys.argv[1], "w")`): it rewrites what it's given. With
+    # more operands, which one it writes isn't known (`open(sys.argv[2], "w")` may be a copy out): a built write.
+    out.operand_writes = bool(call.operands) and (call.in_place or (scan.argv_write and len(call.operands) == 1))
+    out.writes_built = out.writes_built or (scan.argv_write and len(call.operands) != 1)
     if call.piped is not None:  # `cmd | python3`, `python3 < f`: a program the gate can't read
         out.built = True
         out.unaccounted = out.unaccounted or bool(_KB_NAME.search(call.piped))
@@ -534,7 +537,10 @@ def _statement_end(masked: str, at: int, lang: str) -> int:
 
 @dataclass
 class _Value:
-    kind: str  # "lit": a whole path; "pre": a path that starts with ``text``; "built"; "argv": the operands
+    # "lit": a whole path; "pre": a path that starts with ``text``; "built"; "argv": the operands; "under": a path a
+    # listing of folder ``text`` gives (glob.glob, Path.glob, os.walk's folder); "name": a name in folder ``text``
+    # (os.listdir), a path only once joined to a folder
+    kind: str
     text: str = ""
 
 
@@ -547,6 +553,14 @@ def _join(parts: list[_Value], sep: str) -> _Value:
     for k, part in enumerate(parts):
         if part.kind == "argv" and k == 0:
             return part  # the operand itself
+        rest = parts[k + 1 :]
+        climbs = any(  # a part that may leave the folder: built, absolute, or with `..` (a listed name can't)
+            r.kind not in ("lit", "name") or r.text.startswith("/") or ".." in r.text.split("/") for r in rest
+        )
+        if part.kind == "under" and k == 0:
+            return _BUILT if climbs else part  # below the folder a listing gave it (unless what follows climbs out)
+        if part.kind == "name" and k and sep and text and ".." not in text.split("/"):
+            return _BUILT if climbs else _Value("under", text)  # a listed name joined to a folder: below it
         if part.kind not in ("lit", "pre"):
             return _Value("pre", text) if text else _BUILT
         if sep and k and part.text.startswith("/"):
@@ -801,6 +815,7 @@ class _Scan:
                 self.path_names |= {f"{m[1]}.Path", f"{m[1]}.PurePath"}
         self.starts = {a: b for a, b in self.spans}
         self.argv_read = False
+        self.argv_write = False  # it writes to a path its operands give (`open(sys.argv[1], "w")`)
         self.chdirs: list[_Value] = []
         self.used: set[tuple[int, int]] = set()  # the literals a judged call's path arguments spell
 
@@ -929,6 +944,10 @@ class _Scan:
                     continue  # a loop variable: what it takes, from what the loop goes over
                 items = self._items(m.end(), self._iter_end(m.end()), depth + 1)
                 k = targets.index(name)
+                listed = self._listing(m.end(), self._iter_end(m.end()), depth + 1) if items is None else None
+                if listed is not None:  # a loop over a listing: below its folder, or names in it
+                    found.append(listed[k] if k < len(listed) and (len(targets) > 1 or len(listed) == 1) else _BUILT)
+                    continue
                 for item in items if items is not None else [None]:
                     if item is None or (len(targets) > 1 and len(item) != len(targets)):
                         found.append(_BUILT)
@@ -938,6 +957,68 @@ class _Scan:
                         found += self.values(item[0][0], item[-1][1], depth + 1)
             return found or [_BUILT]
         return [_BUILT]
+
+    def _listing(self, a: int, b: int, depth: int = 0) -> list[_Value] | None:
+        """What a Python loop over a listing of a folder it spells takes, by position: `glob.glob("kb/*.md")`,
+        `Path("kb").glob(…)`/`.rglob(…)`/`.iterdir()` give paths below the folder; `os.walk("kb")` its folders, then
+        names; `os.listdir("kb")`/`os.scandir` names. None for anything else (a folder it builds included)."""
+        if self.lang != "python" or depth > _MAX_DEPTH + 2:  # a walk's name is a few steps from its folder
+            return None
+        while a < b and self.masked[a].isspace():
+            a += 1
+        while b > a and self.masked[b - 1].isspace():
+            b -= 1
+        expr = self.masked[a:b]
+        if re.fullmatch(r"[A-Za-z_]\w*", expr):  # `for f in files`, files one of an os.walk loop's names
+            for m in re.finditer(_FOR_TARGETS, self.masked):
+                targets = [t.strip() for t in m[1].split(",")]
+                if expr in targets and m.end() < a:
+                    outer = self._listing(m.end(), self._iter_end(m.end()), depth + 1)
+                    k = targets.index(expr)
+                    if outer is not None and k < len(outer) and outer[k].kind == "name":
+                        return [outer[k]]
+            return None
+        wrap = re.match(r"(?:sorted|list|tuple|set|reversed|iter|enumerate)\s*\(", expr)
+        if wrap is not None and _close(self.masked, a + wrap.end() - 1) == b:
+            args = self.args(a + wrap.end() - 1)
+            inner = self._listing(*args[0], depth + 1) if len(args) == 1 else None
+            if inner is not None and expr.startswith("enumerate"):
+                return [_BUILT, *inner[:1]]  # (index, item)
+            return inner
+
+        def folder(x: int, y: int, pattern: bool) -> str | None:
+            values = self.values(x, y)  # the folder it lists: a literal, or a variable set to one
+            if len(values) != 1 or values[0].kind != "lit":
+                return None
+            text = values[0].text
+            if not pattern:
+                return text.rstrip("/") or "."
+            static = re.split(r"[*?\[]", text)[0]
+            return (static.rstrip("/") if static.endswith("/") else posixpath.dirname(static)) or "."
+
+        call = re.match(r"(?:glob\.i?glob|os\.walk|os\.(?:listdir|scandir))\s*\(", expr)
+        if call is not None and _close(self.masked, a + call.end() - 1) == b:
+            args = self.args(a + call.end() - 1)
+            head = call[0]
+            root = folder(*args[0], pattern=head.startswith("glob")) if args else "."
+            if root is None:
+                return None
+            if head.startswith("glob"):
+                return [_Value("under", root)]
+            if head.startswith("os.walk"):
+                return [_Value("under", root), _Value("name", root), _Value("name", root)]
+            return [_Value("name", root)]
+        method = re.search(r"\.(r?glob|iterdir)\s*\(", expr)
+        if method is not None and _close(self.masked, a + method.end() - 1) == b:
+            receiver = self.values(a, a + method.start(), depth + 1)
+            if len(receiver) != 1 or receiver[0].kind != "lit":
+                return None
+            args = self.args(a + method.end() - 1)
+            below = folder(*args[0], pattern=True) if args and method[1] != "iterdir" else "."
+            if below is None:
+                return None
+            return [_Value("under", posixpath.normpath(posixpath.join(receiver[0].text, below)))]
+        return None
 
     def _iter_end(self, j: int) -> int:
         """Where the expression a ``for … in`` loop goes over, from ``j``, ends: a ``:`` (a statement), an ``if`` or
@@ -1242,6 +1323,9 @@ class _Scan:
             else:
                 out.built = True
         for value in paths:
+            if value.kind == "under":  # a file below a folder it listed: read in that folder (all of it, at most)
+                out.spelled.append((value.text, COVERS, AS_IS))
+                continue
             if value.kind == "argv":
                 self.argv_read = True
             elif value.kind == "lit" and self.lang == "ruby" and value.text.startswith("|"):
@@ -1257,6 +1341,10 @@ class _Scan:
         for value in writes:
             if value.kind == "lit":
                 out.writes.append(value.text)
+            elif value.kind == "under":
+                out.writes.append(value.text)  # below the folder it listed: it lands in that folder
+            elif value.kind == "argv":
+                self.argv_write = True  # `open(sys.argv[1], "w")`: it rewrites its operands
             else:
                 out.writes_built = True
         for root, how in listed:  # a listing reads the names in a folder, as `ls` does

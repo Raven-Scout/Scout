@@ -153,7 +153,7 @@ def test_a_folder_it_cant_list_takes_its_trust(home: Path, monkeypatch: pytest.M
 
     vault = home / "Vault"
     monkeypatch.setattr(Path, "iterdir", unlistable)
-    assert trusted_scripts._foreign_modules(vault / "knowledge-base/ontology", vault, [Path("/nowhere")])
+    assert trusted_scripts._foreign_modules(vault / "knowledge-base/ontology", vault, [Path("/nowhere")], None)
 
 
 def test_a_folder_with_only_the_plugins_files_and_data_keeps_its_trust(home: Path) -> None:

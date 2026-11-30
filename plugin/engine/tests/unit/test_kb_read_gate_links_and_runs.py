@@ -180,6 +180,62 @@ def test_the_shell_pre_filter_sends_them_to_python(world: World, command: str) -
     assert _judged(world, command)
 
 
+# ----- edits from the replay: listing loops, operands, a program's own functions (#824, at 77bcc20b) --------
+
+
+def _edits(home: Path) -> list[dict]:
+    rows: list[dict] = []
+    for path in sorted((home / "Vault" / ".scout-logs").glob("schedule-events-*.jsonl")):
+        rows += [json.loads(line) for line in path.read_text().splitlines()]
+    return [r["payload"] for r in rows if r["kind"] == "kb_read_gate.kb_edit"]
+
+
+EDITS = [
+    # a loop over a listing of a KB folder that writes each file back: an edit, not a listing read
+    "python3 - <<'EOF'\nimport glob\nfor p in glob.glob('knowledge-base/*.md'):\n    s = open(p).read()\n"
+    "    open(p, 'w').write(s.replace('x', 'y'))\nEOF",
+    "python3 - <<'EOF'\nimport os\nfor root, dirs, files in os.walk('knowledge-base'):\n    for f in files:\n"
+    "        p = os.path.join(root, f)\n        open(p, 'w').write(open(p).read())\nEOF",
+    "python3 - <<'EOF'\nimport os\nfor f in sorted(os.listdir('knowledge-base')):\n"
+    "    p = os.path.join('knowledge-base', f)\n    open(p, 'w').write(open(p).read())\nEOF",
+    "python3 - <<'EOF'\nfrom pathlib import Path\nfor p in Path('knowledge-base').rglob('*.md'):\n"
+    "    p.write_text(p.read_text())\nEOF",
+    # a note named by an operand, read and written back
+    "python3 - knowledge-base/top.md <<'EOF'\nimport sys\np = sys.argv[1]\ns = open(p).read()\n"
+    "open(p, 'w').write(s + 'x')\nEOF",
+]
+
+
+@pytest.mark.parametrize("command", EDITS)
+def test_an_edit_the_replay_found_is_recorded(home: Path, command: str) -> None:
+    assert _run(home, command) is None, command
+    assert len(_edits(home)) == 1
+
+
+@pytest.mark.parametrize(
+    "command",
+    [  # each may land what it read outside the KB
+        "python3 - <<'EOF'\nimport os\nfor root, d, files in os.walk('knowledge-base'):\n    for f in files:\n"
+        "        open(os.path.join(root, '..', 'docs', f), 'w').write(open(os.path.join(root, f)).read())\nEOF",
+        "python3 - knowledge-base/top.md docs/out.md <<'EOF'\nimport sys\n"
+        "open(sys.argv[2], 'w').write(open(sys.argv[1]).read())\nEOF",
+        "python3 - <<'EOF'\nimport glob\nfor p in glob.glob('knowledge-base/*.md'):\n    print(open(p).read())\nEOF",
+    ],
+)
+def test_a_listing_or_operand_read_that_isnt_an_edit_is_denied(home: Path, command: str) -> None:
+    assert "knowledge-base/" in _denied(_run(home, command)), command
+
+
+def test_text_through_the_programs_own_function_is_text(home: Path) -> None:
+    program = (
+        "def rep(s, a, b):\n    assert s.count(a) == 1, a[:50]\n    return s.replace(a, b)\n"
+        "s = open('docs/a.md').read()\ns = rep(s, 'x', '[[knowledge-base/top.md]]')\nopen('docs/a.md', 'w').write(s)"
+    )
+    assert _run(home, f"python3 - <<'EOF'\n{program}\nEOF") is None
+    opens = "def r(p):\n    return open(p).read()\nprint(r('knowledge-base/top.md'))"
+    assert "knowledge-base/" in _denied(_run(home, f"python3 - <<'EOF'\n{opens}\nEOF"))
+
+
 # ----- processes an interpreter starts from an argument list ------------------------------------------------
 
 STARTS_DENIED = [  # each as denied as the command it runs is in the shell

@@ -4,7 +4,11 @@
   A read call (`open()`, `Path(…).read_text()`, `File.read`, `fs.readFileSync`, `file_get_contents`, `io.open`,
   `readLines` and kin), a copy out, a shell-out (`subprocess.run`, `os.system`, backticks, `execSync`) or the
   program's operands (`sys.argv`, `ARGF`) that reach a note are denied, as is a path that starts in a KB folder.
-  A loop over a list, a dict (its keys, values or items) or a list of tuples of paths is judged by those paths.
+  A loop over a list, a dict (its keys, values or items) or a list of tuples of paths is judged by those paths; one
+  over a listing of a folder it spells (`glob.glob("…")`, `Path(…).glob/rglob/iterdir`, `os.walk`, `os.listdir`
+  joined to its folder) by that folder, so a program that lists KB notes and writes each back is an edit (recorded)
+  and one that only reads them is denied. A program that writes to its one operand (`open(sys.argv[1], "w")`)
+  rewrites it in place, as `ruby -i` does. Text through the program's own functions is followed.
 - It fails closed: a program whose text names the KB anywhere the gate doesn't judge as a path (an alias, `exec`,
   code inside an f-string or a template literal, an escaped literal like `"\x6bnowledge-base"`, a comment) is denied.
   A Python literal that is only ever text is the exception: a KB name in what the program writes, prints or compares
@@ -23,7 +27,8 @@
 - A script file an interpreter runs is judged as a file. Scout's own is trusted, allowed and recorded as
   `program_path:trusted_script`: a file of the plugin (not under its virtualenvs), or a vault copy of one the plugin
   installs (`knowledge-base/ontology/parser.py`, `scripts/kb-shard-log.py`…), unchanged from the plugin's template or
-  from what bootstrap last rendered, with no module beside it the plugin didn't put there. It is trusted only run bare
+  from what bootstrap last rendered, with no module beside it that the plugin didn't put there and the script would
+  import (a name it imports, any standard-library name, `sitecustomize`; any at all when its imports can't be read). It is trusted only run bare
   (`python3 <script> args`): not with an interpreter flag (`-i`, `-X`, `-m pdb`), a prefix (`env`, `uv run`), an
   environment that picks the code Python loads (`PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONUSERBASE`…), anything on stdin,
   a substitution, or after a step of the same command that may have written it or a module beside it. Given a KB note

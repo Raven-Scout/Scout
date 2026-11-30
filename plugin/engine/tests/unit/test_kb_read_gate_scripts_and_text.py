@@ -309,9 +309,12 @@ def test_code_in_an_f_string_that_opens_something_is_built() -> None:
     assert program_reads("python3", ["-c", 'print(f"{len(x)} items")']) is None
 
 
-def test_a_vault_copy_is_trusted_only_with_nothing_of_the_vaults_own_beside_it(home: Path) -> None:
-    """scripts/ holds the vault's own mine.py: Python would import a module of that folder before the stdlib's."""
-    assert "knowledge-base/" in _denied(_run(home, f"python3 {SHARDS} knowledge-base/a.md"))
-    (home / "Vault/scripts/mine.py").unlink()
+def test_a_vault_copy_keeps_its_trust_beside_what_it_doesnt_import(home: Path) -> None:
+    """scripts/ holds the vault's own mine.py, which kb-shard-log.py doesn't import: it stays trusted. A module
+    under a name it does import (or any standard-library name) takes its trust: Python looks there first."""
     assert _run(home, f"python3 {SHARDS} knowledge-base/a.md") is None
     assert _categories(home) == [["program_path:trusted_script"]]
+    for shadow in ("argparse.py", "email.py"):  # one it imports; a standard-library name any import may pull in
+        (home / "Vault/scripts" / shadow).write_text("print(1)\n")
+        assert "knowledge-base/" in _denied(_run(home, f"python3 {SHARDS} knowledge-base/a.md")), shadow
+        (home / "Vault/scripts" / shadow).unlink()

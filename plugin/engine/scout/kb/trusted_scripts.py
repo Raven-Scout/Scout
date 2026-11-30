@@ -11,8 +11,10 @@ A script is Scout's own when it is
   (``.scout-state/last-rendered/<path>``, :mod:`scout.scripts.vault_drift`), for a vault an older engine upgraded.
 
 A copy the run edited, or any other script, is not: the gate judges its operands and records the run of it. Nor is
-a vault copy with a module beside it that the plugin didn't put there (``scripts/json.py``, a package, a ``.pth``):
-Python looks in the script's own folder first, so that module would run in place of the one the script imports.
+a vault copy with a module beside it that the plugin didn't put there and that the script would import
+(``scripts/json.py`` beside a script that imports json, or any standard-library name, which any import may pull in):
+Python looks in the script's own folder first, so that module would run in place of the one the script means. The
+vault's own scripts beside it, under names nothing imports, don't take its trust.
 Whether the run is one a trusted script may be run in (`python3 <script> args`, nothing that picks other code) is
 :func:`scout.kb.live_run._bare_run`'s call; the gate still records each trusted run.
 """
@@ -78,11 +80,41 @@ def trusted_script(path: str | os.PathLike[str], vault: Path, env: Mapping[str, 
         return False  # not a file the plugin installs
     if not (live in shipped or _bytes(home / _RENDERED / rel) == live):
         return False
-    return not _foreign_modules(real.parent, home, roots)
+    return not _foreign_modules(real.parent, home, roots, _import_names(live))
 
 
-def _foreign_modules(folder: Path, vault: Path, roots: list[Path]) -> bool:
-    """Whether ``folder`` (in the vault) holds a module or package the plugin didn't install there."""
+def _import_names(source: bytes) -> set[str] | None:
+    """The top-level module names a script imports (``import a.b`` -> ``a``, ``from .x import y`` -> ``x``/``y``),
+    or None when it can't tell: it doesn't parse, or it imports by a name it builds (``__import__``, importlib)."""
+    import ast
+
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return None
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names |= {a.name.split(".")[0] for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            if node.module:  # `from a.b import c`, `from .x import y`: a, x
+                names.add(node.module.split(".")[0])
+            else:  # `from . import y`: y, a module of the script's folder
+                names |= {a.name for a in node.names}
+        elif isinstance(node, ast.Name) and node.id in ("__import__", "importlib", "runpy"):
+            return None
+        elif isinstance(node, ast.Attribute) and node.attr in ("import_module", "run_path", "run_module"):
+            return None
+    return names
+
+
+def _foreign_modules(folder: Path, vault: Path, roots: list[Path], imports: set[str] | None) -> bool:
+    """Whether ``folder`` (in the vault) holds a module or package the plugin didn't install there that the
+    script would import in place of the one it means: one it imports by name, or a standard-library name (any
+    import may pull one in), or ``sitecustomize``/``usercustomize``. With ``imports`` None, any foreign module."""
+    import sys
+
+    shadows = None if imports is None else imports | set(sys.stdlib_module_names) | {"sitecustomize", "usercustomize"}
     try:
         entries = list(folder.iterdir())
     except OSError:
@@ -95,6 +127,9 @@ def _foreign_modules(folder: Path, vault: Path, roots: list[Path]) -> bool:
             return True
         if not (package or module):
             continue
+        name = entry.name if package else entry.name.split(".")[0]
+        if shadows is not None and name not in shadows:
+            continue  # nothing the script imports would find it
         rel = entry.relative_to(vault)
         if not any((root / "templates" / rel).exists() for root in roots):
             return True

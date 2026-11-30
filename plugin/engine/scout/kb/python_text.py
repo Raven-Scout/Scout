@@ -133,6 +133,7 @@ class PythonText:
         self.stores: dict[str, list[ast.Name]] = {}
         self.imported: set[str] = set()
         self.qualified: dict[str, str] = {}  # a name an import binds -> what it names (`o` -> `os`, `run` -> …)
+        self.functions: dict[str, list[ast.FunctionDef]] = {}  # the program's own functions, by name
         for node in ast.walk(self.tree):
             for child in ast.iter_child_nodes(node):
                 self.parent[child] = node
@@ -147,7 +148,9 @@ class PythonText:
                 for a in node.names:
                     self.imported.add(a.asname or a.name)
                     self.qualified[a.asname or a.name] = f"{node.module or ''}.{a.name}"
-            elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            elif isinstance(node, ast.FunctionDef):
+                self.functions.setdefault(node.name, []).append(node)
+            elif isinstance(node, ast.AsyncFunctionDef | ast.ClassDef):
                 self.imported.add(node.name)  # a name the program defines: not text either
         self._lines = text.splitlines(keepends=True)
         self._starts: list[int] = []
@@ -180,6 +183,63 @@ class PythonText:
             assert isinstance(joined, ast.JoinedStr)
             best = joined  # an f-string's parts: the f-string is the value
         return best
+
+    def _own(self, name: str) -> ast.FunctionDef | None:
+        """The program's own function ``name``: defined once, never rebound, and only ever called (never handed
+        over as a value, so every call of it is in sight)."""
+        defs = self.functions.get(name, [])
+        if len(defs) != 1 or name in self.imported or self.stores.get(name):
+            return None
+        for use in self.loads.get(name, []):
+            call = self.parent.get(use)
+            if not (isinstance(call, ast.Call) and call.func is use):
+                return None
+        return defs[0]
+
+    def _calls(self, fn: ast.FunctionDef) -> list[ast.Call]:
+        calls = []
+        for use in self.loads.get(fn.name, []):
+            call = self.parent.get(use)
+            if isinstance(call, ast.Call):
+                calls.append(call)
+        return calls
+
+    @staticmethod
+    def _params(fn: ast.FunctionDef) -> list[str]:
+        return [a.arg for a in (*fn.args.posonlyargs, *fn.args.args)]
+
+    def _param_for(self, fn: ast.FunctionDef, call: ast.Call, arg: ast.AST) -> str | None:
+        """The parameter of ``fn`` that ``arg`` of ``call`` binds."""
+        if isinstance(arg, ast.keyword):
+            names = {a.arg for a in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)}
+            return arg.arg if arg.arg in names else None
+        if arg in call.args:
+            i = call.args.index(arg)
+            params = self._params(fn)
+            return params[i] if i < len(params) and not isinstance(arg, ast.Starred) else None
+        return None
+
+    def _param_values(self, name: str) -> list[ast.AST] | None:
+        """What each call of the program's own function gives its parameter ``name`` (its default when a call gives
+        none); None when ``name`` isn't one, or a call may give it something unseen (``*args``, ``**kw``)."""
+        for fn_name in self.functions:
+            fn = self._own(fn_name)
+            if fn is None or name not in self._params(fn):
+                continue
+            params = self._params(fn)
+            i = params.index(name)
+            defaults = dict(zip(params[len(params) - len(fn.args.defaults) :], fn.args.defaults, strict=True))
+            values: list[ast.AST] = []
+            for call in self._calls(fn):
+                if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
+                    return None
+                given = call.args[i] if i < len(call.args) else next((k.value for k in call.keywords if k.arg == name),
+                                                                     defaults.get(name))  # fmt: skip
+                if given is None:
+                    return None
+                values.append(given)
+            return values
+        return None
 
     def is_text(self, at: int) -> bool:
         """Whether the literal at offset ``at`` is only ever used as text (see the module's docstring)."""
@@ -254,8 +314,8 @@ class PythonText:
                 if any(not isinstance(v, ast.Constant) for v in values):
                     return True
                 continue
-            if isinstance(func, ast.Name) and func.id in _SAFE_BUILTINS:
-                continue
+            if isinstance(func, ast.Name) and (func.id in _SAFE_BUILTINS or self._own(func.id) is not None):
+                continue  # a safe builtin, or the program's own function (its body is judged as it is)
             if isinstance(func, ast.Attribute) and func.attr in ("write", "writelines") and self._file(func.value):
                 continue  # what a file `open()` gave writes is content, never a path
             if isinstance(func, ast.Attribute) and func.attr in _SAFE_METHODS and self._known_receiver(func.value):
@@ -346,6 +406,12 @@ class PythonText:
             return all(self._target_text(t, seen, depth) for t in targets)
         if isinstance(p, ast.For):
             return node is p.iter and self._target_text(p.target, seen, depth)
+        if isinstance(p, ast.Return):  # back to each call of the program's own function
+            fn = self.parent.get(p)
+            while fn is not None and not isinstance(fn, ast.FunctionDef | ast.Lambda | ast.Module):
+                fn = self.parent.get(fn)
+            own = self._own(fn.name) if isinstance(fn, ast.FunctionDef) else None
+            return own is not None and all(self._text(call, seen, depth + 1) for call in self._calls(own))
         return False
 
     def _call_takes_text(self, call: ast.Call, arg: ast.AST, seen: set[str], depth: int) -> bool:  # noqa: PLR0911
@@ -370,6 +436,9 @@ class PythonText:
             if name in _TEXT_RESULTS:
                 return self._text(call, seen, depth + 1)
             return name in _TEXT_TESTS or (name in _PUTS and self._puts_into(recv, seen, depth))
+        if isinstance(func, ast.Name) and (own := self._own(func.id)) is not None:
+            param = self._param_for(own, call, arg)
+            return param is not None and self._var_text(param, seen, depth)
         if isinstance(func, ast.Name) and func.id not in self.imported:
             if func.id in _SHOWN:
                 return True
@@ -456,14 +525,26 @@ class PythonText:
             func = expr.func
             if isinstance(func, ast.Attribute):
                 return func.attr in _GIVES_TEXT or func.attr in _TEXT_TESTS  # text, or a number or bool made of it
+            if isinstance(func, ast.Name) and (own := self._own(func.id)) is not None:  # what it returns
+                if f"def {own.name}" in names:
+                    return True
+                names.add(f"def {own.name}")
+                returned = [r.value for r in ast.walk(own) if isinstance(r, ast.Return) and r.value is not None]
+                return all(self._texty(v, names, depth + 1) for v in returned)
             if isinstance(func, ast.Name) and func.id not in self.imported and func.id in _PASSES | _NUMBERS:
                 return all(self._texty(a, names, depth + 1) for a in expr.args) and not expr.keywords
             return False
         if isinstance(expr, ast.Name):
             if expr.id == "str" and "str" not in self.stores:
                 return True  # `str.replace(…)`
-            if expr.id in self.imported or not self.stores.get(expr.id):
+            if expr.id in self.imported:
                 return False
+            if not self.stores.get(expr.id):  # a parameter: text when every call gives it text
+                given = self._param_values(expr.id)
+                if given is None or expr.id in names:
+                    return given is not None
+                names.add(expr.id)
+                return all(self._texty(g, names, depth + 1) for g in given)
             if expr.id in names:
                 return True
             names.add(expr.id)

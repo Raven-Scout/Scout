@@ -73,7 +73,7 @@ TEXT = [
 ]
 NOT_TEXT = [
     f"print(open({L}).read())",
-    f"x = {L}\ndef f():\n    return x\n",
+    f"x = {L}\ndef f():\n    return x\nprint(open(f()).read())",
     f"f = lambda: {L}",
     f"import shutil\nshutil.copy({L}, 'x')",
     f"from shutil import copy\ncopy({L}, 'x')",
