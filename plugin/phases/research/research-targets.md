@@ -14,9 +14,9 @@ The **Lab** is a set of research *threads*, each a folder `knowledge-base/lab/<s
 
 Run `scripts/scoutctl lab migration status` first. On `not started` or `done`, go on to Step 1a. If `lab migration status` fails, name its error in the wrap and go on to Step 1a. On `grouping pending: <k> of 8 proposals made`, this is the grouping run: it does no new research and runs no experiments, so skip Steps 1a–1f and Phases 2 and 3.
 
-1. Read `scripts/scoutctl lab migration sources --json`: open queue items and research topic notes, each with its `visibility` (`already_in_threads` are cited already). Skim each with `scripts/scoutctl kb read <path> --lines :40`; read one in full only to resolve a doubt.
-2. Group the topic notes into 6–8 threads, each with one driving Question and 2–5 starting open questions those notes leave unresolved. Each open queue item joins the group it fits (`--evidence <stem>=<why>`), becomes its own proposal, or is left out as out of scope for this vault. At most 8 proposals in all, counting the `<k>` a cut-short run made. A note no group takes stays as plain reference.
-3. Propose each with `scripts/scoutctl lab propose --migration`, Step 1f's options (not its caps) and one `--evidence` per note or item it gathers. One built from any source whose `visibility` isn't `normal` uses `--visibility private`.
+1. Read `scripts/scoutctl lab migration sources --json`: open queue items and the newest research topic notes (`topic_notes_omitted` counts the rest, which stay plain reference), each with its `visibility` (`already_in_threads` are cited already). Skim each with `scripts/scoutctl kb read <path> --lines :40`; read one in full only to resolve a doubt.
+2. Group the topic notes into 6–8 threads, fewer when the notes don't support that many; never pad. Each has one driving Question and 2–5 starting open questions those notes leave unresolved. Each open queue item joins the group it fits (`--evidence <stem>=<why>`), becomes its own proposal, or is left out as out of scope for this vault. At most 8 proposals in all, counting the `<k>` a cut-short run made. A note no group takes stays as plain reference.
+3. Propose each group as soon as it is formed, before reading for the next one: `scripts/scoutctl lab propose --migration`, Step 1f's options (not its caps) and one `--evidence` per note or item it gathers. One built from any source whose `visibility` isn't `normal` uses `--visibility private`.
 4. Run `scripts/scoutctl lab migration finish`, commit, then go to Phase 4:
 
    ```bash

@@ -502,6 +502,9 @@ def test_the_migration_check_runs_first() -> None:
     # A run cut short leaves the migration pending; the next one continues where it stopped.
     assert "If the budget ends first, commit what was made but don't run `finish`" in step
     assert "an existing slug is refused" in step
+    # Ruling R9: each group is proposed once formed, so a run cut short keeps every group it made.
+    assert "Propose each group as soon as it is formed, before reading for the next one" in step
+    assert step.index("as soon as it is formed") < step.index("lab migration finish")
     # A corrupt marker never blocks the run: the error goes in the wrap and the run goes on.
     assert "If `lab migration status` fails, name its error in the wrap and go on to Step 1a" in step
 
@@ -517,6 +520,8 @@ def test_grouping_run_does_no_research() -> None:
 def test_grouping_batch_is_6_to_8_and_at_most_8() -> None:
     step = _step0()
     assert "6–8" in step and "At most 8" in step
+    # Ruling R9: a thin set of notes makes fewer groups, never padded ones.
+    assert "Group the topic notes into 6–8 threads, fewer when the notes don't support that many; never pad." in step
     assert "one driving Question" in step and "2–5" in step
     # Every open queue item has a fate: joins a group, stands alone, or is left out.
     for fate in ("--evidence <stem>=<why>", "becomes its own proposal", "out of scope for this vault"):
@@ -606,7 +611,8 @@ def test_user_handle_is_a_template_var() -> None:
 
 
 def test_run_sandbox_allows_lab_writes(tmp_path: Path) -> None:
-    """Every `scoutctl lab` write a run makes lands in the lock file and the thread folder."""
+    """Every `scoutctl lab` write a run makes lands in the lock file, the thread folder, the lab index or the
+    migration marker (`lab propose --migration` and `lab migration finish` write it)."""
     import os
     import subprocess
 
@@ -624,5 +630,10 @@ def test_run_sandbox_allows_lab_writes(tmp_path: Path) -> None:
     env.pop(launch.ENV_SWITCH, None)
     hook_paths._ROOTS_CACHE.clear()
     rules = profile.build_rules(vault, env)
-    for path in (vault / ".scout-state" / "lab.lock", vault / "knowledge-base" / "lab" / "t" / "t.md"):
+    for path in (
+        vault / ".scout-state" / "lab.lock",
+        vault / "knowledge-base" / "lab" / "t" / "t.md",
+        vault / ".scout-state" / "lab-migration.json",
+        vault / "knowledge-base" / "lab" / "lab.md",
+    ):
         assert profile.decide(rules, str(path)) == "allow", path

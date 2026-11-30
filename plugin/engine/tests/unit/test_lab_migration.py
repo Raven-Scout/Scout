@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -171,6 +172,32 @@ def test_nothing_to_migrate_marks_done_and_creates_no_lab_folder(tmp_path: Path)
     )
 
 
+def test_a_vault_that_never_had_a_queue_is_done_whatever_research_runs_wrote(tmp_path: Path) -> None:
+    """Ruling R8: neither queue path means the vault never had a queue (this release seeds neither), so the
+    topic notes Lab-era research runs wrote start no grouping run."""
+    vault = _repo(tmp_path)
+    _write(vault, "knowledge-base/topics/ml/drift.md", "# Drift\n")
+    _commit(vault, "research [01:11]: drift notes", "knowledge-base")
+
+    assert migration.migrate(vault, now=NOW) == {"migrated": False, "state": "done"}
+
+    assert migration.read_state(vault) == migration.MigrationState(
+        "done", "2026-11-29T09:30", "2026-11-29T09:30", [], []
+    )
+    assert not paths.lab_dir(vault).exists()
+
+
+def test_a_single_file_queue_still_counts_as_a_queue(tmp_path: Path) -> None:
+    """The older single-file queue (``research-queue.md``) is a queue too: its vault's research notes migrate."""
+    vault = _repo(tmp_path)
+    _write(vault, "knowledge-base/research-queue.md", "# Research queue\n")
+    _write(vault, "knowledge-base/topics/ml/drift.md", "# Drift\n")
+    _commit(vault, "research [01:11]: drift notes", "knowledge-base")
+
+    assert migration.migrate(vault, now=NOW) == {"migrated": True, "open_items": 0, "topic_notes": 1}
+    assert _section(vault) == f"{OPENING}\n\nOpen when the Lab started:\nNo open items.\n"
+
+
 def test_a_vault_with_no_queue_and_no_repo_marks_done(tmp_path: Path) -> None:
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -229,6 +256,7 @@ def test_a_failing_git_log_raises_and_writes_no_marker(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: tuple[str, ...]
 ) -> None:
     vault = _repo(tmp_path)
+    _queue_item(vault, "2026-04-03-cache-warmup", "Cache warmup", "done")  # a vault that had a queue
     _write(vault, "knowledge-base/topics/ml/drift.md", "# Drift\n")
     _commit(vault, "research [01:11]: drift notes", "knowledge-base")
     real = migration.git_bytes
@@ -374,6 +402,57 @@ def test_a_corrupt_marker_raises(tmp_path: Path, content: str) -> None:
         migration.read_state(vault)
     with pytest.raises(LabError):
         migration.migrate(vault, now=NOW)
+
+
+def _dated_commit(vault: Path, subject: str, when: dt.datetime, *rels: str) -> None:
+    _git(vault, "add", "-A", "--", *rels)
+    stamp = when.isoformat()
+    subprocess.run(
+        ["git", "commit", "-q", "-m", subject],
+        cwd=vault,
+        check=True,
+        capture_output=True,
+        env={**os.environ, "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp},
+    )
+
+
+def test_sources_offers_the_60_newest_research_notes(tmp_path: Path) -> None:
+    """Ruling R9: the grouping reads a bounded batch, the notes research runs touched last, newest first."""
+    vault = _repo(tmp_path)
+    start = dt.datetime(2026, 1, 1, tzinfo=dt.UTC)
+    notes = [f"knowledge-base/topics/ml/note-{n:02d}.md" for n in range(65)]
+    for n, rel in enumerate(notes):
+        _write(vault, rel, f"# Note {n}\n")
+        _dated_commit(vault, f"research [01:{n:02d}]: note {n}", start + dt.timedelta(days=n), rel)
+    # A later research run touches the oldest note again: it ranks by that latest touch.
+    _write(vault, notes[0], "# Note 0, revisited\n")
+    _dated_commit(vault, "research [02:00]: note 0 again", start + dt.timedelta(days=70), notes[0])
+    # A later commit that isn't a research run's doesn't move a note up.
+    _write(vault, notes[1], "# Note 1, edited\n")
+    _dated_commit(vault, "consolidation [08:00]: note 1", start + dt.timedelta(days=80), notes[1])
+
+    doc = migration.sources(vault, None, full=True)
+
+    expected = [notes[0], *reversed(notes[6:])]  # notes 1-5 are the oldest and fall past the limit
+    assert len(expected) == migration.SOURCE_NOTE_LIMIT == 60
+    assert [n["path"] for n in doc["topic_notes"]] == expected
+    assert doc["topic_notes_omitted"] == 5
+    # The listing for the migration itself still counts every note.
+    assert migration.research_topic_notes(vault) == sorted(notes)
+
+
+def test_sources_moves_a_queue_item_already_in_a_thread(tmp_path: Path) -> None:
+    """A resumed grouping run must not fold a queue item a proposal already gathered."""
+    vault = _repo(tmp_path)
+    normal, private = _planted(vault)
+    migration.migrate(vault, now=NOW)
+    ops.propose(vault, "early", "Early", "Is drift real?", ["Why?"], [("2026-04-02-Summary-Drift", "seen")])
+
+    doc = migration.sources(vault, None, full=True)
+
+    assert [i["path"] for i in doc["queue_items"]] == [private]
+    assert doc["already_in_threads"] == [normal]
+    assert doc["topic_notes_omitted"] == 0
 
 
 def test_write_state_round_trips(tmp_path: Path) -> None:

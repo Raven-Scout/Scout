@@ -131,6 +131,7 @@ def test_sources_lists_open_items_and_research_notes(vault: Path) -> None:
             {"path": PROBES, "visibility": "normal"},
             {"path": SECRET, "visibility": "private"},
         ],
+        "topic_notes_omitted": 0,
         "already_in_threads": [],
     }
 

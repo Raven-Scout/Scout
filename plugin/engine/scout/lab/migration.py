@@ -31,6 +31,7 @@ MARKER = ".scout-state/lab-migration.json"
 MAX_MIGRATION_PROPOSALS = 8
 
 QUEUE_DIR = "knowledge-base/research-queue"
+QUEUE_FILE = "knowledge-base/research-queue.md"
 TOPICS_PREFIX = "knowledge-base/topics/"
 OPEN_STATUSES = ("open", "in-progress", "in_progress", "")
 # A research run's commit subject: ``research [HH:MM]: …``, or the older ``research: …``.
@@ -173,6 +174,39 @@ def _git_error(proc: subprocess.CompletedProcess[bytes], what: str) -> LabError:
     return LabError(f"cannot read the vault's git history ({what}): {detail}; the lab migration will retry next update")
 
 
+def _research_topic_note_times(vault: Path) -> dict[str, int]:
+    """Each of :func:`research_topic_notes`, with the commit time (Unix seconds) of the latest research-run commit
+    that touched it; newest first (a tie keeps ``git log``'s order)."""
+    if not (vault / ".git").exists():
+        return {}
+    head = git_bytes(vault, "rev-parse", "--verify", "-q", "HEAD")
+    if head.returncode != 0:
+        if head.returncode == 1 and not head.stderr.strip():
+            return {}  # a repository with no commits yet
+        raise _git_error(head, "git rev-parse HEAD")
+    # Bytes, decoded leniently: an old commit message that isn't UTF-8 must not fail the upgrade.
+    proc = git_bytes(vault, "log", "--format=%x00%ct%x00%s", "--name-only")
+    if proc.returncode != 0:
+        raise _git_error(proc, "git log")
+    latest: dict[str, int] = {}  # in the order git log first names each note
+    when: int | None = None  # the current commit's time, when it is a research run's
+    for line in proc.stdout.decode("utf-8", errors="replace").split("\n"):
+        if "\0" in line:
+            _, stamp, subject = line.split("\0", 2)
+            when = int(stamp) if RESEARCH_SUBJECT_RE.match(subject) else None
+        elif (
+            when is not None
+            and line.startswith(TOPICS_PREFIX)
+            and line.endswith(".md")
+            and not _is_index_page(line)
+            and when > latest.get(line, -1)
+        ):
+            latest[line] = when
+    rank = {rel: n for n, rel in enumerate(latest)}
+    live = [rel for rel in latest if (vault / rel).is_file()]
+    return {rel: latest[rel] for rel in sorted(live, key=lambda rel: (-latest[rel], rank[rel]))}
+
+
 def research_topic_notes(vault: Path) -> list[str]:
     """``knowledge-base/topics/**.md`` notes still in the tree that some research run's commit touched, sorted.
 
@@ -180,34 +214,16 @@ def research_topic_notes(vault: Path) -> list[str]:
     yet. Any other git failure raises ``LabError``: "couldn't read the history" must never pass for "no history",
     or :func:`migrate` would mark the vault ``done`` and those notes would never be offered.
     """
-    if not (vault / ".git").exists():
-        return []
-    head = git_bytes(vault, "rev-parse", "--verify", "-q", "HEAD")
-    if head.returncode != 0:
-        if head.returncode == 1 and not head.stderr.strip():
-            return []  # a repository with no commits yet
-        raise _git_error(head, "git rev-parse HEAD")
-    # Bytes, decoded leniently: an old commit message that isn't UTF-8 must not fail the upgrade.
-    proc = git_bytes(vault, "log", "--format=%s%x00", "--name-only")
-    if proc.returncode != 0:
-        raise _git_error(proc, "git log")
-    found: set[str] = set()
-    in_research = False
-    for line in proc.stdout.decode("utf-8", errors="replace").split("\n"):
-        if "\0" in line:
-            in_research = bool(RESEARCH_SUBJECT_RE.match(line.split("\0", 1)[0]))
-        elif (
-            in_research
-            and line.startswith(TOPICS_PREFIX)
-            and line.endswith(".md")
-            and not _is_index_page(line)
-            and (vault / line).is_file()
-        ):
-            found.add(line)
-    return sorted(found)
+    return sorted(_research_topic_note_times(vault))
 
 
 # --- the step --------------------------------------------------------------------------
+
+
+def _had_a_queue(vault: Path) -> bool:
+    """The vault has the queue folder or the older single-file queue. No release since the Lab seeds either, so
+    with neither the vault never had a queue, and the topic notes Lab-era research runs write are no backlog."""
+    return (vault / QUEUE_DIR).exists() or (vault / QUEUE_FILE).exists()
 
 
 def _migrated_on_another_clone(vault: Path) -> bool:
@@ -241,7 +257,8 @@ def before_the_lab_body(items: list[QueueItem]) -> str:
 def migrate(vault: Path, *, now: _dt.datetime | None = None) -> dict[str, Any]:
     """Move ``vault`` onto the Lab once; with a marker present, read and write nothing.
 
-    The marker is host state (gitignored), so another clone of a migrated vault has none: a ``## Before the lab``
+    A vault with neither queue path never had a queue: it is marked ``done`` without reading its history. The
+    marker is host state (gitignored), so another clone of a migrated vault has none: a ``## Before the lab``
     section already committed in ``lab.md`` means the vault moved elsewhere, and the marker is written ``done`` with
     ``lab.md`` untouched. "Before the lab" is written before the marker, so a step cut short between the two (the
     section not yet committed) runs again in full. A queue item is counted as private, never named, when its own text
@@ -252,7 +269,7 @@ def migrate(vault: Path, *, now: _dt.datetime | None = None) -> dict[str, Any]:
     if state is not None:
         return {"migrated": False, "state": state.state}
     when = ops.stamp(vault, now).replace(" ", "T")
-    if _migrated_on_another_clone(vault):
+    if not _had_a_queue(vault) or _migrated_on_another_clone(vault):
         write_state(vault, MigrationState("done", when, when, [], []))
         return {"migrated": False, "state": "done"}
     items, notes = _all_sources(vault)
@@ -267,6 +284,8 @@ def migrate(vault: Path, *, now: _dt.datetime | None = None) -> dict[str, Any]:
 # --- the grouping run ------------------------------------------------------------------
 
 SOURCES_SCHEMA_VERSION = 1
+# The most topic notes one grouping run is handed (ruling R9): a long history must not eat the run's budget.
+SOURCE_NOTE_LIMIT = 60
 
 
 def link_stem(target: str) -> str:
@@ -301,10 +320,11 @@ def _evidence_stems(vault: Path, visible: Callable[[Thread], bool]) -> set[str]:
 def _all_sources(vault: Path) -> tuple[list[QueueItem], dict[str, str]]:
     """Every open queue item and every research topic note that isn't an index page, each with its visibility.
 
-    A queue item is private when its own text or the policy says so.
+    A queue item is private when its own text or the policy says so. The notes come newest first (by the latest
+    research-run commit that touched each).
     """
     items = [item for item in open_queue_items(vault) if not _is_index_page(item.path)]
-    notes = [rel for rel in research_topic_notes(vault) if not _is_index_page(rel)]
+    notes = list(_research_topic_note_times(vault))
     labels = _classified(vault, [item.path for item in items] + notes)
     items = [
         QueueItem(i.path, i.title, i.status, "normal" if i.visibility == labels[i.path] == "normal" else "private")
@@ -323,9 +343,12 @@ def private_source_stems(vault: Path) -> set[str]:
 def sources(vault: Path, labels: dict[str, str] | None, full: bool) -> dict[str, Any]:
     """What the grouping run reads: the open queue items and the research topic notes.
 
-    A topic note some thread already lists as Evidence goes under ``already_in_threads`` instead. Unless
-    ``full``, only what ``labels`` (the reader's visibility map) marks ``normal`` is listed, and only the threads
-    that reader may see count (as ``lab list`` shows them), so a hidden thread doesn't show through.
+    A queue item or topic note some thread already lists as Evidence goes under ``already_in_threads`` instead,
+    so a resumed run doesn't fold it twice. The topic notes are bounded: the ``SOURCE_NOTE_LIMIT`` most recently
+    touched by a research run, newest first, with ``topic_notes_omitted`` counting the rest (they stay plain
+    reference). Unless ``full``, only what ``labels`` (the reader's visibility map) marks ``normal`` is listed or
+    counted, and only the threads that reader may see count (as ``lab list`` shows them), so a hidden thread
+    doesn't show through.
     """
     state = read_state(vault)
     items, notes = _all_sources(vault)
@@ -339,16 +362,17 @@ def sources(vault: Path, labels: dict[str, str] | None, full: bool) -> dict[str,
         return full or (seen.get(rel) == "normal" and thread.visibility != "private")
 
     in_threads = _evidence_stems(vault, thread_shown)
+    offered = [
+        {"path": rel, "visibility": vis} for rel, vis in notes.items() if shown(rel) and _stem(rel) not in in_threads
+    ]
     return {
         "schema_version": SOURCES_SCHEMA_VERSION,
         "state": "not-started" if state is None else state.state,
-        "queue_items": [asdict(i) for i in items if shown(i.path)],
-        "topic_notes": [
-            {"path": rel, "visibility": vis}
-            for rel, vis in notes.items()
-            if shown(rel) and _stem(rel) not in in_threads
-        ],
-        "already_in_threads": [rel for rel in notes if shown(rel) and _stem(rel) in in_threads],
+        "queue_items": [asdict(i) for i in items if shown(i.path) and _stem(i.path) not in in_threads],
+        "topic_notes": offered[:SOURCE_NOTE_LIMIT],
+        "topic_notes_omitted": max(0, len(offered) - SOURCE_NOTE_LIMIT),
+        "already_in_threads": [i.path for i in items if shown(i.path) and _stem(i.path) in in_threads]
+        + sorted(rel for rel in notes if shown(rel) and _stem(rel) in in_threads),
     }
 
 

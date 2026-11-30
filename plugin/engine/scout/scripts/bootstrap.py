@@ -29,8 +29,9 @@ import yaml
 
 from scout import config as scout_config
 from scout import custom_connectors, safe_write, yaml_blocks
-from scout.errors import ConfigError
+from scout.errors import ConfigError, LabError
 from scout.lab import migration as lab_migration
+from scout.lab import ops as lab_ops
 from scout.lab.model import owner_handle
 from scout.plural import noun
 from scout.scripts import brain_merge, vault_drift
@@ -1337,6 +1338,8 @@ def install(cfg: BootstrapConfig) -> InstallResult:
         _stage_jobs_install(cfg)
         _stage_install_scoutctl_shim(cfg)
         _stage_version_stamp(cfg, is_upgrade=False)
+        # After the stamp, so the vault's zone is read from its config. Host state, gitignored with its lock.
+        _stage_lab_migration_done(cfg.vault)
         marker.unlink(missing_ok=True)
         # After the stamp and the marker, so the initial commit holds the whole
         # install (scout-config.yaml included) and never the marker.
@@ -1370,10 +1373,25 @@ def _stage_migrations(cfg: BootstrapConfig) -> None:
     items are read after ``migrate_perfile`` has split them into files).
     ``migrate_perfile`` no-ops on already-migrated vaults and the Lab step on
     a vault with a ``.scout-state/lab-migration.json`` marker, so this is safe
-    to run on every upgrade.
+    to run on every upgrade. A Lab step that fails (a corrupt marker, an
+    unreadable git history) warns and lets the upgrade go on: it wrote no
+    marker, so the next upgrade retries it.
     """
     migrate_perfile(cfg.vault)
-    lab_migration.migrate(cfg.vault)
+    try:
+        lab_migration.migrate(cfg.vault)
+    except LabError as e:
+        print(f"warning: lab migration skipped: {e}; the next scout-update retries", file=sys.stderr)
+
+
+def _stage_lab_migration_done(vault: Path) -> None:
+    """Mark a new vault's Lab migration ``done`` (ruling R8): it never had a research queue to move.
+
+    Without the marker, the research topic notes Lab-era runs write would read as past research on the first
+    upgrade and set off a needless grouping run.
+    """
+    when = lab_ops.stamp(vault).replace(" ", "T")  # as the migration stamps it: the vault's zone
+    lab_migration.write_state(vault, lab_migration.MigrationState("done", when, when, [], []))
 
 
 def _stage_privacy_report(vault: Path) -> None:
