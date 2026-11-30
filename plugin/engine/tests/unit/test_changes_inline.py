@@ -10,10 +10,11 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from scout.changes import inline
+from scout.changes import inline, run_commits
 from scout.changes.inline import inline_comments, merge_inline
 from scout.changes.models import Signal
 from scout.changes.report import changes_report, engagement_report
+from scout.changes.scan import _Runs
 
 DAY = "2026-11-17"
 NOW = datetime(2026, 11, 18, 12, 0, tzinfo=UTC)
@@ -122,6 +123,25 @@ def test_inline_comment_reads_markdown_only_and_diffs_interactive_commits_only(r
     assert f"--until={(NOW + timedelta(days=1)).isoformat()}" in listing
     assert "-p" not in listing and "-p" in diffs
     assert owner in diffs and not any(a for a in diffs if len(a) == 40 and a != owner)
+
+
+def test_a_run_commit_under_an_unprefixed_subject_is_never_an_owner_comment(repo, monkeypatch):
+    """A run that commits marker lines under a subject like ``fix: …`` would read as the owner's feedback by its
+    prefix alone; the run-commit ledger says it is the run's, so it isn't counted."""
+    run_sha = commit(repo, "notes/a.md", "//==<< looks like the owner\n", "fix: tidy the notes")
+    owner = commit(repo, "notes/b.md", "//==<< the owner's own\n", "scout: review notes")
+    vouched = commit(repo, "notes/c.md", "//==<< from the owner's worktree\n", "fix: owner edit")
+    ledger = run_commits.Ledger(
+        commits={
+            run_sha: run_commits.RunCommit(run_sha, "dreaming", "run"),
+            vouched: run_commits.RunCommit(vouched, "unknown", "worktree"),
+        }
+    )
+    rows = inline_comments(repo, since=SINCE, now=NOW, runs=_Runs(repo, ledger))
+    assert {s.ref for s in rows} == {owner, vouched}
+    # Without `runs`, the ledger is read from the owner store.
+    monkeypatch.setattr(run_commits, "read", lambda: ledger)
+    assert {s.ref for s in inline_comments(repo, since=SINCE, now=NOW)} == {owner, vouched}
 
 
 def test_no_interactive_commit_means_no_diff_call(repo, monkeypatch):
