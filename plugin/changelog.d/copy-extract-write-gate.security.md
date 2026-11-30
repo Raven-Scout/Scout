@@ -15,7 +15,8 @@
   judged as a command. `--help` or `--version` doesn't turn the judging off. An abbreviated long option is
   read as the option it stands for (`tar --dir=` is `--directory`, `cpio --pass` is `--pass-through`), and one
   that could stand for several is denied. A folder named through `..` is judged where it lands, and a `.git`
-  spelled in any letter case counts.
+  spelled in any letter case counts, as does writing a `.git` pointer file. bsdtar's `--cd`, zip's
+  `--output-file` and log file, ditto's `--outBom` and GNU tar's `--one-top-level` are destinations too.
 - **A user-writable Homebrew `bin` or `sbin` is protected even under a prefix the user can't write**
   (`engine/scout/kb/hook_paths.py`): an Intel Homebrew leaves `/usr/local` root's and gives the user
   `/usr/local/bin`, where the vault's pre-commit hook finds `tr`, `awk` and `git`.

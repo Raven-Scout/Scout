@@ -518,7 +518,9 @@ _VALUE_OPTIONS = {
     "merge": {"-m", "-F", "-s", "-X", "--message", "--file", "--strategy", "--strategy-option", "--into-name"},
 }  # fmt: skip
 # Writing these changes the hooks. Only a command that writes counts: reading them is fine.
-_HOOK_FILE = re.compile(r"(?:^|/)\.git/(hooks(?:/|$)|config$)", re.IGNORECASE)  # `.GIT` on a case-insensitive disk
+# And a `.git` file itself: a worktree's pointer to its git dir, so writing one points git elsewhere. `.GIT` too, as a
+# case-insensitive disk reads it.
+_HOOK_FILE = re.compile(r"(?:^|/)\.git(?:/(hooks(?:/|$)|config$)|$)", re.IGNORECASE)
 # And these decide which of the agent's hooks run, or redirect git's from the user's config
 # (scout.kb.hook_paths names them for the write tools; here by spelling, as a shell path can't be resolved).
 _AGENT_SETTINGS_FILE = re.compile(

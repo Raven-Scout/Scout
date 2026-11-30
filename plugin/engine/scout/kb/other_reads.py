@@ -146,7 +146,7 @@ _RSYNC_VALUES = {"-e", "--rsh", "-f", "--filter", "--exclude", "--include", "--f
                  "--modify-window", "-M", "--remote-option", "--usermap", "--groupmap", "--chown", "--iconv",
                  "--rsync-path"}  # fmt: skip
 _SCP_VALUES = {"-P", "-i", "-o", "-F", "-c", "-l", "-S", "-J", "-D", "-X"}
-_DITTO_VALUES = {"--arch", "--bom"}
+_DITTO_VALUES = {"--arch", "--bom", "--keepBinariesList", "--outBom", "--lang"}
 _SPLIT_VALUES = {"-l", "-b", "-n", "-a", "-C", "-p", "-t", "--lines", "--bytes", "--number", "--suffix-length",
                  "--additional-suffix", "--filter", "--line-bytes", "--separator"}  # fmt: skip
 _CSPLIT_VALUES = {"-f", "-n", "-b", "--prefix", "--digits", "--suffix-format"}
@@ -157,13 +157,17 @@ _TAR_VALUES = {"-f", "--file", "-C", "--directory", "-T", "--files-from", "-X", 
                "-b", "--blocking-factor", "-H", "--format", "-I", "--use-compress-program", "-K", "-N", "--newer",
                "-L", "-V", "--label", "-F", "-g", "--listed-incremental", "--transform", "--owner", "--group",
                "--mode", "--mtime", "--strip-components", "--options", "--include", "--to-command",
-               "--checkpoint-action"}  # fmt: skip
+               "--checkpoint-action", "--cd"}  # fmt: skip
+# bsdtar's --cd is -C.
+_TAR_DIRECTORY = ("-C", "--directory", "--cd")
 # Old-style tar (`tar cvf out.tar dir`): the bundle's letters that take the next words, in order.
 _TAR_LETTER_VALUES = set("fCTXbHIKNLVFg")
-_ZIP_VALUES = {"-b", "-n", "-t", "-tt", "-P", "-O", "--out", "-Z", "-s", "-sp", "-ds", "-dd"}
+_ZIP_VALUES = {"-b", "-n", "-t", "-tt", "-P", "-O", "--out", "--output-file", "--output", "--temp-path", "-Z", "-s",
+               "-sp", "-ds", "-dd"}  # fmt: skip
+_ZIP_OUT = ("-O", "--out", "--output-file", "--output")
 _PAX_VALUES = {"-f", "-s", "-x", "-o", "-b", "-B", "-G", "-T", "-U"}
 _CPIO_VALUES = {"-F", "-O", "-I", "-H", "-C", "-E", "-M", "-R", "-D", "--file", "--format", "--pattern-file",
-                "--directory"}  # fmt: skip
+                "--directory", "--owner"}  # fmt: skip
 # Each copy or extract program's long options that change where it writes or whether it does (with the long
 # options of its value table above, which _events adds): what an abbreviation is matched against. One left out
 # changes no destination, so an abbreviation of it, unmatched here, is read as written.
@@ -172,17 +176,23 @@ _LONGS: dict[str, frozenset[str]] = {
                      "--symbolic-link", "--remove-destination", "--reflink", "--dereference", "--no-dereference"}),
     "install": frozenset({"--directory", "--no-target-directory", "--backup", "--compare"}),
     "rsync": frozenset({"--recursive", "--archive", "--relative", "--remove-source-files", "--write-batch",
-                        "--only-write-batch", "--backup", "--delete", "--dirs", "--links", "--copy-links"}),
+                        "--only-write-batch", "--backup", "--delete", "--dirs", "--links", "--copy-links",
+                        # Real options that are a prefix of one above: exact, not abbreviations (review of #842).
+                        "--del", "--group", "--partial"}),
     "ditto": frozenset({"--keepParent", "--rsrc", "--norsrc", "--extattr", "--noextattr", "--acl", "--noacl",
                         "--qtn", "--noqtn", "--clone", "--noclone", "--sequesterRsrc", "--hfsCompression",
-                        "--nohfsCompression", "--zlibCompressionLevel"}),
+                        "--nohfsCompression", "--zlibCompressionLevel",
+                        "--keepBinaries"}),  # a real option, a prefix of --keepBinariesList
     "tar": frozenset({"--extract", "--get", "--create", "--append", "--update", "--catenate", "--concatenate",
                       "--delete", "--list", "--diff", "--compare", "--to-stdout", "--absolute-names",
                       "--absolute-paths", "--insecure", "--remove-files", "--keep-directory-symlink",
-                      "--overwrite", "--unlink-first", "--recursive-unlink", "--dereference"}),
+                      "--overwrite", "--unlink-first", "--recursive-unlink", "--dereference", "--one-top-level",
+                      "--xform",
+                      # Real options that are a prefix of one above: exact, not abbreviations (review of #842).
+                      "--checkpoint", "--unlink"}),
     "cpio": frozenset({"--create", "--pass-through", "--extract", "--list", "--insecure", "--make-directories",
                        "--no-absolute-filenames", "--absolute-filenames", "--unconditional", "--link"}),
-    "zip": frozenset({"--move", "--recurse-paths", "--recurse-patterns", "--names-stdin", "--temp-path"}),
+    "zip": frozenset({"--move", "--recurse-paths", "--recurse-patterns", "--names-stdin", "--logfile-path"}),
     "split": frozenset({"--numeric-suffixes", "--hex-suffixes", "--elide-empty-files", "--unbuffered"}),
     "csplit": frozenset({"--keep-files", "--elide-empty-files", "--suppress-matched", "--quiet", "--silent"}),
 }  # fmt: skip
@@ -225,14 +235,21 @@ def _split(name: str, args: list[str]) -> OtherReads:
     # GNU split's --filter runs a shell command per chunk, with the chunk's name in $FILE: a command of its own,
     # $FILE in it the prefix (copy_writes judges the names the prefix starts), when that is a plain path.
     programs = _values(opts, "--filter") if split else []
+    # Only where $FILE starts a word, with no folder change in the filter: `> ~/.zsh$FILE` stays unresolved.
     stem = (plain[1:2] or ["x"])[0]
     if _PLAIN_STEM.fullmatch(stem):
-        programs = [_FILE_VAR.sub(stem, p) for p in programs]
+        programs = [p if _CHANGES_FOLDER.search(p) else _FILE_WORD.sub(stem, p) for p in programs]
     return OtherReads(reads=[(s, FILE) for s in source], dests=dests, programs=programs)
 
 
 _PLAIN_STEM = re.compile(r"[A-Za-z0-9_./~+-]+")
-_FILE_VAR = re.compile(r"\$\{FILE\}|\$FILE(?![A-Za-z0-9_])")
+# $FILE starting a word, the rest of the word with no `/`: a name in the prefix's folder that starts with its name.
+_FILE_WORD = re.compile(
+    r"(?:^|(?<=[\s<>=\"'|&;(]))(?:\$\{FILE\}|\$FILE(?![A-Za-z0-9_]))(?=[^\s/\"';|&)]*(?:[\s\"';|&)]|$))"
+)
+# A folder change inside the filter: $FILE would then be a name in another folder.
+_CHANGES_FOLDER = re.compile(r"(?<![\w-])(?:cd|pushd|popd)(?![\w-])|(?<![\w-])-C(?![\w-])|--chdir")
+_PRINTF_CONVERSION = re.compile(r"%[-#0 +'.0-9]*[diouxXcs%]")
 
 
 def _compressor(args: list[str]) -> OtherReads:
@@ -257,7 +274,7 @@ def _tar(args: list[str]) -> OtherReads:
     base = ""
     sources: list[str] = []
     for flag, value in events:
-        if flag in ("-C", "--directory") and value is not None:
+        if flag in _TAR_DIRECTORY and value is not None:
             base = value if value.startswith(("/", "~")) else posixpath.join(base, value)
         elif flag is None and value is not None:
             sources.append(posixpath.join(base, value) if base and not value.startswith(("/", "~", "@")) else value)
@@ -1260,7 +1277,11 @@ def _tar_writes(args: list[str]) -> CopyWrites:
         return out
     if not _has(opts, "-x", "--extract", "--get") or _has(opts, "-O", "--to-stdout", "--to-command"):
         return out
-    out.trees += _values(opts, "-C", "--directory") or ["."]
+    bases = _values(opts, *_TAR_DIRECTORY) or ["."]
+    out.trees += bases
+    # GNU tar's --one-top-level=DIR extracts into DIR (below the -C folder when relative).
+    for top in _values(opts, "--one-top-level"):
+        out.trees += [top] if top.startswith(("/", "~")) else [posixpath.join(b, top) for b in bases]
     if _has(opts, "-P", "--absolute-names", "--absolute-paths", "--insecure"):
         out.trees.append(EVERYWHERE)
     return out
@@ -1272,9 +1293,10 @@ def _ditto_writes(args: list[str]) -> CopyWrites:
     opts, plain = _getopt(args, _DITTO_VALUES, _LONGS["ditto"])
     if len(plain) < 2 or plain[-1] == "-":
         return CopyWrites()
+    boms = _values(opts, "--outBom")  # a bill of materials it writes
     if _has(opts, "-c") and not _has(opts, "-x"):
-        return CopyWrites(files=plain[-1:])
-    return CopyWrites(trees=plain[-1:])
+        return CopyWrites(files=[*plain[-1:], *boms])
+    return CopyWrites(files=boms, trees=plain[-1:])
 
 
 def _pax_writes(args: list[str]) -> CopyWrites:
@@ -1354,11 +1376,25 @@ def _7z_writes(args: list[str]) -> CopyWrites:
 
 
 def _zip_writes(args: list[str]) -> CopyWrites:
-    """zip ARCHIVE …: the archive (zip adds ``.zip`` to a name without a suffix), or ``--out``'s."""
-    words = [a for a in args if a not in ("-x", "-i", "--exclude", "--include")]
+    """zip ARCHIVE …: the archive (zip adds ``.zip`` to a name without a suffix), or ``--out``'s, and the log
+    ``-lf``/``--logfile-path`` names."""
+    words: list[str] = []
+    logs: list[str] = []
+    rest = [a for a in args if a not in ("-x", "-i", "--exclude", "--include")]
+    i = 0
+    while i < len(rest):  # `-lf` is one option, not -l and -f
+        a = rest[i]
+        i += 1
+        if a in ("-lf", "--logfile-path") and i < len(rest):
+            logs.append(rest[i])
+            i += 1
+        elif a.startswith("--logfile-path="):
+            logs.append(a.partition("=")[2])
+        else:
+            words.append(a)
     opts, plain = _getopt(words, _ZIP_VALUES, _LONGS["zip"])
-    out = _values(opts, "-O", "--out") or [a for a in plain[:1] if a != "-"]
-    return CopyWrites(files=[*out, *(f"{a}.zip" for a in out if "." not in posixpath.basename(a))])
+    out = _values(opts, *_ZIP_OUT) or [a for a in plain[:1] if a != "-"]
+    return CopyWrites(files=[*out, *(f"{a}.zip" for a in out if "." not in posixpath.basename(a)), *logs])
 
 
 def _split_writes(kind: str, args: list[str]) -> CopyWrites:
@@ -1373,6 +1409,10 @@ def _split_writes(kind: str, args: list[str]) -> CopyWrites:
         opts, _plain = _getopt(args, _CSPLIT_VALUES, _LONGS["csplit"])
         out = CopyWrites(stems=_values(opts, "-f", "--prefix")[-1:] or ["xx"])
         suffixes = _values(opts, "-b", "--suffix-format")
+        # A format whose text, after the prefix's name, spells .git (`-f '' -b '.git%.0d'`): a .git pointer file.
+        name = posixpath.basename(out.stems[0])
+        if any((name + _PRINTF_CONVERSION.sub("", f)).casefold() == ".git" for f in suffixes):
+            out.trees.append(EVERYWHERE)
     if any("/" in s for s in suffixes):
         out.trees.append(EVERYWHERE)  # a suffix with a `/` (csplit's -b '/x%d') puts the file anywhere
     return out
@@ -1396,14 +1436,11 @@ _VALUES_OF = {"cp": _CP_VALUES, "install": _INSTALL_VALUES, "rsync": _RSYNC_VALU
 
 
 def _abbreviation_unclear(kind: str, args: list[str]) -> bool:
-    """Whether a long option in ``args`` is :data:`AMBIGUOUS` for ``kind`` (before ``--``)."""
-    longs = _LONGS.get(kind, frozenset()) | {t for t in _VALUES_OF.get(kind, set()) if t.startswith("--")}
-    for a in args:
-        if a == "--":
-            return False
-        if a.startswith("--") and _long(a.partition("=")[0], longs) == AMBIGUOUS:
-            return True
-    return False
+    """Whether ``args``, read as ``kind`` reads them, hold an :data:`AMBIGUOUS` long option: from the parse, so a
+    ``--`` that is an option's value (``--exclude --``) ends nothing."""
+    if kind not in _VALUES_OF:
+        return False
+    return any(flag == AMBIGUOUS for flag, _ in _events(args, _VALUES_OF[kind], _LONGS.get(kind, frozenset())))
 
 
 def _copy_writes_of(kind: str, args: list[str]) -> CopyWrites:

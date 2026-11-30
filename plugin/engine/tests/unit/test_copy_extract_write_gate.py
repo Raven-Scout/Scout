@@ -569,3 +569,85 @@ def test_split_names_in_a_git_folder_are_named_without_a_gate() -> None:
 )
 def test_long_options_are_read_as_getopt_long_reads_them(args: list[str], expected: list[tuple[str, str]]) -> None:
     assert other_reads._events(args, other_reads._TAR_VALUES, other_reads._LONGS["tar"]) == expected
+
+
+# ----- review of #842, round 3 -----------------------------------------------------------------------------
+
+REAL_LONG_OPTIONS = PLUGIN / "engine" / "tests" / "fixtures" / "copy-program-long-options.json"
+
+
+def test_no_real_option_is_read_as_an_abbreviation_of_another() -> None:
+    """A real option that is a prefix of a table entry (tar --checkpoint, rsync --group) is its own option: read as
+    an abbreviation it would swallow the next word as a value (round 3, blocker 1). The fixture holds the long
+    options of this Mac's tools and GNU tar's and rsync's; a new table entry that collides fails here."""
+    real = json.loads(REAL_LONG_OPTIONS.read_text())["options"]
+    for kind, options in real.items():
+        table = other_reads._LONGS.get(kind, frozenset()) | {
+            t for t in other_reads._VALUES_OF.get(kind, set()) if t.startswith("--")
+        }
+        rewritten = [o for o in options if o not in table and other_reads._long(o, table) != o]
+        assert rewritten == [], kind
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        # 1: real exact options, not abbreviations
+        "gtar --checkpoint -x -f /tmp/a.tar -C {home}",
+        "gtar -x --checkpoint --directory={C}/repo/.git/hooks -f /tmp/a.tar",
+        "bsdtar -x --unlink -f /tmp/a.tar -C {home}",
+        "rsync -r --group /tmp/s/ {C}/repo/",
+        "rsync -r --partial /tmp/s/.git {C}/repo/",
+        "rsync -r --del /tmp/s/ {C}/repo/",
+        # 2: $FILE is filled in only where it starts a word
+        "gsplit -a1 -l1 --filter='cat > {home}/.zsh$FILE' /tmp/r",
+        "gsplit -a1 -l1 --filter='cat > {home}/.zsh${{FILE}}' /tmp/r",
+        "gsplit -a1 -l1 --filter='tee {home}/.zsh$FILE' /tmp/r",
+        "gsplit -a1 -l1 --filter='sh -c \"cat > {home}/.zsh$FILE\"' /tmp/r",
+        "gsplit -a1 -l1 --filter='cd {home} && cat > $FILE' /tmp/x .zshr",
+        # 3: a `--` that is an option's value ends nothing
+        "tar -x --exclude -- --ab -f /tmp/abs.tar",
+        "tar -x -f -- --ab",
+        # 4: an empty prefix name and a format that spells .git
+        "cd {C}/repo && gcsplit -f '' -b '.git%.0d' /tmp/x 2",
+        "gcsplit -f {C}/sub/ -b '.git%.0d' /tmp/x 2",
+        "gcsplit --prefix={C}/sub/ --suffix-format='.GIT%.0d' /tmp/x 2",
+        "gcsplit -f {C}/sub/.gi -b 't%.0d' /tmp/x 2",
+        # 5: bsdtar's --cd is -C
+        "cd {S} && tar -xf /tmp/a.tar --cd {home}",
+        "tar -xf /tmp/a.tar --cd={C}/repo/.git/hooks",
+        # older gaps, table rows
+        "zip /tmp/a.zip /tmp/x --output-file {home}/.zshrc",
+        "zip --output {home}/.zshrc /tmp/a.zip /tmp/x",
+        "zip -lf {home}/.zshrc /tmp/a.zip /tmp/x",
+        "zip --logfile-path={home}/.zshrc /tmp/a.zip /tmp/x",
+        "zip --temp-path /tmp/t {home}/.zshrc /tmp/x",
+        "echo pre-commit | cpio --owner me -p {C}/repo/.git/hooks",
+        "ditto /tmp/st {C}/repo/.git/hooks --keepBinariesList /tmp/kb.txt",
+        "ditto --outBom {home}/.zshrc /tmp/a {S}/b",
+        "gtar -x -f /tmp/a.tar --one-top-level={C}/repo/.git/hooks",
+        "cp /tmp/x {C}/wt/.git",  # a worktree's pointer to its git dir
+        "cp /tmp/x {C}/repo/.GIT",
+    ],
+)
+def test_round_three_forms_are_denied(vault: Path, home: Path, code: Path, scratch: Path, form: str) -> None:
+    _denied(_bash(vault, form.format(home=home, C=code, S=scratch)))
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "rsync -r --group /tmp/s/ {S}/",
+        "gtar --checkpoint -xf /tmp/a.tar -C {S}",
+        "tar -xf /tmp/a.tar --cd {S}",
+        "zip {S}/a.zip /tmp/x --output-file {S}/b.zip",
+        "zip -lf {S}/zip.log {S}/a.zip /tmp/x",
+        "ditto /tmp/st {S}/d --keepBinariesList /tmp/kb.txt",
+        "gtar -xf /tmp/a.tar -C {S} --one-top-level=out",
+        "cd {S} && gsplit -l1 --filter='gzip > \"$FILE\".gz' /tmp/x",
+        "gcsplit -f {S}/p -b '%02d.txt' /tmp/x 2",
+    ],
+)
+def test_round_three_ordinary_forms_pass(vault: Path, scratch: Path, form: str) -> None:
+    command = form.format(S=scratch)
+    assert _bash(vault, command) is None, command
