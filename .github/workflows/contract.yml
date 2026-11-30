@@ -14,6 +14,10 @@ on:
   push:
     branches: [main, "migrate/**"]
 
+# Read-only token: every check reads the tree and its git history.
+permissions:
+  contents: read
+
 jobs:
   # Path-scoped `paths:` filters were removed from `on.pull_request` above so
   # this workflow can be a required status check (ruling R30): a check
@@ -26,9 +30,10 @@ jobs:
     outputs:
       run: ${{ steps.match.outputs.run }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
       - id: match
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -49,10 +54,11 @@ jobs:
         plugin/engine/scout/connectors.snapshot.json apps/macos/Scout/Resources/connectors.snapshot.json
         plugin/engine/scout/schedule.snapshot.json apps/macos/ScoutTests/Fixtures/schedule.snapshot.json
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0 # the changelog check reads the base's CHANGELOGs and the commits since it
-      - uses: astral-sh/setup-uv@v3
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@caf0cab7a618c569241d31dcd442f54681755d39 # v3.2.4
       - name: Setup Python
         run: uv python install 3.12
       - name: Create venv
