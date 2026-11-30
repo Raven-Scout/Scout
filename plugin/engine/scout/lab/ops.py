@@ -431,7 +431,9 @@ def propose(
 
     with lab_lock(vault):
         if folder.exists():
-            raise LabError(f"thread '{slug}' already exists")
+            if not _stranded_folder(vault, slug):
+                raise LabError(f"thread '{slug}' already exists")
+            _clear_stranded(vault, slug)
         state = None
         if migration:
             from scout.lab import migration as lab_migration
@@ -467,6 +469,38 @@ def propose(
                     lab_migration._write_state_unlocked(vault, state)
             raise
     return parsed
+
+
+def _stranded_leftovers(vault: Path, slug: str) -> list[Path] | None:
+    """The files a proposal killed mid-write left in the thread's folder, or None when it is not that.
+
+    ``propose`` writes the timeline, then the front page: a folder with no front page whose only files are the
+    timeline and the writer's own ``.<name>.<hex>.tmp`` temp files (empty counts) is such a leftover. Anything else,
+    a front page above all, is a thread, or someone's files, and stays.
+    """
+    folder = paths.thread_dir(vault, slug)
+    if folder.is_symlink() or not folder.is_dir():
+        return None
+    leftovers: list[Path] = []
+    for entry in folder.iterdir():
+        is_temp = entry.name.startswith(".") and entry.name.endswith(".tmp")
+        if entry.is_symlink() or not entry.is_file() or entry == paths.front_page(vault, slug):
+            return None
+        if not (is_temp or entry == paths.timeline_path(vault, slug)):
+            return None
+        leftovers.append(entry)
+    return leftovers
+
+
+def _stranded_folder(vault: Path, slug: str) -> bool:
+    return _stranded_leftovers(vault, slug) is not None
+
+
+def _clear_stranded(vault: Path, slug: str) -> None:
+    """Remove a stranded proposal's leftovers and its folder (under the lab lock, after :func:`_stranded_folder`)."""
+    for entry in _stranded_leftovers(vault, slug) or []:
+        entry.unlink(missing_ok=True)
+    paths.thread_dir(vault, slug).rmdir()
 
 
 def _migration_batch_open(state: MigrationState | None) -> MigrationState:
