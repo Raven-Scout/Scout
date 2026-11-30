@@ -351,7 +351,7 @@ def test_collect_without_a_broker_reads_the_record(
     assert err.rstrip("\n").splitlines()[-1] == "experiment ran: exit 0"
     _detached_record(vault, {"status": "not run", "reason": "stopped by the owner"})
     code, _, err = _main(monkeypatch, capsys, "experiment", "collect", "summary-drift", "E2")
-    assert code == 4 and err.rstrip("\n").splitlines()[-1] == "experiment not run: stopped by the owner"
+    assert code == 4 and err.rstrip("\n").splitlines()[-1] == "experiment not run [final]: stopped by the owner"
 
 
 def test_collect_in_a_scheduled_run_without_a_broker_is_not_run(
@@ -360,7 +360,9 @@ def test_collect_in_a_scheduled_run_without_a_broker_is_not_run(
     _detached_record(vault, {"status": "ran", "exit": 0})
     monkeypatch.setenv("SCOUT_MODE", "research")
     code, _, err = _main(monkeypatch, capsys, "experiment", "collect", "summary-drift", "E2")
-    assert code == 4 and err.rstrip("\n").splitlines()[-1].startswith("experiment not run: ")
+    assert code == 4 and err.rstrip("\n").splitlines()[-1] == (
+        "experiment not run [transient]: collecting a detached experiment needs the run broker"
+    )
 
 
 def test_stop_signals_the_supervisor(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -2046,12 +2046,75 @@ def test_a_sweep_that_cant_confirm_clean_says_so_and_retries(
     for _ in range(2):
         reply = b.handle(dict(STATUS))
         assert reply.exit == broker.EXIT_NOT_RUN and reply.stderr == SURVIVED
+        assert reply.transient and broker.Reply.from_dict(reply.to_dict()).transient  # carried over the socket
         rec = runs.read(path)
         assert rec is not None and rec.outcome is None  # not recorded: the next collect sweeps again
     assert len(swept) == (2 if why == "survivors" else 0)
     monkeypatch.setattr(runner, "_sweep", lambda *_a: True)
     monkeypatch.setattr(sandbox, "SandboxProbe", lambda: object())
-    assert b.handle(dict(STATUS)).stderr == "experiment not run: the supervisor stopped without a result\n"
+    final = b.handle(dict(STATUS))
+    assert final.stderr == "experiment not run: the supervisor stopped without a result\n" and not final.transient
+
+
+# --- a collect's not-run says transient or final (review of #831) ----------------------------------------------
+
+
+def _collected(reply: broker.Reply, capsys: pytest.CaptureFixture[str]) -> tuple[int, str]:
+    code = broker._emit_collect(reply)
+    return code, capsys.readouterr().err.rstrip("\n").splitlines()[-1]
+
+
+@pytest.mark.parametrize(
+    ("reply", "line"),
+    [
+        (
+            broker.Reply(broker.EXIT_NOT_RUN, SURVIVED, kind=broker.REFUSED, transient=True),
+            "experiment not run [transient]: a process the experiment started survived the sweep; check ps",
+        ),
+        (
+            broker.Reply(broker.EXIT_NOT_RUN, "tail of stderr\nexperiment not run: stopped by the owner\n"),
+            "experiment not run [final]: stopped by the owner",
+        ),
+        (
+            broker.Reply(broker.EXIT_NOT_RUN, "experiment not run: the weights cache is full\n"),
+            "experiment not run [final]: the weights cache is full",
+        ),
+        (broker.Reply(broker.EXIT_NOT_RUN, "something odd\n"), "experiment not run [final]: something odd"),
+        (broker.Reply(0, "experiment running: 1h00m of 12h00m\n"), "experiment running: 1h00m of 12h00m"),
+        (broker.Reply(3, "boom\n", "out\n", ran=True), "experiment ran: exit 3"),
+    ],
+)
+def test_a_collects_status_line_carries_the_marker(
+    reply: broker.Reply, line: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, last = _collected(reply, capsys)
+    assert last == line and code == reply.exit
+
+
+def test_a_collect_keeps_the_output_before_its_status_line(capsys: pytest.CaptureFixture[str]) -> None:
+    broker._emit_collect(broker.Reply(4, "a\nkilled: stopped\nexperiment not run: stopped by the owner\n", "o\n"))
+    out = capsys.readouterr()
+    assert out.out == "o\n" and out.err == "a\nkilled: stopped\nexperiment not run [final]: stopped by the owner\n"
+
+
+def test_a_collect_with_no_broker_to_ask_is_transient(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Nothing about the experiment is known (no broker answered; a run without one): a later collect may know."""
+    env = {"SCOUT_DATA_DIR": str(vault), "HOME": str(tmp_path / "home"), broker.ENV_SOCKET: str(tmp_path / "no.sock")}
+    assert broker.client_collect(SLUG, EID, env=env) == broker.EXIT_NOT_RUN
+    assert capsys.readouterr().err.strip() == f"experiment not run [transient]: {broker.NO_BROKER_ANSWER}"
+    env = {"SCOUT_DATA_DIR": str(vault), "HOME": str(tmp_path / "home"), "SCOUT_MODE": "research"}
+    assert broker.client_collect(SLUG, EID, env=env) == broker.EXIT_NOT_RUN
+    assert capsys.readouterr().err.strip() == f"experiment not run [transient]: {broker.COLLECT_NEEDS_BROKER}"
+
+
+def test_a_recorded_outcome_is_final(vault: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Whatever the supervisor recorded (a veto, a full cache, a stop, a gone supervisor) is the outcome: final."""
+    _record(vault, outcome={"status": "not run", "reason": "the weights cache is full"})
+    reply = _broker(vault).handle(dict(STATUS))
+    assert not reply.transient
+    assert _collected(reply, capsys)[1] == "experiment not run [final]: the weights cache is full"
 
 
 def test_a_probe_file_gone_records_the_outcome(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

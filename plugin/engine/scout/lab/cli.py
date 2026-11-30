@@ -589,9 +589,10 @@ def cli_experiment_collect(
 
     In a scheduled run the run's broker answers; in the owner's own session this process reads the owner's
     record. The last stderr line is `experiment ran: exit <n>` (the script's exit and output tails follow the
-    attached run's), `experiment running: <elapsed> of <deadline>` (exit 0) or `experiment not run: <reason>`
-    (exit 4). A supervisor that is gone without a result (a restart, a kill) has its script's processes swept
-    first and is then `not run`.
+    attached run's), `experiment running: <elapsed> of <deadline>` (exit 0), or (exit 4) `experiment not run
+    [final]: <reason>` (the outcome is recorded) or `experiment not run [transient]: <reason>` (nothing was
+    recorded; a later collect may answer differently). A supervisor that is gone without a result (a restart, a
+    kill) has its script's processes swept first and is then `not run`.
     """
     import os
 

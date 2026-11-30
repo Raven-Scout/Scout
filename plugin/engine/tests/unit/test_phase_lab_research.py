@@ -144,8 +144,8 @@ def test_experiments_phase_pins_the_rules() -> None:
 def test_experiments_phase_reads_each_status_line_the_right_way() -> None:
     text = _flat(EXPERIMENTS)
     collect = text.split("Collect detached experiments first", 1)[1].split("**Before running", 1)[0]
-    # A collected `not run` is the experiment's final outcome, except a survivor of the sweep.
-    assert "abandon" in collect and "survived the sweep" in collect
+    # A collected `not run` is abandoned when it says `[final]`, left running when it says `[transient]`.
+    assert "abandon" in collect and "[final]" in collect and "[transient]" in collect
     run = text.split("**Read the last stderr line", 1)[1].split("**Finish", 1)[0]
     refused = run.split("experiment refused:", 1)[1].split("experiment not run:", 1)[0]
     assert "abandon" in refused and "new EID" in refused
@@ -206,58 +206,26 @@ def test_a_held_experiment_runs_only_if_its_comment_doesnt_object() -> None:
     assert "refused `held:`" not in retry  # nothing records an earlier refusal
 
 
-def _collect_not_run() -> tuple[str, set[str]]:
-    """A collect's `not run` rule: the text before its exception list, and the reasons that list names exactly."""
+def _collect_lines() -> dict[str, str]:
+    """A collect's `not run` rules, by marker: ``{"final": text, "transient": text}``."""
     collect = _flat(EXPERIMENTS).split("Collect detached experiments first", 1)[1].split("**Before running", 1)[0]
-    rule = collect.split("`experiment not run: <reason>` →", 1)[1]
-    default, rest = rule.split("unless the reason is exactly one of", 1)
-    listed = rest.split(": then", 1)[0]
-    return default, set(re.findall(r"`([^`]+)`", listed))
+    out = {}
+    for mark in ("final", "transient"):
+        out[mark] = collect.split(f"`experiment not run [{mark}]: <reason>` →", 1)[1].split(" - `", 1)[0]
+        out[mark] = out[mark].split(" 2. **Then", 1)[0]
+    return out
 
 
-def test_collect_keeps_broker_side_answers_running() -> None:
-    """Ruling P2-R12, inverted in the final review: a collect `not run` is final, except the three answers that say
-    nothing about the experiment (no broker to ask, a sweep that left a survivor), which the next collect retries."""
-    default, listed = _collect_not_run()
-    assert "lab experiment abandon <slug> <EID> --reason" in default
+def test_collect_decides_retry_or_abandon_from_the_marker() -> None:
+    """Review of #831 (replacing ruling P2-R12's three exact reasons): the collect's status line says `[final]`
+    (abandon) or `[transient]` (leave it running, retry next run); the reason's words decide nothing."""
+    rules = _collect_lines()
+    assert "lab experiment abandon <slug> <EID> --reason" in rules["final"]
+    assert "leave it `running`" in rules["transient"] and "wrap" in rules["transient"]
+    assert "the next collect retries" in rules["transient"] and "abandon" not in rules["transient"]
     collect = _flat(EXPERIMENTS).split("Collect detached experiments first", 1)[1].split("**Before running", 1)[0]
-    after = collect.split("unless the reason is exactly one of", 1)[1]
-    assert "leave it `running`" in after and "wrap" in after and "the next collect retries" in after
-    assert listed  # the list exists and is backticked
-
-
-def test_collect_classifies_every_recorded_reason() -> None:
-    """Every reason the engine can record or answer on a collect is either final (abandon) or one of the exact
-    retry answers. A reason the text doesn't list is final, so nothing stays `running` forever."""
-    from scout.lab import supervise, weights
-    from scout.sandbox import broker
-
-    default, listed = _collect_not_run()
-    retry = {broker.NO_BROKER_ANSWER, broker.COLLECT_NEEDS_BROKER, broker.SURVIVED_SWEEP}
-    final = {
-        broker.SUPERVISOR_GONE,
-        broker.OVERRAN,
-        broker.NO_DETACHED_RUN,
-        supervise.STOPPED_BY_OWNER,
-        supervise.TERMINATED,
-        supervise.VETO_UNREADABLE,
-        weights.FLOOR_REASON,
-        weights.OFF_REASON,
-        weights.FULL_REASON,
-    }
-    assert listed == retry, listed  # exact: no paraphrase, no "or other wording"
-
-    def classify(reason: str) -> str:
-        return "retry" if reason in listed else "abandon"
-
-    for reason in retry:
-        assert classify(reason) == "retry", reason
-    for reason in final:
-        assert classify(reason) == "abandon", reason
-    # A veto that can't be ruled out is final here, and never re-planned.
-    veto = _flat(EXPERIMENTS).split("Collect detached experiments first", 1)[1].split("**Before running", 1)[0]
-    veto = veto.split("unless the reason is exactly one of", 1)[1]
-    assert "`a veto can't be ruled out`" in veto and "never re-plan" in veto.lower() and "**Vetoes**" in veto
+    assert "unless the reason is exactly" not in collect
+    assert "`a veto can't be ruled out`" in rules["final"] and "never re-plan" in rules["final"].lower()
 
 
 def test_the_result_names_kills_and_cites_model_files() -> None:

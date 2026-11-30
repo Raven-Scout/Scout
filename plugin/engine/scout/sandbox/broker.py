@@ -162,6 +162,9 @@ class Reply:
     stdout: str = ""
     kind: str = ""  # REFUSED | RUN_LIMIT | HOUR_LIMIT; the drain reads it, the socket never carries it
     ran: bool = False  # an experiment's script ran (its exit is the script's); the socket carries it when true
+    # A collect's `not run` that a later collect may answer differently (nothing was recorded): the status line says
+    # `[transient]`, else `[final]` (:func:`_emit_collect`). The socket carries it when true.
+    transient: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -172,6 +175,8 @@ class Reply:
         }
         if self.ran:
             d["ran"] = True
+        if self.transient:
+            d["transient"] = True
         return d
 
     @classmethod
@@ -179,7 +184,11 @@ class Reply:
         if not isinstance(data, dict) or not isinstance(data.get("exit"), int) or isinstance(data.get("exit"), bool):
             raise Unreachable("the broker's reply wasn't one")
         return cls(
-            int(data["exit"]), str(data.get("stderr") or ""), str(data.get("stdout") or ""), ran=data.get("ran") is True
+            int(data["exit"]),
+            str(data.get("stderr") or ""),
+            str(data.get("stdout") or ""),
+            ran=data.get("ran") is True,
+            transient=data.get("transient") is True,
         )
 
 
@@ -1825,15 +1834,15 @@ def _settle_gone(
         hold.enter_context(runner._run_lock(vault, slug, eid, env))
     except runner.RunLockBusy:  # busy when tried, whatever it is a moment later
         return Reply(0, f"experiment running: another run of {eid} holds it\n")
-    except LabError as e:
-        return Reply(EXIT_NOT_RUN, f"experiment not run: {_one_line(e)}\n", kind=REFUSED)
+    except LabError as e:  # nothing recorded: the next collect tries again
+        return Reply(EXIT_NOT_RUN, f"experiment not run: {_one_line(e)}\n", kind=REFUSED, transient=True)
     with hold:
         fresh = runs.read(path) or record
         if fresh.outcome is not None:  # written meanwhile, by a supervisor that has now let the lock go
             return _recorded_reply(fresh.outcome)
         swept = _sweep_record(fresh) if fresh.marker and fresh.outside else "no script started"
-        if swept == "survivors":
-            return Reply(EXIT_NOT_RUN, f"experiment not run: {SURVIVED_SWEEP}\n", kind=REFUSED)
+        if swept == "survivors":  # nothing recorded: the next collect sweeps again
+            return Reply(EXIT_NOT_RUN, f"experiment not run: {SURVIVED_SWEEP}\n", kind=REFUSED, transient=True)
         outcome = {"status": "not run", "reason": reason, "swept": swept, "finished": now.isoformat()}
         runs.write(path, replace(fresh, outcome=outcome))
     return _recorded_reply(outcome)
@@ -1899,6 +1908,27 @@ def _one_line(reason: object) -> str:
 
 
 _STATUS_PREFIXES = ("experiment refused: ", "experiment not run: ", "experiment started: ", "experiment running: ")
+# A collect's `not run` status line names whether a later collect may answer differently (review of #831): the run
+# decides retry or abandon from this marker, never from the reason's words.
+NOT_RUN = "experiment not run: "
+TRANSIENT_MARK = "experiment not run [transient]: "
+FINAL_MARK = "experiment not run [final]: "
+
+
+def _emit_collect(reply: Reply) -> int:
+    """:func:`_emit_experiment` for ``lab experiment collect``: a ``not run`` status line comes out marked
+    ``experiment not run [transient]: <reason>`` (nothing was recorded; collect again next run) or ``experiment not
+    run [final]: <reason>`` (the outcome is recorded; abandon), from the reply's ``transient`` flag."""
+    if reply.ran:
+        return _emit_experiment(reply)
+    lines = reply.stderr.rstrip("\n").split("\n") if reply.stderr.strip() else []
+    last = lines[-1] if lines else ""
+    if last.startswith(_STATUS_PREFIXES) and not last.startswith(NOT_RUN):
+        return _emit_experiment(reply)
+    reason = last[len(NOT_RUN) :] if last.startswith(NOT_RUN) else _one_line(last) or "the broker answered without one"
+    head = lines[:-1] if last.startswith(NOT_RUN) else lines
+    mark = TRANSIENT_MARK if reply.transient else FINAL_MARK
+    return _emit(replace(reply, stderr="".join(f"{line}\n" for line in head) + f"{mark}{reason}\n"))
 
 
 def _emit_experiment(reply: Reply) -> int:
@@ -2007,24 +2037,25 @@ EXPERIMENT_STATUS_TIMEOUT_S = 120.0  # a status may sweep a gone supervisor's pr
 def client_collect(slug: str, eid: str, env: Mapping[str, str] | None = None) -> int:
     """``scoutctl lab experiment collect``: where a detached run stands, from the run's broker (``experiment-status``)
     or, in the owner's own session (no broker, no scheduled run), from the record directly. The last line on stderr
-    is ``experiment ran: exit <n>``, ``experiment running: <elapsed> of <deadline>`` or ``experiment not run:
-    <reason>``; the exit is the script's, 0 while it runs, 4 not run."""
+    is ``experiment ran: exit <n>``, ``experiment running: <elapsed> of <deadline>``, or ``experiment not run
+    [transient]: <reason>`` / ``experiment not run [final]: <reason>`` (:func:`_emit_collect`); the exit is the
+    script's, 0 while it runs, 4 not run."""
     env = os.environ if env is None else env
     sock = env.get(ENV_SOCKET, "")
     if sock:
         req = {"v": PROTOCOL, "verb": "experiment-status", "slug": slug, "eid": eid}
         try:
-            return _emit_experiment(call(sock, req, timeout=EXPERIMENT_STATUS_TIMEOUT_S))
+            return _emit_collect(call(sock, req, timeout=EXPERIMENT_STATUS_TIMEOUT_S))
         except Unreachable:
-            print(f"experiment not run: {NO_BROKER_ANSWER}", file=sys.stderr)
+            print(f"{TRANSIENT_MARK}{NO_BROKER_ANSWER}", file=sys.stderr)
             return EXIT_NOT_RUN
     if env.get("SCOUT_MODE"):
-        print(f"experiment not run: {COLLECT_NEEDS_BROKER}", file=sys.stderr)
+        print(f"{TRANSIENT_MARK}{COLLECT_NEEDS_BROKER}", file=sys.stderr)
         return EXIT_NOT_RUN
     if not _experiment_named(slug, eid):
         print("experiment refused: bad thread slug or experiment ID", file=sys.stderr)
         return EXIT_REFUSED
-    return _emit_experiment(experiment_status(_vault(env), slug, eid, env, datetime.now(UTC)))
+    return _emit_collect(experiment_status(_vault(env), slug, eid, env, datetime.now(UTC)))
 
 
 # -- the queue -----------------------------------------------------------------------------------------------------

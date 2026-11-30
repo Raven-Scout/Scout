@@ -520,7 +520,7 @@ def test_kernel_killed_supervisor_leaves_nothing(
     owner = {**_env(), "SCOUT_DATA_DIR": str(vault)}
     assert broker.client_collect(SLUG, EID, env=owner) == broker.EXIT_NOT_RUN
     last = capsys.readouterr().err.rstrip("\n").splitlines()[-1]
-    assert last == "experiment not run: the supervisor stopped without a result"
+    assert last == "experiment not run [final]: the supervisor stopped without a result"
     _wait(lambda: all(_gone(pid) for pid in script), 10, "the script's processes to go")
     after = runs.read(path)
     assert after is not None and after.outcome is not None and after.outcome["swept"] == "clean"

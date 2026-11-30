@@ -19,7 +19,8 @@ A run runs at most `lab.experiments_per_run` (default 1) experiments, a detached
 1. **Collect detached experiments first,** in `active` and `paused` threads (collect writes no lab file). For each `running` one marked `detached: true` in the lab block's `running_detail`, run `scripts/scoutctl lab experiment collect <slug> <EID>` and read its last line. In a paused thread, only report the result in the wrap: `finish` and `abandon` wait until the thread resumes (Step 1g).
    - `experiment ran: exit <n>` → finish it, as below.
    - `experiment running: <elapsed> of <deadline>` → leave it; name it and its elapsed time in the wrap.
-   - `experiment not run: <reason>` → `lab experiment abandon <slug> <EID> --reason "<reason>"`, unless the reason is exactly one of `this run's broker didn't answer`, `collecting a detached experiment needs the run broker` or `a process the experiment started survived the sweep; check ps`: then leave it `running` and name it in the wrap; the next collect retries. Never re-plan an abandoned `a veto can't be ruled out` (**Vetoes**).
+   - `experiment not run [final]: <reason>` → `lab experiment abandon <slug> <EID> --reason "<reason>"`. Never re-plan an abandoned `a veto can't be ruled out` (**Vetoes**).
+   - `experiment not run [transient]: <reason>` → nothing was recorded: leave it `running` and name it in the wrap; the next collect retries.
 2. **Then retry `running` experiments not marked `detached`** in `active` threads (left unrun earlier): run them as below, without `start`. Before retrying a `running` experiment, read the owner comments on its line and on its questions in `lab show`; if one objects, abandon it with the reason.
 3. **Then the `due` experiments,** in `active` threads. Run a `held` one only if its comment, answered in Step 1b, doesn't object; else abandon it with the reason.
 
