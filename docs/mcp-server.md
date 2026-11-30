@@ -87,17 +87,48 @@ few seconds while it clones the mirror again).
 Any host that runs a container works the same way: set the three environment variables and expose
 port 8080 behind HTTPS.
 
-### B. On your Mac, through a tunnel (nothing leaves the Mac)
+### B. On your Mac, through Tailscale Funnel (nothing leaves the Mac)
 
-```bash
-scoutctl mcp token claude-ai        # once; put the hash line in ~/.scout-mcp-tokens
-scoutctl mcp serve --tokens ~/.scout-mcp-tokens --port 8765
-tailscale funnel 8765               # or: cloudflared tunnel --url http://127.0.0.1:8765
-```
+The server reads the full vault on your Mac, and [Tailscale Funnel](https://tailscale.com/kb/1223/funnel)
+gives it a public HTTPS address. Each token gets its own view. The connector works only while the Mac is
+awake and online.
 
-The full vault stays on the Mac, and each token gets its own view (`claude-ai` above reads as
-`elsewhere` unless you list it under `privacy.delegates`). The connector only works while the Mac is
-awake and the tunnel is up.
+`plugin/engine/deploy/mcp/mac-setup.sh` does the setup. It installs the engine into its own venv under
+`~/.scout-mcp` (the `scoutctl` your scheduled runs use stays as it is), makes a token, and installs a
+launchd job (`com.raven-scout.mcp`) that runs the server on `127.0.0.1:8765` and restarts it if it stops.
+It needs [uv](https://docs.astral.sh/uv/).
+
+1. Run it (`duet` is the agent; set `SCOUT_REF` to a branch until a release carries `scoutctl mcp`):
+
+   ```bash
+   curl -fsSLo /tmp/scout-mcp-setup.sh \
+     https://raw.githubusercontent.com/Raven-Scout/Scout/stable/plugin/engine/deploy/mcp/mac-setup.sh
+   SCOUT_REF=stable sh /tmp/scout-mcp-setup.sh duet
+   ```
+
+   It prints what each token sees (check `duet reads as delegate:duet, private notes included`) and
+   the token, once.
+2. Install Tailscale from [tailscale.com/download](https://tailscale.com/download) and sign in. To use
+   its command line, turn it on in the app's settings, or use
+   `/Applications/Tailscale.app/Contents/MacOS/Tailscale` in place of `tailscale`.
+3. Publish the port. The first time, Tailscale prints a link to allow Funnel on your tailnet: open it,
+   allow it, and run the command again.
+
+   ```bash
+   tailscale funnel --bg 8765
+   tailscale funnel status
+   ```
+
+   `status` shows the address, `https://<mac-name>.<tailnet>.ts.net`. The connector URL is that plus
+   `/mcp/<token>`. Check `https://<mac-name>.<tailnet>.ts.net/healthz` answers `{"ok": true}`.
+
+Running it again updates the engine and keeps the token. Other tasks:
+
+- **Log:** `~/.scout-mcp/serve.log`.
+- **Stop it for now:** `launchctl bootout gui/$(id -u)/com.raven-scout.mcp`. Start it again by running
+  the script again.
+- **Remove it:** `sh /tmp/scout-mcp-setup.sh --uninstall`, then `tailscale funnel --https=443 off`.
+- **Revoke a token:** delete its line from `~/.scout-mcp/tokens`, then run the script again.
 
 ## Add it to Claude
 
