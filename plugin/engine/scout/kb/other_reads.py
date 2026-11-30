@@ -60,6 +60,8 @@ class OtherReads:
     writes: list[str] = field(default_factory=list)
     writes_built: bool = False
     operand_writes: bool = False
+    argv_writes: bool = False  # it writes to one of its several operands (ProgramReads.argv_writes)
+    writes_pre: list[str] = field(default_factory=list)  # built writes from a spelled start (ProgramReads.writes_pre)
     # Its text names the KB where no judged call spells a path (scout.kb.program_reads): denied, unless an edit.
     unaccounted: bool = False
     opaque: bool = False  # its program is text the shell fills in (`-c "$(…)"`): denied when the command names the KB
@@ -82,7 +84,7 @@ class OtherReads:
 
     @property
     def writes_something(self) -> bool:
-        return bool(self.writes or self.writes_built or self.operand_writes)
+        return bool(self.writes or self.writes_built or self.operand_writes or self.argv_writes)
 
 
 def into_kb_counts(other: OtherReads) -> bool:
@@ -1211,6 +1213,8 @@ def _interpreter(name: str, args: list[str], stdin: Sequence[str]) -> OtherReads
         writes=found.writes,
         writes_built=found.writes_built,
         operand_writes=found.operand_writes,
+        argv_writes=found.argv_writes,
+        writes_pre=found.writes_pre,
         unaccounted=found.unaccounted,
         opaque=found.opaque,
         script=found.script,

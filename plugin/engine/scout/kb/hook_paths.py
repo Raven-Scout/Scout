@@ -111,6 +111,18 @@ CHANGES_OWNER_NAME = "scout-change-ledger-owner"
 # Which scripts each recent run has had recorded by kb-read-gate (scout.hooks.kb_read_gate._first_in_run), as hashes:
 # a run that could write it could silence the record of a script it planted. Also a protected token.
 KB_GATE_SCRIPTS_NAME = "scout-kb-read-gate-scripts.json"
+
+
+def kb_gate_scripts_path(env: Mapping[str, str]) -> Path:
+    """Where kb-read-gate keeps KB_GATE_SCRIPTS_NAME: in ``$SCOUT_STATE_DIR`` when the hook's environment sets it to
+    an absolute folder (a test or a replay keeps it out of the owner's real store), else in the owner's
+    ``$HOME/.local/state/scout/``. Protected either way (engine_roots)."""
+    given = env.get("SCOUT_STATE_DIR")
+    if given and os.path.isabs(given):
+        return Path(given) / KB_GATE_SCRIPTS_NAME
+    return Path(env.get("HOME") or Path.home()) / ".local" / "state" / "scout" / KB_GATE_SCRIPTS_NAME
+
+
 # Every owner-only file and folder in ~/.local/state/scout/ (see engine_roots), protected under each of homes().
 OWNER_STATE_NAMES: tuple[str, ...] = (
     SANDBOX_SWITCH_NAME,
@@ -368,6 +380,7 @@ def engine_roots(env: Mapping[str, str]) -> list[Path]:
         # warnings, and the changes map's owner rows and run-commit ledger (a run could vouch for its own commits).
         for name in OWNER_STATE_NAMES:
             roots.append(state / name)
+    roots.append(kb_gate_scripts_path(env))  # in $SCOUT_STATE_DIR when that's set
     return roots
 
 
@@ -378,7 +391,7 @@ HOOK_ROOTS_BUDGET_S = 4.0
 
 _ENV_KEYS = (
     "HOME", "GIT_CONFIG_GLOBAL", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_PLUGIN_ROOT", "SCOUT_SECRETS_DIR",
-    "GIT_CONFIG_SYSTEM", "PATH", "SCOUT_CLAUDE_BIN",
+    "GIT_CONFIG_SYSTEM", "PATH", "SCOUT_CLAUDE_BIN", "SCOUT_STATE_DIR",
 )  # fmt: skip
 _ROOTS_CACHE: dict[tuple[str, ...], list[Root]] = {}
 
@@ -508,7 +521,8 @@ def protected_specs(
             add(home / name, AGENT_SETTINGS, tree=True)
     for root in engine_roots(env):
         # The owner's stores sit among the engine's roots but aren't the engine (review of #649, N2).
-        label = OWNER_STATE if root.parent.name == "scout" and root.name in OWNER_STATE_NAMES else ENGINE
+        owner = root.name in OWNER_STATE_NAMES and (root.parent.name == "scout" or root.name == KB_GATE_SCRIPTS_NAME)
+        label = OWNER_STATE if owner else ENGINE
         add(root, label, tree=root.is_dir() or root.suffix == "")
     for home in user_homes:
         for name in SHELL_STARTUP:

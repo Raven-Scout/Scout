@@ -568,7 +568,19 @@ PLANTED = "planted"
 # command names git, a KB path or a protected file: a form of its own (kb_read_gate denies it); else it's recorded.
 BUILT_COMMAND = "a command a program builds at run time"
 SCRIPT_PLAIN = "script_plain"  # the same, for a run that isn't bare (_bare_run): never trusted
+# An operand handed to a script that isn't Scout's own: a KB note there is recorded (the gate: script_kb_operand),
+# not denied, unless DENY_UNRESOLVED_READS or DENY_INTERPRETER_KB_EDITS is on. What the script does with it isn't in
+# the command.
+SCRIPT_OPERAND = "script_operand"
 TRUSTED_SCRIPT = "trusted_script"
+# The run of a script outside the vault and the plugin (a run's own scratch script): the gate records it, and a KB
+# note handed to it is recorded too (SCRIPT_OPERAND), not denied. One in the vault or the plugin is judged as before.
+RUN_SCRIPT_RUN = "run_script_run"
+# The run of one of the vault's own scripts (in the vault, not a KB file: the gate records it). A script of Scout's own
+# run after it in the same command is still trusted, though what it wrote can't be seen: SCRIPT_AFTER, which the gate
+# records every time (DENY_UNRESOLVED_READS denies it).
+VAULT_SCRIPT_RUN = "vault_script_run"
+SCRIPT_AFTER = "script_after"
 # What a lister prints (`$(find .)`, `rg --files | while read f`): paths under the folders it lists, so a reader
 # handed one reads below them. `$__scout_list_N__` names entry N of _STATE["lists"] (those folders); anything but
 # a reader's judge (a write, a secret check) sees an unknown variable, as for SUBST.
@@ -1914,10 +1926,18 @@ def _other_targets(
     where = cwd if stripped.chdir is None else _into(cwd, _substitute(stripped.chdir)[0])
     if (other.trees or other.archives) and _plants(other, where, oldpwd):
         return [("", where, "deny")]  # it plants a link into the KB where a later read can't be seen
+    run_script = False
     if other.script is not None:
         bare = _bare_run(other, stripped, words or [], segment, stdin, fed, redirected=redirected, where=where)
-        how = SCRIPT if bare else SCRIPT_PLAIN
+        after = bare and any(name == VAULT_SCRIPT_RUN for name, _targets, _sets in _STATE.get("prior", []))
+        how = SCRIPT_AFTER if after else SCRIPT if bare else SCRIPT_PLAIN
         verdict = _judge_read(other.script, where, how, oldpwd)
+        run_script = verdict == RUN_SCRIPT_RUN
+        if run_script:
+            verdict = None
+        if verdict == VAULT_SCRIPT_RUN:  # one of the vault's own scripts: recorded, and its operands judged below
+            _STATE["vault_now"] = True
+            verdict = None
         if verdict == TRUSTED_SCRIPT:  # Scout's own script, as scoutctl (the gate records the run of it)
             if _copies_out(other, where, oldpwd, writes or []):
                 return [("", where, "deny")]
@@ -1938,7 +1958,12 @@ def _other_targets(
     if not (into_kb and into_kb_counts(other)):
         # `ln -s T DIR` points DIR/T's name at DIR/T: that's only so when DIR is a folder (else the link is DIR)
         skip = {w for w, dest in other.in_dest if _judge_read(dest, where, IS_DIR, oldpwd) != IS_DIR}
-        out += [(word, where, how) for word, how in other.reads if word not in skip]
+        out += [
+            # a run's own script's operands (outside the vault and the plugin): recorded, not judged
+            (word, where, SCRIPT_OPERAND if run_script and word != other.script else how)
+            for word, how in other.reads
+            if word not in skip
+        ]
         if other.stdin_list:
             names, listed = _fed_sources(fed)
             out += [(n, where, "file") for n in names] + [(root, cwd, "covers") for root in listed]
@@ -1967,8 +1992,9 @@ def _other_targets(
         out.append((PROGRAM_PATH, where, "file"))
     count = _kb_edit_count(program, other, where, oldpwd) if program.writes_something else None
     if count is not None and any(_judge_read(word, at, how, oldpwd) == KB_READ for word, at, how in out):
-        kb, outside = count
-        return [(f"{kb or 1}:{outside}", where, "kb_edit")]  # an edit of KB notes: recorded, not judged as a read
+        kb, outside, unplaced = count
+        # an edit of KB notes: recorded, not judged as a read
+        return [(f"{kb or (0 if unplaced else 1)}:{outside}:{unplaced}", where, "kb_edit")]
     if program.unaccounted or (other.unaccounted and not interpreter):
         out.append(("", where, "deny"))
     elif program.opaque and re.search(r"knowledge[-_]base|action-items/context", _STATE.get("command", segment)):
@@ -1991,6 +2017,35 @@ _SETS_ENV = re.compile(
 _TRUST_PRIOR_SCOUT = re.compile(r"(?:\.?/?(?:[^\s]*/)?scripts/|[^\s]*/bin/)?(?:scoutctl|scout-tz\.sh)")
 # The environment a prefix may not set for a trusted script: what decides the code Python loads.
 _LOADS_CODE = re.compile(r"PYTHON\w*|PATH|LD_\w+|DYLD_\w+|HOME|XDG_\w+")
+
+
+# A runner that starts the program as it is, with nothing loaded or set: a time limit, a priority, a timer
+# (_bare_run). `nohup` is no runner here: the gate denies starting anything detached. `env`, `uv run`, `sudo` and
+# the like set what runs, and aren't.
+_RUNNER_FLAGS = {
+    "timeout": re.compile(r"-[vk]|-[ks]\S+|-s|--(?:preserve-status|foreground|verbose|kill-after=\S+|signal=\S+)"),
+    "nice": re.compile(r"-n|-n?-?\d+|--adjustment=-?\d+"),
+    "time": re.compile(r"-p"),
+}
+_RUNNER_VALUE = {"timeout": {"-k", "-s"}, "nice": {"-n"}}  # flags whose value is the next word
+
+
+def _past_runner(lead: list[str]) -> list[str]:
+    """``lead`` past one runner prefix (_RUNNER_FLAGS) and its own arguments: `timeout 60 python3 x.py` -> `python3
+    x.py`. Anything it doesn't know stays, so the run isn't bare."""
+    if not lead or lead[0] not in _RUNNER_FLAGS:
+        return lead
+    flags, rest = _RUNNER_FLAGS[lead[0]], lead[1:]
+    while rest and flags is not None and rest[0].startswith("-"):
+        if not flags.fullmatch(rest[0]):
+            return lead
+        takes = rest[0] in _RUNNER_VALUE.get(lead[0], set())
+        rest = rest[2:] if takes else rest[1:]
+    if lead[0] == "timeout":  # its duration
+        if not rest or not re.fullmatch(r"\d+(?:\.\d+)?[smhd]?", rest[0]):
+            return lead
+        rest = rest[1:]
+    return rest
 
 
 def _bare_run(
@@ -2024,6 +2079,7 @@ def _bare_run(
     lead = [w for w in words if not re.fullmatch(r"[A-Za-z_]\w*=.*", w)]
     while lead and lead[0] in ("do", "then", "else", "elif", "{", "!", "("):  # a loop's or a group's body
         lead = lead[1:]
+    lead = _past_runner(lead)
     if not lead or raw_read.program_name(raw_read._command_name(lead[0])) != raw_read.program_name(
         raw_read._command_name(stripped.words[0])
     ):
@@ -2037,7 +2093,7 @@ def _bare_run(
         return not (target == script or posixpath.dirname(target) == folder or module)
 
     return all(
-        (name in _TRUST_PRIOR or name == TRUSTED_SCRIPT or _TRUST_PRIOR_SCOUT.fullmatch(name))
+        (name in _TRUST_PRIOR or name in (TRUSTED_SCRIPT, VAULT_SCRIPT_RUN) or _TRUST_PRIOR_SCOUT.fullmatch(name))
         and not sets_code
         and all(harmless(t) for t in targets)
         for name, targets, sets_code in _STATE.get("prior", [])
@@ -2129,29 +2185,43 @@ def _fed_operands(args: list[str], stripped: _Stripped, fed: str | None, words: 
     return [a.replace(marker, n) for a in args for n in (given if marker in a else [""])]
 
 
-def _kb_edit_count(program: OtherReads, other: OtherReads, where: str, oldpwd: str | None) -> tuple[int, int] | None:
-    """How many KB files a program that edits files writes, and how many files outside the KB it edits in place
-    alongside them; None when it writes outside the KB in a way an edit doesn't. Each file is judged where it lands
-    (``..``, a symlink): the paths its text writes, and its operands when it rewrites them in place. Every one must
-    be in the KB, or be a file it reads and writes back (an edit in place, ``s = open(p).read(); open(p,
-    "w").write(s.replace(…))``) when all it reads is spelled out and each KB file it reads it writes back too: one it
-    reads in the KB and doesn't write is a copy out. One it builds is nowhere the gate can tell."""
-    if program.writes_built:
-        return None
-    if program.operand_writes:  # `perl -pi`, `ruby -i`: it rewrites each operand in place
+def _kb_edit_count(  # noqa: PLR0911 - one case each
+    program: OtherReads, other: OtherReads, where: str, oldpwd: str | None
+) -> tuple[int, int, int] | None:
+    """How many KB files a program that edits files writes, how many files outside the KB it edits in place
+    alongside them, and how many it writes where the gate can't place (1 for any: a path built at run time); None
+    when it writes outside the KB in a way an edit doesn't. Each file is judged where it lands (``..``, a symlink):
+    the paths its text writes, and its operands when it rewrites them in place. Every one must be in the KB, or be a
+    file it reads and writes back (an edit in place, ``s = open(p).read(); open(p, "w").write(s.replace(…))``) when
+    all it reads is spelled out and each KB file it reads it writes back too: one it reads in the KB and doesn't
+    write is a copy out. A path it builds alongside a known edit is recorded with it ("record now":
+    DENY_INTERPRETER_KB_EDITS denies it), unless its folder is spelled outside the KB; one with no known edit, or a
+    write to one of several operands when one is outside the KB, is a copy out."""
+    for start in program.writes_pre:  # a path it builds in a folder it spells: outside the KB, what it read lands there
+        folder = start.rstrip("/") if start.endswith("/") else posixpath.dirname(start)
+        if folder and _judge_read(_shield_single(folder), where, "dest", oldpwd) != KB_READ:
+            return None
+    unplaced = 1 if program.writes_built else 0
+    if unplaced and not (program.writes or program.operand_writes or program.argv_writes):
+        return None  # only a path it builds: no edit the gate can see, and what it read may land there
+    if program.argv_writes:  # it writes to one of its operands, which one isn't in the program
+        ops = [_judge_read(word, where, "dest", oldpwd) == KB_READ for word, _how in other.reads]
+        if not ops or not all(ops):
+            return None  # an operand outside the KB may be where it writes what it read in it: a copy out
+    if program.operand_writes or program.argv_writes:  # `perl -pi`, `ruby -i`: it rewrites each operand in place
         ops = [_judge_read(word, where, "dest", oldpwd) == KB_READ for word, _how in other.reads]
         if all(ops):
-            return len(program.writes) + len(ops), 0
+            return len(program.writes) + len(ops), 0, unplaced
         if program.built or program.spelled or program.unaccounted or program.writes:
             return None
         rewritten = {posixpath.normpath(posixpath.join(where, w)) for w, _how in other.reads}
         kb_reads = [p for p in program.literal if _judge_read(_shield_single(p), where, "file", oldpwd) == KB_READ]
         if any(posixpath.normpath(posixpath.join(where, p)) not in rewritten for p in kb_reads):
             return None  # a KB file it reads and doesn't rewrite: a copy out into the others
-        return sum(ops), len(ops) - sum(ops)
+        return sum(ops), len(ops) - sum(ops), unplaced
     in_kb = [_judge_read(_shield_single(w), where, "dest", oldpwd) == KB_READ for w in program.writes]
     if all(in_kb):
-        return len(in_kb), 0
+        return len(in_kb), 0, unplaced
     if program.built or program.spelled or other.reads or program.unaccounted:
         return None  # reads it doesn't spell out: what it writes outside the KB may be what it read there
 
@@ -2165,7 +2235,7 @@ def _kb_edit_count(program: OtherReads, other: OtherReads, where: str, oldpwd: s
     kb_reads = [p for p in program.literal if _judge_read(_shield_single(p), where, "file", oldpwd) == KB_READ]
     if any(at(p) not in written for p in kb_reads):
         return None  # a KB file it reads and doesn't write back: a copy out
-    return sum(in_kb), len(in_kb) - sum(in_kb)
+    return sum(in_kb), len(in_kb) - sum(in_kb), unplaced
 
 
 def _prefix_assignments(stripped: _Stripped) -> dict[str, str]:
@@ -2190,7 +2260,8 @@ def _other_programs(words: list[str], stdin: list[str] | None = None) -> list[st
 # folder (``ls``, ``grep -r``), "covers" reads every file below it (the root an xargs lister lists). "dest" is no
 # read: it asks whether a copy's target is in the KB (KB_READ), and a path the gate can't work out is not.
 KB_READ_HOW = (
-    "file", "folder", "covers", "dest", KB_EDIT, SCRIPT, SCRIPT_PLAIN, BUILT_COMMAND, TREE, ARCHIVE, IS_DIR,
+    "file", "folder", "covers", "dest", KB_EDIT, SCRIPT, SCRIPT_PLAIN, SCRIPT_AFTER, SCRIPT_OPERAND, BUILT_COMMAND,
+    TREE, ARCHIVE, IS_DIR,
 )  # fmt: skip
 
 
@@ -4386,6 +4457,7 @@ def run_escape(
             # own; where it writes, resolved; whether it sets the environment Python reads)
             prior=[],
             trusted_now=False,
+            vault_now=False,
             planted=[],  # folders a command made unknown (planted_links): a read below one later is denied
             depth_now=0,
             command=command,  # as written: a program the shell builds is judged by it (_other_targets)
@@ -4740,8 +4812,12 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
         assigned = [w.split("=", 1)[0] for w in words if re.fullmatch(r"[A-Za-z_]\w*=.*", w)]
         lead = [w for w in words if not re.fullmatch(r"[A-Za-z_]\w*=.*", w)][:1]
         sets_code = any(_LOADS_CODE.fullmatch(n) for n in assigned)  # `PYTHONPATH=x`: the environment Python reads
-        name = TRUSTED_SCRIPT if _STATE.get("trusted_now") else (lead[0] if lead else "=")
-        _STATE["trusted_now"] = False
+        name = (
+            TRUSTED_SCRIPT if _STATE.get("trusted_now")
+            else VAULT_SCRIPT_RUN if _STATE.get("vault_now")
+            else (lead[0] if lead else "=")
+        )  # fmt: skip
+        _STATE["trusted_now"] = _STATE["vault_now"] = False
         _STATE["prior"].append((name, [_into(cwd, t) for t in targets], sets_code))  # for _bare_run
         if words[:1] in (["cd"], ["pushd"]):
             dests = [w for w in words[1:] if w not in ("-L", "-P", "-e", "-@", "--")]

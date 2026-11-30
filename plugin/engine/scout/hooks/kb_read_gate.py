@@ -303,10 +303,18 @@ DENY_GIT_WHOLE_REPO_READS = False
 # of Scout's own, allowed as scoutctl is but still recorded (what a script reads isn't in the command). Each script is
 # recorded once per run, as long as its content stays the same (_first_in_run).
 VAULT_SCRIPT = "program_path:vault_script"
+# A script outside the vault and the plugin (a run's scratch file): recorded once per run, as vault scripts are.
+RUN_SCRIPT = "program_path:run_script"
+# A KB note handed to a script that isn't Scout's own (`python3 /tmp/x.py knowledge-base/a.md`): what it does with it
+# isn't in the command. Recorded every time, not denied, unless DENY_UNRESOLVED_READS or DENY_INTERPRETER_KB_EDITS.
+SCRIPT_KB_OPERAND = "script_kb_operand"
+# A script of Scout's own run bare after one of the vault's own scripts in the same command: trusted, though what that
+# script wrote first can't be seen. Recorded every time; DENY_UNRESOLVED_READS denies it.
+TRUSTED_AFTER_VAULT_SCRIPT = "program_path:trusted_after_vault_script"
 TRUSTED_SCRIPT_RUN = "program_path:trusted_script"
 UNRESOLVED_CATEGORIES = (
     "xargs_input", "command_output", "unset_variable", "program_path", "git_unresolved", "git_whole_repo",
-    "git_pickaxe", VAULT_SCRIPT, TRUSTED_SCRIPT_RUN,
+    "git_pickaxe", VAULT_SCRIPT, TRUSTED_SCRIPT_RUN, RUN_SCRIPT, SCRIPT_KB_OPERAND, TRUSTED_AFTER_VAULT_SCRIPT,
 )  # fmt: skip
 _SCRIPTS_SEEN_RUNS = 64
 
@@ -506,18 +514,22 @@ def _record_unresolved_read(
     _PENDING_AUDIT.append((vault, "kb_read_gate.unresolved_read", payload))
 
 
-def _first_in_run(env: Mapping[str, str], run: object, scripts: dict[str, set[str]]) -> set[str]:
+def _first_in_run(
+    env: Mapping[str, str], run: object, scripts: dict[str, set[str]], vault: Path | None = None
+) -> set[str]:
     """The categories in ``scripts`` (category -> the scripts' resolved paths) with a script this run hasn't had
     recorded yet, as it is now: keyed on the script's path and a hash of its content, so a script the run edits
     after its first record is recorded again. Kept as hashes, never names, in the owner's store
-    (``~/.local/state/scout/``, :data:`scout.kb.hook_paths.KB_GATE_SCRIPTS_NAME`: protected, so a run can't
-    poison it), for the last :data:`_SCRIPTS_SEEN_RUNS` runs. Fails toward recording: without a run id, a file it
-    can't read, a script it can't hash, or a store it can't write, every category is recorded."""
+    (:func:`scout.kb.hook_paths.kb_gate_scripts_path`: ``~/.local/state/scout/``, or ``$SCOUT_STATE_DIR``;
+    protected, so a run can't poison it), for the last :data:`_SCRIPTS_SEEN_RUNS` runs. Fails toward recording:
+    without a run id, a file it can't read, a script it can't hash, a store it can't write, or one in the vault
+    (where a run could write it), every category is recorded. It only ever skips a record, never a decision."""
     import hashlib
 
-    from scout.kb.hook_paths import KB_GATE_SCRIPTS_NAME
+    from scout.kb.hook_paths import kb_gate_scripts_path
 
-    if not isinstance(run, str) or not run:
+    path = kb_gate_scripts_path(env)
+    if not isinstance(run, str) or not run or (vault is not None and _vault_rel(vault, path) is not None):
         return set(scripts)
     keys: dict[str, set[str]] = {}
     always: set[str] = set()
@@ -530,7 +542,6 @@ def _first_in_run(env: Mapping[str, str], run: object, scripts: dict[str, set[st
                 continue
             key = hashlib.sha256(f"{category}\0{script}\0{content}".encode("utf-8", "surrogateescape"))
             keys.setdefault(category, set()).add(key.hexdigest()[:24])
-    path = Path(env.get("HOME") or Path.home()) / ".local" / "state" / "scout" / KB_GATE_SCRIPTS_NAME
     try:
         loaded = json.loads(path.read_text(encoding="utf-8")) if path.is_file() and not path.is_symlink() else {}
     except (OSError, ValueError):
@@ -555,11 +566,11 @@ def _first_in_run(env: Mapping[str, str], run: object, scripts: dict[str, set[st
     return fresh | always
 
 
-def _record_kb_edit(vault: Path, targets: int, non_kb_targets: int, mode: str | None) -> None:
+def _record_kb_edit(vault: Path, targets: int, non_kb_targets: int, mode: str | None, *, unplaced: int = 0) -> None:
     """Queue an allowed interpreter edit of KB notes (see :data:`DENY_INTERPRETER_KB_EDITS`): how many KB files the
     command writes, how many files outside the KB it rewrites in place alongside them, and the run's mode, never the
     command or a path."""
-    payload = {"mode": mode, "targets": targets, "non_kb_targets": non_kb_targets}
+    payload = {"mode": mode, "targets": targets, "non_kb_targets": non_kb_targets, "unplaced_targets": unplaced}
     _PENDING_AUDIT.append((vault, "kb_read_gate.kb_edit", payload))
 
 
@@ -616,11 +627,15 @@ def _decide_bash(
         KB_READ,
         PLANTED,
         RESOLVED,
+        RUN_SCRIPT_RUN,
         SCRIPT,
+        SCRIPT_AFTER,
+        SCRIPT_OPERAND,
         SCRIPT_PLAIN,
         TREE,
         TRUSTED_SCRIPT,
         UNRESOLVED_READ,
+        VAULT_SCRIPT_RUN,
         denied_word,
         even_dollar_escape,
         expansion_escape,
@@ -695,13 +710,22 @@ def _decide_bash(
             return _judge_tree(target)
         if how == ARCHIVE:  # an archive a command extracts, and where (live_run.ARCHIVE)
             return _judge_archive(raw)
-        if how in (SCRIPT, SCRIPT_PLAIN):  # the script file an interpreter runs (live_run.SCRIPT)
-            return _judge_script(target, trustable=how == SCRIPT)
+        if how == SCRIPT_OPERAND:  # handed to a script that isn't Scout's own (live_run.SCRIPT_OPERAND)
+            found = kb_read(raw, "file")
+            if found != KB_READ:
+                return found
+            if DENY_UNRESOLVED_READS or DENY_INTERPRETER_KB_EDITS:
+                return KB_READ
+            unresolved.add(SCRIPT_KB_OPERAND)
+            return None
+        if how in (SCRIPT, SCRIPT_PLAIN, SCRIPT_AFTER):  # the script file an interpreter runs (live_run.SCRIPT)
+            return _judge_script(target, trustable=how != SCRIPT_PLAIN, after=how == SCRIPT_AFTER)
         if how == "kb_edit":  # an interpreter's edit of KB notes (live_run.KB_EDIT); ``raw``: how many it writes
             if DENY_INTERPRETER_KB_EDITS:
                 return KB_READ
-            kb, _, outside = raw.partition(":")
-            edits.append((int(kb) if kb.isdigit() else 1, int(outside) if outside.isdigit() else 0))
+            parts = raw.split(":") + ["0", "0"]
+            kb, outside, unplaced = (int(p) if p.isdigit() else 0 for p in parts[:3])
+            edits.append((kb if parts[0].isdigit() else 1, outside, unplaced))
             return None
         if target is None:
             if DENY_UNRESOLVED_READS:
@@ -748,24 +772,33 @@ def _decide_bash(
         found = archive_reaches_kb(paths.resolve_path(target), Path(dest), vault)
         return KB_READ if found else PLANTED if found is None else None
 
-    def _judge_script(target: str | None, *, trustable: bool) -> str | None:
+    def _judge_script(target: str | None, *, trustable: bool, after: bool = False) -> str | None:
         """TRUSTED_SCRIPT for Scout's own script run bare (``trustable``: live_run._bare_run;
         scout.kb.trusted_scripts), noted as a trusted run; else None, noting the run of it: one in the vault (not a
-        KB file: that one's read is judged as a file) as a vault script, any other as a program_path.
-        DENY_UNRESOLVED_READS denies one that isn't Scout's own."""
-        from scout.kb.trusted_scripts import trusted_script
+        KB file: that one's read is judged as a file) as a vault script (VAULT_SCRIPT_RUN, so a script of Scout's
+        own run after it is still trusted, ``after``, and recorded), any other as a run script, or a program_path
+        when the gate can't work it out. DENY_UNRESOLVED_READS denies one that isn't Scout's own, and one ``after``."""
+        from scout.kb.trusted_scripts import plugin_roots, trusted_script
 
         here = None if target is None else paths.resolve_path(target)
         if here is not None and trustable and trusted_script(here, vault, env):
+            if after and DENY_UNRESOLVED_READS:
+                return UNRESOLVED_READ
+            if after:
+                unresolved.add(TRUSTED_AFTER_VAULT_SCRIPT)
             scripts.setdefault(TRUSTED_SCRIPT_RUN, set()).add(str(here))
             return TRUSTED_SCRIPT
         if DENY_UNRESOLVED_READS:
             return UNRESOLVED_READ
         rel = None if here is None else _vault_rel(vault, here)
-        if rel is None:
-            unresolved.add("program_path")
+        if here is None or (rel is None and any(here.is_relative_to(root) for root in plugin_roots(env))):
+            unresolved.add("program_path")  # a script path the gate can't work out, or the plugin's run another way
+        elif rel is None:  # a run's own script: what it reads isn't in the command
+            scripts.setdefault(RUN_SCRIPT, set()).add(str(here))
+            return RUN_SCRIPT_RUN
         elif rel != "." and not is_kb_path(rel):
             scripts.setdefault(VAULT_SCRIPT, set()).add(str(here))
+            return VAULT_SCRIPT_RUN
         return None
 
     def git_read(read: GitRead, where: str) -> str | None:
@@ -808,7 +841,7 @@ def _decide_bash(
     scripts: dict[str, set[str]] = {}  # category -> the scripts it runs, resolved (_judge_script)
     # each interpreter edit of KB notes the command runs: how many KB files it writes, and how many files outside
     # the KB it rewrites in place alongside them
-    edits: list[tuple[int, int]] = []
+    edits: list[tuple[int, int, int]] = []
     unresolved_words: set[str] = set()
 
     def command_word(kind: str) -> str | None:
@@ -874,11 +907,17 @@ def _decide_bash(
         if reason is not None:
             return reason
     if scripts:
-        unresolved |= _first_in_run(env, run, scripts)
+        unresolved |= _first_in_run(env, run, scripts, vault)
     if unresolved:
         _record_unresolved_read(vault, sorted(unresolved), mode, sorted(whole_repo))
     if edits:
-        _record_kb_edit(vault, sum(kb for kb, _ in edits), sum(outside for _, outside in edits), mode)
+        _record_kb_edit(
+            vault,
+            sum(e[0] for e in edits),
+            sum(e[1] for e in edits),
+            mode,
+            unplaced=sum(e[2] for e in edits),
+        )
     if unresolved_words:
         _record_unresolved_command_word(vault, sorted(unresolved_words), mode)
     return None

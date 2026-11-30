@@ -28,14 +28,20 @@
   `program_path:trusted_script`: a file of the plugin (not under its virtualenvs), or a vault copy of one the plugin
   installs (`knowledge-base/ontology/parser.py`, `scripts/kb-shard-log.py`…), unchanged from the plugin's template or
   from what bootstrap last rendered, with no module beside it that the plugin didn't put there and the script would
-  import (a name it imports, any standard-library name, `sitecustomize`; any at all when its imports can't be read). It is trusted only run bare
-  (`python3 <script> args`): not with an interpreter flag (`-i`, `-X`, `-m pdb`), a prefix (`env`, `uv run`), an
-  environment that picks the code Python loads (`PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONUSERBASE`…), anything on stdin,
-  a substitution, or after a step of the same command that may have written it or a module beside it. Given a KB note
-  and a path outside the KB (`render.py <note> docs/out.html`, `> docs/out.txt`), it is denied as the copy out it is.
-  Any other script given a KB note is denied; one in the vault is recorded as `program_path:vault_script`, and one
-  elsewhere as `program_path`. Each is recorded once per run while its content stays the same, kept as hashes in the
-  owner's store (`~/.local/state/scout/scout-kb-read-gate-scripts.json`, which runs can't write).
+  import (a name it imports, any standard-library name, `sitecustomize`; any at all when its imports can't be read).
+  It is trusted only run bare (`python3 <script> args`, or under a plain `timeout`, `nice` or `time`): not
+  with an interpreter flag (`-i`, `-X`, `-m pdb`), a prefix (`env`, `uv run`), an environment that picks the code
+  Python loads (`PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONUSERBASE`…), anything on stdin, a substitution, or after a step
+  of the same command that may have written it or a module beside it. Run after one of the vault's own scripts in the
+  same command, it is still trusted, and recorded as `program_path:trusted_after_vault_script`. Given a KB note and a
+  path outside the KB (`render.py <note> docs/out.html`, `> docs/out.txt`), it is denied as the copy out it is.
+- A KB note handed to a run's own script, outside the vault and the plugin (`python3 /tmp/x.py <note>`), is recorded
+  as `script_kb_operand`, not denied: what the script does with it isn't in the command. The script is recorded as
+  `program_path:run_script`. `DENY_UNRESOLVED_READS` or `DENY_INTERPRETER_KB_EDITS` denies it. A script in the KB, in
+  the vault, or of the plugin run another way, given a KB note, is denied as before; one in the vault is recorded as
+  `program_path:vault_script`. Each script is recorded once per run while its content stays the same, kept as hashes
+  in the owner's store (`~/.local/state/scout/scout-kb-read-gate-scripts.json`, or `$SCOUT_STATE_DIR` when the hook's
+  environment sets it; runs can't write it, and it is never kept in the vault).
 - What that trust rests on can't be written by a run: bootstrap's record of what it rendered
   (`.scout-state/last-rendered/`), the vault copies of the plugin's scripts (`action-items/render.py`,
   `knowledge-base/ontology/__init__.py`; `parser.py` stays the vault's to grow, and isn't trusted once it does), and
@@ -44,11 +50,14 @@
 - A program that reads a KB note and writes only into the KB (an edit in place, `ruby -i -pe`, `perl -pi -e`
   included), or that edits KB notes and vault files in place (each file it reads it writes back, and each it writes
   outside the KB it read), is allowed and recorded as a `kb_read_gate.kb_edit` event:
-  `{"mode", "targets", "non_kb_targets"}`, counts only, no paths. `non_kb_targets` counts the files outside the KB it
-  rewrote alongside the notes, which may now hold what it read there. `DENY_INTERPRETER_KB_EDITS` in
-  `scout/hooks/kb_read_gate.py`, off for now, denies them all. The variable, literal and pathlib spellings of the
-  same edit are judged the same, and `ruby -i`/`perl -pi` over a note and a vault file is an edit too. A program that
-  reads a note and writes outside the KB anything but a file it edits in place is denied as the copy it is. Listing
+  `{"mode", "targets", "non_kb_targets", "unplaced_targets"}`, counts only, no paths. `non_kb_targets` counts the
+  files outside the KB it rewrote alongside the notes, which may now hold what it read there; `unplaced_targets` is 1
+  when it also writes a path it builds at run time. `DENY_INTERPRETER_KB_EDITS` in `scout/hooks/kb_read_gate.py`, off
+  for now, denies them all. The variable, literal and pathlib spellings of the same edit are judged the same,
+  `ruby -i`/`perl -pi` over a note and a vault file is an edit too, and so is a program that writes to its operands
+  when every one is a KB note. A program that reads a note and writes outside the KB anything but a file it edits in
+  place is denied as the copy it is: to one of its operands when one is outside the KB, to a path it builds in a
+  folder it spells outside the KB, or only to a path it builds. Listing
   a KB folder (`os.listdir`, `os.scandir`, `glob`, `Path.iterdir`, `os.walk`, `Dir.glob`, `fs.readdirSync`,
   `list.files`), there or after a `chdir` into it, is denied as `ls knowledge-base` is; testing a name
   (`os.path.exists`) is allowed, as `test -e` is.

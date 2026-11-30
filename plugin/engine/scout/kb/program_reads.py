@@ -83,6 +83,12 @@ class ProgramReads:
     writes: list[str] = field(default_factory=list)
     writes_built: bool = False
     operand_writes: bool = False
+    # It writes to one of its operands, and has more than one (``open(sys.argv[2], "w")``): which one isn't in the
+    # program. An edit when every operand is in the KB; else what it read may land in the one outside.
+    argv_writes: bool = False
+    # The written paths it builds from a spelled start (``"other/" + name``): one whose folder is outside the KB is
+    # shown to land there, so what it read in the KB may be copied out.
+    writes_pre: list[str] = field(default_factory=list)
     # Its text names the KB somewhere the scan didn't judge as a path (an alias, code in an f-string, an escape, a
     # lexer the program fooled): the gate denies it, unless it's an edit.
     unaccounted: bool = False
@@ -109,6 +115,7 @@ class ProgramReads:
             or self.programs
             or self.writes
             or self.writes_built
+            or self.argv_writes
             or self.unaccounted
         )
 
@@ -355,9 +362,11 @@ def program_reads(name: str, args: list[str], stdin: Sequence[str] = ()) -> Prog
         out.reads += [(o, FILE) for o in call.operands if o not in ("-", "--")]
     out.reads += [(f, FILE) for f in call.files]
     # `ruby -i`, or a program writing to its one operand (`open(sys.argv[1], "w")`): it rewrites what it's given. With
-    # more operands, which one it writes isn't known (`open(sys.argv[2], "w")` may be a copy out): a built write.
+    # more operands, which one it writes isn't known (`open(sys.argv[2], "w")` may be a copy out): argv_writes. With
+    # none it gets (xargs, a feed), the path is nowhere the gate can see: a built write.
     out.operand_writes = bool(call.operands) and (call.in_place or (scan.argv_write and len(call.operands) == 1))
-    out.writes_built = out.writes_built or (scan.argv_write and len(call.operands) != 1)
+    out.argv_writes = scan.argv_write and len(call.operands) > 1 and not call.in_place
+    out.writes_built = out.writes_built or (scan.argv_write and not call.operands)
     if call.piped is not None:  # `cmd | python3`, `python3 < f`: a program the gate can't read
         out.built = True
         out.unaccounted = out.unaccounted or bool(_KB_NAME.search(call.piped))
@@ -1347,6 +1356,8 @@ class _Scan:
                 self.argv_write = True  # `open(sys.argv[1], "w")`: it rewrites its operands
             else:
                 out.writes_built = True
+                if value.kind == "pre":
+                    out.writes_pre.append(value.text)
         for root, how in listed:  # a listing reads the names in a folder, as `ls` does
             pattern = bool(_GLOB.search(root))
             out.spelled.append((root, FILE if pattern and how == FOLDER else how, GLOB if pattern else AS_IS))

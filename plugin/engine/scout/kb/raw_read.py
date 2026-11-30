@@ -1928,9 +1928,15 @@ def _judge_recursive(
 def _edits(other: OtherReads, kb: Callable[[str], bool], where: str | None) -> bool:
     """Whether what a program writes is an edit, as live_run's ``_kb_edit_count`` has it: every file in the KB, or
     one it reads and writes back when all it reads is spelled out and each KB file it reads it writes back too."""
-    if other.writes_built:
-        return False
-    if other.operand_writes:
+    for start in other.writes_pre:  # a path it builds in a folder spelled outside the KB (live_run._kb_edit_count)
+        folder = start.rstrip("/") if start.endswith("/") else posixpath.dirname(start)
+        if folder and not kb(folder):
+            return False
+    if other.writes_built and not (other.writes or other.operand_writes or other.argv_writes):
+        return False  # only a path it builds (live_run._kb_edit_count)
+    if other.argv_writes and not (other.reads and all(kb(w) for w, _how in other.reads)):
+        return False  # an operand outside the KB may be where it writes what it read
+    if other.operand_writes or other.argv_writes:
         if all(kb(w) for w, _how in other.reads):
             return True
         if other.built or other.spelled or other.unaccounted or other.writes:
@@ -1967,6 +1973,22 @@ def _scouts_own(
         return False
     path = _cd(where, script, env, local)
     return path is not None and trusted_script(path, Path(vault), env)
+
+
+def _runs_own_script(
+    script: str, where: str | None, vault: str | None, env: Mapping[str, str], local: Mapping[str, str]
+) -> bool:
+    """Whether the script file an interpreter runs is a run's own: outside the vault and the plugin (live_run's
+    RUN_SCRIPT_RUN); False for one whose path the text can't settle."""
+    from scout.kb.trusted_scripts import plugin_roots
+
+    if vault is None or where is None or re.search(r"[$`*?\[]", script):
+        return False
+    path = _cd(where, script, env, local)
+    if path is None:
+        return False
+    here = Path(path).resolve()
+    return not here.is_relative_to(Path(vault).resolve()) and not any(here.is_relative_to(r) for r in plugin_roots(env))
 
 
 def _judge_other(
@@ -2035,6 +2057,8 @@ def _judge_other(
             # `ln -s T DIR`'s DIR/T only when DIR is spelled as a folder (the text can't look)
             not_dirs = {w for w, dest in other.in_dest if not dest.endswith("/")}
             reads = [] if into_kb else [(w, how) for w, how in other.reads if w not in not_dirs]
+            if other.script is not None and _runs_own_script(other.script, where, vault, env, local):
+                reads = [(w, how) for w, how in reads if w == other.script]  # its operands: recorded (live_run)
             if other.links:  # a link's target read from its folder: `knowledge-base/../docs/a.md` is docs/a.md
                 reads = [(posixpath.normpath(w) if "/" in w else w, how) for w, how in reads]
             spelled = [(p, how) for p, how, _live in other.spelled]  # a program's own paths

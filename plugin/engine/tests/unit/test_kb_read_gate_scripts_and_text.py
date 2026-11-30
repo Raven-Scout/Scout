@@ -146,9 +146,9 @@ def test_a_vault_script_is_recorded_once_per_run(home: Path) -> None:
     assert "mine" not in json.dumps(seen)  # names are hashed, never kept
 
 
-def test_a_script_outside_the_vault_is_a_program_path(home: Path) -> None:
+def test_a_script_outside_the_vault_is_a_run_script(home: Path) -> None:
     assert _run(home, "python3 /tmp/elsewhere.py docs/a.md") is None
-    assert _categories(home) == [["program_path"]]
+    assert _categories(home) == [["program_path:run_script"]]
 
 
 def test_a_vault_script_given_a_kb_note_is_denied(home: Path) -> None:
@@ -261,7 +261,8 @@ def test_an_edit_in_place_of_kb_notes_and_vault_files_is_recorded(home: Path, pr
     (row,) = [r for r in _events(home) if r["kind"] == "kb_read_gate.kb_edit"]
     # an action-items file rewritten alongside a KB note: counted apart, since the note's text may now be in it
     kb, outside = (2, 0) if "D =" in program else (1, 1)
-    assert row["payload"] == {"mode": RUN["SCOUT_MODE"], "targets": kb, "non_kb_targets": outside}
+    want = {"mode": RUN["SCOUT_MODE"], "targets": kb, "non_kb_targets": outside, "unplaced_targets": 0}
+    assert row["payload"] == want
 
 
 @pytest.mark.parametrize(
