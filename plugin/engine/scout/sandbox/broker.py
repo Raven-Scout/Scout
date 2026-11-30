@@ -19,6 +19,9 @@ in the vault's git dir and every read in the secrets dirs (:func:`scout.sandbox.
 - ``scoutctl engine push <name>`` hands over to :func:`client_engine_push`: the broker checks the run's engine
   clone and every commit and object of its ``scout/<name>`` branch, and stages it for the owner to promote
   (:mod:`scout.sandbox.engine_push`); nothing from a run reaches Scout's repository. Never queued.
+- ``scoutctl engine clone <name>`` hands over to :func:`client_engine_clone`: the broker makes the run's clone of
+  Scout's repository in ``~/.scout-worktrees/<name>`` (:mod:`scout.sandbox.engine_clone`), since the run's sandbox
+  refuses the ``.git/config`` a clone writes. Never queued.
 - ``scoutctl lab experiment run`` hands over to :func:`client_experiment`: the broker checks the experiment's
   committed note (:func:`validate_experiment`: notice, veto, holds, started, the owner's cap) and runs its script
   with :func:`scout.lab.runner.run_experiment`, from the commit it checked, since ``sandbox-exec`` can't nest
@@ -57,8 +60,9 @@ ENV_SOCKET = "SCOUT_RUN_BROKER"
 SOCKET_NAME = "b.sock"
 QUEUE_DIR = Path(".scout-state") / "broker-queue"
 FAILED_DIR = "failed"
-VERBS = ("commit", "telegram", "experiment", "engine_push")
-# What a client may queue for the drain. An experiment or an engine push is never queued: it runs live or not at all.
+VERBS = ("commit", "telegram", "experiment", "engine_push", "engine_clone")
+# What a client may queue for the drain. An experiment or an engine push or clone is never queued: it runs live or not
+# at all.
 QUEUE_VERBS = ("commit", "telegram")
 # Where the wrapper and `broker profile` say whether this run's brokers are on, next to .claude-sign-in.json.
 STATUS_FILE = ".run-broker.json"
@@ -1066,6 +1070,7 @@ class Broker:
     # in the changes map's run-commit ledger. A queued entry's own `run` is the run's claim, never used for that.
     commit_run: str | None = None
     engine_pushes: int = 0
+    engine_clones: int = 0
     started_at: float = field(default_factory=time.time)  # a run's clone must be made after this (engine_push)
 
     def _send(self, fields: Mapping[str, Any]) -> Reply:
@@ -1090,6 +1095,8 @@ class Broker:
             return self.experiment(req)
         if verb == "engine_push":
             return self.engine_push(req)
+        if verb == "engine_clone":
+            return self.engine_clone(req)
         return Reply(EXIT_REFUSED, "broker: unknown verb\n", kind=REFUSED)
 
     def engine_push(self, req: Mapping[str, Any]) -> Reply:
@@ -1116,6 +1123,25 @@ class Broker:
                 not_before=self.started_at,
             )
         engine_push.record(self.vault, result, run=self.run_id, source="broker", env=self.env)
+        return Reply(result.exit, result.line() + "\n", kind=REFUSED if result.status == "refused" else "")
+
+    def engine_clone(self, req: Mapping[str, Any]) -> Reply:
+        """Make this run's clone of Scout's repository in ~/.scout-worktrees/<name> (engine_clone)."""
+        from scout.sandbox import engine_clone, engine_push
+
+        limits = engine_push.load_limits(self.env)
+        if self.engine_clones >= limits.max_per_run:
+            result = engine_clone.CloneResult(
+                engine_clone.EXIT_LIMIT,
+                "refused",
+                engine_push.CHECK_LIMITS,
+                f"this run has asked for its {plural.count(limits.max_per_run, 'clone')}",
+            )
+        else:
+            # Counted whatever it answers, like a push: each request makes the broker clone or read a clone.
+            self.engine_clones += 1
+            result = engine_clone.clone(req.get("name"), env=self.env, limits=limits, not_before=self.started_at)
+        engine_clone.record(self.vault, result, run=self.run_id, source="broker", env=self.env)
         return Reply(result.exit, result.line() + "\n", kind=REFUSED if result.status == "refused" else "")
 
     def experiment(self, req: Mapping[str, Any]) -> Reply:
@@ -1547,6 +1573,56 @@ def client_engine_push(name: str, env: Mapping[str, str] | None = None) -> int:
         return r.exit_code
     result = engine_push.push(name, vault=vault, env=env)
     engine_push.record(vault, result, run=None, source="cli:engine_push", env=env)
+    print(result.line(), file=sys.stderr)
+    return result.exit
+
+
+ENGINE_CLONE_CLIENT_TIMEOUT_S = 660.0  # the broker's clone, bounded at engine_clone.CLONE_TIMEOUT_S, and its checks
+
+
+def client_engine_clone(name: str, env: Mapping[str, str] | None = None) -> int:
+    """``scoutctl engine clone <name>``: the run's broker makes the clone, or, in the owner's own session, this
+    process does.
+
+    A scheduled run never clones from its own process (its sandbox refuses the clone's ``.git/config``): without an
+    answering broker it gets exit 4 and nothing is made. Whatever its environment says, a caller inside a scheduled
+    run is refused the in-process path, as for ``engine push`` (:func:`scheduled_caller`, ``owner_probe``). The last
+    stderr line is ``engine clone: made …``, ``engine clone: … is already a plain clone …``, ``engine clone refused
+    [<check>]: …``, ``engine clone failed [<check>]: …`` or ``engine clone not run: …``.
+    """
+    from scout.sandbox import engine_clone, engine_push
+
+    env = os.environ if env is None else env
+    sock = env.get(ENV_SOCKET, "")
+    if sock:
+        try:
+            reply = call(
+                sock, {"v": PROTOCOL, "verb": "engine_clone", "name": name}, timeout=ENGINE_CLONE_CLIENT_TIMEOUT_S
+            )
+        except Unreachable:
+            print(
+                "engine clone not run: this run's broker didn't answer; describe the change in the wrap instead",
+                file=sys.stderr,
+            )
+            return engine_clone.EXIT_NOT_RUN
+        return _emit(reply)
+    env = owner_env(env)
+    vault = _vault(env)
+    why = scheduled_caller(env, vault)
+    if why:
+        print(
+            f"engine clone not run: {why}; a scheduled run's engine clone is made by the run broker, and this run has "
+            "none. Describe the change in the wrap instead",
+            file=sys.stderr,
+        )
+        return engine_clone.EXIT_NOT_RUN
+    try:
+        engine_push.owner_probe(env)
+    except engine_push.Refusal as r:
+        print(f"engine clone not run: {r.reason}", file=sys.stderr)
+        return r.exit_code
+    result = engine_clone.clone(name, env=env)
+    engine_clone.record(vault, result, run=None, source="cli:engine_clone", env=env)
     print(result.line(), file=sys.stderr)
     return result.exit
 

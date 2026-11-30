@@ -64,9 +64,11 @@ SCOUT_URLS: frozenset[str] = frozenset(
     for repo in ("Scout", "scout-plugin")
     for suffix in ("", ".git")
 )
-# A change's name: the clone's folder and the branch's last part. Lowercase kebab-case, as git-setup.md asks.
+# A change's name: the clone's folder and the branch's last part. Lowercase kebab-case (letters and digits, single
+# dashes between them), at most 41 characters, always fullmatched: within `[a-z0-9][a-z0-9-]{0,40}`. `engine clone`
+# and `engine push` take the same names.
 NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
-MAX_NAME_CHARS = 48
+MAX_NAME_CHARS = 41
 WORKTREES_DIR = ".scout-worktrees"
 EVENT = "engine_push"
 PUSH_DIR = "engine-push"  # in the run brokers' folder
@@ -532,7 +534,11 @@ def _good_name(name: object) -> bool:
 
 def check_name(name: object) -> str:
     if not _good_name(name):
-        raise Refusal(CHECK_REQUEST, f"the name must be lowercase kebab-case, at most {MAX_NAME_CHARS} characters")
+        raise Refusal(
+            CHECK_REQUEST,
+            f"the name must be lowercase kebab-case (letters and digits, single dashes between them), at most "
+            f"{MAX_NAME_CHARS} characters",
+        )
     assert isinstance(name, str)
     return name
 
@@ -545,6 +551,10 @@ def clone_git_dir(env: Mapping[str, str], name: str) -> tuple[Path, os.stat_resu
     """``~/.scout-worktrees/<name>/.git`` and its ``lstat``: real folders all the way, no link and no gitfile."""
     clone = clone_dir(env, name)
     _lstat_dir(clone.parent, f"{WORKTREES_DIR} folder")
+    return _git_dir_of(clone)
+
+
+def _git_dir_of(clone: Path) -> tuple[Path, os.stat_result]:
     _lstat_dir(clone, "clone folder")
     dotgit = clone / ".git"
     try:
@@ -566,6 +576,17 @@ def check_clone(
     dotgit, st = clone_git_dir(env, name)
     if not_before is not None and _born(st) < not_before - 60:
         raise Refusal(CHECK_CLONE, "the clone was made before this run; make a fresh clone in this run")
+    return _check_git_dir(dotgit, name, limits, git)
+
+
+def check_repo(clone: Path, name: str, limits: PushLimits, git: Git) -> str:
+    """:func:`check_clone` for the clone at ``clone``, wherever it is (``engine clone`` checks the one it made in its
+    own folder before moving it into place); its origin."""
+    dotgit, _ = _git_dir_of(clone)
+    return _check_git_dir(dotgit, name, limits, git)
+
+
+def _check_git_dir(dotgit: Path, name: str, limits: PushLimits, git: Git) -> str:
     _lstat_dir(dotgit / "objects", "clone's object store")
     present = sum(1 for rel in _FORBIDDEN_GIT_ENTRIES if os.path.lexists(dotgit / rel))
     if present:
