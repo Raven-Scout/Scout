@@ -460,9 +460,47 @@ def test_snapshot_lifecycle_reuse_rebuild_prune_and_crash_cleanup(sample_vault: 
     assert len(rl_files) == 1
     assert (rl_files[0].stat().st_mode & 0o777) == 0o600
 
-    # Explicit build() forces refresh and returns metadata
-    bmeta = backend.build(snapshot_sha="deadbeef")
-    assert bmeta["kind"] == "relate" and bmeta["requested_sha"] == "deadbeef" and bmeta["entities"] == 4
+    # Explicit build() forces refresh and returns metadata; a commit other than HEAD is refused
+    bmeta = backend.build()
+    assert bmeta["kind"] == "relate" and bmeta["requested_sha"] is None and bmeta["entities"] == 4
+    with pytest.raises(ValueError, match="HEAD"):
+        backend.build(snapshot_sha="deadbeef")
+
+
+def test_pinned_block_reuses_one_snapshot_and_connection(sample_vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import scout.kb.relate_backend as rb
+
+    walks = {"n": 0}
+    real_fp = rb.vault_fingerprint
+
+    def counting_fp(*a: Any, **kw: Any) -> str:
+        walks["n"] += 1
+        return real_fp(*a, **kw)
+
+    monkeypatch.setattr(rb, "vault_fingerprint", counting_fp)
+    driver = _FakeRelateDriver()
+    backend = RelateBackend(sample_vault, "owner", driver=driver)
+
+    # Outside a block every query checks freshness and opens its own connection.
+    backend.entity("Alex")
+    backend.entity("Alex")
+    assert walks["n"] == 2 and driver.ro_opens == 2
+
+    walks["n"], driver.ro_opens = 0, 0
+    with backend as b:
+        assert b is backend
+        for _ in range(5):
+            assert b.entity("Alex") is not None
+        b.stats()
+        assert walks["n"] == 1 and driver.ro_opens == 1
+        conn = backend._conn
+        assert conn is not None and not conn.closed
+    assert backend._conn is None and conn.closed  # closed on exit
+
+    # close() is idempotent and the backend keeps working afterwards.
+    backend.close()
+    backend.close()
+    assert backend.entity("Alex") is not None
 
 
 def test_relate_backend_queries_ranked_search_raw_cypher_and_agent_denial(sample_vault: Path) -> None:

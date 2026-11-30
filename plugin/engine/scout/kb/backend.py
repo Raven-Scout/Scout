@@ -52,7 +52,25 @@ class Capabilities:
 
 @runtime_checkable
 class KBBackend(Protocol):
-    """Domain-level read interface over a Scout vault for a resolved ``reader``."""
+    """Domain-level read interface over a Scout vault for a resolved ``reader``.
+
+    Conventions every backend follows, so a caller can switch backends without changing code:
+
+    - **Lifetime.** Outside a ``with`` block each call reflects the vault as it is now. Inside
+      ``with backend:`` the backend may pin one snapshot and hold one connection for the block, so
+      a caller making many queries pays the freshness check once; :meth:`close` releases them.
+    - **Relationship types.** ``rel_types`` and the relationship names in results are the ontology's
+      own names as written in frontmatter (``works_on``, ``depends_on``), never the upper-case edge
+      types of the JSONL export (``WORKS_AT``) or a Cypher spelling.
+    - **Privacy label.** Results that reproduce an existing engine output keep that output's key:
+      ``entity``/``entities`` (frontmatter dicts) and ``neighbors`` (``scoutctl kb traverse`` rows)
+      carry ``_label``. New row shapes follow ``kb files`` and ``kb search``: ``related``,
+      ``backlinks`` and ``ranked_search`` rows carry ``label``, and a row about a pair carries
+      ``source_label`` and ``target_label``. Both backends must use the same key per method.
+    - **link_gaps.** One row per directed body link ``source -> target`` between two entities that
+      share no typed relationship in either direction; two entities that link each other in prose
+      give two rows.
+    """
 
     @property
     def kind(self) -> str: ...
@@ -62,7 +80,20 @@ class KBBackend(Protocol):
 
     def capabilities(self) -> Capabilities: ...
 
-    def build(self, *, snapshot_sha: str | None = None) -> dict[str, Any]: ...
+    def build(self, *, snapshot_sha: str | None = None) -> dict[str, Any]:
+        """Rebuild derived state from the vault's working tree.
+
+        ``snapshot_sha``, when given, must be the working tree's ``HEAD``; a backend refuses
+        (``ValueError``) rather than silently describing a different commit. To build an older
+        commit, check it out in a separate worktree and point the backend there.
+        """
+        ...
+
+    def close(self) -> None: ...
+
+    def __enter__(self) -> KBBackend: ...
+
+    def __exit__(self, *exc: object) -> None: ...
 
     def entities(self, *, visibility: str | None = None, **filters: Any) -> list[dict[str, Any]]: ...
 
@@ -126,6 +157,21 @@ class KBBackend(Protocol):
     def stats(self) -> dict[str, Any]: ...
 
     def validate(self) -> tuple[list[dict[str, str]], list[dict[str, str]]]: ...
+
+
+def check_snapshot_sha(vault: Path, snapshot_sha: str | None) -> None:
+    """Refuse a ``build(snapshot_sha=...)`` that names a commit other than the working tree's HEAD."""
+    if snapshot_sha is None:
+        return
+    from scout.kb.export_jsonl import _git_head_sha
+
+    want = snapshot_sha.strip().lower()
+    head = _git_head_sha(vault).lower()
+    if len(want) < 7 or not head or not head.startswith(want):
+        raise ValueError(
+            f"build(snapshot_sha={snapshot_sha!r}) builds the working tree, whose HEAD is "
+            f"{head[:12] or 'unknown'}; check the commit out in its own worktree and build there"
+        )
 
 
 FILES_CAPABILITIES = Capabilities(
@@ -198,8 +244,20 @@ class FilesBackend:
             )
         return self._prop_graph
 
+    def close(self) -> None:
+        """Drop the cached graphs; the next call reloads from disk."""
+        self._graph = None
+        self._prop_graph = None
+
+    def __enter__(self) -> FilesBackend:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
     def build(self, *, snapshot_sha: str | None = None) -> dict[str, Any]:
         """Refresh the in-memory ontology and body-link graph from disk."""
+        check_snapshot_sha(self._vault, snapshot_sha)
         self._graph = load_graph(self._vault, self._reader, self._kb_root, self._schema)
         self._prop_graph = build_property_graph(
             self._vault,
@@ -328,28 +386,58 @@ class FilesBackend:
                     q1.append((nxt, new_p))
             return []
 
-        # Up to k shortest simple paths (all of minimum hop length, matching Cypher allShortestPaths)
-        found: list[list[tuple[str, str]]] = []
-        shortest_len: int | None = None
-        qk: deque[tuple[str, list[tuple[str, str]], frozenset[str]]] = deque([(source, [], frozenset({source}))])
-        while qk and len(found) < k:
-            node, p, on_path = qk.popleft()
-            limit_hops = max_hops if shortest_len is None else shortest_len
-            if len(p) >= limit_hops:
+        # Up to k shortest paths (all of minimum hop length, matching Cypher allShortestPaths), in
+        # breadth-first discovery order. Every node on a shortest path sits at distance i from the
+        # source and L - i from the target, so walking only those edges enumerates exactly the
+        # shortest paths; an unreachable target costs one BFS instead of every simple path.
+        def allowed(rtype: str) -> bool:
+            return allow_rels is None or rtype in allow_rels
+
+        dist_s: dict[str, int] = {source: 0}
+        qs: deque[str] = deque([source])
+        while qs and target not in dist_s:
+            node = qs.popleft()
+            if dist_s[node] >= max_hops:
                 continue
             for rtype, nxt in adj.get(node, []):
-                if allow_rels is not None and rtype not in allow_rels:
+                if allowed(rtype) and nxt not in dist_s:
+                    dist_s[nxt] = dist_s[node] + 1
+                    qs.append(nxt)
+        if target not in dist_s:
+            return []
+        shortest = dist_s[target]
+
+        reverse: dict[str, list[str]] = {}
+        for node, edges in adj.items():
+            for rtype, nxt in edges:
+                if allowed(rtype):
+                    reverse.setdefault(nxt, []).append(node)
+        dist_t: dict[str, int] = {target: 0}
+        qt: deque[str] = deque([target])
+        while qt:
+            node = qt.popleft()
+            if dist_t[node] >= shortest:
+                continue
+            for prev in reverse.get(node, []):
+                if prev not in dist_t:
+                    dist_t[prev] = dist_t[node] + 1
+                    qt.append(prev)
+
+        found: list[list[tuple[str, str]]] = []
+
+        def walk(node: str, depth: int, prefix: list[tuple[str, str]]) -> None:
+            for rtype, nxt in adj.get(node, []):
+                if len(found) >= k:
+                    return
+                if not allowed(rtype) or dist_s.get(nxt) != depth + 1 or dist_t.get(nxt) != shortest - depth - 1:
                     continue
-                if nxt in on_path:
-                    continue
-                new_p = [*p, (rtype, nxt)]
+                step = [*prefix, (rtype, nxt)]
                 if nxt == target:
-                    shortest_len = len(new_p)
-                    found.append(new_p)
-                    if len(found) >= k:
-                        break
-                elif shortest_len is None:
-                    qk.append((nxt, new_p, on_path | {nxt}))
+                    found.append(step)
+                else:
+                    walk(nxt, depth + 1, step)
+
+        walk(source, 0, [])
         return found
 
     def backlinks(self, path: str) -> list[dict[str, Any]]:

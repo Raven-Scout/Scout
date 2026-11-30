@@ -194,7 +194,10 @@ def test_narrowed_and_agent_readers_never_leak_hidden_notes_or_placeholders(tmp_
     # 2. elsewhere sees public notes, drops hidden notes AND drops body links targeting hidden notes
     elsewhere_pg = build_property_graph(vault, "elsewhere", include_body=True, body_scope="")
     dumped = format_jsonl(elsewhere_pg)
-    assert elsewhere_pg.meta["dropped_hidden_links"] >= 4
+    # Links into hidden notes leave no edge, no placeholder and no count in the meta row.
+    assert "dropped_hidden_links" not in elsewhere_pg.meta
+    owner_pg = build_property_graph(vault, "owner", include_body=True, body_scope="")
+    assert elsewhere_pg.meta["body_edges"] < owner_pg.meta["body_edges"]
     assert "knowledge-base/people/sam.md" not in elsewhere_pg.nodes
     assert "trading/positions.md" not in elsewhere_pg.nodes
     for canary_path, canary_tok in CANARIES.items():

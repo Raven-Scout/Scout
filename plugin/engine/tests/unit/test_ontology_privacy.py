@@ -33,6 +33,7 @@ from scout.kb import ontology as ontology_mod
 from scout.kb import privacy
 from scout.kb.ontology import KnowledgeGraph, clear_frontmatter_cache
 from scout.kb.privacy import label_file, load_policy
+from tests.unit.legacy_parser_order import SORTED_RGLOB_RUNNER, sorted_rglob
 from tests.unit.privacy_vault_helpers import (
     CANARIES,
     COMMITS,
@@ -81,7 +82,8 @@ def _template(vault: Path) -> Any:
     assert spec and spec.loader
     module: ModuleType = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.KnowledgeGraph(str(ENGINE_SCHEMA), str(vault / "knowledge-base")).load()
+    with sorted_rglob():  # the engine's walk order
+        return module.KnowledgeGraph(str(ENGINE_SCHEMA), str(vault / "knowledge-base")).load()
 
 
 def _strip(value: Any) -> Any:
@@ -194,8 +196,12 @@ def test_relative_kb_root_labels_the_same(vault: Path, monkeypatch: pytest.Monke
     assert {n: e["_label"] for n, e in got.items()} == expected
 
 
-def test_symlinked_note_is_labelled_by_its_target(own_vault: Path) -> None:
-    """A note reached through a link gets its target's label, as ``kb classify`` resolves it."""
+def test_symlinked_notes_are_not_walked(own_vault: Path) -> None:
+    """A link to a note, to a folder or out of the vault gives no entity: the graph walks the file index.
+
+    The note itself is still an entity, labelled by its own path (tests/unit/test_kb_graph_walk.py has the
+    rest: every reader, plumbing, and ``kb query``/``kb stats`` agreeing with ``kb files``).
+    """
     kb = own_vault / "knowledge-base"
     (kb / "people" / "permit-link.md").symlink_to(kb / "personal" / "task-renew-permit.md")
     (kb / "linked").symlink_to(kb / "personal", target_is_directory=True)
@@ -203,16 +209,17 @@ def test_symlinked_note_is_labelled_by_its_target(own_vault: Path) -> None:
     outside.write_text("---\nname: x\ntype: person\n---\n", encoding="utf-8")
     (kb / "people" / "outside-link.md").symlink_to(outside)
 
-    labeller = ontology_mod._Labeller(str(kb))
-    target = "knowledge-base/personal/task-renew-permit.md"
-    assert labeller.rel(kb / "people" / "permit-link.md") == target
-    assert labeller.rel(kb / "linked" / "task-renew-permit.md") == target
-    assert labeller.rel(kb / "personal" / "task-renew-permit.md") == target
-    # A link out of the vault keeps its in-KB spelling (normalize_rel refuses it).
-    assert labeller.rel(kb / "people" / "outside-link.md") == "knowledge-base/people/outside-link.md"
-    # Whichever spelling the walk indexed last, the entity carries the target's label.
-    label = _graph(own_vault).label_of("task-renew-permit")
-    assert label is not None and label["path"] == target and label["visibility"] == "private"
+    g = _graph(own_vault)
+    assert "x" not in g.entities
+    notes = ("personal/task-renew-permit.md", "personal/task-buy-gift.md", "people/sam.md", "people/priya.md")
+    assert {e["_label"]["path"] for e in g.entities.values()} == {
+        *(f"knowledge-base/{rel}" for rel in notes),
+        "knowledge-base/projects/widget/widget.md",
+    }
+    label = g.label_of("task-renew-permit")
+    assert label is not None and label["path"] == "knowledge-base/personal/task-renew-permit.md"
+    assert label["visibility"] == "private"
+    assert g.entities["task-renew-permit"]["_source_path"] == str(kb / "personal" / "task-renew-permit.md")
 
 
 @pytest.mark.parametrize("kb", ["knowledge-base", "knowledge_base"])
@@ -618,6 +625,8 @@ def test_parity_cli_export_through_the_legacy_parser(vault: Path) -> None:
     out = subprocess.run(
         [
             sys.executable,
+            "-c",
+            SORTED_RGLOB_RUNNER,
             str(LEGACY_PARSER),
             "export",
             "--schema",

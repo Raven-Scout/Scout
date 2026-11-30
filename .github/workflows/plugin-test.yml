@@ -10,6 +10,12 @@ on:
   pull_request:
   workflow_call:
 
+# Read-only token: checkout, install, test. upload-artifact uses the runner's
+# own artifact token, not GITHUB_TOKEN. Called from release-plugin, a job here
+# can never get more than its caller grants.
+permissions:
+  contents: read
+
 # A new push to a PR cancels the run for its previous head. The org gets five
 # macOS runners at once on GitHub's free plan, shared by every workflow and
 # repo, and a superseded run's ~20-minute macOS leg held one of them while the
@@ -38,9 +44,10 @@ jobs:
     outputs:
       run: ${{ steps.match.outputs.run == 'true' && steps.release.outputs.version_only != 'true' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
       - id: match
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -114,8 +121,10 @@ jobs:
       run:
         working-directory: plugin/engine
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@caf0cab7a618c569241d31dcd442f54681755d39 # v3.2.4
         with:
           enable-cache: true
           cache-dependency-glob: plugin/engine/pyproject.toml
@@ -148,7 +157,7 @@ jobs:
         run: .venv/bin/pytest tests/ -m perf -p no:xdist -rP --basetemp="$RUNNER_TEMP/pytest-perf" --junitxml="$RUNNER_TEMP/junit/perf.xml" ${{ matrix.coverage && '--cov --cov-append --cov-report= --cov-fail-under=0' || '' }}
       - name: Keep test timings
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: junit-${{ matrix.os }}-${{ matrix.python }}
           path: ${{ runner.temp }}/junit/

@@ -111,10 +111,99 @@ def test_files_backend_satisfies_protocol_and_capabilities(backend_vault: Path) 
     assert caps.to_json()["body_links"] is True
     assert caps.to_json()["pattern_queries"] is False
 
-    meta = backend.build(snapshot_sha="abc123")
+    meta = backend.build()
     assert meta["kind"] == "files"
-    assert meta["requested_sha"] == "abc123"
+    assert meta["requested_sha"] is None
     assert meta["entities"] == 7
+    # A commit the working tree isn't at is refused, not silently described.
+    with pytest.raises(ValueError, match="HEAD"):
+        backend.build(snapshot_sha="abc1234")
+
+
+def test_build_accepts_only_the_working_tree_head(backend_vault: Path) -> None:
+    import subprocess
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(backend_vault), *args], capture_output=True, text=True, check=True
+        ).stdout.strip()
+
+    git("init", "-q")
+    git("-c", "user.email=t@example.com", "-c", "user.name=T", "add", ".")
+    git("-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "-m", "x")
+    head = git("rev-parse", "HEAD")
+    backend = FilesBackend(backend_vault, "owner")
+    assert backend.build(snapshot_sha=head[:12])["sha"] == head
+    with pytest.raises(ValueError):
+        backend.build(snapshot_sha="0000000")
+    with pytest.raises(ValueError):
+        backend.build(snapshot_sha=head[:4])  # too short to identify a commit
+
+
+def test_paths_k_enumerates_shortest_paths_without_exploding() -> None:
+    import random
+    import time
+    from collections import deque
+
+    def brute(adj: dict[str, list[tuple[str, str]]], s: str, t: str, max_hops: int) -> list[list[tuple[str, str]]]:
+        """Every shortest simple path, in breadth-first order (the previous implementation)."""
+        out: list[list[tuple[str, str]]] = []
+        best: int | None = None
+        q: deque[tuple[str, list[tuple[str, str]], frozenset[str]]] = deque([(s, [], frozenset({s}))])
+        while q:
+            node, p, on = q.popleft()
+            if len(p) >= (best if best is not None else max_hops):
+                continue
+            for rt, nxt in adj.get(node, []):
+                if nxt in on:
+                    continue
+                np_ = [*p, (rt, nxt)]
+                if nxt == t:
+                    best = len(np_)
+                    out.append(np_)
+                elif best is None:
+                    q.append((nxt, np_, on | {nxt}))
+        return out
+
+    class Graph:
+        def __init__(self, adj: dict[str, list[tuple[str, str]]]) -> None:
+            self.entities = {n: {} for n in adj} | {t: {} for es in adj.values() for _, t in es}
+            self._adj = adj
+
+        def _adjacency(self) -> dict[str, list[tuple[str, str]]]:
+            return self._adj
+
+        def label_of(self, _n: str) -> None:
+            return None
+
+    rng = random.Random(4)
+    for _ in range(40):
+        n = 25
+        adj: dict[str, list[tuple[str, str]]] = {}
+        for i in range(n):
+            for j in rng.sample(range(n), 3):
+                if j != i:
+                    adj.setdefault(f"n{i}", []).append((rng.choice(["a", "b"]), f"n{j}"))
+        b = FilesBackend(Path("."), "owner", graph=Graph(adj))  # type: ignore[arg-type]
+        s, t = f"n{rng.randrange(n)}", f"n{rng.randrange(n)}"
+        if s == t:
+            continue
+        for k in (2, 5, 50):
+            assert b.paths(s, t, max_hops=6, k=k) == brute(adj, s, t, 6)[:k]
+
+    # An unreachable target costs one BFS, not every simple path (was ~5 s at 6 hops).
+    big: dict[str, list[tuple[str, str]]] = {}
+    for i in range(300):
+        for j in rng.sample(range(300), 6):
+            if j != i:
+                big.setdefault(f"e{i}", []).append(("rel", f"e{j}"))
+                big.setdefault(f"e{j}", []).append(("rel", f"e{i}"))
+    g = Graph(big)
+    g.entities["island"] = {}
+    b = FilesBackend(Path("."), "owner", graph=g)  # type: ignore[arg-type]
+    started = time.perf_counter()
+    assert b.paths("e0", "island", max_hops=6, k=2) == []
+    assert time.perf_counter() - started < 0.5
 
 
 def test_files_backend_matches_knowledge_graph_on_entity_and_traversal_queries(backend_vault: Path) -> None:
