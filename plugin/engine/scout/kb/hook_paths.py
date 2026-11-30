@@ -714,7 +714,10 @@ def tree_write_protected(target: str | Path, vault: Path | None, env: Mapping[st
     of a folder's contents) could change which checks run: :func:`removes_protected`'s answer, or a repository's
     git dir. Any repository's, not only the vault's: the folder is inside a ``.git``, holds one, or has a direct
     child that holds one (``~/.scout-worktrees``' clones, the engine checkout). A folder with more than
-    :data:`MAX_TREE_ENTRIES` entries is :data:`TOO_MANY`."""
+    :data:`MAX_TREE_ENTRIES` entries is :data:`TOO_MANY`. The disk is looked at through the folder's resolved and
+    its normalised path, never its spelling: ``R/n/..`` is ``R`` though ``n`` is made only by the same command
+    (review of #842, B3). A repository deeper down (``X/a/b/.git``) is not looked for: a known gap, left so an
+    extract into a big folder isn't refused for the walk it would take."""
     env = os.environ if env is None else env
     found = removes_protected(target, vault, env)
     if found is not None:
@@ -723,7 +726,17 @@ def tree_write_protected(target: str | Path, vault: Path | None, env: Mapping[st
         found = _git_component(key)
         if found is not None:
             return found
-    folder = _expand(target, env)
+    expanded = _expand(target, env)
+    for folder in dict.fromkeys([os.path.realpath(expanded), os.path.normpath(os.path.abspath(expanded))]):
+        found = _holds_a_repository(folder)
+        if found is not None:
+            return found
+    return None
+
+
+def _holds_a_repository(folder: str) -> str | None:
+    """:data:`GIT_DIR` when ``folder`` or a direct child of it holds a ``.git``, :data:`TOO_MANY` past
+    :data:`MAX_TREE_ENTRIES` entries, else None (a folder not made yet holds nothing)."""
     if os.path.lexists(os.path.join(folder, ".git")):
         return GIT_DIR
     try:
@@ -740,13 +753,21 @@ def tree_write_protected(target: str | Path, vault: Path | None, env: Mapping[st
 
 def prefix_write_protected(prefix: str | Path, vault: Path | None, env: Mapping[str, str] | None = None) -> str | None:
     """The form name when a program writes files named ``prefix`` plus a suffix (split's ``PREFIXaa``, csplit's
-    ``PREFIX00``): the prefix's own place (:func:`protected_write`), or a protected path in that folder whose name
-    starts with it (``~/.zshr`` makes ``~/.zshrc`` with ``-a1``). A suffix has no ``/`` in it."""
+    ``PREFIX00``): the prefix's own place (:func:`protected_write`), a place inside any repository's ``.git``
+    (``~/code/r/.git/hooks/pre-commi``), a name that can complete ``.git`` (``.gi``), or a protected path in that
+    folder whose name starts with it (``~/.zshr`` makes ``~/.zshrc`` with ``-a1``). A suffix has no ``/`` in it."""
     env = os.environ if env is None else env
     found = protected_write(prefix, vault, env)
     if found is not None:
         return found
     keys = {canon(prefix, env), spelled(prefix, env)}
+    for key in keys:
+        found = _git_component(key)
+        if found is not None:
+            return found
+    name = os.path.basename(str(prefix))
+    if name and ".git".startswith(_norm(name)):
+        return GIT_DIR  # `.gi` and a `t` suffix make a .git file: a pointer to another git dir
     if str(prefix).endswith("/"):
         keys = {k.rstrip("/") + "/" for k in keys}  # `split x dir/`: names in dir
     for root in protected_roots(vault, env):

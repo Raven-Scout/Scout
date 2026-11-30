@@ -518,7 +518,7 @@ _VALUE_OPTIONS = {
     "merge": {"-m", "-F", "-s", "-X", "--message", "--file", "--strategy", "--strategy-option", "--into-name"},
 }  # fmt: skip
 # Writing these changes the hooks. Only a command that writes counts: reading them is fine.
-_HOOK_FILE = re.compile(r"(?:^|/)\.git/(hooks(?:/|$)|config$)")
+_HOOK_FILE = re.compile(r"(?:^|/)\.git/(hooks(?:/|$)|config$)", re.IGNORECASE)  # `.GIT` on a case-insensitive disk
 # And these decide which of the agent's hooks run, or redirect git's from the user's config
 # (scout.kb.hook_paths names them for the write tools; here by spelling, as a shell path can't be resolved).
 _AGENT_SETTINGS_FILE = re.compile(
@@ -529,6 +529,8 @@ _USER_GIT_CONFIG_FILE = re.compile(r"(?:^|/)\.gitconfig$|(?:^|/)\.config/git(?:/
 
 _WRITERS = {"tee", "rm", "unlink", "mv", "chmod", "chown", "chflags", "touch", "truncate", "rmdir", "shred"}
 _COPIERS = {"cp", "install", "ln", "rsync"}  # the last argument is the one written
+# A path at or below a .git folder, in any letter case.
+_IN_GIT_DIR = re.compile(r"(?:^|/)\.git(?:/|$)", re.IGNORECASE)
 # GNU coreutils as Homebrew names them (gcp, gmv, grm, gsed…): judged as the program they are. A copy or extract
 # program's own spellings are scout.kb.other_reads.COPY_PROGRAMS' rows.
 _GNU_NAMES = {f"g{name}": name for name in (*_WRITERS, "cp", "install", "ln", "dd", "sed")}
@@ -3074,8 +3076,9 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str) -> str | No
                 found = _check(path, kind, cwd)
                 if found is not None:
                     return found
-    for path in trees:  # without a gate's rules: an extract into or below a .git folder, by its spelling
-        if re.search(r"(?:^|/)\.git(?:/|$)", path if path.startswith("/") else cwd + path):
+    # Without a gate's rules: an extract into or below a .git folder, or split's names there, by their spelling.
+    for path in [*trees, *prefixes]:
+        if _IN_GIT_DIR.search(path if path.startswith("/") else cwd + path):
             return ".git/hooks"
     for path in written:
         m = _HOOK_FILE.search(path if path.startswith("/") else cwd + path)

@@ -293,7 +293,7 @@ def test_a_program_outside_the_table_has_no_copy_writes() -> None:
     [
         ("split", ["-a1", "-l1", "x", "~/.zshr"], ["~/.zshr"]),
         ("split", ["-l100", "x"], ["x"]),
-        ("gsplit", ["-n1", "--filter=cat > y", "x"], []),  # the filter is a command of its own
+        ("gsplit", ["-n1", "--filter=cat > y", "x"], ["x"]),  # the filter is a command of its own; $FILE is x…
         ("csplit", ["-f", "p", "x", "2"], ["p"]),
         ("csplit", ["x", "2"], ["xx"]),
     ],
@@ -463,3 +463,109 @@ def test_an_ordinary_split_passes(vault: Path, scratch: Path, form: str) -> None
 def test_help_or_version_is_no_way_round(vault: Path, home: Path, form: str) -> None:
     """F3: bsdcpio copies whatever --help says, so a copy program's call is judged with it too."""
     _denied(_bash(vault, form.format(home=home)))
+
+
+# ----- review of #842, round 2 -----------------------------------------------------------------------------
+
+
+@pytest.fixture
+def code(tmp_path: Path) -> Path:
+    """A folder of checkouts outside the vault and the worktrees: ``code/repo`` is a repository, ``code/link`` a
+    symlink to it."""
+    root = tmp_path / "code"
+    (root / "repo" / ".git" / "hooks").mkdir(parents=True)
+    (root / "repo" / ".git" / "config").write_text("[core]\n")
+    (root / "link").symlink_to(root / "repo")
+    return root.resolve()
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "tar -xf /tmp/a.tar --dir={W}/repo/.git/hooks",  # --dir is --directory (B1)
+        "cd {S} && tar -xf /tmp/a.tar --dir={home}",
+        "tar -xf /tmp/a.tar --dir {W}/repo",
+        "tar --ext --fi=/tmp/a.tar --direc={home}",
+        "gsplit -l1 --filt='cat > {home}/.zshrc' /tmp/x",  # --filt is --filter
+        "gsplit -l1 --f='cat > {home}/.zshrc' /tmp/x",
+        "gcsplit --pre={home}/.zsh --suffix-format='rc%.0d' /tmp/x 2",  # --pre is --prefix
+        "gcsplit --p={home}/.zsh --suf='rc%.0d' /tmp/x 2",
+        "cpio -i --dir={home} < /tmp/a.cpio",
+        "echo .zshrc | cpio --pass {home}",
+        "tar -x --fil=/tmp/a.tar -C {S}",  # --file or --files-from: ambiguous, the gate fails closed
+        "gcsplit -f {home}/.claude --suffix-format=/settings.json%.0d /tmp/x 2",  # a suffix with a /
+    ],
+)
+def test_an_abbreviated_long_option_is_the_option_it_stands_for(
+    vault: Path, home: Path, clones: Path, scratch: Path, form: str
+) -> None:
+    _denied(_bash(vault, form.format(W=clones, home=home, S=scratch)))
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "tar -xf /tmp/a.tar --dir={S}",
+        "tar --extract --file=/tmp/a.tar --directory={S}",
+        "cpio -i --dir={S} < /tmp/a.cpio",
+        "gsplit -l1 --filt='wc -c' /tmp/x",
+        "cd {S} && gsplit -n2 --filter='gzip > $FILE.gz' /tmp/x",  # split sets $FILE: the chunk's name
+        "gcsplit --pre={S}/p /tmp/x 2",
+    ],
+)
+def test_an_abbreviated_long_option_into_a_scratch_folder_passes(vault: Path, scratch: Path, form: str) -> None:
+    command = form.format(S=scratch)
+    assert _bash(vault, command) is None, command
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "split -a1 -l1 /tmp/x {C}/repo/.git/hooks/pre-commi",  # its 20th chunk is pre-commit (B2)
+        "split -a1 -l1 /tmp/x {C}/repo/.git/confi",
+        "csplit -f {C}/repo/.git/hooks/pre-commi /tmp/x 2",
+        "cd {C}/repo/.git/hooks && split -l1 /tmp/x",
+        "split -a1 -l1 /tmp/x {C}/link/.git/hooks/pre-commi",  # through a symlink
+        "split -a1 -l1 /tmp/x {C}/repo/.GIT/hooks/pre-commi",
+        "split -a1 -l1 /tmp/x {C}/new/.gi",  # .gi and a t make a .git file: a pointer to another git dir
+        "cd {home} && gsplit -a1 -l1 --filter='cat > $FILE' /tmp/x .zshr",
+        "cp /tmp/x {C}/repo/.GIT/hooks/pre-commit",  # the .git spelling, in any case
+    ],
+)
+def test_a_split_into_another_repositorys_git_dir_is_denied(vault: Path, home: Path, code: Path, form: str) -> None:
+    _denied(_bash(vault, form.format(C=code, home=home)))
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "mkdir {C}/repo/n && tar -xf /tmp/a.tar -C {C}/repo/n/..",  # B3: n/.. is the repository
+        "mkdir {C}/repo/n && unzip /tmp/a.zip -d {C}/repo/n/..",
+        "mkdir {C}/repo/n && 7z x /tmp/a.7z -o{C}/repo/n/..",
+        "mkdir -p {C}/repo/n && cd {C}/repo/n/.. && tar -xf /tmp/a.tar",
+        "mkdir {C}/n && tar -xf /tmp/a.tar -C {C}/n/..",  # n/.. holds the repository
+    ],
+)
+def test_a_folder_named_through_dot_dot_is_judged_where_it_lands(vault: Path, code: Path, form: str) -> None:
+    assert ".git" in _denied(_bash(vault, form.format(C=code)))
+
+
+def test_split_names_in_a_git_folder_are_named_without_a_gate() -> None:
+    from scout.kb.live_run import run_escape
+
+    assert run_escape("split -a1 -l1 /tmp/x r/.GIT/hooks/pre-commi") == ".git/hooks"
+    assert run_escape("cp /tmp/x r/.GIT/hooks/pre-commit") == ".git/hooks"
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        (["--dir=d"], [("--directory", "d")]),
+        (["--dir", "d"], [("--directory", "d")]),
+        (["--fil=a"], [(other_reads.AMBIGUOUS, "a")]),
+        (["--exclude-vcs"], [("--exclude-vcs", None)]),  # an option the table leaves out is read as written
+        (["--directory=d"], [("--directory", "d")]),
+    ],
+)
+def test_long_options_are_read_as_getopt_long_reads_them(args: list[str], expected: list[tuple[str, str]]) -> None:
+    assert other_reads._events(args, other_reads._TAR_VALUES, other_reads._LONGS["tar"]) == expected
