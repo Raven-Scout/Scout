@@ -18,16 +18,19 @@ on:
     types: [completed]
 
 permissions:
-  actions: write  # gh run rerun
-  checks: read    # the job's annotations: GitHub's "not acquired by Runner" note is only there
+  contents: read
 
 jobs:
   rerun:
     if: github.event.workflow_run.conclusion != 'success'
     runs-on: ubuntu-latest
+    permissions:
+      actions: write  # gh run rerun
+      checks: read    # the job's annotations: GitHub's "not acquired by Runner" note is only there
+      contents: read  # checkout of main's .github/scripts
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           sparse-checkout: .github/scripts
           persist-credentials: false
