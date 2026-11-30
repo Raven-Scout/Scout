@@ -105,7 +105,7 @@ def record(
     written either."""
     from scout.lab.ops import refuse_in_a_run
 
-    refuse_in_a_run(f"vouching for a comment by {author!r}", env)
+    refuse_in_a_run(f"vouching for a comment by {author!r}", env, vault)
     row = {
         "at": datetime.now(UTC).isoformat(),
         "slug": slug,

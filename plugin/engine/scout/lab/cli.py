@@ -64,7 +64,8 @@ def _handle(author: str, *, allow_scout: bool = False) -> str:
 
 
 def _refuse_in_a_run(what: str) -> None:
-    """:func:`scout.lab.ops.refuse_in_a_run` (the docstring there says what it can and can't stop)."""
+    """:func:`scout.lab.ops.refuse_in_a_run` for the configured vault (the docstring there says what it can and can't
+    stop)."""
     from scout.lab import ops
 
     ops.refuse_in_a_run(what)
