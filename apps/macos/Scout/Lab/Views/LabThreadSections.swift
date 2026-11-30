@@ -63,6 +63,10 @@ struct LabVerbButton: View {
 struct LabQuestionRow: View {
     let question: LabQuestion
     let experimentIDs: [String]
+    /// The thread's status, for the comments' waiting line.
+    let threadStatus: String
+    /// A write is in flight: the composer's Send waits.
+    var writing: Bool = false
     /// Writes a comment on this question; nil shows no composer.
     var onComment: ((String) async -> Bool)? = nil
 
@@ -94,9 +98,9 @@ struct LabQuestionRow: View {
             if question.status != "open" {
                 closedLine
             }
-            LabCommentList(comments: question.comments)
+            LabCommentList(comments: question.comments, status: threadStatus)
             if let onComment {
-                LabCommentComposer(target: .question(question.qid), onSubmit: onComment)
+                LabCommentComposer(target: .question(question.qid), writing: writing, onSubmit: onComment)
             }
         }
     }
@@ -116,6 +120,10 @@ struct LabExperimentRow: View {
     let line: String
     let actions: [LabVerb]
     let onAction: ((LabVerb) -> Void)?
+    /// The thread's status, for the comments' waiting line.
+    let threadStatus: String
+    /// A write is in flight: the composer's Send waits.
+    var writing: Bool = false
     /// Writes a comment on this experiment. When set, its composer takes the place of
     /// the Comment button.
     var onComment: ((String) async -> Bool)? = nil
@@ -147,9 +155,9 @@ struct LabExperimentRow: View {
                         action: onAction.map { act in { act(verb) } })
                 }
             }
-            LabCommentList(comments: experiment.comments)
+            LabCommentList(comments: experiment.comments, status: threadStatus)
             if let onComment, actions.contains(.comment) {
-                LabCommentComposer(target: .experiment(experiment.eid), onSubmit: onComment)
+                LabCommentComposer(target: .experiment(experiment.eid), writing: writing, onSubmit: onComment)
             }
         }
     }

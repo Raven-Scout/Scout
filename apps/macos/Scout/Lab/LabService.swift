@@ -58,8 +58,11 @@ final class LabService: ObservableObject {
         self.scoutctl = scoutctl
         self.argumentsPrefix = argumentsPrefix
         self.runner = runner
-        self.watchedDirectory = vault.appendingPathComponent("knowledge-base")
-        self.labDirectory = vault.appendingPathComponent("knowledge-base/lab")
+        // FSEvents reports real paths, so a vault reached through a symlink is resolved once
+        // here, or no event would ever fall under the lab (as `KnowledgeBaseService`).
+        let resolved = vault.resolvingSymlinksInPath()
+        self.watchedDirectory = resolved.appendingPathComponent("knowledge-base")
+        self.labDirectory = resolved.appendingPathComponent("knowledge-base/lab")
         self.fileEvents = fileEvents
     }
 
@@ -188,8 +191,7 @@ final class LabService: ObservableObject {
             var debounce: Task<Void, Never>?
             for await event in stream {
                 guard self != nil else { return }
-                let path = event.url.standardizedFileURL.path
-                guard path == lab || path.hasPrefix(lab + "/") else { continue }
+                guard Self.changesList(event.url, lab: lab) else { continue }
                 debounce?.cancel()
                 debounce = Task { [weak self] in
                     try? await Task.sleep(nanoseconds: 250_000_000)
@@ -198,5 +200,23 @@ final class LabService: ObservableObject {
                 }
             }
         }
+    }
+
+    /// Whether a change at `url` can change the list: anything under `lab` (the resolved
+    /// `knowledge-base/lab` path), except what an experiment writes into its own folder
+    /// (`<slug>/experiments/<name>/…`: checkpoints, logs, outputs). The `experiments/*.md`
+    /// notes, front pages, timelines and `lab.md` still count.
+    ///
+    /// `url` is resolved like the vault. A file that no longer exists can't be resolved, so
+    /// its `/private/var/…` form is also read against the `/var/…` form the vault resolves to.
+    nonisolated static func changesList(_ url: URL, lab: String) -> Bool {
+        let path = url.resolvingSymlinksInPath().standardizedFileURL.path
+        let unprivate = path.hasPrefix("/private/") ? String(path.dropFirst("/private".count)) : path
+        guard let inLab = [path, unprivate].first(where: { $0 == lab || $0.hasPrefix(lab + "/") }) else {
+            return false
+        }
+        let parts = inLab.dropFirst(lab.count).split(separator: "/")
+        let insideAnExperimentFolder = parts.count >= 4 && parts[1] == "experiments"
+        return !insideAnExperimentFolder
     }
 }

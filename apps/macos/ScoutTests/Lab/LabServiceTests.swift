@@ -201,6 +201,69 @@ struct LabServiceTests {
         #expect(service.list?.threads.count == 1)
     }
 
+    /// FSEvents reports real paths: a vault reached through a symlink still refreshes.
+    @Test func aSymlinkedVaultRefreshesOnRealPathEvents() async throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("lab-symlink-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: base) }
+        let real = base.appendingPathComponent("real-vault", isDirectory: true)
+        let lab = real.appendingPathComponent("knowledge-base/lab/summary-drift", isDirectory: true)
+        try fm.createDirectory(at: lab, withIntermediateDirectories: true)
+        let front = lab.appendingPathComponent("summary-drift.md")
+        try Data("# t\n".utf8).write(to: front)
+        let link = base.appendingPathComponent("linked-vault")
+        try fm.createSymbolicLink(at: link, withDestinationURL: real)
+
+        let runner = StubLabRunner([ok(emptyList), ok(try fixture("lab-list"))])
+        let events = PushedEvents()
+        let service = LabService(scoutctl: { URL(fileURLWithPath: "/usr/bin/scoutctl") }, argumentsPrefix: prefix,
+                                 runner: runner, vault: link, fileEvents: events)
+        service.start()
+        #expect(await waitUntil { await runner.recorded().count == 1 })
+
+        // The event names the real file, as FSEvents does (with the `/private` form macOS
+        // reports for a temp folder), never the symlink.
+        events.emit(URL(fileURLWithPath: "/private" + front.resolvingSymlinksInPath().path))
+        #expect(await waitUntil { await runner.recorded().count == 2 })
+        #expect(service.list?.threads.count == 1)
+    }
+
+    /// An experiment's own folder (checkpoints, logs, outputs) doesn't change the list;
+    /// its note, the front page, the timeline and `lab.md` do.
+    @Test func experimentOutputDoesNotRereadTheList() {
+        let lab = "/v/knowledge-base/lab"
+        func changes(_ rel: String) -> Bool {
+            LabService.changesList(URL(fileURLWithPath: "/v/knowledge-base/" + rel), lab: lab)
+        }
+        #expect(changes("lab"))
+        #expect(changes("lab/lab.md"))
+        #expect(changes("lab/summary-drift"))
+        #expect(changes("lab/summary-drift/summary-drift.md"))
+        #expect(changes("lab/summary-drift/timeline/2026-11.md"))
+        #expect(changes("lab/summary-drift/experiments"))
+        #expect(changes("lab/summary-drift/experiments/summary-drift-E2-section-hash.md"))
+        #expect(!changes("lab/summary-drift/experiments/summary-drift-E2-section-hash/run.log"))
+        #expect(!changes("lab/summary-drift/experiments/summary-drift-E2-section-hash/checkpoints/step-100.pt"))
+        #expect(!changes("people/alex.md"))
+        #expect(!changes("lab-notes.md"))
+        // A deleted file can't be resolved, so its `/private` form is read like the vault's.
+        #expect(LabService.changesList(URL(fileURLWithPath: "/private/var/v/knowledge-base/lab/lab.md"),
+                                       lab: "/var/v/knowledge-base/lab"))
+    }
+
+    @Test func experimentOutputEventsDoNotRefresh() async throws {
+        let runner = StubLabRunner([ok(emptyList)])
+        let events = PushedEvents()
+        let service = makeService(runner: runner, events: events)
+        service.start()
+        #expect(await waitUntil { await runner.recorded().count == 1 })
+        events.emit(vault.appendingPathComponent("knowledge-base/lab/t/experiments/t-E1-x/checkpoints/a.pt"))
+        try await Task.sleep(nanoseconds: 600_000_000)
+        #expect(await runner.recorded().count == 1)
+        events.emit(vault.appendingPathComponent("knowledge-base/lab/t/experiments/t-E1-x.md"))
+        #expect(await waitUntil { await runner.recorded().count == 2 })
+    }
+
     @Test func showMapsAMissingThread() async {
         let service = makeService(runner: StubLabRunner([failed(1, "Error: no lab thread 'gone'")]))
         await #expect(throws: LabServiceError.noSuchThread("gone")) { try await service.thread("gone") }

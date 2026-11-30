@@ -133,6 +133,27 @@ struct LabContractTests {
         #expect(list.threads.first?.slug == "summary-drift")
     }
 
+    /// A hand-edited experiment note with a wrongly typed field loses that field, not the
+    /// whole `lab show` (spec §9: the app's parser is tolerant).
+    @Test func aWronglyTypedFrontmatterFieldIsDropped() throws {
+        var thread = try #require(JSONSerialization.jsonObject(with: Self.fixture("lab-thread")) as? [String: Any])
+        var experiments = try #require(thread["experiments"] as? [[String: Any]])
+        let index = try #require(experiments.firstIndex { $0["eid"] as? String == "E2" })
+        var frontmatter = try #require(experiments[index]["frontmatter"] as? [String: Any])
+        frontmatter["cost_cap_usd"] = "1"
+        frontmatter["questions"] = "Q3"
+        experiments[index]["frontmatter"] = frontmatter
+        thread["experiments"] = experiments
+        let data = try JSONSerialization.data(withJSONObject: thread)
+
+        let doc = try LabDecode.thread(data)
+        let e2 = try #require(doc.experiments.first { $0.eid == "E2" })
+        #expect(e2.frontmatter?.costCapUsd == nil)
+        #expect(e2.frontmatter?.questions == nil)
+        // The fields that were fine still read.
+        #expect(e2.frontmatter?.notBefore == "2026-11-21T13:00")
+    }
+
     @Test func aRowWithAnErrorAndNoLastRunDecodes() throws {
         let data = try Self.editedList { doc in
             var threads = doc["threads"] as! [[String: Any]]

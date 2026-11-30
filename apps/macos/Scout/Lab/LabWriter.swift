@@ -278,7 +278,9 @@ actor LabWriter {
                 try await git?.commitPaths(paths, message: op.commitMessage)
             } catch {
                 commitFailed = error.localizedDescription
-                log.error("Commit of \(op.commitMessage, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+                // The verb is public; the slug and git's message (which can name the thread's
+                // files) stay private.
+                log.error("Commit of lab \(op.verb, privacy: .public) \(op.slug, privacy: .private) failed: \(error.localizedDescription, privacy: .private)")
             }
         }
 

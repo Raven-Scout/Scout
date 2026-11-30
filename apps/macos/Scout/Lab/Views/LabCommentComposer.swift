@@ -9,8 +9,14 @@ import SwiftUI
 /// this reuses its draft state and text field.
 struct LabCommentComposer: View {
     let target: LabCommentTarget
+    /// Another write (a verb or a comment) is in flight: Send waits, as the verb buttons do.
+    var writing: Bool = false
     /// Writes the comment; returns whether it landed. On false the editor keeps the text.
     let onSubmit: (String) async -> Bool
+
+    nonisolated static func canSend(canSubmit: Bool, writing: Bool) -> Bool {
+        canSubmit && !writing
+    }
 
     @State private var state = CommentDraftState()
     @FocusState private var editorFocused: Bool
@@ -78,14 +84,14 @@ struct LabCommentComposer: View {
                     "Send", style: .primary,
                     keyboardShortcut: editorFocused ? AppShortcut.commit : nil
                 ) { submit() }
-                    .disabled(!state.canSubmit)
+                    .disabled(!Self.canSend(canSubmit: state.canSubmit, writing: writing))
                     .accessibilityLabel("Send \(inSentence)")
             }
         }
     }
 
     private func submit() {
-        guard let text = state.beginSubmit() else { return }
+        guard !writing, let text = state.beginSubmit() else { return }
         Task { @MainActor in
             let landed = await onSubmit(text)
             state.finishSubmit(succeeded: landed)

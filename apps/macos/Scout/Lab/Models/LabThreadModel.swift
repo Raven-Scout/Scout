@@ -170,13 +170,33 @@ nonisolated enum LabThreadModel {
     // MARK: - Replies and seen
 
     /// The newest Scout reply stamp anywhere in the thread: its own comments and
-    /// every question's and experiment's, at any depth.
+    /// every question's and experiment's, at any depth. nil when Scout hasn't replied;
+    /// "" when it has but no reply carries a stamp, so opening the thread still records
+    /// those replies as seen (`LabListModel.unseen`).
     static func newestReply(_ doc: LabThreadDocument) -> String? {
         let all = doc.comments
             + doc.open.flatMap(\.comments)
             + doc.answered.flatMap(\.comments)
             + doc.experiments.flatMap(\.comments)
-        return scoutStamps(all).max()
+        let stamps = scoutStamps(all)
+        guard !stamps.isEmpty else { return nil }
+        return stamps.compactMap { $0 }.filter { !$0.isEmpty }.max() ?? ""
+    }
+
+    /// What an unanswered owner comment says in a thread in `status` (ruling R6). Research
+    /// runs answer only in active and paused threads; a rejected thread shows nothing.
+    static func waitingLine(status: String) -> String? {
+        switch status {
+        case "active", "paused": return waiting
+        case "proposed": return "Scout answers once you approve this thread"
+        case "closed": return "Scout answers if you reopen this thread"
+        default: return nil
+        }
+    }
+
+    /// The line under `c` in a thread in `status`, or nil when it shows none.
+    static func waitingNote(_ c: LabComment, status: String) -> String? {
+        isWaiting(c) ? waitingLine(status: status) : nil
     }
 
     /// An owner comment Scout hasn't replied to yet.
@@ -188,9 +208,10 @@ nonisolated enum LabThreadModel {
         comments.contains { $0.isScout || hasScoutReply($0.replies) }
     }
 
-    private static func scoutStamps(_ comments: [LabComment]) -> [String] {
-        comments.flatMap { c -> [String] in
-            let own = c.isScout ? [c.stamp].compactMap { $0 } : []
+    /// One entry per Scout comment at any depth: its stamp, or nil when it has none.
+    private static func scoutStamps(_ comments: [LabComment]) -> [String?] {
+        comments.flatMap { c -> [String?] in
+            let own: [String?] = c.isScout ? [c.stamp] : []
             return own + scoutStamps(c.replies)
         }
     }
@@ -199,6 +220,12 @@ nonisolated enum LabThreadModel {
 
     static func problemLine(_ p: LabProblem) -> String {
         "line \(p.line): \(p.message)"
+    }
+
+    /// The format banner's lines: each lint problem, then the list row's `error` when the
+    /// engine couldn't summarize the thread. Empty means the page shows no banner.
+    static func problemLines(_ doc: LabThreadDocument, summary: LabThreadSummary?) -> [String] {
+        doc.problems.map(problemLine) + [summary?.error].compactMap { $0 }
     }
 
     // MARK: - Dates

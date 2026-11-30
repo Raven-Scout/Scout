@@ -163,6 +163,61 @@ struct LabListViewTests {
         #expect(state.labBadge == 0)
     }
 
+    /// `running_detail` lives outside the vault and fires no file event, so a page that
+    /// opens re-reads the list once. Only a new page does: a reload the list's own change
+    /// caused doesn't, so the two can't drive each other.
+    @Test func openingAThreadRefreshesTheListOnce() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lab-open-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runner = RuleBasedRunner()
+        runner.on(tool: "false", prefix: ["lab", "list", "--json"],
+                  stdout: String(decoding: try labFixture("lab-list"), as: UTF8.self))
+        runner.on(tool: "false", prefix: ["lab", "show", "summary-drift", "--json"],
+                  stdout: String(decoding: try labFixture("lab-thread"), as: UTF8.self))
+        let suite = "scout.tests.lab-open.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = AppState(configuration: .testing(scoutDirectory: root, runner: runner, defaults: defaults))
+        await state.labService.refresh()
+        let listReads = { runner.calls(to: "false").filter { $0.contains("lab") && $0.contains("list") }.count }
+        let before = listReads()
+        let revision = state.labService.revision
+
+        let loaded = await LabThreadView.read("summary-drift", lab: state.labService, appState: state)
+        await LabThreadView.afterLoad(loaded, isNewPage: true, lab: state.labService)
+        #expect(listReads() == before + 1)
+        // The same list again: no new revision, so the page doesn't reload.
+        #expect(state.labService.revision == revision)
+
+        await LabThreadView.afterLoad(loaded, isNewPage: false, lab: state.labService)
+        await LabThreadView.afterLoad(.gone, isNewPage: true, lab: state.labService)
+        await LabThreadView.afterLoad(.failed("lab lock busy"), isNewPage: true, lab: state.labService)
+        #expect(listReads() == before + 1)
+
+        #expect(LabThreadView.pageKey(slug: "a", attempt: 0) == LabThreadView.pageKey(slug: "a", attempt: 0))
+        #expect(LabThreadView.pageKey(slug: "a", attempt: 0) != LabThreadView.pageKey(slug: "a", attempt: 1))
+        #expect(LabThreadView.pageKey(slug: "a", attempt: 0) != LabThreadView.pageKey(slug: "b", attempt: 0))
+    }
+
+    /// A comment's Send waits while another write is in flight, as the verb buttons do.
+    @Test func commentSendWaitsForAWriteInFlight() {
+        #expect(LabCommentComposer.canSend(canSubmit: true, writing: false))
+        #expect(!LabCommentComposer.canSend(canSubmit: true, writing: true))
+        #expect(!LabCommentComposer.canSend(canSubmit: false, writing: false))
+        for writing in [false, true] {
+            ViewHost.render(LabCommentComposer(target: .thread, writing: writing, onSubmit: { _ in true }))
+        }
+    }
+
+    /// A rejected thread's old unanswered comment renders with no waiting line.
+    @Test func rendersCommentsInEveryStatus() throws {
+        let doc = try LabDecode.thread(labFixture("lab-thread"))
+        for status in ["proposed", "active", "paused", "closed", "rejected"] {
+            ViewHost.render(LabCommentList(comments: doc.open[0].comments, status: status))
+        }
+    }
+
     @Test func closedAndRejectedStartsCollapsed() {
         for group in LabGroup.allCases {
             #expect(LabListView.startsCollapsed(group) == (group == .closedAndRejected), "\(group)")

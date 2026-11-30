@@ -37,6 +37,8 @@ struct LabThreadView: View {
     /// A stop's "the stop is pending: …" line and the list revision it arrived at. It
     /// shows until dismissed or the list next changes (the run stopped, or anything else).
     @State private var stopNote: (text: String, revision: Int)?
+    /// The `pageKey` whose load last re-read the list (`afterLoad`).
+    @State private var refreshedPage: String?
 
     /// The timeline entries shown before "older".
     static let timelineShown = 5
@@ -114,11 +116,16 @@ struct LabThreadView: View {
         LabThreadModel.canComment(status: doc.status) ? comment(on: .question(q.qid)) : nil
     }
 
-    /// The composer's send for a comment on `target`.
+    /// The composer's send for a comment on `target`. It waits for an in-flight write, as
+    /// the verb buttons do, and holds the others off while it runs. A send refused here
+    /// returns false, so the composer keeps the text.
     private func comment(on target: LabCommentTarget) -> (String) async -> Bool {
         let actions = actions
         return { [slug, undoManager] text in
-            await actions.perform(.comment(slug: slug, on: target, text: text), undoManager: undoManager)
+            guard !writing else { return false }
+            writing = true
+            defer { writing = false }
+            return await actions.perform(.comment(slug: slug, on: target, text: text), undoManager: undoManager)
         }
     }
 
@@ -146,9 +153,25 @@ struct LabThreadView: View {
     // MARK: - Loading
 
     private func load() async {
+        let key = Self.pageKey(slug: slug, attempt: attempt)
         let next = await Self.read(slug, lab: lab, appState: appState)
         guard !Task.isCancelled else { return }
         phase = next
+        let isNewPage = refreshedPage != key
+        if case .loaded = next { refreshedPage = key }
+        await Self.afterLoad(next, isNewPage: isNewPage, lab: lab)
+    }
+
+    /// The page a load is for. A reload the list's revision caused keeps the same key.
+    nonisolated static func pageKey(slug: String, attempt: Int) -> String { "\(slug)#\(attempt)" }
+
+    /// `running_detail` lives outside the vault and fires no file event, so a page that
+    /// just opened (or was retried) re-reads the list once, for a current elapsed time and
+    /// Stop. A reload the list's own change caused doesn't, so the two can't drive each
+    /// other; `refresh` coalesces with a read already running.
+    static func afterLoad(_ phase: LabThreadPhase, isNewPage: Bool, lab: LabService) async {
+        guard isNewPage, case .loaded = phase else { return }
+        await lab.refresh()
     }
 
     /// Reads `slug`'s page. Only a page that loaded marks its Scout replies seen:
@@ -213,8 +236,9 @@ struct LabThreadView: View {
                 DSBanner(tone: .info, title: LabActions.noteBanner(stopNote.text),
                          onDismiss: { self.stopNote = nil })
             }
-            if !doc.problems.isEmpty {
-                problems(doc)
+            let problemLines = LabThreadModel.problemLines(doc, summary: summary)
+            if !problemLines.isEmpty {
+                problems(doc, lines: problemLines)
             }
             section(LabThreadCopy.question) {
                 InlineMarkdownText(doc.question)
@@ -245,12 +269,12 @@ struct LabThreadView: View {
             // A rejected thread takes no comments until it is reopened (ruling R5).
             if LabThreadModel.canComment(status: doc.status) {
                 section(LabThreadCopy.comments) {
-                    LabCommentList(comments: doc.comments)
-                    LabCommentComposer(target: .thread, onSubmit: comment(on: .thread))
+                    LabCommentList(comments: doc.comments, status: doc.status)
+                    LabCommentComposer(target: .thread, writing: writing, onSubmit: comment(on: .thread))
                 }
             } else if !doc.comments.isEmpty {
                 section(LabThreadCopy.comments) {
-                    LabCommentList(comments: doc.comments)
+                    LabCommentList(comments: doc.comments, status: doc.status)
                 }
             }
         }
@@ -278,15 +302,16 @@ struct LabThreadView: View {
         }
     }
 
-    /// Review Focus 2: the problems show above the sections, and every verb stays.
-    private func problems(_ doc: LabThreadDocument) -> some View {
+    /// Review Focus 2: the problems (and a broken list row's error) show above the
+    /// sections, and every verb stays.
+    private func problems(_ doc: LabThreadDocument, lines: [String]) -> some View {
         DSBanner(tone: .warning, accessibilityTitle: LabThreadModel.formatProblem) {
             Text(LabThreadModel.formatProblem)
                 .font(DS.font(.label, weight: .semibold))
                 .foregroundStyle(DS.Ink.p1)
                 .fixedSize(horizontal: false, vertical: true)
-            ForEach(Array(doc.problems.enumerated()), id: \.offset) { _, p in
-                Text(LabThreadModel.problemLine(p))
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                Text(line)
                     .font(DS.font(.label, .mono))
                     .foregroundStyle(DS.Ink.p2)
                     .fixedSize(horizontal: false, vertical: true)
@@ -307,14 +332,14 @@ struct LabThreadView: View {
         section(title) {
             ForEach(Array(doc.open.enumerated()), id: \.offset) { _, q in
                 LabQuestionRow(question: q, experimentIDs: LabThreadModel.experimentIDs(targeting: q.qid, in: doc),
-                               onComment: questionComment(q, in: doc))
+                               threadStatus: doc.status, writing: writing, onComment: questionComment(q, in: doc))
             }
             if !doc.answered.isEmpty {
                 LabDisclosure(title: LabThreadModel.answeredTitle(doc), isOpen: $showsClosedQuestions)
                 if showsClosedQuestions {
                     ForEach(Array(doc.answered.enumerated()), id: \.offset) { _, q in
                         LabQuestionRow(question: q, experimentIDs: LabThreadModel.experimentIDs(targeting: q.qid, in: doc),
-                                       onComment: questionComment(q, in: doc))
+                                       threadStatus: doc.status, writing: writing, onComment: questionComment(q, in: doc))
                     }
                 }
             }
@@ -332,6 +357,8 @@ struct LabThreadView: View {
                         line: LabThreadModel.experimentLine(e, detail: detail),
                         actions: LabThreadModel.experimentActions(e, threadStatus: doc.status, detail: detail),
                         onAction: verbHandler.map { run in { verb in run(verb, e.eid) } },
+                        threadStatus: doc.status,
+                        writing: writing,
                         onComment: LabThreadModel.canComment(status: doc.status) ? comment(on: .experiment(e.eid)) : nil)
                 }
                 if doc.privateExperiments > 0 {

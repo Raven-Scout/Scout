@@ -217,6 +217,22 @@ struct LabThreadModelTests {
         #expect(LabThreadModel.newestReply(doc) == nil)
     }
 
+    /// Scout replies with no stamp still count as replies: the page records "" as seen,
+    /// so they clear. A stamped reply anywhere wins over them.
+    @Test func unstampedRepliesHaveAnEmptyNewest() throws {
+        var doc = try Self.thread()
+        doc.open = []
+        doc.answered = []
+        doc.experiments = []
+        let unstamped = LabComment(author: "scout", text: "Noted.", stamp: nil, line: 3, replies: [])
+        doc.comments = [LabComment(author: "alex", text: "and?", stamp: nil, line: 2, replies: [unstamped])]
+        #expect(LabThreadModel.newestReply(doc) == "")
+
+        let stamped = LabComment(author: "scout", text: "Ran it.", stamp: "2026-11-22 09:30", line: 5, replies: [])
+        doc.comments.append(LabComment(author: "alex", text: "now?", stamp: nil, line: 4, replies: [stamped]))
+        #expect(LabThreadModel.newestReply(doc) == "2026-11-22 09:30")
+    }
+
     @Test func unansweredCommentIsWaiting() throws {
         let doc = try Self.thread()
         // The thread-level `alex` comment has Scout's reply.
@@ -230,6 +246,27 @@ struct LabThreadModelTests {
         #expect(LabThreadModel.isWaiting(lone) == true)
     }
 
+    /// Research runs answer comments only in active and paused threads (ruling R6).
+    @Test func waitingLineFollowsTheThreadStatus() {
+        #expect(LabThreadModel.waitingLine(status: "active") == "Waiting for the next research run")
+        #expect(LabThreadModel.waitingLine(status: "paused") == "Waiting for the next research run")
+        #expect(LabThreadModel.waitingLine(status: "proposed") == "Scout answers once you approve this thread")
+        #expect(LabThreadModel.waitingLine(status: "closed") == "Scout answers if you reopen this thread")
+        #expect(LabThreadModel.waitingLine(status: "rejected") == nil)
+    }
+
+    /// What a comment row shows under a comment: a rejected thread's old unanswered
+    /// comment shows no waiting line, and an answered one never does.
+    @Test func waitingNoteUnderAComment() throws {
+        let doc = try Self.thread()
+        let unanswered = doc.open[0].comments[1]
+        let answered = doc.comments[0]
+        #expect(LabThreadModel.waitingNote(unanswered, status: "active") == LabThreadModel.waiting)
+        #expect(LabThreadModel.waitingNote(unanswered, status: "closed") == "Scout answers if you reopen this thread")
+        #expect(LabThreadModel.waitingNote(unanswered, status: "rejected") == nil)
+        #expect(LabThreadModel.waitingNote(answered, status: "active") == nil)
+    }
+
     // MARK: - Copy and problems
 
     @Test func goneAndProblemCopy() {
@@ -238,6 +275,24 @@ struct LabThreadModelTests {
                 == "This thread doesn't match the lab format. Scout's lint names each line below.")
         #expect(LabThreadModel.waiting == "Waiting for the next research run")
         #expect(LabThreadModel.problemLine(LabProblem(line: 12, message: "missing status")) == "line 12: missing status")
+    }
+
+    /// The banner's lines: each lint problem, then the list row's `error` for a thread the
+    /// engine couldn't summarize. No lines means no banner.
+    @Test func problemLinesIncludeTheRowError() throws {
+        var doc = try Self.thread()
+        var summary = try Self.summary()
+        #expect(LabThreadModel.problemLines(doc, summary: summary).isEmpty)
+        #expect(LabThreadModel.problemLines(doc, summary: nil).isEmpty)
+
+        summary.error = "cannot summarize this thread: ValueError: bad date"
+        #expect(LabThreadModel.problemLines(doc, summary: summary) == ["cannot summarize this thread: ValueError: bad date"])
+
+        doc.problems = [LabProblem(line: 12, message: "missing status")]
+        #expect(LabThreadModel.problemLines(doc, summary: summary)
+                == ["line 12: missing status", "cannot summarize this thread: ValueError: bad date"])
+        summary.error = nil
+        #expect(LabThreadModel.problemLines(doc, summary: summary) == ["line 12: missing status"])
     }
 
     @Test func aProblemThreadKeepsItsVerbs() throws {

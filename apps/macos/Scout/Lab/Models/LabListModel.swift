@@ -70,10 +70,11 @@ nonisolated enum LabListModel {
     }
 
     /// Scout replies stamped after the newest one the owner has seen, or all of them when
-    /// nothing is stored.
+    /// nothing is stored. An unstamped reply (stamp "") is seen once anything is stored for
+    /// the thread: opening a thread whose replies are all unstamped stores "".
     static func unseen(_ row: LabThreadSummary, seen: LabSeenStore) -> Int {
         guard let newest = seen.newestSeen(row.slug) else { return row.scoutReplies.count }
-        return row.scoutReplies.filter { $0.stamp > newest }.count
+        return row.scoutReplies.filter { !$0.stamp.isEmpty && $0.stamp > newest }.count
     }
 
     // MARK: - Private

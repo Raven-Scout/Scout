@@ -16,7 +16,8 @@ nonisolated struct LabSeenStore {
         stored[slug]
     }
 
-    /// Records `newest` as seen for `slug`. A nil stamp (a thread with no Scout replies) does nothing.
+    /// Records `newest` as seen for `slug`. A nil stamp (a thread with no Scout replies) does nothing;
+    /// "" (replies, none stamped) records those unstamped replies as seen.
     func markSeen(_ slug: String, newest: String?) {
         guard let newest else { return }
         var all = stored

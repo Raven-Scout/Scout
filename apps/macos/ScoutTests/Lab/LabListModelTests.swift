@@ -126,6 +126,29 @@ struct LabListModelTests {
         #expect(LabListModel.unseen(row, seen: seen) == 0)
     }
 
+    /// An unstamped Scout reply is seen once any value is stored for the thread (opening a
+    /// thread whose replies are all unstamped stores ""); stamped replies still compare by stamp.
+    @Test func unstampedRepliesClearOnceAnythingIsStored() throws {
+        let (seen, cleanup) = Self.freshStore(); defer { cleanup() }
+        let doc = try Self.list {
+            $0.scoutReplies = [LabReplyRef(target: "thread", stamp: "")]
+        }
+        let row = doc.threads[0]
+        #expect(LabListModel.unseen(row, seen: seen) == 1)
+        seen.markSeen(row.slug, newest: "")
+        #expect(seen.newestSeen(row.slug) == "")
+        #expect(LabListModel.unseen(row, seen: seen) == 0)
+
+        // A stamped reply arriving later is new against "".
+        let later = try Self.list {
+            $0.scoutReplies = [LabReplyRef(target: "Q3", stamp: "2026-11-22 09:30"),
+                               LabReplyRef(target: "thread", stamp: "")]
+        }.threads[0]
+        #expect(LabListModel.unseen(later, seen: seen) == 1)
+        seen.markSeen(row.slug, newest: "2026-11-22 09:30")
+        #expect(LabListModel.unseen(later, seen: seen) == 0)
+    }
+
     @Test func markSeenWithNilIsANoOp() {
         let (seen, cleanup) = Self.freshStore(); defer { cleanup() }
         seen.markSeen("a", newest: nil)

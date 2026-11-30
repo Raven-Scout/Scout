@@ -4,11 +4,14 @@ import SwiftUI
 /// replies indented under the comment they answer. The byline matches Action
 /// Items' `CommentListView`: `>` for Scout, `//` for the owner, `·` for anyone
 /// else, then the author and the stamp in mono. An owner comment Scout hasn't
-/// answered says it is waiting, so a steer never seems to vanish.
+/// answered says when Scout will answer it, for the thread's status (ruling R6), so a
+/// steer never seems to vanish.
 ///
 /// `CommentListView` is typed to `TaskComment` and stays untouched (ruling P3-f).
 struct LabCommentList: View {
     let comments: [LabComment]
+    /// The thread's status, which decides the waiting line (`LabThreadModel.waitingLine`).
+    let status: String
 
     var body: some View {
         if comments.isEmpty {
@@ -16,7 +19,7 @@ struct LabCommentList: View {
         } else {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(comments.enumerated()), id: \.offset) { _, c in
-                    LabCommentRow(comment: c)
+                    LabCommentRow(comment: c, status: status)
                 }
             }
             .padding(10)
@@ -33,6 +36,7 @@ struct LabCommentList: View {
 /// One comment, its waiting note, and its replies below it, indented.
 private struct LabCommentRow: View {
     let comment: LabComment
+    let status: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -60,8 +64,8 @@ private struct LabCommentRow: View {
                         .lineSpacing(2)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
-                    if LabThreadModel.isWaiting(comment) {
-                        Text(LabThreadModel.waiting)
+                    if let waiting = LabThreadModel.waitingNote(comment, status: status) {
+                        Text(waiting)
                             .font(DS.font(.caption))
                             .italic()
                             .foregroundStyle(DS.Ink.p4)
@@ -71,7 +75,7 @@ private struct LabCommentRow: View {
             if !comment.replies.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(Array(comment.replies.enumerated()), id: \.offset) { _, reply in
-                        LabCommentRow(comment: reply)
+                        LabCommentRow(comment: reply, status: status)
                     }
                 }
                 .padding(.leading, 22)

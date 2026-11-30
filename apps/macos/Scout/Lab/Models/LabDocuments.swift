@@ -175,6 +175,17 @@ nonisolated struct LabExperimentFrontmatter: Decodable, Equatable, Sendable {
         case costCapUsd = "cost_cap_usd"
         case timeoutHours = "timeout_hours"
     }
+
+    /// A note is hand-edited, so a field of the wrong type reads as nil rather than failing
+    /// the whole `lab show` (spec §9: the app's parser is tolerant).
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        notBefore = (try? c.decodeIfPresent(String.self, forKey: .notBefore)) ?? nil
+        costCapUsd = (try? c.decodeIfPresent(Double.self, forKey: .costCapUsd)) ?? nil
+        questions = (try? c.decodeIfPresent([String].self, forKey: .questions)) ?? nil
+        timeoutHours = (try? c.decodeIfPresent(Double.self, forKey: .timeoutHours)) ?? nil
+        models = (try? c.decodeIfPresent([LabModelRef].self, forKey: .models)) ?? nil
+    }
 }
 
 nonisolated struct LabModelRef: Decodable, Equatable, Sendable {
