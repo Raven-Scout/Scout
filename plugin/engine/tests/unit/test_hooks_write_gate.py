@@ -1318,6 +1318,56 @@ def test_a_runs_own_lab_writes_pass(vault: Path, command: str) -> None:
     assert _bash(vault, command) is None, command
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Round 3: the hook read the last --author while Typer took the first one: `--text` took `--author=scout`
+        # as its value. Any author token that isn't exactly scout denies, in both spellings and any order.
+        "scripts/scoutctl lab comment t1 --author alex --text --author=scout",
+        "scripts/scoutctl lab comment t1 --author=alex --text --author=scout",
+        "scripts/scoutctl lab comment t1 --author alex --text x --author scout",
+        "scripts/scoutctl lab comment t1 --author scout --text x --author alex",
+        "scripts/scoutctl lab comment t1 --author=scout --author=alex --text x",
+        "scripts/scoutctl lab comment t1 --text x --author= ",
+        "scripts/scoutctl lab comment t1 --author",
+        "python3 -m scout.cli lab comment t1 --author alex --text --author=scout",
+    ],
+)
+def test_every_author_token_must_be_scout(vault: Path, command: str) -> None:
+    assert "never acts as the owner in the Lab" in _denied(_bash(vault, command)), command
+
+
+def test_the_cli_takes_no_abbreviated_author_option() -> None:
+    """Click doesn't expand an abbreviated long option, so `--auth alex` can't set the author past the hook: it's an
+    error. (If that ever changes, the hook must match prefixes too.)"""
+    from typer.testing import CliRunner
+
+    from scout import cli
+
+    for argv in (["--auth", "alex"], ["--autho=alex"]):
+        result = CliRunner().invoke(cli.app, ["lab", "comment", "t1", *argv, "--text", "x"])
+        assert result.exit_code == 2 and "No such option" in result.output, argv
+
+
+def test_typer_takes_the_last_author_so_the_hook_must_see_every_one() -> None:
+    """What the hook guards against, pinned: Typer keeps the last value of a repeated option, and an option that
+    takes a value swallows the next token even when it looks like an option."""
+    import typer
+    from typer.testing import CliRunner
+
+    seen: dict[str, str] = {}
+    app = typer.Typer()
+
+    @app.command()
+    def cmd(author: str = typer.Option(..., "--author"), text: str = typer.Option(..., "--text")) -> None:
+        seen.update(author=author, text=text)
+
+    assert CliRunner().invoke(app, ["--author", "alex", "--text", "--author=scout"]).exit_code == 0
+    assert seen == {"author": "alex", "text": "--author=scout"}
+    assert CliRunner().invoke(app, ["--author", "scout", "--text", "x", "--author", "alex"]).exit_code == 0
+    assert seen["author"] == "alex"
+
+
 def test_the_owners_session_may_call_the_labs_owner_verbs(vault: Path) -> None:
     owner = {"SCOUT_READER": "owner"}
     assert _decision(vault, "Bash", {"command": "scripts/scoutctl lab approve t1 --author alex"}, env=owner) is None
