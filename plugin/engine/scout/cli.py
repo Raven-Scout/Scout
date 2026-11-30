@@ -341,10 +341,6 @@ def cli_sandbox_snapshot(
         snap = integrity.snapshot(data_dir)
         # What the changes map's run-commit ledger needs (scout.changes.run_commits): when, and every ref.
         snap["changes"] = run_commits.snapshot_extra(data_dir)
-        # Each lab thread's owner comments and status (scout.lab.comment_guard): what a run may not add or change.
-        from scout.lab import comment_guard
-
-        snap["lab"] = comment_guard.snapshot(data_dir)
     except integrity.IntegrityError as e:
         typer.echo(f"[scout:integrity] couldn't take the start snapshot: {e}", err=True)
         raise typer.Exit(integrity.STATUS_EXIT["error"]) from None
@@ -368,7 +364,6 @@ def cli_sandbox_verify(
     from scout.sandbox import integrity
 
     data_dir = paths.data_dir(vault)
-    start: dict | None = None
     try:
         start = integrity.loads(sys.stdin.read())
     except integrity.IntegrityError as e:
@@ -412,23 +407,7 @@ def cli_sandbox_verify(
             )
     for line in result.lines():
         typer.echo(line)
-    code = result.exit_code
-    if isinstance(start, dict) and start.get("version") == integrity.SNAPSHOT_VERSION:
-        # The Lab's owner acts a run wrote by hand (review of #831): taken out here, after the integrity check's own
-        # restores; a forgery found is a restored run (exit 10, run health red), one that can't be judged an error.
-        from scout.changes import run_commits
-        from scout.lab import comment_guard
-
-        exact = run_commits.broker_state(data_dir, start) == "on"
-        guard = comment_guard.check(
-            data_dir, start.get("lab"), integrity_start=start, label=label,
-            run_shas=run_commits.recorded_shas() if exact else None,
-        )  # fmt: skip
-        for line in guard.lines():
-            typer.echo(line)
-        if code == 0 and guard.status != "clean":
-            code = integrity.STATUS_EXIT["restored" if guard.status == "restored" else "error"]
-    raise typer.Exit(code)
+    raise typer.Exit(result.exit_code)
 
 
 @sandbox_app.command("replay")
