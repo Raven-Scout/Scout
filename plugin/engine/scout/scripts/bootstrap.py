@@ -30,6 +30,7 @@ import yaml
 from scout import config as scout_config
 from scout import custom_connectors, safe_write, yaml_blocks
 from scout.errors import ConfigError
+from scout.lab import migration as lab_migration
 from scout.lab.model import owner_handle
 from scout.plural import noun
 from scout.scripts import brain_merge, vault_drift
@@ -133,8 +134,6 @@ _CAT1_DIR_LAYOUT = (
     "knowledge-base/topics",
     "knowledge-base/sources",
     "knowledge-base/session-log",
-    # Per-file items: one research topic, or one wishlist item, per file.
-    "knowledge-base/research-queue",
     "action-items/archive",
     "action-items/meeting-prep",
     "meetings",
@@ -226,8 +225,6 @@ _INSTALL_ONLY_TEMPLATES = (
     ("knowledge-base/people.md", "templates/knowledge-base/people.md.tmpl"),
     ("knowledge-base/channels.md", "templates/knowledge-base/channels.md.tmpl"),
     ("knowledge-base/projects/projects.md", "templates/knowledge-base/projects/projects.md.tmpl"),
-    # The research run log (its items are files in knowledge-base/research-queue/).
-    ("knowledge-base/research-queue.md", "templates/knowledge-base/research-queue.md.tmpl"),
 )
 
 # Vault-owned files seeded, like the cat-2 templates above, only where the
@@ -1369,10 +1366,14 @@ def _stage_migrations(cfg: BootstrapConfig) -> None:
     """Run idempotent data-format migrations on an existing vault.
 
     Currently: convert a single-file Wishlist + research-queue into the
-    per-file format. ``migrate_perfile`` no-ops on already-migrated vaults,
-    so this is safe to run on every upgrade.
+    per-file format, then move the vault onto the Lab once (its open queue
+    items are read after ``migrate_perfile`` has split them into files).
+    ``migrate_perfile`` no-ops on already-migrated vaults and the Lab step on
+    a vault with a ``.scout-state/lab-migration.json`` marker, so this is safe
+    to run on every upgrade.
     """
     migrate_perfile(cfg.vault)
+    lab_migration.migrate(cfg.vault)
 
 
 def _stage_privacy_report(vault: Path) -> None:

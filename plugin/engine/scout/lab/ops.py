@@ -458,7 +458,8 @@ def _before_the_lab(existing: str) -> list[str]:
     return []
 
 
-def _render_index(vault: Path) -> str:
+def _render_index(vault: Path, before: list[str] | None = None) -> str:
+    """The index from the thread folders; ``before`` replaces the kept ``## Before the lab`` section when given."""
     threads = _threads(vault)
     out = ["# Lab", ""]
     hidden = sum(1 for t in threads if t.visibility == "private")
@@ -475,7 +476,7 @@ def _render_index(vault: Path) -> str:
         existing = ""
     if hidden:
         out.extend([f"_{plural.count(hidden, 'private thread')} not listed._", ""])
-    keep = _before_the_lab(existing)
+    keep = _before_the_lab(existing) if before is None else before
     if keep:
         out.extend(keep)
         out.append("")
@@ -490,3 +491,22 @@ def write_index(vault: Path) -> None:
     """Rewrite ``lab.md`` from the thread folders, keeping any ``## Before the lab`` section verbatim."""
     with lab_lock(vault):
         _write_files([(paths.index_path(vault), _index_step(vault))])
+
+
+def set_before_the_lab(vault: Path, body: str) -> None:
+    """Write or replace the ``## Before the lab`` section of ``lab.md`` with ``body``, then rebuild the index.
+
+    The only writer of that section; :func:`write_index` keeps it verbatim from then on. Creates
+    ``knowledge-base/lab/`` and ``lab.md`` when they are missing. A body holding a ``## `` heading of its own is
+    refused: the next index rebuild would cut the section there.
+    """
+    lines = split_lines(body)
+    while lines and not lines[-1].strip():  # as _before_the_lab reads it back, so a rebuild changes nothing
+        lines.pop()
+    in_fence = fenced(lines)
+    if any(not in_fence[i] and _H2.match(ln) for i, ln in enumerate(lines)):
+        raise LabError("the Before the lab text cannot hold a '## ' heading of its own")
+    section = [_BEFORE_HEADING, *lines]
+    with lab_lock(vault):
+        paths.lab_dir(vault).mkdir(parents=True, exist_ok=True)
+        _write_files([(paths.index_path(vault), lambda: _render_index(vault, before=section))])

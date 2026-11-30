@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from scout.lab import migration as lab_migration
 from scout.scripts.bootstrap import (
     _INSTALL_ONLY_TEMPLATES,
     BootstrapConfig,
@@ -360,3 +361,40 @@ def test_upgrade_migration_idempotent_second_run(tmp_path):
     upgrade(_config(vault, plugin_root=plugin))
     second = sorted((vault / "docs" / "wishlist").glob("*.md"))
     assert [p.name for p in second] == [p.name for p in first]
+
+
+def test_upgrade_runs_the_lab_migration_once(tmp_path):
+    plugin = Path(__file__).parent.parent.parent.parent
+    vault = tmp_path / "Scout"
+    install(_config(vault, plugin_root=plugin))
+    queue = vault / "knowledge-base" / "research-queue"
+    queue.mkdir(parents=True, exist_ok=True)
+    (queue / "2026-04-02-summary-drift.md").write_text(
+        '---\ntitle: "Summary drift"\nstatus: open\n---\n# Summary drift\n'
+    )
+    (queue / "2026-04-03-cache-warmup.md").write_text('---\ntitle: "Cache warmup"\nstatus: done\n---\n# Cache warmup\n')
+
+    upgrade(_config(vault, plugin_root=plugin))
+
+    state = lab_migration.read_state(vault)
+    assert state is not None and state.state == "grouping-pending"
+    assert state.queue_items == ["knowledge-base/research-queue/2026-04-02-summary-drift.md"]
+    index = vault / "knowledge-base" / "lab" / "lab.md"
+    assert "- [[2026-04-02-summary-drift]] — Summary drift" in index.read_text(encoding="utf-8")
+    before = (index.read_bytes(), (vault / lab_migration.MARKER).read_bytes())
+
+    upgrade(_config(vault, plugin_root=plugin))
+
+    assert (index.read_bytes(), (vault / lab_migration.MARKER).read_bytes()) == before
+
+
+def test_upgrade_of_a_vault_with_nothing_to_migrate_marks_it_done(tmp_path):
+    plugin = Path(__file__).parent.parent.parent.parent
+    vault = tmp_path / "Scout"
+    install(_config(vault, plugin_root=plugin))
+
+    upgrade(_config(vault, plugin_root=plugin))
+
+    state = lab_migration.read_state(vault)
+    assert state is not None and state.state == "done"
+    assert not (vault / "knowledge-base" / "lab").exists()
