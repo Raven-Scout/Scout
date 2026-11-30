@@ -205,6 +205,69 @@ def test_research_topic_notes_are_the_research_runs_own(tmp_path: Path) -> None:
     assert migration.research_topic_notes(vault) == [f"{topics}/a.md", f"{topics}/c.md", f"{topics}/e.md"]
 
 
+def test_index_pages_alone_do_not_start_the_grouping(tmp_path: Path) -> None:
+    vault = _repo(tmp_path)
+    _write(vault, "knowledge-base/topics/topics.md", "# Topics\n")
+    _write(vault, "knowledge-base/topics/ml/ml.md", "# ML\n")
+    _commit(vault, "research [01:11]: index pages only", "knowledge-base")
+
+    assert migration.research_topic_notes(vault) == []
+    assert migration.migrate(vault, now=NOW) == {"migrated": False, "state": "done"}
+    assert not paths.lab_dir(vault).exists()
+
+
+def test_an_empty_repo_with_no_commits_marks_done(tmp_path: Path) -> None:
+    vault = _repo(tmp_path)
+    assert migration.research_topic_notes(vault) == []
+    assert migration.migrate(vault, now=NOW) == {"migrated": False, "state": "done"}
+    state = migration.read_state(vault)
+    assert state is not None and state.state == "done"
+
+
+@pytest.mark.parametrize("failing", [("log",), ("log", "rev-parse")], ids=["log", "every-call"])
+def test_a_failing_git_log_raises_and_writes_no_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: tuple[str, ...]
+) -> None:
+    vault = _repo(tmp_path)
+    _write(vault, "knowledge-base/topics/ml/drift.md", "# Drift\n")
+    _commit(vault, "research [01:11]: drift notes", "knowledge-base")
+    real = migration.git_bytes
+
+    def broken(repo: Path, *args: str, check: bool = False) -> subprocess.CompletedProcess[bytes]:
+        if args[0] in failing:
+            return subprocess.CompletedProcess(["git", *args], 128, b"", b"fatal: detected dubious ownership\n")
+        return real(repo, *args, check=check)
+
+    monkeypatch.setattr(migration, "git_bytes", broken)
+    with pytest.raises(LabError, match="dubious ownership"):
+        migration.research_topic_notes(vault)
+    with pytest.raises(LabError, match="dubious ownership"):
+        migration.migrate(vault, now=NOW)
+    assert not _marker(vault).exists()
+    assert not paths.lab_dir(vault).exists()
+
+
+def test_a_path_rule_makes_a_queue_item_private(tmp_path: Path) -> None:
+    vault = _repo(tmp_path)
+    _write(
+        vault,
+        "scout-config.yaml",
+        "privacy:\n  visibility_defaults:\n    - glob: 'knowledge-base/research-queue/2026-04-05-*'\n"
+        "      visibility: private\n",
+    )
+    _queue_item(vault, "2026-04-02-summary-drift", "Summary drift", "open")
+    _queue_item(vault, "2026-04-05-ruled-private", "Ruled private", "open")
+
+    assert migration.migrate(vault, now=NOW) == {"migrated": True, "open_items": 2, "topic_notes": 0}
+
+    assert _section(vault) == (
+        f"{OPENING}\n\nOpen when the Lab started:\n- [[2026-04-02-summary-drift]] — Summary drift\n"
+        "- 1 private item, not listed.\n"
+    )
+    text = paths.index_path(vault).read_text(encoding="utf-8")
+    assert "Ruled private" not in text and "ruled-private" not in text
+
+
 def test_open_queue_items_read_status_title_and_visibility(tmp_path: Path) -> None:
     vault = tmp_path / "vault"
     _queue_item(vault, "2026-04-01-titled", "From frontmatter", "open")

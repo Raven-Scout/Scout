@@ -12,6 +12,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import re
+import subprocess
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, get_args
@@ -159,23 +160,47 @@ def open_queue_items(vault: Path) -> list[QueueItem]:
     return items
 
 
+def _is_index_page(rel: str) -> bool:
+    """A folder's main page (``topics/topics.md``, ``topics/ml/ml.md``): an index, not research."""
+    path = Path(rel)
+    return path.stem == path.parent.name
+
+
+def _git_error(proc: subprocess.CompletedProcess[bytes], what: str) -> LabError:
+    detail = proc.stderr.decode("utf-8", errors="replace").strip() or f"exit {proc.returncode}"
+    return LabError(f"cannot read the vault's git history ({what}): {detail}; the lab migration will retry next update")
+
+
 def research_topic_notes(vault: Path) -> list[str]:
     """``knowledge-base/topics/**.md`` notes still in the tree that some research run's commit touched, sorted.
 
-    Empty when the vault is not a git repository of its own or git fails.
+    Folder-index pages are left out. Empty when the vault is not a git repository of its own or has no commits
+    yet. Any other git failure raises ``LabError``: "couldn't read the history" must never pass for "no history",
+    or :func:`migrate` would mark the vault ``done`` and those notes would never be offered.
     """
     if not (vault / ".git").exists():
         return []
+    head = git_bytes(vault, "rev-parse", "--verify", "-q", "HEAD")
+    if head.returncode != 0:
+        if head.returncode == 1 and not head.stderr.strip():
+            return []  # a repository with no commits yet
+        raise _git_error(head, "git rev-parse HEAD")
     # Bytes, decoded leniently: an old commit message that isn't UTF-8 must not fail the upgrade.
     proc = git_bytes(vault, "log", "--format=%s%x00", "--name-only")
     if proc.returncode != 0:
-        return []
+        raise _git_error(proc, "git log")
     found: set[str] = set()
     in_research = False
     for line in proc.stdout.decode("utf-8", errors="replace").split("\n"):
         if "\0" in line:
             in_research = bool(RESEARCH_SUBJECT_RE.match(line.split("\0", 1)[0]))
-        elif in_research and line.startswith(TOPICS_PREFIX) and line.endswith(".md") and (vault / line).is_file():
+        elif (
+            in_research
+            and line.startswith(TOPICS_PREFIX)
+            and line.endswith(".md")
+            and not _is_index_page(line)
+            and (vault / line).is_file()
+        ):
             found.add(line)
     return sorted(found)
 
@@ -198,14 +223,15 @@ def before_the_lab_body(items: list[QueueItem]) -> str:
 def migrate(vault: Path, *, now: _dt.datetime | None = None) -> dict[str, Any]:
     """Move ``vault`` onto the Lab once; with a marker present, read and write nothing.
 
-    "Before the lab" is written before the marker, so a step cut short between the two runs again in full.
+    "Before the lab" is written before the marker, so a step cut short between the two runs again in full. A queue
+    item is counted as private, never named, when its own text or the privacy policy says so (as ``sources`` reads
+    it). A git failure raises before anything is written, so the next update retries.
     """
     state = read_state(vault)
     if state is not None:
         return {"migrated": False, "state": state.state}
     when = ops.stamp(vault, now).replace(" ", "T")
-    items = open_queue_items(vault)
-    notes = research_topic_notes(vault)
+    items, notes = _all_sources(vault)
     if not items and not notes:
         write_state(vault, MigrationState("done", when, when, [], []))
         return {"migrated": False, "state": "done"}
@@ -222,12 +248,6 @@ SOURCES_SCHEMA_VERSION = 1
 def link_stem(target: str) -> str:
     """The file stem a wikilink target names: ``ml/drift``, ``drift.md`` and ``drift#Intro`` all name ``drift``."""
     return target.split("#", 1)[0].strip().rsplit("/", 1)[-1].removesuffix(".md")
-
-
-def _is_index_page(rel: str) -> bool:
-    """A folder's main page (``topics/topics.md``, ``topics/ml/ml.md``): an index, not research."""
-    path = Path(rel)
-    return path.stem == path.parent.name
 
 
 def _classified(vault: Path, rels: list[str]) -> dict[str, str]:
