@@ -190,6 +190,14 @@ def _deny_delegate_write() -> str:
     )
 
 
+def _deny_lab_owner_verb() -> str:
+    return (
+        f"{MARK} A scheduled run never acts as the owner in the Lab: `scoutctl lab approve|reject|pause|resume|close|"
+        "reopen|veto` and `lab experiment stop` are the owner's, and a run's comments are Scout's own "
+        "(`scoutctl lab comment … --author scout`; relaying an inbox line, add `--relayed-from inbox.md`)."
+    )
+
+
 def _deny_hook_skip(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't skip or redirect git's commit hooks ({form}): their checks are what keep "
@@ -515,6 +523,7 @@ def _decide_bash(
         GIT_FORM,
         HOME_FORM,
         KB_READ,
+        LAB_OWNER_FORM,
         RESOLVED,
         UNRESOLVED_READ,
         denied_word,
@@ -686,6 +695,8 @@ def _decide_bash(
         return _deny_unresolved_read()
     if escape == DELEGATE_FORM:
         return _deny_delegate_write()
+    if escape == LAB_OWNER_FORM:
+        return _deny_lab_owner_verb()
     if escape == "detach":
         return _deny_detach()
     if escape is not None and escape.startswith(COMMAND_WORD_FORM):

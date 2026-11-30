@@ -1195,6 +1195,47 @@ def test_a_run_cant_create_or_edit_an_agents_accepted_note(vault: Path, rel: str
     assert "agents' accepted notes" in _denied(_bash(vault, f"cp /tmp/x.md {rel}"))
 
 
+# --- a run never acts as the owner in the Lab (review of #831) ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "scripts/scoutctl lab approve t1 --author alex",
+        "scripts/scoutctl lab --vault . pause t1 --author alex",
+        "scripts/scoutctl lab veto t1 E2 --author alex",
+        "scripts/scoutctl lab experiment stop t1 E2 --author alex",
+        "scripts/scoutctl lab comment t1 --text 'Q: x' --author alex",
+        "scripts/scoutctl lab comment t1 --text x --author=alex",
+        "scripts/scoutctl lab comment t1 --text x",
+        "scripts/scoutctl lab comment t1 --author Scout --text x",
+        "python3 -m scout lab reopen t1 --author alex",
+        "S=scripts/scoutctl; $S lab close t1 --author alex",
+    ],
+)
+def test_a_run_cant_call_the_labs_owner_verbs(vault: Path, command: str) -> None:
+    assert "never acts as the owner in the Lab" in _denied(_bash(vault, command)), command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "scripts/scoutctl lab comment t1 --text 'a note' --author scout",
+        "scripts/scoutctl lab comment t1 --on Q3 --author scout --relayed-from inbox.md --text 'Q: x'",
+        "scripts/scoutctl lab reply t1 --to 1 --text 'done'",
+        "scripts/scoutctl lab show t1 --json",
+        "scripts/scoutctl lab question add t1 --text 'approve?' --by scout",
+    ],
+)
+def test_a_runs_own_lab_writes_pass(vault: Path, command: str) -> None:
+    assert _bash(vault, command) is None, command
+
+
+def test_the_owners_session_may_call_the_labs_owner_verbs(vault: Path) -> None:
+    owner = {"SCOUT_READER": "owner"}
+    assert _decision(vault, "Bash", {"command": "scripts/scoutctl lab approve t1 --author alex"}, env=owner) is None
+
+
 # --- the Lab's weights cache (review of #831) -----------------------------------------------------------------
 # The supervisor fetches into it unsandboxed, as the owner, following nothing a run could plant: a run writes none of
 # it (a link planted there aimed the fetch at the owner's agent settings; an edited index.json swaps the weights).

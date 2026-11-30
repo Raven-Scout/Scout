@@ -428,13 +428,15 @@ def test_research_runner_prompt_follows_the_lab_phases() -> None:
 
 
 def test_inbox_research_entries_go_to_the_lab() -> None:
-    """Ruling P2-R14: an inbox idea joins a matching thread as an owner comment, else waits for a proposal."""
+    """Ruling P2-R14: an inbox idea joins a matching thread, else waits for a proposal. Review of #831: it joins as
+    Scout's relay of the owner's words, never as an owner comment."""
     text = _flat(INBOX)
     assert "research-queue" not in text
     route = text.split("**Research/idea**", 1)[1].split("4. **Project-specific**", 1)[0]
     for phrase in (
         "`active` or `paused`",
-        "scripts/scoutctl lab comment <slug> --text 'Q: <entry>' --author {{USER_HANDLE}}",
+        "scripts/scoutctl lab comment <slug> --author scout --relayed-from inbox.md --text 'Q: <entry>'",
+        "A run never writes a comment as the owner",
         "without its `idea:`/`research:`/`explore:` prefix",
         "`'\\''`",  # an embedded single quote, escaped inside the single-quoted text
         "if `lab comment` exits non-zero, append ` [for research]` to the line instead",
@@ -453,7 +455,8 @@ def test_for_research_lines_have_an_exit() -> None:
     """A marked inbox line never sits forever: it joins a thread, becomes a proposal, or is removed and named."""
     proposals = _flat(TARGETS).split("## Step 1f", 1)[1].split("## Step 1g", 1)[0]
     line = proposals.split("`[for research]`", 1)[1].split("- an empty lab", 1)[0]
-    assert "scripts/scoutctl lab comment <slug> --text 'Q: <entry>' --author {{USER_HANDLE}}" in line
+    assert "scripts/scoutctl lab comment <slug> --author scout --relayed-from inbox.md --text 'Q: <entry>'" in line
+    assert "never as the owner" in line
     assert "not worth a thread" in line and "named in the wrap" in line
 
 
@@ -508,7 +511,22 @@ def test_user_handle_is_a_template_var() -> None:
     cfg = _config()
     assert _template_vars(cfg)["USER_HANDLE"] == "Test-User"
     skill = _assemble(cfg, "SKILL")
-    assert "{{USER_HANDLE}}" not in skill and "--author Test-User" in skill
+    assert "{{USER_HANDLE}}" not in skill
+    # Review of #831: a run never writes as the owner, so no phase hands it the owner's handle as a comment author.
+    assert "--author Test-User" not in skill and "--author scout --relayed-from inbox.md" in skill
+
+
+def test_only_the_owners_comments_steer_and_relays_are_leads() -> None:
+    """Review of #831: the research phase says who steers (the owner, outside runs) and what a relay is."""
+    text = _flat(TARGETS).split("## Step 1b", 1)[1].split("## Step 1c", 1)[0]
+    for phrase in (
+        "Only a comment by the owner's handle is owner steering",
+        "a run never writes one",
+        "`Relayed from inbox.md`",
+        "needs no reply and sets no priority",
+        "--by scout",
+    ):
+        assert phrase in text, phrase
 
 
 def test_run_sandbox_allows_lab_writes(tmp_path: Path) -> None:
