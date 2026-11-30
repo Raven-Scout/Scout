@@ -470,3 +470,41 @@ def test_write_state_round_trips(tmp_path: Path) -> None:
     with ops.lab_lock(vault):
         migration._write_state_unlocked(vault, state)
     assert migration.read_state(vault) == state
+
+
+def _items(count: int) -> list[migration.QueueItem]:
+    return [
+        migration.QueueItem(f"{QUEUE}/2026-04-{n:03d}-item.md", f"Item {n}", "open", "normal") for n in range(count)
+    ]
+
+
+def test_before_the_lab_lists_at_most_the_cap_and_counts_the_rest() -> None:
+    cap = migration.MAX_LISTED_QUEUE_ITEMS
+    at_cap = migration.before_the_lab_body(_items(cap))
+    assert at_cap.count("\n- [[") == cap
+    assert "more open item" not in at_cap
+
+    over = migration.before_the_lab_body(_items(cap + 1))
+    assert over.count("\n- [[") == cap
+    assert "- …and 1 more open item (see `knowledge-base/research-queue/`).\n" in over
+    assert f"Item {cap - 1}\n" in over and f"Item {cap}\n" not in over
+
+    many = migration.before_the_lab_body(_items(cap + 5))
+    assert "- …and 5 more open items (see `knowledge-base/research-queue/`).\n" in many
+
+
+def test_the_private_count_line_is_unchanged_beyond_the_cap() -> None:
+    items = _items(migration.MAX_LISTED_QUEUE_ITEMS + 1)
+    items.append(migration.QueueItem(f"{QUEUE}/2026-05-hidden.md", "Hidden", "open", "private"))
+    body = migration.before_the_lab_body(items)
+    assert body.endswith(
+        "- …and 1 more open item (see `knowledge-base/research-queue/`).\n- 1 private item, not listed.\n"
+    )
+    assert "Hidden" not in body
+
+
+def test_titles_cannot_make_wikilinks() -> None:
+    item = migration.QueueItem(f"{QUEUE}/2026-04-01-x.md", "Why [[Priya]] and [a] [[b]]", "open", "normal")
+    body = migration.before_the_lab_body([item])
+    assert "- [[2026-04-01-x]] — Why \\[\\[Priya\\]\\] and \\[a\\] \\[\\[b\\]\\]\n" in body
+    assert "[[Priya]]" not in body and "[[b]]" not in body

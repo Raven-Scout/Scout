@@ -349,3 +349,16 @@ def test_a_failed_thread_write_leaves_the_marker_and_the_folder_as_they_were(
     assert (vault / migration.MARKER).read_bytes() == marker
     assert _state(vault).proposals == ["group-1"]
     assert not paths.thread_dir(vault, "group-2").exists()
+
+
+def test_finish_says_one_proposal_in_the_singular(vault: Path) -> None:
+    migration.migrate(vault, now=NOW)
+    _ok(*_propose_args("group-1", "--migration"))
+
+    assert _ok("migration", "finish") == "ok lab migration finished (1 proposal)"
+
+
+def test_finish_with_no_proposals_says_zero_proposals(vault: Path) -> None:
+    migration.migrate(vault, now=NOW)
+
+    assert _ok("migration", "finish") == "ok lab migration finished (0 proposals)"

@@ -29,6 +29,9 @@ from scout.safe_write import atomic_write_text
 
 MARKER = ".scout-state/lab-migration.json"
 MAX_MIGRATION_PROPOSALS = 8
+# The open queue items "Before the lab" names (ruling: 40 keeps lab.md to about a screen; 300 items made 8.5 KB).
+# The rest are counted in one line; the queue folder keeps them all.
+MAX_LISTED_QUEUE_ITEMS = 40
 
 QUEUE_DIR = "knowledge-base/research-queue"
 QUEUE_FILE = "knowledge-base/research-queue.md"
@@ -242,11 +245,24 @@ def _migrated_on_another_clone(vault: Path) -> bool:
     return bool(ops._before_the_lab(proc.stdout.decode("utf-8", errors="replace")))
 
 
+def _literal(title: str) -> str:
+    """``title`` with its square brackets escaped (``\\[``), so a ``[[`` in it cannot become a wikilink.
+
+    Obsidian shows a backslash-escaped bracket as the bracket; the link scanners see no ``[[`` or ``]]`` pair.
+    """
+    return title.replace("[", "\\[").replace("]", "\\]")
+
+
 def before_the_lab_body(items: list[QueueItem]) -> str:
-    """The ``## Before the lab`` text: private items are counted, never named."""
+    """The ``## Before the lab`` text: private items are counted, never named; at most ``MAX_LISTED_QUEUE_ITEMS``
+    others are listed (the first by path), the rest counted."""
     lines = [OPENING, "", "Open when the Lab started:"]
     hidden = sum(1 for item in items if item.visibility == "private")
-    lines.extend(f"- [[{Path(item.path).stem}]] — {item.title}" for item in items if item.visibility != "private")
+    visible = [item for item in items if item.visibility != "private"]
+    lines.extend(f"- [[{Path(item.path).stem}]] — {_literal(item.title)}" for item in visible[:MAX_LISTED_QUEUE_ITEMS])
+    if len(visible) > MAX_LISTED_QUEUE_ITEMS:
+        more = len(visible) - MAX_LISTED_QUEUE_ITEMS
+        lines.append(f"- …and {plural.count(more, 'more open item')} (see `{QUEUE_DIR}/`).")
     if hidden:
         lines.append(f"- {plural.count(hidden, 'private item')}, not listed.")
     if not items:

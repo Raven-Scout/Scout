@@ -15,6 +15,7 @@ from typing import Any
 
 import typer
 
+from scout import plural
 from scout.errors import LabError
 from scout.lab.model import HANDLE_RE, RESERVED_HANDLE
 
@@ -385,7 +386,7 @@ def cli_migration_finish(ctx: typer.Context) -> None:
     from scout.lab import migration
 
     state = migration.finish(_vault(ctx))
-    typer.echo(f"ok lab migration finished ({len(state.proposals)} proposals)")
+    typer.echo(f"ok lab migration finished ({plural.count(len(state.proposals), 'proposal')})")
 
 
 # --- questions, understanding, evidence, timeline --------------------------------------
