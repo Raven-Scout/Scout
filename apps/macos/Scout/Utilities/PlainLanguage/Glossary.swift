@@ -52,7 +52,7 @@ nonisolated enum GlossaryTerm: String, CaseIterable, Identifiable, Sendable {
         case .consolidation:
             return "A shorter run during the day that catches up on what changed since the last run."
         case .dreaming:
-            return "A quieter run, every evening and on weekend mornings, that tidies the knowledge base, makes the changes you approved on the Changes page, and may suggest new ones."
+            return "A quieter run, every evening and on weekend mornings, that tidies the knowledge base and improves how Scout works. Its changes show on the Changes page, where you can undo them; a change to what Scout may do on its own waits there for your OK."
         case .research:
             return "A run that looks outward, on the web and in connected tools, for news about the topics you asked Scout to follow."
         case .telegramReply:

@@ -20,6 +20,10 @@ struct ChangesView: View {
     /// The change whose detail is open.
     @State private var opened: ChangeSelection?
     @State private var shownCount = ChangesView.pageSize
+    /// The card the arrow keys are on while the list has the keyboard focus.
+    @State private var cursorID: String?
+    /// The change list's own focus: one Tab stop for every card, the arrow keys move between them.
+    @FocusState private var listFocused: Bool
     /// Opens a Knowledge Base note by vault-relative path; set by the main window.
     @Environment(\.openKBNote) private var openKBNote
 
@@ -30,6 +34,15 @@ struct ChangesView: View {
     static let calibratingBanner = "Calibrating: verdicts are shown, but nothing acts on them yet."
 
     var body: some View {
+        ScrollViewReader { proxy in
+            page
+                .onChange(of: cursorID) { _, id in
+                    if let id, listFocused { proxy.scrollTo(id) }
+                }
+        }
+    }
+
+    private var page: some View {
         ScrollView {
             // A VStack, not a LazyVStack: the same height-estimation loop as #83.
             VStack(alignment: .leading, spacing: 16) {
@@ -142,8 +155,35 @@ struct ChangesView: View {
                     .font(DS.font(.body))
                     .foregroundStyle(DS.Ink.p3)
             } else {
-                ForEach(rows.prefix(shownCount)) { row in
-                    ChangeCard(row: row, days: snapshot.engagement.days) { opened = ChangeSelection(id: row.id) }
+                let shown = Array(rows.prefix(shownCount))
+                let ringed = KeyboardListNavigation.ringed(cursorID, in: shown.map(\.id))
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(shown) { row in
+                        ChangeCard(row: row, days: snapshot.engagement.days) {
+                            cursorID = row.id
+                            // In the click's own action (see `SchedulesMasterTable.row`).
+                            listFocused = true
+                            opened = ChangeSelection(id: row.id)
+                        }
+                        .dsContainerItem()
+                        .dsCursorRing(ringed == row.id, cornerRadius: 8)
+                        .id(row.id)
+                    }
+                }
+                // ↑ ↓ Home End step through the cards; Return opens the one the ring is on.
+                .dsFocusContainer($listFocused)
+                .keyboardListNavigation(
+                    when: listFocused,
+                    ids: { shown.map(\.id) },
+                    selection: $cursorID,
+                    announce: { id in shown.first { $0.id == id }.map(ChangeCard.spokenLabel) }
+                )
+                .onKeyPress(.return) {
+                    guard listFocused, let id = KeyboardListNavigation.ringed(cursorID, in: shown.map(\.id)) else {
+                        return .ignored
+                    }
+                    opened = ChangeSelection(id: id)
+                    return .handled
                 }
                 if rows.count > shownCount {
                     Button("Show older changes") { shownCount += Self.pageSize }

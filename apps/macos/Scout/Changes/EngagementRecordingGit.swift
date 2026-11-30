@@ -1,22 +1,35 @@
 import Foundation
 
-/// Counts a successful app edit as engagement: after the wrapped git service commits, `record` runs.
+/// Counts a successful app edit as engagement: after the wrapped git service commits, `record` starts.
 ///
 /// Every app write that reaches the vault commits through a `GitServiceProtocol`, so wrapping the one the
 /// writers share counts each successful edit without touching the writers. A commit that throws records
-/// nothing, and `record` cannot fail the write: it returns nothing and runs only after the commit succeeded.
+/// nothing. `record` never holds up or fails the write: it is started after the commit succeeded and not
+/// awaited, so a slow `scoutctl` doesn't slow the save. An edit made while a run is live may go uncounted
+/// (the engine refuses an owner record it can't tell apart from the run's); the edit itself still lands.
 nonisolated final class EngagementRecordingGit: GitServiceProtocol {
+    /// Starts `record` without waiting for it. Tests pass one that keeps the task, to await it.
+    typealias Spawn = @Sendable (@escaping @Sendable () async -> Void) -> Void
+
+    static let detached: Spawn = { work in Task { await work() } }
+
     private let base: any GitServiceProtocol
     private let record: @Sendable () async -> Void
+    private let spawn: Spawn
 
-    init(base: any GitServiceProtocol, record: @escaping @Sendable () async -> Void) {
+    init(
+        base: any GitServiceProtocol,
+        record: @escaping @Sendable () async -> Void,
+        spawn: @escaping Spawn = EngagementRecordingGit.detached
+    ) {
         self.base = base
         self.record = record
+        self.spawn = spawn
     }
 
     func commitPaths(_ relPaths: [String], message: String) async throws {
         try await base.commitPaths(relPaths, message: message)
-        await record()
+        spawn(record)
     }
 }
 
