@@ -64,24 +64,10 @@ def _handle(author: str, *, allow_scout: bool = False) -> str:
 
 
 def _refuse_in_a_run(what: str) -> None:
-    """Raise :class:`LabError` when this process is a scheduled run's (review of #831): a run never acts as the owner.
+    """:func:`scout.lab.ops.refuse_in_a_run` (the docstring there says what it can and can't stop)."""
+    from scout.lab import ops
 
-    What this can and can't stop: :func:`scout.kb.reader.is_scheduled` reads this process's environment, so it
-    refuses a run that calls ``scoutctl`` with the environment its runner gave it (``SCOUT_MODE`` set, or a reader
-    other than exactly ``owner``) — every call the phase text tells a run to make. A run that unsets or blanks those
-    variables first is denied by its PreToolUse hook (kb-read-gate refuses any change to them), and the same hook's
-    Bash check denies these commands by name (:data:`scout.kb.live_run.LAB_OWNER_FORM`) whatever the environment.
-    Neither stops a run that writes a comment line into a front page with its file tools: the lab files are vault
-    notes a run edits, and kb-lint's lab-format check can't tell who wrote a line."""
-    import os
-
-    from scout.kb.reader import is_scheduled
-
-    if is_scheduled(os.environ):
-        raise LabError(
-            f"refused: {what} is the owner's; a scheduled run never acts as the owner "
-            "(a run's comments are Scout's own: `--author scout`)"
-        )
+    ops.refuse_in_a_run(what)
 
 
 def _comment_author(author: str) -> str:
