@@ -256,6 +256,15 @@ struct LabListViewTests {
         #expect(state.labSeen.newestSeen("summary-drift") == "2026-11-21 01:11")
     }
 
+    /// The page reloads on the list's change, its own folder's edit, or Try again.
+    @Test func loadKeyMovesWithEachReason() {
+        let base = LabThreadView.loadKey(slug: "a", revision: 1, threadEdit: 0, attempt: 0)
+        #expect(base != LabThreadView.loadKey(slug: "a", revision: 2, threadEdit: 0, attempt: 0))
+        #expect(base != LabThreadView.loadKey(slug: "a", revision: 1, threadEdit: 1, attempt: 0))
+        #expect(base != LabThreadView.loadKey(slug: "a", revision: 1, threadEdit: 0, attempt: 1))
+        #expect(base == LabThreadView.loadKey(slug: "a", revision: 1, threadEdit: 0, attempt: 0))
+    }
+
     private func waitUntil(_ condition: () -> Bool) async throws -> Bool {
         for _ in 0..<400 {
             if condition() { return true }

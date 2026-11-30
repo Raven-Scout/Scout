@@ -5,15 +5,16 @@ nonisolated enum LabThreadPhase: Equatable, Sendable {
     case loading
     case loaded(LabThreadDocument)
     /// `lab show` says there is no such thread (rejected and cleaned up,
-    /// renamed, or made private while the page was open).
+    /// renamed, or deleted while the page was open).
     case gone
     case failed(String)
 }
 
 /// One research thread's page, read through `scoutctl lab show` (`LabService.thread`).
-/// It reloads whenever the list changes (`LabService.revision`), so a research run's
-/// write shows up while the page is open, and a thread that disappears turns into
-/// the gone state rather than a page of stale actions.
+/// It reloads whenever the list changes (`LabService.revision`) or a file in the thread's
+/// folder does (`LabService.threadEdit`), so a research run's write shows up while the
+/// page is open, and a thread that disappears turns into the gone state rather than a
+/// page of stale actions.
 struct LabThreadView: View {
     @EnvironmentObject var lab: LabService
     @EnvironmentObject var appState: AppState
@@ -55,7 +56,8 @@ struct LabThreadView: View {
     var body: some View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .task(id: "\(slug)#\(lab.revision)#\(attempt)") { await load() }
+            .task(id: Self.loadKey(slug: slug, revision: lab.revision, threadEdit: lab.threadEdit(slug),
+                                   attempt: attempt)) { await load() }
             // The button and message come from the presented op, so the dialog keeps its
             // words while it closes after `confirming` is cleared.
             .confirmationDialog(
@@ -164,6 +166,12 @@ struct LabThreadView: View {
 
     /// The page a load is for. A reload the list's revision caused keeps the same key.
     nonisolated static func pageKey(slug: String, attempt: Int) -> String { "\(slug)#\(attempt)" }
+
+    /// What reloads the page: the list changing, a file in this thread's folder changing
+    /// (an Understanding, Evidence or comment edit the list doesn't show), or Try again.
+    nonisolated static func loadKey(slug: String, revision: Int, threadEdit: Int, attempt: Int) -> String {
+        "\(slug)#\(revision)#\(threadEdit)#\(attempt)"
+    }
 
     /// `running_detail` lives outside the vault and fires no file event, so a page that
     /// just opened (or was retried) re-reads the list once, for a current elapsed time and

@@ -32,6 +32,10 @@ final class LabService: ObservableObject {
     /// Goes up by one each time a read returns a list different from the last, so an open
     /// thread page knows to reload. Stays 0 until the first successful read.
     @Published private(set) var revision = 0
+    /// Goes up for a thread each time a file in its folder changes, once the list has been
+    /// re-read for it. An edit to the Understanding, the Evidence or a comment leaves the
+    /// list as it was, so `revision` alone would leave an open page stale.
+    @Published private(set) var threadEdits: [String: Int] = [:]
 
     static let listArguments = ["lab", "list", "--json"]
 
@@ -46,6 +50,8 @@ final class LabService: ObservableObject {
     private var watchTask: Task<Void, Never>?
     private var inFlight: Task<Void, Never>?
     private var readAgain = false
+    /// Threads whose folders changed since the last debounced re-read.
+    private var editedThreads: Set<String> = []
 
     /// - Parameter scoutctl: the engine binary, or nil while it is gated (as `RunProtectionService`).
     init(
@@ -96,6 +102,9 @@ final class LabService: ObservableObject {
         inFlight = task
         await task.value
     }
+
+    /// How many times `slug`'s folder has changed: part of an open page's reload key.
+    func threadEdit(_ slug: String) -> Int { threadEdits[slug, default: 0] }
 
     /// One thread's page, straight from the engine.
     func thread(_ slug: String) async throws -> LabThreadDocument {
@@ -190,16 +199,38 @@ final class LabService: ObservableObject {
         watchTask = Task { [weak self] in
             var debounce: Task<Void, Never>?
             for await event in stream {
-                guard self != nil else { return }
+                guard let service = self else { return }
                 guard Self.changesList(event.url, lab: lab) else { continue }
+                if let slug = Self.threadSlug(event.url, lab: lab) { service.editedThreads.insert(slug) }
                 debounce?.cancel()
                 debounce = Task { [weak self] in
                     try? await Task.sleep(nanoseconds: 250_000_000)
                     guard !Task.isCancelled else { return }
-                    await self?.refresh()
+                    await self?.refreshAfterEdits()
                 }
             }
         }
+    }
+
+    /// Re-reads the list, then tells each thread whose folder changed, so an open page
+    /// reloads on an edit the list doesn't show.
+    private func refreshAfterEdits() async {
+        let edited = editedThreads
+        editedThreads = []
+        await refresh()
+        for slug in edited { threadEdits[slug, default: 0] += 1 }
+    }
+
+    /// The thread folder a change at `url` is in (the first path part under `lab`), or nil
+    /// for the lab folder itself and the files directly in it (`lab.md`). Experiment output
+    /// is left to `changesList`.
+    nonisolated static func threadSlug(_ url: URL, lab: String) -> String? {
+        let path = url.resolvingSymlinksInPath().standardizedFileURL.path
+        let unprivate = path.hasPrefix("/private/") ? String(path.dropFirst("/private".count)) : path
+        guard let inLab = [path, unprivate].first(where: { $0.hasPrefix(lab + "/") }) else { return nil }
+        let parts = inLab.dropFirst(lab.count + 1).split(separator: "/")
+        guard parts.count >= 2 || (parts.count == 1 && !parts[0].contains(".")) else { return nil }
+        return parts.first.map(String.init)
     }
 
     /// Whether a change at `url` can change the list: anything under `lab` (the resolved
