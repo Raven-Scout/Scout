@@ -10,6 +10,31 @@ entries from PRs opened before fragments existed; prepare moves them too.
 
 ## [Unreleased]
 
+## [0.18.26] - 2026-11-30
+
+### Changed
+- **A front-page section with nothing left keeps its heading and one bullet, `- None right now.`**
+  (`templates/docs/kb-page-standard.md`, `phases/core/kb-management.md`). The standard said to write
+  "None right now." rather than drop a section, but not in what form, and the v0.18.25 KB-writing gate
+  failed a run that answered the page's last open question and wrote "None open." as a paragraph in its
+  place. The KB-writing gate's `front_page_no_narration` check (`engine/tests/eval/harness/checks/kb_writing.py`)
+  accepts that bullet for an emptied section and fails a dropped section, a bare heading or a sentence,
+  with a detail that names the expected bullet. A one-line "none" bullet in other words (`- None open.`)
+  passes with a note, since it is neither narration nor regrowth. Real narration fails as before.
+  `_None right now._` written as a line now fails too: it is a paragraph.
+- **The plugin manifest is ready for Anthropic's plugin directory** (`.claude-plugin/plugin.json`). The
+  directory builds a listing from `plugin.json`, so the manifest now states the publisher as "Raven Scout"
+  (with the org's GitHub URL), `license: MIT`, a listing icon (`.claude-plugin/icon.png`, the app's 512 px
+  icon), and a shorter description that says what Scout does and that its output stays on your machine.
+  It also lists under `network.hosts` the hosts Scout's own code reaches outside Claude and your
+  connectors: GitHub (self-update and release notes), astral.sh and PyPI (installing the engine), and the
+  optional Linear, Slack and Telegram integrations. That field is a disclosure shown on the listing; it
+  doesn't allow or block anything. Both marketplace manifests name "Raven Scout" as owner and author too.
+  - The README gains a short *What Scout runs, reads and sends* section: the launchd agents and their
+    `--permission-mode auto` sessions, where data is read from and written to, every host Scout's own
+    code contacts (the opt-in ones marked), and that nothing goes to the maintainers. The directory shows
+    the README as the listing's description and asks it to disclose exactly this.
+
 ## [0.18.25] - 2026-11-30
 
 ### Upgrade notes
