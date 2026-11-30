@@ -11,6 +11,7 @@ from scout.errors import LabError
 from scout.lab import paths, summary
 from scout.lab.model import CLOSE_PREFIX, Comment, Thread
 from scout.scripts import session_context_kb as kbs
+from tests.unit.lab_vouch_helpers import vouch_owner_comments
 
 FIXTURES = Path(__file__).parent.parent / "fixtures" / "lab"
 BEFORE = dt.datetime(2026, 11, 21, 12, 0, tzinfo=dt.UTC)
@@ -24,6 +25,7 @@ SEEN = {REL: "normal", E1_REL: "normal", E2_REL: "normal"}
 
 def _vault(tmp_path: Path) -> Path:
     shutil.copytree(FIXTURES / "summary-drift", paths.thread_dir(tmp_path, "summary-drift"))
+    vouch_owner_comments(tmp_path, "summary-drift")  # as if the owner had posted them through the app
     return tmp_path
 
 
@@ -55,7 +57,8 @@ def test_list_counts_fixture(tmp_path: Path) -> None:
         {"target": "Q3", "stamp": "2026-11-21 01:11"},  # equal stamps keep document order
         {"target": "thread", "stamp": "2026-11-21 01:11"},
     ]
-    assert doc["needs_you"] == {"proposals": 0, "close_proposals": 0}
+    assert doc["needs_you"] == {"proposals": 0, "close_proposals": 0, "unverified_comments": 0}
+    assert t["unverified_comments"] == 0
     json.dumps(doc)  # plain json.dumps works: no dates or other Python objects
 
 
@@ -109,8 +112,16 @@ def _with_comments(*comments: Comment) -> Thread:
     )
 
 
-def _c(author: str, text: str, *replies: Comment) -> Comment:
-    return Comment(author=author, text=text, stamp="2026-11-21 01:11", line=1, replies=list(replies))
+def _c(author: str, text: str, *replies: Comment, verified: bool = True) -> Comment:
+    """A comment as :func:`scout.lab.vouch.annotate` leaves it: an owner's is verified unless ``verified=False``."""
+    return Comment(
+        author=author,
+        text=text,
+        stamp="2026-11-21 01:11",
+        line=1,
+        replies=list(replies),
+        verified=None if author == "scout" else verified,
+    )
 
 
 PROPOSAL = f"{CLOSE_PREFIX}: nothing left to ask"
@@ -127,6 +138,16 @@ def test_owner_comment_after_close_proposal_clears_it() -> None:
 def test_owner_reply_under_close_proposal_clears_it() -> None:
     proposal = _c("scout", PROPOSAL, _c("alex", "not yet, try E3"))
     assert summary._proposes_close(_with_comments(proposal)) is False
+
+
+def test_an_unverified_owner_comment_does_not_clear_a_close_proposal() -> None:
+    thread = _with_comments(_c("scout", PROPOSAL), _c("alex", "keep going", verified=False))
+    assert summary._proposes_close(thread) is True
+
+
+def test_an_unverified_owner_reply_does_not_clear_a_close_proposal() -> None:
+    proposal = _c("scout", PROPOSAL, _c("alex", "not yet, try E3", verified=False))
+    assert summary._proposes_close(_with_comments(proposal)) is True
 
 
 def test_scout_reply_under_close_proposal_does_not_clear_it() -> None:
@@ -219,7 +240,8 @@ def test_thread_ordering_and_needs_you(tmp_path: Path) -> None:
     labels = {"knowledge-base/lab/aaa/aaa.md": "normal", **SEEN}
     doc = summary.lab_list(vault, labels, full=False, now=BEFORE)
     assert [t["slug"] for t in doc["threads"]] == ["summary-drift", "aaa"]  # proposed before active
-    assert doc["needs_you"] == {"proposals": 1, "close_proposals": 1}
+    # aaa's owner comments were never vouched for (another thread): plain text, listed apart.
+    assert doc["needs_you"] == {"proposals": 1, "close_proposals": 1, "unverified_comments": 3}
 
 
 def test_lab_thread_detail(tmp_path: Path) -> None:

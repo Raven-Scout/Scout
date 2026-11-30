@@ -11,7 +11,7 @@ import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 
-from scout.lab import paths, summary
+from scout.lab import parser, paths, summary
 
 NOW = datetime(2026, 11, 21, 12, 0, tzinfo=UTC)
 # Read at import: tests/conftest.py scrubs SCOUT_* from the environment before each test runs.
@@ -28,7 +28,15 @@ SEEN = (
 
 
 def _vault(root: Path) -> Path:
+    """The fixture thread, with the owner's record vouching for its two comments on Q3 (as `lab comment` would have
+    written them) and not for its thread-level owner comment, so the documents show both ``verified`` values."""
+    from scout.lab import vouch
+
     shutil.copytree(FIXTURES / "lab" / "summary-drift", paths.thread_dir(root, "summary-drift"))
+    thread = parser.load_thread(root, "summary-drift")
+    [q3] = [q for q in thread.open if q.qid == "Q3"]
+    for c in q3.comments:
+        vouch.record(root, "summary-drift", "Q3", c.author, c.stamp or "", c.text)
     return root
 
 
@@ -135,3 +143,17 @@ def test_contract_running_detached(tmp_path: Path) -> None:
     assert attached["threads"][0]["experiments"]["running_detail"] == [
         {"eid": "E2", "detached": False, "elapsed": None, "deadline": None, "finished": None}
     ]
+
+
+def test_contract_marks_each_comment_verified_or_not(tmp_path: Path) -> None:
+    """The canonical thread document marks the vouched owner comments verified, the unvouched thread-level one not
+    (listed in ``unverified_comments``), and Scout's replies null; only verified comments count as unanswered."""
+    doc = json.loads(CANONICAL_THREAD.read_text(encoding="utf-8"))
+    [q3] = [q for q in doc["open"] if q["qid"] == "Q3"]
+    assert [c["verified"] for c in q3["comments"]] == [True, True]
+    assert [r["verified"] for r in q3["comments"][0]["replies"]] == [None]
+    assert [c["verified"] for c in doc["comments"]] == [False]
+    assert doc["unverified_comments"] == [{"target": "thread", "author": "alex", "stamp": None, "line": 40}]
+    assert doc["unanswered_comments"] == 1
+    listed = json.loads(CANONICAL_LIST.read_text(encoding="utf-8"))
+    assert listed["threads"][0]["unverified_comments"] == 1 and listed["needs_you"]["unverified_comments"] == 1

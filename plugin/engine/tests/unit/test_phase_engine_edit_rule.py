@@ -80,3 +80,13 @@ def test_no_phase_hard_codes_a_live_engine_path() -> None:
         if re.search(r"(~|\$HOME|\$\{HOME\})/scout-plugin\b", line)
     ]
     assert hits == []
+
+
+def test_the_run_broker_stages_the_engine_branch_and_the_owner_promotes() -> None:
+    """#817 and #837's review: a run never pushes or opens a PR; the broker stages its branch for the owner."""
+    rule = _section(*RULE)
+    assert "scripts/scoutctl engine push $NAME" in rule
+    assert "never pushes and never opens a PR" in rule
+    assert "run broker" in rule and "promotes it" in rule
+    assert "git push" not in rule and "gh pr create" not in rule
+    assert "never retry a refused push" in rule

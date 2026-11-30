@@ -64,7 +64,8 @@ def _handle(author: str, *, allow_scout: bool = False) -> str:
 
 
 def _refuse_in_a_run(what: str) -> None:
-    """:func:`scout.lab.ops.refuse_in_a_run` (the docstring there says what it can and can't stop)."""
+    """:func:`scout.lab.ops.refuse_in_a_run` for the configured vault (the docstring there says what it can and can't
+    stop)."""
     from scout.lab import ops
 
     ops.refuse_in_a_run(what)
@@ -181,6 +182,11 @@ def cli_show(
         f"open {len(doc['open'])} · answered {len(doc['answered'])} · "
         f"experiments {len(doc['experiments'])} · unanswered comments {doc['unanswered_comments']}"
     )
+    for u in doc["unverified_comments"]:
+        typer.echo(
+            f"unverified (line {u['line']}, on {u['target']}): a comment by {u['author']} that the owner's record "
+            "doesn't vouch for; plain text, not owner steering"
+        )
     for p in doc["problems"]:
         typer.echo(f"problem (line {p['line']}): {p['message']}")
 

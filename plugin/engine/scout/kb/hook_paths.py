@@ -297,10 +297,35 @@ def _pointer_venv(pointer: Path) -> Path | None:
     return venv if (venv / "pyvenv.cfg").is_file() else None
 
 
+# The test suite's stand-in for the account's home (tests/conftest.py), inherited by the processes a test starts so
+# none of them reaches the developer's real owner stores. Honoured only outside a scheduled run (account_home).
+ACCOUNT_HOME_OVERRIDE = "SCOUT_TEST_ACCOUNT_HOME"
+
+
+def _owner_process(env: Mapping[str, str]) -> bool:
+    """Not a scheduled run's process (:func:`scout.kb.reader.is_scheduled`, which fails closed)."""
+    from scout.kb.reader import is_scheduled
+
+    return not is_scheduled(env)
+
+
 def account_home() -> Path:
     """This user's home from the account database (``pwd``), never ``$HOME``; :data:`NO_ACCOUNT_HOME` when it has
-    none. What the changes map's owner store is found under (scout.changes.store), and what ssh reads ``~/.ssh``
-    from whatever ``HOME`` says."""
+    none. What the owner stores are found under (scout.changes.store, scout.lab.vouch), and what ssh reads ``~/.ssh``
+    from whatever ``HOME`` says.
+
+    One exception, for the test suite: :data:`ACCOUNT_HOME_OVERRIDE` (an absolute path) in this process's
+    environment, outside a scheduled run. A run's environment carries ``SCOUT_MODE`` (which its hook won't let it
+    change), so a run can't point an owner store at a folder of its own this way; an owner process could, but the
+    owner can write the owner stores anyway."""
+    override = os.environ.get(ACCOUNT_HOME_OVERRIDE)
+    if override and override.startswith("/") and _owner_process(os.environ):
+        return Path(override)
+    return account_home_from_pwd()
+
+
+def account_home_from_pwd() -> Path:
+    """:func:`account_home` from the account database alone, with no override."""
     try:
         import pwd
 
@@ -441,6 +466,17 @@ def hf_token_files(env: Mapping[str, str]) -> list[Path]:
     return [p for i, p in enumerate(out) if p not in out[:i]]
 
 
+def owner_state_folders(env: Mapping[str, str]) -> list[Path]:
+    """``~/.local``, ``~/.local/state`` and ``~/.local/state/scout`` under each of :func:`homes`: the folders every
+    owner store sits under (:data:`OWNER_STATE_NAMES`, ``engine.json``). Each is protected as its own name only, so
+    a run can't make a missing one a link to a folder of its own (or a folder it then fills) that an owner store's
+    next write would follow; what else sits in them stays a run's to write (round 3 of #831)."""
+    out: list[Path] = []
+    for home in homes(env):
+        out += [home / ".local", home / ".local" / "state", home / ".local" / "state" / "scout"]
+    return out
+
+
 def lab_weights_dirs(env: Mapping[str, str]) -> list[Path]:
     """The Lab's weights cache (:data:`LAB_WEIGHTS_REL`) under each of :func:`homes`: ``$HOME``'s is the one the
     supervisor writes (scout.lab.weights.cache_root), the account's in case a run starts with another HOME."""
@@ -515,6 +551,8 @@ def protected_specs(
         # The owner's stores sit among the engine's roots but aren't the engine (review of #649, N2).
         label = OWNER_STATE if root.parent.name == "scout" and root.name in OWNER_STATE_NAMES else ENGINE
         add(root, label, tree=root.is_dir() or root.suffix == "")
+    for folder in owner_state_folders(env):
+        add(folder, OWNER_STATE, tree=False)
     for home in user_homes:
         for name in SHELL_STARTUP:
             add(home / name, STARTUP, tree=False)

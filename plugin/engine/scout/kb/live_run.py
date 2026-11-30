@@ -494,30 +494,40 @@ def _scoutctl_args(name: str, args: list[str]) -> list[str] | None:
     """The arguments a command gives scoutctl, by any path to scoutctl or as ``python -m scout``; else None."""
     if name == "scoutctl":
         return args
-    if name.startswith("python") and (module := _python_module(args)) is not None and module[0] == "scout":
+    if (
+        name.startswith("python")
+        and (module := _python_module(args)) is not None
+        and module[0] in ("scout", "scout.cli")
+    ):
         return module[1]
     return None
 
 
 def _lab_owner_verb(name: str, args: list[str]) -> bool:
     """``scoutctl lab approve|reject|pause|resume|close|reopen|veto``, ``lab experiment stop``, or ``lab comment``
-    whose ``--author`` isn't exactly ``scout`` (or is missing), by any path to scoutctl or as ``python -m scout``.
-    ``--vault`` and its value are skipped wherever they come."""
+    with any ``--author`` that isn't exactly ``scout`` (or none at all), by any path to scoutctl or as ``python -m
+    scout``. ``--vault`` and its value are skipped wherever they come.
+
+    Every author token counts, in both spellings (``--author X``, ``--author=X``), wherever it sits: Typer keeps the
+    last value of a repeated option, and an option that takes a value swallows the next token even when it looks like
+    an option (``--author alex --text --author=scout`` is author ``alex``, text ``--author=scout``), so the hook can't
+    know which one the CLI will take and denies unless all of them say ``scout`` (round 3 of #831). Typer doesn't
+    expand an abbreviated long option (``--auth`` is an error), so no prefix is matched."""
     rest = _scoutctl_args(name, args)
     if rest is None:
         return False
     words: list[str] = []
-    author: str | None = None
+    authors: list[str] = []
     i = 0
     while i < len(rest):
         a = rest[i]
         if a in ("--vault", "--author"):
-            if a == "--author" and i + 1 < len(rest):
-                author = rest[i + 1]
+            if a == "--author":
+                authors.append(rest[i + 1] if i + 1 < len(rest) else "")
             i += 2
             continue
         if a.startswith("--author="):
-            author = a.split("=", 1)[1]
+            authors.append(a.split("=", 1)[1])
         elif not a.startswith("-"):
             words.append(a)
         i += 1
@@ -525,7 +535,35 @@ def _lab_owner_verb(name: str, args: list[str]) -> bool:
         return False
     if words[1] in _LAB_OWNER_VERBS or words[1:3] == ["experiment", "stop"]:
         return True
-    return words[1] == "comment" and author != "scout"
+    return words[1] == "comment" and (not authors or any(a != "scout" for a in authors))
+
+
+# The owner's step for an engine branch a run staged (#837): only the owner sends it to Scout's public repository.
+ENGINE_OWNER_FORM = "scoutctl engine promote"
+_ENGINE_OWNER = {"promote", "discard", "list", "inspect"}
+
+
+def _scoutctl_words(name: str, args: list[str]) -> list[str] | None:
+    """A scoutctl call's words (no options), by any path to scoutctl or as ``python -m scout`` / ``-m scout.cli``;
+    else None. Other launchers (``-c``, runpy, a copied scoutctl) are left to the write sandbox and the commands'
+    own owner check."""
+    if name == "scoutctl":
+        rest = args
+    elif (
+        name.startswith("python")
+        and (module := _python_module(args)) is not None
+        and module[0] in ("scout", "scout.cli")
+    ):
+        rest = module[1]
+    else:
+        return None
+    return [a for a in rest if not a.startswith("-")]
+
+
+def _engine_owner(name: str, args: list[str]) -> bool:
+    """``scoutctl engine promote|discard|list|inspect``, by any path to scoutctl or as ``python -m scout``."""
+    words = _scoutctl_words(name, args)
+    return words is not None and len(words) >= 2 and words[0] == "engine" and words[1] in _ENGINE_OWNER
 
 
 def _delegate_write(name: str, args: list[str]) -> bool:
@@ -4055,6 +4093,8 @@ def _plain_escape(words: list[str], depth: int) -> str | None:
         return DELEGATE_FORM
     if _lab_owner_verb(name, args):
         return LAB_OWNER_FORM
+    if _engine_owner(name, args):
+        return ENGINE_OWNER_FORM
     script = _shell_script(args, name) if name in _SHELLS else None
     if script is not None:
         return _run_escape(_dq_unescape(script), depth + 1)

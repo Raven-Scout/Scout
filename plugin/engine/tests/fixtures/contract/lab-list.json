@@ -1,7 +1,8 @@
 {
   "needs_you": {
     "close_proposals": 0,
-    "proposals": 0
+    "proposals": 0,
+    "unverified_comments": 1
   },
   "schema_version": 1,
   "switches": {
@@ -47,6 +48,7 @@
       "status": "active",
       "title": "Keeping cached summaries honest",
       "unanswered_comments": 1,
+      "unverified_comments": 1,
       "visibility": "normal"
     }
   ]

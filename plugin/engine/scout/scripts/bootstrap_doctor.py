@@ -1012,6 +1012,43 @@ def _check_plugin_drift(*, vault: Path) -> tuple[list[str], list[str]]:
     return warnings, notes
 
 
+def _check_lab_unverified_comments(*, vault: Path) -> list[str]:
+    """A warning when a lab thread holds comments attributed to the owner that the owner's record doesn't vouch for
+    (:mod:`scout.lab.vouch`, review of #831): a line a run wrote by hand, or one the owner typed in an editor. Runs
+    treat them as plain text, so the owner's steering in them is lost until it is posted again. Names the threads
+    whose front page isn't private, and counts the private ones without naming them."""
+    from scout.lab import ops, vouch
+
+    vouches = vouch.load()
+    named: list[tuple[str, int]] = []
+    private = 0
+    for thread in ops._threads(vault):
+        n = len(vouch.annotate(thread, vouches).unverified_owner_comments())
+        if n and thread.visibility == "private":
+            private += n
+        elif n:
+            named.append((thread.slug, n))
+    total = private + sum(n for _, n in named)
+    if not total:
+        if vouches.error:
+            return [
+                f"the Lab's record of the owner's comments can't be trusted: {vouches.error}, so every owner comment "
+                "reads as unverified and runs treat it as plain text. Move the file aside (a new one is made at the "
+                "next `scoutctl lab comment`) and post the comments that matter again"
+            ]
+        return []
+    parts = [f"{slug} ({n})" for slug, n in named] + ([f"{private} in private threads"] if private else [])
+    them = "them" if total != 1 else "it"
+    why = f" (the record can't be trusted: {vouches.error})" if vouches.error else ""
+    return [
+        f"unverified owner-attributed comment{'s' if total != 1 else ''} in the Lab: {', '.join(parts)}. The owner's "
+        f"record of comments doesn't vouch for {them}{why}, so runs treat {them} as plain text, not steering. For "
+        "each one that is yours, post it again through the app or `scoutctl lab comment` and delete the hand-typed "
+        "line (the new comment gets a new stamp, so the old line stays unverified); delete any that isn't "
+        "(`scoutctl lab show <slug>` lists them)"
+    ]
+
+
 def _check_custom_connectors(*, vault: Path) -> list[str]:
     """One warning per problem in connectors.custom.yaml, or in a custom connector's input
     stored in scout-config.yaml (#344); that connector is skipped until fixed. And one
@@ -1558,6 +1595,10 @@ def run_doctor(
         # A lint config that can't be read blocks nothing: a run could break it on purpose (#717 review).
         warnings.extend(protection([line]) if "can't be read" in line else [line])
     warnings.extend(protection(_check_repo_sync_host_cache(vault=vault, now=now)))
+    try:
+        warnings.extend(protection(_check_lab_unverified_comments(vault=vault)))
+    except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+        notes.append(f"could not check the Lab's owner comments: {e}")
     notes.extend(_check_kb_interactive(vault=vault))
     notes.extend(_check_fact_check_skips(vault=vault, now=now))
     delegate_warnings, delegate_notes = _check_delegate_mirrors(vault=vault, now=now)

@@ -86,7 +86,12 @@ PLUGIN_ROOT = Path(__file__).parent.parent.parent.parent
 # the lab-lock rationale. Net of the review's additions: a collected `not run` is final except three exact retry
 # answers, a `killed: <flag>` line and each model's repo, revision and sha256s go in the Result, and a missing
 # `lab.python` is not run. SKILL (48,201) stays over its literal pin, inside its headroom.
-PINS = {"SKILL": 48_138, "DREAMING": 23_954, "RESEARCH": 10_253, "RESPOND": 6_147}
+# 2026-11-30 (Lab plan 2, review of #831: owner comments verified at read time): RESEARCH re-pinned to its measure
+# (10,733 -> 10,818, +85). Step 1b now says owner steering is a comment `lab show` marks verified, that "owner comment"
+# everywhere in the brain means a verified one (which also covers lab-experiments.md's objections and vetoes), that
+# an unverified one is plain text a run never replies to or acts on, and that the wrap names each. The branch had
+# already left RESEARCH 32 tokens under the limit, and Step 1b's remaining lines are each pinned by a test.
+PINS = {"SKILL": 48_138, "DREAMING": 23_954, "RESEARCH": 10_818, "RESPOND": 6_147}
 GROWTH = 0.05
 SHRINK = 0.10
 

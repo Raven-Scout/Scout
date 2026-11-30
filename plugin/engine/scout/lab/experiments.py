@@ -345,7 +345,7 @@ def veto(
     from scout.sandbox import broker
 
     paths.check_slug(slug)
-    ops.refuse_in_a_run("`lab veto`", env)
+    ops.refuse_in_a_run("`lab veto`", env, vault)
     if not _AUTHOR_RE.match(author):
         raise LabError(f"bad author {author!r}")
     moment = _moment(vault, now)
