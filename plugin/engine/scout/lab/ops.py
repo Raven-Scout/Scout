@@ -502,7 +502,8 @@ def _stranded_leftovers(vault: Path, slug: str) -> list[Path] | None:
     """The files a proposal killed mid-write left in the thread's folder, or None when it is not that.
 
     ``propose`` writes the timeline, then the front page: a folder with no front page whose only files are the
-    timeline and the writer's own ``.<name>.<hex>.tmp`` temp files (empty counts) is such a leftover. Anything else,
+    timeline (not tracked by git: a tracked one is a thread's history) and the writer's own
+    ``.<name>.<hex>.tmp`` temp files (empty counts) is such a leftover. Anything else,
     a front page above all, is a thread, or someone's files, and stays.
     """
     folder = paths.thread_dir(vault, slug)
@@ -515,8 +516,19 @@ def _stranded_leftovers(vault: Path, slug: str) -> list[Path] | None:
             return None
         if not (is_temp or entry == paths.timeline_path(vault, slug)):
             return None
+        if not is_temp and _git_tracked(vault, entry):
+            return None  # committed history of a thread whose front page went missing: not ours to delete
         leftovers.append(entry)
     return leftovers
+
+
+def _git_tracked(vault: Path, path: Path) -> bool:
+    """``path`` is tracked by the vault's own git repository (False when the vault has none)."""
+    if not (vault / ".git").exists():
+        return False
+    from scout.kb.git_io import git_bytes
+
+    return git_bytes(vault, "ls-files", "--error-unmatch", "--", path.relative_to(vault).as_posix()).returncode == 0
 
 
 def _stranded_folder(vault: Path, slug: str) -> bool:

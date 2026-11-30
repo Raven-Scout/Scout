@@ -699,6 +699,11 @@ def _check_lab_migration(*, vault: Path, now: datetime | None = None) -> list[st
         "(`scoutctl lab migration status` shows where it stands)"
     )
     research = vault / "RESEARCH.md"
+    if not research.exists():
+        return [
+            f"RESEARCH.md is missing, so the Lab migration's grouping (pending since {state.started[:10]}) never runs "
+            f"and research is wanted every heartbeat: restore it with `scoutctl bootstrap upgrade`, or {fix}"
+        ]
     try:
         lacks_section = research.is_file() and _LAB_MIGRATION_SECTION not in research.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):

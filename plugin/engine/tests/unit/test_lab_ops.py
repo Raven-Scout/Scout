@@ -324,6 +324,23 @@ def test_propose_refuses_a_folder_that_holds_a_thread_or_other_files(tmp_path: P
         shutil.rmtree(folder)
 
 
+def test_propose_keeps_a_git_tracked_timeline_but_clears_an_untracked_one(tmp_path: Path) -> None:
+    import subprocess
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    folder = paths.thread_dir(tmp_path, "cache-warmup")
+    folder.mkdir(parents=True)
+    timeline = paths.timeline_path(tmp_path, "cache-warmup")
+    timeline.write_text("# Cache warmup - timeline\n", encoding="utf-8")
+    rel = timeline.relative_to(tmp_path).as_posix()
+    subprocess.run(["git", "add", "--", rel], cwd=tmp_path, check=True)
+    with pytest.raises(LabError, match="already exists"):
+        _propose(tmp_path)
+    assert timeline.read_text(encoding="utf-8") == "# Cache warmup - timeline\n"
+    subprocess.run(["git", "rm", "-q", "--cached", "--", rel], cwd=tmp_path, check=True)
+    assert _propose(tmp_path).status == "proposed"
+
+
 def test_propose_failure_leaves_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     real = ops.atomic_write_text
 

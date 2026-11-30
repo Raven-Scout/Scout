@@ -65,6 +65,11 @@ def test_a_pending_grouping_says_when_research_md_lacks_the_section(tmp_path: Pa
     assert "scoutctl lab migration finish" in warning
 
 
-def test_a_missing_research_md_is_not_that_warning(tmp_path: Path) -> None:
+def test_a_pending_grouping_warns_at_once_when_research_md_is_missing(tmp_path: Path) -> None:
     _marker(tmp_path, started="2026-12-09T09:00")
+    (warning,) = _check_lab_migration(vault=tmp_path, now=NOW)
+    assert "RESEARCH.md is missing" in warning
+    assert "since 2026-12-09" in warning
+    assert "scoutctl lab migration finish" in warning
+    _marker(tmp_path, "done")
     assert _check_lab_migration(vault=tmp_path, now=NOW) == []
