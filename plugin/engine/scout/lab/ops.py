@@ -412,8 +412,6 @@ def propose(
     ``grouping-pending``, outside the ``max_open_proposals`` cap, at most ``MAX_MIGRATION_PROPOSALS`` in all
     (counted in the marker), and ``private`` whenever an Evidence target names a private source.
     """
-    from scout.lab import migration as lab_migration
-
     paths.check_slug(slug)
     when = stamp(vault, now)
     page = writer.new_front_page(slug, title, question, open_questions, evidence, when[:10], visibility)
@@ -423,6 +421,8 @@ def propose(
     limit = int(_lab_settings(vault).get("max_open_proposals", 5))
     folder = paths.thread_dir(vault, slug)
     if migration:
+        from scout.lab import migration as lab_migration
+
         _migration_batch_open(lab_migration.read_state(vault))  # fail fast; checked again under the lock
         if parsed.visibility == "normal":
             private = lab_migration.private_source_stems(vault)
@@ -434,6 +434,8 @@ def propose(
             raise LabError(f"thread '{slug}' already exists")
         state = None
         if migration:
+            from scout.lab import migration as lab_migration
+
             state = _migration_batch_open(lab_migration.read_state(vault))
             cap = lab_migration.MAX_MIGRATION_PROPOSALS
             if slug not in state.proposals and len(state.proposals) >= cap:
@@ -444,11 +446,12 @@ def propose(
                 raise LabError(
                     f"{open_proposals} open proposals already (limit {limit}); the owner must decide some first"
                 )
-        if state is not None and slug not in state.proposals:
-            # Counted before the thread is written: a run cut short in between can only under-fill the batch.
-            lab_migration._write_state_unlocked(vault, dataclasses.replace(state, proposals=[*state.proposals, slug]))
-        folder.mkdir(parents=True)
         try:
+            if state is not None and slug not in state.proposals:
+                # Counted before the thread is written: a run cut short in between can only under-fill the batch.
+                counted = dataclasses.replace(state, proposals=[*state.proposals, slug])
+                lab_migration._write_state_unlocked(vault, counted)
+            folder.mkdir(parents=True)
             _write_files(
                 [
                     (paths.timeline_path(vault, slug), timeline_text),

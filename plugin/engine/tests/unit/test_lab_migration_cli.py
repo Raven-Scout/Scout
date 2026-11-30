@@ -149,6 +149,13 @@ def test_sources_leave_out_index_pages(vault: Path) -> None:
     assert "knowledge-base/topics/ml/ml.md" not in listed
 
 
+def test_a_queue_index_page_is_not_an_open_item(vault: Path) -> None:
+    _write(vault, f"{QUEUE}/research-queue.md", "# Research queue\n")  # no status: it would read as open
+    migration.migrate(vault, now=NOW)
+    assert [i["path"] for i in migration.sources(vault, None, full=True)["queue_items"]] == [NORMAL_ITEM, PRIVATE_ITEM]
+    assert "research-queue]]" not in paths.index_path(vault).read_text(encoding="utf-8")
+
+
 def test_sources_state_before_the_migration(vault: Path) -> None:
     assert migration.sources(vault, None, full=True)["state"] == "not-started"
 
@@ -161,6 +168,25 @@ def test_sources_leaves_out_notes_already_in_a_thread(vault: Path) -> None:
     assert [n["path"] for n in doc["topic_notes"]] == [SECRET]
     assert doc["already_in_threads"] == [DRIFT, PROBES]
     assert paths.front_page(vault, "early").is_file()
+
+
+def test_already_in_threads_matches_stems_whatever_their_case(vault: Path) -> None:
+    ops.propose(vault, "early", "Early", "Is drift real?", ["Why?"], [("Drift", "seen"), ("ml/PROBES.MD", "too")])
+    migration.migrate(vault, now=NOW)
+    doc = migration.sources(vault, None, full=True)
+    assert doc["already_in_threads"] == [DRIFT, PROBES]
+    assert [n["path"] for n in doc["topic_notes"]] == [SECRET]
+
+
+def test_a_hidden_thread_does_not_show_through_already_in_threads(vault: Path) -> None:
+    ops.propose(vault, "early", "Early", "Is drift real?", ["Why?"], [("drift", "seen")], visibility="private")
+    migration.migrate(vault, now=NOW)
+
+    owner = json.loads(_ok("migration", "sources", "--json"))
+    assert owner["already_in_threads"] == [DRIFT]
+    elsewhere = json.loads(_ok("migration", "sources", "--json", "--reader", "elsewhere"))
+    assert elsewhere["already_in_threads"] == []
+    assert [n["path"] for n in elsewhere["topic_notes"]] == [DRIFT, PROBES]
 
 
 def test_sources_hides_a_private_note_already_in_a_thread_from_a_reader_who_isnt_full(vault: Path) -> None:
@@ -202,8 +228,12 @@ def test_plain_propose_still_hits_the_cap(
     assert code == 2
     assert err.strip() == "5 open proposals already (limit 5); the owner must decide some first"
     assert _state(vault).proposals == []
-    # The migration batch still has room: its proposals don't count against the cap, and vice versa.
+    # The open-proposal cap doesn't apply to the migration batch ...
     assert _ok(*_propose_args("group-1", "--migration")) == "ok group-1 propose"
+    # ... but a migration proposal is still an open proposal, so plain ones stay refused.
+    code, _out, err = _main(monkeypatch, capsys, *_propose_args("plain-6"))
+    assert code == 2
+    assert err.strip() == "6 open proposals already (limit 5); the owner must decide some first"
 
 
 def test_migration_propose_is_refused_before_the_migration(
@@ -275,7 +305,14 @@ def test_private_evidence_needs_a_private_proposal(
     migration.migrate(vault, now=NOW)
     refusal = "a proposal built from private material must be --visibility private"
 
-    for target in ("secret", "2026-04-04-hidden-thing", "knowledge-base/topics/ml/secret"):
+    for target in (
+        "secret",
+        "2026-04-04-hidden-thing",
+        "knowledge-base/topics/ml/secret",
+        "Secret",
+        "secret.MD",
+        "2026-04-04-Hidden-Thing.md",
+    ):
         code, _out, err = _main(
             monkeypatch, capsys, *_propose_args("group-1", "--migration", "--evidence", f"{target}=why")
         )
@@ -292,3 +329,22 @@ def test_private_evidence_needs_a_private_proposal(
     assert _state(vault).proposals == ["group-1", "group-2"]
     front = paths.front_page(vault, "group-1").read_text(encoding="utf-8")
     assert ops.guard_headings("group-1", front).visibility == "private"
+
+
+def test_a_failed_thread_write_leaves_the_marker_and_the_folder_as_they_were(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    migration.migrate(vault, now=NOW)
+    ops.propose(vault, "group-1", "Group 1", "Q?", ["Why?"], [], migration=True)
+    marker = (vault / migration.MARKER).read_bytes()
+
+    def boom(_steps: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(ops, "_write_files", boom)
+    with pytest.raises(OSError, match="disk full"):
+        ops.propose(vault, "group-2", "Group 2", "Q?", ["Why?"], [], migration=True)
+
+    assert (vault / migration.MARKER).read_bytes() == marker
+    assert _state(vault).proposals == ["group-1"]
+    assert not paths.thread_dir(vault, "group-2").exists()

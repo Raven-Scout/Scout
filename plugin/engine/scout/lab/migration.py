@@ -13,6 +13,7 @@ import datetime as _dt
 import json
 import re
 import subprocess
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, get_args
@@ -22,7 +23,8 @@ from scout.errors import LabError
 from scout.kb.git_io import git_bytes
 from scout.kb.privacy import classify, load_policy, own_visibility, read_head
 from scout.kb.structure import split_page
-from scout.lab import ops
+from scout.lab import ops, paths
+from scout.lab.model import Thread
 from scout.safe_write import atomic_write_text
 
 MARKER = ".scout-state/lab-migration.json"
@@ -246,8 +248,17 @@ SOURCES_SCHEMA_VERSION = 1
 
 
 def link_stem(target: str) -> str:
-    """The file stem a wikilink target names: ``ml/drift``, ``drift.md`` and ``drift#Intro`` all name ``drift``."""
-    return target.split("#", 1)[0].strip().rsplit("/", 1)[-1].removesuffix(".md")
+    """The file stem a wikilink target names, casefolded as the KB resolver matches it: ``ml/drift``,
+    ``Drift.MD`` and ``drift#Intro`` all name ``drift``."""
+    name = target.split("#", 1)[0].strip().rsplit("/", 1)[-1]
+    if name.lower().endswith(".md"):
+        name = name[:-3]
+    return name.casefold()
+
+
+def _stem(rel: str) -> str:
+    """A source file's stem, casefolded to compare with :func:`link_stem`."""
+    return Path(rel).stem.casefold()
 
 
 def _classified(vault: Path, rels: list[str]) -> dict[str, str]:
@@ -260,8 +271,9 @@ def _classified(vault: Path, rels: list[str]) -> dict[str, str]:
     return out
 
 
-def _evidence_stems(vault: Path) -> set[str]:
-    return {link_stem(e.target) for t in ops._threads(vault) for e in t.evidence}
+def _evidence_stems(vault: Path, visible: Callable[[Thread], bool]) -> set[str]:
+    """The stems the Evidence of the threads ``visible`` keeps link to."""
+    return {link_stem(e.target) for t in ops._threads(vault) if visible(t) for e in t.evidence}
 
 
 def _all_sources(vault: Path) -> tuple[list[QueueItem], dict[str, str]]:
@@ -269,7 +281,7 @@ def _all_sources(vault: Path) -> tuple[list[QueueItem], dict[str, str]]:
 
     A queue item is private when its own text or the policy says so.
     """
-    items = open_queue_items(vault)
+    items = [item for item in open_queue_items(vault) if not _is_index_page(item.path)]
     notes = [rel for rel in research_topic_notes(vault) if not _is_index_page(rel)]
     labels = _classified(vault, [item.path for item in items] + notes)
     items = [
@@ -283,14 +295,15 @@ def private_source_stems(vault: Path) -> set[str]:
     """The file stems of the private sources, whether or not a thread already lists them."""
     items, notes = _all_sources(vault)
     private = [i.path for i in items if i.visibility != "normal"] + [p for p, v in notes.items() if v != "normal"]
-    return {Path(rel).stem for rel in private}
+    return {_stem(rel) for rel in private}
 
 
 def sources(vault: Path, labels: dict[str, str] | None, full: bool) -> dict[str, Any]:
     """What the grouping run reads: the open queue items and the research topic notes.
 
     A topic note some thread already lists as Evidence goes under ``already_in_threads`` instead. Unless
-    ``full``, only what ``labels`` (the reader's visibility map) marks ``normal`` is listed.
+    ``full``, only what ``labels`` (the reader's visibility map) marks ``normal`` is listed, and only the threads
+    that reader may see count (as ``lab list`` shows them), so a hidden thread doesn't show through.
     """
     state = read_state(vault)
     items, notes = _all_sources(vault)
@@ -299,7 +312,11 @@ def sources(vault: Path, labels: dict[str, str] | None, full: bool) -> dict[str,
     def shown(rel: str) -> bool:
         return full or seen.get(rel) == "normal"
 
-    in_threads = _evidence_stems(vault)
+    def thread_shown(thread: Thread) -> bool:
+        rel = paths.front_page(vault, thread.slug).relative_to(vault).as_posix()
+        return full or (seen.get(rel) == "normal" and thread.visibility != "private")
+
+    in_threads = _evidence_stems(vault, thread_shown)
     return {
         "schema_version": SOURCES_SCHEMA_VERSION,
         "state": "not-started" if state is None else state.state,
@@ -307,9 +324,9 @@ def sources(vault: Path, labels: dict[str, str] | None, full: bool) -> dict[str,
         "topic_notes": [
             {"path": rel, "visibility": vis}
             for rel, vis in notes.items()
-            if shown(rel) and Path(rel).stem not in in_threads
+            if shown(rel) and _stem(rel) not in in_threads
         ],
-        "already_in_threads": [rel for rel in notes if shown(rel) and Path(rel).stem in in_threads],
+        "already_in_threads": [rel for rel in notes if shown(rel) and _stem(rel) in in_threads],
     }
 
 
