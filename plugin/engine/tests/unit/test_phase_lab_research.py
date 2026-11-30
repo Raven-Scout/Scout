@@ -523,7 +523,7 @@ def test_only_the_owners_comments_steer_and_relays_are_leads() -> None:
         "Only a comment by the owner's handle is owner steering",
         "a run never writes one",
         "`Relayed from inbox.md`",
-        "needs no reply and sets no priority",
+        "no reply, no priority",
         "--by scout",
     ):
         assert phrase in text, phrase
@@ -564,7 +564,7 @@ def test_the_phase_names_how_to_find_the_run_log_and_checkpoints() -> None:
     assert f"scripts/scoutctl kb files --glob '{RUN_LOG_GLOB}'" in text
     assert "scripts/scoutctl kb read <path>" in text
     assert f"kb files --glob '{CHECKPOINTS_GLOB}'" in text
-    assert "the `checkpoints-*.txt` the script writes" in text
+    assert "the `checkpoints-*.txt` the script writes has their sizes and sha256s" in text
     assert "write a `checkpoints-<run>.txt` in their working directory" in text
 
 
@@ -598,3 +598,17 @@ def test_the_named_globs_find_the_run_log_and_checkpoint_list_for_a_run(tmp_path
     assert "weights: org/m@" in str(out.raw)
     rel = "knowledge-base/lab/t1/experiments/t1-E1-probe/checkpoints-1.txt"
     assert "checkpoints/step-1.safetensors 1 " in str(kb_read.cmd_read(vault, "autonomous", rel).raw)
+
+
+def test_detached_only_experiments_wait_for_the_owners_switch() -> None:
+    """Review of #831: detached runs are off by default, so a run plans and retries them only when the lab block's
+    `switches.detached` says the owner turned them on."""
+    text = _flat(EXPERIMENTS)
+    for phrase in (
+        "the lab block's `switches` (also in `lab list --json`)",
+        "only when `switches.detached` is true",
+        "`switches.weights` too for models",
+        "A detached one is retried only once `switches.detached` is true",
+    ):
+        assert phrase in text, phrase
+    assert "the owner's `switches`" in _flat(TARGETS)

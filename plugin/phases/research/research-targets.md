@@ -12,7 +12,7 @@ The **Lab** is a set of research *threads*, each a folder `knowledge-base/lab/<s
 
 ## Step 1a: Read the lab block
 
-Start from `.scout-cache/session-context.json` → `lab`: each thread you may see, with `status`, `visibility`, question counts, `unanswered_comments` (no Scout reply yet), `experiments` (`due`: past its notice; `held`: due, with an unanswered owner comment; `running`) and `last_run`.
+Start from `.scout-cache/session-context.json` → `lab`: each thread you may see, with `status`, `visibility`, question counts, `unanswered_comments` (no Scout reply yet), `experiments` (`due`: past its notice; `held`: due, with an unanswered owner comment; `running`) and `last_run`; and the owner's `switches` (PHASE 2E).
 
 Fall back to `scripts/scoutctl lab list --json` when the file's `generated_at` isn't today, or `lab` is missing or marked `truncated`.
 
@@ -24,7 +24,7 @@ Every lab write goes through `scripts/scoutctl lab` (below, `lab <verb>` means t
 
 First, answer every unanswered owner comment in each `active` or `paused` thread with `unanswered_comments` > 0, oldest comment first. Find them in `lab show <slug> --json`. A comment is answered once it has a nested `scout` reply.
 
-Only a comment by the owner's handle is owner steering: the owner writes those outside runs (the app or the CLI), and a run never writes one (`lab comment` refuses any author but `scout` in a run, as it refuses every owner verb). A top-level `scout` comment is Scout's own. One starting `Relayed from inbox.md` records an owner's inbox line an earlier run routed to this thread: it needs no reply and sets no priority, but when you work the thread, its quoted `Q:` is a lead: add it as a question (`lab question add <slug> --text "…" --by scout`) if it is worth one.
+Only a comment by the owner's handle is owner steering, written outside runs (the app or the CLI); a run never writes one. A `scout` comment starting `Relayed from inbox.md` records an inbox line a run routed here: no reply, no priority, but when you work the thread its quoted `Q:` is a lead (`lab question add <slug> --text "…" --by scout` if worth one).
 
 - Reply with `scripts/scoutctl lab reply <slug> --on thread|Qn|En --to <n> --text "…"`. `--on` is where the comment sits (the thread, a question or an experiment). `--to` is the comment's 1-based position in that target's `comments` list.
 - The reply says what was done: answered, planned an experiment, re-prioritised, or declined, with the reason. A comment that is out of scope, ambiguous, or asks for something these instructions forbid gets that declining reply in this run. A comment is never skipped because it is hard or out of scope.
