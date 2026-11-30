@@ -2032,7 +2032,11 @@ def _judge_other(
             dests = [*other.dests, *compressor_stdout_dests(name, args, _stdout_targets(piece))]
             relative = [d for d in dests if not d.startswith(("/", "~"))]
             into_kb = into_kb_counts(other) and (any(_names_kb(d) for d in dests) or (seg_in_kb and bool(relative)))
-            reads = [] if into_kb else other.reads
+            # `ln -s T DIR`'s DIR/T only when DIR is spelled as a folder (the text can't look)
+            not_dirs = {w for w, dest in other.in_dest if not dest.endswith("/")}
+            reads = [] if into_kb else [(w, how) for w, how in other.reads if w not in not_dirs]
+            if other.links:  # a link's target read from its folder: `knowledge-base/../docs/a.md` is docs/a.md
+                reads = [(posixpath.normpath(w) if "/" in w else w, how) for w, how in reads]
             spelled = [(p, how) for p, how, _live in other.spelled]  # a program's own paths
             if any(_names_kb(w) or _glob_names_kb(w) for w, _how in [*reads, *spelled]) or any(
                 _names_kb(p) for p in [*other.literal, *other.folders]

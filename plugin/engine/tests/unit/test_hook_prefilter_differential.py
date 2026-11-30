@@ -127,6 +127,7 @@ CASE_RULES = (
     _W + r"(unzip|funzip|zipinfo|zipgrep|zip|bsdtar|gtar|7z|7za|7zz|7zr|ditto|cpio|bsdcpio|pax|gzip|gunzip"
     r"|bzip2|bunzip2|xz|unxz|lzma|unlzma|zstd|unzstd|lz4|unlz4|brotli|lzip|lunzip|compress|uncompress|pigz|unpigz"
     r"|pbzip2|lbzip2)([^A-Za-z0-9_./-]|$)",
+    _W + r"(link|g(mv|cp|ln|link|install))([^A-Za-z0-9_./-]|$)",  # a link maker the write rule doesn't name (#824)
     r"(^|[^A-Za-z0-9_./-]|\\[nt])(gstdbuf|xcrun|arch|caffeinate)([^A-Za-z0-9_./-]|$)",
     # the readers that reach the KB from a folder holding it (READER_ALTERNATIVES), as PAX, ZIP or DIFF too
     _W + r"(pax|zip|cpio|ditto|scp|gzip|zstd|lz4)([^A-Za-z0-9_.-]|$)",
@@ -150,6 +151,7 @@ ADDED_ALTERNATIVES = (
     r"(^|[^A-Za-z0-9_.-]|\\[nt])(unzip|funzip|zipinfo|zipgrep|zip|bsdtar|gtar|7z|7za|7zz|7zr|ditto|cpio|bsdcpio|pax|gzip|gunzip"
     r"|bzip2|bunzip2|xz|unxz|lzma|unlzma|zstd|unzstd|lz4|unlz4|brotli|lzip|lunzip|compress|uncompress|pigz|unpigz"
     r"|pbzip2|lbzip2)([^A-Za-z0-9_./-]|$)",
+    r"(^|[^A-Za-z0-9_.-]|\\[nt])(link|g(mv|cp|ln|link|install))([^A-Za-z0-9_./-]|$)",  # a link maker (#824)
     r"(^|[^A-Za-z0-9_./-]|\\[nt])(gstdbuf|xcrun|arch|caffeinate)([^A-Za-z0-9_./-]|$)",
     r"\\\\\\n",  # a backslash-newline, as JSON spells it
 )

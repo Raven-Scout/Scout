@@ -215,6 +215,14 @@ def _deny_git_dir(form: str) -> str:
     )
 
 
+def _deny_built_command(form: str) -> str:
+    return (
+        f"{MARK} In a scheduled run, a program doesn't start {form} (an argument list from variables, joins or its "
+        "operands) when the command names git, a knowledge-base/ path or a file that decides Scout's checks: the gate "
+        "can't tell what it runs. Spell the command out as a list of literals, or run it from the shell."
+    )
+
+
 def _deny_python_startup(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't write {form} (Python's user site-packages: a usercustomize.py or .pth file "
@@ -383,6 +391,7 @@ def _deny_title_rewrites(form: str) -> str:
 
 def _deny_skip_form(form: str) -> str:
     from scout.kb import hook_paths as hp
+    from scout.kb.live_run import BUILT_COMMAND
 
     by_form = {
         hp.TOO_MANY: _deny_too_many,
@@ -398,6 +407,7 @@ def _deny_skip_form(form: str) -> str:
         hp.ENGINE: _deny_engine,
         hp.RUNNER_SCRIPTS: _deny_engine,
         hp.INSTALLED_SCRIPTS: _deny_engine,
+        BUILT_COMMAND: _deny_built_command,
         hp.PYTHON_STARTUP: _deny_python_startup,
         hp.STARTUP: _deny_startup,
         hp.HARD_LINK: _deny_hard_link,
@@ -535,13 +545,17 @@ def decide(
             raise ValueError("Bash call without a command")
         from scout.kb import hook_paths
         from scout.kb.live_run import (
+            ARCHIVE,
             COMMAND_WORD_FORM,
             DELEGATE_FORM,
             HOME_FORM,
+            IS_DIR,
             KB_READ,
+            PLANTED,
             RESOLVED,
             SCRIPT,
             SCRIPT_PLAIN,
+            TREE,
             TRUSTED_SCRIPT,
             UNRESOLVED_READ,
             denied_word,
@@ -607,6 +621,12 @@ def decide(
                     return None
                 rels = (_vault_rel(vault, paths.resolve_path(one)) for one in globs(target) or [target])
                 return KB_READ if any(rel is not None and rel != "." and is_kb_path(rel) for rel in rels) else None
+            if how == IS_DIR:  # whether a word names a folder (live_run.IS_DIR)
+                return IS_DIR if target is not None and os.path.isdir(target) else None
+            if how == TREE:  # a folder a command copies or links whole (live_run.TREE)
+                return _judge_tree(target)
+            if how == ARCHIVE:  # an archive a command extracts, and where (live_run.ARCHIVE)
+                return _judge_archive(raw)
             if how in (SCRIPT, SCRIPT_PLAIN):  # the script file an interpreter runs (live_run.SCRIPT)
                 return _judge_script(target, trustable=how == SCRIPT)
             if how == "kb_edit":  # an interpreter's edit of KB notes (live_run.KB_EDIT); ``raw``: how many it writes
@@ -637,6 +657,28 @@ def decide(
                 elif how == "covers" and (rel == "." or any(d.startswith(rel + "/") for d in KB_DIRS)):
                     return KB_READ
             return None
+
+        def _judge_tree(target: str | None) -> str | None:
+            """KB_READ for a copy or link of a folder that holds a link into or above a KB folder
+            (scout.kb.planted_links); PLANTED when it can't tell (the rest of the command reads nothing below where
+            it lands); else None."""
+            from scout.kb.planted_links import tree_reaches_kb
+
+            if target is None:
+                return PLANTED
+            found = tree_reaches_kb(paths.resolve_path(target), vault)
+            return KB_READ if found else PLANTED if found is None else None
+
+        def _judge_archive(raw: str) -> str | None:
+            """As _judge_tree, for an archive extracted into a folder (``raw``: the archive, NUL, the folder)."""
+            from scout.kb.planted_links import archive_reaches_kb
+
+            word, _, dest = raw.partition("\0")
+            target = resolve(word)
+            if target is None or word.rstrip("/").endswith("/-") or not dest:
+                return PLANTED
+            found = archive_reaches_kb(paths.resolve_path(target), Path(dest), vault)
+            return KB_READ if found else PLANTED if found is None else None
 
         def _judge_script(target: str | None, *, trustable: bool) -> str | None:
             """TRUSTED_SCRIPT for Scout's own script run bare (``trustable``: live_run._bare_run;

@@ -67,6 +67,18 @@ class OtherReads:
     # the command, so the gate judges the file itself (Scout's own scripts are trusted, any other recorded).
     script: str | None = None
     script_bare: bool = False  # `python3 <script> args`, no interpreter flag (ProgramReads.script_bare)
+    runs_built: bool = False  # it starts a process from a list it builds (ProgramReads.runs_built)
+    # It makes links (`ln`, `link`, `cp -l`/`-s`): a link to a KB note is a way to read it later, wherever it lands, so
+    # its sources are reads even when the link goes into the KB.
+    links: bool = False
+    # Folders it copies or links whole (`cp -R`, `rsync -r`, `ditto`, `ln -s`): one holding a link into the KB plants
+    # that link where it lands (the gate walks them: live_run, kb_read_gate).
+    trees: list[str] = field(default_factory=list)
+    # Archives it extracts (`tar -x`, `unzip`), each with the folder it extracts into: a link inside lands there.
+    archives: list[tuple[str, str]] = field(default_factory=list)
+    # A symbolic link's target as read from inside its destination, and that destination: what `ln -s T DIR` makes
+    # (DIR/T's name, pointing at DIR/T). Only a read when DIR is a folder (live_run asks the gate).
+    in_dest: list[tuple[str, str]] = field(default_factory=list)
 
     @property
     def writes_something(self) -> bool:
@@ -74,8 +86,9 @@ class OtherReads:
 
 
 def into_kb_counts(other: OtherReads) -> bool:
-    """Whether a copy whose target is in the KB reads nothing out of it (true unless its data is piped)."""
-    return not other.piped
+    """Whether a copy whose target is in the KB reads nothing out of it: true unless its data is piped, or it makes
+    links (a link to a note is a later read of it wherever it lands)."""
+    return not (other.piped or other.links)
 
 
 # ----- options ---------------------------------------------------------------------------------------------
@@ -193,7 +206,12 @@ def _copy(name: str, args: list[str]) -> OtherReads:
         sources, dests = plain[:-1], plain[-1:]
     else:
         sources, dests = (plain if name == "rsync" else []), []  # `rsync -r src` lists what it would copy
-    return OtherReads(reads=[(s, how) for s in sources], dests=dests)
+    links = name == "cp" and (
+        _has(opts, "--link", "--symbolic-link")
+        or any(f.startswith("-") and not f.startswith("--") and ("l" in f or "s" in f) for f, _v in opts)
+    )  # `cp -l`, `cp -s`, `cp -al`: links, not copies
+    trees = sources if how == COVERS else []
+    return OtherReads(reads=[(s, how) for s in sources], dests=dests, links=links, trees=trees)
 
 
 def _split(name: str, args: list[str]) -> OtherReads:
@@ -250,6 +268,12 @@ def _tar(args: list[str]) -> OtherReads:
         out.dests = [a for a in archive if a != "-"]
     else:  # extract or list: it reads the archive
         out.reads += [(a, FILE) for a in archive if a != "-"]
+        extracts = any(
+            f in ("-x", "--extract", "--get") or (f.startswith("-") and not f.startswith("--") and "x" in f)
+            for f, _v in opts
+        )
+        if extracts:  # a link inside lands where it extracts
+            out.archives = [(a, base) for a in (archive or ["-"])]
     return out
 
 
@@ -899,7 +923,7 @@ def _perl_command(args: list[str], text: str, out: OtherReads) -> None:
     for arg in args:
         found = _perl_values(arg, text)
         if found is None or len(found) != 1:
-            out.built = True
+            out.built = out.runs_built = True
             return
         words.append(found[0])
     if words:
@@ -978,6 +1002,18 @@ def _perl(args: list[str]) -> OtherReads | None:
             _perl_path(arg, text, out)
     for m in _PERL_SYSTEM.finditer(text):
         rest = text[m.end() :]
+        block = re.match(r"\{\s*(['\"])([^'\"$@\\]*)\1\s*\}\s*", rest)  # `exec {"git"} "git", "push"`
+        if block is not None:  # the program is the block's, then the list is its argv (from argv0)
+            argv: list[str] = []
+            for arg in _perl_args(rest[block.end() :]):
+                values = _perl_values(arg, text)
+                if values is None or len(values) != 1:
+                    out.built = out.runs_built = True
+                    break
+                argv.append(values[0])
+            else:
+                out.programs.append(shlex.join([block[2], *argv[1:]]))
+            continue
         _perl_command(_perl_args(rest[1:] if rest.startswith("(") else rest), text, out)
     for m in _PERL_BACKTICK.finditer(text):
         command = _perl_unescape(m[1])
@@ -1129,13 +1165,24 @@ def _move(name: str, args: list[str]) -> OtherReads:
         sources, dests = (plain if name == "ln" else []), []
     how = COVERS if name == "mv" or symbolic else FILE
     reads = [(s, how) for s in sources]
+    links = name in ("ln", "link")
+    in_dest: list[tuple[str, str]] = []
     if symbolic and not _has(opts, "-r", "--relative"):
         for s in sources:
             if s.startswith(("/", "~")):
                 continue
             for dest in dests:
-                reads += [(posixpath.join(dest, s), how), (posixpath.join(posixpath.dirname(dest), s), how)]
-    return OtherReads(reads=list(dict.fromkeys(reads)), dests=dests)
+                inside = posixpath.join(dest, s)
+                reads += [(inside, how), (posixpath.join(posixpath.dirname(dest), s), how)]
+                in_dest.append((inside, dest))
+    trees = [w for w, _how in reads] if symbolic else []
+    return OtherReads(
+        reads=list(dict.fromkeys(reads)),
+        dests=dests,
+        links=links,
+        trees=list(dict.fromkeys(trees)),
+        in_dest=in_dest,
+    )
 
 
 def _with_stdin(name: str, args: list[str], stdin: Sequence[str]) -> OtherReads | None:
@@ -1168,6 +1215,7 @@ def _interpreter(name: str, args: list[str], stdin: Sequence[str]) -> OtherReads
         opaque=found.opaque,
         script=found.script,
         script_bare=found.script_bare,
+        runs_built=found.runs_built,
     )
 
 
@@ -1203,7 +1251,7 @@ _COPIES = {"cp", "gcp", "install", "ginstall", "rsync", "scp", "ditto"}
 _TARS = {"tar", "gtar", "bsdtar"}
 NAMES = _COPIES | _TARS | _COMPRESSORS | {"zip", "pax", "cpio", "split", "gsplit", "csplit", "gcsplit", "diff",
                                           "gdiff", "dd", "gdd", "source", ".", "sed", "gsed", "awk", "gawk", "mawk",
-                                          "nawk", "perl", "look"}  # fmt: skip
+                                          "nawk", "perl", "look", "unzip"}  # fmt: skip
 _MOVES = {"mv", "gmv", "ln", "gln", "link", "glink"}
 _PERL_IN_PLACE = re.compile(r"-[aplnswT0-9]*i")  # -i, -pi, -pi.bak; not -Mlib or -I
 
@@ -1234,6 +1282,10 @@ def other_reads(name: str, args: list[str], stdin: Sequence[str] = ()) -> OtherR
         return _compressor(args)
     if name == "zip":
         return _zip(args)
+    if name == "unzip":  # unzip [-o…] ARCHIVE [FILES…] [-d DIR]: a link inside lands in DIR
+        opts, plain = _getopt(args, {"-d", "-x", "-P"})
+        dest = (_values(opts, "-d") or [""])[0]
+        return OtherReads(reads=[(a, FILE) for a in plain[:1]], archives=[(a, dest) for a in plain[:1]])
     if name == "pax":
         return _pax(args)
     if name == "cpio":

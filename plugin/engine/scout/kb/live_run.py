@@ -556,6 +556,16 @@ KB_EDIT = "kb_edit"
 # is Scout's own (scout.kb.trusted_scripts), and nothing of the command is judged; else None, and the gate records
 # the run of it (kb_read_gate: `program_path:vault_script` once per run for a vault script, else `program_path`).
 SCRIPT = "script"
+# How _other_targets asks the gate about what may plant a link into the KB (scout.kb.planted_links): a folder a
+# command copies or links whole (TREE), an archive it extracts (ARCHIVE; its word is the archive, NUL, the folder).
+# PLANTED: the gate can't tell, so the folder it lands in is unknown for the rest of the command (_STATE["planted"]).
+TREE = "tree"
+IS_DIR = "is_dir"  # whether a word names a folder: the gate answers IS_DIR or None
+ARCHIVE = "archive"
+PLANTED = "planted"
+# A process a program starts from an argument list it builds at run time (`subprocess.run([x, "push"])`), when the
+# command names git, a KB path or a protected file: a form of its own (kb_read_gate denies it); else it's recorded.
+BUILT_COMMAND = "a command a program builds at run time"
 SCRIPT_PLAIN = "script_plain"  # the same, for a run that isn't bare (_bare_run): never trusted
 TRUSTED_SCRIPT = "trusted_script"
 # What a lister prints (`$(find .)`, `rg --files | while read f`): paths under the folders it lists, so a reader
@@ -1759,6 +1769,8 @@ def _kb_read(
     for word, where, how in [*targets, *roots]:
         if how == "deny":
             return KB_READ  # a program naming the KB where the scan can't judge it (_other_targets)
+        if how == BUILT_COMMAND:
+            return BUILT_COMMAND
         found = _KB_READ(word, "kb_edit") if how == "kb_edit" else _judge_read(word, where, how, oldpwd)
         if found is not None:
             return found
@@ -1806,6 +1818,8 @@ def _other_targets(
     else:
         program = unquoted or other
     where = cwd if stripped.chdir is None else _into(cwd, _substitute(stripped.chdir)[0])
+    if (other.trees or other.archives) and _plants(other, where, oldpwd):
+        return [("", where, "deny")]  # it plants a link into the KB where a later read can't be seen
     if other.script is not None:
         bare = _bare_run(other, stripped, words or [], segment, stdin, fed, redirected=redirected, where=where)
         how = SCRIPT if bare else SCRIPT_PLAIN
@@ -1820,12 +1834,17 @@ def _other_targets(
     out: list[tuple[str, str, str]] = []
     if any(n.startswith("PYTHON") for n, _v in stripped.assignments):  # PYTHONSTARTUP, PYTHONPATH…: code not here
         out.append((PROGRAM_PATH, where, "file"))
+    built_run = program.runs_built  # the program as the shell passes it decides (the quoted parse blanks `{[`)
+    if built_run and _names_what_runs_guard(_STATE.get("command", segment)):
+        out.append(("", where, BUILT_COMMAND))  # `subprocess.run([sys.argv[1], "push"])` with `git` in the command
     from scout.kb.raw_read import compressor_stdout_dests
 
     dests = [*other.dests, *compressor_stdout_dests(name, args, writes or [])]  # `gzip -c a > knowledge-base/a.gz`
     into_kb = any(_judge_read(dest, where, "dest", oldpwd) == KB_READ for dest in dests)
     if not (into_kb and into_kb_counts(other)):
-        out += [(word, where, how) for word, how in other.reads]
+        # `ln -s T DIR` points DIR/T's name at DIR/T: that's only so when DIR is a folder (else the link is DIR)
+        skip = {w for w, dest in other.in_dest if _judge_read(dest, where, IS_DIR, oldpwd) != IS_DIR}
+        out += [(word, where, how) for word, how in other.reads if word not in skip]
         if other.stdin_list:
             names, listed = _fed_sources(fed)
             out += [(n, where, "file") for n in names] + [(root, cwd, "covers") for root in listed]
@@ -1953,6 +1972,42 @@ def _copies_out(other: OtherReads, where: str, oldpwd: str | None, writes: list[
     )
 
 
+def _names_what_runs_guard(text: str) -> bool:
+    """Whether a command names git, a KB path or a file that decides Scout's checks: what a process a program builds
+    at run time may be (live_run.BUILT_COMMAND)."""
+    from scout.kb import hook_paths
+
+    if re.search(r"(?<![\w.-])git(?![\w-])", text) or re.search(r"knowledge[-_]base|action-items/context", text):
+        return True
+    return hook_paths.protected_token(text) is not None
+
+
+def _below_planted(path: str) -> bool:
+    """Whether ``path`` is in a folder an earlier part of this command made unknown (PLANTED)."""
+    norm = posixpath.normpath(path)
+    return any(norm == root or norm.startswith(root.rstrip("/") + "/") for root in _STATE.get("planted", []))
+
+
+def _plants(other: OtherReads, where: str, oldpwd: str | None) -> bool:
+    """Whether a command plants a link into or above the KB (scout.kb.planted_links): a folder it copies or links
+    whole, or an archive it extracts, holding one. One the gate can't look through makes where it lands unknown."""
+    for tree in other.trees:
+        verdict = _judge_read(tree, where, TREE, oldpwd)
+        if verdict == PLANTED:
+            _STATE["planted"].extend(posixpath.normpath(_into(where, d)) for d in other.dests or ["."])
+        elif verdict is not None:
+            return True
+    for archive, dest in other.archives:
+        landing = posixpath.normpath(_into(where, dest or "."))
+        word = "-" if archive == "-" else archive
+        verdict = PLANTED if word == "-" else _judge_read(f"{word}\0{landing}", where, ARCHIVE, oldpwd)
+        if verdict == PLANTED:
+            _STATE["planted"].append(landing)
+        elif verdict is not None:
+            return True
+    return False
+
+
 def _brace_words(args: list[str]) -> list[str]:
     """``args`` after the shell's brace expansion (``mv {knowledge-base/a.md,docs/}``: two words, a source and a
     target). A quoted brace is shielded, so stays."""
@@ -2040,7 +2095,9 @@ def _other_programs(words: list[str], stdin: list[str] | None = None) -> list[st
 # How a reader takes a path it's handed: "file" opens files (a folder only prints an error), "folder" also reads a
 # folder (``ls``, ``grep -r``), "covers" reads every file below it (the root an xargs lister lists). "dest" is no
 # read: it asks whether a copy's target is in the KB (KB_READ), and a path the gate can't work out is not.
-KB_READ_HOW = ("file", "folder", "covers", "dest", KB_EDIT, SCRIPT, SCRIPT_PLAIN)
+KB_READ_HOW = (
+    "file", "folder", "covers", "dest", KB_EDIT, SCRIPT, SCRIPT_PLAIN, BUILT_COMMAND, TREE, ARCHIVE, IS_DIR,
+)  # fmt: skip
 
 
 def _judge_read(word: str, where: str, how: str, oldpwd: str | None = None) -> str | None:
@@ -2068,6 +2125,8 @@ def _judge_read(word: str, where: str, how: str, oldpwd: str | None = None) -> s
                 return TOO_MANY
             if not one.startswith(("/", "~", "$")):
                 one = where + one
+            if how not in (TREE, ARCHIVE, IS_DIR, "dest") and _below_planted(one):
+                return KB_READ  # below a folder this command filled with what the gate couldn't look through
             found = _KB_READ(_put_pwd(one, where, oldpwd), how)
             if found is not None:
                 return found
@@ -3456,6 +3515,7 @@ def run_escape(
             # own; where it writes, resolved; whether it sets the environment Python reads)
             prior=[],
             trusted_now=False,
+            planted=[],  # folders a command made unknown (planted_links): a read below one later is denied
             depth_now=0,
             command=command,  # as written: a program the shell builds is judged by it (_other_targets)
         )

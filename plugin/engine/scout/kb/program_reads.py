@@ -95,6 +95,9 @@ class ProgramReads:
     # `python3 <script> args` with no interpreter flag: the only shape a script of Scout's own is trusted in (a flag
     # like `-i`, `-m pdb` or `-X` runs other code around it).
     script_bare: bool = False
+    # A process it starts from an argument list it builds at run time (`[x, "push"]`, `"g" + "it"`): a command the gate
+    # can't spell, denied when the command names git, a KB path or a protected file, else recorded (built).
+    runs_built: bool = False
 
     def __bool__(self) -> bool:
         return bool(
@@ -745,7 +748,8 @@ _NAME_METHODS = r"\.(?:exists|is_file|is_dir|is_symlink|stat|lstat|mkdir|name|st
 # arguments (a list, or the rest of the call's arguments).
 _RUNS: dict[str, list[tuple[str, str]]] = {
     "python": [(r"\bos\.(?:system|popen)|\bsubprocess\.(?:getoutput|getstatusoutput)|\bcommands\.getoutput", "shell"),
-               (r"\bsubprocess\.(?:run|call|check_call|check_output|Popen)|\bos\.exec\w+|\bpty\.spawn", "argv")],
+               (r"\bsubprocess\.(?:run|call|check_call|check_output|Popen)|\bos\.(?:exec\w+|spawn\w+|posix_spawnp?)"
+                r"|\bpty\.spawn", "argv")],
     "ruby": [(r"(?<![\w.:])(?:system|exec|spawn)|\bIO\.popen|\bOpen3\.(?:capture\w*|popen\w*)", "argv")],
     "js": [(r"(?<![\w$])(?:[\w$]+\.)*(?:execSync|exec)", "shell"),
            (r"(?<![\w$])(?:[\w$]+\.)*(?:execFileSync|execFile|spawnSync|spawn)|\bBun\.spawn(?:Sync)?", "argv")],
@@ -1415,6 +1419,21 @@ class _Scan:
                     continue
                 positional = [(x, y) for x, y in args if not re.match(r"\s*(?::?\w+\s*[=:](?!:)|\{)", self.masked[x:y])]
                 listed = bool(positional) and self.masked[positional[0][0] : positional[0][1]].strip()[:1] == "["
+                if kind == "argv" and self.lang == "python":
+                    positional = self._argv_layout(self.masked[_start:end], positional)
+                    listed = bool(positional) and self.masked[positional[0][0] : positional[0][1]].strip()[:1] == "["
+                if kind == "argv" and self.lang == "ruby" and len(positional) > 1:
+                    first = positional[0]
+                    pair = re.match(r"\s*\[", self.masked[first[0] : first[1]])
+                    if pair is not None:  # system(["git", "argv0"], "commit"): the program, then its arguments
+                        at = first[0] + pair.end() - 1
+                        inside = _split_top(self.masked, at + 1, _close(self.masked, at) - 1, ",")
+                        positional = [*inside[:1], *positional[1:]]
+                if kind == "argv" and len(positional) == 1 and not listed:
+                    split = self._split_words(*positional[0])
+                    if split is not None:  # "git commit -m x".split(), shlex.split("…"): the words it runs
+                        out.programs.append(shlex.join(split)) if split else None
+                        continue
                 if kind == "argv" and (listed or len(positional) > 1):
                     items: list[tuple[int, int]] = []
                     for x, y in positional:  # a list's items, flattened: ["cat", "x"], spawn("cat", ["x"]), c("x")
@@ -1427,7 +1446,7 @@ class _Scan:
                     parts = [self.values(x, y) for x, y in items]
                     words = [p[0].text if len(p) == 1 and p[0].kind == "lit" else None for p in parts]
                     if any(w is None for w in words):
-                        out.built = True
+                        out.built = out.runs_built = True
                     elif words:
                         out.programs.append(" ".join(shlex.quote(w) for w in words if w is not None))
                     continue
@@ -1436,7 +1455,7 @@ class _Scan:
                     if value.kind == "lit":
                         out.programs.append(value.text)
                     else:
-                        out.built = True
+                        out.built = out.runs_built = True
         if self.lang in ("ruby", "php"):  # backticks and %x(…): commands
             for a, b in self.spans:
                 if self.text[a] == "`":
@@ -1457,6 +1476,43 @@ class _Scan:
                     command = self._literal_command(a, b)
                     out.programs += [command] if command is not None else []
                     out.built = out.built or command is None
+
+    @staticmethod
+    def _argv_layout(head: str, positional: list[tuple[int, int]]) -> list[tuple[int, int]]:
+        """The arguments of a Python process start that make up the command it runs, by its layout: `os.execvp(file,
+        argv)`, `os.execl(path, arg0, …)`, `os.spawnv(mode, path, argv)`, `os.spawnl(mode, path, arg0, …)`,
+        `os.posix_spawnp(file, argv, env)`; for the rest (`subprocess.run([…])`, `pty.spawn([…])`) all of them."""
+        name = head.rsplit(".", 1)[-1]
+        env = name.endswith("e") and not name.startswith("posix")
+        if re.fullmatch(r"execv(?:p?e?)", name) or name in ("posix_spawn", "posix_spawnp"):
+            return positional[1:2] or positional[:1]
+        if re.fullmatch(r"execl(?:p?e?)", name):
+            return positional[1 : len(positional) - (1 if env else 0)] or positional[:1]
+        if re.fullmatch(r"spawnv(?:p?e?)", name):
+            return positional[2:3] or positional[1:2]
+        if re.fullmatch(r"spawnl(?:p?e?)", name):
+            return positional[2 : len(positional) - (1 if env else 0)] or positional[1:2]
+        return positional
+
+    def _split_words(self, a: int, b: int) -> list[str] | None:
+        """The words ``"git commit -m x".split()`` or ``shlex.split("…")`` gives, from a literal; else None."""
+        expr = self.masked[a:b].strip()
+        start = a + len(self.masked[a:b]) - len(self.masked[a:b].lstrip())
+        m = re.fullmatch(r"(?:shlex\.split\s*\((.*)\))", expr, re.S)
+        if m is not None:
+            inner = start + expr.index("(") + 1
+            values = self.values(inner, inner + len(m[1]))
+        else:
+            m = re.fullmatch(r"(.*?)\.split\s*\(\s*\)", expr, re.S)
+            if m is None:
+                return None
+            values = self.values(start, start + len(m[1]))
+        if len(values) != 1 or values[0].kind != "lit":
+            return None
+        try:
+            return shlex.split(values[0].text)
+        except ValueError:
+            return None
 
     def _literal_command(self, a: int, b: int) -> str | None:
         body = self.text[a + 1 : b - 1]
