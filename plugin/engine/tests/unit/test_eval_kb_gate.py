@@ -532,16 +532,21 @@ def test_an_emptied_section_holding_the_placeholder_bullet_passes(body: str) -> 
         ("_None right now._\n\n", f"section 'Open questions' gained 1 paragraph {HINT}"),
         ("", f"section 'Open questions' was left empty {HINT}"),  # the bare heading
         ("<!-- up to 5 -->\n\n", f"section 'Open questions' was left empty {HINT}"),
-        ("- None.\n\n", f"section 'Open questions' holds '- None.' {HINT}"),
-        ("- None open.\n\n", f"section 'Open questions' holds '- None open.' {HINT}"),
-        ("- _None right now._\n\n", f"section 'Open questions' holds '- _None right now._' {HINT}"),
-        ("- Nothing yet\n\n", f"section 'Open questions' holds '- Nothing yet' {HINT}"),
     ],
 )
-def test_an_emptied_section_in_any_other_form_fails_naming_the_bullet(body: str, detail: str) -> None:
+def test_an_emptied_section_as_a_paragraph_or_bare_fails_naming_the_bullet(body: str, detail: str) -> None:
     result = front_page_no_narration(ASKED, QUESTIONS.format(body=body), ())
     assert result.passed is False
     assert result.details == (detail,)
+
+
+@pytest.mark.parametrize("bullet", ["- None.", "- None open.", "- _None right now._", "- Nothing yet"])
+def test_a_none_bullet_in_other_words_passes_with_a_note(bullet: str) -> None:
+    """Not the standard's wording, but neither narration nor regrowth: failing a release gate
+    (one paid session per re-run) on a placeholder's exact words would only make it flakier."""
+    result = front_page_no_narration(ASKED, QUESTIONS.format(body=f"{bullet}\n\n"), ())
+    assert result.passed is True
+    assert result.details == (f"note: section 'Open questions' holds {bullet!r} {HINT}",)
 
 
 def test_a_dropped_section_fails_naming_the_bullet() -> None:
