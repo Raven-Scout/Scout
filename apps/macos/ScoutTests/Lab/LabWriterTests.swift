@@ -54,7 +54,10 @@ actor LabRecordingRunner: ProcessRunner {
     private let delayMS: Int
     private let respond: @Sendable ([String]) throws -> ProcessResult
 
-    init(delayMS: Int = 0, respond: @escaping @Sendable ([String]) throws -> ProcessResult = { _ in .labOK() }) {
+    // A clean build with Xcode 26.6 rejects this actor ("'nonisolated' modifier cannot be
+    // applied") when the default calls the main-actor `.labOK()`, and `LabCommitLog` without
+    // an explicit `init`; incremental builds hid it.
+    init(delayMS: Int = 0, respond: @escaping @Sendable ([String]) throws -> ProcessResult = { _ in ProcessResult(exitCode: 0, stdout: Data("ok\n".utf8), stderr: Data()) }) {
         self.delayMS = delayMS
         self.respond = respond
     }
@@ -81,6 +84,7 @@ struct LabThrowingRunner: ProcessRunner {
 actor LabCommitLog: GitServiceProtocol {
     struct Commit: Equatable, Sendable { let paths: [String]; let message: String }
     private(set) var commits: [Commit] = []
+    init() {}
     func commitPaths(_ relPaths: [String], message: String) async throws {
         commits.append(Commit(paths: relPaths, message: message))
     }
