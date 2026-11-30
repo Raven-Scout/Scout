@@ -1193,3 +1193,46 @@ def test_a_run_cant_create_or_edit_an_agents_accepted_note(vault: Path, rel: str
     assert "agents' accepted notes" in _denied(_bash(vault, f"echo x >> {rel}"))
     assert "agents' accepted notes" in _denied(_bash(vault, f"mv knowledge-base/topics/a.md {rel}"))
     assert "agents' accepted notes" in _denied(_bash(vault, f"cp /tmp/x.md {rel}"))
+
+
+# --- the Lab's weights cache (review of #831) -----------------------------------------------------------------
+# The supervisor fetches into it unsandboxed, as the owner, following nothing a run could plant: a run writes none of
+# it (a link planted there aimed the fetch at the owner's agent settings; an edited index.json swaps the weights).
+
+REV40 = "1" * 40
+
+
+@pytest.mark.parametrize("tool", WRITE_TOOLS)
+@pytest.mark.parametrize(
+    "rel", ["", "index.json", ".lock", "evilorg", f"evilorg/model/{REV40}", f"org/m/{REV40}/model.safetensors"]
+)
+def test_a_run_cant_write_the_lab_weights_cache(vault: Path, home: Path, tool: str, rel: str) -> None:
+    from scout.kb import hook_paths
+
+    cache = home.joinpath(*hook_paths.LAB_WEIGHTS_REL)
+    target = cache / rel if rel else cache
+    assert hook_paths.LAB_WEIGHTS in _denied(_decision(vault, tool, _input(tool, str(target))))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo '{}' > ~/Library/Caches/Scout/lab-weights/index.json",
+        f"ln -s /tmp/elsewhere ~/Library/Caches/Scout/lab-weights/evilorg/model/{REV40}",
+        "ln -s /tmp/elsewhere ~/Library/Caches/Scout",
+        "rm -rf ~/Library/Caches/Scout",
+        "mv ~/Library/Caches/Scout/lab-weights /tmp/x",
+        "python3 -c \"open('/x/Library/Caches/Scout/lab-weights/index.json', 'w').write('{}')\"",
+    ],
+)
+def test_a_run_cant_plant_anything_in_the_lab_weights_cache_from_the_shell(vault: Path, command: str) -> None:
+    _denied(_bash(vault, command))
+
+
+def test_reading_the_lab_weights_cache_and_writing_beside_it_pass(vault: Path, home: Path) -> None:
+    from scout.kb import hook_paths
+
+    assert _bash(vault, "cat ~/Library/Caches/Scout/lab-weights/index.json") is None
+    assert _bash(vault, "ls ~/Library/Caches/Scout/lab-weights/") is None
+    other = home / "Library" / "Caches" / "Scout" / "other" / "x.txt"  # the Scout folder's other entries
+    assert hook_paths.protected_write(other, vault) is None

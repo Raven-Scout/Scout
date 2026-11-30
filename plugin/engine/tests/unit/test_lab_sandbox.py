@@ -125,6 +125,26 @@ def test_profile_refuses_a_path_sbpl_cant_carry(tmp_path: Path) -> None:
             sandbox.experiment_profile(tmp_path, tmp_path / ".tmp", Path("/tmp/s"), [], [], env={}, deny_access=[bad])
 
 
+def test_no_script_writes_the_weights_cache_named_or_not(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review of #831: the whole cache, under every home, is denied to write after the experiment's own allow-backs,
+    whether or not the experiment names a model: even a folder the script may write can't reach into it."""
+    from scout.kb import hook_paths
+    from scout.lab import weights
+
+    monkeypatch.setattr(hook_paths, "account_home", lambda: tmp_path / "account")
+    env = {"HOME": str(tmp_path / "home")}
+    root = weights.cache_root(env)
+    exp = root / "evilorg" / "exp"  # the script's own folder, put (by mistake or malice) inside the cache
+    (exp / ".tmp").mkdir(parents=True)
+    rules = sandbox.experiment_file_rules(exp, exp / ".tmp", [], env=env)
+    real = os.path.realpath
+    for path in (exp / "out.txt", exp / ".tmp" / "t", root / "index.json", root / "org" / "m" / ("1" * 40) / "x.json"):
+        assert profile.decide(rules, real(path), "write") == "deny", path
+    account_cache = (tmp_path / "account").joinpath(*hook_paths.LAB_WEIGHTS_REL)
+    assert profile.decide(rules, real(account_cache / "index.json"), "write") == "deny"
+    assert profile.decide(rules, real(tmp_path / "elsewhere" / "exp" / "out.txt"), "write") == "deny"  # deny "/"
+
+
 def test_profile_allows_the_named_revision_only(tmp_path: Path) -> None:
     """The weights cache (spec §6.4) sits under the owner's home, which is denied by default (R32): the named revision
     of a model comes back to read, nothing else under the cache does, and none of it may be written."""

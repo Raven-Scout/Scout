@@ -39,6 +39,12 @@ Protected (each with the form name a deny and the audit row use):
 - ``Scout's secrets``: ``~/.scout-secrets`` and ``$SCOUT_SECRETS_DIR`` (also read-gated in runs: Read, Grep, Glob,
   and a Bash command that spells a secret's path, except :data:`TELEGRAM_SECRETS` when the run has no send-only
   broker);
+- ``the Lab's weights cache``: ``~/Library/Caches/Scout/lab-weights`` (:data:`LAB_WEIGHTS_REL`, under each of
+  :func:`homes`), all of it, and the ``Scout`` folder holding it (that one name only, not what else is in it). The
+  supervisor fetches model weights into it outside every sandbox, as the owner (:mod:`scout.lab.weights`): a run that
+  could plant a link there, or one at a missing ``Scout`` folder, could aim that write anywhere the owner can write,
+  and one that could edit its ``index.json`` could swap the weights an approved revision is recorded with. Reading it
+  stays allowed (an experiment's own sandbox allows back only the revisions it names);
 - ``Scout's delegate state``: the vault's ``.scout-state/delegate-mirrors.json``, ``.scout-state/delegate-scan/`` and
   the folder ``.scout-state/delegate-inbox/`` (what each inbox pull took and what ``inbox revert`` restores, its
   temporary files, its lock and each pull's throwaway repository).
@@ -114,6 +120,11 @@ OWNER_STATE_NAMES: tuple[str, ...] = (
 # create files in, so writes fail and reads find nothing. Never a path taken from the environment.
 NO_ACCOUNT_HOME = Path("/var/empty")
 SECRETS = "Scout's secrets"
+# The Lab's model-weights cache (scout.lab.weights.cache_root), relative to a home: written only by the detached
+# experiments' supervisor, unsandboxed, as the owner. Here so both sandboxes and the weights module share one path.
+LAB_WEIGHTS = "the Lab's weights cache"
+LAB_WEIGHTS_NAME = "lab-weights"
+LAB_WEIGHTS_REL: tuple[str, ...] = ("Library", "Caches", "Scout", LAB_WEIGHTS_NAME)
 SCHEDULE = "Scout's schedule"
 PROGRAMS = "programs the runners run"
 SSH_CONFIG = "ssh config"
@@ -408,6 +419,12 @@ def secrets_dirs(env: Mapping[str, str]) -> list[Path]:
     return dirs
 
 
+def lab_weights_dirs(env: Mapping[str, str]) -> list[Path]:
+    """The Lab's weights cache (:data:`LAB_WEIGHTS_REL`) under each of :func:`homes`: ``$HOME``'s is the one the
+    supervisor writes (scout.lab.weights.cache_root), the account's in case a run starts with another HOME."""
+    return [home.joinpath(*LAB_WEIGHTS_REL) for home in homes(env)]
+
+
 def protected_specs(
     vault: Path | None, env: Mapping[str, str] | None = None, *, deadline: float | None = None
 ) -> list[Spec]:
@@ -482,6 +499,11 @@ def protected_specs(
         add(home / "Library" / "LaunchAgents", STARTUP, tree=True)
     for secrets in secrets_dirs(env):
         add(secrets, SECRETS, tree=True)
+    for cache in lab_weights_dirs(env):
+        # The cache, all of it; and its parent's own name, so a run can't make a missing ~/Library/Caches/Scout a link
+        # the supervisor's mkdir would follow (the parent's other entries stay a run's to write).
+        add(cache, LAB_WEIGHTS, tree=True)
+        add(cache.parent, LAB_WEIGHTS, tree=False)
     for ssh in ssh_dirs(env):
         add(ssh, SSH_CONFIG, tree=True)
     if vault is not None:
@@ -774,6 +796,7 @@ PROTECTED_TOKENS: tuple[str, ...] = (
     RUN_BROKERS_NAME,
     REVIEWED_WARNINGS_NAME,
     CHANGES_OWNER_NAME,
+    LAB_WEIGHTS_NAME,
     "hooks.json",
     "pyvenv.cfg",
     ".scout-secrets",

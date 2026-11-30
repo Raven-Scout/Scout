@@ -651,6 +651,44 @@ def test_the_account_homes_claude_and_ssh_carve_outs_stay_writable(world, accoun
     assert sbx.decide(rules, str(account / "Documents" / "x.txt")) == "allow"
 
 
+def test_the_lab_weights_cache_is_read_only_to_a_run_under_both_homes(world, account) -> None:
+    """Review of #831: the supervisor fetches into the cache unsandboxed, as the owner. A run writes none of it (a
+    planted link aimed that fetch at the owner's agent settings; an edited index.json swaps recorded weights), and
+    can't put a link at a missing Scout folder above it; it may still read it, and write the Scout folder's other
+    entries."""
+    home, vault, env = world
+    rules = _rules(vault, env)
+    text = sbx.render(rules)
+    rev = "1" * 40
+    for base in (home, account):
+        cache = base.joinpath(*hook_paths.LAB_WEIGHTS_REL)
+        assert cache in hook_paths.lab_weights_dirs(env)
+        for rel in ("", "index.json", ".index.json.part", ".lock", "evilorg", f"evilorg/model/{rev}",
+                    f"org/m/{rev}/model.safetensors", f"org/m/{rev}/sub/config.json"):  # fmt: skip
+            target = cache / rel if rel else cache
+            assert hook_paths.protected_write(target, vault, env) == hook_paths.LAB_WEIGHTS, rel
+            assert sbx.decide(rules, str(target)) == "deny", rel
+            assert sbx.decide(rules, str(target), "unlink") == "deny", rel
+            assert sbx.decide(rules, str(target), "read") == "allow", rel
+        # The kernel's own rule, as rendered: a subpath deny of the whole cache.
+        assert sbx.Rule("deny", "file-write*", "subpath", str(cache)) in rules
+        assert f"(subpath {sbx._quote(str(cache))})" in text
+        # The Scout folder above it: that one name (no link in its place, no rename), not what else it holds.
+        assert hook_paths.protected_write(cache.parent, vault, env) == hook_paths.LAB_WEIGHTS
+        assert hook_paths.removes_protected(cache.parent, vault, env) == hook_paths.LAB_WEIGHTS
+        assert sbx.decide(rules, str(cache.parent)) == "deny"
+        assert sbx.decide(rules, str(cache.parent), "unlink") == "deny"
+        assert sbx.decide(rules, str(cache.parent / "other" / "x")) == "allow"
+        assert hook_paths.protected_write(cache.parent / "other" / "x", vault, env) is None
+
+
+def test_the_weights_module_and_both_sandboxes_share_one_cache_path(world) -> None:
+    from scout.lab import weights
+
+    home, _, env = world
+    assert weights.cache_root(env) == hook_paths.lab_weights_dirs(env)[0] == home / "Library/Caches/Scout/lab-weights"
+
+
 def test_secrets_under_the_account_home_are_unreadable(world, account) -> None:
     _, vault, env = world
     secret = account / ".scout-secrets" / "linear-api-key"

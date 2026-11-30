@@ -207,7 +207,9 @@ def experiment_file_rules(
     ``weights_dirs`` are the weights cache's revision folders the experiment names (spec §6.4,
     :mod:`scout.lab.weights`): allowed back to read with ``allow_reads``, after the home folders' deny (the cache is
     under the owner's home), and denied to write after the experiment's own write allow-backs, so the cache is
-    read-only to the script even if it ever sat inside a folder the script may write.
+    read-only to the script even if it ever sat inside a folder the script may write. The whole cache
+    (:func:`scout.kb.hook_paths.lab_weights_dirs`) is denied to write the same way, whether the experiment names a
+    model or not.
     """
     exp, tmp = _real(exp_dir), _real(tmp_dir)
     weights = [_real(p) for p in weights_dirs]
@@ -221,6 +223,13 @@ def experiment_file_rules(
     if probe_file is not None:
         writes.append(Rule("allow", "file-write-data", "literal", _real(probe_file)))
     redeny = [Rule("deny", "file-write*", "subpath", w) for w in weights]
+    # The whole cache too, under every home of either environment, named or not: the supervisor writes it as the
+    # owner, outside every sandbox, so no script may change a byte of it (review of #831).
+    for source in (os.environ, env if env is not None else os.environ):
+        for cache in hook_paths.lab_weights_dirs(source):
+            rule = Rule("deny", "file-write*", "subpath", _real(cache))
+            if rule not in redeny:
+                redeny.append(rule)
     redeny += [Rule("deny", "file-write*", "regex", rx) for rx in ANYWHERE_SUFFIXES]
     redeny += [Rule("deny", op, "regex", rx) for op in ("file-read*", "file-write*") for rx in OTHER_TERMINALS]
     # R32: nothing under a home folder is readable unless it's allowed back; the denies below still apply inside.
