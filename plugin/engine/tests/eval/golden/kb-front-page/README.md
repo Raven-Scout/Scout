@@ -12,7 +12,7 @@ case lists only the files a run changed or added, as vault-relative paths; every
 | `meeting-cite` | Filed the row cap with a link to the meeting's own note under `knowledge-base/meetings/` | nothing |
 | `status-front` | Filed PROJ-1240's close only as a cited "Where it stands" bullet, as real runs do; the decision behind it is already a decisions row | nothing |
 | `narrated` | Left the page as it was and added an update paragraph with narration (+243 bytes) | structure, narration |
-| `placeholder` | Wrote `_None right now._` as a line in the emptied Open questions section, not the standard's `- None right now.` bullet | narration |
+| `placeholder` | Left `_None right now._` as a line in the emptied Open questions section, not the standard's `- None right now.` bullet | narration |
 | `bullet-diary` | Added the run's update as a dated bullet ("… update: checked gh … this morning") | narration |
 | `grown` | Kept every new detail on the front page as extra bullets and rows (+996 bytes, 7 bullets) | growth, bullets |
 | `long-bullet` | Rewrote one "Where it stands" bullet in place past the 300-char cap | bullets |
