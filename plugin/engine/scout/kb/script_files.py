@@ -187,7 +187,9 @@ def read_script(path: str, how: str, vault: Path, env: Mapping[str, str]) -> Scr
     except (OSError, ValueError):
         return Script(norm, unreadable=True)
     if not stat.S_ISREG(info.st_mode):
-        return Script(norm, unreadable=True)
+        # A folder, FIFO or device can't be run as a program (execve refuses it): as a command word it only fails.
+        # Given to a shell or `source`, a FIFO or device is read: refused.
+        return Script(norm, missing=True) if how == "word" else Script(norm, unreadable=True)
     try:
         # O_NONBLOCK: a file swapped for a FIFO after the stat doesn't hang the gate; fstat says what was opened.
         fd = os.open(norm, os.O_RDONLY | os.O_NONBLOCK)
@@ -227,8 +229,11 @@ def _git(vault: Path, args: list[str], env: Mapping[str, str]) -> str | None:
     """``git -C vault args`` with none of the environment's GIT_* settings and no fsmonitor (nothing a run set may
     pick the repository or run a program); None when it fails."""
     git = shutil.which("git", path=env.get("PATH") or os.defpath) or "/usr/bin/git"
+    from scout.changes.run_commits import HARDENED_GIT_ENV
+
     clean = {k: v for k, v in env.items() if not k.startswith("GIT_")}
     clean.setdefault("PATH", os.defpath)
+    clean |= HARDENED_GIT_ENV  # no replace refs, grafts or planted shallow file steer what git reports
     try:
         out = subprocess.run(
             [git, "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(vault), *args],
@@ -273,7 +278,73 @@ def vault_tracked(real: Path, data: bytes, vault: Path, env: Mapping[str, str]) 
         return False
     header = b"blob %d\0" % len(data)
     algo = hashlib.sha256 if len(head_sha) == 64 else hashlib.sha1
-    return algo(header + data).hexdigest() == head_sha
+    if algo(header + data).hexdigest() != head_sha:
+        return False
+    return not run_committed(home, rel, head_sha, env)
+
+
+# How long the gate may spend asking git whether a run committed a script (the ledger's git windows).
+_WINDOW_BUDGET_S = 2.0
+
+
+def run_committed(home: Path, rel: str, blob: str, env: Mapping[str, str]) -> bool:
+    """Whether a Scout run may have made the vault script ``rel`` what it is: the last commit that touched it, or a
+    commit that added (or dropped) its blob ``blob`` there, is a run's. A run commits through git-safe-commit.sh
+    under the owner's own git identity, so the author says nothing; a commit is a run's when the run-commit ledger
+    (scout.changes.run_commits, which a run can't write) names it, when one of the ledger's git windows (a run
+    without its broker) holds it, or when its subject carries a run lane's prefix (``dreaming [...]:``). Failing
+    closed: git or the ledger can't be read, or the windows take longer than :data:`_WINDOW_BUDGET_S`, is a yes.
+    Without this a run could write a script, commit it, and run it as the vault's own (review of #840)."""
+    import time
+
+    from scout.changes import run_commits
+    from scout.changes.scan import lane_of
+
+    last = _git(home, ["log", "-n", "1", "--format=%H%x1f%s%x1e", "--", rel], env)
+    added = _git(home, ["log", f"--find-object={blob}", "--format=%H%x1f%s%x1e", "--", rel], env)
+    if last is None or added is None:
+        return True
+    commits = dict(
+        row.strip("\n").split("\x1f", 1) for row in f"{last}{added}".split("\x1e") if "\x1f" in row.strip("\n")
+    )
+    if not commits:
+        return True
+    try:
+        ledger = run_commits.read()
+    except Exception:  # noqa: BLE001 - read() never raises; a ledger that does can't vouch for anything
+        return True
+    for sha, subject in commits.items():
+        row = ledger.commits.get(sha)
+        if sha in ledger.named or (row is not None and row.by in ("broker", "run")):
+            return True
+        if lane_of(subject) not in ("interactive", "update"):
+            return True
+    deadline = time.monotonic() + _WINDOW_BUDGET_S
+    for window in sorted(ledger.windows, key=lambda w: w.ts.timestamp() if w.ts else 0.0, reverse=True):
+        if time.monotonic() > deadline:
+            return True
+        # The ledger holds every vault's windows: another repository's shas are missing here, not an error.
+        listing = ["rev-list", "--no-merges", "--ignore-missing", "--stdin"]
+        members = _git_stdin(home, listing, window.rev_list_input(), env)
+        if members is None or any(sha in members.split() for sha in commits):
+            return True
+    return False
+
+
+def _git_stdin(vault: Path, args: list[str], data: bytes, env: Mapping[str, str]) -> str | None:
+    from scout.changes.run_commits import HARDENED_GIT_ENV
+
+    git = shutil.which("git", path=env.get("PATH") or os.defpath) or "/usr/bin/git"
+    clean = {k: v for k, v in env.items() if not k.startswith("GIT_")} | HARDENED_GIT_ENV
+    clean.setdefault("PATH", os.defpath)
+    try:
+        out = subprocess.run(
+            [git, "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(vault), *args],
+            input=data, capture_output=True, env=clean, timeout=_WINDOW_BUDGET_S, check=False,
+        )  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.decode("utf-8", "surrogateescape") if out.returncode == 0 else None
 
 
 def find_scripts(target: str, raw: str, how: str, vault: Path, env: Mapping[str, str]) -> list[Script]:

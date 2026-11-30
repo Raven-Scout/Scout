@@ -51,7 +51,7 @@ def test_it_prescribes_a_fresh_clone_of_origin_main_under_scout_worktrees() -> N
     rule = _section(*RULE)
     assert re.search(r"git clone [^\n]*~/\.scout-worktrees/", rule)
     assert "origin/main" in rule
-    assert "gh pr create --draft" in rule
+    assert "never pushes" in rule and "run broker" in rule and "draft PR" in rule  # #817 round 8
     assert "uncommitted" in rule
 
 

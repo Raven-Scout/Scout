@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from scout.changes import run_commits
 from scout.hooks import kb_read_gate as gate
 from scout.kb import script_files
 from scout.kb.live_run import SCRIPT_FORM, run_escape
@@ -490,7 +491,7 @@ def test_the_prefilter_sends_a_script_run_to_python() -> None:
 
 
 def test_the_prefilter_still_keeps_plain_commands_in_the_shell() -> None:
-    kept = ["git status", "ls docs/a.md", "wc -l docs/notes.md", "echo done"]
+    kept = ["ls docs/a.md", "wc -l docs/notes.md", "echo done"]  # (every git call goes to Python since #817)
     assert not any(_reaches_python(kept))
 
 
@@ -541,8 +542,54 @@ def repo(vault: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     _git(vault, "add", "-A")
     _git(vault, "commit", "-q", "-m", "init")
     RECORDED.clear()
-    monkeypatch.setattr(gate, "_record_unresolved_read", lambda _v, cats, _m: RECORDED.append(cats))
+    monkeypatch.setattr(gate, "_record_unresolved_read", lambda _v, cats, _m, *_a: RECORDED.append(cats))
+    monkeypatch.setattr(run_commits, "read", lambda: LEDGER[0])  # never the account's real owner store
+    LEDGER[0] = run_commits.Ledger()
     return vault
+
+
+LEDGER: list[run_commits.Ledger] = [run_commits.Ledger()]
+
+
+def _head(vault: Path) -> str:
+    out = subprocess.run(["git", "-C", str(vault), "rev-parse", "HEAD"], capture_output=True, text=True, check=True)
+    return out.stdout.strip()
+
+
+def test_a_script_a_run_committed_is_not_the_vaults_own(repo: Path) -> None:
+    # A run writes a script, commits it through git-safe-commit.sh (as the owner's git identity), then runs it.
+    _script(repo, "scripts/mine.sh", f"{READ}\n")
+    _git(repo, "add", "scripts/mine.sh")
+    _git(repo, "commit", "-q", "-m", "tools: add a helper")  # an owner-looking subject
+    sha = _head(repo)
+    assert _bash(repo, "bash scripts/mine.sh") is None  # nothing says a run made it: the vault's own
+    LEDGER[0] = run_commits.Ledger(named=frozenset({sha}))  # the broker's end row names it
+    _denied(_bash(repo, "bash scripts/mine.sh"))
+    LEDGER[0] = run_commits.Ledger(commits={sha: run_commits.RunCommit(sha, "dreaming", "run")})
+    _denied(_bash(repo, "bash scripts/mine.sh"))
+    parent = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD~1"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    LEDGER[0] = run_commits.Ledger(windows=(run_commits.Window((sha,), (parent,)),))  # a broker-less run's window
+    _denied(_bash(repo, "bash scripts/mine.sh"))
+    # a window of another vault's repository names shas this one doesn't have: it says nothing here
+    LEDGER[0] = run_commits.Ledger(windows=(run_commits.Window(("a" * 40,), ("b" * 40,)),))
+    assert _bash(repo, "bash scripts/mine.sh") is None
+
+
+def test_a_script_last_committed_under_a_run_lanes_subject_is_not_the_vaults_own(repo: Path) -> None:
+    _script(repo, "scripts/count.sh", f"{READ}\necho more\n")
+    _git(repo, "commit", "-q", "-am", "dreaming [2026-11-29]: tidy the count helper")
+    _denied(_bash(repo, "bash scripts/count.sh"))
+
+
+def test_a_blob_a_run_added_stays_a_runs_after_an_owner_commit_touches_the_path_elsewhere(repo: Path) -> None:
+    _script(repo, "scripts/mine.sh", f"{READ}\n")
+    _git(repo, "add", "scripts/mine.sh")
+    _git(repo, "commit", "-q", "-m", "research [r1]: add mine")
+    (repo / "scripts" / "mine.sh").chmod(0o644)  # the owner's later commit changes only its mode
+    _git(repo, "commit", "-q", "-am", "chmod the helper")
+    _denied(_bash(repo, "bash scripts/mine.sh"))  # the content is still the blob the run added
 
 
 RECORDED: list[list[str]] = []
