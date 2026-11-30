@@ -9,13 +9,14 @@ question answer) both land. Transforms are the pure ``str -> str`` functions of
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import datetime as _dt
 import fcntl
 import re
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from scout import config, plural
 from scout.errors import LabError
@@ -23,6 +24,9 @@ from scout.lab import paths, writer
 from scout.lab.model import CLOSE_PREFIX, Thread, TimelineEntry
 from scout.lab.parser import fenced, parse_front_page, split_lines
 from scout.safe_write import atomic_write_text, open_lock
+
+if TYPE_CHECKING:
+    from scout.lab.migration import MigrationState
 
 LOCK_TIMEOUT_S = 30.0
 _POLL_S = 0.02
@@ -399,8 +403,17 @@ def propose(
     evidence: list[tuple[str, str]],
     visibility: str = "normal",
     now: _dt.datetime | None = None,
+    *,
+    migration: bool = False,
 ) -> Thread:
-    """Create a ``proposed`` thread: front page, timeline and index entry, or nothing at all."""
+    """Create a ``proposed`` thread: front page, timeline and index entry, or nothing at all.
+
+    With ``migration`` it is one of the migration's grouping batch: allowed only while the migration is
+    ``grouping-pending``, outside the ``max_open_proposals`` cap, at most ``MAX_MIGRATION_PROPOSALS`` in all
+    (counted in the marker), and ``private`` whenever an Evidence target names a private source.
+    """
+    from scout.lab import migration as lab_migration
+
     paths.check_slug(slug)
     when = stamp(vault, now)
     page = writer.new_front_page(slug, title, question, open_questions, evidence, when[:10], visibility)
@@ -409,13 +422,31 @@ def propose(
     timeline_text = writer.prepend_timeline(writer.new_timeline(slug, title, parsed.visibility), entry)
     limit = int(_lab_settings(vault).get("max_open_proposals", 5))
     folder = paths.thread_dir(vault, slug)
+    if migration:
+        _migration_batch_open(lab_migration.read_state(vault))  # fail fast; checked again under the lock
+        if parsed.visibility == "normal":
+            private = lab_migration.private_source_stems(vault)
+            if any(lab_migration.link_stem(target) in private for target, _why in evidence):
+                raise LabError("a proposal built from private material must be --visibility private")
 
     with lab_lock(vault):
         if folder.exists():
             raise LabError(f"thread '{slug}' already exists")
-        open_proposals = sum(1 for t in _threads(vault) if t.status == "proposed")
-        if open_proposals >= limit:
-            raise LabError(f"{open_proposals} open proposals already (limit {limit}); the owner must decide some first")
+        state = None
+        if migration:
+            state = _migration_batch_open(lab_migration.read_state(vault))
+            cap = lab_migration.MAX_MIGRATION_PROPOSALS
+            if slug not in state.proposals and len(state.proposals) >= cap:
+                raise LabError(f"the migration batch is full ({cap} proposals)")
+        else:
+            open_proposals = sum(1 for t in _threads(vault) if t.status == "proposed")
+            if open_proposals >= limit:
+                raise LabError(
+                    f"{open_proposals} open proposals already (limit {limit}); the owner must decide some first"
+                )
+        if state is not None and slug not in state.proposals:
+            # Counted before the thread is written: a run cut short in between can only under-fill the batch.
+            lab_migration._write_state_unlocked(vault, dataclasses.replace(state, proposals=[*state.proposals, slug]))
         folder.mkdir(parents=True)
         try:
             _write_files(
@@ -428,8 +459,20 @@ def propose(
         except BaseException:
             with contextlib.suppress(OSError):
                 folder.rmdir()
+            if state is not None:
+                with contextlib.suppress(OSError):
+                    lab_migration._write_state_unlocked(vault, state)
             raise
     return parsed
+
+
+def _migration_batch_open(state: MigrationState | None) -> MigrationState:
+    """``state`` (a migration marker) when the grouping batch takes proposals; ``LabError`` otherwise."""
+    if state is None:
+        raise LabError("the lab migration has not started")
+    if state.state != "grouping-pending":
+        raise LabError("the lab migration is finished")
+    return state
 
 
 # --- lab.md ----------------------------------------------------------------------------

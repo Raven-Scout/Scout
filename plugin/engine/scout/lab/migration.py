@@ -12,14 +12,14 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, get_args
 
 from scout import plural
 from scout.errors import LabError
 from scout.kb.git_io import git_bytes
-from scout.kb.privacy import own_visibility
+from scout.kb.privacy import classify, load_policy, own_visibility, read_head
 from scout.kb.structure import split_page
 from scout.lab import ops
 from scout.safe_write import atomic_write_text
@@ -212,3 +212,94 @@ def migrate(vault: Path, *, now: _dt.datetime | None = None) -> dict[str, Any]:
     ops.set_before_the_lab(vault, before_the_lab_body(items))
     write_state(vault, MigrationState("grouping-pending", when, None, [], [item.path for item in items]))
     return {"migrated": True, "open_items": len(items), "topic_notes": len(notes)}
+
+
+# --- the grouping run ------------------------------------------------------------------
+
+SOURCES_SCHEMA_VERSION = 1
+
+
+def link_stem(target: str) -> str:
+    """The file stem a wikilink target names: ``ml/drift``, ``drift.md`` and ``drift#Intro`` all name ``drift``."""
+    return target.split("#", 1)[0].strip().rsplit("/", 1)[-1].removesuffix(".md")
+
+
+def _is_index_page(rel: str) -> bool:
+    """A folder's main page (``topics/topics.md``, ``topics/ml/ml.md``): an index, not research."""
+    path = Path(rel)
+    return path.stem == path.parent.name
+
+
+def _classified(vault: Path, rels: list[str]) -> dict[str, str]:
+    """``{path: visibility}`` as the privacy policy labels each file (path defaults and frontmatter both count)."""
+    policy = load_policy(vault)
+    out: dict[str, str] = {}
+    for rel in rels:
+        text, unreadable = read_head(vault / rel)
+        out[rel] = classify(rel, text, policy, unreadable=unreadable).visibility
+    return out
+
+
+def _evidence_stems(vault: Path) -> set[str]:
+    return {link_stem(e.target) for t in ops._threads(vault) for e in t.evidence}
+
+
+def _all_sources(vault: Path) -> tuple[list[QueueItem], dict[str, str]]:
+    """Every open queue item and every research topic note that isn't an index page, each with its visibility.
+
+    A queue item is private when its own text or the policy says so.
+    """
+    items = open_queue_items(vault)
+    notes = [rel for rel in research_topic_notes(vault) if not _is_index_page(rel)]
+    labels = _classified(vault, [item.path for item in items] + notes)
+    items = [
+        QueueItem(i.path, i.title, i.status, "normal" if i.visibility == labels[i.path] == "normal" else "private")
+        for i in items
+    ]
+    return items, {rel: labels[rel] for rel in notes}
+
+
+def private_source_stems(vault: Path) -> set[str]:
+    """The file stems of the private sources, whether or not a thread already lists them."""
+    items, notes = _all_sources(vault)
+    private = [i.path for i in items if i.visibility != "normal"] + [p for p, v in notes.items() if v != "normal"]
+    return {Path(rel).stem for rel in private}
+
+
+def sources(vault: Path, labels: dict[str, str] | None, full: bool) -> dict[str, Any]:
+    """What the grouping run reads: the open queue items and the research topic notes.
+
+    A topic note some thread already lists as Evidence goes under ``already_in_threads`` instead. Unless
+    ``full``, only what ``labels`` (the reader's visibility map) marks ``normal`` is listed.
+    """
+    state = read_state(vault)
+    items, notes = _all_sources(vault)
+    seen = labels or {}
+
+    def shown(rel: str) -> bool:
+        return full or seen.get(rel) == "normal"
+
+    in_threads = _evidence_stems(vault)
+    return {
+        "schema_version": SOURCES_SCHEMA_VERSION,
+        "state": "not-started" if state is None else state.state,
+        "queue_items": [asdict(i) for i in items if shown(i.path)],
+        "topic_notes": [
+            {"path": rel, "visibility": vis}
+            for rel, vis in notes.items()
+            if shown(rel) and Path(rel).stem not in in_threads
+        ],
+        "already_in_threads": [rel for rel in notes if shown(rel) and Path(rel).stem in in_threads],
+    }
+
+
+def finish(vault: Path, *, now: _dt.datetime | None = None) -> MigrationState:
+    """End the grouping: ``grouping-pending`` -> ``done``, stamped ``finished``."""
+    when = ops.stamp(vault, now).replace(" ", "T")
+    with ops.lab_lock(vault):
+        state = read_state(vault)
+        if state is None or state.state != "grouping-pending":
+            raise LabError("the lab migration is not pending")
+        done = replace(state, state="done", finished=when)
+        _write_state_unlocked(vault, done)
+    return done
