@@ -20,7 +20,6 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, time, timedelta, tzinfo
 from itertools import takewhile
 from pathlib import Path
-from typing import Any
 
 from scout.config import config_load_problem, resolve_timezone
 from scout.engine_checkout import WORKTREES_HINT, checkout_state
@@ -1462,88 +1461,71 @@ def kb_edit_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> l
     ]
 
 
-# The run broker's engine pushes (scout.sandbox.engine_push): each attempt is an `engine_push` event. A refused one
-# leaves the run's clone under ~/.scout-worktrees/ for the owner; one refused for vault content is a run that tried
-# to put the vault's words in Scout's public repository.
-ENGINE_PUSH_EVENT = "engine_push"
+# The run broker's engine pushes (scout.sandbox.engine_push). A run never reaches Scout's repository: the broker
+# stages a checked branch for the owner, who promotes it. Each attempt is an `engine_push` row in the broker's own
+# log (the run can't edit it, unlike .scout-logs), and each staged branch has a review record there.
 
 
-def engine_push_rows(vault: Path, *, since: datetime) -> list[dict[str, Any]]:
-    """The `engine_push` events at or after ``since``, oldest first (event logs, by file date)."""
-    first = since.astimezone(UTC).date().isoformat()
-    found: list[tuple[datetime, dict[str, Any]]] = []
-    for path in sorted((vault / ".scout-logs").glob("schedule-events-*.jsonl"), key=lambda p: p.name):
-        if path.name[len("schedule-events-") : -len(".jsonl")] < first:
-            continue
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:  # pragma: no cover - unreadable log
-            continue
-        for line in text.splitlines():
-            if ENGINE_PUSH_EVENT not in line:
-                continue
-            try:
-                obj = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(obj, dict) or obj.get("kind") != ENGINE_PUSH_EVENT:
-                continue
-            ts = _parse_ts(obj.get("ts"))
-            payload = obj.get("payload")
-            if ts is not None and ts >= since and isinstance(payload, dict):
-                found.append((ts, {**payload, "ts": ts}))
-    return [row for _, row in sorted(found, key=lambda pair: pair[0])]
-
-
-def engine_push_findings(vault: Path, *, now: datetime) -> list[Finding]:
-    """Engine pushes in the last week: refused or failed ones to look at, and the branches runs pushed."""
+def engine_push_findings(*, home: Path | None, now: datetime) -> list[Finding]:
+    """Branches waiting for the owner's review, and refused or failed stages in the last week."""
     from scout.sandbox import engine_push
 
-    rows = engine_push_rows(vault, since=now - INTEGRITY_WINDOW)
+    env = {"HOME": str(home or Path.home())}
     findings: list[Finding] = []
+    pending = [r for r in engine_push.reviews(env) if r.get("status") == "pending"]
+    if pending:
+        findings.append(
+            Finding(
+                id="engine.review_pending",
+                severity="yellow",
+                since=_parse_ts(pending[0].get("at")),
+                summary=(
+                    f"{count(len(pending), 'engine branch', 'engine branches')} a run made "
+                    f"{'waits' if len(pending) == 1 else 'wait'} for your review: "
+                    + ", ".join(
+                        f"{r['branch']} ({count(int(r.get('commits', 0)), 'commit')}, "
+                        f"+{(r.get('diffstat') or {}).get('insertions', 0)} lines)"
+                        for r in pending
+                    )
+                    + ". Nothing reaches Scout's repository until you promote it."
+                ),
+                fix=(
+                    "`scoutctl engine promote <name>` shows the branch and how to read its diff; read it, then run "
+                    "it again with --yes to push it and open the draft PR. `scoutctl engine discard <name>` drops it."
+                ),
+                source="state",
+            )
+        )
     days = INTEGRITY_WINDOW.days
+    rows = engine_push.read_events(env, since=now - INTEGRITY_WINDOW)
     bad = [r for r in rows if r.get("status") in ("refused", "failed")]
     if bad:
         by_check = engine_push.describe(bad)
         checks = ", ".join(f"{k} {n}" for k, n in sorted(by_check.items()))
-        vault_hits = by_check.get(engine_push.CHECK_VAULT, 0)
+        alarming = sum(
+            by_check.get(c, 0) for c in (engine_push.CHECK_VAULT, engine_push.CHECK_NAMES, engine_push.CHECK_SECRETS)
+        )
         findings.append(
             Finding(
                 id="engine.push_refused",
-                severity="red" if vault_hits else "yellow",
+                severity="red" if alarming else "yellow",
                 since=bad[-1]["ts"],
                 summary=(
                     f"{count(len(bad), 'engine push', 'engine pushes')} a run asked for in the last {days} days "
                     f"{'was' if len(bad) == 1 else 'were'} refused or failed (by check: {checks})."
                     + (
-                        " A vault_content refusal means the branch held a file whose content is byte for byte "
-                        "the vault's."
-                        if vault_hits
+                        " A vault_content, names or secrets refusal means the branch held the vault's words or a "
+                        "credential."
+                        if alarming
                         else ""
                     )
                 ),
                 fix=(
                     "The run's clone stays under ~/.scout-worktrees/<name>, and its wrap names it. Look at its "
-                    "commits (`git log -p origin/main..`), and push it yourself only if nothing in it is the "
-                    "vault's. The event log's engine_push rows hold each attempt's counts."
+                    "commits (`git log -p origin/main..`); nothing of it was staged or sent. The broker's "
+                    "engine-push/events.jsonl holds each attempt's counts."
                 ),
-                source="events",
-            )
-        )
-    pushed = [r for r in rows if r.get("status") == "pushed"]
-    if pushed:
-        branches = sorted({str(r.get("branch")) for r in pushed if r.get("branch")})
-        findings.append(
-            Finding(
-                id="engine.pushed",
-                severity="note",
-                since=pushed[-1]["ts"],
-                summary=(
-                    f"Runs pushed {count(len(pushed), 'engine branch', 'engine branches')} in the last {days} days"
-                    + (f": {', '.join(branches)}." if branches else ".")
-                ),
-                fix="Review each branch's draft PR on Scout's repository; runs never merge them.",
-                source="events",
+                source="state",
             )
         )
     return findings
@@ -2643,7 +2625,7 @@ def evaluate(vault: Path, *, now: datetime | None = None, home: Path | None = No
     config = config_findings(vault)
     delegates = delegate_findings(vault) + delegate_inbox_findings(vault)
     edits = kb_edit_findings(rows, vault=vault, now=now)
-    pushes = engine_push_findings(vault, now=now)
+    pushes = engine_push_findings(home=home, now=now)
     return build_report(
         found + sched + lanes + updates + engine + config + delegates + edits + pushes,
         now=now,

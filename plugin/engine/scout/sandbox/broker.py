@@ -17,8 +17,8 @@ in the vault's git dir and every read in the secrets dirs (:func:`scout.sandbox.
 - When the broker doesn't answer, the client writes the request to a queue in the vault (:func:`enqueue`) and
   :func:`drain` applies it after the session, validated exactly like a live request.
 - ``scoutctl engine push <name>`` hands over to :func:`client_engine_push`: the broker checks the run's engine
-  clone and the exact objects it would send, and pushes its ``scout/<name>`` branch to Scout's repository
-  (:mod:`scout.sandbox.engine_push`). A run can't push itself (#817). Never queued.
+  clone and every commit and object of its ``scout/<name>`` branch, and stages it for the owner to promote
+  (:mod:`scout.sandbox.engine_push`); nothing from a run reaches Scout's repository. Never queued.
 - ``scoutctl lab experiment run`` hands over to :func:`client_experiment`: the broker checks the experiment's
   committed note (:func:`validate_experiment`: notice, veto, holds, started, the owner's cap) and runs its script
   with :func:`scout.lab.runner.run_experiment`, from the commit it checked, since ``sandbox-exec`` can't nest
@@ -1066,6 +1066,7 @@ class Broker:
     # in the changes map's run-commit ledger. A queued entry's own `run` is the run's claim, never used for that.
     commit_run: str | None = None
     engine_pushes: int = 0
+    started_at: float = field(default_factory=time.time)  # a run's clone must be made after this (engine_push)
 
     def _send(self, fields: Mapping[str, Any]) -> Reply:
         return self.sender(fields) if self.sender is not None else send_telegram(fields, vault=self.vault)
@@ -1092,7 +1093,7 @@ class Broker:
         return Reply(EXIT_REFUSED, "broker: unknown verb\n", kind=REFUSED)
 
     def engine_push(self, req: Mapping[str, Any]) -> Reply:
-        """Push this run's engine branch after checking the clone and every object it sends (engine_push)."""
+        """Check this run's engine branch and stage it for the owner's review (engine_push); never to Scout's repo."""
         from scout.sandbox import engine_push
 
         limits = engine_push.load_limits(self.env)
@@ -1106,8 +1107,15 @@ class Broker:
         else:
             # Counted whatever it answers: a refused request still makes the broker read the clone and the vault.
             self.engine_pushes += 1
-            result = engine_push.push(req.get("name"), vault=self.vault, env=self.env, limits=limits)
-        engine_push.record(self.vault, result, run=self.run_id, source="broker")
+            result = engine_push.push(
+                req.get("name"),
+                vault=self.vault,
+                env=self.env,
+                limits=limits,
+                run=self.run_id,
+                not_before=self.started_at if self.run_id else None,
+            )
+        engine_push.record(self.vault, result, run=self.run_id, source="broker", env=self.env)
         return Reply(result.exit, result.line() + "\n", kind=REFUSED if result.status == "refused" else "")
 
     def experiment(self, req: Mapping[str, Any]) -> Reply:
@@ -1500,12 +1508,14 @@ ENGINE_PUSH_CLIENT_TIMEOUT_S = 600.0  # the broker's snapshot fetch, its checks 
 
 
 def client_engine_push(name: str, env: Mapping[str, str] | None = None) -> int:
-    """``scoutctl engine push <name>``: the run's broker pushes it, or, in the owner's own session, this process.
+    """``scoutctl engine push <name>``: the run's broker checks and stages it for the owner, or, in the owner's own
+    session, this process does.
 
-    A scheduled run never pushes from its own process: without an answering broker it gets exit 4 and nothing is
-    pushed (the run names the clone in its wrap). The owner's own session, with no broker and no ``SCOUT_MODE``,
-    is checked the same way and pushed here. The last stderr line is ``engine push: pushed …``, ``engine push
-    refused [<check>]: …``, ``engine push failed [<check>]: …`` or ``engine push not run: …``.
+    A scheduled run never stages from its own process: without an answering broker it gets exit 4 and nothing is
+    staged (the run names the clone in its wrap). Whatever its environment says, a caller inside a scheduled run is
+    refused the in-process path (``live_run.commit_source_now``). Nothing here reaches Scout's repository: the
+    owner promotes (``scoutctl engine promote``). The last stderr line is ``engine push: staged …``,
+    ``engine push refused [<check>]: …``, ``engine push failed [<check>]: …`` or ``engine push not run: …``.
     """
     from scout.sandbox import engine_push
 
@@ -1520,18 +1530,34 @@ def client_engine_push(name: str, env: Mapping[str, str] | None = None) -> int:
             print("engine push not run: this run's broker didn't answer; name the clone in the wrap", file=sys.stderr)
             return engine_push.EXIT_NOT_RUN
         return _emit(reply)
-    if env.get("SCOUT_MODE"):
+    vault = _vault(env)
+    why = scheduled_caller(env, vault)
+    if why:
         print(
-            "engine push not run: a scheduled run's engine branch is pushed by the run broker, and this run has none; "
-            "name the clone in the wrap",
+            f"engine push not run: {why}; a scheduled run's engine branch is staged by the run broker, and this run "
+            "has none. Name the clone in the wrap",
             file=sys.stderr,
         )
         return engine_push.EXIT_NOT_RUN
-    vault = _vault(env)
     result = engine_push.push(name, vault=vault, env=env)
-    engine_push.record(vault, result, run=None, source="cli:engine_push")
+    engine_push.record(vault, result, run=None, source="cli:engine_push", env=env)
     print(result.line(), file=sys.stderr)
     return result.exit
+
+
+def scheduled_caller(env: Mapping[str, str], vault: Path) -> str | None:
+    """Why the caller isn't the owner: its environment says a scheduled run or another reader, or, whatever it
+    says (a run can ``env -u SCOUT_MODE``), a scheduled run is its process's ancestor."""
+    from scout.kb import live_run
+    from scout.scripts.privacy_migrate import headless_reason
+
+    why = headless_reason(env)
+    if why:
+        return why
+    src = live_run.commit_source_now(vault)
+    if src is not None and src.runs:
+        return f"this command runs inside a scheduled run ({src.mode}, by {src.by})"
+    return None
 
 
 def _outcome_reply(outcome: Any) -> Reply:

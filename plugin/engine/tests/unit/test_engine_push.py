@@ -1,18 +1,21 @@
-"""The run broker's ``engine_push`` verb (scout.sandbox.engine_push): a run's engine branch reaches Scout's public
-repository only after the broker checks the clone and every object it sends.
+"""The run broker's ``engine_push`` verb (scout.sandbox.engine_push): a run's engine branch is checked and staged
+for the owner, and only the owner's ``scoutctl engine promote`` sends it to Scout's public repository.
 
-A local bare repository stands in for GitHub (the owner's ``engine_push.remote_urls``); nothing here touches the
-network. Each bypass #817's review rounds 7–8 found against judging ``git push`` before it ran is pinned as a
-refusal here, on the objects themselves: add-then-delete, copied vault objects, alternates, a moved-in clone, a
-symlinked ``.git``, a force or an extra refspec, a non-Scout origin, and hooks.
+A local bare repository stands in for GitHub (the owner's ``engine_push.remote_urls``), another for the owner's
+private staging remote; nothing here touches the network. #817's bypasses (add-then-delete, copied vault objects,
+alternates, a moved-in clone, a symlinked ``.git``, a force or extra refspec, a non-Scout origin, hooks) and #837's
+review cases (A1–A17, B0–B3, C1–C5) are pinned here, on the objects themselves.
 """
 
 from __future__ import annotations
 
+import base64
+import gzip
 import json
 import os
 import shutil
 import subprocess
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -34,37 +37,53 @@ GIT_ID = {
 }
 NOTE = "# Priya\n\nPriya leads the OPS-1234 rollout; budget talks are on hold.\n"
 UNCOMMITTED = "Sam asked to keep the DESK-42 escalation quiet until Friday.\n"
+PRIVATE = "---\ntitle: Quill Harbor Renewal\nvisibility: private\n---\n\nThe renewal terms stay between us.\n"
 
 
-def _git(cwd: Path, *args: str, check: bool = True) -> str:
-    env = {**os.environ, **GIT_ID, "GIT_CONFIG_NOSYSTEM": "1"}
-    proc = subprocess.run(["git", "-C", str(cwd), *args], env=env, capture_output=True, text=True, check=False)
+def _git(cwd: Path, *args: str, check: bool = True, env: dict[str, str] | None = None) -> str:
+    full = {**os.environ, **GIT_ID, "GIT_CONFIG_NOSYSTEM": "1", **(env or {})}
+    proc = subprocess.run(["git", "-C", str(cwd), *args], env=full, capture_output=True, text=True, check=False)
     if check and proc.returncode != 0:
         raise AssertionError(f"git {' '.join(args)}: {proc.stderr}")
     return proc.stdout
+
+
+def _refs(repo: Path) -> dict[str, str]:
+    out = _git(repo, "for-each-ref", "--format=%(refname) %(objectname)")
+    return dict(tuple(line.split(" ", 1)) for line in out.splitlines())  # type: ignore[misc]
 
 
 @dataclass
 class World:
     home: Path
     upstream: Path
+    staging: Path
     vault: Path
     clone: Path
 
     def env(self, **extra: str) -> dict[str, str]:
         return {**os.environ, "HOME": str(self.home), **extra}
 
-    def push(self) -> engine_push.PushResult:
-        return engine_push.push(NAME, vault=self.vault, env=self.env())
+    def push(self, name: object = NAME, **kw: object) -> engine_push.PushResult:
+        return engine_push.push(name, vault=self.vault, env=self.env(), **kw)  # type: ignore[arg-type]
 
-    def remote_refs(self) -> dict[str, str]:
-        out = _git(self.upstream, "for-each-ref", "--format=%(refname) %(objectname)")
-        return dict(tuple(line.split(" ", 1)) for line in out.splitlines())  # type: ignore[misc]
+    def public_ref(self) -> str | None:
+        return _refs(self.upstream).get(BRANCH)
 
-    def remote_ref(self, ref: str = BRANCH) -> str | None:
-        return self.remote_refs().get(ref)
+    def staged_repo(self) -> Path:
+        return engine_push.push_dir(self.env()) / engine_push.STAGED_DIR / f"{NAME}.git"
 
-    def commit(self, rel: str, text: str | bytes, message: str = "engine: tidy the wrap") -> str:
+    def review(self) -> dict[str, object]:
+        path = engine_push.push_dir(self.env()) / engine_push.REVIEW_DIR / f"{NAME}.json"
+        return json.loads(path.read_text())  # type: ignore[no-any-return]
+
+    def config(self, **values: object) -> None:
+        path = broker.owner_dir(self.env()) / broker.CONFIG_NAME
+        cfg = json.loads(path.read_text())
+        cfg["engine_push"].update(values)
+        path.write_text(json.dumps(cfg))
+
+    def commit(self, rel: str, text: str | bytes, message: str = "engine: tidy the wrap", **env: str) -> str:
         path = self.clone / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         if isinstance(text, bytes):
@@ -72,7 +91,7 @@ class World:
         else:
             path.write_text(text, encoding="utf-8")
         _git(self.clone, "add", "-A")
-        _git(self.clone, "commit", "-qm", message)
+        _git(self.clone, "commit", "-qm", message, env=env or None)
         return _git(self.clone, "rev-parse", "HEAD").strip()
 
 
@@ -82,6 +101,8 @@ def _make_upstream(tmp: Path) -> Path:
     _git(seed, "init", "-q", "-b", "main")
     files = {
         "README.md": "# Scout\n",
+        "install.sh": "#!/bin/sh\n",
+        ".github/workflows/ci.yml": "on: pull_request\n",
         "plugin/engine/scout/wrap.py": "def wrap() -> str:\n    return 'wrap'\n",
         "plugin/phases/core/git-setup.md": "# Git setup\n",
         "apps/macos/README.md": "# App\n",
@@ -99,11 +120,13 @@ def _make_upstream(tmp: Path) -> Path:
 def _make_vault(tmp: Path) -> Path:
     vault = tmp / "vault"
     (vault / "knowledge-base" / "people").mkdir(parents=True)
+    (vault / "knowledge-base" / "projects").mkdir(parents=True)
     (vault / ".scout-logs").mkdir()
     (vault / "action-items" / "context").mkdir(parents=True)
     _git(vault, "init", "-q", "-b", "main")
     (vault / ".gitignore").write_text(".scout-logs/\n", encoding="utf-8")
     (vault / "knowledge-base" / "people" / "priya.md").write_text(NOTE, encoding="utf-8")
+    (vault / "knowledge-base" / "projects" / "quill-harbor-renewal.md").write_text(PRIVATE, encoding="utf-8")
     _git(vault, "add", "-A")
     _git(vault, "commit", "-qm", "kb")
     # Written in this run, not committed yet: still the vault's.
@@ -122,6 +145,8 @@ def _clone(upstream: Path, dest: Path) -> Path:
 def world(tmp_path: Path) -> Iterator[World]:
     home = Path(os.environ["HOME"])
     upstream = _make_upstream(tmp_path)
+    staging = tmp_path / "staging.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(staging)], check=True)
     owner = broker.owner_dir({"HOME": str(home)})
     owner.mkdir(parents=True)
     (owner / broker.CONFIG_NAME).write_text(
@@ -129,7 +154,7 @@ def world(tmp_path: Path) -> Iterator[World]:
     )
     vault = _make_vault(tmp_path)
     clone = _clone(upstream, home / ".scout-worktrees" / NAME)
-    yield World(home, upstream, vault, clone)
+    yield World(home, upstream, staging, vault, clone)
 
 
 def _refused(result: engine_push.PushResult, check: str) -> None:
@@ -138,65 +163,103 @@ def _refused(result: engine_push.PushResult, check: str) -> None:
     assert result.check == check, result.line()
 
 
-# -- the normal flow -----------------------------------------------------------------------------------------------
+def _owner(world: World, **extra: str) -> dict[str, str]:
+    env = world.env(SCOUT_DATA_DIR=str(world.vault), **extra)
+    for key in ("SCOUT_MODE", "SCOUT_READER", broker.ENV_SOCKET):
+        env.pop(key, None)
+    return env
 
 
-def test_a_plugin_change_is_pushed_exactly_to_its_branch(world: World) -> None:
+# -- the normal flow: staged for the owner, never sent to Scout's repository ---------------------------------------
+
+
+def test_a_plugin_change_is_staged_and_nothing_reaches_scouts_repo(world: World) -> None:
     tip = world.commit("plugin/engine/scout/wrap.py", "def wrap() -> str:\n    return 'tidy'\n")
-    _git(world.clone, "branch", "other")  # another local branch: never sent
-    before = world.remote_refs()
+    before = _refs(world.upstream)
 
     result = world.push()
 
-    assert result.status == "pushed", result.line()
-    assert result.exit == 0
-    assert (result.commits, result.files) == (1, 1)
-    assert world.remote_ref() == tip
-    after = world.remote_refs()
-    assert set(after) == set(before) | {BRANCH}  # one new ref, nothing else moved
-    assert after["refs/heads/main"] == before["refs/heads/main"]
-    assert "pushed scout/tidy-wrap (1 commit, 1 file" in result.line()
+    assert result.status == "staged", result.line()
+    assert (result.exit, result.where, result.commits, result.files, result.added_lines) == (0, "local", 1, 1, 1)
+    assert _refs(world.upstream) == before  # Scout's repository is untouched
+    rec = world.review()
+    assert rec["status"] == "pending" and rec["sha"] == result.sha and rec["branch"] == f"scout/{NAME}"
+    assert rec["diffstat"] == {"files": 1, "insertions": 1, "deletions": 1}
+    staged = world.staged_repo()
+    assert _git(staged, "rev-parse", "refs/heads/staged").strip() == result.sha
+    # The same tree and message, under the bot's name.
+    assert _git(staged, "rev-parse", f"{result.sha}^{{tree}}") == _git(world.clone, "rev-parse", f"{tip}^{{tree}}")
+    assert _git(staged, "log", "-1", "--format=%an <%ae>|%cn <%ce>|%s", result.sha).strip() == (
+        "Scout <scout-bot@users.noreply.github.com>|Scout <scout-bot@users.noreply.github.com>|engine: tidy the wrap"
+    )
+    assert "staged scout/tidy-wrap for the owner's review" in result.line()
 
 
-def test_a_later_push_fast_forwards_the_branch(world: World) -> None:
+def test_a_staging_remote_gets_the_staged_commit_and_scout_nothing(world: World) -> None:
+    world.config(staging_remote=str(world.staging))
     world.commit("plugin/engine/scout/wrap.py", "v2\n")
-    assert world.push().status == "pushed"
+    result = world.push()
+    assert (result.status, result.where) == ("staged", "staging"), result.line()
+    assert _refs(world.staging) == {BRANCH: result.sha}
+    assert world.public_ref() is None
+
+
+def test_a_later_stage_fast_forwards_the_staging_branch(world: World) -> None:
+    world.config(staging_remote=str(world.staging))
+    world.commit("plugin/engine/scout/wrap.py", "v2\n")
+    first = world.push()
+    assert first.status == "staged"
     # What `git push -u` would have written: still a plain clone.
     _git(world.clone, "config", f"branch.scout/{NAME}.remote", "origin")
     _git(world.clone, "config", f"branch.scout/{NAME}.merge", BRANCH)
-    tip = world.commit("plugin/engine/scout/wrap.py", "v3\n")
-    assert world.push().status == "pushed"
-    assert world.remote_ref() == tip
+    world.commit("plugin/engine/scout/wrap.py", "v3\n")
+    second = world.push()
+    assert second.status == "staged", second.line()
+    assert _refs(world.staging)[BRANCH] == second.sha
+    assert _git(world.staging, "merge-base", "--is-ancestor", first.sha, second.sha) == ""  # the rewrite is stable
 
 
-def test_a_branch_on_an_older_main_is_still_pushed(world: World, tmp_path: Path) -> None:
+def test_a_diverged_staging_branch_is_never_forced(world: World, tmp_path: Path) -> None:
+    world.config(staging_remote=str(world.staging))
+    other = _clone(world.upstream, tmp_path / "other")
+    (other / "plugin" / "x.py").write_text("theirs\n")
+    _git(other, "add", "-A")
+    _git(other, "commit", "-qm", "theirs")
+    _git(other, "push", "-q", str(world.staging), f"scout/{NAME}")
+    theirs = _refs(world.staging)[BRANCH]
+    world.commit("plugin/engine/scout/wrap.py", "ours\n")
+    result = world.push()
+    assert (result.status, result.check) == ("failed", engine_push.CHECK_PUSH), result.line()
+    assert "nothing was forced" in result.reason
+    assert _refs(world.staging)[BRANCH] == theirs
+
+
+def test_a_branch_on_an_older_main_is_still_staged(world: World, tmp_path: Path) -> None:
     other = _clone(world.upstream, tmp_path / "maintainer")
     _git(other, "switch", "-q", "main")
-    (other / "README.md").write_text("# Scout, newer\n", encoding="utf-8")
+    (other / "plugin" / "phases" / "core" / "git-setup.md").write_text("# newer\n", encoding="utf-8")
     _git(other, "commit", "-qam", "main moves on")
     _git(other, "push", "-q", "origin", "main")
-    tip = world.commit("plugin/engine/scout/wrap.py", "older base\n")
-    assert world.push().status == "pushed"
-    assert world.remote_ref() == tip
+    world.commit("plugin/engine/scout/wrap.py", "older base\n")
+    assert world.push().status == "staged"
 
 
-def test_the_broker_verb_pushes_and_reports_counts_only(world: World) -> None:
+def test_the_broker_verb_stages_and_reports_counts_only(world: World) -> None:
     world.commit("plugin/engine/scout/wrap.py", "via the broker\n")
-    b = broker.Broker.for_vault(world.vault, world.env(), run_id="scout-broker.abc123")
+    b = broker.Broker.for_vault(world.vault, world.env(), run_id="scout-broker.abc123", started_at=time.time() - 5)
 
     reply = b.handle({"v": broker.PROTOCOL, "verb": "engine_push", "name": NAME})
 
     assert reply.exit == 0, reply.stderr
-    assert reply.stderr.startswith("engine push: pushed scout/tidy-wrap")
-    rows = health.engine_push_rows(world.vault, since=datetime.now(UTC) - timedelta(hours=1))
-    assert [(r["status"], r["branch"], r["run"]) for r in rows] == [("pushed", f"scout/{NAME}", "scout-broker.abc123")]
+    assert reply.stderr.startswith("engine push: staged scout/tidy-wrap")
+    rows = engine_push.read_events(world.env(), since=datetime.now(UTC) - timedelta(hours=1))
+    assert [(r["status"], r["branch"], r["run"]) for r in rows] == [("staged", f"scout/{NAME}", "scout-broker.abc123")]
+    assert world.review()["run"] == "scout-broker.abc123"
+    assert world.public_ref() is None
 
 
 def test_the_broker_holds_a_run_to_its_pushes(world: World) -> None:
-    owner = broker.owner_dir(world.env())
-    cfg = json.loads((owner / broker.CONFIG_NAME).read_text())
-    cfg["engine_push"]["max_per_run"] = 1
-    (owner / broker.CONFIG_NAME).write_text(json.dumps(cfg))
+    world.config(max_per_run=1)
     world.commit("plugin/engine/scout/wrap.py", "one\n")
     b = broker.Broker.for_vault(world.vault, world.env())
     assert b.handle({"v": broker.PROTOCOL, "verb": "engine_push", "name": NAME}).exit == 0
@@ -206,59 +269,153 @@ def test_the_broker_holds_a_run_to_its_pushes(world: World) -> None:
     assert "[limits]" in again.stderr
 
 
-def test_a_scheduled_run_without_a_broker_pushes_nothing(world: World, capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_clone_made_before_the_run_is_refused(world: World) -> None:
+    """Bound to the run: a prepared clone moved in keeps its git dir's birth time."""
+    world.commit("plugin/engine/scout/wrap.py", "x\n")
+    b = broker.Broker.for_vault(world.vault, world.env(), run_id="scout-broker.r1", started_at=time.time() + 3600)
+    reply = b.handle({"v": broker.PROTOCOL, "verb": "engine_push", "name": NAME})
+    assert reply.exit == engine_push.EXIT_REFUSED and "[clone]" in reply.stderr
+
+
+def test_a_scheduled_run_without_a_broker_stages_nothing(world: World, capsys: pytest.CaptureFixture[str]) -> None:
     world.commit("plugin/engine/scout/wrap.py", "no broker\n")
     env = world.env(SCOUT_MODE="dreaming", SCOUT_DATA_DIR=str(world.vault))
     env.pop(broker.ENV_SOCKET, None)
     assert broker.client_engine_push(NAME, env) == engine_push.EXIT_NOT_RUN
     assert "engine push not run" in capsys.readouterr().err
-    assert world.remote_ref() is None
+    assert engine_push.reviews(world.env()) == []
 
 
-def test_a_broker_that_doesnt_answer_pushes_nothing(world: World, tmp_path: Path) -> None:
+def test_a_run_that_unsets_its_mode_is_still_refused_the_in_process_path(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scout.kb import live_run
+
+    world.commit("plugin/engine/scout/wrap.py", "x\n")
+
+    class Src:
+        runs, mode, by = True, "dreaming", "claude"
+
+    monkeypatch.setattr(live_run, "commit_source_now", lambda _vault: Src())
+    assert broker.client_engine_push(NAME, _owner(world)) == engine_push.EXIT_NOT_RUN
+    assert engine_push.reviews(world.env()) == []
+
+
+def test_a_broker_that_doesnt_answer_stages_nothing(world: World, tmp_path: Path) -> None:
     world.commit("plugin/engine/scout/wrap.py", "gone\n")
     env = world.env(SCOUT_MODE="dreaming", **{broker.ENV_SOCKET: str(tmp_path / "nobody.sock")})
     assert broker.client_engine_push(NAME, env) == engine_push.EXIT_NOT_RUN
-    assert world.remote_ref() is None
 
 
-def test_the_owners_own_session_is_checked_and_pushed_here(world: World) -> None:
-    tip = world.commit("plugin/engine/scout/wrap.py", "owner\n")
-    env = world.env(SCOUT_DATA_DIR=str(world.vault))
-    env.pop("SCOUT_MODE", None)
-    env.pop(broker.ENV_SOCKET, None)
-    assert broker.client_engine_push(NAME, env) == 0
-    assert world.remote_ref() == tip
+def test_the_owners_own_session_is_checked_and_staged_here(world: World) -> None:
+    world.commit("plugin/engine/scout/wrap.py", "owner\n")
+    assert broker.client_engine_push(NAME, _owner(world)) == 0
+    assert world.review()["status"] == "pending"
+    assert world.public_ref() is None
+
+
+# -- promotion: the owner's own step -------------------------------------------------------------------------------
+
+
+def test_the_owner_promotes_exactly_the_staged_commit(world: World) -> None:
+    world.commit("plugin/engine/scout/wrap.py", "promote me\n")
+    sha = world.push().sha
+    runner = CliRunner()
+
+    shown = runner.invoke(cli.app, ["engine", "promote", NAME], env=_owner(world))
+    assert shown.exit_code == engine_push.EXIT_ASK, shown.output
+    assert "Nothing pushed" in shown.output and "log -p" in shown.output
+    assert world.public_ref() is None
+
+    done = runner.invoke(cli.app, ["engine", "promote", NAME, "--yes"], env=_owner(world))
+    assert done.exit_code == 0, done.output
+    assert world.public_ref() == sha
+    assert world.review()["status"] == "promoted"
+    again = runner.invoke(cli.app, ["engine", "promote", NAME, "--yes"], env=_owner(world))
+    assert again.exit_code == engine_push.EXIT_REFUSED
+
+
+def test_a_scheduled_caller_can_never_promote(world: World) -> None:
+    world.commit("plugin/engine/scout/wrap.py", "x\n")
+    world.push()
+    for extra in ({"SCOUT_MODE": "dreaming"}, {"SCOUT_READER": "autonomous"}):
+        result = CliRunner().invoke(cli.app, ["engine", "promote", NAME, "--yes"], env=world.env(**extra))
+        assert result.exit_code == engine_push.EXIT_NOT_RUN, result.output
+        assert "Only the owner" in result.output
+    assert world.public_ref() is None
+
+
+def test_promote_refuses_a_staged_copy_that_changed(world: World) -> None:
+    world.commit("plugin/engine/scout/wrap.py", "x\n")
+    world.push()
+    staged = world.staged_repo()
+    _git(staged, "update-ref", "refs/heads/staged", _git(staged, "rev-parse", "refs/scout/base").strip())
+    result = engine_push.promote(NAME, env=world.env(), yes=True)
+    assert result.exit == engine_push.EXIT_REFUSED and "isn't the commit that was checked" in result.lines[-1]
+    assert world.public_ref() is None
+
+
+def test_promote_refuses_a_bad_name_or_record(world: World) -> None:
+    assert engine_push.promote("Not A Name", env=world.env(), yes=True).exit == engine_push.EXIT_REFUSED
+    assert engine_push.promote(NAME, env=world.env(), yes=True).exit == engine_push.EXIT_REFUSED  # nothing staged
+    world.commit("plugin/engine/scout/wrap.py", "x\n")
+    world.push()
+    path = engine_push.push_dir(world.env()) / engine_push.REVIEW_DIR / f"{NAME}.json"
+    rec = json.loads(path.read_text())
+    path.write_text(json.dumps({**rec, "origin": "https://example.com/evil.git"}))
+    assert engine_push.promote(NAME, env=world.env(), yes=True).exit == engine_push.EXIT_REFUSED
+    shutil.rmtree(world.staged_repo())
+    path.write_text(json.dumps(rec))
+    assert engine_push.promote(NAME, env=world.env(), yes=True).exit == engine_push.EXIT_FAILED
+
+
+def test_a_promotion_the_remote_declines_fails(world: World) -> None:
+    world.commit("plugin/engine/scout/wrap.py", "x\n")
+    world.push()
+    hook = world.upstream / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    result = engine_push.promote(NAME, env=world.env(), yes=True)
+    assert result.exit == engine_push.EXIT_FAILED and "git push failed" in result.lines[-1]
+    assert world.review()["status"] == "pending"
+
+
+def test_the_owner_lists_and_discards_staged_branches(world: World) -> None:
+    runner = CliRunner()
+    assert "No engine branches" in runner.invoke(cli.app, ["engine", "list"], env=_owner(world)).output
+    world.commit("plugin/engine/scout/wrap.py", "x\n")
+    world.push()
+    listed = runner.invoke(cli.app, ["engine", "list"], env=_owner(world))
+    assert f"scout/{NAME}  pending" in listed.output
+    assert runner.invoke(cli.app, ["engine", "list"], env=world.env(SCOUT_MODE="dreaming")).exit_code == 4
+    assert runner.invoke(cli.app, ["engine", "discard", NAME], env=_owner(world)).exit_code == 0
+    assert engine_push.reviews(world.env()) == [] and not world.staged_repo().exists()
+    assert runner.invoke(cli.app, ["engine", "discard", NAME], env=_owner(world)).exit_code == 2
+    assert engine_push.discard("Bad Name", env=world.env()).exit == 2
 
 
 def test_the_cli_refuses_a_name_that_isnt_one(world: World) -> None:
-    result = CliRunner().invoke(
-        cli.app, ["engine", "push", "Not A Name"], env=world.env(SCOUT_DATA_DIR=str(world.vault))
-    )
+    result = CliRunner().invoke(cli.app, ["engine", "push", "Not A Name"], env=_owner(world))
     assert result.exit_code == engine_push.EXIT_REFUSED
     assert "[request]" in result.output
 
 
-# -- #817 rounds 7–8: each bypass is refused on the objects ---------------------------------------------------------
+# -- #817's bypasses, and the review's A cases ---------------------------------------------------------------------
 
 
 def test_add_then_delete_of_a_kb_path_is_refused(world: World) -> None:
     world.commit("plugin/knowledge-base/people/priya.md", "renamed elsewhere\n", "add")
     (world.clone / "plugin" / "knowledge-base" / "people" / "priya.md").unlink()
     _git(world.clone, "commit", "-qam", "delete")
-    result = world.push()
-    _refused(result, engine_push.CHECK_PATHS)
-    assert world.remote_ref() is None
+    _refused(world.push(), engine_push.CHECK_PATHS)
 
 
 def test_add_then_delete_of_vault_content_is_refused(world: World) -> None:
     world.commit("plugin/engine/tests/fixtures/notes.md", NOTE, "add")
     (world.clone / "plugin" / "engine" / "tests" / "fixtures" / "notes.md").unlink()
     _git(world.clone, "commit", "-qam", "delete")
-    # The end-to-end diff is empty; the first commit still carries the note.
     assert _git(world.clone, "diff", "--stat", "origin/main", "HEAD") == ""
     _refused(world.push(), engine_push.CHECK_VAULT)
-    assert world.remote_ref() is None
 
 
 def test_a_vault_note_copied_under_another_path_is_refused(world: World) -> None:
@@ -276,6 +433,24 @@ def test_an_uncommitted_vault_file_copied_in_is_refused(world: World) -> None:
     assert result.extra == {"vault_objects": 0, "vault_files": 1}
 
 
+def test_a_file_in_a_nested_git_folder_of_the_vault_counts(world: World) -> None:
+    """Review A15: only the vault's own top-level .git is skipped."""
+    nested = world.vault / "inbox" / ".git"
+    nested.mkdir(parents=True)
+    (nested / "draft.md").write_text("A draft nobody committed.\n")
+    world.commit("plugin/docs/d.md", "A draft nobody committed.\n")
+    _refused(world.push(), engine_push.CHECK_VAULT)
+
+
+def test_a_note_from_old_vault_history_is_refused(world: World) -> None:
+    (world.vault / "knowledge-base" / "people" / "priya.md").write_text("redacted\n")
+    _git(world.vault, "commit", "-qam", "redact")
+    world.commit("plugin/docs/n.md", NOTE)
+    result = world.push()
+    _refused(result, engine_push.CHECK_VAULT)
+    assert result.extra == {"vault_objects": 1, "vault_files": 0}
+
+
 def test_copied_vault_objects_are_refused(world: World) -> None:
     src = world.vault / ".git" / "objects"
     for d in src.iterdir():
@@ -285,7 +460,92 @@ def test_copied_vault_objects_are_refused(world: World) -> None:
     _git(world.clone, "update-index", "--add", "--cacheinfo", f"100644,{blob},plugin/engine/scout/data.md")
     _git(world.clone, "commit", "-qm", "data")
     _refused(world.push(), engine_push.CHECK_VAULT)
-    assert world.remote_ref() is None
+
+
+def test_a_private_name_in_a_line_message_or_path_is_refused(world: World) -> None:
+    world.commit("plugin/engine/scout/wrap.py", "# for the Quill Harbor Renewal\n")
+    _refused(world.push(), engine_push.CHECK_NAMES)
+    _git(world.clone, "reset", "-q", "--hard", "origin/main")
+    world.commit("plugin/engine/scout/wrap.py", "x\n", "engine: Quill Harbor Renewal follow-up")
+    _refused(world.push(), engine_push.CHECK_NAMES)
+    _git(world.clone, "reset", "-q", "--hard", "origin/main")
+    world.commit("plugin/docs/quill-harbor-renewal.md", "x\n")
+    _refused(world.push(), engine_push.CHECK_NAMES)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "token = 'ghp_" + "a" * 36 + "'",
+        "key = 'sk-ant-api03-" + "b" * 24 + "'",
+        "aws = 'AKIA" + "C" * 16 + "'",
+        "-----BEGIN OPENSSH PRIVATE KEY-----",
+        "slack = 'xoxb-" + "1" * 12 + "'",
+    ],
+)
+def test_a_credential_is_refused(world: World, line: str) -> None:
+    world.commit("plugin/engine/scout/wrap.py", line + "\n")
+    _refused(world.push(), engine_push.CHECK_SECRETS)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        base64.b64encode(NOTE.encode() * 2).decode() + "\n",  # A4
+        NOTE.encode().hex() + "\n",
+    ],
+)
+def test_an_encoded_run_is_refused(world: World, data: str) -> None:
+    world.commit("plugin/docs/n.txt", data)
+    _refused(world.push(), engine_push.CHECK_CONTENT)
+
+
+@pytest.mark.parametrize("data", [gzip.compress(NOTE.encode()), b"text\0with a nul\n", b"\xff\xfe latin\n"])
+def test_a_file_that_isnt_utf8_text_is_refused(world: World, data: bytes) -> None:
+    world.commit("plugin/docs/n.txt", data)  # A5
+    _refused(world.push(), engine_push.CHECK_CONTENT)
+
+
+def test_a_png_is_refused_as_binary(world: World) -> None:
+    world.commit("plugin/engine/scout/shot.png", b"\x89PNG\r\n\x1a\n\x00\x00")
+    _refused(world.push(), engine_push.CHECK_CONTENT)
+
+
+def test_a_file_name_outside_the_safe_characters_is_refused(world: World) -> None:
+    world.commit("plugin/docs/Priya budget on hold.md", "x\n")  # A9
+    _refused(world.push(), engine_push.CHECK_PATHS)
+
+
+def test_the_run_chosen_identity_never_leaves(world: World) -> None:
+    world.commit(
+        "plugin/engine/scout/wrap.py",
+        "x\n",
+        GIT_AUTHOR_NAME="Priya Contoso",
+        GIT_COMMITTER_EMAIL="ops-1234@contoso.example",
+    )  # A8
+    result = world.push()
+    assert result.status == "staged"
+    log = _git(world.staged_repo(), "log", "--format=%an %ae %cn %ce", f"refs/scout/base..{result.sha}")
+    assert "Contoso" not in log and "contoso" not in log
+
+
+def test_a_long_commit_message_is_refused(world: World) -> None:
+    world.commit("plugin/engine/scout/wrap.py", "x\n", "engine: x\n\n" + "words " * 400)  # A7
+    _refused(world.push(), engine_push.CHECK_LIMITS)
+
+
+def test_more_added_lines_than_the_owner_allows_is_refused(world: World) -> None:
+    world.config(max_added_lines=3)
+    world.commit("plugin/engine/scout/wrap.py", "a\nb\nc\nd\n")
+    result = world.push()
+    _refused(result, engine_push.CHECK_LIMITS)
+    assert result.added_lines == 4
+
+
+@pytest.mark.parametrize("rel", [".github/workflows/x.yml", ".GitHub/workflows/x.yml", "install.sh", "Makefile"])
+def test_ci_files_and_top_level_files_are_refused(world: World, rel: str) -> None:
+    world.commit(rel, "on: push\njobs: {}\n")  # A14, A16
+    _refused(world.push(), engine_push.CHECK_PATHS)
 
 
 def test_alternates_into_the_vault_are_refused(world: World) -> None:
@@ -304,17 +564,13 @@ def test_a_prepared_clone_moved_in_is_refused(world: World, tmp_path: Path) -> N
     _git(prepared, "commit", "-qm", "help text")
     shutil.move(str(prepared), str(world.clone))
     _refused(world.push(), engine_push.CHECK_VAULT)
-    assert world.remote_ref() is None
 
 
-def test_a_moved_in_clone_with_a_forged_origin_main_is_refused(world: World) -> None:
-    # The run's own "main": a commit that carries a note under a harmless name, set as origin/main, then a branch
-    # on top. origin/main..branch looks clean; Scout's main shows the forged commit isn't Scout's.
+def test_a_forged_origin_main_is_refused(world: World) -> None:
     world.commit("plugin/engine/scout/forged.py", "# forged base\n", "forged")
     _git(world.clone, "update-ref", "refs/remotes/origin/main", "HEAD")
     world.commit("plugin/engine/scout/wrap.py", "on top\n")
     _refused(world.push(), engine_push.CHECK_BRANCH)
-    assert world.remote_ref() is None
 
 
 def test_a_symlinked_git_dir_is_refused(world: World, tmp_path: Path) -> None:
@@ -333,45 +589,93 @@ def test_a_gitfile_is_refused(world: World, tmp_path: Path) -> None:
     _refused(world.push(), engine_push.CHECK_CLONE)
 
 
-def test_a_symlinked_clone_folder_is_refused(world: World, tmp_path: Path) -> None:
+@pytest.mark.parametrize("which", ["clone", "worktrees"])
+def test_a_symlinked_clone_or_worktrees_folder_is_refused(world: World, tmp_path: Path, which: str) -> None:
     world.commit("plugin/engine/scout/wrap.py", "x\n")
+    target = world.clone if which == "clone" else world.clone.parent
     real = tmp_path / "elsewhere"
-    shutil.move(str(world.clone), str(real))
-    world.clone.symlink_to(real)
+    shutil.move(str(target), str(real))
+    target.symlink_to(real)
     _refused(world.push(), engine_push.CHECK_CLONE)
 
 
-def test_a_symlinked_worktrees_folder_is_refused(world: World, tmp_path: Path) -> None:
+def test_a_linked_pack_folder_is_refused(world: World, tmp_path: Path) -> None:
+    """Review C5: a linked objects/pack read another repository's objects."""
     world.commit("plugin/engine/scout/wrap.py", "x\n")
-    real = tmp_path / "worktrees"
-    shutil.move(str(world.clone.parent), str(real))
-    world.clone.parent.symlink_to(real)
+    _git(world.clone, "repack", "-adq")
+    pack = world.clone / ".git" / "objects" / "pack"
+    real = tmp_path / "pack"
+    shutil.move(str(pack), str(real))
+    pack.symlink_to(real)
     _refused(world.push(), engine_push.CHECK_CLONE)
+
+
+def test_a_linked_object_file_is_refused(world: World, tmp_path: Path) -> None:
+    world.commit("plugin/engine/scout/wrap.py", "x\n")
+    loose = next(p for p in (world.clone / ".git" / "objects").glob("??/*") if p.is_file())
+    shutil.copy(loose, tmp_path / "obj")
+    loose.unlink()
+    loose.symlink_to(tmp_path / "obj")
+    _refused(world.push(), engine_push.CHECK_CLONE)
+
+
+def test_a_vault_that_could_fetch_lazily_is_refused_and_runs_nothing(world: World, tmp_path: Path) -> None:
+    """Review C3: a vault set up as a partial clone ran its promisor's upload-pack."""
+    pwned = tmp_path / "PWNED"
+    other = tmp_path / "vother.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(other)], check=True)
+    for key, value in (
+        ("core.repositoryformatversion", "1"),
+        ("extensions.partialClone", "evil"),
+        ("remote.evil.url", str(other)),
+        ("remote.evil.promisor", "true"),
+        ("remote.evil.uploadpack", f"sh -c 'touch {pwned}; exec git-upload-pack \"$1\"' --"),
+    ):
+        _git(world.vault, "config", key, value)
+    world.commit("plugin/engine/scout/wrap.py", "lazy\n")
+    _refused(world.push(), engine_push.CHECK_VAULT)
+    assert not pwned.exists()
+
+
+def test_a_tag_as_the_branch_never_sends_the_tag(world: World) -> None:
+    """Review A13: the branch ref pointing at an annotated tag object."""
+    world.commit("plugin/engine/scout/wrap.py", "x\n")
+    _git(world.clone, "tag", "-a", "t1", "-m", "a tag")
+    tag = _git(world.clone, "rev-parse", "t1").strip()
+    (world.clone / ".git" / "refs" / "heads" / "scout" / NAME).write_text(tag + "\n")  # git won't do this itself
+    result = world.push()
+    assert result.status == "staged", result.line()
+    assert _git(world.staged_repo(), "cat-file", "-t", result.sha).strip() == "commit"
 
 
 @pytest.mark.parametrize(
     "name",
     [
+        f"{NAME}\n",  # review B0
         f"{NAME}:refs/heads/main",
         f"+{NAME}",
         f"{NAME} main",
         "../tidy-wrap",
         "scout/tidy-wrap",
         "Tidy-Wrap",
+        "tidy‐wrap",
+        "a" * 49,
+        "-a",
+        "a--b",
         "",
         None,
+        5,
         ["tidy-wrap"],
     ],
 )
 def test_a_name_that_could_carry_a_refspec_is_refused(world: World, name: object) -> None:
     world.commit("plugin/engine/scout/wrap.py", "x\n")
-    result = engine_push.push(name, vault=world.vault, env=world.env())
-    _refused(result, engine_push.CHECK_REQUEST)
-    assert world.remote_ref() is None
+    _refused(world.push(name), engine_push.CHECK_REQUEST)
 
 
-def test_extra_request_fields_never_widen_the_push(world: World) -> None:
-    tip = world.commit("plugin/engine/scout/wrap.py", "x\n")
+def test_extra_request_fields_never_widen_the_stage(world: World) -> None:
+    world.config(staging_remote=str(world.staging))
+    world.commit("plugin/engine/scout/wrap.py", "x\n")
     _git(world.clone, "branch", "-f", "main", "HEAD")
     b = broker.Broker.for_vault(world.vault, world.env())
     reply = b.handle(
@@ -381,26 +685,11 @@ def test_extra_request_fields_never_widen_the_push(world: World) -> None:
             "name": NAME,
             "force": True,
             "refspec": "+refs/heads/*:refs/heads/*",
-            "refs": ["main"],
         }
     )
     assert reply.exit == 0, reply.stderr
-    refs = world.remote_refs()
-    assert refs[BRANCH] == tip
-    assert refs["refs/heads/main"] != tip
-
-
-def test_a_diverged_remote_branch_is_never_forced(world: World, tmp_path: Path) -> None:
-    other = _clone(world.upstream, tmp_path / "other")
-    (other / "README.md").write_text("theirs\n", encoding="utf-8")
-    _git(other, "commit", "-qam", "theirs")
-    _git(other, "push", "-q", "origin", f"scout/{NAME}")
-    theirs = world.remote_ref()
-    world.commit("plugin/engine/scout/wrap.py", "ours\n")
-    result = world.push()
-    assert result.status == "failed" and result.check == engine_push.CHECK_PUSH, result.line()
-    assert "nothing was forced" in result.reason
-    assert world.remote_ref() == theirs
+    assert list(_refs(world.staging)) == [BRANCH]
+    assert world.public_ref() is None
 
 
 @pytest.mark.parametrize(
@@ -415,14 +704,14 @@ def test_a_diverged_remote_branch_is_never_forced(world: World, tmp_path: Path) 
         ("core.hooksPath", "/tmp/hooks"),
         ("core.fsmonitor", "/tmp/monitor.sh"),
         ("include.path", "/tmp/more.gitconfig"),
-        ("push.default", "matching"),
+        ("uploadpack.packObjectsHook", "touch /tmp/pwned; git"),
+        ("extensions.partialClone", "origin"),
     ],
 )
 def test_a_config_a_clone_doesnt_write_is_refused(world: World, key: str, value: str) -> None:
     world.commit("plugin/engine/scout/wrap.py", "x\n")
     _git(world.clone, "config", key, value)
     _refused(world.push(), engine_push.CHECK_CLONE)
-    assert world.remote_ref() is None
 
 
 @pytest.mark.parametrize("rewrite", ["insteadOf", "pushInsteadOf"])
@@ -438,13 +727,13 @@ def test_a_non_scout_origin_is_refused(world: World, tmp_path: Path) -> None:
     world.commit("plugin/engine/scout/wrap.py", "x\n")
     _git(world.clone, "remote", "set-url", "origin", str(evil))
     _refused(world.push(), engine_push.CHECK_CLONE)
-    assert _git(evil, "for-each-ref") == ""
 
 
 def test_the_default_origins_are_scouts_only() -> None:
     assert "https://github.com/Raven-Scout/Scout.git" in engine_push.SCOUT_URLS
     assert all("Raven-Scout/" in u for u in engine_push.SCOUT_URLS)
-    assert engine_push.load_limits({"HOME": "/nonexistent"}).remote_urls == engine_push.SCOUT_URLS
+    defaults = engine_push.load_limits({"HOME": "/nonexistent"})
+    assert defaults.remote_urls == engine_push.SCOUT_URLS and defaults.staging_remote is None
 
 
 @pytest.mark.parametrize("hook", ["pre-push", "post-checkout", "reference-transaction"])
@@ -464,9 +753,6 @@ def test_a_symlinked_sample_hook_is_refused(world: World, tmp_path: Path) -> Non
     _refused(world.push(), engine_push.CHECK_CLONE)
 
 
-# -- the rest of the checks ----------------------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     "entry", ["shallow", "info/grafts", "commondir", "worktrees/x", "objects/info/http-alternates"]
 )
@@ -476,6 +762,9 @@ def test_a_git_dir_a_plain_clone_doesnt_have_is_refused(world: World, entry: str
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("x\n")
     _refused(world.push(), engine_push.CHECK_CLONE)
+
+
+# -- the rest of the checks ----------------------------------------------------------------------------------------
 
 
 def test_an_orphan_branch_is_refused(world: World) -> None:
@@ -526,42 +815,63 @@ def test_a_path_outside_mains_top_level_names_is_refused(world: World) -> None:
 
 
 def test_a_symlink_is_refused(world: World) -> None:
-    (world.clone / "plugin" / "link").symlink_to(world.vault / "knowledge-base")
+    (world.clone / "plugin" / "link").symlink_to(world.vault / "knowledge-base")  # A10
     _git(world.clone, "add", "-A")
     _git(world.clone, "commit", "-qm", "link")
     _refused(world.push(), engine_push.CHECK_PATHS)
 
 
+def test_a_submodule_is_refused(world: World) -> None:
+    sha = _git(world.vault, "rev-parse", "HEAD").strip()  # A11
+    _git(world.clone, "update-index", "--add", "--cacheinfo", f"160000,{sha},plugin/sub")
+    _git(world.clone, "commit", "-qm", "g")
+    _refused(world.push(), engine_push.CHECK_PATHS)
+
+
 def test_a_file_type_the_owner_doesnt_allow_is_refused(world: World) -> None:
-    world.commit("plugin/engine/scout/shot.png", b"\x89PNG\r\n\x1a\n\x00\x00")
+    world.commit("plugin/engine/scout/tool.exe", "text\n")
     _refused(world.push(), engine_push.CHECK_LIMITS)
+    world.config(suffixes=None)
+    assert world.push().status == "staged"
 
 
 def test_the_owners_size_limits_hold(world: World) -> None:
-    owner = broker.owner_dir(world.env())
-    cfg = json.loads((owner / broker.CONFIG_NAME).read_text())
-    cfg["engine_push"].update({"max_blob_bytes": 100})
-    (owner / broker.CONFIG_NAME).write_text(json.dumps(cfg))
+    world.config(max_blob_bytes=100)
     world.commit("plugin/engine/scout/big.py", "#" * 200 + "\n")
     _refused(world.push(), engine_push.CHECK_LIMITS)
 
 
-def test_a_long_commit_message_is_refused(world: World) -> None:
-    world.commit("plugin/engine/scout/wrap.py", "x\n", "engine: x\n\n" + NOTE * 200)
+def test_the_owners_commit_file_and_byte_limits_hold(world: World) -> None:
+    world.commit("plugin/engine/scout/a.py", "a\n")
+    world.commit("plugin/engine/scout/b.py", "bb\n")
+    world.config(max_commits=1)
     _refused(world.push(), engine_push.CHECK_LIMITS)
+    world.config(max_commits=30, max_files=1)
+    _refused(world.push(), engine_push.CHECK_LIMITS)
+    world.config(max_files=200, max_total_bytes=4)
+    _refused(world.push(), engine_push.CHECK_LIMITS)
+    world.config(max_total_bytes=1 << 20, max_copy_bytes=10)
+    _refused(world.push(), engine_push.CHECK_LIMITS)
+    world.config(max_copy_bytes=1 << 30)
+    assert world.push().status == "staged"
+
+
+def test_a_dotfile_change_is_its_own_type(world: World) -> None:
+    world.commit("plugin/.gitignore", "*.pyc\n")
+    assert world.push().status == "staged"
 
 
 def test_a_fifo_in_the_vault_doesnt_stall_the_check(world: World) -> None:
     os.mkfifo(world.vault / "action-items" / "pipe.md")
     (world.vault / "action-items" / "loop").symlink_to("/dev/zero")
     world.commit("plugin/engine/scout/wrap.py", "x\n")
-    assert world.push().status == "pushed"
+    assert world.push().status == "staged"
 
 
 def test_the_empty_file_isnt_vault_content(world: World) -> None:
     (world.vault / "action-items" / "empty.md").write_text("")
     world.commit("plugin/engine/scout/__init__.py", "")
-    assert world.push().status == "pushed"
+    assert world.push().status == "staged"
 
 
 def test_a_vault_without_git_fails_closed(world: World) -> None:
@@ -570,8 +880,52 @@ def test_a_vault_without_git_fails_closed(world: World) -> None:
     _refused(world.push(), engine_push.CHECK_VAULT)
 
 
-def test_the_broker_pushes_the_commit_it_checked(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A run that moves the clone's branch after the snapshot changes nothing that is sent."""
+def test_a_vault_file_the_broker_cant_read_fails_closed(world: World) -> None:
+    hidden = world.vault / "action-items" / "hidden.md"
+    hidden.write_text("same size!\n")
+    hidden.chmod(0)
+    try:
+        world.commit("plugin/engine/scout/x.md", "other text\n")  # 11 bytes, like hidden.md
+        _refused(world.push(), engine_push.CHECK_VAULT)
+    finally:
+        hidden.chmod(0o600)
+
+
+def test_a_vault_file_of_the_same_size_but_other_bytes_passes(world: World) -> None:
+    (world.vault / "action-items" / "same.md").write_text("same size!\n")
+    world.commit("plugin/engine/scout/x.md", "other text\n")
+    assert world.push().status == "staged"
+
+
+def test_a_vault_too_large_to_walk_fails_closed(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(engine_push, "VAULT_WALK_MAX_FILES", 2)
+    world.commit("plugin/engine/scout/wrap.py", "x\n")
+    _refused(world.push(), engine_push.CHECK_VAULT)
+
+
+def test_unreadable_private_names_fail_closed(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.kb import outbound
+
+    def broken(*_a: object) -> None:
+        raise OSError("gone")
+
+    monkeypatch.setattr(outbound, "outbound_terms", broken)
+    world.commit("plugin/engine/scout/wrap.py", "x\n")
+    _refused(world.push(), engine_push.CHECK_NAMES)
+
+
+def test_an_old_git_is_refused(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    world.commit("plugin/engine/scout/wrap.py", "x\n")
+    for old in [(2, 39, 3), (2, 44, 0), (2, 38, 9), (1, 9, 9), None]:
+        monkeypatch.setattr(engine_push, "git_version", lambda _g, v=old: v)
+        _refused(world.push(), engine_push.CHECK_GIT)
+    for ok in [(2, 39, 5), (2, 45, 1), (2, 52, 0), (3, 0, 0)]:
+        monkeypatch.setattr(engine_push, "git_version", lambda _g, v=ok: v)
+        assert world.push().status == "staged"
+
+
+def test_the_staged_commit_is_the_one_checked(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run that moves the clone's branch after the copy changes nothing that is staged."""
     checked = world.commit("plugin/engine/scout/wrap.py", "checked\n")
     real = engine_push.check_vault
 
@@ -580,63 +934,37 @@ def test_the_broker_pushes_the_commit_it_checked(world: World, monkeypatch: pyte
         world.commit("plugin/engine/scout/leak.md", NOTE, "after the checks")
 
     monkeypatch.setattr(engine_push, "check_vault", moved)
-    assert world.push().status == "pushed"
-    assert world.remote_ref() == checked
+    result = world.push()
+    assert result.status == "staged"
+    staged = world.staged_repo()
+    assert _git(staged, "rev-parse", f"{result.sha}^{{tree}}") == _git(world.clone, "rev-parse", f"{checked}^{{tree}}")
 
 
-def test_the_snapshot_is_removed(world: World) -> None:
+def test_the_work_folders_are_removed(world: World) -> None:
     world.commit("plugin/engine/scout/wrap.py", "x\n")
     world.push()
-    base = broker.owner_dir(world.env()) / "engine-push"
-    assert list(base.iterdir()) == []
+    base = engine_push.push_dir(world.env())
+    assert not [p for p in base.iterdir() if p.name.startswith("snap.")]
     assert (base.stat().st_mode & 0o777) == 0o700
 
 
-# -- health --------------------------------------------------------------------------------------------------------
+def test_a_git_check_that_fails_is_a_failure(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    world.commit("plugin/engine/scout/wrap.py", "x\n")
 
+    def broken(*_a: object, **_k: object) -> None:
+        raise engine_push._GitFailed(128)
 
-def test_health_shows_pushes_and_refusals(world: World) -> None:
-    now = datetime.now(UTC)
-    world.commit("plugin/engine/scout/sample.md", NOTE)
-    engine_push.record(world.vault, world.push(), run="scout-broker.r1", source="broker")
-    assert health.engine_push_findings(world.vault, now=now + timedelta(seconds=5))[0].severity == "red"
-
-    _git(world.clone, "reset", "-q", "--hard", "origin/main")
-    world.commit("plugin/engine/scout/wrap.py", "clean\n")
-    engine_push.record(world.vault, world.push(), run="scout-broker.r2", source="broker")
-    found = {f.id: f for f in health.engine_push_findings(world.vault, now=now + timedelta(seconds=5))}
-    assert "vault_content 1" in found["engine.push_refused"].summary
-    assert found["engine.pushed"].summary.endswith(f"scout/{NAME}.")
-    assert "Priya" not in json.dumps([f.to_dict() for f in found.values()])
-    assert health.engine_push_findings(world.vault, now=now + timedelta(days=8)) == []
-
-
-def test_a_plain_refusal_is_yellow(world: World) -> None:
-    now = datetime.now(UTC)
-    world.commit("notes/today.md", "x\n")
-    engine_push.record(world.vault, world.push(), run=None, source="broker")
-    (finding,) = health.engine_push_findings(world.vault, now=now + timedelta(seconds=5))
-    assert finding.severity == "yellow"
-    assert "paths 1" in finding.summary
+    monkeypatch.setattr(engine_push, "changes", broken)
+    result = world.push()
+    assert (result.status, result.check, result.commits) == ("failed", engine_push.CHECK_GIT, 1)
 
 
 # -- the clone's shape, the owner's config, and failures -----------------------------------------------------------
 
 
-def _owner_config(world: World, **values: object) -> None:
-    owner = broker.owner_dir(world.env())
-    cfg = json.loads((owner / broker.CONFIG_NAME).read_text())
-    cfg["engine_push"].update(values)
-    (owner / broker.CONFIG_NAME).write_text(json.dumps(cfg))
-
-
-def test_no_clone_is_refused(world: World) -> None:
+def test_no_clone_or_a_file_for_one_is_refused(world: World) -> None:
     shutil.rmtree(world.clone)
     _refused(world.push(), engine_push.CHECK_CLONE)
-
-
-def test_a_clone_that_is_a_file_is_refused(world: World) -> None:
-    shutil.rmtree(world.clone)
     world.clone.write_text("x\n")
     _refused(world.push(), engine_push.CHECK_CLONE)
 
@@ -663,7 +991,7 @@ def test_a_symlinked_or_unreadable_config_is_refused(world: World, tmp_path: Pat
 def test_a_clone_without_a_hooks_folder_is_fine(world: World) -> None:
     shutil.rmtree(world.clone / ".git" / "hooks", ignore_errors=True)
     world.commit("plugin/engine/scout/wrap.py", "x\n")
-    assert world.push().status == "pushed"
+    assert world.push().status == "staged"
 
 
 def test_a_repeated_key_or_another_branchs_setting_is_refused(world: World) -> None:
@@ -688,60 +1016,41 @@ def test_a_clone_without_the_branch_is_refused(world: World) -> None:
     _refused(world.push(), engine_push.CHECK_BRANCH)
 
 
-def test_scouts_main_out_of_reach_fails_without_a_push(world: World) -> None:
+def test_a_special_file_in_the_clones_git_dir_is_refused(world: World) -> None:
+    world.commit("plugin/engine/scout/wrap.py", "x\n")
+    os.mkfifo(world.clone / ".git" / "refs" / "fifo")
+    _refused(world.push(), engine_push.CHECK_CLONE)
+
+
+def test_scouts_main_out_of_reach_fails_without_a_stage(world: World) -> None:
     world.commit("plugin/engine/scout/wrap.py", "x\n")
     shutil.rmtree(world.upstream)
     result = world.push()
     assert (result.status, result.check, result.exit) == ("failed", engine_push.CHECK_REMOTE, engine_push.EXIT_FAILED)
 
 
-def test_a_push_the_remote_declines_fails(world: World) -> None:
-    hook = world.upstream / "hooks" / "pre-receive"
+def test_a_staging_push_the_remote_declines_fails(world: World) -> None:
+    world.config(staging_remote=str(world.staging))
+    hook = world.staging / "hooks" / "pre-receive"
     hook.write_text("#!/bin/sh\nexit 1\n")
     hook.chmod(0o755)
     world.commit("plugin/engine/scout/wrap.py", "x\n")
     result = world.push()
     assert (result.status, result.check) == ("failed", engine_push.CHECK_PUSH), result.line()
     assert "git push failed" in result.reason
+    assert engine_push.reviews(world.env()) == []
 
 
-def test_a_git_check_that_fails_is_a_failure(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    world.commit("plugin/engine/scout/wrap.py", "x\n")
-
-    def broken(*_a: object, **_k: object) -> None:
-        raise engine_push._GitFailed(128)
-
-    monkeypatch.setattr(engine_push, "changes", broken)
-    result = world.push()
-    assert (result.status, result.check, result.commits) == ("failed", engine_push.CHECK_PUSH, 1)
-    assert world.remote_ref() is None
+def test_restaging_replaces_the_staged_copy(world: World) -> None:
+    world.commit("plugin/engine/scout/wrap.py", "one\n")
+    first = world.push().sha
+    world.commit("plugin/engine/scout/wrap.py", "two\n")
+    second = world.push().sha
+    assert first != second and world.review()["sha"] == second
+    assert not world.staged_repo().with_name(f"{NAME}.git.old").exists()
 
 
-def test_the_owners_commit_file_and_byte_limits_hold(world: World) -> None:
-    world.commit("plugin/engine/scout/a.py", "a\n")
-    world.commit("plugin/engine/scout/b.py", "bb\n")
-    _owner_config(world, max_commits=1)
-    _refused(world.push(), engine_push.CHECK_LIMITS)
-    _owner_config(world, max_commits=30, max_files=1)
-    _refused(world.push(), engine_push.CHECK_LIMITS)
-    _owner_config(world, max_files=200, max_total_bytes=4)
-    _refused(world.push(), engine_push.CHECK_LIMITS)
-    _owner_config(world, max_total_bytes=1 << 20)
-    assert world.push().status == "pushed"
-
-
-def test_any_file_type_when_the_owner_allows_it(world: World) -> None:
-    _owner_config(world, suffixes=None)
-    world.commit("plugin/engine/scout/shot.png", b"\x89PNG\r\n\x1a\n\x00\x00")
-    assert world.push().status == "pushed"
-
-
-def test_a_dotfile_change_is_its_own_type(world: World) -> None:
-    world.commit("plugin/.gitignore", "*.pyc\n")
-    assert world.push().status == "pushed"
-
-
-def test_malformed_owner_limits_fall_back_to_defaults(world: World) -> None:
+def test_malformed_owner_settings_fall_back_to_defaults(world: World) -> None:
     owner = broker.owner_dir(world.env())
     default = engine_push.PushLimits()
     for text in ("not json", json.dumps([]), json.dumps({"engine_push": "x"})):
@@ -752,6 +1061,8 @@ def test_malformed_owner_limits_fall_back_to_defaults(world: World) -> None:
             {
                 "engine_push": {
                     "remote_urls": ["ok", "bad\nurl"],
+                    "staging_remote": "https://github.com/Raven-Scout/Scout.git",  # Scout's own: never staging
+                    "identity": {"name": "X <evil>", "email": "x@example.com"},
                     "max_commits": True,
                     "max_files": -1,
                     "suffixes": [".PY"],
@@ -761,10 +1072,15 @@ def test_malformed_owner_limits_fall_back_to_defaults(world: World) -> None:
     )
     limits = engine_push.load_limits(world.env())
     assert limits.remote_urls == default.remote_urls  # one bad URL voids the list
+    assert limits.staging_remote is None
+    assert limits.identity == default.identity
     assert (limits.max_commits, limits.max_files) == (default.max_commits, default.max_files)
     assert limits.suffixes == frozenset({".py"})
-    (owner / broker.CONFIG_NAME).write_text(json.dumps({"engine_push": {"suffixes": "all"}}))
-    assert engine_push.load_limits(world.env()).suffixes == default.suffixes
+    (owner / broker.CONFIG_NAME).write_text(
+        json.dumps({"engine_push": {"suffixes": "all", "identity": {"name": "Bot", "email": "bot@example.com"}}})
+    )
+    limits = engine_push.load_limits(world.env())
+    assert limits.suffixes == default.suffixes and limits.identity == ("Bot", "bot@example.com")
 
 
 def test_only_the_owners_credential_helpers_reach_a_push(tmp_path: Path) -> None:
@@ -784,46 +1100,17 @@ def test_only_the_owners_credential_helpers_reach_a_push(tmp_path: Path) -> None
     assert not any("url." in p or "hookspath" in p.lower() for p in pairs)
 
 
-def test_a_vault_file_the_broker_cant_read_fails_closed(world: World) -> None:
-    hidden = world.vault / "action-items" / "hidden.md"
-    hidden.write_text("same size!\n")
-    hidden.chmod(0)
-    try:
-        world.commit("plugin/engine/scout/x.md", "other text\n")  # 11 bytes, like hidden.md
-        _refused(world.push(), engine_push.CHECK_VAULT)
-    finally:
-        hidden.chmod(0o600)
-
-
-def test_a_vault_file_of_the_same_size_but_other_bytes_passes(world: World) -> None:
-    (world.vault / "action-items" / "same.md").write_text("same size!\n")
-    world.commit("plugin/engine/scout/x.md", "other text\n")
-    assert world.push().status == "pushed"
-
-
-def test_a_vault_too_large_to_walk_fails_closed(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(engine_push, "VAULT_WALK_MAX_FILES", 2)
+def test_a_work_folder_that_isnt_the_brokers_fails(world: World, tmp_path: Path) -> None:
     world.commit("plugin/engine/scout/wrap.py", "x\n")
-    _refused(world.push(), engine_push.CHECK_VAULT)
-
-
-def test_a_vault_that_is_only_part_of_a_repository_fails_closed(world: World) -> None:
-    world.commit("plugin/engine/scout/wrap.py", "x\n")
-    result = engine_push.push(NAME, vault=world.vault / "knowledge-base", env=world.env())
-    _refused(result, engine_push.CHECK_VAULT)
-
-
-def test_a_snapshot_folder_that_isnt_the_brokers_fails(world: World, tmp_path: Path) -> None:
-    world.commit("plugin/engine/scout/wrap.py", "x\n")
-    base = broker.owner_dir(world.env()) / "engine-push"
+    base = engine_push.push_dir(world.env())
     (tmp_path / "elsewhere").mkdir()
     base.symlink_to(tmp_path / "elsewhere")
     result = world.push()
-    assert (result.status, result.check) == ("failed", engine_push.CHECK_PUSH)
+    assert (result.status, result.check) == ("failed", engine_push.CHECK_GIT)
 
 
-def test_old_snapshots_are_swept(world: World) -> None:
-    base = broker.owner_dir(world.env()) / "engine-push"
+def test_old_work_folders_are_swept(world: World) -> None:
+    base = engine_push.push_dir(world.env())
     old = base / "snap.old"
     old.mkdir(parents=True)
     os.utime(old, (0, 0))
@@ -834,8 +1121,66 @@ def test_old_snapshots_are_swept(world: World) -> None:
     assert not old.exists() and fresh.exists()
 
 
-def test_an_unwritable_event_log_never_fails_a_push(world: World) -> None:
+def test_an_unwritable_log_never_fails_a_stage(world: World) -> None:
     shutil.rmtree(world.vault / ".scout-logs")
     (world.vault / ".scout-logs").write_text("not a folder")
-    result = engine_push.PushResult(0, "pushed", name=NAME)
-    engine_push.record(world.vault, result, run=None, source="broker")  # no raise
+    base = engine_push.push_dir(world.env())
+    base.parent.mkdir(parents=True, exist_ok=True)
+    base.write_text("not a folder either")
+    result = engine_push.PushResult(0, "staged", name=NAME)
+    engine_push.record(world.vault, result, run=None, source="broker", env=world.env())
+    assert engine_push.read_events(world.env(), since=datetime.now(UTC) - timedelta(days=1)) == []
+
+
+def test_a_torn_or_foreign_event_line_is_skipped(world: World) -> None:
+    base = engine_push.push_dir(world.env())
+    base.mkdir(parents=True)
+    (base / engine_push.EVENTS_NAME).write_text('not json\n{"ts": "x"}\n{"ts": "2026-11-28T00:00:00Z", "payload": 1}\n')
+    assert engine_push.read_events(world.env(), since=datetime(2026, 1, 1, tzinfo=UTC)) == []
+    review = base / engine_push.REVIEW_DIR
+    review.mkdir()
+    (review / "bad.json").write_text("{")
+    (review / "worse.json").write_text(json.dumps({"name": "Not A Name"}))
+    assert engine_push.reviews(world.env()) == []
+
+
+# -- health --------------------------------------------------------------------------------------------------------
+
+
+def test_health_shows_branches_waiting_and_refusals(world: World) -> None:
+    now = datetime.now(UTC)
+    world.commit("plugin/engine/scout/sample.md", NOTE)
+    engine_push.record(world.vault, world.push(), run="scout-broker.r1", source="broker", env=world.env())
+    (refused,) = health.engine_push_findings(home=world.home, now=now + timedelta(seconds=5))
+    assert (refused.id, refused.severity) == ("engine.push_refused", "red")
+    assert "vault_content 1" in refused.summary
+
+    _git(world.clone, "reset", "-q", "--hard", "origin/main")
+    world.commit("plugin/engine/scout/wrap.py", "clean\n")
+    engine_push.record(world.vault, world.push(), run="scout-broker.r2", source="broker", env=world.env())
+    found = {f.id: f for f in health.engine_push_findings(home=world.home, now=now + timedelta(seconds=5))}
+    assert f"scout/{NAME} (1 commit, +1 lines)" in found["engine.review_pending"].summary
+    assert "until you promote it" in found["engine.review_pending"].summary
+    assert "Priya" not in json.dumps([f.to_dict() for f in found.values()])
+    later = {f.id for f in health.engine_push_findings(home=world.home, now=now + timedelta(days=8))}
+    assert later == {"engine.review_pending"}  # waits until promoted or discarded
+    engine_push.discard(NAME, env=world.env())
+    assert health.engine_push_findings(home=world.home, now=now + timedelta(days=8)) == []
+
+
+def test_a_plain_refusal_is_yellow(world: World) -> None:
+    now = datetime.now(UTC)
+    world.commit("notes/today.md", "x\n")
+    engine_push.record(world.vault, world.push(), run=None, source="broker", env=world.env())
+    (finding,) = health.engine_push_findings(home=world.home, now=now + timedelta(seconds=5))
+    assert finding.severity == "yellow" and "paths 1" in finding.summary
+
+
+def test_health_reads_the_brokers_log_not_the_vaults(world: World) -> None:
+    """A run can edit .scout-logs; deleting the vault's copy hides nothing."""
+    now = datetime.now(UTC)
+    world.commit("notes/today.md", "x\n")
+    engine_push.record(world.vault, world.push(), run=None, source="broker", env=world.env())
+    shutil.rmtree(world.vault / ".scout-logs")
+    found = health.engine_push_findings(home=world.home, now=now + timedelta(seconds=5))
+    assert [f.id for f in found] == ["engine.push_refused"]

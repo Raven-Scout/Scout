@@ -51,7 +51,7 @@ def test_it_prescribes_a_fresh_clone_of_origin_main_under_scout_worktrees() -> N
     rule = _section(*RULE)
     assert re.search(r"git clone [^\n]*~/\.scout-worktrees/", rule)
     assert "origin/main" in rule
-    assert "gh pr create --draft" in rule
+    assert "draft PR" in rule
     assert "uncommitted" in rule
 
 
@@ -82,10 +82,11 @@ def test_no_phase_hard_codes_a_live_engine_path() -> None:
     assert hits == []
 
 
-def test_the_run_broker_pushes_the_engine_branch_never_the_run() -> None:
-    """#817: a run's `git push` is judged before its commits exist; the broker checks the objects it sends."""
+def test_the_run_broker_stages_the_engine_branch_and_the_owner_promotes() -> None:
+    """#817 and #837's review: a run never pushes or opens a PR; the broker stages its branch for the owner."""
     rule = _section(*RULE)
     assert "scripts/scoutctl engine push $NAME" in rule
-    assert "git push -u" not in rule
-    assert "can't `git push`" in rule
+    assert "never pushes and never opens a PR" in rule
+    assert "run broker" in rule and "promotes it" in rule
+    assert "git push" not in rule and "gh pr create" not in rule
     assert "never retry a refused push" in rule

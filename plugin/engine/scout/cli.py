@@ -543,17 +543,86 @@ app.add_typer(engine_app, name="engine")
 def cli_engine_push(
     name: str = typer.Argument(..., help="The change's name: ~/.scout-worktrees/<name>, branch scout/<name>."),
 ) -> None:
-    """Push the clone's scout/<name> to Scout's repository, after the run broker checks what it sends.
+    """Check the clone's scout/<name> and stage it for the owner's review; it never reaches Scout's repository.
 
     A scheduled run can't `git push`: its broker checks the clone, then every commit and object the branch adds
-    (no KB path, nothing outside main's folders, no file whose content is the vault's, the owner's size and type
-    limits), and pushes that exact commit, never forced. In the owner's own session this process does the same.
-    Exits 0 pushed; 1 git or the remote failed; 2 refused (the check is named, counts only); 4 not run (no broker
-    answered); 5 this run has used its pushes.
+    (no KB path, .github/ or top-level file, no private name, secret or encoded run, nothing that is the vault's
+    content, the owner's limits), and stages it in the broker's folder and the owner's private staging remote, if
+    one is set. The owner promotes it (`scoutctl engine promote`). In the owner's own session this process does
+    the same. Exits 0 staged; 1 git or a remote failed; 2 refused (the check is named, counts only); 4 not run
+    (no broker answered); 5 this run has used its pushes.
     """
     from scout.sandbox import broker
 
     raise typer.Exit(broker.client_engine_push(name))
+
+
+def _engine_owner_only(what: str) -> None:
+    import os
+
+    from scout import paths as _paths
+    from scout.sandbox import broker
+
+    why = broker.scheduled_caller(os.environ, _paths.data_dir())
+    if why:
+        typer.echo(f"refused: {why}. Only the owner may {what}; nothing was changed.", err=True)
+        raise typer.Exit(4)
+
+
+@engine_app.command("list")
+def cli_engine_list() -> None:
+    """The engine branches runs staged for the owner's review, newest last (the owner's own command)."""
+    import os
+
+    from scout.sandbox import engine_push
+
+    _engine_owner_only("list staged engine branches")
+    rows = engine_push.reviews(os.environ)
+    if not rows:
+        typer.echo("No engine branches are staged.")
+    for r in rows:
+        d = r.get("diffstat") or {}
+        typer.echo(
+            f"{r['branch']}  {r.get('status')}  {str(r.get('sha'))[:12]}  {r.get('commits', 0)} commits, "
+            f"{d.get('files', 0)} files, +{d.get('insertions', 0)} -{d.get('deletions', 0)}  "
+            f"staged {r.get('at')} ({r.get('where')})"
+        )
+
+
+@engine_app.command("promote")
+def cli_engine_promote(
+    name: str = typer.Argument(..., help="The staged branch's name (scout/<name>)."),
+    yes: bool = typer.Option(False, "--yes", help="Push it; without this, only show what would be pushed."),
+) -> None:
+    """Push a staged engine branch's checked commit to Scout's repository: the owner's own step, never a run's.
+
+    Shows the branch, its commit and diff stat, and how to read the diff; with --yes, pushes exactly that commit to
+    scout/<name>, never forced. Refused inside a scheduled run, whatever its environment says. Exits 0 pushed;
+    3 shown, nothing pushed (no --yes); 2 refused; 1 the push failed; 4 not the owner.
+    """
+    import os
+
+    from scout.sandbox import engine_push
+
+    _engine_owner_only("promote an engine branch to Scout's repository")
+    result = engine_push.promote(name, env=os.environ, yes=yes)
+    for line in result.lines:
+        typer.echo(line, err=result.exit not in (0, engine_push.EXIT_ASK))
+    raise typer.Exit(result.exit)
+
+
+@engine_app.command("discard")
+def cli_engine_discard(name: str = typer.Argument(..., help="The staged branch's name (scout/<name>).")) -> None:
+    """Drop a staged engine branch and its review record (the owner's own command)."""
+    import os
+
+    from scout.sandbox import engine_push
+
+    _engine_owner_only("discard a staged engine branch")
+    result = engine_push.discard(name, env=os.environ)
+    for line in result.lines:
+        typer.echo(line, err=result.exit != 0)
+    raise typer.Exit(result.exit)
 
 
 changes_app = typer.Typer(
