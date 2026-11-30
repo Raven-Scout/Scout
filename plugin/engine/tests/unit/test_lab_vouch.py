@@ -353,3 +353,16 @@ def test_doctor_report_carries_the_warning_as_run_protection(vault: Path) -> Non
     [line] = [w for w in report.warnings if w.startswith("unverified owner-attributed comment")]
     [entry] = [e for e in report.warning_triage if e.summary == line]
     assert entry.kind == "protection" and entry.risk == "high" and entry.reviewable is False
+
+
+def test_the_record_states_its_residuals() -> None:
+    """Round 3 of #831: the replay of a deleted owner comment is a stated residual, not a silent gap."""
+    doc = vouch.__doc__ or ""
+    for phrase in (
+        "The record is per Mac",
+        "Nothing notices a deletion",
+        "A comment the owner deleted can be replayed",
+        "app's Undo of a comment",
+        "Renaming a thread's slug",
+    ):
+        assert phrase in doc, phrase

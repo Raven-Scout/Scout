@@ -35,6 +35,10 @@ Scout's own comments are ``None``: they are never steering.
   anchor is the ID, not the line's text), and a ``status:`` a run changes by hand isn't covered by this piece.
 - Nothing notices a deletion: a run can remove a verified owner comment, or Scout's reply to one (which makes the
   comment unanswered again, repeating the owner's own words), and the record can't tell.
+- A comment the owner deleted can be replayed: its row stays, so a run that pastes the same line back (same anchor,
+  author, stamp and text) has it read as verified again. There is no engine verb that deletes a comment to write a
+  tombstone from: the owner deletes by editing the page, and the macOS app's Undo of a comment restores the page from
+  its own snapshot without calling the engine. A tombstone needs that path to go through the engine first.
 - Renaming a thread's slug (its folder and front page) unverifies its comments: the slug is in the key.
 """
 
