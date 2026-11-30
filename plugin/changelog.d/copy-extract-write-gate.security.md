@@ -8,7 +8,11 @@
   rules as every other write. An extract (or `ditto`, or a copy of a folder's contents) may write anything below
   its folder, so a folder that is or holds a protected path is denied, and so is any extract that keeps absolute
   member paths (`tar -P`, `bsdcpio --insecure`, `unzip -:`, `7z -spf`). A `host:path` operand of scp or rsync is
-  judged as that path under your home, since the host may be this one.
+  judged as that path under your home, since the host may be this one. A folder inside any repository's `.git`,
+  holding one, or one level above one (the engine-change flow's clones, the engine checkout) is denied too.
+  `split` and `csplit` are judged by their output prefix: one that could complete a protected name in its folder
+  (`~/.zshr` makes `~/.zshrc`) is denied, and `split --filter` is judged as a command. `--help` or `--version`
+  doesn't turn the judging off.
 - **A user-writable Homebrew `bin` or `sbin` is protected even under a prefix the user can't write**
   (`engine/scout/kb/hook_paths.py`): an Intel Homebrew leaves `/usr/local` root's and gives the user
   `/usr/local/bin`, where the vault's pre-commit hook finds `tr`, `awk` and `git`.
