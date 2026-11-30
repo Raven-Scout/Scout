@@ -297,10 +297,35 @@ def _pointer_venv(pointer: Path) -> Path | None:
     return venv if (venv / "pyvenv.cfg").is_file() else None
 
 
+# The test suite's stand-in for the account's home (tests/conftest.py), inherited by the processes a test starts so
+# none of them reaches the developer's real owner stores. Honoured only outside a scheduled run (account_home).
+ACCOUNT_HOME_OVERRIDE = "SCOUT_TEST_ACCOUNT_HOME"
+
+
+def _owner_process(env: Mapping[str, str]) -> bool:
+    """Not a scheduled run's process (:func:`scout.kb.reader.is_scheduled`, which fails closed)."""
+    from scout.kb.reader import is_scheduled
+
+    return not is_scheduled(env)
+
+
 def account_home() -> Path:
     """This user's home from the account database (``pwd``), never ``$HOME``; :data:`NO_ACCOUNT_HOME` when it has
-    none. What the changes map's owner store is found under (scout.changes.store), and what ssh reads ``~/.ssh``
-    from whatever ``HOME`` says."""
+    none. What the owner stores are found under (scout.changes.store, scout.lab.vouch), and what ssh reads ``~/.ssh``
+    from whatever ``HOME`` says.
+
+    One exception, for the test suite: :data:`ACCOUNT_HOME_OVERRIDE` (an absolute path) in this process's
+    environment, outside a scheduled run. A run's environment carries ``SCOUT_MODE`` (which its hook won't let it
+    change), so a run can't point an owner store at a folder of its own this way; an owner process could, but the
+    owner can write the owner stores anyway."""
+    override = os.environ.get(ACCOUNT_HOME_OVERRIDE)
+    if override and override.startswith("/") and _owner_process(os.environ):
+        return Path(override)
+    return account_home_from_pwd()
+
+
+def account_home_from_pwd() -> Path:
+    """:func:`account_home` from the account database alone, with no override."""
     try:
         import pwd
 

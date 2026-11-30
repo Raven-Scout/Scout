@@ -1030,14 +1030,22 @@ def _check_lab_unverified_comments(*, vault: Path) -> list[str]:
             named.append((thread.slug, n))
     total = private + sum(n for _, n in named)
     if not total:
+        if vouches.error:
+            return [
+                f"the Lab's record of the owner's comments can't be trusted: {vouches.error}, so every owner comment "
+                "reads as unverified and runs treat it as plain text. Move the file aside (a new one is made at the "
+                "next `scoutctl lab comment`) and post the comments that matter again"
+            ]
         return []
     parts = [f"{slug} ({n})" for slug, n in named] + ([f"{private} in private threads"] if private else [])
     them = "them" if total != 1 else "it"
-    why = f" (the record can't be read: {vouches.error})" if vouches.error else ""
+    why = f" (the record can't be trusted: {vouches.error})" if vouches.error else ""
     return [
         f"unverified owner-attributed comment{'s' if total != 1 else ''} in the Lab: {', '.join(parts)}. The owner's "
-        f"record of comments doesn't vouch for {them}{why}, so runs treat {them} as plain text, not steering. Post "
-        "each again through the app or `scoutctl lab comment`, or delete it (`scoutctl lab show <slug>` lists them)"
+        f"record of comments doesn't vouch for {them}{why}, so runs treat {them} as plain text, not steering. For "
+        "each one that is yours, post it again through the app or `scoutctl lab comment` and delete the hand-typed "
+        "line (the new comment gets a new stamp, so the old line stays unverified); delete any that isn't "
+        "(`scoutctl lab show <slug>` lists them)"
     ]
 
 

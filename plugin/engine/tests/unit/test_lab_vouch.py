@@ -217,6 +217,54 @@ def test_an_unreadable_record_verifies_nothing_and_says_why(vault: Path) -> None
         store.chmod(0o600)
 
 
+def test_a_record_writable_by_others_or_owned_by_someone_else_verifies_nothing(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defence in depth: a record the owner alone couldn't have written is not trusted (fail closed)."""
+    from scout.scripts.bootstrap_doctor import _check_lab_unverified_comments
+
+    ops.comment(vault, SLUG, "thread", "alex", "first", now=NOW)
+    store = vouch.store_path()
+    assert _by_text(summary.lab_thread(vault, SLUG), "thread", "first") == [True]
+    store.chmod(0o620)
+    got = vouch.load()
+    assert got.counts == {} and got.error is not None and "writable by others" in got.error
+    assert _by_text(summary.lab_thread(vault, SLUG), "thread", "first") == [False]
+    [line] = _check_lab_unverified_comments(vault=vault)
+    assert "can't be trusted" in line and "writable by others" in line
+    store.chmod(0o600)
+    uid = os.getuid()
+    monkeypatch.setattr(os, "getuid", lambda: uid + 1)
+    got = vouch.load()
+    assert got.counts == {} and got.error is not None and "isn't owned by this user" in got.error
+
+
+def test_a_fifo_or_link_in_place_of_the_record_verifies_nothing_without_hanging(vault: Path) -> None:
+    store = vouch.store_path()
+    store.parent.mkdir(parents=True)
+    os.mkfifo(store)
+    got = vouch.load()
+    assert got.counts == {} and got.error is not None and "regular file" in got.error
+    store.unlink()
+    (store.parent / "elsewhere").write_text(json.dumps({"key": "x"}) + "\n")
+    os.symlink(store.parent / "elsewhere", store)
+    got = vouch.load()
+    assert got.counts == {} and got.error is not None
+
+
+def test_the_doctor_warns_about_an_untrusted_record_even_with_no_owner_comments(tmp_path: Path) -> None:
+    from scout.scripts.bootstrap_doctor import _check_lab_unverified_comments
+
+    v = tmp_path / "empty-vault"
+    v.mkdir()
+    store = vouch.store_path()
+    store.parent.mkdir(parents=True)
+    store.write_text("")
+    store.chmod(0o666)
+    [line] = _check_lab_unverified_comments(vault=v)
+    assert line.startswith("the Lab's record of the owner's comments can't be trusted")
+
+
 def test_scout_comments_carry_null(vault: Path) -> None:
     ops.comment(vault, SLUG, "thread", "scout", "Scout's own note", now=NOW)
     doc = summary.lab_thread(vault, SLUG)
@@ -242,7 +290,7 @@ def test_doctor_warns_about_unverified_owner_comments_naming_the_thread(vault: P
 
     [line] = _check_lab_unverified_comments(vault=vault)
     assert line.startswith("unverified owner-attributed comments in the Lab: summary-drift (3).")
-    assert "`scoutctl lab comment`" in line and "delete it" in line
+    assert "`scoutctl lab comment`" in line and "delete the hand-typed line" in line and "new stamp" in line
 
 
 def test_doctor_counts_private_threads_without_naming_them(vault: Path) -> None:

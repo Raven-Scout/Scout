@@ -558,6 +558,7 @@ REVIEWED: dict[str, str] = {
     "scout/scripts/three_way_merge.py::three_way_merge::write_text": _TMP,
     "scout/sandbox/broker.py::_open_dir::os.open": "_DIR_FLAGS is O_RDONLY | O_DIRECTORY | O_NOFOLLOW",
     "scout/setup_wizard.py::TtyPrompter.open::os.open": "/dev/tty, the controlling terminal",
+    "scout/lab/vouch.py::load::os.open": "O_RDONLY | O_NOFOLLOW | O_NONBLOCK: a read, never a write",
     "scout/scripts/changelog.py::assemble_changelogs::write_text": _RELEASE,
     "scout/scripts/connectors_snapshot.py::write_snapshot::write_text": _RELEASE,
     "scout/scripts/privacy_snapshot.py::write_snapshot::write_text": _RELEASE,

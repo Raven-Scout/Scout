@@ -139,17 +139,52 @@ def _hermetic_env(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.
 
 
 @pytest.fixture(autouse=True)
-def _owner_store_follows_home(monkeypatch: pytest.MonkeyPatch) -> Callable[[], Path]:
-    """The changes map's owner store lives under the account's home from the account database, never ``$HOME``
-    (a run sets its own environment), and the run sandbox protects every per-user path under both
-    (hook_paths.homes). Tests keep the account's home at the per-test HOME, read when it is used, so a test that
-    re-points HOME moves the store with it and no protected list names the real home. Returns the real lookup
-    (hook_paths.account_home) for the tests that exercise it."""
+def _owner_store_follows_home(monkeypatch: pytest.MonkeyPatch, _hermetic_env: None) -> Callable[[], Path]:
+    """The owner stores (the changes map's, the Lab's comment record) live under the account's home from the
+    account database, never ``$HOME`` (a run sets its own environment), and the run sandbox protects every per-user
+    path under both (hook_paths.homes). Tests keep the account's home at the per-test HOME, read when it is used, so
+    a test that re-points HOME moves the stores with it and no protected list names the real home. The same folder
+    goes in the environment (hook_paths.ACCOUNT_HOME_OVERRIDE), so a process a test starts (a spawned worker, a
+    ``scoutctl`` child) inherits it and never reaches the real stores either. Returns the real lookup
+    (hook_paths.account_home_from_pwd) for the tests that exercise it."""
     from scout.kb import hook_paths
 
-    real = hook_paths.account_home
+    monkeypatch.setenv(hook_paths.ACCOUNT_HOME_OVERRIDE, os.environ["HOME"])
     monkeypatch.setattr(hook_paths, "account_home", lambda: Path(os.environ["HOME"]))
-    return real
+    return hook_paths.account_home_from_pwd
+
+
+# The developer's real owner stores that only the owner's own acts write (never a scheduled run, never Scout's
+# background jobs): no test may change them. The rest of run-brokers/ (runs/, telegram-sent.jsonl) is left out on
+# purpose: a live Scout on the same Mac writes it while the suite runs.
+_GUARDED_OWNER_FILES = ("lab-owner-acts.jsonl", "lab-vetoes.jsonl")
+
+
+def _owner_files_state(folder: Path) -> dict[str, tuple[int, int, int] | None]:
+    out: dict[str, tuple[int, int, int] | None] = {}
+    for name in _GUARDED_OWNER_FILES:
+        try:
+            st = os.lstat(folder / name)
+        except OSError:
+            out[name] = None
+            continue
+        out[name] = (st.st_size, st.st_mtime_ns, st.st_ino)
+    return out
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _real_owner_stores_untouched() -> Iterator[None]:
+    """Fail the session when a test (or a process one started) changed the real account's Lab owner stores, as
+    test_lab_ops's spawned writers once did (review of #831): those rows would vouch for test comments."""
+    from scout.kb import hook_paths
+
+    real = hook_paths.account_home_from_pwd()
+    folder = real / ".local" / "state" / "scout" / hook_paths.RUN_BROKERS_NAME
+    before = _owner_files_state(folder)
+    yield
+    after = _owner_files_state(folder)
+    changed = [name for name in _GUARDED_OWNER_FILES if before[name] != after[name]]
+    assert not changed, f"the test session changed the real owner store(s) {changed} in {folder}"
 
 
 # ---- protected roots: the machine's git config, asked once per process ---------

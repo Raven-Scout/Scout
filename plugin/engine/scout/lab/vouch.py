@@ -29,9 +29,13 @@ Scout's own comments are ``None``: they are never steering.
 - The record is per Mac: an owner comment written through the app or the CLI on another clone of the vault reads as
   unverified here.
 - A comment the owner types by hand in an editor (or the app's KB editor) has no row: it is unverified, and
-  ``scoutctl doctor`` asks the owner to post it again through the app or ``scoutctl lab comment``, or delete it.
+  ``scoutctl doctor`` asks the owner to post it again through the app or ``scoutctl lab comment`` and delete the
+  hand-typed line (the new comment gets a new stamp, so the old line stays unverified).
 - A run that rewords the question or experiment line an owner comment sits under keeps the comment verified (the
   anchor is the ID, not the line's text), and a ``status:`` a run changes by hand isn't covered by this piece.
+- Nothing notices a deletion: a run can remove a verified owner comment, or Scout's reply to one (which makes the
+  comment unanswered again, repeating the owner's own words), and the record can't tell.
+- Renaming a thread's slug (its folder and front page) unverifies its comments: the slug is in the key.
 """
 
 from __future__ import annotations
@@ -40,6 +44,7 @@ import fcntl
 import hashlib
 import json
 import os
+import stat
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -125,15 +130,20 @@ class Vouches:
 
 
 def load() -> Vouches:
-    """Read the owner's record. A missing record vouches for nothing; one that can't be read vouches for nothing
-    and says why (``error``), so every owner comment reads as unverified until it can. Damage hides no row: every
-    complete JSON object in the file counts (:func:`scout.sandbox.broker._json_objects`)."""
+    """Read the owner's record. A missing record vouches for nothing; one that can't be read, or can't be trusted,
+    vouches for nothing and says why (``error``), so every owner comment reads as unverified until it is fixed.
+
+    Can't be trusted (defence in depth; both run layers already deny writes there): the name is a link (opened with
+    ``O_NOFOLLOW``), or the opened file isn't a regular file, isn't owned by this user, or is writable by group or
+    others. Damage hides no row: every complete JSON object in the file counts
+    (:func:`scout.sandbox.broker._json_objects`)."""
     from scout.sandbox.broker import _json_objects
 
     path = store_path()
     out = Vouches()
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        fd = os.open(path, flags)
     except FileNotFoundError:
         return out
     except OSError as exc:
@@ -141,6 +151,15 @@ def load() -> Vouches:
         return out
     try:
         with os.fdopen(fd, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                out.error = f"{path} isn't a regular file"
+            elif st.st_uid != os.getuid():
+                out.error = f"{path} isn't owned by this user"
+            elif st.st_mode & 0o022:
+                out.error = f"{path} is writable by others (mode {stat.S_IMODE(st.st_mode):o})"
+            if out.error:
+                return out
             data = fh.read()
     except OSError as exc:
         out.error = f"{path} can't be read ({exc.__class__.__name__})"
