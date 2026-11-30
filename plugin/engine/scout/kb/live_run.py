@@ -4081,6 +4081,9 @@ def run_escape(
         _PROTECT, _SECRET, _KB_READ, _GIT_READ, _EMBEDDED, _COMMAND_WORD, _SCRIPT = (
             protect, secret, kb_read, git_read, embedded, command_word, script
         )  # fmt: skip
+        if script is not None:  # in the vault's own scripts, a KB read is recorded (_record)
+            _KB_READ = _recorder(kb_read) if kb_read is not None else None
+            _GIT_READ = _git_recorder(git_read) if git_read is not None else None
         _STATE.update(
             checked=0,
             secrets=0,
@@ -4137,6 +4140,8 @@ def run_escape(
             _STATE["capped"] and (kb_read is not None or protect is not None)
         )
         # A command word judged from a guessed parse is a guess too (a zsh group split at its `|`).
+        if found is not None:
+            found = found.removeprefix(_KEEP)
         if outer and guessed and (found is None or found.startswith(COMMAND_WORD_FORM)):
             from scout.kb.hook_paths import TOO_MANY
 
@@ -4447,6 +4452,7 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
         _after_segment(words)
         if found == "env":
             return "env"
+        found = _record(found) if _STATE["recording"] else found
         results.append((here, found))
         if _KB_READ is not None:
             _STATE["links"].extend(_link_targets(words, cwd))
@@ -4702,45 +4708,65 @@ def _in_folder(path: str, cwd: str) -> str:
     return path if path.startswith(("/", "~", "$")) else cwd + path
 
 
+# Marks a verdict an untracked script's text reached inside a tracked one's: the tracked script's records don't take
+# it (_record). Taken off before run_escape returns.
+_KEEP = ""
+
+
+def _recording() -> str | None:
+    """The vault's own script whose text the walk is in (the innermost script, if it is one), else None."""
+    stack: list[str | None] = _STATE["recording"]
+    return stack[-1] if stack else None
+
+
 def _blind() -> None:
-    _STATE["blind"].append(_Blind(_STATE["seq"], bool(_STATE["recording"])))
+    _STATE["blind"].append(_Blind(_STATE["seq"], _recording() is not None))
+
+
+def _record(found: str | None) -> str | None:
+    """A verdict in the text of a script the vault tracks: what the gate reads of the KB there, or can't follow
+    there (a read or script it can't work out, a command word built at run time, a glob or substitution as one,
+    too much to check), is recorded against the script, not denied. Everything else stands: a changed HOME, PATH or
+    GIT_*, a hook skip, a protected write, a detach, git's own forms."""
+    path = _recording()
+    if path is None or found is None or not _recordable(found):
+        return found
+    RECORDED_SCRIPTS.add(path)
+    return None
+
+
+def _recordable(found: str) -> bool:
+    from scout.kb.hook_paths import TOO_MANY
+
+    if found.startswith(_KEEP):
+        return False
+    return found in (KB_READ, UNRESOLVED_READ, SCRIPT_FORM, TOO_MANY) or found.startswith(COMMAND_WORD_FORM)
 
 
 def _refused() -> str | None:
-    """SCRIPT_FORM, or, inside the text of a script the vault tracks, a record of it (the gate can't follow what
-    the vault's own tooling runs there; what it does is still judged): None."""
-    recording: list[str] = _STATE["recording"]
-    if recording:
-        RECORDED_SCRIPTS.add(recording[-1])
-        return None
-    return SCRIPT_FORM
+    """SCRIPT_FORM, or, inside the text of a script the vault tracks, a record of it (_record)."""
+    return _record(SCRIPT_FORM)
 
 
-def _recorder(judge: Callable[[str, str], str | None], path: str) -> Callable[[str, str], str | None]:
-    """The gate's read check for the text of a script the vault tracks: a KB read, or one it can't work out, is
-    recorded against the script, not denied (a copy into the KB, "dest", is a write and still denied)."""
+def _recorder(judge: Callable[[str, str], str | None]) -> Callable[[str, str], str | None]:
+    """The gate's read check, as :func:`_record` has it in the text of a script the vault tracks (a copy into the
+    KB, "dest", is a write: it stands)."""
 
     def judged(raw: str, how: str) -> str | None:
         found = judge(raw, how)
-        if how != "dest" and found in (KB_READ, UNRESOLVED_READ):
-            RECORDED_SCRIPTS.add(path)
-            return None
-        return found
+        return found if how == "dest" or found not in (KB_READ, UNRESOLVED_READ) else _record(found)
 
     return judged
 
 
-def _git_recorder(judge: Callable[[GitRead, str], str | None], path: str) -> Callable[[GitRead, str], str | None]:
-    """The gate's git read check (#817) for the text of a script the vault tracks, as :func:`_recorder`: a git read
-    of the KB, or one it can't bound, is recorded; the git forms (another repository, a config that runs commands,
-    a pickaxe for other readers) still deny."""
+def _git_recorder(judge: Callable[[GitRead, str], str | None]) -> Callable[[GitRead, str], str | None]:
+    """The gate's git read check (#817), as :func:`_recorder`: a git read of the KB, or one it can't bound, is
+    recorded in the vault's own script; the git forms (another repository, a config that runs commands, a pickaxe
+    for other readers) stand."""
 
     def judged(read: GitRead, where: str) -> str | None:
         found = judge(read, where)
-        if found in (KB_READ, UNRESOLVED_READ):
-            RECORDED_SCRIPTS.add(path)
-            return None
-        return found
+        return found if found not in (KB_READ, UNRESOLVED_READ) else _record(found)
 
     return judged
 
@@ -4922,21 +4948,14 @@ def _script_text_escape(
     """A script's text judged as part of the command, run from the folder ``cwd`` with ``args`` for ``$1``…: as a
     function's body is (_call_escape), each shift of the arguments too. The text gets the path and call budgets
     afresh. The text of a script the vault tracks (``tracked``) has its KB reads, and what the gate can't follow
-    there, recorded rather than denied (_recorder, _refused); everything else it does is judged as ever."""
-    global _KB_READ, _GIT_READ
+    there, recorded rather than denied (_record); everything else it does is judged as ever."""
     own = bool(_SETS_ARGS.search(text))
     shifts = range(len(args) + 1) if _SHIFTS.search(text) and not own else range(1)
     results: list[str | None] = []
     saved = {key: _STATE[key] for key in _SCRIPT_BUDGETS}
     flags = (_STATE["unparsed"], _STATE["capped"])
     repeats = _STATE["repeats"]  # a loop in its text doesn't run the script again
-    outer, outer_git = _KB_READ, _GIT_READ
-    if tracked:
-        _STATE["recording"].append(name)
-        if outer is not None:
-            _KB_READ = _recorder(outer, name)
-        if outer_git is not None:
-            _GIT_READ = _git_recorder(outer_git, name)
+    _STATE["recording"].append(name if tracked else None)  # an untracked script inside a tracked one: judged
     try:
         for k in shifts:
             _STATE["scripts"] += 1
@@ -4949,10 +4968,9 @@ def _script_text_escape(
                 RESOLVED.append(body)  # for the gate's text check (raw_read) too
             results.append(_run_escape(body, depth + 1))
     finally:
-        _KB_READ, _GIT_READ = outer, outer_git
         _STATE.update(saved, repeats=repeats)
+        _STATE["recording"].pop()
         if tracked:
-            _STATE["recording"].pop()
             if (_STATE["unparsed"], _STATE["capped"]) != flags:
                 RECORDED_SCRIPTS.add(name)  # a guess the gate made in the vault's own script: recorded
                 _STATE["unparsed"], _STATE["capped"] = flags
@@ -4991,7 +5009,9 @@ def _run_script(operand: str, args: list[str], how: str, cwd: str, depth: int) -
                 for text in texts:
                     found = _script_text_escape(text, script.path, args, cwd, depth, tracked=tracked)
                     if found is not None:
-                        return found
+                        # What an untracked script does stands, even inside the vault's own script (_KEEP).
+                        keep = not tracked and _recording() is not None and _recordable(found)
+                        return _KEEP + found if keep else found
             finally:
                 run.end = _STATE["seq"]
     return None
@@ -5068,9 +5088,17 @@ def _segment_escape(
 ) -> str | None:
     """One segment's verdict, its command words filled in (see :func:`_command_word_variants`)."""
     if _UNKNOWN_READER in words:
-        return _hook_write_form(words, targets, cwd) or _unknown_reader_escape(
-            words, literal_words, literal_reads, targets, cwd, oldpwd
-        )
+        found = _hook_write_form(words, targets, cwd)
+        if found is None and _recording() is not None:
+            # A program the vault's own script builds at run time: what it is can't be followed, so it is recorded
+            # (_record), not guessed at as git, rm or a reader. A setting it may be handed (`$x HOME`) still counts.
+            at = words.index(_UNKNOWN_READER)
+            operands = [w for w in words[at + 1 :] if w != "--"]
+            found = _named_setting(operands)
+            if found is None and _UNKNOWN_READER in literal_words:
+                found = _named_pattern(literal_words[literal_words.index(_UNKNOWN_READER) + 1 :])
+            return found if found is not None else _record(denied_word("computed"))
+        return found or _unknown_reader_escape(words, literal_words, literal_reads, targets, cwd, oldpwd)
     found = _words_escape(words, depth) or _hook_write_form(words, targets, cwd)
     if found is None and _SCRIPT is not None and next_op != "(" and not _STATE.get("no_scripts"):
         found = _script_escape(words, cwd, depth)

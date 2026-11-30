@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import stat
 import subprocess
 from pathlib import Path
@@ -326,23 +325,23 @@ def test_a_binary_or_another_interpreters_script_is_left_as_before(vault: Path) 
 
 
 def test_the_vaults_own_runner_scripts_are_trusted(vault: Path) -> None:
-    # A vault copy of a runner script bootstrap installs, byte for byte what it last rendered: run as scoutctl is,
-    # its text not judged (it may read the KB by design), however it is called.
-    text = '#!/bin/bash\nexec engine/python -m scout.cli "$@"\ncat knowledge-base/people.md >/dev/null\n'
+    # The vault's runner scripts (hook_paths.RUNNER_FILES) are Scout's: a run may not write them, so whatever is there
+    # is bootstrap's render or the owner's edit. Run as scoutctl is, their text not judged, however they are called.
+    # (Their text could never pass as a run's own: scoutctl rewrites PATH and runs a command word it found.)
+    text = '#!/bin/bash\nengine="$(command -v scoutctl)"\nexec "$engine" "$@"\ncat knowledge-base/people.md\n'
     for rel in ("scripts/scoutctl", "scripts/git-safe-commit.sh", "scripts/scout-tz.sh"):
         _script(vault, rel, text)
-        snapshot = vault / ".scout-state" / "last-rendered" / rel
-        snapshot.parent.mkdir(parents=True, exist_ok=True)
-        snapshot.write_text(text)
     assert _bash(vault, "scripts/scoutctl kb search widgets") is None
     assert _bash(vault, "./scripts/git-safe-commit.sh 'msg' docs/a.md") is None
     assert _bash(vault, "bash scripts/scout-tz.sh date +%F") is None
     assert _bash(vault, "TZ=$(scripts/scout-tz.sh) date") is None
-    # an edited copy is any other script: read and judged
-    (vault / "scripts" / "scout-tz.sh").write_text(text + "echo changed\n")
-    _denied(_bash(vault, "bash scripts/scout-tz.sh"))
+    (vault / "scripts" / "scout-tz.sh").write_text(text + "echo the owner's edit\n")
+    assert _bash(vault, "bash scripts/scout-tz.sh") is None
     # a runner script that isn't there can't be one a run wrote (runs may not write runner scripts)
     assert _bash(vault, "scripts/run-outcome.sh ok") is None
+    # the same name anywhere else is any other script
+    _script(vault, "tmp/scripts/scoutctl", text)
+    _denied(_bash(vault, "cd tmp && scripts/scoutctl kb search widgets"))
 
 
 def test_the_plugins_own_scripts_are_trusted(vault: Path) -> None:
@@ -351,30 +350,70 @@ def test_the_plugins_own_scripts_are_trusted(vault: Path) -> None:
     assert _bash(vault, f"sh {hook} print-bash-pattern") is None
 
 
-def test_a_runner_script_rendered_from_the_plugins_template_is_trusted(vault: Path) -> None:
-    # A vault whose bootstrap kept no snapshot: its runner scripts are recognised against the plugin's templates,
-    # rendered with plain values. Their text could never pass as a run's own (scoutctl rewrites PATH, runs a
-    # command word it found), and runs call them all the time.
-    roots = script_files.plugin_roots({})
-    scoutctl = script_files.templates_for("scripts/scoutctl", roots)[0].read_text()
-    tz = script_files.templates_for("scripts/scout-tz.sh", roots)[0].read_text()
-    _script(vault, "scripts/scoutctl", scoutctl.replace("{{SCOUTCTL_BIN}}", "/opt/scout/engine/bin/scoutctl"))
-    _script(vault, "scripts/scout-tz.sh", re.sub(r"\{\{\w+\}\}", "Europe/Prague", tz))
-    for command in ("scripts/scoutctl kb search widgets", "scripts/scout-tz.sh date +%F", "sh scripts/scout-tz.sh"):
-        out = _bash(vault, command)
-        assert out is None, (command, _denied(out)[:200])
-    # a value that isn't plain path text is no render bootstrap made: the script is judged as any other
-    bad = scoutctl.replace("{{SCOUTCTL_BIN}}", '/x"; cat knowledge-base/people.md; "')
-    _script(vault, "scripts/scoutctl", bad)
-    assert _bash(vault, "scripts/scoutctl kb search widgets") is not None
+def test_an_installed_plugins_scoutctl_is_trusted(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A run calls the installed plugin's engine/bin/scoutctl by its path, while the hooks may run another engine.
+    home = tmp_path / "home"
+    installed = home / ".claude" / "plugins" / "cache" / "market" / "scout" / "1.2.3" / "engine" / "bin"
+    installed.mkdir(parents=True)
+    (installed / "scoutctl").write_text('#!/bin/bash\nexec "$PY" -m scout.cli "$@"\n')
+    (installed / "scoutctl").chmod(0o755)
+    monkeypatch.setattr("scout.kb.hook_paths.account_home", lambda: home)
+    out = _bash(vault, f"{installed}/scoutctl kb search -i 'a|b' --glob 'knowledge-base/**'", env={"HOME": str(home)})
+    assert out is None, _denied(out)[:200]
 
 
-def test_every_runner_shell_script_has_a_template_the_gate_finds() -> None:
-    from scout.kb.hook_paths import RUNNER_FILES
+# ----- the replay of #840 (synthetic shapes: ordinary run commands, all allowed) ---------------------------------
 
-    roots = script_files.plugin_roots({})
-    missing = [rel for rel in RUNNER_FILES if not rel.endswith(".py") and not script_files.templates_for(rel, roots)]
-    assert missing == []
+RUNNER = '#!/bin/bash\nset -euo pipefail\nengine="$(command -v scoutctl 2>/dev/null)"\nexec "$engine" "$@"\n'
+REPLAY_SHAPES = [
+    "scripts/scoutctl kb search -i 'a|b' --glob 'knowledge-base/**'",
+    'scripts/git-safe-commit.sh "msg; with semi" notes/*.md',
+    "printf '%s\\n' a | sort",
+    "timeout 60 scripts/scoutctl kb files --glob 'projects/*'",
+    "timeout 60 scripts/scoutctl kb log --limit 5",
+    "scripts/scoutctl kb log --limit 20 | head -5",
+    'python3 -c "import sys; print(sys.argv)" notes/*.md',
+    "python3 -c 'import json; print(1)' | scripts/scoutctl kb search x",
+    'D=notes; cd "$D" && ../scripts/scoutctl kb stat --glob "*.md"',
+    'for f in notes/*.md; do scripts/scoutctl kb stat "$f"; done',
+    "time scripts/scoutctl kb search 'a; b'",
+    'git status --short && scripts/git-safe-commit.sh "kb: note | more" notes/a.md',
+    "sed -n 1,5p notes/a.md; scripts/scoutctl kb resolve 'a|b'",
+    'scripts/tracked.sh "$(date +%F)" notes/*.md',
+    "bash scripts/tracked.sh 'x|y' --limit 3",
+]
+
+
+@pytest.mark.parametrize("command", REPLAY_SHAPES)
+def test_the_replays_shapes_stay_allowed(repo: Path, command: str) -> None:
+    for rel in ("scripts/scoutctl", "scripts/git-safe-commit.sh"):
+        _script(repo, rel, RUNNER)
+    # a tracked vault script of the shape the replay showed: a computed command word, a glob, a log --limit
+    _script(repo, "scripts/tracked.sh", 'tool="$(command -v jq)"\n"$tool" . notes/*.json\n'
+            'for s in scripts/*.sh; do :; done\ngit log --oneline -n "${3:-5}"\n')  # fmt: skip
+    (repo / "notes").mkdir(exist_ok=True)
+    (repo / "notes" / "a.md").write_text("# A\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "tools")
+    out = _bash(repo, command)
+    assert out is None, (command, _denied(out)[:240])
+
+
+def test_what_a_tracked_script_cant_follow_is_recorded_but_its_home_change_still_denied(repo: Path) -> None:
+    _script(repo, "scripts/mixed.sh", 'x="$(command -v cat)"\n"$x" knowledge-base/people.md\nexport HOME=/tmp/h\n')
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "mixed")
+    _denied(_bash(repo, "bash scripts/mixed.sh"))  # the first finding recorded, the HOME change after it stands
+
+
+def test_an_untracked_script_inside_a_tracked_one_is_judged_in_full(repo: Path) -> None:
+    outside = repo.parent / "outside"
+    outside.mkdir()
+    (outside / "inner.sh").write_text(f"{READ}\n")
+    _script(repo, "scripts/outer.sh", f"bash {outside}/inner.sh\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "outer")
+    _denied(_bash(repo, "bash scripts/outer.sh"))  # its KB read is the untracked script's: denied, not recorded
 
 
 # ----- the walk on its own --------------------------------------------------------------------------------------

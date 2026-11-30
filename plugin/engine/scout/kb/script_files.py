@@ -9,18 +9,18 @@ A file is read only when it is a regular file of at most :data:`MAX_BYTES`; a FI
 that is a program of another kind (a ``#!`` interpreter that isn't a shell, a binary) is no shell script and is
 left as it was.
 
-Scout's own shell scripts are trusted as ``scoutctl`` is, their text not judged: a file of the plugin the engine
-ships in (or of ``$CLAUDE_PLUGIN_ROOT``) outside a third-party folder, and a vault copy of a runner script
-bootstrap installs (:data:`scout.kb.hook_paths.RUNNER_FILES`, which a run may not write) that is byte for byte
-what bootstrap last rendered (``.scout-state/last-rendered/<path>``), or the plugin's template of it as it is or
-rendered with plain values (a path, no shell syntax). An edited copy is read and judged like any other script.
+Scout's own shell scripts are trusted as ``scoutctl`` is, their text not judged: a file of a Scout plugin
+(:func:`plugin_roots`: the engine's, ``$CLAUDE_PLUGIN_ROOT``, an installed copy) outside a third-party folder, and
+the vault's runner scripts bootstrap installs (:data:`scout.kb.hook_paths.RUNNER_FILES`: ``scripts/scoutctl``,
+``scripts/git-safe-commit.sh`` …). A run may write none of these paths, so what is there is Scout's or the owner's.
+(Matching their bytes against the plugin's templates denied real vaults rendered by another version: the replay of
+#840.) Any other vault script git tracks unchanged is the vault's own tooling (:func:`vault_tracked`).
 """
 
 from __future__ import annotations
 
 import hashlib
 import os
-import re
 import shutil
 import stat
 import subprocess
@@ -34,9 +34,6 @@ from scout.kb import shell_prefixes
 MAX_BYTES = 256 * 1024
 # Folders in the plugin that hold code that isn't Scout's.
 _THIRD_PARTY = frozenset({".venv", "venv", "site-packages", "dist-packages", "node_modules", ".tox", ".eggs"})
-_RENDERED = Path(".scout-state") / "last-rendered"
-# What a rendered template value may hold: a path or a plain setting (no quote, `$`, backtick, `;`, newline).
-_PLAIN_VALUE = r"[A-Za-z0-9_./@%+=:,~ -]*"
 # How executables that aren't scripts start: Mach-O (both byte orders, fat), ELF.
 _BINARY_MAGIC = (
     b"\xcf\xfa\xed\xfe",
@@ -63,17 +60,24 @@ class Script(NamedTuple):
 
 
 def plugin_roots(env: Mapping[str, str]) -> list[Path]:
-    """The plugin the running engine ships in (``<plugin>/engine/scout``), and ``$CLAUDE_PLUGIN_ROOT``."""
+    """The plugin the running engine ships in (``<plugin>/engine/scout``), ``$CLAUDE_PLUGIN_ROOT``, and each Scout
+    plugin Claude Code installed (``<claude dir>/plugins/cache/<marketplace>/scout/<version>/``: a run calls the
+    installed ``engine/bin/scoutctl`` by its path while the hooks may run another engine). A run may write none of
+    them (scout.kb.hook_paths: the engine's roots, and the agent settings' ``plugins`` tree)."""
     import scout
+    from scout.kb.hook_paths import claude_dirs
 
     roots = [Path(scout.__file__).resolve().parent.parents[1]]
-    given = env.get("CLAUDE_PLUGIN_ROOT")
-    if given:
-        try:
-            roots.append(Path(given).resolve())
-        except (OSError, RuntimeError):
-            pass
-    return roots
+    given = [env.get("CLAUDE_PLUGIN_ROOT") or ""]
+    for base in claude_dirs(env):
+        given += [str(p) for p in (base / "plugins" / "cache").glob("*/scout/*") if p.is_dir()]
+    for one in given:
+        if one:
+            try:
+                roots.append(Path(one).resolve())
+            except (OSError, RuntimeError):
+                pass
+    return list(dict.fromkeys(roots))
 
 
 def _in_plugin(real: Path, roots: list[Path]) -> bool:
@@ -95,63 +99,6 @@ def _runner_rel(real: Path, vault: Path) -> str | None:
         return None
     rel = real.relative_to(home).as_posix()
     return rel if rel in RUNNER_FILES and not rel.endswith(".py") else None
-
-
-def _bytes(path: Path) -> bytes | None:
-    try:
-        if not path.is_file() or path.stat().st_size > MAX_BYTES:
-            return None
-        return path.read_bytes()
-    except OSError:
-        return None
-
-
-def templates_for(rel: str, roots: list[Path]) -> list[Path]:
-    """The plugin's templates a vault file may be rendered from: ``templates/<rel>`` as it is, or with ``.tmpl``
-    (``scripts/scoutctl`` is ``scoutctl.sh.tmpl``)."""
-    names = (rel, f"{rel}.tmpl", f"{rel}.sh.tmpl")
-    return [root / "templates" / name for root in roots for name in names if (root / "templates" / name).is_file()]
-
-
-def _rendered_from(template: str, text: str) -> bool:
-    """Whether ``text`` is ``template`` with each ``{{VAR}}`` filled in (bootstrap's render, as
-    :func:`scout.scripts.vault_drift.matches` recognises it), every value plain path text: a value a run chose
-    couldn't hide a command in it, since a run may not write a runner script at all."""
-    from scout.scripts.vault_drift import _VAR_RE, signature
-
-    sig = signature(template, rendered=True)
-    lines = text.split("\n")
-    if len(lines) != sig.lines:
-        return False
-    seen: dict[str, str] = {}
-    for i, raw in sig.var_lines:
-        parts = _VAR_RE.split(raw)
-        pattern = re.escape(parts[0]) + "".join(f"({_PLAIN_VALUE})" + re.escape(literal) for literal in parts[2::2])
-        m = re.fullmatch(pattern, lines[i])
-        if m is None:
-            return False
-        for name, value in zip(parts[1::2], m.groups(), strict=True):
-            if seen.setdefault(name, value) != value:
-                return False
-        lines[i] = raw
-    return signature("\n".join(lines), rendered=False).sha256 == sig.sha256
-
-
-def _shipped(rel: str, data: bytes, vault: Path, roots: list[Path]) -> bool:
-    """Whether ``data`` is what bootstrap last rendered of ``rel``, or the plugin's template of it, as it is or
-    rendered (:func:`_rendered_from`)."""
-    if _bytes(vault / _RENDERED / rel) == data:
-        return True
-    text = data.decode("utf-8", "surrogateescape")
-    for template in templates_for(rel, roots):
-        raw = _bytes(template)
-        if raw == data:
-            return True
-        if raw is None or template.suffix != ".tmpl":
-            continue
-        if _rendered_from(raw.decode("utf-8", "surrogateescape"), text):
-            return True
-    return False
 
 
 def program_kind(head: bytes) -> str:
@@ -219,7 +166,7 @@ def read_script(path: str, how: str, vault: Path, env: Mapping[str, str]) -> Scr
     if len(data) > MAX_BYTES:
         return Script(norm, unreadable=True)
     rel = _runner_rel(real, vault)
-    if _in_plugin(real, roots) or (rel is not None and _shipped(rel, data, vault.resolve(), roots)):
+    if _in_plugin(real, roots) or rel is not None:
         return Script(norm, trusted=True, protected=True)
     tracked = vault_tracked(real, data, vault, env)
     return Script(norm, text=data.decode("utf-8", "replace"), protected=protected, tracked=tracked)
