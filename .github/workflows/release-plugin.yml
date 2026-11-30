@@ -3,6 +3,11 @@ on:
   push:
     tags: ["plugin/v*"]
 
+# Legacy: plugin/v* tags were last cut before v0.16.0; releases now go through
+# scripts/release.sh, which runs on the maintainer's machine, not here.
+permissions:
+  contents: read
+
 jobs:
   test:
     uses: ./.github/workflows/plugin-test.yml
@@ -11,9 +16,11 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: write  # gh release create (the tag already exists; this only adds the release)
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Verify tag matches manifest version
         run: |
           TAG_VERSION="${GITHUB_REF_NAME#plugin/v}"
