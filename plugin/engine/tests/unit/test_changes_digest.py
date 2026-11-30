@@ -185,6 +185,19 @@ def test_digest_up_next_reads_open_wishlist_items(tmp_path):
     assert full["up_next"][0] == {"slug": "high-going", "title": "A high one"}
 
 
+def test_digest_up_next_never_follows_a_symlink_or_reads_a_huge_file(tmp_path, monkeypatch):
+    from scout.changes import gloss
+
+    vault, env = _vault(tmp_path)
+    outside = tmp_path / "outside.md"
+    outside.write_text("---\ntitle: From outside the vault\nstatus: open\npriority: high\n---\n", encoding="utf-8")
+    _wish(vault, "real", "---\ntitle: A real one\nstatus: open\npriority: low\n---\n")
+    (vault / "docs" / "wishlist" / "linked.md").symlink_to(outside)
+    _wish(vault, "huge", "---\ntitle: Huge\nstatus: open\npriority: high\n---\n" + "x" * 64)
+    monkeypatch.setattr(gloss, "_MAX_BYTES", 60)
+    assert [w["slug"] for w in _doc(vault, env)["up_next"]] == ["real"]
+
+
 def test_digest_up_next_orders_priority_then_date(tmp_path):
     vault, env = _vault(tmp_path)
     _wish(vault, "low-open", "---\ntitle: Low\nstatus: open\npriority: low\ndate: 2026-11-02\n---\n")

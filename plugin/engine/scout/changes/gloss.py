@@ -36,7 +36,7 @@ _WIKILINK_RE = re.compile(r"\[\[(?:[^\]|]*\|)?([^\]]*)\]\]")
 _LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 
 
-def _read(path: Path) -> str | None:
+def read_note(path: Path) -> str | None:
     """A regular file's text, or None (missing, a symlink, too big, not UTF-8, unreadable)."""
     try:
         if path.is_symlink() or not path.is_file() or path.stat().st_size > _MAX_BYTES:
@@ -86,7 +86,7 @@ class Glossary:
 
     def _load_patterns(self) -> dict[str, str]:
         found: dict[str, str] = {}
-        text = _read(self._vault / AUDIT_FILE) or ""
+        text = read_note(self._vault / AUDIT_FILE) or ""
         # Headings first: a summary-table row only fills in a pattern no heading named; list lines are evidence.
         for regex in (_HEADING_RE, _ROW_RE):
             for hit in regex.finditer(text):
@@ -95,7 +95,7 @@ class Glossary:
                     found.setdefault(hit.group(1), title)
         for path in sorted((self._vault / AUDIT_DIR).glob("*.md")):  # a pattern's own file names it best
             named = _FILE_RE.match(path.stem)
-            body = _read(path) if named else None
+            body = read_note(path) if named else None
             title = _title_of_file(body) if body else None
             if named and title:
                 found[named.group(1)] = title
@@ -109,7 +109,7 @@ class Glossary:
     def wishlist(self, slug: str) -> str | None:
         if not _SLUG_RE.match(slug) or ".." in slug:
             return None
-        text = _read(self._vault / WISHLIST_DIR / f"{slug.removesuffix('.md')}.md")
+        text = read_note(self._vault / WISHLIST_DIR / f"{slug.removesuffix('.md')}.md")
         meta = _frontmatter(text) if text else None
         title = meta.get("title") if meta else None
         return _clean(title) if isinstance(title, str) else None
