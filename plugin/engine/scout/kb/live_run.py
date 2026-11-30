@@ -3039,7 +3039,7 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str) -> str | No
         if copied is not None:
             written += copied.files
             trees += copied.trees
-            prefixes += copied.prefixes
+            prefixes += copied.stems
         if name in ("cp", "mv", "install", "rsync"):
             written += _destinations(name, args)
         elif name == "ln":

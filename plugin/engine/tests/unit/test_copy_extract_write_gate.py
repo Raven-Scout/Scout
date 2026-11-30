@@ -301,7 +301,7 @@ def test_a_program_outside_the_table_has_no_copy_writes() -> None:
 def test_split_writes_names_that_start_with_its_prefix(name: str, args: list[str], prefixes: list[str]) -> None:
     got = copy_writes(name, args)
     assert got is not None
-    assert (got.files, got.trees, got.prefixes) == ([], [], prefixes)
+    assert (got.files, got.trees, got.stems) == ([], [], prefixes)
 
 
 @pytest.mark.parametrize("flag", ["--help", "--version"])

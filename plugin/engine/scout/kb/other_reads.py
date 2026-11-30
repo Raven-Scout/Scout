@@ -1128,7 +1128,7 @@ class CopyWrites:
     trees: list[str] = field(default_factory=list)
     # Names it writes files that start with (split's PREFIX makes PREFIXaa, PREFIXab…): a protected name it could
     # complete in that folder is a protected write. "x" in the folder it runs in, by default.
-    prefixes: list[str] = field(default_factory=list)
+    stems: list[str] = field(default_factory=list)
 
 
 # What an extract that may write any path at all stands for (tar -P, bsdcpio --insecure, unzip -:, 7z -spf).
@@ -1316,9 +1316,9 @@ def _split_writes(kind: str, args: list[str]) -> CopyWrites:
         opts, plain = _getopt(args, _SPLIT_VALUES)
         if _has(opts, "--filter"):
             return CopyWrites()
-        return CopyWrites(prefixes=plain[1:2] or ["x"])
+        return CopyWrites(stems=plain[1:2] or ["x"])
     opts, _plain = _getopt(args, _CSPLIT_VALUES)
-    return CopyWrites(prefixes=_values(opts, "-f", "--prefix")[-1:] or ["xx"])
+    return CopyWrites(stems=_values(opts, "-f", "--prefix")[-1:] or ["xx"])
 
 
 def copy_writes(name: str, args: list[str]) -> CopyWrites | None:
