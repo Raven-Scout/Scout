@@ -1402,6 +1402,12 @@ KB_EDIT_QUIET = timedelta(days=14)  # how long the line stays once the runs have
 
 def kb_edit_times(vault: Path, *, since: datetime) -> list[datetime]:
     """When each `kb_edit` record at or after ``since`` was written, oldest first (event logs, by file date)."""
+    return _event_times(vault, KB_EDIT_EVENT, since=since)
+
+
+def _event_times(vault: Path, kind: str, *, since: datetime) -> list[datetime]:
+    """When each event of ``kind`` at or after ``since`` was written, oldest first (event logs, by file date)."""
+    needle = kind.rsplit(".", 1)[-1]
     first = since.astimezone(UTC).date().isoformat()
     found: list[datetime] = []
     for path in sorted((vault / ".scout-logs").glob("schedule-events-*.jsonl"), key=lambda p: p.name):
@@ -1412,14 +1418,14 @@ def kb_edit_times(vault: Path, *, since: datetime) -> list[datetime]:
         except OSError:  # pragma: no cover - unreadable log
             continue
         for line in text.splitlines():
-            if "kb_edit" not in line:
+            if needle not in line:
                 continue
             try:
                 obj = json.loads(line)
             except ValueError:
                 continue
             ts = _parse_ts(obj.get("ts")) if isinstance(obj, dict) else None
-            if ts is not None and ts >= since and obj.get("kind") == KB_EDIT_EVENT:
+            if ts is not None and ts >= since and obj.get("kind") == kind:
                 found.append(ts)
     return sorted(found)
 
@@ -1458,6 +1464,54 @@ def kb_edit_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> l
         )
     return [
         Finding(id="kb.interpreter_edits", severity="note", since=times[-1], summary=summary, fix=fix, source="events")
+    ]
+
+
+# A KB read in the text of a vault script git tracks unchanged (the runs' own tooling reading notes with cat or grep,
+# the #453 debt): the read gate records it as a `kb_read_gate.tracked_script_kb_read` event and allows it while
+# live_run.DENY_TRACKED_SCRIPT_KB_READS is off (#840). Moving those scripts to `scoutctl kb` removes the debt; this
+# finding counts the records per run, so the owner can see when the switch can go on.
+TRACKED_SCRIPT_KB_READ_EVENT = "kb_read_gate.tracked_script_kb_read"
+
+
+def tracked_script_read_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> list[Finding]:
+    """A note while the KB reads of the vault's tracked scripts are recorded and not denied: how many in each of the
+    last runs."""
+    times = _event_times(vault, TRACKED_SCRIPT_KB_READ_EVENT, since=now - KB_EDIT_QUIET)
+    if not times:
+        return []
+    from scout.kb import live_run
+
+    if live_run.DENY_TRACKED_SCRIPT_KB_READS:
+        return []  # denied now: there is nothing left to watch
+    ran = [r for r in rows if r.outcome not in SKIP_OUTCOMES][-KB_EDIT_RUNS:]
+    per_run = [sum(1 for t in times if r.started_at <= t <= r.finished_at) for r in ran]
+    total = sum(per_run)
+    fix = (
+        "Nothing to do now: these reads are recorded, not refused. Move the vault's scripts that read knowledge-base/ "
+        "with cat or grep to `scripts/scoutctl kb`; once runs record none, Scout's read gate can refuse them "
+        "(DENY_TRACKED_SCRIPT_KB_READS)."
+    )
+    runs = "the last run" if len(ran) == 1 else f"the last {count(len(ran), 'run')}"
+    if not ran:
+        summary = (
+            f"The vault's scripts read KB notes with shell commands {count(len(times), 'time')} in "
+            f"{KB_EDIT_QUIET.days} days."
+        )
+    elif total:
+        summary = (
+            f"The vault's scripts still read KB notes with shell commands: {count(total, 'command')} in {runs} "
+            f"({sum(1 for n in per_run if n)} with any; per run, newest last: {', '.join(map(str, per_run))})."
+        )
+    else:
+        summary = (
+            f"No KB reads from the vault's scripts in {runs}; the last was {_age(now - times[-1])} ago. "
+            "They have moved to `scoutctl kb`."
+        )
+    return [
+        Finding(
+            id="kb.tracked_script_reads", severity="note", since=times[-1], summary=summary, fix=fix, source="events"
+        )
     ]
 
 
@@ -2554,7 +2608,7 @@ def evaluate(vault: Path, *, now: datetime | None = None, home: Path | None = No
     engine = engine_findings(home=home)
     config = config_findings(vault)
     delegates = delegate_findings(vault) + delegate_inbox_findings(vault)
-    edits = kb_edit_findings(rows, vault=vault, now=now)
+    edits = kb_edit_findings(rows, vault=vault, now=now) + tracked_script_read_findings(rows, vault=vault, now=now)
     return build_report(
         found + sched + lanes + updates + engine + config + delegates + edits,
         now=now,

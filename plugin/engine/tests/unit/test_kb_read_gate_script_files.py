@@ -474,7 +474,6 @@ def test_what_a_run_written_script_cant_follow_is_recorded_under_its_own_categor
 @pytest.mark.parametrize(
     "line",
     [
-        READ,  # a KB read
         'd="$(printf .git)"; echo x > "$d/hooks/pre-commit"',  # a write the gate can't judge: may be a git hook
         "export HOME=/tmp/h",  # a setting
         'n=X; read -r "$n" <<< y',  # a name built at run time: a setting it can't rule out
@@ -555,7 +554,7 @@ def test_a_scripts_size_cap_is_bigger_for_the_vaults_own(repo: Path) -> None:
 
 
 def test_a_refusal_says_why_the_gate_cant_read_the_script(repo: Path) -> None:
-    assert "may write it first" in _denied(_bash(repo, "python3 /tmp/gen.py; bash scripts/count.sh"))
+    assert "may write it first" in _denied(_bash(repo, "python3 /tmp/gen.py scripts/; bash scripts/count.sh"))
     assert "can't work out" in _denied(_bash(repo, "bash $(printf scripts)/count.sh"))
     assert "not as a literal" in _denied(_bash(repo, "cp /tmp/x scripts/count.sh; bash scripts/count.sh"))
 
@@ -758,7 +757,7 @@ def _head(vault: Path) -> str:
 
 def test_a_script_a_run_committed_is_not_the_vaults_own(repo: Path) -> None:
     # A run writes a script, commits it through git-safe-commit.sh (as the owner's git identity), then runs it.
-    _script(repo, "scripts/mine.sh", f"{READ}\n")
+    _script(repo, "scripts/mine.sh", UNJUDGED)
     _git(repo, "add", "scripts/mine.sh")
     _git(repo, "commit", "-q", "-m", "tools: add a helper")  # an owner-looking subject
     sha = _head(repo)
@@ -778,13 +777,13 @@ def test_a_script_a_run_committed_is_not_the_vaults_own(repo: Path) -> None:
 
 
 def test_a_script_last_committed_under_a_run_lanes_subject_is_not_the_vaults_own(repo: Path) -> None:
-    _script(repo, "scripts/count.sh", f"{READ}\necho more\n")
+    _script(repo, "scripts/count.sh", UNJUDGED + "echo more\n")
     _git(repo, "commit", "-q", "-am", "dreaming [2026-11-29]: tidy the count helper")
     _denied(_bash(repo, "bash scripts/count.sh"))
 
 
 def test_a_blob_a_run_added_stays_a_runs_after_an_owner_commit_touches_the_path_elsewhere(repo: Path) -> None:
-    _script(repo, "scripts/mine.sh", f"{READ}\n")
+    _script(repo, "scripts/mine.sh", UNJUDGED)
     _git(repo, "add", "scripts/mine.sh")
     _git(repo, "commit", "-q", "-m", "research [r1]: add mine")
     (repo / "scripts" / "mine.sh").chmod(0o644)  # the owner's later commit changes only its mode
@@ -793,12 +792,36 @@ def test_a_blob_a_run_added_stays_a_runs_after_an_owner_commit_touches_the_path_
 
 
 RECORDED: list[list[str]] = []
+UNJUDGED = 'd="$(date +%s)"; echo x > "notes/$d.md"\n'  # a write whose path the gate can't judge
 
 
-def test_a_tracked_scripts_kb_read_is_recorded_not_denied(repo: Path) -> None:
+def test_a_tracked_scripts_kb_read_is_recorded_not_denied(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Jordan, after the sixth replay: the runs' tooling reads the KB with cat and grep (the #453 debt). Recorded as
+    # kb_read:tracked_script (its own event, counted in health), never folded into program_path.
+    reads: list[int] = []
+    monkeypatch.setattr(gate, "_record_tracked_script_kb_reads", lambda _v, n, _m: reads.append(n))
     for command in ("scripts/count.sh", "bash scripts/count.sh", "source scripts/count.sh", "./scripts/count.sh x"):
         assert _bash(repo, command) is None, command
-    assert len(RECORDED) == 4 and all(gate.VAULT_SCRIPT_READ in cats for cats in RECORDED)
+    assert reads == [1, 1, 1, 1]
+    assert not any(gate.VAULT_SCRIPT_READ in cats for cats in RECORDED)
+
+
+@pytest.mark.parametrize("subject", ["owner tools", "dreaming [d4]: kb tooling"])
+def test_the_tracked_script_kb_read_switch(repo: Path, monkeypatch: pytest.MonkeyPatch, subject: str) -> None:
+    from scout.kb import live_run
+
+    _script(repo, "scripts/kbtool.sh", f"{READ}\ngrep -n Priya knowledge-base/people.md\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", subject)
+    assert _bash(repo, "bash scripts/kbtool.sh") is None  # off (the default): recorded
+    monkeypatch.setattr(live_run, "DENY_TRACKED_SCRIPT_KB_READS", True)
+    assert "knowledge-base" in _denied(_bash(repo, "bash scripts/kbtool.sh"))  # on: denied, as any other read
+    # either way: the run's own command, and an untracked script, are denied
+    for deny in (True, False):
+        monkeypatch.setattr(live_run, "DENY_TRACKED_SCRIPT_KB_READS", deny)
+        _denied(_bash(repo, READ))
+        _script(repo, "scripts/loose-read.sh", f"{READ}\n")
+        assert "not tracked by the vault's git" in _denied(_bash(repo, "bash scripts/loose-read.sh"))
 
 
 def test_a_tracked_scripts_own_writers_and_loops_dont_refuse_it(repo: Path) -> None:
@@ -822,7 +845,61 @@ def test_an_edited_staged_untracked_or_rewritten_script_keeps_the_full_rule(repo
     _script(repo, "scripts/new.sh", f"{READ}\n")
     _denied(_bash(repo, "bash scripts/new.sh"))  # untracked
     _denied(_bash(repo, f"printf '{READ}\\necho x' > scripts/count.sh; bash scripts/count.sh"))  # written first
-    _denied(_bash(repo, "python3 /tmp/gen.py; bash scripts/count.sh"))  # a writer the gate can't follow, first
+    _denied(_bash(repo, "python3 /tmp/gen.py scripts/count.sh; bash scripts/count.sh"))  # handed it, first
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        "python3 /tmp/gen.py --out /tmp/report.md",  # an interpreter running a file, not handed the script
+        "tar xf /tmp/a.tar -C /tmp/unpacked",
+        "perl /tmp/fix.pl docs/a.md",
+        "python3 -c \"open('/tmp/x','w').write('y')\"",
+    ],
+)
+def test_a_tracked_script_after_a_writer_not_handed_it_is_recorded(repo: Path, before: str) -> None:
+    # The coordinator, after the sixth replay: its bytes were the committed blob when judged, and the program before
+    # it wasn't given its path or a folder above it: the chance it rewrites it first is recorded, not refused.
+    assert _bash(repo, f"{before}; bash scripts/count.sh") is None
+    assert any(gate.REWRITABLE_SCRIPT in cats for cats in RECORDED)
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        "python3 /tmp/gen.py scripts/count.sh",  # handed the script
+        "python3 /tmp/gen.py scripts",  # a folder above it
+        "python3 /tmp/gen.py --target=scripts/",
+        "tar xf /tmp/a.tar",  # unpacks into the folder it runs in: the vault
+        "make all",  # builds into the folder it runs in: the vault
+        "perl /tmp/fix.pl scripts/count.sh",
+    ],
+)
+def test_a_tracked_script_after_a_writer_handed_it_is_still_refused(repo: Path, before: str) -> None:
+    assert "may write it first" in _denied(_bash(repo, f"{before}; bash scripts/count.sh"))
+
+
+def test_an_untracked_script_after_any_writer_the_gate_cant_follow_is_refused(repo: Path) -> None:
+    _script(repo, "scripts/loose.sh", "echo hi\n")
+    assert "may write it first" in _denied(_bash(repo, "python3 /tmp/gen.py --out /tmp/r.md; bash scripts/loose.sh"))
+
+
+def test_health_counts_the_tracked_script_kb_reads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import UTC, datetime
+
+    from scout import health
+    from scout.kb import live_run
+
+    now = datetime(2026, 11, 30, 12, tzinfo=UTC)
+    logs = tmp_path / ".scout-logs"
+    logs.mkdir()
+    row = {"ts": "2026-11-30T10:00:00+00:00", "kind": gate.TRACKED_SCRIPT_KB_READ_EVENT, "payload": {"scripts": 1}}
+    (logs / "schedule-events-2026-11-30.jsonl").write_text(json.dumps(row) + "\n")
+    found = health.tracked_script_read_findings([], vault=tmp_path, now=now)
+    assert [f.id for f in found] == ["kb.tracked_script_reads"] and "DENY_TRACKED_SCRIPT_KB_READS" in found[0].fix
+    assert health.TRACKED_SCRIPT_KB_READ_EVENT == gate.TRACKED_SCRIPT_KB_READ_EVENT
+    monkeypatch.setattr(live_run, "DENY_TRACKED_SCRIPT_KB_READS", True)
+    assert health.tracked_script_read_findings([], vault=tmp_path, now=now) == []  # denied now: nothing to watch
 
 
 def test_a_glob_of_tracked_scripts_is_judged_match_by_match(repo: Path) -> None:

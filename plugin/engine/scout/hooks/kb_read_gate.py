@@ -275,9 +275,16 @@ VAULT_SCRIPT_READ = "program_path:vault_script"
 # program_path:run_written_script: a vault script a Scout run last committed whose text did what the gate can't follow
 # (a command word built at run time, too much to check): recorded; its reads and settings are still denied (#840).
 RUN_SCRIPT_UNFOLLOWED = "program_path:run_written_script"
+# program_path:rewritable_script: a vault script git tracks unchanged that runs after a program the gate can't follow
+# (an interpreter running a file, an archive, a git checkout) that wasn't handed its path: recorded, not refused.
+REWRITABLE_SCRIPT = "program_path:rewritable_script"
+# A KB read in the text of a vault script git tracks unchanged (the vault's own or run-written): recorded as this
+# event (once per command, {"mode", "scripts"}, no paths), and allowed while live_run.DENY_TRACKED_SCRIPT_KB_READS is
+# off (Jordan, after the sixth replay of #840: the #453 debt; `scoutctl kb` replaces it). scout.health counts it.
+TRACKED_SCRIPT_KB_READ_EVENT = "kb_read_gate.tracked_script_kb_read"
 UNRESOLVED_CATEGORIES = (
     "xargs_input", "command_output", "unset_variable", "program_path", "git_unresolved", "git_whole_repo",
-    "git_pickaxe", VAULT_SCRIPT_READ, RUN_SCRIPT_UNFOLLOWED,
+    "git_pickaxe", VAULT_SCRIPT_READ, RUN_SCRIPT_UNFOLLOWED, REWRITABLE_SCRIPT,
 )  # fmt: skip
 # How many files a script word's glob may match (`bash scripts/*.sh`) for the gate to judge each.
 MAX_SCRIPT_MATCHES = 64
@@ -491,6 +498,12 @@ def _record_unresolved_read(
     _PENDING_AUDIT.append((vault, "kb_read_gate.unresolved_read", payload))
 
 
+def _record_tracked_script_kb_reads(vault: Path, scripts: int, mode: str | None) -> None:
+    """Queue the KB reads the vault's tracked scripts made in one command: how many scripts and the run's mode, never
+    a path (see :data:`TRACKED_SCRIPT_KB_READ_EVENT`)."""
+    _PENDING_AUDIT.append((vault, TRACKED_SCRIPT_KB_READ_EVENT, {"mode": mode, "scripts": scripts}))
+
+
 def _record_unresolved_command_word(vault: Path, kinds: list[str], mode: str | None) -> None:
     """Queue an allowed command word the gate couldn't name: its kinds and the run's mode, never the command (see
     :data:`DENY_UNRESOLVED_COMMAND_WORDS`)."""
@@ -537,13 +550,18 @@ def _decide_bash(
         COMMAND_WORD_FORM,
         DELEGATE_FORM,
         DENIED_IN,
+        DENY_TRACKED_SCRIPT_KB_READS,
         GIT_FORM,
         HOME_FORM,
         KB_READ,
+        OWN,
+        RECORDED_KB_READS,
+        RECORDED_REWRITABLE,
         RECORDED_RUN_SCRIPTS,
         RECORDED_SCRIPTS,
         RESOLVED,
         RESOLVED_WHY,
+        RUN_WRITTEN,
         SCRIPT_FORM,
         UNRESOLVED_READ,
         denied_word,
@@ -735,6 +753,9 @@ def _decide_bash(
         unresolved.add(VAULT_SCRIPT_READ)  # the vault's own script read the KB: recorded, not denied
     if RECORDED_RUN_SCRIPTS:
         unresolved.add(RUN_SCRIPT_UNFOLLOWED)  # a run-written script did what the gate can't follow: recorded
+    if RECORDED_REWRITABLE:
+        unresolved.add(REWRITABLE_SCRIPT)  # a tracked script a program the gate can't follow could rewrite first
+    tracked_reads = set(RECORDED_KB_READS)
     if escape == "env":
         return _deny_run_env()
     if escape == HOME_FORM:
@@ -760,9 +781,13 @@ def _decide_bash(
         if flagged:
             break
         if raw_kb_read(text, in_kb=_in_kb(cwd, vault), cwd=str(cwd), vault=str(vault), env=env):
+            why, script_mode, script_path = RESOLVED_WHY.get(at, ("", "", ""))
+            if script_mode in (OWN, RUN_WRITTEN) and not DENY_TRACKED_SCRIPT_KB_READS:
+                tracked_reads.add(script_path)  # a tracked script's KB read: recorded (TRACKED_SCRIPT_KB_READ_EVENT)
+                continue
             flagged = True
-            if at in RESOLVED_WHY and not DENIED_IN:
-                DENIED_IN.append(RESOLVED_WHY[at])  # the deny says which kind of script read it
+            if why and not DENIED_IN:
+                DENIED_IN.append(why)  # the deny says which kind of script read it
     if flagged:
         return _deny_bash()
     # A command git runs (rebase -x, bisect run, --upload-pack, …) is judged as the same command run directly
@@ -774,6 +799,8 @@ def _decide_bash(
         reason = _decide_bash(program, cwd, vault, env, mode, depth + 1, reader)
         if reason is not None:
             return reason
+    if tracked_reads:
+        _record_tracked_script_kb_reads(vault, len(tracked_reads), mode)
     if unresolved:
         _record_unresolved_read(vault, sorted(unresolved), mode, sorted(whole_repo))
     if unresolved_words:

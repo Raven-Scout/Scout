@@ -3262,9 +3262,19 @@ RESOLVED: list[str] = []
 # The vault's own scripts (git tracks them, unchanged from HEAD: scout.kb.script_files) whose text read the KB, or
 # ran a script the gate couldn't read, in the last run_escape: recorded, not denied (VAULT_SCRIPT_READ).
 RECORDED_SCRIPTS: set[str] = set()
+# KB reads in the text of a vault script git tracks unchanged (the vault's own or run-written) in the last run_escape:
+# recorded as kb_read:tracked_script, not denied, while DENY_TRACKED_SCRIPT_KB_READS is off (Jordan, after the sixth
+# replay of #840: the runs' tooling reads the KB with cat and grep, the #453 debt; `scoutctl kb` replaces it, and then
+# the switch goes on). Scripts of any other kind, and the run's own commands, are denied as ever.
+RECORDED_KB_READS: set[str] = set()
+DENY_TRACKED_SCRIPT_KB_READS = False
+# Vault scripts git tracks unchanged that run after a program the gate can't follow (an interpreter running a file,
+# an archive, a git checkout) that wasn't handed their path or a folder above it: recorded, as
+# program_path:rewritable_script; that program could still rewrite them first (the coordinator, sixth replay).
+RECORDED_REWRITABLE: set[str] = set()
 # Which RESOLVED texts are a script's text, by index, with what the script is: a deny from the gate's text check of
 # one says so (scout.hooks.kb_read_gate).
-RESOLVED_WHY: dict[int, str] = {}
+RESOLVED_WHY: dict[int, tuple[str, str, str]] = {}  # index -> (what the script is, its mode, its path)
 # The scripts a Scout run last committed whose text did what the gate can't follow, in the last run_escape: recorded
 # under their own category (program_path:run_written_script), never with the vault's own.
 RECORDED_RUN_SCRIPTS: set[str] = set()
@@ -4131,6 +4141,8 @@ def run_escape(
         RESOLVED.clear()
         RECORDED_SCRIPTS.clear()
         RECORDED_RUN_SCRIPTS.clear()
+        RECORDED_KB_READS.clear()
+        RECORDED_REWRITABLE.clear()
         RESOLVED_WHY.clear()
         DENIED_IN.clear()
     try:
@@ -4691,12 +4703,14 @@ class _Run:
     path: str
     tracked: bool  # the vault's own (git, unchanged): writers inside other tracked scripts don't count against it
     end: int = 0  # the last segment of its own text's walk: what it does itself never counts against it
+    vault: bool = False  # git has it unchanged (the vault's own or run-written): a writer not handed it is recorded
 
 
 @dataclass(frozen=True)
 class _Blind:
     seq: int
     in_tracked: bool  # inside the text of a script the vault tracks
+    targets: tuple[str, ...] = ()  # the paths it was handed (and the folder it writes into, for some): absolute
 
 
 def _reset_script_writes() -> None:
@@ -4773,9 +4787,31 @@ def _segment_found(found: str | None, words: list[str]) -> str | None:
     return found
 
 
-def _blind() -> None:
+def _blind(args: list[str] | None = None, cwd: str = "", *, here: bool = False) -> None:
+    """A writer the gate can't follow, with the paths it is handed (``args``) and, ``here``, the folder it runs in
+    (an archive, a git checkout or a fetch writes there without being told)."""
     top = _top()
-    _STATE["blind"].append(_Blind(_STATE["seq"], top is not None and top[2] == OWN))
+    targets = list(_operand_paths(args or [], cwd))
+    if here:
+        found = _script_lookup(_in_folder(".", cwd), "locate")
+        targets += [s.path for s in found or []]
+    _STATE["blind"].append(_Blind(_STATE["seq"], top is not None and top[2] == OWN, tuple(targets)))
+
+
+def _operand_paths(args: list[str], cwd: str) -> list[str]:
+    """The paths ``args`` name that the gate can place (`--out=x`'s x too); a word it can't is no path of the
+    script's it can see, and is left out."""
+    out: list[str] = []
+    for arg in args:
+        if arg.startswith("-"):
+            if "=" not in arg:
+                continue
+            arg = arg.split("=", 1)[1]
+        for value in _substitute(_tilde_dirs(arg)):
+            if not value or _dynamic(value) or value.startswith("/dev/"):
+                continue
+            out += [s.path for s in _script_lookup(_in_folder(value, cwd), "locate") or []]
+    return out
 
 
 def _record(found: str | None) -> str | None:
@@ -4785,7 +4821,10 @@ def _record(found: str | None) -> str | None:
     top = _top()
     if top is None or top[2] == FULL or found is None or not _recordable(found, top[2]):
         return found
-    (RECORDED_SCRIPTS if top[2] == OWN else RECORDED_RUN_SCRIPTS).add(top[0])
+    if found == KB_READ:
+        RECORDED_KB_READS.add(top[0])
+    else:
+        (RECORDED_SCRIPTS if top[2] == OWN else RECORDED_RUN_SCRIPTS).add(top[0])
     return None
 
 
@@ -4803,7 +4842,9 @@ def _recordable(found: str, mode: str = OWN) -> bool:
         return True
     if found.startswith(GIT_FORM):
         return not _critical_git_form(found)
-    return mode == OWN and (found in (KB_READ, UNRESOLVED) or found.startswith(SCRIPT_FORM))
+    if found == KB_READ:
+        return not DENY_TRACKED_SCRIPT_KB_READS  # the vault's own and run-written alike (RECORDED_KB_READS)
+    return mode == OWN and (found == UNRESOLVED or found.startswith(SCRIPT_FORM))
 
 
 # Inside a script that records (the vault's own or a run-written one), #817's git allowlist keeps only the forms that
@@ -4955,7 +4996,7 @@ def _record_script_writes(
     for raw, append in _write_redirects(segment):
         _note_write(raw, cwd, append, content)
     if _UNKNOWN_READER in words:
-        _blind()  # a program the gate can't name may write anything
+        _blind(words[words.index(_UNKNOWN_READER) + 1 :], cwd)  # a program the gate can't name may write anything
         return
     if not command:
         return
@@ -4973,25 +5014,28 @@ def _record_script_writes(
             for a in operands:
                 _note_write(a, cwd, False, None)
         if name == "perl" or any(_SED_WRITE.search(a) for a in operands):
-            _blind()  # perl can write any file; sed's `w FILE` writes one
+            _blind(args, cwd)  # perl can write any file; sed's `w FILE` writes one
     elif name == "dd":
         for a in args:
             if a.startswith("of="):
                 _note_write(a[3:], cwd, False, None)
     elif name in _AWKS:
         if any(">" in a or "system" in a or "|" in a for a in args):
-            _blind()
+            _blind(args, cwd)
     elif name in _BLIND_WRITERS:
-        _blind()
+        # An archive unpacks, a fetch saves, make builds: into the folder it runs in, unless told another
+        # (`tar -C dir`, `unzip -d dir`, `make -C dir`: that folder is one of its paths then).
+        told = any(a in ("-C", "-d", "--directory") or a.startswith("--directory=") for a in args)
+        _blind(args, cwd, here=not told)
     elif name == "git":
         git = _git_words(command)
         sub = next((w for w in (git or []) if not w.startswith("-")), None)
         if git is None or sub is None or sub in _GIT_WRITERS or any(a.startswith(("-o", "--output")) for a in git):
-            _blind()
+            _blind(args, cwd, here=True)  # a checkout, reset or merge writes the whole worktree
     elif _INTERPRETER.match(name):
         programs = _interpreter_programs(command, segment, strings, fed)
         if not programs or any(_program_writes(p) for p in programs):
-            _blind()  # a program from a file, or one that writes: any file may be the script
+            _blind(args, cwd)  # a program from a file, or one that writes: any file may be the script
 
 
 def _shell_operand(args: list[str], shell: str) -> tuple[int | None, bool]:
@@ -5085,9 +5129,8 @@ def _script_text_escape(
             _STATE.update({key: 0 for key in _SCRIPT_BUDGETS})
             body = _put_args(text, name, args[k:]) if not own and _substitutable(text) else text
             body = f"cd {shlex.quote(cwd)}\n{body}" if cwd else body
-            if mode != OWN:
-                RESOLVED.append(body)  # for the gate's text check (raw_read) too: a run-written script's reads stand
-                RESOLVED_WHY[len(RESOLVED) - 1] = why or "a script judged in full"
+            RESOLVED.append(body)  # for the gate's text check (raw_read) too: it records a tracked script's reads
+            RESOLVED_WHY[len(RESOLVED) - 1] = (why or "a script judged in full", mode, name)
             results.append(_run_escape(body, depth + 1))
     finally:
         _STATE.update(saved, repeats=repeats)
@@ -5116,7 +5159,7 @@ def _run_script(operand: str, args: list[str], how: str, cwd: str, depth: int) -
                 continue  # Scout's own, or a path no run may write: nothing a run put there
             if script.other:
                 if not script.binary:
-                    _blind()  # another interpreter's script: what it writes may be a script the command runs
+                    _blind(args, cwd)  # another interpreter's script: what it writes may be a script run later
                 continue
             if script.unreadable:
                 found = _refused("a pipe, a device, a folder or too big")
@@ -5138,7 +5181,7 @@ def _run_script(operand: str, args: list[str], how: str, cwd: str, depth: int) -
                 mode, why = FULL, "written by this command"
             else:
                 mode, why = (RUN_WRITTEN if script.why == RUN_COMMITTED else FULL), script.why
-            run = _Run(_STATE["seq"], script.path, tracked)
+            run = _Run(_STATE["seq"], script.path, tracked, vault=mode in (OWN, RUN_WRITTEN))
             _STATE["script_runs"].append(run)
             try:
                 for text in texts:
@@ -5204,8 +5247,13 @@ def _script_writes_escape() -> str | None:
         for b in blind:
             if own(b.seq) or (run.tracked and b.in_tracked):
                 continue  # the vault's own tooling isn't taken to rewrite the vault's own scripts
-            if b.seq < run.seq or repeats:
-                return f"{SCRIPT_FORM} (a program the gate can't follow may write it first)"
+            if not (b.seq < run.seq or repeats):
+                continue
+            handed = any(run.path == t or run.path.startswith(t.rstrip("/") + "/") for t in b.targets)
+            if run.vault and not handed:
+                RECORDED_REWRITABLE.add(run.path)  # its bytes were the committed ones when judged; not handed over
+                continue
+            return f"{SCRIPT_FORM} (a program the gate can't follow may write it first)"
         for w in writes:
             if _covers(w, run.path) and not own(w.seq) and w.seq >= run.seq and (repeats or w.seq == run.seq):
                 return f"{SCRIPT_FORM} (written again after it runs)"
