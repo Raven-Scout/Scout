@@ -182,9 +182,10 @@ def refuse_in_a_run(what: str, env: Mapping[str, str] | None = None) -> None:
     refuses a run that calls the CLI, or imports this module (``python -c 'from scout.lab import ops; …'``), with the
     environment its runner gave it (``SCOUT_MODE`` set, or a reader other than exactly ``owner``). A run that unsets
     or blanks those variables first is denied by its PreToolUse hook (kb-read-gate refuses any change to them), and
-    the same hook's Bash check denies the CLI commands by name (:data:`scout.kb.live_run.LAB_OWNER_FORM`). A line the
-    run writes into a front page with its file tools gets past all of these; the post-run guard
-    (:mod:`scout.lab.comment_guard`) finds it and takes it out."""
+    the same hook's Bash check denies the CLI commands by name (:data:`scout.kb.live_run.LAB_OWNER_FORM`).
+
+    Residual: a run that edits a thread file directly (its file tools) can still add a line attributed to the owner.
+    Tracked as a follow-up: verify owner comments at read time against an owner record, never by mutating files."""
     from scout.kb.reader import is_scheduled
 
     if is_scheduled(os.environ if env is None else env):
@@ -203,8 +204,7 @@ def owner_verb(
     now: _dt.datetime | None = None,
 ) -> Thread:
     """Apply an owner status transition: front page and timeline change under one lock. Refused in a scheduled run
-    (:func:`refuse_in_a_run`); recorded in the owner's record first (:mod:`scout.lab.comment_guard`), so the
-    post-run guard never takes the change for a run's."""
+    (:func:`refuse_in_a_run`)."""
     paths.check_slug(slug)
     refuse_in_a_run(f"`lab {verb}`")
     if verb not in OWNER_TRANSITIONS:
@@ -222,9 +222,6 @@ def owner_verb(
         thread = guard_headings(slug, text)
         if thread.status not in allowed:
             raise LabError(f"cannot {verb} {_article(thread.status)} {thread.status} thread")
-        from scout.lab import comment_guard
-
-        comment_guard.record_owner_status(vault, slug, target)
         fields: dict[str, str | int] = {"status": target}
         if verb == "approve":
             fields["approved"] = when[:10]
@@ -253,9 +250,7 @@ def comment(
 ) -> None:
     """Add a comment to ``thread``, a ``Q<n>`` or an ``E<n>``; allowed in every status but rejected.
 
-    Any author but ``scout`` is the owner's: refused in a scheduled run (:func:`refuse_in_a_run`), and recorded in the
-    owner's record before it is written (:mod:`scout.lab.comment_guard`), so the post-run guard keeps it even when a
-    run's commit sweeps it in from the working tree."""
+    Any author but ``scout`` is the owner's: refused in a scheduled run (:func:`refuse_in_a_run`)."""
     paths.check_slug(slug)
     when = stamp(vault, now)
     if author != "scout":
@@ -263,12 +258,7 @@ def comment(
 
     def fn(text: str) -> str:
         _check_commentable(guard_headings(slug, text))
-        out = writer.add_comment(text, target, author, body, when)
-        if author != "scout":
-            from scout.lab import comment_guard
-
-            comment_guard.record_owner_comment(vault, slug, author, when, body)
-        return out
+        return writer.add_comment(text, target, author, body, when)
 
     mutate(vault, paths.front_page(vault, slug), fn, slug=slug)
 
