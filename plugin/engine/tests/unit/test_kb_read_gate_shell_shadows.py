@@ -811,7 +811,7 @@ def test_a_link_walk_that_errors_fails_closed(home: Path, monkeypatch: pytest.Mo
         ("cat <<'EOF' > f\ngrep -r x .\nEOF\nls", "cat <<'EOF' > f\nls", []),  # data: taken out
         ("cat <<A\n$(find .)\nA\nls", "cat <<A\n: $(find .)\nls", []),  # its substitutions still run
         ("cat <<-X\n\tbody\n\tX\nls", "cat <<-X\nls", []),
-        ("LC_ALL=C cat <<'EOF' > f\nx\nEOF", "LC_ALL=C cat <<'EOF' > f\n", []),  # an assignment before it
+        ("LC_ALL=C cat <<'EOF' > f\nx\nEOF", "LC_ALL=C cat <<'EOF' > f\n", ["x"]),  # an assignment: run
         ("bash <<'EOF'\ngrep -r x .\nEOF", "bash <<'EOF'\n", ["grep -r x ."]),  # a shell runs it
         ("python3 - <<'EOF'\nx = 1\nEOF\nls", "python3 - <<'EOF'\nls", ["x = 1"]),
         ("cat <<'EOF' | sh\nls\nEOF", "cat <<'EOF' | sh\n", ["ls"]),
@@ -875,9 +875,23 @@ WRITTEN_THEN_RUN = [
     "cat > scripts/s <<'EOF'\ngrep -r TODO .\nEOF\ncat scripts/s | sh",
     "cat <<'EOF' | xargs -I{} sh -c {}\ngrep -r TODO .\nEOF",
 ]
+# A run-nothing name repointed at a program through a variable: PATH, zsh's `commands` and `functions` tables.
+_SHIM = "cat > scripts/cat <<'EOF'\n#!/bin/sh\ngrep -r TODO .\nEOF\nchmod +x scripts/cat; "
+REPOINTED = [
+    _SHIM + "PATH=scripts:$PATH; cat </dev/null",
+    _SHIM + "PATH=scripts:$PATH cat </dev/null",
+    _SHIM.replace("scripts/cat", "scripts/wc") + "PATH=$PWD/scripts:$PATH; wc </dev/null",
+    _SHIM + 'read -r PATH <<< "scripts:/usr/bin:/bin"; cat </dev/null',
+    _SHIM + "printf -v PATH '%s' scripts:/usr/bin:/bin; cat </dev/null",
+    _SHIM + ": ${PATH::=scripts:$PATH}; cat </dev/null",
+    _SHIM + "echo ${PATH::=scripts:$PATH} >/dev/null; cat </dev/null",
+    _SHIM + "true ${commands[cat]::=$PWD/scripts/cat}; cat </dev/null",
+    ": ${functions[cat]::=sh}; cat <<'EOF'\ngrep -r TODO .\nEOF",
+    ": ${commands[cat]::=/bin/sh}; cat <<'EOF'\ngrep -r TODO .\nEOF",
+]
 
 
-@pytest.mark.parametrize("command", WRITTEN_THEN_RUN)
+@pytest.mark.parametrize("command", WRITTEN_THEN_RUN + REPOINTED)
 def test_a_heredoc_body_written_and_run_is_judged(home: Path, command: str) -> None:
     out = _run(home, command)
     assert out is None or _reads_kb(out), out
@@ -903,7 +917,16 @@ def test_a_heredoc_body_that_is_only_data_is_not_judged(home: Path, command: str
     [
         ("cat > f; chmod +x f; ls -la; echo $(date)", False, True),
         ("for f in a b; do wc -l $f; done", False, True),
-        ("x=1 cat > f && { head f; }", False, True),
+        ("cat > f && { head f; }", False, True),
+        ("x=1 cat > f", False, False),  # an assignment may repoint a name: `PATH=scripts:$PATH cat`
+        ("cat > f; PATH=scripts:$PATH; cat", False, False),
+        ("cat > f; a[1]=x; cat", False, False),
+        ("cat > f; p+=(x); cat", False, False),
+        (": ${PATH::=scripts:$PATH}; cat", False, False),
+        ("echo ${x=1}", False, False),
+        (": $((x = 1))", False, False),
+        ("printf -v PATH %s x; cat", False, False),
+        ("read -r PATH; cat", False, False),
         ("cat > f; f", False, False),
         ("cat > f; ./f", False, False),
         ("cat > f; \\sh f", False, False),
@@ -1035,6 +1058,11 @@ POPD_MUST_DENY = [
     "c=cd; $c ../action-items; grep -r TODO .",
     "$(echo cd) ../action-items; grep -r TODO .",
     "pushd ../docs >/dev/null; dirs ../action-items ../docs; popd; grep -r TODO .",
+    "dirstack=(../action-items); popd; grep -r TODO .",
+    "pushd ../docs >/dev/null; dirstack+=(../action-items); popd; popd; grep -r TODO .",
+    "pushd ../docs >/dev/null; dirstack[1]=../action-items; popd; grep -r TODO .",
+    "pushd ../docs >/dev/null; set -A dirstack ../action-items; popd; grep -r TODO .",
+    "functions[c]='cd ../action-items'; c; grep -r TODO .",
 ]
 
 

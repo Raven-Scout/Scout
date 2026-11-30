@@ -2251,7 +2251,9 @@ _UNPLACED = "\x00unplaced"  # a cd to a folder the gate can't place
 _MOVES_UNSEEN = re.compile(
     r"(?:^|[\s;&|({])(?:function\s+[\w.-]+|[\w.-]+\s*\(\s*\))\s*(?:\{|\()[^}]*?\b(?:cd|pushd|popd|chdir)\b"
     r"|(?:^|[\s;&|({])(?:function\s+(?:cd|pushd|popd|chdir)\b|(?:cd|pushd|popd|chdir)\s*\(\s*\))"
-    r"|\balias\b[^;&|\n]*(?:-g\b|\b(?:cd|pushd|popd|chdir)=)|\bauto_?cd\b",
+    r"|\balias\b[^;&|\n]*(?:-g\b|\b(?:cd|pushd|popd|chdir)=)|\bauto_?cd\b"
+    # zsh's tables of functions and aliases written as arrays: `functions[c]='cd x'`, `set -A aliases …`
+    r"|\b(?:functions|g?aliases|dis_\w+)(?:\[[^]]*\])?\+?=|-A\s+(?:functions|g?aliases)\b",
     re.IGNORECASE,
 )
 
@@ -2268,7 +2270,7 @@ _HEREDOC_DATA = frozenset({
 # may run what was written, so every body counts as run.
 _RUNS_NOTHING = frozenset({
     "cat", "tee", "echo", "printf", "true", "false", ":", "wc", "head", "tail", "tr", "cut", "base64", "xxd", "od",
-    "jq", "column", "fold", "fmt", "nl", "rev", "paste", "uniq", "read", "mapfile", "readarray", "cmp", "comm",
+    "jq", "column", "fold", "fmt", "nl", "rev", "paste", "uniq", "cmp", "comm",
     "md5", "md5sum", "shasum", "sha256sum", "pbcopy", "mkdir", "chmod", "touch", "rm", "mv", "cp", "ls", "pwd",
     "test", "[", "sleep", "date", "grep", "egrep", "fgrep", "cd", "wait",
 })  # fmt: skip
@@ -2280,15 +2282,21 @@ _MESSAGE_TAKERS = {
     "gh": frozenset({"pr", "issue", "api", "release", "gist"}),
 }
 _LOOP_HEADS = frozenset({"for", "select"})  # `for f in a b`: its words are not a command
+# What sets a variable, and so may repoint a run-nothing name at a program (`PATH=scripts:$PATH cat`,
+# `: ${commands[cat]::=/bin/sh}`, `: ${functions[cat]::=sh}`): an assignment, prefix or bare (`x+=`, `a[1]=`), a
+# `${…=…}` expansion in any word, an arithmetic one, or `printf -v`. (`read`, `mapfile` aren't run-nothing.)
+_SETS_A_VARIABLE = re.compile(r"^[A-Za-z_]\w*(?:\[[^]]*\])?\+?=")
+_EXPANSION_SETS = re.compile(r"\$\{[^}]*=|\(\([^)]*=")
 _DELIMITER_END = " \t\n;&|)<>"
 
 
 def _runs_nothing(command: str, message_takers: bool, depth: int = 0) -> bool:
     """Every command ``command`` runs, substitutions included, is one of :data:`_RUNS_NOTHING` spelled literally
     (no quote, `$`, backslash, backtick or `/`), or with ``message_takers`` git or gh with a subcommand of
-    :data:`_MESSAGE_TAKERS`. Assignments and shell keywords before a command are skipped; a prefix program
-    (`env`, `xargs`, `sh`) is not one of them."""
-    if depth > 8:
+    :data:`_MESSAGE_TAKERS`, and nothing sets a variable (:data:`_SETS_A_VARIABLE`, :data:`_EXPANSION_SETS`,
+    `printf -v`). Shell keywords before a command are skipped; a prefix program (`env`, `xargs`, `sh`) is not one
+    of them."""
+    if depth > 8 or _EXPANSION_SETS.search(command):
         return False
     statements, substitutions = _shell_split(command)
     if not all(_runs_nothing(s, message_takers, depth + 1) for s in substitutions):
@@ -2296,8 +2304,12 @@ def _runs_nothing(command: str, message_takers: bool, depth: int = 0) -> bool:
     for pieces in statements:
         for piece in pieces:
             words = _shell_words(piece)
-            while words and (_ASSIGNMENT.match(words[0]) or words[0] in _KEYWORDS):
+            while words and words[0] in _KEYWORDS:
                 words = words[1:]
+            if words and _SETS_A_VARIABLE.match(words[0]):
+                return False
+            if words[:1] == ["printf"] and any(w.startswith("-v") for w in words[1:]):
+                return False
             if not words or words[0] in _BLOCK_CLOSE or words[0] in (_SUBSHELL_OPEN, _SUBSHELL_CLOSE):
                 continue
             first = words[0]
@@ -2622,7 +2634,7 @@ def _judge_recursive(
     # A popd lands where a pushd ran (or, under `setopt autopushd`, a cd): a folder some statement before it may have
     # run in. Not a stack the walk pops: a popd in `( … )`, a pipe, after `&&`, in a loop or with a flag pops what
     # the walk can't follow. `dirs` with operands writes the stack itself.
-    stack_written = False
+    stack_written = bool(re.search(r"\bdirstack\b", command))  # `dirstack=(…)`, `set -A dirstack`, `read -A dirstack`
     visited: list[str | None] = [here]  # every folder a statement may run in: where a body that runs is judged
     for index, (pieces, join) in enumerate(zip(statements, joins, strict=True)):
         if join == "&&":
