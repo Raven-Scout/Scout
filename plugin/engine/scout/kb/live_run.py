@@ -42,6 +42,7 @@ a live PID with a marker naming the same PID counts as the run's (fail closed).
 from __future__ import annotations
 
 import os
+import posixpath
 import re
 import shlex
 import subprocess
@@ -1884,12 +1885,39 @@ def _tilde_dirs(word: str) -> str:
 
 
 def _into(cwd: str, dest: str) -> str:
-    """The folder ``cd dest`` from ``cwd`` (both as run_escape keeps them: "" is the session's) leaves."""
+    """The folder ``cd dest`` from ``cwd`` (both as run_escape keeps them: "" is the session's) leaves, as zsh
+    keeps it: logically, ``..`` taking off the last name typed (``cd lnk; cd ..`` is back where it started, not in
+    the link target's parent). A path holding a placeholder is kept as written."""
     if dest == "-":
         return ""
-    if dest.startswith(("/", "~")):
-        return dest.rstrip("/") + "/"
-    return cwd + dest.rstrip("/") + "/"
+    joined = dest if dest.startswith(("/", "~")) else cwd + dest
+    if "$" in joined or "`" in joined:
+        return joined.rstrip("/") + "/"
+    folder = posixpath.normpath(joined)
+    return "" if folder == "." else folder.rstrip("/") + "/"
+
+
+# The folder after a `cd` the gate can't place (a stack entry, `cd OLD NEW`, a bare `pushd`, a `~` form):
+# every relative path read from it is unresolved.
+UNPLACED_CWD = SUBST + "/"
+
+
+def _cd_into(cwd: str, oldpwd: str | None, words: list[str]) -> str:
+    """Where ``cd``/``pushd``/``chdir`` ``words[1:]`` leaves the shell, as :func:`_into` keeps it, or
+    :data:`UNPLACED_CWD` for a form the gate can't place."""
+    args = words[1:]
+    flags = [w for w in args if w in ("-L", "-P", "-e", "-@", "-q", "-s")]
+    rest = [w for w in args if w not in flags]
+    if rest[:1] == ["--"]:
+        rest = rest[1:]
+    if (words[0] == "pushd" and not rest) or len(rest) > 1 or any(re.fullmatch(r"[+-]\d+", w) for w in rest):
+        return UNPLACED_CWD
+    dest = _substitute(rest[0])[0] if rest else "~"
+    if dest == "-":
+        return oldpwd or ""
+    if dest.startswith("~") and dest != "~" and not dest.startswith("~/"):
+        return UNPLACED_CWD  # `~+`, `~-`, `~1`, a named folder
+    return _into(cwd, dest)
 
 
 def _fed_sources(fed: str | None) -> tuple[list[str], list[str]]:
@@ -2634,12 +2662,12 @@ def _run_escape(command: str, depth: int, *, split: bool = True) -> str | None:
             return "env"
         results.append((here, found))
         previous = segment
-        if words[:1] in (["cd"], ["pushd"]):
-            dests = [w for w in words[1:] if w not in ("-L", "-P", "-e", "-@", "--")]
-            dest = _substitute(dests[0])[0] if dests else "~"
-            cwd, oldpwd = ((oldpwd or "") if dest == "-" else _into(cwd, dest)), cwd
+        if words[:1] in (["cd"], ["pushd"], ["chdir"]):
+            cwd, oldpwd = _cd_into(cwd, oldpwd, words), cwd
         elif words[:1] == ["popd"]:
-            cwd = ""  # back where the pushd started, as far as a run's `pushd x && …; popd` goes
+            # Back where the pushd started, as far as a run's `pushd x && …; popd` goes (raw_read judges a read
+            # after it from an unknown folder; here the folder also places writes, which an unknown one denies).
+            cwd = ""
     judge_bodies(len(command) + 1)
     for number in own:  # a body no segment named (the walk misread its command): judged as before, at the end
         results += [(len(command), found) for found in _expanding_bodies(f"__scout_hd_{number}__", depth)]

@@ -108,7 +108,7 @@ def _run(home: Path, command: str, where: str = "", shadowed: bool = True) -> st
         ["zsh", "-f", "-c", program],
         cwd=home / "Vault" / where,
         env={"HOME": str(home), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"},
-        capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL,
+        capture_output=True, text=True, errors="replace", timeout=15, stdin=subprocess.DEVNULL,
     )  # fmt: skip
     return res.stdout + res.stderr
 
@@ -292,7 +292,94 @@ def test_grep_and_find_by_their_path_are_judged_as_bsd(home: Path, where: str, c
 KEPT_OVER_DENIES = [
     ("", "cd nosuchdir && grep -r TODO ."),  # a missing folder may be made, or linked, by the command
     ("", "cd docs || cat $(find . -name '*.md')"),  # cat runs from the old folder if the cd fails
+    # autocd only acts in an interactive zsh, but the gate can't tell what shell a later run gets
+    ("docs", "setopt auto_c_d; ..; grep -r TODO ."),
+    ("docs", "setopt AuTo_Cd; ..; grep -r TODO ."),
+    ("docs", "set -J; ..; grep -r TODO ."),
+    ("docs", "options[autocd]=on; ..; grep -r TODO ."),
+    ("docs", "unsetopt no_auto_c_d; ..; grep -r TODO ."),
+    ("", "pushd docs >/dev/null; cd -1; grep -r TODO ."),  # a stack entry: here the one pushd made
 ]
+
+
+# A cd the gate can't place, or one it places by the name typed (zsh's logical cd), security review round 3.
+ROUND3_MUST_DENY = [
+    ("", "pushd docs >/dev/null; pushd >/dev/null; grep -r TODO ."),  # a bare pushd swaps the top two
+    ("", "pushd docs && pushd && grep -rl TODO ."),
+    ("docs", "cd Vault/docs Vault; grep -r TODO ."),  # `cd OLD NEW` swaps OLD for NEW in the folder
+    ("", "cd $(echo kno)wledge-base; grep -r TODO projects"),
+    ("", "cd $(echo kno)wledge-base && grep -rl TODO projects"),
+    ("", 'cd "$(echo action-items)" && grep -r TODO context'),
+    ("", "cd $(echo kno)wledge-base; grep TODO projects/*"),
+    ("docs", "cd $(echo ..); for f in *; do grep TODO $f; done"),
+    ("", "for f in *; do grep TODO $f; done"),  # `*` names knowledge-base/, which ugrep reads one level deep
+]
+
+
+@pytest.mark.parametrize(("where", "command"), ROUND3_MUST_DENY)
+def test_a_cd_the_gate_cannot_place_leaves_every_relative_root_suspect(home: Path, where: str, command: str) -> None:
+    out = _run(home, command, where)
+    assert out is None or _reads_kb(out) or "projects/p/p.md" in out, out  # a listing from inside the KB
+    assert _denied(_gate(home, command, where))
+
+
+def test_a_stack_entry_named_like_a_folder_is_still_a_stack_entry(home: Path) -> None:
+    (home / "Vault" / "docs" / "+1").mkdir()
+    for command in (
+        "pushd docs >/dev/null; pushd +1 >/dev/null; grep -r TODO .",
+        "pushd docs >/dev/null; cd +1; grep -r TODO .",
+    ):
+        out = _run(home, command)
+        assert out is None or _reads_kb(out), out
+        assert _denied(_gate(home, command))
+
+
+@pytest.fixture
+def logical(home: Path) -> Path:
+    """The vault with `lnk` a symlink to `scripts/sub`: zsh's `cd lnk; cd ..` is back at the vault root."""
+    (home / "Vault" / "scripts" / "sub").mkdir()
+    (home / "Vault" / "scripts" / "sub" / "y.py").write_text("x = 1\n")
+    (home / "Vault" / "lnk").symlink_to("scripts/sub")
+    return home
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd lnk; cd ..; grep -r TODO .",
+        "cd lnk && cd .. && grep -rl TODO .",
+        "cd lnk; cd ..; cat $(find . -name '*.md')",
+        "cd lnk; cd ..; grep TODO *",
+        "cd lnk/..; grep -r TODO .",
+    ],
+)
+def test_a_cd_through_a_link_and_back_is_where_zsh_says(logical: Path, command: str) -> None:
+    out = _run(logical, command)
+    assert out is None or _reads_kb(out), out
+    assert _denied(_gate(logical, command))
+
+
+def test_a_read_inside_a_linked_folder_is_allowed(logical: Path) -> None:
+    command = "cd lnk && grep -rn x ."
+    out = _run(logical, command)
+    assert out is None or not _reads_kb(out), out
+    assert _gate(logical, command) is None
+
+
+def test_an_unplaced_cd_makes_a_later_relative_read_unresolved(home: Path) -> None:
+    from tests.unit.test_kb_read_gate_expansions import _events
+
+    assert _gate(home, "pushd docs >/dev/null; pushd >/dev/null; cat a.md") is None  # recorded, not denied
+    (row,) = [r for r in _events(home) if r["kind"] == "kb_read_gate.unresolved_read"]
+    assert row["payload"]["categories"] == ["command_output"]
+
+
+def test_heredoc_bodies_are_not_walked_as_commands(home: Path) -> None:
+    # A python program's `. x` line is no `source`, so the search after it is judged from where it runs.
+    command = "python3 - <<'EOF'\n. x\nprint(1)\nEOF\ngrep -rn TODO scripts"
+    assert _gate(home, command) is None
+    # An unquoted body's substitutions still run.
+    assert _denied(_gate(home, "cat <<EOF\n$(find . -name '*.md' -exec cat {} +)\nEOF"))
 
 
 @pytest.mark.parametrize(("where", "command"), KEPT_OVER_DENIES)
@@ -317,14 +404,24 @@ LINKED_MUST_DENY = [
     ("", "cd docs/kb5 && grep -r TODO ."),
     ("", "cd docs && cd kb5 && grep -rl TODO ."),
     ("", "grep -r TODO docs/kb5/"),
+    ("", "find docs -type l -exec cat {}/a.md \\;"),  # an exec'd `{}/…` opens through the link
+    ("", "find docs -type l -execdir cat {}/a.md \\;"),
+    ("", "grep -d dereference-recurse TODO docs"),
+    ("", "grep --directories=dereference-recurse TODO docs"),
+    ("", "tar -chf - docs"),
+    ("", "tar -cLf - docs"),
 ]
 LINKED_ALLOWED = [
     ("", "find docs -name '*.md'"),  # a link below the root is listed, not followed
+    ("", "tar -cf - docs"),  # the link is stored as a link
     ("", "find -L scripts -name '*.py'"),
     ("", "grep -R TODO scripts"),
 ]
 # Gate only: the tools aren't the snapshot's, and may not be installed.
-LINKED_GATE_DENIES = ["rg -L TODO docs", "rg --follow TODO docs", "fd -L md docs", "ugrep -rS TODO docs"]
+LINKED_GATE_DENIES = [
+    "rg -L TODO docs", "rg --follow TODO docs", "fd -L md docs", "ugrep -rS TODO docs",
+    "zip -qr - docs",  # zip stores what a link points to unless -y
+]  # fmt: skip
 
 
 def _reads_through_the_link(out: str) -> bool:
@@ -371,6 +468,8 @@ def tracked(home: Path) -> Path:
 
 
 GIT_MUST_DENY = [
+    ("docs", "cat $(git ls-files '../*.md')"),  # a pathspec is placed from the folder git runs in
+    ("", "cat $(git ls-files ':/')"),
     ("", "cat $(git ls-files)"),
     ("", "cat $(git ls-files '*.md')"),
     ("", "cat $(git ls-files --others)"),
@@ -378,6 +477,7 @@ GIT_MUST_DENY = [
     ("", "grep -l TODO $(git ls-files)"),
 ]
 GIT_ALLOWED = [
+    ("docs", "cat $(git ls-files '../*.py')"),
     ("", "grep -l x $(git ls-files '*.py')"),
     ("", "grep -rl x $(git ls-files '*.py')"),
     ("", "cat $(git ls-files docs)"),

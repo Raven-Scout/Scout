@@ -743,9 +743,15 @@ _FOLLOWS = {
 }
 
 
+_FIND_CLUSTER = re.compile(r"^-[HLPEXdsx]+$")  # find's leading flags, clustered (`-HL`)
+
+
 def _follows_links(name: str, args: list[str]) -> bool:
     if name in ("find", "bfs"):
-        return any(a.strip("\"'") in ("-L", "-follow") for a in args)
+        words = [a.strip("\"'") for a in args]
+        # `-L`/`-follow`, `-L` in a cluster, or an exec'd command handed `{}/…`: it opens what a link points to
+        # (`find docs -type l -exec cat {}/top.md \;`).
+        return any(w == "-follow" or (_FIND_CLUSTER.match(w) and "L" in w) or ("{}" in w and w != "{}") for w in words)
     flags = _FOLLOWS.get(name, set())
     return any(
         f in flags or (f in ("-d", "--directories") and v == "dereference-recurse") for f, v in _options(name, args)
@@ -947,7 +953,7 @@ def _grep_recursive(name: str, args: list[str]) -> bool:
     ``-r``/``-R``, ``-d recurse``. For ugrep also ``-NUM`` (``-3-5``, ``-1,3``), ``--depth``, ``--index``,
     ``--include-dir``, and an include glob holding a ``/`` (``-g '**/*.md'``; one ending in ``/`` names folders)."""
     for flag, value in _options(name, args):
-        if flag in _GREP_RECURSE or (flag in ("-d", "--directories") and value == "recurse"):
+        if flag in _GREP_RECURSE or (flag in ("-d", "--directories") and value in ("recurse", "dereference-recurse")):
             return True
         if name != "ugrep":
             continue
@@ -2007,6 +2013,7 @@ def _judged_piece(
     env: Mapping[str, str],
     local: Mapping[str, str],
     vault: str,
+    loops: Mapping[str, list[str]] | None = None,
 ) -> bool:
     """The recursive-read rule for one command run from ``where``: a reading command's recursive read (each way a
     run's shell may run it), a bare grep's substitution operands (ugrep reads a folder it's given one level deep:
@@ -2020,8 +2027,13 @@ def _judged_piece(
             if folder_read:
                 # ugrep reads a folder it's given one level deep: each operand, judged from every folder the
                 # shell may be in (`cd nosuchdir; grep TODO *`), a substitution's output and a glob included.
-                # A variable's value is judged file by file where the run's shell fills it in (live_run).
-                operands = [o for o in read_operands(model, model_args) or [] if "$" not in o.replace(_SUBST, "")]
+                # A variable's value is judged file by file where the run's shell fills it in (live_run); a loop's
+                # over words the command spells (`for f in *; do grep x $f`) is its words.
+                operands = [
+                    o
+                    for o in read_operands(model, model_args) or []
+                    if "$" not in o.replace(_SUBST, "") or _loop_over_words(o, loops or {})
+                ]
                 rec = _Recursive(operands, True, 1) if operands else None
             if rec is None or (stripped.fed and not rec.roots):
                 continue  # not recursive, or xargs hands it the files to read
@@ -2037,7 +2049,9 @@ def _judged_piece(
                 return True  # opens every archive below a vault folder (`grep -rZ -a TODO backup`, `rg -za x .`)
     elif (name in _ARCHIVERS or name in _COMPRESSORS) and not _other_models(name):
         inputs, _lists = _archive_inputs(name, args)  # (tar, zip, pax, cpio, gzip: _judge_other's)
-        if inputs and reaches(_Recursive(inputs, True), where):
+        rec = _Recursive(inputs, True)
+        rec.follows = _archive_follows(name, args)
+        if inputs and reaches(rec, where):
             return True  # `tar -cf - .`, `zip -qr ~/x.zip .`, `pax -w context` from action-items/
     elif name == "git":
         sub, sub_args, chdirs = _git(args)
@@ -2052,7 +2066,7 @@ def _judged_piece(
     return False
 
 
-def _listed_by(inner: str) -> list[tuple[str, int | None]] | None:
+def _listed_by(inner: str, where: str | None = None, vault: str | None = None) -> list[tuple[str, int | None]] | None:
     """What a command prints when it prints paths the gate can place, each as ``(root, levels)``: the paths are
     ``root`` itself (``levels`` 0) or up to ``levels`` below it (None: any depth); a root may be a glob, which
     stands for what it matches. ``echo``/``printf`` print their words, ``pwd`` the folder, ``ls`` its operands'
@@ -2102,9 +2116,9 @@ def _listed_by(inner: str) -> list[tuple[str, int | None]] | None:
         return [(w, depth) for w in _find_roots(args, bfs=True) or ["."]]
     if name == "git":
         sub, sub_args, chdirs = _git(args)
-        if sub != "ls-files" or chdirs:
-            return None  # `git -C dir ls-files`: paths relative to a folder this model doesn't follow
-        return _git_ls_files(sub_args)
+        if sub != "ls-files" or chdirs or any(a.startswith(("--git-dir", "--work-tree")) for a in args):
+            return None  # `git -C dir ls-files`, another work tree: paths relative to a folder not followed here
+        return _git_ls_files(sub_args, where, vault)
     return None
 
 
@@ -2112,10 +2126,11 @@ def _listed_by(inner: str) -> list[tuple[str, int | None]] | None:
 _LS_FILES_VALUES = {"-x", "--exclude", "-X", "--exclude-from", "--exclude-per-directory", "--format", "--abbrev"}
 
 
-def _git_ls_files(args: list[str]) -> list[tuple[str, int | None]]:
+def _git_ls_files(args: list[str], where: str | None = None, vault: str | None = None) -> list[tuple[str, int | None]]:
     """The roots ``git ls-files args`` lists files under (tracked, untracked with ``-o``: either way the KB may be
-    among them). A pathspec glob matches the whole path (git's ``*`` crosses ``/``): one that can't match a KB
-    note lists none of it; a literal pathspec is a folder or file it lists under."""
+    among them), relative to the folder it runs in (``where``). A pathspec glob matches the whole path (git's ``*``
+    crosses ``/``), placed from that folder (``'../*.md'`` from ``docs/``): one that can't match a KB note lists
+    none of it; a literal pathspec is a folder or file it lists under; a magic one (``:/``) covers the vault."""
     specs: list[str] = []
     i = 0
     ended = False
@@ -2133,10 +2148,24 @@ def _git_ls_files(args: list[str]) -> list[tuple[str, int | None]]:
     out: list[tuple[str, int | None]] = []
     for spec in specs:
         if spec.startswith(":"):
-            out.append((".", None))  # a magic pathspec (`:(glob)…`, `:!x`): not read here
+            out.append(("/", None))  # a magic pathspec (`:/`, `:(glob)…`, `:!x`): not read here, so anything
         elif _GLOB_CHARS.search(spec):
-            if _may_match_kb(re.sub(r"\*+", "**", spec)) or _names_kb(spec):
-                out.append((".", None))
+            parts = spec.split("/")
+            first = next(i for i, part in enumerate(parts) if _GLOB_CHARS.search(part))
+            prefix, rest = "/".join(parts[:first]), "/".join(parts[first:])
+            pattern = spec
+            if where is not None and vault is not None:
+                base = _real(posixpath.normpath(posixpath.join(where, prefix or ".")))
+                rel = posixpath.relpath(base, vault)
+                if rel == ".." or rel.startswith("../"):
+                    out.append((prefix or ".", None))  # it lists above the vault: whatever it matches there
+                    continue
+                pattern = rest if rel == "." else f"{rel}/{rest}"
+            elif prefix.startswith("..") or spec.startswith("/"):
+                out.append((prefix or ".", None))
+                continue
+            if _may_match_kb(re.sub(r"\*+", "**", pattern)) or _names_kb(pattern):
+                out.append((prefix or ".", None))
         else:
             out.append((spec, None))
     return out
@@ -2222,13 +2251,88 @@ _MOVES_UNSEEN = re.compile(
 )
 
 
-def _cd_target(args: list[str], command: str) -> str:
+_HEREDOC = re.compile(r"(?<!<)<<(-?)[ \t]*(['\"]?)([A-Za-z_][\w.-]*)\2(?!<)")
+
+
+def _without_heredoc_bodies(command: str) -> str:
+    """``command`` with each here-document's body taken out, so its lines aren't walked as commands (a python
+    program's `. x` line is no `source`). A body under an unquoted delimiter keeps its substitutions, which the
+    shell runs (`cat <<EOF` with `$(find .)` in it), each as a statement of its own."""
+    out: list[str] = []
+    pos = 0
+    for m in _HEREDOC.finditer(command):
+        if m.start() < pos:
+            continue  # inside a body already taken out
+        start = command.find("\n", m.end())
+        if start < 0:
+            break
+        delim, strip_tabs, quoted = m.group(3), m.group(1) == "-", bool(m.group(2))
+        end, line_start = len(command), start + 1
+        while line_start <= len(command):
+            line_end = command.find("\n", line_start)
+            line = command[line_start : line_end if line_end >= 0 else len(command)]
+            if (line.lstrip("\t") if strip_tabs else line) == delim:
+                end = line_end if line_end >= 0 else len(command)
+                break
+            if line_end < 0:
+                break
+            line_start = line_end + 1
+        body = command[start + 1 : line_start] if end < len(command) else command[start + 1 :]
+        out.append(command[pos:start])
+        if not quoted:
+            _statements, inner = _shell_split(body)
+            out.extend(f"\n: $({sub})" for sub in inner)
+        pos = end
+    out.append(command[pos:])
+    return "".join(out)
+
+
+def _moves_unseen(command: str) -> bool:
+    """:data:`_MOVES_UNSEEN`, and zsh's options that move the shell or change how `cd` resolves, as zsh reads an
+    option name (any case, `_` ignored): autocd (`setopt auto_c_d`, `set -J`, `options[autocd]=on`), chaselinks,
+    chasedots."""
+    if _MOVES_UNSEEN.search(command):
+        return True
+    squashed = command.lower().replace("_", "")
+    if any(o in squashed for o in ("autocd", "chaselinks", "chasedots")):
+        return True
+    return bool(re.search(r"(?:^|[\s;&|(])(?:set|setopt)\b[^;&|\n]*\s[-+][A-Za-z]*[JwW]", command))
+
+
+def _loop_over_words(word: str, loops: Mapping[str, list[str]]) -> bool:
+    """``word`` is a lone loop variable whose loop is over words the command spells (no substitution)."""
+    m = _LONE_VAR.match(word)
+    return bool(m and m.group(1) in loops and not any(_SUBST in w for w in loops[m.group(1)]))
+
+
+def _archive_follows(name: str, args: list[str]) -> bool:
+    """An archiver that stores what a link points to: ``tar -h``/``-L``/``--dereference`` (clustered too, `chf`),
+    ``zip`` without ``-y``/``--symlinks``, ``cpio -L``, ``pax -L``."""
+    words = [a.strip("\"'") for a in args]
+    if name in ("tar", "gtar", "bsdtar"):
+        first = words[0] if words else ""
+        return (
+            any(w in ("-h", "-L", "--dereference") for w in words)
+            or bool(re.fullmatch(r"-?[A-Za-z]*[hL][A-Za-z]*", first) and not first.startswith("--"))
+            or any(re.fullmatch(r"-[A-Za-z]*[hL][A-Za-z]*", w) for w in words)
+        )
+    if name == "zip":
+        return not any(w == "--symlinks" or re.fullmatch(r"-[A-Za-z]*y[A-Za-z]*", w) for w in words)
+    if name in ("cpio", "pax"):
+        return any(re.fullmatch(r"-[A-Za-z]*L[A-Za-z]*", w) for w in words)
+    return False
+
+
+def _cd_target(args: list[str], command: str, name: str = "cd") -> str:
     """Where ``cd args`` (``pushd``, ``chdir``) goes, as written, or :data:`_UNPLACED` when the gate can't place
-    it: a flag it may take as the target (`-P`, `-q`, `-`, `-1`), a `~` form other than `~` and `~/…` (`~+`,
-    `~-`, `~0`, a named folder), a relative target while the command sets CDPATH."""
+    it: a flag it may take as the target (`-P`, `-q`, `-`, `-1`), a stack entry (`+1`, `-0`), a bare `pushd` (it
+    swaps the top two), two operands (`cd OLD NEW` swaps OLD for NEW in the folder), a `~` form other than `~`
+    and `~/…` (`~+`, `~-`, `~0`, a named folder), a relative target while the command sets CDPATH."""
     if args[:1] == ["--"]:
         args = args[1:]
     elif args and args[0].startswith("-"):
+        return _UNPLACED
+    if (name == "pushd" and not args) or len(args) > 1 or any(re.fullmatch(r"[+-]\d+", a) for a in args):
         return _UNPLACED
     target = args[0] if args else "~"  # a bare `cd` goes home
     if target.startswith("~") and target != "~" and not target.startswith("~/"):
@@ -2239,22 +2343,50 @@ def _cd_target(args: list[str], command: str) -> str:
 
 
 def _cd_real(here: str | None, target: str, env: Mapping[str, str], local: Mapping[str, str]) -> str | None:
-    """The folder ``cd target`` from ``here`` lands in, its symlinks resolved; None when it isn't a folder the
-    gate can see (a missing one may be made, or linked, by the command itself)."""
+    """The folder ``cd target`` from ``here`` lands in, as zsh keeps it: logically (``cd lnk; cd ..`` is back where
+    it started, not in the link target's parent), its links resolved only when a read is judged; None when it
+    isn't a folder the gate can see (a missing one may be made, or linked, by the command itself)."""
     folder = _cd(here, target, env, local)
     if folder is None or not os.path.isdir(folder):
         return None
-    return _real(folder)
+    return folder
+
+
+_TOPLEVEL, _HERE = "\x00toplevel", "\x00here"  # a cd to `$(git rev-parse --show-toplevel)`, or to `$(pwd)`
+
+
+def _placed_substitution(args: list[str], substitutions: list[str]) -> str | None:
+    """A cd whose only operand is a substitution the gate can place: the repository's top (``git rev-parse
+    --show-toplevel``) or the folder itself (``pwd``)."""
+    m = re.fullmatch(f"{_SUBST}(\\d+){_SUBST}", args[0]) if len(args) == 1 else None
+    if m is None or int(m.group(1)) >= len(substitutions):
+        return None
+    inner = " ".join(substitutions[int(m.group(1))].split())
+    return {"git rev-parse --show-toplevel": _TOPLEVEL, "pwd": _HERE}.get(inner)
+
+
+def _moved_to(here: str | None, target: str, env: Mapping[str, str], local: Mapping[str, str]) -> str | None:
+    """Where a cd to ``target`` from ``here`` lands (:func:`_cd_real`), the placed substitutions included."""
+    if target == _UNPLACED or here is None and target in (_TOPLEVEL, _HERE):
+        return None
+    if target == _HERE:
+        return here
+    if target == _TOPLEVEL:  # no repository: git prints nothing, and `cd ""` stays where it is
+        folder: str | None = here
+        while folder and not os.path.exists(posixpath.join(folder, ".git")):
+            folder = None if folder == "/" else posixpath.dirname(folder)
+        return folder or here
+    return _cd_real(here, target, env, local)
 
 
 def _lister_reaches(
-    piece: str, name: str, where: str | None, reaches: Callable[[_Recursive, str | None], bool]
+    piece: str, name: str, where: str | None, reaches: Callable[[_Recursive, str | None], bool], vault: str
 ) -> bool:
     """A command whose output is a reader's files (``cat $(…)``): what a printer or lister prints counts as read,
     and a printer whose output the gate can't place (``echo ~+``) counts as reading anything."""
     if name not in ("echo", "printf", "ls", "git", "pwd"):
         return False
-    listed = _listed_by(piece)
+    listed = _listed_by(piece, where, vault)
     if listed is None:
         return name != "git" or " ls-files" in piece
     return any(reaches(_Recursive([root], True, levels), where) for root, levels in listed)
@@ -2274,16 +2406,17 @@ def _judge_recursive(
     of what it lists."""
     if vault is None or depth > 4:
         return False
+    command = _without_heredoc_bodies(command)
     statements, joins, substitutions = _shell_split_joined(command)
     local = _local_values(command)
     loops = _loop_words(command)
     vault = _real(vault)  # every folder below is judged with its symlinks resolved
-    here = _real(posixpath.normpath(cwd)) if cwd else None
+    here = posixpath.normpath(cwd) if cwd else None  # logical, as the shell keeps it: links resolved when judged
     start = here
     judged: set[int] = set()
     # Something in the command that can move the shell where the gate can't follow: a function or alias that
     # cd's, `cd` itself redefined, autocd, a global alias. After each statement the folder may then be any.
-    wobbly = bool(_MOVES_UNSEEN.search(command))
+    wobbly = _moves_unseen(command)
 
     def substituted(piece: str, folder: str | None) -> bool:
         """The substitutions in ``piece``, each judged from the folder the shell is in when it runs it
@@ -2299,7 +2432,7 @@ def _judge_recursive(
             fed_words = [w for w in words[1:] if marker in w] if reader else []
             if _judge_recursive(substitutions[i], in_kb, folder, vault, env, depth + 1, bool(fed_words)):
                 return True
-            listed = _listed_by(substitutions[i]) if fed_words else None
+            listed = _listed_by(substitutions[i], folder, vault) if fed_words else None
             if listed is None:
                 continue
             for word in fed_words:
@@ -2324,7 +2457,7 @@ def _judge_recursive(
                 # counted as reaching the KB.
                 found = _SUBST_INDEX.findall(root)
                 listed = (
-                    _listed_by(substitutions[int(found[0])])
+                    _listed_by(substitutions[int(found[0])], where, vault)
                     if len(found) == 1 and int(found[0]) < len(substitutions)
                     else None
                 )
@@ -2345,12 +2478,7 @@ def _judge_recursive(
             folder = _root_folder(word)
             if not folder.startswith("/"):
                 if where is None:
-                    # Run from a folder the gate can't tell: the folder itself, its parent, the vault by its
-                    # own name or a KB folder's parent may be what it reads.
-                    first = posixpath.normpath(folder or ".").split("/")[0]
-                    if rec.content and first in (".", "..", "action-items", posixpath.basename(vault.rstrip("/"))):
-                        return True
-                    continue
+                    return True  # run from a folder the gate can't place: any relative root may be in the KB
                 folder = posixpath.join(where, folder)
             folder = _real(folder)
             if rec.follows and _links_reach_kb(folder, vault):
@@ -2418,19 +2546,22 @@ def _judge_recursive(
                 continue
             name, args = _command_name(words[0]), words[1:]
             if name in ("cd", "pushd", "chdir", "popd"):  # `popd`: a folder the gate can't place
-                cd_to = _cd_target(args, command) if name != "popd" and cd_to != _UNPLACED else _UNPLACED
+                cd_to = _cd_target(args, command, name) if name != "popd" and cd_to != _UNPLACED else _UNPLACED
+                placed = _placed_substitution(args, substitutions)
+                if placed is not None and cd_to != _UNPLACED:
+                    cd_to = placed  # `cd "$(git rev-parse --show-toplevel)"`, `cd $(pwd)`
                 continue
             for here_now in folders:
                 where = here_now if stripped.chdir is None else _cd(here_now, stripped.chdir, env, local)
-                if read and _lister_reaches(piece, name, where, reaches):
+                if read and _lister_reaches(piece, name, where, reaches, vault):
                     return True  # what it prints is handed to a reader as its files (`cat $(echo */*.md)`)
-                if _judged_piece(name, words, args, stripped, where, reaches, read, env, local, vault):
+                if _judged_piece(name, words, args, stripped, where, reaches, read, env, local, vault, loops):
                     return True
         if first in _BLOCK_OPEN:
             block += 1
         tried = folders
         if cd_to is not None and not backgrounded:
-            moved = _union([None if cd_to == _UNPLACED else _cd_real(f, cd_to, env, local) for f in folders])
+            moved = _union([_moved_to(f, cd_to, env, local) for f in folders])
             lands = len(pieces) == 1 and all(m is not None for m in moved)
             chain = moved
             after = moved if certain and lands else _union(after, folders, moved)
@@ -2495,7 +2626,11 @@ def _judge_other(
                 return True
             if other.stdin_list and not into_kb and _KB_SOURCE.search(upstream):
                 return True
-            if vault is not None and where is not None and _covers(reads, where, vault, env, local):
+            if (
+                vault is not None
+                and where is not None
+                and _covers(reads, where, vault, env, local, follows=_archive_follows(name, args))
+            ):
                 return True
             for program in other.programs:
                 if raw_kb_read(program, in_kb=seg_in_kb, cwd=where, vault=vault, env=env):
@@ -2521,20 +2656,27 @@ def compressor_stdout_dests(name: str, args: list[str], stdout: list[str]) -> li
 
 
 def _covers(
-    reads: list[tuple[str, str]], where: str, vault: str, env: Mapping[str, str], local: Mapping[str, str]
+    reads: list[tuple[str, str]],
+    where: str,
+    vault: str,
+    env: Mapping[str, str],
+    local: Mapping[str, str],
+    follows: bool = False,
 ) -> bool:
     """Whether a recursive copy or ``diff -r`` rooted at one of ``reads`` gets to a KB note, as a recursive search
-    does (:func:`_reaches_kb`). A root the gate can't place is the path judge's to record, not a deny here."""
+    does (:func:`_reaches_kb`), its root's links resolved; one that stores what a link points to (``tar -h``,
+    ``zip`` without ``-y``) also through a link below it. A root the gate can't place is the path judge's to
+    record, not a deny here."""
     from scout.kb.other_reads import COVERS
 
+    vault = _real(vault)
     for word, how in reads:
         root = _expand(word, env, local)
         if how != COVERS or root == _UNKNOWN or _SUBST in root:
             continue
         folder = _root_folder(root)
-        if _reaches_kb(
-            folder if folder.startswith("/") else posixpath.join(where, folder), vault, _Recursive([], True)
-        ):
+        folder = _real(folder if folder.startswith("/") else posixpath.join(where, folder))
+        if (follows and _links_reach_kb(folder, vault)) or _reaches_kb(folder, vault, _Recursive([], True)):
             return True
     return False
 
