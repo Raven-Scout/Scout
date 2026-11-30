@@ -8,6 +8,8 @@ entries from PRs opened before fragments existed; prepare moves them too.
 
 ## [Unreleased]
 
+## [0.18.25] - 2026-11-30
+
 ## [0.18.24] - 2026-11-25
 
 ### Fixed
