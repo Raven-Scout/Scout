@@ -27,11 +27,13 @@ never its config, hooks, ``info/`` or ``objects/info/``. ``engine push`` checks 
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
 import stat
 import tempfile
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -69,6 +71,11 @@ class CloneResult:
     check: str = ""
     reason: str = ""
     name: str = ""
+    # What the broker's own log keeps of a clone it made, for retention (scout.sandbox.engine_prune): its size on
+    # disk as made, and its .git folder's inode and device, so a folder made again under the name is never pruned.
+    bytes: int = 0
+    ino: int | None = None
+    dev: int | None = None
 
     def line(self) -> str:
         where = f"~/{ep.WORKTREES_DIR}/{self.name}" if self.name else "the clone"
@@ -89,6 +96,12 @@ class CloneResult:
         if run:
             out["run"] = run
         return out
+
+    def ledger(self) -> dict[str, int]:
+        """The broker log's extra fields for a clone it made (never the vault's)."""
+        if self.status != "cloned" or self.ino is None or self.dev is None:
+            return {}
+        return {"bytes": self.bytes, "ino": self.ino, "dev": self.dev}
 
 
 # -- the folder ----------------------------------------------------------------------------------------------------
@@ -267,7 +280,8 @@ def clone(
             repo = stage / "repo"
             _clone(git, url, repo, creds)
             _check_made(git, repo, checked, limits)
-            _place(stage, worktrees, checked)
+            size = disk_bytes(repo)
+            ino, dev = _place(stage, worktrees, checked)
         finally:
             shutil.rmtree(stage, ignore_errors=True)
     except ep.Refusal as r:
@@ -275,18 +289,32 @@ def clone(
         return CloneResult(r.exit_code, status, r.check, r.reason, shown)
     except ep._GitFailed as e:  # pragma: no cover - a config read of the clone git just made
         return CloneResult(EXIT_FAILED, "failed", CHECK_CLONE, f"a git check failed (exit {e.code})", shown)
-    return CloneResult(EXIT_MADE, "cloned", name=checked)
+    return CloneResult(EXIT_MADE, "cloned", name=checked, bytes=size, ino=ino, dev=dev)
 
 
-def _place(stage: Path, worktrees: Path, name: str) -> None:
+def disk_bytes(folder: Path) -> int:
+    """What ``folder`` takes on disk (allocated blocks), walked without following a link: measured once, as the
+    broker makes a clone, so health never walks the clones."""
+    total = 0
+    for root, dirs, files in os.walk(folder, followlinks=False):
+        for name in (*dirs, *files):
+            with contextlib.suppress(OSError):
+                st = os.lstat(os.path.join(root, name))
+                total += st.st_blocks * 512
+    return total
+
+
+def _place(stage: Path, worktrees: Path, name: str) -> tuple[int, int]:
     """Move ``stage/repo`` to ``worktrees/name`` in one rename that never replaces (:func:`rename_no_replace`), by
     descriptors on both real folders: a folder the run swaps in for either meanwhile is never written through, and a
-    name the run took meanwhile, an empty folder included, is refused and kept."""
+    name the run took meanwhile, an empty folder included, is refused and kept. Returns the placed ``.git``
+    folder's inode and device (a rename keeps both)."""
     src = _open_dir(stage, "broker's staging folder")
     try:
         dst = _open_dir(worktrees, f"~/{ep.WORKTREES_DIR} folder")
         try:
             try:
+                st = os.stat("repo/.git", dir_fd=src, follow_symlinks=False)  # the broker's own folder
                 rename_no_replace(src, "repo", dst, name)
             except FileExistsError:
                 raise ep.Refusal(
@@ -300,6 +328,7 @@ def _place(stage: Path, worktrees: Path, name: str) -> None:
             os.close(dst)
     finally:
         os.close(src)
+    return st.st_ino, st.st_dev
 
 
 # renameatx_np's RENAME_EXCL (macOS <sys/stdio.h>) and renameat2's RENAME_NOREPLACE (Linux <linux/fs.h>).
@@ -338,12 +367,21 @@ def rename_no_replace(src_fd: int, src: str, dst_fd: int, dst: str) -> None:
     call(fn, _RENAME_NOREPLACE)  # pragma: no cover - Linux
 
 
+STAGE_KEEP_S = 2 * CLONE_TIMEOUT_S  # a stage folder older than this is one a stopped broker left
+
+
 def _private_dir(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
     st = os.lstat(path)
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
         raise ep.Refusal(CHECK_FOLDER, "the broker's staging folder isn't its own", exit_code=EXIT_FAILED)
     os.chmod(path, 0o700)
+    # A broker stopped mid-clone (the run ended) never reached its own clean-up.
+    cutoff = time.time() - STAGE_KEEP_S
+    with os.scandir(path) as it:
+        for entry in it:
+            if entry.name.startswith("stage.") and entry.stat(follow_symlinks=False).st_mtime < cutoff:
+                shutil.rmtree(entry.path, ignore_errors=True)
 
 
 def record(vault: Path, result: CloneResult, *, run: str | None, source: str, env: Mapping[str, str]) -> None:
@@ -352,7 +390,7 @@ def record(vault: Path, result: CloneResult, *, run: str | None, source: str, en
     from scout import safe_write
     from scout.events import now_iso
 
-    row = {"ts": now_iso(), "kind": EVENT, "source": source, "payload": result.payload(run)}
+    row = {"ts": now_iso(), "kind": EVENT, "source": source, "payload": {**result.payload(run), **result.ledger()}}
     try:
         base = ep.push_dir(env)
         ep._private_dir(base)
