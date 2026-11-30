@@ -278,14 +278,43 @@ def read_tracker_stats(tracker_path: Path, *, now: datetime | None = None) -> Tr
     )
 
 
-def scout_session_running(pgrep_pattern: str = "claude.*scout-") -> bool:
-    """True iff a ``claude .*scout-`` process is currently alive.
+# What a Scout session's processes are called (``ps -o ucomm``): Claude Code itself, a JavaScript runtime running
+# its CLI, and a shell running the runner's retry wrapper around it.
+_SESSION_JS = frozenset({"node", "bun"})
+_SESSION_SHELLS = frozenset({"bash", "sh", "zsh", "dash"})
+_RETRY_WRAPPER = "claude-with-retry.sh"
 
-    Wrapped so tests can monkey-patch the subprocess away.
-    """
+
+def is_session_process(line: str, marker: str = "scout-") -> bool:
+    """Whether one ``ps -o ucomm=,args=`` line is a scheduled Scout session: a Claude Code process (named
+    ``claude``, or ``node``/``bun`` running a ``claude`` script) or the shell running the runner's retry wrapper,
+    with ``marker`` (the run name's ``scout-`` prefix) on its command line.
+
+    Judged by the process's own name, not a pattern over the whole command line: a detached experiment's supervisor
+    is a Python process whose interpreter path, on a plugin-cache install, reads ``…/.claude/plugins/cache/…/scout-…``,
+    which ``claude.*scout-`` matched, so a 12-hour detached run blocked every heartbeat launch (review of #831)."""
+    name, _, args = line.strip().partition(" ")
+    args = args.strip()
+    if marker not in args:
+        return False
+    if name == "claude":
+        return True
+    words = args.split()
+    if name in _SESSION_JS:
+        return len(words) > 1 and "claude" in words[1]
+    if name in _SESSION_SHELLS:
+        return any(os.path.basename(w) == _RETRY_WRAPPER for w in words[1:3])
+    return False
+
+
+def scout_session_running(marker: str = "scout-") -> bool:
+    """True iff a Scout Claude session is alive (:func:`is_session_process` over ``ps``'s process list).
+
+    Wrapped so tests can monkey-patch the subprocess away. An unreadable list is "not running", so a broken probe
+    never blocks the heartbeat."""
     try:
         proc = subprocess.run(
-            ["pgrep", "-f", pgrep_pattern],
+            ["ps", "-axww", "-o", "ucomm=,args="],
             capture_output=True,
             text=True,
             check=False,
@@ -293,7 +322,9 @@ def scout_session_running(pgrep_pattern: str = "claude.*scout-") -> bool:
         )
     except (OSError, subprocess.TimeoutExpired):
         return False
-    return proc.returncode == 0 and proc.stdout.strip() != ""
+    if proc.returncode != 0:
+        return False
+    return any(is_session_process(line, marker) for line in proc.stdout.splitlines())
 
 
 # Scout's own machine state: a runner or schedule tick rewriting these is not
