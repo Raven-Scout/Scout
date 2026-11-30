@@ -57,6 +57,7 @@ class Script(NamedTuple):
     binary: bool = False  # that program is compiled (no text a run could have written as it does a script)
     protected: bool = False  # a path a run may not write (a runner script's, the plugin's): it can't appear later
     tracked: bool = False  # in the vault, and git has it unchanged: worktree == index == HEAD (vault_tracked)
+    why: str = ""  # for a script judged in full: why it isn't the vault's own (vault_class)
 
 
 def plugin_roots(env: Mapping[str, str]) -> list[Path]:
@@ -85,6 +86,23 @@ def _in_plugin(real: Path, roots: list[Path]) -> bool:
         if real.is_relative_to(root):
             return not _THIRD_PARTY.intersection(real.relative_to(root).parts)
     return False
+
+
+def _scouts_own(real: Path, vault: Path, env: Mapping[str, str], roots: list[Path]) -> bool:
+    """A Scout plugin's file (:func:`plugin_roots`), a runner script (:func:`_runner_rel`), or a file of what
+    scout.kb.hook_paths protects as Scout's engine (the plugin the vault's pre-commit hook calls, the engine pointer's,
+    ``$CLAUDE_PLUGIN_ROOT``: a dev-managed install runs from a plugin checkout), outside a third-party folder. A run
+    may write none of them."""
+    if _in_plugin(real, roots) or _runner_rel(real, vault) is not None:
+        return True
+    if _THIRD_PARTY.intersection(real.parts):
+        return False
+    from scout.kb import hook_paths
+
+    try:
+        return hook_paths.protected_write(str(real), vault, env) == hook_paths.ENGINE
+    except Exception:  # noqa: BLE001 - a check that fails trusts nothing
+        return False
 
 
 def _runner_rel(real: Path, vault: Path) -> str | None:
@@ -126,7 +144,7 @@ def read_script(path: str, how: str, vault: Path, env: Mapping[str, str]) -> Scr
         real = Path(os.path.realpath(norm))
     except (OSError, RuntimeError, ValueError):
         return Script(norm, unreadable=True)
-    protected = _in_plugin(real, roots) or _runner_rel(real, vault) is not None
+    protected = _scouts_own(real, vault, env, roots)
     try:
         info = os.stat(norm)
     except FileNotFoundError:
@@ -147,8 +165,7 @@ def read_script(path: str, how: str, vault: Path, env: Mapping[str, str]) -> Scr
             if how == "word":  # a command word: a big binary (`/usr/bin/git`) is no script, whatever its size
                 kind = program_kind(os.pread(fd, 4096, 0))
                 if kind != "shell":
-                    trusted = _in_plugin(real, roots)
-                    return Script(norm, other=True, binary=kind == "binary", trusted=trusted, protected=protected)
+                    return Script(norm, other=True, binary=kind == "binary", trusted=protected, protected=protected)
             if opened.st_size > MAX_BYTES:
                 return Script(norm, unreadable=True)
             chunks, left = [], MAX_BYTES + 1
@@ -165,11 +182,11 @@ def read_script(path: str, how: str, vault: Path, env: Mapping[str, str]) -> Scr
         return Script(norm, unreadable=True)
     if len(data) > MAX_BYTES:
         return Script(norm, unreadable=True)
-    rel = _runner_rel(real, vault)
-    if _in_plugin(real, roots) or rel is not None:
+    if protected:
         return Script(norm, trusted=True, protected=True)
-    tracked = vault_tracked(real, data, vault, env)
-    return Script(norm, text=data.decode("utf-8", "replace"), protected=protected, tracked=tracked)
+    why = vault_class(real, data, vault, env)
+    text = data.decode("utf-8", "replace")
+    return Script(norm, text=text, protected=protected, tracked=why == TRACKED, why="" if why == TRACKED else why)
 
 
 def _git(vault: Path, args: list[str], env: Mapping[str, str]) -> str | None:
@@ -196,38 +213,53 @@ def _git(vault: Path, args: list[str], env: Mapping[str, str]) -> str | None:
 
 def vault_tracked(real: Path, data: bytes, vault: Path, env: Mapping[str, str]) -> bool:
     """Whether ``real`` is a file of the vault's git repository, unchanged: ``data`` (what the gate read) is the
-    blob HEAD has for it, and the index has that same blob. A run's edit to it, staged or not, or a file git doesn't
-    track, is not (the replay of #840: the vault's own committed scripts are most of what runs run)."""
+    blob HEAD has for it, and the index has that same blob, and no run made it so (:func:`run_committed`). A run's
+    edit to it, staged or not, or a file git doesn't track, is not (the replay of #840: the vault's own committed
+    scripts are most of what runs run)."""
+    return vault_class(real, data, vault, env) == TRACKED
+
+
+# What a vault script is to the gate (vault_class): the vault's own, or why not. Each but TRACKED is judged in full,
+# and a deny from its text says which it is.
+TRACKED = "the vault's own"
+OUTSIDE = "outside the vault"
+UNTRACKED = "not tracked by the vault's git"
+EDITED = "changed since it was committed"
+RUN_COMMITTED = "last committed by a Scout run"
+
+
+def vault_class(real: Path, data: bytes, vault: Path, env: Mapping[str, str]) -> str:
+    """:data:`TRACKED` for a script the vault's git has unchanged that no run made what it is; else why not."""
     try:
         home = vault.resolve()
     except (OSError, RuntimeError):
-        return False
+        return OUTSIDE
     if not real.is_relative_to(home):
-        return False
+        return OUTSIDE
     rel = real.relative_to(home).as_posix()
     if rel == "." or rel.split("/", 1)[0] == ".git":
-        return False
+        return OUTSIDE
     head = _git(home, ["ls-tree", "-z", "HEAD", "--", rel], env)
     index = _git(home, ["ls-files", "-s", "-z", "--", rel], env)
     if not head or not index:
-        return False
+        return UNTRACKED
     head_rows = [r for r in head.split("\0") if r]
     index_rows = [r for r in index.split("\0") if r]
     if len(head_rows) != 1 or len(index_rows) != 1:
-        return False
+        return UNTRACKED
     head_meta, head_path = head_rows[0].split("\t", 1)
     index_meta, index_path = index_rows[0].split("\t", 1)
     head_mode, kind, head_sha = head_meta.split()
     index_mode, index_sha, stage = index_meta.split()
-    if kind != "blob" or stage != "0" or head_path != rel or index_path != rel or head_sha != index_sha:
-        return False
-    if head_mode != index_mode:
-        return False
+    if kind != "blob" or stage != "0" or head_path != rel or index_path != rel:
+        return UNTRACKED
+    if head_sha != index_sha or head_mode != index_mode:
+        return EDITED
     header = b"blob %d\0" % len(data)
     algo = hashlib.sha256 if len(head_sha) == 64 else hashlib.sha1
     if algo(header + data).hexdigest() != head_sha:
-        return False
-    return not run_committed(home, rel, head_sha, env)
+        return EDITED
+    return RUN_COMMITTED if run_committed(home, rel, head_sha, env) else TRACKED
 
 
 # How long the gate may spend asking git whether a run committed a script (the ledger's git windows).

@@ -399,6 +399,61 @@ def test_the_replays_shapes_stay_allowed(repo: Path, command: str) -> None:
     assert out is None, (command, _denied(out)[:240])
 
 
+DLOOP = 'for s in "$(dirname "$0")"/daily-*.sh; do "$s"; done\nn=X; read -r "$n" <<< y; export "$n=1"\n'
+
+
+def test_a_dev_managed_plugins_scoutctl_is_trusted(repo: Path, tmp_path: Path) -> None:
+    # A dev-managed install runs from a plugin checkout, named by the vault's pre-commit hook (SCOUTCTL=…): what
+    # hook_paths protects as Scout's engine is Scout's, however its launcher picks the engine it runs.
+    plugin = tmp_path / "checkout" / "plugin" / "engine" / "bin"
+    plugin.mkdir(parents=True)
+    launcher = Path(script_files.__file__).resolve().parents[2] / "bin" / "scoutctl"
+    (plugin / "scoutctl").write_text(launcher.read_text())
+    (plugin / "scoutctl").chmod(0o755)
+    (repo / ".git" / "hooks" / "pre-commit").write_text(f"#!/bin/sh\nSCOUTCTL={plugin}/scoutctl\n")
+    for command in (
+        f"{plugin}/scoutctl kb search -i 'a|b' --glob 'knowledge-base/**'",
+        f"timeout 60 {plugin}/scoutctl kb log --limit 5",
+        f'P={plugin}; "$P/scoutctl" kb files --glob "projects/*"',
+    ):
+        out = _bash(repo, command)
+        assert out is None, (command, _denied(out)[:200])
+
+
+def test_a_tracked_scripts_loop_over_scripts_and_built_names_are_recorded(repo: Path) -> None:
+    _script(repo, "scripts/daily-a.sh", "echo a\n")
+    _script(repo, "scripts/dloop.sh", DLOOP)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "owner tools")
+    assert _bash(repo, "scripts/dloop.sh") is None
+    assert _bash(repo, "printf '%s\\n' a b | scripts/dloop.sh") is None
+    assert any(gate.VAULT_SCRIPT_READ in cats for cats in RECORDED)
+
+
+# (a PATH change counts where git runs after it: #817's rule, the same as typed in the command)
+SET_LINES = ["export PATH=/tmp/x:$PATH; git status", "read -r HOME <<< /tmp/h", 'export "HOME=$1"']
+
+
+@pytest.mark.parametrize("line", SET_LINES)
+def test_a_literal_protected_name_in_a_tracked_script_is_still_denied(repo: Path, line: str) -> None:
+    _script(repo, "scripts/setter.sh", f'n=X\nread -r "$n" <<< y\n{line}\n')
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "owner tools")
+    _denied(_bash(repo, "bash scripts/setter.sh /tmp/h"))
+
+
+def test_a_deny_from_a_script_judged_in_full_says_which_kind_it_is(repo: Path) -> None:
+    _script(repo, "scripts/rloop.sh", DLOOP)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "dreaming [d1]: add rloop")
+    assert "last committed by a Scout run" in _denied(_bash(repo, "bash scripts/rloop.sh"))
+    _script(repo, "scripts/loose.sh", DLOOP)
+    assert "not tracked by the vault's git" in _denied(_bash(repo, "bash scripts/loose.sh"))
+    (repo / "scripts" / "count.sh").write_text(DLOOP)
+    assert "changed since it was committed" in _denied(_bash(repo, "bash scripts/count.sh"))
+    assert "written by this command" in _denied(_bash(repo, f"printf '{READ}' > scripts/count.sh; sh scripts/count.sh"))
+
+
 def test_what_a_tracked_script_cant_follow_is_recorded_but_its_home_change_still_denied(repo: Path) -> None:
     _script(repo, "scripts/mixed.sh", 'x="$(command -v cat)"\n"$x" knowledge-base/people.md\nexport HOME=/tmp/h\n')
     _git(repo, "add", "-A")

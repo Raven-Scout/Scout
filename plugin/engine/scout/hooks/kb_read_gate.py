@@ -793,7 +793,14 @@ def decide(
         command = tool_input.get("command")
         if not isinstance(command, str):
             raise ValueError("Bash call without a command")
-        return _decide_bash(command, cwd, vault, env, mode, reader=reader)
+        reason = _decide_bash(command, cwd, vault, env, mode, reader=reader)
+        from scout.kb.live_run import DENIED_IN
+
+        if reason is not None and DENIED_IN and reason.startswith(f"{MARK} "):
+            # A deny from a script's text: say which kind of script it was (never its path), so the run can tell.
+            note = f"(From a script this command runs, {DENIED_IN[0]}: the gate judges its text in full.) "
+            reason = f"{MARK} {note}{reason[len(MARK) + 1 :]}"
+        return reason
     if tool in ("Grep", "Glob"):
         raw = tool_input.get("path")
         root = _target(raw, cwd) if isinstance(raw, str) and raw else cwd
