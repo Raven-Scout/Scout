@@ -888,6 +888,20 @@ def test_a_vault_change_map_folder_is_not_the_change_ledger_owner_store(vault: P
     _denied(_bash(vault, f"python3 -c \"open('{owner}', 'a').write('x')\""))
 
 
+@pytest.mark.parametrize("tool", WRITE_TOOLS)
+def test_a_run_cant_write_the_owners_comment_record(vault: Path, home: Path, tool: str) -> None:
+    """The record that makes an owner comment verified (scout.lab.vouch) is in the run brokers' owner folder: a run
+    that could add a row there could vouch for a comment it wrote by hand (review of #831)."""
+    from scout.lab import vouch
+
+    store = vouch.store_path()
+    assert store == home / ".local" / "state" / "scout" / "run-brokers" / vouch.STORE_NAME
+    _denied(_decision(vault, tool, _input(tool, str(store))))
+    _denied(_bash(vault, f'echo \'{{"key": "x"}}\' >> {store}'))
+    _denied(_bash(vault, f"python3 -c \"open('{store}', 'a').write('x')\""))
+    _denied(_bash(vault, f"rm -f {store}"))
+
+
 # The coordinator's addition (from #636's review): Scout's secrets and the vault's delegate state.
 
 

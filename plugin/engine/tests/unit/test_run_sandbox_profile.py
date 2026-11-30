@@ -619,6 +619,20 @@ def test_the_lab_veto_store_is_denied_under_both_homes(world, account) -> None:
         assert sbx.decide(rules, str(vetoes)) == "deny"
 
 
+def test_the_owners_comment_record_is_denied_under_both_homes(world, account) -> None:
+    """The record scout.lab.vouch reads (the account's home, whatever HOME says) and the copy under a run's own HOME
+    are both denied in the kernel profile: a run can't vouch for a comment it wrote by hand (review of #831)."""
+    from scout.lab import vouch
+
+    home, vault, env = world
+    assert vouch.store_path().is_relative_to(account)
+    rules = _rules(vault, env)
+    for base in (account, home):
+        store = base / ".local" / "state" / "scout" / hook_paths.RUN_BROKERS_NAME / vouch.STORE_NAME
+        assert hook_paths.protected_write(store, vault, env) == hook_paths.OWNER_STATE
+        assert sbx.decide(rules, str(store)) == "deny"
+
+
 @pytest.mark.parametrize(
     "rel",
     [

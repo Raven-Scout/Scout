@@ -56,6 +56,19 @@ def test_the_owner_still_comments_and_pauses_outside_a_run(vault: Path) -> None:
     assert "Please look at the new paper too" in text and "status: paused" in text
 
 
-def test_the_refusal_states_its_residual() -> None:
+def test_the_refusal_names_what_catches_its_residual() -> None:
+    """A line a run writes with its file tools gets past the refusal; the docstring says the read-time check
+    (scout.lab.vouch) is what keeps it from counting as owner steering."""
     doc = ops.refuse_in_a_run.__doc__ or ""
-    assert "Residual" in doc and "edits a thread file directly" in doc and "read time" in doc
+    assert "edits a thread file directly" in doc and "unverified" in doc and "scout.lab.vouch" in doc
+
+
+def test_a_refused_comment_leaves_no_row_in_the_owners_record(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.lab import vouch
+
+    monkeypatch.setenv("SCOUT_MODE", "research")
+    with pytest.raises(LabError, match="a scheduled run never acts as the owner"):
+        ops.comment(vault, SLUG, "thread", "alex", "forged")
+    with pytest.raises(LabError, match="a scheduled run never acts as the owner"):
+        vouch.record(vault, SLUG, "thread", "alex", "2026-11-30 09:00", "forged")
+    assert not vouch.store_path().exists()

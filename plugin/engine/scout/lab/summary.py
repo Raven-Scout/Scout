@@ -21,6 +21,14 @@ the reader may see (those folders are never committed). A left-out experiment's 
 ``elapsed`` and ``deadline`` (both ``HhMm``, from its start) and ``finished`` (its supervisor recorded an outcome,
 which ``lab experiment collect`` reads). For one that isn't detached they are null.
 
+**Owner comments are verified** against the owner's record (:mod:`scout.lab.vouch`). Every comment and reply carries
+``verified``: true or false for an author other than ``scout``, null for Scout's own. Only verified comments are owner
+steering: ``unanswered_comments`` counts those alone. The others are plain text, listed apart so the owner can post
+them again or delete them: ``lab show``'s ``unverified_comments`` (``target``, ``author``, ``stamp``, ``line``), and
+``lab list``'s per-thread count and ``needs_you.unverified_comments``. An experiment's ``held`` still counts every
+unanswered owner-attributed comment: a hold only stops work (fail closed). None of these are counted on a left-out
+experiment's line.
+
 ``lab list``'s ``switches`` are the owner's Lab switches a run plans by (:func:`switches`), all off by default:
 ``experiments`` (the run broker runs scripts), ``detached`` (``lab.detached_max_hours`` and ``lab.max_detached``
 both set), ``weights`` (``lab.weights_max_bytes`` set) and ``gpu``. A run reads them in its session context's lab
@@ -38,7 +46,7 @@ from typing import Any
 
 from scout import config
 from scout.errors import LabError
-from scout.lab import experiments, ops, paths
+from scout.lab import experiments, ops, paths, vouch
 from scout.lab.model import (
     CLOSE_PREFIX,
     THREAD_STATUSES,
@@ -136,7 +144,17 @@ def _hidden_experiments(vault: Path, thread: Thread, labels: Mapping[str, str] |
 
 
 def _unanswered(thread: Thread, hidden: set[str]) -> int:
-    return sum(1 for target, _ in thread.unanswered_owner_comments() if target not in hidden)
+    """The verified owner comments with no Scout reply (call :func:`scout.lab.vouch.annotate` first)."""
+    return sum(1 for target, _ in thread.unanswered_owner_comments(verified_only=True) if target not in hidden)
+
+
+def _unverified(thread: Thread, hidden: set[str]) -> list[dict[str, Any]]:
+    """The owner-attributed comments and replies the owner's record doesn't vouch for, none on a hidden line."""
+    return [
+        {"target": target, "author": c.author, "stamp": c.stamp, "line": c.line}
+        for target, c in thread.unverified_owner_comments()
+        if target not in hidden
+    ]
 
 
 def _running_detail(
@@ -246,6 +264,7 @@ def _summary(
             "raised_7d": _raised_recently(thread, now),
         },
         "unanswered_comments": _unanswered(thread, hidden),
+        "unverified_comments": len(_unverified(thread, hidden)),
         "scout_replies": _scout_replies(thread, hidden),
         "experiments": ids,
         "last_run": None if last_run is None else _json(last_run),
@@ -266,6 +285,7 @@ def _broken_summary(vault: Path, thread: Thread, exc: Exception, hidden: set[str
         "visibility": thread.visibility,
         "counts": {"open": 0, "answered": 0, "dropped": 0, "raised_7d": 0},
         "unanswered_comments": 0,
+        "unverified_comments": 0,
         "scout_replies": [],
         "experiments": {"planned": [], "running": [], "due": [], "held": [], "running_detail": []},
         "last_run": None,
@@ -296,11 +316,13 @@ def lab_list(
     """
     moment = _moment(vault, now)
     seen = labels or {}
+    vouches = vouch.load()
     rows: list[tuple[Thread, dict[str, Any]]] = []
     for thread in ops._threads(vault):
         rel = _rel(vault, paths.front_page(vault, thread.slug))
         if not full and (rel not in seen or thread.visibility == "private"):
             continue
+        vouch.annotate(thread, vouches)
         try:
             row = _summary(vault, thread, moment, _hidden_experiments(vault, thread, labels, full), env)
         except Exception as exc:  # noqa: BLE001 - one malformed thread must not empty the whole list
@@ -315,6 +337,7 @@ def lab_list(
         "needs_you": {
             "proposals": sum(1 for t, _ in rows if t.status == "proposed"),
             "close_proposals": sum(1 for t, _ in rows if _proposes_close(t)),
+            "unverified_comments": sum(int(row["unverified_comments"]) for _, row in rows),
         },
     }
 
@@ -343,6 +366,7 @@ def _comment(c: Comment) -> dict[str, Any]:
         "text": c.text,
         "stamp": c.stamp,
         "line": c.line,
+        "verified": c.verified,
         "replies": [_comment(r) for r in c.replies],
     }
 
@@ -404,7 +428,7 @@ def lab_thread(
     check (``lab show``)."""
     del now  # accepted for symmetry with lab_list; nothing in this document is relative to the clock
     paths.check_slug(slug)
-    thread = load_thread(vault, slug)
+    thread = vouch.annotate(load_thread(vault, slug))
     hidden = _hidden_experiments(vault, thread, labels, full)
     timeline_file = paths.timeline_path(vault, slug)
     try:
@@ -428,6 +452,7 @@ def lab_thread(
         "evidence": [_evidence(e) for e in thread.evidence],
         "comments": [_comment(c) for c in thread.comments],
         "unanswered_comments": _unanswered(thread, hidden),
+        "unverified_comments": _unverified(thread, hidden),
         "timeline": [{"stamp": t.stamp, "tag": t.tag, "bullets": list(t.bullets)} for t in entries[:TIMELINE_LIMIT]],
         "problems": [_problem(p) for p in thread.problems],
     }

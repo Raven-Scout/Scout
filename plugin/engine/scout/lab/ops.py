@@ -180,8 +180,9 @@ def refuse_in_a_run(what: str, env: Mapping[str, str] | None = None) -> None:
     or blanks those variables first is denied by its PreToolUse hook (kb-read-gate refuses any change to them), and
     the same hook's Bash check denies the CLI commands by name (:data:`scout.kb.live_run.LAB_OWNER_FORM`).
 
-    Residual: a run that edits a thread file directly (its file tools) can still add a line attributed to the owner.
-    Tracked as a follow-up: verify owner comments at read time against an owner record, never by mutating files."""
+    A run that edits a thread file directly (its file tools) can still add a line attributed to the owner; such a
+    line has no row in the owner's record, so it reads as unverified and isn't owner steering
+    (:mod:`scout.lab.vouch`)."""
     from scout.kb.reader import is_scheduled
 
     if is_scheduled(os.environ if env is None else env):
@@ -246,7 +247,9 @@ def comment(
 ) -> None:
     """Add a comment to ``thread``, a ``Q<n>`` or an ``E<n>``; allowed in every status but rejected.
 
-    Any author but ``scout`` is the owner's: refused in a scheduled run (:func:`refuse_in_a_run`)."""
+    Any author but ``scout`` is the owner's: refused in a scheduled run (:func:`refuse_in_a_run`), and vouched for in
+    the owner's record (:func:`scout.lab.vouch.record`) under the lab lock, after the page is checked and before it is
+    written, so it reads as verified; when the record can't be written, neither is the comment."""
     paths.check_slug(slug)
     when = stamp(vault, now)
     if author != "scout":
@@ -254,7 +257,12 @@ def comment(
 
     def fn(text: str) -> str:
         _check_commentable(guard_headings(slug, text))
-        return writer.add_comment(text, target, author, body, when)
+        out = writer.add_comment(text, target, author, body, when)
+        if author != "scout":
+            from scout.lab import vouch
+
+            vouch.record(vault, slug, target, author, when, body)
+        return out
 
     mutate(vault, paths.front_page(vault, slug), fn, slug=slug)
 
@@ -349,8 +357,18 @@ def question_drop(
     owner_comment: int | None = None,
     now: _dt.datetime | None = None,
 ) -> None:
+    """Drop an open question. One the owner commented on needs ``owner_comment`` naming one of those comments; a
+    comment the owner's record doesn't vouch for is plain text here (:mod:`scout.lab.vouch`): it neither needs naming
+    nor counts when named."""
+    from scout.lab import vouch
+
     day = stamp(vault, now)[:10]
-    _run_mutate(vault, slug, lambda text, _t: writer.drop_question(text, qid, reason, day, owner_comment))
+    vouches = vouch.load()
+    _run_mutate(
+        vault,
+        slug,
+        lambda text, _t: writer.drop_question(text, qid, reason, day, owner_comment, slug=slug, vouches=vouches),
+    )
 
 
 def understanding_set(vault: Path, slug: str, prose: str) -> None:

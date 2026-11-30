@@ -10,6 +10,7 @@ import pytest
 from scout.errors import LabError
 from scout.lab import paths, summary
 from scout.scripts import session_context_kb as kbs
+from tests.unit.lab_vouch_helpers import vouch_owner_comments
 
 FIXTURES = Path(__file__).parent.parent / "fixtures" / "lab"
 BEFORE = dt.datetime(2026, 11, 21, 12, 0, tzinfo=dt.UTC)
@@ -23,6 +24,7 @@ SEEN = {REL: "normal", E1_REL: "normal", E2_REL: "normal"}
 
 def _vault(tmp_path: Path) -> Path:
     shutil.copytree(FIXTURES / "summary-drift", paths.thread_dir(tmp_path, "summary-drift"))
+    vouch_owner_comments(tmp_path, "summary-drift")  # as if the owner had posted them through the app
     return tmp_path
 
 
@@ -54,7 +56,8 @@ def test_list_counts_fixture(tmp_path: Path) -> None:
         {"target": "Q3", "stamp": "2026-11-21 01:11"},  # equal stamps keep document order
         {"target": "thread", "stamp": "2026-11-21 01:11"},
     ]
-    assert doc["needs_you"] == {"proposals": 0, "close_proposals": 0}
+    assert doc["needs_you"] == {"proposals": 0, "close_proposals": 0, "unverified_comments": 0}
+    assert t["unverified_comments"] == 0
     json.dumps(doc)  # plain json.dumps works: no dates or other Python objects
 
 
@@ -135,7 +138,8 @@ def test_thread_ordering_and_needs_you(tmp_path: Path) -> None:
     labels = {"knowledge-base/lab/aaa/aaa.md": "normal", **SEEN}
     doc = summary.lab_list(vault, labels, full=False, now=BEFORE)
     assert [t["slug"] for t in doc["threads"]] == ["summary-drift", "aaa"]  # proposed before active
-    assert doc["needs_you"] == {"proposals": 1, "close_proposals": 1}
+    # aaa's owner comments were never vouched for (another thread): plain text, listed apart.
+    assert doc["needs_you"] == {"proposals": 1, "close_proposals": 1, "unverified_comments": 3}
 
 
 def test_lab_thread_detail(tmp_path: Path) -> None:
