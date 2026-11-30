@@ -178,7 +178,9 @@ def _split(name: str, args: list[str]) -> OtherReads:
     opts, plain = _getopt(args, _SPLIT_VALUES if name in ("split", "gsplit") else _CSPLIT_VALUES)
     source = [p for p in plain[:1] if p != "-"]
     dests = plain[1:2] if name in ("split", "gsplit") else _values(opts, "-f", "--prefix")
-    return OtherReads(reads=[(s, FILE) for s in source], dests=dests)
+    # GNU split's --filter runs a shell command per chunk, with the chunk's name in $FILE: a command of its own.
+    programs = _values(opts, "--filter") if name in ("split", "gsplit") else []
+    return OtherReads(reads=[(s, FILE) for s in source], dests=dests, programs=programs)
 
 
 def _compressor(args: list[str]) -> OtherReads:
@@ -1109,6 +1111,8 @@ COPY_PROGRAMS: dict[str, CopyProgram] = {
     "cpio": CopyProgram("cpio", True),
     "bsdcpio": CopyProgram("cpio", False),
     "zip": CopyProgram("zip", True),
+    **{name: CopyProgram("split", True) for name in ("split", "gsplit")},
+    **{name: CopyProgram("csplit", True) for name in ("csplit", "gcsplit")},
     "unzip": CopyProgram("unzip", False),
     **{name: CopyProgram("7z", False) for name in ("7z", "7za", "7zz", "7zr")},
 }
@@ -1122,6 +1126,9 @@ class CopyWrites:
     # Folders it may write anywhere below (an extract's folder, ditto's target, a recursive copy's landing place):
     # one that is, or holds, a protected path is a protected write. "." is the folder the command runs in.
     trees: list[str] = field(default_factory=list)
+    # Names it writes files that start with (split's PREFIX makes PREFIXaa, PREFIXab…): a protected name it could
+    # complete in that folder is a protected write. "x" in the folder it runs in, by default.
+    prefixes: list[str] = field(default_factory=list)
 
 
 # What an extract that may write any path at all stands for (tar -P, bsdcpio --insecure, unzip -:, 7z -spf).
@@ -1302,11 +1309,23 @@ def _zip_writes(args: list[str]) -> CopyWrites:
     return CopyWrites(files=[*out, *(f"{a}.zip" for a in out if "." not in posixpath.basename(a))])
 
 
+def _split_writes(kind: str, args: list[str]) -> CopyWrites:
+    """split FILE [PREFIX] and csplit -f PREFIX write files named PREFIX and a suffix (``x``/``xx`` by default).
+    GNU split's ``--filter`` hands each chunk to a command instead, which other_reads judges as one."""
+    if kind == "split":
+        opts, plain = _getopt(args, _SPLIT_VALUES)
+        if _has(opts, "--filter"):
+            return CopyWrites()
+        return CopyWrites(prefixes=plain[1:2] or ["x"])
+    opts, _plain = _getopt(args, _CSPLIT_VALUES)
+    return CopyWrites(prefixes=_values(opts, "-f", "--prefix")[-1:] or ["xx"])
+
+
 def copy_writes(name: str, args: list[str]) -> CopyWrites | None:
     """Where ``name args`` writes, for a :data:`COPY_PROGRAMS` program (else None). Destinations only: what it reads
-    is :func:`other_reads`' (or raw_read's)."""
+    is :func:`other_reads`' (or raw_read's). ``--help`` or ``--version`` changes nothing: bsdcpio still copies."""
     program = COPY_PROGRAMS.get(name)
-    if program is None or any(a in ("--help", "--version") for a in args):
+    if program is None:
         return None
     kind = program.kind
     if kind in ("cp", "install", "rsync", "scp"):
@@ -1323,6 +1342,8 @@ def copy_writes(name: str, args: list[str]) -> CopyWrites | None:
         return _unzip_writes(args)
     if kind == "7z":
         return _7z_writes(args)
+    if kind in ("split", "csplit"):
+        return _split_writes(kind, args)
     return _zip_writes(args)
 
 
@@ -1331,8 +1352,8 @@ def copy_writes(name: str, args: list[str]) -> CopyWrites | None:
 _COPIES = {name for name, p in COPY_PROGRAMS.items() if p.kind in ("cp", "install", "rsync", "scp", "ditto")}
 _TARS = {name for name, p in COPY_PROGRAMS.items() if p.kind == "tar"}
 NAMES = ({name for name, p in COPY_PROGRAMS.items() if p.sources} | _COMPRESSORS
-         | {"split", "gsplit", "csplit", "gcsplit", "diff", "gdiff", "dd", "gdd", "source", ".", "sed", "gsed", "awk",
-            "gawk", "mawk", "nawk", "perl", "look"})  # fmt: skip
+         | {"diff", "gdiff", "dd", "gdd", "source", ".", "sed", "gsed", "awk", "gawk", "mawk", "nawk", "perl",
+            "look"})  # fmt: skip
 
 
 def other_reads(name: str, args: list[str]) -> OtherReads | None:
@@ -1340,7 +1361,9 @@ def other_reads(name: str, args: list[str]) -> OtherReads | None:
     reads nothing more."""
     if name not in NAMES and not re.fullmatch(r"perl[0-9.]*", name):
         return None
-    if any(a in ("--help", "--version") for a in args):
+    # A copy or extract program is read whatever its options (bsdcpio copies with --help); another program
+    # given --help or --version only prints.
+    if name not in COPY_PROGRAMS and any(a in ("--help", "--version") for a in args):
         return None
     if name in _COPIES:
         return _copy(COPY_PROGRAMS[name].kind, args)

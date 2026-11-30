@@ -115,7 +115,8 @@ CASE_RULES = (
     _W + r"ls[^;&|]* -[A-Za-z]*R",
     r"(^|[^A-Za-z0-9_./-]|\\[nt])(env|nohup|setsid|disown|launchctl|osascript|open|tmux|screen|script|at|batch|ssh"
     r"|mosh|systemd-run)([^A-Za-z0-9_./-]|$)",
-    _W + r"g?(tee|rm|rmdir|unlink|mv|cp|ln|install|rsync|touch|truncate|chmod|chown|chflags|shred|dd|sed|perl|curl"
+    _W + r"g?(tee|rm|rmdir|unlink|mv|cp|ln|install|rsync|split|csplit|touch|truncate|chmod|chown|chflags|shred|dd"
+    r"|sed|perl|curl"
     r"|wget|tar|python[0-9.]*|pypy[0-9.]*|node|nodejs|ruby|php|deno|bun)([^A-Za-z0-9_.-]|$)",
     _W + r"((ba|z|da|k)?sh)([^A-Za-z0-9_.-]|$)",
     _W + r"git[^;&|]* (grep|-c )",
@@ -240,7 +241,10 @@ COMMAND_WORDS = (
 # pattern checks below compare prefilter.sh against the frozen pattern with these applied, and the
 # end-to-end runs accept a difference only on a command the edit is about.
 ALIAS_REASON = "the search tools' other names (ug, fdfind, ack-grep) are recursive reads too (#791)"
-GNU_REASON = "GNU coreutils as Homebrew names them (gcp, gmv, ginstall, gsed) write files too (copy-extract writes)"
+GNU_REASON = (
+    "GNU coreutils as Homebrew names them (gcp, gmv, ginstall, gsed), split and csplit write files too"
+    " (copy-extract writes)"
+)
 PATTERN_EDITS: tuple[tuple[str, str, str], ...] = (
     (
         "(rg|find|tree|du|ag|ack|fd|ugrep)",
@@ -249,16 +253,17 @@ PATTERN_EDITS: tuple[tuple[str, str, str], ...] = (
     ),
     (
         "(tee|rm|rmdir|unlink|mv|cp|ln|install|rsync|",
-        "g?(tee|rm|rmdir|unlink|mv|cp|ln|install|rsync|",
+        "g?(tee|rm|rmdir|unlink|mv|cp|ln|install|rsync|split|csplit|",
         GNU_REASON,
     ),
 )
 # A command that names one of those aliases where the word list looks for a program.
 ALIAS_WORD = re.compile(r"(^|[^A-Za-z0-9_.-]|\\[nt])(ack-grep|fdfind|ug)([^A-Za-z0-9_./-]|$)")
-# A command that names one of those programs with Homebrew's g in front.
+# A command that names one of those programs with Homebrew's g in front, or split or csplit.
 GNU_WORD = re.compile(
-    r"(^|[^A-Za-z0-9_.-]|\\[nt])g(tee|rm|rmdir|unlink|mv|cp|ln|install|rsync|touch|truncate|chmod|chown|chflags"
-    r"|shred|dd|sed|perl|curl|wget|tar|python[0-9.]*|pypy[0-9.]*|node|nodejs|ruby|php|deno|bun)([^A-Za-z0-9_.-]|$)"
+    r"(^|[^A-Za-z0-9_.-]|\\[nt])(g(tee|rm|rmdir|unlink|mv|cp|ln|install|rsync|touch|truncate|chmod|chown|chflags"
+    r"|shred|dd|sed|perl|curl|wget|tar|python[0-9.]*|pypy[0-9.]*|node|nodejs|ruby|php|deno|bun)|g?c?split)"
+    r"([^A-Za-z0-9_.-]|$)"
 )
 
 

@@ -65,7 +65,7 @@ from pathlib import Path
 from typing import IO, Any
 
 from scout import paths
-from scout.kb.live_run import _DIGIT_PARAMS, _PARAM, _SUBST_NAME, _VAR
+from scout.kb.live_run import _DIGIT_PARAMS, _PARAM, _SUBST_NAME, _VAR, PREFIX, TREE, WriteKind
 from scout.kb.raw_read import KB_DIRS, filter_reaches_kb, is_kb_note_path, is_kb_path, raw_kb_read
 
 GATE = "kb-read-gate"
@@ -474,11 +474,14 @@ def decide(
             # `*/` is folders only: keep the slash a join drops, or the glob would match files too.
             return joined + "/" if text.endswith("/") and not joined.endswith("/") else joined
 
-        def protect(raw: str, removes: bool) -> str | None:
+        def protect(raw: str, removes: WriteKind) -> str | None:
             target = resolve(raw)
             if target is None:
                 return hook_paths.UNRESOLVED  # round 3, must-fix 1: a run writes only paths the gate can read
-            check = hook_paths.removes_protected if removes else hook_paths.protected_write
+            # live_run's kinds: a folder written below (an extract), a name split extends, a removal, a write.
+            check = {TREE: hook_paths.tree_write_protected, PREFIX: hook_paths.prefix_write_protected}.get(
+                str(removes), hook_paths.removes_protected if removes else hook_paths.protected_write
+            )
             # A glob writes (or removes) whatever it matches: judge each match, and the literal spelling.
             targets = _glob_targets(target)
             if targets is None:

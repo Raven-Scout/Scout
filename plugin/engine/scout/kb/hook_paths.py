@@ -675,6 +675,67 @@ def removes_protected(target: str | Path, vault: Path | None, env: Mapping[str, 
     return None
 
 
+# How many entries of a folder an extract goes into are looked at for a repository (tree_write_protected): past
+# this the folder is refused as too many to check.
+MAX_TREE_ENTRIES = 4096
+
+
+def _git_component(key: str) -> str | None:
+    """The form of a canonical path inside some ``.git`` folder (any repository's: a worktree clone's, the
+    engine checkout's), else None."""
+    parts = key.split("/")
+    if ".git" not in parts:
+        return None
+    return _git_form("/".join(parts[parts.index(".git") + 1 :]))
+
+
+def tree_write_protected(target: str | Path, vault: Path | None, env: Mapping[str, str] | None = None) -> str | None:
+    """The form name when writing anywhere below the folder ``target`` (an extract into it, ditto's merge, a copy
+    of a folder's contents) could change which checks run: :func:`removes_protected`'s answer, or a repository's
+    git dir. Any repository's, not only the vault's: the folder is inside a ``.git``, holds one, or has a direct
+    child that holds one (``~/.scout-worktrees``' clones, the engine checkout). A folder with more than
+    :data:`MAX_TREE_ENTRIES` entries is :data:`TOO_MANY`."""
+    env = os.environ if env is None else env
+    found = removes_protected(target, vault, env)
+    if found is not None:
+        return found
+    for key in (canon(target, env), spelled(target, env)):
+        found = _git_component(key)
+        if found is not None:
+            return found
+    folder = _expand(target, env)
+    if os.path.lexists(os.path.join(folder, ".git")):
+        return GIT_DIR
+    try:
+        with os.scandir(folder) as entries:
+            for n, entry in enumerate(entries):
+                if n >= MAX_TREE_ENTRIES:
+                    return TOO_MANY
+                if os.path.lexists(os.path.join(entry.path, ".git")):
+                    return GIT_DIR
+    except OSError:
+        pass  # not a folder yet: the extract makes it, and only what is above it was there to judge
+    return None
+
+
+def prefix_write_protected(prefix: str | Path, vault: Path | None, env: Mapping[str, str] | None = None) -> str | None:
+    """The form name when a program writes files named ``prefix`` plus a suffix (split's ``PREFIXaa``, csplit's
+    ``PREFIX00``): the prefix's own place (:func:`protected_write`), or a protected path in that folder whose name
+    starts with it (``~/.zshr`` makes ``~/.zshrc`` with ``-a1``). A suffix has no ``/`` in it."""
+    env = os.environ if env is None else env
+    found = protected_write(prefix, vault, env)
+    if found is not None:
+        return found
+    keys = {canon(prefix, env), spelled(prefix, env)}
+    if str(prefix).endswith("/"):
+        keys = {k.rstrip("/") + "/" for k in keys}  # `split x dir/`: names in dir
+    for root in protected_roots(vault, env):
+        for key in keys:
+            if root.key.startswith(key) and "/" not in root.key[len(key) :]:
+                return root.form
+    return None
+
+
 # agy's local server (runtime-agnostic Phase 2A, spec §8.5): every shell child of an agy session gets the server's
 # address, its CSRF token and the agentapi shim, plus seven more ANTIGRAVITY_* names (findings §1.8, §7.2). Until a
 # reviewed PR shows that server can't start tool calls around the hooks, a run's command that names any of them is

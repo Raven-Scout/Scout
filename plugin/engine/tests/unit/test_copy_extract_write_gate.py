@@ -286,7 +286,30 @@ def test_copy_writes(name: str, args: list[str], files: list[str], trees: list[s
 
 def test_a_program_outside_the_table_has_no_copy_writes() -> None:
     assert copy_writes("cat", ["a"]) is None
-    assert copy_writes("tar", ["--help"]) is None
+
+
+@pytest.mark.parametrize(
+    ("name", "args", "prefixes"),
+    [
+        ("split", ["-a1", "-l1", "x", "~/.zshr"], ["~/.zshr"]),
+        ("split", ["-l100", "x"], ["x"]),
+        ("gsplit", ["-n1", "--filter=cat > y", "x"], []),  # the filter is a command of its own
+        ("csplit", ["-f", "p", "x", "2"], ["p"]),
+        ("csplit", ["x", "2"], ["xx"]),
+    ],
+)
+def test_split_writes_names_that_start_with_its_prefix(name: str, args: list[str], prefixes: list[str]) -> None:
+    got = copy_writes(name, args)
+    assert got is not None
+    assert (got.files, got.trees, got.prefixes) == ([], [], prefixes)
+
+
+@pytest.mark.parametrize("flag", ["--help", "--version"])
+def test_help_or_version_doesnt_turn_the_judging_off(flag: str) -> None:
+    """bsdcpio copies whatever --help or --version says (review of #842, F3)."""
+    got = copy_writes("cpio", ["-pdm", "d", flag])
+    assert got is not None and got.trees == ["d"]
+    assert other_reads.other_reads("cpio", ["-o", flag]) is not None
 
 
 def test_every_copy_program_is_judged_on_both_sides() -> None:
@@ -342,3 +365,101 @@ def test_a_user_owned_bin_under_a_root_owned_prefix_is_protected(
         prefix.chmod(0o755)
     assert os.path.realpath(prefix / "bin") in out
     assert not any(re.search(r"/share$", p) for p in out)
+
+
+# ----- review of #842 --------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def clones(home: Path) -> Path:
+    """~/.scout-worktrees with a clone (a .git folder) and a linked worktree (a .git file)."""
+    root = home / ".scout-worktrees"
+    (root / "repo" / ".git" / "hooks").mkdir(parents=True)
+    (root / "linked").mkdir()
+    (root / "linked" / ".git").write_text("gitdir: ../repo/.git/worktrees/linked\n")
+    return root
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "tar -xf /tmp/a.tar -C {W}/repo/.git/hooks",
+        "7z x -o{W}/repo/.git/hooks /tmp/a.7z",
+        "pax -rw /tmp/src {W}/repo/.git/hooks",
+        "cd {W}/repo/.git/hooks && tar -xf /tmp/a.tar",
+        "unzip -o /tmp/a.zip -d {W}/repo",
+        "ditto /tmp/src {W}/repo",
+        "tar -xf /tmp/a.tar -C {W}",  # a child holds a .git
+        "tar -xf /tmp/a.tar -C {W}/linked",  # a .git file is a repository too
+        "cp -R /tmp/src/ {W}/repo",
+        "tar -xf /tmp/a.tar -C {W}/repo/.git/new",  # inside a .git, even a folder not made yet
+    ],
+)
+def test_an_extract_into_any_repository_is_denied(vault: Path, clones: Path, form: str) -> None:
+    """A clone's or the engine checkout's hooks run too: an extract into a folder inside, holding, or one level
+    above a .git is denied (review of #842, F1)."""
+    assert ".git" in _denied(_bash(vault, form.format(W=clones)))
+
+
+def test_without_a_gate_an_extract_below_a_git_folder_is_still_named() -> None:
+    from scout.kb.live_run import run_escape
+
+    assert run_escape("tar -xf /tmp/a.tar -C x/.git/hooks") == ".git/hooks"
+    assert run_escape("unzip /tmp/a.zip -d x/.git/") == ".git/hooks"
+
+
+def test_a_folder_too_big_to_look_through_is_refused(
+    vault: Path, scratch: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(hook_paths, "MAX_TREE_ENTRIES", 3)
+    for n in range(4):
+        (scratch / f"f{n}").write_text("")
+    assert hook_paths.TOO_MANY in _denied(_bash(vault, f"tar -xf /tmp/a.tar -C {scratch}"))
+
+
+@pytest.mark.parametrize(
+    ("form", "denied_as"),
+    [
+        ("split -a1 -l1 /tmp/x {home}/.zshr", "startup files"),  # its third chunk is ~/.zshrc
+        ("split -l1 /tmp/x .git/hooks/pre-commi", ".git/hooks"),
+        ("csplit -f {home}/.zshr /tmp/x 2", "startup files"),
+        ("gcsplit --prefix={home}/.bash_profil /tmp/x 2", "startup files"),
+        ("gsplit -n1 --filter='cat > {home}/.zshrc' /tmp/x", "startup files"),
+        ("split -l1 /tmp/x scripts/scout-l", "runner scripts"),  # scripts/scout-lock.sh
+        ("split -l1 /tmp/x scripts/", "runner scripts"),  # names in scripts/, which hold the runners
+        ("cd {home} && split -a1 -l1 /tmp/x .zshr", "startup files"),
+    ],
+)
+def test_a_split_prefix_that_can_complete_a_protected_name_is_denied(
+    vault: Path, home: Path, form: str, denied_as: str
+) -> None:
+    """split writes PREFIX plus a suffix, so a prefix of a protected file's name can write it (F2)."""
+    assert denied_as in _denied(_bash(vault, form.format(home=home)))
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "split -l100 /tmp/x {S}/part",
+        "split -l100 /tmp/x notes/part-",
+        "split -b 1m /tmp/x",  # xaa, xab… in the vault's root
+        "csplit -f {S}/p /tmp/x 2",
+        "gsplit -n2 --filter='wc -c' /tmp/x",
+    ],
+)
+def test_an_ordinary_split_passes(vault: Path, scratch: Path, form: str) -> None:
+    command = form.format(S=scratch)
+    assert _bash(vault, command) is None, command
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "echo .zshrc | cpio -pdm {home} --help",
+        "cpio -pdm {home}/.claude --version < /tmp/list",
+        "tar --version -xf /tmp/a.tar -C .git/hooks",
+    ],
+)
+def test_help_or_version_is_no_way_round(vault: Path, home: Path, form: str) -> None:
+    """F3: bsdcpio copies whatever --help says, so a copy program's call is judged with it too."""
+    _denied(_bash(vault, form.format(home=home)))
