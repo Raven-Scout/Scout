@@ -3016,14 +3016,25 @@ def _edited_files(args: list[str], script_flags: str) -> list[str]:
 
 
 def _hook_write_form(words: list[str], targets: list[str], cwd: str) -> str | None:
-    """Whether a command writes what decides which checks run: a redirect, or a command that writes files. A copy
-    or extract program writes where :func:`scout.kb.other_reads.copy_writes` says: files; folders it may write
-    anywhere below (an extract's, ditto's target), judged as :data:`TREE` (one that is, holds or is inside a
-    protected path or a repository's git dir is a protected write); and split's prefixes, as :data:`PREFIX`."""
+    """Whether a command writes what decides which checks run: a redirect (``targets``, where the shell runs), or
+    a command that writes files, judged past the programs that run it (:func:`_run_commands`: ``env -C ~ cp x
+    .zshrc``, ``timeout 5 tar -x -C .git/hooks``, ``find … -exec cp …``)."""
+    found = _command_write_form([], targets, cwd) if targets else None
+    for command, files, folder in [] if found else _run_commands(words, cwd):
+        found = _command_write_form(command, files, folder)
+        if found is not None:
+            break
+    return found
+
+
+def _command_write_form(words: list[str], targets: list[str], cwd: str) -> str | None:
+    """Whether the command ``words`` (its program first), run in ``cwd``, or a write of ``targets`` writes what
+    decides which checks run. A copy or extract program writes where :func:`scout.kb.other_reads.copy_writes`
+    says: files; folders it may write anywhere below (an extract's, ditto's target), judged as :data:`TREE` (one
+    that is, holds or is inside a protected path or a repository's git dir is a protected write); and split's
+    prefixes, as :data:`PREFIX`."""
     from scout.kb.other_reads import copy_writes
 
-    while words and (_ASSIGN.match(words[0]) or words[0] in _KEYWORDS or _program(words[0]) in _PREFIX):
-        words = words[1:]
     written = list(targets)
     removed: list[str] = []
     linked: list[str] = []
@@ -3295,11 +3306,16 @@ _BRACE_LIST = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
 # Programs that run the next word as a program, and the options whose value is the next word.
 # (shell_prefixes: the modifiers and launchers both gates share, and env/nohup, judged on their own besides).
 _RUNS_NEXT = _PREFIX | shell_prefixes.LAUNCHERS | {"env", "nohup", "ionice", "chronic", "setsid"}
+# Read getopt-style (`-uroot`, `-n 5`, `-o0`): the first of these letters in a bundle takes the rest, else the
+# next word. GNU time's `-o FILE` is a file it writes (_run_commands).
 _RUNNER_VALUE_OPTIONS = {
-    "sudo": "ugChpUrtD", "nice": "n", "exec": "a", "xargs": "ILnPsdEJRS", "env": "uCSP", "timeout": "sk",
+    "sudo": "ugChpUrtD", "nice": "n", "exec": "a", "xargs": "ILnPsdEJRSa", "env": "uCSP", "timeout": "sk",
     "gtimeout": "sk", "stdbuf": "ioe", "gstdbuf": "ioe", "ionice": "cnp", "xcrun": "", "arch": "",
-    "sandbox-exec": "fnpD",
+    "sandbox-exec": "fnpD", "caffeinate": "tw", "parallel": "jnNI", "time": "of",
 }  # fmt: skip
+# Whole words that take the next one, for runners whose options are words (`arch -arch arm64`, `xcrun -sdk x`):
+# `arch -arm64e` is a flag, not -e's value.
+_RUNNER_WORD_VALUES = {"arch": {"-arch", "-e", "-d"}, "xcrun": {"-sdk", "-toolchain"}}
 _RUNNER_LONG_VALUES = {
     "--unset",
     "--chdir",
@@ -3310,6 +3326,8 @@ _RUNNER_LONG_VALUES = {
     "--kill-after",
     "--sdk",
     "--toolchain",
+    "--output",
+    "--format",
 }
 _FIND_EXEC = {"-exec", "-execdir", "-ok", "-okdir"}
 # The words that open and close a compound command, whose inner commands may not run.
@@ -3377,20 +3395,156 @@ def _command_word_indexes(words: list[str]) -> list[int]:
             break
         if name not in _RUNS_NEXT:
             break
-        takes = _RUNNER_VALUE_OPTIONS.get(name, "")
-        i += 1
-        while i < n and words[i].startswith("-") and len(words[i]) > 1:
-            a = words[i]
-            if a == "--":
-                i += 1
-                break
-            if name == "command" and ("v" in a or "V" in a):
-                return out  # `command -v x` prints where x is; it runs nothing
-            long_value = a.startswith("--") and "=" not in a and a in _RUNNER_LONG_VALUES
-            i += 2 if long_value or (not a.startswith("--") and a[-1] in takes) else 1
-        if name in ("timeout", "gtimeout"):
-            i += 1  # the duration
+        past = _runner_end(words, i)
+        if past is None:
+            return out  # `command -v x` prints where x is; it runs nothing
+        i = past[0]
     return out
+
+
+def _runner_end(words: list[str], i: int) -> tuple[int, list[tuple[str, str | None]]] | None:
+    """Past the program ``words[i]``, one of _RUNS_NEXT, and its options and their values: the index of the word it
+    runs, and its options in order (``(flag, value)``; value None for a flag). None for ``command -v``/``-V``,
+    which runs nothing."""
+    name = _program(words[i])
+    takes = _RUNNER_VALUE_OPTIONS.get(name, "")
+    whole = _RUNNER_WORD_VALUES.get(name, set())
+    opts: list[tuple[str, str | None]] = []
+    i += 1
+    n = len(words)
+    while i < n and words[i].startswith("-") and len(words[i]) > 1:
+        a = words[i]
+        i += 1
+        if a == "--":
+            break
+        if name == "command" and ("v" in a or "V" in a):
+            return None
+        if a in whole or (a.startswith("--") and a in _RUNNER_LONG_VALUES):
+            opts.append((a, words[i] if i < n else None))
+            i += 1
+        elif a.startswith("--"):
+            flag, eq, value = a.partition("=")
+            opts.append((flag, value if eq else None))
+        else:
+            at = next((k for k in range(1, len(a)) if a[k] in takes), None)
+            if at is None:
+                opts.append((a, None))
+            elif at + 1 < len(a):
+                opts.append(("-" + a[at], a[at + 1 :]))  # `-uroot`, `-n5`
+            else:
+                opts.append(("-" + a[at], words[i] if i < n else None))
+                i += 1
+    if name in ("timeout", "gtimeout"):
+        i += 1  # the duration
+    return i, opts
+
+
+# find's names (bfs is the find a Claude Code shell runs), its options before the starting points (BSD's `-f`
+# takes one; GNU's `-D` takes a value), and the actions that write a file their value names.
+_FIND_NAMES = {"find", "gfind", "bfs"}
+_FIND_LEADING = {"-H", "-L", "-P", "-E", "-X", "-d", "-s", "-x"}
+_FIND_WRITES = {"-fprint", "-fprint0", "-fprintf", "-fls"}
+# Where parallel's command ends and its argument lists start.
+_PARALLEL_ARGS = {":::", "::::", ":::+", "::::+"}
+# How many commands _run_commands looks at in one segment (`env -S` nests; each `find -exec` adds one).
+_MAX_RUN_COMMANDS = 64
+
+
+def _run_commands(words: list[str], cwd: str) -> list[tuple[list[str], list[str], str]]:
+    """What a command runs, for the write judge: ``(its words, files it writes besides, its folder)`` for the
+    command past its keywords, assignments and the programs that run the next one (``env``, ``nohup``, ``timeout
+    5``, ``nice -n 5``, ``stdbuf -o0``, ``sudo -u x``), each with its options' values; ``env -C DIR`` (and ``sudo
+    -D``) moving the folder, ``env -S '…'`` the words of its string; and each command ``find`` runs (``-exec``,
+    ``-ok``; ``-execdir``/``-okdir`` in a starting point's folder or the one holding it). A runner's own output
+    file (``time -o``, ``find -fprint``) is a file it writes. Run as written, ``nice -n 5 tee x`` was judged as the
+    program ``-n`` (F11 of #842's review)."""
+    out: list[tuple[list[str], list[str], str]] = []
+    todo = [(words, cwd)]
+    while todo and len(out) < _MAX_RUN_COMMANDS:
+        words, cwd = todo.pop(0)
+        i, n = 0, len(words)
+        while i < n:
+            while i < n and (words[i] in _KEYWORDS or words[i] in _HEAD_WORDS or _ASSIGN_ANY.match(words[i])):
+                i = _past_word(words, i)
+            if i >= n:
+                break
+            name = _program(words[i])
+            if name in _FIND_NAMES:
+                found, files = _find_commands(words[i + 1 :], cwd)
+                out += [([], [f], cwd) for f in files]
+                todo += found
+                break
+            if name not in _RUNS_NEXT:
+                out.append((words[i:], [], cwd))
+                break
+            past = _runner_end(words, i)
+            if past is None:
+                break
+            i, opts = past
+            split: list[str] | None = None
+            moved: list[str] = []
+            for flag, value in opts:
+                if value is None:
+                    continue
+                if (name, flag) in (("env", "-C"), ("env", "--chdir"), ("sudo", "-D"), ("sudo", "--chdir")):
+                    moved = [_into(cwd, one) for one in _substitute(value)]  # each value it can take
+                elif name == "env" and flag in ("-S", "--split-string"):
+                    split = _tokens(value)  # env reads every option first, so a -C after it still counts
+                elif name == "time" and flag in ("-o", "--output"):
+                    out.append(([], [value], cwd))
+            if split is not None or moved:
+                rest = words[i:] if split is None else split + words[i:]
+                todo[:0] = [(rest, folder) for folder in moved or [cwd]]
+                break
+            if name == "parallel":
+                n = next((k for k in range(i, n) if words[k] in _PARALLEL_ARGS), n)
+                words = words[:n]
+    return out
+
+
+def _find_commands(args: list[str], cwd: str) -> tuple[list[tuple[list[str], str]], list[str]]:
+    """The commands a ``find args`` runs, each with the folder it runs in, and the files its actions write."""
+    i, n = 0, len(args)
+    roots: list[str] = []
+    while i < n and (args[i] in _FIND_LEADING or args[i] in ("-f", "-D") or args[i].startswith("-O")):
+        if args[i] == "-f" and i + 1 < n:
+            roots.append(args[i + 1])  # BSD's `-f path`: a starting point
+        i += 2 if args[i] in ("-f", "-D") else 1
+    while i < n and not args[i].startswith("-") and args[i] not in ("(", "!", ")", "\\(", "\\!"):
+        roots.append(args[i])
+        i += 1
+    here = [_folder(cwd, r) for r in roots or ["."]]
+    beside = [_folder(cwd, _parent(r)) for r in roots or ["."]]
+    commands: list[tuple[list[str], str]] = []
+    files: list[str] = []
+    while i < n:
+        a = args[i]
+        i += 1
+        if a in _FIND_WRITES and i < n:
+            files.append(args[i])
+            i += 1
+        elif a in _FIND_EXEC:
+            end = i
+            while end < n and args[end] not in (";", "\\;") and not (args[end] == "+" and args[end - 1] == "{}"):
+                end += 1
+            command = args[i:end]
+            folders = [cwd] if a in ("-exec", "-ok") else list(dict.fromkeys([*here, *beside]))
+            commands += [(command, folder) for folder in folders]
+            i = end + 1
+    return commands, files
+
+
+def _folder(cwd: str, path: str) -> str:
+    """The folder ``path`` names from ``cwd``, as run_escape keeps one (``.`` and ``""`` are ``cwd`` itself)."""
+    return cwd if path in (".", "./", "") else _into(cwd, path)
+
+
+def _parent(path: str) -> str:
+    """The folder holding ``path``, as written (``.``'s is ``..``)."""
+    bare = path.rstrip("/")
+    if not bare:
+        return "/"
+    return ".." if bare == "." else os.path.dirname(bare) or "."
 
 
 def _past_word(words: list[str], i: int) -> int:

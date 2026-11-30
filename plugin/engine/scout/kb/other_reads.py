@@ -136,13 +136,14 @@ _TAR_VALUES = {"-f", "--file", "-C", "--directory", "-T", "--files-from", "-X", 
                "-b", "--blocking-factor", "-H", "--format", "-I", "--use-compress-program", "-K", "-N", "--newer",
                "-L", "-V", "--label", "-F", "-g", "--listed-incremental", "--transform", "--owner", "--group",
                "--mode", "--mtime", "--strip-components", "--options", "--include", "--to-command",
-               "--checkpoint-action"}  # fmt: skip
+               "--checkpoint-action", "--info-script", "--new-volume-script", "--rsh-command",
+               "--rmt-command"}  # fmt: skip
 # Old-style tar (`tar cvf out.tar dir`): the bundle's letters that take the next words, in order.
 _TAR_LETTER_VALUES = set("fCTXbHIKNLVFg")
 _ZIP_VALUES = {"-b", "-n", "-t", "-tt", "-P", "-O", "--out", "-Z", "-s", "-sp", "-ds", "-dd"}
 _PAX_VALUES = {"-f", "-s", "-x", "-o", "-b", "-B", "-G", "-T", "-U"}
 _CPIO_VALUES = {"-F", "-O", "-I", "-H", "-C", "-E", "-M", "-R", "-D", "--file", "--format", "--pattern-file",
-                "--directory"}  # fmt: skip
+                "--directory", "--rsh-command", "--rmt-command"}  # fmt: skip
 
 
 def _recursive(opts: list[tuple[str, str | None]], letters: str, longs: tuple[str, ...]) -> bool:
@@ -190,16 +191,22 @@ def _compressor(args: list[str]) -> OtherReads:
     return OtherReads(reads=[(p, how) for p in plain if p != "-"])
 
 
-def _tar(args: list[str]) -> OtherReads:
-    """tar: what ``c``/``r``/``u`` put in the archive (each from the folder ``-C`` names before it), the archive
-    ``x``/``t`` read, and the archive written (its dest)."""
+def _tar_events(args: list[str]) -> list[_Event]:
+    """tar's ``args`` in order, read as :func:`_events` reads them, after an old-style first bundle (``tar cvf
+    out.tar dir``: each of its letters that takes a value takes the next word)."""
     words = list(args)
     events: list[_Event] = []
-    if words and not words[0].startswith("-"):  # old style: `tar cvf out.tar dir`
+    if words and not words[0].startswith("-"):
         bundle, words = words[0], words[1:]
         for ch in bundle:
             events.append(("-" + ch, words.pop(0) if ch in _TAR_LETTER_VALUES and words else None))
-    events += _events(words, _TAR_VALUES)
+    return events + _events(words, _TAR_VALUES)
+
+
+def _tar(args: list[str]) -> OtherReads:
+    """tar: what ``c``/``r``/``u`` put in the archive (each from the folder ``-C`` names before it), the archive
+    ``x``/``t`` read, and the archive written (its dest)."""
+    events = _tar_events(args)
     opts = [(f, v) for f, v in events if f is not None]
     # In order, so `-C dir` moves the sources after it.
     base = ""
@@ -211,13 +218,7 @@ def _tar(args: list[str]) -> OtherReads:
             sources.append(posixpath.join(base, value) if base and not value.startswith(("/", "~", "@")) else value)
     creates = _has(opts, "-c", "-r", "-u", "--create", "--append", "--update")
     archive = _values(opts, "-f", "--file")
-    out = OtherReads()
-    # A program the archive's bytes go through: a command of its own, and one that sees every file tar reads.
-    filters = _values(opts, "-I", "--use-compress-program", "--to-command")
-    filters += [v.split("=", 1)[1] for v in _values(opts, "--checkpoint-action") if v.startswith("exec=")]
-    if filters:
-        out.programs += filters
-        out.piped = True
+    out = OtherReads()  # what its options run (-I, --to-command…) is copy_commands', added by other_reads
     for listed in _values(opts, "-T", "--files-from"):
         if listed == "-":
             out.stdin_list = True
@@ -1095,23 +1096,34 @@ class CopyProgram:
     # Whether this module judges its sources (``other_reads``); else raw_read's archive readers judge what it reads
     # (an archive's members), and only its destinations are this module's (``copy_writes``).
     sources: bool
+    # Its options whose value is a command it runs (``copy_commands``): ``"-e"``, the value whole; ``"-o=KEY"``, a
+    # value ``KEY=cmd`` or ``KEY cmd`` (the key in any letter case), its ``cmd``.
+    commands: tuple[str, ...] = ()
 
+
+# What tar's options run: a compressor, a program each member is piped to, a checkpoint's `exec=` action, a
+# script at each volume's end, and the remote shell and rmt for a `host:archive`.
+_TAR_COMMANDS = ("-I", "--use-compress-program", "--to-command", "--checkpoint-action=exec", "-F", "--info-script",
+                 "--new-volume-script", "--rsh-command", "--rmt-command")  # fmt: skip
+# ssh's options that run a command: `scp -o ProxyCommand=…` (and LocalCommand, KnownHostsCommand).
+_SSH_COMMANDS = ("-o=ProxyCommand", "-o=LocalCommand", "-o=KnownHostsCommand")
 
 # The copy and extract programs, for both gates: what each reads (``other_reads``, and raw_read's archive readers
-# for the rows without ``sources``) and where it writes (``copy_writes``, which scout.kb.live_run judges by the
-# protected-write rules every write goes through). A program added here is judged both ways.
+# for the rows without ``sources``), where it writes (``copy_writes``, which scout.kb.live_run judges by the
+# protected-write rules every write goes through) and the commands its options run (``copy_commands``, which both
+# judge as commands of their own). A program added here is judged every way.
 COPY_PROGRAMS: dict[str, CopyProgram] = {
     **{name: CopyProgram("cp", True) for name in ("cp", "gcp")},
     **{name: CopyProgram("install", True) for name in ("install", "ginstall")},
-    "rsync": CopyProgram("rsync", True),
-    "scp": CopyProgram("scp", True),
+    "rsync": CopyProgram("rsync", True, ("-e", "--rsh", "--rsync-path")),
+    "scp": CopyProgram("scp", True, ("-S", *_SSH_COMMANDS)),
     "ditto": CopyProgram("ditto", True),
-    **{name: CopyProgram("tar", True) for name in ("tar", "gtar", "bsdtar")},
+    **{name: CopyProgram("tar", True, _TAR_COMMANDS) for name in ("tar", "gtar", "bsdtar")},
     "pax": CopyProgram("pax", True),
-    "cpio": CopyProgram("cpio", True),
+    "cpio": CopyProgram("cpio", True, ("--rsh-command", "--rmt-command")),
     "bsdcpio": CopyProgram("cpio", False),
-    "zip": CopyProgram("zip", True),
-    **{name: CopyProgram("split", True) for name in ("split", "gsplit")},
+    "zip": CopyProgram("zip", True, ("-TT", "--unzip-command")),
+    **{name: CopyProgram("split", True, ("--filter",)) for name in ("split", "gsplit")},
     **{name: CopyProgram("csplit", True) for name in ("csplit", "gcsplit")},
     "unzip": CopyProgram("unzip", False),
     **{name: CopyProgram("7z", False) for name in ("7z", "7za", "7zz", "7zr")},
@@ -1192,14 +1204,7 @@ def _copy_writes(kind: str, args: list[str]) -> CopyWrites:
 def _tar_writes(args: list[str]) -> CopyWrites:
     """tar, gtar, bsdtar: an extract writes below each ``-C`` folder (else where it runs), the archive written by
     ``c``/``r``/``u``, and an incremental snapshot file. ``-P`` (or bsdtar's ``--insecure``) extracts any path."""
-    words = list(args)
-    events: list[_Event] = []
-    if words and not words[0].startswith("-"):  # old style: `tar xvf out.tar -C dir`
-        bundle, words = words[0], words[1:]
-        for ch in bundle:
-            events.append(("-" + ch, words.pop(0) if ch in _TAR_LETTER_VALUES and words else None))
-    events += _events(words, _TAR_VALUES)
-    opts = [(f, v) for f, v in events if f is not None]
+    opts = [(f, v) for f, v in _tar_events(args) if f is not None]
     out = CopyWrites(files=_values(opts, "-g", "--listed-incremental"))
     archive = [a for a in _values(opts, "-f", "--file") if a != "-"]
     if _has(opts, "-c", "-r", "-u", "-A", "--create", "--append", "--update", "--catenate", "--concatenate",
@@ -1321,6 +1326,65 @@ def _split_writes(kind: str, args: list[str]) -> CopyWrites:
     return CopyWrites(stems=_values(opts, "-f", "--prefix")[-1:] or ["xx"])
 
 
+def copy_commands(name: str, args: list[str]) -> list[str]:
+    """The commands ``name args`` runs through its options, for a :data:`COPY_PROGRAMS` program (its row's
+    ``commands``), in the order given: rsync's ``-e 'ssh …'``, scp's ``-o ProxyCommand=…``, zip's ``-TT``, split's
+    ``--filter``, tar's ``-I``. Each is a shell command of its own, judged as one, as awk's ``system()`` is."""
+    program = COPY_PROGRAMS.get(name)
+    if program is None or not program.commands:
+        return []
+    if program.kind == "zip":
+        opts = _zip_command_opts(args)
+    elif program.kind == "tar":
+        opts = [(f, v) for f, v in _tar_events(args) if f is not None]
+    else:
+        takes = {"rsync": _RSYNC_VALUES, "scp": _SCP_VALUES, "cpio": _CPIO_VALUES, "split": _SPLIT_VALUES}
+        opts, _plain = _getopt(args, takes[program.kind])
+    specs = [spec.partition("=") for spec in program.commands]
+    out: list[str] = []
+    for flag, value in opts:
+        if value is None:
+            continue
+        for option, keyed, key in specs:
+            if flag != option:
+                continue
+            if not keyed:
+                out.append(value)
+                break
+            m = re.match(rf"\s*{re.escape(key)}\s*(?:=|\s)\s*(.*)", value, re.I | re.S)
+            if m is not None:
+                out.append(m[1])
+                break
+    return out
+
+
+def _zip_command_opts(args: list[str]) -> list[tuple[str, str | None]]:
+    """zip's command options: ``-TT cmd`` (also inside a bundle, ``-qTT cmd``, or with the command joined on,
+    ``-TTcmd``) and ``--unzip-command[=]cmd``. zip reads two-letter options its own way, so getopt can't."""
+    out: list[tuple[str, str | None]] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "--":
+            break
+        if a.startswith("--unzip-command"):
+            flag, eq, value = a.partition("=")
+            if flag != "--unzip-command":
+                continue
+            if not eq:
+                value = args[i] if i < len(args) else ""
+                i += 1
+            out.append((flag, value))
+        elif a.startswith("-") and not a.startswith("--") and "TT" in a:
+            rest = a[a.index("TT") + 2 :]
+            if not rest:
+                rest = args[i] if i < len(args) else ""
+                i += 1
+            out.append(("-TT", rest))
+    return out
+
+
 def copy_writes(name: str, args: list[str]) -> CopyWrites | None:
     """Where ``name args`` writes, for a :data:`COPY_PROGRAMS` program (else None). Destinations only: what it reads
     is :func:`other_reads`' (or raw_read's). ``--help`` or ``--version`` changes nothing: bsdcpio still copies."""
@@ -1358,7 +1422,17 @@ NAMES = ({name for name, p in COPY_PROGRAMS.items() if p.sources} | _COMPRESSORS
 
 def other_reads(name: str, args: list[str]) -> OtherReads | None:
     """What ``name args`` reads beyond its operands (see the module's docstring), or None for a command that
-    reads nothing more."""
+    reads nothing more. A copy program's commands (:func:`copy_commands`) are its programs, and see the data it
+    copies on the way (``piped``)."""
+    out = _other_reads(name, args)
+    commands = copy_commands(name, args)
+    if out is not None and commands:
+        out.programs += commands
+        out.piped = True
+    return out
+
+
+def _other_reads(name: str, args: list[str]) -> OtherReads | None:
     if name not in NAMES and not re.fullmatch(r"perl[0-9.]*", name):
         return None
     # A copy or extract program is read whatever its options (bsdcpio copies with --help); another program
