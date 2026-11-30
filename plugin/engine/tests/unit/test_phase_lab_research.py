@@ -550,3 +550,51 @@ def test_run_sandbox_allows_lab_writes(tmp_path: Path) -> None:
     rules = profile.build_rules(vault, env)
     for path in (vault / ".scout-state" / "lab.lock", vault / "knowledge-base" / "lab" / "t" / "t.md"):
         assert profile.decide(rules, str(path)) == "allow", path
+
+
+# --- finding an experiment's run log and checkpoints (review of #831) --------------------------------------------
+
+RUN_LOG_GLOB = "knowledge-base/lab/<slug>/experiments/<slug>-<EID>-*/run-*.log"
+CHECKPOINTS_GLOB = "knowledge-base/lab/<slug>/experiments/<slug>-<EID>-*/checkpoints/**"
+
+
+def test_the_phase_names_how_to_find_the_run_log_and_checkpoints() -> None:
+    """`ls` on the experiment folder is denied, so the phase names the `kb` calls that find both."""
+    text = _flat(EXPERIMENTS)
+    assert f"scripts/scoutctl kb files --glob '{RUN_LOG_GLOB}'" in text
+    assert "scripts/scoutctl kb read <path>" in text
+    assert f"kb files --glob '{CHECKPOINTS_GLOB}'" in text
+    assert "the `checkpoints-*.txt` the script writes" in text
+    assert "write a `checkpoints-<run>.txt` in their working directory" in text
+
+
+def test_the_named_globs_find_the_run_log_and_checkpoint_list_for_a_run(tmp_path: Path) -> None:
+    """Against a vault with the shipped ignore file: the run's reader lists the run log (untracked) and the
+    checkpoints (ignored) with the phase's globs, and reads the log and the script's checkpoint list."""
+    import subprocess
+
+    from scout.kb import read as kb_read
+
+    vault = tmp_path / "vault"
+    folder = vault / "knowledge-base" / "lab" / "t1" / "experiments" / "t1-E1-probe"
+    (folder / "checkpoints").mkdir(parents=True)
+    ignore = _text(PLUGIN / "templates" / ".gitignore.tmpl")
+    (vault / ".gitignore").write_text(ignore, encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(vault)], check=True)
+    (folder / "run.py").write_text("print(1)\n")
+    log = folder / "run-20261130-0101.log"
+    log.write_text(f"weights: org/m@{'1' * 40} model.safetensors sha256:{'a' * 64} (4 bytes)\n")
+    (folder / "checkpoints" / "step-1.safetensors").write_bytes(b"w")
+    (folder / "checkpoints-1.txt").write_text(f"checkpoints/step-1.safetensors 1 {'b' * 64}\n")
+
+    def glob(pattern: str) -> str:
+        return pattern.replace("<slug>", "t1").replace("<EID>", "E1")
+
+    listed = [row["path"] for row in kb_read.cmd_files(vault, "autonomous", [glob(RUN_LOG_GLOB)]).data]
+    assert listed == [log.relative_to(vault).as_posix()]
+    ckpt = [row["path"] for row in kb_read.cmd_files(vault, "autonomous", [glob(CHECKPOINTS_GLOB)]).data]
+    assert ckpt == ["knowledge-base/lab/t1/experiments/t1-E1-probe/checkpoints/step-1.safetensors"]
+    out = kb_read.cmd_read(vault, "autonomous", listed[0])
+    assert "weights: org/m@" in str(out.raw)
+    rel = "knowledge-base/lab/t1/experiments/t1-E1-probe/checkpoints-1.txt"
+    assert "checkpoints/step-1.safetensors 1 " in str(kb_read.cmd_read(vault, "autonomous", rel).raw)
