@@ -212,12 +212,39 @@ bash_pattern() {
     # -- Any `(`: zsh reads a group glued to a word as alternation, so `cat kn(o|)wledge-base/a.md` and
     #    `cat (a|b)(c|d)/x.md` name a note with no glob character in them.
     alt '\('
+    # -- A git call that picks its repository or top itself: `git --git-dir=~/V/.git --work-tree=/tmp/w -C
+    #    /tmp/w/a show HEAD:./context/x.md` reads a note from the vault's history without naming the KB.
+    alt '--git-dir|--work-tree|GIT_DIR|GIT_WORK_TREE'
+    #    And any git call at all: in a run git is judged by an allowlist of subcommands and options (Python's
+    #    scout.kb.git_allow, review of #817, round 6), so every call goes to Python. `git` as a word or a
+    #    path's last part (`/usr/bin/git`), and the dashed forms (`git-upload-pack`); not `.git/`, `digit`.
+    git_word='(^|[^A-Za-z0-9_.-])git($|[^A-Za-z0-9_])'
+    alt "$git_word"
     # -- HOME. The gates expand `~` and `$HOME` with the run's own HOME, so a command that points HOME
     #    elsewhere first (`HOME=x cmd`, `unset HOME`, `export HOME=…`) names files they never check.
     #    Every mention goes to Python, which denies a change and lets `HOME=$HOME` or a read through.
     #    A quoted or escaped name (`HO''ME=x`, `H\OME=x`) is matched below, once quotes are removed;
     #    arithmetic (`(( H$v = 1 ))`) and zsh's `${(P)v::=…}` are the `(` and `$` alternatives above.
     alt 'HOME'
+    # -- A quote or backslash inside a word (`gr''ep`, `"gr"ep`, `g\rep`, `fi''nd`): the shell runs the word
+    #    without them, so a program the rules above look for by name need not spell it. Python judges the word
+    #    unquoted. A quote at a word's edge (`'grep'`, `\grep`) leaves the name whole for the rules above. In
+    #    JSON a double quote is \" and a backslash \\ (so a \n or \t in the command does not count). The single
+    #    quote is `[^ -&(-~]`, every printable ASCII character but it (the pattern itself holds no quote); a
+    #    non-ASCII letter between two word characters matches too, and Python judges it.
+    alt '[A-Za-z0-9_]([^ -&(-~]|\\"|\\\\)+[A-Za-z0-9_]'
+    # -- A read that decompresses (zgrep and the like, zcat's kin, a grep with -z, -Z or --decompress): an
+    #    archive's members are notes it reads that no file name shows.
+    alt "$word"'((z|bz|xz|lz|lz4|zstd)[ef]?grep|(z|gz|bz|xz|lz|lz4|zstd)cat|(z|bz|xz)(less|more|diff|cmp))([^A-Za-z0-9_./-]|$)'
+    alt "$word"'[ef]?grep[^;&|]* (-[A-Za-z]*[zZ]|--decompress)'
+    # -- A program that reads an archive's members (unzip -p, bsdtar -xO, 7z e -so, cpio -i, ditto -x) or a
+    #    file whole (gzip and kin). tar is the write rule's above.
+    alt "$word"'(unzip|funzip|zipinfo|zipgrep|zip|bsdtar|gtar|7z|7za|7zz|7zr|ditto|cpio|bsdcpio|pax|gzip|gunzip|bzip2|bunzip2|xz|unxz|lzma|unlzma|zstd|unzstd|lz4|unlz4|brotli|lzip|lunzip|compress|uncompress|pigz|unpigz|pbzip2|lbzip2)([^A-Za-z0-9_./-]|$)'
+    # -- A launcher that runs the word after it (xcrun, arch, gstdbuf, caffeinate): Python strips it.
+    alt "$word_or_path"'(gstdbuf|xcrun|arch|caffeinate)([^A-Za-z0-9_./-]|$)'
+    # -- A backslash-newline (JSON \\\n): zsh joins the words around it (`gr\<NL>ep`), so no rule above need
+    #    match the program or path it spells. Python judges the joined command.
+    alt '\\\\\\n'
 
     # -- A recursive copy, archive or compare from a folder that holds the KB, spelling no path that names
     #    it: `diff -rN . e`, `pax -w .`, `zip -qr - .`, `ditto . x`, `gzip -rc .`. (cp, rsync, tar, find,
@@ -247,6 +274,10 @@ case_pattern() {
     alt "$word"'((ba|z|da|k)?sh)([^A-Za-z0-9_.-]|$)'
     alt "$word"'git[^;&|]* (grep|-c )'
     alt "$word"'git[^;&|]*(commit|am).*([^A-Za-z0-9_-]|\\[nt])-[A-Za-z]*n'
+    alt "$word"'((z|bz|xz|lz|lz4|zstd)[ef]?grep|(z|gz|bz|xz|lz|lz4|zstd)cat|(z|bz|xz)(less|more|diff|cmp))([^A-Za-z0-9_./-]|$)'
+    alt "$word"'[ef]?grep[^;&|]* (-[A-Za-z]*[zZ]|--decompress)'
+    alt "$word"'(unzip|funzip|zipinfo|zipgrep|zip|bsdtar|gtar|7z|7za|7zz|7zr|ditto|cpio|bsdcpio|pax|gzip|gunzip|bzip2|bunzip2|xz|unxz|lzma|unlzma|zstd|unzstd|lz4|unlz4|brotli|lzip|lunzip|compress|uncompress|pigz|unpigz|pbzip2|lbzip2)([^A-Za-z0-9_./-]|$)'
+    alt "$word_or_path"'(gstdbuf|xcrun|arch|caffeinate)([^A-Za-z0-9_./-]|$)'
     alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4)([^A-Za-z0-9_.-]|$)'
     alt "$word"'g?diff[^;&|]* (-[A-Za-z]*r|--recursive)'
     # -- Any byte outside printable ASCII, or a JSON \u escape. The disk folds case the Unicode way, and grep
@@ -330,9 +361,13 @@ bash_needs_python() {
     tool sed
     # shellcheck disable=SC1003 # the set is ', " and \ (one backslash after the shell's escaping)
     v=$(printf '%s' "$raw" | "$t" -e 's/\\\\//g' -e 's/\\[nt]/ /g' | "$tr" -d "'\"\\\\") || return 0
-    # HOME, SCOUT_MODE and SCOUT_READER spelled with quotes or backslashes (`HO''ME=x`,
-    # `export SCOUT_MO\DE=x`).
-    matches 'HOME|SCOUT_(MODE|READER)'
+    # HOME, SCOUT_MODE, SCOUT_READER and git's GIT_CONFIG_* variables spelled with quotes or
+    # backslashes (`HO''ME=x`, `export SCOUT_MO\DE=x`, `GIT_CONF''IG_GLOBAL=x git commit`).
+    matches 'HOME|SCOUT_(MODE|READER)|GIT_CONFIG'
+    [ "$?" -ne 1 ] && return 0
+    # A git call in any letter case (`GIT log` runs git on a case-insensitive disk) and spelled through quotes
+    # or backslashes (`g''it`, `g\it`, `"git"`): Python judges it.
+    matches_i "$git_word"
     [ "$?" -ne 1 ] && return 0
     # A builtin that sets or unsets the variables it names, anywhere in the command, its own name perhaps
     # quoted or escaped (`"read" HOM?`, `\export`, `r''ead`): its target need not spell HOME (`export

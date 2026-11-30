@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -195,8 +196,11 @@ def test_the_workflow_runs_main_and_asks_only_for_what_it_needs() -> None:
     on = wf[True]  # YAML 1.1 reads the bare key `on` as True
     assert on == {"workflow_run": {"workflows": ["app-ci", "plugin-test"], "types": ["completed"]}}
     assert sorted(on["workflow_run"]["workflows"]) == sorted(rerun.WORKFLOWS)
-    assert wf["permissions"] == {"actions": "write", "checks": "read"}
+    assert wf["permissions"] == {"contents": "read"}
+    assert wf["jobs"]["rerun"]["permissions"] == {"actions": "write", "checks": "read", "contents": "read"}
     steps = wf["jobs"]["rerun"]["steps"]
-    assert [s.get("uses") for s in steps if "uses" in s] == ["actions/checkout@v4"]
+    uses = [s.get("uses") for s in steps if "uses" in s]
+    assert len(uses) == 1 and re.fullmatch(r"actions/checkout@[0-9a-f]{40}", uses[0])  # pinned to a commit
+    assert steps[0]["with"]["persist-credentials"] is False
     assert "secrets." not in json.dumps(wf)
     assert ".github/scripts/rerun_unacquired.py" in steps[-1]["run"]
