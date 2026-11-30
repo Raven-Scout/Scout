@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Any
 
 from scout import config
+from scout._spawn import python_module_argv
 from scout.errors import LabError
 from scout.lab import runs, weights
 from scout.lab.model import ModelRef, model_repo_ok, model_revision_ok
@@ -428,7 +429,8 @@ def start(
     log = runs.log_path(path)
     _new_private_file(inputs_file, json.dumps(inputs.to_dict()))
     _new_private_file(log)
-    cmd = list(command) if command else [sys.executable, "-m", "scout.lab.supervise"]
+    # -P: the supervisor never imports from its working directory (scout._spawn, tests/unit/test_no_cwd_on_sys_path.py).
+    cmd = list(command) if command else python_module_argv("scout.lab.supervise")
     child_env = dict(os.environ)
     child_env["PYTHONPATH"] = os.pathsep.join(p for p in (_ENGINE_ROOT, child_env.get("PYTHONPATH")) if p)
     try:

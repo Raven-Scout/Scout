@@ -11,6 +11,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -235,11 +236,20 @@ def _fixed_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **kw: object
     return text.replace(os.path.realpath(tmp_path), "<TMP>")
 
 
+# macOS only: the fixture is a Mac's rendering. The profile resolves each denied program with realpath, and on the
+# Linux CI runner /bin/launchctl resolves to /usr/bin/launchctl (usrmerge) and /usr/bin/open to /usr/bin/xdg-open
+# (CI run 46338720864), so the text differs there. sandbox-exec, and so this profile, exists only on macOS, where
+# both are real files: production never renders it elsewhere.
+macos_rendering = pytest.mark.skipif(sys.platform != "darwin", reason="macOS only: /bin is a real folder there")
+
+
+@macos_rendering
 def test_gpu_on_profile_is_todays(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """With the owner's GPU switch on, nothing is added: allow-default already lets PyTorch's Metal backend run."""
     assert _fixed_profile(tmp_path, monkeypatch, gpu=True) == TODAYS_PROFILE.read_text(encoding="utf-8")
 
 
+@macos_rendering
 def test_gpu_off_adds_only_the_agx_deny(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Off (the engine default, and what a caller that says nothing gets): today's profile and one line, last."""
     assert sandbox.GPU_OFF_RULES == (AGX_DENY,)
