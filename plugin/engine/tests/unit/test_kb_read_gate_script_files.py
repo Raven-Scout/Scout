@@ -509,3 +509,92 @@ def test_a_planted_runner_script_after_a_cd_is_denied_through_the_real_hook(vaul
     res = _sh({**RUN, "SCOUT_DATA_DIR": str(vault)}, payload, vault)
     assert res.returncode == 0, res.stderr
     assert json.loads(res.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+# ----- the vault's own committed scripts (the replay of #840) ---------------------------------------------------
+# A script git tracks in the vault, unchanged from HEAD, is the vault's own tooling: what its text reads of the KB
+# (or a script it runs that the gate can't read) is recorded as program_path:vault_script, not denied. Anything else
+# its text does is judged as ever, and an untracked, edited or same-command-written script keeps the full rule.
+
+
+def _git(vault: Path, *args: str) -> None:
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(vault.parent), "GIT_CONFIG_NOSYSTEM": "1"}
+    env |= {"GIT_AUTHOR_NAME": "alex", "GIT_AUTHOR_EMAIL": "alex@example.com"}
+    env |= {"GIT_COMMITTER_NAME": "alex", "GIT_COMMITTER_EMAIL": "alex@example.com"}
+    cmd = ["git", "-c", "maintenance.auto=false", "-C", str(vault), *args]
+    subprocess.run(cmd, check=True, env=env, capture_output=True)
+
+
+TOOLS = 'source "$(dirname "$0")/lib.sh"\nfor f in docs/*.md; do python3 -c "print(1)" | head -1; done\n'
+
+
+@pytest.fixture
+def repo(vault: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    (vault / "docs").mkdir()
+    (vault / "docs" / "a.md").write_text("# A\n")
+    _script(vault, "scripts/count.sh", f"#!/bin/bash\nset -euo pipefail\n{READ} | wc -l\n")
+    _script(vault, "scripts/lib.sh", 'say() { echo "$@"; }\n')
+    _script(vault, "scripts/tools.sh", TOOLS)
+    _script(vault, "scripts/home.sh", "export HOME=/tmp/elsewhere\n")
+    _script(vault, "scripts/commit.sh", "git commit --no-verify -m x\n")
+    _git(vault, "init", "-q")
+    _git(vault, "add", "-A")
+    _git(vault, "commit", "-q", "-m", "init")
+    RECORDED.clear()
+    monkeypatch.setattr(gate, "_record_unresolved_read", lambda _v, cats, _m: RECORDED.append(cats))
+    return vault
+
+
+RECORDED: list[list[str]] = []
+
+
+def test_a_tracked_scripts_kb_read_is_recorded_not_denied(repo: Path) -> None:
+    for command in ("scripts/count.sh", "bash scripts/count.sh", "source scripts/count.sh", "./scripts/count.sh x"):
+        assert _bash(repo, command) is None, command
+    assert len(RECORDED) == 4 and all(gate.VAULT_SCRIPT_READ in cats for cats in RECORDED)
+
+
+def test_a_tracked_scripts_own_writers_and_loops_dont_refuse_it(repo: Path) -> None:
+    assert _bash(repo, "bash scripts/tools.sh") is None  # its `$(dirname "$0")` source is recorded, not refused
+    assert _bash(repo, "scripts/tools.sh && scripts/count.sh") is None
+    assert _bash(repo, "scripts/count.sh && python3 -m pytest -q") is None
+
+
+def test_what_isnt_a_read_is_still_denied_in_a_tracked_script(repo: Path) -> None:
+    _denied(_bash(repo, "source scripts/home.sh; git status"))
+    _denied(_bash(repo, "bash scripts/commit.sh"))  # skipping the commit hooks
+
+
+def test_an_edited_staged_untracked_or_rewritten_script_keeps_the_full_rule(repo: Path) -> None:
+    (repo / "scripts" / "count.sh").write_text(f"{READ}\necho edited\n")
+    _denied(_bash(repo, "bash scripts/count.sh"))  # edited in the worktree
+    _git(repo, "add", "scripts/count.sh")
+    _denied(_bash(repo, "bash scripts/count.sh"))  # staged, not committed
+    _git(repo, "reset", "-q", "--hard", "HEAD")
+    assert _bash(repo, "bash scripts/count.sh") is None  # back to HEAD's
+    _script(repo, "scripts/new.sh", f"{READ}\n")
+    _denied(_bash(repo, "bash scripts/new.sh"))  # untracked
+    _denied(_bash(repo, f"printf '{READ}\\necho x' > scripts/count.sh; bash scripts/count.sh"))  # written first
+    _denied(_bash(repo, "python3 /tmp/gen.py; bash scripts/count.sh"))  # a writer the gate can't follow, first
+
+
+def test_a_glob_of_tracked_scripts_is_judged_match_by_match(repo: Path) -> None:
+    _git(repo, "rm", "-q", "scripts/home.sh", "scripts/commit.sh")
+    _git(repo, "commit", "-q", "-m", "drop")
+    assert _bash(repo, 'for s in scripts/*.sh; do bash "$s"; done') is None
+    assert _bash(repo, "bash scripts/c*.sh") is None
+    assert _bash(repo, "bash scripts/none-*.sh") is None  # matches nothing: the shell hands the word over, it fails
+    _script(repo, "scripts/zz.sh", "echo untracked\n")
+    assert _is_script_deny(_bash(repo, 'for s in scripts/*.sh; do bash "$s"; done'))
+    assert _is_script_deny(_bash(repo, "bash scripts/z*.sh"))
+
+
+def test_vault_tracked_needs_head_index_and_worktree_to_agree(repo: Path) -> None:
+    path = repo / "scripts" / "count.sh"
+    data = path.read_bytes()
+    env = dict(os.environ)
+    assert script_files.vault_tracked(path, data, repo, env)
+    assert not script_files.vault_tracked(path, data + b"x", repo, env)
+    assert not script_files.vault_tracked(repo / "knowledge-base" / "nope.sh", b"", repo, env)
+    # a GIT_DIR or GIT_WORK_TREE in the environment can't point the check at another repository
+    assert script_files.vault_tracked(path, data, repo, {**env, "GIT_DIR": "/nonexistent", "GIT_WORK_TREE": "/"})

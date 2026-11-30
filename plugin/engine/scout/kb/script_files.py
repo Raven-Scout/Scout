@@ -18,9 +18,12 @@ rendered with plain values (a path, no shell syntax). An edited copy is read and
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
+import shutil
 import stat
+import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 from typing import NamedTuple
@@ -56,6 +59,7 @@ class Script(NamedTuple):
     other: bool = False  # a command word that runs a program of another kind (`#!` python, a binary)
     binary: bool = False  # that program is compiled (no text a run could have written as it does a script)
     protected: bool = False  # a path a run may not write (a runner script's, the plugin's): it can't appear later
+    tracked: bool = False  # in the vault, and git has it unchanged: worktree == index == HEAD (vault_tracked)
 
 
 def plugin_roots(env: Mapping[str, str]) -> list[Path]:
@@ -215,7 +219,61 @@ def read_script(path: str, how: str, vault: Path, env: Mapping[str, str]) -> Scr
     rel = _runner_rel(real, vault)
     if _in_plugin(real, roots) or (rel is not None and _shipped(rel, data, vault.resolve(), roots)):
         return Script(norm, trusted=True, protected=True)
-    return Script(norm, text=data.decode("utf-8", "replace"), protected=protected)
+    tracked = vault_tracked(real, data, vault, env)
+    return Script(norm, text=data.decode("utf-8", "replace"), protected=protected, tracked=tracked)
+
+
+def _git(vault: Path, args: list[str], env: Mapping[str, str]) -> str | None:
+    """``git -C vault args`` with none of the environment's GIT_* settings and no fsmonitor (nothing a run set may
+    pick the repository or run a program); None when it fails."""
+    git = shutil.which("git", path=env.get("PATH") or os.defpath) or "/usr/bin/git"
+    clean = {k: v for k, v in env.items() if not k.startswith("GIT_")}
+    clean.setdefault("PATH", os.defpath)
+    try:
+        out = subprocess.run(
+            [git, "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(vault), *args],
+            capture_output=True,
+            env=clean,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.decode("utf-8", "surrogateescape") if out.returncode == 0 else None
+
+
+def vault_tracked(real: Path, data: bytes, vault: Path, env: Mapping[str, str]) -> bool:
+    """Whether ``real`` is a file of the vault's git repository, unchanged: ``data`` (what the gate read) is the
+    blob HEAD has for it, and the index has that same blob. A run's edit to it, staged or not, or a file git doesn't
+    track, is not (the replay of #840: the vault's own committed scripts are most of what runs run)."""
+    try:
+        home = vault.resolve()
+    except (OSError, RuntimeError):
+        return False
+    if not real.is_relative_to(home):
+        return False
+    rel = real.relative_to(home).as_posix()
+    if rel == "." or rel.split("/", 1)[0] == ".git":
+        return False
+    head = _git(home, ["ls-tree", "-z", "HEAD", "--", rel], env)
+    index = _git(home, ["ls-files", "-s", "-z", "--", rel], env)
+    if not head or not index:
+        return False
+    head_rows = [r for r in head.split("\0") if r]
+    index_rows = [r for r in index.split("\0") if r]
+    if len(head_rows) != 1 or len(index_rows) != 1:
+        return False
+    head_meta, head_path = head_rows[0].split("\t", 1)
+    index_meta, index_path = index_rows[0].split("\t", 1)
+    head_mode, kind, head_sha = head_meta.split()
+    index_mode, index_sha, stage = index_meta.split()
+    if kind != "blob" or stage != "0" or head_path != rel or index_path != rel or head_sha != index_sha:
+        return False
+    if head_mode != index_mode:
+        return False
+    header = b"blob %d\0" % len(data)
+    algo = hashlib.sha256 if len(head_sha) == 64 else hashlib.sha1
+    return algo(header + data).hexdigest() == head_sha
 
 
 def find_scripts(target: str, raw: str, how: str, vault: Path, env: Mapping[str, str]) -> list[Script]:

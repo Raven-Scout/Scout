@@ -253,7 +253,12 @@ def _deny_unresolved(form: str) -> str:
 DENY_UNRESOLVED_READS = False
 # What made a read unresolved, by the placeholder live_run left in its word.
 # program_path: a file a program's text opens by a path it builds at run time (awk, perl; scout.kb.other_reads).
-UNRESOLVED_CATEGORIES = ("xargs_input", "command_output", "unset_variable", "program_path")
+# program_path:vault_script: a script the vault's git tracks unchanged (scout.kb.script_files.vault_tracked) whose text
+# reads the KB, or runs a script the gate can't read: the vault's own tooling, recorded rather than denied (#840).
+VAULT_SCRIPT_READ = "program_path:vault_script"
+UNRESOLVED_CATEGORIES = ("xargs_input", "command_output", "unset_variable", "program_path", VAULT_SCRIPT_READ)
+# How many files a script word's glob may match (`bash scripts/*.sh`) for the gate to judge each.
+MAX_SCRIPT_MATCHES = 64
 
 
 def _unresolved_category(raw: str) -> str:
@@ -462,6 +467,7 @@ def decide(
             DELEGATE_FORM,
             HOME_FORM,
             KB_READ,
+            RECORDED_SCRIPTS,
             RESOLVED,
             SCRIPT_FORM,
             UNRESOLVED_READ,
@@ -555,8 +561,23 @@ def decide(
         def script(raw: str, how: str) -> list[Script] | None:
             """The files a script word may name (live_run._SCRIPT): None when its path can't be worked out."""
             target = resolve(raw)
-            if target is None or any(c in target for c in "*?["):
+            if target is None:
                 return None
+            if any(c in target for c in "*?["):
+                # `for s in scripts/*.sh; do bash "$s"; done`: each match, when every one is the vault's own (git
+                # tracks it unchanged, or a runner script); else a script the gate can't read.
+                if how == "locate":
+                    return None
+                matches = globs(target)
+                if matches is None:
+                    return None
+                matches = [m for m in matches if os.path.lexists(m)]  # not the spelling itself, unless a file has it
+                if len(matches) > MAX_SCRIPT_MATCHES:
+                    return None
+                if not matches:
+                    return [Script(os.path.normpath(target), missing=True)]  # the shell hands the word over as is
+                found = [s for match in matches for s in find_scripts(match, match, how, vault, env)]
+                return found if all(s.tracked or s.trusted for s in found) else None
             if how == "locate":
                 return [Script(os.path.normpath(target))]
             return find_scripts(target, raw, how, vault, env)
@@ -609,6 +630,8 @@ def decide(
         )
         if flagged:
             return _deny_bash()
+        if RECORDED_SCRIPTS:
+            unresolved.add(VAULT_SCRIPT_READ)  # the vault's own script read the KB: recorded, not denied
         if unresolved:
             _record_unresolved_read(vault, sorted(unresolved), mode)
         if unresolved_words:
