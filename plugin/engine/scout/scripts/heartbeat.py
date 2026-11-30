@@ -293,6 +293,8 @@ def is_session_process(line: str, marker: str = "scout-") -> bool:
     Judged by the process's own name, not a pattern over the whole command line: a detached experiment's supervisor
     is a Python process whose interpreter path, on a plugin-cache install, reads ``…/.claude/plugins/cache/…/scout-…``,
     which ``claude.*scout-`` matched, so a 12-hour detached run blocked every heartbeat launch (review of #831)."""
+    # A native-installer Claude may not be named `claude` (its file is its version), so detection relies on the retry
+    # wrapper, which runs claude as a child and never `exec`s it: it stays a `bash … claude-with-retry.sh` process.
     name, _, args = line.strip().partition(" ")
     args = args.strip()
     if marker not in args:
