@@ -4,15 +4,17 @@ A run may improve Scout itself in a clone under ``~/.scout-worktrees/<name>`` (p
 write sandbox refuses every repository's ``.git/config`` and ``.git/hooks/`` (:mod:`scout.sandbox.profile`), so a
 sandboxed run can't make one. The broker makes it for the run, outside the sandbox:
 
-1. **The name** is ``[a-z0-9][a-z0-9-]{0,40}`` (:data:`scout.sandbox.engine_push.NAME`), the same one
-   ``engine push`` takes.
+1. **The name** is lowercase kebab-case, at most 41 characters (:data:`scout.sandbox.engine_push.NAME`, within
+   ``[a-z0-9][a-z0-9-]{0,40}``), the same one ``engine push`` takes.
 2. **The folder.** ``~/.scout-worktrees`` and the clone's folder are real folders, reached through no symlink from
    the filesystem's root. A clone that is already there is handed back only if it passes ``engine push``'s own
-   clone checks (:func:`scout.sandbox.engine_push.check_repo`); any other folder there is refused, never replaced.
+   clone checks (:func:`scout.sandbox.engine_push.check_clone`), made in this run for a run's broker (``engine
+   push`` refuses an older one); any other folder there is refused, never replaced.
 3. **The source** is Scout's canonical remote, or the engine checkout's origin when that is exactly one of Scout's
    URLs and its config rewrites no URL (``url.*``): the form the owner's own login already reaches. A stand-in
    (``engine_push.remote_urls`` in the owner's broker config) replaces both, for a fork or a test.
-4. **The clone** is ``git clone --template= --no-local`` with hooks and fsmonitor off, no global or system config
+4. **The clone** is ``git clone --template= --no-local`` by a git with the 2024 fixes for cloned repositories
+   (:func:`scout.sandbox.engine_push.check_git_version`), with hooks and fsmonitor off, no global or system config
    (only the owner's credential helpers, passed with ``-c`` and so never written into the clone), objects checked
    as they arrive. It is made in the owner's broker folder (a protected engine root a run can't write), checked
    there, so its config holds only the keys ``git clone`` writes and it has no hooks folder, then moved into
@@ -25,6 +27,7 @@ never its config, hooks, ``info/`` or ``objects/info/``. ``engine push`` checks 
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import stat
@@ -37,6 +40,7 @@ from typing import Any
 from scout.sandbox import engine_push as ep
 
 EVENT = "engine_clone"
+EVENTS_NAME = "clone-events.jsonl"  # in engine push's folder of the run brokers' (engine_push.push_dir)
 # The canonical forms of Scout's URL, as `git clone` from GitHub spells them (and #817's gate accepts as a clone's
 # origin): the first is the one a clone uses when the engine checkout's origin isn't one of them.
 CLONE_URLS: tuple[str, ...] = ("https://github.com/Raven-Scout/Scout.git", "git@github.com:Raven-Scout/Scout.git")
@@ -77,7 +81,11 @@ class CloneResult:
         return f"engine clone {word}{check}: {self.reason}"
 
     def payload(self, run: str | None) -> dict[str, Any]:
-        out: dict[str, Any] = {"status": self.status, "check": self.check, "name": self.name}
+        out: dict[str, Any] = {
+            "status": self.status,
+            "check": self.check,
+            "name": self.name if ep._good_name(self.name) else "",
+        }
         if run:
             out["run"] = run
         return out
@@ -217,12 +225,17 @@ def _check_made(git: ep.Git, repo: Path, name: str, limits: ep.PushLimits) -> No
         raise ep.Refusal(CHECK_CLONE, "the clone git made isn't on main", exit_code=EXIT_FAILED)
 
 
-def clone(name: object, *, env: Mapping[str, str], limits: ep.PushLimits | None = None) -> CloneResult:
-    """Make ``~/.scout-worktrees/<name>`` a clone of Scout's ``main`` for a run; never raises for a refusal."""
+def clone(
+    name: object, *, env: Mapping[str, str], limits: ep.PushLimits | None = None, not_before: float | None = None
+) -> CloneResult:
+    """Make ``~/.scout-worktrees/<name>`` a clone of Scout's ``main`` for a run; never raises for a refusal.
+
+    ``not_before`` is the run's start (the broker's): a clone already there is handed back only if it was made since,
+    as ``engine push`` will ask."""
     from scout.sandbox.broker import owner_dir
 
     limits = limits or ep.load_limits(env)
-    shown = name if isinstance(name, str) and ep.NAME.match(name) else ""
+    shown = str(name) if ep._good_name(name) else ""
     git = ep.Git(ep.git_env(env))
     try:
         checked = ep.check_name(name)
@@ -231,14 +244,15 @@ def clone(name: object, *, env: Mapping[str, str], limits: ep.PushLimits | None 
         _no_links(target)
         if os.path.lexists(target):
             try:
-                ep.check_clone(env, checked, limits, git)
+                ep.check_clone(env, checked, limits, git, not_before=not_before)
             except ep.Refusal:
                 raise ep.Refusal(
                     CHECK_FOLDER,
-                    f"~/{ep.WORKTREES_DIR}/{checked} is already there and isn't a plain clone of Scout's; "
-                    "pick another name",
+                    f"~/{ep.WORKTREES_DIR}/{checked} is already there and isn't a plain clone of Scout's made in this "
+                    "run; pick another name",
                 ) from None
             return CloneResult(EXIT_MADE, "exists", name=checked)
+        ep.check_git_version(git)
         url = source_url(env, limits, git)
         creds = ep.credential_args(env)
         base = owner_dir(env) / "engine-clone"
@@ -296,12 +310,24 @@ def _private_dir(path: Path) -> None:
     os.chmod(path, 0o700)
 
 
-def record(vault: Path, result: CloneResult, *, run: str | None, source: str) -> None:
-    """The ``engine_clone`` event; best effort, the clone stands without it."""
+def record(vault: Path, result: CloneResult, *, run: str | None, source: str, env: Mapping[str, str]) -> None:
+    """The ``engine_clone`` event: in the broker's own log (:data:`EVENTS_NAME`, beside ``engine push``'s; a run can't
+    write it) and the vault's. Best effort: the clone stands without it."""
+    from scout import safe_write
+    from scout.events import now_iso
+
+    row = {"ts": now_iso(), "kind": EVENT, "source": source, "payload": result.payload(run)}
+    try:
+        base = ep.push_dir(env)
+        ep._private_dir(base)
+        with safe_write.open_append(base / EVENTS_NAME, mode=0o600) as f:
+            f.write(json.dumps(row, sort_keys=True) + "\n")
+    except (OSError, ep.Refusal):
+        pass
     try:
         from scout import paths
         from scout.events import append_event
 
         append_event(paths.logs_dir(vault), kind=EVENT, source=source, payload=result.payload(run))
-    except Exception:  # noqa: BLE001, S110 - an unwritable log never turns a clone into a failure
+    except Exception:  # noqa: BLE001, S110 - an unwritable vault log never turns a clone into a failure
         pass

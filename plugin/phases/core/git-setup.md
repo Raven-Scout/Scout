@@ -56,7 +56,7 @@ All GitHub operations use the `gh` CLI, which is authenticated and has full acce
 
 The engine checkout scheduled runs execute is `"engine_root"` in `~/.local/state/scout/engine.json`; read it there, never assume a path. On a developer's machine it is an editable install: whatever its working tree holds runs in the next scheduled run, unreviewed, and a checkout off `main` or a release tag blocks upgrades. **In it, never run `git checkout`, `git switch`, `git stash`, `git reset` or `git pull`, never create a branch, and never edit, write or delete a file.** Reading is fine.
 
-Make any engine or plugin change in a fresh clone of Scout's `main`, never a clone of your own (a run's sandbox refuses the `.git/config` and `.git/hooks/` one writes). With `NAME` the change's name (lowercase letters, digits and dashes, at most 41), the run broker makes `~/.scout-worktrees/$NAME`; then branch there:
+Make any engine or plugin change in a fresh clone of Scout's `main`, never a clone of your own (a run's sandbox refuses the `.git/config` and `.git/hooks/` one writes). With `NAME` the change's name (lowercase kebab-case, at most 41 characters), the run broker makes `~/.scout-worktrees/$NAME`; then branch there:
 
 ```bash
 {{SCOUT_DIR}}/scripts/scoutctl engine clone $NAME && git -C ~/.scout-worktrees/$NAME switch -c scout/$NAME
@@ -64,7 +64,7 @@ Make any engine or plugin change in a fresh clone of Scout's `main`, never a clo
 
 If `engine clone` exits non-zero, describe the change and why in the wrap notification, for {{USER_NAME}} to make, with its last line. Never write inside the clone's `.git` or change its config or hooks; edit its work tree only.
 
-Commit there (`git -C ~/.scout-worktrees/$NAME commit -m …`). A run can't `git push`: run `{{SCOUT_DIR}}/scripts/scoutctl engine push $NAME`, and the run broker checks the clone and every commit and file it would send (no KB path, nothing outside main's folders, nothing that is vault content), then pushes `scout/$NAME`. On exit 0, `gh pr create --draft` from the clone. Never merge it, and never leave uncommitted work (push unfinished work as the draft). Name the PR in the wrap notification, or, if it wasn't pushed, the clone's path and the push's last line; never retry a refused push by other means. `scoutctl phases backport --apply` needs `--plugin-root ~/.scout-worktrees/$NAME/plugin`. The repo is public: no vault content (people, companies, issue IDs, channels). A run-health `engine.dirty` or `engine.off_release` finding means that checkout was changed: report it, and never clean or switch it yourself.
+Commit there, on `scout/$NAME` (`git -C ~/.scout-worktrees/$NAME commit -m …`). A run never pushes and never opens a PR: run `{{SCOUT_DIR}}/scripts/scoutctl engine push $NAME`, and the run broker checks the branch and stages it for {{USER_NAME}}, who reviews it and promotes it to Scout's repository as a draft PR. Never leave uncommitted work (commit unfinished work too). In the wrap notification, name the branch and the push's last line, or the clone's path if it wasn't staged; never retry a refused push by other means. `scoutctl phases backport --apply` needs `--plugin-root ~/.scout-worktrees/$NAME/plugin`. The repo is public: no vault content (people, companies, issue IDs, channels). A run-health `engine.dirty` or `engine.off_release` finding means that checkout was changed: report it, and never clean or switch it yourself.
 
 ## Timezone Handling
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -137,17 +138,33 @@ def test_the_broker_makes_a_plain_clone_of_scouts_main(world: World) -> None:
     assert list((broker.owner_dir(world.env()) / "engine-clone").iterdir()) == []
 
 
-def test_the_clone_branches_commits_and_pushes_through_the_broker(world: World) -> None:
-    assert world.make().exit == 0
+def test_the_clone_branches_commits_and_is_staged_by_the_broker(world: World) -> None:
+    started = time.time()
+    assert engine_clone.clone(NAME, env=world.env(), not_before=started).exit == 0
     _git(world.clone, "switch", "-q", "-c", f"scout/{NAME}")
     (world.clone / "plugin" / "engine" / "scout" / "wrap.py").write_text("def wrap() -> str:\n    return 'x'\n")
     _git(world.clone, "commit", "-qam", "engine: tidy the wrap")
-    tip = _git(world.clone, "rev-parse", "HEAD").strip()
+    before = _git(world.upstream, "for-each-ref")
 
-    pushed = engine_push.push(NAME, vault=world.vault, env=world.env())
+    staged = engine_push.push(NAME, vault=world.vault, env=world.env(), not_before=started)
 
-    assert pushed.status == "pushed", pushed.line()
-    assert _git(world.upstream, "rev-parse", f"refs/heads/scout/{NAME}").strip() == tip
+    assert staged.status == "staged", staged.line()
+    assert [(r["name"], r["sha"]) for r in engine_push.reviews(world.env())] == [(NAME, staged.sha)]
+    assert _git(world.upstream, "for-each-ref") == before  # nothing reaches Scout's repository: the owner promotes
+
+
+def test_a_clone_made_before_this_run_is_refused_for_a_run(world: World) -> None:
+    assert world.make().exit == 0
+    later = engine_clone.clone(NAME, env=world.env(), not_before=time.time() + 3600)
+    assert (later.status, later.check) == ("refused", engine_clone.CHECK_FOLDER), later.line()
+    assert "made in this run" in later.reason
+
+
+def test_an_old_git_is_refused_before_it_clones(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(engine_push, "git_version", lambda _git: (2, 39, 3))
+    result = world.make()
+    assert (result.status, result.check) == ("refused", engine_push.CHECK_GIT), result.line()
+    assert not world.clone.exists()
 
 
 def test_a_plain_clone_already_there_is_handed_back(world: World) -> None:
@@ -185,7 +202,25 @@ def test_a_folder_there_that_isnt_a_plain_clone_is_refused_and_kept(world: World
 
 @pytest.mark.parametrize(
     "name",
-    ["", "-x", "Tidy", "a" * 42, "a/b", "../x", "x y", ".x", "x.y", "x_y", "x\n", "scout/x", None, ["x"], 7],
+    [
+        "",
+        "-x",
+        "Tidy",
+        "a" * 42,
+        "a/b",
+        "../x",
+        "x y",
+        ".x",
+        "x.y",
+        "x_y",
+        "x\n",
+        "scout/x",
+        "fix-",
+        "a--b",
+        None,
+        ["x"],
+        7,
+    ],
 )
 def test_a_name_that_isnt_one_is_refused(world: World, name: object) -> None:
     result = world.make(name)
@@ -193,7 +228,7 @@ def test_a_name_that_isnt_one_is_refused(world: World, name: object) -> None:
     assert not (world.home / ".scout-worktrees").exists()
 
 
-@pytest.mark.parametrize("name", ["0", "a" * 41, "fix-", "a--b"])
+@pytest.mark.parametrize("name", ["0", "a" * 41, "fix-the-wrap", "v2-3"])
 def test_the_names_the_pattern_allows_are_cloned(world: World, name: str) -> None:
     assert world.make(name).status == "cloned"
 
@@ -344,6 +379,10 @@ def test_the_broker_verb_clones_and_records_it(world: World) -> None:
     assert [r["payload"] for r in clones] == [
         {"status": "cloned", "check": "", "name": NAME, "run": "scout-broker.abc123"}
     ]
+    # The broker's own log too (a run can't write it), apart from engine push's, which health reads as pushes.
+    own = engine_push.push_dir(world.env()) / engine_clone.EVENTS_NAME
+    assert [json.loads(line)["payload"]["status"] for line in own.read_text().splitlines()] == ["cloned"]
+    assert not (engine_push.push_dir(world.env()) / engine_push.EVENTS_NAME).exists()
 
 
 def test_the_broker_holds_a_run_to_its_clones(world: World) -> None:
@@ -377,22 +416,36 @@ def test_a_broker_that_doesnt_answer_clones_nothing(world: World, tmp_path: Path
 
 def test_the_owners_own_session_clones_here(world: World) -> None:
     env = world.env(SCOUT_DATA_DIR=str(world.vault))
-    env.pop("SCOUT_MODE", None)
-    env.pop(broker.ENV_SOCKET, None)
-    assert broker.client_engine_clone(NAME, env) == 0
-    assert (world.clone / ".git").is_dir()
-
-
-def test_the_owners_session_outside_a_vault_still_clones(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    def no_vault(env: object) -> Path:
-        raise RuntimeError("no vault configured")
-
-    monkeypatch.setattr(broker, "_vault", no_vault)
-    env = world.env()
-    for key in ("SCOUT_MODE", broker.ENV_SOCKET, "SCOUT_DATA_DIR"):
+    for key in ("SCOUT_MODE", "SCOUT_READER", broker.ENV_SOCKET):
         env.pop(key, None)
     assert broker.client_engine_clone(NAME, env) == 0
     assert (world.clone / ".git").is_dir()
+
+
+def test_a_sandboxed_owner_session_clones_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(broker, "_sandboxed", lambda: True)
+    env = world.env(SCOUT_DATA_DIR=str(world.vault))
+    for key in ("SCOUT_MODE", "SCOUT_READER", broker.ENV_SOCKET):
+        env.pop(key, None)
+    assert broker.client_engine_clone(NAME, env) == engine_clone.EXIT_NOT_RUN
+    assert "this process runs in a sandbox" in capsys.readouterr().err
+    assert not world.clone.exists()
+
+
+def test_an_owner_session_that_cant_write_the_brokers_folder_clones_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no(env: object) -> None:
+        raise engine_push.Refusal(engine_push.CHECK_OWNER, "no", exit_code=engine_push.EXIT_NOT_RUN)
+
+    monkeypatch.setattr(engine_push, "owner_probe", no)
+    env = world.env(SCOUT_DATA_DIR=str(world.vault))
+    for key in ("SCOUT_MODE", "SCOUT_READER", broker.ENV_SOCKET):
+        env.pop(key, None)
+    assert broker.client_engine_clone(NAME, env) == engine_clone.EXIT_NOT_RUN
+    assert not world.clone.exists()
 
 
 def test_the_cli_refuses_a_name_that_isnt_one(world: World) -> None:
@@ -552,7 +605,9 @@ def test_an_unwritable_log_never_fails_a_clone(world: World, monkeypatch: pytest
         raise OSError("read-only")
 
     monkeypatch.setattr(events, "append_event", boom)
-    engine_clone.record(world.vault, engine_clone.CloneResult(0, "cloned", name=NAME), run=None, source="test")
+    engine_clone.record(
+        world.vault, engine_clone.CloneResult(0, "cloned", name=NAME), run=None, source="test", env=world.env()
+    )
 
 
 def test_an_unreadable_engine_pointer_means_the_canonical_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

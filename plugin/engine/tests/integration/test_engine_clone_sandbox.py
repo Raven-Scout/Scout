@@ -49,7 +49,9 @@ def _remote(upstream: Path, ref: str) -> str:
     return proc.stdout.strip()
 
 
-def test_a_sandboxed_run_branches_and_commits_and_the_broker_pushes(world: World, upstream: Path, clone: Path) -> None:
+def test_a_sandboxed_run_branches_and_commits_and_the_broker_stages_it(
+    world: World, upstream: Path, clone: Path
+) -> None:
     res = world.sh(
         f'cd "{clone}" && git switch -q -c scout/{NAME} && printf "def wrap() -> str:\\n    return 1\\n" '
         "> plugin/engine/scout/wrap.py && printf 'new\\n' > plugin/engine/scout/new.py && git add -A "
@@ -59,11 +61,13 @@ def test_a_sandboxed_run_branches_and_commits_and_the_broker_pushes(world: World
     assert res.returncode == 0, res.stderr
     assert "error" not in res.stderr.lower(), res.stderr  # switch's AUTO_MERGE and packed-refs locks are allowed
     tip = res.stdout.split()[-1]
+    assert _remote(clone, f"refs/heads/scout/{NAME}") == tip
 
-    pushed = engine_push.push(NAME, vault=world.vault, env=world.env)  # the broker again
+    staged = engine_push.push(NAME, vault=world.vault, env=world.env)  # the broker again
 
-    assert pushed.status == "pushed", pushed.line()
-    assert _remote(upstream, f"refs/heads/scout/{NAME}") == tip
+    assert staged.status == "staged", staged.line()
+    assert [(r["name"], r["sha"]) for r in engine_push.reviews(world.env)] == [(NAME, staged.sha)]
+    assert _remote(upstream, f"refs/heads/scout/{NAME}") == ""  # only the owner promotes it
 
 
 def test_a_partial_commit_works_too(world: World, clone: Path) -> None:
