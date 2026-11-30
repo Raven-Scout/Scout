@@ -341,6 +341,23 @@ def test_propose_keeps_a_git_tracked_timeline_but_clears_an_untracked_one(tmp_pa
     assert _propose(tmp_path).status == "proposed"
 
 
+def test_a_git_failure_keeps_the_timeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+
+    from scout.kb import git_io
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    paths.thread_dir(tmp_path, "cache-warmup").mkdir(parents=True)
+    timeline = paths.timeline_path(tmp_path, "cache-warmup")
+    timeline.write_text("# Cache warmup - timeline\n", encoding="utf-8")
+    monkeypatch.setattr(
+        git_io, "git_bytes", lambda *a, **k: subprocess.CompletedProcess(args=a, returncode=128, stdout=b"", stderr=b"")
+    )
+    with pytest.raises(LabError, match="already exists"):
+        _propose(tmp_path)
+    assert timeline.read_text(encoding="utf-8") == "# Cache warmup - timeline\n"
+
+
 def test_propose_failure_leaves_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     real = ops.atomic_write_text
 

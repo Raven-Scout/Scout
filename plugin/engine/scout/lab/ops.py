@@ -523,12 +523,17 @@ def _stranded_leftovers(vault: Path, slug: str) -> list[Path] | None:
 
 
 def _git_tracked(vault: Path, path: Path) -> bool:
-    """``path`` is tracked by the vault's own git repository (False when the vault has none)."""
+    """``path`` is tracked by the vault's own git repository (False when the vault has none).
+
+    Fails closed: only git's own "not tracked" answer (exit 1) reads as untracked; any other failure (a lock, a
+    broken repository) counts as tracked, so the timeline is kept rather than deleted.
+    """
     if not (vault / ".git").exists():
         return False
     from scout.kb.git_io import git_bytes
 
-    return git_bytes(vault, "ls-files", "--error-unmatch", "--", path.relative_to(vault).as_posix()).returncode == 0
+    proc = git_bytes(vault, "ls-files", "--error-unmatch", "--", path.relative_to(vault).as_posix())
+    return proc.returncode != 1
 
 
 def _stranded_folder(vault: Path, slug: str) -> bool:
