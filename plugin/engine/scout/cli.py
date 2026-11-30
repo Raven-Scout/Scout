@@ -153,8 +153,14 @@ def cli_gates_probe(
     extra_flag: list[str] = typer.Option(
         [], "--extra-flag", hidden=True, help="Append a claude flag (manual checks, e.g. --bare)."
     ),
+    runtime: str = typer.Option(
+        "claude-code", "--runtime", help="The run's agent runtime (the runners pass it when it isn't claude-code)."
+    ),
 ) -> None:
     """Exit 0 when claude, run with the runners' flags, fires Scout's kb-read-gate; exit 3 when it doesn't.
+
+    With --runtime other than claude-code, the probe is that runtime's adapter's: exit 0 when its verified
+    capabilities include every hook capability a run on the vault needs, else 3 (an unknown runtime is 3 too).
 
     Runs claude once against a local fake endpoint (no model, no spend, never your
     credentials) in a throwaway fixture vault. Where there's no network sandbox it
@@ -167,8 +173,24 @@ def cli_gates_probe(
     import json
 
     from scout import paths
-    from scout.agent_runtimes import gate_probe
+    from scout.agent_runtimes import gate_probe, registry
     from scout.scripts.bootstrap import resolve_claude_bin
+
+    if runtime.strip().lower() != registry.BUILTIN_DEFAULT:
+        try:
+            adapter = registry.get(runtime.strip().lower())
+        except KeyError as e:
+            typer.echo(f"[scout:gates] unknown agent runtime {runtime!r}", err=True)
+            raise typer.Exit(3) from e
+        checked = gate_probe.runtime_probe(adapter, paths.data_dir(vault))
+        if as_json:
+            typer.echo(json.dumps(checked.to_json(), indent=2))
+        else:
+            typer.echo(f"{'ok' if checked.ok else 'REFUSED'}: {checked.reason}")
+        if not checked.ok:
+            typer.echo(f"[scout:gates] {checked.reason}", err=True)
+            raise typer.Exit(3)
+        return
 
     binary = Path(resolve_claude_bin(claude_bin))
     root = Path(plugin_root) if plugin_root else gate_probe.default_plugin_root()
@@ -194,18 +216,32 @@ app.add_typer(sandbox_app, name="sandbox")
 @sandbox_app.command("profile")
 def cli_sandbox_profile(
     vault: str | None = typer.Option(None, "--vault", help="The run's vault (default: SCOUT_DATA_DIR / cwd)."),
+    runtime: str = typer.Option(
+        "claude-code", "--runtime", help="The run's agent runtime, whose adapter may add protected and writable paths."
+    ),
 ) -> None:
     """Print the sandbox-exec profile for a scheduled run of this vault; the exit code is the status.
 
     0 enforced (profile on stdout), 3 failed (a sandbox is expected here but couldn't be built or self-tested:
-    the runners skip the run), 6 unavailable on this platform, 7 turned off (`scoutctl sandbox off`), 8 Claude
-    Code's own Bash sandbox is on (they can't nest). The runners run the session sandboxed only on 0, go ahead
-    as today on 6/7/8, and skip on anything else. The reason goes to stderr as `[scout:sandbox] <status>: …`.
+    the runners skip the run; an unknown --runtime is failed too), 6 unavailable on this platform, 7 turned off
+    (`scoutctl sandbox off`), 8 Claude Code's own Bash sandbox is on (they can't nest). The runners run the
+    session sandboxed only on 0, go ahead as today on 6/7/8, and skip on anything else. The reason goes to
+    stderr as `[scout:sandbox] <status>: …`.
     """
+    import os
+
     from scout import paths
+    from scout.agent_runtimes import registry
     from scout.sandbox import launch
 
-    result = launch.prepare(paths.data_dir(vault))
+    runtime_id = runtime.strip().lower()
+    try:
+        adapter = registry.get(runtime_id)
+        runtime_paths = adapter.sandbox_paths(os.environ)
+    except Exception as e:  # noqa: BLE001 - no adapter, no profile: the run is skipped, never run unprotected
+        typer.echo(f"[scout:sandbox] failed: the {runtime!r} runtime's sandbox paths: {e}", err=True)
+        raise typer.Exit(launch.Prepared("failed", "").exit_code) from e
+    result = launch.prepare(paths.data_dir(vault), runtime_paths=runtime_paths, runtime_id=runtime_id)
     if result.profile:
         typer.echo(result.profile, nl=False)
     typer.echo(f"[scout:sandbox] {result.status}: {result.reason}", err=True)
@@ -1724,6 +1760,37 @@ def _kb_args(command: str, params: dict[str, object]) -> list[str]:
     return [command, *(f"{k}={params[k]}" for k in sorted(params))]
 
 
+def _scheduled_vault(repo: Path | None) -> tuple[Path | None, str | None]:
+    """A scheduled run's vault and, when it may not go on, why: ``(vault, refusal)``.
+
+    The vault is ``SCOUT_DATA_DIR``, which every scheduled runner exports, and must hold ``scout-config.yaml``.
+    Never the cwd's repo or a ``--repo`` of the run's choosing: a vault frame built at another folder would
+    judge the write gate, the privacy policy and the audit log there (#826's review). A ``--repo`` that resolves
+    to the same folder is fine. ``vault`` is None when there is no vault to write the refusal's audit line to.
+    """
+    import os
+
+    from scout import paths
+
+    explicit = os.environ.get("SCOUT_DATA_DIR")
+    if not explicit:
+        return None, "a scheduled run edits only the vault in SCOUT_DATA_DIR, and it isn't set"
+    try:
+        vault = paths.resolve_path(explicit)
+    except (OSError, RuntimeError):
+        return None, "SCOUT_DATA_DIR can't be resolved"
+    if not (vault / paths.VAULT_MARKER).is_file():
+        return None, f"SCOUT_DATA_DIR has no {paths.VAULT_MARKER}: not a Scout vault"
+    if repo is not None:
+        try:
+            same = _kb_repo(repo).resolve() == vault
+        except (OSError, RuntimeError):
+            same = False
+        if not same:
+            return vault, "a scheduled run edits only its own vault (SCOUT_DATA_DIR), not --repo's"
+    return vault, None
+
+
 def _kb_run(
     args: list[str],
     reader: str | None,
@@ -1731,23 +1798,36 @@ def _kb_run(
     as_json: bool,
     body: Callable[[str, Path], object],
     kb_root: str | None = None,
+    pinned: bool = False,
 ) -> None:
     """Resolve the reader and vault, run ``body(reader, vault)`` (a ``scout.kb.read.Output``), print.
 
     Every call writes its audit line (non-owner readers, spec §7.4), failures
     too: a refused ``--reader``, a missing argument, a bad pattern or path
-    (exit 2), a KB error, each with ``paths_returned`` 0.
+    (exit 2), a KB error, each with ``paths_returned`` 0. ``pinned``: a
+    scheduled run never chooses the vault (:func:`_scheduled_vault`).
     """
     import json
     import os
 
     from scout.errors import KBError
     from scout.kb.read import Output, UsageError, audit, graph_vault
-    from scout.kb.reader import delegate_id, resolve_reader
+    from scout.kb.reader import delegate_id, is_scheduled, resolve_reader
 
     # A delegate never gets --kb-root's vault lookup: it would stat a path of its choosing.
     delegate = delegate_id(resolve_reader(None, os.environ)) is not None
-    vault = graph_vault(_kb_repo(repo), None if repo or delegate else kb_root)
+    if pinned and is_scheduled(os.environ):
+        vault, refusal = _scheduled_vault(repo)
+        if refusal is not None:
+            if vault is not None:
+                audit(vault, resolve_reader(None, os.environ), args[0], args, Output(data=None))
+            if as_json:
+                print(json.dumps({"refused": refusal, "written": False}, indent=2))
+            print(f"refused: {refusal}", file=sys.stderr)
+            raise typer.Exit(3)
+        assert vault is not None
+    else:
+        vault = graph_vault(_kb_repo(repo), None if repo or delegate else kb_root)
     try:
         who = resolve_reader(reader, os.environ)
     except typer.BadParameter:
@@ -1942,6 +2022,52 @@ def kb_stat(
     from scout.kb.read import cmd_stat
 
     _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_stat(vault, who, paths or (), glob or ()))
+
+
+@kb_app.command("edit")
+def kb_edit(
+    path: str | None = typer.Argument(
+        None, help="A note under knowledge-base/ or action-items/context/; omit it to edit several (below)."
+    ),
+    ops: str = typer.Option(
+        ...,
+        "--ops",
+        help="- : a JSON list of operations on stdin (a quoted heredoc): replace, regex, insert, append, "
+        "frontmatter, patch. See `scout/kb/edit.py`.",
+    ),
+    check: bool = typer.Option(False, "--check", help="Apply the operations and report, but write nothing."),
+    reader: str | None = _R,
+    as_json: bool = _J,
+    repo: Path | None = _REPO,
+) -> None:
+    """Change a note by rule, in place of a python/sed script. Prints counts, never the note's text.
+
+    --ops is a JSON list, applied in order: {"op": "replace", "old", "new", "count", "first"} (a literal string;
+    count is the matches the note must hold, default 1, or "all"; first: true replaces only the first);
+    {"op": "regex", "pattern", "new", "count", "first", "flags"} (re.sub, flags from imsx); {"op": "insert",
+    "text", "heading", "at": "end"|"start", "create"} (under the one heading that matches the line exactly;
+    create adds it at the end) or {"op": "insert", "text", "after"|"before": "<anchor>"} (as lines next to the
+    one line holding the anchor); {"op": "append", "text"}; {"op": "frontmatter", "field", "value"} or
+    {"op": "frontmatter", "field", "remove": true}; {"op": "patch", "diff"} (one file's unified diff).
+    Without <path>, --ops is {"<path>": [ops], ...}: up to 10 notes in one call.
+
+    All operations, on every note, apply or nothing is written. Exit 1 = an operation didn't fit (a count, a
+    heading, an anchor, a hunk) or a note changed meanwhile; 2 = bad --ops or not a note; 3 = refused (the reader,
+    the write gate, a privacy label it would change, or a scheduled run's --repo naming another vault); 4 = a
+    write failed after some notes were written (files[].written says which): Read them before running it again.
+    """
+    args = _kb_args("edit", dict(locals()))
+
+    def body(who: str, vault: Path) -> object:
+        from scout.kb.edit import MAX_OPS_BYTES, cmd_edit, load_ops
+        from scout.kb.read import UsageError
+
+        if ops != "-":  # never a file: its content would come back in the errors
+            raise UsageError("--ops takes - and the operations on stdin")
+        raw = sys.stdin.read(MAX_OPS_BYTES + 1)
+        return cmd_edit(vault, who, load_ops(raw, path), check=check)
+
+    _kb_run(args, reader, repo, as_json, body, pinned=True)
 
 
 @kb_app.command("delta")
@@ -3932,9 +4058,12 @@ def _register_agent_runtime() -> None:
         timeout (on by default only for runtimes that can't cap their own spend) this process
         stays as the CLI's parent and stops it at the deadline (exit 124).
         """
+        import dataclasses as _dataclasses
+
         from scout import paths as _paths
         from scout.agent_runtimes import exec as _exec
         from scout.agent_runtimes import limits as _limits
+        from scout.agent_runtimes.base import caps_own_spend
 
         adapter = _adapter(runtime)
         vault = _paths.data_dir()
@@ -3950,6 +4079,7 @@ def _register_agent_runtime() -> None:
         if print_argv:
             typer.echo(_json.dumps(list(adapter.headless_argv(req).argv)))
             return
+        timeout_s: int | None
         try:
             run_type = _os.environ.get("SCOUT_RUN_TYPE") or None
             lim = _limits.limits_for(vault, adapter, req.mode or None, run_type)
@@ -3965,9 +4095,9 @@ def _register_agent_runtime() -> None:
                 )
         except Exception:  # noqa: BLE001 - limits never stop a start; a runtime without a cap keeps its default
             kind = _limits.kind_of(_os.environ.get("SCOUT_RUN_TYPE")) or _limits.kind_of(req.mode)
-            timeout_s = None if adapter.caps_own_spend else _limits.default_timeout_minutes(kind) * 60
+            timeout_s = None if caps_own_spend(adapter) else _limits.default_timeout_minutes(kind) * 60
         try:
-            code = _exec.run(adapter, req, timeout_s=timeout_s)
+            code = _exec.run(adapter, _dataclasses.replace(req, timeout_s=timeout_s))
         except FileNotFoundError as e:
             typer.echo(f"[scout:agent-runtime] can't start {adapter.display_name}: {e}", err=True)
             raise typer.Exit(127) from e

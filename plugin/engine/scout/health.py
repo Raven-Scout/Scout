@@ -197,6 +197,8 @@ class OutcomeRow:
     awake_s: int | None = None
     # The agent runtime that ran the session (spec 2026-11-13 §8.2), e.g. "claude-code".
     agent_runtime: str | None = None
+    # Why the run is on claude-code instead of the runtime it was set to: "resolve_failed"; None when it isn't.
+    agent_runtime_fallback: str | None = None
     # The model the runner passed to the agent (scoutctl model resolve).
     model: str | None = None
     # Which runner wrote the row (scout | dreaming | research) and what started it
@@ -334,6 +336,9 @@ def _parse_row(obj: object) -> OutcomeRow | None:
         duration_s=_opt_nonneg(obj.get("duration_s")),
         awake_s=_opt_nonneg(obj.get("awake_s")),
         agent_runtime=_opt_token(obj.get("agent_runtime"), _RUNTIME_RE),
+        agent_runtime_fallback=obj["agent_runtime_fallback"]
+        if obj.get("agent_runtime_fallback") in _RUNTIME_FALLBACKS
+        else None,
         model=_opt_token(obj.get("model"), _MODEL_RE),
         runner=obj["runner"] if obj.get("runner") in _RUNNERS else None,
         trigger=obj["trigger"] if obj.get("trigger") in _TRIGGERS else None,
@@ -342,6 +347,7 @@ def _parse_row(obj: object) -> OutcomeRow | None:
 
 # The same shapes run-outcome.sh writes, so a hand-edited row can't carry free text into a client.
 _RUNTIME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
+_RUNTIME_FALLBACKS = ("resolve_failed",)
 _MODEL_RE = re.compile(r"[a-z0-9][a-z0-9.\-]{0,80}")
 _RUNNERS = frozenset({"scout", "dreaming", "research", "respond"})
 _TRIGGERS = frozenset({"schedule", "heartbeat", "manual", "event"})
@@ -985,7 +991,46 @@ def gates_findings(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
 
 
 def runtime_findings(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
-    """Runs skipped because their agent runtime was refused (spec 2026-11-13 §8.3 rule 5: agent_runtime.refused)."""
+    """Runs skipped because their agent runtime was refused (spec 2026-11-13 §8.3 rule 5: agent_runtime.refused),
+    and slots whose newest run fell back to claude-code (agent_runtime.fallback)."""
+    return [*_refused_runtime(rows, vault=vault), *_fallback_runtime(rows, vault=vault)]
+
+
+def _fallback_runtime(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
+    """Slots whose newest run is on claude-code because the runner couldn't resolve the runtime set for them
+    (#652 S7). Before this, only the run's log said so. Only rows that name a runtime count: a run skipped
+    before the runner resolved one says nothing either way."""
+    newest: dict[str, OutcomeRow] = {}
+    for r in rows:
+        if r.agent_runtime is not None:
+            newest[r.slot] = r
+    fell = sorted((r for r in newest.values() if r.agent_runtime_fallback), key=lambda r: r.finished_at)
+    if not fell:
+        return []
+    slots = ", ".join(sorted({r.slot for r in fell}))
+    which = f"slot {slots}'s last run" if len(fell) == 1 else f"the last run of slots {slots}"
+    log = _run_log(vault, fell[-1])
+    return [
+        Finding(
+            id="agent_runtime.fallback",
+            severity="yellow",
+            since=fell[0].finished_at,
+            summary=(
+                f"{which[0].upper()}{which[1:]} ran on Claude Code, because Scout couldn't work out the agent "
+                "runtime set for it (an id it doesn't know, or a settings file it couldn't read)."
+            ),
+            fix=(
+                "Run `scoutctl agent-runtime resolve --slot <slot>` to see the error. Then fix the slot's "
+                "`agent_runtime:` in .scout-state/schedule.yaml, `agent_runtimes.default` in scout-config.yaml, "
+                "or SCOUT_AGENT_RUNTIME."
+            ),
+            source="ledger",
+            log=str(log) if log else None,
+        )
+    ]
+
+
+def _refused_runtime(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
     streak: list[OutcomeRow] = []
     for r in reversed(rows):
         if r.outcome in SKIP_OUTCOMES and r.outcome != RUNTIME_SKIP:
@@ -1344,6 +1389,76 @@ def lease_findings(rows: list[OutcomeRow], *, vault: Path, cutoff: datetime) -> 
             )
         )
     return findings
+
+
+# A scheduled run's python (or other interpreter) program that edits a KB note: the read gate is to record it as
+# a `kb_read_gate.kb_edit` event (once per command, {"mode", "targets"}, no paths) and allow it while
+# DENY_INTERPRETER_KB_EDITS is off (follow-up to #824). `scoutctl kb edit` replaces it; this finding counts the
+# records per run, so the owner can see when runs have stopped and the switch can go on.
+KB_EDIT_EVENT = "kb_read_gate.kb_edit"
+KB_EDIT_RUNS = 10  # the runs counted
+KB_EDIT_QUIET = timedelta(days=14)  # how long the line stays once the runs have stopped
+
+
+def kb_edit_times(vault: Path, *, since: datetime) -> list[datetime]:
+    """When each `kb_edit` record at or after ``since`` was written, oldest first (event logs, by file date)."""
+    first = since.astimezone(UTC).date().isoformat()
+    found: list[datetime] = []
+    for path in sorted((vault / ".scout-logs").glob("schedule-events-*.jsonl"), key=lambda p: p.name):
+        if path.name[len("schedule-events-") : -len(".jsonl")] < first:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:  # pragma: no cover - unreadable log
+            continue
+        for line in text.splitlines():
+            if "kb_edit" not in line:
+                continue
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            ts = _parse_ts(obj.get("ts")) if isinstance(obj, dict) else None
+            if ts is not None and ts >= since and obj.get("kind") == KB_EDIT_EVENT:
+                found.append(ts)
+    return sorted(found)
+
+
+def kb_edit_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> list[Finding]:
+    """A note while runs' interpreter KB edits are recorded and not denied: how many in each of the last runs."""
+    times = kb_edit_times(vault, since=now - KB_EDIT_QUIET)
+    if not times:
+        return []
+    from scout.hooks import kb_read_gate
+
+    if getattr(kb_read_gate, "DENY_INTERPRETER_KB_EDITS", False):
+        return []  # denied now: there is nothing left to watch
+    ran = [r for r in rows if r.outcome not in SKIP_OUTCOMES][-KB_EDIT_RUNS:]
+    per_run = [sum(1 for t in times if r.started_at <= t <= r.finished_at) for r in ran]
+    total = sum(per_run)
+    fix = (
+        "Nothing to do: these edits are recorded, not refused. Runs are told to use `scoutctl kb edit`; once they "
+        "make none, Scout's read gate can refuse them (DENY_INTERPRETER_KB_EDITS)."
+    )
+    runs = "the last run" if len(ran) == 1 else f"the last {count(len(ran), 'run')}"
+    if not ran:
+        summary = (
+            f"Scheduled runs edited KB notes with interpreter scripts {count(len(times), 'time')} in "
+            f"{KB_EDIT_QUIET.days} days."
+        )
+    elif total:
+        summary = (
+            f"Scheduled runs still edit KB notes with interpreter scripts: {count(total, 'edit')} in {runs} "
+            f"({sum(1 for n in per_run if n)} with any; per run, newest last: {', '.join(map(str, per_run))})."
+        )
+    else:
+        summary = (
+            f"No interpreter KB edits in {runs}; the last was {_age(now - times[-1])} ago. "
+            "Runs have moved to `scoutctl kb edit`."
+        )
+    return [
+        Finding(id="kb.interpreter_edits", severity="note", since=times[-1], summary=summary, fix=fix, source="events")
+    ]
 
 
 def build_report(
@@ -2439,8 +2554,9 @@ def evaluate(vault: Path, *, now: datetime | None = None, home: Path | None = No
     engine = engine_findings(home=home)
     config = config_findings(vault)
     delegates = delegate_findings(vault) + delegate_inbox_findings(vault)
+    edits = kb_edit_findings(rows, vault=vault, now=now)
     return build_report(
-        found + sched + lanes + updates + engine + config + delegates,
+        found + sched + lanes + updates + engine + config + delegates + edits,
         now=now,
         last_ok_at=_last_ok_at(rows),
         slots=slots,

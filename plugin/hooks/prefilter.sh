@@ -65,8 +65,9 @@ is_run() {
     [ -n "$SCOUT_MODE" ] || { [ -n "${SCOUT_READER+set}" ] && [ "$SCOUT_READER" != owner ]; }
 }
 
-# Sets $d to the vault: SCOUT_DATA_DIR, else the nearest directory at or above the cwd that holds
-# scout-config.yaml, else `/`. `${d%/*}` in place of dirname.
+# Sets $d to the vault: SCOUT_DATA_DIR, else the nearest directory at or above this process's cwd
+# that holds scout-config.yaml, else `/`. `${d%/*}` in place of dirname. Only for a payload that could
+# not be read: the Python hooks go by the payload's cwd (each_vault), which need not be this one.
 find_vault() {
     d="$SCOUT_DATA_DIR"
     if [ -z "$d" ]; then
@@ -76,6 +77,21 @@ find_vault() {
             d="${d%/*}"
             d="${d:-/}"
         done
+    fi
+}
+
+# Sets $n to the length of $1 in bytes, whatever the locale (in a UTF-8 one, ${#x} counts characters).
+# LC_ALL is put back as it was, set or unset, so nothing started later sees a different locale.
+bytes() {
+    if [ -n "${LC_ALL+set}" ]; then
+        ol=$LC_ALL
+        LC_ALL=C
+        n=${#1}
+        LC_ALL=$ol
+    else
+        LC_ALL=C
+        n=${#1}
+        unset LC_ALL
     fi
 }
 
@@ -108,7 +124,7 @@ bash_pattern() {
     alt '(for [A-Za-z_][A-Za-z0-9_]* in |mapfile|readarray).*scoutctl kb '
 
     # -- Recursive reads, which reach the KB from any directory above it.
-    alt "$word"'(rg|find|tree|du|ag|ack|fd|ugrep)([^A-Za-z0-9_./-]|$)'
+    alt "$word"'(rg|find|tree|du|ag|ack|ack-grep|fd|fdfind|ugrep|ug)([^A-Za-z0-9_./-]|$)'
     alt "$word"'[ef]?grep[^;&|]* (-[A-Za-z]*[rR]|--(dereference-)?recursive|-d *recurse|--directories=recurse)'
     alt 'git[^;&|]* grep'
 
@@ -171,6 +187,103 @@ bash_pattern() {
     alt 'git[^;&|]* -c '
     alt 'git[^;&|]*(commit|am).*([^A-Za-z0-9_-]|\\[nt])-[A-Za-z]*n' # -n as --no-verify
     alt 'git +(\\")?\$'                                             # git "$var": the subcommand is hidden
+
+    # -- A word the shell rewrites before the program sees it, so its text need not spell the path it
+    #    becomes: `cat k*/a/a.md`, `cat ${K}-base/x.md`, `cat "$(printf …)"`, `less $HOME/Vault/kn*`,
+    #    `cat kn{o,}wledge-base/a.md`. Quotes are not parsed here (a quote-aware scan in sh could be
+    #    fooled into calling a glob quoted); each test below over-matches instead. In order: a `*`; a `?`
+    #    that is not `$?`; a `[` that can open a bracket expression (not `[ ` or `[[ `, the test
+    #    commands); a `$` that is not `$?`, `$#`, `$!` or `$$`; a backtick; a brace list or range; a
+    #    leading `~`; an absolute path (it can name the vault, or a link into it, from anywhere).
+    alt '\*'
+    alt '(^|[^$])\?'
+    alt '(^|[^[])\[[^ []'
+    alt '\[\[[^ ]'
+    # shellcheck disable=SC2016 # a literal $: the pattern is for grep, not the shell
+    alt '\$([^?#!$]|$)'
+    alt '`'
+    alt '\{[^}]*(,|\.\.)'
+    alt '(^|[^A-Za-z0-9_.}^@/~-]|\\[nt])~'
+    alt '(^|[^A-Za-z0-9_.~-]|\\[nt])/'
+    # -- A program that takes its paths from another program's output, and a change of directory into
+    #    action-items/ (then `context/x.md` names a KB note without the KB's name in it).
+    alt "$word"'(xargs|parallel)([^A-Za-z0-9_.-]|$)'
+    alt '(cd|pushd|-C|--directory|--git-dir|--work-tree)[^;&|]*action-items'
+    # -- Any `(`: zsh reads a group glued to a word as alternation, so `cat kn(o|)wledge-base/a.md` and
+    #    `cat (a|b)(c|d)/x.md` name a note with no glob character in them.
+    alt '\('
+    # -- A git call that picks its repository or top itself: `git --git-dir=~/V/.git --work-tree=/tmp/w -C
+    #    /tmp/w/a show HEAD:./context/x.md` reads a note from the vault's history without naming the KB.
+    alt '--git-dir|--work-tree|GIT_DIR|GIT_WORK_TREE'
+    #    And any git call at all: in a run git is judged by an allowlist of subcommands and options (Python's
+    #    scout.kb.git_allow, review of #817, round 6), so every call goes to Python. `git` as a word or a
+    #    path's last part (`/usr/bin/git`), and the dashed forms (`git-upload-pack`); not `.git/`, `digit`.
+    git_word='(^|[^A-Za-z0-9_.-])git($|[^A-Za-z0-9_])'
+    alt "$git_word"
+    # -- HOME. The gates expand `~` and `$HOME` with the run's own HOME, so a command that points HOME
+    #    elsewhere first (`HOME=x cmd`, `unset HOME`, `export HOME=…`) names files they never check.
+    #    Every mention goes to Python, which denies a change and lets `HOME=$HOME` or a read through.
+    #    A quoted or escaped name (`HO''ME=x`, `H\OME=x`) is matched below, once quotes are removed;
+    #    arithmetic (`(( H$v = 1 ))`) and zsh's `${(P)v::=…}` are the `(` and `$` alternatives above.
+    alt 'HOME'
+    # -- A quote or backslash inside a word (`gr''ep`, `"gr"ep`, `g\rep`, `fi''nd`): the shell runs the word
+    #    without them, so a program the rules above look for by name need not spell it. Python judges the word
+    #    unquoted. A quote at a word's edge (`'grep'`, `\grep`) leaves the name whole for the rules above. In
+    #    JSON a double quote is \" and a backslash \\ (so a \n or \t in the command does not count). The single
+    #    quote is `[^ -&(-~]`, every printable ASCII character but it (the pattern itself holds no quote); a
+    #    non-ASCII letter between two word characters matches too, and Python judges it.
+    alt '[A-Za-z0-9_]([^ -&(-~]|\\"|\\\\)+[A-Za-z0-9_]'
+    # -- A read that decompresses (zgrep and the like, zcat's kin, a grep with -z, -Z or --decompress): an
+    #    archive's members are notes it reads that no file name shows.
+    alt "$word"'((z|bz|xz|lz|lz4|zstd)[ef]?grep|(z|gz|bz|xz|lz|lz4|zstd)cat|(z|bz|xz)(less|more|diff|cmp))([^A-Za-z0-9_./-]|$)'
+    alt "$word"'[ef]?grep[^;&|]* (-[A-Za-z]*[zZ]|--decompress)'
+    # -- A program that reads an archive's members (unzip -p, bsdtar -xO, 7z e -so, cpio -i, ditto -x) or a
+    #    file whole (gzip and kin). tar is the write rule's above.
+    alt "$word"'(unzip|funzip|zipinfo|zipgrep|zip|bsdtar|gtar|7z|7za|7zz|7zr|ditto|cpio|bsdcpio|pax|gzip|gunzip|bzip2|bunzip2|xz|unxz|lzma|unlzma|zstd|unzstd|lz4|unlz4|brotli|lzip|lunzip|compress|uncompress|pigz|unpigz|pbzip2|lbzip2)([^A-Za-z0-9_./-]|$)'
+    # -- A launcher that runs the word after it (xcrun, arch, gstdbuf, caffeinate): Python strips it.
+    alt "$word_or_path"'(gstdbuf|xcrun|arch|caffeinate)([^A-Za-z0-9_./-]|$)'
+    # -- A backslash-newline (JSON \\\n): zsh joins the words around it (`gr\<NL>ep`), so no rule above need
+    #    match the program or path it spells. Python judges the joined command.
+    alt '\\\\\\n'
+
+    # -- A recursive copy, archive or compare from a folder that holds the KB, spelling no path that names
+    #    it: `diff -rN . e`, `pax -w .`, `zip -qr - .`, `ditto . x`, `gzip -rc .`. (cp, rsync, tar, find,
+    #    sed, perl and dd are matched above; any other reader needs a KB name, a glob, a `$` or a cd.)
+    alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4)([^A-Za-z0-9_.-]|$)'
+    alt "$word"'g?diff[^;&|]* (-[A-Za-z]*r|--recursive)'
+}
+
+# Sets $re: the rules bash_needs_python also applies ignoring letter case (grep -i). On a case-insensitive
+# disk, macOS's default, the shell finds a program in any letter case (FIND, Rg, NOHUP, XARGS and GIT run
+# find, rg, nohup, xargs and git) and ACTION-ITEMS is the folder. So: a program fed paths by another, a cd
+# into action-items/, and each bash_pattern rule that names a program. Every program word keeps its word
+# boundary in front, so ignoring case cannot turn an argument's letters into a program.
+case_pattern() {
+    re=
+    word='(^|[^A-Za-z0-9_.-]|\\[nt])'
+    word_or_path='(^|[^A-Za-z0-9_./-]|\\[nt])'
+    alt "$word"'(xargs|parallel)([^A-Za-z0-9_.-]|$)'
+    alt '(cd|pushd|-C|--directory|--git-dir|--work-tree)[^;&|]*action-items'
+    alt "$word"'scoutctl kb .*(xargs|while |mapfile|readarray)'
+    alt '(for [A-Za-z_][A-Za-z0-9_]* in |mapfile|readarray).*scoutctl kb '
+    alt "$word"'(rg|find|tree|du|ag|ack|ack-grep|fd|fdfind|ugrep|ug)([^A-Za-z0-9_./-]|$)'
+    alt "$word"'[ef]?grep[^;&|]* (-[A-Za-z]*[rR]|--(dereference-)?recursive|-d *recurse|--directories=recurse)'
+    alt "$word"'ls[^;&|]* -[A-Za-z]*R'
+    alt "$word_or_path"'(env|nohup|setsid|disown|launchctl|osascript|open|tmux|screen|script|at|batch|ssh|mosh|systemd-run)([^A-Za-z0-9_./-]|$)'
+    alt "$word"'(tee|rm|rmdir|unlink|mv|cp|ln|install|rsync|touch|truncate|chmod|chown|chflags|shred|dd|sed|perl|curl|wget|tar|python[0-9.]*|pypy[0-9.]*|node|nodejs|ruby|php|deno|bun)([^A-Za-z0-9_.-]|$)'
+    alt "$word"'((ba|z|da|k)?sh)([^A-Za-z0-9_.-]|$)'
+    alt "$word"'git[^;&|]* (grep|-c )'
+    alt "$word"'git[^;&|]*(commit|am).*([^A-Za-z0-9_-]|\\[nt])-[A-Za-z]*n'
+    alt "$word"'((z|bz|xz|lz|lz4|zstd)[ef]?grep|(z|gz|bz|xz|lz|lz4|zstd)cat|(z|bz|xz)(less|more|diff|cmp))([^A-Za-z0-9_./-]|$)'
+    alt "$word"'[ef]?grep[^;&|]* (-[A-Za-z]*[zZ]|--decompress)'
+    alt "$word"'(unzip|funzip|zipinfo|zipgrep|zip|bsdtar|gtar|7z|7za|7zz|7zr|ditto|cpio|bsdcpio|pax|gzip|gunzip|bzip2|bunzip2|xz|unxz|lzma|unlzma|zstd|unzstd|lz4|unlz4|brotli|lzip|lunzip|compress|uncompress|pigz|unpigz|pbzip2|lbzip2)([^A-Za-z0-9_./-]|$)'
+    alt "$word_or_path"'(gstdbuf|xcrun|arch|caffeinate)([^A-Za-z0-9_./-]|$)'
+    alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4)([^A-Za-z0-9_.-]|$)'
+    alt "$word"'g?diff[^;&|]* (-[A-Za-z]*r|--recursive)'
+    # -- Any byte outside printable ASCII, or a JSON \u escape. The disk folds case the Unicode way, and grep
+    #    cannot: ﬁnd (the ﬁ ligature), xargſ and ſh (long s) and ßh run find, xargs, sh and ssh. Python folds them.
+    alt '[^ -~]'
+    alt '\\u[0-9A-Fa-f]{4}'
 }
 
 # Sets $t to program $1 by absolute path: /usr/bin or /bin first, else the first in the (filtered,
@@ -187,16 +300,27 @@ tool() {
 # that $(...) opens would take fd 0 and cat would read its own output pipe forever, so a closed
 # stdin is refused first. Duplicating fd 0 to fd 9 fails when it is closed (`<&0` onto itself is a
 # no-op that always succeeds); `true`, not `:`, since a redirection error on a special builtin ends
-# the shell.
+# the shell. With a byte count $1, only that many bytes are read (head -c), so a huge payload costs no
+# more than a long one.
 read_payload() {
     { true 9<&0; } 2>/dev/null || return 1
-    tool cat
-    p=$("$t")
+    if [ -n "${1-}" ]; then
+        tool head
+        p=$("$t" -c "$1")
+    else
+        tool cat
+        p=$("$t")
+    fi
 }
 
 # Exit status of `grep -qE -e <pattern>` over $v: 0 match, 1 no match, anything else an error.
 matches() {
     printf '%s' "$v" | "$GREP" -qE -e "$1"
+}
+
+# The same, ignoring letter case.
+matches_i() {
+    printf '%s' "$v" | LC_ALL=C "$GREP" -qiE -e "$1"
 }
 
 # Sets $v to the payload's command value, as JSON spells it (quotes and escapes kept). Returns grep's
@@ -214,50 +338,182 @@ bash_needs_python() {
     bash_pattern
     matches "$re"
     [ "$?" -ne 1 ] && return 0
+    # case_pattern's rules in any letter case, and below with quotes and backslashes gone (`cd
+    # 'action'-items`, `x\args`, `NO''HUP`), where a KB folder's name counts too.
+    case_pattern
+    late=$re
+    matches_i "$late"
+    [ "$?" -ne 1 ] && return 0
     if [ -n "$SCOUT_SECRETS_DIR" ]; then
         case "$p" in *"$SCOUT_SECRETS_DIR"*) return 0 ;; esac
     fi
     tool tr
+    tr=$t
+    raw=$v
     # shellcheck disable=SC1003 # the set is ', " and \ (one backslash after the shell's escaping)
-    v=$(printf '%s' "$v" | "$t" -d "'\"\\\\") || return 0
-    matches 'knowledge-base|knowledge_base|action-items/context'
+    v=$(printf '%s' "$raw" | "$tr" -d "'\"\\\\") || return 0
+    matches_i "knowledge[-_]base|action-items/context|$late"
+    [ "$?" -ne 1 ] && return 0
+    # The names a run may not set, and the builtins that set what they name, read again from the raw
+    # value: JSON's \n and \t become spaces first, so a word after them still starts a word once \ is
+    # gone, and an escaped backslash (\\, as in `\\typeset`) goes before that, so its second half doesn't
+    # read as \t. Case matters for both (`home` is another variable, `READ` no builtin).
+    tool sed
+    # shellcheck disable=SC1003 # the set is ', " and \ (one backslash after the shell's escaping)
+    v=$(printf '%s' "$raw" | "$t" -e 's/\\\\//g' -e 's/\\[nt]/ /g' | "$tr" -d "'\"\\\\") || return 0
+    # HOME, SCOUT_MODE, SCOUT_READER and git's GIT_CONFIG_* variables spelled with quotes or
+    # backslashes (`HO''ME=x`, `export SCOUT_MO\DE=x`, `GIT_CONF''IG_GLOBAL=x git commit`).
+    matches 'HOME|SCOUT_(MODE|READER)|GIT_CONFIG'
+    [ "$?" -ne 1 ] && return 0
+    # A git call in any letter case (`GIT log` runs git on a case-insensitive disk) and spelled through quotes
+    # or backslashes (`g''it`, `g\it`, `"git"`): Python judges it.
+    matches_i "$git_word"
+    [ "$?" -ne 1 ] && return 0
+    # A builtin that sets or unsets the variables it names, anywhere in the command, its own name perhaps
+    # quoted or escaped (`"read" HOM?`, `\export`, `r''ead`): its target need not spell HOME (`export
+    # $v=…`, `read H$v`, `read HOM?` with a file named HOME), so Python reads every one, and denies a
+    # target it can't read for certain. zsh's own setters too (`print -v`, `zstyle -s`, `zformat -f`,
+    # `strftime -s`, `getln`, the module builtins), and `repeat N`, a keyword the command follows.
+    # print's option may be built too (`print -$x NAME`), so a $ or backtick in it counts as -v.
+    matches '(^|[^A-Za-z0-9_.-])(export|declare|typeset|local|readonly|integer|float|unset|read|select|getopts|vared|mapfile|readarray|let|for|repeat|zstyle|zformat|strftime|getln|zparseopts|zstat|sysread|sysopen|zselect|zpty|zregexparse)([^A-Za-z0-9_.-]|$)|print(f)?[^;&|]* -[A-Za-z]*[v$`]'
     [ "$?" -ne 1 ]
 }
 
-# Whether the session of payload $p may be in a vault, by the rule of _may_be_in_a_vault in
-# engine/scout/hooks/__main__.py: SCOUT_DATA_DIR set, or a scout-config.yaml at or above the payload's
-# cwd. What the shell cannot read for certain counts as in a vault (unknown stays closed): no cwd, one
-# that is not a string, is empty or relative (`~` included), or holds a JSON escape, or a grep that
-# fails. Every "cwd" key in the payload is checked, not just the top-level one (the shell does not
-# parse JSON, and a tool input may have its own), each as written and with its symlinks resolved.
-may_be_in_a_vault() {
-    [ -n "$SCOUT_DATA_DIR" ] && return 0
+# Sets $w to the nearest directory at or above $1 that holds scout-config.yaml; fails when there is
+# none. `${w%/*}` in place of dirname.
+walk_up() {
+    w=$1
+    while [ ! -f "$w/scout-config.yaml" ]; do
+        [ "$w" = / ] && return 1
+        w="${w%/*}"
+        w="${w:-/}"
+    done
+}
+
+# Runs `$1 <vault>` for each vault the session of payload $p may be in, by the rule every Python hook
+# goes by (session_vault in each, _may_be_in_a_vault in engine/scout/hooks/__main__.py): SCOUT_DATA_DIR,
+# else the nearest scout-config.yaml at or above the payload's cwd, never this process's own cwd.
+# Returns 0 ("start Python") as soon as $1 does, or when the shell cannot tell for certain; 1 when no
+# vault needs Python.
+#
+# What the shell cannot tell for certain (unknown stays closed): a SCOUT_DATA_DIR that is not absolute;
+# no top-level "cwd" key (Python then goes by its own working directory), or one the shell cannot prove
+# is top-level; a cwd that is not a string, is empty or relative (`~` included), holds a JSON escape,
+# is longer than 4096 bytes, or names a directory the shell cannot enter; a grep that fails.
+#
+# Cost: this runs on every MCP call on the machine, nearly all outside any vault, so the common case
+# starts no process beyond read_payload's cat: Claude Code's own payload shape is read by builtins
+# (claude_code_cwd). Anything else goes to the grep below, a fork and an exec more.
+#
+# The shell does not parse JSON, so one grep finds two things. Its first expression matches only from
+# the payload's start: `{`, then top-level keys with scalar values, then "cwd" and its value. That line
+# comes first when it is there (Claude Code puts cwd before tool_input), and proves a top-level cwd.
+# The second matches any other "cwd" key: the filter checks them all (a tool input may have its own),
+# each as written and with its symlinks resolved. Everything after the grep is builtins on short lines:
+# bash 3.2's ${x#*pat} is quadratic, so it never runs over the payload itself. A symlink is resolved by
+# `cd -P` in this shell and back, not in a subshell: this runs on every MCP call on the machine.
+each_vault() {
+    if [ -n "$SCOUT_DATA_DIR" ]; then
+        case "$SCOUT_DATA_DIR" in /*) ;; *) return 0 ;; esac
+        "$1" "$SCOUT_DATA_DIR"
+        return
+    fi
+    if claude_code_cwd; then
+        cwd_vault "$1"
+        return
+    fi
     tool grep
-    cws=$(printf '%s' "$p" | LC_ALL=C "$t" -oE -e '"cwd"[[:space:]]*:[[:space:]]*("([^"\\]|\\.)*"|.)') || return 0
+    js='"([^"\\]|\\.)*"'
+    jw='[[:space:]]*'
+    cws=$(printf '%s' "$p" | LC_ALL=C "$t" -oE \
+        -e '^'"$jw"'[{]('"$jw$js$jw:$jw"'('"$js"'|[-+.0-9eE]+|true|false|null)'"$jw"',)*'"$jw"'"cwd"'"$jw:$jw($js|.)" \
+        -e '"cwd"'"$jw:$jw($js|.)") || return 0
+    top=
     while IFS= read -r cw; do
-        cw="${cw#*\"cwd\"}"
+        [ "${#cw}" -le 4096 ] || return 0
+        case "$cw" in
+        \"*) [ -n "$top" ] || return 0 ;; # the first line is not the top-level one: no top-level cwd
+        *) [ -z "$top" ] || return 0 ;;   # cannot happen in JSON
+        esac
+        top=1
+        cw="${cw##*\"cwd\"}"
         cw="${cw#*:}"
         cw="${cw#"${cw%%[![:space:]]*}"}"
         case "$cw" in \"*\") ;; *) return 0 ;; esac
         cw="${cw#\"}"
         cw="${cw%\"}"
-        case "$cw" in /*) ;; *) return 0 ;; esac
-        case "$cw" in *\\*) return 0 ;; esac
-        for w in "$cw" "$(cd -P -- "$cw" 2>/dev/null && pwd -P)"; do
-            [ -n "$w" ] || continue
-            while [ "$w" != / ] && [ ! -f "$w/scout-config.yaml" ]; do
-                w="${w%/*}"
-                w="${w:-/}"
-            done
-            [ -f "$w/scout-config.yaml" ] && return 0
-        done
+        cwd_vault "$1" && return 0
     done <<EOF
 $cws
 EOF
     return 1
 }
 
-# Runs the restrict_tools gate ($@) on the payload and ends the filter. The gate always exits 0 (its
+# The fast path of each_vault, all builtins: sets $cw to the payload's top-level cwd when the payload is
+# one line that starts as Claude Code writes it, `{"session_id":"…","transcript_path":"…","cwd":"…"` (any
+# two string-valued keys before cwd, with or without spaces after `:` and `,`), and holds no other
+# "cwd" key. Fails, for the grep above to decide, on anything else. A backslash in a key or value
+# before cwd may hide an escaped quote, so it fails too. `read` from a here-document splits the line on
+# `"`; nothing scans the payload with a pattern removal (quadratic in bash 3.2), and each `case` on it
+# is linear.
+claude_code_cwd() {
+    nl='
+'
+    case "$p" in *"$nl"*) return 1 ;; esac
+    # shellcheck disable=SC2034 # c1 and c5 are the first two key names: any name will do
+    IFS='"' read -r c0 c1 c2 c3 c4 c5 c6 c7 c8 c9 c10 cw c12 <<EOF
+$p
+EOF
+    [ "$c0" = "{" ] && [ "$c9" = cwd ] || return 1
+    for c in "$c2" "$c6" "$c10"; do case "$c" in : | ': ') ;; *) return 1 ;; esac; done
+    for c in "$c4" "$c8"; do case "$c" in , | ', ') ;; *) return 1 ;; esac; done
+    case "$c1$c3$c5$c7" in *\\*) return 1 ;; esac
+    case "$c12" in *'"cwd"'*) return 1 ;; esac # another cwd key: the grep checks them all
+}
+
+# Runs `$1 <vault>` for the vault of cwd $cw, by each_vault's rule (0: start Python). The gate goes by
+# the resolved path, so that is checked first; the path as written is checked too when it differs.
+# The symlinks are resolved by `cd -P` in this shell and back, not in `$(...)`: no fork.
+cwd_vault() {
+    case "$cw" in /*) ;; *) return 0 ;; esac
+    case "$cw" in *\\*) return 0 ;; esac
+    [ "${#cw}" -le 4096 ] || return 0
+    o=$PWD
+    cd -P -- "$cw" 2>/dev/null || return 0
+    r=$PWD
+    # Back where we were. If that is gone, staying here is harmless: with a top-level cwd in the
+    # payload, no Python hook looks at its own working directory.
+    cd -- "$o" 2>/dev/null || true
+    if walk_up "$r"; then "$1" "$w" && return 0; fi
+    [ "$r" = "$cw" ] && return 1
+    if walk_up "$cw"; then "$1" "$w" && return 0; fi
+    return 1
+}
+
+# Whether the session of payload $p may be in a vault (each_vault's rule; unknown counts as yes).
+any_vault() { true; }
+may_be_in_a_vault() { each_vault any_vault; }
+
+# Whether vault $1's connectors.custom.yaml might set restrict_tools, so the gate must start: the
+# literal text, any backslash (a double-quoted YAML key can spell it with escapes, #590) or a NUL byte.
+# A grep, tr or cmp that fails answers yes.
+restricts() {
+    f="$1/connectors.custom.yaml"
+    [ -s "$f" ] || return 1
+    tool grep
+    # shellcheck disable=SC1003 # the pattern ends in an escaped backslash: any backslash in the file
+    LC_ALL=C "$t" -qsE -e 'restrict_tools|\\' "$f"
+    [ "$?" -eq 1 ] || return 0 # the key, or grep failed
+    # No key: Python only if the file holds a NUL byte (tr drops them; cmp then finds a difference).
+    tool tr
+    tr=$t
+    tool cmp
+    # shellcheck disable=SC2094 # both only read the file
+    LC_ALL=C "$tr" -d '\000' 2>/dev/null <"$f" | "$t" -s - "$f" && return 1
+    return 0
+}
+
+# Runs the restrict_tools gate ($@) on payload $p and ends the filter. The gate always exits 0 (its
 # deny is JSON on stdout), so any other exit means it did not run: 126 for a shim naming a missing
 # interpreter, 127 for no scoutctl, 1 for a crash before the gate, 2 for a Python or typer usage
 # error, 128 + n for a signal. Claude Code lets a call through on every exit but 0 and 2, so passing
@@ -265,10 +521,6 @@ EOF
 # call in a session that may be in a vault; anything else gets a non-blocking 1, since hooks.json is
 # plugin-wide and a broken engine must not block MCP outside a vault.
 mcp_gate() {
-    if ! read_payload; then
-        echo "[scout:mcp-tool-gate] Scout's MCP tool gate could not read this call, so it is blocked in this vault's sessions." >&2
-        verdict 2
-    fi
     printf '%s' "$p" | "$@" && verdict 0
     s=$?
     tool grep
@@ -294,35 +546,33 @@ filter="$name"
 
 case "$filter" in
 
-# PreToolUse, every MCP call, every session. The restrict_tools gate: Python starts only in a vault
-# whose connectors.custom.yaml might set the key: the literal text, any backslash (a double-quoted
-# YAML key can spell it with escapes, #590) or a NUL byte. When it cannot start, the call is blocked
-# in a session that may be in a vault (mcp_gate).
+# PreToolUse, every MCP call, every session. The restrict_tools gate: Python starts only when the
+# session's vault, found from the payload's cwd as the gate finds it (each_vault), has a
+# connectors.custom.yaml that might set the key (restricts), or when the shell can't tell. When it
+# cannot start, the call is blocked in a session that may be in a vault (mcp_gate). With no payload
+# there is no cwd to go by, so this process's own directory decides.
 mcp-tool-gate)
-    find_vault
-    f="$d/connectors.custom.yaml"
-    [ -s "$f" ] || verdict 0
-    tool grep
-    # shellcheck disable=SC1003 # the pattern ends in an escaped backslash: any backslash in the file
-    LC_ALL=C "$t" -qsE -e 'restrict_tools|\\' "$f"
-    [ "$?" -eq 1 ] || mcp_gate "$@" # the key, or grep failed
-    # No key: Python only if the file holds a NUL byte (tr drops them; cmp then finds a difference).
-    tool tr
-    tr=$t
-    tool cmp
-    # shellcheck disable=SC2094 # both only read the file
-    LC_ALL=C "$tr" -d '\000' 2>/dev/null <"$f" | "$t" -s - "$f" && verdict 0
+    if ! read_payload; then
+        find_vault
+        restricts "$d" || verdict 0
+        echo "[scout:mcp-tool-gate] Scout's MCP tool gate could not read this call, so it is blocked in this vault's sessions." >&2
+        verdict 2
+    fi
+    each_vault restricts || verdict 0
     mcp_gate "$@"
     ;;
 
-# PreToolUse, MCP write tools. Skipped only for a session that is neither a run nor in a vault.
-# A run is denied when the check cannot run; the owner is warned.
+# PreToolUse, MCP write tools. Skipped only for a session that is neither a run nor in a vault (by
+# the payload's cwd, as the gate decides). A run is denied when the check cannot run; the owner is warned.
 outbound-gate)
     run=
     is_run && run=1
-    find_vault
-    [ -n "$run" ] || [ -f "$d/scout-config.yaml" ] || verdict 0
-    "$@" && verdict 0
+    if [ -n "$run" ]; then
+        "$@" && verdict 0
+    elif read_payload; then
+        may_be_in_a_vault || verdict 0
+        printf '%s' "$p" | "$@" && verdict 0
+    fi
     if [ -n "$run" ]; then
         echo "[scout:outbound-gate] Scout's outbound privacy check could not run, so this call is blocked in a scheduled run. Put the content in the daily file or the owner's Telegram chat instead, and say so in the run notes." >&2
         verdict 2
@@ -336,14 +586,29 @@ outbound-gate)
 #   1. its command value matches bash_pattern;
 #   2. the payload names $SCOUT_SECRETS_DIR;
 #   3. its command value spells a KB path once quotes and backslashes are removed.
+# A payload over $max_payload bytes is blocked without either stage: the patterns above backtrack, and on
+# a 200 KB command this filter alone ran about 40 s, past the entry's 15 s timeout, and a hook Claude Code
+# kills is a call it allows. Only the first max+1 bytes are read, so a huge payload costs no more.
 kb-read-gate)
     is_run || verdict 0
-    if ! read_payload; then
+    max_payload=32768
+    if ! read_payload "$((max_payload + 1))"; then
         echo "[scout:kb-read-gate] Scout's KB read gate could not read this call, so it is blocked in a scheduled run." >&2
         verdict 2
     fi
+    bytes "$p"
+    if [ "$n" -gt "$max_payload" ]; then
+        echo "[scout:kb-read-gate] This call is over $max_payload bytes, too long for Scout's KB read gate to check in time, so it is blocked in a scheduled run. Split the command, or write long text with the Write tool and pass the file." >&2
+        verdict 2
+    fi
+    # Python also for a KB name in any letter case (a case-insensitive disk), and for a cwd in or under
+    # action-items/, where `cat context/x.md` or `cat ../context/x.md` reads a note without naming it.
     case "$p" in
-    *'"Grep"'* | *'"Glob"'* | *knowledge-base* | *knowledge_base* | *action-items/context*) ;;
+    *'"Grep"'* | *'"Glob"'*) ;;
+    *[Kk][Nn][Oo][Ww][Ll][Ee][Dd][Gg][Ee][-_][Bb][Aa][Ss][Ee]*) ;;
+    *[Aa][Cc][Tt][Ii][Oo][Nn]-[Ii][Tt][Ee][Mm][Ss]/[Cc][Oo][Nn][Tt][Ee][Xx][Tt]*) ;;
+    *'"cwd":'*/[Aa][Cc][Tt][Ii][Oo][Nn]-[Ii][Tt][Ee][Mm][Ss]'"'*) ;;
+    *'"cwd":'*/[Aa][Cc][Tt][Ii][Oo][Nn]-[Ii][Tt][Ee][Mm][Ss]/*) ;;
     *) bash_needs_python || verdict 0 ;;
     esac
     printf '%s' "$p" | "$@" && verdict 0
@@ -388,29 +653,30 @@ kb-write-gate)
     verdict 2
     ;;
 
-# PostToolUse, Read. Labels a KB note in a run or a vault session; a note it cannot label is private.
+# PostToolUse, Read. Labels a KB note in a run or a vault session (by the payload's cwd); a note it
+# cannot label is private.
 kb-read-label)
     if read_payload; then
         case "$p" in *knowledge-base* | *knowledge_base* | *action-items/context*) ;; *) verdict 0 ;; esac
     else
         p=
     fi
-    run=
-    is_run && run=1
-    find_vault
-    [ -n "$run" ] || [ -f "$d/scout-config.yaml" ] || verdict 0
+    is_run || may_be_in_a_vault || verdict 0
     printf '%s' "$p" | "$@" && verdict 0
     printf '%s\n' '{"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "[scout:kb-label] Scout could not label the file just read, so treat it as [private]: its content must not reach any shared surface (Slack, a connector write or query, a web query, drafts/, a back-port)."}}'
     verdict 0
     ;;
 
-# PostToolUse, the shared-notes tools. Records what the answer showed, in a run or a vault session.
+# PostToolUse, the shared-notes tools. Records what the answer showed, in a run or a vault session
+# (by the payload's cwd).
 shared-read-record)
-    run=
-    is_run && run=1
-    find_vault
-    [ -n "$run" ] || [ -f "$d/scout-config.yaml" ] || verdict 0
-    "$@" && verdict 0
+    if is_run; then
+        "$@" && verdict 0
+    else
+        read_payload || p=
+        may_be_in_a_vault || verdict 0
+        printf '%s' "$p" | "$@" && verdict 0
+    fi
     printf '%s\n' '{"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "[scout:shared-read] Scout could not record this answer, so check-outbound will not recognise it. Notes shared with you are private to you: keep their path, title and text off every shared surface (Slack, a connector write or query, a web query, drafts/)."}}'
     verdict 0
     ;;
@@ -427,9 +693,9 @@ front-page-reads)
     verdict 0
     ;;
 
-# For the tests: the assembled Bash pattern, one line.
+# For the tests: the assembled Bash pattern, one line (`print-bash-pattern case`: case_pattern's).
 print-bash-pattern)
-    bash_pattern
+    if [ "${1-}" = case ]; then case_pattern; else bash_pattern; fi
     printf '%s\n' "$re"
     ;;
 

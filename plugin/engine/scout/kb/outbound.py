@@ -74,6 +74,7 @@ the note or its path to a caller that would print it.
 from __future__ import annotations
 
 import bisect
+import functools
 import html
 import os
 import re
@@ -158,6 +159,13 @@ class PrivateNote:
     link_path: str
     pattern: re.Pattern[str] | None
     bare_pattern: re.Pattern[str] | None = None  # the accent-free forms of its longer terms, over bare text
+    # Every match of ``pattern`` (``bare_pattern``) starts with one of these, as written, so :func:`_hits` tries
+    # the pattern only where one occurs (:func:`_matches`). None: no such promise, the whole text is searched. Set
+    # only in the same call as the pattern, from the same words: ``prefixes=_term_prefixes(x)`` beside
+    # ``pattern=_term_regex(x)`` (``_bare_*`` likewise), or one literal beside ``_BEFORE + re.escape(it) + _AFTER``.
+    # tests/unit/test_kb_outbound_prefixes.py fails on any other way of setting them.
+    prefixes: tuple[str, ...] | None = None
+    bare_prefixes: tuple[str, ...] | None = None
 
     def linked_by(self, target: str) -> bool:
         """``target`` (already case-folded, heading, display and ``.md`` stripped) names this note."""
@@ -185,7 +193,9 @@ class PrivateTerms:
     """Every private note's terms and link keys (what :func:`find_mentions` consumes)."""
 
     notes: tuple[PrivateNote, ...]
-    any_term: re.Pattern[str] | None  # a fast pre-check: any note's term
+    # A pre-check that finds something wherever any note's pattern does (a superset is fine). :func:`_hits` only
+    # asks whether it is there: None means no note's pattern is searched.
+    any_term: re.Pattern[str] | None
     excerpts: ExcerptIndex | None = None  # quotes of notes shared with this person (with_shared)
     any_bare: re.Pattern[str] | None = None  # the same pre-check for the notes' bare_pattern
 
@@ -239,12 +249,34 @@ def _alternation(forms: Iterable[str]) -> re.Pattern[str] | None:
     parts = {_SEP.join(re.escape(w) for w in words) for f in forms if (words := _words_of(f))}
     if not parts:
         return None
-    return re.compile(_BEFORE + "(?:" + "|".join(sorted(parts, key=len, reverse=True)) + ")" + _AFTER)
+    # Longest first, and equal lengths in code-point order: ``parts`` is a set, whose order follows PYTHONHASHSEED, and
+    # the pattern's source feeds the delegate mirror's memo key (``Scanner.digest``), so it must be the same in
+    # every process.
+    return re.compile(_BEFORE + "(?:" + "|".join(sorted(parts, key=lambda p: (-len(p), p))) + ")" + _AFTER)
+
+
+def _prefixes(forms: Iterable[str]) -> tuple[str, ...]:
+    """The first word of each alternative :func:`_alternation` builds from ``forms``.
+
+    An alternative is its words, each escaped, joined by separators; the pattern
+    is the alternatives between two zero-width boundary assertions. So every
+    match starts with an alternative's first word, as written.
+    """
+    return tuple(dict.fromkeys(words[0] for f in forms if (words := _words_of(f))))
+
+
+def _term_forms(terms: Iterable[str]) -> list[str]:
+    return [_norm(t) for t in terms]
 
 
 def _term_regex(terms: Iterable[str]) -> re.Pattern[str] | None:
     """One pattern for ``terms`` over folded text (:func:`_fold`; module docstring)."""
-    return _alternation(_norm(t) for t in terms)
+    return _alternation(_term_forms(terms))
+
+
+def _term_prefixes(terms: Iterable[str]) -> tuple[str, ...]:
+    """:func:`_prefixes` of :func:`_term_regex`'s forms (``PrivateNote.prefixes``)."""
+    return _prefixes(_term_forms(terms))
 
 
 def _unaccents(term: str) -> bool:
@@ -253,9 +285,18 @@ def _unaccents(term: str) -> bool:
     return (UNACCENT_MULTI_WORD and len(words) > 1) or len(_norm(term)) >= UNACCENT_MIN_CHARS
 
 
+def _bare_forms(terms: Iterable[str]) -> list[str]:
+    return [_unaccent(_norm(t)) for t in terms if _unaccents(t)]
+
+
 def _bare_regex(terms: Iterable[str]) -> re.Pattern[str] | None:
     """One pattern for the accent-free forms of ``terms`` that ignore accents, over bare text (:func:`_folds`)."""
-    return _alternation(_unaccent(_norm(t)) for t in terms if _unaccents(t))
+    return _alternation(_bare_forms(terms))
+
+
+def _bare_prefixes(terms: Iterable[str]) -> tuple[str, ...]:
+    """:func:`_prefixes` of :func:`_bare_regex`'s forms (``PrivateNote.bare_prefixes``)."""
+    return _prefixes(_bare_forms(terms))
 
 
 def _strings(value: Any) -> list[str]:
@@ -333,6 +374,8 @@ def note_from_text(rel: str, text: str | None) -> PrivateNote:
         link_path=_norm(_strip_md(rel)),
         pattern=_term_regex(terms),
         bare_pattern=_bare_regex(terms),
+        prefixes=_term_prefixes(terms),
+        bare_prefixes=_bare_prefixes(terms),
     )
 
 
@@ -454,20 +497,21 @@ def _with_shared(terms: PrivateTerms, vault: Path) -> PrivateTerms:
         _shared_note(key, group[0].path, next((r.title for r in group if r.title), None))
         for key, group in merged.items()
     ]
-    paths = _term_regex(t for n in shared for t in n.terms)
-    bare_paths = _bare_regex(t for n in shared for t in n.terms)
+    shared_terms = [t for n in shared for t in n.terms]
     together = PrivateNote(
         path="shared-note-paths",
         slug="shared-note-paths",
         terms=(),
         link_keys=frozenset(),
         link_path="",
-        pattern=paths,
-        bare_pattern=bare_paths,
+        pattern=_term_regex(shared_terms),
+        bare_pattern=_bare_regex(shared_terms),
+        prefixes=_term_prefixes(shared_terms),
+        bare_prefixes=_bare_prefixes(shared_terms),
     )
     notes = (*terms.notes, _CITATION, together, *shared)
-    patterns = [p.pattern for p in (terms.any_term, _CITATION.pattern, paths) if p is not None]
-    bare = [p.pattern for p in (terms.any_bare, bare_paths) if p is not None]
+    patterns = [p.pattern for p in (terms.any_term, _CITATION.pattern, together.pattern) if p is not None]
+    bare = [p.pattern for p in (terms.any_bare, together.bare_pattern) if p is not None]
     return PrivateTerms(
         notes=notes,
         any_term=re.compile("|".join(patterns)),
@@ -543,30 +587,293 @@ def _line(starts: list[int], origin: list[int] | None, pos: int) -> int:
 
 
 def _hits(text: str, terms: PrivateTerms) -> list[tuple[str, int, int]]:
-    """``(note path, first line, last line)`` (0-based lines of ``text``) of every term and link hit."""
+    """``(note path, first line, last line)`` (0-based lines of ``text``) of every term and link hit.
+
+    The same hits, in the same order, as trying every note's link keys and pattern in turn (each pattern's own
+    ``finditer``, under the pre-check ``any_term``/``any_bare``), but from :class:`_Index`: a wikilink's target is
+    looked up, and a pattern is tried only where one of its prefixes occurs, all prefixes found in one pass. A
+    pattern with no prefixes, or whose promise :func:`_keeps_promise` refuses, is searched whole every time.
+    The pre-check isn't run: it is a superset of the notes' patterns (``PrivateTerms.any_term``), so it finds
+    something whenever a note does; only a missing one (None) still skips that form.
+    """
     (folded, origin), bare = _folds(text)
     starts = [0] + [i + 1 for i, ch in enumerate(text) if ch == "\n"]
+    index = _index(terms)
+    notes = terms.notes
     found: list[tuple[str, int, int]] = []
-    targets = [(_line(starts, origin, m.start()), _link_target(m.group(1))) for m in _WIKILINK.finditer(folded)]
-    for n, target in targets:
+    for m in _WIKILINK.finditer(folded):
+        target = _link_target(m.group(1))
         if target:
-            found += [(note.path, n, n) for note in terms.notes if note.linked_by(target)]
-    for form, where, pre, attr in (
-        (folded, origin, terms.any_term, "pattern"),
-        (bare[0], bare[1], terms.any_bare, "bare_pattern"),  # accents ignored, for the terms that allow it
+            n = _line(starts, origin, m.start())
+            found += [(notes[k].path, n, n) for k in index.linked(target)]
+    for form, where, pre, side in (
+        (folded, origin, terms.any_term, index.term),
+        (bare[0], bare[1], terms.any_bare, index.bare),  # accents ignored, where allowed
     ):
-        if pre is None or not pre.search(form):
+        if pre is None:
             continue
-        for note in terms.notes:
-            pattern = getattr(note, attr)
-            if pattern is not None:
-                found += [
-                    (note.path, _line(starts, where, m.start()), _line(starts, where, m.end() - 1))
-                    for m in pattern.finditer(form)
-                ]
+        occurs = side.occurrences(form)
+        candidates = set(side.whole)
+        for p in occurs:
+            candidates.update(side.by_prefix[p])
+        for k in sorted(candidates):
+            pattern, prefixes = side.slot(notes[k])
+            assert pattern is not None
+            if prefixes is None or k not in side.promised:
+                matches: Iterable[re.Match[str]] = pattern.finditer(form)
+            else:
+                matches = _matches_at(pattern, sorted({i for p in prefixes for i in occurs.get(p, ())}), form)
+            found += [
+                (notes[k].path, _line(starts, where, m.start()), _line(starts, where, m.end() - 1)) for m in matches
+            ]
     if terms.excerpts is not None:
         found += terms.excerpts.hits(text)
     return found
+
+
+class _Side:
+    """One of a :class:`_Index`'s two sides: the notes' ``pattern`` (folded text) or ``bare_pattern`` (bare text)."""
+
+    def __init__(self, notes: tuple[PrivateNote, ...], attr: str, prefix_attr: str, promise: Any) -> None:
+        self.attr, self.prefix_attr = attr, prefix_attr
+        whole: list[int] = []
+        by_prefix: dict[str, list[int]] = {}
+        self.promised: set[int] = set()
+        for k, note in enumerate(notes):
+            pattern, prefixes = getattr(note, attr), getattr(note, prefix_attr)
+            if pattern is None:
+                continue
+            if prefixes is None or not promise(pattern, prefixes):
+                whole.append(k)
+                continue
+            self.promised.add(k)
+            for p in prefixes:
+                by_prefix.setdefault(p, []).append(k)
+        try:
+            self.scan = _prefix_scan(by_prefix)
+        except (RecursionError, OverflowError, re.error):
+            # Prefixes nested hundreds deep (notes named qqqq, qqqqq, ... ) make a trie too deep to write or
+            # compile as one pattern. Then every note on this side is searched whole, as if it promised nothing:
+            # each pattern's own finditer, the same hits, only slower.
+            self.scan = None
+            whole += self.promised
+            self.promised = set()
+            by_prefix = {}
+        self.whole = tuple(sorted(whole))
+        self.by_prefix = {p: tuple(ks) for p, ks in by_prefix.items()}
+        # Each prefix with every prefix it starts with (itself too). The scan finds the longest prefix at each
+        # index; the others there are exactly its own prefixes in this set (both start at that index).
+        self.within = {p: tuple(p[:j] for j in range(1, len(p) + 1) if p[:j] in self.by_prefix) for p in self.by_prefix}
+
+    def slot(self, note: PrivateNote) -> tuple[re.Pattern[str] | None, tuple[str, ...] | None]:
+        return getattr(note, self.attr), getattr(note, self.prefix_attr)
+
+    def occurrences(self, form: str) -> dict[str, list[int]]:
+        """Every index each prefix starts at in ``form``, overlapping ones too (what :func:`_occurrences` finds),
+        not in order."""
+        if self.scan is None:
+            return {}
+        at: dict[str, list[int]] = {}
+        for m in self.scan.finditer(form):
+            at.setdefault(m.group(1), []).append(m.start())
+        out: dict[str, list[int]] = {}
+        for longest, where in at.items():
+            for p in self.within[longest]:
+                out.setdefault(p, []).extend(where)
+        return out
+
+
+def _prefix_scan(prefixes: Iterable[str]) -> re.Pattern[str] | None:
+    """One pattern that matches, empty, at every index where one of ``prefixes`` starts, capturing the longest.
+
+    The prefixes as a trie (a shared start is written once, a terminal's longer continuations tried first), inside a
+    lookahead: so ``finditer`` stops at every index, overlapping ones too, in one pass over the text.
+    """
+    trie: dict[str, Any] = {}
+    for p in prefixes:
+        node = trie
+        for ch in p:
+            node = node.setdefault(ch, {})
+        node[""] = True
+    if not trie:
+        return None
+
+    def regex(node: dict[str, Any]) -> str:
+        branches = []
+        for ch in sorted(k for k in node if k):
+            child, run = node[ch], re.escape(ch)
+            while "" not in child and len(child) == 1:  # a chain with no terminal inside: one literal
+                (nxt,) = child
+                run += re.escape(nxt)
+                child = child[nxt]
+            branches.append(run + regex(child))
+        if not branches:
+            return ""
+        body = branches[0] if len(branches) == 1 else "(?:" + "|".join(branches) + ")"
+        return ("(?:" + body + ")?") if "" in node else body
+
+    return re.compile("(?=(" + regex(trie) + "))")
+
+
+class _Index:
+    """What :func:`_hits` looks up instead of trying every note: link keys and path suffixes, and each side's
+    prefixes. Built once per :class:`PrivateTerms` (and per :func:`_keeps_promise`, which tests replace)."""
+
+    def __init__(self, terms: PrivateTerms, promise: Any) -> None:
+        self.promise = promise
+        keys: dict[str, list[int]] = {}
+        suffixes: dict[str, list[int]] = {}
+        for k, note in enumerate(terms.notes):
+            for key in note.link_keys:
+                keys.setdefault(key, []).append(k)
+            path = note.link_path
+            if path:  # PrivateNote.linked_by: the path itself, or what follows any "/" in it
+                for s in {path, *(path[i + 1 :] for i, ch in enumerate(path) if ch == "/")}:
+                    suffixes.setdefault(s, []).append(k)
+        self.keys, self.suffixes = keys, suffixes
+        self.term = _Side(terms.notes, "pattern", "prefixes", promise)
+        self.bare = _Side(terms.notes, "bare_pattern", "bare_prefixes", promise)
+
+    def linked(self, target: str) -> list[int]:
+        """The notes :meth:`PrivateNote.linked_by` ``target``, in order."""
+        found = set(self.keys.get(target, ()))
+        if "/" in target:
+            found.update(self.suffixes.get(target, ()))
+        return sorted(found)
+
+
+_INDEXES: dict[int, tuple[PrivateTerms, _Index]] = {}
+
+
+def _index(terms: PrivateTerms) -> _Index:
+    """``terms``' :class:`_Index`, kept for the last few :class:`PrivateTerms` this process used."""
+    held = _INDEXES.get(id(terms))
+    if held is not None and held[0] is terms and held[1].promise is _keeps_promise:
+        return held[1]
+    built = _Index(terms, _keeps_promise)
+    if len(_INDEXES) >= 16:
+        _INDEXES.pop(next(iter(_INDEXES)))
+    _INDEXES[id(terms)] = (terms, built)
+    return built
+
+
+def _matches_at(pattern: re.Pattern[str], starts: list[int], form: str) -> Iterator[re.Match[str]]:
+    """:func:`_matches` with its start indices already found (sorted): ``pattern.finditer(form)``, when every match
+    starts at one of them."""
+    pos = 0
+    for i in starts:
+        if i < pos:
+            continue
+        m = pattern.match(form, i)
+        if m is not None:
+            yield m
+            pos = m.end()
+
+
+def _occurrences(text: str, literal: str) -> list[int]:
+    """Every index ``literal`` starts at in ``text``, overlapping ones too."""
+    out: list[int] = []
+    i = text.find(literal)
+    while i >= 0:
+        out.append(i)
+        i = text.find(literal, i + 1)
+    return out
+
+
+def _alternatives(body: str) -> list[str] | None:
+    """The top-level ``|`` alternatives of regex source ``body``; None if it has a group (``(``, ``)``).
+
+    Escapes are kept whole and a ``[...]`` class is skipped, so an escaped ``\\|`` or a
+    ``|`` inside a class never splits. With no group there is no nested alternation,
+    no scoped flag (``(?i:``) and no lookaround but the ones the caller stripped.
+    """
+    out: list[str] = []
+    start = i = 0
+    n = len(body)
+    while i < n:
+        c = body[i]
+        if c == "\\":
+            i += 2
+        elif c == "[":
+            i += 1
+            if i < n and body[i] == "^":
+                i += 1
+            if i < n and body[i] == "]":
+                i += 1
+            while i < n and body[i] != "]":
+                i += 2 if body[i] == "\\" else 1
+            if i >= n:
+                return None
+            i += 1
+        elif c in "()":
+            return None
+        elif c == "|":
+            out.append(body[start:i])
+            i += 1
+            start = i
+        else:
+            i += 1
+    out.append(body[start:])
+    return out
+
+
+@functools.lru_cache(maxsize=4096)
+def _keeps_promise(pattern: re.Pattern[str], prefixes: tuple[str, ...]) -> bool:
+    """Whether every match of ``pattern`` provably starts with one of ``prefixes`` (``PrivateNote.prefixes``).
+
+    Checked from the pattern's own source each time it is used, so a pattern built
+    any other way, a ``replace()`` that kept old prefixes, or ``prefixes=()`` falls
+    back to the whole-text search. True only for the shapes the builders make:
+    ``_BEFORE`` + an alternation (or one literal) + ``_AFTER``, no flag but the
+    default, no group, and each alternative ``re.escape(prefix)`` then nothing or a
+    separator, so no quantifier can apply to the prefix's last character. The
+    prefixes are found with a case-sensitive ``str.find`` in the folded form the
+    pattern matches, so a case-insensitive pattern never qualifies.
+    """
+    if not prefixes or "" in prefixes or pattern.flags != re.UNICODE:
+        return False
+    src = pattern.pattern
+    if not (src.startswith(_BEFORE) and src.endswith(_AFTER)) or len(src) < len(_BEFORE) + len(_AFTER):
+        return False
+    body = src[len(_BEFORE) : len(src) - len(_AFTER)]
+    if body.startswith("(?:") and body.endswith(")"):
+        body = body[3:-1]
+    alts = _alternatives(body)
+    if not alts:
+        return False
+    escaped = [re.escape(p) for p in prefixes]
+    return all(any(alt.startswith(e) and (alt == e or alt[len(e) :].startswith(_SEP)) for e in escaped) for alt in alts)
+
+
+def _matches(
+    pattern: re.Pattern[str], prefixes: tuple[str, ...] | None, form: str, seen: dict[str, list[int]]
+) -> Iterator[re.Match[str]]:
+    """``pattern.finditer(form)``, trying the pattern only where one of ``prefixes`` starts.
+
+    ``prefixes`` is ``PrivateNote.prefixes``: every match starts with one
+    (:func:`_keeps_promise` checks that, or this is a plain finditer). So the
+    leftmost match at or after any index starts at one of their occurrences, and
+    ``pattern.match(form, i)`` there is the match finditer finds (its lookbehind
+    still sees ``form`` before ``i``). A match is never empty (it starts with a
+    prefix that isn't), so each search resumes at the last match's end, as
+    finditer does. ``seen`` keeps each prefix's occurrences across notes.
+    """
+    if prefixes is None or not _keeps_promise(pattern, prefixes):
+        yield from pattern.finditer(form)
+        return
+    starts: set[int] = set()
+    for p in prefixes:
+        if p not in seen:
+            seen[p] = _occurrences(form, p)
+        starts.update(seen[p])
+    pos = 0
+    for i in sorted(starts):
+        if i < pos:
+            continue
+        m = pattern.match(form, i)
+        if m is not None:
+            yield m
+            pos = m.end()
 
 
 def _spanning(text: str) -> Iterator[tuple[int, int]]:
@@ -652,7 +959,9 @@ def find_mentions(text: str, terms: PrivateTerms, *, allow_markers: bool) -> lis
             allowed[i] = {m.group(1).casefold() for m in _MARKER.finditer(ln)}
         text = _MARKER.sub(lambda m: " " * len(m.group(0)), text)  # keeps every offset
         lines = text.split("\n")
-    slugs = {note.path: note.slug.casefold() for note in terms.notes}
+    # Only a marker can excuse a hit, so without markers no slug is looked up (building this map for every
+    # note cost more than the scan of a short text).
+    slugs = {note.path: note.slug.casefold() for note in terms.notes} if allow_markers else None
     hits = _hits(text, terms)
     demarked, spans = _demarked(text)  # once more without markup, mapped back to text's lines
     if demarked != text:
@@ -669,7 +978,7 @@ def find_mentions(text: str, terms: PrivateTerms, *, allow_markers: bool) -> lis
     out: set[int] = set()
     for path, first, last in hits:
         span = range(first, last + 1)
-        if all(slugs[path] in allowed[n] for n in span):
+        if all(slugs is not None and slugs[path] in allowed[n] for n in span):
             continue
         out.update(n + 1 for n in span)
     return sorted(out)

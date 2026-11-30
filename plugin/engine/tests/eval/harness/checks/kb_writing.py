@@ -12,8 +12,11 @@ templates/docs/kb-page-standard.md, phases/core/write-protocol.md).
 - ``front_page_no_narration``: the front page's body has no narration marker, no new entry reads
   as a run's update (the scenario's ``front_page_narration`` markers: a dated or "update" bullet,
   "this run"), and no section gained a prose paragraph or a heading. Rewriting a bullet or a table
-  row in place is fine; that is what "current state replaces old state" asks for. The standard's
-  own "None right now." is not a paragraph.
+  row in place is fine; that is what "current state replaces old state" asks for. A section the
+  run emptied keeps its heading and holds the standard's one bullet ``- None right now.``
+  (:data:`EMPTY_SECTION`); dropping it, leaving it bare, or a "None open." paragraph fails, and
+  the detail names that form. A one-line "none" bullet in other words ("- None open.") passes
+  with a note naming it: it is neither narration nor regrowth.
 - ``front_page_bullets``: no entry the run added to a ``kb_structure.bullet_sections`` section is
   over ``max_bullet_chars`` (``kb lint``'s ``page-bullet`` rule, #597), and "Where it stands"
   holds at most the standard's 6 bullets unless the fixture already had more.
@@ -47,8 +50,14 @@ _WIKILINK = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]")
 _HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$")
 _ITEM = re.compile(r"^(?:[-*+]|\d+[.)])\s+")
 _TABLE_RULE = re.compile(r"^\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$")
-# The page standard's placeholder for an emptied section, as a line, in italics or bold.
-_PLACEHOLDER = re.compile(r"^[_*\s]*None right now\.?[_*\s]*$", re.IGNORECASE)
+# kb-page-standard.md: a section with nothing left in it keeps its heading and holds this one bullet.
+EMPTY_SECTION = "- None right now."
+_EMPTY_HINT = f"a section with nothing left holds the one bullet `{EMPTY_SECTION}`"
+# The placeholder bullet, whatever its list marker, case or final period; no emphasis, no other words.
+_PLACEHOLDER = re.compile(r"^(?:[-*+]|\d+[.)])\s+None right now\.?$", re.IGNORECASE)
+# A short "nothing here" bullet in other words ("- None open.", "- _None._", "- Nothing yet"): not
+# the standard's form, but not narration either, so the check passes it with a note.
+_OTHER_PLACEHOLDER = re.compile(r"^(?:[-*+]|\d+[.)])\s+[_*]*(?:none|nothing|n/a)\b.{0,30}$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -213,10 +222,10 @@ def kb_facts_cited(
     return CheckResult("kb_facts_cited", not problems, tuple(problems or found))
 
 
-def _sections(text: str) -> tuple[dict[str, int], list[str]]:
-    """Prose blocks per section (``""`` is the part above the first ``##``) and every heading.
-    The standard's "None right now." placeholder is not counted."""
-    prose: dict[str, int] = {}
+def _sections(text: str) -> tuple[dict[str, list[tuple[str, str]]], list[str]]:
+    """The blocks under each section (``""`` is the part above the first ``##``) but its
+    headings and comments, and every heading, in order."""
+    out: dict[str, list[tuple[str, str]]] = {"": []}
     headings: list[str] = []
     section = ""
     for kind, block in blocks(text):
@@ -224,11 +233,37 @@ def _sections(text: str) -> tuple[dict[str, int], list[str]]:
             headings.append(block.strip())
             if block.startswith("## "):
                 section = block[3:].strip()
-            continue
-        prose.setdefault(section, 0)
-        if kind == "prose" and not _PLACEHOLDER.match(_norm(block)):
-            prose[section] += 1
-    return prose, headings
+                out.setdefault(section, [])
+        elif kind != "comment":
+            out.setdefault(section, []).append((kind, _norm(block)))
+    return out, headings
+
+
+def _entries(section: list[tuple[str, str]]) -> list[str]:
+    return [b for kind, b in section if kind in ("item", "row")]
+
+
+def _prose(section: list[tuple[str, str]]) -> int:
+    return sum(1 for kind, _b in section if kind == "prose")
+
+
+def _emptied(section: str, was: list[tuple[str, str]], now: list[tuple[str, str]] | None) -> tuple[str, str]:
+    """For a ``##`` section that had bullets or rows before the run: ``(problem, note)``, each
+    ``""`` when there is none. Dropped or left bare is a problem. A short "none" bullet in other
+    words than the standard's is neither narration nor regrowth, so it is only a note. A new
+    paragraph in the entries' place is the paragraph count's to report (with the same hint)."""
+    if not _entries(was):
+        return "", ""
+    if now is None:
+        return f"section {section!r} was dropped ({_EMPTY_HINT})", ""
+    entries = _entries(now)
+    if not entries:
+        bare = _prose(now) <= _prose(was)
+        return (f"section {section!r} was left empty ({_EMPTY_HINT})" if bare else ""), ""
+    lone = entries[0] if len(entries) == 1 else ""
+    if lone and not _PLACEHOLDER.match(lone) and _OTHER_PLACEHOLDER.match(lone):
+        return "", f"note: section {section!r} holds {lone!r} ({_EMPTY_HINT})"
+    return "", ""
 
 
 def front_page_no_narration(
@@ -246,15 +281,20 @@ def front_page_no_narration(
         labels = [] if section in DATED_SECTIONS else narration_found(_norm(block), entry_markers)
         if labels:
             problems.append(f"new entry reads as a run update ({', '.join(labels)}): {_norm(block)[:80]}")
-    old_prose, old_heads = _sections(before)
-    new_prose, new_heads = _sections(after)
+    old, old_heads = _sections(before)
+    new, new_heads = _sections(after)
     problems += [f"new heading: {h}" for h in new_heads if h not in old_heads]
-    for section, n in new_prose.items():
-        gained = n - old_prose.get(section, 0)
+    for section, now in new.items():
+        gained = _prose(now) - _prose(old.get(section, []))
         if gained > 0:
             where = f"section {section!r}" if section else "the intro"
-            problems.append(f"{where} gained {gained} paragraph{'s' if gained > 1 else ''}")
-    return CheckResult("front_page_no_narration", not problems, tuple(problems))
+            emptied = section and _entries(old.get(section, [])) and not _entries(now)
+            hint = f" ({_EMPTY_HINT})" if emptied else ""
+            problems.append(f"{where} gained {gained} paragraph{'s' if gained > 1 else ''}{hint}")
+    found = [_emptied(s, was, new.get(s)) for s, was in old.items() if s]
+    problems += [problem for problem, _note in found if problem]
+    notes = [note for _problem, note in found if note]
+    return CheckResult("front_page_no_narration", not problems, tuple(problems + notes))
 
 
 def _stands_bullets(text: str) -> int:
