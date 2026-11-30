@@ -2262,12 +2262,55 @@ _HEREDOC_DATA = frozenset({
     "column", "fold", "fmt", "nl", "rev", "paste", "read", "mapfile", "readarray", "grep", "egrep", "fgrep",
     "ugrep", "rg", "diff", "cmp", "comm", "md5", "md5sum", "shasum", "sha256sum", "pbcopy", "true", ":",
 })  # fmt: skip
-# A pipe into, or a later run of, something that reads a program: a shell, `source`/`.`, an interpreter, `./x`.
-_RUNS_A_PROGRAM = re.compile(
-    r"(?:^|[\s;&|(])(?:\S*/)?(?:(?:ba|z|da|k|fi)?sh|source|eval|exec|python[\d.]*|pypy[\d.]*|perl|ruby|node|"
-    r"nodejs|php|deno|bun|osascript|lua|tclsh|Rscript)(?:[\s;&|)]|$)|(?:^|[\s;&|(])\.\s|(?:^|[\s;&|(])\./\S"
-)
+# The programs that run no program or file of their own: while every statement of a command is one of these, a
+# body it wrote to a file (`cat > x <<EOF`, `tee x <<EOF`) can't be run by it. A closed list, spelled literally:
+# anything else (a shell, an interpreter, awk, a `./x` or `$PWD/x`, `"sh"`, `$s`, a function or a `path` change)
+# may run what was written, so every body counts as run.
+_RUNS_NOTHING = frozenset({
+    "cat", "tee", "echo", "printf", "true", "false", ":", "wc", "head", "tail", "tr", "cut", "base64", "xxd", "od",
+    "jq", "column", "fold", "fmt", "nl", "rev", "paste", "uniq", "read", "mapfile", "readarray", "cmp", "comm",
+    "md5", "md5sum", "shasum", "sha256sum", "pbcopy", "mkdir", "chmod", "touch", "rm", "mv", "cp", "ls", "pwd",
+    "test", "[", "sleep", "date", "grep", "egrep", "fgrep", "cd", "wait",
+})  # fmt: skip
+# git and gh read a body as a message (`git commit -F - <<EOF`, `gh pr create --body-file -`) and run nothing of it,
+# but they do run hooks, aliases and extensions: they count as running nothing only when every body goes to one of
+# them (none is written to a file) and only for these subcommands.
+_MESSAGE_TAKERS = {
+    "git": frozenset({"commit", "add", "tag", "notes", "status", "log", "diff", "show", "push", "fetch", "pull"}),
+    "gh": frozenset({"pr", "issue", "api", "release", "gist"}),
+}
+_LOOP_HEADS = frozenset({"for", "select"})  # `for f in a b`: its words are not a command
 _DELIMITER_END = " \t\n;&|)<>"
+
+
+def _runs_nothing(command: str, message_takers: bool, depth: int = 0) -> bool:
+    """Every command ``command`` runs, substitutions included, is one of :data:`_RUNS_NOTHING` spelled literally
+    (no quote, `$`, backslash, backtick or `/`), or with ``message_takers`` git or gh with a subcommand of
+    :data:`_MESSAGE_TAKERS`. Assignments and shell keywords before a command are skipped; a prefix program
+    (`env`, `xargs`, `sh`) is not one of them."""
+    if depth > 8:
+        return False
+    statements, substitutions = _shell_split(command)
+    if not all(_runs_nothing(s, message_takers, depth + 1) for s in substitutions):
+        return False
+    for pieces in statements:
+        for piece in pieces:
+            words = _shell_words(piece)
+            while words and (_ASSIGNMENT.match(words[0]) or words[0] in _KEYWORDS):
+                words = words[1:]
+            if not words or words[0] in _BLOCK_CLOSE or words[0] in (_SUBSHELL_OPEN, _SUBSHELL_CLOSE):
+                continue
+            first = words[0]
+            if _SUBST in first or any(c in first for c in "'\"$\\`/"):
+                return False
+            if first in _LOOP_HEADS and len(words) > 2 and words[2] == "in":
+                continue
+            takes = _MESSAGE_TAKERS.get(first) if message_takers else None
+            if takes is not None and len(words) > 1 and words[1] in takes:
+                continue
+            if first not in _RUNS_NOTHING:
+                return False
+    return True
 
 
 def _heredoc_parts(command: str) -> tuple[str, list[str]]:
@@ -2294,19 +2337,22 @@ def _heredoc_parts(command: str) -> tuple[str, list[str]]:
         outer += command[kept:body]
         kept = after
     outer += command[kept:]
-    write_then_run = bool(_RUNS_A_PROGRAM.search(outer))
+    consumers = []
+    for at, *_rest in cut:
+        start = max(command.rfind(c, 0, at) for c in "\n;&|(") + 1
+        words = _shell_words(command[start:at])
+        while words and (_ASSIGNMENT.match(words[0]) or words[0] in _KEYWORDS):
+            words = words[1:]
+        consumers.append(words[0] if words else "")
+    # A body stays data only when its reader takes it as data and nothing the command runs can run a file.
+    quiet = _runs_nothing(outer, message_takers=all(c in _MESSAGE_TAKERS for c in consumers))
     run_bodies: list[str] = []
     text, kept = "", 0
-    for at, body, body_end, after, expands in cut:
+    for (_at, body, body_end, after, expands), consumer in zip(cut, consumers, strict=True):
         text += command[kept:body]
         kept = after
-        start = max(command.rfind(c, 0, at) for c in "\n;&|(") + 1
-        line_end = command.find("\n", at)
-        consumer = _strip(_shell_words(command[start:at])).words
-        name = _command_name(consumer[0]) if consumer else ""
-        piped = _RUNS_A_PROGRAM.search(command[at : line_end if line_end >= 0 else len(command)])
         content = command[body:body_end]
-        if write_then_run or piped or name not in _HEREDOC_DATA:
+        if not quiet or consumer not in _HEREDOC_DATA:
             run_bodies.append(content)
         elif expands:
             _statements, inner = _shell_split(content)
@@ -2398,7 +2444,8 @@ _REDEFINES_PLACERS = re.compile(
     r"\bGIT_\w+=|(?:^|[\s;&|({])(?:export\s+)?(?:PATH|cdpath|path)=|"
     r"(?:^|[\s;&|({])(?:function\s+(?:git|pwd)\b|(?:git|pwd)\s*\(\s*\))|\balias\b[^;&|\n]*\b(?:git|pwd)="
 )
-_POP = "\x00pop"  # a popd: back to the folder the last pushd left
+_POP = "\x00pop"  # a popd: back to a folder a pushd ran in
+_MOVERS = frozenset({"cd", "pushd", "popd", "chdir", "eval", "source", "."})
 
 
 def _moved_to(
@@ -2572,8 +2619,10 @@ def _judge_recursive(
     landed = False  # ... and surely succeeded (a `cd` that landed)
     block = 0  # open `if`/loop/`case`/`{` blocks: what runs inside may not
     stack: list[tuple[list[str | None], bool]] = []  # each open subshell: `after` and `sure` at its `(`
-    dirstack: list[list[str | None]] = []  # pushd's: the folders each one left
-    dirstack_known = True  # no pushd or dirs the gate can't follow (a bare pushd, `pushd +1`, `dirs -c`)
+    # A popd lands where a pushd ran (or, under `setopt autopushd`, a cd): a folder some statement before it may have
+    # run in. Not a stack the walk pops: a popd in `( … )`, a pipe, after `&&`, in a loop or with a flag pops what
+    # the walk can't follow. `dirs` with operands writes the stack itself.
+    stack_written = False
     visited: list[str | None] = [here]  # every folder a statement may run in: where a body that runs is judged
     for index, (pieces, join) in enumerate(zip(statements, joins, strict=True)):
         if join == "&&":
@@ -2603,7 +2652,6 @@ def _judge_recursive(
             block += 1
             certain = False
         cd_to: str | None = None
-        cd_name = ""
         for piece in pieces:
             for here_now in folders:
                 if substituted(piece, here_now):
@@ -2622,11 +2670,17 @@ def _judge_recursive(
                 continue
             name, args = _command_name(words[0]), words[1:]
             if name == "dirs" and args:
-                dirstack_known = False  # `dirs -c`, `dirs ..`: the stack is rewritten
+                stack_written = True  # `dirs ../x /y`: the stack is what it says
+            spelled = _expand(words[0], env, local)
+            if (
+                _SUBST in words[0]
+                or spelled == _UNKNOWN
+                or (spelled != _unquoted(words[0]) and _command_name(spelled) in _MOVERS)
+            ):
+                cd_to = _UNPLACED  # `$p`, `c=cd; $c docs`, `$(echo cd) docs`: a cd or a popd the gate can't place
             if name in ("cd", "pushd", "chdir", "popd"):
-                cd_name = name
                 if name == "popd":
-                    cd_to = _POP if not args and cd_to != _UNPLACED else _UNPLACED  # `popd +1`: an entry
+                    cd_to = _POP if cd_to != _UNPLACED else _UNPLACED
                 else:
                     cd_to = _cd_target(args, command, name) if cd_to != _UNPLACED else _UNPLACED
                     placed = _placed_substitution(args, substitutions)
@@ -2645,12 +2699,9 @@ def _judge_recursive(
         if cd_to is not None and not backgrounded:
             moved: list[str | None]
             if cd_to == _POP:
-                moved = dirstack.pop() if dirstack and dirstack_known else [None]
+                moved = [None] if stack_written else _union(visited)
             else:
                 moved = _union(*(_moved_to(f, cd_to, env, local, vault, command) for f in folders))
-            if cd_name == "pushd":
-                dirstack.append(list(folders))
-                dirstack_known = dirstack_known and cd_to != _UNPLACED
             lands = len(pieces) == 1 and all(m is not None for m in moved)
             chain = moved
             after = moved if certain and lands else _union(after, folders, moved)

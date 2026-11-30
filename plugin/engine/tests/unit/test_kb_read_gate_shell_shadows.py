@@ -811,6 +811,7 @@ def test_a_link_walk_that_errors_fails_closed(home: Path, monkeypatch: pytest.Mo
         ("cat <<'EOF' > f\ngrep -r x .\nEOF\nls", "cat <<'EOF' > f\nls", []),  # data: taken out
         ("cat <<A\n$(find .)\nA\nls", "cat <<A\n: $(find .)\nls", []),  # its substitutions still run
         ("cat <<-X\n\tbody\n\tX\nls", "cat <<-X\nls", []),
+        ("LC_ALL=C cat <<'EOF' > f\nx\nEOF", "LC_ALL=C cat <<'EOF' > f\n", []),  # an assignment before it
         ("bash <<'EOF'\ngrep -r x .\nEOF", "bash <<'EOF'\n", ["grep -r x ."]),  # a shell runs it
         ("python3 - <<'EOF'\nx = 1\nEOF\nls", "python3 - <<'EOF'\nls", ["x = 1"]),
         ("cat <<'EOF' | sh\nls\nEOF", "cat <<'EOF' | sh\n", ["ls"]),
@@ -858,16 +859,79 @@ def test_a_heredoc_body_that_runs_or_isnt_one_is_judged(home: Path, command: str
     assert _denied(_gate(home, command))
 
 
+# A body written to a file, then run by something only a safe-list catches: anything but a program that runs
+# nothing (`_RUNS_NOTHING`), spelled literally, may run what was written.
+WRITTEN_THEN_RUN = [
+    "cat > scripts/s <<'EOF'\ngrep -r TODO .\nEOF\nchmod +x scripts/s; scripts/s",
+    "cat > scripts/s <<'EOF'\ngrep -r TODO .\nEOF\nchmod +x scripts/s; $PWD/scripts/s",
+    "tee scripts/s >/dev/null <<'EOF'\ngrep -r TODO .\nEOF\nchmod +x scripts/s && scripts/s",
+    "cat > scripts/s <<'EOF'\ngrep -r TODO .\nEOF\n\"sh\" scripts/s",
+    "cat > scripts/s <<'EOF'\ngrep -r TODO .\nEOF\n'bash' scripts/s",
+    "cat > scripts/s <<'EOF'\ngrep -r TODO .\nEOF\ns=sh; $s scripts/s",
+    "cat > scripts/s <<'EOF'\ngrep -r TODO .\nEOF\nawk 'BEGIN{system(\"sh scripts/s\")}'",
+    "cat > scripts/s <<'EOF'\ngrep -r TODO .\nEOF\nchmod +x scripts/s; path+=($PWD/scripts); s",
+    "cat > scripts/s <<'EOF'\ngrep -r TODO .\nEOF\nchmod +x scripts/s; env scripts/s",
+    "cat > scripts/s <<'EOF'\ngrep -r TODO .\nEOF\nchmod +x scripts/s; echo $(scripts/s)",
+    "cat > scripts/s <<'EOF'\ngrep -r TODO .\nEOF\ncat scripts/s | sh",
+    "cat <<'EOF' | xargs -I{} sh -c {}\ngrep -r TODO .\nEOF",
+]
+
+
+@pytest.mark.parametrize("command", WRITTEN_THEN_RUN)
+def test_a_heredoc_body_written_and_run_is_judged(home: Path, command: str) -> None:
+    out = _run(home, command)
+    assert out is None or _reads_kb(out), out
+    assert _denied(_gate(home, command))
+
+
 @pytest.mark.parametrize(
     "command",
     [
         "cat > scripts/s.sh <<'EOF'\ngrep -r TODO .\nEOF",  # written, not run
+        "mkdir -p docs/x && cat > docs/x/n.md <<'EOF'\nfind . -name '*.md'\nEOF\nwc -l docs/x/n.md",
+        "cat <<'EOF' | wc -l\ngrep -r TODO .\nEOF",
         "git commit --allow-empty -q -F - <<'EOF'\ngrep -r TODO .\nEOF",
         "python3 - <<'EOF'\nx = 1\n. scripts/run.sh\nEOF\ngrep -rn TODO scripts",
     ],
 )
 def test_a_heredoc_body_that_is_only_data_is_not_judged(home: Path, command: str) -> None:
     assert _gate(home, command) is None
+
+
+@pytest.mark.parametrize(
+    ("command", "message_takers", "quiet"),
+    [
+        ("cat > f; chmod +x f; ls -la; echo $(date)", False, True),
+        ("for f in a b; do wc -l $f; done", False, True),
+        ("x=1 cat > f && { head f; }", False, True),
+        ("cat > f; f", False, False),
+        ("cat > f; ./f", False, False),
+        ("cat > f; \\sh f", False, False),
+        ("cat > f; echo $(sh f)", False, False),
+        ("cat > f; env cat f", False, False),
+        ("cat > f; CAT f", False, False),
+        ("git commit -F -", False, False),
+        ("git commit -F -", True, True),
+        ("git -c alias.x='!sh f' x", True, False),
+        ("gh pr create --body-file -", True, True),
+        ("gh extension exec x", True, False),
+        ("(cat f)", False, True),
+        ("echo " + "$(echo " * 10 + "x" + ")" * 10, False, False),  # nested too deep to follow: may run
+    ],
+)
+def test_runs_nothing(command: str, message_takers: bool, quiet: bool) -> None:
+    assert raw_read._runs_nothing(command, message_takers) is quiet
+
+
+def test_a_git_hook_written_then_run_is_judged(home: Path) -> None:
+    import subprocess as sp
+
+    sp.run(["git", "init", "-q"], cwd=home / "Vault", check=True, capture_output=True)
+    command = (
+        "cat > .git/hooks/pre-commit <<'EOF'\ngrep -r TODO . >&2\nEOF\n"
+        "chmod +x .git/hooks/pre-commit; git commit -q --allow-empty -m x"
+    )
+    assert _denied(_gate(home, command))
 
 
 @pytest.fixture
@@ -952,6 +1016,45 @@ def test_a_popd_lands_where_its_pushd_left(home: Path, command: str) -> None:
     out = _run(home, command)
     assert out is None or _reads_kb(out), out
     assert _denied(_gate(home, command))
+
+
+# Run from scripts/; the shell ends in action-items/, where `grep -r TODO .` reads context/. A popd lands in any
+# folder a statement before it may have run in: the walk can't pop the shell's stack in step with it.
+POPD_MUST_DENY = [
+    "pushd ../docs; pushd ../action-items; pushd ../docs; ( popd ); popd; grep -r TODO .",
+    "pushd ../docs; pushd ../action-items; pushd ../docs; popd | cat; popd; grep -r TODO .",
+    "pushd ../docs; pushd ../action-items; pushd ../docs; false && popd; popd; grep -r TODO .",
+    "pushd ../docs; pushd ../action-items; pushd ../docs; if false; then popd; fi; popd; grep -r TODO .",
+    "pushd ../action-items; pushd ../docs; pushd ../docs; for i in 1 2; do popd; done; grep -r TODO .",
+    "pushd ../action-items; pushd ../docs; pushd ../docs; popd -q; popd; grep -r TODO .",
+    "pushd ../action-items; pushd ../docs; pushd ../docs; popd +1; popd; grep -r TODO .",
+    "pushd ../action-items; pushd ../docs; pushd ../docs; eval popd; popd; grep -r TODO .",
+    "pushd ../action-items; pushd ../docs; pushd ../docs; p=popd; $p; popd; grep -r TODO .",
+    "setopt autopushd; cd ../action-items; cd ../docs; popd; grep -r TODO .",
+    "set -o auto_pushd; cd ../action-items; cd ../docs; popd; grep -r TODO .",
+    "c=cd; $c ../action-items; grep -r TODO .",
+    "$(echo cd) ../action-items; grep -r TODO .",
+    "pushd ../docs >/dev/null; dirs ../action-items ../docs; popd; grep -r TODO .",
+]
+
+
+@pytest.mark.parametrize("command", POPD_MUST_DENY)
+def test_a_popd_the_walk_cant_follow_lands_anywhere_it_has_been(home: Path, command: str) -> None:
+    out = _run(home, command, "scripts")
+    assert out is None or _reads_kb(out), out
+    assert _denied(_gate(home, command, "scripts"))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "pushd ../docs >/dev/null; grep -rn TODO .; popd >/dev/null; grep -rn TODO .",
+        "pushd ../docs && pushd . && popd && popd; grep -rn TODO .",
+        "setopt autopushd; cd ../docs; popd; grep -rn TODO .",
+    ],
+)
+def test_a_popd_among_folders_outside_the_kb_is_allowed(home: Path, command: str) -> None:
+    assert _gate(home, command, "scripts") is None
 
 
 def test_live_run_pops_the_folder_its_pushd_left(home: Path) -> None:
