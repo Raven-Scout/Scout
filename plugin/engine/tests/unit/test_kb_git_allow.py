@@ -73,7 +73,7 @@ def test_commit_files(args: list[str], files: list[str]) -> None:
         ("commit", ["-a", "-m", "x"], None),
         ("commit", ["-m", "x", "p"], None),
         ("commit", [], None),
-        ("push", ["-u", "origin", "scout/x"], None),  # round 8: the run broker pushes
+        ("push", ["-u", "origin", "scout/x"], None),  # round 8: the run broker stages it (#837)
         ("push", ["origin", "main"], None),
         ("log", [], None),
     ],
