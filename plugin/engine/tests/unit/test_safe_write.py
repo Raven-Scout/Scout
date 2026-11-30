@@ -557,6 +557,10 @@ REVIEWED: dict[str, str] = {
     "scout/repo_sync.py::_merge3::write_bytes": _TMP,
     "scout/scripts/three_way_merge.py::three_way_merge::write_text": _TMP,
     "scout/sandbox/broker.py::_open_dir::os.open": "_DIR_FLAGS is O_RDONLY | O_DIRECTORY | O_NOFOLLOW",
+    # The broker's copy of a run's clone: each file into a fresh mkdtemp folder in the run brokers' folder, its
+    # source opened O_NOFOLLOW (engine_push.copy_git_dir).
+    "scout/sandbox/engine_push.py::copy_git_dir.copy_file::open": _TMP,
+    "scout/sandbox/engine_push.py::copy_git_dir::write_text": _TMP,
     "scout/setup_wizard.py::TtyPrompter.open::os.open": "/dev/tty, the controlling terminal",
     "scout/scripts/changelog.py::assemble_changelogs::write_text": _RELEASE,
     "scout/scripts/connectors_snapshot.py::write_snapshot::write_text": _RELEASE,

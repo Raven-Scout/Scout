@@ -1289,10 +1289,10 @@ def _write_json(path: Path, data: Mapping[str, Any]) -> None:
 
 
 def _write_text(path: Path, text: str) -> None:
-    """Write ``path`` whole or not at all (a temp file renamed over it)."""
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    """Write ``path`` whole or not at all (a temp file renamed over it), never through a link."""
+    from scout import safe_write
+
+    safe_write.atomic_write_text(path, text, mode=0o600)
 
 
 SUSPICIOUS_RUN = re.compile(r"[A-Za-z0-9+/=]{40,}|[0-9a-fA-F]{32,}")
@@ -1439,13 +1439,14 @@ def _private_dir(path: Path) -> None:
 def record(vault: Path, result: PushResult, *, run: str | None, source: str, env: Mapping[str, str]) -> None:
     """The ``engine_push`` event: in the broker's own log (health reads it; a run can't write it) and the vault's.
     Best effort: the outcome stands without it."""
+    from scout import safe_write
     from scout.events import now_iso
 
     row = {"ts": now_iso(), "kind": EVENT, "source": source, "payload": result.payload(run)}
     try:
         base = push_dir(env)
         _private_dir(base)
-        with open(base / EVENTS_NAME, "a", encoding="utf-8") as f:
+        with safe_write.open_append(base / EVENTS_NAME, mode=0o600) as f:
             f.write(json.dumps(row, sort_keys=True) + "\n")
     except (OSError, Refusal):
         pass
