@@ -600,7 +600,8 @@ def cli_engine_promote(
     Checks the branch again against the vault as it is now, then shows its commit, diff stat, any encoded-looking
     lines and how to read the whole diff. With --yes, at a terminal, and the branch's name typed back, it pushes
     exactly that commit to scout/<name>, never forced. Refused inside a scheduled run or a sandbox, whatever the
-    environment says. Exits 0 pushed; 3 shown, nothing pushed; 2 refused; 1 the push failed; 4 not the owner.
+    environment says: those are the boundary. The terminal and the typed name are only a speed bump (a process can
+    make its own terminal). Exits 0 pushed; 3 shown, nothing pushed; 2 refused; 1 the push failed; 4 not the owner.
     """
     from scout import paths as _paths
     from scout.sandbox import engine_push

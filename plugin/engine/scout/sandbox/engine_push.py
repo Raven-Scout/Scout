@@ -541,11 +541,8 @@ def _born(st: os.stat_result) -> float:
     return float(getattr(st, "st_birthtime", st.st_ctime))
 
 
-def check_clone(
-    env: Mapping[str, str], name: str, limits: PushLimits, git: Git, *, not_before: float | None = None
-) -> str:
-    """Check ``~/.scout-worktrees/<name>`` is a plain clone of Scout's (step 1); return its origin, one of the
-    owner's URLs. With ``not_before`` (the run's start), the clone's git dir must have been made since."""
+def clone_git_dir(env: Mapping[str, str], name: str) -> tuple[Path, os.stat_result]:
+    """``~/.scout-worktrees/<name>/.git`` and its ``lstat``: real folders all the way, no link and no gitfile."""
     clone = clone_dir(env, name)
     _lstat_dir(clone.parent, f"{WORKTREES_DIR} folder")
     _lstat_dir(clone, "clone folder")
@@ -558,7 +555,15 @@ def check_clone(
         raise Refusal(CHECK_CLONE, "the clone's .git is a symlink")
     if stat.S_ISREG(st.st_mode):
         raise Refusal(CHECK_CLONE, "the clone's .git is a file (a linked worktree or a separate git dir)")
-    st = _lstat_dir(dotgit, "clone's .git folder")
+    return dotgit, _lstat_dir(dotgit, "clone's .git folder")
+
+
+def check_clone(
+    env: Mapping[str, str], name: str, limits: PushLimits, git: Git, *, not_before: float | None = None
+) -> str:
+    """Check ``~/.scout-worktrees/<name>`` is a plain clone of Scout's (step 1); return its origin, one of the
+    owner's URLs. With ``not_before`` (the run's start), the clone's git dir must have been made since."""
+    dotgit, st = clone_git_dir(env, name)
     if not_before is not None and _born(st) < not_before - 60:
         raise Refusal(CHECK_CLONE, "the clone was made before this run; make a fresh clone in this run")
     _lstat_dir(dotgit / "objects", "clone's object store")
@@ -911,7 +916,8 @@ def hidden_chars(text: str) -> bool:
 _BARE_CR = re.compile(r"\r(?!\n)")
 
 
-_HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
+# Cs: a lone surrogate is a byte that isn't UTF-8, decoded with surrogateescape (review round 4, N1).
+_HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp", "Cs"})
 
 
 def check_text(blobs: Mapping[str, bytes]) -> None:
@@ -1536,6 +1542,7 @@ def _review_path(env: Mapping[str, str], name: str) -> Path:
 
 _SAFE_LOG = (
     "-c", "log.showSignature=false", "log", "-p", "--no-color", "--no-ext-diff", "--no-textconv", "--no-show-signature",
+    "--no-notes",
 )  # fmt: skip
 
 
@@ -1544,21 +1551,29 @@ def safe_log_command(git_dir: Path | str, base: str, sha: str) -> str:
     program, lazy fetch, hook, fsmonitor, or global or system config (review L3, B2). The staged repository's config
     is the broker's own (promote rewrites it)."""
     return (
-        "GIT_NO_LAZY_FETCH=1 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git --no-pager "
+        "GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git --no-pager "
         "-c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat "
         f"--git-dir={git_dir} {' '.join(_SAFE_LOG)} {base}..{sha}"
     )
 
 
 def printable(text: str) -> str:
-    """``text`` with every control or invisible character but tab and LF shown as ``\\x..``/``\\u....``: a run's
-    text never reaches the owner's terminal as an escape sequence."""
+    """``text`` with every control or invisible character but tab and LF shown escaped, so a run's text never
+    reaches the owner's terminal as an escape sequence: a control as ``\\xNN``, a byte that isn't UTF-8 (a lone
+    surrogate from surrogateescape) as ``\\xNN`` of that byte, any other as ``\\uNNNN`` or ``\\UNNNNNNNN``."""
     out: list[str] = []
     for c in text:
+        n = ord(c)
         if c in "\t\n" or unicodedata.category(c) not in _HIDDEN_CATEGORIES:
             out.append(c)
+        elif 0xDC80 <= n <= 0xDCFF:
+            out.append(f"\\x{n - 0xDC00:02x}")
+        elif n < 0x100:
+            out.append(f"\\x{n:02x}")
+        elif n <= 0xFFFF:
+            out.append(f"\\u{n:04x}")
         else:
-            out.append(f"\\x{ord(c):02x}" if ord(c) < 0x100 else f"\\u{ord(c):04x}")
+            out.append(f"\\U{n:08x}")
     return "".join(out)
 
 
@@ -1576,19 +1591,34 @@ def inspect(name: object, *, env: Mapping[str, str]) -> Promotion:
         _private_dir(base)
         work = Path(tempfile.mkdtemp(prefix="snap.", dir=base))
         try:
+            dotgit, _ = clone_git_dir(env, name)  # never a symlinked clone or .git (review N5)
             copy = work / "copy.git"
-            copy_git_dir(clone_dir(env, name) / ".git", copy, load_limits(env).max_copy_bytes)
+            copy_git_dir(dotgit, copy, load_limits(env).max_copy_bytes)
+            since, said = _inspect_base(git, env, name, copy)
             text = git.out(
-                *_SAFE_LOG, f"refs/remotes/origin/main..{_BRANCH_REF.format(name=name)}", git_dir=copy,
-                timeout=PUSH_TIMEOUT_S,
-            )  # fmt: skip
+                *_SAFE_LOG, f"{since}..{_BRANCH_REF.format(name=name)}", git_dir=copy, timeout=PUSH_TIMEOUT_S
+            )
         finally:
             shutil.rmtree(work, ignore_errors=True)
     except Refusal as r:
         return Promotion(r.exit_code, [f"engine inspect refused [{r.check}]: {r.reason}"])
     except _GitFailed as e:
         return Promotion(EXIT_FAILED, [f"engine inspect failed: git couldn't read the branch (exit {e.code})"])
-    return Promotion(0, [printable(text).rstrip("\n") or f"scout/{name} has no commits after origin/main"])
+    return Promotion(0, [said, printable(text).rstrip("\n") or f"scout/{name} has no commits after that base"])
+
+
+def _inspect_base(git: Git, env: Mapping[str, str], name: str, copy: Path) -> tuple[str, str]:
+    """Where ``inspect`` starts, and a line saying so: Scout's main as the broker fetched it when it last checked
+    this branch, if the clone has that commit; else the clone's own ``origin/main``, which the run can move (N4)."""
+    rec = next((r for r in reviews(env) if r.get("name") == name), None)
+    base = str(rec.get("base") or "") if rec else ""
+    if re.fullmatch(r"[0-9a-f]{40}", base) and git.run("cat-file", "-e", f"{base}^{{commit}}", git_dir=copy,
+                                                       check=False).returncode == 0:  # fmt: skip
+        return base, f"base: Scout's main {base[:12]}, as the broker fetched it when it staged this branch"
+    return (
+        "refs/remotes/origin/main",
+        "base: the clone's own origin/main, which the run could have moved; compare with Scout's main",
+    )
 
 
 def promote(name: object, *, env: Mapping[str, str], vault: Path, yes: bool) -> Promotion:

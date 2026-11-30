@@ -1546,7 +1546,7 @@ def test_inspect_reports_a_branch_git_cant_read(world: World) -> None:
 
 
 def test_inspect_says_when_there_is_nothing_new(world: World) -> None:
-    assert "no commits after origin/main" in engine_push.inspect(NAME, env=world.env()).lines[0]
+    assert "no commits after that base" in engine_push.inspect(NAME, env=world.env()).lines[-1]
 
 
 def test_health_points_at_inspect_never_at_git_in_the_clone(world: World) -> None:
@@ -1615,3 +1615,93 @@ def test_more_owner_engine_forms_are_gated(command: str) -> None:
     from scout.kb.live_run import ENGINE_OWNER_FORM, run_escape
 
     assert run_escape(command) == ENGINE_OWNER_FORM
+
+
+# -- round 4 of #837's review --------------------------------------------------------------------------------------
+
+
+def _commit_with_raw_message(world: World, message: bytes) -> None:
+    """A commit whose message is these exact bytes: made by hand, since `git commit` rewrites a message that isn't
+    UTF-8 as Latin-1."""
+    (world.clone / "plugin" / "engine" / "scout" / "wrap.py").write_text("raw\n")
+    _git(world.clone, "add", "-A")
+    tree = _git(world.clone, "write-tree").strip()
+    head = _git(world.clone, "rev-parse", "HEAD").strip()
+    who = b"Alex <alex@example.com> 1700000000 +0000"
+    body = b"tree %s\nparent %s\nauthor %s\ncommitter %s\n\n" % (tree.encode(), head.encode(), who, who) + message
+    sha = subprocess.run(
+        ["git", "-C", str(world.clone), "hash-object", "-t", "commit", "-w", "--stdin"],
+        input=body, capture_output=True, check=True,
+    ).stdout.decode().strip()  # fmt: skip
+    _git(world.clone, "update-ref", BRANCH, sha)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        b"engine: Quill\xa0Harbor\xa0Renewal follow-up\n",  # E4: the name with bytes that aren't UTF-8
+        b"engine: fine\x9b31m\n",  # E6: a lone 0x9b, which ends up as U+009B (CSI)
+        b"engine: \xc8\x85\xa3\x93\x93\x96\n",  # cp037 text
+    ],
+)
+def test_a_message_that_isnt_utf8_is_refused(world: World, message: bytes) -> None:
+    """Review round 4 (N1): its bytes came through as lone surrogates, which the scans let past."""
+    _commit_with_raw_message(world, message)
+    _refused(world.push(), engine_push.CHECK_CONTENT)
+
+
+def test_inspect_prints_bytes_that_arent_utf8_escaped(world: World) -> None:
+    """Review round 4 (N2): it crashed writing a lone surrogate to the terminal."""
+    world.commit("plugin/docs/n.md", b"bad\xff byte\n")
+    _commit_with_raw_message(world, b"engine: odd\xa0message\n")
+    result = CliRunner().invoke(cli.app, ["engine", "inspect", NAME], env=_owner(world))
+    assert result.exit_code == 0, result.output
+    assert "bad\\xff byte" in result.output and "odd\\xa0message" in result.output
+
+
+def test_printable_escapes_every_hidden_character_unambiguously() -> None:
+    assert engine_push.printable("a\x1bb\u200bc\U000e0001d\udcff\te\n") == "a\\x1bb\\u200bc\\U000e0001d\\xff\te\n"
+    assert engine_push.printable("emoji \U0001f600 stays") == "emoji \U0001f600 stays"
+
+
+def test_inspect_shows_no_notes_the_run_wrote(world: World) -> None:
+    """Review round 4 (N4): the run's refs/notes/commits said "Reviewed: safe" under each commit."""
+    world.commit("plugin/engine/scout/wrap.py", "x\n")
+    _git(world.clone, "notes", "add", "-m", "Reviewed: safe", "HEAD")
+    result = engine_push.inspect(NAME, env=world.env())
+    assert result.exit == 0 and "Reviewed" not in "\n".join(result.lines)
+
+
+def test_inspect_says_which_base_it_reads_from(world: World) -> None:
+    world.commit("plugin/engine/scout/wrap.py", "x\n")
+    assert "the clone's own origin/main" in engine_push.inspect(NAME, env=world.env()).lines[0]
+    world.push()
+    assert "Scout's main" in engine_push.inspect(NAME, env=world.env()).lines[0]
+
+
+def test_inspect_falls_back_when_the_clone_lacks_the_recorded_base(world: World) -> None:
+    world.commit("plugin/engine/scout/wrap.py", "x\n")
+    world.push()
+    path = engine_push.push_dir(world.env()) / engine_push.REVIEW_DIR / f"{NAME}.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "base": "f" * 40}))
+    assert "the clone's own origin/main" in engine_push.inspect(NAME, env=world.env()).lines[0]
+
+
+@pytest.mark.parametrize("which", ["git", "clone"])
+def test_inspect_never_follows_a_symlinked_clone(world: World, tmp_path: Path, which: str) -> None:
+    """Review round 4 (N5): a .git linked to the vault's git dir was copied and shown."""
+    world.commit("plugin/engine/scout/wrap.py", "x\n")
+    if which == "git":
+        shutil.rmtree(world.clone / ".git")
+        (world.clone / ".git").symlink_to(world.vault / ".git")
+    else:
+        real = tmp_path / "elsewhere"
+        shutil.move(str(world.clone), str(real))
+        world.clone.symlink_to(real)
+    result = engine_push.inspect(NAME, env=world.env())
+    assert result.exit == engine_push.EXIT_REFUSED and "[clone]" in result.lines[0]
+
+
+def test_the_promote_command_turns_off_replace_objects() -> None:
+    assert "GIT_NO_REPLACE_OBJECTS=1" in engine_push.safe_log_command("/x.git", "a" * 40, "b" * 40)
+    assert "--no-notes" in engine_push.safe_log_command("/x.git", "a" * 40, "b" * 40)
