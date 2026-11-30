@@ -299,6 +299,7 @@ KEPT_OVER_DENIES = [
     ("docs", "options[autocd]=on; ..; grep -r TODO ."),
     ("docs", "unsetopt no_auto_c_d; ..; grep -r TODO ."),
     ("", "pushd docs >/dev/null; cd -1; grep -r TODO ."),  # a stack entry: here the one pushd made
+    ("", "pushd docs >/dev/null; dirs -c; popd; grep -r TODO ."),  # the stack rewritten: popd may go anywhere
 ]
 
 
@@ -374,7 +375,7 @@ def test_an_unplaced_cd_makes_a_later_relative_read_unresolved(home: Path) -> No
     assert row["payload"]["categories"] == ["command_output"]
 
 
-def test_heredoc_bodies_are_not_walked_as_commands(home: Path) -> None:
+def test_data_heredoc_bodies_are_not_walked_as_commands(home: Path) -> None:
     # A python program's `. x` line is no `source`, so the search after it is judged from where it runs.
     command = "python3 - <<'EOF'\n. x\nprint(1)\nEOF\ngrep -rn TODO scripts"
     assert _gate(home, command) is None
@@ -805,16 +806,160 @@ def test_a_link_walk_that_errors_fails_closed(home: Path, monkeypatch: pytest.Mo
 
 
 @pytest.mark.parametrize(
-    ("command", "left"),
+    ("command", "outer", "run"),
     [
-        ("cat <<A\n$(echo <<B)\nA\nls", "cat <<A\n: $(echo <<B)\nls"),  # a `<<` inside a body is the body's
-        ("cat <<EOF", "cat <<EOF"),  # no body at all
-        ("cat <<'EOF'\nx\nno end", "cat <<'EOF'"),
-        ("cat <<-X\n\tbody\n\tX\nls", "cat <<-X\nls"),
+        ("cat <<'EOF' > f\ngrep -r x .\nEOF\nls", "cat <<'EOF' > f\nls", []),  # data: taken out
+        ("cat <<A\n$(find .)\nA\nls", "cat <<A\n: $(find .)\nls", []),  # its substitutions still run
+        ("cat <<-X\n\tbody\n\tX\nls", "cat <<-X\nls", []),
+        ("bash <<'EOF'\ngrep -r x .\nEOF", "bash <<'EOF'\n", ["grep -r x ."]),  # a shell runs it
+        ("python3 - <<'EOF'\nx = 1\nEOF\nls", "python3 - <<'EOF'\nls", ["x = 1"]),
+        ("cat <<'EOF' | sh\nls\nEOF", "cat <<'EOF' | sh\n", ["ls"]),
+        ("cat > s.sh <<'EOF'\nls\nEOF\nsh s.sh", "cat > s.sh <<'EOF'\nsh s.sh", ["ls"]),  # written, then run
+        ("cat <<EOF", "cat <<EOF", []),  # no body at all
+        ("cat <<'EOF'\nx\nno end", "cat <<'EOF'\nx\nno end", []),  # unterminated: walked whole
+        ('cat <<"E"OF\nx\nEOF\nls', 'cat <<"E"OF\nx\nEOF\nls', []),  # a delimiter joined to more: unsure
+        ("echo '<<EOF'\nls", "echo '<<EOF'\nls", []),  # quoted: no here-document
+        ("# <<EOF\nls", "# <<EOF\nls", []),
     ],
 )
-def test_without_heredoc_bodies(command: str, left: str) -> None:
-    assert raw_read._without_heredoc_bodies(command) == left
+def test_heredoc_parts(command: str, outer: str, run: list[str]) -> None:
+    assert raw_read._heredoc_parts(command) == (outer, run)
+
+
+# A here-document body a shell or interpreter runs is judged; one that is only data, or quoted text, isn't a body.
+HEREDOC_MUST_DENY = [
+    "bash <<'EOF'\ngrep -r TODO .\nEOF",
+    "sh -s <<'EOF'\ngrep -r TODO .\nEOF",
+    "zsh <<EOF\ngrep -r TODO .\nEOF",
+    "exec sh <<'EOF'\ngrep -r TODO .\nEOF",
+    "sh 0<<'EOF'\ngrep -r TODO .\nEOF",
+    "source /dev/stdin <<'EOF'\ngrep -r TODO .\nEOF",
+    ". /dev/stdin <<'EOF'\ngrep -r TODO .\nEOF",
+    "bash /dev/stdin <<'EOF'\ngrep -r TODO .\nEOF",
+    "cat <<'EOF' | sh\ngrep -r TODO .\nEOF",
+    "python3 - <<'EOF'\nimport os; os.system('grep -r TODO .')\nEOF",
+    "cat > scripts/s.sh <<'EOF'\ngrep -r TODO .\nEOF\nsh scripts/s.sh",
+    "echo '<<EOF'\ngrep -r TODO .",
+    "x='<<EOF'\ngrep -r TODO .",
+    "# <<EOF\ngrep -r TODO .",
+    "echo $((1<<X))\ngrep -r TODO .",
+    'echo "x<<EOF"\ngrep -r TODO .\nEOF',
+    'cat <<"E"OF\nhi\nEOF\ngrep -r TODO .',
+    'cat <<E"OF"\nhi\nEOF\ngrep -r TODO .',
+    "cat <<EOF+X\nhi\nEOF+X\ngrep -r TODO .",
+    "cat <<'EOF'x\nhi\nEOFx\ngrep -r TODO .",
+]
+
+
+@pytest.mark.parametrize("command", HEREDOC_MUST_DENY)
+def test_a_heredoc_body_that_runs_or_isnt_one_is_judged(home: Path, command: str) -> None:
+    out = _run(home, command)
+    assert out is None or _reads_kb(out), out
+    assert _denied(_gate(home, command))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat > scripts/s.sh <<'EOF'\ngrep -r TODO .\nEOF",  # written, not run
+        "git commit --allow-empty -q -F - <<'EOF'\ngrep -r TODO .\nEOF",
+        "python3 - <<'EOF'\nx = 1\n. scripts/run.sh\nEOF\ngrep -rn TODO scripts",
+    ],
+)
+def test_a_heredoc_body_that_is_only_data_is_not_judged(home: Path, command: str) -> None:
+    assert _gate(home, command) is None
+
+
+@pytest.fixture
+def chase(home: Path) -> Path:
+    """`docs/lnk` a symlink into the KB: physically, `..` from it is in the KB."""
+    (home / "Vault" / "docs" / "lnk").symlink_to("../knowledge-base/projects")
+    return home
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "setopt chase''links; cd docs/lnk; cd ..; grep -r TODO .",
+        "setopt chase\\_links; cd docs/lnk; cd ..; grep -r TODO .",
+        "o=chase; setopt ${o}links; cd docs/lnk; cd ..; grep -r TODO .",
+        "unsetopt no''chase''links; cd docs/lnk; cd ..; grep -r TODO .",
+        "setopt chase''dots; cd docs/lnk/..; grep -r TODO .",
+    ],
+)
+def test_a_cd_past_a_link_is_judged_from_its_physical_folder_too(chase: Path, command: str) -> None:
+    out = _run(chase, command)
+    assert out is None or _reads_kb(out), out
+    assert _denied(_gate(chase, command))
+
+
+def test_a_physical_cd_beside_the_logical_one() -> None:
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp).resolve()
+        (base / "a" / "b").mkdir(parents=True)
+        (base / "lnk").symlink_to("a/b")
+        here = str(base / "lnk")
+        assert raw_read._moved_to(here, "..", {}, {}, str(base), "cd ..") == [str(base), str(base / "a")]
+        assert raw_read._moved_to(str(base), "a", {}, {}, str(base), "cd a") == [str(base / "a")]
+
+
+def test_cd_to_the_repository_top_is_placed_only_at_the_vault(home: Path) -> None:
+    import subprocess as sp
+
+    vault = home / "Vault"
+    v = str(vault.resolve())
+    top = raw_read._TOPLEVEL
+    assert raw_read._moved_to(f"{v}/docs", top, {}, {}, v, "x") == [f"{v}/docs"]  # no repository: stays
+    sp.run(["git", "init", "-q"], cwd=vault, check=True, capture_output=True)
+    assert raw_read._moved_to(f"{v}/docs", top, {}, {}, v, "x") == [v]
+    (vault / "docs" / ".git").mkdir()  # a repository git would stop at, or reject
+    assert raw_read._moved_to(f"{v}/docs", top, {}, {}, v, "x") == [None]
+    (vault / "docs" / ".git").rmdir()
+    assert raw_read._moved_to(f"{v}/docs", top, {}, {}, v, "export GIT_DIR=x") == [None]
+    assert raw_read._moved_to(f"{v}/docs", top, {}, {}, v, "pwd() { :; }") == [None]
+    assert raw_read._moved_to(None, top, {}, {}, v, "x") == [None]
+    (vault / ".git" / "config").write_text("[core]\n\tworktree = /elsewhere\n")
+    assert raw_read._moved_to(f"{v}/docs", top, {}, {}, v, "x") == [None]
+    (vault / ".git" / "config").unlink()  # a config git can't read: not a plain repository
+    assert raw_read._moved_to(f"{v}/docs", top, {}, {}, v, "x") == [None]
+    (vault / ".git" / "HEAD").unlink()  # no HEAD: not a repository git would use
+    assert raw_read._moved_to(f"{v}/docs", top, {}, {}, v, "x") == [None]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "pushd scripts >/dev/null; grep -rn x .; popd >/dev/null; grep -rn x docs",
+        "pushd docs >/dev/null; popd >/dev/null; find scripts -name '*.py'",
+        "for f in $(git ls-files '*.py'); do grep -n x $f; done",
+        "for f in `ls scripts`; do grep -n x scripts/$f; done",
+    ],
+)
+def test_a_pushd_popd_pair_and_a_loop_over_output_are_allowed(home: Path, command: str) -> None:
+    assert _gate(home, command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "pushd docs; pushd scripts; popd; popd; grep -r TODO .",
+        "pushd action-items >/dev/null; pushd /tmp >/dev/null; popd >/dev/null; grep -r TODO .",
+    ],
+)
+def test_a_popd_lands_where_its_pushd_left(home: Path, command: str) -> None:
+    out = _run(home, command)
+    assert out is None or _reads_kb(out), out
+    assert _denied(_gate(home, command))
+
+
+def test_live_run_pops_the_folder_its_pushd_left(home: Path) -> None:
+    # Back in action-items/ after the inner pushd/popd pair: context/x.md there is a KB note.
+    command = "pushd action-items >/dev/null; pushd /tmp >/dev/null; popd >/dev/null; cat context/x.md"
+    out = _run(home, command)
+    assert out is None or _reads_kb(out), out
+    assert _denied(_gate(home, command))
 
 
 @pytest.mark.parametrize(

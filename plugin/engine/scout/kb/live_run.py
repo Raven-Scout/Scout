@@ -4341,6 +4341,7 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
     detach = any(_backgrounds(_mask_quoted(command, even_dollars_escape=way)) for way in (False, True))
     cwd = ""  # follows each `cd`, so `cd .git/hooks && rm pre-commit` reads as the path it writes
     oldpwd: str | None = None  # the folder before the last `cd` (`$OLDPWD`, `~-`): unknown until one
+    dirstack: list[str] = []  # the folders each pushd left, for its popd
     previous: str | None = None
     position = 0
     segments = _segments_with_ops(command)
@@ -4471,11 +4472,13 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
         if resolved is not words:  # for the gate's text check too (raw_read), in the folder it runs in
             RESOLVED.append(f"cd {shlex.quote(cwd)} && {previous}" if cwd else previous)
         if words[:1] in (["cd"], ["pushd"], ["chdir"]):
+            if words[0] == "pushd":
+                dirstack.append(cwd)
             cwd, oldpwd = _cd_into(cwd, oldpwd, words), cwd
         elif words[:1] == ["popd"]:
-            # Back where the pushd started, as far as a run's `pushd x && …; popd` goes (raw_read judges a read
-            # after it from an unknown folder; here the folder also places writes, which an unknown one denies).
-            cwd = ""
+            # Back where the last pushd left; with none (a popd the command didn't push) where the shell started,
+            # as far as a run's `pushd x && …; popd` goes (an unknown folder would deny every write after it).
+            cwd, oldpwd = (dirstack.pop() if dirstack else ""), cwd
     if saved_words is not None:
         _leave_body(saved_words, None)
     _STATE["defining"] = outer_defining

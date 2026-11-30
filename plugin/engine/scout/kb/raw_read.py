@@ -18,7 +18,7 @@ import posixpath
 import re
 import shlex
 import unicodedata
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -2003,7 +2003,7 @@ _BLOCK_OPEN = {"if", "while", "until", "for", "case", "select"}
 _BLOCK_CLOSE = {"fi", "done", "esac", "}"}
 
 
-def _union(*lists: list[str | None]) -> list[str | None]:
+def _union(*lists: Iterable[str | None]) -> list[str | None]:
     return list(dict.fromkeys(f for one in lists for f in one))
 
 
@@ -2256,40 +2256,62 @@ _MOVES_UNSEEN = re.compile(
 )
 
 
-_HEREDOC = re.compile(r"(?<!<)<<(-?)[ \t]*(['\"]?)([A-Za-z_][\w.-]*)\2(?!<)")
+# The programs a here-document body is data for (`cat <<EOF > f`, `git commit -F - <<EOF`): its lines don't run.
+_HEREDOC_DATA = frozenset({
+    "cat", "tee", "wc", "head", "tail", "sort", "uniq", "tr", "cut", "base64", "xxd", "od", "gh", "git", "jq", "yq",
+    "column", "fold", "fmt", "nl", "rev", "paste", "read", "mapfile", "readarray", "grep", "egrep", "fgrep",
+    "ugrep", "rg", "diff", "cmp", "comm", "md5", "md5sum", "shasum", "sha256sum", "pbcopy", "true", ":",
+})  # fmt: skip
+# A pipe into, or a later run of, something that reads a program: a shell, `source`/`.`, an interpreter, `./x`.
+_RUNS_A_PROGRAM = re.compile(
+    r"(?:^|[\s;&|(])(?:\S*/)?(?:(?:ba|z|da|k|fi)?sh|source|eval|exec|python[\d.]*|pypy[\d.]*|perl|ruby|node|"
+    r"nodejs|php|deno|bun|osascript|lua|tclsh|Rscript)(?:[\s;&|)]|$)|(?:^|[\s;&|(])\.\s|(?:^|[\s;&|(])\./\S"
+)
+_DELIMITER_END = " \t\n;&|)<>"
 
 
-def _without_heredoc_bodies(command: str) -> str:
-    """``command`` with each here-document's body taken out, so its lines aren't walked as commands (a python
-    program's `. x` line is no `source`). A body under an unquoted delimiter keeps its substitutions, which the
-    shell runs (`cat <<EOF` with `$(find .)` in it), each as a statement of its own."""
-    out: list[str] = []
-    pos = 0
-    for m in _HEREDOC.finditer(command):
-        if m.start() < pos:
-            continue  # inside a body already taken out
-        start = command.find("\n", m.end())
-        if start < 0:
-            break
-        delim, strip_tabs, quoted = m.group(3), m.group(1) == "-", bool(m.group(2))
-        end, line_start = len(command), start + 1
-        while line_start <= len(command):
-            line_end = command.find("\n", line_start)
-            line = command[line_start : line_end if line_end >= 0 else len(command)]
-            if (line.lstrip("\t") if strip_tabs else line) == delim:
-                end = line_end if line_end >= 0 else len(command)
-                break
-            if line_end < 0:
-                break
-            line_start = line_end + 1
-        body = command[start + 1 : line_start] if end < len(command) else command[start + 1 :]
-        out.append(command[pos:start])
-        if not quoted:
-            _statements, inner = _shell_split(body)
-            out.extend(f"\n: $({sub})" for sub in inner)
-        pos = end
-    out.append(command[pos:])
-    return "".join(out)
+def _heredoc_parts(command: str) -> tuple[str, list[str]]:
+    """``command`` with the here-document bodies the shell only reads as data taken out, and the bodies something
+    may run as a program (a shell, `source /dev/stdin`, `python3 -`, a pipe into one, or a file the command then
+    runs), to judge on their own. A body is cut only where it is sure: the operator outside quotes, comments and
+    arithmetic, its delimiter the whole word after it, the delimiter line found, and both readings of `$$'`
+    agreeing (live_run's reader); otherwise the command stays whole, every line walked as a command. A data body
+    under an unquoted delimiter keeps its substitutions, which the shell runs, each as a statement."""
+    from scout.kb.live_run import _heredocs
+
+    docs = _heredocs(command, even_dollars_escape=False)
+    if "$" in command and "'" in command:
+        agreed = set(_heredocs(command, even_dollars_escape=True))
+        docs = [doc if doc in agreed else (*doc[:3], -1, -1, -1) for doc in docs]
+    # (operator start, body start, body end, after the delimiter line, expands)
+    cut: list[tuple[int, int, int, int, bool]] = []
+    for at, op_end, expands, body, body_end, after in docs:
+        if body < 0 or (op_end < len(command) and command[op_end] not in _DELIMITER_END):
+            continue  # unterminated, unsure, or a delimiter joined to more (`<<"E"OF`, `<<EOF+X`)
+        cut.append((at, body, body_end, after, expands))
+    outer, kept = "", 0
+    for _at, body, _body_end, after, _expands in cut:
+        outer += command[kept:body]
+        kept = after
+    outer += command[kept:]
+    write_then_run = bool(_RUNS_A_PROGRAM.search(outer))
+    run_bodies: list[str] = []
+    text, kept = "", 0
+    for at, body, body_end, after, expands in cut:
+        text += command[kept:body]
+        kept = after
+        start = max(command.rfind(c, 0, at) for c in "\n;&|(") + 1
+        line_end = command.find("\n", at)
+        consumer = _strip(_shell_words(command[start:at])).words
+        name = _command_name(consumer[0]) if consumer else ""
+        piped = _RUNS_A_PROGRAM.search(command[at : line_end if line_end >= 0 else len(command)])
+        content = command[body:body_end]
+        if write_then_run or piped or name not in _HEREDOC_DATA:
+            run_bodies.append(content)
+        elif expands:
+            _statements, inner = _shell_split(content)
+            text += "".join(f": $({sub})\n" for sub in inner)
+    return text + command[kept:], run_bodies
 
 
 def _moves_unseen(command: str) -> bool:
@@ -2307,7 +2329,7 @@ def _moves_unseen(command: str) -> bool:
 def _loop_over_words(word: str, loops: Mapping[str, list[str]]) -> bool:
     """``word`` is a lone loop variable whose loop is over words the command spells (no substitution)."""
     m = _LONE_VAR.match(word)
-    return bool(m and m.group(1) in loops and not any(_SUBST in w for w in loops[m.group(1)]))
+    return bool(m and m.group(1) in loops and not any(_SUBST in w or "$" in w or "`" in w for w in loops[m.group(1)]))
 
 
 def _archive_follows(name: str, args: list[str]) -> bool:
@@ -2370,18 +2392,62 @@ def _placed_substitution(args: list[str], substitutions: list[str]) -> str | Non
     return {"git rev-parse --show-toplevel": _TOPLEVEL, "pwd": _HERE}.get(inner)
 
 
-def _moved_to(here: str | None, target: str, env: Mapping[str, str], local: Mapping[str, str]) -> str | None:
-    """Where a cd to ``target`` from ``here`` lands (:func:`_cd_real`), the placed substitutions included."""
-    if target == _UNPLACED or here is None and target in (_TOPLEVEL, _HERE):
-        return None
-    if target == _HERE:
-        return here
-    if target == _TOPLEVEL:  # no repository: git prints nothing, and `cd ""` stays where it is
-        folder: str | None = here
+# What makes `$(git rev-parse --show-toplevel)` or `$(pwd)` print something else: git's or the shell's
+# environment set by the command, or `git`/`pwd` redefined as a function or an alias.
+_REDEFINES_PLACERS = re.compile(
+    r"\bGIT_\w+=|(?:^|[\s;&|({])(?:export\s+)?(?:PATH|cdpath|path)=|"
+    r"(?:^|[\s;&|({])(?:function\s+(?:git|pwd)\b|(?:git|pwd)\s*\(\s*\))|\balias\b[^;&|\n]*\b(?:git|pwd)="
+)
+_POP = "\x00pop"  # a popd: back to the folder the last pushd left
+
+
+def _moved_to(
+    here: str | None,
+    target: str,
+    env: Mapping[str, str],
+    local: Mapping[str, str],
+    vault: str,
+    command: str,
+) -> list[str | None]:
+    """The folders a cd to ``target`` from ``here`` may land in: the logical one (:func:`_cd_real`), and the
+    physical one beside it when a link makes them differ (`setopt chase_links`, however it is spelt, or a `..`
+    past a link with `chase_dots`). A cd to `$(pwd)` stays; one to `$(git rev-parse --show-toplevel)` lands at
+    the vault only when that is the repository git finds walking the physical path, else where the gate can't
+    place it (None)."""
+    if target == _UNPLACED:
+        return [None]
+    if target in (_TOPLEVEL, _HERE):
+        if here is None or _REDEFINES_PLACERS.search(command):
+            return [None]
+        if target == _HERE:
+            return [here]
+        folder: str | None = _real(here)
         while folder and not os.path.exists(posixpath.join(folder, ".git")):
             folder = None if folder == "/" else posixpath.dirname(folder)
-        return folder or here
-    return _cd_real(here, target, env, local)
+        if folder is None:
+            return [here]  # no repository: git prints nothing, and `cd ""` stays where it is
+        return [folder] if folder == _real(vault) and _plain_repository(folder) else [None]
+    logical = _cd_real(here, target, env, local)
+    out: list[str | None] = [logical]
+    word = _expand(target, env, local)
+    if logical is not None and here is not None and word != _UNKNOWN and _SUBST not in word:
+        physical = _real(word if word.startswith("/") else posixpath.join(_real(here), word))
+        if os.path.isdir(physical) and physical != _real(logical):
+            out.append(physical)
+    return out
+
+
+def _plain_repository(folder: str) -> bool:
+    """``folder``/.git is a repository directory git uses as found: a HEAD, and no core.worktree moving the work
+    tree elsewhere."""
+    git = posixpath.join(folder, ".git")
+    try:
+        if not os.path.isfile(posixpath.join(git, "HEAD")):
+            return False
+        with open(posixpath.join(git, "config"), encoding="utf-8", errors="replace") as fh:
+            return "worktree" not in fh.read().lower()
+    except OSError:
+        return False
 
 
 def _lister_reaches(
@@ -2411,7 +2477,7 @@ def _judge_recursive(
     of what it lists."""
     if vault is None or depth > 4:
         return False
-    command = _without_heredoc_bodies(command)
+    command, run_bodies = _heredoc_parts(command)
     statements, joins, substitutions = _shell_split_joined(command)
     local = _local_values(command)
     loops = _loop_words(command)
@@ -2506,6 +2572,9 @@ def _judge_recursive(
     landed = False  # ... and surely succeeded (a `cd` that landed)
     block = 0  # open `if`/loop/`case`/`{` blocks: what runs inside may not
     stack: list[tuple[list[str | None], bool]] = []  # each open subshell: `after` and `sure` at its `(`
+    dirstack: list[list[str | None]] = []  # pushd's: the folders each one left
+    dirstack_known = True  # no pushd or dirs the gate can't follow (a bare pushd, `pushd +1`, `dirs -c`)
+    visited: list[str | None] = [here]  # every folder a statement may run in: where a body that runs is judged
     for index, (pieces, join) in enumerate(zip(statements, joins, strict=True)):
         if join == "&&":
             folders, certain = chain, sure and landed
@@ -2516,6 +2585,7 @@ def _judge_recursive(
         else:
             folders, certain = after, block == 0 and (not stack or stack[-1][1])
         backgrounded = index + 1 < len(joins) and joins[index + 1] == "&"
+        visited.extend(folders)
         if pieces == [_SUBSHELL_OPEN]:
             stack.append((after, certain))
             after, sure, landed = folders, certain, False
@@ -2533,6 +2603,7 @@ def _judge_recursive(
             block += 1
             certain = False
         cd_to: str | None = None
+        cd_name = ""
         for piece in pieces:
             for here_now in folders:
                 if substituted(piece, here_now):
@@ -2550,11 +2621,17 @@ def _judge_recursive(
                     return True
                 continue
             name, args = _command_name(words[0]), words[1:]
-            if name in ("cd", "pushd", "chdir", "popd"):  # `popd`: a folder the gate can't place
-                cd_to = _cd_target(args, command, name) if name != "popd" and cd_to != _UNPLACED else _UNPLACED
-                placed = _placed_substitution(args, substitutions)
-                if placed is not None and cd_to != _UNPLACED:
-                    cd_to = placed  # `cd "$(git rev-parse --show-toplevel)"`, `cd $(pwd)`
+            if name == "dirs" and args:
+                dirstack_known = False  # `dirs -c`, `dirs ..`: the stack is rewritten
+            if name in ("cd", "pushd", "chdir", "popd"):
+                cd_name = name
+                if name == "popd":
+                    cd_to = _POP if not args and cd_to != _UNPLACED else _UNPLACED  # `popd +1`: an entry
+                else:
+                    cd_to = _cd_target(args, command, name) if cd_to != _UNPLACED else _UNPLACED
+                    placed = _placed_substitution(args, substitutions)
+                    if placed is not None and cd_to != _UNPLACED:
+                        cd_to = placed  # `cd "$(git rev-parse --show-toplevel)"`, `cd $(pwd)`
                 continue
             for here_now in folders:
                 where = here_now if stripped.chdir is None else _cd(here_now, stripped.chdir, env, local)
@@ -2566,7 +2643,14 @@ def _judge_recursive(
             block += 1
         tried = folders
         if cd_to is not None and not backgrounded:
-            moved = _union([_moved_to(f, cd_to, env, local) for f in folders])
+            moved: list[str | None]
+            if cd_to == _POP:
+                moved = dirstack.pop() if dirstack and dirstack_known else [None]
+            else:
+                moved = _union(*(_moved_to(f, cd_to, env, local, vault, command) for f in folders))
+            if cd_name == "pushd":
+                dirstack.append(list(folders))
+                dirstack_known = dirstack_known and cd_to != _UNPLACED
             lands = len(pieces) == 1 and all(m is not None for m in moved)
             chain = moved
             after = moved if certain and lands else _union(after, folders, moved)
@@ -2576,6 +2660,11 @@ def _judge_recursive(
             sure, landed = certain, False
         if wobbly:
             after, chain = _union(after, [None]), _union(chain, [None])
+    # A here-document body something runs as a program, judged on its own (its `cd` stays inside it) from every
+    # folder a statement of the command may run in.
+    for body in run_bodies:
+        if any(_judge_recursive(body, in_kb, f, vault, env, depth + 1) for f in _union(visited)):
+            return True
     # A substitution no piece holds (none should be): judged from where the command starts, as before.
     rest = [s for i, s in enumerate(substitutions) if i not in judged]
     return any(_judge_recursive(s, in_kb, start, vault, env, depth + 1) for s in rest)
