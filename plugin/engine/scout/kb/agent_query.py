@@ -1,4 +1,4 @@
-"""``scoutctl query``: the read interface other agents use to ask Scout (CLI first, MCP next).
+"""``scoutctl query``: the read interface other agents use to ask Scout (``scoutctl mcp serve`` serves it over MCP).
 
 Codex, Gemini CLI, Antigravity, Claude Code outside the plugin, or any other agent on the owner's
 computer calls ``scoutctl query <verb> --as <agent>`` and gets one JSON document back. It adds no new

@@ -2571,6 +2571,92 @@ def query_related(
     _query_run("related", agent, repo, text, params, lambda v, who, _n: aq.related(v, who, name, hops), lines)
 
 
+# ----- scoutctl mcp: the query verbs as a remote MCP server (logic in scout/mcp_server.py) ----------
+
+mcp_app = typer.Typer(
+    help="Serve Scout's query verbs (info, search, get, related) as a remote MCP server, for clients that "
+    "reach tools only through a connector (a Claude chat, a phone). Read-only; each token is one agent."
+)
+app.add_typer(mcp_app, name="mcp")
+
+
+@mcp_app.command("serve")
+def mcp_serve(
+    host: str = typer.Option("127.0.0.1", "--host", help="Address to listen on (0.0.0.0 in a container)."),
+    port: int = typer.Option(8765, "--port", help="Port to listen on."),
+    tokens: Path | None = typer.Option(
+        None, "--tokens", help="File of `<agent> <sha256>` lines. Default: $SCOUT_MCP_TOKENS."
+    ),
+    allow_origin: list[str] = typer.Option(
+        [], "--allow-origin", help="Another browser Origin to accept (claude.ai and claude.com always are)."
+    ),
+    repo: Path | None = _QREPO,
+) -> None:
+    """Serve MCP over streamable HTTP at /mcp until stopped. Exit 2 = no vault or no usable tokens.
+
+    A client authenticates with `Authorization: Bearer <token>`, or with the token as the URL's last part
+    (`https://<host>/mcp/<token>`) where it can't set a header, as a claude.ai custom connector can't.
+    Each call reads as the token's agent: what `scoutctl query --as <agent>` would show it.
+    """
+    import os
+
+    from scout import mcp_server as ms
+    from scout.kb import agent_query as aq
+
+    try:
+        store = ms.TokenStore.load(tokens, os.environ)
+    except ms.TokenError as e:
+        print(f"scoutctl mcp serve: {e}", file=sys.stderr)
+        raise typer.Exit(2) from e
+    vault = _query_vault(repo)
+    if vault is None:
+        print("scoutctl mcp serve: no Scout vault is configured on this machine (pass --repo)", file=sys.stderr)
+        raise typer.Exit(2)
+    for agent in store.agents:
+        try:
+            who = aq.reader_for(agent, vault, os.environ)
+            view = aq.view_of(who, vault)
+            seen = f"reads as {who}" + (", private notes included" if view["includes_private"] else "")
+            if view["kind"] == "none":
+                seen += ": sees nothing (not under privacy.delegates)"
+        except aq.QueryError as e:
+            seen = f"refused: {e}"
+        print(f"scoutctl mcp serve: {agent} {seen}", file=sys.stderr)
+    server = ms.make_server(
+        ms.ScoutMCP(vault, store, os.environ, origins=[*ms.DEFAULT_ORIGINS, *allow_origin]), host, port
+    )
+    bound_host, bound_port = server.server_address[:2]
+    print(
+        f"scoutctl mcp serve: {vault} on http://{bound_host!s}:{bound_port}{ms.ENDPOINT}", file=sys.stderr, flush=True
+    )
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+@mcp_app.command("token")
+def mcp_token(agent: str = typer.Argument(..., help="The agent this token is for: duet, codex, claude-ai...")) -> None:
+    """Make a token for one agent. Prints the token (give it to the client) and the hash line the server keeps."""
+    from scout import mcp_server as ms
+    from scout.kb.reader import is_delegate_id
+
+    name = agent.strip().lower()
+    if not is_delegate_id(name):
+        print(
+            f"scoutctl mcp token: {agent!r} isn't an agent id: lower-case letters, digits and hyphens, at most 40",
+            file=sys.stderr,
+        )
+        raise typer.Exit(2)
+    token = ms.new_token()
+    print(f"Token for {name}. It is shown once: put it in the client, not in the server's files.")
+    print(f"  {token}")
+    print(f"The server's line for it (--tokens file or {ms.TOKENS_ENV}):")
+    print(f"  {name} {ms.token_hash(token)}")
+
+
 # Top-level command — `connector-health-report` is a script, not a hook
 # (it runs AFTER the scheduled session ends, mirroring the bash invocation
 # from run-scout.sh). Single-token name keeps the runner-side migration
@@ -7571,6 +7657,8 @@ _DELEGATE_COMMANDS = frozenset(
         ("bootstrap", "doctor"),
         ("manifest", "show"),
         *(("query", name) for name in ("info", "search", "get", "related")),
+        ("mcp", "serve"),  # reads the vault; appends only to the audit log, like `query`
+        ("mcp", "token"),  # prints a new token, touches no file
         ("delegate", "init"),  # writes only the clone's .git/scout-delegate.env, never the tree
         ("inbox", "propose"),  # writes only the agent's inbox clone, never the vault or the mirror
     }

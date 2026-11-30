@@ -1767,7 +1767,7 @@ resolves names.
 - `scoutctl kb search "<words>"`, `scoutctl kb read <path>` and `scoutctl kb related <path>`
   find and read notes and what they link to.
 - `scoutctl kb query`, `scoutctl kb entity` and `scoutctl kb traverse` walk the graph.
-- `scoutctl kb delta --since <date>` lists what changed.
+- `scoutctl kb delta --since 2d` lists what changed (a duration such as 8h, 2d or 1w, or a commit).
 - `scoutctl pre-session data` gives today's dates, recent changes and open tasks.
 
 Add `--help` to any of them for their options.
