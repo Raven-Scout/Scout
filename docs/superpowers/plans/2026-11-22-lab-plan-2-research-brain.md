@@ -457,7 +457,7 @@ everything this plan calls. Its ledger's rulings R22–R34 explain the broker's 
     `probe` and `marker`; without one, no script was started), then
     answered `experiment not run: the supervisor stopped without a result` and given that outcome.
   - `lab experiment run … --detach` sends `detach`; `lab experiment collect <slug> <EID>` sends `experiment-status`
-    (no broker: read the record directly, the owner's session); `lab experiment stop <slug> <EID> --by <author>`
+    (no broker: read the record directly, the owner's session); `lab experiment stop <slug> <EID> --author <handle>`
     (owner verb) SIGTERMs the supervisor, which records `stopped by the owner`.
   - The supervisor's `should_stop` returns `stopped by the owner` when `owner_veto(env, slug, eid)` finds a veto.
   - The run log gains `detached: true`, `deadline` and `stopped`.
@@ -516,8 +516,10 @@ everything this plan calls. Its ledger's rulings R22–R34 explain the broker's 
     `the weights cache is full`, `free disk would fall below the floor`, `the Hub refused <repo>: <status>`.
   - `weights.evict(root, need, in_use)`: drops least-recently-used revisions (an `index.json` of last use) not in
     `in_use`; `in_use` is every `(repo, revision)` named by a `planned` or `running` note in the vault.
-  - The token: the owner's `HF_TOKEN` from the broker's environment, else the Hugging Face login file under HOME
-    (`.cache/huggingface/token`). It is passed to `http` only, never into the script's environment.
+  - The token: the owner's Hugging Face login file only, `$HF_HOME/token` when the supervisor's own environment sets
+    `HF_HOME`, else `~/.cache/huggingface/token` under HOME. `HF_TOKEN` isn't read (it would have to cross the
+    supervisor's inputs file, which holds nothing secret). It is passed to `http` only, never into the script's
+    environment.
   - Broker: a request without `detach` for an experiment whose plan names models is refused
     `an experiment that names models runs detached`.
   - Runner: with models, the profile allows back `root/<repo>/<revision>/` for each model, to read only, and the
@@ -549,7 +551,7 @@ everything this plan calls. Its ledger's rulings R22–R34 explain the broker's 
 ### Task 9: ML experiments, part 5: the GPU (MPS)
 
 **Files:**
-- Modify: `plugin/engine/scout/lab/sandbox.py` (`GPU_RULES`, `experiment_profile(..., gpu: bool)`)
+- Modify: `plugin/engine/scout/lab/sandbox.py` (`GPU_OFF_RULES`, `experiment_profile(..., gpu: bool)`)
 - Modify: `plugin/engine/scout/lab/runner.py` (passes `LabLimits.gpu`; points Metal's cache into the scratch dir)
 - Modify: `docs/superpowers/specs/2026-11-21-research-lab-design.md` §14b (one row per rule)
 - Create: `tests/fixtures/lab/mps_probe.py` (allocate a tensor on `mps`, a 512×512 matmul, `torch.mps.synchronize()`, print `mps ok`)
@@ -557,13 +559,15 @@ everything this plan calls. Its ledger's rulings R22–R34 explain the broker's 
 
 **Interfaces:**
 - Consumes: `LabLimits.gpu`, `LabLimits.python` (Tasks 5 and 8).
-- Produces: `GPU_RULES: tuple[str, ...]`, the SBPL lines rendered after the existing denies only when `gpu=True`;
-  `gpu=False` renders today's profile byte for byte.
+- Produces (as built, ruling P2-R11): `GPU_OFF_RULES: tuple[str, ...]`, one deny of the GPU's IOKit user client
+  (`AGXDeviceUserClient`) rendered last only when `gpu=False`; `gpu=True` renders today's profile byte for byte
+  (allow-default already lets Metal run, so nothing is opened for the GPU).
 
 - [ ] **Step 1: Write the failing tests:**
-  - `test_gpu_off_profile_is_unchanged`: the rendered profile equals today's for the same inputs.
-  - `test_gpu_rules_open_no_files_or_network`: no rule in `GPU_RULES` allows `file-write*` outside the scratch dir,
-    `network*`, `process-exec` or `mach-lookup` of a `DENIED_MACH` name.
+  - `test_gpu_on_profile_is_todays`: with `gpu=True` the rendered profile equals today's for the same inputs;
+    `test_gpu_off_adds_only_the_agx_deny`: with `gpu=False` (the default) it is today's plus the one AGX deny.
+  - `test_gpu_rules_open_no_files_or_network`: every rule in `GPU_OFF_RULES` is a deny: no allow, and nothing about
+    files, the network, exec, `mach-lookup`, signals or process info.
   - Kernel, skipped unless `SCOUT_TEST_TORCH_PYTHON` names an interpreter with torch:
     - `test_kernel_mps_runs_with_gpu_on`: the probe prints `mps ok`.
     - `test_kernel_mps_fails_with_gpu_off`: the probe doesn't print `mps ok` (this proves the rules are what opened it).
@@ -571,7 +575,8 @@ everything this plan calls. Its ledger's rulings R22–R34 explain the broker's 
       and a read of a private fixture file are each refused.
 - [ ] **Step 2: Run them; the unit ones fail, and the kernel ones show which access MPS needs.**
   `SCOUT_TEST_TORCH_PYTHON=<owner venv python> .venv/bin/python -m pytest tests/unit/test_lab_sandbox.py tests/unit/test_lab_runner.py -q -k 'gpu or mps'`
-- [ ] **Step 3: Find the rules.** Start from `GPU_RULES = ()`. Run the probe under the profile, read the sandbox's
+- [ ] **Step 3: Find the rules.** (As built, the search ended with nothing to open: see `GPU_OFF_RULES` above.)
+  Start from no GPU rules. Run the probe under the profile, read the sandbox's
   denial log (`log show --predicate 'sender == "Sandbox"' --last 2m`), add the one rule the first denial names,
   repeat. Stop when the probe passes. Record each rule in §14b with its operation, path and why. If MPS needs a
   write outside the scratch dir that an environment variable can't redirect, stop and record it as a ruling: it

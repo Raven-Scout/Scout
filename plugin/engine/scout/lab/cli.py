@@ -63,6 +63,36 @@ def _handle(author: str, *, allow_scout: bool = False) -> str:
     return author
 
 
+def _refuse_in_a_run(what: str) -> None:
+    """:func:`scout.lab.ops.refuse_in_a_run` (the docstring there says what it can and can't stop)."""
+    from scout.lab import ops
+
+    ops.refuse_in_a_run(what)
+
+
+def _comment_author(author: str) -> str:
+    """``scout`` (exactly) or an owner handle; in a scheduled run, only ``scout``."""
+    if author == _RESERVED_HANDLE:
+        return author
+    if author.lower() == _RESERVED_HANDLE:
+        raise LabError(f"bad author {author!r}; Scout's own comments are by 'scout'")
+    _refuse_in_a_run(f"a comment by {author!r}")
+    return _handle(author)
+
+
+# A pointer to what a relayed comment came from: a vault-relative path (inbox.md), no `..`, nothing absolute.
+_RELAYED_FROM_RE = r"[A-Za-z0-9_][A-Za-z0-9._ -]*(/[A-Za-z0-9_][A-Za-z0-9._ -]*)*"
+
+
+def _relay_body(relayed_from: str, text: str) -> str:
+    """The body of Scout's relay of an inbox item: the owner's words quoted, with where they came from."""
+    import re
+
+    if len(relayed_from) > 200 or not re.fullmatch(_RELAYED_FROM_RE, relayed_from) or ".." in relayed_from:
+        raise LabError(f"bad --relayed-from {relayed_from!r}; give the vault-relative path of the inbox file")
+    return f'Relayed from {relayed_from}, in the owner\'s words: "{text.strip()}"'
+
+
 def _read_text(path: Path) -> str:
     try:
         return path.read_text(encoding="utf-8")
@@ -192,6 +222,7 @@ def cli_lint(
 def _owner_verb(ctx: typer.Context, verb: str, slug: str, author: str, reason: str | None) -> None:
     from scout.lab import ops
 
+    _refuse_in_a_run(f"`lab {verb}`")
     ops.owner_verb(_vault(ctx), slug, verb, _handle(author), reason)
     _ok(slug, verb)
 
@@ -249,13 +280,29 @@ def cli_comment(
     ctx: typer.Context,
     slug: str = typer.Argument(...),
     on: str = typer.Option("thread", "--on", help="'thread' (default), a question (Q3) or an experiment (E2)."),
-    author: str = _AuthorOpt,
+    author: str = typer.Option(
+        ..., "--author", help="The owner's handle, or 'scout' (the only author a scheduled run may write as)."
+    ),
     text: str = typer.Option(..., "--text"),
+    relayed_from: str | None = typer.Option(
+        None,
+        "--relayed-from",
+        help="With --author scout: the vault-relative inbox file the owner's words (--text) came from; the comment "
+        "quotes them and names it.",
+    ),
 ) -> None:
-    """Add an owner comment."""
+    """Add a comment: the owner's (steering, written outside runs), or Scout's own (``--author scout``).
+
+    A scheduled run writes only as ``scout``. Relaying an owner's inbox line, it quotes the owner's words with
+    ``--relayed-from inbox.md``: a record of an inbox item the run acted on, never owner steering."""
     from scout.lab import ops
 
-    ops.comment(_vault(ctx), slug, on, _handle(author), text)
+    who = _comment_author(author)
+    if relayed_from is not None:
+        if who != _RESERVED_HANDLE:
+            raise LabError("--relayed-from is for Scout's relay of the owner's words: use --author scout")
+        text = _relay_body(relayed_from, text)
+    ops.comment(_vault(ctx), slug, on, who, text)
     _ok(slug, f"comment {on}")
 
 
@@ -297,6 +344,7 @@ def cli_veto(
     """Veto a planned experiment."""
     from scout.lab import experiments
 
+    _refuse_in_a_run("`lab veto`")
     experiments.veto(_vault(ctx), slug, eid, _handle(author))
     _ok(slug, f"veto {eid}")
 
@@ -527,9 +575,10 @@ def cli_experiment_collect(
 
     In a scheduled run the run's broker answers; in the owner's own session this process reads the owner's
     record. The last stderr line is `experiment ran: exit <n>` (the script's exit and output tails follow the
-    attached run's), `experiment running: <elapsed> of <deadline>` (exit 0) or `experiment not run: <reason>`
-    (exit 4). A supervisor that is gone without a result (a restart, a kill) has its script's processes swept
-    first and is then `not run`.
+    attached run's), `experiment running: <elapsed> of <deadline>` (exit 0), or (exit 4) `experiment not run
+    [final]: <reason>` (the outcome is recorded) or `experiment not run [transient]: <reason>` (nothing was
+    recorded; a later collect may answer differently). A supervisor that is gone without a result (a restart, a
+    kill) has its script's processes swept first and is then `not run`.
     """
     import os
 
@@ -553,6 +602,7 @@ def cli_experiment_stop(
 
     from scout.lab import runs
 
+    _refuse_in_a_run("`lab experiment stop`")
     signalled = runs.request_stop(_vault(ctx), slug, eid, os.environ, _handle(author))
     _ok(slug, f"stop {eid}")
     if not signalled:

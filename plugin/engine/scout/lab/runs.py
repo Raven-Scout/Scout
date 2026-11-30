@@ -14,6 +14,10 @@ from outside) and its ``pid`` still exists. The lock goes with the process howev
 reused for something else never counts: no lock, no supervisor. A record with no outcome whose supervisor isn't
 alive was left by a supervisor that stopped (a restart, a kill), and the next collect sweeps it.
 
+Finished records don't pile up: :func:`prune` removes a record that has its outcome, with its log, inputs and stop
+files, once it is :data:`RETENTION_DAYS` old and its experiment note is no longer ``running`` (a later run still has
+to collect a ``running`` one, however old). Each detached start prunes its vault's.
+
 The record never holds a secret: the meter has no token, and the supervisor's inputs go in a file of their own
 (:func:`inputs_path`), removed once read.
 """
@@ -44,6 +48,9 @@ LEDGER_DIR = "lab-meter"  # the runner's folder for the ledger and the run lock 
 STOP_SUFFIX = ".stop"
 INPUTS_SUFFIX = ".in.json"
 LOG_SUFFIX = ".log"
+# How long a finished record (one with its outcome) is kept once its experiment is no longer `running`: past any gap
+# between research runs, so a collect never loses an outcome it hasn't read.
+RETENTION_DAYS = 30
 
 
 def _kill(pid: int, sig: int) -> None:
@@ -270,6 +277,47 @@ def request_stop(vault: Path, slug: str, eid: str, env: Mapping[str, str], autho
     except OSError:
         return False
     return True
+
+
+def _still_running(vault: Path, slug: str, eid: str) -> bool:
+    """Whether the experiment's note says ``running`` (a later run must still collect it). A note that can't be found
+    or read isn't running: its thread is gone, and so is anyone who would collect it."""
+    from scout.lab import paths
+    from scout.lab.parser import parse_experiment
+
+    try:
+        note = paths.experiment_note(vault, slug, eid)
+        if note is None:
+            return False
+        exp = parse_experiment(slug, note.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, LabError):
+        return False
+    return exp.status == "running"
+
+
+def prune(vault: Path, env: Mapping[str, str], now: float | None = None) -> list[str]:
+    """Remove this vault's finished records (an outcome recorded) older than :data:`RETENTION_DAYS` by their file's
+    modification time, with their log, inputs and stop files, unless the experiment's note is still ``running``.
+    A record with no outcome is never removed (its supervisor may be alive, or a collect must sweep it). Returns
+    the removed records' names."""
+    import time
+
+    cutoff = (time.time() if now is None else now) - RETENTION_DAYS * 86400
+    removed: list[str] = []
+    for slug, eid, path in _experiments(vault, env):
+        try:
+            if os.lstat(path).st_mtime >= cutoff:
+                continue
+        except OSError:
+            continue
+        rec = read(path)
+        if rec is None or rec.outcome is None or _still_running(vault, slug, eid):
+            continue
+        for extra in (log_path(path), inputs_path(path), stop_path(path), path):
+            with contextlib.suppress(FileNotFoundError):
+                extra.unlink()
+        removed.append(path.name)
+    return removed
 
 
 def hhmm(seconds: float) -> str:

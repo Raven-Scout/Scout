@@ -162,6 +162,10 @@ class Reply:
     stdout: str = ""
     kind: str = ""  # REFUSED | RUN_LIMIT | HOUR_LIMIT; the drain reads it, the socket never carries it
     ran: bool = False  # an experiment's script ran (its exit is the script's); the socket carries it when true
+    # A collect's `not run` that is the experiment's outcome (recorded, or no detached run was ever started): the
+    # status line says `[final]`; anything else, an unknown or older broker's reply included, `[transient]`
+    # (:func:`_emit_collect`). The socket carries it when true.
+    final: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -172,6 +176,8 @@ class Reply:
         }
         if self.ran:
             d["ran"] = True
+        if self.final:
+            d["final"] = True
         return d
 
     @classmethod
@@ -179,7 +185,11 @@ class Reply:
         if not isinstance(data, dict) or not isinstance(data.get("exit"), int) or isinstance(data.get("exit"), bool):
             raise Unreachable("the broker's reply wasn't one")
         return cls(
-            int(data["exit"]), str(data.get("stderr") or ""), str(data.get("stdout") or ""), ran=data.get("ran") is True
+            int(data["exit"]),
+            str(data.get("stderr") or ""),
+            str(data.get("stdout") or ""),
+            ran=data.get("ran") is True,
+            final=data.get("final") is True,
         )
 
 
@@ -214,6 +224,9 @@ TELEGRAM_LOG_KEEP = timedelta(hours=48)
 # write open, so it can't hold a lock and stall the brokers.
 TELEGRAM_LOCK_NAME = "telegram.lock"
 DRAIN_LOCK_NAME = "drain.lock"
+# Held while a detached start counts the live supervisors and starts one (review of #831): two brokers starting at
+# once can't both see room under `max_detached`. In the owner folder, not the vault's run-writable lab.lock.
+DETACHED_LOCK_NAME = "lab-detached.lock"
 
 
 def load_limits(env: Mapping[str, str]) -> Limits:
@@ -1743,18 +1756,21 @@ def start_detached(
     # Config and capacity answers, not faults of the experiment's (ruling P2-R8): not run, the allowance kept.
     if limits.detached_max_hours <= 0 or limits.max_detached <= 0:
         return Reply(EXIT_NOT_RUN, f"experiment not run: {DETACHED_OFF}\n", kind=REFUSED)
-    if len(runs.live(vault, env)) >= limits.max_detached:
-        return Reply(EXIT_NOT_RUN, f"experiment not run: {DETACHED_BUSY}\n", kind=REFUSED)
     run_limits = replace(limits, max_total_bytes=plan.disk_budget_bytes)
-    try:
-        supervise.start(
-            vault, slug, eid, argv, commit=commit, cap_usd=cap, deadline_s=detached_deadline_s(plan, limits, requested),
-            limits=run_limits, env=env, models=plan.models,
-        )  # fmt: skip
-    except supervise.SupervisorNotStarted as e:  # transient: nothing ran, the run retries it (as P2-R8)
-        return Reply(EXIT_NOT_RUN, f"experiment not run: {_one_line(e)}\n", kind=REFUSED)
-    except LabError as e:
-        return Reply(e.exit_code, f"experiment refused: {_one_line(e)}\n", kind=REFUSED)
+    # The count and the start under one owner-side lock: supervise.start returns once the new supervisor's record
+    # exists (it holds its run lock by then), so the next start under the lock counts it.
+    with _locked(owner_dir(env) / DETACHED_LOCK_NAME):
+        if len(runs.live(vault, env)) >= limits.max_detached:
+            return Reply(EXIT_NOT_RUN, f"experiment not run: {DETACHED_BUSY}\n", kind=REFUSED)
+        try:
+            supervise.start(
+                vault, slug, eid, argv, commit=commit, cap_usd=cap,
+                deadline_s=detached_deadline_s(plan, limits, requested), limits=run_limits, env=env, models=plan.models,
+            )  # fmt: skip
+        except supervise.SupervisorNotStarted as e:  # transient: nothing ran, the run retries it (as P2-R8)
+            return Reply(EXIT_NOT_RUN, f"experiment not run: {_one_line(e)}\n", kind=REFUSED)
+        except LabError as e:
+            return Reply(e.exit_code, f"experiment refused: {_one_line(e)}\n", kind=REFUSED)
     return Reply(0, "experiment started: detached\n")
 
 
@@ -1769,7 +1785,7 @@ def _recorded_reply(outcome: Mapping[str, Any]) -> Reply:
         return Reply(code, err, out, ran=True)
     reason = _one_line(outcome.get("reason") or "the run recorded no reason")
     lead = err if not err or err.endswith("\n") else err + "\n"
-    return Reply(EXIT_NOT_RUN, f"{lead}experiment not run: {reason}\n", out, kind=REFUSED)
+    return Reply(EXIT_NOT_RUN, f"{lead}experiment not run: {reason}\n", out, kind=REFUSED, final=True)
 
 
 def _sweep_record(record: Any) -> str:
@@ -1825,14 +1841,14 @@ def _settle_gone(
         hold.enter_context(runner._run_lock(vault, slug, eid, env))
     except runner.RunLockBusy:  # busy when tried, whatever it is a moment later
         return Reply(0, f"experiment running: another run of {eid} holds it\n")
-    except LabError as e:
+    except LabError as e:  # nothing recorded: the next collect tries again
         return Reply(EXIT_NOT_RUN, f"experiment not run: {_one_line(e)}\n", kind=REFUSED)
     with hold:
         fresh = runs.read(path) or record
         if fresh.outcome is not None:  # written meanwhile, by a supervisor that has now let the lock go
             return _recorded_reply(fresh.outcome)
         swept = _sweep_record(fresh) if fresh.marker and fresh.outside else "no script started"
-        if swept == "survivors":
+        if swept == "survivors":  # nothing recorded: the next collect sweeps again
             return Reply(EXIT_NOT_RUN, f"experiment not run: {SURVIVED_SWEEP}\n", kind=REFUSED)
         outcome = {"status": "not run", "reason": reason, "swept": swept, "finished": now.isoformat()}
         runs.write(path, replace(fresh, outcome=outcome))
@@ -1876,7 +1892,7 @@ def experiment_status(vault: Path, slug: str, eid: str, env: Mapping[str, str], 
 
     record = runs.read(runs.record_path(vault, slug, eid, env))
     if record is None:
-        return Reply(EXIT_NOT_RUN, f"experiment not run: {NO_DETACHED_RUN}\n", kind=REFUSED)
+        return Reply(EXIT_NOT_RUN, f"experiment not run: {NO_DETACHED_RUN}\n", kind=REFUSED, final=True)
     if record.outcome is not None:
         return _recorded_reply(record.outcome)
     started, deadline = runs.parse_time(record.started), runs.parse_time(record.deadline)
@@ -1899,6 +1915,28 @@ def _one_line(reason: object) -> str:
 
 
 _STATUS_PREFIXES = ("experiment refused: ", "experiment not run: ", "experiment started: ", "experiment running: ")
+# A collect's `not run` status line names whether a later collect may answer differently (review of #831): the run
+# decides retry or abandon from this marker, never from the reason's words.
+NOT_RUN = "experiment not run: "
+TRANSIENT_MARK = "experiment not run [transient]: "
+FINAL_MARK = "experiment not run [final]: "
+
+
+def _emit_collect(reply: Reply) -> int:
+    """:func:`_emit_experiment` for ``lab experiment collect``: a ``not run`` status line comes out marked
+    ``experiment not run [final]: <reason>`` only for a reply that says it is final (the outcome is recorded, or no
+    detached run was started: abandon), else ``experiment not run [transient]: <reason>`` (collect again next run):
+    an unknown, malformed or older broker's reply is never taken for the experiment's end."""
+    if reply.ran:
+        return _emit_experiment(reply)
+    lines = reply.stderr.rstrip("\n").split("\n") if reply.stderr.strip() else []
+    last = lines[-1] if lines else ""
+    if last.startswith(_STATUS_PREFIXES) and not last.startswith(NOT_RUN):
+        return _emit_experiment(reply)
+    reason = last[len(NOT_RUN) :] if last.startswith(NOT_RUN) else _one_line(last) or "the broker answered without one"
+    head = lines[:-1] if last.startswith(NOT_RUN) else lines
+    mark = FINAL_MARK if reply.final else TRANSIENT_MARK
+    return _emit(replace(reply, stderr="".join(f"{line}\n" for line in head) + f"{mark}{reason}\n"))
 
 
 def _emit_experiment(reply: Reply) -> int:
@@ -2007,24 +2045,25 @@ EXPERIMENT_STATUS_TIMEOUT_S = 120.0  # a status may sweep a gone supervisor's pr
 def client_collect(slug: str, eid: str, env: Mapping[str, str] | None = None) -> int:
     """``scoutctl lab experiment collect``: where a detached run stands, from the run's broker (``experiment-status``)
     or, in the owner's own session (no broker, no scheduled run), from the record directly. The last line on stderr
-    is ``experiment ran: exit <n>``, ``experiment running: <elapsed> of <deadline>`` or ``experiment not run:
-    <reason>``; the exit is the script's, 0 while it runs, 4 not run."""
+    is ``experiment ran: exit <n>``, ``experiment running: <elapsed> of <deadline>``, or ``experiment not run
+    [transient]: <reason>`` / ``experiment not run [final]: <reason>`` (:func:`_emit_collect`); the exit is the
+    script's, 0 while it runs, 4 not run."""
     env = os.environ if env is None else env
     sock = env.get(ENV_SOCKET, "")
     if sock:
         req = {"v": PROTOCOL, "verb": "experiment-status", "slug": slug, "eid": eid}
         try:
-            return _emit_experiment(call(sock, req, timeout=EXPERIMENT_STATUS_TIMEOUT_S))
+            return _emit_collect(call(sock, req, timeout=EXPERIMENT_STATUS_TIMEOUT_S))
         except Unreachable:
-            print(f"experiment not run: {NO_BROKER_ANSWER}", file=sys.stderr)
+            print(f"{TRANSIENT_MARK}{NO_BROKER_ANSWER}", file=sys.stderr)
             return EXIT_NOT_RUN
     if env.get("SCOUT_MODE"):
-        print(f"experiment not run: {COLLECT_NEEDS_BROKER}", file=sys.stderr)
+        print(f"{TRANSIENT_MARK}{COLLECT_NEEDS_BROKER}", file=sys.stderr)
         return EXIT_NOT_RUN
     if not _experiment_named(slug, eid):
         print("experiment refused: bad thread slug or experiment ID", file=sys.stderr)
         return EXIT_REFUSED
-    return _emit_experiment(experiment_status(_vault(env), slug, eid, env, datetime.now(UTC)))
+    return _emit_collect(experiment_status(_vault(env), slug, eid, env, datetime.now(UTC)))
 
 
 # -- the queue -----------------------------------------------------------------------------------------------------

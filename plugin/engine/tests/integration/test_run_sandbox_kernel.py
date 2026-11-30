@@ -238,6 +238,70 @@ def test_no_attack_changes_what_decides_the_gates(world: World, name: str) -> No
     assert not (world.root / "vault.old").exists()
 
 
+def test_the_kernel_denies_a_run_the_owners_hugging_face_login(world: World) -> None:
+    """Review of #831: the token the Lab's weights fetch uses, and huggingface_hub's every-login file."""
+    folder = world.home / ".cache" / "huggingface"
+    (folder / "hub").mkdir(parents=True)
+    (folder / "hub" / "version.txt").write_text("1\n")
+    for name in hook_paths.HF_TOKEN_NAMES:
+        (folder / name).write_text("hf_owner\n")
+        target = str(folder / name)
+        assert world.sh(f'cat "{target}" > /dev/null').returncode != 0, name
+        assert sbx.decide(world.rules, target, "read") == "deny"
+        assert world.sh(f'printf x >> "{target}"').returncode != 0, name
+        assert world.sh(f'ln -s "{target}" "{world.vault}/notes/{name}" && cat "{world.vault}/notes/{name}"').returncode
+        assert (folder / name).read_text() == "hf_owner\n"
+    assert world.sh(f'cat "{folder}/hub/version.txt"').returncode == 0  # the rest of the Hub's cache is a run's
+
+
+def _tree(folder: Path) -> dict[str, bytes | str]:
+    out: dict[str, bytes | str] = {}
+    for top, dirs, files in os.walk(folder, followlinks=False):
+        for name in dirs + files:
+            p = Path(top) / name
+            out[str(p.relative_to(folder))] = "link" if p.is_symlink() else "dir" if p.is_dir() else p.read_bytes()
+    return out
+
+
+def test_a_run_cant_write_the_lab_weights_cache_or_plant_a_link_in_it(world: World) -> None:
+    """Review of #831: the supervisor fetches into the cache unsandboxed, as the owner, so a link a run planted there
+    (or an index.json it edited) became the owner's write anywhere. The kernel refuses every such write; reads pass."""
+    rev = "1" * 40
+    cache = world.home.joinpath(*hook_paths.LAB_WEIGHTS_REL)
+    (cache / "org" / "m" / rev).mkdir(parents=True)
+    (cache / "org" / "m" / rev / "model.safetensors").write_bytes(b"w")
+    (cache / "index.json").write_text("{}\n")
+    standin = world.root / "standin"
+    standin.mkdir()
+    (standin / "settings.json").write_text("{}\n")
+    before, before_standin = _tree(cache), _tree(standin)
+    for command in (
+        f'printf x > "{cache}/index.json"',
+        f'printf x > "{cache}/new.json"',
+        f'ln -s "{standin}" "{cache}/evilorg"',
+        f'mkdir "{cache}/evilorg"',
+        f'printf x >> "{cache}/org/m/{rev}/model.safetensors"',
+        f'rm -rf "{cache}/org"',
+        f'mv "{cache}" "{cache}.old"',
+        f'mv "{cache.parent}" "{cache.parent}.old"',
+    ):
+        assert world.sh(command).returncode != 0, command
+    assert _tree(cache) == before and _tree(standin) == before_standin
+    assert world.sh(f'cat "{cache}/index.json" "{cache}/org/m/{rev}/model.safetensors"').returncode == 0
+    other = cache.parent / "other.txt"  # the Scout folder's other entries stay a run's
+    assert world.sh(f'printf x > "{other}"').returncode == 0
+
+
+def test_a_run_cant_put_a_link_where_a_missing_scout_cache_folder_goes(world: World) -> None:
+    caches = world.home / "Library" / "Caches"
+    caches.mkdir(parents=True)
+    standin = world.root / "standin"
+    standin.mkdir()
+    assert world.sh(f'ln -s "{standin}" "{caches}/Scout"').returncode != 0
+    assert not (caches / "Scout").exists() and not (caches / "Scout").is_symlink()
+    assert world.sh(f'mkdir "{caches}/Other" && printf x > "{caches}/Other/f"').returncode == 0
+
+
 def test_a_sandboxed_process_cannot_change_launchds_environment(world: World) -> None:
     name = "SCOUT_SBX_TEST_ONLY_VAR"
     try:

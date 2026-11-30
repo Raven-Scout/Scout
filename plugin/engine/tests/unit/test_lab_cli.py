@@ -84,14 +84,109 @@ def test_bad_or_reserved_author_exits_2(
     vault: Path, author: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     before = _front(vault)
-    for argv in (
-        ("pause", "summary-drift", "--author", author),
-        ("comment", "summary-drift", "--author", author, "--text", "x"),
-        ("veto", "summary-drift", "E2", "--author", author),
-    ):
+    argvs = [("pause", "summary-drift", "--author", author), ("veto", "summary-drift", "E2", "--author", author)]
+    if author != "scout":  # a comment's author may be Scout itself (its own comments, its relays)
+        argvs.append(("comment", "summary-drift", "--author", author, "--text", "x"))
+    for argv in argvs:
         code, _out, err = _main(monkeypatch, capsys, *argv)
         assert code == 2, (argv, err)
     assert _front(vault) == before
+
+
+# --- a run never acts as the owner (review of #831) ----------------------------------------------------------------
+
+OWNER_ARGVS = [
+    ("approve", "summary-drift", "--author", "alex"),
+    ("reject", "summary-drift", "--author", "alex"),
+    ("pause", "summary-drift", "--author", "alex"),
+    ("resume", "summary-drift", "--author", "alex"),
+    ("close", "summary-drift", "--author", "alex"),
+    ("reopen", "summary-drift", "--author", "alex"),
+    ("veto", "summary-drift", "E2", "--author", "alex"),
+    ("experiment", "stop", "summary-drift", "E2", "--author", "alex"),
+    ("comment", "summary-drift", "--author", "alex", "--text", "focus on Q3 please"),
+    ("comment", "summary-drift", "--on", "Q3", "--author", "priya", "--text", "x"),
+]
+
+
+@pytest.mark.parametrize("run_env", [{"SCOUT_MODE": "research"}, {"SCOUT_READER": "autonomous"}])
+@pytest.mark.parametrize("argv", OWNER_ARGVS, ids=lambda a: " ".join(a[:2]))
+def test_a_scheduled_run_never_acts_as_the_owner(
+    vault: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    argv: tuple[str, ...],
+    run_env: dict[str, str],
+) -> None:
+    for key, value in run_env.items():
+        monkeypatch.setenv(key, value)
+    before = _front(vault)
+    code, _out, err = _main(monkeypatch, capsys, *argv)
+    assert code == 2, err
+    assert "refused:" in err and "a scheduled run never acts as the owner" in err
+    assert _front(vault) == before
+
+
+def test_a_runs_comment_is_scouts_and_steers_nothing(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("SCOUT_MODE", "research")
+    before = json.loads(_run("show", "summary-drift", "--json").stdout)["unanswered_comments"]
+    code, out, err = _main(monkeypatch, capsys, "comment", "summary-drift", "--author", "scout", "--text", "a note")
+    assert code == 0, err
+    assert out.strip() == "ok summary-drift comment thread"
+    assert "- scout (" in _front(vault) and "): a note" in _front(vault)
+    assert json.loads(_run("show", "summary-drift", "--json").stdout)["unanswered_comments"] == before
+
+
+def test_an_inbox_relay_quotes_the_owner_and_names_the_inbox(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The run relays an owner's inbox line under Scout's own name: the owner's words quoted, where they came from,
+    and no owner comment for a later run to read as steering."""
+    monkeypatch.setenv("SCOUT_MODE", "morning-briefing")
+    before = json.loads(_run("show", "summary-drift", "--json").stdout)["unanswered_comments"]
+    code, _out, err = _main(
+        monkeypatch, capsys, "comment", "summary-drift", "--on", "Q3", "--author", "scout",
+        "--relayed-from", "inbox.md", "--text", "Q: does drift grow with length?",
+    )  # fmt: skip
+    assert code == 0, err
+    line = next(ln for ln in _front(vault).splitlines() if "Relayed from" in ln)
+    assert line.lstrip().startswith("- scout (")
+    assert line.endswith(': Relayed from inbox.md, in the owner\'s words: "Q: does drift grow with length?"')
+    doc = json.loads(_run("show", "summary-drift", "--json").stdout)
+    assert doc["unanswered_comments"] == before
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (("--author", "alex", "--relayed-from", "inbox.md"), "use --author scout"),
+        (("--author", "scout", "--relayed-from", "../outside.md"), "bad --relayed-from"),
+        (("--author", "scout", "--relayed-from", "/etc/passwd"), "bad --relayed-from"),
+        (("--author", "Scout"), "Scout's own comments are by 'scout'"),
+    ],
+)
+def test_a_bad_relay_is_refused(
+    vault: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    args: tuple[str, ...],
+    message: str,
+) -> None:
+    before = _front(vault)
+    code, _out, err = _main(monkeypatch, capsys, "comment", "summary-drift", *args, "--text", "x")
+    assert code == 2 and message in err
+    assert _front(vault) == before
+
+
+def test_the_owner_still_comments_and_steers_outside_a_run(vault: Path) -> None:
+    """Outside a run (no SCOUT_MODE, reader owner) the owner's comment is written and counts as unanswered."""
+    before = json.loads(_run("show", "summary-drift", "--json").stdout)["unanswered_comments"]
+    result = _run("comment", "summary-drift", "--author", "alex", "--text", "focus on Q3 please")
+    assert result.exit_code == 0, result.output
+    assert json.loads(_run("show", "summary-drift", "--json").stdout)["unanswered_comments"] == before + 1
+    assert _run("pause", "summary-drift", "--author", "alex").exit_code == 0
 
 
 def test_question_add_prints_qid(vault: Path) -> None:
@@ -256,7 +351,7 @@ def test_collect_without_a_broker_reads_the_record(
     assert err.rstrip("\n").splitlines()[-1] == "experiment ran: exit 0"
     _detached_record(vault, {"status": "not run", "reason": "stopped by the owner"})
     code, _, err = _main(monkeypatch, capsys, "experiment", "collect", "summary-drift", "E2")
-    assert code == 4 and err.rstrip("\n").splitlines()[-1] == "experiment not run: stopped by the owner"
+    assert code == 4 and err.rstrip("\n").splitlines()[-1] == "experiment not run [final]: stopped by the owner"
 
 
 def test_collect_in_a_scheduled_run_without_a_broker_is_not_run(
@@ -265,7 +360,9 @@ def test_collect_in_a_scheduled_run_without_a_broker_is_not_run(
     _detached_record(vault, {"status": "ran", "exit": 0})
     monkeypatch.setenv("SCOUT_MODE", "research")
     code, _, err = _main(monkeypatch, capsys, "experiment", "collect", "summary-drift", "E2")
-    assert code == 4 and err.rstrip("\n").splitlines()[-1].startswith("experiment not run: ")
+    assert code == 4 and err.rstrip("\n").splitlines()[-1] == (
+        "experiment not run [transient]: collecting a detached experiment needs the run broker"
+    )
 
 
 def test_stop_signals_the_supervisor(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -325,6 +325,11 @@ def build_rules(
             readable += [Rule("allow", "file-read-data", "literal", f"{form}/{name}") for name in SECRETS_READABLE]
             # Listing the folder shows names, not secrets: runs check `ls ~/.scout-secrets/ | grep telegram`.
             readable.append(Rule("allow", "file-read-data", "literal", form))
+    for token in hook_paths.hf_token_files(env):
+        # The owner's Hugging Face login (review of #831): the Lab's weights fetch reads it outside every run.
+        # Writes are denied above (a protected spec); this adds the kernel's read deny.
+        for form in _forms(str(token), env):
+            secrets.append(Rule("deny", "file-read-data", "literal", form))
     if vault is not None:
         # What the owner's agents proposed (#550 V4b): untrusted text a run never reads (spec §7.1b). Writes are
         # already denied above (hook_paths.AGENT_TEXT is a protected tree); this adds the kernel's read deny.

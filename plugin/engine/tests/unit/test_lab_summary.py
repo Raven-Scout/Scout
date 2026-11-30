@@ -257,6 +257,36 @@ def test_session_context_has_lab_block(tmp_path: Path, monkeypatch: pytest.Monke
     assert list(data).index("lab") == list(data).index("research_queue") + 1
 
 
+@pytest.mark.parametrize(
+    ("block", "expected"),
+    [
+        (None, {"experiments": False, "detached": False, "weights": False, "gpu": False}),
+        ({"experiments_enabled": True, "detached_max_hours": 12}, {"experiments": True, "detached": False}),
+        (
+            {"detached_max_hours": 12, "max_detached": 1, "weights_max_bytes": 10**9},
+            {"detached": True, "weights": True},
+        ),
+        ({"max_detached": 1}, {"detached": False}),
+        ({"gpu": True, "experiments_enabled": "yes"}, {"gpu": True, "experiments": False}),
+    ],
+)
+def test_the_session_contexts_lab_block_carries_the_owners_switches(
+    tmp_path: Path, block: dict | None, expected: dict[str, bool]
+) -> None:
+    """Review of #831: a run can tell detached runs are off (the default) and doesn't plan what can't run."""
+    from scout.sandbox import broker
+
+    env = {"HOME": str(tmp_path / "home")}
+    if block is not None:
+        owner = broker.owner_dir(env)
+        owner.mkdir(parents=True)
+        (owner / broker.CONFIG_NAME).write_text(json.dumps({"lab": block}), encoding="utf-8")
+    switches = summary.lab_list(_vault(tmp_path), {}, full=True, env=env)["switches"]
+    assert set(switches) == {"experiments", "detached", "weights", "gpu"}
+    for key, value in expected.items():
+        assert switches[key] is value, key
+
+
 def test_lab_block_is_trimmed_closed_first_then_oldest_run() -> None:
     def row(slug: str, status: str, last_run: str | None) -> dict:
         return {"slug": slug, "status": status, "last_run": last_run, "title": "t" * 400}
