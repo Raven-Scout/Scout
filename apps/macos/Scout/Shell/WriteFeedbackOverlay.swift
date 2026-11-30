@@ -97,6 +97,17 @@ struct WriteFeedbackOverlay: View {
         case "Add Schedule":    return "Schedule added"
         case "Edit Schedule":   return "Schedule saved"
         case "Delete Schedule": return "Schedule deleted"
+        // The Lab's owner verbs (`LabOp.actionName`).
+        case "Approve Thread":  return "Thread approved"
+        case "Reject Thread":   return "Thread rejected"
+        case "Pause Thread":    return "Thread paused"
+        case "Resume Thread":   return "Thread resumed"
+        case "Close Thread":    return "Thread closed"
+        case "Reopen Thread":   return "Thread reopened"
+        case "Comment":         return "Comment added"
+        case "Veto Experiment": return "Experiment vetoed"
+        // A stop can still be pending when the write returns.
+        case "Stop Experiment": return "Stop requested"
         default:                return actionName
         }
     }
