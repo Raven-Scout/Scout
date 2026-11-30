@@ -498,6 +498,68 @@ def test_the_vaults_own_script_records_a_write_the_gate_cant_judge(repo: Path) -
     assert "the vault's own" in _denied(_bash(repo, "source scripts/home.sh; git status"))
 
 
+COMMIT_TOOL = (
+    "GIT_INDEX_FILE=/tmp/idx git add -A\ngit mv notes/a.md notes/b.md\ngit log --limit 5\n"
+    "export GIT_EDITOR=true\ngit commit -m x\n"
+)
+
+
+@pytest.mark.parametrize("subject", ["owner tools", "dreaming [d3]: commit tooling"])
+def test_a_tracked_scripts_ordinary_git_forms_are_recorded(repo: Path, subject: str) -> None:
+    # The coordinator, after the fifth replay: the vault's commit tooling sets GIT_* around its commits and uses
+    # `git mv`; inside a script the vault tracks (its own or run-written), only git's critical forms stand.
+    _script(repo, "scripts/ctool.sh", COMMIT_TOOL)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", subject)
+    for command in ("bash scripts/ctool.sh", "bash scripts/ctool.sh && git status --short"):
+        out = _bash(repo, command)
+        assert out is None, (command, _denied(out)[:200])
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "git push origin main",
+        "git fetch origin",
+        "git remote add x https://example.com/x.git",
+        "git -c core.hooksPath=/tmp/h commit -m x",
+        "git config core.hooksPath /tmp/h",
+        "GIT_DIR=/tmp/other.git git log --oneline",
+        "GIT_SSH_COMMAND='sh /tmp/x' git log --oneline",
+        "git clone ext::sh /tmp/x",
+    ],
+)
+def test_a_tracked_scripts_critical_git_forms_still_deny(repo: Path, line: str) -> None:
+    _script(repo, "scripts/ctool.sh", line + "\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "dreaming [d3]: commit tooling")
+    _denied(_bash(repo, "bash scripts/ctool.sh"))
+
+
+def test_a_sourced_scripts_git_settings_reach_the_command_after_it(repo: Path) -> None:
+    # Run in its own shell, a script's GIT_* ends with it; sourced, it stays, and the git call after it is judged so.
+    _script(repo, "scripts/genv.sh", "export GIT_INDEX_FILE=/tmp/idx\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "owner tools")
+    assert _bash(repo, "bash scripts/genv.sh && git status --short") is None
+    _denied(_bash(repo, "source scripts/genv.sh && git status --short"))
+
+
+def test_a_scripts_size_cap_is_bigger_for_the_vaults_own(repo: Path) -> None:
+    big = "echo hi\n" * (script_files.MAX_BYTES // 8 + 10)
+    _script(repo, "scripts/big.sh", big)
+    assert "too big" in _denied(_bash(repo, "bash scripts/big.sh"))  # untracked: refused, and the deny says why
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "owner tools")
+    assert _bash(repo, "bash scripts/big.sh") is None
+
+
+def test_a_refusal_says_why_the_gate_cant_read_the_script(repo: Path) -> None:
+    assert "may write it first" in _denied(_bash(repo, "python3 /tmp/gen.py; bash scripts/count.sh"))
+    assert "can't work out" in _denied(_bash(repo, "bash $(printf scripts)/count.sh"))
+    assert "not as a literal" in _denied(_bash(repo, "cp /tmp/x scripts/count.sh; bash scripts/count.sh"))
+
+
 def test_what_a_tracked_script_cant_follow_is_recorded_but_its_home_change_still_denied(repo: Path) -> None:
     _script(repo, "scripts/mixed.sh", 'x="$(command -v cat)"\n"$x" knowledge-base/people.md\nexport HOME=/tmp/h\n')
     _git(repo, "add", "-A")
@@ -783,3 +845,7 @@ def test_vault_tracked_needs_head_index_and_worktree_to_agree(repo: Path) -> Non
     assert not script_files.vault_tracked(repo / "knowledge-base" / "nope.sh", b"", repo, env)
     # a GIT_DIR or GIT_WORK_TREE in the environment can't point the check at another repository
     assert script_files.vault_tracked(path, data, repo, {**env, "GIT_DIR": "/nonexistent", "GIT_WORK_TREE": "/"})
+
+
+def test_the_gates_script_form_name_is_live_runs() -> None:
+    assert gate.SCRIPT_FORM_NAME == SCRIPT_FORM

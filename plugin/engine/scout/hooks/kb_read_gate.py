@@ -306,10 +306,15 @@ def _deny_unresolved_read() -> str:
     )
 
 
-def _deny_unread_script() -> str:
+SCRIPT_FORM_NAME = "a script the gate can't read"  # live_run.SCRIPT_FORM (no import at module load)
+
+
+def _deny_unread_script(form: str = "") -> str:
+    why = form.removeprefix(SCRIPT_FORM_NAME).strip().removeprefix("(").removesuffix(")")
     return (
         f"{MARK} In a scheduled run, Scout's gate reads every script file a command runs or sources (sh x.sh, "
-        "./x.sh, source x.sh) and judges its commands as part of the command. It can't read this one: it is a pipe, "
+        f"./x.sh, source x.sh) and judges its commands as part of the command. It can't read this one"
+        f"{f' ({why})' if why else ''}: it is a pipe, "
         "a device, too big, at a path the gate can't work out, or written in the same command by something other "
         "than echo, printf or cat <<EOF (or after it runs), or the command also runs a program that may write it. "
         "Write the script in one call, with literal text or the Write tool, and run it in the next, or run its "
@@ -531,12 +536,14 @@ def _decide_bash(
     from scout.kb.live_run import (
         COMMAND_WORD_FORM,
         DELEGATE_FORM,
+        DENIED_IN,
         GIT_FORM,
         HOME_FORM,
         KB_READ,
         RECORDED_RUN_SCRIPTS,
         RECORDED_SCRIPTS,
         RESOLVED,
+        RESOLVED_WHY,
         SCRIPT_FORM,
         UNRESOLVED_READ,
         denied_word,
@@ -738,8 +745,8 @@ def _decide_bash(
         return _deny_unresolved_read()
     if escape == DELEGATE_FORM:
         return _deny_delegate_write()
-    if escape == SCRIPT_FORM:
-        return _deny_unread_script()
+    if escape is not None and escape.startswith(SCRIPT_FORM):
+        return _deny_unread_script(escape)
     if escape == "detach":
         return _deny_detach()
     if escape is not None and escape.startswith(COMMAND_WORD_FORM):
@@ -748,10 +755,14 @@ def _decide_bash(
     if escape is not None:
         _record_hook_skip(vault, escape, mode)
         return _deny_skip_form(escape)
-    flagged = raw_kb_read(command, in_kb=_in_kb(cwd, vault), cwd=str(cwd), vault=str(vault), env=env) or any(
-        raw_kb_read(text, in_kb=_in_kb(cwd, vault), cwd=str(cwd), vault=str(vault), env=env)
-        for text in list(RESOLVED)  # a program named at run time, as the gate filled it in
-    )
+    flagged = raw_kb_read(command, in_kb=_in_kb(cwd, vault), cwd=str(cwd), vault=str(vault), env=env)
+    for at, text in enumerate(list(RESOLVED)):  # a program named at run time, as the gate filled it in; a script's text
+        if flagged:
+            break
+        if raw_kb_read(text, in_kb=_in_kb(cwd, vault), cwd=str(cwd), vault=str(vault), env=env):
+            flagged = True
+            if at in RESOLVED_WHY and not DENIED_IN:
+                DENIED_IN.append(RESOLVED_WHY[at])  # the deny says which kind of script read it
     if flagged:
         return _deny_bash()
     # A command git runs (rebase -x, bisect run, --upload-pack, …) is judged as the same command run directly

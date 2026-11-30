@@ -30,8 +30,10 @@ from typing import NamedTuple
 
 from scout.kb import shell_prefixes
 
-# How big a script the gate reads. Scout's own runner scripts are under 40 KiB.
+# How big a script the gate reads. Scout's own runner scripts are under 40 KiB. One the vault's git tracks unchanged
+# may be bigger, up to TRACKED_MAX_BYTES (a generated tool's text: the replay of #840).
 MAX_BYTES = 256 * 1024
+TRACKED_MAX_BYTES = 2 * 1024 * 1024
 # Folders in the plugin that hold code that isn't Scout's.
 _THIRD_PARTY = frozenset({".venv", "venv", "site-packages", "dist-packages", "node_modules", ".tox", ".eggs"})
 # How executables that aren't scripts start: Mach-O (both byte orders, fat), ELF.
@@ -166,9 +168,9 @@ def read_script(path: str, how: str, vault: Path, env: Mapping[str, str]) -> Scr
                 kind = program_kind(os.pread(fd, 4096, 0))
                 if kind != "shell":
                     return Script(norm, other=True, binary=kind == "binary", trusted=protected, protected=protected)
-            if opened.st_size > MAX_BYTES:
+            if opened.st_size > TRACKED_MAX_BYTES:
                 return Script(norm, unreadable=True)
-            chunks, left = [], MAX_BYTES + 1
+            chunks, left = [], TRACKED_MAX_BYTES + 1
             while left > 0:
                 chunk = os.read(fd, min(left, 65536))
                 if not chunk:
@@ -180,11 +182,13 @@ def read_script(path: str, how: str, vault: Path, env: Mapping[str, str]) -> Scr
             os.close(fd)
     except OSError:
         return Script(norm, unreadable=True)
-    if len(data) > MAX_BYTES:
+    if len(data) > TRACKED_MAX_BYTES:
         return Script(norm, unreadable=True)
     if protected:
         return Script(norm, trusted=True, protected=True)
     why = vault_class(real, data, vault, env)
+    if len(data) > MAX_BYTES and why not in (TRACKED, RUN_COMMITTED):
+        return Script(norm, unreadable=True)  # too big to read, unless the vault's git has it unchanged
     text = data.decode("utf-8", "replace")
     return Script(norm, text=text, protected=protected, tracked=why == TRACKED, why="" if why == TRACKED else why)
 

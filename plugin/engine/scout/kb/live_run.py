@@ -3262,6 +3262,9 @@ RESOLVED: list[str] = []
 # The vault's own scripts (git tracks them, unchanged from HEAD: scout.kb.script_files) whose text read the KB, or
 # ran a script the gate couldn't read, in the last run_escape: recorded, not denied (VAULT_SCRIPT_READ).
 RECORDED_SCRIPTS: set[str] = set()
+# Which RESOLVED texts are a script's text, by index, with what the script is: a deny from the gate's text check of
+# one says so (scout.hooks.kb_read_gate).
+RESOLVED_WHY: dict[int, str] = {}
 # The scripts a Scout run last committed whose text did what the gate can't follow, in the last run_escape: recorded
 # under their own category (program_path:run_written_script), never with the vault's own.
 RECORDED_RUN_SCRIPTS: set[str] = set()
@@ -4128,6 +4131,7 @@ def run_escape(
         RESOLVED.clear()
         RECORDED_SCRIPTS.clear()
         RECORDED_RUN_SCRIPTS.clear()
+        RESOLVED_WHY.clear()
         DENIED_IN.clear()
     try:
         found = _run_escape(command, depth)
@@ -4797,12 +4801,60 @@ def _recordable(found: str, mode: str = OWN) -> bool:
         return False
     if found in (UNRESOLVED_READ, TOO_MANY) or found.startswith(COMMAND_WORD_FORM):
         return True
-    return mode == OWN and found in (KB_READ, SCRIPT_FORM, UNRESOLVED)
+    if found.startswith(GIT_FORM):
+        return not _critical_git_form(found)
+    return mode == OWN and (found in (KB_READ, UNRESOLVED) or found.startswith(SCRIPT_FORM))
 
 
-def _refused() -> str | None:
-    """SCRIPT_FORM, or, inside the text of the vault's own script, a record of it (_record)."""
-    return _record(SCRIPT_FORM)
+# Inside a script that records (the vault's own or a run-written one), #817's git allowlist keeps only the forms that
+# change which checks run or reach outside the vault (the coordinator, after the fifth replay: the vault's commit
+# tooling sets GIT_* around its commits and uses `git mv`); any other form is recorded.
+# Subcommands that reach a remote, change git's config or hooks, or rewrite refs or history behind the hooks.
+_CRITICAL_GIT_SUBS = frozenset({
+    "push", "fetch", "pull", "clone", "remote", "ls-remote", "submodule", "send-email", "request-pull", "daemon",
+    "config", "credential", "hook", "filter-branch", "filter-repo", "replace", "bundle", "archive", "svn", "p4",
+    "cvsimport", "cvsexportcommit", "cvsserver", "http-push", "http-fetch", "upload-pack", "receive-pack",
+    "update-server-info", "imap-send", "fast-import", "fast-export", "worktree", "sparse-checkout",
+})  # fmt: skip
+# Options that run a program, read a config of their own, or point git at another repository.
+_CRITICAL_GIT_OPTIONS = frozenset({
+    "-c", "--config-env", "--exec", "-x", "--upload-pack", "-u", "--receive-pack", "--ext-diff", "--textconv",
+    "--filters", "--git-dir", "--work-tree", "--exec-path", "--namespace", "--super-prefix", "--template",
+    "--separate-git-dir", "--reference", "--server-option",
+})  # fmt: skip
+# A git form's reasons that are about which git runs, or a secret: they stand.
+_CRITICAL_GIT_REASONS = (
+    "PATH set", "a copy of git", "a credential helper", "git's ", "words from", "outside the vault",
+    "config runs commands", "holding the vault's history", "ext::",
+)  # fmt: skip
+# What a set GIT_* (or the command table) changes that matters: where git's repository, config, hooks and helpers
+# are, which program it runs for ssh, diffs or a proxy, and what `git` itself is.
+_CRITICAL_GIT_ENV = re.compile(
+    r"(?<![A-Za-z0-9_])GIT_(?:DIR|WORK_TREE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|EXEC_PATH"
+    r"|SSH|SSH_COMMAND|SSH_VARIANT|PROXY_COMMAND|ASKPASS|CONFIG[A-Za-z0-9_]*|EXTERNAL_DIFF|TEMPLATE_DIR"
+    r"|ALLOW_PROTOCOL|PROTOCOL_FROM_USER|NAMESPACE|REPLACE_REF_BASE|NO_REPLACE_OBJECTS|GRAFT_FILE)(?![A-Za-z0-9_])"
+    r"|(?<![\w/.-])(?:commands|aliases|galiases|saliases|functions|alias|unalias|unhash|enable|disable)(?![\w/.-])"
+    r"|(?<![\w/.-])git\s*\(\s*\)|\bfunction\s+\S*git|(?<![\w/.-])exec\s+(?:-[A-Za-z]*\s+)*-[A-Za-z]*a"
+)
+
+
+def _critical_git_form(found: str) -> bool:
+    """Whether a git form (#817) is one a script that records still may not use (see _CRITICAL_GIT_SUBS)."""
+    reason = found[len(GIT_FORM) :].strip().removeprefix("(").removesuffix(")")
+    if any(r in reason for r in _CRITICAL_GIT_REASONS):
+        return True
+    if reason.startswith("GIT_*"):  # what's set: only the variables that move git or run a program count
+        return any(_CRITICAL_GIT_ENV.search(masked) or _argv0_set(masked) for _text, masked in _scanned_texts())
+    words = reason.removeprefix("git ").split()
+    if not words:
+        return False
+    sub, option = words[0], (words[1].split("=", 1)[0] if len(words) > 1 else "")
+    return sub in _CRITICAL_GIT_SUBS or sub.split("=", 1)[0] in _CRITICAL_GIT_OPTIONS or option in _CRITICAL_GIT_OPTIONS
+
+
+def _refused(why: str) -> str | None:
+    """SCRIPT_FORM (with ``why``), or, inside the text of the vault's own script, a record of it (_record)."""
+    return _record(f"{SCRIPT_FORM} ({why})")
 
 
 def _recorder(judge: Callable[[str, str], str | None]) -> Callable[[str, str], str | None]:
@@ -5000,7 +5052,15 @@ MAX_SCRIPTS = 32
 
 
 def _script_text_escape(
-    text: str, name: str, args: list[str], cwd: str, depth: int, *, mode: str = FULL, why: str = ""
+    text: str,
+    name: str,
+    args: list[str],
+    cwd: str,
+    depth: int,
+    *,
+    mode: str = FULL,
+    why: str = "",
+    sourced: bool = False,
 ) -> str | None:
     """A script's text judged as part of the command, run from the folder ``cwd`` with ``args`` for ``$1``…: as a
     function's body is (_call_escape), each shift of the arguments too. The text gets the path and call budgets
@@ -5014,6 +5074,9 @@ def _script_text_escape(
     repeats = _STATE["repeats"]  # a loop in its text doesn't run the script again
     # A script inside another is judged by its own mode, whatever the outer one's.
     _STATE["recording"].append((name, why or "a script judged in full", mode))
+    # What a script run in its own shell sets (GIT_*, PATH) ends with it: #817's scans of the texts that follow
+    # don't read its text (_scanned_texts). A sourced one's settings stay, and so does its text.
+    texts_at = len(_STATE["texts"])
     try:
         for k in shifts:
             _STATE["scripts"] += 1
@@ -5024,10 +5087,13 @@ def _script_text_escape(
             body = f"cd {shlex.quote(cwd)}\n{body}" if cwd else body
             if mode != OWN:
                 RESOLVED.append(body)  # for the gate's text check (raw_read) too: a run-written script's reads stand
+                RESOLVED_WHY[len(RESOLVED) - 1] = why or "a script judged in full"
             results.append(_run_escape(body, depth + 1))
     finally:
         _STATE.update(saved, repeats=repeats)
         _STATE["recording"].pop()
+        if not sourced:
+            del _STATE["texts"][texts_at:]
         if mode != FULL and (_STATE["unparsed"], _STATE["capped"]) != flags:
             # A guess the gate made in a script that records: recorded, as what it can't follow
             (RECORDED_SCRIPTS if mode == OWN else RECORDED_RUN_SCRIPTS).add(name)
@@ -5037,12 +5103,13 @@ def _script_text_escape(
 
 def _run_script(operand: str, args: list[str], how: str, cwd: str, depth: int) -> str | None:
     if "{}" in operand:
-        return _refused()  # find's or xargs's input: a file the gate can't read
+        return _refused("find's or xargs's input")
     for value in _substitute(_tilde_dirs(operand)):
         scripts = _script_lookup(_in_folder(value, cwd), how)
         if scripts is None:
-            if _refused() is not None:
-                return SCRIPT_FORM
+            found = _refused("a path the gate can't work out")
+            if found is not None:
+                return found
             continue
         for script in scripts:
             if script.trusted or (script.missing and script.protected):
@@ -5052,12 +5119,13 @@ def _run_script(operand: str, args: list[str], how: str, cwd: str, depth: int) -
                     _blind()  # another interpreter's script: what it writes may be a script the command runs
                 continue
             if script.unreadable:
-                if _refused() is not None:
-                    return SCRIPT_FORM
+                found = _refused("a pipe, a device, a folder or too big")
+                if found is not None:
+                    return found
                 continue
             texts = _script_texts(script)
-            if texts is None:
-                return SCRIPT_FORM  # written in the same command by something the gate can't follow
+            if texts is None:  # written in the same command by something the gate can't follow
+                return f"{SCRIPT_FORM} (written by this command, not as a literal)"
             # The vault's own script, unless the command writes it first: then it is judged as any other.
             writes: list[_Write] = _STATE["writes"]
             written = any(w.seq < _STATE["seq"] and _covers(w, script.path) for w in writes)
@@ -5074,7 +5142,9 @@ def _run_script(operand: str, args: list[str], how: str, cwd: str, depth: int) -
             _STATE["script_runs"].append(run)
             try:
                 for text in texts:
-                    found = _script_text_escape(text, script.path, args, cwd, depth, mode=mode, why=why)
+                    found = _script_text_escape(
+                        text, script.path, args, cwd, depth, mode=mode, why=why, sourced=how == "source"
+                    )
                     if found is not None:
                         # What a script's text left standing stands in the script that ran it too (_KEEP).
                         keep = _recording() is not None and found not in ("env", "detach")
@@ -5101,8 +5171,10 @@ def _script_escape(words: list[str], cwd: str, depth: int) -> str | None:
                 continue  # `sh -c '…'`: its program is judged as a command
             at, stdin = _shell_operand(words[i + 1 :], name)
             if at is None:
-                if fed and not stdin and _refused() is not None:
-                    return SCRIPT_FORM  # `xargs sh`: the file it runs is xargs's input
+                if fed and not stdin:
+                    found = _refused("xargs's input")  # `xargs sh`: the file it runs is xargs's input
+                    if found is not None:
+                        return found
                 continue
             operand, args, how = words[i + 1 + at], words[i + 2 + at :], "run"
         elif "/" in word:
@@ -5133,10 +5205,10 @@ def _script_writes_escape() -> str | None:
             if own(b.seq) or (run.tracked and b.in_tracked):
                 continue  # the vault's own tooling isn't taken to rewrite the vault's own scripts
             if b.seq < run.seq or repeats:
-                return SCRIPT_FORM
+                return f"{SCRIPT_FORM} (a program the gate can't follow may write it first)"
         for w in writes:
             if _covers(w, run.path) and not own(w.seq) and w.seq >= run.seq and (repeats or w.seq == run.seq):
-                return SCRIPT_FORM
+                return f"{SCRIPT_FORM} (written again after it runs)"
     return None
 
 
