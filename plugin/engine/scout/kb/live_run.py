@@ -3262,6 +3262,9 @@ RESOLVED: list[str] = []
 # The vault's own scripts (git tracks them, unchanged from HEAD: scout.kb.script_files) whose text read the KB, or
 # ran a script the gate couldn't read, in the last run_escape: recorded, not denied (VAULT_SCRIPT_READ).
 RECORDED_SCRIPTS: set[str] = set()
+# The scripts a Scout run last committed whose text did what the gate can't follow, in the last run_escape: recorded
+# under their own category (program_path:run_written_script), never with the vault's own.
+RECORDED_RUN_SCRIPTS: set[str] = set()
 # Why the script a deny came from in the last run_escape is judged in full (script_files.vault_class: outside the
 # vault, untracked, edited, last committed by a run, written by this command), for the deny's first line.
 DENIED_IN: list[str] = []
@@ -4124,6 +4127,7 @@ def run_escape(
         _reset_script_writes()
         RESOLVED.clear()
         RECORDED_SCRIPTS.clear()
+        RECORDED_RUN_SCRIPTS.clear()
         DENIED_IN.clear()
     try:
         found = _run_escape(command, depth)
@@ -4717,16 +4721,28 @@ def _in_folder(path: str, cwd: str) -> str:
 _KEEP = ""
 
 
+# How a script's text is judged (the recording stack's modes): the vault's own (git tracks it unchanged and no run's
+# commit made it so) records its KB reads and what the gate can't follow; one a Scout run last committed records only
+# what the gate can't follow (its reads, settings and writes stand: the coordinator's middle ground for the tooling
+# dreaming writes); any other is judged in full.
+OWN, RUN_WRITTEN, FULL = "own", "run", "full"
+
+
+def _top() -> tuple[str, str, str] | None:
+    stack: list[tuple[str, str, str]] = _STATE["recording"]
+    return stack[-1] if stack else None
+
+
 def _recording() -> str | None:
-    """The vault's own script whose text the walk is in (the innermost script, if it is one), else None."""
-    stack: list[tuple[str | None, str]] = _STATE["recording"]
-    return stack[-1][0] if stack else None
+    """The script whose text the walk is in (the innermost), when it records anything (OWN or RUN_WRITTEN)."""
+    top = _top()
+    return top[0] if top is not None and top[2] != FULL else None
 
 
 def _judged_why() -> str:
-    """Why the script whose text the walk is in (the innermost) is judged in full, or "" (none, or the vault's own)."""
-    stack: list[tuple[str | None, str]] = _STATE["recording"]
-    return stack[-1][1] if stack and stack[-1][0] is None else ""
+    """What the script whose text the walk is in (the innermost) is, for a deny's first line, or "" (none)."""
+    top = _top()
+    return top[1] if top is not None else ""
 
 
 # Names a run may not set (HOME, PATH, the run's own, git's config): a literal one in a segment of the vault's own
@@ -4737,48 +4753,55 @@ _SET_NAMES = re.compile(
 
 
 def _segment_found(found: str | None, words: list[str]) -> str | None:
-    """A segment's verdict inside a script's text. In the vault's own script, what the gate can't follow is recorded
-    (_record), a setting of a name it builds at run time (`read "$v"`, `export "$k=1"`) too, when no name a run may
-    not set is spelled there or set before. In a script judged in full, the first deny notes why (DENIED_IN)."""
-    if not _STATE["recording"] or found is None:
+    """A segment's verdict inside a script's text: recorded as the script's mode has it (_record), a setting of a
+    name the vault's own script builds at run time (`read "$v"`, `export "$k=1"`) too, when no name a run may not set
+    is spelled there or set before. The first deny that stands notes what the script is (DENIED_IN)."""
+    top = _top()
+    if top is None or found is None:
         return found
-    if found == HOME_FORM and _recording() is not None:
+    if found == HOME_FORM and top[2] == OWN:
         literal = _SET_NAMES.search(" ".join(words)) or _STATE["vars"].get("HOME") is not None
         if not literal:
             return _record(denied_word("computed"))
     found = _record(found)
-    why = _judged_why()
-    if found is not None and why and not DENIED_IN:
-        DENIED_IN.append(why)
+    if found is not None and not found.startswith(_KEEP) and not DENIED_IN:
+        DENIED_IN.append(top[1])
     return found
 
 
 def _blind() -> None:
-    _STATE["blind"].append(_Blind(_STATE["seq"], _recording() is not None))
+    top = _top()
+    _STATE["blind"].append(_Blind(_STATE["seq"], top is not None and top[2] == OWN))
 
 
 def _record(found: str | None) -> str | None:
-    """A verdict in the text of a script the vault tracks: what the gate reads of the KB there, or can't follow
-    there (a read or script it can't work out, a command word built at run time, a glob or substitution as one,
-    too much to check), is recorded against the script, not denied. Everything else stands: a changed HOME, PATH or
-    GIT_*, a hook skip, a protected write, a detach, git's own forms."""
-    path = _recording()
-    if path is None or found is None or not _recordable(found):
+    """A verdict in the text of a script that records (_recording): what its mode records is recorded against the
+    script, not denied (:func:`_recordable`). Everything else stands: a changed HOME, PATH or GIT_*, a hook skip, a
+    protected write, a detach, git's own forms, and in a run-written script its KB reads and unjudged writes."""
+    top = _top()
+    if top is None or top[2] == FULL or found is None or not _recordable(found, top[2]):
         return found
-    RECORDED_SCRIPTS.add(path)
+    (RECORDED_SCRIPTS if top[2] == OWN else RECORDED_RUN_SCRIPTS).add(top[0])
     return None
 
 
-def _recordable(found: str) -> bool:
-    from scout.kb.hook_paths import TOO_MANY
+def _recordable(found: str, mode: str = OWN) -> bool:
+    """What a script's mode records rather than denies. Both: what the gate can't follow (a command word built at
+    run time, a glob or substitution as one, a program built at run time, too much to check, a read it can't work
+    out). The vault's own script also: its KB reads, a script it runs that the gate can't read, and a write whose
+    path the gate can't judge (the coordinator, after the fourth replay). A run-written script's stand: its write
+    to a path the gate can't judge may be `.git/hooks`, its unreadable script anything."""
+    from scout.kb.hook_paths import TOO_MANY, UNRESOLVED
 
     if found.startswith(_KEEP):
         return False
-    return found in (KB_READ, UNRESOLVED_READ, SCRIPT_FORM, TOO_MANY) or found.startswith(COMMAND_WORD_FORM)
+    if found in (UNRESOLVED_READ, TOO_MANY) or found.startswith(COMMAND_WORD_FORM):
+        return True
+    return mode == OWN and found in (KB_READ, SCRIPT_FORM, UNRESOLVED)
 
 
 def _refused() -> str | None:
-    """SCRIPT_FORM, or, inside the text of a script the vault tracks, a record of it (_record)."""
+    """SCRIPT_FORM, or, inside the text of the vault's own script, a record of it (_record)."""
     return _record(SCRIPT_FORM)
 
 
@@ -4977,20 +5000,20 @@ MAX_SCRIPTS = 32
 
 
 def _script_text_escape(
-    text: str, name: str, args: list[str], cwd: str, depth: int, *, tracked: bool = False, why: str = ""
+    text: str, name: str, args: list[str], cwd: str, depth: int, *, mode: str = FULL, why: str = ""
 ) -> str | None:
     """A script's text judged as part of the command, run from the folder ``cwd`` with ``args`` for ``$1``…: as a
     function's body is (_call_escape), each shift of the arguments too. The text gets the path and call budgets
-    afresh. The text of a script the vault tracks (``tracked``) has its KB reads, and what the gate can't follow
-    there, recorded rather than denied (_record); everything else it does is judged as ever."""
+    afresh. ``mode`` (OWN, RUN_WRITTEN, FULL) says what of the text is recorded rather than denied (_record);
+    everything else it does is judged as ever. ``why`` says what the script is, for a deny's first line."""
     own = bool(_SETS_ARGS.search(text))
     shifts = range(len(args) + 1) if _SHIFTS.search(text) and not own else range(1)
     results: list[str | None] = []
     saved = {key: _STATE[key] for key in _SCRIPT_BUDGETS}
     flags = (_STATE["unparsed"], _STATE["capped"])
     repeats = _STATE["repeats"]  # a loop in its text doesn't run the script again
-    # An untracked script inside a tracked one is judged in full; `why` names what it is, for a deny's first line.
-    _STATE["recording"].append((name, "") if tracked else (None, why or "a script judged in full"))
+    # A script inside another is judged by its own mode, whatever the outer one's.
+    _STATE["recording"].append((name, why or "a script judged in full", mode))
     try:
         for k in shifts:
             _STATE["scripts"] += 1
@@ -4999,16 +5022,16 @@ def _script_text_escape(
             _STATE.update({key: 0 for key in _SCRIPT_BUDGETS})
             body = _put_args(text, name, args[k:]) if not own and _substitutable(text) else text
             body = f"cd {shlex.quote(cwd)}\n{body}" if cwd else body
-            if not tracked:
-                RESOLVED.append(body)  # for the gate's text check (raw_read) too
+            if mode != OWN:
+                RESOLVED.append(body)  # for the gate's text check (raw_read) too: a run-written script's reads stand
             results.append(_run_escape(body, depth + 1))
     finally:
         _STATE.update(saved, repeats=repeats)
         _STATE["recording"].pop()
-        if tracked:
-            if (_STATE["unparsed"], _STATE["capped"]) != flags:
-                RECORDED_SCRIPTS.add(name)  # a guess the gate made in the vault's own script: recorded
-                _STATE["unparsed"], _STATE["capped"] = flags
+        if mode != FULL and (_STATE["unparsed"], _STATE["capped"]) != flags:
+            # A guess the gate made in a script that records: recorded, as what it can't follow
+            (RECORDED_SCRIPTS if mode == OWN else RECORDED_RUN_SCRIPTS).add(name)
+            _STATE["unparsed"], _STATE["capped"] = flags
     return _merge(results)
 
 
@@ -5039,16 +5062,23 @@ def _run_script(operand: str, args: list[str], how: str, cwd: str, depth: int) -
             writes: list[_Write] = _STATE["writes"]
             written = any(w.seq < _STATE["seq"] and _covers(w, script.path) for w in writes)
             tracked = script.tracked and not written
+            from scout.kb.script_files import RUN_COMMITTED, TRACKED
+
+            if tracked:
+                mode, why = OWN, TRACKED
+            elif written:
+                mode, why = FULL, "written by this command"
+            else:
+                mode, why = (RUN_WRITTEN if script.why == RUN_COMMITTED else FULL), script.why
             run = _Run(_STATE["seq"], script.path, tracked)
             _STATE["script_runs"].append(run)
             try:
                 for text in texts:
-                    why = "written by this command" if written else script.why
-                    found = _script_text_escape(text, script.path, args, cwd, depth, tracked=tracked, why=why)
+                    found = _script_text_escape(text, script.path, args, cwd, depth, mode=mode, why=why)
                     if found is not None:
-                        # What an untracked script does stands, even inside the vault's own script (_KEEP).
-                        keep = not tracked and _recording() is not None and _recordable(found)
-                        return _KEEP + found if keep else found
+                        # What a script's text left standing stands in the script that ran it too (_KEEP).
+                        keep = _recording() is not None and found not in ("env", "detach")
+                        return _KEEP + found if keep and not found.startswith(_KEEP) else found
             finally:
                 run.end = _STATE["seq"]
     return None

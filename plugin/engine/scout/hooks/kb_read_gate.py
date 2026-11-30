@@ -272,9 +272,12 @@ DENY_GIT_WHOLE_REPO_READS = False
 # program_path:vault_script: a script the vault's git tracks unchanged (scout.kb.script_files.vault_tracked) whose text
 # reads the KB, or runs a script the gate can't read: the vault's own tooling, recorded rather than denied (#840).
 VAULT_SCRIPT_READ = "program_path:vault_script"
+# program_path:run_written_script: a vault script a Scout run last committed whose text did what the gate can't follow
+# (a command word built at run time, too much to check): recorded; its reads and settings are still denied (#840).
+RUN_SCRIPT_UNFOLLOWED = "program_path:run_written_script"
 UNRESOLVED_CATEGORIES = (
     "xargs_input", "command_output", "unset_variable", "program_path", "git_unresolved", "git_whole_repo",
-    "git_pickaxe", VAULT_SCRIPT_READ,
+    "git_pickaxe", VAULT_SCRIPT_READ, RUN_SCRIPT_UNFOLLOWED,
 )  # fmt: skip
 # How many files a script word's glob may match (`bash scripts/*.sh`) for the gate to judge each.
 MAX_SCRIPT_MATCHES = 64
@@ -531,6 +534,7 @@ def _decide_bash(
         GIT_FORM,
         HOME_FORM,
         KB_READ,
+        RECORDED_RUN_SCRIPTS,
         RECORDED_SCRIPTS,
         RESOLVED,
         SCRIPT_FORM,
@@ -722,6 +726,8 @@ def _decide_bash(
     )
     if RECORDED_SCRIPTS:
         unresolved.add(VAULT_SCRIPT_READ)  # the vault's own script read the KB: recorded, not denied
+    if RECORDED_RUN_SCRIPTS:
+        unresolved.add(RUN_SCRIPT_UNFOLLOWED)  # a run-written script did what the gate can't follow: recorded
     if escape == "env":
         return _deny_run_env()
     if escape == HOME_FORM:
@@ -798,7 +804,7 @@ def decide(
 
         if reason is not None and DENIED_IN and reason.startswith(f"{MARK} "):
             # A deny from a script's text: say which kind of script it was (never its path), so the run can tell.
-            note = f"(From a script this command runs, {DENIED_IN[0]}: the gate judges its text in full.) "
+            note = f"(From a script this command runs, {DENIED_IN[0]}.) "
             reason = f"{MARK} {note}{reason[len(MARK) + 1 :]}"
         return reason
     if tool in ("Grep", "Glob"):

@@ -454,6 +454,50 @@ def test_a_deny_from_a_script_judged_in_full_says_which_kind_it_is(repo: Path) -
     assert "written by this command" in _denied(_bash(repo, f"printf '{READ}' > scripts/count.sh; sh scripts/count.sh"))
 
 
+BIG = "for x in " + " ".join(f"notes/n{i}.md" for i in range(400)) + "; do cat $x; done\n"
+UNFOLLOWED = BIG + 'exec "$(command -v scoutctl)" kb log --limit 5\nfor s in scripts/daily-*.sh; do "$s"; done\n'
+
+
+def test_what_a_run_written_script_cant_follow_is_recorded_under_its_own_category(repo: Path) -> None:
+    # Tooling a dreaming run wrote and committed (the coordinator's middle ground, after the fourth replay): what the
+    # gate can't follow there (too much to check, a command word built at run time and its `log --limit` guessed as
+    # git, a glob as a command word) is recorded as program_path:run_written_script, never as the vault's own.
+    _script(repo, "scripts/daily-a.sh", "echo a\n")
+    _script(repo, "scripts/rtool.sh", UNFOLLOWED)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "dreaming [d1]: add rtool")
+    out = _bash(repo, "bash scripts/rtool.sh")
+    assert out is None, _denied(out)[:200]
+    assert RECORDED and all(gate.RUN_SCRIPT_UNFOLLOWED in c and gate.VAULT_SCRIPT_READ not in c for c in RECORDED)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        READ,  # a KB read
+        'd="$(printf .git)"; echo x > "$d/hooks/pre-commit"',  # a write the gate can't judge: may be a git hook
+        "export HOME=/tmp/h",  # a setting
+        'n=X; read -r "$n" <<< y',  # a name built at run time: a setting it can't rule out
+        "git commit --no-verify -m x",  # a hook skip
+    ],
+)
+def test_a_run_written_scripts_reads_settings_and_writes_still_deny(repo: Path, line: str) -> None:
+    _script(repo, "scripts/rtool.sh", BIG + line + "\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "research [r1]: add rtool")
+    assert "last committed by a Scout run" in _denied(_bash(repo, "bash scripts/rtool.sh"))
+
+
+def test_the_vaults_own_script_records_a_write_the_gate_cant_judge(repo: Path) -> None:
+    _script(repo, "scripts/stamp.sh", 'd="$(date +%s)"; echo x > "notes/$d.md"\n' + READ + "\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "owner tools")
+    out = _bash(repo, "bash scripts/stamp.sh")
+    assert out is None, _denied(out)[:200]
+    # ... but a deny from the vault's own script says so too
+    assert "the vault's own" in _denied(_bash(repo, "source scripts/home.sh; git status"))
+
+
 def test_what_a_tracked_script_cant_follow_is_recorded_but_its_home_change_still_denied(repo: Path) -> None:
     _script(repo, "scripts/mixed.sh", 'x="$(command -v cat)"\n"$x" knowledge-base/people.md\nexport HOME=/tmp/h\n')
     _git(repo, "add", "-A")
