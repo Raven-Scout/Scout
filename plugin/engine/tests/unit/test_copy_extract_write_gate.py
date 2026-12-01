@@ -21,6 +21,7 @@ import pytest
 
 from scout.hooks import kb_read_gate as gate
 from scout.kb import hook_paths, other_reads, raw_read
+from scout.kb.copy_options import KNOWN
 from scout.kb.other_reads import COPY_PROGRAMS, EVERYWHERE, copy_writes
 
 PLUGIN = Path(__file__).parent.parent.parent.parent
@@ -264,7 +265,7 @@ def test_reading_an_archive_in_the_vault_root_writes_nothing(vault: Path, comman
         ("cp", ["-r", "src/", "d"], ["d"], ["d/src", "d"]),
         ("zip", ["out", "a"], ["out", "out.zip"], []),
         ("zip", ["--out", "new.zip", "old.zip", "a"], ["new.zip"], []),
-        ("rsync", ["--log-file=l.log", "--backup-dir", "bk", "a", "b"], ["l.log", "b", "b/a"], ["bk"]),
+        ("rsync", ["--log-file=l.log", "--backup-dir", "bk", "a", "b"], ["l.log", "b", "b/a"], ["bk", "b/bk", "./bk"]),
         ("rsync", ["a", "rsync://host/mod/x"], ["~/mod/x", "~/mod/x/a"], []),
         ("rsync", ["-r", "src"], [], []),  # lists what it would copy
         ("scp", ["a", "host:/etc/x"], ["/etc/x", "/etc/x/a"], []),
@@ -569,3 +570,453 @@ def test_split_names_in_a_git_folder_are_named_without_a_gate() -> None:
 )
 def test_long_options_are_read_as_getopt_long_reads_them(args: list[str], expected: list[tuple[str, str]]) -> None:
     assert other_reads._events(args, other_reads._TAR_VALUES, other_reads._LONGS["tar"]) == expected
+
+
+# ----- review of #842, round 3 -----------------------------------------------------------------------------
+
+
+def test_every_real_option_is_read_as_itself() -> None:
+    """A program's own option is never read as an abbreviation of another (tar --checkpoint isn't
+    --checkpoint-action, rsync --group isn't --groupmap; round 3, blocker 1): abbreviations are matched against
+    every option the program has (scout.kb.copy_options)."""
+    for kind, known in KNOWN.items():
+        table = other_reads._LONGS.get(kind, frozenset())
+        assert [o for o in known.longs if other_reads._long(o, table) != o] == [], kind
+
+
+def test_every_option_that_takes_a_value_is_in_the_value_table() -> None:
+    """Each option a program takes a value for, and each that names a file it writes, is read with its value, so the
+    value is never taken for an operand (a destination). Round 4."""
+    for kind, known in KNOWN.items():
+        values = other_reads._VALUES_OF[kind]
+        assert sorted(known.values() - values) == [], kind
+        assert sorted(o for o in known.written if o not in values) == [], kind
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        # 1: real exact options, not abbreviations
+        "gtar --checkpoint -x -f /tmp/a.tar -C {home}",
+        "gtar -x --checkpoint --directory={C}/repo/.git/hooks -f /tmp/a.tar",
+        "bsdtar -x --unlink -f /tmp/a.tar -C {home}",
+        "rsync -r --group /tmp/s/ {C}/repo/",
+        "rsync -r --partial /tmp/s/.git {C}/repo/",
+        "rsync -r --del /tmp/s/ {C}/repo/",
+        # 2: $FILE is filled in only where it starts a word
+        "gsplit -a1 -l1 --filter='cat > {home}/.zsh$FILE' /tmp/r",
+        "gsplit -a1 -l1 --filter='cat > {home}/.zsh${{FILE}}' /tmp/r",
+        "gsplit -a1 -l1 --filter='tee {home}/.zsh$FILE' /tmp/r",
+        "gsplit -a1 -l1 --filter='sh -c \"cat > {home}/.zsh$FILE\"' /tmp/r",
+        "gsplit -a1 -l1 --filter='cd {home} && cat > $FILE' /tmp/x .zshr",
+        # 3: a `--` that is an option's value ends nothing
+        "tar -x --exclude -- --ab -f /tmp/abs.tar",
+        "tar -x -f -- --ab",
+        # 4: an empty prefix name and a format that spells .git
+        "cd {C}/repo && gcsplit -f '' -b '.git%.0d' /tmp/x 2",
+        "gcsplit -f {C}/sub/ -b '.git%.0d' /tmp/x 2",
+        "gcsplit --prefix={C}/sub/ --suffix-format='.GIT%.0d' /tmp/x 2",
+        "gcsplit -f {C}/sub/.gi -b 't%.0d' /tmp/x 2",
+        # 5: bsdtar's --cd is -C
+        "cd {S} && tar -xf /tmp/a.tar --cd {home}",
+        "tar -xf /tmp/a.tar --cd={C}/repo/.git/hooks",
+        # older gaps, table rows
+        "zip /tmp/a.zip /tmp/x --output-file {home}/.zshrc",
+        "zip --output {home}/.zshrc /tmp/a.zip /tmp/x",
+        "zip -lf {home}/.zshrc /tmp/a.zip /tmp/x",
+        "zip --logfile-path={home}/.zshrc /tmp/a.zip /tmp/x",
+        "zip --temp-path /tmp/t {home}/.zshrc /tmp/x",
+        "echo pre-commit | cpio --owner me -p {C}/repo/.git/hooks",
+        "ditto /tmp/st {C}/repo/.git/hooks --keepBinariesList /tmp/kb.txt",
+        "ditto --outBom {home}/.zshrc /tmp/a {S}/b",
+        "gtar -x -f /tmp/a.tar --one-top-level={C}/repo/.git/hooks",
+        "cp /tmp/x {C}/wt/.git",  # a worktree's pointer to its git dir
+        "cp /tmp/x {C}/repo/.GIT",
+    ],
+)
+def test_round_three_forms_are_denied(vault: Path, home: Path, code: Path, scratch: Path, form: str) -> None:
+    _denied(_bash(vault, form.format(home=home, C=code, S=scratch)))
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "rsync -r --group /tmp/s/ {S}/",
+        "gtar --checkpoint -xf /tmp/a.tar -C {S}",
+        "tar -xf /tmp/a.tar --cd {S}",
+        "zip {S}/a.zip /tmp/x --output-file {S}/b.zip",
+        "zip -lf {S}/zip.log {S}/a.zip /tmp/x",
+        "ditto /tmp/st {S}/d --keepBinariesList /tmp/kb.txt",
+        "gtar -xf /tmp/a.tar -C {S} --one-top-level=out",
+        "cd {S} && gsplit -l1 --filter='gzip > \"$FILE\".gz' /tmp/x",
+        "gcsplit -f {S}/p -b '%02d.txt' /tmp/x 2",
+    ],
+)
+def test_round_three_ordinary_forms_pass(vault: Path, scratch: Path, form: str) -> None:
+    command = form.format(S=scratch)
+    assert _bash(vault, command) is None, command
+
+
+# ----- review of #842, round 4 -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        # 1: an option the program doesn't have, or a letter its implementations read differently, fails closed
+        "tar -x --frobnicate -f /tmp/a.tar -C {S}",
+        "cp -Q /tmp/x {S}/y",
+        "rsync -a --no-such-option /tmp/s/ {S}/",
+        "tar -cLf /tmp/o.tar notes",  # -L: a tape length to GNU tar, follow links to bsdtar
+        "cpio -p --frob {S} < /tmp/list",
+        "unzip -#q /tmp/a.zip -d {S}",
+        "7z x -qq /tmp/a.7z -o{S}",
+        "zip -Q9 {S}/a.zip /tmp/x",
+        "pax -rw --long /tmp/s {S}",
+        # A: ditto writes its binaries list
+        "ditto /tmp/st {S}/d --keepBinariesList {home}/.zshrc",
+        # B: $FILE only in a simple filter
+        "gsplit -a1 -l1 --filter='c\\d {home} && cat > $FILE' /tmp/x .zshr",
+        "gsplit -a1 -l1 --filter='\"c\"d {home}; cat > $FILE' /tmp/x .zshr",
+        'gsplit -a1 -l1 --filter=\'eval "c""d {home}"; cat > $FILE\' /tmp/x .zshr',
+        "gsplit -l1 --filter='FILE={home}/.zshrc; cat > $FILE' /tmp/x",
+        "gsplit -l1 --filter='export FILE={home}/.zshrc && cat > $FILE' /tmp/x",
+        "gsplit -l1 --filter='read FILE < /tmp/n; cat > $FILE' /tmp/x",
+        "gsplit -l1 --filter='for FILE in {home}/.zshrc; do cat > $FILE; done' /tmp/x",
+        "gsplit -l1 --filter='typeset FILE={home}/.zshrc; cat > $FILE' /tmp/x",
+        # D: options that name a file the program writes
+        "rsync -a --write-batch={home}/.zshrc /tmp/s/ {S}/",
+        "rsync -a --only-write-batch={home}/.zshrc /tmp/s/ {S}/",
+        "zip --logfile {home}/.zshrc {S}/a.zip /tmp/x",
+        "zip --logfile-p={home}/.zshrc {S}/a.zip /tmp/x",
+        "zip -lf={home}/.zshrc {S}/a.zip /tmp/x",
+        "tar -cf {S}/o.tar --index-file={home}/.zshrc notes",
+        "tar -cf {S}/o.tar --volno-file={home}/.zshrc notes",
+        "zip -b {C}/repo/.git {S}/a.zip /tmp/x",  # the temp archive is written in -b's folder
+        "zip --temp-path={C}/repo/.git/hooks {S}/a.zip /tmp/x",
+        "rsync -a -T {C}/repo/.git /tmp/s/ {S}/",  # rsync's temp files too
+        "rsync -a --temp-dir={home}/.git/hooks /tmp/s/ {S}/",
+        # E: each -C moves from the one before it
+        "tar -xf /tmp/a.tar -C {S} -C ../home",
+        # a destination ending in .git/
+        "cp /tmp/x {C}/repo/.git/",
+        "cp /tmp/x {C}/repo/.git/objects/x",
+    ],
+)
+def test_round_four_forms_are_denied(vault: Path, home: Path, code: Path, scratch: Path, form: str) -> None:
+    _denied(_bash(vault, form.format(home=home, C=code, S=scratch)))
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "rsync -a --delete /tmp/s/ {S}/",
+        "rsync -avz --exclude=.git /tmp/s/ {S}/",
+        "tar -czvf /tmp/o.tgz notes",
+        "tar -x --xform s,a,b, -C {S} -f /tmp/a.tar",  # --xform takes a value: -C is still read
+        "tar -xf /tmp/a.tar -C {S} -C sub",
+        "cp -pR /tmp/s {S}/",
+        "zip -r -q {S}/a.zip /tmp/s",
+        "zip -b /tmp -r {S}/a.zip /tmp/s",  # -b: the temp folder, judged as one new file in it
+        "rsync -a -T /tmp /tmp/s/ {S}/",  # even when /tmp holds a repository's checkout
+        "zip -b {T} -r {S}/a.zip /tmp/s",
+        "rsync -a --temp-dir={T} /tmp/s/ {S}/",
+        "unzip -oq /tmp/a.zip -d {S}",
+        "7z x -y -bd /tmp/a.7z -o{S}",
+        "ditto -V /tmp/s {S}/d",
+        "cd {S} && gsplit -l1 --filter='gzip > $FILE.gz' /tmp/x",
+    ],
+)
+def test_round_four_ordinary_forms_pass(vault: Path, scratch: Path, tmp_path: Path, form: str) -> None:
+    temp = tmp_path / "temp"  # a temp folder that holds a repository's checkout, as /tmp can
+    (temp / "clone" / ".git").mkdir(parents=True)
+    command = form.format(S=scratch, T=temp)
+    assert _bash(vault, command) is None, command
+
+
+def test_a_guessed_programs_unknown_option_does_not_fail_closed(vault: Path) -> None:
+    # An unknown command word is judged as each program it may be (live_run._GUARDED): `-m` is its option, not cp's.
+    assert copy_writes("cp", ["-m", "TMP_*"]).trees == [EVERYWHERE]
+    assert copy_writes("cp", ["-m", "TMP_*"], guess=True).trees == []
+    assert _bash(vault, "c=$(echo unset); $c -m 'TMP_*'") is None
+
+
+# ----- review of #842, round 5 -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        # 1: bsdtar's -W NAME=VALUE is --NAME=VALUE
+        "tar -xf /tmp/a.tar -W directory={home}",
+        "tar -xf /tmp/a.tar -W cd={home}/.claude",
+        "tar -xf /tmp/a.tar -Wdirectory={home}",
+        "tar -xf /tmp/a.tar -W dir={home}",  # abbreviated, as bsdtar reads it
+        "tar -xWf /tmp/a.tar",  # in a bundle: GNU's --verify or bsdtar's NAME=VALUE, so it fails closed
+        # 2: macOS cp -S takes no value, so /tmp/src/ is a source
+        "cp -RS /tmp/src/ {home}",
+        # 3: bsdcpio's -f takes a pattern, so zz isn't the folder
+        "echo .zshrc | cpio -p -f zz {home}",
+        # 4: zip's options of more than one letter are whole words, and their values aren't the archive
+        "zip -q -tt 12312099 {home}/.zshrc /tmp/x",
+        "zip -q -TT true {home}/.zshrc /tmp/x",
+        "zip -q -ds 10m {home}/.zshrc /tmp/x",
+        "zip -q -db {home}/.zshrc /tmp/x",  # -db is one option, not -d and a -b taking the archive
+        "zip -q -sp {home}/.zshrc /tmp/x",
+        # zip has no --temp-dir (Info-ZIP 3.0 refuses it): an option it doesn't have
+        "zip --temp-dir={C}/repo/.git {S}/a.zip /tmp/x",
+        # rsync --daemon's modules, pid file and log come from its config
+        "rsync --daemon",
+        "rsync --daemon --config=/tmp/rsyncd.conf",
+    ],
+)
+def test_round_five_forms_are_denied(vault: Path, home: Path, code: Path, scratch: Path, form: str) -> None:
+    _denied(_bash(vault, form.format(home=home, C=code, S=scratch)))
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "rsync -a --no-perms /tmp/s/ {S}/",
+        "rsync -a --no-D --no-o --no-g /tmp/s/ {S}/",
+        "rsync -a --no-times --no-motd /tmp/s/ {S}/",
+        "rsync -am /tmp/s/ {S}/",
+        "rsync -aI /tmp/s/ {S}/",
+        "rsync -a --exclude .git notes/ {S}/n/",  # .git is --exclude's pattern, not a source
+        "rsync -a notes/ {S}/n/ --exclude .git",
+        "tar -xf /tmp/a.tar -W directory={S}",
+        "zip -q -tt 12312099 {S}/a.zip /tmp/x",
+        "zip -q -TT 'unzip -tqq' {S}/a.zip /tmp/x",
+        "zip -q -dd -ds 10m {S}/a.zip /tmp/x",
+        "zip -q -sp -sv {S}/a.zip /tmp/x",
+    ],
+)
+def test_round_five_ordinary_forms_pass(vault: Path, scratch: Path, form: str) -> None:
+    command = form.format(S=scratch)
+    assert _bash(vault, command) is None, command
+
+
+@pytest.mark.parametrize(
+    ("args", "files"),
+    [
+        (["-q", "-tt", "12312099", "out.zip", "x"], ["out.zip"]),
+        (["-q", "-TT", "true", "out", "x"], ["out", "out.zip"]),
+        (["-lf", "z.log", "-tt=12312099", "out.zip", "x"], ["out.zip", "z.log"]),
+    ],
+)
+def test_zip_reads_its_long_letter_options_as_whole_words(args: list[str], files: list[str]) -> None:
+    assert copy_writes("zip", args).files == files
+    assert other_reads._zip(args).dests == files[:1]
+
+
+def test_bsdtar_w_is_its_long_option() -> None:
+    assert other_reads._tar_events(["-x", "-W", "directory=/d", "-Wcd=/e", "-W", "dir", "/g", "-f", "a.tar"]) == [
+        ("-x", None), ("--directory", "/d"), ("--cd", "/e"), ("--directory", "/g"), ("-f", "a.tar"),
+    ]  # fmt: skip
+    assert copy_writes("tar", ["-xf", "a.tar", "-W", "directory=/d"]).trees == ["/d"]
+    assert other_reads._tar_events(["-x", "--", "-W", "x"]) == [("-x", None), (None, "-W"), (None, "x")]
+
+
+# ----- review of #842, round 6 -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        # 1: a -W that is another option's value stays that value (bsdtar archives the KB)
+        "tar -czf /tmp/o.tgz --exclude -W knowledge-base",
+        "tar -cf -W knowledge-base",
+        "tar -c -f -W knowledge-base",
+        "tar -czf /tmp/o.tgz --exclude=x -X -W knowledge-base",
+        "tar -czf /tmp/o.tgz -T -W knowledge-base",
+        # 2: a zip option's value is never read as an option, nor dropped
+        "zip -q -n -tt {home}/.zshrc /tmp/x",
+        "zip -q -P -tt {home}/.zshrc /tmp/x",
+        "zip -q -n -TT {home}/.zshrc /tmp/x",
+        "zip -q -n -dd {home}/.zshrc /tmp/x",
+        "zip -q -n -sp {home}/.zshrc /tmp/x",
+        "zip -q -P -lf {home}/.zshrc /tmp/x",
+        "zip -qn -tt {home}/.zshrc /tmp/x",  # a bundle ending in a letter that takes a value
+        "zip -q -n -x {home}/.zshrc /tmp/x",  # -x is -n's value, so it starts no pattern list
+        "zip -q -r -n -tt /tmp/o.zip knowledge-base",
+        # 3: cp --parents and rsync -R keep the source's path below the target
+        "cd {S} && gcp --parents -t {home} .claude/settings.json",
+        "cd {S} && gcp --par .claude/settings.json {home}",
+        "cd {S} && rsync -R .claude/settings.json {home}/",
+        "rsync -R {S}/./.claude/settings.json {home}/",  # upstream cuts the path at /./
+        "cd {S} && rsync -aR .claude {home}/",
+        # 4: a backup renames the replaced file to its name and the suffix
+        "gcp -b --suffix=rc /tmp/x {home}/.zsh",
+        "gcp --suffix=rc /tmp/x {home}/.zsh",  # a GNU suffix turns backups on
+        "ginstall -b --suffix=rc /tmp/x {home}/.zsh",
+        "rsync -b --suffix=rc /tmp/x {home}/.zsh",
+        "gmv -b -S rc /tmp/x {home}/.zsh",
+        "gmv /tmp/x {home}/.zsh --suffix=rc",
+        "gln -sf --suffix=rc /tmp/x {home}/.zsh",
+        # with no suffix given, GNU's comes from SIMPLE_BACKUP_SUFFIX, which the gate can't see
+        "SIMPLE_BACKUP_SUFFIX=rc gcp -b /tmp/x {home}/.zsh",
+        "export SIMPLE_BACKUP_SUFFIX=rc; gmv -b /tmp/x {S}/f",
+        "gcp --backup=simple /tmp/x {S}/f",
+        # rsync's relative --backup-dir and --partial-dir are below the destination folder
+        "rsync -ab --backup-dir=.claude /tmp/s/ {home}/",
+        "rsync -a --partial-dir .claude /tmp/s/ {home}/",
+        # -T: the target is the copy
+        "gcp -rT /tmp/d {home}/.claude",
+        # 7z: after --, -oDIR is a name, so it extracts where it runs
+        "cd {home} && 7z x /tmp/a.7z -- -o{S}",
+    ],
+)
+def test_round_six_forms_are_denied(vault: Path, home: Path, scratch: Path, form: str) -> None:
+    _denied(_bash(vault, form.format(home=home, S=scratch)))
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "zip -q {S}/a.zip -- -tt",  # after --, -tt is a file to add
+        "zip -q -n -tt {S}/a.zip /tmp/x",
+        "zip -q -n .gz:.jpg -r {S}/a.zip /tmp/x -x '*.o'",
+        "tar -czf {S}/o.tgz --exclude -W /tmp/src",
+        "rsync -aR notes/ {S}/n/",
+        "rsync -a --no-perms --no-R /tmp/s/ {S}/",
+        "rsync -ab /tmp/s/ {S}/",
+        "gcp --parents notes/a.md {S}/",
+        "gcp -b --suffix=.bak /tmp/x {S}/f",
+        "gmv -b --suffix=.bak /tmp/x {S}/f",
+        "gcp -rT /tmp/d {S}/d",
+        "7z x /tmp/a.7z -o{S} -- -x",
+    ],
+)
+def test_round_six_ordinary_forms_pass(vault: Path, scratch: Path, form: str) -> None:
+    command = form.format(S=scratch)
+    assert _bash(vault, command) is None, command
+
+
+# Every option that takes a value, given a word that looks like an option: the value is that word, and nothing
+# before option parsing drops or rewrites it (review of #842, round 6).
+_OPTION_WORDS = ("-tt", "-TT", "-lf", "-x", "-dd", "--", "-W", "-Wdirectory=/w", "--exclude")
+
+
+_ZIP_VALUE_FLAGS = other_reads._ZIP_VALUES | other_reads._ZIP_MULTI_VALUES
+_ZIP_VALUE_FLAGS -= {*other_reads._ZIP_OUT, *other_reads._ZIP_LISTS}
+
+
+@pytest.mark.parametrize("flag", sorted(_ZIP_VALUE_FLAGS))
+def test_a_zip_options_value_is_never_an_option(flag: str) -> None:
+    for word in _OPTION_WORDS:
+        args = ["-q", flag, word, "/h/.zshrc", "/tmp/x"]
+        assert "/h/.zshrc" in copy_writes("zip", args).files, args
+        assert other_reads._zip(args).dests == ["/h/.zshrc"], args
+
+
+@pytest.mark.parametrize("flag", sorted(other_reads._TAR_VALUES))
+def test_a_tar_options_value_is_never_an_option(flag: str) -> None:
+    for word in _OPTION_WORDS:
+        args = ["-c", flag, word, "/h/kb"]
+        assert ("/h/kb", "covers") in other_reads._tar(args).reads, args
+
+
+@pytest.mark.parametrize(
+    ("args", "trees"),
+    [
+        (["-R", "a/b", "/d"], []),
+        (["-R", "/x/./a/b", "/d"], []),
+        (["-aR", "/x/./a", "/d"], ["/d/x/a", "/d/a"]),
+        (["-aR", "--no-R", "a/", "/d"], ["/d/a", "/d"]),
+    ],
+)
+def test_rsync_relative_keeps_the_path(args: list[str], trees: list[str]) -> None:
+    writes = copy_writes("rsync", args)
+    assert writes.trees == trees
+    if not trees:
+        assert writes.files[1:] == [f"/d/{p}" for p in other_reads._relative("rsync", args[1])]
+
+
+def test_rsyncs_no_options_are_its_own() -> None:
+    assert not other_reads._unknown_option("rsync", ["-a", "--no-perms", "--no-R", "--no-motd", "x/", "y/"])
+    assert other_reads._unknown_option("rsync", ["-a", "--no-archive", "x/", "y/"])
+
+
+# ----- review of #842, round 7 -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        # 1: a -x/-i with its pattern in its own word starts no list, so the archive is the next word
+        "zip -q -xnope /tmp/o.zip knowledge-base/x.md",
+        "zip -q -x=nope /tmp/o.zip knowledge-base/x.md",
+        "zip -q --exclude=nope /tmp/o.zip knowledge-base/x.md",
+        "zip -q -inope /tmp/o.zip knowledge-base/x.md",
+        "zip -q --include=x.md /tmp/o.zip knowledge-base/x.md",
+        "zip -q -x@/tmp/l /tmp/o.zip knowledge-base/x.md",
+        "zip -qrxnope /tmp/o.zip knowledge-base",
+        "zip -q -xnope {home}/.zshrc /tmp/x",
+        "zip -q -0 -xnope {home}/.zshenv /tmp/x",
+        # 2: a lone @ ends a list; an option of two letters is matched inside a bundle
+        "zip -q -x nope @ {home}/.zshrc /tmp/x",
+        "zip -q -x nope @ /tmp/o.zip knowledge-base/x.md",
+        "zip -qtt 12312099 {home}/.zshrc /tmp/x",
+        "zip -rtt 12312099 {home}/.zshrc /tmp/x",
+        "zip -0tt 12312099 {home}/.zshrc /tmp/x",
+        "zip -q0tt 12312099 {home}/.zlogin /tmp/x",
+        "zip -qTT true {home}/.zshrc /tmp/x",
+        "zip -qlf {home}/.zshrc /tmp/o.zip /tmp/x",
+        "zip -qds 1m {home}/.zshrc /tmp/x",
+        # 3: --files-from's names, which the command doesn't show, land below the target
+        "rsync --files-from=/tmp/list /tmp/src {home}/",
+        "rsync -a --files-from /tmp/list /tmp/src {home}/",
+        # nits: a relative --backup-dir beside a file destination; gtar's -W is --verify, so -C is its own
+        "rsync -b --backup-dir=.claude /tmp/x {home}/f",
+        "tar -xf /tmp/a.tar -W exclude -C {home} .zshrc",
+    ],
+)
+def test_round_seven_forms_are_denied(vault: Path, home: Path, form: str) -> None:
+    _denied(_bash(vault, form.format(home=home)))
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "zip -q -x '*.o' @ {S}/o.zip /tmp/x",
+        "zip -q -xnope {S}/o.zip /tmp/x",
+        "zip -qtt 2024-01-01 {S}/o.zip /tmp/x",
+        "zip -q {S}/o.zip /tmp/x -x '*.o' -x -weird",  # a lone -x takes the next word, whatever it is
+        "rsync --files-from=/tmp/list /tmp/src {S}/",
+        "tar -xf /tmp/a.tar -W exclude x -C {S}",
+    ],
+)
+def test_round_seven_ordinary_forms_pass(vault: Path, scratch: Path, form: str) -> None:
+    command = form.format(S=scratch)
+    assert _bash(vault, command) is None, command
+
+
+@pytest.mark.parametrize("flag", sorted(other_reads._ZIP_MULTI_VALUES))
+@pytest.mark.parametrize("before", ["q", "r", "0", "qr"])
+def test_a_zip_option_of_two_letters_is_read_inside_a_bundle(flag: str, before: str) -> None:
+    args = [f"-{before}{flag[1:]}", "VALUE", "/h/.zshrc", "/tmp/x"]
+    assert (flag, "VALUE") in other_reads._zip_parse(args)[0], args
+    assert other_reads._zip(args).dests == ["/h/.zshrc"], args
+
+
+@pytest.mark.parametrize(
+    ("args", "plain"),
+    [
+        (["-xnope", "a.zip", "f"], ["a.zip", "f"]),
+        (["--exclude=nope", "a.zip", "f"], ["a.zip", "f"]),
+        (["-x", "nope", "@", "a.zip", "f"], ["a.zip", "f"]),
+        (["-x", "nope", "a.zip", "f"], []),  # zip: "nothing to select from"
+        (["-x", "-weird", "a.zip", "f"], []),
+        (["-i", "f", "-q", "a.zip", "f"], ["a.zip", "f"]),
+        (["a.zip", "f", "g", "-xf", "g"], ["a.zip", "f", "g", "g"]),  # a glued pattern starts no list
+    ],
+)
+def test_zip_lists_end_where_zip_ends_them(args: list[str], plain: list[str]) -> None:
+    """Checked against zip 3.0: which words it takes as the archive and files."""
+    assert other_reads._zip_parse(args)[1] == plain
+
+
+def test_a_write_the_gate_cant_place_says_so(vault: Path) -> None:
+    """GNU's backup suffix with none given comes from SIMPLE_BACKUP_SUFFIX: the deny names that, not `.git`."""
+    reason = _denied(_bash(vault, "gcp -b notes/a.md /tmp/"))
+    assert "can't place" in reason and "SIMPLE_BACKUP_SUFFIX" in reason, reason
