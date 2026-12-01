@@ -3027,7 +3027,8 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: b
     protected path or a repository's git dir is a protected write); and split's prefixes, as :data:`PREFIX`.
     ``guess``: the program is one an unknown command word may be (_unknown_reader_escape), so an option it doesn't
     have doesn't fail closed."""
-    from scout.kb.other_reads import backup_writes, copy_writes
+    from scout.kb import hook_paths
+    from scout.kb.other_reads import EVERYWHERE, backup_writes, copy_writes
 
     while words and (_ASSIGN.match(words[0]) or words[0] in _KEYWORDS or _program(words[0]) in _PREFIX):
         words = words[1:]
@@ -3077,6 +3078,8 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: b
                 if flag in ("-o", "--output", "-O", "--output-document"):
                     written.append(value)
     if _PROTECT is not None:
+        if EVERYWHERE in trees:  # say so, rather than name the first protected path below `/`
+            return hook_paths.ANYWHERE
         # A removed path, or a folder written below, is checked once, the stricter way.
         gone = list(dict.fromkeys(removed))
         below = list(dict.fromkeys(t for t in trees if t not in gone))

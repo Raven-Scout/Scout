@@ -324,6 +324,14 @@ def _deny_inline_write(form: str) -> str:
     )
 
 
+def _deny_anywhere(form: str) -> str:
+    return (
+        f"{MARK} This copy, extract or backup makes {form}: an option or a variable the gate can't see (a backup "
+        "suffix from SIMPLE_BACKUP_SUFFIX, an option it doesn't know, absolute member paths) decides where it "
+        "writes. Spell the option out (`--suffix=.bak`), drop it, or say in the run notes what the run needs."
+    )
+
+
 def _deny_secrets(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't read or change {form} (~/.scout-secrets): API keys and tokens. The "
@@ -430,6 +438,7 @@ def _deny_skip_form(form: str) -> str:
         hp.TOO_MANY: _deny_too_many,
         hp.UNRESOLVED: _deny_unresolved,
         hp.INLINE_WRITE: _deny_inline_write,
+        hp.ANYWHERE: _deny_anywhere,
         hp.SECRETS: _deny_secrets,
         hp.DELEGATE_STATE: _deny_delegate_state,
         hp.TELEGRAM_INBOUND: _deny_telegram_inbound,

@@ -127,6 +127,8 @@ def _events(
                         out.append((flag, value))
                     elif flag in takes and i < len(args):
                         out.append((flag, args[i]))
+                        if args[i].startswith("-"):  # GNU tar's -W is --verify: this word is an option to gtar
+                            out.append(("-W", None))
                         i += 1
                     else:
                         out.append((flag, None))
@@ -339,9 +341,11 @@ _ZIP_LISTS = ("-x", "-i", "--exclude", "--include")
 def _zip_parse(args: list[str]) -> tuple[list[tuple[str, str | None]], list[str]]:
     """zip's ``args`` read as zip reads them: ``(options, operands)``. An option of more than one letter is one
     option (``-tt DATE`` is not -t with the value t: review of #842, round 5); an option that takes a value takes
-    the rest of its word or else the next word, whatever it is (``-n -tt``, ``-qn -x``: round 6); ``-x``/``-i``
-    take the patterns after them up to the next option; ``--`` ends the options. Nothing is dropped or rewritten
-    before this reads it, so a word that is an option's value is never read as an option."""
+    the rest of its word or else the next word, whatever it is (``-n -tt``, ``-qn -x``: round 6), and one of two
+    letters is matched inside a bundle too (``-qtt DATE``: round 7). ``-x``/``-i`` alone take the next word and
+    the patterns after it, up to the next option or a lone ``@``; with the pattern in their own word
+    (``-xPAT``, ``--exclude=PAT``) they take that one only. ``--`` ends the options. Nothing is dropped or
+    rewritten before this reads it, so a word that is an option's value is never read as an option."""
     letters = {f[1] for f in _ZIP_VALUES if len(f) == 2}
     opts: list[tuple[str, str | None]] = []
     plain: list[str] = []
@@ -354,7 +358,9 @@ def _zip_parse(args: list[str]) -> tuple[list[tuple[str, str | None]], list[str]
             plain += args[i:]
             break
         if a == "-" or not a.startswith("-"):
-            if not listing:
+            if a == "@" and listing:  # a lone @ ends a -x/-i list
+                listing = False
+            elif not listing:
                 plain.append(a)
             continue
         listing = False
@@ -369,14 +375,21 @@ def _zip_parse(args: list[str]) -> tuple[list[tuple[str, str | None]], list[str]
                 opts.append((name, None))
                 continue
         else:
-            for j, ch in enumerate(a[1:], 1):
-                flag = "-" + ch
-                if ch not in letters and flag not in _ZIP_LISTS:
+            j = 1
+            while j < len(a):
+                # zip matches an option of two letters inside a bundle too: `-qtt DATE` is -q and -tt DATE.
+                flag = "-" + (a[j : j + 2] if "-" + a[j : j + 2] in _ZIP_MULTI else a[j])
+                j += len(flag) - 1
+                takes = flag in _ZIP_MULTI_VALUES if len(flag) == 3 else flag[1] in letters or flag in _ZIP_LISTS
+                if not takes:
                     opts.append((flag, None))
                     continue
-                listing = flag in _ZIP_LISTS
-                if j < len(a) - 1 or listing:
-                    opts.append((flag, a[j + 1 :] or None))  # `-x` also takes the words after it
+                if j < len(a):  # a value glued to it, `-xnope` too: no list follows
+                    opts.append((flag, a[j:]))
+                elif flag in _ZIP_LISTS:  # `-x` alone takes the next word, whatever it is, and the words after it
+                    listing = True
+                    opts.append((flag, args[i] if i < len(args) else None))
+                    i += 1
                 elif i < len(args):
                     opts.append((flag, args[i]))
                     i += 1
@@ -384,9 +397,9 @@ def _zip_parse(args: list[str]) -> tuple[list[tuple[str, str | None]], list[str]
                     opts.append((flag, None))
                 break
             continue
-        listing = name in _ZIP_LISTS
-        if eq or listing:
-            opts.append((name, value if eq else None))
+        listing = name in _ZIP_LISTS and not eq  # `--exclude=PAT` takes that one pattern
+        if eq:
+            opts.append((name, value))
         elif i < len(args):
             opts.append((name, args[i]))
             i += 1
@@ -1390,8 +1403,11 @@ def _copy_writes(kind: str, args: list[str]) -> CopyWrites:
     below = [d for d in _values(opts, "--backup-dir", "--partial-dir") if not d.startswith(("/", "~"))]
     for dest in dests:
         out.files.append(dest)
-        if kind == "rsync":
-            out.trees += [f"{dest.rstrip('/')}/{d}" for d in below]
+        if kind == "rsync":  # (and beside a file destination: `--backup-dir=.claude x ~/f` writes ~/.claude/f)
+            parent = posixpath.dirname(dest.rstrip("/")) or "."
+            out.trees += [f"{folder}/{d}" for d in below for folder in (dest.rstrip("/"), parent)]
+            if _has(opts, "--files-from"):  # the names it lists, which the command doesn't show, land below
+                out.trees.append(dest)
         if whole:
             landed = [dest]
         elif relative:
