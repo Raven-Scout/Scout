@@ -327,7 +327,9 @@ def _deny_inline_write(form: str) -> str:
 def _deny_secrets(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't read or change {form} (~/.scout-secrets): API keys and tokens. The "
-        "scoutctl commands that need a key read it themselves; Telegram's token and chat id are the exception."
+        "scoutctl commands that need a key read it themselves; Telegram's token and chat id are the exception. A "
+        "search, archive or recursive read of a folder that holds them (~, /) reads them too: search a narrower "
+        "folder."
     )
 
 
@@ -561,7 +563,9 @@ def _decide_bash(
                 return found
         return None
 
-    def secret(raw: str) -> str | None:
+    def secret(raw: str, covers: bool) -> str | None:
+        """A read of one of Scout's secrets at ``raw``; with ``covers``, of every file below it too (``grep -r``, an
+        archive's input, an xargs lister's root), so a folder holding them (``~``, ``/``) counts."""
         target = resolve(raw)
         if target is None:
             return None
@@ -571,11 +575,13 @@ def _decide_bash(
             return hook_paths.TOO_MANY  # fail closed: a hook that times out allows the call
         for one in targets:
             found = hook_paths.secret_read(one, env) or hook_paths.agent_text_read(one, vault, env)
+            if found is None and covers and hook_paths.holds_secrets(one, env):
+                found = hook_paths.SECRETS
             if found is not None:
                 return found
         # And as a pattern: a secret the disk doesn't have yet, or a bracket Python's glob reads otherwise than the
         # shell (`[^x]`), is still one the shell could hand the program (security re-check of #831).
-        return hook_paths.secret_glob(_escaped(target), env, dots=dots)
+        return hook_paths.secret_glob(_escaped(target), env, dots=dots, covers=covers)
 
     dots = hook_paths.dot_globbing(command)
 
@@ -1329,10 +1335,45 @@ def _secret_tool_read(tool: str, tool_input: Mapping[str, Any], cwd: Path, env: 
     root = full(raw) if isinstance(raw, str) and raw else str(cwd)
     if hook_paths.secret_read(root, env) is not None:
         return hook_paths.SECRETS
-    filters = " ".join(str(tool_input.get(k) or "") for k in ("glob", "pattern"))
-    if hook_paths.holds_secrets(root, env) and "scout-secrets" in filters.casefold():
-        return hook_paths.SECRETS
+    # The filter, matched as a pattern against every secrets path (not by its spelling: `~/.scout-secr*/**`).
+    # Grep reads every file its filter lets through; Glob lists names, which a pattern naming the secrets folder,
+    # or anything below it, lists. Either may match a leading `.`: Claude Code's search takes in dot files.
+    text = str(tool_input.get("pattern" if tool == "Glob" else "glob") or "").strip()
+    included = [g for g in _filter_pieces(text) if not g.startswith("!")]
+    if not included:  # no filter, or only exclusions: every file below the path
+        return hook_paths.SECRETS if hook_paths.holds_secrets(root, env) else None
+    for one in included:
+        for form in _filter_forms(one, root):
+            found = hook_paths.secret_pattern(form, env, dots=True, covers=tool == "Grep")
+            if found is not None:
+                return found
     return None
+
+
+def _filter_pieces(text: str) -> list[str]:
+    """A Grep/Glob filter's globs: brace lists expanded (Claude Code's search expands them), each whole and split
+    at whitespace and commas (several globs in one filter), so a split the tool makes is one judged here too."""
+    pieces: list[str] = []
+    for one in _braces(text):
+        pieces += [one.strip(), *re.split(r"[\s,]+", one)]
+    return [p for p in dict.fromkeys(pieces) if p]
+
+
+def _filter_forms(glob: str, root: str) -> list[str]:
+    """The paths a Grep/Glob filter ``glob`` names below the search's ``root``, as patterns: an absolute one (``/``,
+    ``~``) as itself; one with a folder in it anchored at the root (ripgrep's rule, a leading ``/`` too); a bare
+    name at any depth, and at the top for a glob that reads it that way."""
+    from scout.kb.hook_paths import glob_escape
+
+    out = [glob] if glob.startswith(("/", "~")) else []
+    if glob.startswith("~"):
+        return out
+    base = glob_escape(root.rstrip("/"))
+    rel = glob.lstrip("/")
+    out.append(f"{base}/{rel}")
+    if "/" not in rel.rstrip("/"):
+        out.append(f"{base}/**/{rel}")
+    return out
 
 
 # What a Grep/Glob filter must not be able to match: a copy, its crash-temp, or a ledger, as paths under the

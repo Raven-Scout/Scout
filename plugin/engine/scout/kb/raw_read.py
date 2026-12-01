@@ -484,6 +484,32 @@ def reads_folders(name: str, args: list[str]) -> bool:
     return False
 
 
+def reads_contents_below(name: str, args: list[str]) -> bool:
+    """Whether ``name args`` reads what the files below a folder operand hold, at any depth: ``grep -r``,
+    ``ugrep``, ``rg`` (not ``--files``), ``ag`` (not ``-g``), ``ack`` (not ``-f``), ``diff -r``, ``find -exec``,
+    ``fd -x``. Listing names (``ls -R``, ``find``, ``fd``, ``tree``, ``du``) isn't. Unlike :func:`_recursive`, no
+    file filter bounds it: what it would let through is judged elsewhere, for the KB only."""
+    if _not_a_read(name, args):
+        return False
+    if name in ("grep", "egrep", "fgrep"):
+        return _grep_recursive(name, args)
+    if name == "rg":
+        return "--files" not in args
+    if name == "ag":
+        return "-g" not in args
+    if name == "ack":
+        return "-f" not in args
+    if name == "ugrep":  # its -d default and -NUM depths recurse too: taken as recursing always
+        return True
+    if name == "diff":
+        return any(f in ("-r", "--recursive") or re.fullmatch(r"-[A-Za-z]*r[A-Za-z]*", f) for f in args)
+    if name == "find":
+        return any(a in ("-exec", "-execdir", "-ok", "-okdir") for a in args)
+    if name == "fd":
+        return _fd_without_exec(args)[1]
+    return False
+
+
 # The flags whose value is a file the reader opens: a pattern file, a script, a file list.
 _FILE_FLAGS: dict[str, set[str]] = {
     **dict.fromkeys(("grep", "egrep", "fgrep", "ugrep", "rg"), {"-f", "--file"}),
