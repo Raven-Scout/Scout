@@ -273,10 +273,13 @@ script_pattern() {
 # `scripts/git-safe-commit.sh`, `scripts/scout-tz.sh`, `./` before them or not) taken out as command words,
 # where they can only be the vault's own: the session's folder is the vault's root (the payload's top-level
 # cwd, or this process's own when the payload has none, as the gate goes by), SCOUT_DATA_DIR if set, and
-# the command changes no folder. A run may not write the vault's runner scripts, so what runs there is what
-# bootstrap installed, as before this rule. Anything else keeps them, and they go to Python.
+# the command changes no folder, and the run's sandbox is enforced (SCOUT_SANDBOX_STATUS): it is what keeps a run
+# from writing the vault's runner scripts, so what runs there is what bootstrap installed, as before this rule.
+# Without it a recursive copy or an archive could replace one (review of #840, round 9), and the gate checks git
+# shows no change to it in this run. Anything else keeps them, and they go to Python.
 runner_free() {
     sv=$v
+    [ "${SCOUT_SANDBOX_STATUS:-}" = enforced ] || return 0
     case "$p" in *'"cwd"'*'"cwd"'*) return 0 ;; esac # more than one: the shell can't tell which is the session's
     case "$p" in
     *'"cwd"'*)

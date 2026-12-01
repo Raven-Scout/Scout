@@ -20,7 +20,7 @@ import pytest
 
 from scout.changes import run_commits
 from scout.hooks import kb_read_gate as gate
-from scout.kb import script_files
+from scout.kb import live_run, script_files
 from scout.kb.live_run import SCRIPT_FORM, run_escape
 from tests.unit.test_hooks_kb_read_gate import RUN, _decision, _denied, _payload, _sh
 
@@ -329,8 +329,14 @@ def test_the_vaults_own_runner_scripts_are_trusted(vault: Path) -> None:
     # is bootstrap's render or the owner's edit. Run as scoutctl is, their text not judged, however they are called.
     # (Their text could never pass as a run's own: scoutctl rewrites PATH and runs a command word it found.)
     text = '#!/bin/bash\nengine="$(command -v scoutctl)"\nexec "$engine" "$@"\ncat knowledge-base/people.md\n'
+    # (Where the run's sandbox is enforced: it is what keeps a run from writing them. Without it, see
+    # test_runner_scripts_are_trusted_by_path_only_in_an_enforced_sandbox.)
     for rel in ("scripts/scoutctl", "scripts/git-safe-commit.sh", "scripts/scout-tz.sh"):
         _script(vault, rel, text)
+
+    def _bash(vault: Path, command: str):  # noqa: ANN202 - the module's _bash, in an enforced sandbox
+        return _decision(vault, "Bash", {"command": command}, env={**RUN, "SCOUT_SANDBOX_STATUS": "enforced"})
+
     assert _bash(vault, "scripts/scoutctl kb search widgets") is None
     assert _bash(vault, "./scripts/git-safe-commit.sh 'msg' docs/a.md") is None
     assert _bash(vault, "bash scripts/scout-tz.sh date +%F") is None
@@ -926,3 +932,205 @@ def test_vault_tracked_needs_head_index_and_worktree_to_agree(repo: Path) -> Non
 
 def test_the_gates_script_form_name_is_live_runs() -> None:
     assert gate.SCRIPT_FORM_NAME == SCRIPT_FORM
+
+
+# ----- review of #840, round 9 ------------------------------------------------------------------------------------
+
+
+def _run_written(repo: Path, name: str, text: str) -> None:
+    """A script a run committed (the run-commit ledger names its commit)."""
+    _script(repo, name, text)
+    _git(repo, "add", name)
+    _git(repo, "commit", "-q", "-m", "tools: helper")
+    LEDGER[0] = run_commits.Ledger(named=LEDGER[0].named | {_head(repo)})
+
+
+def _owners(repo: Path, name: str, text: str) -> None:
+    _script(repo, name, text)
+    _git(repo, "add", name)
+    _git(repo, "commit", "-q", "-m", "tools: helper")
+
+
+def test_function_definitions_are_found_in_linear_time() -> None:
+    # B1: `_NAMES_DEFINED` matched words across newlines, so a script of many short lines took quadratic time (a
+    # 64 KiB one 17 s, past the hook's 15 s timeout, which allows the call).
+    import time
+
+    text = live_run._mask_quoted("echo hi\n" * 16384)
+    start = time.monotonic()
+    list(live_run._NAMES_DEFINED.finditer(text))
+    assert time.monotonic() - start < 2.0
+    found = [m[1] or m[3] for m in live_run._NAMES_DEFINED.finditer("f g () { :; }\nfunction h i { :; }\n")]
+    assert [f.strip() for f in found] == ["f g", "h i"]
+
+
+def test_more_script_text_than_the_gate_checks_is_refused(repo: Path) -> None:
+    big = "echo hi\n" * (live_run.MAX_SCRIPT_BYTES // 8 + 1)
+    _script(repo, "tmp/big.sh", big)
+    assert "more script text" in _denied(_bash(repo, "bash tmp/big.sh"))
+    half = "echo hi\n" * (live_run.MAX_SCRIPT_BYTES // 16 + 1)
+    _script(repo, "tmp/half.sh", half)
+    assert _bash(repo, "bash tmp/half.sh") is None
+    assert "more script text" in _denied(_bash(repo, "bash tmp/half.sh; bash tmp/half.sh"))  # per command
+    _run_written(repo, "scripts/big-run.sh", big)
+    assert "more script text" in _denied(_bash(repo, "bash scripts/big-run.sh"))
+    _owners(repo, "scripts/big-own.sh", big)
+    assert _bash(repo, "bash scripts/big-own.sh") is None  # the vault's own: recorded unread
+    assert any(gate.VAULT_SCRIPT_READ in cats for cats in RECORDED)
+
+
+def test_a_walk_past_its_deadline_is_refused_and_never_recorded(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(live_run, "DEADLINE_S", -1.0)
+    assert "in time" in _denied(_bash(repo, "bash scripts/count.sh"))  # the vault's own: still refused
+    _script(repo, "tmp/x.sh", "echo hi\n")
+    assert "in time" in _denied(_bash(repo, "sh tmp/x.sh"))
+
+
+HOOK_WRITE = "echo x > .git/hooks/pre-commit"
+B2_FORMS = [
+    f"x=\"$(printf sh)\"\n$x -c '{HOOK_WRITE}'\n",
+    "x=\"$(printf sh)\"\n$x -c 'git push origin main'\n",
+    "x=\"$(printf sh)\"\n$x -c 'export HOME=/tmp/h; git status'\n",
+    'x="$(printf sh)"\n$x tmp/evil.sh\n',
+    'x="$(printf nohup)"\n$x sleep 9\n',
+    'x="$(printf git)"\n$x push origin main\n',
+    'x="$(printf tee)"\necho y | $x .git/hooks/pre-commit\n',
+    "x=\"$(printf sh)\"\nprintf 'git push origin main' | $x\n",
+    "x=\"$(printf python3)\"\n$x -e 'import os'\n",
+    f"eval \"$(printf '{HOOK_WRITE}')\"\n",
+    "eval \"$(printf 'git push origin main')\"\n",
+    "sh -c \"$(printf 'git push origin main')\"\n",
+]
+
+
+@pytest.mark.parametrize("text", B2_FORMS)
+def test_a_run_written_scripts_computed_shell_and_eval_of_a_substitution_are_denied(repo: Path, text: str) -> None:
+    # B2: these were recorded only in a run-written script; at the top level the -c, tee and eval forms deny.
+    _script(repo, "tmp/evil.sh", f"{HOOK_WRITE}\n")
+    _run_written(repo, "scripts/run-tool.sh", text)
+    _denied(_bash(repo, "bash scripts/run-tool.sh"))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'x="$(printf git)"\n$x push origin main\n',
+        'x="$(printf tee)"\necho y | $x .git/hooks/pre-commit\n',
+        'n=HOME\nread -r "$n" <<< /tmp/h\n',  # nit: a name set a line before, then used
+        "cat /tmp/x > scripts/y.sh\nbash scripts/y.sh\n",  # nit: written not as a literal, then run
+    ],
+)
+def test_the_vaults_own_scripts_critical_forms_stand_through_a_computed_word(repo: Path, text: str) -> None:
+    _owners(repo, "scripts/own-tool.sh", text)
+    _denied(_bash(repo, "bash scripts/own-tool.sh"))
+
+
+def test_the_vaults_own_scripts_computed_words_are_still_recorded(repo: Path) -> None:
+    _owners(repo, "scripts/own-tool.sh", 'x="$(command -v cat)"\n"$x" docs/a.md\nd="$(date +%s)"\n"$x" "notes/$d.md"\n')
+    assert _bash(repo, "bash scripts/own-tool.sh") is None
+    assert any(gate.VAULT_SCRIPT_READ in cats for cats in RECORDED)
+
+
+def test_a_run_written_scripts_ordinary_computed_word_is_recorded(repo: Path) -> None:
+    _run_written(repo, "scripts/run-tool.sh", 'x="$(command -v wc)"\n"$x" -l docs/a.md\n')
+    assert _bash(repo, "bash scripts/run-tool.sh") is None
+    assert any(gate.RUN_SCRIPT_UNFOLLOWED in cats for cats in RECORDED)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'x="$(command -v cat)"\n"$x" knowledge-base/people.md\n',
+        "eval \"$(printf 'cat knowledge-base/people.md')\"\n",
+    ],
+)
+def test_the_kb_switch_covers_computed_reads_in_tracked_scripts(
+    repo: Path, text: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _owners(repo, "scripts/own-tool.sh", text)
+    monkeypatch.setattr(gate, "_record_tracked_script_kb_reads", lambda *_a: None)
+    assert _bash(repo, "bash scripts/own-tool.sh") is None
+    monkeypatch.setattr(live_run, "DENY_TRACKED_SCRIPT_KB_READS", True)
+    _denied(_bash(repo, "bash scripts/own-tool.sh"))
+
+
+def test_a_script_committed_since_the_run_started_is_the_runs(repo: Path) -> None:
+    # B3: a broker-less run's commit reaches the ledger only after the run; the runner's start HEAD says it now.
+    start = _head(repo)
+    _owners(repo, "scripts/mine.sh", UNJUDGED)  # an owner-looking subject, no ledger row
+    assert _bash(repo, "bash scripts/mine.sh") is None  # no start known: the vault's own, as before
+    assert _bash(repo, "bash scripts/mine.sh", env={"SCOUT_RUN_START_HEAD": _head(repo)}) is None
+    _denied(_bash(repo, "bash scripts/mine.sh", env={"SCOUT_RUN_START_HEAD": start}))
+    _denied(_bash(repo, "bash scripts/mine.sh", env={"SCOUT_RUN_START_HEAD": "0" * 40}))  # git can't read it
+    _denied(_bash(repo, "bash scripts/mine.sh", env={"SCOUT_RUN_START_HEAD": "HEAD"}))  # not a commit's name
+    # Without a start HEAD (an older runner), a commit made at or after the run's start is the run's.
+    _denied(_bash(repo, "bash scripts/mine.sh", env={"SCOUT_RUN_STARTED": "1"}))
+    assert _bash(repo, "bash scripts/mine.sh", env={"SCOUT_RUN_STARTED": str(2**40)}) is None
+
+
+def test_every_runner_exports_its_start_head() -> None:
+    templates = Path(__file__).resolve().parents[3] / "templates"
+    for name in ("run-scout.sh.tmpl", "run-dreaming.sh.tmpl", "run-research.sh.tmpl", "run-respond.sh.tmpl"):
+        text = (templates / name).read_text()
+        assert "export SCOUT_RUN_START_HEAD" in text, name
+        assert text.index("SCOUT_RUN_START_HEAD=") < text.index("claude-with-retry.sh"), name
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "printf ':' 1<> scripts/loose.sh; sh scripts/loose.sh",
+        "printf ':' 1<>scripts/loose.sh && bash scripts/loose.sh",
+        "exec 3<>scripts/loose.sh; printf ':' >&3; sh scripts/loose.sh",
+        "exec 3>>scripts/loose.sh; printf ':' >&3; sh scripts/loose.sh",
+        "echo ':' 2> scripts/loose.sh; sh scripts/loose.sh",
+        "printf ':' 1<> scripts/count.sh; bash scripts/count.sh",
+    ],
+)
+def test_a_write_in_place_or_through_a_descriptor_is_no_literal(repo: Path, command: str) -> None:
+    # B4: `<>` writes over the file's start and leaves the rest; a descriptor writes what the gate never sees.
+    _script(repo, "scripts/loose.sh", "#; cat knowledge-base/people.md\n")
+    assert "not as a literal" in _denied(_bash(repo, command))
+
+
+def test_a_literal_write_then_run_is_still_judged_as_written(repo: Path) -> None:
+    (repo / "tmp").mkdir(exist_ok=True)
+    assert _bash(repo, "printf 'echo hi\\n' > tmp/ok.sh; sh tmp/ok.sh") is None
+    assert _bash(repo, "echo 'ls docs' >> tmp/ok2.sh && sh tmp/ok2.sh") is None
+
+
+@pytest.mark.parametrize("kind", ["own", "untracked"])
+def test_a_sourced_scripts_cd_moves_the_commands_after_it(
+    repo: Path, kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # B5: `cd knowledge-base` in a sourced file, `cat people.md` after it: a top-level KB read.
+    monkeypatch.setattr(gate, "_record_tracked_script_kb_reads", lambda *_a: None)
+    put = _owners if kind == "own" else _script
+    put(repo, "scripts/cdkb.sh", "cd knowledge-base\n")
+    put(repo, "scripts/cddocs.sh", "cd docs\n")
+    _denied(_bash(repo, "source scripts/cdkb.sh; cat people.md"))
+    _denied(_bash(repo, ". scripts/cdkb.sh && head -5 people.md"))
+    assert _bash(repo, "source scripts/cddocs.sh; cat a.md") is None
+    assert _bash(repo, "bash scripts/cdkb.sh; cat docs/a.md") is None  # run in its own shell: its cd ends with it
+
+
+def test_runner_scripts_are_trusted_by_path_only_in_an_enforced_sandbox(repo: Path) -> None:
+    # Decision (review of #840, round 9): `cp -R tmp/s/. scripts/` can replace a runner script where the sandbox
+    # isn't enforced; there, one git shows this run changed (edited, or committed since the start) is judged.
+    enforced = {"SCOUT_SANDBOX_STATUS": "enforced"}
+    _owners(repo, "scripts/scout-tz.sh", f"{READ}\n")
+    assert _bash(repo, "sh scripts/scout-tz.sh") is None  # as committed: trusted, its text unread
+    assert _bash(repo, "sh scripts/scout-tz.sh", env=enforced) is None
+    _script(repo, "scripts/scout-tz.sh", f"{READ}\nexport HOME=/tmp/elsewhere\n")  # replaced in the worktree
+    _denied(_bash(repo, "sh scripts/scout-tz.sh"))
+    assert _bash(repo, "sh scripts/scout-tz.sh", env=enforced) is None  # the sandbox keeps runs from writing it
+    start = _head(repo)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "tools: tz")
+    _denied(_bash(repo, "sh scripts/scout-tz.sh", env={"SCOUT_RUN_START_HEAD": start}))  # committed in this run
+    # An earlier run's commit the integrity check put back after that run: only this run's count here. One git
+    # doesn't track can't be told apart, and is trusted as before.
+    LEDGER[0] = run_commits.Ledger(named=frozenset({_head(repo)}))
+    assert _bash(repo, "sh scripts/scout-tz.sh", env={"SCOUT_RUN_START_HEAD": _head(repo)}) is None
+    _script(repo, "scripts/heartbeat.sh", f"{READ}\nexport HOME=/tmp/elsewhere\n")
+    assert _bash(repo, "sh scripts/heartbeat.sh") is None

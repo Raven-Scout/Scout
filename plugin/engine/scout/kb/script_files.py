@@ -13,14 +13,18 @@ Scout's own shell scripts are trusted as ``scoutctl`` is, their text not judged:
 (:func:`plugin_roots`: the engine's, ``$CLAUDE_PLUGIN_ROOT``, an installed copy) outside a third-party folder, and
 the vault's runner scripts bootstrap installs (:data:`scout.kb.hook_paths.RUNNER_FILES`: ``scripts/scoutctl``,
 ``scripts/git-safe-commit.sh`` …). A run may write none of these paths, so what is there is Scout's or the owner's.
-(Matching their bytes against the plugin's templates denied real vaults rendered by another version: the replay of
-#840.) Any other vault script git tracks unchanged is the vault's own tooling (:func:`vault_tracked`).
+For the runner scripts that holds where the run's sandbox is enforced; elsewhere one git shows this run changed
+(edited, or committed since the run started) is judged as any other script (review of #840, round 9: a recursive
+copy or an archive could replace it). (Matching
+their bytes against the plugin's templates denied real vaults rendered by another version: the replay of #840.)
+Any other vault script git tracks unchanged is the vault's own tooling (:func:`vault_tracked`).
 """
 
 from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -94,8 +98,10 @@ def _scouts_own(real: Path, vault: Path, env: Mapping[str, str], roots: list[Pat
     """A Scout plugin's file (:func:`plugin_roots`), a runner script (:func:`_runner_rel`), or a file of what
     scout.kb.hook_paths protects as Scout's engine (the plugin the vault's pre-commit hook calls, the engine pointer's,
     ``$CLAUDE_PLUGIN_ROOT``: a dev-managed install runs from a plugin checkout), outside a third-party folder. A run
-    may write none of them."""
-    if _in_plugin(real, roots) or _runner_rel(real, vault) is not None:
+    may write none of them. A runner script counts only where the run's sandbox is enforced
+    (``SCOUT_SANDBOX_STATUS``): without it a recursive copy or an archive into ``scripts/`` can replace one, so it is
+    trusted only as git has it (:func:`read_script`)."""
+    if _in_plugin(real, roots) or (_runner_rel(real, vault) is not None and _enforced(env)):
         return True
     if _THIRD_PARTY.intersection(real.parts):
         return False
@@ -105,6 +111,10 @@ def _scouts_own(real: Path, vault: Path, env: Mapping[str, str], roots: list[Pat
         return hook_paths.protected_write(str(real), vault, env) == hook_paths.ENGINE
     except Exception:  # noqa: BLE001 - a check that fails trusts nothing
         return False
+
+
+def _enforced(env: Mapping[str, str]) -> bool:
+    return env.get("SCOUT_SANDBOX_STATUS") == "enforced"
 
 
 def _runner_rel(real: Path, vault: Path) -> str | None:
@@ -186,7 +196,14 @@ def read_script(path: str, how: str, vault: Path, env: Mapping[str, str]) -> Scr
         return Script(norm, unreadable=True)
     if protected:
         return Script(norm, trusted=True, protected=True)
-    why = vault_class(real, data, vault, env)
+    runner = _runner_rel(real, vault) is not None
+    why = vault_class(real, data, vault, env, this_run_only=runner)
+    if runner and why in (TRACKED, UNTRACKED):
+        # A runner script, the sandbox not enforced: trusted (its text does what no run may) unless git shows this
+        # run changed it: edited since it was committed, or committed since the run started (the coordinator,
+        # review of #840 round 9). An earlier run's change the integrity check put back after that run; one git
+        # doesn't track can't be told apart, and is trusted as before.
+        return Script(norm, trusted=True)
     if len(data) > MAX_BYTES and why not in (TRACKED, RUN_COMMITTED):
         return Script(norm, unreadable=True)  # too big to read, unless the vault's git has it unchanged
     text = data.decode("utf-8", "replace")
@@ -232,8 +249,9 @@ EDITED = "changed since it was committed"
 RUN_COMMITTED = "last committed by a Scout run"
 
 
-def vault_class(real: Path, data: bytes, vault: Path, env: Mapping[str, str]) -> str:
-    """:data:`TRACKED` for a script the vault's git has unchanged that no run made what it is; else why not."""
+def vault_class(real: Path, data: bytes, vault: Path, env: Mapping[str, str], *, this_run_only: bool = False) -> str:
+    """:data:`TRACKED` for a script the vault's git has unchanged that no run made what it is; else why not.
+    ``this_run_only`` counts only this run's commits as a run's (:func:`run_committed`)."""
     try:
         home = vault.resolve()
     except (OSError, RuntimeError):
@@ -263,35 +281,45 @@ def vault_class(real: Path, data: bytes, vault: Path, env: Mapping[str, str]) ->
     algo = hashlib.sha256 if len(head_sha) == 64 else hashlib.sha1
     if algo(header + data).hexdigest() != head_sha:
         return EDITED
-    return RUN_COMMITTED if run_committed(home, rel, head_sha, env) else TRACKED
+    return RUN_COMMITTED if run_committed(home, rel, head_sha, env, this_run_only=this_run_only) else TRACKED
 
 
 # How long the gate may spend asking git whether a run committed a script (the ledger's git windows).
 _WINDOW_BUDGET_S = 2.0
 
 
-def run_committed(home: Path, rel: str, blob: str, env: Mapping[str, str]) -> bool:
+def run_committed(home: Path, rel: str, blob: str, env: Mapping[str, str], *, this_run_only: bool = False) -> bool:
     """Whether a Scout run may have made the vault script ``rel`` what it is: the last commit that touched it, or a
     commit that added (or dropped) its blob ``blob`` there, is a run's. A run commits through git-safe-commit.sh
     under the owner's own git identity, so the author says nothing; a commit is a run's when the run-commit ledger
     (scout.changes.run_commits, which a run can't write) names it, when one of the ledger's git windows (a run
     without its broker) holds it, or when its subject carries a run lane's prefix (``dreaming [...]:``). Failing
     closed: git or the ledger can't be read, or the windows take longer than :data:`_WINDOW_BUDGET_S`, is a yes.
-    Without this a run could write a script, commit it, and run it as the vault's own (review of #840)."""
+    Without this a run could write a script, commit it, and run it as the vault's own (review of #840).
+
+    First, the run's own start (review of #840, round 9: the ledger learns a broker-less run's commits only after
+    the run): a commit that isn't in the history of the vault's HEAD when the run started (``SCOUT_RUN_START_HEAD``,
+    which the runner sets in the environment claude and its hooks inherit) is the run's; with no start HEAD, one
+    committed at or after the run's start (``SCOUT_RUN_STARTED``, epoch seconds) is."""
     import time
 
     from scout.changes import run_commits
     from scout.changes.scan import lane_of
 
-    last = _git(home, ["log", "-n", "1", "--format=%H%x1f%s%x1e", "--", rel], env)
-    added = _git(home, ["log", f"--find-object={blob}", "--format=%H%x1f%s%x1e", "--", rel], env)
+    fmt = "--format=%H%x1f%ct%x1f%s%x1e"
+    last = _git(home, ["log", "-n", "1", fmt, "--", rel], env)
+    added = _git(home, ["log", f"--find-object={blob}", fmt, "--", rel], env)
     if last is None or added is None:
         return True
-    commits = dict(
-        row.strip("\n").split("\x1f", 1) for row in f"{last}{added}".split("\x1e") if "\x1f" in row.strip("\n")
-    )
+    rows = [row.strip("\n").split("\x1f", 2) for row in f"{last}{added}".split("\x1e")]
+    stamped = {row[0]: (row[1], row[2]) for row in rows if len(row) == 3}
+    commits = {sha: subject for sha, (_ct, subject) in stamped.items()}
     if not commits:
         return True
+    if _since_run_start(home, stamped, env):
+        return True
+    if this_run_only:
+        return False
     try:
         ledger = run_commits.read()
     except Exception:  # noqa: BLE001 - read() never raises; a ledger that does can't vouch for anything
@@ -311,6 +339,26 @@ def run_committed(home: Path, rel: str, blob: str, env: Mapping[str, str]) -> bo
         members = _git_stdin(home, listing, window.rev_list_input(), env)
         if members is None or any(sha in members.split() for sha in commits):
             return True
+    return False
+
+
+_SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+
+
+def _since_run_start(home: Path, stamped: Mapping[str, tuple[str, str]], env: Mapping[str, str]) -> bool:
+    """Whether one of ``stamped``'s commits (``{sha: (committer time, subject)}``) was made during the run: not in
+    the history of ``SCOUT_RUN_START_HEAD``, or, without it, committed at or after ``SCOUT_RUN_STARTED``. A start
+    HEAD git can't read is a yes. Neither set (not a runner's run): no."""
+    start = env.get("SCOUT_RUN_START_HEAD", "").strip()
+    if start:
+        if not _SHA.fullmatch(start):
+            return True
+        # The commits reachable from them but not from the start: any of them listed was made since.
+        out = _git(home, ["rev-list", *stamped, "--not", start], env)
+        return out is None or bool(set(out.split()) & set(stamped))
+    started = env.get("SCOUT_RUN_STARTED", "").strip()
+    if started.isdigit():
+        return any(not ct.isdigit() or int(ct) >= int(started) for ct, _subject in stamped.values())
     return False
 
 

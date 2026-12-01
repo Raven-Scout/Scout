@@ -1442,6 +1442,16 @@ UNRESOLVED_READ = "a read the gate can't resolve"
 # path out. The form a script the gate can't read is refused as:
 _SCRIPT: Callable[[str, str], list[Script] | None] | None = None
 SCRIPT_FORM = "a script the gate can't read"
+# How much script text one command may have judged (each shift of a script's arguments counts again): about the
+# hook's payload cap, so a script can't make the gate slow enough that the hook times out, which allows the call
+# (review of #840: a 64 KiB script took 17 s). Past it, a script is refused (TOO_MUCH_SCRIPT), the vault's own
+# recorded unread.
+MAX_SCRIPT_BYTES = 32 * 1024
+TOO_MUCH_SCRIPT = f"{SCRIPT_FORM} (more script text than the gate checks in one command)"
+# How long one command's walk may take before it stops and refuses the command (TOO_SLOW): the hook's timeout is
+# 15 s, and a hook that times out allows the call. Neither form is ever recorded (_recordable).
+DEADLINE_S = 8.0
+TOO_SLOW = f"{SCRIPT_FORM} (too much to check in time)"
 _REMOVERS = {"rm", "rmdir", "unlink", "shred", "mv"}
 # Per call: how many paths were checked (above the cap the command is denied as too complex to check, so a run
 # can't make the gate slow enough to time out: review of #637), the shell variables set so far
@@ -3322,8 +3332,8 @@ _HEAD_WORDS = {"}", "always", "coproc"}
 # is a program it can't read (_STATE["aliased"]).
 _NAMES_DEFINED = re.compile(
     r"(?:^|(?<=[;&|\n(){}]))\s*(?:(?:then|do|else)\s+)*"
-    r"(?:function((?:\s+[^\s(){};&|<>]+)+)\s*(?:\(\s*\))?\s*(\{)?"
-    r"|((?:[^\s(){};&|<>$`=]+\s+)*[^\s(){};&|<>$`=]+)\s*\(\s*\)\s*(\{)?)"
+    r"(?:function(\s+[^\s(){};&|<>]+(?:[ \t]+[^\s(){};&|<>]+)*)\s*(?:\(\s*\))?\s*(\{)?"
+    r"|((?:[^\s(){};&|<>$`=]+[ \t]+)*[^\s(){};&|<>$`=]+)\s*\(\s*\)\s*(\{)?)"
 )
 # A function definition, its name in group 1 (`function f`) or 2 (`f()`), or 3 for zsh's anonymous `() { … }`.
 _FUNCTION_DEF = re.compile(
@@ -4042,10 +4052,14 @@ def _plain_escape(words: list[str], depth: int) -> str | None:
     if _delegate_write(name, args):
         return DELEGATE_FORM
     script = _shell_script(args, name) if name in _SHELLS else None
-    if script is not None:
-        return _run_escape(_dq_unescape(script), depth + 1)
-    if name == "eval":
-        return _run_escape(_dq_unescape(" ".join(args)), depth + 1)
+    if script is not None or name == "eval":
+        # A program handed over as text: a substitution as ITS program (`eval "$(…)"`, `sh -c "$(…)"`) is text the
+        # gate never sees, and stands in a run-written script too (_run_escape).
+        _STATE["handed"] = _STATE.get("handed", 0) + 1
+        try:
+            return _run_escape(_dq_unescape(script if script is not None else " ".join(args)), depth + 1)
+        finally:
+            _STATE["handed"] -= 1
     if name == "trap":
         rest = args[1:] if args[:1] == ["--"] else args
         if len(rest) >= 2 and rest[0] and not rest[0].startswith("-"):
@@ -4136,7 +4150,14 @@ def run_escape(
             escaped=[],
             body_depths=[],
         )
-        _STATE.update(script_cache={}, scripts=0)
+        _STATE.update(
+            script_cache={},
+            scripts=0,
+            script_bytes=0,
+            handed=0,
+            sourced_cwd=None,
+            deadline=time.monotonic() + DEADLINE_S if script is not None else None,
+        )
         _reset_script_writes()
         RESOLVED.clear()
         RECORDED_SCRIPTS.clear()
@@ -4445,6 +4466,20 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
         )
         _record_command_words(words, array, certain)
         found = variants if isinstance(variants, str) else None
+        top = _top()
+        if found is not None and top is not None and top[2] == RUN_WRITTEN and found.startswith(COMMAND_WORD_FORM):
+            # A run-written script's command word the gate can't work out (a substitution, a glob), where the top
+            # level denies it: the tooling runs write does this (`exec "$(command -v scoutctl)" kb …`: the replay
+            # of #840), so it is guessed at as a computed word is (_segment_escape) and recorded, unless it is the
+            # program of an eval or `sh -c` (review of #840, round 9).
+            word_at = next(
+                (i for i in _command_word_indexes(words) if _dynamic(words[i]) or _GLOB_CHARS.search(words[i])), None
+            )
+            if word_at is not None and not _STATE.get("handed") and not skip:
+                guess = [*words[:word_at], _UNKNOWN_READER, *words[word_at + 1 :]]
+                found = _segment_escape(
+                    guess, guess, segment, targets, literal_reads, strings, fed, cwd, oldpwd, depth, next_op
+                )
         resolved = words
         for words_, literal_ in [] if isinstance(variants, str) else variants:
             if _KB_READ is not None:
@@ -4486,6 +4521,9 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
         previous = segment if resolved is words else _resolved_text(segment, words, resolved)
         if resolved is not words:  # for the gate's text check too (raw_read), in the folder it runs in
             RESOLVED.append(f"cd {shlex.quote(cwd)} && {previous}" if cwd else previous)
+        moved = _STATE.get("sourced_cwd")
+        if moved is not None and moved[0] == depth:  # a sourced script's `cd` moved this shell (review of #840)
+            cwd, oldpwd, _STATE["sourced_cwd"] = moved[1], cwd, None
         if words[:1] in (["cd"], ["pushd"]):
             dests = [w for w in words[1:] if w not in ("-L", "-P", "-e", "-@", "--")]
             dest = _substitute(dests[0])[0] if dests else "~"
@@ -4498,6 +4536,7 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
     judge_bodies(len(command) + 1)
     for number in own:  # a body no segment named (the walk misread its command): judged as before, at the end
         results += [(len(command), found) for found in _expanding_bodies(f"__scout_hd_{number}__", depth)]
+    _STATE["end_cwd"] = cwd  # where the walk left the shell: a sourced script's `cd` moves its caller
     return _merge([found for _, found in sorted(results, key=lambda r: r[0])], detach)
 
 
@@ -4614,7 +4653,14 @@ def _named_setting(operands: list[str]) -> str | None:
 
 
 def _unknown_reader_escape(
-    words: list[str], literal_words: list[str], reads: list[str], targets: list[str], cwd: str, oldpwd: str | None
+    words: list[str],
+    literal_words: list[str],
+    reads: list[str],
+    targets: list[str],
+    cwd: str,
+    oldpwd: str | None,
+    *,
+    removes: bool = True,
 ) -> str | None:
     """A program the gate can't name (_UNKNOWN_READER). It may set a variable it is given (`read HOME`), so an
     operand that names a setting is denied as changing it (_named_setting). It may be git or a program that writes
@@ -4629,6 +4675,10 @@ def _unknown_reader_escape(
     if found is not None:
         return found
     for program in _GUARDED:
+        if not removes and program in ("rm", "mv"):
+            # In the vault's own script, not as a program that removes its operands: `"$tool" . notes/*.json` is
+            # no `rm .` (the replay of #840); what it may write still counts.
+            continue
         guessed = [*words[:at], program, *words[at + 1 :]]
         found = _words_escape(guessed, 0) or _hook_write_form(guessed, targets, cwd)
         # A guess's subcommand being a variable (`$p "$@"` as `git "$@"`) says nothing: only what it spells counts.
@@ -4638,7 +4688,7 @@ def _unknown_reader_escape(
         for word in operands:
             for value in _substitute(word):
                 if value and not value.startswith("-") and "$" not in value and "`" not in value:
-                    found = _check(value, True, cwd)
+                    found = _check(value, removes, cwd)
                     if found is not None:
                         return found
     literal = (
@@ -4736,7 +4786,7 @@ def _in_folder(path: str, cwd: str) -> str:
 
 # Marks a verdict an untracked script's text reached inside a tracked one's: the tracked script's records don't take
 # it (_record). Taken off before run_escape returns.
-_KEEP = ""
+_KEEP = "\ue020"  # a private-use character no command spells
 
 
 # How a script's text is judged (the recording stack's modes): the vault's own (git tracks it unchanged and no run's
@@ -4746,8 +4796,10 @@ _KEEP = ""
 OWN, RUN_WRITTEN, FULL = "own", "run", "full"
 
 
-def _top() -> tuple[str, str, str] | None:
-    stack: list[tuple[str, str, str]] = _STATE["recording"]
+def _top() -> tuple[str, str, str, bool] | None:
+    """The script whose text the walk is in (the innermost): its path, what it is, its mode, and whether its text
+    names the KB anywhere."""
+    stack: list[tuple[str, str, str, bool]] = _STATE["recording"]
     return stack[-1] if stack else None
 
 
@@ -4764,7 +4816,7 @@ def _judged_why() -> str:
 
 
 # Names a run may not set (HOME, PATH, the run's own, git's config): a literal one in a segment of the vault's own
-# script is a change it makes, not a name it builds (_segment_found).
+# script, or a variable's value so far, is a change it makes, not a name it builds (_segment_found).
 _SET_NAMES = re.compile(
     r"(?<![A-Za-z0-9_])(?:HOME|PATH|XDG_CONFIG_HOME|SCOUT_MODE|SCOUT_READER|GIT_[A-Z0-9_]+)(?![A-Za-z0-9_])"
 )
@@ -4778,7 +4830,9 @@ def _segment_found(found: str | None, words: list[str]) -> str | None:
     if top is None or found is None:
         return found
     if found == HOME_FORM and top[2] == OWN:
-        literal = _SET_NAMES.search(" ".join(words)) or _STATE["vars"].get("HOME") is not None
+        # Spelled in the segment, or a value a variable holds so far (`n=HOME` a line before `read -r "$n"`).
+        held = any(_SET_NAMES.fullmatch(v.strip("'\"")) for values in _STATE["vars"].values() for v in values)
+        literal = _SET_NAMES.search(" ".join(words)) or _STATE["vars"].get("HOME") is not None or held
         if not literal:
             return _record(denied_word("computed"))
     found = _record(found)
@@ -4821,6 +4875,13 @@ def _record(found: str | None) -> str | None:
     top = _top()
     if top is None or top[2] == FULL or found is None or not _recordable(found, top[2]):
         return found
+    from scout.kb.hook_paths import TOO_MANY
+
+    unfollowed = found in (UNRESOLVED_READ, TOO_MANY) or found.startswith((COMMAND_WORD_FORM, SCRIPT_FORM))
+    if DENY_TRACKED_SCRIPT_KB_READS and top[3] and unfollowed:
+        # With tracked scripts' KB reads denied, what the gate can't follow in a script whose text names the KB
+        # (a command word built at run time, `eval "$(…)"`, a read it can't place) may be one: it is denied too.
+        return KB_READ
     if found == KB_READ:
         RECORDED_KB_READS.add(top[0])
     else:
@@ -4836,10 +4897,15 @@ def _recordable(found: str, mode: str = OWN) -> bool:
     to a path the gate can't judge may be `.git/hooks`, its unreadable script anything."""
     from scout.kb.hook_paths import TOO_MANY, UNRESOLVED
 
-    if found.startswith(_KEEP):
+    if found.startswith(_KEEP) or found in (TOO_SLOW, TOO_MUCH_SCRIPT):
         return False
-    if found in (UNRESOLVED_READ, TOO_MANY) or found.startswith(COMMAND_WORD_FORM):
+    if found in (UNRESOLVED_READ, TOO_MANY):
         return True
+    if found.startswith(COMMAND_WORD_FORM):
+        # A run-written script's command words are judged as the top level's are: a substitution or glob as a
+        # program, `eval "$(…)"` and `sh -c "$(…)"` included, stands (review of #840, round 9). Its computed word
+        # (a variable the script set), let be at the top level, is recorded (_segment_escape).
+        return mode == OWN or found == denied_word("computed")
     if found.startswith(GIT_FORM):
         return not _critical_git_form(found)
     if found == KB_READ:
@@ -4932,17 +4998,23 @@ def _note_write(raw: str, cwd: str, append: bool, content: list[str] | None, *, 
         _STATE["writes"] += [_Write(_STATE["seq"], one.path, append, content, tree) for one in found]
 
 
-def _write_redirects(segment: str) -> list[tuple[str, bool]]:
-    """The files ``segment``'s redirects write, each with whether it appends (``>>``)."""
+def _write_redirects(segment: str) -> list[tuple[str, bool, bool]]:
+    """The files ``segment``'s redirects write, each with whether it appends (``>>``) and whether what the command
+    prints is what lands there: not for `<>` (it writes over the file's start in place, review of #840 round 9),
+    another descriptor than stdout (`2>`, `3>`: `exec 3>f` and a later `>&3`), or `exec` (a descriptor opened for
+    the commands after it)."""
     masked = _mask_quoted(segment)
-    out: list[tuple[str, bool]] = []
+    exec_ = (_tokens(_redirects(segment)[0])[:1] or [""])[0] == "exec"
+    out: list[tuple[str, bool, bool]] = []
     for m in _REDIRECT.finditer(masked):
         if ">" not in m[1]:
             continue
+        fd = m[0][: m.start(1) - m.start()]
+        printed = m[1] in (">", ">>", ">|") and fd in ("", "1", "&") and not exec_
         for word in _tokens(segment[m.start(2) : m.end(2)]):
             if m[1] == ">&" and (word.isdigit() or word == "-"):
                 continue  # `2>&1`, `>&-`: a descriptor, no file
-            out.append((word, m[1] == ">>"))
+            out.append((word, m[1] == ">>", printed))
     return out
 
 
@@ -4993,8 +5065,8 @@ def _record_script_writes(
     command = words[i:]
     literal = literal_words[i:] if len(literal_words) == len(words) else None
     content = _written_text(command, literal, segment, strings)
-    for raw, append in _write_redirects(segment):
-        _note_write(raw, cwd, append, content)
+    for raw, append, printed in _write_redirects(segment):
+        _note_write(raw, cwd, append, content if printed else None)
     if _UNKNOWN_READER in words:
         _blind(words[words.index(_UNKNOWN_READER) + 1 :], cwd)  # a program the gate can't name may write anything
         return
@@ -5095,6 +5167,11 @@ _SCRIPT_BUDGETS = ("checked", "secrets", "reads", "literal", "calls")
 MAX_SCRIPTS = 32
 
 
+# A folder the gate can't tell (a sourced script's walks end in different ones): a read relative to it is a read of a
+# path the gate can't work out.
+_UNKNOWN_CWD = "$__scout_cwd__/"
+
+
 def _script_text_escape(
     text: str,
     name: str,
@@ -5116,24 +5193,42 @@ def _script_text_escape(
     saved = {key: _STATE[key] for key in _SCRIPT_BUDGETS}
     flags = (_STATE["unparsed"], _STATE["capped"])
     repeats = _STATE["repeats"]  # a loop in its text doesn't run the script again
+    handed, _STATE["handed"] = _STATE.get("handed", 0), 0  # its text is a file's, whatever ran the script
     # A script inside another is judged by its own mode, whatever the outer one's.
-    _STATE["recording"].append((name, why or "a script judged in full", mode))
+    from scout.kb.raw_read import KB_PATH
+
+    _STATE["recording"].append((name, why or "a script judged in full", mode, bool(KB_PATH.search(text))))
     # What a script run in its own shell sets (GIT_*, PATH) ends with it: #817's scans of the texts that follow
     # don't read its text (_scanned_texts). A sourced one's settings stay, and so does its text.
     texts_at = len(_STATE["texts"])
+    ends: list[str | None] = []  # the folder each walk of its text leaves the shell in
     try:
         for k in shifts:
             _STATE["scripts"] += 1
             if _STATE["scripts"] > MAX_SCRIPTS:
                 return denied_word("too_many")
+            _STATE["script_bytes"] += len(text)
+            if _STATE["script_bytes"] > MAX_SCRIPT_BYTES:
+                if mode == OWN:  # the vault's own: recorded unread, as what the gate can't follow
+                    RECORDED_SCRIPTS.add(name)
+                    if sourced:
+                        _STATE["sourced_cwd"] = (depth, _UNKNOWN_CWD)  # unread: where it leaves the shell is unknown
+                    return _merge(results)
+                return TOO_MUCH_SCRIPT
             _STATE.update({key: 0 for key in _SCRIPT_BUDGETS})
             body = _put_args(text, name, args[k:]) if not own and _substitutable(text) else text
             body = f"cd {shlex.quote(cwd)}\n{body}" if cwd else body
             RESOLVED.append(body)  # for the gate's text check (raw_read) too: it records a tracked script's reads
             RESOLVED_WHY[len(RESOLVED) - 1] = (why or "a script judged in full", mode, name)
+            _STATE["end_cwd"] = None
             results.append(_run_escape(body, depth + 1))
+            ends.append(_STATE.get("end_cwd"))
+        if sourced and any(end is None or end != (cwd or "") for end in ends):
+            # It runs in the caller's shell: a `cd` in it moves the commands after it (`cd knowledge-base` in the file,
+            # `cat people.md` after). Where its shifts or texts end in different folders, the folder is unknown.
+            _STATE["sourced_cwd"] = (depth, ends[0] if len(set(ends)) == 1 and ends[0] is not None else _UNKNOWN_CWD)
     finally:
-        _STATE.update(saved, repeats=repeats)
+        _STATE.update(saved, repeats=repeats, handed=handed)
         _STATE["recording"].pop()
         if not sourced:
             del _STATE["texts"][texts_at:]
@@ -5168,7 +5263,8 @@ def _run_script(operand: str, args: list[str], how: str, cwd: str, depth: int) -
                 continue
             texts = _script_texts(script)
             if texts is None:  # written in the same command by something the gate can't follow
-                return f"{SCRIPT_FORM} (written by this command, not as a literal)"
+                refused = f"{SCRIPT_FORM} (written by this command, not as a literal)"
+                return _KEEP + refused if _recording() is not None else refused  # stands in a tracked script too
             # The vault's own script, unless the command writes it first: then it is judged as any other.
             writes: list[_Write] = _STATE["writes"]
             written = any(w.seq < _STATE["seq"] and _covers(w, script.path) for w in writes)
@@ -5231,6 +5327,47 @@ def _script_escape(words: list[str], cwd: str, depth: int) -> str | None:
     return None
 
 
+# An option that hands a program its own program to run: a shell's `-c` (alone or in a cluster), an interpreter's
+# `-e`, `--eval`, `--command`.
+_PROGRAM_OPTION = re.compile(r"-[A-Za-z]*[ce]|--(?:eval|exec|execute|command)(?:=.*)?")
+
+
+# git's subcommands that send the repository somewhere, for a command word built at run time in a tracked script.
+_PUSHES = frozenset({"push", "send-email", "http-push", "send-pack"})
+
+
+def _launches(word: str) -> bool:
+    """Whether ``word`` names a program to run, as the run's PATH finds it (``sleep``, ``git``), or a builtin."""
+    import shutil
+
+    if not re.fullmatch(r"[A-Za-z0-9_][\w.+-]*", word):
+        return False
+    builtins = ("eval", "exec", "command", "builtin", "source", "time", "noglob", "nocorrect")
+    return word in builtins or shutil.which(word, path=_STATE["run_path"] or os.defpath) is not None
+
+
+def _shell_guess_escape(
+    words: list[str], segment: str, strings: list[str], fed: str | None, cwd: str, depth: int
+) -> str | None:
+    """A program a run-written script builds at run time (`x=$(printf sh); $x …`), as the shell or interpreter it
+    may be (review of #840, round 9): handed a program to run (`-c '…'`, `-e '…'`) it is denied, as a computed
+    word the gate can't follow; the file its first operand names is judged as `sh FILE` would judge it; with no
+    operand, what it is fed is judged as a shell's stdin (_shell_stdin_escape)."""
+    at = words.index(_UNKNOWN_READER)
+    args = [w for w in words[at + 1 :] if w != "--"]
+    if any(_PROGRAM_OPTION.fullmatch(a) for a in args):
+        return denied_word("handed_a_program")
+    operands = [a for a in args if not a.startswith(("-", "+"))]
+    if operands and _launches(operands[0]):
+        # `x=$(printf nohup); $x sleep 9`: a program it runs, by name, says it may be nohup, setsid or xargs.
+        return denied_word("launches_a_program")
+    if operands:
+        return _run_script(operands[0], operands[1:], "run", cwd, depth)
+    if fed is not None or _HD_MARK.search(segment) or strings:
+        return _shell_stdin_escape(segment, strings, fed, depth)
+    return None
+
+
 def _script_writes_escape() -> str | None:
     """After the walk: a script the command ran beside a writer the gate couldn't follow, or that it wrote after
     the gate read it. Either counts before the run; after it only where the command may run the script again, or
@@ -5274,18 +5411,32 @@ def _segment_escape(
     next_op: str,
 ) -> str | None:
     """One segment's verdict, its command words filled in (see :func:`_command_word_variants`)."""
+    if _STATE.get("deadline") is not None and time.monotonic() > _STATE["deadline"]:
+        return TOO_SLOW  # fail closed before the hook's timeout would allow the call
     if _UNKNOWN_READER in words:
+        # A program built at run time: guessed at as each program it may be (_unknown_reader_escape), in a script's
+        # text too, where each guess's verdict is then recorded or stands as the script's mode has it
+        # (_segment_found): a hooks write, a changed HOME or one of git's critical forms stands everywhere (review
+        # of #840, round 9). In a run-written script it may also be a shell (_shell_guess_escape).
+        top = _top()
         found = _hook_write_form(words, targets, cwd)
-        if found is None and _recording() is not None:
-            # A program the vault's own script builds at run time: what it is can't be followed, so it is recorded
-            # (_record), not guessed at as git, rm or a reader. A setting it may be handed (`$x HOME`) still counts.
+        if found is None and top is not None and top[2] == RUN_WRITTEN:
+            found = _shell_guess_escape(words, segment, strings, fed, cwd, depth)
+        if found is None:
+            found = _unknown_reader_escape(
+                words, literal_words, literal_reads, targets, cwd, oldpwd, removes=top is None or top[2] != OWN
+            )
+        if found is None and top is not None and top[2] != FULL and _GIT_READ is not None:
+            # As git, in a tracked script: a push stands (`$x push origin main`). Only the subcommands that send
+            # the vault out: any other first word (`config`, `-c`, `fetch`) is as likely another tool's.
             at = words.index(_UNKNOWN_READER)
-            operands = [w for w in words[at + 1 :] if w != "--"]
-            found = _named_setting(operands)
-            if found is None and _UNKNOWN_READER in literal_words:
-                found = _named_pattern(literal_words[literal_words.index(_UNKNOWN_READER) + 1 :])
-            return found if found is not None else _record(denied_word("computed"))
-        return found or _unknown_reader_escape(words, literal_words, literal_reads, targets, cwd, oldpwd)
+            if words[at + 1 : at + 2] and words[at + 1] in _PUSHES:
+                found = _git_allowlist_form(["git", *words[at + 1 :]])
+        if found is None and top is not None and top[2] != FULL:
+            # What it is can't be followed: recorded against the script (the event for the word's kind is the
+            # gate's command_word callback's, as at the top level).
+            found = _record(denied_word("computed"))
+        return found
     found = _words_escape(words, depth) or _hook_write_form(words, targets, cwd)
     if found is None and _SCRIPT is not None and next_op != "(" and not _STATE.get("no_scripts"):
         found = _script_escape(words, cwd, depth)

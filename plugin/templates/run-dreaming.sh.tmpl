@@ -351,6 +351,11 @@ if [ -x "$SCOUTCTL_BIN" ]; then
     SCOUT_INTEGRITY_START="$("$SCOUTCTL_BIN" sandbox snapshot --vault "$SCOUT_DIR" 2>>"$LOG_FILE" || true)"
 fi
 START_TIME=$(date +%s)
+# The vault's HEAD at the start, in the environment claude and its hooks inherit (a run's
+# commands can't change it): the KB read gate counts a commit outside its history as this
+# run's, so a script the run commits is never taken for the vault's own (review of #840).
+SCOUT_RUN_START_HEAD="$(git -C "$SCOUT_DIR" -c core.fsmonitor=false rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null || true)"
+export SCOUT_RUN_START_HEAD
 # The run's start on a clock that stops while the host sleeps (scout-lock.sh's
 # _scout_awake_now): `agent-runtime exec` counts a run timeout in awake time from
 # here (spec 2026-11-13 §8.6, Jordan 2026-11-16), and the run-outcome row records

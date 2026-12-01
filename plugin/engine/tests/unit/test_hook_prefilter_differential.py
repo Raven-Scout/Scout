@@ -1337,8 +1337,9 @@ def test_known_missed_forms_are_kept_as_they_were_but_for_the_expansions(world: 
 # ----- the expansions: every form reaches Python in a run, and its harmless neighbours do not ------
 
 
-def _judged(world: World, command: str, shell: str = "sh") -> bool:
-    out = world.run(NEW["kb-read-gate"], Case(command, "kb-read-gate", _bash(command), RUN, "vault", shell=shell))
+def _judged(world: World, command: str, shell: str = "sh", env: dict[str, str] | None = None) -> bool:
+    case = Case(command, "kb-read-gate", _bash(command), {**RUN, **(env or {})}, "vault", shell=shell)
+    out = world.run(NEW["kb-read-gate"], case)
     assert out.returncode == 0 and out.stdout == "" and out.stderr == "", (command, out)
     return out.python == f"hook kb-read-gate\n{_bash(command)}"
 
@@ -1357,7 +1358,8 @@ def test_the_old_filter_let_the_reviews_forms_through() -> None:
 
 
 def test_harmless_neighbours_stay_in_the_shell(world: World) -> None:
-    assert [c for c in NOT_EXPANSIONS if _judged(world, c)] == []
+    # (In an enforced sandbox: without one, the vault's runner scripts go to Python, review of #840.)
+    assert [c for c in NOT_EXPANSIONS if _judged(world, c, env={"SCOUT_SANDBOX_STATUS": "enforced"})] == []
 
 
 @pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
@@ -1802,7 +1804,16 @@ def test_every_script_form_reaches_python_in_a_run(world: World, shell: str) -> 
 
 def test_the_vaults_runner_scripts_stay_in_the_shell_but_after_a_cd(world: World) -> None:
     # (`scripts/git-safe-commit.sh` reaches Python anyway since #817: a run's every git word does.)
+    enforced = {"SCOUT_SANDBOX_STATUS": "enforced"}
     kept = ["scripts/scoutctl kb search widgets", "./scripts/scoutctl kb files", "scripts/scout-tz.sh"]
-    assert [c for c in kept if _judged(world, c)] == []
+    assert [c for c in kept if _judged(world, c, env=enforced)] == []
     moved = ["cd tmp && scripts/scoutctl kb search widgets", "pushd tmp; ./scripts/scout-tz.sh", "scripts/other.sh"]
-    assert [c for c in moved if not _judged(world, c)] == []
+    assert [c for c in moved if not _judged(world, c, env=enforced)] == []
+
+
+@pytest.mark.parametrize("status", ["", "unavailable", "Enforced"])
+def test_the_vaults_runner_scripts_go_to_python_without_an_enforced_sandbox(world: World, status: str) -> None:
+    # Only the sandbox keeps a run from replacing a runner script (`cp -R tmp/s/. scripts/`): without it the gate
+    # checks git shows no change to it in this run (review of #840, round 9).
+    kept = ["scripts/scoutctl kb search widgets", "./scripts/scoutctl kb files", "scripts/scout-tz.sh"]
+    assert [c for c in kept if not _judged(world, c, env={"SCOUT_SANDBOX_STATUS": status})] == []
