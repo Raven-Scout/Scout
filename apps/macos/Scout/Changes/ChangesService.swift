@@ -109,7 +109,7 @@ final class ChangesService: ObservableObject {
         } catch {
             guard mine == generation else { return }
             lastChecked = clock.now()
-            settle(.failed("Couldn't run Scout's engine."))
+            settle(.failed(error is EngineLaunchFailure ? EngineLaunchFailure.message : "Couldn't run Scout's engine."))
             return
         }
         guard mine == generation else { return }

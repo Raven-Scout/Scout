@@ -37,9 +37,9 @@ first.** The two have different languages, test runners, and release flows.
   `plugin/engine/scout/__init__.py`, and every `MARKETING_VERSION` in `apps/macos/Scout.xcodeproj`;
   `versioning check` (CI: `contract`) fails on drift. From v0.16.0 every release is ONE tag `vX.Y.Z`, cut
   with `scripts/release.sh prepare` then `finalize`; release candidates are `vX.Y.Z-rc.N`, cut with `rc` from
-  `release/vX.Y.Z`. Never create `app/v*` or `plugin/v*` tags (sole exception before v0.16.0: an urgent
-  `plugin/v0.15.x` patch via `plugin/scripts/release-plugin.sh`); the existing ones (`app/v0.1.0`–`app/v0.14.0`,
-  `plugin/v0.14.0`, `plugin/v0.15.0`) are history. The app was never released as 0.15.0. Bare `v0.4.0`–`v0.13.0` are the plugin's pre-monorepo releases. Agents never
+  `release/vX.Y.Z`. Never create `app/v*` or `plugin/v*` tags; the existing ones (`app/v0.1.0`–`app/v0.14.0`,
+  `plugin/v0.14.0`, `plugin/v0.15.0`) are history, and no workflow runs on them any more (`release-plugin.yml`
+  and `plugin/scripts/release-plugin.sh` were retired after v0.16.0). The app was never released as 0.15.0. Bare `v0.4.0`–`v0.13.0` are the plugin's pre-monorepo releases. Agents never
   run `finalize`/`rc` for real.
 - **A changelog entry is a fragment file, never an edit to a CHANGELOG.** Add
   `plugin/changelog.d/<branch-slug>.<section>.md` (plugin and engine) and/or
