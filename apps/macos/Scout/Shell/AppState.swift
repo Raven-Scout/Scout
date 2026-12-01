@@ -181,25 +181,27 @@ final class AppState: ObservableObject {
             initialState: configuration.initialEngineState
         )
 
-        // Asks the engine health for scoutctl each time, so it follows the engine that's found; none while setup gates the tabs.
-        let runProtection = RunProtectionService(
-            runner: runner,
-            environment: ["SCOUT_DATA_DIR": scoutDir.path],
-            scoutctl: { [weak engineHealth] in
-                guard let state = engineHealth?.state, !state.gatesTabs else { return nil }
-                if case .broken = state { return nil }
-                return state.scoutctl
-            }
+        // One engine gate for every service that follows the found engine and runs nothing while setup gates the
+        // tabs or the engine is broken: Run protection, Settings ▸ Agent copies and its Review (#550), and the
+        // Changes tab. It asks the engine health each time, so it follows the engine that's found.
+        let gatedEngine: @MainActor @Sendable () -> URL? = { [weak engineHealth] in engineHealth?.state.gatedScoutctl }
+        // The health state is as old as the last check, and an engine upgrade swaps the checkout or venv under
+        // it. These services launch through `gatedRunner`, which looks for the engine again under the same gate
+        // when the path they were handed can't be started, and retries only then (`EngineRelaunchingRunner`).
+        let gatedRunner = EngineRelaunchingRunner(
+            base: runner,
+            recovery: Self.engineRecovery(
+                layout: configuration.engineLayout, fallback: scoutctlResolved.executable, health: engineHealth)
         )
-        // Settings ▸ Agent copies (#550): the same engine, the same way.
-        let delegateStatus = DelegateStatusService(
-            runner: runner,
+        let runProtection = RunProtectionService(
+            runner: gatedRunner,
             environment: ["SCOUT_DATA_DIR": scoutDir.path],
-            scoutctl: { [weak engineHealth] in
-                guard let state = engineHealth?.state, !state.gatesTabs else { return nil }
-                if case .broken = state { return nil }
-                return state.scoutctl
-            }
+            scoutctl: gatedEngine
+        )
+        let delegateStatus = DelegateStatusService(
+            runner: gatedRunner,
+            environment: ["SCOUT_DATA_DIR": scoutDir.path],
+            scoutctl: gatedEngine
         )
 
         let runLedger = RunLedgerService(
@@ -378,22 +380,16 @@ final class AppState: ObservableObject {
         self.engineHealth = engineHealth
         self.runProtection = runProtection
         self.delegateStatus = delegateStatus
-        // One engine gate for every service that follows the found engine and runs nothing while setup gates the
-        // tabs or the engine is broken: Settings ▸ Agent copies ▸ Review (#550 V4b3) and the Changes tab.
-        let gatedEngine: @MainActor () -> URL? = { [weak engineHealth] in
-            guard let state = engineHealth?.state, !state.gatesTabs else { return nil }
-            if case .broken = state { return nil }
-            return state.scoutctl
-        }
+        // Settings ▸ Agent copies ▸ Review (#550 V4b3) and the Changes tab: `gatedEngine` and `gatedRunner`, above.
         self.inboxReview = InboxReviewService(
-            runner: runner,
+            runner: gatedRunner,
             environment: ["SCOUT_DATA_DIR": scoutDir.path],
             scoutctl: gatedEngine
         )
         self.runLedgerService = runLedger
         let changesService = ChangesService(
             scoutctl: gatedEngine,
-            runner: runner,
+            runner: gatedRunner,
             environment: ["SCOUT_DATA_DIR": scoutDir.path],
             logsDirectory: scoutDir.appendingPathComponent(".scout-logs"),
             pendingDirectory: scoutDir.appendingPathComponent("governance-pending"),
@@ -401,7 +397,7 @@ final class AppState: ObservableObject {
         )
         self.changesService = changesService
         let changesDecisions = ChangesDecisions(
-            runner: runner,
+            runner: gatedRunner,
             environment: ["SCOUT_DATA_DIR": scoutDir.path],
             scoutctl: gatedEngine
         )
@@ -659,6 +655,25 @@ final class AppState: ObservableObject {
     nonisolated static func serviceScoutctl(for state: EngineState, layout: EngineLayout) -> URL {
         if case .external(let install, _) = state { return install.scoutctl }
         return layout.shimURL
+    }
+
+    /// How a gated service finds the engine again after the scoutctl it was handed couldn't be started: a fresh
+    /// `EngineLocator.locate()` off the main actor, then `fallback` (the scoutctl every other service runs).
+    /// When the engine found differs from what the health service holds, the health service re-checks, so
+    /// `gatedEngine` hands out the new path from then on.
+    nonisolated static func engineRecovery(layout: EngineLayout, fallback: URL?,
+                                           health: EngineHealthService) -> EngineRecovery {
+        let locator = EngineLocator(layout: layout)
+        return EngineRecovery(
+            locate: { await Task.detached { locator.locate() }.value },
+            fallback: fallback,
+            found: { [weak health] state in
+                await MainActor.run {
+                    guard let health, health.state != state else { return }
+                    Task { await health.refresh() }
+                }
+            }
+        )
     }
 
     /// Probes `scoutctl action-items --help` and publishes the result to the
