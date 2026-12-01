@@ -197,7 +197,16 @@
     insertMarkers();
     buildProperties(front);
     highlightCommentedPassages();
+    applyEditable();
     window.scrollTo(0, keepScroll ? scrollY : 0);
+  }
+
+  // Read-only (a Lab page): the task boxes are disabled controls, so
+  // VoiceOver doesn't offer an action that does nothing. Re-applied after
+  // every render, which rebuilds them.
+  function applyEditable() {
+    document.body.classList.toggle('read-only', !scout.editable);
+    for (const box of doc.querySelectorAll('input.task-box')) box.disabled = !scout.editable;
   }
 
   // Anything claiming source lines without this render's nonce came from the
@@ -744,9 +753,9 @@
   scout.on('endEdit', () => closeEditor(true));
   scout.on('setEditable', (m) => {
     scout.editable = !!m.editable;
-    // Read-only hides what would change the note (retract buttons, the
-    // task boxes' hand cursor), and closes anything already open.
-    document.body.classList.toggle('read-only', !scout.editable);
+    // Read-only hides what would change the note (retract buttons), disables
+    // the task boxes, and closes anything already open.
+    applyEditable();
     if (!scout.editable) {
       if (editing) closeEditor(true);
       hideBubble();
