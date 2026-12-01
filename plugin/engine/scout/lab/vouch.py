@@ -37,9 +37,11 @@ Scout's own comments are ``None``: they are never steering.
   comment unanswered again, repeating the owner's own words), and the record can't tell.
 - A comment the owner deleted can be replayed: its row stays, so a run that pastes the same line back (same anchor,
   author, stamp and text) has it read as verified again. There is no engine verb that deletes a comment to write a
-  tombstone from: the owner deletes by editing the page, and the macOS app's Undo of a comment restores the page from
-  its own snapshot without calling the engine. A tombstone needs that path to go through the engine first.
+  tombstone from: the owner deletes by editing the page, by hand or with the KB browser's edit, delete and rename of a
+  Lab page, none of which calls the engine. A tombstone needs those paths to go through the engine first.
 - Renaming a thread's slug (its folder and front page) unverifies its comments: the slug is in the key.
+- Slug reuse: the rows outlive the thread. After a thread's folder is deleted or renamed, a new thread with the same
+  slug and the same comment lines (anchor, author, stamp and text) reads the old rows as verified.
 """
 
 from __future__ import annotations
@@ -161,9 +163,9 @@ def load() -> Vouches:
 
     Can't be trusted (defence in depth; both run layers already deny writes there): a folder on the way is a link or
     not a folder (each opened with ``O_NOFOLLOW``, :func:`scout.safe_write.nofollow_dir`), the record's own name is a
-    link, or the opened file isn't a regular file, isn't owned by this user, or is writable by group or
-    others. Damage hides no row: every complete JSON object in the file counts
-    (:func:`scout.sandbox.broker._json_objects`)."""
+    link, or the opened file isn't a regular file, isn't owned by this user, is writable by group or others, or is a
+    hard link (another name for it, anywhere on the volume, could rewrite it). Damage hides no row: every complete
+    JSON object in the file counts (:func:`scout.sandbox.broker._json_objects`)."""
     from scout.sandbox.broker import _json_objects
 
     path = store_path()
@@ -191,6 +193,8 @@ def load() -> Vouches:
                 out.error = f"{path} isn't owned by this user"
             elif st.st_mode & 0o022:
                 out.error = f"{path} is writable by others (mode {stat.S_IMODE(st.st_mode):o})"
+            elif st.st_nlink > 1:  # as record() refuses one (scout.safe_write): another name can rewrite it
+                out.error = f"{path} is a hard link"
             if out.error:
                 return out
             data = fh.read()

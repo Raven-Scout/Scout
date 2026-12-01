@@ -239,6 +239,27 @@ def test_a_record_writable_by_others_or_owned_by_someone_else_verifies_nothing(
     assert got.counts == {} and got.error is not None and "isn't owned by this user" in got.error
 
 
+def test_a_hard_linked_record_verifies_nothing(vault: Path, tmp_path: Path) -> None:
+    """Round 3 of #831: record() refuses a hard-linked record (scout.safe_write), and load() reads one as an error,
+    not as vouches: another name for the file could rewrite it."""
+    from scout.scripts.bootstrap_doctor import _check_lab_unverified_comments
+
+    ops.comment(vault, SLUG, "thread", "alex", "first", now=NOW)
+    store = vouch.store_path()
+    assert _by_text(summary.lab_thread(vault, SLUG), "thread", "first") == [True]
+    other = store.parent / "other-name"
+    os.link(store, other)
+    got = vouch.load()
+    assert got.counts == {} and got.error is not None and "hard link" in got.error
+    assert _by_text(summary.lab_thread(vault, SLUG), "thread", "first") == [False]
+    [line] = _check_lab_unverified_comments(vault=vault)
+    assert "can't be trusted" in line and "hard link" in line
+    with pytest.raises(LabError, match="cannot record the owner's comment"):
+        ops.comment(vault, SLUG, "thread", "alex", "second", now=NOW)
+    other.unlink()
+    assert vouch.load().error is None
+
+
 def test_a_fifo_or_link_in_place_of_the_record_verifies_nothing_without_hanging(vault: Path) -> None:
     store = vouch.store_path()
     store.parent.mkdir(parents=True)
@@ -362,7 +383,9 @@ def test_the_record_states_its_residuals() -> None:
         "The record is per Mac",
         "Nothing notices a deletion",
         "A comment the owner deleted can be replayed",
-        "app's Undo of a comment",
+        "KB browser's edit, delete and rename of a",
         "Renaming a thread's slug",
+        "Slug reuse",
     ):
         assert phrase in doc, phrase
+    assert "Undo" not in doc  # app comments are no longer undoable: not a route
