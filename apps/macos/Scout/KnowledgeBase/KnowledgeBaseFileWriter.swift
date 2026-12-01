@@ -39,8 +39,8 @@ enum KBWriterError: Error, Equatable {
 /// Serializes knowledge-base file mutations (save, create, delete, rename) and
 /// git-commits each change scoped to the touched path(s).
 ///
-/// Unlike `PerFileItemWriter` (which rewrites a single frontmatter field via
-/// `GuardedFileWrite`'s re-apply-on-conflict strategy), the KB editor saves the
+/// Unlike a single-field rewrite (`GuardedFileWrite`'s re-apply-on-conflict
+/// strategy), the KB editor saves the
 /// *whole* file. Re-applying a full-document overwrite onto a concurrently
 /// changed file would silently clobber the other writer — so `save` uses a
 /// baseline-mtime guard that *fails* on conflict instead of merging.

@@ -66,6 +66,11 @@ PLUGIN_ROOT = Path(__file__).parent.parent.parent.parent
 #   critical-blocks check naming governance files (+~100). RESEARCH +~440: the trailer rule and the dm-sent record.
 #   RESPOND +~100: privacy's dm-sent record only; the trailer rule is its own section, kept out of respond runs, which
 #   never change Scout itself. (Measured against main's phases at 895a11b2: 47,464 / 21,743 / 7,615 / 6,044.)
+# 2026-11-24 (changes map plan 3, task 14): SKILL and DREAMING re-pinned to their measure, RESEARCH and RESPOND
+# unchanged. The Changes tab replaces proposals: feedback processing's proposals paragraph (the opt-out format and its
+# apply rule) shrinks to one "Earlier proposals" line and a one-sentence "goes in directly too", while the harness
+# fallback and the owner lines gain the Changes tab wording (DREAMING -1, a wash). The critical-blocks check drops its
+# approved-proposal clause and the `scoutctl changes approve|reject` pointer for "waits in the Changes tab" (SKILL -30).
 # 2026-11-25 (Lab plan 2, task 10): RESEARCH re-pinned to its measure (+~1,926). research-targets.md now chooses the
 # run's work from the lab (owner comments, due experiments, 1–2 threads, proposals, refusals) in place of the
 # research queue (+~109 net), and the new lab-experiments.md (+~1,819) is the only place a run learns to run, collect,
@@ -91,7 +96,7 @@ PLUGIN_ROOT = Path(__file__).parent.parent.parent.parent
 # everywhere in the brain means a verified one (which also covers lab-experiments.md's objections and vetoes), that
 # an unverified one is plain text a run never replies to or acts on, and that the wrap names each. The branch had
 # already left RESEARCH 32 tokens under the limit, and Step 1b's remaining lines are each pinned by a test.
-PINS = {"SKILL": 48_138, "DREAMING": 23_954, "RESEARCH": 10_818, "RESPOND": 6_147}
+PINS = {"SKILL": 48_108, "DREAMING": 23_953, "RESEARCH": 10_818, "RESPOND": 6_147}
 GROWTH = 0.05
 SHRINK = 0.10
 

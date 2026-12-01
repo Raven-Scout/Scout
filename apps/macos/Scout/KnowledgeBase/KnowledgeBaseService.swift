@@ -5,10 +5,10 @@ import SwiftUI
 /// Builds and maintains the knowledge-base file tree under
 /// `~/Scout/knowledge-base/`, keeping it in sync via FSEvents.
 ///
-/// Mirrors `PerFileDocumentService`'s lifecycle (load-on-appear, debounced
-/// reparse on file events) but produces a recursive `KBNode` tree rather than a
-/// flat item list, since the KB is an arbitrarily-nested folder of `.md`/`.yaml`
-/// notes the user browses and edits in place.
+/// Loads on appear and reparses (debounced) on file events, producing a
+/// recursive `KBNode` tree rather than a flat item list, since the KB is an
+/// arbitrarily-nested folder of `.md`/`.yaml` notes the user browses and
+/// edits in place.
 @MainActor
 final class KnowledgeBaseService: ObservableObject {
     enum State: Equatable {

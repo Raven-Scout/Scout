@@ -123,7 +123,7 @@ nonisolated struct LabWriteResult: Sendable {
 /// returns them as a `VaultChange` for Edit ▸ Undo. Veto and stop commit what they changed
 /// but have no undo.
 actor LabWriter {
-    private let scoutctl: @Sendable () -> URL?
+    private let scoutctl: @MainActor @Sendable () -> URL?
     private let argumentsPrefix: [String]
     private let vault: URL
     private let runner: any ProcessRunner
@@ -137,11 +137,14 @@ actor LabWriter {
     private nonisolated static let log = Logger(subsystem: "com.scout.Scout", category: "LabWriter")
 
     /// - Parameters:
-    ///   - scoutctl: the engine binary, or nil while it is gated.
+    ///   - scoutctl: the engine binary, or nil while it is gated (`AppState`'s `gatedEngine`,
+    ///     as the Changes tab). Asked on the main actor at each write.
+    ///   - git: the git the writes commit through; the app passes `appEditGit`, so each
+    ///     successful lab verb also counts as one app edit (engagement), as the other writers.
     ///   - authorName: the configured comment name (`CommentAuthor.configuredName`), read
     ///     at each write.
     init(
-        scoutctl: @escaping @Sendable () -> URL?,
+        scoutctl: @escaping @MainActor @Sendable () -> URL?,
         argumentsPrefix: [String],
         vault: URL,
         runner: any ProcessRunner,
@@ -225,14 +228,14 @@ actor LabWriter {
 
     private nonisolated static func perform(
         _ op: LabOp,
-        scoutctl: @Sendable () -> URL?,
+        scoutctl: @MainActor @Sendable () -> URL?,
         argumentsPrefix: [String],
         vault: URL,
         runner: any ProcessRunner,
         git: (any GitServiceProtocol)?,
         authorName: @Sendable () -> String
     ) async throws -> LabWriteResult {
-        guard let executable = scoutctl() else {
+        guard let executable = await scoutctl() else {
             throw LabWriterError.processFailed("the Scout engine isn't ready")
         }
         let author = try authorHandle(authorName())

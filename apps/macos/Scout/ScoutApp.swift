@@ -49,7 +49,6 @@ struct ScoutApp: App {
             MainWindowView()
                 .environmentObject(appState)
                 .environment(\.resolvePromptService, appState.resolvePromptService)
-                .environmentObject(appState.proposalsDocumentService)
                 .environmentObject(updates)
                 .frame(minWidth: MainWindowSize.minWidth, minHeight: MainWindowSize.minHeight)
         }
@@ -58,7 +57,7 @@ struct ScoutApp: App {
             CommandGroup(after: .appInfo) {        // app menu ▸ Check for Updates… (under About Scout)
                 CheckForUpdatesView(updates: updates)
             }
-            GoCommands(appState: appState)         // Go ▸ each page, ⌘1–⌘9
+            GoCommands(appState: appState)         // Go ▸ each page, ⌘1–⌘8
             CommandGroup(replacing: .help) {       // Help ▸ docs, doctor, logs, diagnostics (audit C11)
                 HelpCommands(vault: appState.scoutDirectory)
             }

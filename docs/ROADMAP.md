@@ -55,7 +55,7 @@ Umbrella: [#115](https://github.com/Raven-Scout/scout-app-legacy/issues/115). Th
 
 ## Phase 6 — Tech debt / maintainability
 
-- **Extract a shared `FrontmatterParser`** — 5 byte-identical parser fns + 2 writer helpers are duplicated across `Proposals/` ↔ `PerFileItems/`; a frontmatter fix in one silently misses the other. (Don't unify the model/view layers — that duplication is justified.)
+- ~~**Extract a shared `FrontmatterParser`**~~ — moot since 2026-11-30: the Changes tab ([#812](https://github.com/Raven-Scout/Scout/pull/812)) removed `Proposals/` and the Lab removed the last `PerFileItems/` tab, so neither copy is left.
 - **Give `ActionItemsWriter` a `GitServiceProtocol` seam** (last writer without one → untestable git path).
 - **Stale UI placeholders showing wrong/fake data:** hardcoded `$8.00` budget + "Quota: TBD" (`NowStripView`/`UsageRailCard`), static `repo ~/Scout` / `branch main` / "Daemon: healthy" labels, and the retry slot-key `TODO(plan-6)` that fires the wrong slot for custom keys.
 - **`AppState`** isn't a god-object yet but `init` grows per feature + has zero tests; a `ServiceContainer` is the eventual refactor.
