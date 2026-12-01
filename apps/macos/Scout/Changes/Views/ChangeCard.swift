@@ -53,6 +53,9 @@ struct ChangeCard: View {
                 Spacer(minLength: 8)
                 VStack(alignment: .trailing, spacing: 6) {
                     VerdictPill(test: row.test, inferred: row.why.inferred)
+                    if !row.governanceBypass.isEmpty {
+                        DSPill(Self.bypassPill, tone: .warn, symbol: "exclamationmark.shield")
+                    }
                     sparkline(spark)
                 }
             }
@@ -66,9 +69,13 @@ struct ChangeCard: View {
         .accessibilityHint("Opens the details")
     }
 
+    /// The pill on a change the engine's governance backstop flagged.
+    static let bypassPill = "Without your OK"
+
     /// What a screen reader says: the summary, the reason and the verdict. Never an id.
     static func spokenLabel(_ row: ChangeRow) -> String {
-        "\(row.summary). \(DetailModel.gloss(row.why)). \(VerdictPill.spokenLabel(row.test, inferred: row.why.inferred))"
+        let base = "\(row.summary). \(DetailModel.gloss(row.why)). \(VerdictPill.spokenLabel(row.test, inferred: row.why.inferred))"
+        return row.governanceBypass.isEmpty ? base : "\(base). Changed its own rules without your OK"
     }
 
     @ViewBuilder

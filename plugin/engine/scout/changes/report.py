@@ -12,9 +12,10 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from scout.changes.backstop import bypasses
 from scout.changes.inline import inline_comments, merge_inline
 from scout.changes.models import CHANGE_ID_RE, CHANGE_KINDS, SCHEMA_VERSION, Change, Signal
-from scout.changes.scan import _git_bytes, derive, name_status, own_paths
+from scout.changes.scan import _git_bytes, _summary, derive, name_status, own_paths
 from scout.changes.store import read_changes, read_signals
 
 FEEDBACK_KINDS = frozenset({"dm-reply", "dm-reaction", "inline-comment", "app-edit", "verdict-wrong"})
@@ -38,6 +39,7 @@ def changes_report(
     tz: ZoneInfo,
     limit: int = DEFAULT_LIMIT,
     owner_vault: Path | None = None,
+    bypass_since: datetime | None = None,
 ) -> dict:
     """Changes since ``since``, newest first, at most ``limit``; ``counts`` covers every in-range change.
 
@@ -56,6 +58,12 @@ def changes_report(
     row is ``governance`` only when its commit moved pending files to ``applied/`` that the owner approved, and
     applied their diffs and nothing else (scout.changes.governance.approved_application). While ``verified`` is
     false nothing is re-derived, so the ledger's own flag shows unconfirmed; nothing can be undone then either.
+
+    ``governance_bypassed`` lists the run commits in range that touched a governance surface without the owner's OK
+    (scout.changes.backstop), newest first, each with the change row it is (``change``, null for a config-only commit)
+    and its ``reasons``; each change row carries its own as ``governance_bypass`` (empty when none). It is null while
+    ``verified`` is false or when git couldn't be read: unknown, never "none". ``bypass_since`` (default ``since``)
+    narrows that scan alone, for a caller that reads a long history but only acts on recent commits.
 
     Git and ``.scout-logs/`` are read from ``vault``; owner rows are keyed to ``owner_vault`` (default ``vault``),
     which the CLI sets to the installed vault, as ``engagement --json`` does, so a worktree cwd undercounts nothing."""
@@ -129,6 +137,9 @@ def changes_report(
     ]
     # Every why is glossed here, from the vault as it is now: the ledger is run-writable, so its own gloss is not shown.
     shown = [replace(c, why=replace(c.why, gloss=glossary.of_why(c.why))) for c in inside[:limit]]
+    # The governance backstop reads git, never the ledger: unknown (null) whenever git couldn't confirm the history.
+    found = bypasses(vault, signals, since=max(since, bypass_since or since), now=now) if verified else None
+    flagged = {b.commit: b for b in found or ()}
     return {
         "schema_version": SCHEMA_VERSION,
         "generated_at": now.isoformat(),
@@ -138,10 +149,33 @@ def changes_report(
         "verified": verified,
         "calibrating": settings.calibrated_on is None,
         "auto_rollback": settings.auto_rollback,
-        "changes": [{**c.to_row(), "test": tests[c.id]} for c in shown],
+        "changes": [
+            {
+                **c.to_row(),
+                "test": tests[c.id],
+                "governance_bypass": list(flagged[c.commit].reasons) if c.commit in flagged else [],
+            }
+            for c in shown
+        ],
         "counts": counts,
         "needs_ok": needs_ok,
         "needs_ok_skipped": pending_skipped,
+        "governance_bypassed": None
+        if found is None
+        else [
+            {
+                "id": b.id,
+                "commit": b.commit,
+                "ts": b.ts.isoformat(),
+                "lane": b.lane,
+                "summary": unique[b.id].summary if b.id in unique else _summary(b.subject, {}),
+                # The change row the app can open (and undo) for it; null for a commit with none (a config change).
+                "change": b.id if b.id in unique else None,
+                "files": list(b.files),
+                "reasons": list(b.reasons),
+            }
+            for b in found
+        ],
     }
 
 

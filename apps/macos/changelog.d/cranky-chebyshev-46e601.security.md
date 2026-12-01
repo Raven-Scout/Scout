@@ -1,0 +1,2 @@
+- **Approve checks the diff you see against the hash it sends.** The review sheet now works out the approval hash of the diff on screen and sends your approval only when it matches the one the engine gave; otherwise it re-reads the change and asks you to review it again.
+- **The Changes tab shows changes Scout made to its own rules without your OK.** A new strip lists them in plain words, each flagged change carries a "Without your OK" pill, and the digest card counts them. Open one to undo it.

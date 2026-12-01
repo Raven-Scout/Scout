@@ -136,6 +136,8 @@ struct ChangesView: View {
         DigestCard(digest: snapshot.digest)
         NeedsOKStrip(items: snapshot.changes.needsOK, vaultDirectory: vaultDirectory,
                      decisions: decisions, service: service)
+        BypassedStrip(items: snapshot.changes.governanceBypassed ?? [], changes: snapshot.changes.changes,
+                      onOpen: { opened = ChangeSelection(id: $0) })
         EngagementTrendView(days: snapshot.engagement.days, changes: snapshot.changes.changes,
                             today: Date(), onSelect: { opened = ChangeSelection(id: $0) })
         changeList(snapshot)

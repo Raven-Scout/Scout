@@ -363,6 +363,30 @@ approval. Replacement:
   and starts the change's test. Reject records the rejection, and the run deletes the patch.
 - Expected volume: a handful a year.
 
+### 8.1 The backstop: governance is not the run's own call
+
+Whether an edit is governance was decided only by the run's reading of its phase text, and since Plan 3 large,
+structural and behaviour-removing brain edits go in directly. The engine now checks from git
+(`scout/changes/backstop.py`): a run commit that touches a governance surface, and is not the application of a
+`governance-pending/` item the owner approved, is **flagged** on the map (`governance_bypassed`), counted in the
+digest and reported once in the next wrap. It is not refused: the commit already exists when anything outside the
+run sees it, and a run with the write sandbox off commits through a helper it can edit. The owner keeps or undoes it.
+
+The brain files are rendered from `phases/` with no section markers and dreaming rewrites them, so the markers are:
+
+1. **Sections**: a changed line under a heading the governance phases render: `Privacy…`, `Engine Changes…`,
+   `Commits That Change <instance> Itself`, `Step 1d` (the autonomy table and the governance route), `Step 1e`
+   (tests and rollbacks), `Changing the vault's git`, `Guardrails`, or any heading naming governance, autonomy,
+   approval or safety.
+2. **Terms**: a changed line anywhere in a brain file naming approval or the owner's OK, autonomy, governance,
+   privacy and outbound checks, consent, the sandbox and gates, rollbacks or verdicts.
+3. **Config keys**: a changed value of `auto_update`, `autonomy`, `budget`, `changes`, `consent`, `delegate`,
+   `gates`, `governance`, `kb_lint`, `lab`, `notify`, `outbound`, `privacy` or `sandbox` in `scout-config.yaml`,
+   compared parsed; a config that no longer parses counts.
+
+Only run lanes are judged. Owner commits, upgrades and git-confirmed rollbacks are exempt. A flag is a prompt to
+look, so the lists err toward flagging; tune them from what the calibration period shows.
+
 ## 9. Surfaces: visual options
 
 All views read `scoutctl changes --json` and `scoutctl engagement --json` (one versioned
