@@ -16,7 +16,7 @@ final class AppState: ObservableObject {
     /// cleared on the next successful fire (issue #45 — previously swallowed).
     @Published var fireNowError: String? = nil
 
-    /// A run another tab asked to open (the Wishlist history pane).
+    /// A run a notification asked to open (`openRun(id:)`).
     /// ControlCenterView opens its detail and clears this. (#43)
     @Published var pendingRunToOpen: Run.ID? = nil
 
@@ -85,6 +85,10 @@ final class AppState: ObservableObject {
     /// The run ledger (`scoutctl runs --json`): the Health page, and the
     /// Control Center's run statuses for runs the ledger records.
     let runLedgerService: RunLedgerService
+    /// The Changes tab: the changes map read through `scoutctl` (read-only), and the owner's decisions on it,
+    /// which are `scoutctl` calls too (`--surface app`).
+    let changesService: ChangesService
+    let changesDecisions: ChangesDecisions
     /// "Resolve with Claude" (`scoutctl health resolve-prompt`): the engine-built investigation
     /// prompt behind health, connector and run banners. Views read it from the environment.
     let resolvePromptService: ResolvePromptService
@@ -136,24 +140,15 @@ final class AppState: ObservableObject {
     /// the same store the rest of the app does, and tests can substitute one.
     private let defaults: UserDefaults
 
-    // Proposals (dreaming-proposals.md review)
-    let proposalsDocumentService: ProposalsDocumentService
-    let proposalsWriterBox: ProposalsWriterBox
-
-    // Per-file Wishlist tab
-    let wishlistDocumentService: PerFileDocumentService
-    let perFileWriterBox: PerFileItemWriterBox
-
     // The Lab: Scout's research threads, read and written through `scoutctl lab`.
     let labService: LabService
     let labWriter: LabWriter
     /// The newest Scout reply the owner has seen, per thread. Views mark a
     /// thread seen through `markLabSeen`, which keeps the badge in step.
     let labSeen: LabSeenStore
-    /// The `scoutctl` the Lab may run: nil while the engine gates the tabs or
-    /// is broken. A lock, not a main-actor read, because `LabWriter` asks for
-    /// it from its own actor. Updated in `engineStateDidChange`.
-    private let labScoutctl: OSAllocatedUnfairLock<URL?>
+    /// The `scoutctl` the engine-gated services run (the Lab, the Changes tab, Agent copies ▸ Review):
+    /// nil while setup gates the tabs or the engine is broken.
+    private let gatedEngine: @MainActor @Sendable () -> URL?
     /// Whether the last engine state seen could run the Lab.
     private var lastLabEngineReady: Bool
 
@@ -236,6 +231,10 @@ final class AppState: ObservableObject {
         )
 
         let git = GitService(repoURL: scoutDir, runner: runner)
+        // The git the app's writers commit through. Each successful commit counts as one app edit
+        // (engagement); `changesDecisions` is built further down, so the recorder is bound to it there.
+        let engagement = EngagementRecorder()
+        let appEditGit = EngagementRecordingGit(base: git, record: { await engagement.record() })
         let tracker = UsageTrackerService(
             trackerURL: scoutDir.appendingPathComponent(".scout-logs/usage-tracker.jsonl"),
             fileEvents: events
@@ -318,7 +317,7 @@ final class AppState: ObservableObject {
             actionItemsDirectory: actionItemsDir,
             scoutDirectory: scoutDir,
             runner: runner,
-            gitService: git
+            gitService: appEditGit
         )
         let boardWriter = BoardWriter(
             scoutctl: scoutctlExe,
@@ -326,48 +325,14 @@ final class AppState: ObservableObject {
             actionItemsDirectory: actionItemsDir,
             scoutDirectory: scoutDir,
             runner: runner,
-            git: git
+            git: appEditGit
         )
         let writerBox = ActionItemsWriterBox(writer: writerActor, boardWriter: boardWriter)
         let envState = ActionItemsEnvironmentState()
 
-        // Per-file proposals live in `dreaming-proposals/` (the sibling
-        // `dreaming-proposals.md` is just an index). The folder is overridable
-        // via the `dreamingProposalsPath` setting; takes effect on next launch.
-        let proposalsDirURL: URL = {
-            let override = defaults
-                .string(forKey: "dreamingProposalsPath")?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if let override, !override.isEmpty {
-                return URL(fileURLWithPath: (override as NSString).expandingTildeInPath)
-            }
-            return scoutDir.appendingPathComponent("dreaming-proposals")
-        }()
-        let proposalsDoc = ProposalsDocumentService(directoryURL: proposalsDirURL, fileEvents: events)
-        let proposalsWriter = ProposalsWriter(
-            scoutDirectory: scoutDir,
-            gitService: git
-        )
-        let proposalsWriterBox = ProposalsWriterBox(writer: proposalsWriter)
-
-        // Per-file Wishlist: resolve directory (override key or default
-        // relative path under scoutDir), matching the dreamingProposalsPath pattern.
-        func perFileDir(_ config: PerFileTabConfig) -> URL {
-            let override = defaults
-                .string(forKey: config.pathOverrideKey)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if let override, !override.isEmpty {
-                return URL(fileURLWithPath: (override as NSString).expandingTildeInPath)
-            }
-            return scoutDir.appendingPathComponent(config.directoryDefaultRelative)
-        }
-        let wishlistDoc = PerFileDocumentService(directoryURL: perFileDir(.wishlist), fileEvents: events)
-        let perFileWriter = PerFileItemWriter(scoutDirectory: scoutDir, gitService: git)
-        let perFileWriterBox = PerFileItemWriterBox(writer: perFileWriter)
-
         // Knowledge Base: tree service over `knowledge-base/` + whole-file writer.
         let kbService = KnowledgeBaseService(scoutDirectory: scoutDir, fileEvents: events)
-        let kbWriter = KnowledgeBaseFileWriter(scoutDirectory: scoutDir, gitService: git)
+        let kbWriter = KnowledgeBaseFileWriter(scoutDirectory: scoutDir, gitService: appEditGit)
         let kbWriterBox = KnowledgeBaseWriterBox(writer: kbWriter)
         let kbPrivacy = KBPrivacyLabelService(
             scoutctl: scoutctlExe,
@@ -376,24 +341,29 @@ final class AppState: ObservableObject {
             vault: kbService.scoutDirectory
         )
 
-        // The Lab: the same scoutctl and runner as every other service, but
-        // none while the engine gates the tabs or is broken, so the page says
-        // the engine isn't ready instead of an error.
-        let labReady = Self.labEngineReady(configuration.initialEngineState)
-        let labScoutctl = OSAllocatedUnfairLock<URL?>(initialState: labReady ? scoutctlExe : nil)
+        // One engine gate for every service that follows the found engine and runs nothing while setup gates the
+        // tabs or the engine is broken: Settings ▸ Agent copies ▸ Review (#550 V4b3), the Changes tab and the Lab.
+        // The Lab's page then says the engine isn't ready instead of an error.
+        let gatedEngine: @MainActor @Sendable () -> URL? = { [weak engineHealth] in
+            guard let state = engineHealth?.state, !state.gatesTabs else { return nil }
+            if case .broken = state { return nil }
+            return state.scoutctl
+        }
+        // The Lab: read and written through `scoutctl lab`. Its writer commits through `appEditGit`, so an
+        // owner's lab verb counts as an app edit like every other writer's.
         let labService = LabService(
-            scoutctl: { labScoutctl.withLock { $0 } },
+            scoutctl: gatedEngine,
             argumentsPrefix: scoutctlArgsPrefix,
             runner: runner,
             vault: scoutDir,
             fileEvents: events
         )
         let labWriter = LabWriter(
-            scoutctl: { labScoutctl.withLock { $0 } },
+            scoutctl: gatedEngine,
             argumentsPrefix: scoutctlArgsPrefix,
             vault: scoutDir,
             runner: runner,
-            git: git,
+            git: appEditGit,
             authorName: { CommentAuthor.configuredName(defaults) }
         )
 
@@ -416,15 +386,11 @@ final class AppState: ObservableObject {
         self.actionItemsDocumentService = docService
         self.actionItemsWriterBox = writerBox
         self.actionItemsEnvState = envState
-        self.proposalsDocumentService = proposalsDoc
-        self.proposalsWriterBox = proposalsWriterBox
-        self.wishlistDocumentService = wishlistDoc
-        self.perFileWriterBox = perFileWriterBox
         self.labService = labService
         self.labWriter = labWriter
         self.labSeen = LabSeenStore(defaults: defaults)
-        self.labScoutctl = labScoutctl
-        self.lastLabEngineReady = labReady
+        self.gatedEngine = gatedEngine
+        self.lastLabEngineReady = gatedEngine() != nil
         self.knowledgeBaseService = kbService
         self.knowledgeBaseWriterBox = kbWriterBox
         self.knowledgeBasePrivacy = kbPrivacy
@@ -438,35 +404,39 @@ final class AppState: ObservableObject {
         self.engineHealth = engineHealth
         self.runProtection = runProtection
         self.delegateStatus = delegateStatus
-        // Settings ▸ Agent copies ▸ Review (#550 V4b3): the same engine, the same way.
         self.inboxReview = InboxReviewService(
             runner: runner,
             environment: ["SCOUT_DATA_DIR": scoutDir.path],
-            scoutctl: { [weak engineHealth] in
-                guard let state = engineHealth?.state, !state.gatesTabs else { return nil }
-                if case .broken = state { return nil }
-                return state.scoutctl
-            }
+            scoutctl: gatedEngine
         )
         self.runLedgerService = runLedger
+        let changesService = ChangesService(
+            scoutctl: gatedEngine,
+            runner: runner,
+            environment: ["SCOUT_DATA_DIR": scoutDir.path],
+            logsDirectory: scoutDir.appendingPathComponent(".scout-logs"),
+            pendingDirectory: scoutDir.appendingPathComponent("governance-pending"),
+            fileEvents: events
+        )
+        self.changesService = changesService
+        let changesDecisions = ChangesDecisions(
+            runner: runner,
+            environment: ["SCOUT_DATA_DIR": scoutDir.path],
+            scoutctl: gatedEngine
+        )
+        self.changesDecisions = changesDecisions
+        engagement.bind(changesDecisions)
         self.resolvePromptService = resolvePrompt
         self.engineRelease = configuration.engineRelease
         self.engineTarballURL = configuration.engineTarballURL
         self.resolveClaude = configuration.resolveClaude
         self.fileDownloader = configuration.fileDownloader
 
-        // Forward child-service changes so AppState.objectWillChange fires when
-        // wishlist item counts update (drives sidebar badge reactivity).
-        // DispatchQueue.main avoids badge lag that can occur with RunLoop.main
-        // during modal run-loop tracking.
-        wishlistDoc.objectWillChange
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &cancellables)
-        // Same forwarding for the engine health service — drives the window
-        // gate and the Settings sidebar badge (spec §5) through AppState's
-        // own objectWillChange rather than requiring every observer to also
-        // hold an @ObservedObject on engineHealth directly.
+        // Forward the engine health service's changes through AppState's own
+        // objectWillChange — drives the window gate and the Settings sidebar
+        // badge (spec §5) without every observer also holding an
+        // @ObservedObject on engineHealth. DispatchQueue.main avoids badge lag
+        // that can occur with RunLoop.main during modal run-loop tracking.
         engineHealth.objectWillChange
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.objectWillChange.send() }
@@ -483,6 +453,11 @@ final class AppState: ObservableObject {
         // while the state value doesn't.
         // The Health row's attention dot follows run health.
         runLedger.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        // The Changes row's badge counts what a loaded snapshot says needs you.
+        changesService.objectWillChange
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
@@ -617,18 +592,17 @@ final class AppState: ObservableObject {
             _ = try? await connectorHealth.loadInitial()
             _ = try? await logs.loadInitial()
             await runLedger.refresh()
+            // The Changes reads can take a while on a big vault: they run on their own, so the scheduler,
+            // the run ledger and run notifications never wait on them.
+            Task { await changesService.refresh() }
             await MainActor.run {
                 runLedger.start()
+                changesService.start()
                 // Runs already on disk at launch never notify; only runs
                 // that finish (or first appear) from here on do.
                 self?.runNotificationsArmed = true
                 sched.start()
                 power.start()
-                // Load proposals at launch so the sidebar badge is populated
-                // before the user opens the Proposals section.
-                proposalsDoc.load()
-                // Load the wishlist so its badge is ready on launch.
-                wishlistDoc.load()
             }
             await self?.recomputeStatus()
             await self?.refreshUrgentActionCount()
@@ -731,23 +705,13 @@ final class AppState: ObservableObject {
 
     // MARK: - Lab
 
-    /// Whether the Lab may run `scoutctl` in `state`: not while the engine
-    /// gates the tabs, and not while it is broken (an engine someone else
-    /// manages can be broken without gating).
-    nonisolated static func labEngineReady(_ state: EngineState) -> Bool {
-        if case .broken = state { return false }
-        return !state.gatesTabs
-    }
-
-    /// Follows the engine: the Lab's scoutctl comes and goes with it, and a
-    /// Lab that already read "unavailable" (or failed) reads again once the
-    /// engine is ready, rather than waiting for a lab file to change. A Lab
-    /// not read yet (`.loading`) needs nothing: its first read asks for the
-    /// scoutctl only when it runs, so it sees the engine as it is then.
+    /// Follows the engine: the Lab asks `gatedEngine` for its scoutctl at
+    /// each call, so it comes and goes with the engine; a Lab that already
+    /// read "unavailable" (or failed) reads again once the engine is ready,
+    /// rather than waiting for a lab file to change. A Lab not read yet
+    /// (`.loading`) needs nothing: its first read sees the engine as it is then.
     private func syncLabEngine() {
-        let ready = Self.labEngineReady(engineHealth.state)
-        let executable = scoutctlExecutable
-        labScoutctl.withLock { $0 = ready ? executable : nil }
+        let ready = gatedEngine() != nil
         let cameBack = ready && !lastLabEngineReady
         lastLabEngineReady = ready
         if cameBack && labService.availability != .loading {
@@ -1130,12 +1094,6 @@ final class AppState: ObservableObject {
                 resolveClaude: { _ in nil }
             )
         }
-    }
-
-    /// Switch to Control Center and open `id`'s run detail. (#43)
-    func requestOpenRun(_ id: Run.ID) {
-        pendingRunToOpen = id
-        requestedSidebar = .controlCenter
     }
 
     /// Switch to the Knowledge Base and open the note `target` resolves to

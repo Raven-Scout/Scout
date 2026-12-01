@@ -98,7 +98,7 @@ and `summary.py` are the source of truth for verbs and JSON.
 | **P3-g** | A thread is listed under **Needs you** when it is proposed, Scout proposes closing it, or it has a planned experiment not yet past `not_before` (`planned` minus `due`). Otherwise it is listed under its status. Each thread appears once. | — |
 | **P3-h** | Badge = `needs_you.proposals + needs_you.close_proposals + unseen Scout replies`, summed over threads. Unanswered owner comments are left out, because they are Scout's to act on (spec §8). | — |
 | **P3-j** | The thread header shows the status and the last run, but not §8's "9 runs". Neither JSON document counts runs, and counting timeline entries would also count owner entries. | A smaller header. A `runs` count can be added to `lab show` later. |
-| **P3-i** | The Research tab, `PerFileTabConfig.research`, the `researchQueuePath` setting and `AppState.researchDocumentService` are removed. The Lab takes Go-menu key `8`. The KB's `research-queue` tile and entity group stay until Plan 4. | Plan 4 must clean those up. |
+| **P3-i** | The Research tab, `PerFileTabConfig.research`, the `researchQueuePath` setting and `AppState.researchDocumentService` are removed. The Lab takes Go-menu key ⌘7 (Changes ⌘6, Knowledge Base ⌘8). The KB's `research-queue` tile and entity group stay until Plan 4. _Changed 2026-11-30 when the Changes tab (Raven-Scout/Scout#812) merged: it replaced Proposals and Wishlist with one Changes row, so the Lab moved from key `8` to ⌘7 and the KB from `9` to ⌘8. With Wishlist gone too, nothing used PerFileItems any more: it was deleted, with the Settings "Folders" section and the `wishlistPath` / `researchQueuePath` keys._ | Plan 4 must clean those up. |
 
 ## Review Focus
 
@@ -449,7 +449,7 @@ they hold a running experiment's outputs.
   - the badge argument;
   - the `detail` route.
 - Modify: `apps/macos/Scout/Shell/GoCommands.swift`:
-  - `.lab` → title "Lab", `systemImage` "flask", `goShortcutKey` "8";
+  - `.lab` → title "Lab", `systemImage` "flask", `goShortcutKey` "7" (was "8" before #812 merged; see P3-i);
   - `accessibilityIdentifier` "sidebar-lab";
   - `badgeDescription` `"\(count) for you"`.
 - Modify: `apps/macos/Scout/Shell/SidebarView.swift`: `labBadge: Int` replaces `researchBadge`.
@@ -510,7 +510,7 @@ they hold a running experiment's outputs.
     each the way `PageLayoutTests` renders a page, and assert it doesn't crash.
   - `PageLayoutTests`: add the `.lab` case.
   - A sidebar test asserting `SidebarItem.lab.title == "Lab"`, `accessibilityIdentifier == "sidebar-lab"`,
-    `goShortcutKey == "8"` and `badgeDescription(3) == "3 for you"`, and that `SidebarItem` has
+    `goShortcutKey == "7"` (was "8" before #812 merged; see P3-i) and `badgeDescription(3) == "3 for you"`, and that `SidebarItem` has
     no `research` case. The last part is a compile-level check: the test switch is exhaustive.
 - [ ] **Step 2: Run** `LabListViewTests`, `PageLayoutTests`, `AccessibilityFoundationTests`,
   `ComponentSmokeTests`, `ViewSmokeTests` and `PerFileTabConfigTests`. The Lab ones fail.

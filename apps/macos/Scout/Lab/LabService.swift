@@ -41,7 +41,7 @@ final class LabService: ObservableObject {
 
     static func showArguments(_ slug: String) -> [String] { ["lab", "show", slug, "--json"] }
 
-    private let scoutctl: () -> URL?
+    private let scoutctl: @MainActor () -> URL?
     private let argumentsPrefix: [String]
     private let runner: any ProcessRunner
     private let labDirectory: URL
@@ -53,9 +53,10 @@ final class LabService: ObservableObject {
     /// Threads whose folders changed since the last debounced re-read.
     private var editedThreads: Set<String> = []
 
-    /// - Parameter scoutctl: the engine binary, or nil while it is gated (as `RunProtectionService`).
+    /// - Parameter scoutctl: the engine binary, or nil while it is gated (`AppState`'s `gatedEngine`,
+    ///   as the Changes tab).
     init(
-        scoutctl: @escaping () -> URL?,
+        scoutctl: @escaping @MainActor () -> URL?,
         argumentsPrefix: [String],
         runner: any ProcessRunner,
         vault: URL,

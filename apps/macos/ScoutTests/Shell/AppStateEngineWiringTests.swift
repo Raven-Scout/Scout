@@ -149,7 +149,7 @@ struct AppStateEngineWiringTests {
 
     /// `engineHealth` is a nested `ObservableObject` (spec §5, Ruling 32 item
     /// 4): a change it publishes must also fire `AppState.objectWillChange`
-    /// — the same forwarding `wishlistDoc` already gets — so the
+    /// — the same forwarding `changesService` already gets — so the
     /// window gate and the Settings sidebar badge update without every
     /// observer needing its own subscription to `engineHealth` directly.
     /// Built from `.testing(...)`, never `.production()`/`.live`.
@@ -388,10 +388,12 @@ struct AppStateEngineDecisionTests {
 
     /// A Lab read while the engine gated says "unavailable"; it reads again
     /// once the engine is ready, rather than waiting for a lab file to change.
+    /// The Lab runs the found engine's scoutctl (`gatedEngine`, as the Changes
+    /// tab), so the answer comes from the managed install's `scoutctl`.
     @Test func labReadsAgainWhenTheEngineStopsGating() async throws {
         let f = gateFixture()
         defer { try? FileManager.default.removeItem(at: f.tmp) }
-        f.runner.on(tool: "false", prefix: ["lab", "list", "--json"],
+        f.runner.on(tool: "scoutctl", prefix: ["lab", "list", "--json"],
                     stdout: #"{"schema_version":1,"threads":[],"needs_you":{"proposals":0,"close_proposals":0}}"#)
         await f.appState.labService.refresh()
         #expect(f.appState.labService.availability == .engineUnavailable)
