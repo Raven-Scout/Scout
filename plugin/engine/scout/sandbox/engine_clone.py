@@ -30,6 +30,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import secrets
 import shutil
 import stat
 import tempfile
@@ -48,6 +49,11 @@ EVENTS_NAME = "clone-events.jsonl"  # in engine push's folder of the run brokers
 CLONE_URLS: tuple[str, ...] = ("https://github.com/Raven-Scout/Scout.git", "git@github.com:Raven-Scout/Scout.git")
 BRANCH = "main"
 CLONE_TIMEOUT_S = 600.0
+# A random token the broker writes in each clone's .git as it makes it, and keeps in its own log, so a prune knows the
+# folder is the one it made whatever the filesystem reuses (Linux hands a removed folder's inode straight back). A
+# sandboxed run can't write it: the sandbox allows back no name in a clone's .git but what switch and commit write
+# (scout.sandbox.profile.ENGINE_GIT_CARVE_FILES), and engine push copies only objects, refs, packed-refs and HEAD.
+CLONE_ID_NAME = "scout-clone-id"
 
 EXIT_MADE = 0  # made, or already a plain clone of Scout's
 EXIT_FAILED = ep.EXIT_FAILED
@@ -77,6 +83,7 @@ class CloneResult:
     ino: int | None = None
     dev: int | None = None
     born: float | None = None  # the .git folder's birth time, where the filesystem keeps one (APFS does)
+    clone_id: str = ""  # the token in its .git/scout-clone-id (CLONE_ID_NAME)
 
     def line(self) -> str:
         where = f"~/{ep.WORKTREES_DIR}/{self.name}" if self.name else "the clone"
@@ -98,11 +105,16 @@ class CloneResult:
             out["run"] = run
         return out
 
-    def ledger(self) -> dict[str, int | float]:
+    def ledger(self) -> dict[str, int | float | str]:
         """The broker log's extra fields for a clone it made (never the vault's)."""
-        if self.status != "cloned" or self.ino is None or self.dev is None:
+        if self.status != "cloned" or self.ino is None or self.dev is None or not self.clone_id:
             return {}
-        out: dict[str, int | float] = {"bytes": self.bytes, "ino": self.ino, "dev": self.dev}
+        out: dict[str, int | float | str] = {
+            "bytes": self.bytes,
+            "ino": self.ino,
+            "dev": self.dev,
+            "clone_id": self.clone_id,
+        }
         if self.born is not None:
             out["born"] = self.born
         return out
@@ -285,6 +297,7 @@ def clone(
             _clone(git, url, repo, creds)
             _check_made(git, repo, checked, limits)
             size = disk_bytes(repo)
+            clone_id = _mark(repo)
             ino, dev, born = _place(stage, worktrees, checked)
         finally:
             shutil.rmtree(stage, ignore_errors=True)
@@ -293,7 +306,7 @@ def clone(
         return CloneResult(r.exit_code, status, r.check, r.reason, shown)
     except ep._GitFailed as e:  # pragma: no cover - a config read of the clone git just made
         return CloneResult(EXIT_FAILED, "failed", CHECK_CLONE, f"a git check failed (exit {e.code})", shown)
-    return CloneResult(EXIT_MADE, "cloned", name=checked, bytes=size, ino=ino, dev=dev, born=born)
+    return CloneResult(EXIT_MADE, "cloned", name=checked, bytes=size, ino=ino, dev=dev, born=born, clone_id=clone_id)
 
 
 def disk_bytes(folder: Path) -> int:
@@ -306,6 +319,21 @@ def disk_bytes(folder: Path) -> int:
                 st = os.lstat(os.path.join(root, name))
                 total += st.st_blocks * 512
     return total
+
+
+def _mark(repo: Path) -> str:
+    """Write a new random token to the staged clone's ``.git/scout-clone-id`` (the broker's own folder, before it is
+    moved into place) and return it."""
+    token = secrets.token_hex(16)
+    try:
+        fd = os.open(repo / ".git" / CLONE_ID_NAME, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except OSError as e:  # pragma: no cover - the broker's own folder, just made
+        raise ep.Refusal(
+            CHECK_CLONE, f"the clone's id couldn't be written ({type(e).__name__})", exit_code=EXIT_FAILED
+        ) from None
+    with os.fdopen(fd, "w", encoding="ascii") as f:
+        f.write(token + "\n")
+    return token
 
 
 def _place(stage: Path, worktrees: Path, name: str) -> tuple[int, int, float | None]:

@@ -12,6 +12,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -68,12 +69,14 @@ def test_the_broker_logs_a_clones_size_and_identity_never_in_the_vault(world: Wo
     st = os.lstat(clone / ".git")
     assert (row["ino"], row["dev"]) == (st.st_ino, st.st_dev)
     assert row["bytes"] > 0
+    assert len(row["clone_id"]) == 32
+    assert (clone / ".git" / engine_clone.CLONE_ID_NAME).read_text() == row["clone_id"] + "\n"
     vault_rows = [
         json.loads(line)
         for f in (world.vault / ".scout-logs").glob("schedule-events-*.jsonl")
         for line in f.read_text().splitlines()
     ]
-    assert all("ino" not in r["payload"] and "bytes" not in r["payload"] for r in vault_rows)
+    assert all(not {"ino", "bytes", "clone_id"} & r["payload"].keys() for r in vault_rows)
     assert engine_prune.clones(world.env())[0].name == NAME
 
 
@@ -508,3 +511,67 @@ def test_a_log_without_a_birth_time_still_matches_by_inode(world: World) -> None
     rows[-1]["payload"].pop("born", None)
     path.write_text("".join(json.dumps(r) + "\n" for r in rows))
     assert _prune(world, now=_now(days=8)).removed == 1 and not clone.exists()
+
+
+def _rewrite(world: World, **payload: object) -> None:
+    """Set (or, with None, drop) fields of the broker log's last row."""
+    path = engine_push.push_dir(world.env()) / engine_clone.EVENTS_NAME
+    rows = _log(world)
+    for key, value in payload.items():
+        if value is None:
+            rows[-1]["payload"].pop(key, None)
+        else:
+            rows[-1]["payload"][key] = value
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def test_a_folder_made_again_with_the_removed_ones_inode_is_kept(world: World) -> None:
+    # Linux filesystems hand a removed folder's inode straight back: the log's inode, device and birth time are made
+    # the re-made .git's own here, on every platform, so only the broker's token can tell the two apart.
+    clone = _broker_clone(world)
+    shutil.rmtree(clone)
+    clone.mkdir()
+    subprocess.run(["git", "init", "-q", str(clone)], check=True)
+    st = os.lstat(clone / ".git")
+    born = getattr(st, "st_birthtime", None)
+    _rewrite(world, ino=st.st_ino, dev=st.st_dev, born=None if born is None else float(born))
+    listed = _prune(world, apply=False, now=_now(days=8))
+    assert "isn't the clone the broker made" in listed.lines[0]
+    assert "due to be pruned" not in health.engine_clone_findings(home=world.home, now=_now(days=8))[0].summary
+    result = _prune(world, now=_now(days=8))
+    assert result.removed == 0 and "isn't the clone the broker made" in result.lines[0]
+    assert (clone / ".git").is_dir() and engine_prune.clones(world.env()) == []
+
+
+@pytest.mark.parametrize("kind", ["other", "missing", "link", "folder"])
+def test_a_clone_whose_token_isnt_the_logged_one_is_kept(world: World, tmp_path: Path, kind: str) -> None:
+    clone = _broker_clone(world)
+    mark = clone / ".git" / engine_clone.CLONE_ID_NAME
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.write_text(_log(world)[-1]["payload"]["clone_id"] + "\n")
+    mark.unlink()
+    if kind == "other":
+        mark.write_text("0" * 32 + "\n")
+    elif kind == "link":
+        mark.symlink_to(elsewhere)  # holds the right token, but a link is never read
+    elif kind == "folder":
+        mark.mkdir()
+    result = _prune(world, now=_now(days=8))
+    assert result.removed == 0 and "isn't the clone the broker made" in result.lines[0] and clone.is_dir()
+
+
+def test_a_clone_logged_without_its_token_is_kept(world: World) -> None:
+    clone = _broker_clone(world)
+    _rewrite(world, clone_id=None)
+    result = _prune(world, now=_now(days=8))
+    assert "no identity" in result.lines[0] and clone.is_dir()
+
+
+def test_a_run_cant_write_the_clones_token(world: World) -> None:
+    from scout.sandbox import profile
+
+    name = engine_clone.CLONE_ID_NAME
+    assert name not in profile.ENGINE_GIT_CARVE_FILES and name not in profile.ENGINE_GIT_CARVE_DIRS
+    assert not any(re.fullmatch(rx, name) for rx in profile.ENGINE_GIT_CARVE_REGEXES)
+    # Engine push never copies it: a pushed branch is the clone's objects and refs alone.
+    assert name not in engine_push._COPY_FILES and name not in engine_push._COPY_TREES

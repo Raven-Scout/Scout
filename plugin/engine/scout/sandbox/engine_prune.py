@@ -6,9 +6,10 @@ Scout's repository, so the owner's side removes them: the broker as it starts, i
 
 **Which clones.** Only ones the broker made, as its own log (``clone-events.jsonl`` in engine push's folder, which a
 run can't write) records them: an ``engine_clone`` row from the broker with status ``cloned``, the size the clone
-took on disk as it was made, and its ``.git`` folder's inode and device. A clone the owner made in their own
-session, any folder the log doesn't name, and one whose ``.git`` isn't the folder the broker made (removed and made
-again under the name) are never touched; the last is dropped from the log, left where it is.
+took on disk as it was made, the random token the broker wrote in its ``.git/scout-clone-id``
+(:data:`scout.sandbox.engine_clone.CLONE_ID_NAME`), and its ``.git`` folder's inode and device. A clone the owner
+made in their own session, any folder the log doesn't name, and one whose ``.git`` isn't the folder the broker made
+(removed and made again under the name) are never touched; the last is dropped from the log, left where it is.
 
 **When.** Never within :data:`MIN_AGE` of being made: no run outlives its 24-hour record, and ``engine push`` takes
 only a clone made in the asking run, so an older clone is no run's. After that a clone goes when:
@@ -21,8 +22,13 @@ only a clone made in the asking run, so an older clone is no run's. After that a
 A clone whose branch waits for review (``pending``), or whose promotion or discard was interrupted, is kept
 whatever its age.
 
-**How.** The clone's folder must still be the one the broker made: its ``.git``'s inode and device, and its birth
-time where the log and the filesystem both have one. It is renamed inside ``~/.scout-worktrees`` to
+**How.** The clone's folder must still be the one the broker made: its ``.git`` holds the token the log has (a
+filesystem may give a folder made again the removed one's inode at once, as Linux's do, so the inode alone proves
+nothing), and its inode and device, and its birth time where the log and the filesystem both have one, match too. A
+sandboxed run can't write the token file (the sandbox allows back no other name in a clone's ``.git``) nor make a
+folder under ``~/.scout-worktrees``. With the sandbox off, anything running as the owner could copy the token into a
+folder it makes under the name: the token keeps an honest folder made again from being pruned, not a process that
+could remove the folder itself. It is renamed inside ``~/.scout-worktrees`` to
 ``.scout-pruning.<name>.<random>`` in one rename that never replaces, through a descriptor on the real folder, then
 removed with ``rm -rf``, whose walk is iterative (a run can make its tree thousands of folders deep) and never
 follows a link. A ``engine_clone_pruned`` row takes it off the count. A clone that can't be removed is kept and said,
@@ -71,6 +77,7 @@ class Clone:
     dev: int | None
     born: float | None = None  # its .git folder's birth time, where the filesystem keeps one
     run: str = ""
+    clone_id: str = ""  # the token the broker wrote in its .git (engine_clone.CLONE_ID_NAME)
 
 
 def _log(env: Mapping[str, str]) -> Path:
@@ -121,7 +128,7 @@ def clones(env: Mapping[str, str]) -> list[Clone]:
         if not ep._good_name(name):
             continue
         if row.get("kind") == engine_clone.EVENT and row.get("source") == "broker" and p.get("status") == "cloned":
-            run = p.get("run")
+            run, clone_id = p.get("run"), p.get("clone_id")
             live[name] = Clone(
                 name,
                 row["ts"],
@@ -130,6 +137,7 @@ def clones(env: Mapping[str, str]) -> list[Clone]:
                 _int(p.get("dev")),
                 _float(p.get("born")),
                 run if isinstance(run, str) else "",
+                clone_id if isinstance(clone_id, str) else "",
             )
         elif row.get("kind") == PRUNED and name in live and live[name].at <= row["ts"]:
             del live[name]
@@ -252,33 +260,53 @@ def _worktrees(env: Mapping[str, str]) -> tuple[int, Path] | None:
 
 def _identity(fd: int, c: Clone) -> str:
     """Whether ``c``'s folder is still the clone the broker made (read only): :data:`OK`, :data:`GONE` (no folder),
-    :data:`REPLACED` (not the broker's) or :data:`UNKNOWN` (the log has no identity for it). Its ``.git`` must be the
-    folder the broker logged: inode and device, and birth time where both the log and the filesystem have one
-    (never the change time, which a run moves)."""
+    :data:`REPLACED` (not the broker's) or :data:`UNKNOWN` (the log has no identity for it). Its ``.git`` must hold
+    the token the broker logged, and be the folder it logged: inode and device, and birth time where both the log and
+    the filesystem have one (never the change time, which a run moves). Every step is a descriptor opened without
+    following a link."""
     try:
         st = os.stat(c.name, dir_fd=fd, follow_symlinks=False)
     except FileNotFoundError:
         return GONE
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
         return REPLACED
-    if c.ino is None or c.dev is None:
+    if c.ino is None or c.dev is None or not c.clone_id:
         return UNKNOWN
     try:
         sub = os.open(c.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
     except OSError:  # pragma: no cover - swapped for a link since the stat
         return REPLACED
     try:
-        g = os.stat(".git", dir_fd=sub, follow_symlinks=False)
-    except FileNotFoundError:
+        gfd = os.open(".git", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=sub)
+    except OSError:  # none, a file, a link
         return REPLACED
     finally:
         os.close(sub)
-    if not stat.S_ISDIR(g.st_mode) or (g.st_ino, g.st_dev) != (c.ino, c.dev):
-        return REPLACED
-    born = getattr(g, "st_birthtime", None)
-    if c.born is not None and born is not None and float(born) != c.born:
-        return REPLACED
-    return OK
+    try:
+        g = os.fstat(gfd)
+        if (g.st_ino, g.st_dev) != (c.ino, c.dev):
+            return REPLACED
+        born = getattr(g, "st_birthtime", None)
+        if c.born is not None and born is not None and float(born) != c.born:
+            return REPLACED
+        return OK if _clone_id(gfd) == c.clone_id else REPLACED
+    finally:
+        os.close(gfd)
+
+
+def _clone_id(gfd: int) -> str | None:
+    """The token in the ``.git`` folder ``gfd``'s ``scout-clone-id``: a plain file, never through a link; None when
+    there is none."""
+    try:
+        f = os.open(engine_clone.CLONE_ID_NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=gfd)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(f).st_mode):
+            return None
+        return os.read(f, 256).decode("ascii", "replace").strip()
+    finally:
+        os.close(f)
 
 
 def _remove(fd: int, root: Path, c: Clone) -> str:
