@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from scout.kb import shell_prefixes
+from scout.kb.shell_syntax import REDIRECT_FD, REDIRECT_OPS, python_glob
 
 KB_PATH = re.compile(r"(?:^|[\s'\"=:/<{,])(?:knowledge-base|knowledge_base|action-items/context)(?:/|\b|$)")
 KB_DIRS = ("knowledge-base", "knowledge_base", "action-items/context")
@@ -981,7 +982,7 @@ def _ugrep_dir_bound(name: str, args: list[str]) -> bool:
         return False
 
     def can(folder: str) -> bool:  # folded, as --iglob and a case-insensitive disk match: more matches bound less
-        return any(fnmatch.fnmatchcase(fold(folder), fold(g)) for g in globs)
+        return any(fnmatch.fnmatchcase(fold(folder), python_glob(fold(g))) for g in globs)
 
     return not (can("knowledge-base") or can("knowledge_base") or (can("action-items") and can("context")))
 
@@ -1816,7 +1817,7 @@ def _glob_names_kb(word: str) -> bool:
         for i in range(len(parts) - len(want) + 1):
             got = parts[i : i + len(want)]
             globbed = [(g, w) for g, w in zip(got, want, strict=True) if _GLOB_CHARS.search(g)]
-            if not globbed or not all(fnmatch.fnmatchcase(w, g) for g, w in zip(got, want, strict=True)):
+            if not globbed or not all(fnmatch.fnmatchcase(w, python_glob(g)) for g, w in zip(got, want, strict=True)):
                 continue
             if any(_stem_letters(g, w) for g, w in globbed):
                 return True
@@ -1925,7 +1926,8 @@ def _shell_split_joined(command: str) -> tuple[list[list[str]], list[str], list[
             statement(";")
         elif c == "&" and not (buf and buf[-1].endswith((">", "<"))) and not command.startswith((">", "&"), i + 1):
             statement("&")
-        elif c == "|" and not (buf and buf[-1] == ">"):  # `>|`, `>>|`, `&>|`: a clobbering redirection
+        elif c == "|" and not (buf and (buf[-1] == ">" or buf[-2:] == [">", "&"])):
+            # `>|`, `>>|`, `&>|`, `>&|`, `>>&|`: a clobbering redirection
             piece()
         else:
             buf.append(c)
@@ -1969,7 +1971,8 @@ def _substitution_end(command: str, start: int) -> int:
 
 # A word that starts with a redirection operator, as zsh lexes it: longest operator first (`>&` before `>`), a
 # one-digit or named fd before it (`10>f` is the command `10`), the clobbering and read-write forms included.
-_REDIRECT = re.compile(r"^(?:\d|\{\w+\})?(?:<<<|<<-?|<>|&>>?[|!]?|>>?&[|!]?|>>?[|!]?|<&|<)")
+# The operators are scout.kb.shell_syntax's table, which live_run's own redirection regex is built from too.
+_REDIRECT = re.compile(rf"^{REDIRECT_FD}?(?:{REDIRECT_OPS})")
 # The blanks zsh splits words on: a carriage return is part of a word (shlex would split there).
 _BLANKS = " \t\n"
 
@@ -2238,7 +2241,9 @@ def _glob_reaches_kb(path: str, vault: str, rec: _Recursive) -> bool:
         if not (target + "/").startswith(prefix.rstrip("/") + "/"):
             continue
         rel = posixpath.relpath(target, prefix).split("/")
-        if not all(fnmatch.fnmatchcase(fold(name), fold(glob)) for name, glob in zip(rel, pattern, strict=False)):
+        if not all(
+            fnmatch.fnmatchcase(fold(name), python_glob(fold(glob))) for name, glob in zip(rel, pattern, strict=False)
+        ):
             continue
         if len(pattern) > len(rel):
             return True  # its matches are inside the KB folder
@@ -2878,11 +2883,12 @@ def _judge_other(
     return False
 
 
-_STDOUT_TO = re.compile(r"(?:^|(?<=\s))(?:1|&)?>>?\|?\s*([^\s;&|<>]+)")
+_STDOUT_TO = re.compile(r"(?:^|(?<=\s))(?:1|&)?>>?(?:&(?![0-9-]))?[|!]?\s*([^\s;&|<>]+)")
 
 
 def _stdout_targets(piece: str) -> list[str]:
-    """The files a piece's standard output goes to (``> f``, ``>> f``, ``1> f``, ``&> f``), unquoted."""
+    """The files a piece's standard output goes to (``> f``, ``>> f``, ``1> f``, ``&> f``, and zsh's
+    clobbering ``>! f``, ``>>| f``, ``>&! f``), unquoted."""
     return [_unquoted(m.group(1)) for m in _STDOUT_TO.finditer(piece)]
 
 

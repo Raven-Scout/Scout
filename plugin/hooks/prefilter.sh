@@ -379,7 +379,77 @@ bash_needs_python() {
     # `strftime -s`, `getln`, the module builtins), and `repeat N`, a keyword the command follows.
     # print's option may be built too (`print -$x NAME`), so a $ or backtick in it counts as -v.
     matches '(^|[^A-Za-z0-9_.-])(export|declare|typeset|local|readonly|integer|float|unset|read|select|getopts|vared|mapfile|readarray|let|for|repeat|zstyle|zformat|strftime|getln|zparseopts|zstat|sysread|sysopen|zselect|zpty|zregexparse)([^A-Za-z0-9_.-]|$)|print(f)?[^;&|]* -[A-Za-z]*[v$`]'
+    [ "$?" -ne 1 ] && return 0
+    names_a_link
+}
+
+# Returns 0 when the command, read from $v with its quotes and backslashes gone, may name a symbolic link
+# in the directory it runs from. `cat kk/top.md` spells no KB path, but with `kk -> knowledge-base` on
+# disk (an earlier call can make one) it reads a note, and only Python resolves links. Every command
+# that gets this far is plain words (a glob, a `$`, an absolute path or a non-ASCII byte went to Python
+# above), so a link it goes through is spelled in it: any link's name anywhere in the command counts,
+# in any letter case (the disk may fold it). Only the run's own folder is looked at; a link further
+# down (`docs/kk`) or reached after a `cd` is not seen here.
+#
+# The folder is the payload's top-level "cwd", which Python judges relative paths from. Claude Code's
+# own payload shape is read by builtins (claude_code_cwd). For any other shape the shell does not work
+# out which "cwd" key is the top-level one: it looks in the folder of every "cwd" key the payload holds,
+# and in this process's own (Python's when there is no such key), so the real one is among them.
+# Unknown stays closed (add_links).
+# Cost: builtins only for Claude Code's shape in a folder with no link, the usual case; one grep more
+# when the folder holds a link, or for another payload shape.
+names_a_link() {
+    links=
+    if claude_code_cwd; then
+        add_links || return 0
+    else
+        cw=$PWD
+        add_links || return 0
+        case "$p" in
+        *'"cwd"'*)
+            cws=$(printf '%s' "$p" | LC_ALL=C "$GREP" -oE '"cwd"[[:space:]]*:[[:space:]]*("([^"\\]|\\.)*"|.)')
+            case "$?" in
+            0)
+                while IFS= read -r cw; do
+                    [ "${#cw}" -le 4096 ] || return 0
+                    cw="${cw#*:}"
+                    cw="${cw#"${cw%%[![:space:]]*}"}"
+                    case "$cw" in \"*\") ;; *) return 0 ;; esac
+                    cw="${cw#\"}"
+                    cw="${cw%\"}"
+                    add_links || return 0
+                done <<EOF
+$cws
+EOF
+                ;;
+            1) ;; # "cwd" is not a key anywhere
+            *) return 0 ;;
+            esac
+            ;;
+        esac
+    fi
+    [ -n "$links" ] || return 1
+    printf '%s' "$v" | LC_ALL=C "$GREP" -qiF -e "$links"
     [ "$?" -ne 1 ]
+}
+
+# Adds the name of each symbolic link in directory $cw to $links, one per line (grep reads a pattern's
+# lines as alternatives). Fails, for the caller to start Python, when the shell cannot tell for certain:
+# a $cw that is not absolute, holds a JSON escape or is over 4096 bytes; or a link whose name has a
+# character outside the plain set below, which a command could spell in ways the match does not follow.
+add_links() {
+    case "$cw" in /*) ;; *) return 1 ;; esac
+    case "$cw" in *\\*) return 1 ;; esac
+    [ "${#cw}" -le 4096 ] || return 1
+    for e in "$cw"/* "$cw"/.*; do
+        [ -L "$e" ] || continue
+        e="${e##*/}"
+        case "$e" in
+        *[!A-Za-z0-9_.,+=@%:' '-]*) return 1 ;;
+        esac
+        links="${links:+$links
+}$e"
+    done
 }
 
 # Sets $w to the nearest directory at or above $1 that holds scout-config.yaml; fails when there is
