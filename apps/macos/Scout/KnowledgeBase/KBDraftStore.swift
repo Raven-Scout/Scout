@@ -44,9 +44,15 @@ final class KBDraftStore: ObservableObject {
 
     private static func key(_ url: URL) -> String { url.standardizedFileURL.path }
 
-    /// Record `draft` for `url`; a clean draft removes any entry.
+    /// Whether `url` can hold a draft at all. A Lab page can't: the
+    /// Knowledge Base never edits one (`KBLabPages`), so an edit to it must
+    /// not survive navigation or reach the quit prompt.
+    nonisolated static func acceptsDrafts(for url: URL) -> Bool { !KBLabPages.looksLikeLabPath(url) }
+
+    /// Record `draft` for `url`; a clean draft removes any entry. A Lab
+    /// page's draft is dropped (`acceptsDrafts`).
     func update(_ draft: KBDraft, for url: URL) {
-        drafts[Self.key(url)] = draft.isDirty ? draft : nil
+        drafts[Self.key(url)] = draft.isDirty && Self.acceptsDrafts(for: url) ? draft : nil
         syncPaths()
     }
 
@@ -61,7 +67,7 @@ final class KBDraftStore: ObservableObject {
     /// Carry a draft over a rename.
     func move(from old: URL, to new: URL) {
         guard let draft = drafts.removeValue(forKey: Self.key(old)) else { return }
-        drafts[Self.key(new)] = draft
+        if Self.acceptsDrafts(for: new) { drafts[Self.key(new)] = draft }
         syncPaths()
     }
 
