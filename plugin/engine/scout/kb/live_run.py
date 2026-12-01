@@ -1459,10 +1459,12 @@ def _git_escape(args: list[str]) -> str | None:
 
 # How _PROTECT is asked about a path: False, a write of that path; True, its removal (or a move away from it);
 # TREE, a folder written anywhere below (an extract's, ditto's target); PREFIX, a name the program writes files
-# that start with (split's ``x`` makes ``xaa``, ``xab``…). TREE and PREFIX are truthy: a caller that knows only
-# writes and removals takes them as the stricter one.
+# that start with (split's ``x`` makes ``xaa``, ``xab``…); FOLLOWS, a TREE whose folder links the program writes
+# through (``ditto -x``). All three are truthy: a caller that knows only writes and removals takes them as the
+# stricter one.
 TREE = "tree"
 PREFIX = "prefix"
+FOLLOWS = "follows"
 WriteKind = bool | str
 # Set by run_escape for the call in progress: decides a written, removed or linked path against
 # scout.kb.hook_paths (resolving symlinks, so `ln -s` then `echo >` is caught). None: spelling only.
@@ -1491,6 +1493,7 @@ _STATE: dict[str, Any] = {
     "checked": 0, "secrets": 0, "reads": 0, "literal": 0, "vars": {}, "bodies": [], "unparsed": False, "capped": False,
     "parsing": False, "fs_changed": "", "links": [], "expanded": set(), "lists": [], "git_env": False,
     "command": "", "home": None, "engine_clones": [], "texts": [], "run_path": "",
+    "planted": False, "followed": False,
     "words": {}, "functions": {}, "calls": 0, "literals": 0,
     "defining": False, "aliased": set(), "sourced": False, "locals": [], "escaped": [], "body_depths": [],
 }  # fmt: skip
@@ -3064,6 +3067,7 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: b
     removed: list[str] = []
     linked: list[str] = []
     trees: list[str] = []
+    follows: list[str] = []
     prefixes: list[str] = []
     copied_files: list[str] = []
     if words:
@@ -3077,6 +3081,7 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: b
             written += copied.files
             copied_files += copied.files
             trees += copied.trees
+            follows += copied.follows
             prefixes += copied.stems
         # cp, install and rsync write where copy_writes says, read with their own options (`--exclude .git` names
         # no source: review of #842, round 5).
@@ -3105,15 +3110,27 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: b
             for flag, value in zip(args, args[1:], strict=False):
                 if flag in ("-o", "--output", "-O", "--output-document"):
                     written.append(value)
+    if follows:
+        # `ditto -x` writes through the folder links in its target. The gate reads the links there now
+        # (FOLLOWS), so one a step before it in this command may make is one it can't see: denied, whatever
+        # folder that step names (`tar -xf links.tar -C S && ditto -x -k b.zip S`: review of #842, F7).
+        if _STATE["planted"]:
+            from scout.kb.hook_paths import LINKS_UNSEEN
+
+            return LINKS_UNSEEN
+        if not guess:
+            _STATE["followed"] = True
     if _PROTECT is not None:
         if EVERYWHERE in trees:  # say so, rather than name the first protected path below `/`
             return hook_paths.ANYWHERE
         # A removed path, or a folder written below, is checked once, the stricter way.
         gone = list(dict.fromkeys(removed))
-        below = list(dict.fromkeys(t for t in trees if t not in gone))
-        written_only = list(dict.fromkeys(p for p in written if p not in gone and p not in below))
+        below = list(dict.fromkeys(t for t in trees if t not in gone and t not in follows))
+        through = list(dict.fromkeys(t for t in follows if t not in gone))
+        written_only = list(dict.fromkeys(p for p in written if p not in gone and p not in trees))
         kinds: tuple[tuple[list[str], WriteKind], ...] = (
-            (written_only, False), (linked, False), (gone, True), (below, TREE), (prefixes, PREFIX),
+            (written_only, False), (linked, False), (gone, True), (below, TREE), (through, FOLLOWS),
+            (prefixes, PREFIX),
         )  # fmt: skip
         for paths, kind in kinds:
             for path in paths:
@@ -3132,6 +3149,34 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: b
             return "agent settings"  # scout.kb.hook_paths.AGENT_SETTINGS
         if _USER_GIT_CONFIG_FILE.search(path):
             return "git config"  # scout.kb.hook_paths.USER_GIT_CONFIG
+    return None
+
+
+# Commands that make no symlink and no folder with one in it: after only these, a `ditto -x` later in the same
+# command finds the links the gate saw. Every other command (an extract, a copy, ln, mv, an interpreter, a loop
+# whose body runs again, a program the gate doesn't know) may have made one.
+_MAKES_NO_LINK = {
+    "cd", "pushd", "popd", "mkdir", "gmkdir", "echo", "printf", "test", "[", "[[", "]]", "true", "false", ":", "pwd",
+    "ls", "set", "export", "unset", "cat", "head", "tail", "grep", "wc", "sort", "tee", "tr", "cut", "sleep", "date",
+    "rm", "rmdir", "touch", "fi", "then", "else", "}",
+}  # fmt: skip
+_LINK_FREE_KEYWORDS = {"{", "!", "if", "then", "elif", "else"}
+
+
+def _makes_no_link(words: list[str]) -> bool:
+    """Whether the segment ``words`` runs only a command of :data:`_MAKES_NO_LINK` (or none: an assignment)."""
+    while words and (_ASSIGN.match(words[0]) or words[0] in _LINK_FREE_KEYWORDS or _program(words[0]) in _PREFIX):
+        words = words[1:]
+    return not words or _program(words[0]) in _MAKES_NO_LINK
+
+
+def _links_race(words: list[str], op: str) -> str | None:
+    """LINKS_UNSEEN for a segment a `ditto -x` earlier in the command is piped into, unless it makes no link:
+    the two run at once, so it may make the link the extract follows (`ditto -x b.zip S | tar -xf l.tar -C S`)."""
+    if op in ("|", "|&") and _STATE["followed"] and not _makes_no_link(words):
+        from scout.kb.hook_paths import LINKS_UNSEEN
+
+        return LINKS_UNSEEN
     return None
 
 
@@ -4165,6 +4210,8 @@ def run_escape(
             home=home,
             run_path=run_path or "",
             engine_clones=[],
+            planted=False,
+            followed=False,
         )
         _STATE.update(
             words={},
@@ -4496,6 +4543,10 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
                     break
             if found is not None:
                 break
+        if found is None:
+            found = _links_race(words, op)
+        if not _makes_no_link(words):
+            _STATE["planted"] = True
         _after_segment(words)
         if found == "env":
             return "env"
