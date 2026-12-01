@@ -440,7 +440,7 @@ jobs:
             canonical=plugin/engine/tests/fixtures/contract/$name.json
             checked=0
             checked_list=" "
-            for copy in apps/*/[Ss]cout*Tests/Fixtures/$name.json; do
+            for copy in apps/*/[Ss]cout*Tests/Fixtures/"$name".json; do
               [ -f "$copy" ] || continue
               checked=$((checked + 1))
               checked_list="$checked_list$copy "
