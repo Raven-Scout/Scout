@@ -54,7 +54,9 @@ private let oddRowsJSON = """
 ]
 """
 
-private actor StubClassifyRunner: ProcessRunner {
+/// (Conforms in an extension: Swift 6.2 can reject an actor that takes a
+/// `nonisolated protocol` conformance on its declaration.)
+private actor StubClassifyRunner {
     private(set) var calls: [[String]] = []
     private let respond: @Sendable ([String]) -> ProcessResult
 
@@ -64,6 +66,10 @@ private actor StubClassifyRunner: ProcessRunner {
 
     func recordedCalls() -> [[String]] { calls }
 
+    private func record(_ arguments: [String]) { calls.append(arguments) }
+}
+
+extension StubClassifyRunner: ProcessRunner {
     nonisolated func run(
         executable: URL,
         arguments: [String],
@@ -73,8 +79,6 @@ private actor StubClassifyRunner: ProcessRunner {
         await record(arguments)
         return respond(arguments)
     }
-
-    private func record(_ arguments: [String]) { calls.append(arguments) }
 }
 
 /// Labels for whatever paths the call names: private when the path has "personal/" in it.
