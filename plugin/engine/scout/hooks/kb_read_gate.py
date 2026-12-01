@@ -758,13 +758,9 @@ def decide(
         command = tool_input.get("command")
         if not isinstance(command, str):
             raise ValueError("Bash call without a command")
-        if _WORD_BLANKS.search(command):
-            # zsh splits words only on a space, tab or newline. Python's str.split, shlex and `\s` also split on a
-            # carriage return and other blanks (`cut<CR>/../usr/bin/grep` is one word to zsh), so the command is
-            # judged a second time with each of them as a character no splitter breaks a word at.
-            joined = _decide_bash(_WORD_BLANKS.sub(_WORD_BLANK_STAND_IN, command), cwd, vault, env, mode, reader=reader)
-            if joined is not None:
-                return joined
+        blank = _word_blank(command)
+        if blank is not None:
+            return _deny_word_blank(blank)
         return _decide_bash(command, cwd, vault, env, mode, reader=reader)
     if tool in ("Grep", "Glob"):
         raw = tool_input.get("path")
@@ -845,11 +841,40 @@ def _links_to_vault(links: list[str], vault: Path, resolve: Callable[[str], str 
     return False
 
 
-# A command names the vault's KB folders: one spelled out, or action-items/ itself (which holds context/).
 # What Python's str.split (and `\s`, and shlex for `\r`) splits on but zsh keeps inside a word; a test pins it to
 # every str.isspace() character but a space, tab or newline.
 _WORD_BLANKS = re.compile("[\x0b\x0c\r\x1c\x1d\x1e\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]")
-_WORD_BLANK_STAND_IN = "\ue0ff"  # a private-use character: a word character to every splitter, never a blank
+_BLANK_NAMES = {"\x0b": "vertical tab", "\x0c": "form feed", "\r": "carriage return", "\x85": "next line"}
+
+
+def _word_blank(command: str) -> str | None:
+    """The first of :data:`_WORD_BLANKS` in ``command`` outside the here-document bodies it only reads as data
+    (a body a program may run counts), or None. zsh keeps such a character inside a word (`cut<CR>/../bin/sh` is
+    one program, `k<CR>` one file name, `k[<CR>-z]` one glob), where the gate's readers would split."""
+    if not _WORD_BLANKS.search(command):
+        return None
+    from scout.kb.raw_read import _heredoc_parts
+
+    outer, run_bodies = _heredoc_parts(command)
+    for text in (outer, *run_bodies):
+        m = _WORD_BLANKS.search(text)
+        if m:
+            return m.group()
+    return None
+
+
+def _deny_word_blank(blank: str) -> str:
+    import unicodedata
+
+    name = _BLANK_NAMES.get(blank) or unicodedata.name(blank, "").lower() or "an unnamed blank"
+    return (
+        f"{MARK} A scheduled run's command separates its words with plain spaces, tabs and newlines. This one holds "
+        f"a {name} (U+{ord(blank):04X}) outside a here-document's text, which the shell keeps inside a word, so the "
+        "command can't be judged as it would run. Retype it without that character."
+    )
+
+
+# A command names the vault's KB folders: one spelled out, or action-items/ itself (which holds context/).
 _NAMES_KB_FOLDER = re.compile(r"(?:^|[\s'\"=/])action-items/?(?=$|[\s'\";&|)])", re.IGNORECASE)
 
 
