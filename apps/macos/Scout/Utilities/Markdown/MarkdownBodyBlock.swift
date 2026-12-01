@@ -121,6 +121,7 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
     /// a bounded excerpt renders this prefix instead, so its text layout is
     /// bounded by the budget, not the file. (`prefix` is one linear pass; split
     /// the body into blocks once per file read, not per render.)
+    /// Kept for tests: its only view caller went with the per-file card in #812.
     static func prefix(_ blocks: [MarkdownBodyBlock], characters budget: Int)
         -> (blocks: [MarkdownBodyBlock], truncated: Bool) {
         var out: [MarkdownBodyBlock] = []

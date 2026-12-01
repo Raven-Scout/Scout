@@ -27,6 +27,9 @@ enum GuardedFileWrite {
     /// the file's modification date changes between our read and write (up to
     /// `maxAttempts`). Returns true if a write happened, false for the no-op
     /// case (transform returned unchanged contents).
+    /// Kept for tests: no production writer calls `apply` or `applyCapturing`
+    /// since #812 deleted the per-file writer. They pin the guard's retry and
+    /// conflict behaviour.
     @discardableResult
     static func apply(
         to url: URL,
