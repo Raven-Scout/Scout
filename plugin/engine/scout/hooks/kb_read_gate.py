@@ -695,6 +695,7 @@ def _decide_bash(
             embedded=embedded,
             home=env.get("HOME"),
             session_cwd=str(cwd),
+            place=resolve,
             command_word=command_word,
             run_path=env.get("PATH"),
         )
