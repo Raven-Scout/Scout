@@ -155,6 +155,9 @@ final class LabService: ObservableObject {
                 environment: [:],
                 workingDirectory: nil
             )
+        } catch let failure as EngineLaunchFailure {
+            // Looked for again and still couldn't start (often an engine update): the plain words, not the path.
+            throw LabServiceError.failed(EngineLaunchFailure.explain(failure))
         } catch {
             throw LabServiceError.failed(error.localizedDescription)
         }

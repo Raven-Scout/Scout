@@ -86,6 +86,13 @@ struct LabThrowingRunner: ProcessRunner {
     }
 }
 
+/// A gated runner that looked for the engine again and still couldn't start it.
+struct LabLaunchFailingRunner: ProcessRunner {
+    func run(executable: URL, arguments: [String], environment: [String: String], workingDirectory: URL?) async throws -> ProcessResult {
+        throw EngineLaunchFailure(details: "\(executable.path): no such file")
+    }
+}
+
 /// Records `commitPaths` calls. (Conforms in an extension: see `LabRecordingRunner`.)
 actor LabCommitLog {
     nonisolated struct Commit: Equatable, Sendable { let paths: [String]; let message: String }
@@ -288,6 +295,15 @@ struct LabWriterTests {
         }
     }
 
+    @Test func anEngineThatCantBeStartedIsEngineNotStarted() async throws {
+        let vault = try LabTempVault()
+        let before = vault.bytes(LabTempVault.front)
+        await #expect(throws: LabWriterError.engineNotStarted) {
+            try await makeWriter(vault, LabLaunchFailingRunner()).submit(.approve(slug: LabTempVault.slug))
+        }
+        #expect(vault.bytes(LabTempVault.front) == before)
+    }
+
     @Test func undoRestoresTheBytes() async throws {
         let vault = try LabTempVault()
         let frontBefore = vault.bytes(LabTempVault.front)
@@ -386,6 +402,12 @@ struct LabWriterTests {
         let gated = WriteProblem.from(LabWriterError.processFailed("the Scout engine isn't ready"), action: "approve thread")
         #expect(gated.kind == .environment)
         #expect(gated.details == "the Scout engine isn't ready")
+
+        let notStarted = WriteProblem.from(LabWriterError.engineNotStarted, action: "approve thread")
+        #expect(notStarted.kind == .environment)
+        #expect(notStarted.message == EngineLaunchFailure.message)
+        #expect(notStarted.retryable)
+        #expect(notStarted.details == nil)   // never the path the launch failed on
     }
 
     @Test @MainActor func labCommentNoticeSaysWhy() {

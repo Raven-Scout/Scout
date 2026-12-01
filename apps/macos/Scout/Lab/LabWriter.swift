@@ -101,6 +101,9 @@ nonisolated enum LabWriterError: Error, Equatable {
     case cliNonZeroExit(exitCode: Int32, message: String)
     /// No engine to run (gated), or the process couldn't start.
     case processFailed(String)
+    /// The engine couldn't be started even after looking for it again (`EngineLaunchFailure`):
+    /// often an engine update in progress, so trying again usually works.
+    case engineNotStarted
 }
 
 nonisolated struct LabWriteResult: Sendable {
@@ -251,6 +254,8 @@ actor LabWriter {
                 arguments: argumentsPrefix + arguments(for: op, author: author),
                 environment: [:],
                 workingDirectory: vault)
+        } catch is EngineLaunchFailure {
+            throw LabWriterError.engineNotStarted
         } catch {
             throw LabWriterError.processFailed(error.localizedDescription)
         }

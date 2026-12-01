@@ -198,6 +198,9 @@ struct WriteProblem: Equatable, Identifiable {
             return WriteProblem(kind: .environment, title: title,
                                 message: "Scout couldn't start its engine. Check Settings ▸ Engine.",
                                 details: m, retryable: true)
+        case .engineNotStarted:
+            return WriteProblem(kind: .environment, title: title,
+                                message: EngineLaunchFailure.message, retryable: true)
         }
     }
 

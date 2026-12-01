@@ -157,6 +157,13 @@ struct LabServiceTests {
         #expect(await runner.recorded().isEmpty)
     }
 
+    @Test func anEngineThatCantBeStartedSaysSoPlainly() async {
+        let service = makeService(runner: LabLaunchFailingRunner())
+        await service.refresh()
+        #expect(service.availability == .failed(EngineLaunchFailure.message))
+        await #expect(throws: LabServiceError.failed(EngineLaunchFailure.message)) { try await service.thread("a") }
+    }
+
     @Test func aFailureKeepsTheLastList() async throws {
         let runner = StubLabRunner([ok(try fixture("lab-list")), failed(1, "Traceback\nError: lab lock busy\n")])
         let service = makeService(runner: runner)
