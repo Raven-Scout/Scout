@@ -1260,20 +1260,40 @@ class CopyWrites:
 EVERYWHERE = "/"
 
 
-def _remote(path: str) -> str:
-    """A local spelling of an scp/rsync remote operand (``host:x`` is ``~/x`` on a host that may be this one), or
-    ``path`` when it is local: a ``:`` before any ``/``."""
+# `[::1]:path`, `user@[fe80::1%en0]:path`: a bracketed host, which a `:` inside doesn't end.
+_BRACKET_HOST = re.compile(r"(?:[^/:@\[\]]*@)?\[[^\]/]*\]:(.*)", re.S)
+# scp's `scp://[user@]host[:port]/path`.
+_SCP_URI = re.compile(r"scp://[^/]*(?:/(.*))?", re.S)
+
+
+def _remote(path: str) -> list[str]:
+    """The local spellings of an scp/rsync remote operand (``host:x`` is ``~/x`` on a host that may be this one),
+    or ``path`` when it is local: a ``:`` before any ``/``. A bracketed host (``[::1]:x``) is a host too, and
+    scp's ``scp://host/x`` is judged both as ``~/x`` and as ``/x`` (security review of #842, F9)."""
     if path.startswith("rsync://"):
         rest = path[len("rsync://") :].partition("/")[2]
-        return "~/" + rest
-    head, colon, rest = path.partition(":")
-    if not colon or "/" in head or not head:
-        return path
-    return rest if rest.startswith(("/", "~")) else "~/" + rest
+        return ["~/" + rest]
+    uri = _SCP_URI.fullmatch(path)
+    if uri is not None:
+        rest = (uri[1] or "").lstrip("/")
+        return ["~/" + rest, "/" + rest]
+    bracket = _BRACKET_HOST.fullmatch(path)
+    if bracket is not None:
+        rest = bracket[1]
+    else:
+        head, colon, rest = path.partition(":")
+        if not colon or "/" in head or not head:
+            return [path]
+    return [rest if rest.startswith(("/", "~")) else "~/" + rest]
 
 
 def _inside(dest: str, source: str) -> str:
     return f"{dest.rstrip('/')}/{posixpath.basename(source.rstrip('/'))}"
+
+
+def _below(dest: str, relative: str) -> str:
+    """``relative`` (a source's own path) below ``dest``: where ``cp --parents`` and ``rsync -R`` put it."""
+    return f"{dest.rstrip('/')}/{relative.lstrip('/')}"
 
 
 def _contents(source: str) -> bool:
@@ -1282,8 +1302,52 @@ def _contents(source: str) -> bool:
     return source.endswith("/") or source.endswith("/.") or source == "."
 
 
-def _copy_writes(kind: str, args: list[str]) -> CopyWrites:
-    """cp, install, rsync, scp: the target (``-t DIR`` or the last operand), and each source's name inside it."""
+# The options that name a backup's suffix, per kind (BSD install's is -B). scp's -S is its ssh program.
+_SUFFIX_FLAGS = {"cp": ("-S", "--suffix"), "install": ("-S", "--suffix", "-B"), "rsync": ("--suffix",)}
+
+
+def _backup_suffixes(
+    opts: list[tuple[str, str | None]], flags: tuple[str, ...], backup_env: list[str] | None
+) -> list[str] | None:
+    """The suffixes a backup may rename what was at a target with: the command's own (GNU: naming one turns
+    backups on), else with ``-b``/``--backup`` each value the command gives SIMPLE_BACKUP_SUFFIX (``backup_env``;
+    None when the gate can't read one, and so here). ``[]``: no backup, or only the default ``~``."""
+    explicit = _values(opts, *flags)
+    if explicit:
+        return explicit
+    return backup_env if _has(opts, "-b", "--backup") else []
+
+
+# GNU mv's and ln's long options: live_run reads their targets itself, and asks here only what a backup renames.
+_BACKUP_LONGS = {
+    "mv": frozenset({
+        "--backup", "--context", "--debug", "--exchange", "--force", "--help", "--interactive", "--no-clobber",
+        "--no-copy", "--no-target-directory", "--strip-trailing-slashes", "--suffix", "--target-directory",
+        "--update", "--verbose", "--version"
+    }),
+    "ln": frozenset({
+        "--backup", "--directory", "--force", "--help", "--interactive", "--logical", "--no-dereference",
+        "--no-target-directory", "--physical", "--relative", "--suffix", "--symbolic", "--target-directory",
+        "--verbose", "--version"
+    }),
+}  # fmt: skip
+
+
+def backup_suffixes(name: str, args: list[str], backup_env: list[str] | None = None) -> list[str] | None:
+    """The suffixes ``mv`` or ``ln`` (GNU's) may rename what was at its target with (``gmv -b -S rc x ~/.zsh``
+    turns the earlier ``~/.zsh`` into ``~/.zshrc``), ``[]`` for none, None when the gate can't say."""
+    longs = _BACKUP_LONGS[name]
+    opts, _plain = _getopt(args, {"-S", "--suffix", "-t", "--target-directory"}, longs)
+    if _has(opts, AMBIGUOUS):
+        return None
+    return _backup_suffixes(opts, ("-S", "--suffix"), backup_env)
+
+
+def _copy_writes(kind: str, args: list[str], backup_env: list[str] | None = None) -> CopyWrites:
+    """cp, install, rsync, scp: the target (``-t DIR`` or the last operand), and where each source lands in it: its
+    name, or its own path with ``cp --parents`` and ``rsync -R``; the target itself with ``-T``; anywhere below it
+    with ``rsync --files-from``. A backup also writes each of those names plus its suffix (security review of
+    #842, F4). ``backup_env``: the values the command gives SIMPLE_BACKUP_SUFFIX, None when it can't be read."""
     takes = {"cp": _CP_VALUES, "install": _INSTALL_VALUES, "rsync": _RSYNC_VALUES, "scp": _SCP_VALUES}[kind]
     opts, plain = _getopt(args, takes, _LONGS.get(kind, frozenset()))
     out = CopyWrites()
@@ -1305,17 +1369,39 @@ def _copy_writes(kind: str, args: list[str]) -> CopyWrites:
         dests, sources = plain[-1:], plain[:-1]
     else:
         return out  # `rsync -r src` lists what it would copy
-    dests = [_remote(d) for d in dests] if kind in ("rsync", "scp") else dests
-    recursive = kind != "install" and _recursive(opts, "rRa", ("--recursive", "--archive"))
+    if kind in ("rsync", "scp"):
+        dests = [local for d in dests for local in _remote(d)]
+    # rsync's -R is --relative, not a recursive copy.
+    recursive = kind != "install" and _recursive(opts, "ra" if kind == "rsync" else "rRa", ("--recursive", "--archive"))
+    # GNU cp and install -T: the target is the copy itself, never a folder the source's name lands in.
+    no_dir = kind in ("cp", "install") and _has(opts, "-T", "--no-target-directory")
+    listed = kind == "rsync" and _has(opts, "--files-from")  # the list names what lands, anywhere below the target
+    relative = (kind == "cp" and _has(opts, "--parents")) or (kind == "rsync" and _has(opts, "-R", "--relative"))
+    named = not relative or (kind == "rsync" and _has(opts, "--no-relative", "--no-R"))
+    suffixes: list[str] | None = []
+    if kind in _SUFFIX_FLAGS:
+        suffixes = _backup_suffixes(opts, _SUFFIX_FLAGS[kind], backup_env)
+    if suffixes is None:
+        out.trees.append(EVERYWHERE)  # a backup whose suffix the gate can't read
     for dest in dests:
         out.files.append(dest)
-        landed = [_inside(dest, s) for s in sources]
-        if recursive:  # the copied folder's files land below it
-            out.trees += landed
-            if any(_contents(s) for s in sources):
+        landed: list[str] = []
+        if no_dir or listed:
+            if recursive or listed:
                 out.trees.append(dest)
         else:
-            out.files += landed
+            if relative:  # rsync: the part after a `/./`, else the whole path
+                landed += [_below(dest, s.rpartition("/./")[2] if kind == "rsync" else s) for s in sources]
+            if named:
+                landed += [_inside(dest, s) for s in sources]
+            if recursive:  # the copied folder's files land below it
+                out.trees += landed
+                if any(_contents(s) for s in sources):
+                    out.trees.append(dest)
+            else:
+                out.files += landed
+        # What was at a target is renamed to its name plus the suffix (below a copied folder, the tree covers it).
+        out.files += [f"{path.rstrip('/')}{suffix}" for suffix in suffixes or [] for path in (dest, *landed)]
     return out
 
 
@@ -1475,16 +1561,20 @@ def _split_writes(kind: str, args: list[str]) -> CopyWrites:
     return out
 
 
-def copy_writes(name: str, args: list[str], *, guess: bool = False) -> CopyWrites | None:
+def copy_writes(
+    name: str, args: list[str], *, guess: bool = False, backup_env: list[str] | None = None
+) -> CopyWrites | None:
     """Where ``name args`` writes, for a :data:`COPY_PROGRAMS` program (else None). Destinations only: what it reads
     is :func:`other_reads`' (or raw_read's). ``--help`` or ``--version`` changes nothing: bsdcpio still copies.
     An option the program doesn't have fails closed, unless ``name`` is only a ``guess`` at a command word the gate
     can't name (live_run judges it as each program it may be): its options are the unknown program's, and every
-    operand is judged as a path on its own."""
+    operand is judged as a path on its own. ``backup_env``: the values the command gives SIMPLE_BACKUP_SUFFIX (a
+    backup's suffix when the call names none); None, the default, when the caller can't say, which a call that
+    makes backups without naming a suffix fails closed on."""
     program = COPY_PROGRAMS.get(name)
     if program is None:
         return None
-    out = _copy_writes_of(program.kind, args)
+    out = _copy_writes_of(program.kind, args, backup_env)
     if not guess and _unknown_option(program.kind, args):
         out.trees.append(EVERYWHERE)
     return out
@@ -1551,9 +1641,9 @@ def _unknown_option(kind: str, args: list[str]) -> bool:
     return False
 
 
-def _copy_writes_of(kind: str, args: list[str]) -> CopyWrites:
+def _copy_writes_of(kind: str, args: list[str], backup_env: list[str] | None = None) -> CopyWrites:
     if kind in ("cp", "install", "rsync", "scp"):
-        return _copy_writes(kind, args)
+        return _copy_writes(kind, args, backup_env)
     if kind == "tar":
         return _tar_writes(args)
     if kind == "ditto":

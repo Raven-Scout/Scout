@@ -3020,6 +3020,19 @@ def _edited_files(args: list[str], script_flags: str) -> list[str]:
     return files
 
 
+_BACKUP_SUFFIX_SET = re.compile(r"(?<![\w$])SIMPLE_BACKUP_SUFFIX=([\w.,@%+~-]*)(?=[\s;&|)]|$)")
+
+
+def _backup_env() -> list[str] | None:
+    """The values the command gives SIMPLE_BACKUP_SUFFIX, the suffix GNU cp, mv, ln and install rename a backed-up
+    target with when the call names none (``SIMPLE_BACKUP_SUFFIX=rc gcp -b x ~/.zsh`` makes ``~/.zshrc``: security
+    review of #842, F4). None when the command names the variable any other way than ``NAME=plain-word``: the
+    gate can't say what a backup is called then."""
+    text = _STATE["command"]
+    found = _BACKUP_SUFFIX_SET.findall(text)
+    return found if len(found) == text.count("SIMPLE_BACKUP_SUFFIX") else None
+
+
 def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: bool = False) -> str | None:
     """Whether a command writes what decides which checks run: a redirect, or a command that writes files. A copy
     or extract program writes where :func:`scout.kb.other_reads.copy_writes` says: files; folders it may write
@@ -3027,10 +3040,19 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: b
     protected path or a repository's git dir is a protected write); and split's prefixes, as :data:`PREFIX`.
     ``guess``: the program is one an unknown command word may be (_unknown_reader_escape), so an option it doesn't
     have doesn't fail closed."""
-    from scout.kb.other_reads import copy_writes
+    from scout.kb.other_reads import EVERYWHERE, backup_suffixes, copy_writes
 
-    while words and (_ASSIGN.match(words[0]) or words[0] in _KEYWORDS or _program(words[0]) in _PREFIX):
-        words = words[1:]
+    while words:
+        if _ASSIGN.match(words[0]) or words[0] in _KEYWORDS or _program(words[0]) in _PREFIX:
+            words = words[1:]
+        elif _program(words[0]) == "env":
+            # `env [NAME=value…] cp x y` writes what `cp x y` does (_plain_escape judges what env itself changes).
+            _verdict, rest = _env_escape(words[1:])
+            if not rest:
+                break
+            words = rest
+        else:
+            break
     written = list(targets)
     removed: list[str] = []
     linked: list[str] = []
@@ -3043,7 +3065,7 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: b
         plain = [a for a in args if not a.startswith("-")]
         if name in _REMOVERS:
             removed += plain[:-1] if name == "mv" else plain
-        copied = copy_writes(name, args, guess=guess)
+        copied = copy_writes(name, args, guess=guess, backup_env=_backup_env())
         if copied is not None:
             written += copied.files
             copied_files += copied.files
@@ -3058,6 +3080,13 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: b
             if len(plain) >= 2:  # a symlink's relative target is read from the link's own folder
                 link_dir = os.path.dirname(plain[-1].rstrip("/")) or "."
                 linked += [f"{link_dir}/{src}" for src in plain[:-1] if not src.startswith(("/", "~"))]
+        if name in ("mv", "ln"):
+            # GNU's backup renames what was at the target to its name plus a suffix: that name is written too.
+            suffixes = backup_suffixes(name, args, _backup_env())
+            if suffixes is None:
+                trees.append(EVERYWHERE)
+            for suffix in suffixes or []:
+                written += [f"{p.rstrip('/')}{suffix}" for p in (*plain, *_destinations(name, args))]
         if name == "sed" and any(_SED_IN_PLACE.match(a) for a in args):
             written += _edited_files(args, "ef")
         elif name == "perl" and any(a.startswith("-") and "i" in a for a in args):
