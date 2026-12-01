@@ -17,7 +17,10 @@ Protected (each with the form name a deny and the audit row use):
 - ``.git`` (forms ``.git/hooks``, ``.git/config``, ``.git``): the vault's git dir, all of
   it, a worktree's real and common git dir and its ``gitdir:`` file, and git's own hooks
   dir (``git rev-parse --git-path hooks``, which honours ``core.hooksPath``); the vault's
-  ``.gitattributes`` and ``.gitmodules``;
+  ``.gitattributes`` and ``.gitmodules``; the git dir a ``.git`` file names, and its common dir, for the engine's
+  checkout and each folder in ``~/.scout-worktrees`` (:func:`linked_git_dirs`: a linked worktree's git dir is a
+  bare repository's or ``<main>/.git/worktrees/<name>``, with no ``.git`` in its path); and, for the hooks only,
+  any folder that looks like a git dir (:func:`looks_like_git_dir`), wherever it is;
 - ``git config``: ``~/.gitconfig``, ``$GIT_CONFIG_GLOBAL``, ``$XDG_CONFIG_HOME/git/``;
 - ``agent settings``: ``settings.json`` / ``settings.local.json``, ``.claude.json`` and the
   plugin store under ``~/.claude`` and ``$CLAUDE_CONFIG_DIR``; the vault's
@@ -302,6 +305,76 @@ def git_dirs(vault: Path) -> list[Path]:
     if common:
         dirs.append(Path(common) if Path(common).is_absolute() else gitdir / common)
     return dirs
+
+
+# The engine-change flow's clones and the owner's own worktrees (scout.kb.git_allow.WORKTREES), under each home.
+WORKTREES_DIRNAME = ".scout-worktrees"
+
+
+def checkout_tops(env: Mapping[str, str]) -> list[Path]:
+    """The checkouts, besides the vault, whose git dirs no run writes: the one the running engine is in (the
+    plugin folder or up to two above it: ``plugin/`` sits one below the monorepo's top) and each folder in
+    ``~/.scout-worktrees`` under each of :func:`homes`, the first :data:`MAX_TREE_ENTRIES` of them."""
+    import scout
+
+    tops: list[Path] = []
+    plugin = Path(scout.__file__).resolve().parents[2]
+    for folder in (plugin, *list(plugin.parents)[:2]):
+        if os.path.lexists(folder / ".git"):
+            tops.append(folder)
+            break
+    for home in homes(env):
+        try:
+            with os.scandir(home / WORKTREES_DIRNAME) as entries:
+                tops += sorted(Path(e.path) for n, e in enumerate(entries) if n < MAX_TREE_ENTRIES)
+        except OSError:
+            continue
+    return tops
+
+
+def linked_git_dirs(env: Mapping[str, str]) -> list[Path]:
+    """The git dir each of :func:`checkout_tops`' ``.git`` *files* names, and that git dir's common dir.
+
+    A linked worktree's ``.git`` is a file (``gitdir: <path>``) naming a git dir somewhere else: a bare
+    repository, or ``<main>/.git/worktrees/<name>`` whose ``commondir`` names ``<main>/.git``. A write there
+    plants a hook or a config for the checkout as surely as one in a ``.git`` folder, and nothing in the path
+    need say ``.git`` (security review of #842, round 3). A checkout with its own ``.git`` folder adds nothing
+    here: the engine-change flow's clones are those, and git itself writes in them."""
+    out: list[Path] = []
+    for top in checkout_tops(env):
+        if (top / ".git").is_dir():
+            continue
+        for gitdir in git_dirs(top):
+            if gitdir not in out:
+                out.append(gitdir)
+    return out
+
+
+def looks_like_git_dir(folder: str | Path) -> bool:
+    """Whether ``folder`` has a git dir's shape: a ``HEAD`` beside ``objects`` and ``refs`` (a bare repository,
+    or any checkout's ``.git``), or beside a ``commondir`` file (a linked worktree's git dir)."""
+    folder = str(folder)
+    if not os.path.lexists(os.path.join(folder, "HEAD")):
+        return False
+    if os.path.isfile(os.path.join(folder, "commondir")):
+        return True
+    return os.path.isdir(os.path.join(folder, "objects")) and os.path.isdir(os.path.join(folder, "refs"))
+
+
+def _git_dir_write(target: str | Path, env: Mapping[str, str]) -> str | None:
+    """The form of a write to a folder that looks like a git dir, or to anything below one, by the resolved and
+    the normalised path: ``bare.git/hooks/pre-commit``, ``bare.git/HEAD``, ``bare.git`` itself. Else None."""
+    expanded = _expand(target, env)
+    for path in dict.fromkeys([os.path.realpath(expanded), os.path.normpath(os.path.abspath(expanded))]):
+        folder = path
+        while True:
+            if looks_like_git_dir(folder):
+                return _git_form(_norm(path[len(folder) :].lstrip("/")))
+            parent = os.path.dirname(folder)
+            if parent == folder:
+                break
+            folder = parent
+    return None
 
 
 def _remaining(deadline: float | None, cap: float) -> float:
@@ -645,6 +718,9 @@ def protected_specs(
         engine = _precommit_engine(vault, hooks)
         if engine is not None:
             add(engine, ENGINE, tree=True)
+    # A linked worktree's git dir is somewhere else (linked_git_dirs): the engine checkout's, ~/.scout-worktrees'.
+    for gitdir in linked_git_dirs(env):
+        add(gitdir, GIT_DIR, tree=True)
     # Each per-user path under every home (homes): $HOME's, and the account's when a run starts with another HOME.
     user_homes = homes(env)
     for home in user_homes:
@@ -923,6 +999,8 @@ def protected_write(
     found = _match({canon(target, env), spelled(target, env)}, protected_roots(vault, env))
     if found is None:
         found = _engine_git_write(target, env)
+    if found is None:
+        found = _git_dir_write(target, env)
     if found is None and file_tool:
         try:
             st = os.stat(_expand(target, env))
@@ -1005,7 +1083,8 @@ def tree_write_protected(target: str | Path, vault: Path | None, env: Mapping[st
 
 
 def _holds_a_repository(folder: str) -> str | None:
-    """:data:`GIT_DIR` when ``folder`` or a direct child of it holds a ``.git``, :data:`TOO_MANY` past
+    """:data:`GIT_DIR` when ``folder`` or a direct child of it holds a ``.git`` or a direct child looks like a git
+    dir (a bare repository), :data:`TOO_MANY` past
     :data:`MAX_TREE_ENTRIES` entries, else None (a folder not made yet holds nothing)."""
     if os.path.lexists(os.path.join(folder, ".git")):
         return GIT_DIR
@@ -1014,7 +1093,7 @@ def _holds_a_repository(folder: str) -> str | None:
             for n, entry in enumerate(entries):
                 if n >= MAX_TREE_ENTRIES:
                     return TOO_MANY
-                if os.path.lexists(os.path.join(entry.path, ".git")):
+                if os.path.lexists(os.path.join(entry.path, ".git")) or looks_like_git_dir(entry.path):
                     return GIT_DIR
     except OSError:
         pass  # not a folder yet: the extract makes it, and only what is above it was there to judge
