@@ -658,6 +658,34 @@ def cli_engine_inspect(name: str = typer.Argument(..., help="The run's clone: ~/
     raise typer.Exit(result.exit)
 
 
+@engine_app.command("prune")
+def cli_engine_prune(
+    yes: bool = typer.Option(False, "--yes", help="Remove them; without it, only list them."),
+    days: int | None = typer.Option(
+        None, "--days", min=1, help="Prune a clone with nothing staged after this many days (default: config, 7)."
+    ),
+) -> None:
+    """Remove clones the run broker made in ~/.scout-worktrees once no run needs them (the owner's own command).
+
+    Only clones the broker's own log records, still the folder it made, and over a day old: when their branch was
+    promoted or discarded, or after --days with nothing staged. A branch waiting for review keeps its clone. Your own
+    clones and worktrees are never touched. Each run's broker does the same as it starts. Exits 0 done or nothing to
+    do; 3 listed, nothing removed; 1 the clones folder isn't one; 4 not the owner.
+    """
+    from scout.sandbox import engine_prune, engine_push
+
+    env = _engine_owner_only("prune the run broker's engine clones")
+    try:
+        engine_push.owner_probe(env)
+    except engine_push.Refusal as r:
+        typer.echo(f"engine prune not run: {r.reason}", err=True)
+        raise typer.Exit(r.exit_code) from None
+    result = engine_prune.prune(env, apply=yes, source="cli:engine_prune", stale_days=days)
+    for line in result.lines:
+        typer.echo(line, err=result.exit not in (0, engine_push.EXIT_ASK))
+    raise typer.Exit(result.exit)
+
+
 @engine_app.command("discard")
 def cli_engine_discard(name: str = typer.Argument(..., help="The staged branch's name (scout/<name>).")) -> None:
     """Drop a staged engine branch, its review record and its branch on the staging remote (the owner's own)."""
