@@ -16,6 +16,9 @@ enum KBWriterError: Error, Equatable {
     /// the user knows the change is on disk but uncommitted — a later plugin
     /// sync could otherwise clobber or resurrect it silently.
     case commitFailed(String)
+    /// The path is a Lab page (or the Lab folder): the Knowledge Base never
+    /// changes those, the Lab tab does (`KBLabPages`).
+    case labPage(String)
 
     /// User-facing alert message.
     var userMessage: String {
@@ -27,6 +30,7 @@ enum KBWriterError: Error, Equatable {
         case .conflict(let f): return "\(f) changed on disk."
         case .outsideKnowledgeBase(let n): return "\(n) is outside the knowledge base."
         case .commitFailed(let m): return "The change was written, but the git commit failed: \(m)"
+        case .labPage(let n): return "\(n) is in the Lab. \(KBLabPages.notice)"
         }
     }
 
@@ -38,6 +42,11 @@ enum KBWriterError: Error, Equatable {
 
 /// Serializes knowledge-base file mutations (save, create, delete, rename) and
 /// git-commits each change scoped to the touched path(s).
+///
+/// Every entry point refuses a path in the Lab (`knowledge-base/lab/`), before
+/// touching anything: Lab pages are changed from the Lab tab (`KBLabPages`).
+/// A rename elsewhere leaves the links inside Lab pages as written and
+/// reports them skipped (`.labPage`).
 ///
 /// Unlike a single-field rewrite (`GuardedFileWrite`'s re-apply-on-conflict
 /// strategy), the KB editor saves the
@@ -72,7 +81,7 @@ actor KnowledgeBaseFileWriter {
         baselineContents: String?,
         label: String
     ) async throws -> VaultChange? {
-        try ensureInsideKB(fileURL)
+        try ensureWritable(fileURL)
         let previous = tail
         let task = Task { [scoutDirectory, gitService] in
             _ = await previous?.value
@@ -89,7 +98,7 @@ actor KnowledgeBaseFileWriter {
     /// file's URL.
     @discardableResult
     func createFile(in directory: URL, name: String, initialContents: String) async throws -> URL {
-        try ensureInsideKB(directory)
+        try ensureWritable(directory)
         let previous = tail
         let task = Task { [scoutDirectory, gitService] in
             _ = await previous?.value
@@ -105,7 +114,7 @@ actor KnowledgeBaseFileWriter {
     /// Returns the deleted bytes for undo, which writes the note back.
     @discardableResult
     func delete(fileURL: URL, label: String) async throws -> VaultChange? {
-        try ensureInsideKB(fileURL)
+        try ensureWritable(fileURL)
         let previous = tail
         let task = Task { [scoutDirectory, gitService] in
             _ = await previous?.value
@@ -146,7 +155,12 @@ actor KnowledgeBaseFileWriter {
     func renameUpdatingLinks(
         fileURL: URL, to newName: String, links: KBRenameLinkPlan?
     ) async throws -> KBRenameResult {
-        try ensureInsideKB(fileURL)
+        try ensureWritable(fileURL)
+        // Nothing moves into the Lab either. A name that isn't valid fails
+        // in the rename itself, with its own message.
+        if let dest = try? Self.renameDestination(for: fileURL, to: newName) { try ensureNotLab(dest) }
+        // Lab pages linking here are skipped (and reported) in the rename,
+        // not refused: they stay inside the KB check like every other note.
         for url in links?.notes ?? [] { try ensureInsideKB(url) }
         let previous = tail
         let task = Task { [scoutDirectory, gitService] in
@@ -162,7 +176,7 @@ actor KnowledgeBaseFileWriter {
     /// Undo or redo a change this writer made, in its serial queue. Only
     /// paths inside the knowledge base are ever restored.
     func restore(_ change: VaultChange, _ direction: UndoDirection) async throws {
-        for url in change.urls { try ensureInsideKB(url) }
+        for url in change.urls { try ensureWritable(url) }
         let previous = tail
         let task = Task { [scoutDirectory, gitService] in
             _ = await previous?.value
@@ -173,6 +187,19 @@ actor KnowledgeBaseFileWriter {
     }
 
     // MARK: - Guard
+
+    /// Inside the knowledge base, and not in the Lab.
+    private func ensureWritable(_ url: URL) throws {
+        try ensureInsideKB(url)
+        try ensureNotLab(url)
+    }
+
+    /// Refuse the Lab folder and everything in it (`KBLabPages`).
+    private func ensureNotLab(_ url: URL) throws {
+        if KBLabPages.contains(url, scoutDirectory: scoutDirectory) {
+            throw KBWriterError.labPage(url.lastPathComponent)
+        }
+    }
 
     /// Reject any path that resolves outside `scoutDirectory/knowledge-base` —
     /// defense against a crafted selection escaping the KB root.
@@ -294,7 +321,8 @@ actor KnowledgeBaseFileWriter {
         // The move succeeded: now the links. Nothing here throws, so a note
         // that can't be updated never strands the rename half-done.
         var report = KBRenameLinkReport(
-            skipped: (links?.skipped ?? []).map { .init(path: $0, reason: .unsavedEdits) })
+            skipped: (links?.skipped ?? []).map { .init(path: $0, reason: .unsavedEdits) }
+                + (links?.labPages ?? []).map { .init(path: $0, reason: .labPage) })
         var linkBefore: [FileSnapshot] = []
         var linkAfter: [FileSnapshot] = []
         var destAfter = moved?.data
@@ -329,6 +357,11 @@ actor KnowledgeBaseFileWriter {
 
             for url in links.notes where url.standardizedFileURL != fileURL.standardizedFileURL {
                 let source = KnowledgeBaseService.relativePath(of: url, in: scoutDirectory)
+                // A plan made elsewhere may still list a Lab page: never written.
+                if KBLabPages.contains(url, scoutDirectory: scoutDirectory) {
+                    report.skipped.append(.init(path: source, reason: .labPage))
+                    continue
+                }
                 let snapshot: FileSnapshot
                 do { snapshot = try FileSnapshot.capture(url) } catch {
                     report.skipped.append(.init(path: source, reason: .unreadable))
@@ -512,6 +545,9 @@ nonisolated struct KBRenameLinkPlan: Sendable {
     /// Notes that link here but were left alone up front (unsaved edits are
     /// open in them), relative paths.
     let skipped: [String]
+    /// Lab pages that link here, relative paths: left as written, because
+    /// the Knowledge Base never changes a Lab page (`KBLabPages`).
+    var labPages: [String] = []
     /// The note's own links to itself, and whether it has unsaved edits (its
     /// bytes are then left alone; the draft moves with it).
     var selfLinks: Int = 0
@@ -533,13 +569,20 @@ nonisolated struct KBRenameLinkPlan: Sendable {
                      scoutDirectory: URL, drafts: KBDraftStore) -> KBRenameLinkPlan {
         var notes: [URL] = []
         var skipped: [String] = []
+        var labPages: [String] = []
         for note in inbound where note.links > 0 {
             let url = scoutDirectory.appendingPathComponent(note.path)
-            if drafts.draft(for: url)?.isDirty == true { skipped.append(note.path) } else { notes.append(url) }
+            if KBLabPages.contains(relativePath: note.path) {
+                labPages.append(note.path)
+            } else if drafts.draft(for: url)?.isDirty == true {
+                skipped.append(note.path)
+            } else {
+                notes.append(url)
+            }
         }
         let selfURL = scoutDirectory.appendingPathComponent(oldPath)
         return KBRenameLinkPlan(
-            index: index, oldPath: oldPath, notes: notes, skipped: skipped.sorted(),
+            index: index, oldPath: oldPath, notes: notes, skipped: skipped.sorted(), labPages: labPages.sorted(),
             selfLinks: KBLinkRewrite.selfLinks(of: oldPath, in: index),
             selfHasUnsavedEdits: drafts.draft(for: selfURL)?.isDirty == true)
     }

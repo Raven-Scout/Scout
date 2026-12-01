@@ -16,11 +16,11 @@ Real bugs, mostly small. Recommended as a single "correctness hardening" PR for 
 | [#45](https://github.com/Raven-Scout/scout-app-legacy/issues/45) | High | `fireNow` hardcodes `"scoutctl"` argv[0] instead of the resolved path prefix (wrong invocation when scoutctl is absolute) and swallows the failure with `try?`. |
 | [#46](https://github.com/Raven-Scout/scout-app-legacy/issues/46) | High | Action Items hardcodes `America/New_York` — non-ET users open the wrong daily file. |
 | [#47](https://github.com/Raven-Scout/scout-app-legacy/issues/47) | High | Action Items load/reparse errors are swallowed by `try?` → the view sticks on `.loading`. Surface the existing `.failed` state. |
-| [#48](https://github.com/Raven-Scout/scout-app-legacy/issues/48) | High | Concurrent app↔plugin git writes: handle `.git/index.lock` collisions (retry + surface), and the per-file read-modify-write race in `PerFileItemWriter.performResolve`. |
+| [#48](https://github.com/Raven-Scout/scout-app-legacy/issues/48) | High | Concurrent app↔plugin git writes: handle `.git/index.lock` collisions (retry + surface). (The per-file read-modify-write race half is gone: `PerFileItemWriter` was deleted in #812.) |
 
 ## Phase 2 — Performance & robustness *(roadmap-tracked; file issues when scheduled)*
 
-- **Offload file I/O off the main thread.** `PerFileDocumentService.reparse`, `ActionItemsDocumentService.reparse`, and `UsageTrackerService` read/parse synchronously on `@MainActor` per FSEvent → beachball on large vaults. `SessionLogService` already uses `Task.detached` — match it.
+- **Offload file I/O off the main thread.** `ActionItemsDocumentService.reparse`, and `UsageTrackerService` read/parse synchronously on `@MainActor` per FSEvent → beachball on large vaults. `SessionLogService` already uses `Task.detached` — match it.
 - **Cache regexes & date formatters.** `ActionItemsParser` recompiles ~7 `NSRegularExpression` + allocates `DateFormatter` per parse, on every FSEvent. Make them `static let`.
 - **Verify/pin CI action versions.** The audit flagged `actions/checkout@v6` / `upload-artifact@v7` as suspect; CI has been passing, so confirm + pin, and consider gating release tags on tests (`scripts/release.sh` tags without a test gate).
 - **Configurable vault root.** `~/Scout` is hardcoded (`AppState.swift:50`) while sub-paths are overridable; folded into onboarding ([#51](https://github.com/Raven-Scout/scout-app-legacy/issues/51)).

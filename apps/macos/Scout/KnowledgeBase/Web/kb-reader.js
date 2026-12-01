@@ -3,6 +3,8 @@
 // select any text and leave a comment for Scout.
 //
 // Swift → page:  render {source, display, missing, reset}, endEdit, setEditable {editable}
+//                (editable false: a Lab page, read-only — no in-place edits,
+//                comments, retractions or task ticks)
 // Page → Swift:  ready, openWiki {target}, openTag {tag}, openURL {url},
 //                edit {kind, start, end, line, col, original, buffer}, editDone, editDiscard,
 //                comment {quote, text, afterLine}, retract {marker, from, to},
@@ -288,7 +290,7 @@
     chip.querySelector('.retract').addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      if (editing) return;
+      if (editing || !scout.editable) return;
       const block = chip.closest('[data-ls]');
       send('retract', {
         marker: raw,
@@ -443,7 +445,7 @@
     const box = e.target.closest('input.task-box');
     if (box) {
       e.preventDefault();
-      if (editing || box.dataset.line === '') return;
+      if (editing || !scout.editable || box.dataset.line === '') return;
       send('toggleTask', { line: Number(box.dataset.line) });
     }
   });
@@ -621,6 +623,7 @@
 
   function showBubble() {
     if (editing || !composer.hidden) return;
+    if (!scout.editable) { hideBubble(); return; }
     const s = selectionInDoc();
     if (!s) { hideBubble(); return; }
     const rects = s.range.getClientRects();
@@ -654,6 +657,7 @@
   });
 
   function openComposer() {
+    if (!scout.editable) return;
     const s = selectionInDoc();
     if (!s) return;
     pendingRange = s;
@@ -715,7 +719,7 @@
   document.getElementById('composer-cancel').addEventListener('click', closeComposer);
   composer.addEventListener('submit', (e) => {
     e.preventDefault();
-    if (composerSend.disabled || !pendingRange) return;
+    if (!scout.editable || composerSend.disabled || !pendingRange) return;
     const anchor = anchorLine(pendingRange.range);
     if (anchor == null) { closeComposer(); return; }
     send('comment', {
@@ -738,5 +742,15 @@
 
   scout.on('render', render);
   scout.on('endEdit', () => closeEditor(true));
-  scout.on('setEditable', (m) => { scout.editable = !!m.editable; });
+  scout.on('setEditable', (m) => {
+    scout.editable = !!m.editable;
+    // Read-only hides what would change the note (retract buttons, the
+    // task boxes' hand cursor), and closes anything already open.
+    document.body.classList.toggle('read-only', !scout.editable);
+    if (!scout.editable) {
+      if (editing) closeEditor(true);
+      hideBubble();
+      closeComposer();
+    }
+  });
 })();

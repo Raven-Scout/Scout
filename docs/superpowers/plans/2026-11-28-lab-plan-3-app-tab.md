@@ -21,7 +21,7 @@ through `scoutctl lab`.
 - **Pure presentation logic** (the groups, row progress text, markers and the badge) lives in
   `LabListModel`, apart from the views, so it is unit-tested without SwiftUI.
 - **Views.** `LabListView` and `LabThreadView` replace `PerFileListView(config: .research)`. The
-  Wishlist keeps `PerFileListView`.
+  Wishlist keeps `PerFileListView`. _Superseded 2026-11-30 when #812 merged: Wishlist became part of the Changes tab and `PerFileListView` and the whole `PerFileItems/` module were deleted (see P3-i)._
 
 **Tech Stack:**
 - Swift 6 and SwiftUI, macOS 15.7 deployment target;
@@ -256,11 +256,11 @@ and `summary.py` are the source of truth for verbs and JSON.
 
 **Watching:** watch `<vault>/knowledge-base/`. React only to events whose path is under
 `knowledge-base/lab/`, so the store hears the folder being created. Debounce 250 ms. This
-follows `PerFileDocumentService.startWatching`.
+follows `PerFileDocumentService.startWatching` _(2026-11-30: that service was deleted in #812; follow `ActionItemsDocumentService` instead)_.
 
 - [ ] **Step 1: Write the failing tests.** Use a stub runner, like `StubUsageRunner` in
   `ScoutUsageServiceTests`, and a fake event source, like the one the `PerFileDocumentServiceTests`
-  suite uses.
+  suite used _(2026-11-30: deleted in #812; see `ActionItemsDocumentServiceTests`)_.
   - `refreshDecodesTheList`: the runner returns the `lab-list.json` fixture. Expect
     `availability == .ready`, `list?.threads.count` as in the fixture, and the recorded arguments
     `prefix + ["lab","list","--json"]`.
@@ -451,7 +451,7 @@ they hold a running experiment's outputs.
 - Modify: `apps/macos/Scout/Shell/GoCommands.swift`:
   - `.lab` → title "Lab", `systemImage` "flask", `goShortcutKey` "7" (was "8" before #812 merged; see P3-i);
   - `accessibilityIdentifier` "sidebar-lab";
-  - `badgeDescription` `"\(count) for you"`.
+  - `badgeDescription` `"\(count) for you"`. _Corrected 2026-11-30: the code says `"N need(s) you"`, shared with Sessions and Changes (`SidebarItem.badgeDescription`)._
 - Modify: `apps/macos/Scout/Shell/SidebarView.swift`: `labBadge: Int` replaces `researchBadge`.
 - Modify: `apps/macos/Scout/Shell/AppState.swift`:
   - remove `researchDocumentService` and everything that feeds it;
@@ -464,12 +464,12 @@ they hold a running experiment's outputs.
   - `labService.start()` goes inside the `startsBackgroundWork` guard.
 - Modify: `apps/macos/Scout/Shell/SettingsView.swift`: remove the "Research queue folder" field
   and its `@AppStorage("researchQueuePath")`.
-- Modify: `apps/macos/Scout/PerFileItems/PerFileTabConfig.swift`: remove `static let research`.
+- Modify: `apps/macos/Scout/PerFileItems/PerFileTabConfig.swift`: remove `static let research`. _Superseded 2026-11-30 when #812 merged: `PerFileTabConfig` was deleted with the module, so there is nothing to edit (see P3-i)._
 - Create: `apps/macos/Scout/Lab/Views/LabListView.swift`
 - Modify the tests that name the Research tab:
   - `ScoutTests/Shell/PageLayoutTests.swift` (the `.lab` case renders `LabListView`);
   - `ScoutTests/Shell/ComponentSmokeTests.swift` (wishlist only);
-  - `ScoutTests/PerFile/PerFileTabConfigTests.swift` (drop the research config test);
+  - `ScoutTests/PerFile/PerFileTabConfigTests.swift` (drop the research config test); _superseded 2026-11-30 when #812 merged: deleted, skip this_
   - `ScoutTests/Shell/ViewSmokeTests.swift` (no research-queue dir);
   - any sidebar or Go-key test that lists items.
 
@@ -510,10 +510,10 @@ they hold a running experiment's outputs.
     each the way `PageLayoutTests` renders a page, and assert it doesn't crash.
   - `PageLayoutTests`: add the `.lab` case.
   - A sidebar test asserting `SidebarItem.lab.title == "Lab"`, `accessibilityIdentifier == "sidebar-lab"`,
-    `goShortcutKey == "7"` (was "8" before #812 merged; see P3-i) and `badgeDescription(3) == "3 for you"`, and that `SidebarItem` has
+    `goShortcutKey == "7"` (was "8" before #812 merged; see P3-i) and `badgeDescription(3) == "3 for you"` _(2026-11-30: the real text is "3 need you")_, and that `SidebarItem` has
     no `research` case. The last part is a compile-level check: the test switch is exhaustive.
 - [ ] **Step 2: Run** `LabListViewTests`, `PageLayoutTests`, `AccessibilityFoundationTests`,
-  `ComponentSmokeTests`, `ViewSmokeTests` and `PerFileTabConfigTests`. The Lab ones fail.
+  `ComponentSmokeTests`, `ViewSmokeTests` and `PerFileTabConfigTests`. The Lab ones fail. _(2026-11-30: `PerFileTabConfigTests` was deleted in #812; skip it.)_
 - [ ] **Step 3: Implement the swap and `LabListView`.** Check that `flask` renders on macOS 15.7.
   If it doesn't, use `testtube.2` and say so in the report.
 - [ ] **Step 4: Run the same suites, plus `ButtonStyleGuardTests` and `CardStyleGuardTests`.**
@@ -708,7 +708,7 @@ format matches Action Items. An owner comment with no Scout reply shows
   - `LabContractTests`, `LabServiceTests`, `LabListModelTests`, `LabWriterTests`,
     `LabThreadModelTests`, `LabActionsTests`, `LabListViewTests`;
   - `PageLayoutTests`, `AccessibilityFoundationTests`, `ComponentSmokeTests`, `ViewSmokeTests`,
-    `PerFileTabConfigTests`;
+    `PerFileTabConfigTests` _(deleted in #812, 2026-11-30: skip)_;
   - `VaultUndoControllerTests`, `ButtonStyleGuardTests`, `CardStyleGuardTests`.
 
   Also run the engine's `test_lab_contract.py` and `test_lab_summary.py`. CI runs the rest

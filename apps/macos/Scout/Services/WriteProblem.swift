@@ -177,7 +177,7 @@ struct WriteProblem: Equatable, Identifiable {
             return writeFailure(title: title, details: m)
         case .notFound:
             return WriteProblem(kind: .notFound, title: title, message: e.userMessage, retryable: false)
-        case .alreadyExists, .emptyName, .outsideKnowledgeBase:
+        case .alreadyExists, .emptyName, .outsideKnowledgeBase, .labPage:
             return WriteProblem(kind: .failed, title: title, message: e.userMessage, retryable: false)
         }
     }
