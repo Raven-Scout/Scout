@@ -373,6 +373,35 @@ struct AppStateEngineDecisionTests {
         #expect(AppState.serviceScoutctl(for: .external(i, .devCheckout), layout: layout) == i.scoutctl)
     }
 
+    /// The Changes tab runs the found engine's scoutctl. When an upgrade replaced that engine after the last
+    /// health check, the decision still runs, once, on the engine the pointer names now.
+    @Test func aDecisionSurvivesAnEngineSwappedSinceTheLastHealthCheck() async throws {
+        let tmp = tempDirectory("gated-relaunch")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let runner = RuleBasedRunner()
+        var configuration = AppState.Configuration.testing(scoutDirectory: tmp, runner: runner)
+        let layout = configuration.engineLayout
+        let old = layout.scoutctl(version: "0.9.0")   // gone: the upgrade removed it
+        configuration.initialEngineState = .managed(
+            EngineInstall(root: layout.engineRoot(version: "0.9.0"), scoutctl: old, python: nil, version: "0.9.0", vault: tmp),
+            vaultBootstrapped: true)
+        let f = GateFixture(tmp: tmp, layout: layout, runner: runner, appState: AppState(configuration: configuration))
+        try f.writeManagedPointer()
+        let new = layout.scoutctl(version: "0.10.0")
+        runner.on({ url, _ in url == old }) { url, _, _ in
+            throw ProcessLaunchError(executable: url, underlying: CocoaError(.fileNoSuchFile))
+        }
+        runner.on({ url, args in url == new && args == ["engagement", "consent", "--show"] }) { _, _, _ in
+            ProcessResult(exitCode: 0, stdout: Data("yes\n".utf8), stderr: Data())
+        }
+
+        let outcome = await f.appState.changesDecisions.perform(.consentShow)
+
+        #expect(outcome == .done("yes"))
+        let consentCalls = runner.calls.filter { $0.arguments == ["engagement", "consent", "--show"] }
+        #expect(consentCalls.map(\.executable) == [old, new])
+    }
+
     /// Ruling 69 I3: the Action Items check runs again once the engine
     /// stops gating (onboarding finished), so the banner follows.
     @Test func actionItemsCheckRerunsWhenTheEngineStopsGating() async throws {
