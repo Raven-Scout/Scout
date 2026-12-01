@@ -87,7 +87,7 @@ final class ChangesService: ObservableObject {
         } catch {
             guard mine == generation else { return }
             lastChecked = clock.now()
-            settle(.failed("Couldn't run Scout's engine."))
+            settle(.failed(Self.launchWords(error)))
             return
         }
         guard mine == generation else { return }
@@ -109,7 +109,7 @@ final class ChangesService: ObservableObject {
         } catch {
             guard mine == generation else { return }
             lastChecked = clock.now()
-            settle(.failed(error is EngineLaunchFailure ? EngineLaunchFailure.message : "Couldn't run Scout's engine."))
+            settle(.failed(Self.launchWords(error)))
             return
         }
         guard mine == generation else { return }
@@ -168,6 +168,12 @@ final class ChangesService: ObservableObject {
             return ProcessResult(exitCode: result.exitCode, stdout: data, stderr: Data())
         }
         return state(changes: part("changes"), engagement: part("engagement"), digest: part("digest"))
+    }
+
+    /// What the tab says when running scoutctl threw: the engine-is-updating words for an engine that couldn't be
+    /// started (the snapshot read and the older three reads alike), else the plain failure.
+    nonisolated static func launchWords(_ error: any Error) -> String {
+        error is EngineLaunchFailure ? EngineLaunchFailure.message : "Couldn't run Scout's engine."
     }
 
     /// Click's usage error for a subcommand this engine doesn't have.
