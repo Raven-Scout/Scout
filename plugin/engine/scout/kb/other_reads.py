@@ -1091,13 +1091,18 @@ NAMES = _COPIES | _TARS | _COMPRESSORS | {"zip", "pax", "cpio", "split", "gsplit
                                           "gdiff", "dd", "gdd", "source", ".", "sed", "gsed", "awk", "gawk", "mawk",
                                           "nawk", "perl", "look"}  # fmt: skip
 # Programs that send a file over the network (scout.kb.network_reads judges them; scp and rsync are copies).
-SENDERS = frozenset({"curl", "wget", "wget2", "http", "https", "xh", "xhs", "sftp", "socat", "ncat"})
+SENDERS = frozenset({"curl", "curlie", "wget", "wget2", "http", "https", "xh", "xhs", "sftp", "socat", "ncat", "nc",
+                     "netcat", "gh"})  # fmt: skip
 NAMES |= SENDERS
 
 
 def other_reads(name: str, args: list[str]) -> OtherReads | None:
     """What ``name args`` reads beyond its operands (see the module's docstring), or None for a command that
     reads nothing more."""
+    if name == "find" or re.fullmatch(r"(?:python|pypy)[0-9.]*", name):
+        from scout.kb.network_reads import find_exec, http_server
+
+        return find_exec(args) if name == "find" else http_server(args)  # what they send or serve
     if name not in NAMES and not re.fullmatch(r"perl[0-9.]*", name):
         return None
     if name in SENDERS:  # before the `--help` shortcut: a sender is judged by every word it is given
