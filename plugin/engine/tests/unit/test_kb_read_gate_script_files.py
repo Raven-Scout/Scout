@@ -904,6 +904,9 @@ def test_health_counts_the_tracked_script_kb_reads(tmp_path: Path, monkeypatch: 
     found = health.tracked_script_read_findings([], vault=tmp_path, now=now)
     assert [f.id for f in found] == ["kb.tracked_script_reads"] and "DENY_TRACKED_SCRIPT_KB_READS" in found[0].fix
     assert health.TRACKED_SCRIPT_KB_READ_EVENT == gate.TRACKED_SCRIPT_KB_READ_EVENT
+    # The whole report carries it (a merge once dropped the line that adds it in evaluate).
+    report = health.evaluate(tmp_path, now=now, home=tmp_path)
+    assert "kb.tracked_script_reads" in [f.id for f in report.findings]
     monkeypatch.setattr(live_run, "DENY_TRACKED_SCRIPT_KB_READS", True)
     assert health.tracked_script_read_findings([], vault=tmp_path, now=now) == []  # denied now: nothing to watch
 
