@@ -63,6 +63,26 @@ final class KnowledgeBaseService: ObservableObject {
         self.scoutDirectory = resolved
         self.kbDirectory = resolved.appendingPathComponent("knowledge-base")
         self.fileEvents = fileEvents
+        self.drafts.protectLab(of: resolved)
+    }
+
+    /// Answers of `isLabPage`, by path; emptied on every reparse.
+    private var labPageCache: [String: Bool] = [:]
+
+    /// Whether `url` is a Lab page, read-only in the Knowledge Base: the
+    /// writer's own test (`KBLabPages.contains(_:scoutDirectory:)`), so what
+    /// the editor shows editable is what saves. Cached until the next reparse.
+    func isLabPage(_ url: URL) -> Bool {
+        let key = url.standardizedFileURL.path
+        if let known = labPageCache[key] { return known }
+        let answer = KBLabPages.contains(url, scoutDirectory: scoutDirectory)
+        labPageCache[key] = answer
+        return answer
+    }
+
+    /// `isLabPage` for a path relative to the Scout folder.
+    func isLabPage(relativePath: String) -> Bool {
+        isLabPage(scoutDirectory.appendingPathComponent(relativePath))
     }
 
     /// Build the tree and start watching. Call once when the view appears.
@@ -120,6 +140,8 @@ final class KnowledgeBaseService: ObservableObject {
                 return .loaded(tree, index, stats)
             }.value
             guard let self, !Task.isCancelled else { return }
+            // A symlink may point somewhere else now.
+            self.labPageCache = [:]
             switch result {
             case .loaded(let tree, let index, let stats):
                 self.tree = tree

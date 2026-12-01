@@ -52,8 +52,9 @@ struct KBEditorView: View {
         /// The modes offered; one means no mode switch.
         let modes: [Mode]
 
-        static func `for`(relativePath: String, isMarkdown: Bool) -> Access {
-            if KBLabPages.contains(relativePath: relativePath) {
+        /// `isLabPage`: `KnowledgeBaseService.isLabPage`, the writer's own test.
+        static func `for`(isLabPage: Bool, isMarkdown: Bool) -> Access {
+            if isLabPage {
                 // Rich and Source are editors; a Lab page is read rendered
                 // (other files as plain, read-only text).
                 return Access(canEdit: false, showsLabNotice: true, modes: isMarkdown ? [.read] : [.source])
@@ -187,7 +188,10 @@ struct KBEditorView: View {
                 baselineContents: baselineContents, baselineDate: baselineDate)
     }
     private var isMarkdown: Bool { node.ext == "md" }
-    private var access: Access { .for(relativePath: node.relativePath, isMarkdown: isMarkdown) }
+    /// The writer's own test (`KBLabPages`, through the service's cache), so
+    /// a note shown editable is one that saves: a symlink into the Lab reads
+    /// as a Lab page here too.
+    private var access: Access { .for(isLabPage: service.isLabPage(node.url), isMarkdown: isMarkdown) }
     /// Read mode's web page is on screen (the others are text views).
     private var showsReader: Bool { isMarkdown && !isUnreadable && mode == .read }
 
@@ -201,7 +205,7 @@ struct KBEditorView: View {
                 header
                 EditorialRule()
                 if access.showsLabNotice {
-                    labPageBanner
+                    labPageHint
                 } else if externallyChanged {
                     changedOnDiskBanner
                 } else if Self.showsDraftBanner(restored: restoredDraft, isDirty: isDirty,
@@ -497,17 +501,31 @@ struct KBEditorView: View {
             .padding(.horizontal, 20).padding(.vertical, 8)
     }
 
-    private var labPageBanner: some View {
-        Self.labPageBanner(openLab: onOpenLab)
+    private var labPageHint: some View {
+        Self.labPageHint(openLab: onOpenLab)
     }
 
-    /// A Lab page's notice, in place of the edit controls. Static so the
-    /// layout tests host the banner the reader shows.
-    static func labPageBanner(openLab: (() -> Void)?) -> some View {
-        DSBanner(tone: .info, title: "Lab page",
-                 message: KBLabPages.notice,
-                 actions: openLab.map { open in [ProblemAction("Open the Lab", perform: { open() })] } ?? [])
-            .padding(.horizontal, 20).padding(.vertical, 8)
+    /// A Lab page's read-only hint, in place of the edit controls: the
+    /// Board's quiet read-only bar (`BoardView.readOnlyBar`), not a banner,
+    /// since it's how the page always is rather than something that
+    /// happened. Static so the layout tests host what the reader shows.
+    static func labPageHint(openLab: (() -> Void)?) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "eye")
+                .foregroundStyle(DS.Ink.p4)
+                .accessibilityHidden(true)
+            Text(KBLabPages.notice)
+                .foregroundStyle(DS.Ink.p3)
+                .fixedSize(horizontal: false, vertical: true)
+            if let openLab {
+                Button("Open the Lab", action: openLab)
+                    .buttonStyle(.ds(.link, size: .small))
+            }
+            Spacer(minLength: 0)
+        }
+        .font(DS.font(.caption))
+        .padding(.horizontal, 20).padding(.vertical, 8)
+        .accessibilityElement(children: .contain)
     }
 
     /// Whether the "Unsaved draft" banner shows. Pure, so tests pin it.
@@ -855,26 +873,32 @@ struct KBEditorView: View {
         let unsaved: Int
         /// Bare links left alone because more than one note has the old name.
         var ambiguous: Int = 0
-        /// Of the linking notes, how many are Lab pages (left alone: the
-        /// Knowledge Base never changes one, `KBLabPages`).
+        /// Lab pages that link here, and their links: never updated (the
+        /// Knowledge Base doesn't change a Lab page, `KBLabPages`), so they
+        /// aren't in `links` or `notes`.
         var lab: Int = 0
+        var labLinks: Int = 0
 
+        /// `labPaths`: which of `inbound` are Lab pages, by the editor's own
+        /// test (`KnowledgeBaseService.isLabPage`).
         static func make(inbound: [KBLinkRewrite.Inbound], selfLinks: Int = 0,
-                         unsavedPaths: Set<String>) -> RenameLinks {
-            let linking = inbound.filter { $0.links > 0 }
-            let lab = linking.filter { KBLabPages.contains(relativePath: $0.path) }
+                         unsavedPaths: Set<String>, labPaths: Set<String> = []) -> RenameLinks {
+            let all = inbound.filter { $0.links > 0 }
+            let lab = all.filter { labPaths.contains($0.path) }
+            let linking = all.filter { !labPaths.contains($0.path) }
             return RenameLinks(
                 links: linking.reduce(0) { $0 + $1.links } + selfLinks,
                 notes: linking.count + (selfLinks > 0 ? 1 : 0),
-                unsaved: linking.filter { unsavedPaths.contains($0.path) && !KBLabPages.contains(relativePath: $0.path) }.count,
+                unsaved: linking.filter { unsavedPaths.contains($0.path) }.count,
                 ambiguous: inbound.reduce(0) { $0 + $1.ambiguous },
-                lab: lab.count)
+                lab: lab.count,
+                labLinks: lab.reduce(0) { $0 + $1.links })
         }
 
         private static func count(_ n: Int, _ noun: String) -> String { "\(n) \(noun)\(n == 1 ? "" : "s")" }
 
         /// Nothing to say about links at all.
-        var isEmpty: Bool { notes == 0 && ambiguous == 0 }
+        var isEmpty: Bool { notes == 0 && ambiguous == 0 && lab == 0 }
 
         /// The toggle: "Update 3 links in 2 notes".
         var toggleTitle: String { "Update \(Self.count(links, "link")) in \(Self.count(notes, "note"))" }
@@ -896,12 +920,15 @@ struct KBEditorView: View {
                 : "\(unsaved) notes with unsaved edits won't be updated. Save them first to include them."
         }
 
-        /// Lab pages that link here keep the old name: they're changed from
-        /// the Lab tab, never from here.
+        /// Lab pages that link here keep the old name, whichever way the
+        /// toggle is: the Knowledge Base doesn't change Lab pages.
         var labNote: String? {
             guard lab > 0 else { return nil }
-            return (lab == 1 ? "1 Lab page links here and won't be updated. "
-                             : "\(lab) Lab pages link here and won't be updated. ") + KBLabPages.notice
+            let pages = lab == 1 ? "1 Lab page" : "\(lab) Lab pages"
+            let them = labLinks == 1 ? "it" : "them"
+            return "\(Self.count(labLinks, "link")) in \(pages) won't be updated: the Knowledge Base doesn't change "
+                + "Lab pages, so \(labLinks == 1 ? "it stays" : "they stay") on the old name and stop\(labLinks == 1 ? "s" : "") working. "
+                + "Undo the rename to make \(them) work again."
         }
 
         /// Bare links to a name several notes share are left as they are.
@@ -950,13 +977,19 @@ struct KBEditorView: View {
                     return "\(shown) (\(why))"
                 }.joined(separator: "; ")
                 let n = report.skipped.count
-                let byHand = report.skipped.filter { $0.reason != .labPage }.count
-                // Lab pages aren't fixed by hand here: the Lab tab changes them.
-                let fix = byHand == 0 ? "\(KBLabPages.notice)"
-                    : "fix them by hand, or undo the rename."
-                    + (byHand < n ? " \(KBLabPages.notice)" : "")
-                parts.append("Not updated: \(listed). \(n == 1 ? "Its" : "Their") links still use the old name"
-                             + (byHand == 0 ? ". " : "; ") + fix)
+                let lab = report.skipped.filter { $0.reason == .labPage }.count
+                // A Lab page can't be fixed from here: undo is the way back.
+                let fix: String
+                if lab == 0 {
+                    fix = "fix them by hand, or undo the rename."
+                } else if lab == n {
+                    fix = "undo the rename to make them work again. "
+                        + "The Knowledge Base doesn't change Lab pages."
+                } else {
+                    fix = "fix the notes that aren't Lab pages by hand, or undo the rename. "
+                        + "The Knowledge Base doesn't change Lab pages."
+                }
+                parts.append("Not updated: \(listed). \(n == 1 ? "Its" : "Their") links still use the old name; " + fix)
             }
             guard !parts.isEmpty else { return nil }
             let title = commitProblem != nil ? "Renamed, but not committed" : "Renamed, but some links still use the old name"
@@ -997,7 +1030,9 @@ struct KBEditorView: View {
         let unsaved = Set(renameInbound.map(\.path).filter {
             service.drafts.draft(for: service.scoutDirectory.appendingPathComponent($0))?.isDirty == true
         })
-        let links = RenameLinks.make(inbound: renameInbound, selfLinks: renameSelfLinks, unsavedPaths: unsaved)
+        let labPaths = Set(renameInbound.map(\.path).filter { service.isLabPage(relativePath: $0) })
+        let links = RenameLinks.make(inbound: renameInbound, selfLinks: renameSelfLinks, unsavedPaths: unsaved,
+                                     labPaths: labPaths)
         let nameProblem = Self.renameNameProblem(renameText, for: node.url)
         let newStem = (try? KnowledgeBaseFileWriter.renameDestination(for: node.url, to: renameText))
             .map { KnowledgeBaseFileWriter.noteStem($0.lastPathComponent) }
@@ -1034,10 +1069,6 @@ struct KBEditorView: View {
                             Text(note).font(DS.font(.caption)).foregroundStyle(DS.Status.warn)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        if renameUpdatesLinks, let note = links.labNote {
-                            Text(note).font(DS.font(.caption)).foregroundStyle(DS.Status.warn)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
                         if renameUpdatesLinks,
                            let note = RenameLinks.selfUnsavedNote(selfLinks: renameSelfLinks, hasUnsavedEdits: isDirty) {
                             Text(note).font(DS.font(.caption)).foregroundStyle(DS.Status.warn)
@@ -1045,6 +1076,11 @@ struct KBEditorView: View {
                         }
                     }
                     if let note = links.ambiguousNote(name: node.displayName) {
+                        Text(note).font(DS.font(.caption)).foregroundStyle(DS.Status.warn)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    // Shown whichever way the toggle is: Lab pages are never updated.
+                    if let note = links.labNote {
                         Text(note).font(DS.font(.caption)).foregroundStyle(DS.Status.warn)
                             .fixedSize(horizontal: false, vertical: true)
                     }

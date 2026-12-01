@@ -115,6 +115,7 @@ actor KnowledgeBaseFileWriter {
     @discardableResult
     func delete(fileURL: URL, label: String) async throws -> VaultChange? {
         try ensureWritable(fileURL)
+        try ensureNotHoldingLab(fileURL)
         let previous = tail
         let task = Task { [scoutDirectory, gitService] in
             _ = await previous?.value
@@ -156,6 +157,7 @@ actor KnowledgeBaseFileWriter {
         fileURL: URL, to newName: String, links: KBRenameLinkPlan?
     ) async throws -> KBRenameResult {
         try ensureWritable(fileURL)
+        try ensureNotHoldingLab(fileURL)
         // Nothing moves into the Lab either. A name that isn't valid fails
         // in the rename itself, with its own message.
         if let dest = try? Self.renameDestination(for: fileURL, to: newName) { try ensureNotLab(dest) }
@@ -192,6 +194,14 @@ actor KnowledgeBaseFileWriter {
     private func ensureWritable(_ url: URL) throws {
         try ensureInsideKB(url)
         try ensureNotLab(url)
+    }
+
+    /// Refuse a folder the Lab lies inside (the knowledge base itself):
+    /// deleting or moving it would take every Lab page with it.
+    private func ensureNotHoldingLab(_ url: URL) throws {
+        if KBLabPages.holds(url, scoutDirectory: scoutDirectory) {
+            throw KBWriterError.labPage(url.lastPathComponent)
+        }
     }
 
     /// Refuse the Lab folder and everything in it (`KBLabPages`).
@@ -572,7 +582,7 @@ nonisolated struct KBRenameLinkPlan: Sendable {
         var labPages: [String] = []
         for note in inbound where note.links > 0 {
             let url = scoutDirectory.appendingPathComponent(note.path)
-            if KBLabPages.contains(relativePath: note.path) {
+            if KBLabPages.contains(url, scoutDirectory: scoutDirectory) {
                 labPages.append(note.path)
             } else if drafts.draft(for: url)?.isDirty == true {
                 skipped.append(note.path)
