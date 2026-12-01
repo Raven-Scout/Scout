@@ -398,11 +398,16 @@ actor RecordingRunner {
 
 extension RecordingRunner: ProcessRunner {}
 
-actor SlowRecordingRunner: ProcessRunner {
+/// (Conforms in an extension, like `RecordingRunner`: Swift 6.2 can reject an actor that takes
+/// a `nonisolated protocol` conformance on its declaration, depending on file check order.)
+actor SlowRecordingRunner {
     struct Event: Sendable { enum Kind { case start, end }; let kind: Kind; let at: Date }
     var events: [Event] = []
     let delayMS: Int
     init(delayMS: Int) { self.delayMS = delayMS }
+}
+
+extension SlowRecordingRunner: ProcessRunner {
     func run(executable: URL, arguments: [String], environment: [String : String], workingDirectory: URL?) async throws -> ProcessResult {
         events.append(.init(kind: .start, at: Date()))
         try? await Task.sleep(nanoseconds: UInt64(delayMS) * 1_000_000)

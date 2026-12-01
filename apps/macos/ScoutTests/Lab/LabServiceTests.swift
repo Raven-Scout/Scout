@@ -14,7 +14,9 @@ private func failed(_ code: Int32, _ stderr: String) -> ProcessResult {
 }
 
 /// One canned result per call (the last repeats), recording every call's arguments.
-private actor StubLabRunner: ProcessRunner {
+/// (Both runners here conform in an extension: Swift 6.2 can reject an actor that takes a
+/// `nonisolated protocol` conformance on its declaration.)
+private actor StubLabRunner {
     private var results: [ProcessResult]
     private var arguments: [[String]] = []
 
@@ -26,7 +28,9 @@ private actor StubLabRunner: ProcessRunner {
         arguments.append(args)
         return results.count > 1 ? results.removeFirst() : results[0]
     }
+}
 
+extension StubLabRunner: ProcessRunner {
     nonisolated func run(
         executable: URL, arguments: [String], environment: [String: String], workingDirectory: URL?
     ) async throws -> ProcessResult {
@@ -35,7 +39,7 @@ private actor StubLabRunner: ProcessRunner {
 }
 
 /// Every call waits until the test lets one through; counts calls and overlap.
-private actor GatedLabRunner: ProcessRunner {
+private actor GatedLabRunner {
     private let result: ProcessResult
     private(set) var calls = 0
     private(set) var maxConcurrent = 0
@@ -62,7 +66,9 @@ private actor GatedLabRunner: ProcessRunner {
         }
         running -= 1
     }
+}
 
+extension GatedLabRunner: ProcessRunner {
     nonisolated func run(
         executable: URL, arguments: [String], environment: [String: String], workingDirectory: URL?
     ) async throws -> ProcessResult {
