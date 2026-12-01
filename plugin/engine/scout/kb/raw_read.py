@@ -1925,7 +1925,7 @@ def _shell_split_joined(command: str) -> tuple[list[list[str]], list[str], list[
             statement(";")
         elif c == "&" and not (buf and buf[-1].endswith((">", "<"))) and not command.startswith((">", "&"), i + 1):
             statement("&")
-        elif c == "|":
+        elif c == "|" and not (buf and buf[-1] == ">"):  # `>|`, `>>|`, `&>|`: a clobbering redirection
             piece()
         else:
             buf.append(c)
@@ -1967,11 +1967,24 @@ def _substitution_end(command: str, start: int) -> int:
     return j
 
 
-_REDIRECT = re.compile(r"^\d*(?:>>?|<|&>>?|>&|<&)")
+# A word that starts with a redirection operator, as zsh lexes it: longest operator first (`>&` before `>`), a
+# one-digit or named fd before it (`10>f` is the command `10`), the clobbering and read-write forms included.
+_REDIRECT = re.compile(r"^(?:\d|\{\w+\})?(?:<<<|<<-?|<>|&>>?[|!]?|>>?&[|!]?|>>?[|!]?|<&|<)")
+# The blanks zsh splits words on: a carriage return is part of a word (shlex would split there).
+_BLANKS = " \t\n"
+
+
+def _posix_words(text: str) -> list[str]:
+    """``text``'s words as zsh splits them (on :data:`_BLANKS` only), quotes removed; ValueError on an open quote."""
+    lexer = shlex.shlex(text, posix=True)
+    lexer.whitespace = _BLANKS
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    return list(lexer)
 
 
 def _raw_words(piece: str) -> list[str] | None:
-    """``piece``'s words as typed, quotes and backslashes kept, split where shlex splits them (an unquoted blank);
+    """``piece``'s words as typed, quotes and backslashes kept, split on an unquoted blank (:data:`_BLANKS`);
     None for an unclosed quote or a trailing backslash."""
     out: list[str] = []
     word: list[str] = []
@@ -1989,7 +2002,7 @@ def _raw_words(piece: str) -> list[str] | None:
             escaped = True
         elif c in "'\"":
             quote = c
-        elif c in " \t\r\n":
+        elif c in _BLANKS:
             if started:
                 out.append("".join(word))
                 word, started = [], False
@@ -2008,9 +2021,9 @@ def _shell_words(piece: str) -> list[str]:
     the word as typed: a quoted ``'<'/x`` or ``"2>"/x`` is a word the shell runs, not a redirection."""
     raw = _raw_words(piece)
     if raw is None:
-        pairs = [(w, w) for w in piece.split()]
-    else:  # each raw word's quotes are closed and it holds no unquoted blank: shlex reads it as one word
-        pairs = [(r, "".join(shlex.split(r, posix=True))) for r in raw]
+        pairs = [(w, w) for w in re.split(r"[ \t\n]+", piece) if w]
+    else:  # each raw word's quotes are closed and it holds no unquoted blank: one word
+        pairs = [(r, "".join(_posix_words(r))) for r in raw]
     out: list[str] = []
     skip = False
     for r, w in pairs:
@@ -2300,17 +2313,19 @@ _HEREDOC_DATA = frozenset({
     "ugrep", "rg", "diff", "cmp", "comm", "md5", "md5sum", "shasum", "sha256sum", "pbcopy", "true", ":",
 })  # fmt: skip
 # A command that surely runs nothing a here-document body could hold, so its data bodies stay data: a positive
-# grammar, everything else counts as running its bodies. Outside quotes, none of `$` (parameters, arithmetic,
-# substitutions), a backtick, a backslash, `=` (an assignment, `PATH=x cat`), `[` (a subscript is arithmetic:
-# `$PWD[PATH=5]`), `(`/`)` (subshells, `<(…)`, glob qualifiers, `$[…]`), `{`/`}`; quoted text without `$`, a
-# backslash or a backtick. Every statement starts with an external program from :data:`_QUIET_PROGRAMS` (no
-# builtin: `:`, `true`, `echo`, `printf`, `read` expand a body or their arguments in the shell itself, and
-# `printf %d PATH=5` assigns), no keyword (`for PATH in x`, `if`, `while`, `function`). An external program
-# expands an unquoted body in its own process, after the fork, so the shell's names don't move.
+# grammar, character by character (:func:`_quiet_text`), everything else counts as running its bodies. Its text
+# is plain words (letters, digits and :data:`_QUIET_PUNCTUATION`, quoted runs of those and blanks), `|`, `||`,
+# `&&` and `;` between them, `>`/`>>` (after a digit too: `2>/dev/null`) before a plain word, and `<<`/`<<-`
+# before a delimiter word. So no `$` (parameters, arithmetic, substitutions), backtick, backslash, `=` (an
+# assignment, `PATH=x cat`), `[` (a subscript is arithmetic: `$PWD[PATH=5]`), parentheses or braces, glob or
+# tilde characters, `#`, `!`, a lone `&`, a control character, or any other operator (`<`, `<>`, `<<<`, `>&`,
+# `>|`, `>!`), whose target a reader could take for the command word. Every statement starts with an external
+# program from :data:`_QUIET_PROGRAMS` (no builtin: `:`, `true`, `echo`, `printf`, `read` expand a body or their
+# arguments in the shell itself, and `printf %d PATH=5` assigns), no keyword (`for PATH in x`, `if`, `while`,
+# `function`). An external program expands an unquoted body in its own process, after the fork, so the shell's
+# names don't move.
 _QUIET_PROGRAMS = frozenset({"cat", "tee", "wc", "head", "tail", "sort", "uniq", "tr", "cut", "mkdir"})
-_QUIET_UNQUOTED_STOP = frozenset("$`\\=[](){}")
-# Inside quotes: an expansion, an escape, or a word that reads like a redirection or an operator (`'<'/x`).
-_QUIET_QUOTED_STOP = frozenset("$`\\<>&")
+_QUIET_PUNCTUATION = frozenset("_/.,:@%+-")
 # git and gh read a body as a message (`git commit -F - <<EOF`, `gh pr create --body-file -`) and run nothing of it,
 # but they do run hooks, aliases and extensions: they count as quiet only when every body goes to one of them
 # (none is written to a file) and only for these subcommands, named straight after the program.
@@ -2321,21 +2336,55 @@ _MESSAGE_TAKERS = {
 _DELIMITER_END = " \t\n;&|)<>"
 
 
-def _quiet_text(command: str) -> bool:
-    """``command``'s text is in the quiet grammar: none of :data:`_QUIET_UNQUOTED_STOP` outside quotes, none of
-    :data:`_QUIET_QUOTED_STOP` inside them, every quote closed."""
-    quote = ""
-    for c in command:
-        if quote:
-            if c == quote:
-                quote = ""
-            elif c in _QUIET_QUOTED_STOP:
-                return False
+def _quiet_char(c: str) -> bool:
+    return c.isalnum() or c in _QUIET_PUNCTUATION
+
+
+def _quiet_word(command: str, i: int) -> int:
+    """The index just past the plain word at ``i`` (after spaces or tabs), or -1 for none: letters, digits,
+    :data:`_QUIET_PUNCTUATION`, and closed quotes holding only those and blanks. A quoted `<`, `>` or `&` counts
+    against it too (`cat 'x>y' <<'EOF' > f` has its body judged): a word that reads like an operator is the shape
+    readers have mistaken for a redirection (`'<'/../bin/sh`)."""
+    n = len(command)
+    while i < n and command[i] in " \t":
+        i += 1
+    start = i
+    while i < n:
+        c = command[i]
+        if _quiet_char(c):
+            i += 1
         elif c in "'\"":
-            quote = c
-        elif c in _QUIET_UNQUOTED_STOP:
+            end = command.find(c, i + 1)
+            if end < 0 or not all(_quiet_char(q) or q in _BLANKS for q in command[i + 1 : end]):
+                return -1
+            i = end + 1
+        else:
+            break
+    return i if i > start else -1
+
+
+def _quiet_text(command: str) -> bool:
+    """``command``'s text is in the quiet grammar (see :data:`_QUIET_PROGRAMS`), read character by character."""
+    i, n = 0, len(command)
+    while i < n:
+        c = command[i]
+        if c in _BLANKS:
+            i += 1
+        elif _quiet_char(c) or c in "'\"":
+            i = _quiet_word(command, i)
+        elif command.startswith(("&&", "||"), i):
+            i += 2
+        elif c in "|;":
+            i += 1
+        elif c == ">":
+            i = _quiet_word(command, i + (2 if command.startswith(">>", i) else 1))
+        elif command.startswith("<<", i):
+            i = _quiet_word(command, i + (3 if command.startswith("<<-", i) else 2))
+        else:
             return False
-    return not quote
+        if i < 0:
+            return False
+    return True
 
 
 def _runs_nothing(command: str, message_takers: bool) -> bool:

@@ -758,6 +758,13 @@ def decide(
         command = tool_input.get("command")
         if not isinstance(command, str):
             raise ValueError("Bash call without a command")
+        if _WORD_BLANKS.search(command):
+            # zsh splits words only on a space, tab or newline. Python's str.split, shlex and `\s` also split on a
+            # carriage return and other blanks (`cut<CR>/../usr/bin/grep` is one word to zsh), so the command is
+            # judged a second time with each of them as a character no splitter breaks a word at.
+            joined = _decide_bash(_WORD_BLANKS.sub(_WORD_BLANK_STAND_IN, command), cwd, vault, env, mode, reader=reader)
+            if joined is not None:
+                return joined
         return _decide_bash(command, cwd, vault, env, mode, reader=reader)
     if tool in ("Grep", "Glob"):
         raw = tool_input.get("path")
@@ -839,6 +846,10 @@ def _links_to_vault(links: list[str], vault: Path, resolve: Callable[[str], str 
 
 
 # A command names the vault's KB folders: one spelled out, or action-items/ itself (which holds context/).
+# What Python's str.split (and `\s`, and shlex for `\r`) splits on but zsh keeps inside a word; a test pins it to
+# every str.isspace() character but a space, tab or newline.
+_WORD_BLANKS = re.compile("[\x0b\x0c\r\x1c\x1d\x1e\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]")
+_WORD_BLANK_STAND_IN = "\ue0ff"  # a private-use character: a word character to every splitter, never a blank
 _NAMES_KB_FOLDER = re.compile(r"(?:^|[\s'\"=/])action-items/?(?=$|[\s'\";&|)])", re.IGNORECASE)
 
 

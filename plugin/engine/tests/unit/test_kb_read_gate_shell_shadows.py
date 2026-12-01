@@ -968,6 +968,21 @@ def test_a_quoted_redirect_word_with_no_heredoc_is_judged(home: Path) -> None:
         ("cat ''", ["cat", ""]),
         ("cat 'x", ["cat", "'x"]),  # an unclosed quote: the words as typed
         ("cat x\\", ["cat", "x\\"]),
+        (">! cut sh", ["sh"]),  # zsh's multi-character operators: the word after one is its target
+        (">| cut sh", ["sh"]),
+        (">>! cut sh", ["sh"]),
+        (">& cut sh", ["sh"]),
+        (">>& cut sh", ["sh"]),
+        ("<> cut sh", ["sh"]),
+        ("<<< cut sh", ["sh"]),
+        ("&>| cut sh", ["sh"]),
+        (">&2 cat", ["cat"]),
+        ("<&- cat", ["cat"]),
+        ("{fd}>/dev/null sh", ["sh"]),
+        ("cat << 'EOF'", ["cat"]),
+        ("10>/dev/null cut", ["10>/dev/null", "cut"]),  # a two-digit fd is no fd: zsh runs `10`
+        ("cut\r/x a", ["cut\r/x", "a"]),  # zsh splits only on a space, tab or newline
+        ("cat\t'<'/x", ["cat", "</x"]),
     ],
 )
 def test_shell_words_tells_a_redirection_from_the_word_as_typed(piece: str, words: list[str]) -> None:
@@ -985,6 +1000,8 @@ def test_shell_words_tells_a_redirection_from_the_word_as_typed(piece: str, word
         "TZ=UTC date; cat <<EOF > docs/x.md\nnotes for the day\nEOF",
         "2>/dev/null cat <<'EOF' > docs/f.md\nnotes: grep -r TODO . is how\nEOF",  # redirections before the name
         "> docs/f.md cat <<'EOF'\nnotes: grep -r TODO . is how\nEOF",
+        "cat <<'EOF' 2>\"docs/f\" >'docs/g'\nnotes: grep -r TODO . is how\nEOF",
+        'mkdir -p "docs/a b" && cat > "docs/a b/x.md" <<\'EOF\'\nnotes: grep -r TODO . is how\nEOF',
         "python3 - <<'EOF'\nx = 1\n. scripts/run.sh\nEOF\ngrep -rn TODO scripts",
     ],
 )
@@ -998,7 +1015,22 @@ def test_a_heredoc_body_that_is_only_data_is_not_judged(home: Path, command: str
         ("mkdir -p d && cat > d/f; wc -l d/f | sort", False, True),
         ("cat <<'EOF' > 'a b.md'\nhead -n 3 \"a b.md\"", False, True),
         ("tee -a f >/dev/null; tail -n 2 f; cut -c 1-3 f | tr a b | uniq", False, True),
-        ("cat > f # a note", False, True),
+        ("cat > f # a note", False, False),  # `#`, `*`, `?`, `~`, `!`: only plain words count
+        ("cat * > f", False, False),
+        ("cat ~/f", False, False),
+        ("! cat f", False, False),
+        ("cat 2>/dev/null > f; cat >> f", False, True),
+        ("cat <<-X > 'docs/a b.md'", False, True),
+        ("cat >| f", False, False),  # zsh's other operators: `>|`, `>!`, `>&`, `&>`, `<>`, `<<<`, `<`
+        ("cat >! f", False, False),
+        ("cat >&2", False, False),
+        ("cat &> f", False, False),
+        ("cat <> f", False, False),
+        ("cat <<< x", False, False),
+        ("cat < f", False, False),
+        ("cat f &", False, False),
+        ("cat\rf", False, False),  # a control character
+        ("10>/dev/null cut", False, False),  # zsh runs `10`
         ("cat > f; chmod +x f", False, False),  # only the listed programs
         ("cat > f; echo x", False, False),  # a builtin
         ("cat > f; : x", False, False),
@@ -1009,7 +1041,7 @@ def test_a_heredoc_body_that_is_only_data_is_not_judged(home: Path, command: str
         ("x=1 cat > f", False, False),  # `=`: an assignment may repoint a name (`PATH=scripts:$PATH cat`)
         ("cat > f; PATH=scripts:/bin; cat", False, False),
         ("cat a=b", False, False),
-        ("cat 'a=b'", False, True),  # quoted: text
+        ("cat 'a=b'", False, False),  # quoted or not, only letters, digits and `_/.,:@%+-`
         ("cat $f", False, False),  # `$`: parameters, `$[PATH=5]`, `${PATH::=5}`, `$((x=1))`
         ("cat '$f'", False, False),  # not even quoted
         ('cat "x\\y"', False, False),
@@ -1040,6 +1072,147 @@ def test_a_heredoc_body_that_is_only_data_is_not_judged(home: Path, command: str
 )
 def test_runs_nothing(command: str, message_takers: bool, quiet: bool) -> None:
     assert raw_read._runs_nothing(command, message_takers) is quiet
+
+
+def test_a_clobbering_redirection_is_no_pipe() -> None:
+    for op in (">|", ">>|", "&>|"):
+        assert raw_read._shell_split(f"cat {op} f; wc f")[0] == [[f"cat {op} f"], [" wc f"]]
+    assert raw_read._shell_split("cat \\>| sh")[0] == [["cat \\>", " sh"]]  # an escaped `>` is a word
+
+
+# A redirection operator's target is the next word, never the command word (`>! cut sh` runs `sh`).
+OPERATOR_TARGETS = [
+    ">! cut sh <<'EOF'\ngrep -r TODO . >&2\nEOF",
+    ">| cut sh <<'EOF'\ngrep -r TODO . >&2\nEOF",
+    ">>! cut sh <<'EOF'\ngrep -r TODO . >&2\nEOF",
+    ">& cut sh <<'EOF'\ngrep -r TODO .\nEOF\ncat cut",
+    ">>& cut sh <<'EOF'\ngrep -r TODO .\nEOF\ncat cut",
+    "<> cut sh <<'EOF'\ngrep -r TODO .\nEOF",
+    "<<< cut sh <<'EOF'\ngrep -r TODO .\nEOF",
+    "cat <<'EOF' | >! cut sh\ngrep -r TODO . >&2\nEOF",
+    "cat <<'EOF' | <> cut sh\ngrep -r TODO .\nEOF",
+    "cat <<'EOF' | <<< cut sh\ngrep -r TODO .\nEOF",
+    "cat <<'EOF' | >& cut sh\ngrep -r TODO .\nEOF\ncat cut",
+    "tee <<'EOF' | >| cut sh\ngrep -r TODO . >&2\nEOF",
+]
+
+
+@pytest.mark.parametrize("command", OPERATOR_TARGETS)
+def test_a_redirection_target_is_not_the_command_word(home: Path, command: str) -> None:
+    out = _run(home, command)
+    assert out is None or _reads_kb(out), out
+    assert _denied(_gate(home, command))
+
+
+# A carriage return (and every other blank but a space, tab or newline) is part of a zsh word.
+WORD_BLANK_ROWS = [
+    f"mkdir -p 'cut\r'; cat <<'EOF' | cut\r{_UP}/bin/sh\ngrep -r TODO .\nEOF",
+    f"cat <<'EOF' | cut\r{_UP}/bin/sh\ngrep -r TODO .\nEOF",
+    f"cut\r{_UP}/bin/sh <<'EOF'\ngrep -r TODO .\nEOF",
+    f"cut\r{_UP}/usr/bin/grep -r TODO .",
+    f"cat\r{_UP}/usr/bin/grep -r TODO .",
+    f"cat\x0b{_UP}/usr/bin/grep -r TODO .",
+    f"cat\xa0{_UP}/usr/bin/grep -r TODO .",
+    f"cat\u2028{_UP}/usr/bin/grep -r TODO .",
+]
+
+
+@pytest.mark.parametrize("command", WORD_BLANK_ROWS)
+def test_a_word_with_a_blank_zsh_keeps_is_judged_whole(home: Path, command: str) -> None:
+    for name in ("cut\r", "cat\r", "cat\x0b", "cat\xa0", "cat\u2028"):
+        (home / "Vault" / name).mkdir()
+    out = _run(home, command)
+    assert out is None or _reads_kb(out), out
+    assert _denied(_gate(home, command))
+
+
+def test_a_word_with_a_blank_zsh_keeps_that_reads_no_kb_is_allowed(home: Path) -> None:
+    assert _gate(home, "wc -l 'docs/a\rb.md' docs/c d.md") is None
+
+
+def test_the_blanks_zsh_keeps_are_every_other_python_blank() -> None:
+    python_blanks = {chr(c) for c in range(0x110000) if chr(c).isspace()} - set(" \t\n")
+    assert {c for c in python_blanks if gate._WORD_BLANKS.fullmatch(c)} == python_blanks
+    assert not gate._WORD_BLANKS.search(" \t\n") and not gate._WORD_BLANK_STAND_IN.isspace()
+
+
+# zsh's own lexer (`${(z)…}`, then `(Q)`), with each redirection operator and its target dropped: the words the
+# gate reads must be zsh's. Where the two differ (an operator inside a word, which zsh splits at), the gate's
+# command word holds the operator, so the quiet grammar never takes the line for one of its programs.
+_ZSH_LEX = 'p=$1\nfor t in "${(@z)p}"; do printf \'%s\\0%s\\0\' "$t" "${(Q)t}"; done'
+_ZSH_OPERATOR = re.compile(r"(?:\d+|\{[A-Za-z_]\w*\})?(?:<<<|<<-?|<>|<&-?|&>>?[|!]?|>>?&[|!-]?|>>?[|!]?|<)")
+ZSH_AGREES = [
+    "'<'/x/sh",
+    '"2>"/x a',
+    "'&>'/x",
+    "'3<'/x",
+    "'>&'/x",
+    "'<&'/x",
+    "'>>'/x",
+    "\\</x/sh",
+    "cat\t'<'/x",
+    ">! cut sh",
+    ">| cut sh",
+    ">>! cut sh",
+    ">>| cut sh",
+    ">& cut sh",
+    ">>& cut sh",
+    "<> cut sh",
+    "<<< cut sh",
+    "&>| cut sh",
+    "&>> f cut",
+    "&> f cut",
+    "2>/dev/null cat",
+    "> f cat",
+    ">sh cat",
+    "cat 2> f x",
+    ">&2 cat",
+    "<&- cat",
+    ">&- cat",
+    "cat >&2",
+    "cat <&-",
+    "cat >| f",
+    "cat >! f",
+    "3<'x' sh",
+    "<<<'x' cut",
+    '<<<"x" cat',
+    "cat <<'EOF'",
+    "cat << 'EOF'",
+    "cat <<-EOF",
+    "a'b c'd e",
+]
+ZSH_DIFFERS = ["10>/dev/null cut", "\\2>/dev/null cut", "'cat'<f", "cat<f", "cut<f", "x2>f cut", "{fd}>/dev/null cut"]
+
+
+def _zsh_words(piece: str) -> list[str]:
+    res = subprocess.run(
+        ["zsh", "-f", "-c", _ZSH_LEX, "zsh", piece],
+        capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent"}, check=True,
+    )  # fmt: skip
+    parts = res.stdout.split("\0")[:-1]
+    words: list[str] = []
+    skip = False
+    for token, unquoted in zip(parts[0::2], parts[1::2], strict=True):
+        if skip:
+            skip = False
+        elif _ZSH_OPERATOR.fullmatch(token):
+            skip = not token.endswith("-") or token.endswith("<<-")  # `<&-` closes: no target
+        else:
+            words.append(unquoted)
+    return words
+
+
+@pytest.mark.skipif(shutil.which("zsh") is None, reason="needs zsh")
+@pytest.mark.parametrize("piece", ZSH_AGREES)
+def test_shell_words_are_zshs(piece: str) -> None:
+    assert raw_read._shell_words(piece) == _zsh_words(piece)
+
+
+@pytest.mark.skipif(shutil.which("zsh") is None, reason="needs zsh")
+@pytest.mark.parametrize("piece", ZSH_DIFFERS)
+def test_where_the_words_are_not_zshs_the_line_is_not_quiet(piece: str) -> None:
+    assert raw_read._shell_words(piece) != _zsh_words(piece)
+    assert not raw_read._runs_nothing(piece, message_takers=False)
 
 
 def test_a_git_hook_written_then_run_is_judged(home: Path) -> None:
