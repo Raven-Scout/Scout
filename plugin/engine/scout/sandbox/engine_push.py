@@ -39,6 +39,7 @@ reads, and in the vault's.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import json
@@ -46,9 +47,11 @@ import os
 import posixpath
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
@@ -209,6 +212,7 @@ class PushLimits:
     max_line_chars: int = 4000  # an added line (a phase file's paragraph is one line)
     max_added_bytes: int = 256 << 10  # every added line together
     max_copy_bytes: int = 1 << 30  # the clone's git dir, copied before anything is read from it
+    prune_after_days: int = 7  # a broker-made clone with nothing staged goes after this (scout.sandbox.engine_prune)
     suffixes: frozenset[str] | None = DEFAULT_SUFFIXES  # None: any file type
 
 
@@ -268,6 +272,7 @@ def load_limits(env: Mapping[str, str]) -> PushLimits:
         max_message_bytes=number("max_message_bytes"),
         max_line_chars=number("max_line_chars"),
         max_added_bytes=number("max_added_bytes"),
+        prune_after_days=number("prune_after_days"),
         max_copy_bytes=number("max_copy_bytes"),
         suffixes=suffixes,
     )
@@ -428,25 +433,51 @@ class Git:
         if git_dir is not None:
             argv.append(f"--git-dir={git_dir}")
         argv.extend(args)
+        if _STOPPING.is_set():
+            raise Refusal(CHECK_GIT, "the broker is stopping", exit_code=EXIT_FAILED)
         try:
-            # Bytes, decoded here: text mode's universal newlines turn a bare CR into a line break, and the rest of
-            # an added line then lost its "+" and was never scanned (review B1).
-            raw = subprocess.run(
+            # Its own process group, so a timeout or a stopping broker stops git and every helper it started
+            # (index-pack, the https or ssh transport), not git alone.
+            child = subprocess.Popen(
                 argv,
                 cwd=str(cwd) if cwd is not None else "/",
                 env={**self.env, **(extra_env or {})},
-                input=None if stdin is None else stdin.encode("utf-8", "surrogateescape"),
-                capture_output=True,
-                timeout=timeout,
-                check=False,
+                stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
             )
-        except (OSError, subprocess.TimeoutExpired) as e:  # pragma: no cover - git missing or hung
+        except OSError as e:  # pragma: no cover - git missing
             raise Refusal(CHECK_GIT, f"git didn't finish ({type(e).__name__})", exit_code=EXIT_FAILED) from None
+        with _LIVE_LOCK:
+            _LIVE.add(child)
+        try:
+            if _STOPPING.is_set():  # stop_git ran between the check above and the registration
+                _stop_group(child)
+            # Bytes, decoded here: text mode's universal newlines turn a bare CR into a line break, and the rest of
+            # an added line then lost its "+" and was never scanned (review B1).
+            try:
+                out, err = child.communicate(
+                    None if stdin is None else stdin.encode("utf-8", "surrogateescape"), timeout=timeout
+                )
+            except subprocess.TimeoutExpired:
+                _stop_group(child)
+                child.communicate()
+                raise Refusal(CHECK_GIT, "git didn't finish (TimeoutExpired)", exit_code=EXIT_FAILED) from None
+            except BaseException:  # pragma: no cover - an interrupt in the owner's terminal: git goes with it
+                _stop_group(child)
+                child.wait()
+                raise
+        finally:
+            with _LIVE_LOCK:
+                _LIVE.discard(child)
+        if _STOPPING.is_set():
+            raise Refusal(CHECK_GIT, "the broker is stopping", exit_code=EXIT_FAILED)
         proc = subprocess.CompletedProcess(
-            raw.args,
-            raw.returncode,
-            raw.stdout.decode("utf-8", "surrogateescape"),
-            raw.stderr.decode("utf-8", "surrogateescape"),
+            argv,
+            child.returncode,
+            out.decode("utf-8", "surrogateescape"),
+            err.decode("utf-8", "surrogateescape"),
         )
         if check and proc.returncode != 0:
             raise _GitFailed(proc.returncode)
@@ -454,6 +485,36 @@ class Git:
 
     def out(self, *args: str, **kw: Any) -> str:
         return self.run(*args, **kw).stdout
+
+
+# Every git this process runs, so a broker that is stopping can stop the clone or push its worker is running
+# (scout.sandbox.broker.serve): the wrapper waits for the broker as the run ends, and a clone may take 600 s.
+_LIVE: set[subprocess.Popen[bytes]] = set()
+_LIVE_LOCK = threading.Lock()
+_STOPPING = threading.Event()
+
+
+def _stop_group(child: subprocess.Popen[bytes]) -> None:
+    # A known, accepted window (review N5): `communicate` reaps git before `run` drops it from _LIVE, so a stop_git
+    # landing in between signals a process group id the kernel may already have handed to a new process of this
+    # user's. It needs a pid reused within microseconds, by a process that made itself a group leader.
+    with contextlib.suppress(OSError):
+        os.killpg(child.pid, signal.SIGKILL)
+
+
+def stop_git() -> int:
+    """Stop every git this process is running, with what each started, and refuse new ones until
+    :func:`resume_git`: the broker stopping while a worker clones or pushes. Returns how many were stopped."""
+    _STOPPING.set()
+    with _LIVE_LOCK:
+        live = list(_LIVE)
+    for child in live:
+        _stop_group(child)
+    return len(live)
+
+
+def resume_git() -> None:
+    _STOPPING.clear()
 
 
 class _GitFailed(Exception):
