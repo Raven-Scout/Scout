@@ -921,6 +921,59 @@ def test_a_command_table_entry_set_by_arithmetic_is_judged(home: Path) -> None:
     assert _denied(_gate(home, _SHIM5 + ": $[commands[cat]=5]; cat </dev/null"))
 
 
+# A quoted word that reads like a redirection is a word the shell runs (`'<'/../bin/sh` is a folder named `<`).
+_UP = "/.." * 20
+QUOTED_REDIRECT_WORDS = ["'<'", "'>'", "'2>'", '"<"', "'&>'"]
+
+
+@pytest.mark.parametrize("word", QUOTED_REDIRECT_WORDS)
+def test_a_quoted_redirect_word_that_runs_a_body_is_judged(home: Path, word: str) -> None:
+    command = f"mkdir -p {word}\ncat <<'EOF' | {word}{_UP}/bin/sh\ngrep -r TODO .\nEOF"
+    out = _run(home, command)
+    assert out is None or _reads_kb(out), out
+    assert _denied(_gate(home, command))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"cat <<'EOF' | '<'{_UP}/bin/sh\ngrep -r TODO .\nEOF",
+        f"'<'{_UP}/bin/sh '<'{_UP}/dev/stdin cat <<'EOF'\ngrep -r TODO .\nEOF",
+        *(f"{w}{_UP}/usr/bin/grep -r TODO ." for w in QUOTED_REDIRECT_WORDS),
+    ],
+)
+def test_a_quoted_redirect_word_planted_earlier_is_judged(home: Path, command: str) -> None:
+    for name in ("<", ">", "2>", "&>"):
+        (home / "Vault" / name).mkdir()
+    out = _run(home, command)
+    assert out is None or _reads_kb(out), out
+    assert _denied(_gate(home, command))
+
+
+def test_a_quoted_redirect_word_with_no_heredoc_is_judged(home: Path) -> None:
+    assert _denied(_gate(home, f"mkdir -p '<'; '<'{_UP}/usr/bin/grep -r TODO ."))
+
+
+@pytest.mark.parametrize(
+    ("piece", "words"),
+    [
+        ("'<'/x/sh", ["</x/sh"]),
+        ('"2>"/x a', ["2>/x", "a"]),
+        ("'&>'/x", ["&>/x"]),
+        ("2>/dev/null cat", ["cat"]),
+        ("> f cat", ["cat"]),
+        ("cat <<'EOF'", ["cat"]),
+        ("cat 2> f x", ["cat", "x"]),
+        ('a\'b c\'d "e\\" f" g\\ h', ["ab cd", 'e" f', "g h"]),
+        ("cat ''", ["cat", ""]),
+        ("cat 'x", ["cat", "'x"]),  # an unclosed quote: the words as typed
+        ("cat x\\", ["cat", "x\\"]),
+    ],
+)
+def test_shell_words_tells_a_redirection_from_the_word_as_typed(piece: str, words: list[str]) -> None:
+    assert raw_read._shell_words(piece) == words
+
+
 @pytest.mark.parametrize(
     "command",
     [
@@ -930,6 +983,8 @@ def test_a_command_table_entry_set_by_arithmetic_is_judged(home: Path) -> None:
         "git commit --allow-empty -q -F - <<'EOF'\ngrep -r TODO .\nEOF",
         "LC_ALL=C cat <<'EOF' > docs/f.md\nnotes: grep -r TODO . is how\nEOF",  # judged, and only text
         "TZ=UTC date; cat <<EOF > docs/x.md\nnotes for the day\nEOF",
+        "2>/dev/null cat <<'EOF' > docs/f.md\nnotes: grep -r TODO . is how\nEOF",  # redirections before the name
+        "> docs/f.md cat <<'EOF'\nnotes: grep -r TODO . is how\nEOF",
         "python3 - <<'EOF'\nx = 1\n. scripts/run.sh\nEOF\ngrep -rn TODO scripts",
     ],
 )
@@ -965,6 +1020,9 @@ def test_a_heredoc_body_that_is_only_data_is_not_judged(home: Path, command: str
         ("(cat f)", False, False),
         ("cat > f && { head f; }", False, False),
         ("cat 'x", False, False),  # unclosed quote
+        ("cat | '<'/sh", False, False),  # a quoted word that reads like a redirection
+        ('cat > "a&b"', False, False),
+        ("cat 'x>y'", False, False),
         ("for PATH in 5; do cat; done", False, False),  # a keyword: a loop head assigns
         ("for PATH in 5; cat", False, False),
         ("if cat f; then cat; fi", False, False),

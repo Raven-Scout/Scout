@@ -1970,19 +1970,54 @@ def _substitution_end(command: str, start: int) -> int:
 _REDIRECT = re.compile(r"^\d*(?:>>?|<|&>>?|>&|<&)")
 
 
+def _raw_words(piece: str) -> list[str] | None:
+    """``piece``'s words as typed, quotes and backslashes kept, split where shlex splits them (an unquoted blank);
+    None for an unclosed quote or a trailing backslash."""
+    out: list[str] = []
+    word: list[str] = []
+    quote = ""
+    escaped = started = False
+    for c in piece:
+        if escaped:
+            escaped = False
+        elif quote:
+            if c == quote:
+                quote = ""
+            elif c == "\\" and quote == '"':
+                escaped = True
+        elif c == "\\":
+            escaped = True
+        elif c in "'\"":
+            quote = c
+        elif c in " \t\r\n":
+            if started:
+                out.append("".join(word))
+                word, started = [], False
+            continue
+        word.append(c)
+        started = True
+    if quote or escaped:
+        return None
+    if started:
+        out.append("".join(word))
+    return out
+
+
 def _shell_words(piece: str) -> list[str]:
-    """A piece's words as the shell reads them, quotes removed, redirections dropped."""
-    try:
-        words = shlex.split(piece, posix=True)
-    except ValueError:
-        words = piece.split()
+    """A piece's words as the shell reads them, quotes removed, redirections dropped. A redirection is told from
+    the word as typed: a quoted ``'<'/x`` or ``"2>"/x`` is a word the shell runs, not a redirection."""
+    raw = _raw_words(piece)
+    if raw is None:
+        pairs = [(w, w) for w in piece.split()]
+    else:  # each raw word's quotes are closed and it holds no unquoted blank: shlex reads it as one word
+        pairs = [(r, "".join(shlex.split(r, posix=True))) for r in raw]
     out: list[str] = []
     skip = False
-    for w in words:
+    for r, w in pairs:
         if skip:
             skip = False
-        elif _REDIRECT.match(w):
-            skip = _REDIRECT.sub("", w) == ""  # a bare `>`: its target is the next word
+        elif _REDIRECT.match(r):
+            skip = _REDIRECT.sub("", r) == ""  # a bare `>`: its target is the next word
         else:
             out.append(w)
     return out
@@ -2274,6 +2309,8 @@ _HEREDOC_DATA = frozenset({
 # expands an unquoted body in its own process, after the fork, so the shell's names don't move.
 _QUIET_PROGRAMS = frozenset({"cat", "tee", "wc", "head", "tail", "sort", "uniq", "tr", "cut", "mkdir"})
 _QUIET_UNQUOTED_STOP = frozenset("$`\\=[](){}")
+# Inside quotes: an expansion, an escape, or a word that reads like a redirection or an operator (`'<'/x`).
+_QUIET_QUOTED_STOP = frozenset("$`\\<>&")
 # git and gh read a body as a message (`git commit -F - <<EOF`, `gh pr create --body-file -`) and run nothing of it,
 # but they do run hooks, aliases and extensions: they count as quiet only when every body goes to one of them
 # (none is written to a file) and only for these subcommands, named straight after the program.
@@ -2285,14 +2322,14 @@ _DELIMITER_END = " \t\n;&|)<>"
 
 
 def _quiet_text(command: str) -> bool:
-    """``command``'s text is in the quiet grammar: none of :data:`_QUIET_UNQUOTED_STOP` outside quotes, no `$`,
-    backtick or backslash inside them, every quote closed."""
+    """``command``'s text is in the quiet grammar: none of :data:`_QUIET_UNQUOTED_STOP` outside quotes, none of
+    :data:`_QUIET_QUOTED_STOP` inside them, every quote closed."""
     quote = ""
     for c in command:
         if quote:
             if c == quote:
                 quote = ""
-            elif c in "$`\\":
+            elif c in _QUIET_QUOTED_STOP:
                 return False
         elif c in "'\"":
             quote = c
