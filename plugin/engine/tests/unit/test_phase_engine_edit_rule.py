@@ -47,12 +47,23 @@ def test_it_names_every_mutating_git_operation_it_forbids() -> None:
         assert op in rule, op
 
 
-def test_it_prescribes_a_fresh_clone_of_origin_main_under_scout_worktrees() -> None:
+def test_it_prescribes_a_fresh_clone_of_main_under_scout_worktrees() -> None:
     rule = _section(*RULE)
-    assert re.search(r"git clone [^\n]*~/\.scout-worktrees/", rule)
-    assert "origin/main" in rule
+    assert "fresh clone of Scout's `main`" in rule
     assert "never pushes" in rule and "run broker" in rule and "draft PR" in rule  # #817 round 8
     assert "uncommitted" in rule
+
+
+def test_the_run_broker_makes_the_clone_never_the_run() -> None:
+    """A sandboxed run can't write the `.git/config` a clone needs: `engine clone` makes it, then the run branches."""
+    rule = _section(*RULE)
+    assert (
+        "{{SCOUT_DIR}}/scripts/scoutctl engine clone $NAME && git -C ~/.scout-worktrees/$NAME switch -c scout/$NAME"
+        in rule
+    )
+    assert not re.search(r"(?m)^git clone ", rule)
+    assert "Never write inside the clone's `.git`" in rule
+    assert rule.index("engine clone $NAME") < rule.index("engine push $NAME")
 
 
 def test_it_routes_the_phases_backport_tool_to_the_clone() -> None:
@@ -80,3 +91,13 @@ def test_no_phase_hard_codes_a_live_engine_path() -> None:
         if re.search(r"(~|\$HOME|\$\{HOME\})/scout-plugin\b", line)
     ]
     assert hits == []
+
+
+def test_the_run_broker_stages_the_engine_branch_and_the_owner_promotes() -> None:
+    """#817 and #837's review: a run never pushes or opens a PR; the broker stages its branch for the owner."""
+    rule = _section(*RULE)
+    assert "scripts/scoutctl engine push $NAME" in rule
+    assert "never pushes and never opens a PR" in rule
+    assert "run broker" in rule and "promotes it" in rule
+    assert "git push" not in rule and "gh pr create" not in rule
+    assert "never retry a refused push" in rule

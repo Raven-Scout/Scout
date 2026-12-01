@@ -485,6 +485,34 @@ def _python_module(args: list[str]) -> tuple[str, list[str]] | None:
     return None
 
 
+# The owner's step for an engine branch a run staged (#837): only the owner sends it to Scout's public repository.
+ENGINE_OWNER_FORM = "scoutctl engine promote"
+_ENGINE_OWNER = {"promote", "discard", "list", "inspect"}
+
+
+def _scoutctl_words(name: str, args: list[str]) -> list[str] | None:
+    """A scoutctl call's words (no options), by any path to scoutctl or as ``python -m scout`` / ``-m scout.cli``;
+    else None. Other launchers (``-c``, runpy, a copied scoutctl) are left to the write sandbox and the commands'
+    own owner check."""
+    if name == "scoutctl":
+        rest = args
+    elif (
+        name.startswith("python")
+        and (module := _python_module(args)) is not None
+        and module[0] in ("scout", "scout.cli")
+    ):
+        rest = module[1]
+    else:
+        return None
+    return [a for a in rest if not a.startswith("-")]
+
+
+def _engine_owner(name: str, args: list[str]) -> bool:
+    """``scoutctl engine promote|discard|list|inspect``, by any path to scoutctl or as ``python -m scout``."""
+    words = _scoutctl_words(name, args)
+    return words is not None and len(words) >= 2 and words[0] == "engine" and words[1] in _ENGINE_OWNER
+
+
 def _delegate_write(name: str, args: list[str]) -> bool:
     """``scoutctl delegate link|unlink|key|trust-state`` or ``scoutctl inbox pull|apply|revert|sync|review``, by any
     path to scoutctl or as ``python -m scout``."""
@@ -3027,7 +3055,8 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: b
     protected path or a repository's git dir is a protected write); and split's prefixes, as :data:`PREFIX`.
     ``guess``: the program is one an unknown command word may be (_unknown_reader_escape), so an option it doesn't
     have doesn't fail closed."""
-    from scout.kb.other_reads import copy_writes
+    from scout.kb import hook_paths
+    from scout.kb.other_reads import EVERYWHERE, backup_writes, copy_writes
 
     while words and (_ASSIGN.match(words[0]) or words[0] in _KEYWORDS or _program(words[0]) in _PREFIX):
         words = words[1:]
@@ -3049,9 +3078,15 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: b
             copied_files += copied.files
             trees += copied.trees
             prefixes += copied.stems
-        if name in ("cp", "mv", "install", "rsync"):
+        # cp, install and rsync write where copy_writes says, read with their own options (`--exclude .git` names
+        # no source: review of #842, round 5).
+        if name == "mv":
             written += _destinations(name, args)
-        elif name == "ln":
+        if name in ("mv", "ln"):  # GNU's -b/--suffix renames each file it replaces
+            backups = backup_writes(name, args)
+            written += backups.files
+            trees += backups.trees
+        if name == "ln":
             linked += plain  # the link and what it points at: either may be a protected file
             if len(plain) >= 2:  # a symlink's relative target is read from the link's own folder
                 link_dir = os.path.dirname(plain[-1].rstrip("/")) or "."
@@ -3062,7 +3097,7 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: b
             written += _edited_files(args, "eE")
         elif name in _WRITERS:
             written += args
-        elif name in _COPIERS:
+        elif name in _COPIERS and copied is None:  # ln
             written += args[-1:]
         elif name == "dd":
             written += [a[3:] for a in args if a.startswith("of=")]
@@ -3071,6 +3106,8 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: b
                 if flag in ("-o", "--output", "-O", "--output-document"):
                     written.append(value)
     if _PROTECT is not None:
+        if EVERYWHERE in trees:  # say so, rather than name the first protected path below `/`
+            return hook_paths.ANYWHERE
         # A removed path, or a folder written below, is checked once, the stricter way.
         gone = list(dict.fromkeys(removed))
         below = list(dict.fromkeys(t for t in trees if t not in gone))
@@ -4051,6 +4088,8 @@ def _plain_escape(words: list[str], depth: int) -> str | None:
         return "detach"
     if _delegate_write(name, args):
         return DELEGATE_FORM
+    if _engine_owner(name, args):
+        return ENGINE_OWNER_FORM
     script = _shell_script(args, name) if name in _SHELLS else None
     if script is not None:
         return _run_escape(_dq_unescape(script), depth + 1)

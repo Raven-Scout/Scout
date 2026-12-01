@@ -133,6 +133,7 @@ TITLE_REWRITES = "Scout's title-rewrite records"
 TOO_MANY = "too many paths to check"
 UNRESOLVED = "a path the gate can't resolve"
 INLINE_WRITE = "an inline program that writes next to a protected name"
+ANYWHERE = "a write the gate can't place"  # an option or variable it can't see decides where the file goes
 
 AGENT_DIRS = (".codex", ".gemini", ".agents", ".grok", ".cursor")
 CLAUDE_SETTINGS_FILES = ("settings.json", "settings.local.json")

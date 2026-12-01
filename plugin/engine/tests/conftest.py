@@ -107,6 +107,30 @@ def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter, config: p
             terminalreporter.line(f"RERUN {line}")
 
 
+# ---- nothing left in the shared /tmp -------------------------------------------
+#
+# The run sandbox's kernel tests once staged their attacks in /tmp/scout-sbx-*-$$
+# and never removed them. A leftover /tmp/<x>/.git makes the scheduled-run write
+# gate see /tmp as a parent of repositories, so every later run command that
+# extracts or deletes in /tmp is denied on that machine. Stage in tmp_path, or a
+# mkdtemp the test removes. Only names that appeared during this session count:
+# leftovers from before stay someone else's to clear.
+_SHARED_TMP = Path("/private/tmp") if Path("/private/tmp").is_dir() else Path("/tmp")
+_LEAK_PATTERNS = ("scout-sbx-*",)
+
+
+def _shared_tmp_entries() -> set[str]:
+    return {p.name for pattern in _LEAK_PATTERNS for p in _SHARED_TMP.glob(pattern)}
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _no_leftovers_in_shared_tmp() -> Iterator[None]:
+    before = _shared_tmp_entries()
+    yield
+    new = sorted(_shared_tmp_entries() - before)
+    assert not new, f"tests left these in {_SHARED_TMP} (stage in tmp_path and remove them): {new}"
+
+
 @pytest.fixture(autouse=True)
 def _hermetic_env(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
     """Isolate every test from the developer's live vault.

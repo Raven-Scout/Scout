@@ -302,7 +302,7 @@ struct ActionItemsWriterTests {
         // #44: the writer must commit only the daily action-items file it just
         // wrote (`git add -- <path>` / `git commit … -- <path>`), never a repo
         // wide `git add -A` that sweeps in a concurrent plugin session's
-        // uncommitted work. Mirrors PerFileItemWriter/ProposalsWriter.
+        // uncommitted work. Mirrors PerFileItemWriter.
         let vault = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("Scout-\(UUID().uuidString)")
         let ai = vault.appendingPathComponent("action-items")
@@ -398,11 +398,16 @@ actor RecordingRunner {
 
 extension RecordingRunner: ProcessRunner {}
 
-actor SlowRecordingRunner: ProcessRunner {
+/// (Conforms in an extension, like `RecordingRunner`: Swift 6.2 can reject an actor that takes
+/// a `nonisolated protocol` conformance on its declaration, depending on file check order.)
+actor SlowRecordingRunner {
     struct Event: Sendable { enum Kind { case start, end }; let kind: Kind; let at: Date }
     var events: [Event] = []
     let delayMS: Int
     init(delayMS: Int) { self.delayMS = delayMS }
+}
+
+extension SlowRecordingRunner: ProcessRunner {
     func run(executable: URL, arguments: [String], environment: [String : String], workingDirectory: URL?) async throws -> ProcessResult {
         events.append(.init(kind: .start, at: Date()))
         try? await Task.sleep(nanoseconds: UInt64(delayMS) * 1_000_000)
