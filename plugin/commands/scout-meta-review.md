@@ -1,6 +1,6 @@
 ---
 name: scout-meta-review
-description: Run an interactive Scout meta-review — a system-level audit that sits above the individual session types. Checks whether sessions are running, mistake audit is trending well, proposals are flowing, KB files are healthy, and data-source coverage is consistent across session types. Runs in the current conversation.
+description: Run an interactive Scout meta-review — a system-level audit that sits above the individual session types. Checks whether sessions are running, mistake audit is trending well, self-improvements are flowing, KB files are healthy, and data-source coverage is consistent across session types. Runs in the current conversation.
 ---
 
 # Scout Meta Review
@@ -85,16 +85,18 @@ Read `knowledge-base/scout-mistake-audit.md` and analyze:
 
 **Verdict:** Is the system getting better, plateauing, or getting worse? Back it up with data.
 
-### 2b: Dreaming Proposals Pipeline
+### 2b: Self-Improvement Pipeline
 
-Read `dreaming-proposals.md` (and `dreaming-proposals-archive.md` if it exists):
+Read the changes map: `scoutctl changes --json --since 30d` (and `scoutctl changes digest --json` for this week's summary).
 
-1. **Total pending** — how many proposals are waiting for review?
-2. **Age of oldest pending** — how long has it been waiting?
-3. **Throughput** — how many proposals were applied in the last 7 days?
-4. **Bottleneck diagnosis** — is the bottleneck proposal generation, review, or application?
+1. **Changes shipped** — how many changes did Scout make to itself in the last 7 and 30 days, and of which kinds (`counts`)?
+2. **Test outcomes** — of the changes whose test finished (`test.state`), how many were kept, how many are suspect (`test.suspect`), and how many were undone (`test.rolled_back_by`)?
+3. **Waiting for the user** — how many governance changes are in `needs_ok`, and how long has the oldest been waiting?
+4. **Bottleneck diagnosis** — is the bottleneck making changes, testing them (many still `calibrating` or `not-tested`), or the user's OK on governance changes?
 
-**Verdict:** Is the improvement pipeline flowing or clogged?
+If the vault still has an older `dreaming-proposals.md`, note any proposal in it that is approved or ripe but not yet applied.
+
+**Verdict:** Are self-improvements flowing, and are they helping?
 
 ### 2c: Feedback Signal Analysis
 
@@ -213,7 +215,7 @@ Fix them directly. Commit as: `meta-review [HH:MM]: <summary of fix>`
 ### 5c: Propose Structural Changes
 
 For issues that require:
-- Skill file changes → write a dreaming proposal in `dreaming-proposals.md`
+- Skill file changes → note them in the report as recommended changes; the next dreaming session can make them, tested and undoable from the Changes tab. A change to what Scout may do on its own goes to the user as a governance change instead
 - Hook changes → note in the report with a recommended implementation
 - New tooling → note in the report for the user's review
 
@@ -231,7 +233,7 @@ End by presenting a concise summary in the conversation:
 - [strength 2]
 
 ### What needs attention
-- [issue 1] — [quick fix applied / proposal written / needs user's decision]
+- [issue 1] — [quick fix applied / change recommended / needs user's decision]
 - [issue 2] — ...
 
 ### Quick fixes applied

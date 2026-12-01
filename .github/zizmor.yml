@@ -1,0 +1,11 @@
+# zizmor's config (workflow-lint.yml runs it). Each waiver says why.
+rules:
+  dangerous-triggers:
+    ignore:
+      # workflow_run is the risky trigger when a job checks out or runs the
+      # triggering PR's code with a write token. This one doesn't: GitHub runs
+      # main's copy of the workflow, it sparse-checks-out main's .github/scripts
+      # (no `ref:` from the event), persists no credentials, and passes only the
+      # numeric run id and attempt to the script. Its token can rerun jobs
+      # (actions: write) and nothing else. See the file's header.
+      - rerun-unacquired.yml
