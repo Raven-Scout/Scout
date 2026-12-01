@@ -45,7 +45,7 @@ enum AccessibilityTree {
     /// How many readers want the tree built. The switch is app-wide and suites
     /// run side by side, so one reader finishing must not turn it off under
     /// another: one-shot reads queue on the gate above, but a
-    /// `LiveAccessibilityTree` keeps the switch on for a whole test beside them.
+    /// `LiveAccessibilityTree` read switches it on beside them.
     private static var readers = 0
 
     fileprivate static func switchOn() {
@@ -70,7 +70,7 @@ enum AccessibilityTree {
         // The switch is app-wide, so concurrent one-shot readers queue: one
         // caller's disable must never land in the middle of another caller's
         // read. The switch itself is counted, because a `LiveAccessibilityTree`
-        // keeps it on for a whole test without taking this gate.
+        // read switches it on without taking this gate.
         await acquireGate()
         defer { releaseGate() }
         switchOn()
@@ -143,7 +143,13 @@ enum AccessibilityTree {
 /// A view kept hosted across reads, so a test can change the data under a
 /// page and see whether the page shows it — `AccessibilityTree.nodes(of:)`
 /// builds a fresh host per read, which proves a page renders a state but not
-/// that it follows a change. Accessibility stays switched on until `close()`.
+/// that it follows a change.
+///
+/// Accessibility is switched on, and a `KeyWindowGate` turn held, only while
+/// a read runs, never for the whole test: with the switch on beside it, Tab
+/// in `FocusContainerWindowTests` stopped reaching its list, and holding the
+/// turn for a whole live test kept that suite's tests waiting past their
+/// one-minute limit on CI.
 @MainActor
 final class LiveAccessibilityTree {
     private let window: NSWindow
@@ -151,13 +157,10 @@ final class LiveAccessibilityTree {
     private static let readGap: Duration = .milliseconds(400)
     /// How many times a read's own duration the main actor stays free after it.
     private static let idleShare = 3
+    /// How long SwiftUI gets to fill the tree in after the switch comes on.
+    private static let settle: Duration = .milliseconds(300)
 
-    /// Waits for a `KeyWindowGate` turn first and holds it until `close()`, so
-    /// no keyboard-focus test runs while this window and the switch are on.
     init<V: View>(_ view: V, size: CGSize = CGSize(width: 1280, height: 860)) async {
-        await KeyWindowGate.acquire()
-        AccessibilityTree.switchOn()
-        try? await Task.sleep(for: .milliseconds(300))
         let host = NSHostingView(rootView: view)
         host.frame = CGRect(origin: .zero, size: size)
         let window = NSWindow(contentRect: host.frame, styleMask: [.titled, .resizable],
@@ -190,12 +193,17 @@ final class LiveAccessibilityTree {
         var lastRead: Duration = .zero
         repeat {
             try? await Task.sleep(for: max(Self.readGap, lastRead * Self.idleShare))
+            await KeyWindowGate.acquire()
+            AccessibilityTree.switchOn()
+            try? await Task.sleep(for: Self.settle)
             let started = clock.now
             host.layoutSubtreeIfNeeded()
             host.display()
             out = []
             AccessibilityTree.collect(host, into: &out, depth: 0)
             lastRead = clock.now - started
+            AccessibilityTree.switchOff()
+            KeyWindowGate.release()
             if out.count > 1 && condition(out) { return out }
         } while clock.now < deadline
         return out
@@ -203,8 +211,6 @@ final class LiveAccessibilityTree {
 
     func close() {
         window.contentView = nil
-        AccessibilityTree.switchOff()
-        KeyWindowGate.release()
     }
 }
 

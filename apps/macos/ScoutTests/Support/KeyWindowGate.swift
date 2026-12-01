@@ -4,9 +4,10 @@ import Foundation
 /// Suites run in parallel, so two such tests each made their own window key
 /// and stole the other's key status mid-test: a Tab went to the wrong window
 /// (`DisclosureRowFocusTests` failed beside `FocusContainerWindowTests`).
-/// A `LiveAccessibilityTree` takes a turn too: it keeps a full main window
-/// hosted with accessibility switched on app-wide for a whole test, and
-/// Tab in `FocusContainerWindowTests` stopped reaching its list beside one.
+/// A `LiveAccessibilityTree` read takes a turn too, for the moment it
+/// switches accessibility on app-wide: Tab in `FocusContainerWindowTests`
+/// stopped reaching its list beside one. Only for the read: a turn held for a
+/// whole live test kept that suite past its one-minute limit.
 @MainActor
 enum KeyWindowGate {
     private static var busy = false
@@ -19,7 +20,7 @@ enum KeyWindowGate {
     }
 
     /// Takes the turn for a holder whose span isn't one closure
-    /// (`LiveAccessibilityTree`, from `init` to `close()`). Not reentrant:
+    /// (a `LiveAccessibilityTree` read). Not reentrant:
     /// every `acquire()` is paired with exactly one `release()`.
     static func acquire() async {
         if busy {
