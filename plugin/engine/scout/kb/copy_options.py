@@ -296,11 +296,16 @@ KNOWN: dict[str, Known] = {
 }  # fmt: skip
 
 
-def _negated(known: Known) -> Known:
-    """rsync's ``--no-OPTION`` turns OPTION off (``--no-perms``, ``--no-D`` after ``-a``): each long option and each
-    letter has one, and none takes a value."""
-    names = {o[2:] for o in known.longs if not o.startswith("--no-")} | set(known.shorts)
-    return replace(known, longs=known.longs | {f"--no-{n}" for n in names})
-
-
-KNOWN["rsync"] = _negated(KNOWN["rsync"])
+# rsync's --no-OPTION forms (upstream's options.c, and openrsync's --no-cache): only an option that others imply,
+# or whose default varies, can be turned off, and none takes a value (review of #842, rounds 5 and 6).
+_RSYNC_NO = (
+    "8", "8-bit-output", "A", "D", "H", "J", "N", "O", "R", "S", "U", "W", "X", "acls", "append", "atimes",
+    "blocking-io", "c", "cache", "checksum", "compress", "contimeout", "crtimes", "d", "detach", "devices", "dirs",
+    "force", "fuzzy", "g", "group", "h", "hard-links", "human-readable", "i", "i-d", "i-r", "iconv",
+    "implied-dirs", "inc-recursive", "inplace", "itemize-changes", "l", "links", "m", "mkpath", "motd",
+    "msgs2stderr", "munge-links", "o", "omit-dir-times", "omit-link-times", "one-file-system", "open-noatime",
+    "owner", "p", "partial", "perms", "progress", "protect-args", "prune-empty-dirs", "r", "recursive", "relative",
+    "s", "secluded-args", "sparse", "specials", "super", "t", "timeout", "times", "v", "verbose", "whole-file",
+    "write-devices", "x", "xattrs", "y", "z",
+)  # fmt: skip
+KNOWN["rsync"] = replace(KNOWN["rsync"], longs=KNOWN["rsync"].longs | {f"--no-{n}" for n in _RSYNC_NO})

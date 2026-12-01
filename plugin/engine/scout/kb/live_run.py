@@ -3027,7 +3027,7 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: b
     protected path or a repository's git dir is a protected write); and split's prefixes, as :data:`PREFIX`.
     ``guess``: the program is one an unknown command word may be (_unknown_reader_escape), so an option it doesn't
     have doesn't fail closed."""
-    from scout.kb.other_reads import copy_writes
+    from scout.kb.other_reads import backup_writes, copy_writes
 
     while words and (_ASSIGN.match(words[0]) or words[0] in _KEYWORDS or _program(words[0]) in _PREFIX):
         words = words[1:]
@@ -3053,7 +3053,11 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: b
         # no source: review of #842, round 5).
         if name == "mv":
             written += _destinations(name, args)
-        elif name == "ln":
+        if name in ("mv", "ln"):  # GNU's -b/--suffix renames each file it replaces
+            backups = backup_writes(name, args)
+            written += backups.files
+            trees += backups.trees
+        if name == "ln":
             linked += plain  # the link and what it points at: either may be a protected file
             if len(plain) >= 2:  # a symlink's relative target is read from the link's own folder
                 link_dir = os.path.dirname(plain[-1].rstrip("/")) or "."
