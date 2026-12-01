@@ -495,6 +495,9 @@ _STOPPING = threading.Event()
 
 
 def _stop_group(child: subprocess.Popen[bytes]) -> None:
+    # A known, accepted window (review N5): `communicate` reaps git before `run` drops it from _LIVE, so a stop_git
+    # landing in between signals a process group id the kernel may already have handed to a new process of this
+    # user's. It needs a pid reused within microseconds, by a process that made itself a group leader.
     with contextlib.suppress(OSError):
         os.killpg(child.pid, signal.SIGKILL)
 

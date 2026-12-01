@@ -76,6 +76,7 @@ class CloneResult:
     bytes: int = 0
     ino: int | None = None
     dev: int | None = None
+    born: float | None = None  # the .git folder's birth time, where the filesystem keeps one (APFS does)
 
     def line(self) -> str:
         where = f"~/{ep.WORKTREES_DIR}/{self.name}" if self.name else "the clone"
@@ -97,11 +98,14 @@ class CloneResult:
             out["run"] = run
         return out
 
-    def ledger(self) -> dict[str, int]:
+    def ledger(self) -> dict[str, int | float]:
         """The broker log's extra fields for a clone it made (never the vault's)."""
         if self.status != "cloned" or self.ino is None or self.dev is None:
             return {}
-        return {"bytes": self.bytes, "ino": self.ino, "dev": self.dev}
+        out: dict[str, int | float] = {"bytes": self.bytes, "ino": self.ino, "dev": self.dev}
+        if self.born is not None:
+            out["born"] = self.born
+        return out
 
 
 # -- the folder ----------------------------------------------------------------------------------------------------
@@ -281,7 +285,7 @@ def clone(
             _clone(git, url, repo, creds)
             _check_made(git, repo, checked, limits)
             size = disk_bytes(repo)
-            ino, dev = _place(stage, worktrees, checked)
+            ino, dev, born = _place(stage, worktrees, checked)
         finally:
             shutil.rmtree(stage, ignore_errors=True)
     except ep.Refusal as r:
@@ -289,7 +293,7 @@ def clone(
         return CloneResult(r.exit_code, status, r.check, r.reason, shown)
     except ep._GitFailed as e:  # pragma: no cover - a config read of the clone git just made
         return CloneResult(EXIT_FAILED, "failed", CHECK_CLONE, f"a git check failed (exit {e.code})", shown)
-    return CloneResult(EXIT_MADE, "cloned", name=checked, bytes=size, ino=ino, dev=dev)
+    return CloneResult(EXIT_MADE, "cloned", name=checked, bytes=size, ino=ino, dev=dev, born=born)
 
 
 def disk_bytes(folder: Path) -> int:
@@ -304,11 +308,11 @@ def disk_bytes(folder: Path) -> int:
     return total
 
 
-def _place(stage: Path, worktrees: Path, name: str) -> tuple[int, int]:
+def _place(stage: Path, worktrees: Path, name: str) -> tuple[int, int, float | None]:
     """Move ``stage/repo`` to ``worktrees/name`` in one rename that never replaces (:func:`rename_no_replace`), by
     descriptors on both real folders: a folder the run swaps in for either meanwhile is never written through, and a
     name the run took meanwhile, an empty folder included, is refused and kept. Returns the placed ``.git``
-    folder's inode and device (a rename keeps both)."""
+    folder's inode, device and birth time, where the filesystem keeps one (a rename keeps all three)."""
     src = _open_dir(stage, "broker's staging folder")
     try:
         dst = _open_dir(worktrees, f"~/{ep.WORKTREES_DIR} folder")
@@ -328,7 +332,8 @@ def _place(stage: Path, worktrees: Path, name: str) -> tuple[int, int]:
             os.close(dst)
     finally:
         os.close(src)
-    return st.st_ino, st.st_dev
+    born = getattr(st, "st_birthtime", None)
+    return st.st_ino, st.st_dev, None if born is None else float(born)
 
 
 # renameatx_np's RENAME_EXCL (macOS <sys/stdio.h>) and renameat2's RENAME_NOREPLACE (Linux <linux/fs.h>).

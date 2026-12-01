@@ -359,3 +359,152 @@ def test_a_stage_folder_a_stopped_broker_left_is_removed(world: World) -> None:
     os.utime(old, (past, past))
     assert world.make().exit == 0
     assert sorted(p.name for p in base.iterdir()) == ["stage.new"]
+
+
+# -- review of #862: N1–N4 and birth time ---------------------------------------------------------------------------
+
+
+def _deep(top: Path, depth: int) -> None:
+    """A chain of ``depth`` folders under ``top``, made by descriptor (its path is longer than PATH_MAX)."""
+    fd = os.open(top, os.O_RDONLY)
+    for _ in range(depth):
+        os.mkdir("d", dir_fd=fd)
+        sub = os.open("d", os.O_RDONLY, dir_fd=fd)
+        os.close(fd)
+        fd = sub
+    os.close(fd)
+
+
+def test_a_tree_thousands_of_folders_deep_is_removed(world: World) -> None:
+    clone = _broker_clone(world)
+    _deep(clone, 1300)  # what a run can make in its clone's work tree; shutil.rmtree stops at the recursion limit
+    worktrees = world.home / ".scout-worktrees"
+    leftover = worktrees / f"{engine_prune.TRASH_PREFIX}{NAME}.old"
+    leftover.mkdir()
+    _deep(leftover, 1300)
+    result = _prune(world, now=_now(days=8))
+    assert (result.exit, result.removed) == (0, 1), result.lines
+    assert list(worktrees.iterdir()) == []
+
+
+def test_links_a_run_planted_in_its_clone_are_never_followed(world: World, tmp_path: Path) -> None:
+    clone = _broker_clone(world)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.md").write_text("keep\n")
+    (clone / "to-folder").symlink_to(outside)
+    (clone / "to-file").symlink_to(outside / "keep.md")
+    os.link(outside / "keep.md", clone / "hard.md")
+    assert _prune(world, now=_now(days=8)).removed == 1
+    assert (outside / "keep.md").read_text() == "keep\n" and not clone.exists()
+
+
+def test_a_taken_trash_name_is_retried(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    clone = _broker_clone(world)
+    names = iter(["taken", "taken", "free"])
+    monkeypatch.setattr(engine_prune.secrets, "token_hex", lambda _n: next(names))
+    (world.home / ".scout-worktrees" / f"{engine_prune.TRASH_PREFIX}{NAME}.taken").write_text("x")  # not a folder
+    assert _prune(world, now=_now(days=8)).removed == 1
+    assert not clone.exists()
+
+
+def test_a_clone_that_cant_be_moved_aside_is_kept_and_the_others_go(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = _broker_clone(world)
+    second = _broker_clone(world, "other-change")
+    taken = world.home / ".scout-worktrees" / f"{engine_prune.TRASH_PREFIX}{NAME}.same"
+    taken.write_text("x")
+    monkeypatch.setattr(engine_prune.secrets, "token_hex", lambda _n: "same")
+    result = _prune(world, now=_now(days=8))
+    assert result.exit == engine_push.EXIT_FAILED and result.removed == 1
+    assert any(line.startswith(f"kept ~/.scout-worktrees/{NAME}: it couldn't be pruned") for line in result.lines)
+    assert first.is_dir() and not second.exists()
+    assert [c.name for c in engine_prune.clones(world.env())] == [NAME]  # still counted: the next prune retries
+
+
+def test_a_clone_moved_aside_but_not_removed_is_retried(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    clone = _broker_clone(world)
+    monkeypatch.setattr(engine_prune, "_remove_tree", lambda _root, _name: False)
+    result = _prune(world, now=_now(days=8))
+    assert result.exit == engine_push.EXIT_FAILED and "moved ~/.scout-worktrees/" in result.lines[0]
+    assert not clone.exists() and engine_prune.clones(world.env())  # aside, still counted
+    monkeypatch.undo()
+    again = _prune(world, now=_now(days=8))
+    assert again.exit == 0 and "already gone" in again.lines[0], again.lines
+    assert list((world.home / ".scout-worktrees").iterdir()) == [] and engine_prune.clones(world.env()) == []
+
+
+def test_a_sweep_that_fails_never_stops_the_prune(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    clone = _broker_clone(world)
+
+    def boom(_fd: int, _root: Path) -> int:
+        raise RecursionError
+
+    monkeypatch.setattr(engine_prune, "_sweep", boom)
+    result = _prune(world, now=_now(days=8))
+    assert result.exit == engine_push.EXIT_FAILED and result.removed == 1 and not clone.exists()
+    assert "sweep of earlier leftovers failed (RecursionError)" in result.lines[0]
+
+
+def test_listing_and_health_check_the_folder_too(world: World) -> None:
+    clone = _broker_clone(world)
+    shutil.rmtree(clone)
+    subprocess.run(["git", "init", "-q", str(clone)], check=True)  # the owner's own folder under the same name
+    shown = _prune(world, apply=False, now=_now(days=8))
+    assert shown.exit == 0 and shown.lines == [
+        f"would keep ~/.scout-worktrees/{NAME}: it isn't the clone the broker made",
+        "engine prune: nothing to remove",
+    ]
+    (found,) = health.engine_clone_findings(home=world.home, now=_now(days=8))
+    assert "due to be pruned" not in found.summary
+    shutil.rmtree(clone)
+    gone = _prune(world, apply=False, now=_now(days=8))
+    assert gone.lines[0] == f"~/.scout-worktrees/{NAME} is already gone; a prune stops counting it"
+
+
+def test_a_listed_clone_without_an_identity_is_said(world: World) -> None:
+    _broker_clone(world)
+    path = engine_push.push_dir(world.env()) / engine_clone.EVENTS_NAME
+    rows = _log(world)
+    rows[-1]["payload"].pop("ino")
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert _prune(world, apply=False, now=_now(days=8)).lines[0].endswith("the log has no identity for it")
+
+
+def test_a_clone_whose_run_is_still_open_is_kept(world: World) -> None:
+    clone = _broker_clone(world)
+    broker.register_run(world.env(), RUN, pid=os.getpid())  # a run that slept past a day: still open, still alive
+    assert _prune(world, now=_now(days=8)).removed == 0 and clone.is_dir()
+    dead = subprocess.Popen(["/usr/bin/true"])
+    dead.wait()
+    broker.register_run(world.env(), RUN, pid=dead.pid)  # its broker is gone
+    assert _prune(world, now=_now(days=8)).removed == 1
+
+
+def test_a_closed_run_never_keeps_its_clone(world: World) -> None:
+    clone = _broker_clone(world)
+    broker.register_run(world.env(), RUN)
+    broker.close_run(world.env(), RUN, [])
+    assert _prune(world, now=_now(days=8)).removed == 1 and not clone.exists()
+
+
+@pytest.mark.skipif(not hasattr(os.stat_result, "st_birthtime"), reason="no birth time on this filesystem")
+def test_a_git_folder_born_at_another_time_is_not_the_brokers(world: World) -> None:
+    clone = _broker_clone(world)
+    path = engine_push.push_dir(world.env()) / engine_clone.EVENTS_NAME
+    rows = _log(world)
+    assert rows[-1]["payload"]["born"] == os.lstat(clone / ".git").st_birthtime
+    rows[-1]["payload"]["born"] += 1.0
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    result = _prune(world, now=_now(days=8))
+    assert result.removed == 0 and "isn't the clone the broker made" in result.lines[0] and clone.is_dir()
+
+
+def test_a_log_without_a_birth_time_still_matches_by_inode(world: World) -> None:
+    clone = _broker_clone(world)
+    path = engine_push.push_dir(world.env()) / engine_clone.EVENTS_NAME
+    rows = _log(world)
+    rows[-1]["payload"].pop("born", None)
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert _prune(world, now=_now(days=8)).removed == 1 and not clone.exists()
