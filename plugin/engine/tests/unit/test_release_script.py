@@ -39,13 +39,9 @@ def test_release_scripts_stage_every_file_versioning_rewrites():
         ("plugin/" if kind == versioning._PLUGIN else "") + rel for _l, kind, rel, _rx, _e in versioning._TARGETS
     }
     assert "apps/macos/Scout.xcodeproj/project.pbxproj" in rewritten
-    scripts = [REAL_REPO / "scripts/release.sh"]
-    interim = REAL_REPO / "plugin/scripts/release-plugin.sh"  # the plugin/v0.15.x patch path, until it is retired
-    if interim.exists():
-        scripts.append(interim)
-    for script in scripts:
-        missing = rewritten - _staged_paths(script)
-        assert not missing, f"{script.relative_to(REAL_REPO)} does not stage {sorted(missing)}"
+    script = REAL_REPO / "scripts/release.sh"
+    missing = rewritten - _staged_paths(script)
+    assert not missing, f"{script.relative_to(REAL_REPO)} does not stage {sorted(missing)}"
 
 
 def test_harness_shadows_every_signing_and_publishing_tool(tmp_path):
