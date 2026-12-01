@@ -4,7 +4,7 @@ The write judge stripped only bare modifiers (`sudo`, `nice`, `xargs`…) before
 behind `env`, `nohup`, a launcher (`timeout 5`, `stdbuf -o0`, `caffeinate`), a modifier's own options
 (`nice -n 5`: `-n` was taken as the program) or `find -exec` went unjudged, and `env -C DIR` moved where a relative
 path lands (security review of #842, F11). A copy program's options that run a command (rsync's `-e`, scp's
-`-o ProxyCommand=…`, zip's `-TT`, split's `--filter`) weren't judged as commands either, though tar's were (F12).
+`-o ProxyCommand=…`, zip's `-TT`) weren't judged as commands either, though tar's and split's were (F12).
 
 The review of #855 then found (B1) find's `{}` never judged as the path written, (B2) a wrapped command judged only
 for what it writes itself, never in full (`env -C ~ sh -c …`, `find -exec awk …`), (B3) -execdir judged only at the
@@ -471,6 +471,11 @@ def test_runner_options_are_read_getopt_style() -> None:
         "split --filter 'cp /tmp/x .git/config' /tmp/x",
         "tar --info-script='cp /tmp/x .git/config' -tf /tmp/a.tar",
         "tar --rsh-command='cp /tmp/x .git/config' -tf /tmp/a.tar",
+        "tar --set-mtime-command='cp /tmp/x .git/config' -tf /tmp/a.tar",
+        # an abbreviated long option, as the program reads it.
+        "rsync --rsync-p='cp /tmp/x ~/.zshrc' /tmp/a host:b",
+        "zip -T --unzip-c='cp /tmp/x .git/config' /tmp/a.zip /tmp/x",
+        "tar --info-scr='cp /tmp/x .git/config' -tf /tmp/a.tar",
         "cpio -t --rsh-command='cp /tmp/x .git/config' < /tmp/a.cpio",
         # tar's, as before.
         "tar -I 'cp /tmp/x .git/config' -tf /tmp/a.tar",
@@ -510,7 +515,10 @@ def test_an_ordinary_copy_command_passes(vault: Path, scratch: Path, form: str) 
         ("zip", ["-T", "-TT", "unzip -tq", "a.zip", "x"], ["unzip -tq"]),
         ("zip", ["-qTTu", "a.zip", "x"], ["u"]),
         ("zip", ["--unzip-command=t", "a.zip"], ["t"]),
-        ("gsplit", ["--filter=gzip", "x"], ["gzip"]),
+        ("gsplit", ["--filter=gzip", "x"], []),  # other_reads' programs already
+        ("rsync", ["--rsync-p=s", "--rs=x", "a", "h:b"], ["s"]),  # `--rs` is ambiguous: copy_writes fails closed
+        ("zip", ["--unzip-c", "t", "a.zip"], ["t"]),
+        ("tar", ["--set-mtime-command=m", "--to-com=c", "-xf", "a"], ["m", "c"]),
         ("tar", ["-I", "zstd", "--to-command=c", "--checkpoint-action=exec=e", "-xf", "a"], ["zstd", "c", "e"]),
         ("tar", ["--checkpoint-action=dot", "-xf", "a"], []),
         ("tar", ["xIf", "zstd", "a.tar"], ["zstd"]),
@@ -534,3 +542,21 @@ def test_every_command_option_names_an_option_its_parser_takes_a_value_for() -> 
         for spec in program.commands:
             flag = spec.partition("=")[0]
             assert copy_commands(name, [flag, "probe", "a", "b"]) == (["probe"] if "=" not in spec else []), name
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # #842's writes, reached through a wrapper: a backup's suffix, a write anywhere, zip's log, rsync's batch.
+        "timeout 5 gmv -S rc /tmp/x ~/.zsh",
+        "env -C ~ gln -s --suffix=rc /tmp/x .zsh",
+        "nice -n 5 tar -xPf /tmp/a.tar",
+        "env tar -xf /tmp/a.tar --absolute-names",
+        "nohup zip -lf ~/.zshrc /tmp/o.zip /tmp/x",
+        "caffeinate -i rsync --write-batch=.git/hooks/pre-commit /tmp/a /tmp/b",
+        "find /tmp -maxdepth 0 -exec gcp -b --suffix=rc /tmp/x ~/.zsh ';'",
+        "timeout 5 csplit -f '' -b '.git%.0d' /tmp/x 1",
+    ],
+)
+def test_842s_writes_are_judged_behind_a_wrapper(vault: Path, command: str) -> None:
+    _denied(_bash(vault, command))

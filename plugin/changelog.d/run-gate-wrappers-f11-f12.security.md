@@ -27,8 +27,8 @@
 - **A copy program's options that run a command are judged as commands** (`engine/scout/kb/other_reads.py`).
   Each `COPY_PROGRAMS` row now names its command options, and their values are judged as tar's `-I` and
   `--to-command` were: rsync's `-e`/`--rsh` and `--rsync-path` (and `RSYNC_RSH`), scp's `-S` and `-o
-  ProxyCommand=`/`LocalCommand=`/`KnownHostsCommand=`/`Match exec`, zip's `-TT` and `--unzip-command`, split's
-  `--filter`, cpio's `--rsh-command`/`--rmt-command`, and tar's `--info-script`/`-F`, `--new-volume-script`,
-  `--rsh-command` and `--rmt-command` besides (F12). ssh's and sftp's own commands (`-o ProxyCommand=…`, sftp's
-  `-S` and `-D`) are judged before ssh's verdict that it detaches, which `rsync -e 'ssh …'` let by, and ssh's
+  ProxyCommand=`/`LocalCommand=`/`KnownHostsCommand=`/`Match exec`, zip's `-TT` and `--unzip-command`, cpio's
+  `--rsh-command`, and tar's `--info-script`/`-F`, `--new-volume-script`, `--rsh-command`, `--rmt-command` and
+  `--set-mtime-command` besides (F12), each also when abbreviated (`--rsync-p=…`). ssh's and sftp's own commands
+  (`-o ProxyCommand=…`, sftp's `-S` and `-D`) are judged before ssh's verdict that it detaches, which `rsync -e 'ssh …'` let by, and ssh's
   `-E` log and an `-o UserKnownHostsFile=` file are writes.
