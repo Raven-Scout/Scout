@@ -82,6 +82,15 @@ EDGE_CHALLENGE_RE='API Error: 403 Attention Required! \| Cloudflare'
 # quoting it doesn't count. Judged on the LAST attempt only, after AUTH_RE: a race the
 # retry got past says nothing about why the run then failed.
 AUTH_RACE_RE='^(Error: )?(Claude Code )?couldn.{1,3}t verify your sign-in with Anthropic yet|^(Error: )?Claude Code .{0,80}sign-in token was still being refreshed'
+# Claude Code's managed-settings gate: the account's organization publishes settings, and
+# the CLI hadn't loaded them when the run started, so no session began. Nothing is wrong
+# with the login or the vault. The same four strings as the retry wrapper's
+# TRANSIENT_PATTERNS (which says where each comes from), anchored and judged like
+# AUTH_RACE_RE: on the LAST attempt only.
+ORG_SETTINGS_RE='^(Error: )?Claude Code is still loading your organization.{1,3}s settings|^(Error: )?Claude Code couldn.{1,3}t load your organization.{1,3}s settings( \(timed out\)|: Anthropic (returned an error|asked it to retry shortly))|^(Error: )?Claude Code couldn.{1,3}t reach Anthropic to load your organization.{1,3}s settings'
+# `scoutctl agent-runtime exec` stopped the last attempt because it started no session
+# within SCOUT_SESSION_START_TIMEOUT_S (its banner, and its exit code 75).
+START_TIMEOUT_RE='^=== Scout session start timeout: '
 NETWORK_RE='ENOTFOUND|ECONNRESET|ECONNREFUSED|ConnectionRefused|ETIMEDOUT|socket hang up|socket connection was closed unexpectedly|Stream idle timeout|Connection closed mid-response|FailedToOpenSocket'
 GIT_LOCK_RE='index\.lock|HEAD\.lock'
 # Keep in sync with PATTERNS in scripts/rate-limit-detect.sh: that one decides whether to
@@ -116,6 +125,8 @@ classify_failure() {
     if grep -qiE "$BUDGET_RE" <<<"$last_txt"; then echo "budget"
     elif grep -qE "$AUTH_RE" <<<"$auth_txt"; then echo "oauth_expired"
     elif grep -qE "$AUTH_RACE_RE" <<<"$last_txt"; then echo "auth_race"
+    elif grep -qE "$ORG_SETTINGS_RE" <<<"$last_txt"; then echo "org_settings"
+    elif [ "$code" -eq 75 ] && grep -qE "$START_TIMEOUT_RE" <<<"$last_txt"; then echo "start_timeout"
     elif grep -qiE "$NETWORK_RE" <<<"$tail_txt" || grep -qE "$EDGE_CHALLENGE_RE" <<<"$tail_txt"; then echo "network"
     elif grep -qiE "$GIT_LOCK_RE" <<<"$tail_txt"; then echo "git_lock"
     elif grep -qiE "$RATE_LIMIT_RE" <<<"$tail_txt"; then echo "rate_limited"

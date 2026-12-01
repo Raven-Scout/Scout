@@ -37,7 +37,12 @@ TRANSIENT_PATTERNS = (
     r"Connection closed mid-response|went to sleep mid-response|529 Overloaded|^API Error: 500 |"
     r"API Error: 403 Attention Required! \| Cloudflare|"
     r"^(Error: )?(Claude Code )?couldn.{1,3}t verify your sign-in with Anthropic yet|"
-    r"^(Error: )?Claude Code .{0,80}sign-in token was still being refreshed"
+    r"^(Error: )?Claude Code .{0,80}sign-in token was still being refreshed|"
+    r"^(Error: )?Claude Code is still loading your organization.{1,3}s settings|"
+    r"^(Error: )?Claude Code couldn.{1,3}t load your organization.{1,3}s settings"
+    r"( \(timed out\)|: Anthropic (returned an error|asked it to retry shortly))|"
+    r"^(Error: )?Claude Code couldn.{1,3}t reach Anthropic to load your organization.{1,3}s settings|"
+    r"^=== Scout session start timeout: "
 )
 AUTH_PATTERNS = (
     r"^(Failed to authenticate([.:]|$)|Invalid authentication credentials|API Error: 40[13]|"
@@ -157,6 +162,29 @@ class ClaudeCode:
             argv += ["--max-budget-usd", req.budget_cap]
         argv += ["--name", req.run_name, "-p", req.prompt]
         return Launch(argv=tuple(argv), env=dict(MARKER_ENV), stdin=None)
+
+    def session_started(self, vault: Path, since: float) -> bool | None:
+        """Whether a Claude Code session in *vault* has written its transcript since *since* (epoch seconds).
+
+        Claude Code creates a session's transcript as the session starts, in a folder named after the
+        working directory (the runner ``cd``s into the vault). None when that folder isn't there yet (a
+        vault's first run, a moved ``CLAUDE_CONFIG_DIR``): then nothing can be told, and
+        ``agent-runtime exec`` watches nothing. Any transcript counts, so a session someone else has open
+        in the vault reads as started: the wait only ever errs towards leaving an attempt alone.
+        """
+        from scout.scripts import run_cost
+
+        dirs = run_cost.transcript_dirs(vault, run_cost.projects_dir())
+        if not dirs:
+            return None
+        for folder in dirs:
+            for path in folder.glob("*.jsonl"):
+                try:
+                    if path.stat().st_mtime >= since:
+                        return True
+                except OSError:
+                    continue
+        return False
 
     def classify_failure(self, log_tail: str, exit_code: int) -> Failure:
         """The retry wrapper's classification, in its order: transient, then auth, then usage limit."""

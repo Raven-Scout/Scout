@@ -144,6 +144,21 @@ def test_patterns_are_the_wrappers_own() -> None:
             FailureKind.TRANSIENT,
         ),
         ("Claude Code couldn't confirm it: its sign-in token was still being refreshed", FailureKind.TRANSIENT),
+        # The managed-settings gate (synthetic lines; the real ones name the organization).
+        (
+            "Claude Code is still loading your organization's settings. Acme Co requires them before a session "
+            "can start; this usually takes a few seconds.",
+            FailureKind.TRANSIENT,
+        ),
+        ("Claude Code couldn't load your organization's settings (timed out). Acme Co …", FailureKind.TRANSIENT),
+        (
+            "Claude Code couldn't reach Anthropic to load your organization's settings (could not connect).",
+            FailureKind.TRANSIENT,
+        ),
+        ("=== Scout session start timeout: Claude Code started no session in 300 s ===", FailureKind.TRANSIENT),
+        # The gate's endings a retry can't fix, and a quote of the message, are not transient.
+        ("Claude Code couldn't apply your organization's managed settings: none of …", FailureKind.OTHER),
+        ("Note: Claude Code is still loading your organization's settings", FailureKind.OTHER),
         # The session quoting the race mid-line is not one.
         ("Summary: Claude Code couldn't verify your sign-in with Anthropic yet", FailureKind.OTHER),
         ("Failed to authenticate. API Error: 401", FailureKind.AUTH),

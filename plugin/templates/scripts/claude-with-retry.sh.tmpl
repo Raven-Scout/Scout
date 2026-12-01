@@ -16,6 +16,13 @@
 #     being refreshed"                              (sign-in race: another Claude
 #                                                    Code process was refreshing
 #                                                    the shared login)
+#   - "Claude Code is still loading your organization's settings" and its
+#     siblings ("couldn't load … (timed out)", "couldn't reach Anthropic to
+#     load …")                                      (managed settings not loaded
+#                                                    yet: no session started)
+#   - "=== Scout session start timeout: "           (`agent-runtime exec` stopped
+#                                                    an attempt that started no
+#                                                    session; see below)
 #
 # Does NOT retry on:
 #   - 401 / 403 auth failures   (need user intervention)
@@ -50,6 +57,11 @@
 #                              minimum seconds between auth-failure desktop
 #                              notifications (default: one a day)
 #   SCOUT_NO_CAFFEINATE=1      hold no idle-sleep assertion (see POWER below)
+#   SCOUT_SESSION_START_TIMEOUT_S=300
+#                              read by `scoutctl agent-runtime exec`, not here: how
+#                              long, in awake time, an attempt may go without
+#                              starting a session before it is stopped (exit 75)
+#                              and retried; 0 or off for no limit
 #   SCOUT_SANDBOX_PROFILE, SCOUT_SANDBOX_STATUS
 #                              set by the runners: run each attempt inside this
 #                              sandbox-exec profile (see WRITE SANDBOX below)
@@ -115,7 +127,30 @@ fi
 # cron gives a run) `.` is one byte, `’` three. The refresh is one token request by the
 # other process, done in seconds, so the default 60 s backoff is ample, and
 # SCOUT_RETRY_MAX bounds it: a race that is still there on the last attempt ends the run.
-TRANSIENT_PATTERNS='socket connection was closed unexpectedly|Unable to connect to API \(ECONNRESET\)|Unable to connect to API \(ConnectionRefused\)|Unable to connect to API \(ENOTFOUND\)|Unable to connect to API \(FailedToOpenSocket\)|Can.t reach the API server|Stream idle timeout|Connection closed mid-response|went to sleep mid-response|529 Overloaded|^API Error: 500 |API Error: 403 Attention Required! \| Cloudflare|^(Error: )?(Claude Code )?couldn.{1,3}t verify your sign-in with Anthropic yet|^(Error: )?Claude Code .{0,80}sign-in token was still being refreshed'
+#
+# The four `organization.{1,3}s settings` alternatives are Claude Code's managed-settings
+# gate, added 2026-12-01. An account whose organization publishes settings can't start a
+# session until the CLI has loaded them. On 2026-11-26 a morning briefing died on "Claude
+# Code is still loading your organization's settings. <organization> requires them before
+# a session can start; this usually takes a few seconds.": exit 1, $0.00, no session, and
+# "not classified as transient". The first alternative is that line. The other three are
+# the same gate's other "not loaded yet" endings, read from the CLI (2.1.x), which itself
+# ends each with "Try again": "couldn't load your organization's settings (timed out)",
+# "…: Anthropic returned an error" / "…: Anthropic asked it to retry shortly", and
+# "couldn't reach Anthropic to load your organization's settings (could not connect)".
+# Deliberately NOT here, because a retry can't fix them: the gate's "the reply came from
+# a network proxy", "couldn't apply your organization's managed settings", "doesn't allow
+# Claude Code for this account", "because of an internal error" and "does not load your
+# organization's settings in the mode this session was launched in". All are anchored to
+# the line start, like the sign-in race, and the line names the organization only after
+# the part matched here. run-outcome.sh's ORG_SETTINGS_RE is the same four.
+#
+# `^=== Scout session start timeout: ` is `scoutctl agent-runtime exec`'s banner
+# (scout/agent_runtimes/exec.py) when it stops an attempt that started no session within
+# SCOUT_SESSION_START_TIMEOUT_S of awake time (exit 75): the hang with no message at all.
+# That run of 2026-11-26 ended 1814 s after it started without ever starting a session;
+# with the wait, such an attempt ends after 300 s and the retry below still fits in the slot.
+TRANSIENT_PATTERNS='socket connection was closed unexpectedly|Unable to connect to API \(ECONNRESET\)|Unable to connect to API \(ConnectionRefused\)|Unable to connect to API \(ENOTFOUND\)|Unable to connect to API \(FailedToOpenSocket\)|Can.t reach the API server|Stream idle timeout|Connection closed mid-response|went to sleep mid-response|529 Overloaded|^API Error: 500 |API Error: 403 Attention Required! \| Cloudflare|^(Error: )?(Claude Code )?couldn.{1,3}t verify your sign-in with Anthropic yet|^(Error: )?Claude Code .{0,80}sign-in token was still being refreshed|^(Error: )?Claude Code is still loading your organization.{1,3}s settings|^(Error: )?Claude Code couldn.{1,3}t load your organization.{1,3}s settings( \(timed out\)|: Anthropic (returned an error|asked it to retry shortly))|^(Error: )?Claude Code couldn.{1,3}t reach Anthropic to load your organization.{1,3}s settings|^=== Scout session start timeout: '
 
 # Auth-failure class (HTTP 401/403). NOT retried — re-authentication needs a human —
 # but surfaced with a concrete remediation instead of the opaque "not classified"

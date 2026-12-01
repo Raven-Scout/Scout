@@ -34,6 +34,11 @@ AUTH_RACE_LINE = (
     "for alex@example.com."
 )
 
+ORG_SETTINGS_LINE = (
+    "Claude Code is still loading your organization's settings. Acme Co requires them before a session can "
+    "start; this usually takes a few seconds."
+)
+
 SCOUTCTL_STUB = """#!/usr/bin/env python3
 import json, sys
 with open({calls!r}, "a") as fh:
@@ -332,6 +337,36 @@ def test_scout_data_dir_overrides_the_installed_vault_path(vault: Path, outcome:
             "auth_race",
             id="network-then-auth-race",
         ),
+        # Claude Code's managed-settings gate (synthetic lines; the real ones name the organization where
+        # these say Acme Co): no session started, and nothing is wrong with the login.
+        pytest.param(f"{ORG_SETTINGS_LINE}\n", "org_settings", id="org-settings-still-loading"),
+        pytest.param(
+            "Claude Code couldn't load your organization's settings (timed out). Acme Co requires them before "
+            "a session can start. Try again; check https://status.anthropic.com if this persists.\n",
+            "org_settings",
+            id="org-settings-timed-out",
+        ),
+        pytest.param(
+            f"{ORG_SETTINGS_LINE}\n=== Claude retry attempt 2/2 ===\nAPI Error: Connection closed mid-response.\n",
+            "network",
+            id="org-settings-then-network",
+        ),
+        pytest.param(
+            f"Briefing: yesterday's run said {ORG_SETTINGS_LINE}\n", "unknown", id="quoted-org-settings-is-not-one"
+        ),
+        # The gate's endings a retry can't fix are not this class.
+        pytest.param(
+            "Claude Code couldn't apply your organization's managed settings: none of the settings the server "
+            "returned could be applied as written.\n",
+            "unknown",
+            id="org-settings-unusable-is-not-transient",
+        ),
+        # The session-start banner without its exit code (a session quoting it) is not a start timeout.
+        pytest.param(
+            "=== Scout session start timeout: Claude Code started no session in 300 s of awake time ===\n",
+            "unknown",
+            id="start-timeout-banner-needs-exit-75",
+        ),
         pytest.param("Claude Code couldn't verify your sign-in with Anthropic.\n", "unknown", id="no-race-wording"),
         pytest.param(
             "Briefing: two runs stopped because Claude Code couldn't verify your sign-in with Anthropic yet.\n",
@@ -377,6 +412,24 @@ def test_the_failure_class_is_named_from_the_log(vault: Path, outcome: Path, log
     _record(outcome, "dreaming-nightly", 1, log)
 
     assert _ledger(vault)[-1]["failure_class"] == klass
+
+
+def test_an_attempt_stopped_for_starting_no_session_is_a_start_timeout(vault: Path, outcome: Path) -> None:
+    """`agent-runtime exec` stops an attempt that starts no session with exit 75 and its own banner."""
+    banner = (
+        "=== Scout session start timeout: Claude Code started no session in 300 s of awake time "
+        "(SCOUT_SESSION_START_TIMEOUT_S) — stopping this attempt ===\n"
+    )
+    log = _log(
+        vault,
+        f"{banner}=== Transient API error detected — sleeping 60s before retry ===\n"
+        f"=== Claude retry attempt 2/2 ===\n{banner}=== Retry exhausted: 2 attempts, last exit 75 ===\n",
+    )
+
+    _record(outcome, "morning-briefing", 75, log)
+
+    row = _ledger(vault)[-1]
+    assert (row["outcome"], row["failure_class"], row["exit_code"]) == ("failed", "start_timeout", 75)
 
 
 @pytest.mark.parametrize(("exit_code", "expected"), [(0, "ok"), (1, "failed")])

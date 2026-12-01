@@ -16,11 +16,23 @@ parent: it starts the CLI in its own process group, forwards SIGTERM, SIGINT and
 SIGHUP to it, and once the run has used the timeout in *awake* time (since the
 runner's ``SCOUT_RUN_AWAKE_STARTED``, so retries share one budget and a sleeping Mac
 spends none of it) stops the group and exits 124.
+
+**The session-start wait** (2026-12-01). A CLI that hangs before it starts a session
+(Claude Code waiting on its organization's settings, a wedged start-up) used to hold the
+slot until something else ended it, and the retry wrapper never got a second attempt in
+the run's window. For a runtime whose adapter can tell (``session_started``; Claude
+Code's looks for a transcript written since the attempt began), this process also stays
+as the parent, and an attempt that has started no session after
+``SCOUT_SESSION_START_TIMEOUT_S`` (default 300, ``0`` or ``off`` for none) of awake time is
+stopped with exit 75 and a banner the wrapper retries on. It is per attempt; the run
+timeout above still spans all of them. It stands down whenever it can't tell: no
+transcript folder for the vault yet, or an adapter without the method.
 """
 
 from __future__ import annotations
 
 import fnmatch
+import math
 import os
 import signal
 import subprocess
@@ -34,6 +46,18 @@ from scout.agent_runtimes.base import ANTHROPIC_ENV, NON_ANTHROPIC_ENV_ALLOW, Ag
 
 TIMEOUT_EXIT = 124
 KILL_GRACE_S = 10.0
+# An attempt that started no session in time: EX_TEMPFAIL, since a later attempt may well start one.
+START_TIMEOUT_EXIT = 75
+START_TIMEOUT_ENV = "SCOUT_SESSION_START_TIMEOUT_S"
+DEFAULT_START_TIMEOUT_S = 300
+# The banner's opening words. claude-with-retry.sh's TRANSIENT_PATTERNS and run-outcome.sh's START_TIMEOUT_RE
+# match them at the start of a line.
+START_TIMEOUT_BANNER = "=== Scout session start timeout: "
+# How far before the launch a transcript's mtime may be and still count as this attempt's (clock granularity).
+START_SLACK_S = 2.0
+
+# Whether a session has started since the epoch given: True, False, or None when it can't be told.
+StartProbe = Callable[[float], "bool | None"]
 
 
 def build_request(
@@ -125,25 +149,73 @@ def spent_s(
     return max(0, int(wall_now()) - int(raw)) if raw.isdigit() else 0
 
 
+def start_timeout_from(env: Mapping[str, str]) -> int | None:
+    """The session-start wait in seconds: ``SCOUT_SESSION_START_TIMEOUT_S``, None for ``0`` / ``off``, and the
+    default for anything else (unset, or not a whole number)."""
+    raw = env.get(START_TIMEOUT_ENV, "").strip().lower()
+    if raw in {"0", "off"}:
+        return None
+    if raw.isascii() and raw.isdigit():
+        return int(raw)
+    return DEFAULT_START_TIMEOUT_S
+
+
+def start_probe(runtime: AgentRuntime, vault: Path) -> StartProbe | None:
+    """The adapter's "has a session started since …" check for *vault*, or None when it has none or can't
+    tell right now (then nothing is watched: an attempt is never stopped on a guess)."""
+    method = getattr(runtime, "session_started", None)
+    if method is None:
+        return None
+
+    def probe(since: float) -> bool | None:
+        try:
+            answer = method(vault, since)
+        except Exception:  # noqa: BLE001 - a probe that can't run proves nothing
+            return None
+        return answer if isinstance(answer, bool) else None
+
+    return probe if probe(time.time()) is not None else None
+
+
+def _stop_group(pid: int, wait: Callable[[float], object], grace_s: float) -> None:
+    """SIGTERM the CLI's process group, then SIGKILL it after ``grace_s``."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(pid, sig)
+        except ProcessLookupError:
+            return
+        try:
+            wait(grace_s)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
 def run_with_timeout(
     launch: Launch,
     env: Mapping[str, str],
     *,
-    timeout_s: int,
+    timeout_s: int | None,
     runtime_name: str,
     grace_s: float = KILL_GRACE_S,
     awake_now: Callable[[], tuple[str, int]] = awake.now,
     wall_now: Callable[[], float] = time.time,
     poll_s: float = POLL_S,
+    start_timeout_s: int | None = None,
+    session_started: StartProbe | None = None,
 ) -> int:
-    """Run the CLI as a child, stopping it once the run has used ``timeout_s`` of awake time (exit 124).
+    """Run the CLI as a child, stopping it once the run has used ``timeout_s`` of awake time (exit 124), or
+    once this attempt has gone ``start_timeout_s`` of awake time without ``session_started`` saying a
+    session began (exit 75). Either limit may be None.
 
     The budget is re-read from the awake clock every ``poll_s`` (never from ``wait``'s own timer), so a
     host that sleeps mid-run neither spends the budget asleep nor overshoots it on wake.
     """
-    minutes = timeout_s // 60
+    minutes = (timeout_s or 0) // 60
 
     def remaining() -> float:
+        if timeout_s is None:
+            return math.inf
         return timeout_s - spent_s(env, awake_now=awake_now, wall_now=wall_now)
 
     if remaining() <= 0:
@@ -184,31 +256,46 @@ def run_with_timeout(
                 proc.stdin.close()
             except BrokenPipeError:
                 pass
+        # The session-start wait is this attempt's own, on the awake clock; the transcript check behind it
+        # compares file times, so that one is wall time, from just before the launch.
+        watching = start_timeout_s is not None and session_started is not None
+        began_awake = awake_now()[1]
+        began_wall = wall_now() - START_SLACK_S
+        never_started = False
         while True:
             left = remaining()
             if left <= 0:
                 break
+            wait_s = min(left, poll_s)
+            if watching and start_timeout_s is not None and session_started is not None:
+                start_left = start_timeout_s - (awake_now()[1] - began_awake)
+                if start_left > 0:
+                    wait_s = min(wait_s, start_left)
+                elif session_started(began_wall) is False:
+                    never_started = True
+                    break
+                else:
+                    watching = False  # a session started, or it can no longer be told: nothing more to watch
             try:
-                code = proc.wait(timeout=min(left, poll_s))
+                code = proc.wait(timeout=max(wait_s, 0.05))
             except subprocess.TimeoutExpired:
                 continue
             return 128 - code if code < 0 else code
-        print(
-            f"=== Scout run timeout: {runtime_name} ran past {minutes} min of awake time "
-            f"(budget.per_runtime.<id>.run_timeout_minutes) — stopping it ===",
-            file=sys.stderr,
-        )
-        for sig, wait_s in ((signal.SIGTERM, grace_s), (signal.SIGKILL, grace_s)):
-            try:
-                os.killpg(proc.pid, sig)
-            except ProcessLookupError:
-                break
-            try:
-                proc.wait(timeout=wait_s)
-                break
-            except subprocess.TimeoutExpired:
-                continue
-        return TIMEOUT_EXIT
+        if never_started:
+            print(
+                f"{START_TIMEOUT_BANNER}{runtime_name} started no session in {start_timeout_s} s of awake time "
+                f"({START_TIMEOUT_ENV}) — stopping this attempt ===",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"=== Scout run timeout: {runtime_name} ran past {minutes} min of awake time "
+                f"(budget.per_runtime.<id>.run_timeout_minutes) — stopping it ===",
+                file=sys.stderr,
+            )
+        sys.stderr.flush()
+        _stop_group(proc.pid, lambda s: proc.wait(timeout=s), grace_s)
+        return START_TIMEOUT_EXIT if never_started else TIMEOUT_EXIT
     finally:
         # This process usually exits next; put the handlers back anyway (an in-process caller, a test).
         for sig, handler in previous.items():
@@ -222,23 +309,42 @@ def run(
     env: Mapping[str, str] | None = None,
     execute: bool = True,
 ) -> Sequence[str] | int:
-    """Exec the run (``req.timeout_s`` None), or run it under that timeout and return its exit code.
+    """Exec the run (no run timeout and no session-start wait), or run it under them and return its exit code.
 
     ``execute=False`` returns the argv instead (``--print-argv``, tests).
     """
     launch = runtime.headless_argv(req)
-    full_env = launch_env(runtime, launch, os.environ if env is None else env)
+    base_env = os.environ if env is None else env
+    full_env = launch_env(runtime, launch, base_env)
     if not execute:
         return launch.argv
-    if req.timeout_s is None:
-        exec_launch(launch, full_env)
-        raise AssertionError("unreachable: exec returned")  # pragma: no cover
-    return run_with_timeout(launch, full_env, timeout_s=req.timeout_s, runtime_name=runtime.display_name)
+    # The wait is the runner's to set, so it is read from the runner's environment, not the CLI's.
+    start_s = start_timeout_from(base_env)
+    probe = start_probe(runtime, req.vault) if start_s is not None else None
+    if probe is None:
+        if req.timeout_s is None:
+            exec_launch(launch, full_env)
+            raise AssertionError("unreachable: exec returned")  # pragma: no cover
+        return run_with_timeout(launch, full_env, timeout_s=req.timeout_s, runtime_name=runtime.display_name)
+    return run_with_timeout(
+        launch,
+        full_env,
+        timeout_s=req.timeout_s,
+        runtime_name=runtime.display_name,
+        start_timeout_s=start_s,
+        session_started=probe,
+    )
 
 
 __all__ = [
+    "DEFAULT_START_TIMEOUT_S",
     "KILL_GRACE_S",
+    "START_TIMEOUT_BANNER",
+    "START_TIMEOUT_ENV",
+    "START_TIMEOUT_EXIT",
     "TIMEOUT_EXIT",
+    "start_probe",
+    "start_timeout_from",
     "build_request",
     "spent_s",
     "exec_launch",
