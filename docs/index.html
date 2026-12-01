@@ -1,0 +1,718 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scout: your work, as files you own</title>
+<meta name="description" content="Scout is an open-source background agent for Claude Code. It reads your work tools on a schedule, cross-checks them, and leaves you a short, sourced list of what needs you. Everything it learns goes into plain Markdown on your Mac, one git commit per run.">
+<meta name="theme-color" content="#f3f4f1" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f1112" media="(prefers-color-scheme: dark)">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Scout: your work, as files you own">
+<meta property="og:description" content="An open-source background agent for Claude Code. A short, sourced list of what needs you each morning, and a knowledge base in a folder you own.">
+<meta property="og:url" content="https://raven-scout.github.io/Scout/">
+<meta property="og:image" content="https://raven-scout.github.io/Scout/assets/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Scout: your work, as files you own.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://raven-scout.github.io/Scout/">
+<link rel="icon" type="image/svg+xml" href="assets/scout-icon.svg">
+<link rel="preload" href="assets/fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="fonts.css">
+<link rel="stylesheet" href="site.css">
+<script>
+  /* Apply a saved theme before first paint. Without one, the page follows the system.
+     The js class lets the demos start in their "before" state without a flash. */
+  document.documentElement.classList.add('js');
+  try { var t = localStorage.getItem('scout-theme'); if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t); } catch (e) {}
+</script>
+<script src="site.js" defer></script>
+<script src="analytics.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-head">
+  <div class="wrap">
+    <a class="brand" href="./" aria-label="Scout home"><img src="assets/scout-icon.svg" alt="" width="28" height="28">Scout</a>
+    <nav class="nav" aria-label="Sections">
+      <a href="#vault">The vault</a>
+      <a href="#how">How it works</a>
+      <a href="#app">Mac app</a>
+      <a href="#privacy">Privacy</a>
+      <a href="#install">Install</a>
+    </nav>
+    <button class="icon-btn kbd-btn" type="button" id="cmdk-btn" aria-label="Jump to a section" aria-keyshortcuts="Meta+K Control+K" title="Jump to a section (⌘K)"><kbd>⌘K</kbd></button>
+    <a class="icon-btn" href="https://github.com/Raven-Scout/Scout" aria-label="Scout on GitHub">
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.69-1.28-1.69-1.04-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.56-.29-5.25-1.28-5.25-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.7 5.39-5.27 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg>
+    </a>
+    <button class="icon-btn theme-btn" type="button" id="theme-btn" aria-label="Switch to dark theme">
+      <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6"/></svg>
+      <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.6A8.2 8.2 0 0 1 9.4 4a8.2 8.2 0 1 0 10.6 10.6Z"/></svg>
+    </button>
+    <a class="btn btn-primary btn-sm head-cta" href="#install">Get Scout</a>
+  </div>
+  <nav class="chapters" id="chapters" aria-label="Chapters">
+    <div class="wrap">
+      <a href="#how"><span>01</span>How it works</a>
+      <a href="#files"><span>02</span>Files</a>
+      <a href="#sure"><span>03</span>How sure</a>
+      <a href="#self"><span>04</span>Edits itself</a>
+      <a href="#commits"><span>05</span>Commits</a>
+      <a href="#anywhere"><span>06</span>Read anywhere</a>
+    </div>
+  </nav>
+  <div class="progress" aria-hidden="true"><i id="progress"></i></div>
+</header>
+
+<main id="main">
+
+  <!-- ============ HERO ============ -->
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="wrap hero-grid">
+      <div>
+        <p class="kicker">Scout · for Claude Code</p>
+        <h1 id="hero-title">Your work, as files you own.</h1>
+        <p class="lede">Scout is a background agent for Claude Code. Through the day it reads your Slack, email, calendar, tickets and meeting notes, checks them against each other, and leaves you a short list of what needs you, with its sources. Everything it learns goes into plain Markdown in <code>~/Scout</code> on your Mac, one git commit per run.</p>
+        <div class="ctas">
+          <a class="btn btn-primary" href="https://github.com/Raven-Scout/Scout/releases/latest/download/Scout.dmg">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>
+            Download for Mac
+          </a>
+          <a class="btn btn-secondary" href="#install">Install from the terminal</a>
+        </div>
+        <ul class="proof" aria-label="At a glance">
+          <li><b>Free</b> and MIT licensed</li>
+          <li><b>No</b> Scout account, server or analytics</li>
+          <li><b>Runs</b> on your own Claude Code sign-in</li>
+        </ul>
+        <p class="fineprint">No separate API key. Needs a paid Claude plan. The app needs macOS 15.7 or later.</p>
+      </div>
+
+      <div class="hero-vis">
+      <figure class="mock-fig">
+        <div class="mock desk" id="desk">
+          <div class="menubar" aria-hidden="true">
+            <span>Finder</span><span>File</span><span>Edit</span><span class="sp"></span>
+            <span class="mb-scout"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="15" r="4"/><circle cx="17" cy="15" r="4"/><path d="M9 7h6M7 11V6a2 2 0 0 1 4 0M17 11V6a2 2 0 0 0-4 0"/></svg></span>
+            <span>Mon 08:16</span>
+          </div>
+          <div class="popover" aria-hidden="true">
+            <div class="pop-head">
+              <span class="av"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="15" r="4"/><circle cx="17" cy="15" r="4"/><path d="M9 7h6M7 11V6a2 2 0 0 1 4 0M17 11V6a2 2 0 0 0-4 0"/></svg></span>
+              <span class="t"><b>Scout</b><span>Quick control</span></span>
+              <span class="urgent">2 urgent</span>
+              <span class="open">Open</span>
+            </div>
+            <div class="status"><span class="led"></span><div><b>Morning briefing finished</b><span>08:14 · 6 action items · 5 sources checked</span></div></div>
+            <div class="cap">Upcoming</div>
+            <div class="up">
+              <div class="r"><div><b>Consolidation</b><span>Mon 11:00</span></div><i>Run now</i></div>
+              <div class="r"><div><b>Research</b><span>Mon 14:00</span></div><i>Run now</i></div>
+            </div>
+          </div>
+          <div class="brief" id="brief" role="group" aria-label="Demo: this morning's briefing">
+            <div class="brief-h"><b>Today</b><span id="brief-status">briefing · 08:14</span><button class="mini" type="button" id="brief-replay" hidden>↻ Replay</button></div>
+            <div class="scan" id="scan" aria-hidden="true">
+              <span class="sc">Slack</span><span class="sc">Gmail</span><span class="sc">Calendar</span><span class="sc">Linear</span><span class="sc">GitHub</span>
+              <span class="scn"><b id="scan-n">0</b>/5 checked</span>
+            </div>
+            <div class="item"><span class="p red"></span><div><h4>Reply to Priya about the report-builder migration. She's asked twice.</h4><p>The doc she needs is already in your drafts.</p><div class="tags"><span class="tag ok">verified</span><span class="tag">Slack</span><span class="tag">Gmail</span><button class="why-btn" type="button" aria-expanded="false" aria-controls="why-1">How it knows</button></div><div class="why" id="why-1" hidden>Priya asked in a Slack thread, then again by email at 16:40. Two independent sources agree, so it's <b>verified</b>. Scout also found the doc she needs in your drafts.</div></div></div>
+            <div class="item"><span class="p amb"></span><div><h4>The design review may have moved to 15:00.</h4><p>Only the calendar says so. Treat it as tentative.</p><div class="tags"><span class="tag warn">single-source</span><span class="tag">Calendar</span><button class="why-btn" type="button" aria-expanded="false" aria-controls="why-2">How it knows</button></div><div class="why" id="why-2" hidden>The invite moved, but nothing in email or Slack mentions it. With one source, it's marked <b>single-source</b> and shown as tentative, not as fact.</div></div></div>
+            <div class="item"><span class="p gray"></span><div><h4>Did PROJ-1234 ship? Your tools disagree.</h4><p>The ticket says done; the pull request is still open.</p><div class="tags"><span class="tag bad">contradicted</span><span class="tag">Linear</span><span class="tag">GitHub</span><button class="why-btn" type="button" aria-expanded="false" aria-controls="why-3">How it knows</button></div><div class="why" id="why-3" hidden>Sam moved the ticket to Done at 18:12; the pull request is open with no approvals. Scout won't pick a winner. It shows you both sides, because a disagreement like this is often the most important thing in your day.</div></div></div>
+          </div>
+        </div>
+        <figcaption>Live demo: the menu-bar panel and a morning briefing. Tap “How it knows”. Names and items are invented.</figcaption>
+      </figure>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ PROBLEM ============ -->
+  <section class="section-alt" aria-labelledby="problem-title">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="kicker">The problem</p>
+        <h2 id="problem-title">Every morning you rebuild the same picture by hand.</h2>
+        <p>Leads, engineers, founders and anyone who starts the day with Slack, an inbox, a calendar, a tracker and last week's meeting notes, and has to work out which of it matters today.</p>
+      </div>
+      <div class="morning-track" id="morning-track">
+      <figure class="mock-fig stages-fig" id="morning" data-view="without">
+        <div class="stages-bar">
+          <span class="stages-lbl"><span id="stages-lbl">One morning, without Scout</span><span class="stages-hint"> · keep scrolling</span></span>
+          <div class="seg" role="group" aria-label="Show the same morning">
+            <button type="button" data-view="without" aria-pressed="true">Without Scout</button>
+            <button type="button" data-view="with" aria-pressed="false">With Scout</button>
+          </div>
+        </div>
+        <div class="stages-progress" aria-hidden="true"><i id="stages-prog"></i></div>
+        <ol class="stages" id="stages" aria-live="polite">
+          <li class="stage"><span class="k">Open</span><b>8</b><span class="d">tools with something new</span><span class="apps-list" aria-hidden="true">Slack · Gmail · Linear · Calendar · GitHub · Granola · Drive · WhatsApp</span></li>
+          <li class="stage"><span class="k">Read</span><b>113</b><span class="d">unread messages, threads and notifications</span></li>
+          <li class="stage"><span class="k">Reconcile</span><b>3</b><span class="d">tools that disagree about the same thing: the ticket, the pull request and the thread</span></li>
+          <li class="stage"><span class="k">Repeat</span><b>4×</b><span class="d">more before evening, as new replies arrive</span></li>
+        </ol>
+        <p class="tally" id="tally">→ And nothing you worked out this morning is kept for tomorrow.</p>
+        <figcaption>Keep scrolling and the same morning switches from without Scout to with it, or use the buttons. Counts are invented.</figcaption>
+      </figure>
+      </div>
+      <div class="trio">
+        <div class="card">
+          <div class="ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></div>
+          <h3>It's scattered</h3>
+          <p>The thing that matters is half in a Slack thread, half in an email and the rest in a ticket. No tool puts the pieces together.</p>
+        </div>
+        <div class="card">
+          <div class="ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg></div>
+          <h3>It goes stale</h3>
+          <p>Notes are out of date a week after you write them. The tracker says "done" while the pull request is still open.</p>
+        </div>
+        <div class="card">
+          <div class="ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.4-3.4 8-8 9-4.6-1-8-4.6-8-9V6l8-3Z"/><path d="M12 9v4M12 16.5v.01"/></svg></div>
+          <h3>Summaries sound sure</h3>
+          <p>An AI summary reads the same whether three sources agree or one person said it once. You can't tell what to trust.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ WHAT THE VAULT IS ============ -->
+  <section id="vault" class="vault" aria-labelledby="vault-title">
+    <div class="wrap">
+      <p class="kicker">What the vault is</p>
+      <h2 id="vault-title">Your vault is <span class="rot" id="rot" aria-hidden="true">yours</span><span class="sr-only">yours</span>.</h2>
+      <div class="vault-grid">
+        <ul class="defs" aria-label="Examples of what goes in it">
+          <li>Who owns the billing fix: you or Sam.</li>
+          <li>That the design review moved to 15:00, and that only the calendar says so.</li>
+          <li>That PROJ-1234 is marked done while its pull request is still open.</li>
+        </ul>
+        <div class="vault-text">
+          <p>Scout writes facts like these into linked Markdown notes on your Mac: people, projects, decisions and today's list. That's the vault. Open it in any editor or in Obsidian, search it, share only the folders you choose, and undo any change, because every run is a git commit.</p>
+          <p class="vault-path"><code>~/Scout</code> · one folder · one git repository</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 01 · HOW IT WORKS ============ -->
+  <section id="how" aria-labelledby="how-title" data-chapter>
+    <div class="wrap">
+      <div class="section-head">
+        <p class="kicker">01 · How it works</p>
+        <h2 id="how-title">A schedule of short runs, every day, without you asking.</h2>
+        <p>Each run is a Claude Code session on your Mac. It reads what changed, cross-checks it, and writes the result to your files as a git commit you can read and undo.</p>
+      </div>
+      <figure class="mock-fig hub-fig">
+        <div class="hub-scroll">
+          <svg class="hub" viewBox="0 0 770 330" role="img" aria-label="Diagram: Slack, Gmail, Calendar, Linear, GitHub, Granola and Drive feed the ~/Scout vault, which cross-checks them and writes today's list, project pages, people notes and a Slack or Telegram summary.">
+            <text class="hd" x="40" y="12">YOUR TOOLS</text><text class="hd" x="400" y="12" text-anchor="middle">CROSS-CHECK</text><text class="hd" x="600" y="12">WHAT YOU GET</text>
+            <g aria-hidden="true"><path class="ln" d="M150 40 L330 170"/><path class="ln" d="M150 83 L330 170"/><path class="ln" d="M150 126 L330 170"/><path class="ln" d="M150 169 L330 170"/><path class="ln" d="M150 212 L330 170"/><path class="ln" d="M150 255 L330 170"/><path class="ln" d="M150 298 L330 170"/><path class="ln out" d="M470 170 L600 68"/><path class="ln out" d="M470 170 L600 136"/><path class="ln out" d="M470 170 L600 204"/><path class="ln out" d="M470 170 L600 272"/><g class="nd"><rect x="40" y="27" width="110" height="26" rx="6"/><text x="52" y="44">Slack</text></g><g class="nd"><rect x="40" y="70" width="110" height="26" rx="6"/><text x="52" y="87">Gmail</text></g><g class="nd"><rect x="40" y="113" width="110" height="26" rx="6"/><text x="52" y="130">Calendar</text></g><g class="nd"><rect x="40" y="156" width="110" height="26" rx="6"/><text x="52" y="173">Linear</text></g><g class="nd"><rect x="40" y="199" width="110" height="26" rx="6"/><text x="52" y="216">GitHub</text></g><g class="nd"><rect x="40" y="242" width="110" height="26" rx="6"/><text x="52" y="259">Granola</text></g><g class="nd"><rect x="40" y="285" width="110" height="26" rx="6"/><text x="52" y="302">Drive</text></g><g class="lbl"><rect x="189.0" y="78.9" width="52.0" height="16" rx="8"/><text x="215" y="90.4" text-anchor="middle">threads</text></g><g class="lbl"><rect x="189.0" y="106.4" width="52.0" height="16" rx="8"/><text x="215" y="117.9" text-anchor="middle">replies</text></g><g class="lbl"><rect x="189.0" y="133.9" width="52.0" height="16" rx="8"/><text x="215" y="145.4" text-anchor="middle">invites</text></g><g class="lbl"><rect x="173.8" y="161.4" width="82.4" height="16" rx="8"/><text x="215" y="172.9" text-anchor="middle">ticket state</text></g><g class="lbl"><rect x="183.1" y="188.8" width="63.8" height="16" rx="8"/><text x="215" y="200.3" text-anchor="middle">PR status</text></g><g class="lbl"><rect x="176.9" y="216.3" width="76.2" height="16" rx="8"/><text x="215" y="227.8" text-anchor="middle">transcripts</text></g><g class="lbl"><rect x="189.0" y="243.8" width="52.0" height="16" rx="8"/><text x="215" y="255.3" text-anchor="middle">docs</text></g>
+            <g class="core"><rect x="330" y="138" width="140" height="64" rx="10"/><text x="400" y="166" text-anchor="middle">~/Scout</text><text class="s" x="400" y="186" text-anchor="middle">cross-check · commit</text></g>
+            <g class="nd"><rect x="600" y="55" width="140" height="26" rx="6"/><text x="612" y="72">today's list</text></g><g class="nd"><rect x="600" y="123" width="140" height="26" rx="6"/><text x="612" y="140">project pages</text></g><g class="nd"><rect x="600" y="191" width="140" height="26" rx="6"/><text x="612" y="208">people notes</text></g><g class="nd"><rect x="600" y="259" width="140" height="26" rx="6"/><text x="612" y="276">Slack / Telegram</text></g></g>
+          </svg>
+        </div>
+        <figcaption><span>What a run reads and what it writes. Each label is what Scout takes from that tool. <span class="hub-hint">Swipe sideways to see all of it.</span></span></figcaption>
+      </figure>
+      <div class="day">
+      <div class="day-panel" aria-hidden="true">
+        <div class="dial">
+          <div class="rail">
+            <span class="mk" style="left:33.33%"></span><span class="mk" style="left:45.83%"></span><span class="mk" style="left:54.17%"></span><span class="mk" style="left:58.33%"></span><span class="mk" style="left:70.83%"></span><span class="mk" style="left:77.08%"></span><span class="mk" style="left:79.17%"></span><span class="mk" style="left:91.67%"></span>
+            <i class="needle" id="needle" style="left:33.33%"></i>
+          </div>
+          <div class="hours"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
+        </div>
+        <div class="dp">
+          <div class="dp-top"><span class="dp-time" id="dp-time">08:00</span><b id="dp-name">Morning briefing</b></div>
+          <div class="io"><span>reads</span><em id="dp-reads">every connected tool + your notes</em></div>
+          <div class="io"><span>writes</span><em id="dp-writes">today's action items</em></div>
+          <div class="dp-commit" id="dp-commit">briefing [08:00]: 6 items · 2 urgent · 1 contradiction held</div>
+        </div>
+        <p class="dp-hint">Scroll the day. Times are the defaults.</p>
+      </div>
+      <ol class="timeline steps">
+        <li class="slot" data-pos="33.33" data-time="08:00" data-name="Morning briefing" data-reads="every connected tool + your notes" data-writes="today's action items" data-commit="briefing [08:00]: 6 items · 2 urgent · 1 contradiction held">
+          <span class="when">08:00 weekdays · 08:30 weekends</span>
+          <h3>Morning briefing</h3>
+          <p>Reads every tool you've connected and your knowledge base, checks what it finds against each other, and writes today's action items.</p>
+        </li>
+        <li class="slot" data-pos="45.83" data-time="11:00" data-name="Catch-up scan" data-reads="only what changed since the last run" data-writes="an updated, reconciled list" data-commit="consolidation [11:00]: 2 updated · 1 done · 1 new">
+          <span class="when">11:00 · 13:00 · 17:00 · 19:00</span>
+          <h3>Catch-up scans</h3>
+          <p>Look only at what changed since the last run, such as a new reply, a merged pull request or a moved meeting, and update the list.</p>
+        </li>
+        <li class="slot" data-pos="58.33" data-time="14:00" data-name="Research" data-reads="the web, docs and your tools" data-writes="fuller, fresher notes" data-commit="research [14:00]: refreshed report-builder · 4 sources">
+          <span class="when">14:00 weekdays</span>
+          <h3>Research</h3>
+          <p>Picks the part of your knowledge base that's thinnest or most out of date and fills it in from the web, docs and your tools. Scroll on and it works down the queue, or run it yourself.</p>
+          <div class="demo rq" id="rq">
+            <div class="rq-pin"><code>//==&lt;&lt; check the vendor's new pricing &gt;&gt;==//</code><span>your note, moved to the front</span></div>
+            <ol class="rq-list" id="rq-list" aria-live="polite">
+              <li><b>report-builder</b><span>12 days old</span></li>
+              <li><b>billing-revamp</b><span>9 days old</span></li>
+              <li><b>api-migration</b><span>7 days old</span></li>
+              <li><b>onboarding-flow</b><span>6 days old</span></li>
+              <li class="done"><b>data-pipeline</b><span>done ✓</span></li>
+            </ol>
+            <button class="mini act" type="button" id="rq-run">▸ Run next</button>
+          </div>
+        </li>
+        <li class="slot" data-pos="77.08" data-time="18:30" data-name="Dreaming" data-reads="your 👍 and 👎, and its own mistakes" data-writes="better instructions for tomorrow" data-commit="dreaming [18:30]: logged pattern #12 · 1 fix · 1 proposal">
+          <span class="when">18:30 · 22:00</span>
+          <h3>Dreaming: it reviews its own day</h3>
+          <p>Reads your 👍 and 👎, logs its mistakes and fixes its own instructions. Small fixes apply directly. Bigger ones become proposals that apply after a few days unless you reject them.</p>
+        </li>
+        <li class="slot" data-pos="91.67" data-time="22:00" data-name="Knowledge base tidy-up" data-reads="one overgrown project page" data-writes="a one-screen page + linked notes" data-commit="dreaming [22:00]: nightly KB pass · report-builder.md back to one screen">
+          <span class="when">Nightly</span>
+          <h3>Knowledge base tidy-up</h3>
+          <p>Rebuilds one overgrown project page a night, so each stays a one-screen summary and the detail moves into linked notes.</p>
+        </li>
+        <li class="slot" data-pos="" data-time="any time" data-name="You, in Claude Code" data-reads="today's list, one item at a time" data-writes="only what you say yes to" data-commit="/scout-work: 3 items closed, each with your OK">
+          <span class="when">Whenever you want</span>
+          <h3>You, in Claude Code</h3>
+          <p><code>/scout-work</code> walks through today's items one at a time and acts only when you say yes. <code>/scout-ask</code> answers questions from your notes.</p>
+        </li>
+      </ol>
+      </div>
+      <p class="note">These are the default times. You can move them, pick the model each run uses, or turn runs off. If your Mac is asleep, missed runs catch up later.</p>
+    </div>
+  </section>
+
+  <!-- ============ 02 · WHAT'S INSIDE ============ -->
+  <section id="files" class="section-alt" aria-labelledby="files-title" data-chapter>
+    <div class="wrap">
+      <div class="section-head">
+        <p class="kicker">02 · What's inside</p>
+        <h2 id="files-title">Everything is a file.</h2>
+        <p>People, projects, decisions and today's list are linked Markdown files in <code>~/Scout</code>. Open them in any editor or in Obsidian. Each note has a type, and every run checks it against a schema.</p>
+      </div>
+      <div class="feature flip">
+        <div>
+          <ul class="checks">
+            <li><b>One-screen project pages.</b> Each project page sticks to a standard: where it stands, what's next, key decisions, open questions and people.</li>
+            <li><b>Detail in linked notes.</b> The long story moves into topic notes, each one cited to a source.</li>
+            <li><b>Typed, not a pile.</b> A person, a project and a task are different kinds of note with different rules. The links between them are what let Scout hold one source up against another.</li>
+            <li><b>Kept that way.</b> The nightly tidy-up rebuilds pages that grew too long, one per night.</li>
+          </ul>
+        </div>
+        <figure class="mock-fig">
+          <div class="spec">
+<pre class="spec-code" aria-label="Example project note in Markdown"><span class="d">~/Scout/…/projects/report-builder.md</span>
+<span class="y">---
+type: project
+status: active
+owner: "<button type="button" class="l" data-link="priya">[[priya]]</button>"
+as_of: 2026-11-10
+---</span>
+<span class="h"># Report builder</span>
+On track for the December beta.
+
+<span class="h">## Where it stands</span>
+- CSV export shipped Nov 6. <button type="button" class="l" data-link="export">[[export]]</button>
+- Permissions model agreed. <button type="button" class="l" data-link="permissions">[[permissions]]</button>
+
+<span class="h">## What's next</span>
+- Nov 18: beta checklist with <button type="button" class="l" data-link="alex">[[alex]]</button></pre>
+            <div class="spec-notes">
+              <div class="sn y"><span class="k">YAML</span><span>What the schema checks on every run.</span></div>
+              <div class="sn p"><span class="k">Markdown</span><span>What you read. One screen per project.</span></div>
+              <div class="sn l"><span class="k">[[links]]</span><span>The graph. Tap one to follow it into the vault.</span></div>
+            </div>
+            <p class="equation">YAML + Markdown + [[links]] = one note</p>
+          </div>
+          <figcaption>Scroll on and each [[link]] lights up what it points to in the vault below, or tap one. The project and people are invented.</figcaption>
+        </figure>
+      </div>
+
+      <figure class="mock-fig vault-fig">
+        <div class="vault-bar" id="vault-bar">
+          <div class="vb-top"><b>~/Scout</b><span>one folder · one git repository</span></div>
+          <div class="vb-cols">
+            <div><h4>action-items/<small>today's list</small></h4><span class="fc">2026-11-17.md</span><span class="fc">2026-11-16.md</span><span class="fc more">older days archived</span></div>
+            <div><h4>people/<small>who's who</small></h4><span class="fc" data-f="priya">priya.md</span><span class="fc" data-f="alex">alex-rivera.md</span><span class="fc more">one note each</span></div>
+            <div><h4>projects/<small>one screen each</small></h4><span class="fc" data-f="proj">report-builder/</span><span class="fc">billing-revamp/</span><span class="fc more">one folder each</span></div>
+            <div><h4>topics/<small>durable notes</small></h4><span class="fc" data-f="permissions">permissions.md</span><span class="fc" data-f="export">export.md</span><span class="fc more">rewritten in place</span></div>
+            <div><h4>sources/<small>cited evidence</small></h4><span class="fc" data-f="sync">2026-11/…-sync.md</span><span class="fc" data-f="pr412">2026-11/…-pr-412.md</span><span class="fc more">one per meeting or PR</span></div>
+            <div><h4>meetings/<small>prep and notes</small></h4><span class="fc">design-review/</span><span class="fc">weekly-sync/</span><span class="fc more">per recurring meeting</span></div>
+          </div>
+        </div>
+        <p class="vb-trace" id="vb-trace" aria-live="polite">Tap a [[link]] in the note above to see where it points.</p>
+        <figcaption>What's in the vault. people/, projects/, topics/ and sources/ sit under knowledge-base/. File names are invented.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ============ 03 · HOW SURE IT IS ============ -->
+  <section id="sure" aria-labelledby="sure-title" data-chapter>
+    <div class="wrap">
+      <div class="section-head">
+        <p class="kicker">03 · How sure it is</p>
+        <h2 id="sure-title">Every item says how sure it is.</h2>
+        <p>Scout doesn't take any one tool at its word. A meeting invite is checked against the transcript, a ticket against its pull request. Each item carries a tag, so you can see how much weight to give it.</p>
+      </div>
+      <div class="feature">
+        <div>
+          <ul class="checks">
+            <li><b>verified:</b> two or more sources agree.</li>
+            <li><b>single-source:</b> only one says so. It's shown as tentative, never as fact.</li>
+            <li><b>contradicted:</b> your tools disagree. You see both sides; Scout doesn't pick one.</li>
+            <li>Read it in the app or as a Markdown file, or get a summary by Slack DM or Telegram. Reply 👎 with a one-line fix and Scout learns from it.</li>
+          </ul>
+        </div>
+        <figure class="mock-fig">
+          <div class="demo xc" id="xc" role="group" aria-label="Demo: turn sources on and off and watch the confidence tag">
+            <div class="xc-claim"><span class="cap">The claim</span><b>Sam's rollout review is on Thursday at 10:00.</b></div>
+            <div class="xc-srcs">
+              <button type="button" class="srct" aria-pressed="true"><span class="sw" aria-hidden="true"></span><b>Calendar</b><small>invite for Thu 10:00</small></button>
+              <button type="button" class="srct" aria-pressed="true"><span class="sw" aria-hidden="true"></span><b>Slack</b><small>“see you Thursday at 10”</small></button>
+              <button type="button" class="srct" aria-pressed="false"><span class="sw" aria-hidden="true"></span><b>Gmail</b><small>agenda sent for Thu 10:00</small></button>
+              <button type="button" class="srct conflict" aria-pressed="false"><span class="sw" aria-hidden="true"></span><b>Linear</b><small>review due Friday</small></button>
+            </div>
+            <div class="xc-out" id="xc-out" aria-live="polite"><span class="tag ok">verified</span><span>2 sources agree.</span></div>
+          </div>
+          <figcaption>Scroll and the sources switch on one at a time, or turn them on and off yourself. Names and items are invented.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 04 · IT EDITS ITSELF ============ -->
+  <section id="self" class="section-alt" aria-labelledby="self-title" data-chapter>
+    <div class="wrap">
+      <div class="section-head">
+        <p class="kicker">04 · It edits itself</p>
+        <h2 id="self-title">It learns from its mistakes, in the open.</h2>
+        <p>Three habits that make tomorrow's Scout better than today's. Each card plays as you scroll to it, and every one also works by hand. The names and items in them are invented. It also asks you a short question now and then about facts no tool holds, and works through its own wishlist of improvements, one item an evening.</p>
+      </div>
+      <div class="bento">
+
+        <article class="demo-card">
+          <h3>It keeps a record of its own mistakes</h3>
+          <p>Flag something with 👎 and Scout logs the error, the cause and the fix, then watches whether the fix holds. A “fixed” mistake that comes back is marked as a regression. Seven months of that log, all 297 entries, are classified in <a href="writing/mistake-log-analysis.html">what Scout's mistake log shows</a>.</p>
+          <div class="demo pcard" id="pcard" data-state="regression">
+            <div class="pc-head"><span class="mono">Pattern #12</span><span class="pill bad" id="pc-pill">regression</span></div>
+            <div class="ln"><span>error</span>took a name from a meeting transcript</div>
+            <div class="ln"><span>cause</span>didn't check your people notes first</div>
+            <div class="ln"><span>fix</span>match names against people notes before writing</div>
+            <div class="pc-foot"><span class="occ" aria-hidden="true"><i></i><i></i><i></i></span><span id="pc-msg" aria-live="polite">Seen 3 times. The fix goes into its own instructions.</span></div>
+            <button class="mini act" type="button" id="pc-btn">Apply the fix</button>
+          </div>
+        </article>
+
+        <article class="demo-card">
+          <h3>It edits its own instructions, in the open</h3>
+          <p>Each evening it decides what to change about itself. Small fixes apply directly; bigger ones become proposals that apply after a few days unless you reject them. Every change is a git commit you can revert.</p>
+          <div class="demo prop" id="prop" data-state="pending">
+            <div class="pr-head"><span class="mono">proposal · match-names-to-notes</span><span class="pr-timer" id="pr-timer" aria-live="polite">applies in 3 days</span></div>
+            <div class="pr-file"><span class="mono">SKILL.md</span><span class="diffstat" aria-label="2 lines added, 1 removed"><span class="a">+2</span> <span class="r">−1</span></span></div>
+<pre class="pr-diff"><span class="d">@@ people @@</span>
+<span class="r">- Take names from the meeting transcript.</span>
+<span class="a">+ Match every name against your people notes.</span>
+<span class="a">+ One source is never enough to merge two people.</span></pre>
+            <p class="pr-text">Match people against your notes, never a transcript alone. <span>→ edits its instructions</span></p>
+            <div class="acts" id="pr-acts"><button class="mini ok" type="button" data-act="approve">✓ Approve now</button><button class="mini" type="button" data-act="reject">✕ Reject</button></div>
+            <div class="commit-line" id="pr-commit"><b>dreaming [22:00]:</b> <span id="pr-commit-msg">applied proposal match-names-to-notes</span> · <em>git revert any time</em></div>
+          </div>
+        </article>
+
+        <article class="demo-card">
+          <h3>It won't guess who someone is</h3>
+          <p>Mixing up two people is the worst mistake a set of notes can make. Scout won't merge, split or rename a person on one source; it holds the question for you.</p>
+          <div class="demo held" id="held" data-state="open">
+            <span class="held-lbl" id="held-lbl" aria-live="polite">⏸ Held for you</span>
+            <p class="held-claim" id="held-claim">Is <b>“A. Rivera”</b> someone new, or the Alex already in your notes? One source, so Scout can't tell.</p>
+            <div class="acts" id="held-acts"><button class="mini ok" type="button" data-act="confirm">✓ Same person</button><button class="mini" type="button" data-act="reject">✕ Someone new</button></div>
+          </div>
+        </article>
+
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 05 · EVERY RUN IS A COMMIT ============ -->
+  <section id="commits" aria-labelledby="commits-title" data-chapter>
+    <div class="wrap">
+      <div class="section-head">
+        <p class="kicker">05 · Every run is a commit</p>
+        <h2 id="commits-title">Every run is a commit.</h2>
+        <p>The vault is a git repository. Every run, and every change Scout makes to its own instructions, lands as its own commit with a readable message. The history is Scout's memory of what it changed and why.</p>
+      </div>
+      <div class="feature">
+        <div>
+          <ul class="checks">
+            <li><b>Undo anything</b> with <code>git revert</code>, one run at a time.</li>
+            <li><b>Readable without us.</b> It's git and Markdown. No Scout server keeps a copy, and nothing needs Scout installed to open it.</li>
+          </ul>
+        </div>
+        <figure class="mock-fig">
+          <div class="commits">
+            <div class="cm-head"><span><b>2,118</b> commits in a year</span><span>busier on weekdays</span></div>
+            <div class="heat" aria-hidden="true"><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="l3"></i><i class="l4"></i><i class="l3"></i><i class="l2"></i><i class="l1"></i><i class="l1"></i><i class="l3"></i><i class="l3"></i><i class="l3"></i><i class="l3"></i><i class="l2"></i><i class="l2"></i><i class="l4"></i><i class="l2"></i><i class="l2"></i><i class="l2"></i><i class="l4"></i><i class="l1"></i><i class="l2"></i><i class="l0"></i><i class="l3"></i><i class="l3"></i><i class="l3"></i><i class="l2"></i><i class="l1"></i><i class="l1"></i><i class="l3"></i><i class="l3"></i><i class="l3"></i><i class="l3"></i><i class="l3"></i><i class="l2"></i><i class="l1"></i><i class="l3"></i><i class="l3"></i><i class="l3"></i><i class="l3"></i><i class="l3"></i><i class="l1"></i><i class="l2"></i><i class="l2"></i><i class="l2"></i><i class="l2"></i><i class="l3"></i><i class="l3"></i><i class="l1"></i><i class="l1"></i><i class="l4"></i><i class="l4"></i><i class="l2"></i><i class="l3"></i><i class="l3"></i><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="l3"></i><i class="l3"></i><i class="l3"></i><i class="l4"></i><i class="l2"></i><i class="l1"></i><i class="l4"></i><i class="l2"></i><i class="l2"></i><i class="l2"></i><i class="l4"></i><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="l2"></i><i class="l3"></i><i class="l3"></i><i class="l3"></i><i class="l2"></i><i class="l0"></i><i class="l3"></i><i class="l2"></i><i class="l3"></i><i class="l3"></i><i class="l2"></i><i class="l1"></i><i class="l1"></i><i class="l4"></i><i class="l4"></i><i class="l3"></i><i class="l3"></i><i class="l4"></i><i class="l2"></i><i class="l1"></i><i class="l3"></i><i class="l3"></i><i class="l4"></i><i class="l3"></i><i class="l3"></i><i class="l1"></i><i class="l0"></i><i class="l2"></i><i class="l3"></i><i class="l3"></i><i class="l4"></i><i class="l3"></i><i class="l1"></i><i class="l1"></i><i class="l4"></i><i class="l3"></i><i class="l3"></i><i class="l3"></i><i class="l4"></i><i class="l2"></i><i class="l1"></i><i class="l3"></i><i class="l3"></i><i class="l4"></i><i class="l2"></i><i class="l3"></i><i class="l2"></i><i class="l1"></i><i class="l4"></i><i class="l2"></i><i class="l4"></i><i class="l3"></i><i class="l3"></i><i class="l1"></i><i class="l1"></i><i class="l2"></i><i class="l4"></i><i class="l4"></i><i class="l0"></i><i class="l4"></i><i class="l2"></i><i class="l1"></i><i class="l4"></i><i class="l3"></i><i class="l3"></i><i class="l4"></i><i class="l3"></i><i class="l1"></i><i class="l1"></i><i class="l2"></i><i class="l2"></i><i class="l3"></i><i class="l4"></i><i class="l0"></i><i class="l1"></i><i class="l1"></i><i class="l3"></i><i class="l4"></i><i class="l3"></i><i class="l4"></i><i class="l4"></i><i class="l2"></i><i class="l1"></i><i class="l4"></i><i class="l4"></i><i class="l3"></i><i class="l3"></i><i class="l4"></i><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="l3"></i><i class="l2"></i><i class="l4"></i><i class="l4"></i><i class="l1"></i><i class="l1"></i><i class="l3"></i><i class="l4"></i><i class="l2"></i><i class="l3"></i><i class="l4"></i><i class="l1"></i><i class="l1"></i><i class="l3"></i><i class="l3"></i><i class="l4"></i><i class="l3"></i><i class="l3"></i><i class="l2"></i><i class="l1"></i><i class="l4"></i><i class="l4"></i><i class="l3"></i><i class="l3"></i><i class="l4"></i><i class="l1"></i><i class="l2"></i><i class="l4"></i><i class="l4"></i><i class="l3"></i><i class="l3"></i><i class="l3"></i><i class="l1"></i><i class="l1"></i><i class="l4"></i><i class="l4"></i><i class="l4"></i><i class="l3"></i><i class="l3"></i><i class="l1"></i><i class="l1"></i><i class="l2"></i><i class="l2"></i><i class="l3"></i><i class="l2"></i><i class="l2"></i><i class="l0"></i><i class="l1"></i><i class="l2"></i><i class="l2"></i><i class="l3"></i><i class="l4"></i><i class="l4"></i><i class="l1"></i><i class="l2"></i><i class="l4"></i><i class="l3"></i><i class="l2"></i><i class="l0"></i><i class="l4"></i><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="l3"></i><i class="l4"></i><i class="l3"></i><i class="l3"></i><i class="l1"></i><i class="l1"></i><i class="l4"></i><i class="l0"></i><i class="l4"></i><i class="l3"></i><i class="l4"></i><i class="l1"></i><i class="l1"></i><i class="l3"></i><i class="l3"></i><i class="l3"></i><i class="l4"></i><i class="l3"></i><i class="l2"></i><i class="l1"></i><i class="l4"></i><i class="l3"></i><i class="l4"></i><i class="l3"></i><i class="l0"></i><i class="l1"></i><i class="l1"></i><i class="l3"></i><i class="l3"></i><i class="l2"></i><i class="l4"></i><i class="l2"></i><i class="l1"></i><i class="l1"></i><i class="l3"></i><i class="l3"></i><i class="l2"></i><i class="l3"></i><i class="l3"></i><i class="l1"></i><i class="l1"></i><i class="l2"></i><i class="l2"></i><i class="l3"></i><i class="l3"></i><i class="l3"></i><i class="l1"></i><i class="l1"></i><i class="l3"></i><i class="l3"></i><i class="l2"></i><i class="l4"></i><i class="l0"></i><i class="l2"></i><i class="l1"></i><i class="l0"></i><i class="l4"></i><i class="l4"></i><i class="l4"></i><i class="l4"></i><i class="l2"></i><i class="l2"></i><i class="l0"></i><i class="l2"></i><i class="l2"></i><i class="l4"></i><i class="l4"></i><i class="l1"></i><i class="l1"></i><i class="l3"></i><i class="l4"></i><i class="l3"></i><i class="l3"></i><i class="l2"></i><i class="l1"></i><i class="l1"></i><i class="l2"></i><i class="l4"></i><i class="l2"></i><i class="l3"></i><i class="l0"></i><i class="l1"></i><i class="l1"></i><i class="l4"></i><i class="l3"></i><i class="l0"></i><i class="l3"></i><i class="l2"></i><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="l4"></i><i class="l3"></i><i class="l2"></i><i class="l3"></i><i class="l2"></i><i class="l1"></i><i class="l2"></i><i class="l4"></i><i class="l2"></i><i class="l3"></i><i class="l3"></i><i class="l2"></i><i class="l1"></i><i class="l3"></i><i class="l4"></i><i class="l0"></i><i class="l4"></i><i class="l3"></i><i class="l2"></i><i class="l1"></i><i class="l4"></i><i class="l2"></i><i class="l0"></i><i class="l3"></i><i class="l4"></i><i class="l1"></i><i class="l2"></i><i class="l4"></i><i class="l2"></i><i class="l2"></i><i class="l2"></i><i class="l3"></i><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="l2"></i><i class="l4"></i><i class="l3"></i><i class="l4"></i><i class="l2"></i><i class="l2"></i><i class="l3"></i><i class="l3"></i><i class="l4"></i><i class="l3"></i><i class="l4"></i><i class="l2"></i></div>
+            <div class="log" aria-label="Example commit log">
+              <div><b>briefing [08:00]:</b> 6 items · 2 urgent · 1 contradiction held</div>
+              <div><b>consolidation [13:00]:</b> reconciled 2 items · 1 done</div>
+              <div><b>research [14:00]:</b> refreshed report-builder · 4 sources</div>
+              <div><b>dreaming [22:00]:</b> applied proposal match-names-to-notes</div>
+            </div>
+          </div>
+          <figcaption>Example data: a year of runs at the default schedule, and one day's commits.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 06 · READ IT ANYWHERE ============ -->
+  <section id="anywhere" class="section-alt" aria-labelledby="anywhere-title" data-chapter>
+    <div class="wrap">
+      <div class="section-head">
+        <p class="kicker">06 · Read it anywhere</p>
+        <h2 id="anywhere-title">Read it anywhere.</h2>
+        <p>Scout keeps the vault up to date. You can read it with whatever you already use.</p>
+      </div>
+      <div class="readers-split">
+      <ul class="readers-grid">
+          <li><b>Obsidian</b><span>Open the vault as it is. The links already work.</span></li>
+          <li><b>Any editor</b><span>It's Markdown: search it, diff it, back it up.</span></li>
+          <li><b>Claude Code</b><span><code>/scout-ask</code> answers from your notes; <code>/scout-work</code> works today's list.</span></li>
+          <li><b>Slack or Telegram</b><span>A short summary after each run, if you connect one, and now and then one question no tool can answer.</span></li>
+          <li><b>Your team</b><span>Share chosen folders. Everything private stays on your Mac.</span></li>
+          <li class="soon"><b>Other agents</b><span>Antigravity, Codex and Gemini CLIs are planned, not supported yet.</span></li>
+        </ul>
+        <figure class="mock-fig chat-fig">
+          <div class="demo chat" id="chat">
+            <div class="chat-head"><span class="av" aria-hidden="true">S</span><div><b>Scout</b><span>Slack DM</span></div><button class="mini" type="button" id="chat-replay" aria-label="Replay the conversation">↻</button></div>
+            <div class="chat-body" id="chat-body" aria-live="polite">
+              <div class="msg">Morning briefing: <b>3 need you</b>, 1 contradiction held for you.</div>
+              <div class="msg">One thing I can't tell from your tools: who owns the billing fix, you or Sam?</div>
+              <div class="msg me">Sam owns it</div>
+              <div class="msg">Got it. Saved to your notes, and I won't ask again. ✓</div>
+            </div>
+            <div class="chat-chips" id="chat-chips"></div>
+          </div>
+          <figcaption>A run's summary in a Slack DM, and the one question Scout asks. Pick an answer, or wait and one is sent for you. Your answer goes into your notes, and it never asks twice. Names are invented.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ MAC APP ============ -->
+  <section id="app" aria-labelledby="app-title">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="kicker">The Mac app</p>
+        <h2 id="app-title">Set up in minutes. Then it mostly stays out of your way.</h2>
+        <p>Scout.app lives in your menu bar. It shows what Scout found, what's running and whether anything needs you, and it keeps itself and the engine up to date.</p>
+      </div>
+
+      <div class="feature">
+        <div>
+          <ul class="checks">
+            <li><b>Onboarding sets up everything.</b> It checks for Claude Code and opens Anthropic's installer if it's missing, installs and registers the Scout engine, asks for your name, email, tools and daily budget, creates your vault (<code>~/Scout</code> by default) and schedules the runs.</li>
+            <li><b>Updates itself.</b> The app checks for signed updates once a day, and updating the app updates the engine it installed.</li>
+            <li><b>Tells you when runs stop working.</b> An expired Claude sign-in, runs that keep failing, or a run type that has quietly stopped producing anything gets a desktop notification or a Telegram message with the fix, a reminder while it lasts, and a note when it recovers. At your plan's usage limit, runs pause until it resets instead of failing.</li>
+            <li><b>Your model and your budget.</b> Opus, Sonnet or Haiku for each scheduled run. A daily cap, a cap per run and a rolling five-hour limit skip runs before you hit your plan's ceiling, and Scout backs off after failures.</li>
+          </ul>
+        </div>
+        <figure class="mock-fig">
+          <div class="mock win" aria-hidden="true">
+            <div class="win-bar"><i></i><i></i><i></i><span>Scout</span></div>
+            <div class="win-body">
+              <div class="side">
+                <div class="g">Scout</div>
+                <div class="s on">Control Center</div>
+                <div class="s">Sessions</div>
+                <div class="s">Action Items</div>
+                <div class="s">Schedules</div>
+                <div class="s">Proposals <em>1</em></div>
+                <div class="s">Wishlist</div>
+                <div class="s">Research</div>
+                <div class="s">Knowledge Base</div>
+                <div class="g" style="margin-top:10px">App</div>
+                <div class="s">Settings</div>
+              </div>
+              <div class="pane">
+                <h5>Control Center</h5>
+                <div class="alert">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5M12 16v.01"/></svg>
+                  <div><b>Claude sign-in expired</b>The last two runs couldn't start. Run <code>claude auth login</code> to fix it.</div>
+                </div>
+                <div class="tiles">
+                  <div class="tile"><span>Runs today</span><b>4</b><small>3 ok</small></div>
+                  <div class="tile"><span>Action items</span><b>6</b><small>2 urgent</small></div>
+                  <div class="tile"><span>Connectors</span><b>7</b><small>all healthy</small></div>
+                </div>
+                <div class="runs">
+                  <div class="r"><span class="led warn"></span><b>Consolidation</b><span>13:00</span><span>sign-in</span></div>
+                  <div class="r"><span class="led"></span><b>Consolidation</b><span>11:02</span><span>3m 40s</span></div>
+                  <div class="r"><span class="led"></span><b>Morning briefing</b><span>08:00</span><span>14m 12s</span></div>
+                  <div class="r"><span class="led"></span><b>Dreaming</b><span>Sun 22:00</span><span>9m 05s</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <figcaption>Illustration of the Control Center with a sign-in reminder. Data is invented.</figcaption>
+        </figure>
+      </div>
+
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ PRIVACY & TRUST ============ -->
+  <section id="privacy" class="section-alt" aria-labelledby="privacy-title">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="kicker">Privacy and trust</p>
+        <h2 id="privacy-title">Your notes stay on your Mac, and you can check everything it does.</h2>
+        <p>Scout reads some of the most private parts of your work, so privacy is built into how it runs, not added as a setting.</p>
+      </div>
+      <div class="grid-2">
+        <div class="layers">
+          <div class="layer"><span class="n">1</span><div><b>Local by default</b><span>Notes, logs and settings are files in <code>~/Scout</code> and its git history. There's no Scout account, no Scout server and no analytics.</span></div></div>
+          <div class="layer"><span class="n">2</span><div><b>Your accounts, your tools</b><span>Runs use your own Claude Code sign-in and the tools you've connected. No separate API key, and no keys of yours ever pass through us.</span></div></div>
+          <div class="layer"><span class="n">3</span><div><b>Private and local-only notes</b><span>Mark a note or folder private and it stays on surfaces only you see. Local-only folders never leave the Mac, whatever else you turn on.</span></div></div>
+          <div class="layer"><span class="n">4</span><div><b>Checked on every commit</b><span>Before Scout saves anything, privacy checks look for private text in the wrong place. Scheduled runs get stricter rules than you do. They can't skip the checks, switch them off, or pass themselves off as you to get round them.</span></div></div>
+          <div class="layer"><span class="n">5</span><div><b>Open source</b><span>MIT licensed. Read the code, the instructions it runs on, and every change it makes to itself.</span></div></div>
+        </div>
+        <div style="display:grid;gap:16px;align-content:start">
+          <div class="card">
+            <div class="ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="9" r="3"/><circle cx="17" cy="10" r="2.5"/><path d="M3 19c.6-2.9 2.6-4.5 5-4.5s4.4 1.6 5 4.5M14 18.5c.4-2 1.6-3.2 3-3.2s2.6 1.2 3 3.2"/></svg></div>
+            <h3>Share chosen folders with your team, if you want to</h3>
+            <p>Off unless you set it up. Pick folders or single notes to share with named colleagues or your whole organization, so their AI assistants can search them too. Everything private stays on your Mac, and you can preview exactly what would upload before anything does.</p>
+          </div>
+          <div class="card">
+            <div class="ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h3l2-5 4 10 2-5h5"/></svg></div>
+            <h3>It shows its work, and you can undo it</h3>
+            <p>Every run, and every change Scout makes to its own instructions, is a separate git commit with a readable message. Anything it isn't sure about, especially who someone is, waits for you to confirm.</p>
+          </div>
+          <div class="card">
+            <div class="ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l2 2 4-4"/><rect x="4" y="3.5" width="16" height="17" rx="2.5"/></svg></div>
+            <h3>Tested before every release</h3>
+            <p>Before each release, a test run has Scout update a sample project's notes. The release doesn't ship if the page bloats, turns into a diary, or gains facts without a source.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ INSTALL ============ -->
+  <section id="install" aria-labelledby="install-title">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="kicker">Install</p>
+        <h2 id="install-title">Two ways in. Both take a few minutes.</h2>
+      </div>
+      <div class="install-grid">
+        <div class="install-card">
+          <span class="step">Recommended</span>
+          <h3>The Mac app</h3>
+          <ol>
+            <li>Download <code>Scout.dmg</code>. The button always gets the latest release (<a href="https://github.com/Raven-Scout/Scout/releases">all releases</a>).</li>
+            <li>Drag Scout.app into Applications and open it.</li>
+            <li>Onboarding does the rest: Claude Code check, engine, your tools, your vault, your schedule.</li>
+          </ol>
+          <a class="btn btn-primary" href="https://github.com/Raven-Scout/Scout/releases/latest/download/Scout.dmg">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>
+            Download for Mac
+          </a>
+          <p style="font-size:14.5px;color:var(--ink-3)">Already installed Scout from the terminal? The app picks up your existing setup and leaves it as it is.</p>
+        </div>
+        <div class="install-card">
+          <span class="step">No app</span>
+          <h3>From the terminal</h3>
+          <p>Installs the Claude Code plugin and engine, then asks for your details, tools and budget and creates <code>~/Scout</code>. The engine also runs on Linux.</p>
+          <div class="code-wrap"><pre class="code" id="install-cmd"><span class="dim" aria-hidden="true">$ </span>curl -fsSL https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh | bash</pre><button class="copy" type="button" data-copy="curl -fsSL https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh | bash" aria-label="Copy install command"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg><span>Copy</span></button></div>
+          <p style="font-size:14.5px;color:var(--ink-3)">It installs the latest release, never unreleased work. You don't need Homebrew or Python. <a href="https://github.com/Raven-Scout/Scout/blob/main/install.sh">Read the script first</a>.</p>
+        </div>
+      </div>
+      <div class="reqs">
+        <p><b>You'll need:</b> <a href="https://docs.claude.com/claude-code">Claude Code</a>, installed and signed in, and a paid Claude plan. Max is recommended, because each run is a Claude Code session that counts against your plan's usage (about eight runs on a weekday).</p>
+        <p><b>Works with:</b> Slack, Gmail, Google Calendar, Google Drive, Linear, GitHub, Granola, Fathom, WhatsApp and Google Messages, connected through Claude. Scout can also draft a read-only connector for other tools you've connected, and send its summary to Slack or Telegram.</p>
+        <p><span id="copy-status" class="sr-only" aria-live="polite"></span></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ FAQ ============ -->
+  <section class="section-alt" aria-labelledby="faq-title">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="kicker">Questions</p>
+        <h2 id="faq-title">Good to know</h2>
+      </div>
+      <div class="faq">
+        <details>
+          <summary>What does it cost?</summary>
+          <div><p>Scout itself is free and MIT licensed. Its runs use your Claude plan's usage, like any other Claude Code session. A daily cap, a per-run cap and the five-hour limit keep that in check, and you can move any run to a cheaper model.</p></div>
+        </details>
+        <details>
+          <summary>Does my data go to you?</summary>
+          <div>
+            <p>No. There's nothing for it to go to: no Scout account, server or analytics. To do its work, Scout sends content from your tools to Claude under your own Claude account, and reads the tools you connect under your own sign-ins.</p>
+            <p>Two things go out over the network on top of that: the Mac app checks GitHub for updates once a day, and, only if you turn on team sharing, the folders you choose upload to the place you link. Details are in the <a href="privacy.html">privacy policy</a>.</p>
+          </div>
+        </details>
+        <details>
+          <summary>Do I need the Mac app?</summary>
+          <div><p>No. The terminal install runs the same engine and the same schedule. The app adds the menu-bar panel, the Control Center, settings, alerts and automatic updates.</p></div>
+        </details>
+        <details>
+          <summary>What about Windows and Linux?</summary>
+          <div><p>The app is macOS only (15.7 or later). The engine runs on Linux through the terminal install. There's no Windows support.</p></div>
+        </details>
+        <details>
+          <summary>Does it only run on Claude Code?</summary>
+          <div><p>Yes, for now. Other agents are planned, but none of them is supported yet. Planned: Google's Antigravity CLI first, then OpenAI's Codex CLI and Google's Gemini CLI, which will start as previews. Also planned: hosted agents such as Grok Bot and Claude Duet reading a filtered copy of your notes.</p></div>
+        </details>
+        <details>
+          <summary>Can I undo what it does?</summary>
+          <div><p>Yes. Your vault is a git repository and every run is a commit, including changes Scout makes to its own instructions. Revert any of them with <code>git revert</code>.</p></div>
+        </details>
+        <details>
+          <summary>Where do I see the results?</summary>
+          <div><p>In the Mac app, in the Markdown files in <code>~/Scout</code> (they open fine in Obsidian), and, if you connect them, in a Slack DM or Telegram message after each run.</p></div>
+        </details>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="site-foot">
+  <div class="wrap">
+    <a class="brand" href="./"><img src="assets/scout-icon.svg" alt="" width="24" height="24">Scout</a>
+    <nav aria-label="Footer">
+      <a href="https://github.com/Raven-Scout/Scout">GitHub</a>
+      <a href="https://github.com/Raven-Scout/Scout/releases">Releases</a>
+      <a href="https://github.com/Raven-Scout/Scout/blob/main/plugin/CHANGELOG.md">Changelog</a>
+      <a href="writing/mistake-log-analysis.html">Mistake log</a>
+      <a href="privacy.html">Privacy</a>
+      <a href="terms.html">Terms</a>
+      <a href="https://github.com/Raven-Scout/Scout/blob/main/LICENSE">MIT License</a>
+    </nav>
+    <p class="meta">© 2026 Raven Scout. This site sets no cookies and loads no third-party scripts or fonts. It counts page views anonymously (<a href="privacy.html#website">see how</a>).</p>
+  </div>
+</footer>
+<div class="cmdk" id="cmdk" hidden>
+  <div class="cmdk-box" role="dialog" aria-modal="true" aria-label="Jump to a section">
+    <input id="cmdk-input" type="text" placeholder="Jump to…" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="cmdk-list" aria-autocomplete="list">
+    <ul id="cmdk-list" role="listbox" aria-label="Sections">
+      <li role="option" id="ck-0" data-href="#main">Top</li>
+      <li role="option" id="ck-1" data-href="#vault">What the vault is</li>
+      <li role="option" id="ck-2" data-href="#how">01 How it works: a day of runs</li>
+      <li role="option" id="ck-3" data-href="#files">02 Everything is a file</li>
+      <li role="option" id="ck-4" data-href="#sure">03 How sure it is</li>
+      <li role="option" id="ck-5" data-href="#self">04 It edits itself</li>
+      <li role="option" id="ck-6" data-href="#commits">05 Every run is a commit</li>
+      <li role="option" id="ck-7" data-href="#anywhere">06 Read it anywhere</li>
+      <li role="option" id="ck-8" data-href="#app">The Mac app</li>
+      <li role="option" id="ck-9" data-href="#privacy">Privacy and trust</li>
+      <li role="option" id="ck-10" data-href="#install">Install</li>
+      <li role="option" id="ck-11" data-href="#faq-title">Questions</li>
+    </ul>
+    <p class="cmdk-foot"><kbd>↑</kbd><kbd>↓</kbd> to move · <kbd>Enter</kbd> to jump · <kbd>Esc</kbd> to close</p>
+  </div>
+</div>
+</body>
+</html>

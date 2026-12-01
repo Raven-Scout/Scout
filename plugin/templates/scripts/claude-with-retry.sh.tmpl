@@ -1,0 +1,516 @@
+#!/bin/bash
+# claude-with-retry.sh — invoke `claude -p` with bounded retry for transient API errors.
+#
+# Retries on the network/API failure class that's killing long {{INSTANCE_NAME}} sessions:
+#   - "socket connection was closed unexpectedly"  (undici UND_ERR_SOCKET)
+#   - "Unable to connect to API (ECONNRESET)"
+#   - "Unable to connect to API (ConnectionRefused)"
+#   - "Stream idle timeout - partial response received"
+#   - "Connection closed mid-response"             (socket torn down mid-stream,
+#                                                    e.g. machine slept overnight)
+#   - "went to sleep mid-response"                  (lid-close/clamshell sleep;
+#                                                    idle sleep surfaces as the
+#                                                    line above instead)
+#   - "529 Overloaded"                              (Anthropic upstream temp)
+#   - "couldn't verify your sign-in with Anthropic yet" / "sign-in token was still
+#     being refreshed"                              (sign-in race: another Claude
+#                                                    Code process was refreshing
+#                                                    the shared login)
+#
+# Does NOT retry on:
+#   - 401 / 403 auth failures   (need user intervention)
+#   - "Exceeded USD budget"     (intentional budget gate)
+#   - Claude usage limits       ("You've hit your session limit · resets 6:50pm"):
+#                                 they lift hours later, so a backoff of seconds would
+#                                 retry into the same limit. scripts/rate-limit-detect.sh
+#                                 records the reset and the budget gate holds later
+#                                 slots until then (#407).
+#   - Any non-zero exit whose log tail doesn't match the transient list
+#
+# IMPORTANT: each retry re-runs `claude -p` from scratch with the full prompt.
+# That is safe only if the SKILL.md flow is idempotent — i.e. mid-run commits
+# leave a recoverable state and a fresh invocation will not double-commit.
+# The {{INSTANCE_NAME}} dreaming/consolidation/research modes are *documented*
+# as restartable, but verify in a dry run before relying on this in production.
+#
+# Usage:
+#   claude-with-retry.sh <log-file> <claude-bin> <claude-args...>
+#
+# The runners pass `scoutctl agent-runtime exec …` as <claude-bin> and its args
+# (spec 2026-11-13 §8.2): it execs the run's CLI in its own place, inside the
+# same sandbox, so each attempt's process is still that CLI. SCOUT_AGENT_BIN
+# names the CLI itself, for the messages below; it is dropped from the
+# environment before any attempt.
+#
+# Env knobs:
+#   SCOUT_RETRY_MAX=2          total attempts (default: 2 → 1 retry)
+#   SCOUT_RETRY_BACKOFF_S=60   base backoff seconds (default 60; scales linearly: 60s, 120s, ...)
+#   SCOUT_RETRY_DISABLE=1      single-attempt mode (legacy behavior)
+#   SCOUT_AUTH_ALERT_INTERVAL_S=86400
+#                              minimum seconds between auth-failure desktop
+#                              notifications (default: one a day)
+#   SCOUT_NO_CAFFEINATE=1      hold no idle-sleep assertion (see POWER below)
+#   SCOUT_SANDBOX_PROFILE, SCOUT_SANDBOX_STATUS
+#                              set by the runners: run each attempt inside this
+#                              sandbox-exec profile (see WRITE SANDBOX below)
+#   SCOUTCTL_BIN, SCOUT_RUN_TYPE, SCOUT_RUN_STARTED
+#                              set by the runners: record each failed attempt's
+#                              spend and budget the retry by it (see ATTEMPT COST below);
+#                              SCOUTCTL_BIN also runs the run brokers (see RUN BROKERS below)
+#
+# Exit code: the exit code of the final attempt.
+
+set -euo pipefail
+
+if [ "$#" -lt 2 ]; then
+    echo "usage: $0 <log-file> <claude-bin> <claude-args...>" >&2
+    exit 2
+fi
+
+LOG_FILE="$1"; shift
+CLAUDE_BIN="$1"; shift
+AGENT_BIN="${SCOUT_AGENT_BIN:-$CLAUDE_BIN}"; unset SCOUT_AGENT_BIN
+
+MAX_ATTEMPTS="${SCOUT_RETRY_MAX:-2}"
+BACKOFF_S="${SCOUT_RETRY_BACKOFF_S:-60}"
+if [ "${SCOUT_RETRY_DISABLE:-0}" = "1" ]; then
+    MAX_ATTEMPTS=1
+fi
+
+# Pipe-separated grep -E regex. Keep narrow — anything matched here triggers a retry.
+#
+# `Can.t reach the API server` / `(ENOTFOUND)` is the DNS-resolution failure, added
+# 2026-10-18. The list already held its two siblings — ECONNRESET and
+# ConnectionRefused — but not the one that fires when the name never resolves at all
+# (Wi-Fi handoff, VPN flap, waking from sleep), and the CLI words that one as a whole
+# different sentence: `API Error: Can't reach the API server — check your internet or
+# DNS (ENOTFOUND)`. Measured over this vault's logs: 8 runs hit it, **7 died
+# unretried**, the last being the Sunday 2026-10-18 weekend briefing — 2 h 3 m of
+# runtime, no board, no DM, and `run-outcome.sh` filed it `failure_class: network`
+# while the retry gate called it permanent. The apostrophe is `.` on purpose: this
+# string is single-quoted. Known remaining gap, unevidenced here so deliberately not
+# added: `EAI_AGAIN` (DNS timeout) would be the same class.
+#
+# `(FailedToOpenSocket)` and `API Error: 500 ` are added on the same evidence rule.
+# One vault's logs hold a run that died on each: `API Error: Unable to connect to API
+# (FailedToOpenSocket)` (2026-07-08) and `API Error: 500 Internal server error. This
+# is a server-side issue, usually temporary — try again in a moment.` (2026-06-05).
+# The CLI's own text calls the 500 temporary. The trailing space keeps `5000…` out.
+#
+# `^(Error: )?(Claude Code )?couldn.{1,3}t verify your sign-in with Anthropic yet` and
+# `^(Error: )?Claude Code .{0,80}sign-in token was still being refreshed` are the sign-in
+# race, added 2026-11-17. Claude Code shares one login across its processes; when a
+# scheduled run starts while another one (an open session, the desktop app) is
+# refreshing that login's token, the CLI exits 1 within seconds, saying it couldn't
+# verify the sign-in "yet" because the token "was still being refreshed", and names the
+# account. One vault lost its 01:04 research and 08:04 briefing runs to it the same day,
+# 3 s each, filed `failure_class: unknown`. The CLI (2.1.x) prints the sentence as a
+# line of its own, opening "Claude Code couldn't verify your sign-in with Anthropic
+# yet"; the first alternative is that, the second its cause clause on a line Claude Code
+# opens, in case the sentence is reworded. Both are anchored to the line start: the
+# tail holds the session's own output too, and a briefing that quotes this incident
+# must not rerun a whole session. Both say "yet" / "still": a real signed-out state
+# words itself differently and stays on AUTH_PATTERNS, unretried. `.{1,3}` is the
+# apostrophe, straight or curly: in a byte-wise locale (GNU grep under the C locale
+# cron gives a run) `.` is one byte, `’` three. The refresh is one token request by the
+# other process, done in seconds, so the default 60 s backoff is ample, and
+# SCOUT_RETRY_MAX bounds it: a race that is still there on the last attempt ends the run.
+TRANSIENT_PATTERNS='socket connection was closed unexpectedly|Unable to connect to API \(ECONNRESET\)|Unable to connect to API \(ConnectionRefused\)|Unable to connect to API \(ENOTFOUND\)|Unable to connect to API \(FailedToOpenSocket\)|Can.t reach the API server|Stream idle timeout|Connection closed mid-response|went to sleep mid-response|529 Overloaded|^API Error: 500 |API Error: 403 Attention Required! \| Cloudflare|^(Error: )?(Claude Code )?couldn.{1,3}t verify your sign-in with Anthropic yet|^(Error: )?Claude Code .{0,80}sign-in token was still being refreshed'
+
+# Auth-failure class (HTTP 401/403). NOT retried — re-authentication needs a human —
+# but surfaced with a concrete remediation instead of the opaque "not classified"
+# line, since a rejected credential blocks EVERY scheduled run until fixed.
+# The Claude CLI's own phrasing, at the start of a line, so output that merely
+# quotes an auth error (or another service's 403) doesn't count. Same string as
+# run-outcome.sh's AUTH_RE and bootstrap_doctor.CLI_AUTH_FAILURE_ERE; a test keeps
+# the three equal.
+AUTH_PATTERNS='^(Failed to authenticate([.:]|$)|Invalid authentication credentials|API Error: 40[13]|OAuth (session|token)( has)? expired|Not logged in)'
+
+# Claude Code's quota message names its own reset. Same anchor as
+# rate-limit-detect.sh and run-outcome.sh use for it.
+USAGE_LIMIT_PATTERN='limit.{0,20}resets'
+
+# The one command that fixes an expired login. A bare `claude` opens a session
+# that still needs /login; this goes straight to the sign-in.
+AUTH_FIX="claude auth login"
+
+# Headless login (#267): the long-lived `claude setup-token` token that
+# `scoutctl auth setup-token` stores outside the vault (the login Keychain on
+# macOS, a 0600 file elsewhere), exported for every run so scheduled runs outlive
+# the interactive login. A CLAUDE_CODE_OAUTH_TOKEN already in the environment
+# wins; no stored token, or a Keychain that won't hand it over (locked), leaves
+# the login in charge. The token is never echoed or logged. Keep the store in
+# step with scout.claude_auth.default_store.
+TOKEN_FILE="${HOME:+$HOME/.config/scout/claude-oauth-token}"
+KEYCHAIN_SERVICE="scout-claude-oauth-token"
+TOKEN_SOURCE=""       # environment | keychain | file; empty: the interactive login
+TOKEN_STORE=""        # where a stored token lives, for the banner
+TOKEN_UNREADABLE=0    # a stored token exists but couldn't be read
+if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+    TOKEN_SOURCE="environment"
+elif [ "$(uname -s 2>/dev/null || true)" = "Darwin" ]; then
+    TOKEN_STORE="the macOS Keychain (item $KEYCHAIN_SERVICE)"
+    keychain_rc=0
+    stored_token="$(security find-generic-password -s "$KEYCHAIN_SERVICE" -a "$(id -un)" -w 2>/dev/null)" || keychain_rc=$?
+    if [ "$keychain_rc" -eq 0 ] && [ -n "$stored_token" ]; then
+        export CLAUDE_CODE_OAUTH_TOKEN="$stored_token"
+        TOKEN_SOURCE="keychain"
+    elif [ "$keychain_rc" -ne 0 ] && [ "$keychain_rc" -ne 44 ]; then
+        # 44 is "no such item". Anything else: the item may be there, but the
+        # Keychain is locked or refused this process.
+        TOKEN_UNREADABLE=1
+        echo "=== Claude sign-in: couldn't read the stored token from $TOKEN_STORE (security exit $keychain_rc; is the Keychain locked?) — using the interactive login ===" >> "$LOG_FILE"
+    fi
+    unset stored_token keychain_rc
+elif [ -n "$TOKEN_FILE" ] && [ -e "$TOKEN_FILE" ]; then
+    TOKEN_STORE="$TOKEN_FILE"
+    if [ -r "$TOKEN_FILE" ]; then
+        stored_token="$(tr -d '[:space:]' < "$TOKEN_FILE" 2>/dev/null || true)"
+        if [ -n "$stored_token" ]; then
+            export CLAUDE_CODE_OAUTH_TOKEN="$stored_token"
+            TOKEN_SOURCE="file"
+        fi
+        unset stored_token
+    else
+        TOKEN_UNREADABLE=1
+        echo "=== Claude sign-in: can't read $TOKEN_FILE — using the interactive login ===" >> "$LOG_FILE"
+    fi
+fi
+# With a token exported, `claude auth login` can't fix a rejection: the token
+# overrides the login.
+case "$TOKEN_SOURCE" in keychain|file) AUTH_FIX="scoutctl auth setup-token" ;; esac
+# How this run signed in, for `scoutctl bootstrap doctor` / `scoutctl health`.
+# Best-effort, and never the token.
+printf '{"at": %s, "source": "%s", "token_unreadable": %s}\n' \
+    "$(date +%s)" "${TOKEN_SOURCE:-login}" "$([ "$TOKEN_UNREADABLE" -eq 1 ] && echo true || echo false)" \
+    > "$(dirname "$LOG_FILE")/.claude-sign-in.json" 2>/dev/null || true
+
+# The auth banner lands in the session log, which nobody reads while scheduled
+# runs fail for weeks — so an auth failure also raises a desktop notification.
+# Local on purpose: osascript / notify-send work without the rejected credential,
+# unlike anything routed through Claude or a connector. The marker sits next to
+# the run logs and holds the epoch of the last alert; a successful run removes it,
+# so the next expiry alerts straight away.
+AUTH_ALERT_INTERVAL_S="${SCOUT_AUTH_ALERT_INTERVAL_S:-86400}"
+case "$AUTH_ALERT_INTERVAL_S" in ''|*[!0-9]*) AUTH_ALERT_INTERVAL_S=86400 ;; esac
+AUTH_ALERT_MARKER="$(dirname "$LOG_FILE")/.auth-alert-sent"
+
+# Best-effort: never changes the wrapper's exit code.
+notify_auth_failure() {
+    local now last=0 sent=0
+    local title="{{INSTANCE_NAME}} can't run"
+    local body="Your Claude login expired. Open Terminal and run: $AUTH_FIX"
+    case "$TOKEN_SOURCE" in
+        keychain|file) body="Your stored Claude token was rejected. Open Terminal and run: $AUTH_FIX" ;;
+    esac
+    now="$(date +%s)"
+    if [ -f "$AUTH_ALERT_MARKER" ]; then
+        last="$(cat "$AUTH_ALERT_MARKER" 2>/dev/null || true)"
+        case "$last" in ''|*[!0-9]*) last=0 ;; esac
+    fi
+    # 10#: a value with a leading zero is decimal, not (invalid) octal.
+    if [ $(( 10#$now - 10#$last )) -lt $(( 10#$AUTH_ALERT_INTERVAL_S )) ]; then
+        echo "    Desktop notification suppressed (one was sent in the last ${AUTH_ALERT_INTERVAL_S}s)." >> "$LOG_FILE"
+        return 0
+    fi
+    # Claim the slot before notifying. Without a marker there is no rate limit,
+    # so if it can't be written, skip rather than alert on every scheduler tick.
+    if ! { echo "$now" > "$AUTH_ALERT_MARKER"; } 2>/dev/null; then
+        echo "    No desktop notification: can't write the rate-limit marker $AUTH_ALERT_MARKER." >> "$LOG_FILE"
+        return 0
+    fi
+    if command -v osascript >/dev/null 2>&1; then
+        # Title and body go in as argv, never into the AppleScript source.
+        printf '%s\n' 'on run argv' \
+            '    display notification (item 2 of argv) with title (item 1 of argv) sound name "Basso"' \
+            'end run' \
+            | osascript - "$title" "$body" >/dev/null 2>&1 && sent=1
+    elif command -v notify-send >/dev/null 2>&1; then
+        # cron runs without the desktop session's bus address; point at the user bus when there is one.
+        [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -S "/run/user/$(id -u)/bus" ] && DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus" && export DBUS_SESSION_BUS_ADDRESS
+        notify-send --urgency=critical "$title" "$body" >/dev/null 2>&1 && sent=1
+    fi
+    if [ "$sent" -eq 1 ]; then
+        echo "    Desktop notification sent." >> "$LOG_FILE"
+    else
+        # Release the slot so the next run tries again.
+        rm -f "$AUTH_ALERT_MARKER" 2>/dev/null || true
+        echo "    No desktop notification: osascript / notify-send missing or failed." >> "$LOG_FILE"
+    fi
+}
+
+# Idle-sleep assertion (#210). An unattended host idle-sleeps mid-run, the
+# streaming response dies with it, and the run fails with what reads as an API
+# error. Every attempt AND every backoff sleep runs under the assertion: the
+# backoff is the one moment the wrapper is deliberately idle, so wrapping only
+# the attempt leaves the more exposed line bare. macOS: caffeinate (-i idle,
+# -m disk, -s system sleep on AC). Linux: systemd-inhibit, when it can actually
+# take the lock here (cron often has no logind session). Neither → no-op. A lid
+# close still sleeps the machine; this only stops idle sleep.
+POWER=()
+if [ "${SCOUT_NO_CAFFEINATE:-0}" != "1" ]; then
+    if command -v caffeinate >/dev/null 2>&1 && caffeinate -i -m -s true >/dev/null 2>&1; then
+        POWER=(caffeinate -i -m -s)
+    elif command -v systemd-inhibit >/dev/null 2>&1 \
+        && systemd-inhibit --what=idle:sleep --why="{{INSTANCE_NAME}} run" true >/dev/null 2>&1; then
+        POWER=(systemd-inhibit --what=idle:sleep --why="{{INSTANCE_NAME}} run")
+    fi
+fi
+
+# WRITE SANDBOX (Phase 1c, spec 2026-11-15). The runner hands the sandbox-exec
+# profile here by value in SCOUT_SANDBOX_PROFILE (never a file a run could
+# rewrite before a retry); every attempt then runs claude, and everything it
+# starts, inside it, so no process of the session can write what decides whether
+# Scout's gates run. The variable is dropped from the environment first, so claude
+# doesn't inherit it. SCOUT_SANDBOX_STATUS=enforced with no profile is refused:
+# the runner said the run is sandboxed, so it never goes ahead unsandboxed.
+SANDBOX=()
+SANDBOX_PROFILE="${SCOUT_SANDBOX_PROFILE:-}"
+# A scheduled run never updates claude itself: the install it would rewrite is what the next run starts.
+export DISABLE_AUTOUPDATER=1
+# The sandbox keeps .git/config read-only, so git mustn't try to record upstreams in it: with these, `git
+# checkout -b x origin/x` and a plain `git push` don't write it (`git push -u` still pushes; only its upstream
+# record is refused). Appended after any GIT_CONFIG_* the environment already has.
+GIT_N="${GIT_CONFIG_COUNT:-0}"
+case "$GIT_N" in ''|*[!0-9]*) GIT_N=0 ;; esac
+export "GIT_CONFIG_KEY_$GIT_N=branch.autoSetupMerge" "GIT_CONFIG_VALUE_$GIT_N=false"
+GIT_N=$((GIT_N + 1))
+export "GIT_CONFIG_KEY_$GIT_N=push.autoSetupRemote" "GIT_CONFIG_VALUE_$GIT_N=false"
+export GIT_CONFIG_COUNT=$((GIT_N + 1))
+unset GIT_N
+unset SCOUT_SANDBOX_PROFILE
+if [ -n "$SANDBOX_PROFILE" ]; then
+    SANDBOX=(/usr/bin/sandbox-exec -p "$SANDBOX_PROFILE")
+elif [ "${SCOUT_SANDBOX_STATUS:-}" = "enforced" ]; then
+    echo "=== claude-with-retry: the runner asked for the write sandbox but passed no profile — not starting claude ===" >> "$LOG_FILE"
+    exit 3
+fi
+
+# RUN BROKERS (Phase 1d, spec 2026-11-16). In a sandboxed run, a broker outside
+# the sandbox makes the run's commits (scripts/git-safe-commit.sh hands over to
+# it) and sends its Telegram messages (scoutctl notify telegram), so the profile
+# can deny every write in the vault's git dir and every read in ~/.scout-secrets.
+# It starts once and outlives retries; on exit it is stopped, and whatever a
+# client queued while it didn't answer is applied (`scoutctl broker drain`). If it
+# doesn't answer, or the vault's helper predates it, the run keeps the 1c profile
+# and .scout-logs/.run-broker.json says why (`scoutctl health`).
+BROKER_DIR=""
+BROKER_PID=""
+BROKER_VAULT="${SCOUT_DATA_DIR:-{{SCOUT_DIR}}}"
+stop_broker() {
+    if [ -n "$BROKER_PID" ]; then
+        kill "$BROKER_PID" 2>/dev/null || true
+        wait "$BROKER_PID" 2>/dev/null || true
+    fi
+    if [ -n "$BROKER_DIR" ]; then
+        # The runner still holds the session lock: the drain starts no entry after 120 s, and a watchdog stops it
+        # at 480 s (one commit may take 300 s; SCOUT_BROKER_DRAIN_WATCHDOG_S, for tests), taking the commit helper
+        # it is running with it, so nothing it meets can hold the lock longer.
+        "$SCOUTCTL_BIN" broker drain --vault "$BROKER_VAULT" --deadline 120 --run "$(basename "$BROKER_DIR")" >> "$LOG_FILE" 2>&1 &
+        local drain_pid=$! waited=0 limit="${SCOUT_BROKER_DRAIN_WATCHDOG_S:-480}"
+        case "$limit" in ''|*[!0-9]*) limit=480 ;; esac
+        limit=$((limit * 10))
+        while kill -0 "$drain_pid" 2>/dev/null; do
+            if [ "$waited" -ge "$limit" ]; then
+                echo "=== claude-with-retry: the broker drain ran past its watchdog and was stopped; the queue waits for the tick ===" >> "$LOG_FILE"
+                kill "$drain_pid" 2>/dev/null || true
+                break
+            fi
+            sleep 0.1
+            waited=$((waited + 1))
+        done
+        wait "$drain_pid" 2>/dev/null || true
+        rm -rf "$BROKER_DIR" 2>/dev/null || true
+    fi
+}
+broker_status() {  # status reason: what the health check reads when `broker profile` can't say it itself
+    printf '{"at": %s, "status": "%s", "reason": "%s"}\n' "$(date +%s)" "$1" "$2" \
+        > "$(dirname "$LOG_FILE")/.run-broker.json" 2>/dev/null || true
+}
+if [ -n "$SANDBOX_PROFILE" ]; then
+    if [ -n "${SCOUTCTL_BIN:-}" ] && [ -x "$SCOUTCTL_BIN" ]; then
+        BROKER_DIR="$(mktemp -d "${TMPDIR:-/tmp}/scout-broker.XXXXXX" 2>/dev/null)" || BROKER_DIR=""
+    fi
+    [ -n "$BROKER_DIR" ] || broker_status unavailable "the runner passed no scoutctl, or no temp folder could be made"
+else
+    broker_status off "the run has no write sandbox"
+fi
+if [ -n "$BROKER_DIR" ]; then
+    trap stop_broker EXIT
+    "$SCOUTCTL_BIN" broker serve --vault "$BROKER_VAULT" --dir "$BROKER_DIR" --parent $$ >> "$LOG_FILE" 2>&1 &
+    BROKER_PID=$!
+    broker_rc=0
+    BROKER_PROFILE="$(printf '%s' "$SANDBOX_PROFILE" | "$SCOUTCTL_BIN" broker profile --vault "$BROKER_VAULT" --dir "$BROKER_DIR" 2>>"$LOG_FILE")" || broker_rc=$?
+    if [ "$broker_rc" -eq 0 ] && [ -n "$BROKER_PROFILE" ]; then
+        SANDBOX=(/usr/bin/sandbox-exec -p "$BROKER_PROFILE")
+        # GIT_OPTIONAL_LOCKS=0: `git status` skips its optional index refresh, which the git dir now refuses.
+        export SCOUT_RUN_BROKER="$BROKER_DIR/b.sock" GIT_OPTIONAL_LOCKS=0
+        echo "=== claude-with-retry: run brokers on: commits and Telegram go through the broker ===" >> "$LOG_FILE"
+    else
+        echo "=== claude-with-retry: run brokers unavailable (exit $broker_rc); the run keeps the 1c sandbox ===" >> "$LOG_FILE"
+        # Whatever `broker profile` recorded, this run is not tightened: say so, so its commits come from git.
+        "$SCOUTCTL_BIN" broker profile --unapplied --vault "$BROKER_VAULT" --dir "$BROKER_DIR" \
+            < /dev/null >> "$LOG_FILE" 2>&1 || true
+    fi
+    unset broker_rc BROKER_PROFILE
+fi
+
+# ATTEMPT COST (#561). The budget gate runs once, before this wrapper, and the
+# runner's cost row lands after it, so a failed attempt's spend was invisible to
+# the gate and a retry got the full --max-budget-usd again. After every failed
+# attempt, `scoutctl budget record-attempt` writes that attempt's spend (claude's
+# cost-state, or its usage priced) to the usage tracker and prints what the run
+# has left, which becomes the retry's --max-budget-usd. It exits 3 when the
+# run's cap or the window's budget is spent: no retry then. Without SCOUTCTL_BIN
+# or a --name, or with an engine that lacks the command, a retry runs with the
+# full cap, as before.
+RUN_NAME=""
+RUN_CAP=""
+prev_arg=""
+for arg in "$@"; do
+    case "$prev_arg" in
+        --name) RUN_NAME="$arg" ;;
+        --max-budget-usd) RUN_CAP="$arg" ;;
+    esac
+    prev_arg="$arg"
+done
+case "$RUN_CAP" in ''|*[!0-9.]*|*.*.*) RUN_CAP="" ;; esac
+RUN_STARTED="${SCOUT_RUN_STARTED:-}"
+case "$RUN_STARTED" in ''|*[!0-9]*) RUN_STARTED="$(date +%s)" ;; esac
+
+# Prints the retry's cap on stdout; returns 3 for no retry. Its report goes to the log.
+record_attempt() {
+    if [ -z "${SCOUTCTL_BIN:-}" ] || [ ! -x "$SCOUTCTL_BIN" ] || [ -z "$RUN_NAME" ]; then
+        return 0
+    fi
+    "$SCOUTCTL_BIN" budget record-attempt "${SCOUT_RUN_TYPE:-unknown}" --name "$RUN_NAME" \
+        --started "$RUN_STARTED" --cap "${RUN_CAP:-0}" --exit-code "$exit_code" 2>>"$LOG_FILE"
+}
+
+# Byte size of the run log, so each attempt is classified on its own output only.
+log_size() {
+    local n=0
+    if [ -f "$LOG_FILE" ]; then
+        n="$(wc -c < "$LOG_FILE" 2>/dev/null | tr -d ' ' || true)"
+    fi
+    case "$n" in ''|*[!0-9]*) n=0 ;; esac
+    echo "$n"
+}
+
+attempt=1
+exit_code=0
+while :; do
+    if [ "$attempt" -gt 1 ]; then
+        echo "=== Claude retry attempt $attempt/$MAX_ATTEMPTS at $(date) ===" >> "$LOG_FILE"
+    fi
+
+    # Where this attempt's output starts. The log also holds the pre-session hooks'
+    # output and every earlier attempt; classifying those let attempt 1's transient
+    # error hide an auth failure on the retry, and let hook output that quotes an
+    # HTTP status pass for a rejected login.
+    attempt_start="$(log_size)"
+    exit_code=0
+    # ${POWER[@]+…}: bash 3.2 (macOS /bin/bash) calls an empty array unbound under set -u.
+    ${POWER[@]+"${POWER[@]}"} ${SANDBOX[@]+"${SANDBOX[@]}"} "$CLAUDE_BIN" "$@" >> "$LOG_FILE" 2>&1 || exit_code=$?
+
+    if [ "$exit_code" -eq 0 ]; then
+        rm -f "$AUTH_ALERT_MARKER" 2>/dev/null || true
+        exit 0
+    fi
+
+    # Snapshot this attempt's tail once, then match against the variable.
+    # `tail … | grep -q` SIGPIPEs the writer (141) as soon as grep matches, and
+    # `pipefail` makes 141 the pipeline's status — which would silently reclassify a
+    # transient failure as "not transient" and skip the retry this wrapper exists
+    # for. (The inner `tail -n 50` reads all of its input, so it never SIGPIPEs the
+    # `tail -c`.) `|| true` keeps an unreadable log from aborting the wrapper under
+    # `set -e`, so the real claude exit code still reaches the caller.
+    ATTEMPT_TAIL="$(tail -c +$(( 10#$attempt_start + 1 )) "$LOG_FILE" 2>/dev/null | tail -n 50 || true)"
+    is_transient=0
+    grep -qE "$TRANSIENT_PATTERNS" <<<"$ATTEMPT_TAIL" && is_transient=1
+
+    # Every failed attempt's spend is recorded, whether or not a retry follows.
+    # After the snapshot, so the engine's report can't push the attempt's own
+    # lines out of it.
+    budget_rc=0
+    retry_cap="$(record_attempt)" || budget_rc=$?
+
+    # Auth is classified before the attempts check: single-attempt mode, or a
+    # retry that dies on auth, must still get the banner and the notification.
+    if [ "$is_transient" -eq 0 ] && grep -qE "$AUTH_PATTERNS" <<<"$ATTEMPT_TAIL"; then
+        {
+            echo "=== Authentication failure (HTTP 401/403) — no retry (exit $exit_code) ==="
+            echo "    Claude Code's API credentials were rejected. This blocks every scheduled {{INSTANCE_NAME}} run until re-authenticated."
+            case "$TOKEN_SOURCE" in
+                keychain|file)
+                    echo "    The stored long-lived token in $TOKEN_STORE was rejected: it expired or was revoked."
+                    echo "      - run: scoutctl auth setup-token   to store a new one, or"
+                    echo "      - run: scoutctl auth clear         to go back to your interactive Claude login."
+                    ;;
+                environment)
+                    echo "    CLAUDE_CODE_OAUTH_TOKEN from this runner's environment was rejected: replace it where it is set,"
+                    echo "    or unset it and run: scoutctl auth setup-token"
+                    ;;
+                *)
+                    if [ "$TOKEN_UNREADABLE" -eq 1 ]; then
+                        echo "    A long-lived token is stored in $TOKEN_STORE, but this run couldn't read it, so it used your login."
+                    fi
+                    echo "    Re-authenticate the claude binary this runner uses ($AGENT_BIN):"
+                    echo "      - interactive: run: $AUTH_FIX   (or: $AGENT_BIN auth login), or"
+                    echo "      - headless:    run: scoutctl auth setup-token   (stores a long-lived 'claude setup-token' token every scheduled run uses)."
+                    ;;
+            esac
+            echo "    Then verify before the next scheduled run:  $AGENT_BIN -p 'hello' --model ${SCOUT_MODEL:-opus}"
+        } >> "$LOG_FILE"
+        notify_auth_failure || true
+        exit "$exit_code"
+    fi
+
+    # Not retried, whatever the attempts left: see the header. Named, so the log
+    # says why instead of "not classified".
+    if [ "$is_transient" -eq 0 ] \
+        && limit_line="$(grep -iE "$USAGE_LIMIT_PATTERN" <<<"$ATTEMPT_TAIL" | tail -n 1)" \
+        && [ -n "$limit_line" ]; then
+        {
+            echo "=== Claude usage limit — no retry (exit $exit_code) ==="
+            echo "    $limit_line"
+            echo "    The next scheduled run after the reset picks up."
+        } >> "$LOG_FILE"
+        exit "$exit_code"
+    fi
+
+    if [ "$attempt" -ge "$MAX_ATTEMPTS" ]; then
+        echo "=== Retry exhausted: $MAX_ATTEMPTS attempts, last exit $exit_code ===" >> "$LOG_FILE"
+        exit "$exit_code"
+    fi
+
+    if [ "$is_transient" -eq 0 ]; then
+        echo "=== Failure not classified as transient — no retry (exit $exit_code) ===" >> "$LOG_FILE"
+        exit "$exit_code"
+    fi
+
+    if [ "$budget_rc" -eq 3 ]; then
+        echo "=== Budget spent — no retry (exit $exit_code) ===" >> "$LOG_FILE"
+        exit "$exit_code"
+    fi
+    if [ -n "$RUN_CAP" ] && [[ "$retry_cap" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+        next_args=()
+        prev_arg=""
+        for arg in "$@"; do
+            if [ "$prev_arg" = "--max-budget-usd" ]; then arg="$retry_cap"; fi
+            next_args+=("$arg")
+            prev_arg="$arg"
+        done
+        set -- "${next_args[@]}"
+        echo "=== Next attempt's budget: \$$retry_cap (\$$RUN_CAP less what this run's attempts spent) ===" >> "$LOG_FILE"
+    fi
+
+    sleep_s=$(( BACKOFF_S * attempt ))
+    echo "=== Transient API error detected — sleeping ${sleep_s}s before retry ===" >> "$LOG_FILE"
+    slept_from="$(date +%s)"
+    ${POWER[@]+"${POWER[@]}"} sleep "$sleep_s"
+    # The elapsed time, not just the intent: a host that slept through the
+    # backoff anyway (lid closed) shows up here as hours, not as "${sleep_s}s".
+    echo "=== Backoff done after $(( $(date +%s) - slept_from ))s ===" >> "$LOG_FILE"
+    attempt=$(( attempt + 1 ))
+done

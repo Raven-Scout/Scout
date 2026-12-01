@@ -1,0 +1,141 @@
+{
+  "errors": [],
+  "notes": [],
+  "run_health": {
+    "evaluated_at": "2026-10-11T12:00:00Z",
+    "findings": [
+      {
+        "detail": "OAuth token has expired",
+        "fix": "Open Terminal and run: claude auth login (or scoutctl auth setup-token for unattended runs)",
+        "id": "auth.expired",
+        "log": "/Users/alex/Scout/.scout-logs/scout-2026-10-09_06-00.log",
+        "severity": "red",
+        "since": "2026-10-07T08:01:00Z",
+        "source": "ledger",
+        "summary": "Scout can't run: your Claude login expired. 2 failed runs since the last success (2026-10-07T08:01:00Z).",
+        "until": null
+      },
+      {
+        "detail": null,
+        "fix": "The run was killed or ended before recording an outcome; see .scout-logs/failures.log. If this vault's runners predate skip recording, run /scout-update",
+        "id": "slot.fired_silent:weekly-research",
+        "log": null,
+        "severity": "yellow",
+        "since": "2026-10-07T14:00:00Z",
+        "source": "ledger",
+        "summary": "weekly-research fired at 2026-10-07T14:00:00Z but no run outcome was recorded.",
+        "until": null
+      },
+      {
+        "detail": null,
+        "fix": "Check that the Mac was awake and the schedule-tick job is loaded: scoutctl bootstrap doctor",
+        "id": "slot.stale:morning-briefing",
+        "log": null,
+        "severity": "yellow",
+        "since": "2026-10-09T06:00:58Z",
+        "source": "schedule",
+        "summary": "morning-briefing last fired 53 h ago.",
+        "until": null
+      },
+      {
+        "detail": null,
+        "fix": "Run: scoutctl self-update run --dry-run",
+        "id": "update.last",
+        "log": null,
+        "severity": "note",
+        "since": "2026-10-11T06:00:00Z",
+        "source": "update ledger",
+        "summary": "Updates automatically. Last checked 6 h ago: updated to 0.17.0.",
+        "until": null
+      }
+    ],
+    "last_ok_at": "2026-10-07T08:01:00Z",
+    "severity": "red",
+    "slots": [
+      {
+        "key": "morning-briefing",
+        "last_fire": "2026-10-09T06:00:58Z",
+        "last_outcome": {
+          "failure_class": "oauth_expired",
+          "finished_at": "2026-10-09T06:01:00Z",
+          "outcome": "failed"
+        },
+        "type": "briefing"
+      },
+      {
+        "key": "weekly-research",
+        "last_fire": "2026-10-07T14:00:00Z",
+        "last_outcome": null,
+        "type": "research"
+      }
+    ]
+  },
+  "severity": "yellow",
+  "warning_groups": [
+    {
+      "count": 2,
+      "items": [
+        "scripts/link-check.py",
+        "scripts/tag-audit.py"
+      ],
+      "kind": "privacy.script-raw-kb-read.internal",
+      "summary": "privacy: 2 vault scripts read the knowledge base directly, not through `scoutctl kb`, but mention no way to send what they read and no other vault script runs them, so their output likely stays in the vault: scripts/link-check.py, scripts/tag-audit.py. To fix, check they only feed checks inside the vault, then mark this warning reviewed; or make them read through `scoutctl kb files`; `scoutctl bootstrap drift` lists them all."
+    }
+  ],
+  "warning_triage": [
+    {
+      "fingerprint": "d8b00c86080b1191",
+      "id": "protection.90742a4d3a52",
+      "items": [],
+      "kind": "protection",
+      "reason": "it is about privacy or run protection, so it can't be marked reviewed",
+      "reviewable": false,
+      "reviewed_at": null,
+      "risk": "high",
+      "summary": "privacy: 1 blocked outbound check or denied read in the last 7 days (.scout-logs/kb-reads.jsonl) \u2014 a run reached for a shared surface with private content; the content was held back, but check what the runs were trying to send"
+    },
+    {
+      "fingerprint": "3b80e6d1fdf7835d",
+      "id": "privacy.script-raw-kb-read:scripts/weekly-digest.py",
+      "items": [
+        "scripts/weekly-digest.py"
+      ],
+      "kind": "privacy.script-raw-kb-read",
+      "reason": "it mentions a web or network call, so what it reads may leave the vault",
+      "reviewable": true,
+      "reviewed_at": null,
+      "risk": "high",
+      "summary": "privacy: scripts/weekly-digest.py reads the knowledge base directly, not through `scoutctl kb`, so what it produces carries no privacy labels. Read it through `scoutctl kb files` (and `scoutctl kb read`), and tag each item it produces with its source file's visibility; send an item from a private file only to an owner-only channel (the daily file, Telegram to your private chat), never Slack (#453)."
+    },
+    {
+      "fingerprint": "9baddaf0ba04dade",
+      "id": "warning.69242de3f041",
+      "items": [],
+      "kind": "install",
+      "reason": null,
+      "reviewable": true,
+      "reviewed_at": "2026-10-10T12:00:00Z",
+      "risk": "medium",
+      "summary": "runner backup present: run-scout.sh.bak.1 (hand-edit detected on prior update)"
+    },
+    {
+      "fingerprint": "9a72f0bb3d4e7fb5",
+      "id": "privacy.script-raw-kb-read.internal",
+      "items": [
+        "scripts/link-check.py",
+        "scripts/tag-audit.py"
+      ],
+      "kind": "privacy.script-raw-kb-read.internal",
+      "reason": "they mention no way to send anything, so their output likely stays in the vault",
+      "reviewable": true,
+      "reviewed_at": null,
+      "risk": "low",
+      "summary": "privacy: 2 vault scripts read the knowledge base directly, not through `scoutctl kb`, but mention no way to send what they read and no other vault script runs them, so their output likely stays in the vault: scripts/link-check.py, scripts/tag-audit.py. To fix, check they only feed checks inside the vault, then mark this warning reviewed; or make them read through `scoutctl kb files`; `scoutctl bootstrap drift` lists them all."
+    }
+  ],
+  "warnings": [
+    "privacy: 1 blocked outbound check or denied read in the last 7 days (.scout-logs/kb-reads.jsonl) \u2014 a run reached for a shared surface with private content; the content was held back, but check what the runs were trying to send",
+    "privacy: 2 vault scripts read the knowledge base directly, not through `scoutctl kb`, but mention no way to send what they read and no other vault script runs them, so their output likely stays in the vault: scripts/link-check.py, scripts/tag-audit.py. To fix, check they only feed checks inside the vault, then mark this warning reviewed; or make them read through `scoutctl kb files`; `scoutctl bootstrap drift` lists them all.",
+    "privacy: scripts/weekly-digest.py reads the knowledge base directly, not through `scoutctl kb`, so what it produces carries no privacy labels. Read it through `scoutctl kb files` (and `scoutctl kb read`), and tag each item it produces with its source file's visibility; send an item from a private file only to an owner-only channel (the daily file, Telegram to your private chat), never Slack (#453)."
+  ]
+}

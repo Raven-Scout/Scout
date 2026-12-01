@@ -1,0 +1,233 @@
+#!/bin/bash
+# scout-tz.sh — resolve the timezone for all {{INSTANCE_NAME}} time rendering.
+#
+# This is the single substitution point for a hardcoded `TZ=<zone>` literal in the
+# brain files and helper scripts. The timezone hard rule is about using ONE
+# explicit, correct timezone consistently and NEVER bare `date` (a sandboxed
+# clock can be UTC, so bare `date` drifts the day-name at the boundary;
+# Pattern #29). It was never about any one zone.
+#
+# That one zone is the computer's own. The scheduler fires slots at the host's
+# wall-clock times, so the dates and timestamps a run writes must come from the
+# same clock — and following the host means traveling needs no config edit.
+#
+# Resolution order (scout.config.resolve_timezone resolves the same zone for
+# every input — tests/unit/test_host_timezone.py holds the two together):
+#   1. $SCOUT_USER_TIMEZONE — the runners resolve the zone once and export it
+#      here, so every process in a run agrees even if the host's zone changes
+#      mid-run (or a sandboxed child cannot read /etc/localtime).
+#   2. scout-config.yaml `user.timezone`, then the top-level `timezone:` —
+#      an OPTIONAL override, for a run that must keep a zone other than the
+#      host's. Leave it unset to follow the computer.
+#   3. The host's zone: the IANA name the /etc/localtime symlink points at.
+#      Deliberately not $TZ — that is a per-process override (the trading
+#      runner pins America/New_York for US market hours), and honouring it
+#      would give one process a different "today" from the rest of the vault.
+#   4. America/New_York, only when nothing above resolves.
+# A configured name that is not a real zone falls through to the host, with a
+# note on stderr, so a bad edit can never make a run timezone-blind.
+#
+# Usage:
+#   scripts/scout-tz.sh date '+%H:%M %Z'             # the intended call site: `date` in the resolved zone
+#   scripts/scout-tz.sh                              # prints the resolved tz name
+#   scripts/scout-tz.sh --self-test                  # assertions, exit 0 = pass
+#
+# The `date` form is what the brain files prescribe. `TZ="$(scripts/scout-tz.sh)" date …`
+# does the same, but a command substitution is one call an allowlisted session
+# (Claude Code's dontAsk mode) can never be granted, and a run that sees one call
+# denied can wrongly stop. It only ever runs `date` with ONE `+FORMAT` operand:
+# date's other options read files (GNU `-f FILE` echoes every line, `-r FILE`,
+# BSD `-j -f`) or set the clock (`-s`), and an allowlist admits every
+# `scripts/*` call. Anything else, including any argument but these, exits 2
+# with nothing on stdout, so a typo or a caller that expects an older script
+# fails loudly instead of reading a zone name as a date.
+#
+# Connector-free, deterministic, no network. Safe to call from any run.
+
+set -euo pipefail
+
+DEFAULT_TZ="America/New_York"
+
+# Resolve the config file: explicit override, then the vault the run exported,
+# then the conventional vault path, then a path derived from this script's own
+# location (so it works from a clone).
+resolve_config() {
+    if [[ -n "${SCOUT_CONFIG:-}" && -f "${SCOUT_CONFIG}" ]]; then
+        echo "${SCOUT_CONFIG}"; return
+    fi
+    if [[ -n "${SCOUT_BASE_DIR:-}" && -f "${SCOUT_BASE_DIR}/scout-config.yaml" ]]; then
+        echo "${SCOUT_BASE_DIR}/scout-config.yaml"; return
+    fi
+    if [[ -n "${SCOUT_DATA_DIR:-}" && -f "${SCOUT_DATA_DIR}/scout-config.yaml" ]]; then
+        echo "${SCOUT_DATA_DIR}/scout-config.yaml"; return
+    fi
+    if [[ -f "${HOME}/Scout/scout-config.yaml" ]]; then
+        echo "${HOME}/Scout/scout-config.yaml"; return
+    fi
+    # Fall back to the repo root relative to this script (scripts/ -> ..).
+    local self_dir
+    self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    if [[ -f "${self_dir}/../scout-config.yaml" ]]; then
+        echo "${self_dir}/../scout-config.yaml"; return
+    fi
+    echo ""  # none found
+}
+
+# A tz name is valid iff the system tz database has a zoneinfo file for it.
+# (macOS silently falls back to UTC for a bad TZ rather than erroring, so we
+# can't probe by running `date` — check the file directly. Works on macOS + Linux.)
+tz_is_valid() {
+    local tz="$1"
+    [[ -n "$tz" ]] || return 1
+    [[ -f "/usr/share/zoneinfo/${tz}" ]]
+}
+
+# A YAML scalar as a bare value: in order, inline comment, surrounding
+# whitespace, surrounding quotes, whitespace again (order matters — a comment
+# leaves trailing spaces that would otherwise strand the closing quote). An
+# explicit null is no value.
+clean_value() {
+    local v
+    v="$(sed -e 's/#.*$//' \
+             -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+             -e 's/^["'"'"']//' -e 's/["'"'"']$//' \
+             -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+    case "$v" in null|Null|NULL|"~") v="" ;; esac
+    echo "$v"
+}
+
+# The configured override: `user.timezone` (a first-level key of the top-level
+# `user:` block), else the top-level `timezone:` that bootstrap writes. Empty
+# when neither is set.
+configured_tz() {
+    local config="$1" tz
+    tz="$(awk '
+        /^user:[[:space:]]*(#.*)?$/ { in_user = 1; indent = ""; next }
+        in_user && /^[^[:space:]#]/ { in_user = 0 }
+        in_user && /^[[:space:]]+[^[:space:]#]/ {
+            match($0, /^[[:space:]]+/); cur = substr($0, 1, RLENGTH)
+            if (indent == "") indent = cur
+            if (cur == indent && $0 ~ /^[[:space:]]+timezone:/) {
+                sub(/^[[:space:]]+timezone:/, ""); print; exit
+            }
+        }' "$config" | clean_value)"
+    if [[ -z "$tz" ]]; then
+        tz="$(awk '/^timezone:/ { sub(/^timezone:/, ""); print; exit }' "$config" | clean_value)"
+    fi
+    echo "$tz"
+}
+
+# The IANA name in a tz-database path: whatever follows the deepest zoneinfo*
+# directory (macOS links through /var/db/timezone/zoneinfo/ or
+# /usr/share/zoneinfo.default/, Linux through /usr/share/zoneinfo/).
+zone_from_tzdb_path() {
+    [[ "$1" =~ /zoneinfo[^/]*/ ]] || return 0
+    printf '%s\n' "$1" | sed -E 's#^.*/zoneinfo[^/]*/##'
+}
+
+# The host's zone, read off the /etc/localtime symlink ($SCOUT_LOCALTIME names
+# another link to read instead — tests, odd hosts). Follows a few hops, since
+# the first target can itself be a link. Empty when nothing resolves.
+host_tz() {
+    local link="${SCOUT_LOCALTIME:-/etc/localtime}" target name hops=0
+    while [[ -L "$link" && "$hops" -lt 8 ]]; do
+        target="$(readlink "$link")" || return 0
+        [[ "$target" == /* ]] || target="$(dirname "$link")/${target}"
+        name="$(zone_from_tzdb_path "$target")"
+        if tz_is_valid "$name"; then
+            echo "$name"; return 0
+        fi
+        link="$target"; hops=$((hops + 1))
+    done
+}
+
+resolve_tz() {
+    local config tz="" source="" host
+    if [[ -n "${SCOUT_USER_TIMEZONE:-}" ]]; then
+        tz="$SCOUT_USER_TIMEZONE"; source="SCOUT_USER_TIMEZONE"
+    else
+        config="$(resolve_config)"
+        if [[ -n "$config" ]]; then
+            tz="$(configured_tz "$config")"; source="$config"
+        fi
+    fi
+    if tz_is_valid "$tz"; then
+        echo "$tz"; return
+    fi
+    host="$(host_tz)"
+    if [[ -n "$tz" ]]; then
+        echo "scout-tz.sh: timezone '$tz' (from ${source}) is not in the system tz database — falling back to ${host:-$DEFAULT_TZ}" >&2
+    fi
+    echo "${host:-$DEFAULT_TZ}"
+}
+
+self_test() {
+    local fails=0 total=0 tmp tz host_link nohost
+    tmp="$(mktemp -d)"
+    # A fake host zone, and a host with no zone, so the cases below hold on any machine.
+    mkdir -p "$tmp/tzdb/zoneinfo/Asia"; : > "$tmp/tzdb/zoneinfo/Asia/Tokyo"
+    host_link="$tmp/localtime"; ln -s "$tmp/tzdb/zoneinfo/Asia/Tokyo" "$host_link"
+    nohost="$tmp/no-localtime"
+    check() {  # check <label> <expected> <actual>
+        total=$((total + 1))
+        if [[ "$3" == "$2" ]]; then echo "PASS  $1 -> $3"; else echo "FAIL  $1 -> '$3' (expected '$2')"; fails=$((fails + 1)); fi
+    }
+
+    # 1. The live setup resolves to a valid tz.
+    tz="$(resolve_tz 2>/dev/null)"
+    total=$((total + 1))
+    if tz_is_valid "$tz"; then echo "PASS  live -> $tz"; else echo "FAIL  live -> '$tz' (invalid)"; fails=$((fails + 1)); fi
+
+    # 2. No override: the host's zone.
+    printf 'platform: macos\n' > "$tmp/none.yaml"
+    check "unconfigured follows the host" "Asia/Tokyo" \
+        "$(SCOUT_USER_TIMEZONE="" SCOUT_CONFIG="$tmp/none.yaml" SCOUT_LOCALTIME="$host_link" resolve_tz 2>/dev/null)"
+
+    # 3. A valid override (the travel case) beats the host.
+    printf 'timezone: Europe/Prague\n' > "$tmp/prague.yaml"
+    check "override beats the host" "Europe/Prague" \
+        "$(SCOUT_USER_TIMEZONE="" SCOUT_CONFIG="$tmp/prague.yaml" SCOUT_LOCALTIME="$host_link" resolve_tz 2>/dev/null)"
+
+    # 4. A bogus override falls through to the host...
+    printf 'timezone: Mars/Olympus_Mons\n' > "$tmp/bogus.yaml"
+    check "bogus override -> the host" "Asia/Tokyo" \
+        "$(SCOUT_USER_TIMEZONE="" SCOUT_CONFIG="$tmp/bogus.yaml" SCOUT_LOCALTIME="$host_link" resolve_tz 2>/dev/null)"
+
+    # 5. ...and to the default only when the host has no zone either.
+    check "bogus override, no host -> $DEFAULT_TZ" "$DEFAULT_TZ" \
+        "$(SCOUT_USER_TIMEZONE="" SCOUT_CONFIG="$tmp/bogus.yaml" SCOUT_LOCALTIME="$nohost" resolve_tz 2>/dev/null)"
+
+    # 6. No override and no host zone: the default (no crash under set -e).
+    : > "$tmp/empty.yaml"
+    check "nothing resolves -> $DEFAULT_TZ" "$DEFAULT_TZ" \
+        "$(SCOUT_USER_TIMEZONE="" SCOUT_CONFIG="$tmp/empty.yaml" SCOUT_LOCALTIME="$nohost" resolve_tz 2>/dev/null)"
+
+    # 7. Inline comment + quotes are stripped.
+    printf 'timezone: "Europe/London"  # traveling\n' > "$tmp/quoted.yaml"
+    check "quotes/comment stripped" "Europe/London" \
+        "$(SCOUT_USER_TIMEZONE="" SCOUT_CONFIG="$tmp/quoted.yaml" SCOUT_LOCALTIME="$host_link" resolve_tz 2>/dev/null)"
+
+    # 8. user.timezone beats the top-level key.
+    printf 'user:\n  name: Alex\n  timezone: Pacific/Auckland\ntimezone: Europe/Prague\n' > "$tmp/nested.yaml"
+    check "user.timezone beats top-level" "Pacific/Auckland" \
+        "$(SCOUT_USER_TIMEZONE="" SCOUT_CONFIG="$tmp/nested.yaml" SCOUT_LOCALTIME="$host_link" resolve_tz 2>/dev/null)"
+
+    # 9. The run's pinned zone beats everything.
+    check "SCOUT_USER_TIMEZONE beats all" "Europe/Lisbon" \
+        "$(SCOUT_USER_TIMEZONE="Europe/Lisbon" SCOUT_CONFIG="$tmp/prague.yaml" SCOUT_LOCALTIME="$host_link" resolve_tz 2>/dev/null)"
+
+    rm -rf "$tmp"
+    if [[ "$fails" -eq 0 ]]; then echo "--- scout-tz.sh self-test: ${total}/${total} pass ---"; return 0
+    else echo "--- scout-tz.sh self-test: $fails FAIL ---"; return 1; fi
+}
+
+case "${1:-}" in
+    --self-test) self_test ;;
+    -h|--help)   sed -n '2,45p' "${BASH_SOURCE[0]}" ;;
+    date)
+        [[ $# -eq 2 && "$2" == +* ]] || { echo "usage: scout-tz.sh date '+FORMAT'" >&2; exit 2; }
+        TZ="$(resolve_tz)" exec date "$2" ;;
+    *)
+        [[ $# -eq 0 ]] || { echo "usage: scout-tz.sh [date '+FORMAT' | --self-test | --help]" >&2; exit 2; }
+        resolve_tz ;;
+esac

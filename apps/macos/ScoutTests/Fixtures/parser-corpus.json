@@ -1,0 +1,547 @@
+{
+  "_doc": "Cross-language parser contract. Each entry is a raw action-item task line; both the Swift (scout-app) and Python (scout-plugin) parsers MUST reproduce expected exactly. Seeded with scout-app #10 failure modes. Canonical copy lives here. The same corpus will be asserted by scout-app's Swift ParserContractTests; the copies are kept byte-identical by a checksum guard added in M3.4. Field contract (matches scout-app/Scout/ActionItems/ActionItemsParser.swift, the reference parser): short_prefix = bare 2-8 char [A-Z0-9] tag (>=1 letter) extracted+removed from the line, else null; subject = leading title with bold/strike/wikilink markup RETAINED but with the [#XXXX] prefix removed; plain_subject = subject with markdown tokens stripped (the form the --subject substring matcher compares against); body = remainder after the first ' — '/' – '/' - ' separator found OUTSIDE bold/strike/code/wikilink/link tokens (else ''). Note: italic _(...)_ is NOT a separator, so trailing _(...)_ parentheticals stay in subject. Optional board fields: an entry may add sub_lines (indented lines under the task) with expected.fields (topic, parent, state, action, depends, session, priority, cycle). Optional plan: expected.plan (estimate_minutes, raw_minutes, kind, block {date, start, end, minutes, event_id}, actual_minutes, actual_date) is what the /scout-plan marker sub_lines (`- estimate:`, `- block:`, `- actual:`) read as; a marker line is never a comment. Any entry may add expected.comment_authors. All three are asserted on the top-level task only. Optional comment index: expected.indexed_comments lists, in file order, each comment that `scoutctl action-items edit-comment | delete-comment --index` can reach on the entry's task, as {author, index}; index is the 1-based position the engine's comment lister gives the line, which also counts the task's plan marker lines. A comment missing from the list has no index (after a blank line, under a child task, an inline `//==<< >>==//` note) and a client must not offer to edit or delete it. Optional task_count (default 1): how many top-level tasks the entry holds when sub_lines carry a sibling task; everything is still asserted on the first.",
+  "entries": [
+    {
+      "name": "prefixed-emoji-bold",
+      "line": "- [ ] [#AB30] **🔴 Validate the tracing pipeline — [[PROJ-3026]]** _(carries 6/2→6/4)_ — overnight progress",
+      "expected": {
+        "short_prefix": "AB30",
+        "subject": "**🔴 Validate the tracing pipeline — [[PROJ-3026]]** _(carries 6/2→6/4)_",
+        "plain_subject": "🔴 Validate the tracing pipeline — PROJ-3026 _(carries 6/2→6/4)_",
+        "body": "overnight progress"
+      },
+      "_note": "Prefix changed from draft [#AI30] to [#AB30]: 'AI30' contains 'I', which is NOT in the Crockford alphabet (I/L/O/U excluded), so it could never parse as a short_prefix. subject retains '**' bold markers per the Swift reference contract; the inner ' — ' before [[PROJ-3026]] is inside the bold span so the split lands at the LAST top-level ' — ' (before 'overnight progress'); the italic _(carries ...)_ is not a separator so it stays in subject. Python render.py xfails this case: it does not strip the [#AB30] prefix from subject/plain_subject (no short_prefix extraction in render.py) — see test _note."
+    },
+    {
+      "name": "unprefixed-the-issue10-line",
+      "line": "- [ ] **🔥 🆕 Update the pricing calculator app with per-tenant conversion levers** _(net-new from the pricing review)_",
+      "expected": {
+        "short_prefix": null,
+        "subject": "**🔥 🆕 Update the pricing calculator app with per-tenant conversion levers** _(net-new from the pricing review)_",
+        "plain_subject": "🔥 🆕 Update the pricing calculator app with per-tenant conversion levers _(net-new from the pricing review)_",
+        "body": ""
+      },
+      "_note": "No separator outside tokens, so body is empty and the whole line (bold span + trailing italic) is the subject. subject retains '**'; plain_subject strips it. Draft omitted the bold markers from subject (corrected, case a)."
+    },
+    {
+      "name": "title-case-scout-no-separator",
+      "line": "- [ ] [#SC01] Review Scout backlog",
+      "expected": { "short_prefix": "SC01", "subject": "Review Scout backlog", "plain_subject": "Review Scout backlog", "body": "" }
+    },
+    {
+      "name": "done-with-github-pr-link",
+      "line": "- [x] [#PR99] **Merge the fix** — see https://github.com/example-org/example-repo/pull/301",
+      "expected": {
+        "short_prefix": "PR99",
+        "subject": "**Merge the fix**",
+        "plain_subject": "Merge the fix",
+        "body": "see https://github.com/example-org/example-repo/pull/301"
+      }
+    },
+    {
+      "name": "snooze-suffix",
+      "line": "- [ ] [#SNZ1] **Ping Sam** — nudge — 🛌 Snoozed until 2026-06-10",
+      "expected": {
+        "short_prefix": "SNZ1",
+        "subject": "**Ping Sam**",
+        "plain_subject": "Ping Sam",
+        "body": "nudge — 🛌 Snoozed until 2026-06-10"
+      }
+    },
+    {
+      "name": "carry-in-was-kind",
+      "line": "- [ ] [#CRY2] **Reschedule the demo** _(carried in from 2026-06-03, was urgent)_",
+      "expected": {
+        "short_prefix": "CRY2",
+        "subject": "**Reschedule the demo** _(carried in from 2026-06-03, was urgent)_",
+        "plain_subject": "Reschedule the demo _(carried in from 2026-06-03, was urgent)_",
+        "body": ""
+      },
+      "_note": "No separator outside tokens (the italic _(...)_ is not a separator), so body is empty and the parenthetical stays in subject. Draft put the parenthetical in body (corrected, case a)."
+    },
+    {
+      "name": "wikilink-alias-and-code",
+      "line": "- [ ] [#WK01] **Check [[PROJ-2619|the cost ruling]]** — run `scoutctl status`",
+      "expected": {
+        "short_prefix": "WK01",
+        "subject": "**Check [[PROJ-2619|the cost ruling]]**",
+        "plain_subject": "Check PROJ-2619",
+        "body": "run `scoutctl status`"
+      }
+    },
+    {
+      "name": "semantic-tag-4char-non-crockford",
+      "line": "- [ ] [#IOTA] **Team 1:1 follow-through** — 3 quick sends",
+      "expected": {
+        "short_prefix": "IOTA",
+        "subject": "**Team 1:1 follow-through**",
+        "plain_subject": "Team 1:1 follow-through",
+        "body": "3 quick sends"
+      },
+      "_note": "4-char tag containing I and O (NOT Crockford). Exercises the widened recognition grammar (#117). subject/plain_subject xfail on Python (render.py prefix-strip #114)."
+    },
+    {
+      "name": "semantic-tag-6char",
+      "line": "- [ ] [#XI7391] **Validate the tracing job**",
+      "expected": {
+        "short_prefix": "XI7391",
+        "subject": "**Validate the tracing job**",
+        "plain_subject": "Validate the tracing job",
+        "body": ""
+      },
+      "_note": "6-char tag containing I. Length > the old 4-char limit."
+    },
+    {
+      "name": "semantic-tag-3char",
+      "line": "- [ ] [#NTX] Review SL tester",
+      "expected": {
+        "short_prefix": "NTX",
+        "subject": "Review SL tester",
+        "plain_subject": "Review SL tester",
+        "body": ""
+      },
+      "_note": "3-char tag, no bold, no separator."
+    },
+    {
+      "name": "semantic-tag-digit-led",
+      "line": "- [ ] [#7391K] **Merge the web PR** — APPROVED",
+      "expected": {
+        "short_prefix": "7391K",
+        "subject": "**Merge the web PR**",
+        "plain_subject": "Merge the web PR",
+        "body": "APPROVED"
+      },
+      "_note": "Digit-led 5-char tag with one trailing letter — accepted (has a letter); pure-digit would be rejected as a GitHub ref."
+    },
+    {
+      "name": "one-line-item-with-prefix-and-link",
+      "line": "- [ ] [#K7QX] 🔴 **Send Acme readout deck to Alex** — due 2026-10-07 · waiting on Sam · → [[topics/acme/readout-2026-10-09]] #ACMEREAD",
+      "expected": {
+        "short_prefix": "K7QX",
+        "subject": "🔴 **Send Acme readout deck to Alex**",
+        "plain_subject": "🔴 Send Acme readout deck to Alex",
+        "body": "due 2026-10-07 · waiting on Sam · → [[topics/acme/readout-2026-10-09]] #ACMEREAD"
+      }
+    },
+    {
+      "name": "one-line-item-no-prefix",
+      "line": "- [ ] 🟡 **Renew passport** — due 2026-11-15 · → [[personal/task-passport-renewal]]",
+      "expected": {
+        "short_prefix": null,
+        "subject": "🟡 **Renew passport**",
+        "plain_subject": "🟡 Renew passport",
+        "body": "due 2026-11-15 · → [[personal/task-passport-renewal]]"
+      }
+    },
+    {
+      "name": "fields-all",
+      "line": "- [ ] [#FLDA] **Reply to Alex about the demo** — still open",
+      "sub_lines": [
+        "  - Topic: #STRM",
+        "  - Parent: #RTALL",
+        "  - State: doing",
+        "  - Action: Reply",
+        "  - Depends: #XREF, [#QBLK]",
+        "  - Session: https://claude.ai/code/session_0123",
+        "  - Priority: 2",
+        "  - Cycle: Current",
+        "  - alex: pinged in thread"
+      ],
+      "expected": {
+        "short_prefix": "FLDA",
+        "subject": "**Reply to Alex about the demo**",
+        "plain_subject": "Reply to Alex about the demo",
+        "body": "still open",
+        "fields": {
+          "topic": "STRM",
+          "parent": "RTALL",
+          "state": "doing",
+          "action": "Reply",
+          "depends": [
+            "XREF",
+            "QBLK"
+          ],
+          "session": "https://claude.ai/code/session_0123",
+          "priority": 2,
+          "cycle": "current"
+        },
+        "comment_authors": [
+          "alex"
+        ]
+      },
+      "_note": "Every board field once, then a real comment: the fields are metadata, only `alex` is a comment author. Cycle is lower-cased."
+    },
+    {
+      "name": "fields-invalid-values",
+      "line": "- [ ] [#FLDB] **Ship the tracing job**",
+      "sub_lines": [
+        "  - State: sometime",
+        "  - Priority: 7",
+        "  - Topic: STRM",
+        "  - Depends: none, PR #12 in example-org/repo"
+      ],
+      "expected": {
+        "short_prefix": "FLDB",
+        "subject": "**Ship the tracing job**",
+        "plain_subject": "Ship the tracing job",
+        "body": "",
+        "fields": {
+          "topic": null,
+          "parent": null,
+          "state": null,
+          "action": null,
+          "depends": [],
+          "session": null,
+          "priority": null,
+          "cycle": null
+        },
+        "comment_authors": []
+      },
+      "_note": "Invalid values are ignored, but the reserved keys still never become comments. Tags need their `#`: bare words (`STRM`, `none`, `PR`, `in`) and the numeric `#12` are not tags."
+    },
+    {
+      "name": "field-key-space-before-colon",
+      "line": "- [ ] [#FLDC] **Review Sam's PR**",
+      "sub_lines": [
+        "  - State : doing"
+      ],
+      "expected": {
+        "short_prefix": "FLDC",
+        "subject": "**Review Sam's PR**",
+        "plain_subject": "Review Sam's PR",
+        "body": "",
+        "fields": {
+          "topic": null,
+          "parent": null,
+          "state": "doing",
+          "action": null,
+          "depends": [],
+          "session": null,
+          "priority": null,
+          "cycle": null
+        },
+        "comment_authors": []
+      },
+      "_note": "`Key : value` is a field on both sides, matching how both comment parsers allow space before the colon."
+    },
+    {
+      "name": "field-after-comment",
+      "line": "- [ ] [#FLDD] **Answer Priya**",
+      "sub_lines": [
+        "  - alex: drafted a reply",
+        "  - State: doing"
+      ],
+      "expected": {
+        "short_prefix": "FLDD",
+        "subject": "**Answer Priya**",
+        "plain_subject": "Answer Priya",
+        "body": "",
+        "fields": {
+          "topic": null,
+          "parent": null,
+          "state": "doing",
+          "action": null,
+          "depends": [],
+          "session": null,
+          "priority": null,
+          "cycle": null
+        },
+        "comment_authors": [
+          "alex"
+        ]
+      },
+      "_note": "A field after a comment at the same indent still belongs to the task."
+    },
+    {
+      "name": "field-under-nested-task",
+      "line": "- [ ] [#FLDE] **Parent step** — open",
+      "sub_lines": [
+        "  - [ ] [#CHLD] **Child step**",
+        "    - State: doing"
+      ],
+      "expected": {
+        "short_prefix": "FLDE",
+        "subject": "**Parent step**",
+        "plain_subject": "Parent step",
+        "body": "open",
+        "fields": {
+          "topic": null,
+          "parent": null,
+          "state": null,
+          "action": null,
+          "depends": [],
+          "session": null,
+          "priority": null,
+          "cycle": null
+        },
+        "comment_authors": []
+      },
+      "_note": "A field belongs to the nearest task line above it at a shallower indent, here the nested child, never the top task."
+    },
+    {
+      "name": "field-under-plain-note",
+      "line": "- [ ] [#FLDF] **Plan the demo**",
+      "sub_lines": [
+        "  - a plain note",
+        "    - State: doing"
+      ],
+      "expected": {
+        "short_prefix": "FLDF",
+        "subject": "**Plan the demo**",
+        "plain_subject": "Plan the demo",
+        "body": "",
+        "fields": {
+          "topic": null,
+          "parent": null,
+          "state": null,
+          "action": null,
+          "depends": [],
+          "session": null,
+          "priority": null,
+          "cycle": null
+        },
+        "comment_authors": []
+      },
+      "_note": "When the nearest shallower bullet is not a task line, the field has no owner and is ignored."
+    },
+    {
+      "name": "depends-tag-tokens",
+      "line": "- [ ] [#XI7391] **Flip the flag**",
+      "sub_lines": [
+        "  - Depends: #XREF and [#QBLK], #7391K · #X"
+      ],
+      "expected": {
+        "short_prefix": "XI7391",
+        "subject": "**Flip the flag**",
+        "plain_subject": "Flip the flag",
+        "body": "",
+        "fields": {
+          "topic": null,
+          "parent": null,
+          "state": null,
+          "action": null,
+          "depends": [
+            "XREF",
+            "QBLK",
+            "7391K"
+          ],
+          "session": null,
+          "priority": null,
+          "cycle": null
+        },
+        "comment_authors": []
+      },
+      "_note": "Only `#TAG` / `[#TAG]` tokens count, separated by commas, `·` or spaces; `and` and the 1-char `#X` are dropped."
+    },
+    {
+      "name": "plan-marks-all",
+      "line": "- [ ] [#PMRK] **Draft the rollout note**",
+      "sub_lines": [
+        "  - estimate: 45m (raw: 30m, kind: deep)",
+        "  - block: 2026-09-30 10:00-10:45 (event: evt0123)",
+        "  - actual: 1h (2026-09-30)",
+        "  - alex: ping me when ready"
+      ],
+      "expected": {
+        "short_prefix": "PMRK",
+        "subject": "**Draft the rollout note**",
+        "plain_subject": "Draft the rollout note",
+        "body": "",
+        "plan": {
+          "estimate_minutes": 45,
+          "raw_minutes": 30,
+          "kind": "deep",
+          "block": {
+            "date": "2026-09-30",
+            "start": "10:00",
+            "end": "10:45",
+            "minutes": 45,
+            "event_id": "evt0123"
+          },
+          "actual_minutes": 60,
+          "actual_date": "2026-09-30"
+        },
+        "comment_authors": [
+          "alex"
+        ]
+      },
+      "_note": "All three /scout-plan markers with their optional tails. They are the task's plan, never comments; only `alex` is a comment author."
+    },
+    {
+      "name": "plan-marks-fallbacks",
+      "line": "- [ ] [#PMDP] **Review the runbook**",
+      "sub_lines": [
+        "  - block: waiting on Priya",
+        "  - estimate: 30m (kind: review)",
+        "  - estimate: 1h",
+        "  - block: 2026-09-30 11:00-10:00",
+        "  - actual: a while"
+      ],
+      "expected": {
+        "short_prefix": "PMDP",
+        "subject": "**Review the runbook**",
+        "plain_subject": "Review the runbook",
+        "body": "",
+        "plan": {
+          "estimate_minutes": 30,
+          "raw_minutes": null,
+          "kind": "review",
+          "block": {
+            "date": "2026-09-30",
+            "start": "11:00",
+            "end": "10:00",
+            "minutes": -60,
+            "event_id": null
+          },
+          "actual_minutes": null,
+          "actual_date": null
+        },
+        "comment_authors": [
+          "block",
+          "estimate",
+          "actual"
+        ]
+      },
+      "_note": "A value that does not parse stays a comment, and so does a second line for a key that already has a marker: the first line that parses wins. `raw:` is optional. A reversed block still parses, with a negative length."
+    },
+    {
+      "name": "plan-mark-after-blank-line",
+      "line": "- [ ] [#PMGP] **Send the summary**",
+      "sub_lines": [
+        "  - estimate: 15m",
+        "",
+        "  - actual: 15m"
+      ],
+      "expected": {
+        "short_prefix": "PMGP",
+        "subject": "**Send the summary**",
+        "plain_subject": "Send the summary",
+        "body": "",
+        "plan": {
+          "estimate_minutes": 15,
+          "raw_minutes": null,
+          "kind": null,
+          "block": null,
+          "actual_minutes": null,
+          "actual_date": null
+        },
+        "comment_authors": [
+          "actual"
+        ]
+      },
+      "_note": "The markers end at the first blank line under the task: the `actual` after it is a comment."
+    },
+    {
+      "name": "plan-mark-under-child-task",
+      "line": "- [ ] [#PMCH] **Plan the demo**",
+      "sub_lines": [
+        "  - [ ] [#PMKID] **Book the room**",
+        "    - estimate: 30m"
+      ],
+      "expected": {
+        "short_prefix": "PMCH",
+        "subject": "**Plan the demo**",
+        "plain_subject": "Plan the demo",
+        "body": "",
+        "plan": {
+          "estimate_minutes": null,
+          "raw_minutes": null,
+          "kind": null,
+          "block": null,
+          "actual_minutes": null,
+          "actual_date": null
+        },
+        "comment_authors": []
+      },
+      "_note": "A marker belongs to the nearest task line above it, here the nested child, never the top task."
+    },
+    {
+      "name": "one-space-indented-list",
+      "line": " - [ ] [#OSPA] **Book the venue**",
+      "sub_lines": [
+        "   //==<< confirm the date first >>==//",
+        "   - alex: asked Priya",
+        " - [ ] [#OSPB] **Send the invites**",
+        "   - estimate: 30m",
+        "   - sam: draft is ready"
+      ],
+      "task_count": 2,
+      "expected": {
+        "short_prefix": "OSPA",
+        "subject": "**Book the venue**",
+        "plain_subject": "Book the venue",
+        "body": "",
+        "plan": {
+          "estimate_minutes": null,
+          "raw_minutes": null,
+          "kind": null,
+          "block": null,
+          "actual_minutes": null,
+          "actual_date": null
+        },
+        "indexed_comments": [
+          {
+            "author": "alex",
+            "index": 1
+          }
+        ]
+      },
+      "_note": "A list indented by one space: the next task line is indented too, so indentation alone does not end the first task's sub-list. The second task's marker and comment are its own: the first task has no plan and one indexed comment. The inline note has no index."
+    },
+    {
+      "name": "comment-index-counts-plan-marks",
+      "line": "- [ ] [#CIXM] **Draft the agenda**",
+      "sub_lines": [
+        "  - alex: first pass done",
+        "  - estimate: 45m",
+        "  - block: 2026-09-30 10:00-10:45",
+        "  - sam: looks good"
+      ],
+      "expected": {
+        "short_prefix": "CIXM",
+        "subject": "**Draft the agenda**",
+        "plain_subject": "Draft the agenda",
+        "body": "",
+        "comment_authors": [
+          "alex",
+          "sam"
+        ],
+        "indexed_comments": [
+          {
+            "author": "alex",
+            "index": 1
+          },
+          {
+            "author": "sam",
+            "index": 4
+          }
+        ]
+      },
+      "_note": "The engine's --index counts the plan marker lines above a comment, for every app version, so the second comment is index 4."
+    },
+    {
+      "name": "comment-index-ends-at-blank-line-and-child-task",
+      "line": "- [ ] [#CIXB] **Plan the offsite**",
+      "sub_lines": [
+        "  - alex: venue shortlist sent",
+        "  - [ ] [#CIXKID] **Book the bus**",
+        "    - sam: asked for a quote",
+        "",
+        "  - sam: after the gap"
+      ],
+      "expected": {
+        "short_prefix": "CIXB",
+        "subject": "**Plan the offsite**",
+        "plain_subject": "Plan the offsite",
+        "body": "",
+        "indexed_comments": [
+          {
+            "author": "alex",
+            "index": 1
+          }
+        ]
+      },
+      "_note": "The top task's index never reaches the child task's comment, and it ends at the blank line: the comment after the gap has no index, whichever task a client shows it on."
+    }
+  ]
+}
