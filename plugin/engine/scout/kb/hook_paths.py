@@ -298,15 +298,40 @@ def _pointer_venv(pointer: Path) -> Path | None:
 
 
 # The test suite's stand-in for the account's home (tests/conftest.py), inherited by the processes a test starts so
-# none of them reaches the developer's real owner stores. Honoured only outside a scheduled run (account_home).
+# none of them reaches the developer's real owner stores. Honoured only in a process shown to be the owner's, by its
+# environment and by its process tree, as the owner's writes are gated (account_home, _owner_process).
 ACCOUNT_HOME_OVERRIDE = "SCOUT_TEST_ACCOUNT_HOME"
+
+# _owner_process's process-tree answer, for the pid that asked (a fork asks again): (pid, owner).
+_OWNER_TREE: tuple[int, bool] | None = None
 
 
 def _owner_process(env: Mapping[str, str]) -> bool:
-    """Not a scheduled run's process (:func:`scout.kb.reader.is_scheduled`, which fails closed)."""
+    """Whether this process is shown to be the owner's: ``env`` doesn't say a scheduled run
+    (:func:`scout.kb.reader.is_scheduled`), and neither does the process itself
+    (:func:`scout.sandbox.broker.run_process_reason`: a sandbox, a run's wrapper among its ancestors, or a process
+    table that can't be read). Fails closed: a probe that can't run answers no.
+
+    The process-tree answer is cached per pid: it costs a ``ps``, and :func:`account_home` is called often. Caching
+    it is sound because a process can enter a sandbox but never leave one, and its ancestors can be lost (reparented)
+    but never gained; a fork has a new pid and asks again. The environment is read on every call."""
+    global _OWNER_TREE
     from scout.kb.reader import is_scheduled
 
-    return not is_scheduled(env)
+    if is_scheduled(env):
+        return False
+    pid = os.getpid()
+    cached = _OWNER_TREE
+    if cached is not None and cached[0] == pid:
+        return cached[1]
+    try:
+        from scout.sandbox.broker import run_process_reason
+
+        owner = run_process_reason() is None
+    except Exception:  # noqa: BLE001 - any failure of the probe: not shown to be the owner's
+        owner = False
+    _OWNER_TREE = (pid, owner)
+    return owner
 
 
 def account_home() -> Path:
@@ -315,9 +340,13 @@ def account_home() -> Path:
     from whatever ``HOME`` says.
 
     One exception, for the test suite: :data:`ACCOUNT_HOME_OVERRIDE` (an absolute path) in this process's
-    environment, outside a scheduled run. A run's environment carries ``SCOUT_MODE`` (which its hook won't let it
-    change), so a run can't point an owner store at a folder of its own this way; an owner process could, but the
-    owner can write the owner stores anyway."""
+    environment, in a process shown to be the owner's (:func:`_owner_process`). Not the environment alone: a run
+    could start a child with ``SCOUT_MODE`` unset and the override pointing at a folder of its own, and that child's
+    readers (:func:`scout.lab.vouch.load`) would trust a record the run wrote. So the override is also ignored in a
+    sandboxed process, under a scheduled run's wrapper, or when the process table can't be read, as the owner's
+    writes are refused there (:func:`scout.sandbox.broker.scheduled_caller`). What gets past it is what gets past
+    that: a process a run started that detached from the run's wrapper and runs outside its sandbox. An owner
+    process can set the override, but the owner can write the owner stores anyway."""
     override = os.environ.get(ACCOUNT_HOME_OVERRIDE)
     if override and override.startswith("/") and _owner_process(os.environ):
         return Path(override)

@@ -1850,20 +1850,37 @@ def scheduled_caller(env: Mapping[str, str], vault: Path) -> str | None:
     why = headless_reason(env)
     if why:
         return why
-    if _sandboxed():
-        return "this process runs in a sandbox"
-    try:
-        table = live_run.process_table()
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return "the process table can't be read, so a scheduled run can't be ruled out"
-    for pid in live_run._ancestry(table, os.getpid()):
-        proc = table.get(pid)
-        if proc is not None and any(mark in proc.command for mark in _RUN_ANCESTORS):
-            return "a scheduled run's wrapper is an ancestor of this command"
+    why, table = _run_process()
+    if why or table is None:
+        return why or "the process table can't be read, so a scheduled run can't be ruled out"
     src = live_run.commit_source(vault, table, start=os.getpid())
     if src is not None and src.runs:
         return f"this command runs inside a scheduled run ({src.mode}, by {src.by})"
     return None
+
+
+def run_process_reason() -> str | None:
+    """Why this process may be a scheduled run's, whatever its environment and for any vault, or None: the part of
+    :func:`scheduled_caller` that needs neither (it runs in a sandbox, the process table can't be read, or a run's
+    wrapper is among its ancestors). For :func:`scout.kb.hook_paths.account_home`, which has no vault."""
+    return _run_process()[0]
+
+
+def _run_process() -> tuple[str | None, dict[int, Any] | None]:
+    """:func:`run_process_reason`, and the process table it read (None when it couldn't, or didn't need to)."""
+    from scout.kb import live_run
+
+    if _sandboxed():
+        return "this process runs in a sandbox", None
+    try:
+        table = live_run.process_table()
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return "the process table can't be read, so a scheduled run can't be ruled out", None
+    for pid in live_run._ancestry(table, os.getpid()):
+        proc = table.get(pid)
+        if proc is not None and any(mark in proc.command for mark in _RUN_ANCESTORS):
+            return "a scheduled run's wrapper is an ancestor of this command", table
+    return None, table
 
 
 _RUN_ANCESTORS = ("claude-with-retry", "sandbox-exec")
