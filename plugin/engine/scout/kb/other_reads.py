@@ -14,7 +14,9 @@ files another way, and both of the gate's judges ask this module about them (the
   ``-n``/``-p``/``<>`` read. Such a path is opened as written: no glob, ``~`` or ``$``. One the program builds
   at run time (``"kn" "owledge-base"``, ``open(F, $x)``) can't be read here: :attr:`OtherReads.built`. And the
   shell commands a program runs (awk's ``system("…")`` and ``"cmd" | getline``, perl's ``system``, backticks
-  and piped ``open``, sed's ``e``) are commands of their own: :attr:`OtherReads.programs`.
+  and piped ``open``, sed's ``e``) are commands of their own: :attr:`OtherReads.programs`;
+- a program that sends a file over the network reads it (``curl -d @FILE``, ``wget --post-file``, ``http … @FILE``):
+  :data:`SENDERS`, judged by :mod:`scout.kb.network_reads`.
 
 Pure: it judges words and does no I/O.
 """
@@ -1088,6 +1090,9 @@ _TARS = {"tar", "gtar", "bsdtar"}
 NAMES = _COPIES | _TARS | _COMPRESSORS | {"zip", "pax", "cpio", "split", "gsplit", "csplit", "gcsplit", "diff",
                                           "gdiff", "dd", "gdd", "source", ".", "sed", "gsed", "awk", "gawk", "mawk",
                                           "nawk", "perl", "look"}  # fmt: skip
+# Programs that send a file over the network (scout.kb.network_reads judges them; scp and rsync are copies).
+SENDERS = frozenset({"curl", "wget", "wget2", "http", "https", "xh", "xhs", "sftp", "socat", "ncat"})
+NAMES |= SENDERS
 
 
 def other_reads(name: str, args: list[str]) -> OtherReads | None:
@@ -1095,6 +1100,10 @@ def other_reads(name: str, args: list[str]) -> OtherReads | None:
     reads nothing more."""
     if name not in NAMES and not re.fullmatch(r"perl[0-9.]*", name):
         return None
+    if name in SENDERS:  # before the `--help` shortcut: a sender is judged by every word it is given
+        from scout.kb.network_reads import network_reads
+
+        return network_reads(name, args)
     if any(a in ("--help", "--version") for a in args):
         return None
     if name in _COPIES:
