@@ -659,20 +659,22 @@ final class AppState: ObservableObject {
 
     /// How a gated service finds the engine again after the scoutctl it was handed couldn't be started: a fresh
     /// `EngineLocator.locate()` off the main actor, then `fallback` (the scoutctl every other service runs).
-    /// When the engine found differs from what the health service holds, the health service re-checks, so
-    /// `gatedEngine` hands out the new path from then on.
-    nonisolated static func engineRecovery(layout: EngineLayout, fallback: URL?,
-                                           health: EngineHealthService) -> EngineRecovery {
+    /// When what it ends on differs from what the health service holds, the health service re-checks, so
+    /// `gatedEngine` hands out the new path from then on, or nothing while the pointer stays broken (the
+    /// next call then says the engine isn't set up, without the wait, and Settings ▸ Engine offers Repair).
+    nonisolated static func engineRecovery(layout: EngineLayout, fallback: URL?, health: EngineHealthService,
+                                           pause: Duration = .milliseconds(500)) -> EngineRecovery {
         let locator = EngineLocator(layout: layout)
         return EngineRecovery(
             locate: { await Task.detached { locator.locate() }.value },
             fallback: fallback,
-            found: { [weak health] state in
+            settled: { [weak health] state in
                 await MainActor.run {
                     guard let health, health.state != state else { return }
                     Task { await health.refresh() }
                 }
-            }
+            },
+            pause: pause
         )
     }
 

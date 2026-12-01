@@ -388,6 +388,9 @@ struct AppStateEngineDecisionTests {
         let f = GateFixture(tmp: tmp, layout: layout, runner: runner, appState: AppState(configuration: configuration))
         try f.writeManagedPointer()
         let new = layout.scoutctl(version: "0.10.0")
+        runner.on({ url, _ in url == old }) { url, _, _ in
+            throw ProcessLaunchError(executable: url, underlying: CocoaError(.fileNoSuchFile))
+        }
         runner.on({ url, args in url == new && args == ["engagement", "consent", "--show"] }) { _, _, _ in
             ProcessResult(exitCode: 0, stdout: Data("yes\n".utf8), stderr: Data())
         }

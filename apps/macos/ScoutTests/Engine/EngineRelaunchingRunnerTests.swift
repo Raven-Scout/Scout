@@ -48,6 +48,18 @@ struct EngineRelaunchingRunnerTests {
         var value: Int { lock.withLock { n } }
     }
 
+    /// A folder that isn't there.
+    private func layoutless(_ name: String) -> URL {
+        fm.temporaryDirectory.appendingPathComponent("engine-relaunch-none-\(UUID().uuidString)/\(name)")
+    }
+
+    /// `url` can't be started, the way `SystemProcessRunner` says it.
+    private func gone(_ base: RuleBasedRunner, _ url: URL) {
+        base.on({ exe, _ in exe == url }) { exe, _, _ in
+            throw ProcessLaunchError(executable: exe, underlying: CocoaError(.fileNoSuchFile))
+        }
+    }
+
     /// A recovery over a fixed list of located states (the last one repeats) that never really sleeps.
     private func recovery(_ states: [EngineState], fallback: URL? = nil, pauses: Counter = Counter(),
                           locates: Counter = Counter()) -> EngineRecovery {
@@ -59,6 +71,11 @@ struct EngineRelaunchingRunnerTests {
             },
             fallback: fallback,
             sleep: { _ in pauses.bump() })
+    }
+
+    private func brokenPointer(_ scoutctl: URL) -> EngineState {
+        .broken(EngineInstall(root: scoutctl, scoutctl: scoutctl, python: nil, version: nil, vault: nil, managedBy: "scout-app"),
+                reason: "engine pointer names a missing scoutctl")
     }
 
     // MARK: - The real thing: files on disk, a real process
@@ -107,8 +124,9 @@ struct EngineRelaunchingRunnerTests {
         #expect(runs(layout.shimURL) == [Self.args.joined(separator: " ")])
     }
 
-    /// What `Process.run()` throws before a child exists is what the retry keys on.
-    @Test func theSystemRunnersLaunchErrorsAreLaunchFailures() async throws {
+    /// The retry keys on `ProcessLaunchError`, which the system runner throws for `Process.run()` failing:
+    /// before a child exists. It still reads like the error underneath.
+    @Test func theSystemRunnerTypesItsLaunchErrors() async throws {
         let home = try tempHome()
         defer { try? fm.removeItem(at: home) }
         let missing = home.appendingPathComponent("gone/scoutctl")
@@ -123,7 +141,8 @@ struct EngineRelaunchingRunnerTests {
                 _ = try await SystemProcessRunner().run(executable: exe, arguments: [], environment: [:], workingDirectory: nil)
                 Issue.record("\(exe.path) started")
             } catch {
-                #expect(EngineRelaunchingRunner.isLaunchFailure(error), "\(exe.lastPathComponent): \(error)")
+                #expect(error is ProcessLaunchError, "\(exe.lastPathComponent): \(error)")
+                #expect((error as? ProcessLaunchError)?.executable == exe)
             }
         }
     }
@@ -160,7 +179,18 @@ struct EngineRelaunchingRunnerTests {
         #expect(base.calls.count == 1)
         #expect(locates.value == 0)
 
-        let second = RuleBasedRunner()   // old: ENOENT (no rule). new: starts, then is interrupted.
+        // An untyped "no such file" may come from a process that did start: it is not a launch failure.
+        let untyped = RuleBasedRunner()   // no rule: NSPOSIXErrorDomain ENOENT
+        let untypedLocates = Counter()
+        let unretried = EngineRelaunchingRunner(base: untyped, recovery: recovery([managed(new)], locates: untypedLocates))
+        await #expect(throws: NSError.self) {
+            _ = try await unretried.run(executable: old, arguments: Self.args, environment: [:], workingDirectory: nil)
+        }
+        #expect(untyped.calls.count == 1)
+        #expect(untypedLocates.value == 0)
+
+        let second = RuleBasedRunner()   // old: can't start. new: starts, then is interrupted.
+        gone(second, old)
         second.on({ url, _ in url == new }) { _, _, _ in throw Interrupted() }
         let retried = EngineRelaunchingRunner(base: second, recovery: recovery([managed(new)], fallback: old))
         await #expect(throws: Interrupted.self) {
@@ -170,11 +200,13 @@ struct EngineRelaunchingRunnerTests {
     }
 
     @Test func onlyScoutctlIsLookedForAgain() async {
+        let git = URL(fileURLWithPath: "/usr/bin/git")
         let base = RuleBasedRunner()
+        gone(base, git)
         let locates = Counter()
         let runner = EngineRelaunchingRunner(base: base, recovery: recovery([.notInstalled], locates: locates))
-        await #expect(throws: NSError.self) {
-            _ = try await runner.run(executable: URL(fileURLWithPath: "/usr/bin/git"), arguments: [], environment: [:], workingDirectory: nil)
+        await #expect(throws: ProcessLaunchError.self) {
+            _ = try await runner.run(executable: git, arguments: [], environment: [:], workingDirectory: nil)
         }
         #expect(locates.value == 0)
     }
@@ -184,6 +216,7 @@ struct EngineRelaunchingRunnerTests {
         let new = URL(fileURLWithPath: "/engine/new/scoutctl")
         let started = Counter()
         let base = RuleBasedRunner()
+        gone(base, old)
         base.on({ url, _ in url == new }) { _, _, _ in
             started.bump()
             return ProcessResult(exitCode: 0, stdout: Data("ok".utf8), stderr: Data())
@@ -210,6 +243,7 @@ struct EngineRelaunchingRunnerTests {
         ]
         for state in gated {
             let base = RuleBasedRunner()
+            gone(base, old)
             base.on({ url, _ in url == shim }) { _, _, _ in ProcessResult(exitCode: 0, stdout: Data(), stderr: Data()) }
             let runner = EngineRelaunchingRunner(base: base, recovery: recovery([state], fallback: shim))
             let decisions = ChangesDecisions(runner: runner, scoutctl: { old })
@@ -223,11 +257,39 @@ struct EngineRelaunchingRunnerTests {
 
     @Test func inboxReviewSaysTheSameWords() async {
         let old = URL(fileURLWithPath: "/engine/old/scoutctl")
-        let runner = EngineRelaunchingRunner(base: RuleBasedRunner(), recovery: recovery([.notInstalled]))
+        let base = RuleBasedRunner()
+        gone(base, old)
+        let runner = EngineRelaunchingRunner(base: base, recovery: recovery([.notInstalled]))
         let review = InboxReviewService(runner: runner, environment: [:], scoutctl: { old })
         await review.open("alpha")
         #expect(review.failed)
         #expect(review.message == EngineLaunchFailure.message)
+    }
+
+    /// Run protection, Agent copies and the Changes tab's own read say them too, with no "Couldn't run scoutctl:".
+    @Test func everyGatedServiceSaysTheSameWords() async {
+        let old = URL(fileURLWithPath: "/engine/old/scoutctl")
+        let base = RuleBasedRunner()
+        gone(base, old)
+        let runner = EngineRelaunchingRunner(base: base, recovery: recovery([.notInstalled]))
+
+        let protection = RunProtectionService(runner: runner, environment: [:], scoutctl: { old })
+        await protection.refresh()
+        #expect(protection.lastError == EngineLaunchFailure.message)
+
+        let delegates = DelegateStatusService(runner: runner, environment: [:], scoutctl: { old })
+        await delegates.refresh()
+        #expect(delegates.lastError == EngineLaunchFailure.message)
+
+        let changes = ChangesService(scoutctl: { old }, runner: runner,
+                                     logsDirectory: layoutless("logs"), pendingDirectory: layoutless("pending"),
+                                     fileEvents: NoopFS())
+        await changes.refresh()
+        #expect(changes.state == .failed(EngineLaunchFailure.message))
+
+        #expect(EngineLaunchFailure.explain(EngineLaunchFailure(details: "/a/path")) == EngineLaunchFailure.message)
+        #expect(EngineLaunchFailure.explain(CocoaError(.fileNoSuchFile)).hasPrefix("Couldn't run scoutctl: "))
+        #expect(!EngineLaunchFailure.message.contains("/"))
     }
 
     // MARK: - Waiting for an upgrade to land
@@ -236,9 +298,10 @@ struct EngineRelaunchingRunnerTests {
     @Test func aBrokenPointerIsWaitedForThenTheNewEngineRuns() async throws {
         let old = URL(fileURLWithPath: "/engine/old/scoutctl")
         let new = URL(fileURLWithPath: "/engine/new/scoutctl")
-        let broken = EngineState.broken(EngineInstall(root: new, scoutctl: new, python: nil, version: nil, vault: nil), reason: "missing")
+        let broken = brokenPointer(new)
         let pauses = Counter()
         let base = RuleBasedRunner()
+        gone(base, old)
         base.on({ url, _ in url == new }) { _, _, _ in ProcessResult(exitCode: 0, stdout: Data(), stderr: Data()) }
         let runner = EngineRelaunchingRunner(base: base, recovery: recovery([broken, broken, managed(new)], pauses: pauses))
 
@@ -251,10 +314,8 @@ struct EngineRelaunchingRunnerTests {
 
     @Test func theWaitIsBoundedAndOnlyForABrokenPointer() async {
         let old = URL(fileURLWithPath: "/engine/old/scoutctl")
-        let install = EngineInstall(root: old, scoutctl: old, python: nil, version: nil, vault: nil)
-
         let pauses = Counter()
-        var waiting = recovery([.broken(install, reason: "missing")], pauses: pauses)
+        var waiting = recovery([brokenPointer(old)], pauses: pauses)
         waiting.maxPauses = 4
         #expect(await waiting.candidates(after: old).isEmpty)
         #expect(pauses.value == 4)
@@ -262,6 +323,71 @@ struct EngineRelaunchingRunnerTests {
         let none = Counter()
         #expect(await recovery([.notInstalled], pauses: none).candidates(after: old).isEmpty)
         #expect(none.value == 0)
+    }
+
+    /// Giving up is told to the health service too, or every call would wait again until the 10-minute check.
+    @Test func theSearchSaysWhereItEndedWhetherOrNotItFoundAnEngine() async {
+        let old = URL(fileURLWithPath: "/engine/old/scoutctl")
+        let new = URL(fileURLWithPath: "/engine/new/scoutctl")
+        for states in [[brokenPointer(new)], [.notInstalled], [brokenPointer(new), managed(new)]] {
+            let told = Counter()
+            var search = recovery(states)
+            let last = states[states.count - 1]
+            search.settled = { state in if state == last { told.bump() } }
+            _ = await search.candidates(after: old)
+            #expect(told.value == 1, "\(states)")
+        }
+    }
+
+    /// A pointer that stays broken costs the wait once: the health service then sees it, `gatedEngine` hands
+    /// out nothing, and the next call is refused without a launch or a wait.
+    @Test func aPointerThatStaysBrokenIsWaitedForOnlyOnce() async throws {
+        let layout = EngineLayout(home: try tempHome())
+        defer { try? fm.removeItem(at: layout.home) }
+        let old = layout.scoutctl(version: "0.10.0")
+        try pointer(layout, version: "0.11.0")   // names a scoutctl that never appears
+        let base = RuleBasedRunner()
+        gone(base, old)
+        let health = EngineHealthService(locator: EngineLocator(layout: layout), runner: base, initialState: managed(old))
+        let runner = EngineRelaunchingRunner(
+            base: base,
+            recovery: AppState.engineRecovery(layout: layout, fallback: layout.shimURL, health: health, pause: .milliseconds(1)))
+        let decisions = ChangesDecisions(runner: runner, scoutctl: { health.state.gatedScoutctl })
+
+        #expect(await decisions.perform(.undo(changeID: "chg-0123456789ab")) == .refused(EngineLaunchFailure.message))
+        for _ in 0..<400 where health.state.gatedScoutctl != nil { try await Task.sleep(for: .milliseconds(25)) }
+        #expect(health.state.gatedScoutctl == nil)
+        #expect(health.needsAttention)
+
+        let before = base.calls.count
+        #expect(await decisions.perform(.undo(changeID: "chg-0123456789ab")) == .refused("Scout's engine isn't set up yet."))
+        #expect(base.calls.count == before)
+    }
+
+    /// The Changes tab reads three things at once: one search serves all three.
+    @Test func callsFailingTogetherShareOneSearch() async throws {
+        let old = URL(fileURLWithPath: "/engine/old/scoutctl")
+        let new = URL(fileURLWithPath: "/engine/new/scoutctl")
+        let base = RuleBasedRunner()
+        gone(base, old)
+        base.on({ url, _ in url == new }) { _, _, _ in ProcessResult(exitCode: 0, stdout: Data(), stderr: Data()) }
+        let locates = Counter()
+        let state = managed(new)
+        let runner = EngineRelaunchingRunner(base: base, recovery: EngineRecovery(locate: {
+            locates.bump()
+            try? await Task.sleep(for: .milliseconds(300))
+            return state
+        }))
+
+        async let a = runner.run(executable: old, arguments: ["a"], environment: [:], workingDirectory: nil)
+        async let b = runner.run(executable: old, arguments: ["b"], environment: [:], workingDirectory: nil)
+        async let c = runner.run(executable: old, arguments: ["c"], environment: [:], workingDirectory: nil)
+        let codes = try await [a, b, c].map(\.exitCode)
+
+        #expect(codes == [0, 0, 0])
+        #expect(locates.value == 1)
+        let ranOnNew: [String] = base.calls.filter { $0.executable == new }.compactMap(\.arguments.first).sorted()
+        #expect(ranOnNew == ["a", "b", "c"])
     }
 
     /// Nothing moved (a venv rebuilt in place): one pause, a second look, then the same path once more.
