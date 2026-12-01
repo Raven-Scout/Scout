@@ -14,13 +14,16 @@ files another way, and both of the gate's judges ask this module about them (the
   ``-n``/``-p``/``<>`` read. Such a path is opened as written: no glob, ``~`` or ``$``. One the program builds
   at run time (``"kn" "owledge-base"``, ``open(F, $x)``) can't be read here: :attr:`OtherReads.built`. And the
   shell commands a program runs (awk's ``system("…")`` and ``"cmd" | getline``, perl's ``system``, backticks
-  and piped ``open``, sed's ``e``) are commands of their own: :attr:`OtherReads.programs`.
+  and piped ``open``, sed's ``e``) are commands of their own: :attr:`OtherReads.programs`;
+- jq reads the modules and data files its program imports (``import "p" as $d;``, ``include "p";``), looked for
+  in its ``-L`` folders too, and the files ``--slurpfile``, ``--rawfile`` and ``--argfile`` name.
 
 Pure: it judges words and does no I/O.
 """
 
 from __future__ import annotations
 
+import json
 import posixpath
 import re
 import shlex
@@ -1081,18 +1084,108 @@ def _perl_rest(text: str, file_copy: bool, inc: list[str], out: OtherReads) -> N
     out.reads += [(posixpath.join(d, w), how) for d in chdirs for w, how in list(out.reads) if not w.startswith("/")]
 
 
+# ----- jq ---------------------------------------------------------------------------------------------------
+
+_JQ_STRING = r'"(?:[^"\\\n]|\\.)*"'
+# `import "p" as $d;`, `import "p" as m {search: "./lib"};`, `include "p";`: the path, and what is left to the `;`.
+_JQ_IMPORT = re.compile(rf"\b(?:import|include)\s+({_JQ_STRING})([^;]*);")
+_JQ_LITERAL = re.compile(_JQ_STRING)
+_JQ_STDIN = ("/dev/stdin", "/dev/fd/0", "/proc/self/fd/0")
+# Where jq looks for a relative module besides its -L folders and an import's own `search`: the folder it runs in,
+# and its default list (`~/.jq`, `$ORIGIN/../lib/jq`, `$ORIGIN/lib`; some builds place `$ORIGIN` at that folder).
+_JQ_DEFAULT_FOLDERS = ("", "lib", "lib/jq", "../lib/jq", "~/.jq")
+
+
+def _jq_string(literal: str) -> str | None:
+    try:
+        value = json.loads(literal)
+    except ValueError:
+        return None
+    return value if isinstance(value, str) else None
+
+
+def _jq(args: list[str], stdin: list[str] | None) -> OtherReads:
+    """jq reads more than its operands: ``--slurpfile``/``--rawfile``/``--argfile NAME FILE`` read FILE, and its
+    program's ``import "p" as $d;`` reads ``p.json`` and ``import "p" as m;`` / ``include "p";`` read ``p.jq`` or
+    ``p/p.jq``, each looked for in the folder jq runs in, its default folders, every ``-L``/``--library-path``
+    folder and the import's own ``{search: …}``. The program is the first operand, or ``-f FILE``: its text is
+    ``stdin`` when FILE is stdin and the caller has it, else it isn't in the command, and it may import anything
+    below its ``-L`` folders."""
+    out = OtherReads()
+    libs: list[str] = []
+    files: list[str] = []
+    plain: list[str] = []
+    i, options = 0, True
+    while i < len(args):
+        a = args[i]
+        value = args[i + 1] if i + 1 < len(args) else None
+        if not options or not a.startswith("-") or a == "-":
+            plain.append(a)
+        elif a == "--":
+            options = False
+        elif a in ("-L", "--library-path", "-f", "--from-file", "--indent"):
+            if value is not None and a in ("-L", "--library-path"):
+                libs.append(value)
+            elif value is not None and a in ("-f", "--from-file"):
+                files.append(value)
+            i += 1
+        elif a.startswith(("--library-path=", "--from-file=")):
+            (libs if a.startswith("--l") else files).append(a.split("=", 1)[1])
+        elif a.startswith("-L"):
+            libs.append(a[2:])
+        elif a in ("--arg", "--argjson"):
+            i += 2
+        elif a in ("--slurpfile", "--rawfile", "--argfile"):
+            if i + 2 < len(args):
+                out.reads.append((args[i + 2], FILE))
+            i += 2
+        elif re.fullmatch(r"-[A-Za-z]*f", a):  # `-nf prog.jq`: the last letter of a cluster takes the file
+            if value is not None:
+                files.append(value)
+            i += 1
+        i += 1
+    libs = [part for lib in libs for part in dict.fromkeys([lib, *lib.split(":")]) if part]
+    programs: list[str] | None
+    if files:
+        seen = [f for f in files if f not in _JQ_STDIN]
+        out.reads += [(f, FILE) for f in seen]
+        programs = None if seen or not stdin else stdin
+    else:
+        programs = plain[:1]
+    if programs is None or any("$__scout_" in program or "`" in program for program in programs):
+        # A program the command doesn't hold (a file, a substitution): what it imports is unknown, and may be
+        # anything below a folder it looks in.
+        out.built = True
+        out.reads += [(lib, COVERS) for lib in libs]
+        return out
+    for program in programs:
+        for m in _JQ_IMPORT.finditer(program):
+            path = _jq_string(m[1])
+            found = [_jq_string(lit) for lit in _JQ_LITERAL.findall(m[2])] if "search" in m[2] else []
+            if path is None or None in found:
+                out.built = True
+                continue
+            search = [folder for folder in found if folder and folder != "search"]
+            base = path.rstrip("/").rsplit("/", 1)[-1]
+            names = [f"{path}.json", f"{path}.jq", f"{path}/{base}.jq", f"{path}/{base}.json"]
+            for folder in dict.fromkeys([*_JQ_DEFAULT_FOLDERS, *libs, *search]):
+                out.literal += [posixpath.join(folder, name) for name in names]
+    return out
+
+
 # ----- the table -------------------------------------------------------------------------------------------
 
 _COPIES = {"cp", "gcp", "install", "ginstall", "rsync", "scp", "ditto"}
 _TARS = {"tar", "gtar", "bsdtar"}
 NAMES = _COPIES | _TARS | _COMPRESSORS | {"zip", "pax", "cpio", "split", "gsplit", "csplit", "gcsplit", "diff",
                                           "gdiff", "dd", "gdd", "source", ".", "sed", "gsed", "awk", "gawk", "mawk",
-                                          "nawk", "perl", "look"}  # fmt: skip
+                                          "nawk", "perl", "look", "jq"}  # fmt: skip
 
 
-def other_reads(name: str, args: list[str]) -> OtherReads | None:
+def other_reads(name: str, args: list[str], *, stdin: list[str] | None = None) -> OtherReads | None:
     """What ``name args`` reads beyond its operands (see the module's docstring), or None for a command that
-    reads nothing more."""
+    reads nothing more. ``stdin``: the texts the command is fed, where the caller has them (a here-document, a
+    here-string), for a program read from there (``jq -f /dev/stdin``)."""
     if name not in NAMES and not re.fullmatch(r"perl[0-9.]*", name):
         return None
     if any(a in ("--help", "--version") for a in args):
@@ -1126,4 +1219,6 @@ def other_reads(name: str, args: list[str]) -> OtherReads | None:
         return _sed(args)
     if name in ("awk", "gawk", "mawk", "nawk"):
         return _awk(args)
+    if name == "jq":
+        return _jq(args, stdin)
     return _perl(args)

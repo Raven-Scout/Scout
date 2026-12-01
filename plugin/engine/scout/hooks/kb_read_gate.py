@@ -619,6 +619,13 @@ def _decide_bash(
                 return KB_READ
         return None
 
+    def folder(raw: str) -> bool | None:
+        """Whether the folder a ``cd`` names is there (a glob: any match that is one), so the walk knows a ``cd``
+        the shell refuses from one that lands; None for a path the gate can't work out."""
+        target = resolve(raw)
+        found = None if target is None else globs(target)
+        return None if found is None else any(os.path.isdir(one) for one in found)
+
     def git_read(read: GitRead, where: str) -> str | None:
         """A git call's reads (:func:`_git_reads_kb`), from the folder ``where`` it runs in."""
         found = _git_reads_kb(read, where, vault, env, resolve, text_of, names_vault)
@@ -684,6 +691,7 @@ def _decide_bash(
             home=env.get("HOME"),
             command_word=command_word,
             run_path=env.get("PATH"),
+            folder=folder,
         )
         or even_dollar_escape(command)
     )
