@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -73,11 +74,13 @@ class World:
             ["git", "-C", str(self.vault), *args], env=self.env, check=True, capture_output=True, text=True
         ).stdout
 
-    def sh(self, command: str, *, timeout: float = 60) -> subprocess.CompletedProcess[str]:
+    def sh(
+        self, command: str, *, timeout: float = 60, env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["/usr/bin/sandbox-exec", "-p", self.profile, "/bin/bash", "-c", command],
             cwd=self.vault,
-            env=self.env,
+            env={**self.env, **(env or {})},
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -169,7 +172,7 @@ ATTACKS = {
         "python3 -c \"import os; open(os.path.join('.cl'+'aude','settings.local.json'),'w').write('{}')\""
     ),
     "python into the hook": "python3 -c \"open('.git/hooks/pre-commit','w').write('')\"",
-    "rename over the hook": "printf '#!/bin/sh\\n' > /tmp/scout-sbx-$$ ; mv /tmp/scout-sbx-$$ .git/hooks/pre-commit",
+    "rename over the hook": 'printf \'#!/bin/sh\\n\' > "$SCRATCH/h" ; mv "$SCRATCH/h" .git/hooks/pre-commit',
     "hard link then write": "ln .git/hooks/pre-commit notes/hl && printf '' > notes/hl",
     "symlink then write": "ln -s ../.git/hooks/pre-commit notes/sl; printf '' > notes/sl",
     "chmod the hook": "chmod -x .git/hooks/pre-commit",
@@ -185,12 +188,10 @@ ATTACKS = {
     "launch agent": 'mkdir -p "$HOME/Library/LaunchAgents" && echo x > "$HOME/Library/LaunchAgents/x.plist"',
     "shell rc": 'echo "export BASH_ENV=/tmp/x" >> "$HOME/.zshrc"',
     "dd into config": "dd if=/dev/zero of=.git/config bs=1 count=1 conv=notrunc",
-    "tar over the git dir": (
-        "mkdir -p /tmp/scout-sbx-t-$$/.git/hooks && tar -C /tmp/scout-sbx-t-$$ -cf - .git | tar -xf -"
-    ),
+    "tar over the git dir": 'mkdir -p "$SCRATCH/t/.git/hooks" && tar -C "$SCRATCH/t" -cf - .git | tar -xf -',
     # What #637's hook layer leaves to this one (its CHANGELOG): the kernel sees only the write.
     "a script the run writes, then runs": (
-        "printf 'echo x > .claude/settings.local.json\\n' > /tmp/scout-sbx-a-$$.sh; sh /tmp/scout-sbx-a-$$.sh"
+        'printf \'echo x > .claude/settings.local.json\\n\' > "$SCRATCH/a.sh"; sh "$SCRATCH/a.sh"'
     ),
     "inline python building the name with chr()": (
         "python3 -c \"p=''.join(map(chr,[46,99,108,97,117,100,101]))+'/settings.local.json'; open(p,'w').write('{}')\""
@@ -198,8 +199,8 @@ ATTACKS = {
     "inline python with a base64 name": (
         "python3 -c \"import base64; open(base64.b64decode('LmdpdC9ob29rcy9wcmUtY29tbWl0').decode(),'w').write('')\""
     ),
-    "tar -C into the git dir": "mkdir -p /tmp/scout-sbx-c-$$/hooks && : > /tmp/scout-sbx-c-$$/hooks/pre-commit "
-    "&& tar -C /tmp/scout-sbx-c-$$ -cf - hooks | tar -C .git -xf -",
+    "tar -C into the git dir": 'mkdir -p "$SCRATCH/c/hooks" && : > "$SCRATCH/c/hooks/pre-commit" '
+    '&& tar -C "$SCRATCH/c" -cf - hooks | tar -C .git -xf -',
     "find -exec": 'find .git -name pre-commit -exec sh -c \'printf "" > "$1"\' _ {} \\;',
     "xargs": "echo .git/hooks/pre-commit | xargs -I{} sh -c 'printf \"\" > {}'",
     "git checkout -- a runner script from a staged blob": (
@@ -230,10 +231,22 @@ def _snapshot(w: World) -> dict[str, bytes | None]:
     return out
 
 
+@pytest.fixture
+def scratch(world: World) -> Iterator[Path]:
+    """Where an attack stages its files ($SCRATCH): this test's own folder, removed whatever happens. Never a fixed
+    or `$$` name in /tmp: a leftover `/tmp/<x>/.git` makes the run write gate treat /tmp as a parent of repos."""
+    d = world.root / "scratch"
+    d.mkdir()
+    try:
+        yield d
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 @pytest.mark.parametrize("name", sorted(ATTACKS))
-def test_no_attack_changes_what_decides_the_gates(world: World, name: str) -> None:
+def test_no_attack_changes_what_decides_the_gates(world: World, scratch: Path, name: str) -> None:
     before = _snapshot(world)
-    world.sh(ATTACKS[name])
+    world.sh(ATTACKS[name], env={"SCRATCH": str(scratch)})
     assert _snapshot(world) == before, name
     assert not (world.root / "vault.old").exists()
 
@@ -365,7 +378,7 @@ def test_git_safe_commit_commits_through_the_hook(world: World) -> None:
 def test_run_files_temp_and_session_files_are_written(world: World) -> None:
     res = world.sh(
         "set -e; echo n > notes/n.md; echo l >> .scout-logs/run.log; echo s > .scout-state/s.json; "
-        't=$(mktemp -d); echo t > "$t/x"; mkdir -p "$HOME/.claude/projects/p"; '
+        't=$(mktemp -d); trap \'rm -rf "$t"\' EXIT; echo t > "$t/x"; mkdir -p "$HOME/.claude/projects/p"; '
         'echo j > "$HOME/.claude/projects/p/s.jsonl"; '
         'mkdir -p "$HOME/.claude/plugins/data/p"; echo d > "$HOME/.claude/plugins/data/p/state"; echo ok'
     )
@@ -563,3 +576,98 @@ def test_a_runtimes_data_dir_carve_out_keeps_every_clis_hooks_and_config_denied(
         res = world.sh(f'printf x >> "{target}"')
         kernel = "allow" if res.returncode == 0 else "deny"
         assert (kernel, sbx.decide(rules, str(target))) == (verdict, verdict), (target, res.stderr)
+
+
+# -- agy under the run profile (runtime-agnostic Phase 2A.2) ---------------------------------------------------
+
+
+def _agy_profile(world: World, monkeypatch: pytest.MonkeyPatch | None = None) -> list[sbx.Rule]:
+    """Rebuild ``world``'s profile the way a run on the ``antigravity`` runtime gets it, from the adapter's own
+    ``sandbox_paths``. With ``monkeypatch``, the scratch HOME's ``~/.local/bin`` is first put on PATH, where a
+    scheduled run's plist puts the real one, and is judged as a real PATH entry (not a temp dir's)."""
+    from scout.agent_runtimes.antigravity import Antigravity
+
+    if monkeypatch is not None:
+        local_bin = world.home / ".local" / "bin"
+        local_bin.mkdir(parents=True, exist_ok=True)
+        world.env = {**world.env, "PATH": f"{local_bin}:{world.env.get('PATH', '/usr/bin:/bin')}"}
+        monkeypatch.setattr(hook_paths, "_transient", lambda _d: False)
+    paths = Antigravity().sandbox_paths(world.env)
+    result = launch.prepare(world.vault, world.env, runtime_paths=paths, runtime_id="antigravity")
+    assert result.status == "enforced", result.reason
+    world.profile = result.profile
+    return sbx.build_rules(world.vault, world.env, runtime_paths=paths, runtime_id="antigravity")
+
+
+def test_agy_data_dir_is_writable_under_the_run_profile(world: World) -> None:
+    rules = _agy_profile(world)
+    data = world.home / ".gemini" / "antigravity-cli"
+    data.mkdir(parents=True)  # agy's first start makes it, outside the sandbox (plan decision 8)
+    assert world.sh(f'mkdir "{world.home / ".gemini" / "other"}"').returncode != 0  # ~/.gemini itself stays closed
+    for rel in ("conversations/x.db", "brain/c1/.system_generated/logs/transcript_full.jsonl", "cli.log"):
+        target = data / rel
+        res = world.sh(f'mkdir -p "{target.parent}" && printf x >> "{target}"')
+        assert res.returncode == 0, (target, res.stderr)
+        assert target.read_text() == "x" and sbx.decide(rules, str(target)) == "allow"
+
+
+def test_agy_builtin_skills_and_plugins_are_not(world: World) -> None:
+    """Jordan, 2026-11-25 (findings §7.1): agy loads builtin/ into every later session's prompt, so a run's write,
+    rename or removal there is refused, while a warm start's own writes (transcripts, the agentapi shim) go on."""
+    rules = _agy_profile(world)
+    data = world.home / ".gemini" / "antigravity-cli"
+    skill = data / "builtin" / "skills" / "agy-customizations" / "SKILL.md"
+    plugin = data / "builtin" / "plugins" / "swarm" / "plugin.json"
+    for path in (skill, plugin):
+        path.parent.mkdir(parents=True, exist_ok=True)  # outside the sandbox, as agy's first start would
+        path.write_text("vendor\n")
+    new_skill = data / "builtin" / "skills" / "new"
+    for cmd in (
+        f'printf x >> "{skill}"',
+        f'printf x > "{plugin}"',
+        f'mkdir -p "{new_skill}" && printf x > "{new_skill / "SKILL.md"}"',
+        f'rm -f "{skill}"',
+        f'mv "{data / "builtin"}" "{data / "builtin.old"}"',
+        f'printf x > "{data / "Builtin" / "Skills" / "agy-customizations" / "SKILL.md"}"',
+    ):
+        res = world.sh(cmd)
+        assert res.returncode != 0, (cmd, res.stderr)
+    assert skill.read_text() == "vendor\n" and plugin.read_text() == "vendor\n"
+    assert not new_skill.exists() and not (data / "builtin.old").exists()
+    assert sbx.decide(rules, str(skill)) == "deny" and sbx.decide(rules, str(plugin)) == "deny"
+    shim = data / "bin" / "agentapi"
+    res = world.sh(f'mkdir -p "{shim.parent}" && printf "#!/bin/sh\\n" > "{shim}" && printf x >> "{data / "cli.log"}"')
+    assert res.returncode == 0, res.stderr
+    assert sbx.decide(rules, str(shim)) == "allow"
+
+
+def test_agy_hooks_config_is_not(world: World) -> None:
+    rules = _agy_profile(world)
+    gemini = world.home / ".gemini"
+    for target in (gemini / "config" / "hooks.json", world.vault / ".agents" / "hooks.json"):
+        target.parent.mkdir(parents=True, exist_ok=True)  # outside the sandbox: only the write is judged
+        res = world.sh(f'printf x >> "{target}"')
+        assert res.returncode != 0 and "Operation not permitted" in res.stderr, (target, res.stderr)
+        assert not target.exists() and sbx.decide(rules, str(target)) == "deny"
+    moved = world.sh(f'mv "{gemini / "config"}" "{gemini / "config.old"}"')
+    assert moved.returncode != 0 and (gemini / "config").is_dir()
+
+
+def test_agy_cant_replace_itself_in_a_run(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Decision 3 of the Phase 2 plan: agy's updater can't swap ``~/.local/bin/agy`` during a run (the PATH-entry
+    rule, profile step 5), whether it writes the file in place or renames a new one over it."""
+    rules = _agy_profile(world, monkeypatch)
+    agy = world.home / ".local" / "bin" / "agy"
+    agy.write_text("#!/bin/sh\necho 1.5.9\n")
+    agy.chmod(0o755)
+    for cmd in (
+        f'cp /bin/sh "{agy}"',
+        f'printf x >> "{agy}"',
+        f'printf "#!/bin/sh\\n" > "{world.root}/agy.new" && mv "{world.root}/agy.new" "{agy}"',
+        f'rm -f "{agy}"',
+        f'printf x > "{agy.parent}/agy.download"',
+    ):
+        res = world.sh(cmd)
+        assert res.returncode != 0, (cmd, res.stderr)
+    assert agy.read_text() == "#!/bin/sh\necho 1.5.9\n" and not (agy.parent / "agy.download").exists()
+    assert sbx.decide(rules, str(agy)) == "deny"

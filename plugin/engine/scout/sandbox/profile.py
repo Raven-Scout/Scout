@@ -75,6 +75,27 @@ GIT_REDENY: tuple[str, ...] = (
     "commondir",
     "gitdir",
 )
+# The engine-change flow's clones (phases/core/git-setup.md): the run broker makes ~/.scout-worktrees/<name>
+# (scout.sandbox.engine_clone), and the run edits its work tree, runs `git switch -c scout/<name>` and `git commit`.
+# In the clone's .git a run writes only what those two write (measured with git 2.52 under sandbox-exec: loose
+# objects, the new ref and its reflog, HEAD, the index, the commit message, and the AUTO_MERGE and packed-refs locks
+# `switch` takes to delete AUTO_MERGE) and `git commit <paths>`'s next index. Never the config, hooks, info/,
+# objects/info/ (alternates), packed-refs itself, a linked worktree's pointers or a shallow file: the base deny
+# keeps every other name. The folder of clones, a whole clone and any .git in one can't be made, moved or removed,
+# so no prepared git dir is moved in. #817's write gate refuses a run's shell writes in the same places.
+WORKTREES_DIR = ".scout-worktrees"
+ENGINE_GIT_CARVE_DIRS: tuple[str, ...] = ("objects", "refs", "logs")
+ENGINE_GIT_CARVE_FILES: tuple[str, ...] = (
+    "HEAD",
+    "HEAD.lock",
+    "index",
+    "index.lock",
+    "COMMIT_EDITMSG",
+    "AUTO_MERGE.lock",
+    "packed-refs.lock",
+)
+ENGINE_GIT_CARVE_REGEXES: tuple[str, ...] = (r"next-index-[0-9]+\.lock",)
+ENGINE_GIT_REDENY_DIRS: tuple[str, ...] = ("objects/info",)
 # Claude Code's CLAUDE_PLUGIN_DATA: plugins and their MCP servers keep their state here (Q4, Jordan 2026-11-15).
 PLUGIN_DATA = "data"
 # ~/.claude (and $CLAUDE_CONFIG_DIR) is denied as a whole, like the git dir, and only what Claude Code writes for a
@@ -109,6 +130,12 @@ ANYWHERE_SUFFIXES: tuple[str, ...] = (
 # runtime may carve out only these exact data folders there, by its registered id, each relative to every home
 # (review of #806): its adapter can't choose, or a carve-out could re-open ~/.codex/hooks or ~/.gemini/settings.json.
 AGENT_DATA_DIRS: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini/antigravity-cli",)}
+# Folders inside a runtime's data dir that a run still can't write, by registered id, each relative to every home.
+# agy unpacks its built-in skills and plugins into builtin/ at first start and loads them into every later session's
+# prompt (findings §7.1), so a run's edit there would reach the owner's own sessions. That is vendor content outside
+# review: Scout's skills reach agy through the vault and the plugin's reviewed path, generated at install time
+# outside any run (Jordan, 2026-11-25). A warm start writes nothing there.
+AGENT_DATA_REDENY: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini/antigravity-cli/builtin",)}
 # Under such a carve-out but still denied, at any depth below an agent CLI's home folder: its hook and config files.
 # Only what a case-insensitive match widens (spec §5.4): `[^/]` stays `[^/]`.
 AGENT_CONFIG_REDENY: tuple[str, ...] = (
@@ -287,7 +314,8 @@ def build_rules(
     of either kind under one of them is denied again. :func:`_check_runtime_paths` refuses any that could
     re-open one of Scout's own, judging a carve-out in another agent CLI's home folder by ``runtime_id`` (the
     registered id the run asked for, never the adapter's own). With any carve-out, every agent CLI's hook and
-    config files (:data:`AGENT_CONFIG_REDENY`) are denied again after it."""
+    config files (:data:`AGENT_CONFIG_REDENY`) and the runtime's :data:`AGENT_DATA_REDENY` folders are denied
+    again after it."""
     env = os.environ if env is None else env
     extra = runtime_paths or SandboxPaths()
     try:
@@ -351,6 +379,12 @@ def build_rules(
             for home in _agent_homes(env)
             for rx in AGENT_CONFIG_REDENY
         ]
+        redeny += [
+            Rule("deny", "file-write*", "subpath", form)
+            for h in hook_paths.homes(env)
+            for rel in AGENT_DATA_REDENY.get(runtime_id or "", ())
+            for form in _forms(str(h / rel), env)
+        ]
     for rule in protected:
         if any(
             a.kind != "regex"
@@ -359,7 +393,7 @@ def build_rules(
             for a in allows
         ):
             redeny.append(rule)
-    rules += redeny + readable
+    rules += redeny + engine_clone_rules(env) + readable
     # 4. ancestors: no rename or unlink of a folder that holds a protected root (or the secrets)
     ancestors: list[str] = []
     for rule in [*protected, *secrets]:
@@ -385,6 +419,32 @@ def build_rules(
             seen.add(rule)
             ordered.append(rule)
     return ordered[::-1]
+
+
+def engine_clone_rules(env: Mapping[str, str]) -> list[Rule]:
+    """The engine-change clones' rules (:data:`ENGINE_GIT_CARVE_FILES`), in order, for every form of each home's
+    ``~/.scout-worktrees``: deny the folder of clones, a whole clone and any ``.git`` in one (at any depth, the
+    folder or file itself and all inside it); allow back what ``switch -c`` and ``commit`` write in a clone's own
+    ``.git`` (inside the carved folders, never the folders themselves); deny ``objects/info`` again. A clone's name
+    is ``[^/]+`` here: the profile is built before the run picks one."""
+    files = "|".join([*(_rx_escape(f) for f in ENGINE_GIT_CARVE_FILES), *ENGINE_GIT_CARVE_REGEXES])
+    dirs = "|".join(_rx_escape(d) for d in ENGINE_GIT_CARVE_DIRS)
+    denies: list[Rule] = []
+    allows: list[Rule] = []
+    redeny: list[Rule] = []
+    for h in hook_paths.homes(env):
+        for form in _forms(str(h / WORKTREES_DIR), env):
+            w = _rx_escape(form)
+            denies.append(Rule("deny", "file-write*", "literal", form))
+            denies.append(Rule("deny", "file-write*", "regex", f"^{w}/[^/]+$"))
+            denies.append(Rule("deny", "file-write*", "regex", f"^{w}/[^/]+/(.*/)?\\.git(/|$)"))
+            allows.append(Rule("allow", "file-write*", "regex", f"^{w}/[^/]+/\\.git/({dirs})/"))
+            allows.append(Rule("allow", "file-write*", "regex", f"^{w}/[^/]+/\\.git/({files})$"))
+            redeny += [
+                Rule("deny", "file-write*", "regex", f"^{w}/[^/]+/\\.git/{_rx_escape(d)}(/|$)")
+                for d in ENGINE_GIT_REDENY_DIRS
+            ]
+    return denies + allows + redeny
 
 
 def _device(path: str) -> bool:

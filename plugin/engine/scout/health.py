@@ -1391,6 +1391,147 @@ def lease_findings(rows: list[OutcomeRow], *, vault: Path, cutoff: datetime) -> 
     return findings
 
 
+# A scheduled run's python (or other interpreter) program that edits a KB note: the read gate is to record it as
+# a `kb_read_gate.kb_edit` event (once per command, {"mode", "targets"}, no paths) and allow it while
+# DENY_INTERPRETER_KB_EDITS is off (follow-up to #824). `scoutctl kb edit` replaces it; this finding counts the
+# records per run, so the owner can see when runs have stopped and the switch can go on.
+KB_EDIT_EVENT = "kb_read_gate.kb_edit"
+KB_EDIT_RUNS = 10  # the runs counted
+KB_EDIT_QUIET = timedelta(days=14)  # how long the line stays once the runs have stopped
+
+
+def kb_edit_times(vault: Path, *, since: datetime) -> list[datetime]:
+    """When each `kb_edit` record at or after ``since`` was written, oldest first (event logs, by file date)."""
+    first = since.astimezone(UTC).date().isoformat()
+    found: list[datetime] = []
+    for path in sorted((vault / ".scout-logs").glob("schedule-events-*.jsonl"), key=lambda p: p.name):
+        if path.name[len("schedule-events-") : -len(".jsonl")] < first:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:  # pragma: no cover - unreadable log
+            continue
+        for line in text.splitlines():
+            if "kb_edit" not in line:
+                continue
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            ts = _parse_ts(obj.get("ts")) if isinstance(obj, dict) else None
+            if ts is not None and ts >= since and obj.get("kind") == KB_EDIT_EVENT:
+                found.append(ts)
+    return sorted(found)
+
+
+def kb_edit_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> list[Finding]:
+    """A note while runs' interpreter KB edits are recorded and not denied: how many in each of the last runs."""
+    times = kb_edit_times(vault, since=now - KB_EDIT_QUIET)
+    if not times:
+        return []
+    from scout.hooks import kb_read_gate
+
+    if getattr(kb_read_gate, "DENY_INTERPRETER_KB_EDITS", False):
+        return []  # denied now: there is nothing left to watch
+    ran = [r for r in rows if r.outcome not in SKIP_OUTCOMES][-KB_EDIT_RUNS:]
+    per_run = [sum(1 for t in times if r.started_at <= t <= r.finished_at) for r in ran]
+    total = sum(per_run)
+    fix = (
+        "Nothing to do: these edits are recorded, not refused. Runs are told to use `scoutctl kb edit`; once they "
+        "make none, Scout's read gate can refuse them (DENY_INTERPRETER_KB_EDITS)."
+    )
+    runs = "the last run" if len(ran) == 1 else f"the last {count(len(ran), 'run')}"
+    if not ran:
+        summary = (
+            f"Scheduled runs edited KB notes with interpreter scripts {count(len(times), 'time')} in "
+            f"{KB_EDIT_QUIET.days} days."
+        )
+    elif total:
+        summary = (
+            f"Scheduled runs still edit KB notes with interpreter scripts: {count(total, 'edit')} in {runs} "
+            f"({sum(1 for n in per_run if n)} with any; per run, newest last: {', '.join(map(str, per_run))})."
+        )
+    else:
+        summary = (
+            f"No interpreter KB edits in {runs}; the last was {_age(now - times[-1])} ago. "
+            "Runs have moved to `scoutctl kb edit`."
+        )
+    return [
+        Finding(id="kb.interpreter_edits", severity="note", since=times[-1], summary=summary, fix=fix, source="events")
+    ]
+
+
+# The run broker's engine pushes (scout.sandbox.engine_push). A run never reaches Scout's repository: the broker
+# stages a checked branch for the owner, who promotes it. Each attempt is an `engine_push` row in the broker's own
+# log (the run can't edit it, unlike .scout-logs), and each staged branch has a review record there.
+
+
+def engine_push_findings(*, home: Path | None, now: datetime) -> list[Finding]:
+    """Branches waiting for the owner's review, and refused or failed stages in the last week."""
+    from scout.sandbox import engine_push
+
+    env = {"HOME": str(home or Path.home())}
+    findings: list[Finding] = []
+    pending = [r for r in engine_push.reviews(env) if r.get("status") == "pending"]
+    if pending:
+        findings.append(
+            Finding(
+                id="engine.review_pending",
+                severity="yellow",
+                since=_parse_ts(pending[0].get("at")),
+                summary=(
+                    f"{count(len(pending), 'engine branch', 'engine branches')} a run made "
+                    f"{'waits' if len(pending) == 1 else 'wait'} for your review: "
+                    + ", ".join(
+                        f"{r['branch']} ({count(int(r.get('commits', 0)), 'commit')}, "
+                        f"+{(r.get('diffstat') or {}).get('insertions', 0)} lines)"
+                        for r in pending
+                    )
+                    + ". Nothing reaches Scout's repository until you promote it."
+                ),
+                fix=(
+                    "`scoutctl engine promote <name>` shows the branch and how to read its diff; read it, then run "
+                    "it again with --yes to push it and open the draft PR. `scoutctl engine discard <name>` drops it."
+                ),
+                source="state",
+            )
+        )
+    days = INTEGRITY_WINDOW.days
+    rows = engine_push.read_events(env, since=now - INTEGRITY_WINDOW)
+    bad = [r for r in rows if r.get("status") in ("refused", "failed")]
+    if bad:
+        by_check = engine_push.describe(bad)
+        checks = ", ".join(f"{k} {n}" for k, n in sorted(by_check.items()))
+        alarming = sum(
+            by_check.get(c, 0) for c in (engine_push.CHECK_VAULT, engine_push.CHECK_NAMES, engine_push.CHECK_SECRETS)
+        )
+        findings.append(
+            Finding(
+                id="engine.push_refused",
+                severity="red" if alarming else "yellow",
+                since=bad[-1]["ts"],
+                summary=(
+                    f"{count(len(bad), 'engine push', 'engine pushes')} a run asked for in the last {days} days "
+                    f"{'was' if len(bad) == 1 else 'were'} refused or failed (by check: {checks})."
+                    + (
+                        " A vault_content, names or secrets refusal means the branch held the vault's words or a "
+                        "credential."
+                        if alarming
+                        else ""
+                    )
+                ),
+                fix=(
+                    "The run's clone stays under ~/.scout-worktrees/<name>, and its wrap names it; nothing of it was "
+                    "staged or sent. Read its commits with `scoutctl engine inspect <name>`, which reads a copy the "
+                    "broker makes. Never run git in the clone itself: the run wrote its config, so git there can run "
+                    "the run's commands as you. The broker's engine-push/events.jsonl holds each attempt's counts."
+                ),
+                source="state",
+            )
+        )
+    return findings
+
+
 def build_report(
     findings: list[Finding],
     *,
@@ -2484,8 +2625,10 @@ def evaluate(vault: Path, *, now: datetime | None = None, home: Path | None = No
     engine = engine_findings(home=home)
     config = config_findings(vault)
     delegates = delegate_findings(vault) + delegate_inbox_findings(vault)
+    edits = kb_edit_findings(rows, vault=vault, now=now)
+    pushes = engine_push_findings(home=home, now=now)
     return build_report(
-        found + sched + lanes + updates + engine + config + delegates,
+        found + sched + lanes + updates + engine + config + delegates + edits + pushes,
         now=now,
         last_ok_at=_last_ok_at(rows),
         slots=slots,

@@ -19,17 +19,36 @@ struct PageLiveUpdateTests {
 
     // MARK: - Shell (AppState's derived values)
 
-    @Test("the sidebar's Wishlist badge follows the wishlist")
-    func wishlistBadge() async throws {
+    @Test("the sidebar's Research badge follows the research queue")
+    func researchBadge() async throws {
         let vault = try LiveVault(); defer { vault.tearDown() }
         let tree = await LiveAccessibilityTree(vault.window(.controlCenter)); defer { tree.close() }
-        let row = SidebarItem.wishlist.accessibilityIdentifier
-        let badge = SidebarItem.wishlist.badgeDescription(1)
+        let row = SidebarItem.research.accessibilityIdentifier
+        let badge = SidebarItem.research.badgeDescription(1)
         let before = await tree.nodes { $0.element(row) != nil }
         #expect(before.element(row)?.value.contains(badge) == false)
 
-        try vault.writePerFileItem(.wishlist, "2026-06-15-batch-the-digest.md", status: "open")
-        vault.state.wishlistDocumentService.load()
+        try vault.writePerFileItem(.research, "2026-06-15-tracing-costs.md", status: "in-progress")
+        vault.state.researchDocumentService.load()
+
+        let after = await tree.nodes { $0.element(row)?.value.contains(badge) == true }
+        #expect(after.element(row)?.value.contains(badge) == true, "\(after.element(row).map(\.description) ?? "no row")")
+    }
+
+    @Test("the sidebar's Changes badge follows the changes map")
+    func changesBadge() async throws {
+        let vault = try LiveVault(); defer { vault.tearDown() }
+        let tree = await LiveAccessibilityTree(vault.window(.controlCenter)); defer { tree.close() }
+        let row = SidebarItem.changes.accessibilityIdentifier
+        let before = await tree.nodes { $0.element(row) != nil }
+        #expect(before.element(row) != nil)
+
+        vault.script.changes = true
+        await vault.state.changesService.refresh()
+        let count = ChangesView.needsYouCount(vault.state.changesService.state)
+        try #require(count > 0, "the changes fixture must hold something that needs you")
+        let badge = SidebarItem.changes.badgeDescription(count)
+        #expect(before.element(row)?.value.contains(badge) == false)
 
         let after = await tree.nodes { $0.element(row)?.value.contains(badge) == true }
         #expect(after.element(row)?.value.contains(badge) == true, "\(after.element(row).map(\.description) ?? "no row")")
@@ -284,10 +303,14 @@ private final class LiveScript: @unchecked Sendable {
     private var _ledger: String?
     private var _usage: String?
     private var _slots = "[]"
+    private var _changes = false
 
     var ledger: String? { get { lock.withLock { _ledger } } set { lock.withLock { _ledger = newValue } } }
     var usage: String? { get { lock.withLock { _usage } } set { lock.withLock { _usage = newValue } } }
     var slots: String { get { lock.withLock { _slots } } set { lock.withLock { _slots = newValue } } }
+    /// Whether `scoutctl changes`, `engagement` and `changes digest` answer
+    /// with the contract fixtures, or fail like an engine without them.
+    var changes: Bool { get { lock.withLock { _changes } } set { lock.withLock { _changes = newValue } } }
 
     static func answer(_ stdout: String?) throws -> ProcessResult {
         guard let stdout else {
@@ -323,6 +346,16 @@ private struct LiveVault {
         runner.on(command(["runs"])) { _, _, _ in try LiveScript.answer(script.ledger) }
         runner.on(command(["budget", "usage"])) { _, _, _ in try LiveScript.answer(script.usage) }
         runner.on(command(["schedule", "list"])) { _, _, _ in try LiveScript.answer(script.slots) }
+        // The Changes tab runs the found engine's own scoutctl (`/s` below),
+        // not the `false` stand-in, so these match on the arguments alone.
+        // `changes digest` before `changes`: the first matching rule answers.
+        for (prefix, fixture) in [(["changes", "digest"], "changes-digest"), (["changes"], "changes"),
+                                  (["engagement"], "engagement")] {
+            let body = try Self.fixture(fixture)
+            runner.on({ _, args in Array(args.prefix(prefix.count)) == prefix }) { _, _, _ in
+                try LiveScript.answer(script.changes ? body : nil)
+            }
+        }
         var configuration = AppState.Configuration.testing(scoutDirectory: root, runner: runner)
         // An engine that backs the pages until a test's own check says otherwise.
         let install = EngineInstall(root: URL(fileURLWithPath: "/e"), scoutctl: URL(fileURLWithPath: "/s"),
@@ -335,7 +368,6 @@ private struct LiveVault {
     func window(_ page: SidebarItem) -> some View {
         MainWindowView(initialSelection: page)
             .environmentObject(state)
-            .environmentObject(state.proposalsDocumentService)
             .environmentObject(updates)
     }
 

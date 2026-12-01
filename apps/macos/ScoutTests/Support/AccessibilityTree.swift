@@ -26,12 +26,26 @@ enum AccessibilityTree {
         }
     }
 
+    // A process-wide async serial gate (FIFO), used from the main actor only.
+    private static var gateHeld = false
+    private static var gateWaiters: [CheckedContinuation<Void, Never>] = []
+
+    private static func acquireGate() async {
+        if !gateHeld { gateHeld = true; return }
+        await withCheckedContinuation { gateWaiters.append($0) }
+    }
+
+    private static func releaseGate() {
+        if gateWaiters.isEmpty { gateHeld = false } else { gateWaiters.removeFirst().resume() }
+    }
+
     private static let attributes = ["AXEnhancedUserInterface", "AXManualAccessibility"]
         .map { NSAccessibility.Attribute(rawValue: $0) }
 
     /// How many readers want the tree built. The switch is app-wide and suites
     /// run side by side, so one reader finishing must not turn it off under
-    /// another (`LiveAccessibilityTree` keeps it on for a whole test).
+    /// another: one-shot reads queue on the gate above, but a
+    /// `LiveAccessibilityTree` keeps the switch on for a whole test beside them.
     private static var readers = 0
 
     fileprivate static func switchOn() {
@@ -53,6 +67,12 @@ enum AccessibilityTree {
     /// The switch is turned off again before returning, so other suites run
     /// with the host as they always did.
     static func nodes<V: View>(of view: V, size: CGSize = CGSize(width: 900, height: 700)) async -> [Node] {
+        // The switch is app-wide, so concurrent one-shot readers queue: one
+        // caller's disable must never land in the middle of another caller's
+        // read. The switch itself is counted, because a `LiveAccessibilityTree`
+        // keeps it on for a whole test without taking this gate.
+        await acquireGate()
+        defer { releaseGate() }
         switchOn()
         defer { switchOff() }
         try? await Task.sleep(for: .milliseconds(300))

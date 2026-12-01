@@ -633,6 +633,24 @@ def _match(keys: set[str], roots: list[Root]) -> str | None:
     return best.form
 
 
+def _engine_git_write(target: str | Path, env: Mapping[str, str]) -> str | None:
+    """:data:`GIT_DIR` for a write inside a ``.git`` folder below ~/.scout-worktrees (the engine-change flow's
+    clones), by the resolved and the written path, letter case ignored: a run's own writes there could plant hooks,
+    alternates, refs or config the gate's checks of the clone would then miss (review of #817, round 7)."""
+    keys = {canon(target, env), spelled(target, env)}
+    for home in homes(env):
+        for root in {canon(home / ".scout-worktrees", env), spelled(home / ".scout-worktrees", env)}:
+            for key in keys:
+                if not _under(key, root):
+                    continue
+                rest = key[len(root) :].strip("/")
+                # The folder of clones itself, or a whole clone (a `cp -R`, `mv` or `rm -r` of one swaps in a
+                # repository the clone checks never saw: review of #817, round 8); else anything in a `.git`.
+                if "/" not in rest or ".git" in rest.split("/"):
+                    return GIT_DIR
+    return None
+
+
 def protected_write(
     target: str | Path, vault: Path | None, env: Mapping[str, str] | None = None, *, file_tool: bool = False
 ) -> str | None:
@@ -642,6 +660,8 @@ def protected_write(
     """
     env = os.environ if env is None else env
     found = _match({canon(target, env), spelled(target, env)}, protected_roots(vault, env))
+    if found is None:
+        found = _engine_git_write(target, env)
     if found is None and file_tool:
         try:
             st = os.stat(_expand(target, env))
@@ -663,6 +683,19 @@ def removes_protected(target: str | Path, vault: Path | None, env: Mapping[str, 
         if any(_under(root.key, k) and root.key != k for k in keys):
             return root.form
     return None
+
+
+# agy's local server (runtime-agnostic Phase 2A, spec §8.5): every shell child of an agy session gets the server's
+# address, its CSRF token and the agentapi shim, plus seven more ANTIGRAVITY_* names (findings §1.8, §7.2). Until a
+# reviewed PR shows that server can't start tool calls around the hooks, a run's command that names any of them is
+# denied, by the shared prefix. For every runtime: a Claude run has none of them, so it costs it nothing.
+AGY_SERVER_ENV: tuple[str, ...] = ("ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN", "ANTIGRAVITY_AGENTAPI_EXE")
+AGY_SERVER_ENV_PREFIX = "ANTIGRAVITY_"
+
+
+def names_agy_server_env(command: str) -> bool:
+    """The command's text names an ``ANTIGRAVITY_*`` variable, in any case (``env | grep -i antigravity_`` too)."""
+    return AGY_SERVER_ENV_PREFIX.casefold() in command.casefold()
 
 
 # The two secrets a run reads itself (`scoutctl notify telegram`, and the run prompts' Telegram steps), unless its

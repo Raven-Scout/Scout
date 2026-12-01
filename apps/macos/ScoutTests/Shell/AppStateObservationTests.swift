@@ -37,7 +37,7 @@ struct AppStateObservationTests {
         appState.scoutUsageService.objectWillChange.send()
         appState.runLedgerService.objectWillChange.send()
         appState.budgetSettingsService.objectWillChange.send()
-        appState.wishlistDocumentService.objectWillChange.send()
+        appState.changesService.objectWillChange.send()
         appState.researchDocumentService.objectWillChange.send()
         appState.engineHealth.objectWillChange.send()
         appState.sessionLogService.objectWillChange.send()
@@ -83,27 +83,23 @@ struct AppStateObservationTests {
         #expect(appState.engineNeedsAttention)
     }
 
-    /// The Wishlist and Research badges follow their documents' items.
-    @Test func perFileBadgesFollowTheirDocuments() throws {
+    /// The Research badge follows its document's items.
+    @Test func researchBadgeFollowsItsDocument() throws {
         let tmp = tempDirectory()
         defer { try? FileManager.default.removeItem(at: tmp) }
-        for (config, name, status) in [(PerFileTabConfig.wishlist, "2026-06-15-batch-the-digest.md", "open"),
-                                       (.wishlist, "2026-06-14-old-idea.md", "done"),
-                                       (.research, "2026-06-14-tracing-costs.md", "in-progress")] {
+        for (config, name, status) in [(PerFileTabConfig.research, "2026-06-15-batch-the-digest.md", "in-progress"),
+                                       (.research, "2026-06-14-old-idea.md", "done")] {
             let dir = tmp.appendingPathComponent(config.directoryDefaultRelative, isDirectory: true)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try "---\ntitle: Item\nstatus: \(status)\n---\n\n# Item\n"
                 .write(to: dir.appendingPathComponent(name), atomically: true, encoding: .utf8)
         }
         let state = AppState(configuration: .testing(scoutDirectory: tmp))
-        #expect(state.wishlistActiveCount == 0)
         #expect(state.researchActiveCount == 0)
 
-        state.wishlistDocumentService.load()
         state.researchDocumentService.load()
 
-        #expect(state.wishlistDocumentService.items.count == 2)
-        #expect(state.wishlistActiveCount == 1)
+        #expect(state.researchDocumentService.items.count == 2)
         #expect(state.researchActiveCount == 1)
     }
 
@@ -154,7 +150,13 @@ struct AppStateObservationTests {
         let cancellable = tick.objectWillChange.sink { _ in fired += 1 }
         defer { cancellable.cancel() }
 
-        try await Task.sleep(for: .milliseconds(400))
+        // Wait for two ticks, not a fixed time: the timer runs on the main run
+        // loop, which other suites keep busy (it ticked once in 400 ms beside
+        // them). The deadline is only a bound.
+        let deadline = ContinuousClock.now + .seconds(5)
+        while fired < 2, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
 
         #expect(fired >= 2)
     }
