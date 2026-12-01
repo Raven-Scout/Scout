@@ -79,11 +79,18 @@ def _long(flag: str, longs: frozenset[str]) -> str:
     return AMBIGUOUS if matches else flag
 
 
-def _events(args: list[str], takes: set[str], longs: frozenset[str] = frozenset()) -> list[_Event]:
+def _events(
+    args: list[str], takes: set[str], longs: frozenset[str] = frozenset(), *, bsd_w: bool = False
+) -> list[_Event]:
     """``args`` read getopt-style, in order: ``-xVALUE``, ``-x VALUE``, ``--long=VALUE`` and ``--long VALUE``
     for an option in ``takes``, bundles (``-avz``), and ``--`` ending the options. Options and operands mix
     (GNU). With ``longs`` (a program's long options, :data:`_LONGS`), an abbreviated long option is the one it
-    stands for, as GNU getopt_long and bsdtar read it."""
+    stands for, as GNU getopt_long and bsdtar read it.
+
+    ``bsd_w`` (tar): a word starting ``-W`` is bsdtar's ``-W NAME=VALUE``, read as the ``--NAME=VALUE`` it is
+    (review of #842, round 5: ``-W directory=DIR``). It is read here, as an option, so a ``-W`` that is another
+    option's value (``--exclude -W``) stays that value (round 6). GNU tar's -W (--verify) takes no value: a -W
+    inside a bundle, or with no word after it, is that, and its letter fails closed (copy_options' ``unclear``)."""
     out: list[_Event] = []
     longs = longs | {t for t in takes if t.startswith("--")} if longs else longs
     i, ended = 0, False
@@ -107,6 +114,26 @@ def _events(args: list[str], takes: set[str], longs: frozenset[str] = frozenset(
         else:
             for j, ch in enumerate(a[1:], 1):
                 flag = "-" + ch
+                if bsd_w and ch == "W":
+                    word = a[2:] if j == 1 else ""
+                    if j == 1 and not word and i < len(args) and not args[i].startswith("-"):
+                        word = args[i]
+                        i += 1
+                    if not word:
+                        out.append((flag, None))
+                        continue
+                    name, eq, value = word.partition("=")
+                    flag = _long("--" + name, longs)
+                    if eq:
+                        out.append((flag, value))
+                    elif flag in takes and i < len(args):
+                        out.append((flag, args[i]))
+                        if args[i].startswith("-"):  # GNU tar's -W is --verify: this word is an option to gtar
+                            out.append(("-W", None))
+                        i += 1
+                    else:
+                        out.append((flag, None))
+                    break
                 if flag not in takes:
                     out.append((flag, None))
                     continue
@@ -258,27 +285,6 @@ def _compressor(args: list[str]) -> OtherReads:
     return OtherReads(reads=[(p, how) for p in plain if p != "-"])
 
 
-def _bsdtar_long(args: list[str]) -> list[str]:
-    """``args`` with bsdtar's ``-W NAME=VALUE`` (``-WNAME=VALUE``) spelled as the ``--NAME=VALUE`` it is (review of
-    #842, round 5: ``-W directory=DIR``). GNU tar's -W (--verify) takes no value, so it reads NAME=VALUE as a member
-    name: judging it as the long option only judges more. A -W in a bundle stays, and fails closed."""
-    out: list[str] = []
-    i = 0
-    while i < len(args):
-        a = args[i]
-        i += 1
-        if a == "--":
-            return [*out, *args[i - 1 :]]
-        if a.startswith("-W") and len(a) > 2:
-            out.append("--" + a[2:])
-        elif a == "-W" and i < len(args) and not args[i].startswith("-"):
-            out.append("--" + args[i])
-            i += 1
-        else:
-            out.append(a)
-    return out
-
-
 def _tar_events(args: list[str]) -> list[_Event]:
     """tar's ``args`` read getopt-style, after an old-style bundle (``tar cvf out.tar dir``) whose letters take the
     words after it in order."""
@@ -288,7 +294,7 @@ def _tar_events(args: list[str]) -> list[_Event]:
         bundle, words = words[0], words[1:]
         for ch in bundle:
             events.append(("-" + ch, words.pop(0) if ch in _TAR_LETTER_VALUES and words else None))
-    return events + _events(_bsdtar_long(words), _TAR_VALUES, _LONGS["tar"])
+    return events + _events(words, _TAR_VALUES, _LONGS["tar"], bsd_w=True)
 
 
 def _tar(args: list[str]) -> OtherReads:
@@ -331,48 +337,83 @@ def _tar(args: list[str]) -> OtherReads:
 _ZIP_MULTI = {"-tt", "-lf", "-la", "-li", "-ds", "-dd", "-dg", "-du", "-dv", "-db", "-dc", "-sc", "-sd", "-sf",
               "-so", "-sp", "-su", "-sv", "-sb", "-ws", "-FS", "-FF", "-MM", "-nw", "-ic", "-AC", "-AS", "-TT",
               "-TU", "-UN"}  # fmt: skip
-_ZIP_MULTI_VALUES = {"-tt", "-TT", "-ds", "-lf", "--logfile-path"}
+_ZIP_MULTI_VALUES = {"-tt", "-TT", "-ds", "-lf"}
+_ZIP_LISTS = ("-x", "-i", "--exclude", "--include")
 
 
-def _zip_words(args: list[str]) -> tuple[list[str], list[str]]:
-    """zip's ``args`` without its options of more than one letter and their values, which getopt would read as
-    letters (``-tt DATE`` as -t with the value t, leaving DATE as the archive: review of #842, round 5), and the
-    log files ``-lf``/``--logfile-path`` name."""
-    words: list[str] = []
-    logs: list[str] = []
+def _zip_parse(args: list[str]) -> tuple[list[tuple[str, str | None]], list[str]]:
+    """zip's ``args`` read as zip reads them: ``(options, operands)``. An option of more than one letter is one
+    option (``-tt DATE`` is not -t with the value t: review of #842, round 5); an option that takes a value takes
+    the rest of its word or else the next word, whatever it is (``-n -tt``, ``-qn -x``: round 6), and one of two
+    letters is matched inside a bundle too (``-qtt DATE``: round 7). ``-x``/``-i`` alone take the next word and
+    the patterns after it, up to the next option or a lone ``@``; with the pattern in their own word
+    (``-xPAT``, ``--exclude=PAT``) they take that one only. ``--`` ends the options. Nothing is dropped or
+    rewritten before this reads it, so a word that is an option's value is never read as an option."""
+    letters = {f[1] for f in _ZIP_VALUES if len(f) == 2}
+    opts: list[tuple[str, str | None]] = []
+    plain: list[str] = []
+    listing = False  # after -x/-i: patterns, up to the next option
     i = 0
     while i < len(args):
         a = args[i]
         i += 1
         if a == "--":
-            return [*words, *args[i - 1 :]], logs
+            plain += args[i:]
+            break
+        if a == "-" or not a.startswith("-"):
+            if a == "@" and listing:  # a lone @ ends a -x/-i list
+                listing = False
+            elif not listing:
+                plain.append(a)
+            continue
+        listing = False
         name, eq, value = a.partition("=")
-        if name.startswith("--"):
-            name = _long(name, _LONGS["zip"])  # `--logfile-p=`
-        if name in _ZIP_MULTI_VALUES:
-            if not eq and i < len(args):
-                value = args[i]
-                i += 1
-            if name in ("-lf", "--logfile-path") and (eq or value):
-                logs.append(value)
-        elif name not in _ZIP_MULTI:
-            words.append(a)
-    return words, logs
+        if a.startswith("--"):
+            name = _long(name, _LONGS["zip"])
+            if name not in _ZIP_LISTS and name not in _ZIP_VALUES:
+                opts.append((name, None))
+                continue
+        elif name in _ZIP_MULTI:
+            if name not in _ZIP_MULTI_VALUES:
+                opts.append((name, None))
+                continue
+        else:
+            j = 1
+            while j < len(a):
+                # zip matches an option of two letters inside a bundle too: `-qtt DATE` is -q and -tt DATE.
+                flag = "-" + (a[j : j + 2] if "-" + a[j : j + 2] in _ZIP_MULTI else a[j])
+                j += len(flag) - 1
+                takes = flag in _ZIP_MULTI_VALUES if len(flag) == 3 else flag[1] in letters or flag in _ZIP_LISTS
+                if not takes:
+                    opts.append((flag, None))
+                    continue
+                if j < len(a):  # a value glued to it, `-xnope` too: no list follows
+                    opts.append((flag, a[j:]))
+                elif flag in _ZIP_LISTS:  # `-x` alone takes the next word, whatever it is, and the words after it
+                    listing = True
+                    opts.append((flag, args[i] if i < len(args) else None))
+                    i += 1
+                elif i < len(args):
+                    opts.append((flag, args[i]))
+                    i += 1
+                else:
+                    opts.append((flag, None))
+                break
+            continue
+        listing = name in _ZIP_LISTS and not eq  # `--exclude=PAT` takes that one pattern
+        if eq:
+            opts.append((name, value))
+        elif i < len(args):
+            opts.append((name, args[i]))
+            i += 1
+        else:
+            opts.append((name, None))
+    return opts, plain
 
 
 def _zip(args: list[str]) -> OtherReads:
     """zip ARCHIVE FILES…: the files (every file below each with ``-r``), ``-@`` names from stdin."""
-    words: list[str] = []
-    skipping = False
-    for a in _zip_words(args)[0]:  # `-x`/`-i` take patterns up to the next option
-        if a in ("-x", "-i", "--exclude", "--include"):
-            skipping = True
-        elif skipping and not a.startswith("-"):
-            continue
-        else:
-            skipping = False
-            words.append(a)
-    opts, plain = _getopt(words, _ZIP_VALUES, _LONGS["zip"])
+    opts, plain = _zip_parse(args)
     how = COVERS if _recursive(opts, "rR", ("--recurse-paths", "--recurse-patterns")) else FILE
     archive, sources = plain[:1], plain[1:]
     return OtherReads(
@@ -1272,14 +1313,12 @@ ENV_OPTIONS: dict[str, tuple[str, ...]] = {
     "zip": ("ZIPOPT", "ZIP"),
     "tar": ("TAR_OPTIONS",),
 }
-# The suffix GNU cp, mv, ln, install and tar give a backup when no --suffix does.
-ENV_SUFFIX = "SIMPLE_BACKUP_SUFFIX"
 # The command rsync starts for a remote operand when no -e does, and where it keeps a partial file.
 ENV_RSH = "RSYNC_RSH"
 ENV_PARTIAL_DIR = "RSYNC_PARTIAL_DIR"
-# Every variable a copy or extract program takes an option from. VERSION_CONTROL only picks the kind of backup
-# `-b` makes (numbered or simple): a backup is always judged as the simple one, so it changes nothing here.
-ENV_NAMES = frozenset({n for names in ENV_OPTIONS.values() for n in names} | {ENV_SUFFIX, ENV_RSH, ENV_PARTIAL_DIR})
+# Every variable a copy or extract program takes an option from that the gate reads. (SIMPLE_BACKUP_SUFFIX is not
+# read: a backup with no suffix given is denied whatever it holds, see _backups.)
+ENV_NAMES = frozenset({n for names in ENV_OPTIONS.values() for n in names} | {ENV_RSH, ENV_PARTIAL_DIR})
 Env = Mapping[str, list[str]]  # a variable's name -> each value it may hold
 # An option word as unzip, zip and tar split a variable into them: no quoting, no variable, no pattern.
 _ENV_WORD = re.compile(r"[A-Za-z0-9_./~+=:,@%^-]+")
@@ -1325,47 +1364,6 @@ def _env_args(kind: str, args: list[str], env: Env) -> tuple[list[list[str]], bo
     return variants or [args], unread
 
 
-def _backup_suffixes(kind: str, opts: list[tuple[str, str | None]], env: Env) -> list[str]:
-    """The suffixes of the backup a copy makes of a file it replaces (GNU ``-b``/``--backup``, or ``-S``/``--suffix``
-    which asks for one; BSD install's ``-B``; rsync's ``-b --suffix``; GNU tar's ``--backup``): the target's name
-    with one is written too (``SIMPLE_BACKUP_SUFFIX=rc cp -b x ~/.zsh`` renames ~/.zsh to ~/.zshrc). Empty when no
-    backup is made; the default ``~`` completes no name that matters and isn't listed."""
-    if kind in ("rsync", "tar"):
-        given = _values(opts, "--suffix")
-    else:
-        given = _values(opts, "-S", "--suffix", *(("-B",) if kind == "install" else ()))
-    asked = _has(opts, "--backup") or (kind != "tar" and _has(opts, "-b"))
-    if kind == "rsync":
-        if not asked:
-            return []
-    elif not (asked or given):
-        return []
-    elif not given:
-        given = list(env.get(ENV_SUFFIX, []))
-    return [s for s in given if s not in ("", "~")]
-
-
-def _backups(out: CopyWrites, written: list[str], suffixes: list[str]) -> None:
-    """Add each written file's backup to ``out``. A suffix with a ``/``, or one the gate can't read, may name any
-    file (GNU falls back to ``~`` for a ``/``; other versions aren't known to)."""
-    for suffix in suffixes:
-        if "/" in suffix or _unread(suffix):
-            out.trees.append(EVERYWHERE)
-        else:
-            out.files += [w.rstrip("/") + suffix for w in written]
-
-
-def backup_writes(args: list[str], env: Env | None = None) -> CopyWrites:
-    """The backups GNU ``mv`` or ``ln`` makes with ``args``: the target, and each operand's name inside it, with
-    the backup suffix. (cp, install, rsync and tar are :func:`copy_writes`'.)"""
-    opts, plain = _getopt(args, {"-S", "--suffix", "-t", "--target-directory"}, _LONGS["cp"])
-    out = CopyWrites()
-    dests = _values(opts, "-t", "--target-directory") or plain[-1:]
-    written = [*dests, *(_inside(d, s) for d in dests for s in plain)]
-    _backups(out, written, _backup_suffixes("cp", opts, env or {}))
-    return out
-
-
 def _remote(path: str) -> str:
     """A local spelling of an scp/rsync remote operand (``host:x`` is ``~/x`` on a host that may be this one), or
     ``path`` when it is local: a ``:`` before any ``/``."""
@@ -1388,9 +1386,51 @@ def _contents(source: str) -> bool:
     return source.endswith("/") or source.endswith("/.") or source == "."
 
 
+def _relative(kind: str, source: str) -> list[str]:
+    """Where cp ``--parents`` or rsync ``-R`` puts ``source`` below the target: its whole path, less a leading
+    ``/``, and for rsync also what follows a ``/./`` in it (upstream rsync cuts the path there; openrsync keeps the
+    whole: review of #842, round 6)."""
+    if kind == "rsync" and _remote(source) != source:
+        source = _remote(source).removeprefix("~/")  # the path on the host, as given
+    paths = [source]
+    if kind == "rsync":
+        paths += [source[k + 3 :] for k in range(len(source)) if source.startswith("/./", k)]
+    return [posixpath.normpath(p).lstrip("/") or "." for p in paths]
+
+
+# The options that give the suffix a backup adds to the name of each file it replaces.
+_BACKUP_SUFFIX = {"cp": ("-S", "--suffix"), "install": ("-S", "--suffix", "-B"), "rsync": ("--suffix",),
+                  "mv": ("-S", "--suffix"), "ln": ("-S", "--suffix")}  # fmt: skip
+
+
+def _backups(kind: str, opts: list[tuple[str, str | None]]) -> tuple[list[str], bool]:
+    """The suffixes ``kind``'s backups add to each file it replaces (``-b``/``--backup``; for GNU cp, install, mv
+    and ln a suffix turns them on too; rsync's ``--backup-dir`` puts them below that folder), none when it makes
+    none, and whether the environment may choose the suffix: GNU's SIMPLE_BACKUP_SUFFIX, when no suffix is given.
+    ``--suffix=rc`` over ``~/.zsh`` renames it ``~/.zshrc`` (review of #842, round 6)."""
+    if kind not in _BACKUP_SUFFIX:
+        return [], False
+    given = _values(opts, *_BACKUP_SUFFIX[kind])
+    if kind == "rsync":  # with --backup-dir the backups go below that folder, which is judged as a tree
+        on = _has(opts, "-b", "--backup") and not _has(opts, "--backup-dir")
+        return (given or ["~"]) if on else [], False
+    on = _has(opts, "-b", "--backup") or bool(given)
+    return (given or ["~"]) if on else [], on and not given
+
+
+def _backup_files(replaced: list[str], suffixes: list[str], from_env: bool) -> CopyWrites:
+    """Each replaced file's backup; any name at all when the environment chooses the suffix or a suffix holds a
+    ``/``."""
+    out = CopyWrites(files=[f + s for f in replaced for s in suffixes])
+    if from_env or any("/" in s for s in suffixes):
+        out.trees.append(EVERYWHERE)
+    return out
+
+
 def _copy_writes(kind: str, args: list[str], env: Env) -> CopyWrites:
-    """cp, install, rsync, scp: the target (``-t DIR`` or the last operand), and each source's name inside it; a
-    backup of each (:func:`_backup_suffixes`); and the sources ``rsync --remove-source-files`` removes."""
+    """cp, install, rsync, scp: the target (``-t DIR`` or the last operand), and each source's name inside it, or
+    its whole path with cp ``--parents`` and rsync ``-R``; the target itself with ``-T``; each replaced file's
+    backup; and the sources ``rsync --remove-source-files`` removes."""
     takes = {"cp": _CP_VALUES, "install": _INSTALL_VALUES, "rsync": _RSYNC_VALUES, "scp": _SCP_VALUES}[kind]
     opts, plain = _getopt(args, takes, _LONGS.get(kind, frozenset()))
     out = CopyWrites()
@@ -1413,25 +1453,79 @@ def _copy_writes(kind: str, args: list[str], env: Env) -> CopyWrites:
     else:
         return out  # `rsync -r src` lists what it would copy
     dests = [_remote(d) for d in dests] if kind in ("rsync", "scp") else dests
-    recursive = kind != "install" and _recursive(opts, "rRa", ("--recursive", "--archive"))
-    replaced: list[str] = []
+    # rsync's -R is --relative, not a recursive copy.
+    recursive = kind != "install" and _recursive(opts, "ra" if kind == "rsync" else "rRa", ("--recursive", "--archive"))
+    relative = kind == "cp" and _has(opts, "--parents")
+    if kind == "rsync":  # the last of -R and --no-R counts
+        for flag, _value in opts:
+            if flag in ("-R", "--relative", "--no-relative", "--no-R"):
+                relative = flag in ("-R", "--relative")
+    whole = kind in ("cp", "install") and _has(opts, "-T", "--no-target-directory")  # the target is the copy
+    suffixes, from_env = _backups(kind, opts)
+    # A relative --backup-dir or --partial-dir is below the destination folder, not where rsync runs.
+    below = [d for d in _values(opts, "--backup-dir", "--partial-dir") if not d.startswith(("/", "~"))]
     for dest in dests:
         out.files.append(dest)
-        landed = [_inside(dest, s) for s in sources]
-        replaced += [dest, *landed]
+        if kind == "rsync":  # (and beside a file destination: `--backup-dir=.claude x ~/f` writes ~/.claude/f)
+            parent = posixpath.dirname(dest.rstrip("/")) or "."
+            out.trees += [f"{folder}/{d}" for d in below for folder in (dest.rstrip("/"), parent)]
+            if _has(opts, "--files-from"):  # the names it lists, which the command doesn't show, land below
+                out.trees.append(dest)
+        if whole:
+            landed = [dest]
+        elif relative:
+            landed = [f"{dest.rstrip('/')}/{path}" for s in sources for path in _relative(kind, s)]
+        else:
+            landed = [_inside(dest, s) for s in sources]
         if recursive:  # the copied folder's files land below it
             out.trees += landed
-            if any(_contents(s) for s in sources):
+            if not relative and any(_contents(s) for s in sources):
                 out.trees.append(dest)
         else:
             out.files += landed
-    _backups(out, replaced, _backup_suffixes(kind, opts, env))
+        if suffixes:
+            backups = _backup_files([dest, *landed], suffixes, from_env)
+            out.files += backups.files
+            out.trees += backups.trees
     if kind == "rsync" and _has(opts, "--remove-source-files", "--remove-sent-files"):
         out.removed += [_remote(s) for s in sources]
+        if _has(opts, "--files-from"):  # the names it removes are in a list the command doesn't show
+            out.trees.append(EVERYWHERE)
     return out
 
 
-def _tar_writes(args: list[str], env: Env) -> CopyWrites:
+# GNU mv's and ln's long options (gmv, gln): only their backups are read here.
+_MOVE_LONGS = {
+    "mv": frozenset({"--backup", "--context", "--debug", "--exchange", "--force", "--help", "--interactive",
+                     "--no-clobber", "--no-copy", "--no-target-directory", "--strip-trailing-slashes", "--suffix",
+                     "--target-directory", "--update", "--verbose", "--version"}),
+    "ln": frozenset({"--backup", "--directory", "--force", "--help", "--interactive", "--logical",
+                     "--no-dereference", "--no-target-directory", "--physical", "--relative", "--suffix",
+                     "--symbolic", "--target-directory", "--verbose", "--version"}),
+}  # fmt: skip
+
+
+def backup_writes(name: str, args: list[str]) -> CopyWrites:
+    """The backups GNU mv or ln makes of each file it replaces (the target, and each source's name inside it),
+    under the suffix it adds: ``gmv -S rc x ~/.zsh`` renames ``~/.zsh`` to ``~/.zshrc`` (review of #842, round 6).
+    cp's, install's and rsync's are :func:`copy_writes`'."""
+    if name not in _MOVE_LONGS:
+        return CopyWrites()
+    opts, plain = _getopt(args, {"-S", "--suffix", "-t", "--target-directory"}, _MOVE_LONGS[name])
+    suffixes, from_env = _backups(name, opts)
+    target = _values(opts, "-t", "--target-directory")
+    if target:
+        dests, sources = target, plain
+    elif len(plain) >= 2:
+        dests, sources = plain[-1:], plain[:-1]
+    else:
+        dests, sources = ["."], plain  # `ln -s x` links in the folder it runs in
+    if not suffixes:
+        return CopyWrites()
+    return _backup_files([*dests, *(_inside(d, s) for d in dests for s in sources)], suffixes, from_env)
+
+
+def _tar_writes(args: list[str]) -> CopyWrites:
     """tar, gtar, bsdtar: an extract writes below each ``-C`` folder (else where it runs), the archive written by
     ``c``/``r``/``u`` (and its backup, with GNU's ``--backup``), and an incremental snapshot file. ``-P`` (or
     bsdtar's ``--insecure``) extracts any path. GNU's ``--remove-files`` removes what it archived."""
@@ -1442,7 +1536,11 @@ def _tar_writes(args: list[str], env: Env) -> CopyWrites:
     if _has(opts, "-c", "-r", "-u", "-A", "--create", "--append", "--update", "--catenate", "--concatenate",
             "--delete"):  # fmt: skip
         out.files += archive
-        _backups(out, archive, _backup_suffixes("tar", opts, env))
+        if _has(opts, "--backup", "--suffix"):  # GNU tar renames the archive it replaces, as cp -b does
+            given = _values(opts, "--suffix")
+            backups = _backup_files(archive, given or ["~"], not given)
+            out.files += backups.files
+            out.trees += backups.trees
         if _has(opts, "--remove-files"):
             read = _tar(args)
             lists = _values(opts, "-T", "--files-from")
@@ -1541,9 +1639,11 @@ def _unzip_writes(args: list[str]) -> CopyWrites:
 
 def _7z_writes(args: list[str]) -> CopyWrites:
     """7z x|e extracts below ``-oDIR`` (else where it runs), unless ``-so`` prints it; a|u|d|rn write the archive
-    (its working folder ``-wDIR`` too). ``-spf`` keeps absolute paths; ``-sdel`` deletes what a|u archived."""
-    flags = [a for a in args if a.startswith("-")]
-    plain = [a for a in args if not a.startswith("-")]
+    (its working folder ``-wDIR`` too). ``-spf`` keeps absolute paths; ``-sdel`` deletes what a|u archived. After
+    ``--`` every word is a name, so ``-- -oDIR`` names no folder (review of #842, round 6)."""
+    ended = args.index("--") if "--" in args else len(args)
+    flags = [a for a in args[:ended] if a.startswith("-")]
+    plain = [a for a in args[:ended] if not a.startswith("-")] + args[ended + 1 :]
     command = plain[0].lower() if plain else ""
     if command in ("x", "e"):
         if "-so" in flags:
@@ -1567,10 +1667,10 @@ def _7z_writes(args: list[str]) -> CopyWrites:
 def _zip_writes(args: list[str]) -> CopyWrites:
     """zip ARCHIVE …: the archive (zip adds ``.zip`` to a name without a suffix), or ``--out``'s, and the log
     ``-lf``/``--logfile-path`` names. ``-m`` removes the files it archived."""
-    words, logs = _zip_words([a for a in args if a not in ("-x", "-i", "--exclude", "--include")])
-    opts, plain = _getopt(words, _ZIP_VALUES, _LONGS["zip"])
+    opts, plain = _zip_parse(args)
     out = _values(opts, *_ZIP_OUT) or [a for a in plain[:1] if a != "-"]
-    files = [*out, *(f"{a}.zip" for a in out if "." not in posixpath.basename(a)), *logs]
+    files = [*out, *(f"{a}.zip" for a in out if "." not in posixpath.basename(a))]
+    files += _values(opts, "-lf", "--logfile-path")
     found = CopyWrites(files=[*files, *map(_temp_file, _values(opts, "-b", "--temp-path"))])
     if _has(opts, "-m", "--move"):
         read = _zip(args)
@@ -1663,29 +1763,20 @@ def _unknown_option(kind: str, args: list[str]) -> bool:
             if a.startswith("-") and len(a) > 1 and not a.startswith("-d")
         )
     if kind == "7z":
-        return any(
-            a != "--" and not a.casefold().startswith(_7Z_SWITCHES) for a in args if a.startswith("-") and len(a) > 1
-        )
+        switches = args[: args.index("--")] if "--" in args else args
+        return any(not a.casefold().startswith(_7Z_SWITCHES) for a in switches if a.startswith("-") and len(a) > 1)
     if kind == "zip":
-        for a in args:
-            name = a.partition("=")[0]
-            if name.startswith("--"):
-                if _long(name, _LONGS["zip"]) not in _LONGS["zip"]:
-                    return True
-            elif a.startswith("-") and len(a) > 1 and name not in _ZIP_MULTI and not set(name[1:]) <= _ZIP_SHORTS:
+        for option, _given in _zip_parse(args)[0]:
+            if option.startswith("--"):
+                if option not in _LONGS["zip"]:
+                    return True  # AMBIGUOUS, or no option of zip's
+            elif option not in _ZIP_MULTI and option[1:] not in _ZIP_SHORTS:
                 return True
         return False
     known = KNOWN.get(kind)
     if known is None:
         return False
-    words = list(args)
-    events: list[_Event] = []
-    if kind == "tar" and words and not words[0].startswith("-"):  # old style: `tar xvf out.tar`
-        events += [("-" + ch, None) for ch in words[0]]
-        words = words[1:]
-    if kind == "tar":
-        words = _bsdtar_long(words)
-    events += _events(words, _VALUES_OF[kind], _LONGS.get(kind, frozenset()))
+    events = _tar_events(args) if kind == "tar" else _events(args, _VALUES_OF[kind], _LONGS.get(kind, frozenset()))
     for flag, _value in events:
         if flag is None:
             continue
@@ -1701,7 +1792,7 @@ def _copy_writes_of(kind: str, args: list[str], env: Env) -> CopyWrites:
     if kind in ("cp", "install", "rsync", "scp"):
         return _copy_writes(kind, args, env)
     if kind == "tar":
-        return _tar_writes(args, env)
+        return _tar_writes(args)
     if kind == "ditto":
         return _ditto_writes(args)
     if kind == "pax":

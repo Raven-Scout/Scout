@@ -190,8 +190,6 @@ def test_an_option_from_the_environment_is_judged_as_one_on_the_command_line(
         'cd {S} && ZIPOPT="-q -9" zip -r a.zip old',
         "cd {S} && TAR_OPTIONS=--no-same-owner gtar -xf a.tar",
         'cd {S} && TAR_OPTIONS="--no-same-owner -C {S}/out" tar xf a.tar',
-        "cd {S} && VERSION_CONTROL=numbered cp -b x y",
-        "cd {S} && SIMPLE_BACKUP_SUFFIX=.bak cp -b x y",
         "cd {S} && gcp -b --suffix=.bak x y",
         "cd {S} && gmv --suffix=.bak x y",
         "cd {S} && RSYNC_RSH=ssh rsync -a old/ new/",
@@ -221,8 +219,9 @@ def test_an_ordinary_option_from_the_environment_passes(vault: Path, scratch: Pa
         ("gtar", ["xf", "a.tar"], {"TAR_OPTIONS": ["-C /a"]}, ["/a"], []),
         ("gtar", ["-xf", "a.tar", "-C", "b"], {"TAR_OPTIONS": ["-C /a"]}, ["/a", "/a/b"], []),
         ("zip", ["a.zip", "x"], {"ZIPOPT": ["-b /t"]}, [], ["a.zip", "/t/.tmpXXXXXX"]),
-        ("cp", ["-b", "x", "/d/y"], {"SIMPLE_BACKUP_SUFFIX": ["rc"]}, [], ["/d/y", "/d/y/x", "/d/yrc", "/d/y/xrc"]),
-        ("cp", ["x", "/d/y"], {"SIMPLE_BACKUP_SUFFIX": ["rc"]}, [], ["/d/y", "/d/y/x"]),  # no backup asked for
+        # GNU tar's backup of the archive it replaces: named with --suffix, anywhere when the environment picks it
+        ("gtar", ["-cf", "/d/a", "--backup", "--suffix=rc", "x"], {}, [], ["/d/a", "/d/arc"]),
+        ("gtar", ["-cf", "/d/a", "--backup", "x"], {}, [EVERYWHERE], ["/d/a", "/d/a~"]),
     ],
 )
 def test_copy_writes_reads_the_environment(
