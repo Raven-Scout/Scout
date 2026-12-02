@@ -981,6 +981,7 @@ def test_a_quoted_redirect_word_with_no_heredoc_is_judged(home: Path) -> None:
         ("{fd}>/dev/null sh", ["sh"]),
         ("cat << 'EOF'", ["cat"]),
         ("10>/dev/null cut", ["10>/dev/null", "cut"]),  # a two-digit fd is no fd: zsh runs `10`
+        ("\u0662>/dev/stderr cut", ["\u0662>/dev/stderr", "cut"]),  # a non-ASCII digit is no fd: zsh runs `٢`
         ("cut\r/x a", ["cut\r/x", "a"]),  # zsh splits only on a space, tab or newline
         ("cat\t'<'/x", ["cat", "</x"]),
     ],
@@ -1118,7 +1119,7 @@ WORD_BLANK_ROWS = [
 
 
 @pytest.mark.parametrize("command", WORD_BLANK_ROWS)
-def test_a_word_with_a_blank_zsh_keeps_is_judged_whole(home: Path, command: str) -> None:
+def test_a_word_with_a_blank_zsh_keeps_is_denied(home: Path, command: str) -> None:
     for name in ("cut\r", "cat\r", "cat\x0b", "cat\xa0", "cat\u2028"):
         (home / "Vault" / name).mkdir()
     out = _run(home, command)
@@ -1126,14 +1127,36 @@ def test_a_word_with_a_blank_zsh_keeps_is_judged_whole(home: Path, command: str)
     assert _denied(_gate(home, command))
 
 
-def test_a_word_with_a_blank_zsh_keeps_that_reads_no_kb_is_allowed(home: Path) -> None:
-    assert _gate(home, "wc -l 'docs/a\rb.md' docs/c d.md") is None
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat <<'EOF' | \u0662>/dev/stderr\ngrep -r TODO .\nEOF",  # only an ASCII digit names a file descriptor:
+        "\u0662>/dev/stderr cat <<'EOF'\ngrep -r TODO .\nEOF",  # zsh runs `٢>/dev/stderr` as the command `٢`
+        "cat k[\r-z]owledge-base/people.md",  # a glob bracket holding a blank zsh keeps
+        "ln -s knowledge-base k\r; cat k\r/people.md",  # a link named with one
+        "sh <<'EOF'\ncat k\r/people.md\nEOF",  # one in a body a program runs
+    ],
+)
+def test_the_round_ten_shapes_are_denied(home: Path, command: str) -> None:
+    assert _denied(_gate(home, command))
+
+
+def test_a_blank_zsh_keeps_is_denied_by_name(home: Path) -> None:
+    reason = _gate(home, "wc -l 'docs/a\rb.md'")
+    assert _denied(reason) and "carriage return (U+000D)" in str(reason)
+    assert "line separator (U+2028)" in str(_gate(home, "wc -l docs/a\u2028b.md"))
+    assert "(U+001C)" in str(_gate(home, "wc -l docs/a\x1cb.md"))
+
+
+def test_a_blank_zsh_keeps_in_a_data_body_is_data(home: Path) -> None:
+    assert _gate(home, "cat <<'EOF' > docs/f.md\nline one\r\nline\u00a0two\r\nEOF") is None
+    assert _gate(home, "wc -l docs/f.md") is None
 
 
 def test_the_blanks_zsh_keeps_are_every_other_python_blank() -> None:
     python_blanks = {chr(c) for c in range(0x110000) if chr(c).isspace()} - set(" \t\n")
     assert {c for c in python_blanks if gate._WORD_BLANKS.fullmatch(c)} == python_blanks
-    assert not gate._WORD_BLANKS.search(" \t\n") and not gate._WORD_BLANK_STAND_IN.isspace()
+    assert not gate._WORD_BLANKS.search(" \t\n")
 
 
 # zsh's own lexer (`${(z)…}`, then `(Q)`), with each redirection operator and its target dropped: the words the

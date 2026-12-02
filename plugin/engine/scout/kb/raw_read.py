@@ -1970,8 +1970,9 @@ def _substitution_end(command: str, start: int) -> int:
 
 
 # A word that starts with a redirection operator, as zsh lexes it: longest operator first (`>&` before `>`), a
-# one-digit or named fd before it (`10>f` is the command `10`), the clobbering and read-write forms included.
-# The operators are scout.kb.shell_syntax's table, which live_run's own redirection regex is built from too.
+# one-digit or named fd before it (`10>f` is the command `10`, and only an ASCII digit counts: `٢>f` runs `٢`), the
+# clobbering and read-write forms included. The fd and the operators are scout.kb.shell_syntax's table, which
+# live_run's own redirection regex is built from too.
 _REDIRECT = re.compile(rf"^{REDIRECT_FD}?(?:{REDIRECT_OPS})")
 # The blanks zsh splits words on: a carriage return is part of a word (shlex would split there).
 _BLANKS = " \t\n"

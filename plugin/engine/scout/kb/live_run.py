@@ -551,7 +551,10 @@ _VALUE_OPTIONS = {
     "merge": {"-m", "-F", "-s", "-X", "--message", "--file", "--strategy", "--strategy-option", "--into-name"},
 }  # fmt: skip
 # Writing these changes the hooks. Only a command that writes counts: reading them is fine.
-_HOOK_FILE = re.compile(r"(?:^|/)\.git/(hooks(?:/|$)|config$)")
+# And a `.git` file itself: a worktree's pointer to its git dir, so writing one points git elsewhere. `.GIT` too, as a
+# case-insensitive disk reads it. A copy or extract program's files count anywhere inside a .git folder as well
+# (_IN_GIT_DIR: `cp x repo/.git/` writes .git/x), while `rm -f .git/index.lock` stays git's own housekeeping.
+_HOOK_FILE = re.compile(r"(?:^|/)\.git(?:/(hooks(?:/|$)|config$)|$)", re.IGNORECASE)
 # And these decide which of the agent's hooks run, or redirect git's from the user's config
 # (scout.kb.hook_paths names them for the write tools; here by spelling, as a shell path can't be resolved).
 _AGENT_SETTINGS_FILE = re.compile(
@@ -562,6 +565,11 @@ _USER_GIT_CONFIG_FILE = re.compile(r"(?:^|/)\.gitconfig$|(?:^|/)\.config/git(?:/
 
 _WRITERS = {"tee", "rm", "unlink", "mv", "chmod", "chown", "chflags", "touch", "truncate", "rmdir", "shred"}
 _COPIERS = {"cp", "install", "ln", "rsync"}  # the last argument is the one written
+# A path at or below a .git folder, in any letter case.
+_IN_GIT_DIR = re.compile(r"(?:^|/)\.git(?:/|$)", re.IGNORECASE)
+# GNU coreutils as Homebrew names them (gcp, gmv, grm, gsed…): judged as the program they are. A copy or extract
+# program's own spellings are scout.kb.other_reads.COPY_PROGRAMS' rows.
+_GNU_NAMES = {f"g{name}": name for name in (*_WRITERS, "cp", "install", "ln", "dd", "sed")}
 _SED_IN_PLACE = re.compile(r"^(?:--in-place|-[A-Za-z]*i)")
 
 
@@ -1454,9 +1462,16 @@ def _git_escape(args: list[str]) -> str | None:
     return _no_verify_form(subcommand, rest) if subcommand in _RUNS_HOOKS else None
 
 
+# How _PROTECT is asked about a path: False, a write of that path; True, its removal (or a move away from it);
+# TREE, a folder written anywhere below (an extract's, ditto's target); PREFIX, a name the program writes files
+# that start with (split's ``x`` makes ``xaa``, ``xab``…). TREE and PREFIX are truthy: a caller that knows only
+# writes and removals takes them as the stricter one.
+TREE = "tree"
+PREFIX = "prefix"
+WriteKind = bool | str
 # Set by run_escape for the call in progress: decides a written, removed or linked path against
 # scout.kb.hook_paths (resolving symlinks, so `ln -s` then `echo >` is caught). None: spelling only.
-_PROTECT: Callable[[str, bool], str | None] | None = None
+_PROTECT: Callable[[str, WriteKind], str | None] | None = None
 # And whether reading a path reads one of Scout's secrets (best effort: only the paths a command spells out).
 _SECRET: Callable[[str], str | None] | None = None
 # And whether a reading command's file (scout.kb.raw_read's readers) is a KB note, by the path the shell hands it.
@@ -1767,7 +1782,7 @@ def _program_escape(program: str, cwd: str, depth: int = 0) -> str | None:
     return None
 
 
-def _check(path: str, removes: bool, cwd: str) -> str | None:
+def _check(path: str, removes: WriteKind, cwd: str) -> str | None:
     """Ask _PROTECT about one path (each value its variables can take), counting it against the per-call cap."""
     from scout.kb.hook_paths import TOO_MANY
 
@@ -3080,21 +3095,45 @@ def _edited_files(args: list[str], script_flags: str) -> list[str]:
     return files
 
 
-def _hook_write_form(words: list[str], targets: list[str], cwd: str) -> str | None:
-    """Whether a command writes what decides which checks run: a redirect, or a command that writes files."""
+def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: bool = False) -> str | None:
+    """Whether a command writes what decides which checks run: a redirect, or a command that writes files. A copy
+    or extract program writes where :func:`scout.kb.other_reads.copy_writes` says: files; folders it may write
+    anywhere below (an extract's, ditto's target), judged as :data:`TREE` (one that is, holds or is inside a
+    protected path or a repository's git dir is a protected write); and split's prefixes, as :data:`PREFIX`.
+    ``guess``: the program is one an unknown command word may be (_unknown_reader_escape), so an option it doesn't
+    have doesn't fail closed."""
+    from scout.kb import hook_paths
+    from scout.kb.other_reads import EVERYWHERE, backup_writes, copy_writes
+
     while words and (_ASSIGN.match(words[0]) or words[0] in _KEYWORDS or _program(words[0]) in _PREFIX):
         words = words[1:]
     written = list(targets)
     removed: list[str] = []
     linked: list[str] = []
+    trees: list[str] = []
+    prefixes: list[str] = []
+    copied_files: list[str] = []
     if words:
         name, args = _program(words[0]), words[1:]
+        name = _GNU_NAMES.get(name, name)
         plain = [a for a in args if not a.startswith("-")]
         if name in _REMOVERS:
             removed += plain[:-1] if name == "mv" else plain
-        if name in ("cp", "mv", "install", "rsync"):
+        copied = copy_writes(name, args, guess=guess)
+        if copied is not None:
+            written += copied.files
+            copied_files += copied.files
+            trees += copied.trees
+            prefixes += copied.stems
+        # cp, install and rsync write where copy_writes says, read with their own options (`--exclude .git` names
+        # no source: review of #842, round 5).
+        if name == "mv":
             written += _destinations(name, args)
-        elif name == "ln":
+        if name in ("mv", "ln"):  # GNU's -b/--suffix renames each file it replaces
+            backups = backup_writes(name, args)
+            written += backups.files
+            trees += backups.trees
+        if name == "ln":
             linked += plain  # the link and what it points at: either may be a protected file
             if len(plain) >= 2:  # a symlink's relative target is read from the link's own folder
                 link_dir = os.path.dirname(plain[-1].rstrip("/")) or "."
@@ -3105,7 +3144,7 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str) -> str | No
             written += _edited_files(args, "eE")
         elif name in _WRITERS:
             written += args
-        elif name in _COPIERS:
+        elif name in _COPIERS and copied is None:  # ln
             written += args[-1:]
         elif name == "dd":
             written += [a[3:] for a in args if a.startswith("of=")]
@@ -3114,13 +3153,24 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str) -> str | No
                 if flag in ("-o", "--output", "-O", "--output-document"):
                     written.append(value)
     if _PROTECT is not None:
-        gone = set(removed)  # a removed path is checked once, the stricter way
-        written_only = list(dict.fromkeys(p for p in written if p not in gone))
-        for paths, removes in ((written_only, False), (linked, False), (list(dict.fromkeys(removed)), True)):
+        if EVERYWHERE in trees:  # say so, rather than name the first protected path below `/`
+            return hook_paths.ANYWHERE
+        # A removed path, or a folder written below, is checked once, the stricter way.
+        gone = list(dict.fromkeys(removed))
+        below = list(dict.fromkeys(t for t in trees if t not in gone))
+        written_only = list(dict.fromkeys(p for p in written if p not in gone and p not in below))
+        kinds: tuple[tuple[list[str], WriteKind], ...] = (
+            (written_only, False), (linked, False), (gone, True), (below, TREE), (prefixes, PREFIX),
+        )  # fmt: skip
+        for paths, kind in kinds:
             for path in paths:
-                found = _check(path, removes, cwd)
+                found = _check(path, kind, cwd)
                 if found is not None:
                     return found
+    # Without a gate's rules: an extract into or below a .git folder, or split's names there, by their spelling.
+    for path in [*trees, *prefixes, *copied_files]:
+        if _IN_GIT_DIR.search(path if path.startswith("/") else cwd + path):
+            return ".git/hooks"
     for path in written:
         m = _HOOK_FILE.search(path if path.startswith("/") else cwd + path)
         if m is not None:
@@ -4103,7 +4153,7 @@ def run_escape(
     command: str,
     *,
     depth: int = 0,
-    protect: Callable[[str, bool], str | None] | None = None,
+    protect: Callable[[str, WriteKind], str | None] | None = None,
     secret: Callable[[str], str | None] | None = None,
     kb_read: Callable[[str, str], str | None] | None = None,
     git_read: Callable[[GitRead, str], str | None] | None = None,
@@ -4652,7 +4702,7 @@ def _unknown_reader_escape(
         return found
     for program in _GUARDED:
         guessed = [*words[:at], program, *words[at + 1 :]]
-        found = _words_escape(guessed, 0) or _hook_write_form(guessed, targets, cwd)
+        found = _words_escape(guessed, 0) or _hook_write_form(guessed, targets, cwd, guess=True)
         # A guess's subcommand being a variable (`$p "$@"` as `git "$@"`) says nothing: only what it spells counts.
         if found is not None and found not in ("detach", "git <unknown>"):
             return found
