@@ -16,7 +16,9 @@ private func fixtureData() throws -> Data {
 }
 
 /// Stub runner returning one canned result per call (the last repeats).
-private actor StubUsageRunner: ProcessRunner {
+/// (Both runners here conform in an extension: Swift 6.2 can reject an actor that takes a
+/// `nonisolated protocol` conformance on its declaration.)
+private actor StubUsageRunner {
     private var results: [ProcessResult]
     private(set) var arguments: [[String]] = []
 
@@ -28,7 +30,9 @@ private actor StubUsageRunner: ProcessRunner {
         arguments.append(args)
         return results.count > 1 ? results.removeFirst() : results[0]
     }
+}
 
+extension StubUsageRunner: ProcessRunner {
     nonisolated func run(
         executable: URL, arguments: [String], environment: [String: String], workingDirectory: URL?
     ) async throws -> ProcessResult {
@@ -40,7 +44,7 @@ private func ok(_ data: Data) -> ProcessResult { ProcessResult(exitCode: 0, stdo
 
 /// A runner whose every call waits until the test lets one through (`release`), counting
 /// calls and how many ran at once. No sleeps: the test decides when each read ends.
-private actor GatedUsageRunner: ProcessRunner {
+private actor GatedUsageRunner {
     private let result: ProcessResult
     private(set) var calls = 0
     private(set) var maxConcurrent = 0
@@ -66,7 +70,9 @@ private actor GatedUsageRunner: ProcessRunner {
         }
         running -= 1
     }
+}
 
+extension GatedUsageRunner: ProcessRunner {
     nonisolated func run(
         executable: URL, arguments: [String], environment: [String: String], workingDirectory: URL?
     ) async throws -> ProcessResult {
