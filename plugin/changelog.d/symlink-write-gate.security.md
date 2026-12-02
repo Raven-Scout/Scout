@@ -8,13 +8,18 @@
   target read from its own folder. A link made through or inside an earlier one is kept where that one points,
   and a copy or move (`cp -R|-a|-P`, `mv`, `rsync -a`, `ditto`) takes along the links it carries, made in the
   command or already on disk. A link and a later path match however each is spelled: from the session's folder or
-  absolute, with the variables and defaults the gate's own judge fills in (`${x:-h}`), in any letter case, or
-  through a folder already on disk under another name (`/tmp` is `/private/tmp`); a glob or brace that may name a
-  made link is refused. A command that makes a link is walked a second time, so a write before the link in a
-  loop's text is judged through it too. Refused as well: a write through a link whose target the gate can't work
-  out (`ln -s "$(pwd)" s`), a write below a folder an extract wrote earlier in the command (what lands there,
-  links included, can't be known), and a command whose links lead to more than 256 places or that makes more than
-  64 (a link pointing inside itself, `ln -sfn l/a l`, held the hook past its timeout: security review of #856).
-  Removing or renaming the link itself (`rm s`, `mv s t`) isn't judged at its target. Not covered: links made by
-  an inline program (`python3 -c 'os.symlink(…)'`, `perl`, `ruby`) or zsh's `zf_ln`, and an `ln` behind a launcher
-  (`env`, `timeout`, `xargs`, `find -exec`) until the launcher unwrapping in #855 lands.
+  absolute, with the variables and defaults the gate's own judge fills in (`${x:-h}`), in any letter case, with
+  `..` through a folder the command made, or through a folder already on disk under another name (`/tmp` is
+  `/private/tmp`); a glob or brace that may name a made link, resolved or as spelled (`/t?p/x`), is refused, and a
+  quoted name (`"b (copy)"`) is read literally. A command that makes a link, or extracts, is walked a second time,
+  so a write before the link in a loop's text is judged through it too. A write inside a folder the command
+  unpacked an archive into (`tar`, `unzip`, `7z`, `cpio`, `pax`, `scp`, `ditto -x`, `hdiutil attach`), earlier in
+  the command or in a loop or trap that runs again, is refused with its own reason, since what lands there, links
+  included, can't be known; removing or moving a file the archive left directly in that folder still passes.
+  Refused as well: a write through a link whose target the gate can't work out (`ln -s "$(pwd)" s`), and a command
+  that makes more than 64 links, whose paths lead to more than 256 places, or whose copies would read more than
+  4,096 entries looking for links (past that, what they copy is unknown): a link pointing inside itself, a loop of
+  `ln` over 80 values, or 64 copies of a node_modules-sized folder held the hook past its timeout (security review
+  of #856). Removing or renaming the link itself (`rm s`, `mv s t`) isn't judged at its target. Not covered: links
+  made by an inline program (`python3 -c 'os.symlink(…)'`, `perl`, `ruby`) or zsh's `zf_ln`, `rename`, and an `ln`
+  behind a launcher (`env`, `timeout`, `xargs`, `find -exec`) until the launcher unwrapping in #855 lands.

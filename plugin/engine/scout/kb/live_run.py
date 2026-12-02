@@ -1493,7 +1493,9 @@ _STATE: dict[str, Any] = {
     "checked": 0, "secrets": 0, "reads": 0, "literal": 0, "vars": {}, "bodies": [], "unparsed": False, "capped": False,
     "parsing": False, "fs_changed": "", "links": [], "expanded": set(), "lists": [], "git_env": False,
     "command": "", "home": None, "engine_clones": [], "texts": [], "run_path": "", "made_links": [],
-    "opaque_trees": [], "link_refusal": None, "place": None, "session_cwd": None,
+    "opaque_trees": [], "link_refusal": None, "place": None, "session_cwd": None, "made_folds": [], "made_set": set(),
+    "made_ops": set(), "link_steps": 0, "link_spellings": [], "opaque_spellings": [], "opaque_first": [],
+    "scanned": {}, "scan_left": 0,
     "words": {}, "functions": {}, "calls": 0, "literals": 0,
     "defining": False, "aliased": set(), "sourced": False, "locals": [], "escaped": [], "body_depths": [],
 }  # fmt: skip
@@ -3061,19 +3063,37 @@ _MV_LONGS = frozenset({
     "--force", "--interactive", "--no-clobber", "--no-target-directory", "--backup", "--verbose", "--update",
     "--strip-trailing-slashes", "--exchange", "--no-copy",
 })  # fmt: skip
-# The places one path is followed to through the links a command makes, and the links a command may make, copy or
-# move, before a write in it is refused: a link whose target holds the link (`ln -sfn l/a l`) leads somewhere new on
-# every hop, and each re-pointed link multiplies them (security review of #856, B1). The hook times out at 15 s.
+# The links a command may make (each `ln` operand, each value a loop gives it), the records they and the copies and
+# moves of them leave, and the places one path is followed to through them, before a write in it is refused: a link
+# whose target holds the link (`ln -sfn l/a l`) leads somewhere new on every hop, and each re-pointed link multiplies
+# them (security review of #856, B1, N1). The hook times out at 15 s, and a hook that times out allows the call.
 MAX_LINK_FORMS = 256
 MAX_MADE_LINKS = 64
-# The entries of a folder a copy or move takes that are looked through for links already on disk.
+MAX_LINK_RECORDS = 512
+# The link comparisons one command may make in all (each path a write names, against each record, on each hop):
+# a command naming a thousand paths through a re-pointed link is refused rather than outlasting the hook (N1).
+MAX_LINK_STEPS = 250_000
+# How many entries one command may read looking for links already on disk, for all its copies and moves together;
+# past it, what they copy is unknown (review of #856, N2).
 MAX_SCANNED_ENTRIES = 4096
 # What the shell would still fill in or match in a placed path: a variable or substitution, a glob, a brace, a zsh
 # glob group. Such a path may name a made link in a spelling the gate can't see.
 _UNPLACED = re.compile(r"[$`*?\[{(]")
+# The shell-active glob and brace characters of a link's own name, read on its quote-shielded word (a quoted
+# `"b (copy)"` or `"notes [1]"` is literal).
+_GLOBBY = re.compile(r"[*?\[{]")
+# A command that runs part of itself again or later (a loop, a trap, a function): an extract in it may come before
+# a write in the text and still run first.
+_REPEATS = re.compile(r"(?:^|[\s;&|({])(?:for|while|until|repeat|select|trap|function|coproc)\b|\(\)\s*\{|\balways\b")
 # Programs whose files come from an archive or another host: what they write below a folder can't be known, so a
 # link among them can't be either (`tar -xf a.tar -C s && cp x s/l/y`).
 _OPAQUE_KINDS = {"tar", "pax", "cpio", "zip", "unzip", "7z", "scp"}
+# Joins a link's operands so a loop variable in both takes one value at a time (`ln -s /src/$f /dst/$f`).
+_STEP = "\0"
+
+# One link a segment makes, copies or moves: (link, target, relative target, link as spelled, a name the shell
+# would still glob, kept where earlier links lead too). See _made_links.
+_Made = tuple[str | None, str | None, str | None, str | None, bool, bool]
 
 
 def _fold(text: str) -> str:
@@ -3085,24 +3105,32 @@ def _fold_parts(path: str) -> list[str]:
     return [_fold(p) for p in path.split("/")]
 
 
-def _made_links(words: list[str], cwd: str) -> list[tuple[str | None, str | None, str | None]]:
-    """The links a command makes, as ``(link, target, relative)``, each placed from the session's folder by
+def _made_links(words: list[str], cwd: str, literal: list[str] | None = None) -> list[list[_Made]]:
+    """The links a command makes, one list per link it makes (each ``ln`` operand, for each value its variables
+    take, in step), each entry ``(link, target, relative, spelled, wild)`` placed from the session's folder by
     :func:`_link_key`: ``ln``/``gln`` (symbolic or hard), ``link`` and ``cp -s``/``-l``. ``relative`` is a symlink's
-    relative target, read from the link's own folder wherever the link turns out to be (``ln -r``'s and a hard link's
-    are read from the shell's folder, so they are placed already). Where the link lands is a guess when its last
-    operand may be a folder (``ln -s a b`` makes ``b``, or ``b/a`` when ``b`` is one): both are kept, as a write
-    through either is judged at the target too. A link or target the gate can't place is None."""
+    relative target, read from the link's own folder wherever the link turns out to be (``ln -r``'s and a hard
+    link's are read from the shell's folder, so they are placed already). ``spelled`` is the link before the disk is
+    asked (``/tmp/x``, not ``/private/tmp/x``); ``wild``: its name holds a glob or brace the shell expands
+    (``literal`` is the segment's quote-shielded words). Where the link lands is a guess when its last operand may be
+    a folder (``ln -s a b`` makes ``b``, or ``b/a`` when ``b`` is one): both are kept, as a write through either is
+    judged at the target too. With ``-n`` (BSD ``-h``) ``b/a`` is made only in a real folder, never through a link,
+    so that guess isn't kept where earlier links lead (``follow``). A link or target the gate can't place is None."""
     from scout.kb.other_reads import _CP_VALUES, _LONGS, AMBIGUOUS, _getopt, _has, _values
 
+    shielded = dict(zip(words, literal, strict=False)) if literal is not None and len(literal) == len(words) else {}
     while words and (_ASSIGN.match(words[0]) or words[0] in _KEYWORDS or _program(words[0]) in _PREFIX):
         words = words[1:]
     if not words:
         return []
     name, args = _program(words[0]), words[1:]
     name = _GNU_NAMES.get(name, name)
+    # (source, [(place, the operands it's spelled from, followed through earlier links)], read the target from the
+    # link's folder)
+    ops: list[tuple[str, list[tuple[str, list[str], bool]], bool]] = []
     if name == "link":
         plain = [a for a in args if a != "--"]
-        pairs = [(plain[1], plain[0], False)] if len(plain) == 2 else []
+        ops = [(plain[0], [(plain[1], [plain[1]], True)], False)] if len(plain) == 2 else []
     elif name in ("ln", "cp"):
         takes, longs = (_LN_VALUES, _LN_LONGS) if name == "ln" else (_CP_VALUES, _LONGS["cp"])
         opts, plain = _getopt(args, takes, longs)
@@ -3110,6 +3138,7 @@ def _made_links(words: list[str], cwd: str) -> list[tuple[str | None, str | None
             return []
         symbolic = _has(opts, "-s", "--symbolic", "--symbolic-link", AMBIGUOUS)
         from_link = symbolic and not _has(opts, "-r", "--relative")
+        no_follow = name == "ln" and _has(opts, "-n", "-h", "--no-dereference")
         into = _values(opts, "-t", "--target-directory")
         if into:
             sources, folders, link = plain, into, None
@@ -3123,24 +3152,28 @@ def _made_links(words: list[str], cwd: str) -> list[tuple[str | None, str | None
                 folders = []
         else:
             return []
-        pairs = []
         for src in sources:
             base = os.path.basename(src.rstrip("/")) or src
-            places = [f"{f.rstrip('/')}/{base}" if f else base for f in folders]
-            places += [link] if link is not None else []
-            pairs += [(place, src, from_link) for place in places]
-    else:
-        return []
-    out: list[tuple[str | None, str | None, str | None]] = []
-    for place, src, from_link in pairs:
-        for link_path in _substitute(place):
-            link_key = _link_key(link_path, cwd)
-            for target in _substitute(src):
+            guessed = link is not None and no_follow  # `ln -sfn a b`: b/a only if b is a real folder
+            places = [(f"{f.rstrip('/')}/{base}" if f else base, [f, src], not guessed) for f in folders]
+            places += [(link, [link], True)] if link is not None else []
+            ops.append((src, places, from_link))
+    out: list[list[_Made]] = []
+    for src, places, from_link in ops:
+        wild = [any(_GLOBBY.search(shielded.get(op, op)) for op in spelled_from) for _p, spelled_from, _f in places]
+        follows = [follow for _p, _s, follow in places]
+        for values in _substitute(_STEP.join([src, *(place for place, _s, _f in places)])):
+            target, *links = values.split(_STEP)
+            group: list[_Made] = []
+            for link_path, is_wild, follow in zip(links, wild, follows, strict=True):
+                link_key = _link_key(link_path, cwd)
+                spelled = _link_key(link_path, cwd, real=False)
                 if from_link and not target.startswith(("/", "~", "$")):
-                    folder = "" if link_key is None else _folder_of(link_key)
-                    out.append((link_key, None if link_key is None else _link_key(target, folder), target))
+                    to = None if link_key is None else _link_key(target, _folder_of(link_key))
+                    group.append((link_key, to, target, spelled, is_wild, follow))
                 else:
-                    out.append((link_key, _link_key(target, cwd), None))
+                    group.append((link_key, _link_key(target, cwd), None, spelled, is_wild, follow))
+            out.append(group)
     return out
 
 
@@ -3149,11 +3182,12 @@ def _folder_of(key: str) -> str:
     return posixpath.dirname(key).rstrip("/") + "/" if "/" in key else ""
 
 
-def _link_key(path: str, cwd: str) -> str | None:
+def _link_key(path: str, cwd: str, *, real: bool = True) -> str | None:
     """``path`` placed from the session's folder (``cwd`` as run_escape keeps it), its variables filled in as the
     gate's own judge reads them (``${x:-h}``, ``$TMPDIR``, ``~``), empty and ``.`` parts dropped (``..`` stays:
-    through a link it climbs from the target) and its longest part already on disk resolved. None when the gate
-    can't work it out (a substitution, a variable neither the command nor the run sets)."""
+    through a link it climbs from the target) and, unless ``real`` is False, its longest part already on disk
+    resolved. None when the gate can't work it out (a substitution, a variable neither the command nor the run
+    sets)."""
     whole = path if path.startswith(("/", "~", "$")) else cwd + path
     place: Callable[[str], str | None] | None = _STATE["place"]
     if place is not None:
@@ -3173,7 +3207,7 @@ def _link_key(path: str, cwd: str) -> str | None:
     base = (_STATE["session_cwd"] or "").rstrip("/")
     if base.startswith("/") and not key.startswith(("/", "~", "$")):
         key = base + ("/" + key if key else "")
-    return _real_prefix(key) if key.startswith("/") else key
+    return _real_prefix(key) if real and key.startswith("/") else key
 
 
 def _real_prefix(path: str) -> str:
@@ -3201,30 +3235,72 @@ def _name_key(path: str, cwd: str) -> str | None:
     return f"{folder.rstrip('/')}/{name}" if folder else name
 
 
-def _record_made_links(words: list[str], cwd: str) -> None:
+def _worked_out(place: str) -> str | None:
+    """``place`` with its ``..`` worked out, when no link this command made lies before the first one (`p/../h`
+    with ``p`` a folder the command made is ``h``; through a link, ``l/..`` climbs from the target, which the
+    link's own records hold: review of #856, G-a). None when there is none to work out, or one may not be."""
+    parts = place.split("/")
+    if ".." not in parts:
+        return None
+    head = [_fold(p) for p in parts[: parts.index("..")]]
+    if any(len(link) <= len(head) and head[: len(link)] == link for link in _STATE["made_folds"]):
+        return None
+    return posixpath.normpath(place)
+
+
+def _record_made_links(words: list[str], cwd: str, literal: list[str] | None = None) -> None:
     """Keep the links a segment makes, copies or moves, for the writes after it (and, on the second walk, before it),
     and the folders an extract writes below. A link made through or inside a link made earlier is kept where that
-    one points too (`ln -s t/a l; ln -s ~ l/k` makes t/a/k: review of #856, B4)."""
+    one points too (`ln -s t/a l; ln -s ~ l/k` makes t/a/k: review of #856, B4). More than :data:`MAX_MADE_LINKS`
+    links, or :data:`MAX_LINK_RECORDS` records, refuse every write after them, checked before any more work."""
     from scout.kb.hook_paths import TOO_MANY, UNRESOLVED
 
     made: list[tuple[str, str | None, str | None]] = _STATE["made_links"]
-    for link, target, relative in [*_made_links(words, cwd), *_carried_links(words, cwd)]:
-        if link is None or _UNPLACED.search(link):
-            _STATE["link_refusal"] = UNRESOLVED  # a link the gate can't place: any write may cross it
-            continue
-        forms, refused = _through_links(link, "", link_itself=True)
-        if refused is not None:
-            _STATE["link_refusal"] = refused
-        for place in [link, *forms]:
-            to = target if relative is None else _link_key(relative, _folder_of(place))
-            if (place, to, relative) not in made:
+    kept: set[tuple[str, str | None, str | None]] = _STATE["made_set"]
+    groups = _made_links(words, cwd, literal)
+    for i, group in enumerate([*groups, _carried_links(words, cwd)]):
+        if _STATE["link_refusal"] is not None:
+            break
+        if i < len(groups):
+            made_ops: set[tuple[tuple[str | None, str | None], ...]] = _STATE["made_ops"]
+            made_ops.add(tuple((e[0], e[1]) for e in group))  # each link once, however often it is walked
+            if len(made_ops) > MAX_MADE_LINKS:
+                _STATE["link_refusal"] = TOO_MANY
+                break
+        for link, target, relative, spelled, wild, follow in group:
+            if link is None or wild:
+                _STATE["link_refusal"] = UNRESOLVED  # a link the gate can't place: any write may cross it
+                break
+            followed = _through_links(link, "", link_itself=True, first_walk=False, literal=True)
+            forms, refused = followed if follow else ([], None)
+            if refused is not None:
+                _STATE["link_refusal"] = refused
+                break
+            places = [link, *forms]
+            places += [w for w in map(_worked_out, places) if w is not None]
+            for place in places:
+                to = target if relative is None else _link_key(relative, _folder_of(place))
+                if (place, to, relative) in kept:
+                    continue
+                if len(made) >= MAX_LINK_RECORDS:
+                    _STATE["link_refusal"] = TOO_MANY
+                    break
                 made.append((place, to, relative))
-    if len(made) > MAX_MADE_LINKS:
-        _STATE["link_refusal"] = TOO_MANY
+                kept.add((place, to, relative))
+                _STATE["made_folds"].append(_fold_parts(place))
+            if spelled is not None and spelled not in _STATE["link_spellings"]:
+                _STATE["link_spellings"].append(spelled)
+    for key, spelled in _opaque_trees(words, cwd):
+        _add_opaque(key, spelled)
+
+
+def _add_opaque(key: str, spelled: str | None = None) -> None:
     opaque: list[str] = _STATE["opaque_trees"]
-    for tree in _opaque_trees(words, cwd):
-        if tree not in opaque:
-            opaque.append(tree)
+    for one in [key, _worked_out(key)]:
+        if one is not None and one not in opaque:
+            opaque.append(one)
+    if spelled is not None and spelled not in _STATE["opaque_spellings"]:
+        _STATE["opaque_spellings"].append(spelled)
 
 
 def _copy_operands(words: list[str]) -> tuple[str, list[str], str, bool, Any] | None:
@@ -3262,16 +3338,17 @@ def _copy_operands(words: list[str]) -> tuple[str, list[str], str, bool, Any] | 
     return name, plain[:-1], plain[-1], len(plain) > 2, opts
 
 
-def _carried_links(words: list[str], cwd: str) -> list[tuple[str | None, str | None, str | None]]:
+def _carried_links(words: list[str], cwd: str) -> list[_Made]:
     """The links a copy or move takes along to its destination: one this command made at or below a source, or one
     already on disk there (security review of #856, B5). A copied symlink keeps its text, so a relative target is
-    read from its new folder. A source folder too big to look through leaves its copy to :func:`_opaque_trees`."""
+    read from its new folder. A source the command's scan budget can't cover leaves its copy unknown."""
     operands = _copy_operands(words)
     if operands is None:
         return []
     name, sources, dest, into, _opts = operands
     made: list[tuple[str, str | None, str | None]] = _STATE["made_links"]
-    out: list[tuple[str | None, str | None, str | None]] = []
+    folds: list[list[str]] = _STATE["made_folds"]
+    out: list[_Made] = []
     for dest_one in _substitute(dest):
         dest_key = _link_key(dest_one, cwd)
         dir_dest = into or dest_one.endswith("/") or (dest_key is not None and os.path.isdir(dest_key))
@@ -3280,7 +3357,7 @@ def _carried_links(words: list[str], cwd: str) -> list[tuple[str | None, str | N
                 src_key = _name_key(one, cwd)
                 if src_key is None or dest_key is None:
                     if made:  # it may carry a made link somewhere the gate can't see
-                        out.append((None, None, None))
+                        out.append((None, None, None, None, False, True))
                     continue
                 # Where the source lands: the destination itself, or a name inside it (both kept where unsure).
                 places = []
@@ -3290,53 +3367,81 @@ def _carried_links(words: list[str], cwd: str) -> list[tuple[str | None, str | N
                 if (dir_dest or name != "ditto") and not one.endswith("/."):
                     places.append(f"{dest_key.rstrip('/')}/{posixpath.basename(src_key)}")
                 src_parts = _fold_parts(src_key)
-                for link, target, relative in list(made):
-                    parts = link.split("/")
-                    if _fold_parts(link)[: len(src_parts)] == src_parts and len(parts) >= len(src_parts):
-                        rest = parts[len(src_parts) :]
-                        out += [("/".join([p.rstrip("/"), *rest]), target, relative) for p in places]
+                n = len(src_parts)
+                # An unknown folder (an extract's) at, below or above the source stays unknown where it lands.
+                for tree in list(_STATE["opaque_trees"]):
+                    tree_parts = _fold_parts(tree)
+                    if tree_parts[:n] == src_parts:
+                        rest = tree.split("/")[n:]
+                        for p in places:
+                            _add_opaque("/".join([p.rstrip("/"), *rest]))
+                    elif src_parts[: len(tree_parts)] == tree_parts:
+                        for p in places:
+                            _add_opaque(p)
+                for (link, target, relative), folded in zip(list(made), list(folds), strict=True):
+                    if len(folded) >= n and folded[:n] == src_parts:
+                        rest = link.split("/")[n:]
+                        out += [("/".join([p.rstrip("/"), *rest]), target, relative, None, False, True) for p in places]
                 out += _disk_links(src_key, places)
     return out
 
 
-def _disk_links(source: str, places: list[str]) -> list[tuple[str | None, str | None, str | None]]:
-    """The links already on disk at or below ``source``, each placed under every one of ``places``. Too many
-    entries to look through: the copies are left to a later write's refusal (:data:`_STATE` ``opaque_trees``)."""
-    if not source.startswith("/"):
-        return []
-    found: list[tuple[str, str]] = []  # (path below the source, link text)
+def _disk_scan(source: str) -> list[tuple[str, str]] | None:
+    """The links on disk at or below ``source``, as ``(path below it, link text)``, read within what is left of the
+    command's scan budget (:data:`MAX_SCANNED_ENTRIES` entries read, in all). None when
+    the budget runs out first. Remembered per source, so a loop or the second walk doesn't look again."""
+    scanned: dict[str, list[tuple[str, str]] | None] = _STATE["scanned"]
+    if source in scanned:
+        return scanned[source]
+    found: list[tuple[str, str]] | None = []
     if os.path.islink(source):
-        found.append(("", os.readlink(source)))
+        found = [("", os.readlink(source))]
     elif os.path.isdir(source):
-        stack, seen = [source], 0
-        while stack:
+        stack = [source]
+        while stack and found is not None:
             try:
                 entries = list(os.scandir(stack.pop()))
             except OSError:
                 continue
+            _STATE["scan_left"] -= len(entries)
+            if _STATE["scan_left"] < 0:
+                found = None
+                break
             for entry in entries:
-                seen += 1
-                if seen > MAX_SCANNED_ENTRIES:
-                    _STATE["opaque_trees"].extend(p for p in places if p not in _STATE["opaque_trees"])
-                    return []
                 if entry.is_symlink():
                     found.append((os.path.relpath(entry.path, source), os.readlink(entry.path)))
                 elif entry.is_dir(follow_symlinks=False):
                     stack.append(entry.path)
-    out: list[tuple[str | None, str | None, str | None]] = []
+    scanned[source] = found
+    return found
+
+
+def _disk_links(source: str, places: list[str]) -> list[_Made]:
+    """The links already on disk at or below ``source``, each placed under every one of ``places``. A source the
+    scan budget doesn't cover, or one holding more links than a command may make, leaves its copies unknown
+    folders: a later write below one is refused."""
+    if not source.startswith("/"):
+        return []
+    found = _disk_scan(source)
+    if found is None or len(found) > MAX_MADE_LINKS:
+        for place in places:
+            _add_opaque(place)
+        return []
+    out: list[_Made] = []
     for below, text in found:
         for place in places:
             link = f"{place.rstrip('/')}/{below}" if below else place
             if text.startswith("/"):
-                out.append((link, _link_key(text, ""), None))
+                out.append((link, _link_key(text, ""), None, None, False, True))
             else:
-                out.append((link, None, text))  # read from its new folder by _record_made_links
+                out.append((link, None, text, None, False, True))  # read from its new folder by _record_made_links
     return out
 
 
-def _opaque_trees(words: list[str], cwd: str) -> list[str]:
-    """The folders an extract (or a copy from another host) writes below, placed: what lands there, links included,
-    can't be known, so a later write below one in the same command is refused (security review of #856, B5)."""
+def _opaque_trees(words: list[str], cwd: str) -> list[tuple[str, str | None]]:
+    """The folders an extract (or a copy from another host) writes below, placed and as spelled: what lands there,
+    links included, can't be known, so a later write below one in the same command is refused (security review of
+    #856, B5)."""
     from scout.kb.other_reads import COPY_PROGRAMS, EVERYWHERE, _has, copy_writes
 
     while words and (_ASSIGN.match(words[0]) or words[0] in _KEYWORDS or _program(words[0]) in _PREFIX):
@@ -3344,6 +3449,9 @@ def _opaque_trees(words: list[str], cwd: str) -> list[str]:
     if not words:
         return []
     name = _GNU_NAMES.get(_program(words[0]), _program(words[0]))
+    if name == "hdiutil" and "attach" in words[1:]:  # a disk image mounted at a folder: its files are unknown too
+        points = [b for a, b in zip(words, words[1:], strict=False) if a == "-mountpoint"]
+        return [(key, _link_key(one, cwd, real=False)) for one in points if (key := _link_key(one, cwd)) is not None]
     program = COPY_PROGRAMS.get(name)
     if program is None:
         return []
@@ -3359,16 +3467,29 @@ def _opaque_trees(words: list[str], cwd: str) -> list[str]:
         for one in [] if tree == EVERYWHERE else _substitute(tree):
             key = _link_key(one, cwd)
             if key is not None:
-                out.append(key)
+                out.append((key, _link_key(one, cwd, real=False)))
     return out
 
 
-def _may_cross(key: str) -> bool:
-    """Whether a path the shell still fills in or matches (``s/h*``, ``s/{h,i}``) may name a made link, or a place
-    below a folder an extract wrote: its spelled start leads to one."""
+def _past_links(key: str) -> str:
+    """``key`` past the longest link this command made that it starts with: a link's own name was read literal
+    (`ln -s a "b (copy)"`), so only what follows it may still be a pattern."""
+    folded = _fold_parts(key)
+    longest = max(
+        (len(link) for link in _STATE["made_folds"] if len(link) <= len(folded) and folded[: len(link)] == link),
+        default=0,
+    )
+    return "/".join(key.split("/")[longest:])
+
+
+def _may_cross(key: str, *, first_walk: bool = True) -> bool:
+    """Whether a path the shell still fills in or matches (``s/h*``, ``/t?p/x``) may name a made link, or a place
+    below a folder an extract wrote: its spelled start leads to one, resolved or as the command spelled it."""
     m = _UNPLACED.search(key)
     head = _fold(key if m is None else key[: m.start()])
-    for one in [link for link, _target, _relative in _STATE["made_links"]] + _STATE["opaque_trees"]:
+    places = [link for link, _target, _relative in _STATE["made_links"]] + _STATE["opaque_trees"]
+    places += _STATE["link_spellings"] + _STATE["opaque_spellings"] + (_STATE["opaque_first"] if first_walk else [])
+    for one in places:
         folded = "/".join(_fold_parts(one))
         if folded.startswith(head) or head.startswith(folded + "/") or head == folded:
             return True
@@ -3376,20 +3497,29 @@ def _may_cross(key: str) -> bool:
 
 
 def _through_links(
-    path: str, cwd: str, *, link_itself: bool = False, own: frozenset[tuple[str, str | None]] = frozenset()
+    path: str,
+    cwd: str,
+    *,
+    link_itself: bool = False,
+    own: frozenset[tuple[str, str | None]] = frozenset(),
+    first_walk: bool = True,
+    literal: bool = False,
 ) -> tuple[list[str], str | None]:
     """Where a write of ``path`` lands through the links this command makes, copies or moves: each place a link it
     crosses points to, chains followed to the end, matched case-folded (round-2 security review of #842; review of
     #856). Placed from the session's folder; empty when it crosses none. Matched on the spelling with and without
     its ``..`` worked out, since through a link ``s/..`` is the target's parent, not ``s``'s. The second item is a
-    refusal: more than :data:`MAX_LINK_FORMS` places (TOO_MANY), a link or path the gate can't place, or a place
-    below a folder an extract wrote (UNRESOLVED). ``link_itself``: the path names the link, not what it holds (``rm
-    s``, ``mv s t``, the link ``ln -sf x s`` replaces), so a link it names exactly isn't followed. ``own``: the links
-    the judged segment makes itself, which it can't write through (`ln -s r/.git g` doesn't write g/.git)."""
-    from scout.kb.hook_paths import TOO_MANY, UNRESOLVED
+    refusal: more than :data:`MAX_LINK_FORMS` places (TOO_MANY), a link or path the gate can't place (UNRESOLVED),
+    or a place below a folder an extract wrote (:data:`scout.kb.hook_paths.UNPACKED`). ``link_itself``: the path
+    names the link, not what it holds (``rm s``, ``mv s t``, the link ``ln -sf x s`` replaces), so a link it names
+    exactly isn't followed. ``own``: the links the judged segment makes itself, which it can't write through (`ln
+    -s r/.git g` doesn't write g/.git). ``first_walk``: the folders the first walk saw extracts write count too, for
+    a command that runs part of itself again (a loop's next pass extracts before this write). ``literal``: the
+    path's characters are all literal (a link name read from its quoted word, or from the disk)."""
+    from scout.kb.hook_paths import TOO_MANY, UNPACKED, UNRESOLVED
 
     made: list[tuple[str, str | None, str | None]] = _STATE["made_links"]
-    opaque: list[str] = _STATE["opaque_trees"]
+    opaque: list[str] = _STATE["opaque_trees"] + (_STATE["opaque_first"] if first_walk else [])
     if not made and not opaque and _STATE["link_refusal"] is None:
         return [], None
     if _STATE["link_refusal"] is not None:
@@ -3397,28 +3527,39 @@ def _through_links(
     keep = link_itself and not path.endswith("/")  # `rm s/` goes through the link
     starts: list[str] = []
     for one in _substitute(path):  # each value the command's own variables give it (`ln -s r $d && tar -C $d`)
+        _STATE["link_steps"] -= 1
+        if _STATE["link_steps"] < 0:
+            return [], TOO_MANY
         key = _link_key(one, cwd)
         if key is None:
             return [], UNRESOLVED
-        if _UNPLACED.search(key):
-            if _may_cross(key):
+        if not literal and _UNPLACED.search(_past_links(key)):
+            if _may_cross(key, first_walk=first_walk):
                 return [], UNRESOLVED
             continue
         starts += [key, posixpath.normpath(key)] if key else [key]
-    links = [(_fold_parts(link), target) for link, target, _relative in made if (link, target) not in own]
-    below = [_fold_parts(tree) for tree in opaque]
+    links = [
+        (folded, target)
+        for (link, target, _relative), folded in zip(made, _STATE["made_folds"], strict=True)
+        if (link, target) not in own
+    ]
+    below = [(tree, _fold_parts(tree)) for tree in opaque]
     todo = list(dict.fromkeys(starts))
     seen = {_fold(one) for one in todo}
     out: list[str] = []
     while todo:
         nxt = []
         for one in todo:
+            _STATE["link_steps"] -= len(links) + len(below)
+            if _STATE["link_steps"] < 0:
+                return out, TOO_MANY
             parts = one.split("/")
             folded = [_fold(p) for p in parts]
             # Below an extract's folder: a link or removal doesn't follow its last part, so its folder is what counts.
             inside = folded[:-1] if keep else folded
-            if any(len(inside) > len(tree) and inside[: len(tree)] == tree for tree in below):
-                return out, UNRESOLVED
+            for tree, tree_parts in below:
+                if len(inside) > len(tree_parts) and inside[: len(tree_parts)] == tree_parts:
+                    return out, f"{UNPACKED} ({tree})"
             for link_parts, target in links:
                 n = len(link_parts)
                 if len(parts) < n or folded[:n] != link_parts or (keep and len(parts) == n):
@@ -3453,6 +3594,8 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: b
     written = list(targets)
     removed: list[str] = []
     linked: list[str] = []
+    inside_only: list[str] = []  # ln -n's place inside a real folder
+    stored: list[str] = []  # a symlink's target operands: judged as spelled only
     trees: list[str] = []
     prefixes: list[str] = []
     copied_files: list[str] = []
@@ -3477,13 +3620,23 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: b
             written += backups.files
             trees += backups.trees
         if name == "ln":
+            from scout.kb.other_reads import AMBIGUOUS, _getopt, _has
+
             linked += plain  # the link and what it points at: either may be a protected file
+            # A symlink only holds its target's text: what the target crosses is written only by a hard link.
+            if _has(_getopt(args, _LN_VALUES, _LN_LONGS)[0], "-s", "--symbolic", AMBIGUOUS):
+                stored = plain[:-1] if len(plain) >= 2 else plain
             if len(plain) >= 2:  # a symlink's relative target is read from the link's own folder
                 link_dir = os.path.dirname(plain[-1].rstrip("/")) or "."
                 linked += [f"{link_dir}/{src}" for src in plain[:-1] if not src.startswith(("/", "~"))]
                 # Into a folder, or a link to one, the link is made inside it (`ln -sf x h` with h a folder writes
-                # h/x: review of #856).
-                linked += [f"{plain[-1].rstrip('/')}/{os.path.basename(src.rstrip('/'))}" for src in plain[:-1]]
+                # h/x: review of #856). With -n (BSD -h) a link to a folder is replaced, not followed, so only a
+                # real folder takes it: that place is judged, but not through the links the command made.
+                inside = [f"{plain[-1].rstrip('/')}/{os.path.basename(src.rstrip('/'))}" for src in plain[:-1]]
+                no_follow = "--no-dereference" in args or any(
+                    a.startswith("-") and not a.startswith("--") and ("n" in a or "h" in a) for a in args
+                )
+                (inside_only if no_follow else linked).extend(inside)
         if name == "sed" and any(_SED_IN_PLACE.match(a) for a in args):
             written += _edited_files(args, "ef")
         elif name == "perl" and any(a.startswith("-") and "i" in a for a in args):
@@ -3503,11 +3656,18 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: b
     # or the link ln replaces, names the link itself: a link it names exactly isn't followed (`rm s`).
     made = ((False, written), (True, removed), (TREE, trees), (PREFIX, prefixes), ("ln", linked), ("cp", copied_files))
     through: dict[object, list[str]] = {}
-    own = frozenset((link, to) for link, to, _relative in _made_links(words, cwd) if link is not None)
+    own = frozenset((e[0], e[1]) for group in _made_links(words, cwd) for e in group if e[0] is not None)
+    # A remover's operands are removals, not writes (`tar -C out && rm out/a.tgz`: review of #856), and ln's are
+    # the link it makes (judged as one, below), not a write through it.
+    removing = set(removed) | set(linked)
     for kind, paths in made:
         through[kind] = []
-        for path in paths:
-            forms, refused = _through_links(path, cwd, link_itself=kind is True or kind == "ln", own=own)
+        for path in dict.fromkeys(paths):
+            if (kind is False and path in removing) or (kind == "ln" and path in stored):
+                continue
+            forms, refused = _through_links(
+                path, cwd, link_itself=kind is True or kind == "ln", own=own, first_walk=kind != "ln"
+            )
             if refused is not None and _PROTECT is not None:
                 return refused
             through[kind] += forms
@@ -3519,8 +3679,8 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: b
         below = list(dict.fromkeys(t for t in trees if t not in gone))
         written_only = list(dict.fromkeys(p for p in written if p not in gone and p not in below))
         kinds: tuple[tuple[list[str], WriteKind, str], ...] = (
-            (written_only, False, cwd), (linked, False, cwd), (gone, True, cwd), (below, TREE, cwd),
-            (prefixes, PREFIX, cwd), (through[False], False, ""), (through["ln"], False, ""),
+            (written_only, False, cwd), (linked, False, cwd), (inside_only, False, cwd), (gone, True, cwd),
+            (below, TREE, cwd), (prefixes, PREFIX, cwd), (through[False], False, ""), (through["ln"], False, ""),
             (through[True], True, ""), (through[TREE], TREE, ""), (through[PREFIX], PREFIX, ""),
         )  # fmt: skip
         for paths, kind, at in kinds:
@@ -3535,7 +3695,8 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: b
     for path, at in places:
         if _IN_GIT_DIR.search(path if path.startswith("/") else at + path):
             return ".git/hooks"
-    for path, at in [(p, cwd) for p in written] + [(p, "") for p in through[False]]:
+    spelled_writes = [(p, cwd) for p in [*written, *inside_only]] + [(p, "") for p in [*through[False], *through["ln"]]]
+    for path, at in spelled_writes:
         m = _HOOK_FILE.search(path if path.startswith("/") else at + path)
         if m is not None:
             return ".git/config" if m[1] == "config" else ".git/hooks"
@@ -4577,6 +4738,15 @@ def run_escape(
             opaque_trees=[],
             link_refusal=None,
             place=place,
+            made_folds=[],
+            made_set=set(),
+            made_ops=set(),
+            link_steps=MAX_LINK_STEPS,
+            link_spellings=[],
+            opaque_spellings=[],
+            opaque_first=[],
+            scanned={},
+            scan_left=MAX_SCANNED_ENTRIES,
             expanded=set(),
             lists=[],
             git_env=False,
@@ -4610,12 +4780,15 @@ def run_escape(
             joined = raw_read.join_continuations(command)
             if joined != command:
                 found = _run_escape(joined, depth)
-            if found is None and _STATE["made_links"]:
+            if found is None and (_STATE["made_links"] or _STATE["opaque_trees"]):
                 # A link made later in the command may be written through earlier: a loop's next pass (`for …; do
                 # tar -C s; ln -s repo s; done`), a function defined before it. Walk it again with every link known,
-                # each per-walk cap counted afresh. An extract's folders refuse only the writes after it in the text
-                # (`ln -s r s && tar -C s` is the link's own folder), so they are gathered again in order.
-                _STATE.update(checked=0, secrets=0, reads=0, literal=0, opaque_trees=[])
+                # each per-walk cap counted afresh. An extract's folders refuse the writes after it in the text
+                # (`ln -s r s && tar -C s` is the link's own folder), so they are gathered again in order; in a
+                # command that runs part of itself again or later (a loop, a trap), the first walk's refuse the
+                # writes before them too (review of #856, G-c).
+                first = list(_STATE["opaque_trees"]) if _REPEATS.search(command) else []
+                _STATE.update(checked=0, secrets=0, reads=0, literal=0, opaque_trees=[], opaque_first=first)
                 found = _run_escape(command, depth)
         # Fail closed where the walk had to guess: an unclosed quote or a zsh group it can't rewrite (a run's
         # read), or a variable with more values than are checked (a read or a write).
@@ -4925,7 +5098,7 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
             if found is not None:
                 break
         _after_segment(words)
-        _record_made_links(resolved, cwd)
+        _record_made_links(resolved, cwd, word_literals if resolved is words else None)
         if found == "env":
             return "env"
         results.append((here, found))

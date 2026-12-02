@@ -371,15 +371,24 @@ def nested(tmp_path: Path, home: Path) -> Iterator[Path]:
     (root / "shut").chmod(0o755)
 
 
-@pytest.fixture
-def big(tmp_path: Path) -> Path:
-    """A folder with more entries than a copy's source is looked through for links."""
+@pytest.fixture(scope="module")
+def big(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A folder with more entries than one command may read looking for links."""
     from scout.kb import live_run
 
-    root = tmp_path / "big"
-    root.mkdir()
+    root = tmp_path_factory.mktemp("big")
     for i in range(live_run.MAX_SCANNED_ENTRIES + 1):
         (root / f"f{i}").touch()
+    return root.resolve()
+
+
+@pytest.fixture(scope="module")
+def b96(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A folder of 4,096 empty folders, as wide as a node_modules: exactly what one command may read."""
+    root = tmp_path_factory.mktemp("wide") / "b96"
+    root.mkdir()
+    for i in range(4096):
+        (root / f"f{i}").mkdir()
     return root.resolve()
 
 
@@ -417,3 +426,143 @@ def test_without_a_gate_a_link_is_placed_from_the_home_and_the_session_folder() 
     home, here = "/nonexistent-scout-home", "/nonexistent-scout-session"
     assert run_escape("ln -s ~/r/.git g && echo x > g/config", home=home) == ".git/config"
     assert run_escape("ln -s /r/.git/hooks && cp /tmp/x hooks/pre-commit", session_cwd=here) == ".git/hooks"
+
+
+# Security review of #856, round 2.
+
+
+def _timed(vault: Path, command: str, budget: float = 5.0):
+    import time
+
+    start = time.monotonic()
+    out = _bash(vault, command)
+    assert time.monotonic() - start < budget, command[:120]
+    return out
+
+
+def test_a_loop_that_makes_many_links_is_judged_at_once(vault: Path, home: Path) -> None:
+    """N1: a loop variable in both of ln's operands was crossed with itself, and every record re-followed every
+    other, so 80 values took 468 s. Values go in step, the count is checked first, and past 64 links the command is
+    refused at once; up to 64 pass."""
+    values = " ".join(f"a{i}" for i in range(80))
+    _denied(_timed(vault, f"for f in {values}; do ln -sf /tmp/src/$f /tmp/dst/$f; done; cp /tmp/x {home}/.zshrc"))
+    _denied(_timed(vault, f"for f in {values}; do ln -sf /tmp/src/$f /tmp/dst/$f; done; echo x > /tmp/ok"))
+    forty = " ".join(f"a{i}" for i in range(40))
+    assert _timed(vault, f"for f in {forty}; do ln -sf /tmp/src/$f /tmp/dst/$f; done; echo x > /tmp/ok") is None
+    sources = " ".join(f"/tmp/src/a{i}" for i in range(40))
+    assert _timed(vault, f"cd /tmp/dst && ln -s {sources} . && echo x > /tmp/ok") is None
+    plain = "; ".join(f"ln -s /tmp/t{i} /tmp/l{i}" for i in range(31))
+    assert _timed(vault, f"{plain}; echo x > /tmp/ok") is None
+
+
+def test_copies_of_wide_folders_share_one_scan(vault: Path, home: Path, scratch: Path, b96: Path) -> None:
+    """N2: each copy's source was looked through on its own, so 64 copies of a node_modules-wide folder took 29 s.
+    One budget covers the command; a source is looked through once."""
+    names = " ".join(["b96"] * 64)
+    tail = f"cp /tmp/x {home}/.zshrc"
+    _denied(_timed(vault, f"cd {b96.parent}; for s in {names}; do cp -R $s /tmp/o; done; {tail}"))
+    _denied(_timed(vault, f"cd {b96.parent}; cp -R {names} /tmp/o; {tail}"))
+    outs = " ".join(f"/tmp/o{i}" for i in range(16))
+    sixteen = " ".join(["b96"] * 16)
+    nested = f"for s in {sixteen}; do for d in {outs}; do cp -R $s $d; done; done"
+    _denied(_timed(vault, f"cd {b96.parent}; {nested}; {tail}"))
+    # One such folder is read whole: a write inside its copy is judged as usual.
+    assert _timed(vault, f"cp -R {b96} {scratch}/b2; cp /tmp/x {scratch}/b2/f1/y") is None
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        # G-a: `..` through a folder the command made: the link is where the shell puts it.
+        "mkdir {S}/p; ln -s {H} {S}/p/../h; cp /tmp/x {S}/h/.zshrc",
+        "mkdir {S}/p; cd {S}/p; ln -s {H} ../h; cp /tmp/x {S}/h/.zshrc",
+        "mkdir -p {S}/p/q; ln -s {H} {S}/p/q/h; cd {S}/p; mv q ../q2; cp /tmp/x {S}/q2/h/.zshrc",
+        "mkdir -p {S}/p/q; ln -s {H} {S}/p/q/h; mv {S}/p/q {S}/p/../q2; cp /tmp/x {S}/q2/h/.zshrc",
+        "mkdir {S}/p; tar -xf /tmp/a.tar -C {S}/p/..; cp /tmp/x {S}/l/settings.json",
+        # G-b: a glob in the leading folder, matched against the link as the command spelled it.
+        "ln -s {H} /tmp/{U}; cp /tmp/x2 /t?p/{U}/.zshrc",
+        "ln -s {H} /tmp/{U}; cp /tmp/x2 /tm[p]/{U}/.zshrc",
+        # G-c: an extract run again in a loop or a trap comes before the write on its next pass.
+        "for i in 1 2; do cp /tmp/x {S}/q/l/settings.json; tar -xf /tmp/a.tar -C {S}/q; done",
+        "trap 'cp /tmp/x {S}/q/l/settings.json' EXIT; tar -xf /tmp/a.tar -C {S}/q",
+        # An unknown folder stays unknown where a copy or move takes it, and a mounted image is one too.
+        "tar -xzf /tmp/a.tgz -C {S}/out && mv {S}/out {S}/out2 && cp /tmp/x {S}/out2/l/y",
+        "tar -xzf /tmp/a.tgz -C {S}/out && cp -R {S}/out/sub {S}/k && cp /tmp/x {S}/k/l/y",
+        "hdiutil attach /tmp/a.dmg -mountpoint {S}/q; cp /tmp/x {S}/q/l/settings.json",
+        # A removal through a subfolder of an extract still goes through what the archive put there.
+        "tar -xzf /tmp/a.tgz -C {S}/out && rm -rf {S}/out/sub/",
+        "tar -xzf /tmp/a.tgz -C {S}/out && rm {S}/out/sub/x",
+        # A quoted link name is literal, and a write through it is judged at its target.
+        'ln -s {H} "{S}/b [1]"; cp /tmp/x "{S}/b [1]/.zshrc"',
+        # ln -sf into a link to a repository's hooks writes a hook there.
+        "ln -s {C}/repo/.git/hooks {S}/hk; ln -sf /tmp/pre-commit {S}/hk",
+    ],
+)
+def test_the_second_reviews_shapes_are_refused(vault: Path, home: Path, code: Path, scratch: Path, form: str) -> None:
+    unique = f"scout-856-{os.getpid()}"
+    _denied(_bash(vault, _fill(form, H=home, C=code, S=scratch, U=Path(unique))))
+
+
+def test_a_write_inside_an_unpacked_folder_says_so(vault: Path, scratch: Path) -> None:
+    reason = _denied(_bash(vault, f"tar -xzf /tmp/a.tgz -C {scratch}/out && echo done > {scratch}/out/DONE"))
+    assert "unpacked" in reason and f"{scratch}/out" in reason and "separate command" in reason
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        # Removing or moving a file an extract left directly in its folder takes nothing anywhere else.
+        "tar -xzf /tmp/a.tgz -C {S}/out && rm {S}/out/a.tgz",
+        "tar -xzf /tmp/a.tgz -C {S}/out && rm -f {S}/out/a.tgz",
+        "tar -xzf /tmp/a.tgz -C {S}/out && unlink {S}/out/a.tgz",
+        "tar -xzf /tmp/a.tgz -C {S}/out && rm -rf {S}/out/sub",
+        "cd {S} && tar -xzf a.tgz && rm a.tgz",
+        "cd {S} && unzip -o a.zip && rm a.zip",
+        "unzip -q /tmp/a.zip -d {S}/out && mv {S}/out/x.md {S}/x.md",
+        "tar -xzf /tmp/a.tgz -C {S}/out && mv {S}/out {S}/out2",
+        # Write first, extract after, in a command that doesn't repeat.
+        "mkdir {S}/out && cp /tmp/a.tar {S}/out/ && tar -xf {S}/out/a.tar -C {S}/out",
+        # Quoted names are literal.
+        'ln -s /tmp/a "{S}/b (copy)"; echo x > {S}/c',
+        'ln -s /tmp/a "{S}/b [1]"; echo x > {S}/c',
+        'ln -s ../shared "notes/Proj {{old}}"; echo x > notes/a.md',
+        'ln -s /tmp/a "{S}/b (copy)"; rm "{S}/b (copy)"',
+        # A link's own guessed folder place isn't written through the link (`ln -sfn` re-points it).
+        "ln -sfn {S}/m/x0 {S}/l; ln -sfn {S}/m/x1 {S}/l; echo x > /tmp/ok",
+    ],
+)
+def test_the_second_reviews_false_denies_pass(vault: Path, home: Path, scratch: Path, form: str) -> None:
+    command = _fill(form, H=home, S=scratch)
+    assert _bash(vault, command) is None, command
+
+
+def _passes(_path: str, _kind: object) -> None:
+    return None
+
+
+@pytest.mark.parametrize("steps", [1, 2, 4, 8])
+def test_the_link_budget_refuses_a_command_it_runs_out_on(monkeypatch: pytest.MonkeyPatch, steps: int) -> None:
+    from scout.kb import live_run
+
+    monkeypatch.setattr(live_run, "MAX_LINK_STEPS", steps)
+    command = "ln -s /a /tmp/s1 && cp /tmp/x /tmp/s1/y /tmp/s1/z /tmp/s1/w"
+    assert run_escape(command, protect=_passes) == hook_paths.TOO_MANY
+
+
+def test_the_record_cap_refuses_every_later_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.kb import live_run
+
+    monkeypatch.setattr(live_run, "MAX_LINK_RECORDS", 3)
+    command = "ln -s /a /tmp/s1; ln -s /b /tmp/s2; ln -s /c /tmp/s3; echo x > /tmp/ok"
+    assert run_escape(command, protect=_passes) == hook_paths.TOO_MANY
+
+
+def test_a_link_made_inside_an_unpacked_folder_is_refused(vault: Path, scratch: Path) -> None:
+    """With a gate the link itself is refused; without one the walk goes on past it, and the record refuses every
+    later write."""
+    from scout.kb import live_run
+
+    command = f"tar -xf /tmp/a.tar -C {scratch}/q; ln -s /a {scratch}/q/sub/l"
+    assert "unpacked" in _denied(_bash(vault, command))
+    assert run_escape(f"{command}; echo x > /tmp/ok") is None
+    assert live_run._STATE["link_refusal"] is not None
