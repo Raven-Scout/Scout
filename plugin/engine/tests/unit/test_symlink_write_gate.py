@@ -566,3 +566,101 @@ def test_a_link_made_inside_an_unpacked_folder_is_refused(vault: Path, scratch: 
     assert "unpacked" in _denied(_bash(vault, command))
     assert run_escape(f"{command}; echo x > /tmp/ok") is None
     assert live_run._STATE["link_refusal"] is not None
+
+
+# Security review of #856, round 3.
+
+
+@pytest.fixture(scope="module")
+def huge(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A folder of 60,000 files, which a run could make before copying it."""
+    root = tmp_path_factory.mktemp("huge") / "bigfolderx"
+    root.mkdir()
+    for i in range(60_000):
+        (root / f"f{i}").touch()
+    return root.resolve()
+
+
+def test_a_loop_of_plain_copies_is_judged_at_once(vault: Path, home: Path) -> None:
+    """R3-1: each copy crossed its destination's values with its source's (65,536 pairs a copy), so eight copies in
+    a 256-value loop took 23 s. The operands go in step, and each pair counts against the link budget."""
+    values = " ".join(f"a{i}" for i in range(256))
+    copies = "; ".join(f"cp -R /tmp/s{n}/$f /tmp/d{n}/$f" for n in range(8))
+    _denied(_timed(vault, f"for f in {values}; do {copies}; done; cp /tmp/x {home}/.zshrc"))
+    # More values check more paths than one call may (each copy's file and folder: 2 x 8 a value), as on main.
+    eight = " ".join(f"a{i}" for i in range(8))
+    assert _timed(vault, f"for f in {eight}; do {copies}; done; echo x > /tmp/ok") is None
+
+
+def test_one_huge_folder_spelled_many_ways_is_read_once(vault: Path, home: Path, huge: Path) -> None:
+    """R3-2: the budget was counted only after a whole folder was listed, and the cache was keyed by spelling, so 256
+    case spellings of a 60,000-file folder took 28 s. Entries count as they are read, and the cache is by inode."""
+    spellings = " ".join(
+        "".join(c.upper() if (i >> k) & 1 else c for k, c in enumerate("bigfolderx")) for i in range(256)
+    )
+    tail = f"cp /tmp/x {home}/.zshrc"
+    _denied(_timed(vault, f"cd {huge.parent}; for s in {spellings}; do cp -R $s /tmp/o; done; {tail}"))
+    _denied(_timed(vault, f"cd {huge.parent}; cp -R {spellings} /tmp/o; {tail}"))
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        # R3-3: a destination with a trailing slash is followed even with -n (BSD ln makes h/.zshrc in ~).
+        "ln -s {H} {S}/h; ln -sfn /tmp/.zshrc {S}/h/",
+        "ln -s {H} {S}/h; ln -sfn /tmp/.zshrc {S}/h/.",
+        "ln -s {H} {S}/h; ln -sfn /tmp/.zshrc {S}/h//",
+        "ln -s {H} {S}/h; ln -sfh /tmp/.zshrc {S}/h/",
+        "ln -s {H} {S}/h; ln -snf /tmp/.zshrc {S}/h/",
+        "ln -s {H} {S}/h; ln -s -f -n /tmp/.zshrc {S}/h/",
+        "ln -s {H} {S}/h; ln -sfn -t {S}/h/ /tmp/.zshrc",
+        # A quoted glob name doesn't hide the shell's glob on the same spelling.
+        'ln -s /tmp/a "{S}/h*"; ln -s {H} {S}/hz; tee {S}/h*/.zshrc < /tmp/x',
+        'ln -s /tmp/a "{S}/h?"; ln -s {H} {S}/hz; cp /tmp/x {S}/h?/.zshrc',
+        # G-c: an extract that runs beside or before a write it follows in the text.
+        "{{ sleep 1; cp /tmp/x {S}/q/l/settings.json; }} | tar -xf /tmp/a.tar -C {S}/q",
+        "(sleep 1; cp /tmp/x {S}/q/l/settings.json) | tar -xf /tmp/a.tar -C {S}/q",
+        "cp /tmp/x {S}/q/l/settings.json | tar -xf /tmp/a.tar -C {S}/q",
+        "cat <(sleep 1; cp /tmp/x {S}/q/l/settings.json) <(tar -xf /tmp/a.tar -C {S}/q)",
+        "eval 'whi''le true; do cp /tmp/x {S}/q/l/settings.json; tar -xf /tmp/a.tar -C {S}/q; done'",
+        # G-b: a glob in the leading folder, against the link without macOS's /private.
+        "ln -s {H} {S}/h; cp /tmp/x {G}/h/.zshrc",
+        "tar -xf /tmp/a.tar -C {S}/q; cp /tmp/x {G}/q/l/settings.json",
+    ],
+)
+def test_the_third_reviews_shapes_are_refused(vault: Path, home: Path, scratch: Path, form: str) -> None:
+    spelled = str(scratch)
+    if not spelled.startswith("/private/var/"):
+        pytest.skip("the temporary folder isn't under /private/var here")
+    globbed = Path("/v?r" + spelled[len("/private/var") :])
+    _denied(_bash(vault, _fill(form, H=home, S=scratch, G=globbed)))
+
+
+def test_a_xargs_or_find_exec_command_counts_as_running_out_of_order() -> None:
+    from scout.kb import live_run
+
+    assert live_run._runs_out_of_order(["xargs", "-I@", "sh", "-c", "x"])
+    assert live_run._runs_out_of_order(["find", "/tmp", "-exec", "sh", "-c", "x", ";"])
+    assert not live_run._runs_out_of_order(["find", "/tmp", "-name", "x"])
+    assert not live_run._runs_out_of_order([])
+
+
+def test_a_copy_past_the_link_budget_refuses_the_writes_after_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.kb import live_run
+
+    monkeypatch.setattr(live_run, "MAX_LINK_STEPS", 1)
+    assert run_escape("mv /tmp/s1 /tmp/s2 /tmp/d; echo x > /tmp/ok", protect=_passes) == hook_paths.TOO_MANY
+
+
+def test_a_copy_after_the_scan_budget_is_spent_is_unknown(
+    monkeypatch: pytest.MonkeyPatch, vault: Path, code: Path, scratch: Path, nested: Path
+) -> None:
+    from scout.kb import live_run
+
+    monkeypatch.setattr(live_run, "MAX_SCANNED_ENTRIES", 1)
+    command = f"cp -R {nested} {scratch}/k; cp -R {code}/plain {scratch}/k2; cp /tmp/x {scratch}/k2/y"
+    assert "unpacked" in _denied(_bash(vault, command))
+
+
+def test_without_a_gate_a_relative_source_isnt_looked_for_on_disk() -> None:
+    assert run_escape("ln -s /a /tmp/l; cp -R rel/a /tmp/x; echo x > /tmp/ok") is None
