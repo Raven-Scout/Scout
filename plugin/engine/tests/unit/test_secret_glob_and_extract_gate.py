@@ -94,7 +94,7 @@ def _denied(out) -> str:
         "setopt globdots; cat ~/*/new-key",  # a wildcard may match a leading dot now
         "setopt GLOB_DOTS && cat ~/**/new-key",
         "shopt -s dotglob; cat ~/*/new-key",
-        "cat ~/*/new-key(D)",
+        "cat ~/*/new-key(D)",  # a glob qualifier (the run's shell has BARE_GLOB_QUAL off; a command may turn it on)
         "head -c 99 ~/.scout-secr*/new-key",
         "cat < ~/.scout-secr*/new-key",
         "cd ~ && cat .scout-secr*/new-key",
@@ -145,7 +145,7 @@ def test_a_glob_that_cant_name_a_secret_passes(vault: Path, secrets: Path, comma
 
 
 @pytest.mark.parametrize(
-    ("pattern", "dots", "expected"),
+    ("pattern", "options", "expected"),
     [
         ("~/.scout-secr*/x", False, True),
         ("~/.scout-secr*", False, True),  # the folder, as its literal spelling is
@@ -166,36 +166,209 @@ def test_a_glob_that_cant_name_a_secret_passes(vault: Path, secrets: Path, comma
         ("~/*", True, True),
         ("~/*/x", True, True),
         ("~/**/x", True, True),
-        ("~/.^x/y", False, True),  # extendedglob syntax the gate doesn't model: any name
-        ("~/^x/y", True, True),
-        ("~/^x/y", False, False),  # but no leading dot, as for any wildcard
+        ("~/.^x/y", True, True),  # extendedglob syntax the gate doesn't model, with the options changed: any name
+        ("~/^x/y", True, True),  # a leading dot too
+        ("~/.^x/y", False, False),  # with the run's own options, `^` is itself
+        ("~/^x/y", False, False),
+        ("~/.zshrc~", False, False),
+        ("~/.scout-secrets#", False, False),
+        ("~/.scout-secr(e|x)ts/x", False, False),  # a bare group never gets here: these are the characters
+        ("~/.scout-secr(*|*)/x", False, False),
+        ("~/.scout-secr{e,x}ts/x", False, False),  # a brace list the secret check didn't expand is itself...
+        ("~/.scout-secr{e-x}ts/x", True, True),  # ...unless BRACE_CCL may be on
+        ("~/.scout-secr[[:punct:]x]ts/x", False, True),  # a class the gate doesn't spell: any one character
+        ("~/.scout-secr[[:punct:]]ts/x", False, True),
+        ("~/.scout-secr[^[:punct:]]ts/x", False, True),
+        ("~/.scout-secr[[:digit:]]ts/x", False, False),
+        ("~/.scout-secr[ets/x", False, False),  # never closes: the `[` is itself
         ("~/notes/*", True, False),
         ("/tmp/*", True, False),
         ("~/.scout-secrets/x", False, False),  # no wildcard: the literal judge's
         ("~/.scout-secr*/../x", False, False),  # `..` takes the wildcard away: x in the home
     ],
 )
-def test_secret_glob(home: Path, pattern: str, dots: bool, expected: bool) -> None:
-    found = hook_paths.secret_glob(hook_paths._expand(pattern, os.environ), os.environ, dots=dots)
+def test_secret_glob(home: Path, pattern: str, options: bool, expected: bool) -> None:
+    found = hook_paths.secret_glob(hook_paths._expand(pattern, os.environ), os.environ, options=options)
     assert (found == hook_paths.SECRETS) is expected, pattern
 
 
 @pytest.mark.parametrize(
-    ("command", "expected"),
+    "command",
     [
-        ("setopt globdots", True),
-        ("setopt NO_GLOB_DOTS", True),  # judged as on: the gate doesn't track option order
-        ("shopt -s dotglob", True),
-        ("GLOBIGNORE=x", True),
-        ("cat *(D)", True),
-        ("cat *(.D)", True),
-        ("cat notes/*.md", False),
-        ("echo $(date)", False),
-        ("cat ~/.scout-secr*/x", False),
+        "setopt globdots",
+        "setopt NO_GLOB_DOTS",  # judged as on: the gate doesn't track option order
+        "setopt globd_ots",  # any option-setting form counts, however the option is spelled
+        "setopt glob''dots",
+        "setopt glob\\dots",
+        "o=dots; setopt glob$o",
+        "setopt -4",
+        "set -4",
+        "set -o glob''dots",
+        "set +o nog''lobdots",
+        "set -euo globdots",
+        "emulate ksh",
+        "emulate zsh -o glob''dots",
+        "options[glo${:-bdo}ts]=on",
+        "eval x",
+        "source ./env.sh",
+        "zsh -4 -c 'cat x'",
+        "zsh -f4c 'cat x'",
+        "zsh -c 'setopt glob\"\"dots; cat x'",  # a nested shell's command is read the same way
+        "ksh -c 'cat x'",  # any ksh: extended patterns are on there
+        'shopt -s dot""glob',
+        "bash -O dot''glob -c 'cat x'",
+        "bash -c 'o=glob; shopt -s dot$o; cat x'",
+        "bash -c 'declare GLOB\"\"IGNORE=x'",
+        "bash -c 'read GLOBIGN\\ORE <<< x'",
+        "GLOBIGNORE=x",
+        "env BASHOPTS=dotglob bash -c 'cat x'",
+        "if setopt globdots; then cat x; fi",
+        "cat *(D)",
+        "cat *(.D)",
+        "cat *(#qD)",
     ],
 )
-def test_dot_globbing(command: str, expected: bool) -> None:
-    assert hook_paths.dot_globbing(command) is expected
+def test_a_command_that_may_change_the_glob_options(command: str) -> None:
+    assert hook_paths.glob_options(command), command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat notes/*.md",
+        "echo $(date)",
+        "cat ~/.scout-secr*/x",
+        "set -euo pipefail",  # the usual flags change no glob option
+        "set -x",
+        "set -- a b",
+        "bash -c 'cat x'",  # `-c` only takes the command
+        'echo "(Done)"',  # text: not an option form, nor a qualifier
+        'echo "(D)"',
+        'echo "see GLOBIGNORE docs"',
+        "print -r -- 'setopt globdots'",
+        "python3 -c \"print('(Done)')\"",
+        "cat run.sh",
+    ],
+)
+def test_a_command_that_leaves_the_glob_options(command: str) -> None:
+    assert not hook_paths.glob_options(command), command
+
+
+# ----- review of #861: option forms, extendedglob, kshglob, braces, a link, slow patterns -----------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "setopt globd_ots; cat ~/*/new-key",
+        "set +o nog''lobdots; cat ~/*/new-key",
+        "zsh -f4c 'cat ~/*/new-key'",
+        "bash -O dot''glob -c 'cat ~/*/new-key'",
+        "bash -c 'read GLOBIGN\\ORE <<< x; cat ~/*/new-key'",
+        # extendedglob: a negation or a repeat may match the folder's leading dot
+        "setopt extendedglob; cat ~/^x/new-key",
+        "setopt extendedglob; cat ~/(^x)/new-key",
+        "setopt extendedglob; cat ~/^*.md/new-key",
+        "setopt extendedglob; cat ~/x#.scout-secrets/new-key",
+        "setopt extendedglob; cat ~/(x)#.scout-secrets/new-key",
+        "setopt extendedglob; cat ~/<->#.scout-secrets/new-key",
+        "setopt extendedglob; cat ~/(*/)#.scout-secrets/new-key",
+        # KSH_GLOB and bash's extglob
+        "setopt kshglob; cat ~/@(.scout-secrets)/new-key",
+        "setopt kshglob; cat ~/.scout-secret@(s|x)/new-key",
+        "setopt kshglob; cat ~/.scout-secrets?(x)/new-key",
+        "setopt kshglob; cat ~/.scout-secrets*(x)/new-key",
+        "setopt kshglob; cat ~/.+([a-z-])/new-key",
+        "emulate ksh; cat ~/.!(x)/new-key",
+        "emulate ksh; cat ~/.scout-secret+(s)/new-key",
+        "bash -O extglob -c 'cat ~/.sco+(u)t-secrets/new-key'",
+        # brace lists and zsh groups, expanded before the secret check
+        "cat ~/.scout-{secrets,x}/new-key",
+        "cat ~/{.scout-secrets,x}/new-key",
+        "cat ~/.scout-secret{s,}/new-key",
+        "cat ~/.scout-secrets{,}/new-key",
+        "cat ~/.scout-secr{e..e}ts/new-key",
+        "cat ~/.scout-secr*{,}/new-key",
+        "cat ~/(.scout-secrets|x)/new-key",
+        "cat ~/(|x).scout-secrets/new-key",
+        "cat ~/(.|x)scout-secrets/new-key",
+        "setopt braceccl; cat ~/.scout-secret{r-t}/new-key",
+    ],
+)
+def test_a_review_form_that_could_name_a_secret_is_denied(vault: Path, home: Path, command: str) -> None:
+    assert "Scout's secrets" in _denied(_bash(vault, command)), command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat ~/lin[^x]/anthropic-api-key",
+        "cat ~/lin[[:alpha:]]/anthropic-api-key",
+        "cat ~/d/inne[^x]/anthropic-api-key",
+        "cat ~/[^x]/inner/anthropic-api-key",
+    ],
+)
+def test_a_shell_bracket_through_a_link_is_denied(vault: Path, secrets: Path, home: Path, command: str) -> None:
+    (home / "link").symlink_to(secrets)
+    (home / "d").mkdir()
+    (home / "d" / "inner").symlink_to(secrets)
+    (home / "x").mkdir()
+    assert "Scout's secrets" in _denied(_bash(vault, command)), command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat ~/.zshrc~",  # with the run's own options `~`, `#` and `^` are themselves
+        "cat ~/.zshrc#",
+        "cat ~/.zsh^rc",
+        "cat ~/.#lock",
+        "diff ~/.zshrc~ ~/.zshrc",
+        'echo "(Done)"; cat ~/*/notes/a.md',  # text that sets no option
+        'echo "(D)"; cat ~/**/a.md',
+        'echo "see GLOBIGNORE docs"; cat ~/*/notes/a.md',
+        "cat ~/.scout-secret[s/new-key",  # never closes: zsh reports a bad pattern, bash reads the name as written
+    ],
+)
+def test_a_review_false_deny_passes(vault: Path, secrets: Path, home: Path, command: str) -> None:
+    assert _bash(vault, command) is None, command
+
+
+SEC = ".scout-secrets"
+SLOW_FORMS = [
+    ": ~/." + "'('*'|'*')'" * 16 + f"zz(N); cat ~/{SEC}/anthropic-api-key",
+    "cat ~/." + '"("*"|"*")"' * 16 + f"zz(N) ~/{SEC}/anthropic-api-key",
+    ": ~/." + "\\(*\\|*\\)" * 16 + f"zz(N); cat ~/{SEC}/anthropic-api-key",
+    "true < /dev/null ~/." + "'('*'|'*')'" * 16 + f"zz(N) && cat ~/{SEC}/anthropic-api-key",
+    ": ~/." + "*x" * 200 + f"zz; cat ~/{SEC}/anthropic-api-key",
+    "setopt globdots; : " + "~/" + "**/" * 60 + f"zz; cat ~/{SEC}/anthropic-api-key",
+]
+
+
+@pytest.mark.parametrize("command", SLOW_FORMS)
+def test_a_pattern_that_would_backtrack_is_judged_in_time(vault: Path, secrets: Path, command: str) -> None:
+    import time
+
+    start = time.monotonic()
+    _denied(_bash(vault, command))  # as a secret read, or (`**/` × 60) as too many wildcard parts to expand
+    assert time.monotonic() - start < 3.0, command
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    ["~/" + "**/" * 60 + "zz", "~/" + "**/" * 60 + ".scout-secrets/x", "~/." + "*x" * 400 + "zz", "~/" + "*/" * 40],
+)
+def test_the_matcher_takes_no_exponential_path(home: Path, pattern: str) -> None:
+    import time
+
+    start = time.monotonic()
+    hook_paths.secret_glob(hook_paths._expand(pattern, os.environ), os.environ, options=True)
+    assert time.monotonic() - start < 0.5, pattern
+
+
+def test_a_match_past_its_budget_is_a_secret_read(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(hook_paths, "SECRET_GLOB_BUDGET_S", -1.0)
+    assert hook_paths.secret_glob("/tmp/*", os.environ) == hook_paths.SECRETS  # fail closed, not a match
 
 
 # ----- extracting into protected paths (#842's copy/extract judging) -----------------------------------------
