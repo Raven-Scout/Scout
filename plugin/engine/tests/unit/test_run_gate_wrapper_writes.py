@@ -169,6 +169,7 @@ def test_an_ordinary_write_through_a_wrapper_passes(vault: Path, scratch: Path, 
 
 M0 = f"{live_run.MATCH}0{live_run.MATCH}"  # what find's `{}` becomes: each match of the first FindSpec
 F0 = f"{live_run.MATCH_FOLDER}0{live_run.MATCH_FOLDER}"  # the folder holding each match (-execdir)
+N0 = f"{live_run.MATCH_NAME}0{live_run.MATCH_NAME}"  # its name there (-execdir's `{}` is `./NAME`)
 UNSEEN = live_run.UNSEEN_INPUT
 
 
@@ -213,7 +214,7 @@ UNSEEN = live_run.UNSEEN_INPUT
         ),
         (["find", "-fprint", "f"], "", [([], ["f"], "")]),
         (["find", "s", "-delete"], "", [(["rm", "-r", M0], [], "")]),
-        (["gfind", "-H", "a/b", "-execdir", "cp", "x", "{}", "+"], "w/", [(["cp", "x", M0], [], F0 + "/")]),
+        (["gfind", "-H", "a/b", "-execdir", "cp", "x", "{}", "+"], "w/", [(["cp", "x", "./" + N0], [], F0 + "/")]),
         (["fd", ".", "/tmp", "-x", "cp", "{}", "{//}/b"], "", [(["cp", M0, F0 + "/b"], [], "")]),
     ],
 )
@@ -257,7 +258,9 @@ def test_find_matches_walks_as_find_would(tmp_path: Path, monkeypatch: pytest.Mo
 
     def found(**spec: object) -> list[str] | None:
         matches = hook_paths.find_matches(str(tmp_path), live_run.FindSpec(root="r", cwd="", **spec), shown="r")  # type: ignore[arg-type]
-        return None if matches is None else sorted(os.path.relpath(m, tmp_path) for m in matches)
+        if matches is not None:
+            assert all(printed == "r" + m[len(str(tmp_path)) :] for m, printed in matches)  # as find prints it
+        return None if matches is None else sorted(os.path.relpath(m, tmp_path) for m, _printed in matches)
 
     assert found(names=("pre-commit",)) == ["a/.git/hooks/pre-commit"]  # hidden folders too
     assert found(names=("pre-commit",), maxdepth=2) == []
@@ -560,3 +563,138 @@ def test_every_command_option_names_an_option_its_parser_takes_a_value_for() -> 
 )
 def test_842s_writes_are_judged_behind_a_wrapper(vault: Path, command: str) -> None:
     _denied(_bash(vault, command))
+
+
+# ----- the coordinator's second review of #855: B1 (false denies) and B2 (bypasses) ------------------------------
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        # B2.1: a runner's long options, by any unique prefix; an unknown one fails closed.
+        "timeout --sig KILL 5 cp /tmp/x ~/.zshrc",
+        "timeout --k 1 5 cp /tmp/x ~/.zshrc",
+        "timeout --bogus 5 cp /tmp/x y",
+        "gnice --adj 5 cp /tmp/x ~/.zshrc",
+        "stdbuf --o L cp /tmp/x ~/.zshrc",
+        "genv --chd={H} cp /tmp/x .zshrc",
+        "genv --ch {H} cp /tmp/x .zshrc",
+        "genv --uns X cp /tmp/x ~/.zshrc",
+        "genv --split 'cp /tmp/x {H}/.zshrc'",
+        "gtime --o ~/.zshrc true",
+        "echo ~/.zshrc | gxargs --replace cp /tmp/x {{}}",
+        "gxargs --arg-f /tmp/l cp -t ~/.claude",
+        "sudo --chd {H} cp /tmp/x .zshrc",
+        # B2.2: env's -a/--argv0 takes a value.
+        "genv -a n cp /tmp/x ~/.zshrc",
+        "genv --argv0 n cp /tmp/x ~/.zshrc",
+        # B2.3: env -S's words are env's own options again.
+        "env -S '-C ~ cp /tmp/x' .zshrc",
+        "env -S '-C .git' cp /tmp/x config",
+        "env -S '-a n' cp /tmp/x ~/.zshrc",
+        # B2.4: xargs -I takes a whole line, -0 the whole input.
+        "echo 'cp /tmp/x ~/.zshrc' | xargs -I{{}} sh -c '{{}}'",
+        "echo 'cp /tmp/x ~/.zshrc' | xargs -0 sh -c",
+        "echo 'cp /tmp/x ~/.zshrc' | xargs -I{{}} env -S {{}}",
+        # B2.5: input the gate can't read, run as a command.
+        "cat /tmp/l | xargs env",
+        "cat /tmp/l | xargs -I{{}} {{}}",
+        "cat /tmp/l | xargs sh -c",
+        # B2.6: -t's value is the destination, unresolved when it comes from input.
+        "cat /tmp/l | xargs -I{{}} gcp /tmp/.zshrc -t {{}}",
+        "cat /tmp/l | xargs gcp /tmp/.zshrc -t",
+        # B2.7: -execdir on a starting point runs in the folder of the path as printed.
+        "cd .git && find . -maxdepth 0 -execdir cp /tmp/x config \\;",
+        "cd ~/.claude && find .. -maxdepth 0 -execdir cp /tmp/x settings.json \\;",
+        "find .git/. -maxdepth 0 -execdir cp /tmp/x config \\;",
+        # B2.8: -execdir's `./{{}}` is the match.
+        "find ~ -maxdepth 1 -name .zshrc -execdir cp /tmp/x ./{{}} \\;",
+        "find ~ -maxdepth 1 -name .zshrc -execdir tee ./{{}} \\; < /tmp/x",
+        "find ~ -maxdepth 1 -name .zshrc -execdir dd if=/tmp/x of=./{{}} \\;",
+        # B2.9 and B2.10: `--`, and bfs's starting points anywhere, -f, -rm, -exclude.
+        "find -- ~ -maxdepth 1 -name .zshrc -delete",
+        "find -maxdepth 1 -name .zshrc ~ -exec cp /tmp/x {{}} \\;",
+        "bfs {S} -f ~ -maxdepth 1 -name .zshrc -delete",
+        "bfs ~ -maxdepth 1 -name .zshrc -rm",
+        "bfs ~ -maxdepth 1 -exclude -name x -name .zshrc -delete",
+        # B2.11: patterns fnmatch reads otherwise match anything.
+        "find ~ -maxdepth 1 -name '.zshr\\c' -delete",
+        "find ~ -maxdepth 1 -name '.zshr[[:alpha:]]' -delete",
+        "find ~ -maxdepth 1 -name '.zshr[^x]' -delete",
+        "find ~ -maxdepth 1 -iname '.ZSHR\\C' -delete",
+        # B2.12: a test's or a starting point's words as the shell hands them over.
+        "n=.zshrc; find ~ -maxdepth 1 -name $n -delete",
+        'find ~ -maxdepth 1 -name "$(echo .zshrc)" -delete',
+        'find ~ -maxdepth 1 -path "$HOME/.zshrc" -delete',
+        "find ~/{{.zshrc,.zshenv}} -delete",
+        # B2.13: -path sees the path as find prints it.
+        "cd ~ && find . -maxdepth 1 -path ./.zshrc -delete",
+        # B2.14: a starting point made earlier in the command.
+        "mkdir -p {S}/m/.git/hooks && find {S}/m -name hooks -exec cp /tmp/x {{}}/pre-commit \\;",
+        "ln -s ~ {S}/h && find {S}/h/ -name .zshrc -exec cp /tmp/x {{}} \\;",
+        "cp -R ~/code/repo {S}/c2 && find {S}/c2 -name pre-commit -exec cp /tmp/x {{}} \\;",
+        # B2.15: a shell's -c program gets the words after it as $0, $1….
+        "find ~ -maxdepth 1 -name .zshrc -exec sh -c 'cp /tmp/x \"$1\"' _ {{}} \\;",
+        "find ~ -maxdepth 1 -name .zshrc -exec sh -c 'cp /tmp/x \"$0\"' {{}} \\;",
+        "find ~ -maxdepth 1 -name .zshrc -exec zsh -c 'cp /tmp/x \"$@\"' _ {{}} +",
+        "sh -c 'cp /tmp/x \"$1\"' _ ~/.zshrc",
+        # B2.16: macOS's lockf.
+        "lockf /tmp/l cp /tmp/x ~/.zshrc",
+        "caffeinate -i lockf -t 5 /tmp/l cp /tmp/x ~/.zshrc",
+    ],
+)
+def test_the_second_reviews_bypasses_are_denied(present: Path, home: Path, scratch: Path, form: str) -> None:
+    command = form.format(H=home, S=scratch)
+    _denied(_bash(present, command))
+
+
+@pytest.fixture
+def big(scratch: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A folder more than the gate walks, a repository in it: find's matches can't all be looked at."""
+    b = scratch / "big"
+    (b / "proj" / ".git" / "hooks").mkdir(parents=True)
+    for k in range(12):
+        (b / f"f{k}.log").write_text("x\n")
+    monkeypatch.setattr(hook_paths, "MAX_FIND_ENTRIES", 5)
+    return b
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "find {B} -name '*.log' -delete",
+        "find {B} -name 'scout-*.json' -mmin +60 -delete",
+        "find {B} -name '*.log' -exec rm {{}} +",
+        "find {B} -name __pycache__ -prune -exec rm -rf {{}} +",
+        "find {B} -name '*.log' -exec cp /tmp/x {{}} \\;",
+        "find {B} -mmin +60 -delete",
+        "find {B} -maxdepth 1 -name proj -exec rm -rf {{}} +",
+        "find {S}/missing -name '*.o' -delete",
+    ],
+)
+def test_a_find_past_the_walk_judges_only_names_that_reach(present: Path, big: Path, scratch: Path, form: str) -> None:
+    # B1: a starting point too big to walk is judged whole only when its tests could match a protected name, and
+    # a removal as a removal (rm -rf of a folder holding a repository is not a write into one).
+    command = form.format(B=big, S=scratch)
+    assert _bash(present, command) is None, command
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "find {B} -name pre-commit -exec cp /tmp/x {{}} \\;",
+        "find {B} -name hooks -exec cp /tmp/x {{}}/pre-commit \\;",
+        "find {B} -execdir cp /tmp/x config \\;",
+        "find {S}/missing -delete",
+    ],
+)
+def test_a_find_past_the_walk_still_denies_what_could_reach(present: Path, big: Path, scratch: Path, form: str) -> None:
+    command = form.format(B=big, S=scratch)
+    _denied(_bash(present, command))
+
+
+def test_runner_long_options_are_read_by_prefix() -> None:
+    assert live_run._command_word_indexes(["timeout", "--sig", "KILL", "5", "cp"]) == [0, 4]
+    assert live_run._command_word_indexes(["gnice", "--adj", "5", "cp"]) == [0, 3]
+    assert live_run._command_word_indexes(["genv", "--chd=/x", "cp"]) == [0, 2]
+    assert live_run._command_word_indexes(["lockf", "-t", "5", "/tmp/l", "cp"]) == [0, 4]

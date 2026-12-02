@@ -753,19 +753,32 @@ def _holds_a_repository(folder: str) -> str | None:
     return None
 
 
-# How many paths below a find's starting point the gate looks at (find_matches), and for how long, before it refuses
-# the call as too many to check (a hook that times out allows the call).
+# How many paths below a find's starting point the gate looks at (find_matches), and for how long, before it judges
+# the starting point as a whole instead (a hook that times out allows the call).
 MAX_FIND_ENTRIES = 20000
 FIND_BUDGET_S = 0.75
+# The names inside a repository's git dir that change what git runs or reads (its hooks, config, refs, objects…),
+# and git's hook names: with the protected paths' own names, what a find's -name must be able to match for a write
+# or removal of what it finds to reach one, when the gate can't walk what it finds.
+GIT_NAMES = (
+    ".git", "config", "config.worktree", "HEAD", "hooks", "index", "packed-refs", "info", "objects", "refs",
+    "logs", "modules", "worktrees", "description", "FETCH_HEAD", "ORIG_HEAD", "MERGE_HEAD", "COMMIT_EDITMSG",
+    "attributes", "exclude", "alternates", "commondir", "gitdir", "shallow", "sparse-checkout", "applypatch-msg",
+    "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit", "prepare-commit-msg", "commit-msg",
+    "post-commit", "pre-rebase", "post-checkout", "post-merge", "pre-push", "pre-receive", "update",
+    "proc-receive", "post-receive", "post-update", "reference-transaction", "push-to-checkout", "pre-auto-gc",
+    "post-rewrite", "sendemail-validate", "fsmonitor-watchman", "post-index-change", "p4-changelist",
+    "p4-prepare-changelist", "p4-post-changelist", "p4-pre-submit",
+)  # fmt: skip
 
 
-def find_matches(root: str, spec: Any, shown: str) -> list[str] | None:
-    """The paths ``find`` matches below ``root`` (its starting point, resolved; ``shown`` as written, which its
-    ``-path`` tests see), as find would walk it: to ``spec.maxdepth``, from ``spec.mindepth``, into linked folders
-    only with ``spec.follow``, each name fitting every ``-name``/``-iname`` pattern and each printed path every
-    ``-path``/``-ipath`` one (scout.kb.live_run.FindSpec). None past :data:`MAX_FIND_ENTRIES` paths or
-    :data:`FIND_BUDGET_S`: the caller judges the starting point as a whole instead. A starting point that isn't
-    there matches nothing."""
+def find_matches(root: str, spec: Any, shown: str) -> list[tuple[str, str]] | None:
+    """The paths ``find`` matches below ``root`` (its starting point, resolved; ``shown`` as find prints it, which
+    its ``-path`` tests see), each with the path as printed, as find would walk it: to ``spec.maxdepth``, from
+    ``spec.mindepth``, into linked folders only with ``spec.follow``, each name fitting every ``-name``/``-iname``
+    pattern and each printed path every ``-path``/``-ipath`` one (scout.kb.live_run.FindSpec). None past
+    :data:`MAX_FIND_ENTRIES` paths or :data:`FIND_BUDGET_S`: the caller judges the starting point as a whole
+    instead. A starting point that isn't there matches nothing."""
     import fnmatch
 
     deadline = time.monotonic() + FIND_BUDGET_S
@@ -783,7 +796,7 @@ def find_matches(root: str, spec: Any, shown: str) -> list[str] | None:
 
     if not os.path.lexists(root):
         return []
-    out: list[str] = []
+    out: list[tuple[str, str]] = []
     stack = [(root, shown.rstrip("/") or shown, 0)]
     seen = 0
     while stack:
@@ -792,7 +805,7 @@ def find_matches(root: str, spec: Any, shown: str) -> list[str] | None:
         if seen > MAX_FIND_ENTRIES or time.monotonic() > deadline:
             return None
         if fits(path, printed, depth):
-            out.append(path)
+            out.append((path, printed))
         if spec.maxdepth is not None and depth >= spec.maxdepth:
             continue
         if not os.path.isdir(path) or (depth > 0 and not spec.follow and os.path.islink(path)):

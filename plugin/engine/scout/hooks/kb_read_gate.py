@@ -75,6 +75,7 @@ from scout.kb.live_run import (
     _VAR,
     MATCH,
     MATCH_FOLDER,
+    MATCH_NAME,
     PREFIX,
     TREE,
     FoundWrite,
@@ -574,26 +575,89 @@ def _decide_bash(
         # `*/` is folders only: keep the slash a join drops, or the glob would match files too.
         return joined + "/" if text.endswith("/") and not joined.endswith("/") else joined
 
-    found_memo: dict[tuple[str, object], list[str] | None] = {}
+    found_memo: dict[tuple[str, object, str], list[tuple[str, str]] | None] = {}
+    protected_names: list[str] = []
+
+    def names_reach(write: FoundWrite) -> bool:
+        """Whether a path ``write`` makes could be (or hold) a protected path, by name only: its own name, made from
+        a match's name the find's ``-name``/``-iname``/``-path`` tests let by, or a name the template adds, is a
+        protected path's (any part of one: removing or writing below a folder reaches what it holds) or a git dir's
+        (scout.kb.hook_paths.GIT_NAMES). A test the gate doesn't read lets any name by."""
+        if not protected_names:
+            parts = {p for root in hook_paths.protected_roots(vault, env) for p in root.key.split("/") if p}
+            protected_names.extend(n.casefold() for n in parts | set(hook_paths.GIT_NAMES))
+        spec = write.spec
+        lasts: list[str] = []
+        for pattern in (*spec.paths, *spec.ipaths):
+            last = pattern.rsplit("/", 1)[-1] if "/" in pattern else ""
+            if not last or any(c in last for c in "*?["):
+                lasts = []
+                break
+            lasts.append(last.casefold())
+        patterns = [p.casefold() for p in (*spec.names, *spec.inames)]
+
+        def fits(name: str) -> bool:
+            return all(fnmatch.fnmatchcase(name, p) for p in patterns) and all(name == last for last in lasts)
+
+        at = max(write.template.rfind(m) for m in (MATCH, MATCH_FOLDER, MATCH_NAME))
+        if at < 0:
+            return True
+        suffix, *later = write.template[at + 1 :].split("/")
+        if any(part.casefold() in protected_names for part in later if part not in ("", ".")):
+            return True
+        if write.template[at] == MATCH_FOLDER:  # the folder holding a match: any folder one may be in
+            return any(fits(name) for name in protected_names)
+        suffix = suffix.casefold()
+        return any(name.endswith(suffix) and fits(name[: len(name) - len(suffix)]) for name in protected_names)
 
     def found_protected(root: str, raw: str, write: FoundWrite) -> str | None:
-        """Each path a find's command makes from what it matches below ``root`` (walked as find would), judged as a
-        folder written below: a match inside any repository's .git counts, not only the vault's."""
-        key = (root, write.spec)
+        """Each path a find's command makes from what it matches below ``root`` (walked as find would): a removal
+        judged as one, a write as a folder written below (a match inside any repository's .git counts, not only
+        the vault's). Where the gate can't walk (too many paths, or a starting point not there yet: one the same
+        command makes), only a template whose names could reach a protected path is judged, by the starting point
+        as a whole; one not there is unresolved."""
+        check = hook_paths.removes_protected if write.removes else hook_paths.tree_write_protected
+        spec = write.spec
+        # What find prints for the starting point (its -path tests and -execdir folder see that): as written.
+        shown = text_of(raw) or root
+        if not spec.root.startswith(("/", "~", "$")) and spec.cwd and shown.startswith(spec.cwd):
+            shown = shown[len(spec.cwd) :]
+        shown = hook_paths._expand(shown, env)
+        if _glob_targets(resolve(raw) or root) != [root]:
+            shown = root  # a glob's match: printed as the shell expanded it
+        here = resolve(spec.cwd) or str(cwd)
+
+        def folder_of(match: str, printed: str) -> str:
+            if match != root:
+                return os.path.dirname(match)
+            # The starting point itself: find runs -execdir's command in the folder of the path as printed (`.`,
+            # `..` and `x/.` in the folder it names).
+            folder = os.path.dirname(printed.rstrip("/")) if printed not in (".", "..") else ""
+            return os.path.normpath(os.path.join(here, folder)) if folder else here
+
+        if not os.path.lexists(root):
+            if not names_reach(write):
+                return None
+            return check(root, vault, env) or hook_paths.UNRESOLVED
+        key = (root, spec, shown)
         if key not in found_memo:
-            found_memo[key] = hook_paths.find_matches(root, write.spec, shown=raw)
+            found_memo[key] = hook_paths.find_matches(root, spec, shown=shown)
         matches = found_memo[key]
         if matches is None:
-            # More than the gate walks in time: judge the starting point as a folder written below (an extract's
-            # rule), and the folder holding it (an -execdir command's, for the starting point itself).
-            return hook_paths.tree_write_protected(root, vault, env) or (
-                hook_paths.tree_write_protected(os.path.dirname(root), vault, env)
-                if MATCH_FOLDER in write.template
-                else None
+            # More than the gate walks in time: judge the starting point as a whole (and the folder holding it,
+            # for an -execdir command's), when a name the template makes could reach a protected path.
+            if not names_reach(write):
+                return None
+            return check(root, vault, env) or (
+                check(folder_of(root, shown), vault, env) if MATCH_FOLDER in write.template else None
             )
-        for match in matches:
-            made = write.template.replace(MATCH, match).replace(MATCH_FOLDER, os.path.dirname(match))
-            found = hook_paths.tree_write_protected(made, vault, env)
+        for match, printed in matches:
+            made = (
+                write.template.replace(MATCH_FOLDER, folder_of(match, printed))
+                .replace(MATCH_NAME, os.path.basename(printed.rstrip("/")) or printed)
+                .replace(MATCH, match)
+            )
+            found = check(os.path.normpath(made), vault, env)
             if found is not None:
                 return found
         return None
