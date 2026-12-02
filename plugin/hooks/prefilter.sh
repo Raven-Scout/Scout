@@ -251,6 +251,15 @@ bash_pattern() {
     #    sed, perl and dd are matched above; any other reader needs a KB name, a glob, a `$` or a cd.)
     alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4)([^A-Za-z0-9_.-]|$)'
     alt "$word"'g?diff[^;&|]* (-[A-Za-z]*r|--recursive)'
+
+    # -- Where the shell looks for a program: PATH, zsh's `path`, and the table `hash`, `rehash` or
+    #    `commands[…]` fill. After a change a bare word may run a file of the run's own, so Python judges
+    #    each command word (`PATH=tmp evil.sh`, `path=tmp; x`, `hash ls=tmp/evil; ls`). And zsh's
+    #    `emulate … -c 'code'`, which runs its code as `eval` does.
+    alt '(^|[^A-Za-z0-9_])PATH([^A-Za-z0-9_]|$)'
+    alt "$word_or_path"'path([^A-Za-z0-9_./-]|$)'
+    alt "$word"'(hash|rehash|emulate)([^A-Za-z0-9_.-]|$)'
+    alt 'commands\['
 }
 
 # Sets $re: the rules bash_needs_python also applies ignoring letter case (grep -i). On a case-insensitive

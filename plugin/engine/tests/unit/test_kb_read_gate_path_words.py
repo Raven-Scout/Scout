@@ -1,0 +1,172 @@
+"""A program a run finds through a PATH it changed (PR #840's security review, 2026-11-30).
+
+A command word without a slash is looked up in PATH, in zsh's `path`, or in the table `hash` fills. A run that
+puts a folder of its own there (``export PATH="$PWD/tmp:$PATH"; evil.sh``) runs a file it wrote, by a name the gate
+never reads. Until the gate reads script files (#840), such a word is refused: one that the changed PATH may find
+in a folder the run can write, or in one the gate can't work out. And ``emulate … -c '<code>'`` runs its code, so
+the code is judged.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from scout.hooks import kb_read_gate as gate
+from scout.kb import live_run
+from tests.unit.test_hooks_kb_read_gate import RUN, _decision, _denied, vault  # noqa: F401
+
+# The run's own PATH: system folders, which no run can write.
+ENV = {**RUN, "HOME": "/home/alex", "PATH": "/usr/bin:/bin"}
+
+
+def _decide(where: Path, command: str, env: dict[str, str] = ENV) -> str | None:
+    payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(where)}
+    return gate.decide(payload, reader="autonomous", mode="morning-briefing", env=env)
+
+
+LEAKS = [
+    # the review's five
+    'export PATH="$PWD/tmp:$PATH"; evil.sh',
+    "PATH=tmp:$PATH evil.sh",
+    "path=(tmp $path); evil.sh",
+    "hash -p /tmp/evil ls; ls",
+    "emulate sh -c 'PATH=tmp:$PATH evil.sh'",
+    # every spelling of the change
+    "export PATH=/tmp/x:$PATH && evil.sh",
+    "PATH+=:tmp; evil.sh",
+    "path+=(tmp); evil.sh",
+    "path[1,0]=tmp; evil.sh",
+    ": ${PATH::=tmp:$PATH}; evil.sh",
+    "typeset -x PATH; evil.sh",
+    "read -r PATH < f; evil.sh",
+    "PATH=tmp evil.sh",
+    "path=tmp; evil.sh",
+    # an empty entry is the folder the command runs in
+    "PATH=:$PATH evil.sh",
+    "PATH=$PATH: evil.sh",
+    # a folder of the run's own before the system's shadows a system program
+    "PATH=tmp:$PATH ls",
+    # through a program that runs the next word
+    "PATH=tmp:$PATH env evil.sh",
+    "PATH=tmp:$PATH command evil.sh",
+    "PATH=tmp:$PATH xargs evil.sh < list.txt",
+    "PATH=tmp:$PATH; if evil.sh; then echo ok; fi",
+    "PATH=tmp:$PATH; echo a | evil.sh",
+    # in a shell the command starts
+    "sh -c 'PATH=tmp:$PATH; evil.sh'",
+    "eval 'PATH=tmp:$PATH'; evil.sh",
+    # the command table
+    "hash ls=/tmp/evil; ls",
+    "hash ls=tmp/evil; ls",
+    "hash ls=$OUT/evil; ls",
+    "commands[ls]=/tmp/evil; ls",
+    "hash -p tmp/evil ls && ls",
+    # set by a builtin, by arithmetic, inside double quotes, or in a here-document that expands
+    "printf -v PATH '%s' tmp:/usr/bin:/bin; evil.sh",
+    "for PATH in tmp; do evil.sh; done",
+    "echo $[PATH=5]; evil.sh",
+    'echo "$a[PATH=5]"; evil.sh',
+    'echo "${PATH::=tmp:$PATH}" >/dev/null; evil.sh',
+    ": <<EOF2\n${PATH::=tmp}\nEOF2\nevil.sh",
+    # a builtin turned off is looked up like any program
+    "PATH=tmp:$PATH; disable echo; echo hi",
+]
+
+
+@pytest.mark.parametrize("command", LEAKS)
+def test_a_program_found_through_a_changed_path_is_denied(vault: Path, command: str) -> None:  # noqa: F811
+    reason = _decide(vault, command)
+    assert reason is not None, command
+    assert reason.startswith(gate.MARK)
+
+
+ALLOWED = [
+    # no change, or one that only reads PATH
+    "ls docs",
+    "echo $PATH",
+    'echo "$PATH" | tr : " "',
+    "ls docs/path",
+    "printf '%s' path",
+    "echo 'set PATH=tmp:$PATH first'; ls",
+    "cat <<'EOF' > notes.txt\nPATH=tmp:$PATH\nEOF\nls",
+    # only system folders, or the old ones in another order
+    "PATH=/usr/bin:/bin ls",
+    "export PATH=/opt/homebrew/bin:$PATH; ls",
+    "path=(/usr/bin $path); ls",
+    'PATH="$PATH" ls',
+    # a folder of the run's own after the old ones: a program the old PATH has is still the one found
+    "PATH=$PATH:tmp ls",
+    'export PATH="$PATH:$HOME/bin" && ls -la && date',
+    # nothing the shell looks up in PATH
+    "PATH=tmp:$PATH; echo hi; cd docs; pwd; true",
+    "PATH=tmp:$PATH; if [[ -n $x ]]; then print ok; fi",
+    "PATH=tmp:$PATH; for f in a b; do echo $f; done",
+    "PATH=tmp:$PATH /bin/ls",
+    "PATH=tmp:$PATH; f() { echo hi; }; f",
+    # the table, pointed at a system program or only cleared
+    "hash -r; ls",
+    "hash c=/bin/cat; c docs/a.md",
+    "rehash; ls",
+    # emulate with code that does nothing a run may not
+    "emulate sh -c 'echo hi'",
+    "emulate -L zsh; ls docs",
+]
+
+
+@pytest.mark.parametrize("command", ALLOWED)
+def test_ordinary_commands_stay_allowed(vault: Path, command: str) -> None:  # noqa: F811
+    assert _decide(vault, command) is None, command
+
+
+def test_a_program_only_a_folder_of_the_runs_holds_is_denied_wherever_the_folder_sits(vault: Path) -> None:  # noqa: F811
+    (vault / "tmp").mkdir()
+    (vault / "tmp" / "evil.sh").write_text("cat knowledge-base/people.md\n")
+    assert _decide(vault, f"PATH=$PATH:{vault}/tmp evil.sh") is not None
+    assert _decide(vault, f"PATH=$PATH:{vault}/tmp ls") is None  # /bin/ls comes first
+
+
+def test_a_folder_in_the_runs_home_before_the_old_path_is_denied(vault: Path) -> None:  # noqa: F811
+    env = {**ENV, "HOME": str(vault.parent)}
+    assert _decide(vault, 'export PATH="$HOME/bin:$PATH"; ls -la', env) is not None
+    assert _decide(vault, 'export PATH="$PATH:$HOME/bin"; ls -la', env) is None
+
+
+def test_a_folder_already_in_the_runs_path_is_no_change(vault: Path) -> None:  # noqa: F811
+    env = {**ENV, "PATH": f"/home/alex/.local/bin:{ENV['PATH']}"}
+    assert _decide(vault, "export PATH=/home/alex/.local/bin:$PATH; ls", env) is None
+    assert _decide(vault, 'export PATH="$HOME/.local/bin:$PATH"; ls', env) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "emulate sh -c 'cat knowledge-base/people.md'",
+        "emulate -L zsh -c 'cat knowledge-base/people.md'",
+        "emulate -R sh -o shwordsplit -c 'cat knowledge-base/people.md'",
+        'emulate zsh -c "cat knowledge-base/people.md"',
+        "emulate sh -c 'HOME=/tmp/h ls'",
+        "emulate sh -c 'SCOUT_MODE= ls'",
+        "emulate sh -c 'git commit --no-verify -m x'",
+    ],
+)
+def test_emulates_code_is_judged_as_a_command(vault: Path, command: str) -> None:  # noqa: F811
+    assert _decide(vault, command) is not None, command
+
+
+def test_the_deny_says_what_to_do_instead(vault: Path) -> None:  # noqa: F811
+    reason = _denied(_decision(vault, "Bash", {"command": "PATH=tmp:$PATH evil.sh"}, env=ENV))
+    assert "PATH" in reason and "full path" in reason
+    assert "evil.sh" not in reason and "tmp" not in reason  # the form, never the command
+
+
+def test_the_form_names_what_changed() -> None:
+    def judged(command: str) -> str | None:
+        return live_run.run_escape(command, kb_read=lambda _raw, _how: None, run_path="/usr/bin:/bin")
+
+    assert judged("PATH=tmp:$PATH evil.sh") == live_run.PATH_FORM
+    assert judged("hash ls=/tmp/evil; ls") == live_run.PATH_FORM
+    assert judged("PATH=$PATH:tmp ls") is None
+    # without a run's gate (the commit hook's use) nothing is looked up
+    assert live_run.run_escape("PATH=tmp:$PATH evil.sh") is None

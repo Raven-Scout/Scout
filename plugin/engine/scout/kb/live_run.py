@@ -1493,6 +1493,7 @@ _STATE: dict[str, Any] = {
     "command": "", "home": None, "engine_clones": [], "texts": [], "run_path": "",
     "words": {}, "functions": {}, "calls": 0, "literals": 0,
     "defining": False, "aliased": set(), "sourced": False, "locals": [], "escaped": [], "body_depths": [],
+    "hashed": {},
 }  # fmt: skip
 _VAR = re.compile(r"\$\{(\w+)\}|\$(\w+)")
 # An interpreter given its program inline or on stdin.
@@ -2343,15 +2344,44 @@ def _scanned_texts() -> list[tuple[str, str]]:
 _SAFE_PATH_DIRS = ("/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin")
 
 
-def _path_keeps_git(command: str, masked: str | None = None) -> bool:
+def _holds(folder: str, word: str) -> bool:
+    """Whether ``folder`` holds a program the shell would run for ``word``."""
+    path = os.path.join(folder, word)
+    return os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def _run_cant_write(path: str) -> bool:
+    """Whether the run surely can't put a file of its own at ``path`` (absolute): neither it nor any folder above
+    it, as spelled or with its links followed, is writable by this user. The run's sandbox only takes writes
+    away, so what the user can't write the run can't either."""
+    for start in {os.path.normpath(path), os.path.realpath(path)}:
+        at = start
+        while True:
+            if os.path.lexists(at) and os.access(at, os.W_OK):
+                return False
+            parent = os.path.dirname(at)
+            if parent == at:
+                break
+            at = parent
+    return True
+
+
+def _path_keeps_git(command: str, masked: str | None = None, word: str | None = None, lone: bool = True) -> bool:
     """Whether every change the command makes to PATH (or zsh's ``path``) only reorders the folders the run's PATH
     already has or adds fixed system folders (:data:`_SAFE_PATH_DIRS`): never a folder of its own, which could hold
     a planted ``git``, ``ssh`` or a hook's ``python3`` (review of #817, round 7). Assignments in every spelling count
     (``PATH=``, ``PATH+=``, ``path=(…)``, ``path[1,0]=``, ``${PATH::=…}``, ``${PATH:=…}``, ``${PATH=…}``); PATH set any
-    other way (``read``, ``typeset``, ``export PATH`` alone, ``${(P)…}``) is refused."""
+    other way (``read``, ``typeset``, ``export PATH`` alone, ``${(P)…}``) is refused. An empty entry is the folder
+    the command runs in: refused too.
+
+    With ``word`` (a command word without a slash, see :func:`_path_word_form`) the question is where the changed
+    PATH finds that program: each change's folders are read in order, and it is fine once a folder the run had or
+    can't write (:func:`_run_cant_write`) holds the word, or the old PATH does where the change keeps it
+    (``$PATH``; only when the command changes PATH once, ``lone``, since after another change ``$PATH`` is no
+    longer the run's). A folder of the run's own, or one the gate can't work out, before that is refused."""
     home = (_STATE["home"] or "").rstrip("/")
-    allowed = {os.path.normpath(d) for d in (_STATE.get("run_path") or "").split(":") if d.startswith("/")}
-    allowed |= set(_SAFE_PATH_DIRS)
+    run_dirs = [os.path.normpath(d) for d in (_STATE.get("run_path") or "").split(":") if d.startswith("/")]
+    allowed = set(run_dirs) | set(_SAFE_PATH_DIRS)
     text = command if masked is None else masked
     if "${(P)" in command or "${(P" in command:
         return False
@@ -2359,24 +2389,31 @@ def _path_keeps_git(command: str, masked: str | None = None) -> bool:
     def fine(entries: list[str], old: tuple[str, ...]) -> bool:
         for raw in entries:
             raw = raw.strip("\"'")
-            if not raw or raw in old:
-                continue  # the old value
+            if raw in old:  # the old value
+                if word is not None and lone and any(_holds(d, word) for d in run_dirs):
+                    return True  # the old PATH has it, before anything the change puts after
+                continue
+            if not raw:
+                return False  # an empty entry: the folder the command runs in
             folder = raw
             for start_ in ("~/", "$HOME/", "${HOME}/"):
                 if folder.startswith(start_) and home:
                     folder = home + "/" + folder[len(start_) :]
             if _dynamic(folder) or not folder.startswith("/"):
                 return False
-            if os.path.normpath(folder) not in allowed:
+            folder = os.path.normpath(folder)
+            if folder not in allowed and (word is None or not _run_cant_write(folder)):
                 return False
+            if word is not None and _holds(folder, word):
+                return True
         return True
 
     for m in _PATH_WORD.finditer(text):
-        word, start = m[0], m.start()
+        name, start = m[0], m.start()
         if command[max(0, start - 2) : start] == "${":
             param = re.match(r"(?::?:?=|=)([^}]*)\}", command[m.end() :])
             if param is not None:  # `${PATH::=…}`: an assignment
-                if not fine(param[1].split(":" if word == "PATH" else None), ("$PATH", "${PATH}", "$path")):
+                if not fine(param[1].split(":" if name == "PATH" else None), ("$PATH", "${PATH}", "$path")):
                     return False
             continue  # else a read of it
         if command[max(0, start - 1) : start] == "$":
@@ -2394,19 +2431,116 @@ def _path_keeps_git(command: str, masked: str | None = None) -> bool:
                 return False
             continue
         rest = rest[len(op[0]) :]
-        if word == "path":
+        appends = op[0] == "+=" and index is None  # `PATH+=:x`, `path+=(x)`: after the old value
+        if name == "path":
             group = re.match(r"\(([^()]*)\)", rest)
             values = group[1].split() if group else [re.match(r"[^\s;&|()]*", rest)[0]]  # type: ignore[index]
-            if not fine(values, ("$path", "${path}", "$path[@]", "${path[@]}")):
+            if not fine([*(["$path"] if appends else []), *values], ("$path", "${path}", "$path[@]", "${path[@]}")):
                 return False
         else:
             value = re.match(r'"([^"]*)"|\'([^\']*)\'|([^\s;&|()]*)', rest)
             raw = (
                 (value[1] if value[1] is not None else value[2] if value[2] is not None else value[3]) if value else ""
             )
-            if not fine(raw.split(":"), ("$PATH", "${PATH}")):
+            if not fine((("$PATH" if appends else "") + raw).split(":"), ("$PATH", "${PATH}")):
                 return False
     return True
+
+
+# A command word without a slash that the PATH the command changed (or the table `hash` fills) may find in a folder
+# the run can write, or in one the gate can't work out: a file the run wrote, run by a name the gate never reads
+# (PR #840's security review, 2026-11-30). Refused until the gate reads script files.
+PATH_FORM = "a program found through a PATH the run changed"
+# Words the shell never looks up in PATH: its reserved words and zsh's builtins (bash's are among them).
+_NOT_LOOKED_UP = frozenset(
+    """
+    ! [[ ]] (( { } if then elif else fi for foreach end while until do done case esac select repeat function time
+    coproc nocorrect noglob in always
+    . : [ alias autoload bg bindkey break builtin bye cd chdir command compdef continue declare dirs disable disown
+    echo emulate enable eval exec exit export false fc fg float functions getln getopts hash history integer jobs
+    kill let limit local log logout popd print printf pushd pushln pwd r read readonly rehash return sched set
+    setopt shift source suspend test times trap true ttyctl type typeset ulimit umask unalias unfunction unhash
+    unlimit unset unsetopt vared wait whence where which zcompile zformat zle zmodload zparseopts zregexparse
+    zstyle
+    """.split()
+)
+# `disable echo`, `unfunction f`, `enable -n`: then a builtin's or a function's name is looked up like any program.
+_TURNS_NAMES_OFF = re.compile(r"(?<![\w/.-])(?:disable|enable|unfunction|unhash|unalias|unset)(?![\w/.-])")
+# Each place a command sets PATH or `path`: `PATH=`, `PATH+=`, `path[1,0]=`, `${PATH::=`.
+_PATH_SET = re.compile(r"(?<![A-Za-z0-9_$])(?:PATH|path)(?:\[[^\]]*\])?\+?=|\$\{PATH:{0,2}=")
+# An assignment to it that double quotes don't stop: arithmetic (`$[PATH=5]`, `$a[PATH=5]`, `$((PATH=5))`) and
+# `${PATH::=…}`.
+_QUOTED_PATH_SET = re.compile(r"[\[(]\s*(?:PATH|path)\s*(?:[-+*/%&|^]|<<|>>)?=(?!=)|\$\{(?:PATH|path):{0,2}=")
+
+
+def _path_word_form(words: list[str]) -> str | None:
+    """:data:`PATH_FORM` when a command word of ``words`` without a slash may be a program of the run's own: the
+    command (any text the walk has read: a nested shell's too) changes PATH or zsh's ``path`` so that a folder the
+    run can write, or one the gate can't work out, comes before the folder that holds the word
+    (:func:`_path_keeps_git`), or ``hash`` or ``commands[…]`` points the word at such a file. Reserved words,
+    builtins and the command's own functions are never looked up, unless the command turns one off."""
+    hashed: dict[str, str | None] = _STATE["hashed"]
+    # A here-document that expands runs its `${PATH::=…}` and `$[PATH=…]` too: its body is read like a command.
+    bodies = [body for body, expands in _STATE["bodies"] if expands and _PATH_WORD.search(body)]
+    changed = bool(bodies) or any(_PATH_WORD.search(text) for text in _STATE["texts"])
+    if not changed and not hashed:
+        return None
+    scanned: list[tuple[str, str]] | None = None
+    allowed = {os.path.normpath(d) for d in (_STATE.get("run_path") or "").split(":") if d.startswith("/")}
+    allowed |= set(_SAFE_PATH_DIRS)
+    for i in _command_word_indexes(words):
+        word = _unshield(words[i])
+        if not word or "/" in word or _dynamic(word) or word == _UNKNOWN_READER or _ASSIGN_ANY.match(word):
+            continue
+        if scanned is None:
+            # Quoted text is data, but for an assignment the shell still makes inside double quotes
+            # (`"$a[PATH=5]"`, `"$((PATH=5))"`, `"${PATH::=x}"`): such a text is read as it is.
+            scanned = [
+                (text, text if _QUOTED_PATH_SET.search(text) and not _QUOTED_PATH_SET.search(masked) else masked)
+                for text, masked in _scanned_texts()
+            ] + [(body, body) for body in bodies]
+        off = any(_TURNS_NAMES_OFF.search(masked) for _text, masked in scanned)
+        if not off and (word in _NOT_LOOKED_UP or word in _STATE["functions"]):
+            continue
+        if word in hashed:
+            target = hashed[word]
+            if target is None or not (os.path.dirname(target) in allowed or _run_cant_write(target)):
+                return PATH_FORM
+            continue  # the table names the file: PATH isn't searched
+        if not changed:
+            continue
+        lone = sum(len(_PATH_SET.findall(masked)) for _text, masked in scanned) <= 1
+        if any(_PATH_WORD.search(masked) and not _path_keeps_git(text, masked, word, lone) for text, masked in scanned):
+            return PATH_FORM
+    return None
+
+
+def _record_hashed(words: list[str]) -> None:
+    """The names a segment points at a file in the shell's command table: ``hash c=/x``, bash's ``hash -p /x c``,
+    zsh's ``commands[c]=/x``. Each with the file, or None where the gate can't work it out."""
+
+    def place(value: str) -> str | None:
+        value = _unshield(value)
+        return os.path.normpath(value) if value.startswith("/") and not _dynamic(value) else None
+
+    for w in words:
+        table = re.match(r"commands\[([^\]]+)\]\+?=", w)
+        if table is not None:
+            _STATE["hashed"][table[1].strip("\"'")] = place(w[table.end() :])
+    while words and (words[0] in _KEYWORDS or _ASSIGN_ANY.match(words[0]) or _program(words[0]) in _PREFIX):
+        words = words[1:]
+    if not words or _program(words[0]) != "hash":
+        return
+    args = words[1:]
+    for k, a in enumerate(args):
+        m = _ASSIGN_ANY.match(a)
+        if m is not None:
+            _STATE["hashed"][m[1]] = place(a[m.end() :])
+        elif a.startswith("-") and "p" in a[1:] and k + 2 < len(args) and not a.startswith("--"):
+            _STATE["hashed"][args[k + 2]] = place(args[k + 1])
+        elif a.startswith("-") and "p" in a[1:] and not a.startswith("--"):
+            for name in args[k + 1 :]:
+                _STATE["hashed"][name] = None
 
 
 # The vault's commit helper: the one git-* program that isn't git's.
@@ -3717,6 +3851,7 @@ def _after_segment(words: list[str]) -> None:
     may hold any variable or function, so every variable is "computed" and every program may be a function
     (_STATE["sourced"]); ``hash c=…``, ``alias c=…``, ``commands[c]=…``, ``functions -c f c`` make c a program
     the gate can't read (_STATE["aliased"])."""
+    _record_hashed(words)
     for w in words:
         table = _NAME_TABLES.match(w)
         if table is not None:
@@ -4057,6 +4192,21 @@ def _shell_script(args: list[str], shell: str = "sh") -> str | None:
     return args[i] if given and i < len(args) else None
 
 
+def _emulate_code(args: list[str]) -> str | None:
+    """The code zsh's ``emulate [-lLR] [shell] [-o option …] -c '<code>'`` runs: the word after ``-c`` (alone or in
+    a cluster), else None. It is a command, never data (PR #840's security review)."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-o", "+o"):
+            i += 2
+            continue
+        if a.startswith("-") and not a.startswith("--") and "c" in a[1:]:
+            return args[i + 1] if i + 1 < len(args) else None
+        i += 1
+    return None
+
+
 def _dq_unescape(text: str) -> str:
     """A word as a double-quoted string hands it over: ``\\$``, ``\\```, ``\\\\`` and ``\\"`` lose their backslash,
     which the tokenizer keeps (``eval "\\$x kb"`` runs ``$x kb``). A single-quoted word keeps them: this
@@ -4095,6 +4245,10 @@ def _plain_escape(words: list[str], depth: int) -> str | None:
         return _run_escape(_dq_unescape(script), depth + 1)
     if name == "eval":
         return _run_escape(_dq_unescape(" ".join(args)), depth + 1)
+    if name == "emulate":
+        code = _emulate_code(args)
+        if code is not None:
+            return _run_escape(_dq_unescape(code), depth + 1)
     if name == "trap":
         rest = args[1:] if args[:1] == ["--"] else args
         if len(rest) >= 2 and rest[0] and not rest[0].startswith("-"):
@@ -4177,6 +4331,7 @@ def run_escape(
             locals=[],
             escaped=[],
             body_depths=[],
+            hashed={},
         )
         RESOLVED.clear()
     try:
@@ -4477,6 +4632,8 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
             found = _segment_escape(
                 words_, literal_, segment, targets, literal_reads, strings, fed, cwd, oldpwd, depth, next_op
             )
+            if found is None and not skip and _KB_READ is not None:
+                found = _path_word_form(words_)
             if resolved is words and words_ is not words:
                 resolved = words_
             if found is not None:
@@ -4492,6 +4649,8 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
                 found = _segment_escape(
                     words_, literal_, segment, targets, literal_reads, strings, fed, cwd, oldpwd, depth, next_op
                 )
+                if found is None and _KB_READ is not None:
+                    found = _path_word_form(words_)
                 if found is not None:
                     break
             if found is not None:
