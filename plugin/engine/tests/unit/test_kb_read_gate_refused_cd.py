@@ -35,7 +35,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (v / "knowledge-base.md").write_text("# KB\n")
     (v / "scout-config.yaml").write_text("user: {}\n")
     (v / "docs" / "kbl").symlink_to(v / "knowledge-base")
-    (h / "elsewhere").mkdir()
+    (h / "elsewhere" / "b").mkdir(parents=True)
     monkeypatch.setenv("SCOUT_DATA_DIR", str(v))
     return h.resolve()
 
@@ -111,7 +111,7 @@ def test_a_write_after_a_refused_cd_is_judged_from_where_the_shell_stayed(home: 
         "cd ~/elsewhere; grep -rn alpha .",
         "cd ~/elsewhere && ls; cd -; ls scripts",
         "pushd docs >/dev/null; ls; popd >/dev/null; ls scripts",
-        "pushd ~/elsewhere; pushd /tmp; popd; grep -rn alpha .",
+        "pushd ~/elsewhere; pushd b; popd; grep -rn alpha .",
         # what follows `cd x &&` never runs when the cd is refused
         "cd /nonexistent && grep -rn alpha .",
         "cd /nonexistent 2>/dev/null && cat docs/kbl/top.md",
