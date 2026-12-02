@@ -103,10 +103,51 @@ def _worktrees(root: Path) -> list[Path]:
     return [_resolved(f[len("worktree ") :]) for f in fields if f.startswith("worktree ")]
 
 
-def vault_roots(vault: Path) -> tuple[Path, ...]:
-    """The vault, then the same folder in each other worktree of its repository. Just the vault when it isn't one."""
+def _worktrees_on_disk(root: Path) -> list[Path]:
+    """:func:`_worktrees` read from git's own files, never running git: the sessions index starts no subprocess.
+
+    The nearest ``.git`` above ``root`` names the common git dir (a folder, or a ``gitdir:`` file whose folder has a
+    ``commondir``); its parent is the main worktree and each ``worktrees/<name>/gitdir`` names a linked one's ``.git``.
+    A linked worktree whose folder is gone is left out. [] for a bare repository or anything unexpected."""
+    try:
+        holder = next((f for f in (root, *root.parents) if (f / ".git").exists()), None)
+        if holder is None:
+            return []
+        dotgit = holder / ".git"
+        if dotgit.is_dir():
+            common = dotgit
+        else:
+            line = dotgit.read_text(encoding="utf-8", errors="replace").strip()
+            if not line.startswith("gitdir:"):
+                return []
+            gitdir = _resolved(holder / line[len("gitdir:") :].strip())
+            pointer = gitdir / "commondir"
+            if not pointer.is_file():
+                return []
+            common = _resolved(gitdir / pointer.read_text(encoding="utf-8", errors="replace").strip())
+        if common.name != ".git" or not common.is_dir():
+            return []  # a bare repository has no main working tree
+        trees = [_resolved(common.parent)]
+        linked = common / "worktrees"
+        for entry in sorted(linked.iterdir()) if linked.is_dir() else ():
+            pointer = entry / "gitdir"
+            if not pointer.is_file():
+                continue
+            named = Path(pointer.read_text(encoding="utf-8", errors="replace").strip())  # relative with
+            tree = _resolved((named if named.is_absolute() else entry / named).parent)  # worktree.useRelativePaths
+            if tree.is_dir() and tree not in trees:
+                trees.append(tree)
+        return trees
+    except (OSError, ValueError):
+        return []
+
+
+def vault_roots(vault: Path, *, use_git: bool = True) -> tuple[Path, ...]:
+    """The vault, then the same folder in each other worktree of its repository. Just the vault when it isn't one.
+
+    ``use_git=False`` reads git's files instead of running ``git worktree list`` (:func:`_worktrees_on_disk`)."""
     root = _resolved(vault)
-    trees = _worktrees(root)
+    trees = _worktrees(root) if use_git else _worktrees_on_disk(root)
     # The worktree holding the vault is the deepest one above it; the vault may be a subfolder of the repository.
     holders = [t for t in trees if t == root or t in root.parents]
     if not holders:

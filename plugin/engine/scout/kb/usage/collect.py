@@ -171,7 +171,9 @@ def collect(
             from scout.changes.vault import vault_roots
 
             cat, pdir = _catalogue(vault)
-            ctx.append((vault_roots(vault) if roots is None else roots, cat, pdir, context_links(vault)))
+            # use_git=False: the sessions index starts no subprocess, and this runs inside its build.
+            found = vault_roots(vault, use_git=False) if roots is None else roots
+            ctx.append((found, cat, pdir, context_links(vault)))
         return ctx[0]
 
     for src in sessions:

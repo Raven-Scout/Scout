@@ -93,6 +93,19 @@ def test_subagent_paths(tmp_path: Path) -> None:
     assert [p.name for p in subagent_paths(t)] == ["agent-a.jsonl", "agent-b.jsonl"]
 
 
+def test_collect_never_starts_a_subprocess(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The sessions index never runs git (tests/perf/test_sessions_index_perf.py): nor may the collector it calls.
+    import subprocess
+
+    def no_subprocess(*a: Any, **k: Any) -> None:
+        raise AssertionError(f"collect started a subprocess: {a[:1]}")
+
+    monkeypatch.setattr(subprocess, "Popen", no_subprocess)
+    t = _lines(_t(tmp_path), _row([_text("Checking the plan."), _read(vault), _edit(vault, "tu2", NOTE)]))
+    res, _state = _go(vault, tmp_path, [_src(t)])
+    assert (res.rows, res.errors) == (4, 0)
+
+
 def test_collect_writes_reads_and_work(vault: Path, tmp_path: Path) -> None:
     t = _lines(_t(tmp_path), _row([_text("Checking the plan."), _read(vault), _edit(vault, "tu2", NOTE)]))
     res, state = _go(vault, tmp_path, [_src(t)])

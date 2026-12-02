@@ -105,6 +105,75 @@ def test_a_vault_in_a_repo_subfolder_maps_into_each_worktree(tmp_path):
     assert set(vault_roots(repo / "vault")) == {(repo / "vault").resolve(), (wt / "vault").resolve()}
 
 
+def _no_subprocess(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*a, **k):
+        raise AssertionError("use_git=False started a subprocess")
+
+    monkeypatch.setattr(vault_mod.subprocess, "run", boom)
+    monkeypatch.setattr(vault_mod.subprocess, "Popen", boom)
+
+
+def test_on_disk_roots_match_git_for_worktrees_and_subfolders(tmp_path, monkeypatch):
+    vault = _repo(tmp_path / "Scout")
+    (vault / "sub").mkdir()
+    inside = vault / ".claude" / "worktrees" / "a"
+    outside = tmp_path / "elsewhere" / "b"
+    for wt in (inside, outside):
+        _git(vault, "worktree", "add", "-q", "--detach", str(wt))
+    want = {p: vault_roots(p) for p in (vault, outside, vault / "sub")}
+    _no_subprocess(monkeypatch)
+    for p, roots in want.items():
+        got = vault_roots(p, use_git=False)
+        assert got[0] == roots[0] and set(got) == set(roots)
+
+
+def test_on_disk_roots_skip_a_deleted_worktree_and_odd_metadata(tmp_path, monkeypatch):
+    vault = _repo(tmp_path / "Scout")
+    gone, kept = tmp_path / "gone", tmp_path / "kept"
+    for wt in (gone, kept):
+        _git(vault, "worktree", "add", "-q", "--detach", str(wt))
+    subprocess.run(["rm", "-rf", str(gone)], check=True)
+    (vault / ".git" / "worktrees" / "stray").mkdir()  # no gitdir file
+    _no_subprocess(monkeypatch)
+    assert set(vault_roots(vault, use_git=False)) == {vault.resolve(), kept.resolve()}
+
+
+def test_on_disk_roots_follow_relative_worktree_paths(tmp_path, monkeypatch):
+    # git >= 2.48 with worktree.useRelativePaths writes both pointers relative; rewrite them so by hand.
+    vault = _repo(tmp_path / "Scout")
+    wt = tmp_path / "wt"
+    _git(vault, "worktree", "add", "-q", "--detach", str(wt))
+    meta = next((vault / ".git" / "worktrees").iterdir())
+    (meta / "gitdir").write_text("../../../../wt/.git\n")
+    (wt / ".git").write_text(f"gitdir: ../Scout/.git/worktrees/{meta.name}\n")
+    _no_subprocess(monkeypatch)
+    assert set(vault_roots(vault, use_git=False)) == {vault.resolve(), wt.resolve()}
+    assert set(vault_roots(wt, use_git=False)) == {vault.resolve(), wt.resolve()}
+
+
+@pytest.mark.parametrize("dotgit", ["not a pointer\n", "gitdir: /nowhere/at/all\n", None])
+def test_on_disk_roots_of_an_odd_dot_git_are_just_the_vault(tmp_path, monkeypatch, dotgit):
+    vault = tmp_path / "Scout"
+    vault.mkdir()
+    if dotgit is None:
+        (vault / ".git").mkdir()
+        (vault / ".git" / "worktrees").write_text("a file, not a folder\n")
+    else:
+        (vault / ".git").write_text(dotgit)
+    _no_subprocess(monkeypatch)
+    assert vault_roots(vault, use_git=False) == (vault.resolve(),)
+
+
+def test_on_disk_roots_of_a_bare_repos_worktree_are_just_the_vault(tmp_path, monkeypatch):
+    src = _repo(tmp_path / "src")
+    bare = tmp_path / "bare.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(src), str(bare)], check=True, capture_output=True)
+    wt = tmp_path / "wt"
+    _git(bare, "worktree", "add", "-q", "--detach", str(wt))
+    _no_subprocess(monkeypatch)
+    assert vault_roots(wt, use_git=False) == (wt.resolve(),)
+
+
 def test_not_a_repo_or_missing_is_just_the_vault(tmp_path):
     plain = tmp_path / "plain"
     plain.mkdir()
