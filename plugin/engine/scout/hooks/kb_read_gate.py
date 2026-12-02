@@ -667,7 +667,6 @@ def _decide_bash(
         SCRIPT_OPERAND,
         SCRIPT_PLAIN,
         SCRIPT_TEXT,
-        TREE,
         TRUSTED_SCRIPT,
         UNRESOLVED_READ,
         VAULT_SCRIPT_RUN,
