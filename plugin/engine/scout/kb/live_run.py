@@ -485,6 +485,34 @@ def _python_module(args: list[str]) -> tuple[str, list[str]] | None:
     return None
 
 
+# The owner's step for an engine branch a run staged (#837): only the owner sends it to Scout's public repository.
+ENGINE_OWNER_FORM = "scoutctl engine promote"
+_ENGINE_OWNER = {"promote", "discard", "list", "inspect"}
+
+
+def _scoutctl_words(name: str, args: list[str]) -> list[str] | None:
+    """A scoutctl call's words (no options), by any path to scoutctl or as ``python -m scout`` / ``-m scout.cli``;
+    else None. Other launchers (``-c``, runpy, a copied scoutctl) are left to the write sandbox and the commands'
+    own owner check."""
+    if name == "scoutctl":
+        rest = args
+    elif (
+        name.startswith("python")
+        and (module := _python_module(args)) is not None
+        and module[0] in ("scout", "scout.cli")
+    ):
+        rest = module[1]
+    else:
+        return None
+    return [a for a in rest if not a.startswith("-")]
+
+
+def _engine_owner(name: str, args: list[str]) -> bool:
+    """``scoutctl engine promote|discard|list|inspect``, by any path to scoutctl or as ``python -m scout``."""
+    words = _scoutctl_words(name, args)
+    return words is not None and len(words) >= 2 and words[0] == "engine" and words[1] in _ENGINE_OWNER
+
+
 def _delegate_write(name: str, args: list[str]) -> bool:
     """``scoutctl delegate link|unlink|key|trust-state`` or ``scoutctl inbox pull|apply|revert|sync|review``, by any
     path to scoutctl or as ``python -m scout``."""
@@ -3020,19 +3048,6 @@ def _edited_files(args: list[str], script_flags: str) -> list[str]:
     return files
 
 
-_BACKUP_SUFFIX_SET = re.compile(r"(?<![\w$])SIMPLE_BACKUP_SUFFIX=([\w.,@%+~-]*)(?=[\s;&|)]|$)")
-
-
-def _backup_env() -> list[str] | None:
-    """The values the command gives SIMPLE_BACKUP_SUFFIX, the suffix GNU cp, mv, ln and install rename a backed-up
-    target with when the call names none (``SIMPLE_BACKUP_SUFFIX=rc gcp -b x ~/.zsh`` makes ``~/.zshrc``: security
-    review of #842, F4). None when the command names the variable any other way than ``NAME=plain-word``: the
-    gate can't say what a backup is called then."""
-    text = _STATE["command"]
-    found = _BACKUP_SUFFIX_SET.findall(text)
-    return found if len(found) == text.count("SIMPLE_BACKUP_SUFFIX") else None
-
-
 def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: bool = False) -> str | None:
     """Whether a command writes what decides which checks run: a redirect, or a command that writes files. A copy
     or extract program writes where :func:`scout.kb.other_reads.copy_writes` says: files; folders it may write
@@ -3040,7 +3055,8 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: b
     protected path or a repository's git dir is a protected write); and split's prefixes, as :data:`PREFIX`.
     ``guess``: the program is one an unknown command word may be (_unknown_reader_escape), so an option it doesn't
     have doesn't fail closed."""
-    from scout.kb.other_reads import EVERYWHERE, backup_suffixes, copy_writes
+    from scout.kb import hook_paths
+    from scout.kb.other_reads import EVERYWHERE, backup_writes, copy_writes
 
     while words:
         if _ASSIGN.match(words[0]) or words[0] in _KEYWORDS or _program(words[0]) in _PREFIX:
@@ -3065,7 +3081,7 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: b
         plain = [a for a in args if not a.startswith("-")]
         if name in _REMOVERS:
             removed += plain[:-1] if name == "mv" else plain
-        copied = copy_writes(name, args, guess=guess, backup_env=_backup_env())
+        copied = copy_writes(name, args, guess=guess)
         if copied is not None:
             written += copied.files
             copied_files += copied.files
@@ -3075,18 +3091,15 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: b
         # no source: review of #842, round 5).
         if name == "mv":
             written += _destinations(name, args)
-        elif name == "ln":
+        if name in ("mv", "ln"):  # GNU's -b/--suffix renames each file it replaces
+            backups = backup_writes(name, args)
+            written += backups.files
+            trees += backups.trees
+        if name == "ln":
             linked += plain  # the link and what it points at: either may be a protected file
             if len(plain) >= 2:  # a symlink's relative target is read from the link's own folder
                 link_dir = os.path.dirname(plain[-1].rstrip("/")) or "."
                 linked += [f"{link_dir}/{src}" for src in plain[:-1] if not src.startswith(("/", "~"))]
-        if name in ("mv", "ln"):
-            # GNU's backup renames what was at the target to its name plus a suffix: that name is written too.
-            suffixes = backup_suffixes(name, args, _backup_env())
-            if suffixes is None:
-                trees.append(EVERYWHERE)
-            for suffix in suffixes or []:
-                written += [f"{p.rstrip('/')}{suffix}" for p in (*plain, *_destinations(name, args))]
         if name == "sed" and any(_SED_IN_PLACE.match(a) for a in args):
             written += _edited_files(args, "ef")
         elif name == "perl" and any(a.startswith("-") and "i" in a for a in args):
@@ -3102,6 +3115,8 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: b
                 if flag in ("-o", "--output", "-O", "--output-document"):
                     written.append(value)
     if _PROTECT is not None:
+        if EVERYWHERE in trees:  # say so, rather than name the first protected path below `/`
+            return hook_paths.ANYWHERE
         # A removed path, or a folder written below, is checked once, the stricter way.
         gone = list(dict.fromkeys(removed))
         below = list(dict.fromkeys(t for t in trees if t not in gone))
@@ -4082,6 +4097,8 @@ def _plain_escape(words: list[str], depth: int) -> str | None:
         return "detach"
     if _delegate_write(name, args):
         return DELEGATE_FORM
+    if _engine_owner(name, args):
+        return ENGINE_OWNER_FORM
     script = _shell_script(args, name) if name in _SHELLS else None
     if script is not None:
         return _run_escape(_dq_unescape(script), depth + 1)
