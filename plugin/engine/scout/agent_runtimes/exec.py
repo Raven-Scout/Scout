@@ -17,16 +17,30 @@ SIGHUP to it, and once the run has used the timeout in *awake* time (since the
 runner's ``SCOUT_RUN_AWAKE_STARTED``, so retries share one budget and a sleeping Mac
 spends none of it) stops the group and exits 124.
 
-**The session-start wait** (2026-12-01). A CLI that hangs before it starts a session
-(Claude Code waiting on its organization's settings, a wedged start-up) used to hold the
-slot until something else ended it, and the retry wrapper never got a second attempt in
-the run's window. For a runtime whose adapter can tell (``session_started``; Claude
-Code's looks for a transcript written since the attempt began), this process also stays
-as the parent, and an attempt that has started no session after
-``SCOUT_SESSION_START_TIMEOUT_S`` (default 300, ``0`` or ``off`` for none) of awake time is
-stopped with exit 75 and a banner the wrapper retries on. It is per attempt; the run
-timeout above still spans all of them. It stands down whenever it can't tell: no
-transcript folder for the vault yet, or an adapter without the method.
+**The session-start watch** (2026-12-01). A CLI that hangs before it starts a session
+(Claude Code waiting on its organization's settings, a wedged start-up) holds the slot
+until something else ends it, and the retry wrapper never gets a second attempt in the
+run's window. For a runtime whose adapter can tell (``session_started``; Claude Code's
+looks for a transcript written since the attempt began), this process stays as the
+parent and watches each attempt for ``SCOUT_SESSION_START_TIMEOUT_S`` of awake time
+(default 300; ``0`` or ``off`` for none; ``budget.per_runtime.<id>.session_start_seconds``
+in scout-config.yaml may turn it off or lengthen it).
+
+**It records; it does not stop** (review of #875). Whether "no transcript yet" proves "no
+session" on every host hasn't been measured, and stopping a working session is far worse
+than a lost slot. So by default the watch only writes to the run's log: when the first
+transcript appeared (``=== Scout session start: …``), or that the attempt would have been
+stopped (``=== Scout session start watch: … would have stopped …``), and then, for a
+while, whether a session started late after all. ``run-outcome.sh`` copies both into the
+run's ledger row. The stop itself (exit 75 and ``=== Scout session start timeout: …``,
+which the wrapper retries) happens only with ``SCOUT_SESSION_START_ACTION=stop`` in the
+runner's environment *and* a retry wrapper that says it retries exit 75
+(``SCOUT_START_TIMEOUT_RETRIED=1``), so an engine newer than the vault's scripts never
+ends an attempt the wrapper would then call "not classified as transient". The watch is
+per attempt; the run timeout above still spans all of them. It stands down whenever it
+can't tell: no transcript folder for the vault yet, an adapter without the method, an
+unreadable folder, or a new transcript under another folder (the vault's path may be
+spelled differently from the CLI's folder name).
 """
 
 from __future__ import annotations
@@ -50,9 +64,19 @@ KILL_GRACE_S = 10.0
 START_TIMEOUT_EXIT = 75
 START_TIMEOUT_ENV = "SCOUT_SESSION_START_TIMEOUT_S"
 DEFAULT_START_TIMEOUT_S = 300
-# The banner's opening words. claude-with-retry.sh's TRANSIENT_PATTERNS and run-outcome.sh's START_TIMEOUT_RE
-# match them at the start of a line.
+START_CONFIG_KEY = "session_start_seconds"
+# "stop" turns the stop on; anything else, or a wrapper that doesn't retry exit 75, records only.
+START_ACTION_ENV = "SCOUT_SESSION_START_ACTION"
+# claude-with-retry.sh sets this to 1 when it retries exit 75 with the banner below.
+START_RETRIED_ENV = "SCOUT_START_TIMEOUT_RETRIED"
+# The stop's banner. claude-with-retry.sh's START_TIMEOUT_PATTERN and run-outcome.sh's START_TIMEOUT_RE match
+# its opening words at the start of a line, with exit 75.
 START_TIMEOUT_BANNER = "=== Scout session start timeout: "
+# The record-only lines; run-outcome.sh reads both into the ledger row.
+START_WATCH_BANNER = "=== Scout session start watch: "
+START_SEEN_BANNER = "=== Scout session start: "
+# After a record-only "would have stopped", how many waits in all the watch goes on looking for a late start.
+LATE_WATCH_FACTOR = 3
 # How far before the launch a transcript's mtime may be and still count as this attempt's (clock granularity).
 START_SLACK_S = 2.0
 
@@ -149,20 +173,43 @@ def spent_s(
     return max(0, int(wall_now()) - int(raw)) if raw.isdigit() else 0
 
 
-def start_timeout_from(env: Mapping[str, str]) -> int | None:
-    """The session-start wait in seconds: ``SCOUT_SESSION_START_TIMEOUT_S``, None for ``0`` / ``off``, and the
-    default for anything else (unset, or not a whole number)."""
+def start_timeout_from(env: Mapping[str, str], config_value: object = None) -> int | None:
+    """The session-start wait in seconds, or None for no watch.
+
+    The runner's ``SCOUT_SESSION_START_TIMEOUT_S`` first (``0`` / ``off``, or a whole number of seconds). Else
+    scout-config.yaml's ``budget.per_runtime.<id>.session_start_seconds``, which a run can write: it may turn
+    the watch off or lengthen it, never shorten it. Else the default.
+    """
     raw = env.get(START_TIMEOUT_ENV, "").strip().lower()
     if raw in {"0", "off"}:
         return None
     if raw.isascii() and raw.isdigit():
         return int(raw)
+    if config_value is False or (isinstance(config_value, str) and config_value.strip().lower() == "off"):
+        return None
+    if isinstance(config_value, int) and not isinstance(config_value, bool) and config_value > DEFAULT_START_TIMEOUT_S:
+        return config_value
     return DEFAULT_START_TIMEOUT_S
+
+
+def stops_unstarted(env: Mapping[str, str]) -> bool:
+    """Whether an attempt that starts no session is stopped (True) or only recorded: the runner asked for the
+    stop, and the retry wrapper said it retries the exit code."""
+    return env.get(START_ACTION_ENV, "").strip().lower() == "stop" and env.get(START_RETRIED_ENV) == "1"
+
+
+def _config_start(vault: Path, runtime_id: str) -> object:
+    try:
+        from scout.agent_runtimes import limits
+
+        return limits._block(vault, runtime_id).get(START_CONFIG_KEY)  # noqa: SLF001 - the same config block
+    except Exception:  # noqa: BLE001 - an unreadable config means the default
+        return None
 
 
 def start_probe(runtime: AgentRuntime, vault: Path) -> StartProbe | None:
     """The adapter's "has a session started since …" check for *vault*, or None when it has none or can't
-    tell right now (then nothing is watched: an attempt is never stopped on a guess)."""
+    tell right now (then nothing is watched)."""
     method = getattr(runtime, "session_started", None)
     if method is None:
         return None
@@ -191,6 +238,10 @@ def _stop_group(pid: int, wait: Callable[[float], object], grace_s: float) -> No
             continue
 
 
+def _say(text: str) -> None:
+    print(text, file=sys.stderr, flush=True)
+
+
 def run_with_timeout(
     launch: Launch,
     env: Mapping[str, str],
@@ -203,10 +254,13 @@ def run_with_timeout(
     poll_s: float = POLL_S,
     start_timeout_s: int | None = None,
     session_started: StartProbe | None = None,
+    stop_unstarted: bool = False,
 ) -> int:
-    """Run the CLI as a child, stopping it once the run has used ``timeout_s`` of awake time (exit 124), or
-    once this attempt has gone ``start_timeout_s`` of awake time without ``session_started`` saying a
-    session began (exit 75). Either limit may be None.
+    """Run the CLI as a child, stopping it once the run has used ``timeout_s`` of awake time (exit 124).
+
+    With ``start_timeout_s`` and ``session_started`` it also watches this attempt's start (the module
+    docstring): it logs when a session started, or that none had after the wait, and only with
+    ``stop_unstarted`` stops such an attempt (exit 75). Either limit may be None.
 
     The budget is re-read from the awake clock every ``poll_s`` (never from ``wait``'s own timer), so a
     host that sleeps mid-run neither spends the budget asleep nor overshoots it on wake.
@@ -219,7 +273,7 @@ def run_with_timeout(
         return timeout_s - spent_s(env, awake_now=awake_now, wall_now=wall_now)
 
     if remaining() <= 0:
-        print(f"=== Scout run timeout: {minutes} min already spent, not starting {runtime_name} ===", file=sys.stderr)
+        _say(f"=== Scout run timeout: {minutes} min already spent, not starting {runtime_name} ===")
         return TIMEOUT_EXIT
 
     # Handlers go in before the child starts, so no signal falls between the two; one that arrives
@@ -236,7 +290,9 @@ def run_with_timeout(
         except ProcessLookupError:
             pass
 
-    forwarded = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+    # A signal this process was started ignoring (nohup's SIGHUP) stays ignored, here and in the CLI, which
+    # inherits that: forwarding it would end a run its starter asked to survive it (review of #875).
+    forwarded = [s for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP) if signal.getsignal(s) != signal.SIG_IGN]
     previous = {sig: signal.signal(sig, forward) for sig in forwarded}
     try:
         proc = subprocess.Popen(  # noqa: S603 - the adapter's argv
@@ -256,9 +312,11 @@ def run_with_timeout(
                 proc.stdin.close()
             except BrokenPipeError:
                 pass
-        # The session-start wait is this attempt's own, on the awake clock; the transcript check behind it
-        # compares file times, so that one is wall time, from just before the launch.
-        watching = start_timeout_s is not None and session_started is not None
+        # The start watch is this attempt's own, on the awake clock; the transcript check behind it compares
+        # file times, so that one is wall time, from just before the launch. "watching" until the wait is
+        # over, "late" after a record-only "would have stopped", "" once there is nothing more to learn.
+        watch = "watching" if start_timeout_s is not None and session_started is not None else ""
+        wait_for = start_timeout_s or 0
         began_awake = awake_now()[1]
         began_wall = wall_now() - START_SLACK_S
         never_started = False
@@ -267,33 +325,58 @@ def run_with_timeout(
             if left <= 0:
                 break
             wait_s = min(left, poll_s)
-            if watching and start_timeout_s is not None and session_started is not None:
-                start_left = start_timeout_s - (awake_now()[1] - began_awake)
-                if start_left > 0:
-                    wait_s = min(wait_s, start_left)
-                elif session_started(began_wall) is False:
-                    never_started = True
-                    break
-                else:
-                    watching = False  # a session started, or it can no longer be told: nothing more to watch
+            if watch and session_started is not None:
+                waited = awake_now()[1] - began_awake
+                answer = session_started(began_wall)
+                if answer is True:
+                    late = ", after the wait" if watch == "late" else ""
+                    _say(
+                        f"{START_SEEN_BANNER}{runtime_name} wrote a transcript within {waited} s of awake "
+                        f"time{late} ==="
+                    )
+                    watch = ""
+                elif watch == "watching" and waited >= wait_for:
+                    if answer is None:
+                        _say(
+                            f"{START_WATCH_BANNER}can't tell whether {runtime_name} started a session in "
+                            f"{wait_for} s of awake time (a transcript folder couldn't be read, or another "
+                            f"folder got a new transcript) — not watching this attempt ==="
+                        )
+                        watch = ""
+                    elif stop_unstarted:
+                        never_started = True
+                        break
+                    else:
+                        _say(
+                            f"{START_WATCH_BANNER}{runtime_name} started no session in {wait_for} s of awake "
+                            f"time — would have stopped this attempt (record-only; {START_ACTION_ENV}=stop "
+                            f"turns the stop on) ==="
+                        )
+                        watch = "late"
+                elif watch == "late" and waited >= wait_for * LATE_WATCH_FACTOR:
+                    watch = ""
+                elif watch == "watching":
+                    wait_s = min(wait_s, wait_for - waited)
             try:
-                code = proc.wait(timeout=max(wait_s, 0.05))
+                if not watch and timeout_s is None:
+                    # Nothing left to watch: block until the CLI ends, with no polling (its CPU would read
+                    # as the session's progress to a lock waiter's sampler).
+                    code = proc.wait()
+                else:
+                    code = proc.wait(timeout=max(wait_s, 0.05))
             except subprocess.TimeoutExpired:
                 continue
             return 128 - code if code < 0 else code
         if never_started:
-            print(
-                f"{START_TIMEOUT_BANNER}{runtime_name} started no session in {start_timeout_s} s of awake time "
-                f"({START_TIMEOUT_ENV}) — stopping this attempt ===",
-                file=sys.stderr,
+            _say(
+                f"{START_TIMEOUT_BANNER}{runtime_name} started no session in {wait_for} s of awake time "
+                f"({START_TIMEOUT_ENV}) — stopping this attempt ==="
             )
         else:
-            print(
+            _say(
                 f"=== Scout run timeout: {runtime_name} ran past {minutes} min of awake time "
-                f"(budget.per_runtime.<id>.run_timeout_minutes) — stopping it ===",
-                file=sys.stderr,
+                f"(budget.per_runtime.<id>.run_timeout_minutes) — stopping it ==="
             )
-        sys.stderr.flush()
         _stop_group(proc.pid, lambda s: proc.wait(timeout=s), grace_s)
         return START_TIMEOUT_EXIT if never_started else TIMEOUT_EXIT
     finally:
@@ -318,8 +401,9 @@ def run(
     full_env = launch_env(runtime, launch, base_env)
     if not execute:
         return launch.argv
-    # The wait is the runner's to set, so it is read from the runner's environment, not the CLI's.
-    start_s = start_timeout_from(base_env)
+    # The watch is the runner's to set, so it is read from the runner's environment, not the CLI's.
+    start_s = start_timeout_from(base_env, _config_start(req.vault, runtime.id))
+    stop = stops_unstarted(base_env)
     probe = start_probe(runtime, req.vault) if start_s is not None else None
     if probe is None:
         if req.timeout_s is None:
@@ -333,18 +417,25 @@ def run(
         runtime_name=runtime.display_name,
         start_timeout_s=start_s,
         session_started=probe,
+        stop_unstarted=stop,
     )
 
 
 __all__ = [
     "DEFAULT_START_TIMEOUT_S",
     "KILL_GRACE_S",
+    "START_ACTION_ENV",
+    "START_CONFIG_KEY",
+    "START_RETRIED_ENV",
+    "START_SEEN_BANNER",
     "START_TIMEOUT_BANNER",
     "START_TIMEOUT_ENV",
+    "START_WATCH_BANNER",
     "START_TIMEOUT_EXIT",
     "TIMEOUT_EXIT",
     "start_probe",
     "start_timeout_from",
+    "stops_unstarted",
     "build_request",
     "spent_s",
     "exec_launch",

@@ -387,7 +387,8 @@ def test_a_start_timeout_finding_says_no_session_started(tmp_path):
     finding = _only(health.evaluate(v, now=NOW))
 
     assert finding.id == "runs.failing" and "(start_timeout)" in finding.summary
-    assert "started no session" in finding.fix and "SCOUT_SESSION_START_TIMEOUT_S" in finding.fix
+    assert "wrote no session transcript" in finding.fix and "SCOUT_SESSION_START_ACTION=stop" in finding.fix
+    assert "session_start_seconds: off" in finding.fix and "othing was spent" not in finding.fix
 
 
 def test_a_streak_of_runs_that_never_got_a_session_turns_red_like_any_recurring_failure(tmp_path):

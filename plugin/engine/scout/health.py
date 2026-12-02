@@ -597,10 +597,12 @@ _ORG_SETTINGS_FIX = (
 )
 # `agent-runtime exec` stopped an attempt that started no session (failure_class start_timeout).
 _START_TIMEOUT_FIX = (
-    "Claude Code started no session within the session-start wait (SCOUT_SESSION_START_TIMEOUT_S, 300 s of "
-    "awake time by default), so each attempt was stopped and retried. Nothing was spent. Run claude -p hello "
-    "in Terminal to see what it waits on (sign-in, your organization's settings, the network), and read the "
-    "newest run log"
+    "Claude Code wrote no session transcript within the session-start wait (300 s of awake time by default), "
+    "so each attempt was stopped and retried. This stop is on because the runner's environment has "
+    "SCOUT_SESSION_START_ACTION=stop. Run claude -p hello in Terminal to see what it waits on (sign-in, your "
+    "organization's settings, the network), and read the newest run log. If the stopped runs were working, "
+    "remove that variable, or turn the watch off: budget.per_runtime.claude-code.session_start_seconds: off "
+    "in scout-config.yaml"
 )
 # Failure classes where no session started and nothing needs repair: a streak of only these stays yellow
 # until it has cost as many runs as a recurring failure does, and its fix says what happened.

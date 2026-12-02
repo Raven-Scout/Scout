@@ -41,9 +41,11 @@ TRANSIENT_PATTERNS = (
     r"^(Error: )?Claude Code is still loading your organization.{1,3}s settings|"
     r"^(Error: )?Claude Code couldn.{1,3}t load your organization.{1,3}s settings"
     r"( \(timed out\)|: Anthropic (returned an error|asked it to retry shortly))|"
-    r"^(Error: )?Claude Code couldn.{1,3}t reach Anthropic to load your organization.{1,3}s settings|"
-    r"^=== Scout session start timeout: "
+    r"^(Error: )?Claude Code couldn.{1,3}t reach Anthropic to load your organization.{1,3}s settings"
 )
+# `agent-runtime exec`'s banner when it stops an attempt that started no session; transient only with exit 75.
+START_TIMEOUT_PATTERN = r"^=== Scout session start timeout: "
+START_TIMEOUT_EXIT = 75
 AUTH_PATTERNS = (
     r"^(Failed to authenticate([.:]|$)|Invalid authentication credentials|API Error: 40[13]|"
     r"OAuth (session|token)( has)? expired|Not logged in)"
@@ -53,6 +55,7 @@ USAGE_LIMIT_PATTERN = r"limit.{0,20}resets"
 BUDGET_PATTERN = r"Exceeded USD budget"
 
 _TRANSIENT_RE = re.compile(TRANSIENT_PATTERNS, re.MULTILINE)
+_START_TIMEOUT_RE = re.compile(START_TIMEOUT_PATTERN, re.MULTILINE)
 _AUTH_RE = re.compile(AUTH_PATTERNS, re.MULTILINE)
 _USAGE_LIMIT_RE = re.compile(USAGE_LIMIT_PATTERN, re.IGNORECASE)
 _BUDGET_RE = re.compile(BUDGET_PATTERN, re.IGNORECASE)
@@ -86,6 +89,12 @@ DECLARED_CAPABILITIES: frozenset[Capability] = FULL_CAPABILITIES - HOOK_CAPABILI
 MARKER_WORDS: tuple[str, ...] = ("--name", "-p", "--max-budget-usd")
 # Claude Code otherwise retitles its process "claude", hiding the argv from ps.
 MARKER_ENV: dict[str, str] = {"CLAUDE_CODE_DISABLE_TERMINAL_TITLE": "1"}
+
+
+def _new_transcript(folder: Path, since: float) -> bool:
+    """Whether *folder* holds a ``*.jsonl`` modified at or after *since*. Raises OSError when it can't be read."""
+    with os.scandir(folder) as entries:
+        return any(e.name.endswith(".jsonl") and e.stat().st_mtime >= since for e in entries)
 
 
 class ClaudeCode:
@@ -164,26 +173,32 @@ class ClaudeCode:
         return Launch(argv=tuple(argv), env=dict(MARKER_ENV), stdin=None)
 
     def session_started(self, vault: Path, since: float) -> bool | None:
-        """Whether a Claude Code session in *vault* has written its transcript since *since* (epoch seconds).
+        """Whether a Claude Code session in *vault* has written a transcript since *since* (epoch seconds).
 
-        Claude Code creates a session's transcript as the session starts, in a folder named after the
-        working directory (the runner ``cd``s into the vault). None when that folder isn't there yet (a
-        vault's first run, a moved ``CLAUDE_CONFIG_DIR``): then nothing can be told, and
-        ``agent-runtime exec`` watches nothing. Any transcript counts, so a session someone else has open
-        in the vault reads as started: the wait only ever errs towards leaving an attempt alone.
+        Claude Code keeps a session's transcript in a folder named after the working directory (the runner
+        ``cd``s into the vault). True as soon as any transcript there is that new, so a session someone else
+        has open in the vault reads as started. None, "can't tell", when that folder isn't there yet (a
+        vault's first run, a moved ``CLAUDE_CONFIG_DIR``), when a folder or file can't be read, or when
+        another folder under ``projects/`` got a new transcript meanwhile: the vault's path may be spelled
+        differently from the folder Claude Code picked, so "nothing here" proves nothing then. False only
+        when all of that was readable and nothing is new (review of #875).
         """
         from scout.scripts import run_cost
 
-        dirs = run_cost.transcript_dirs(vault, run_cost.projects_dir())
+        projects = run_cost.projects_dir()
+        dirs = run_cost.transcript_dirs(vault, projects)
         if not dirs:
             return None
-        for folder in dirs:
-            for path in folder.glob("*.jsonl"):
-                try:
-                    if path.stat().st_mtime >= since:
-                        return True
-                except OSError:
-                    continue
+        try:
+            if any(_new_transcript(folder, since) for folder in dirs):
+                return True
+            with os.scandir(projects) as entries:
+                others = [Path(e.path) for e in entries if e.is_dir() and e.stat().st_mtime >= since]
+            # A new file bumps its folder's mtime, so only folders touched since then are opened.
+            if any(_new_transcript(folder, since) for folder in others if folder not in dirs):
+                return None
+        except OSError:
+            return None
         return False
 
     def classify_failure(self, log_tail: str, exit_code: int) -> Failure:
@@ -191,6 +206,8 @@ class ClaudeCode:
         if exit_code == 0:
             return Failure(FailureKind.OTHER, None, "exit 0")
         if m := _TRANSIENT_RE.search(log_tail):
+            return Failure(FailureKind.TRANSIENT, None, m.group(0))
+        if exit_code == START_TIMEOUT_EXIT and (m := _START_TIMEOUT_RE.search(log_tail)):
             return Failure(FailureKind.TRANSIENT, None, m.group(0))
         if m := _AUTH_RE.search(log_tail):
             return Failure(FailureKind.AUTH, None, m.group(0))
@@ -215,6 +232,8 @@ __all__ = [
     "FULL_CAPABILITIES",
     "MARKER_ENV",
     "MARKER_WORDS",
+    "START_TIMEOUT_EXIT",
+    "START_TIMEOUT_PATTERN",
     "TRANSIENT_PATTERNS",
     "USAGE_LIMIT_PATTERN",
     "ClaudeCode",

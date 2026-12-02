@@ -432,6 +432,35 @@ def test_an_attempt_stopped_for_starting_no_session_is_a_start_timeout(vault: Pa
     assert (row["outcome"], row["failure_class"], row["exit_code"]) == ("failed", "start_timeout", 75)
 
 
+def test_the_row_records_what_the_session_start_watch_saw(vault: Path, outcome: Path) -> None:
+    """exec's record-only lines for the LAST attempt: seconds to the first transcript, and a missed wait."""
+    log = _log(
+        vault,
+        "=== Scout session start: Claude Code wrote a transcript within 4 s of awake time ===\n"
+        "API Error: Connection closed mid-response.\n"
+        "=== Claude retry attempt 2/2 ===\n"
+        "=== Scout session start watch: Claude Code started no session in 300 s of awake time — would have "
+        "stopped this attempt (record-only; SCOUT_SESSION_START_ACTION=stop turns the stop on) ===\n"
+        "=== Scout session start: Claude Code wrote a transcript within 412 s of awake time, after the wait ===\n"
+        "session complete\n",
+    )
+
+    _record(outcome, "morning-briefing", 0, log)
+
+    row = _ledger(vault)[-1]
+    assert row["session_start_s"] == 412 and row["session_start_late"] is True
+    assert row["failure_class"] == "ok"
+
+
+def test_a_row_without_the_watchs_lines_has_neither_key(vault: Path, outcome: Path) -> None:
+    log = _log(vault, "Summary: yesterday's log said === Scout session start: within 9 s of awake time\n")
+
+    _record(outcome, "morning-briefing", 0, log)
+
+    row = _ledger(vault)[-1]
+    assert "session_start_s" not in row and "session_start_late" not in row
+
+
 @pytest.mark.parametrize(("exit_code", "expected"), [(0, "ok"), (1, "failed")])
 def test_every_row_names_its_outcome(vault: Path, outcome: Path, exit_code: int, expected: str) -> None:
     _record(outcome, "morning-briefing", exit_code, _log(vault, ""))

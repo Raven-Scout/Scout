@@ -398,11 +398,12 @@ def test_a_settings_failure_a_retry_cannot_fix_or_a_quote_is_not_retried(tmp_pat
     assert _attempts(scout_dir) == 1
 
 
-def test_an_attempt_that_hangs_before_its_session_starts_is_stopped_and_retried(tmp_path: Path) -> None:
-    """A claude that hangs without starting a session, behind the real `scoutctl agent-runtime exec`.
+def _hanging_vault(tmp_path: Path, *, hang_attempts: int, hang_s: int) -> tuple[Path, Path, dict[str, str], list[str]]:
+    """A vault with a transcript folder (so exec watches it) and a `claude` whose first attempts hang.
 
-    exec stays as the CLI's parent, sees no transcript written for the vault within the session-start wait,
-    stops the attempt (exit 75) and says so; the wrapper retries, and the second attempt runs.
+    Returns the vault, its run log, the environment and the wrapper's arguments: the real
+    `scoutctl agent-runtime exec` in front of the fake. The fake counts the attempt before it hangs, and the
+    wait is 3 s, so a loaded runner can't stop an attempt before it was counted.
     """
     home = tmp_path / "home"
     scout_dir = tmp_path / "Scout"
@@ -413,45 +414,111 @@ def test_an_attempt_that_hangs_before_its_session_starts_is_stopped_and_retried(
     old = projects / "earlier.jsonl"
     old.write_text("{}\n", encoding="utf-8")
     os.utime(old, (1_700_000_000, 1_700_000_000))
-    script = _render(TEMPLATE, scout_dir)
+    os.utime(projects, (1_700_000_000, 1_700_000_000))
     counter = scout_dir / "attempts.count"
     fake = scout_dir / "fake-claude.sh"
     fake.write_text(
         "#!/bin/bash\n"
         f'n=$(cat "{counter}" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "{counter}"\n'
-        'if [ "$n" -eq 1 ]; then sleep 600; fi\n'
+        f'if [ "$n" -le {hang_attempts} ]; then sleep {hang_s}; fi\n'
         'echo "session complete"\n',
         encoding="utf-8",
     )
     fake.chmod(0o755)
-    log_file = scout_dir / "run.log"
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "COV_")) and k != "CLAUDE_CONFIG_DIR"}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "COV_"))}
+    for name in ("CLAUDE_CONFIG_DIR", "SCOUT_SESSION_START_ACTION", "SCOUT_START_TIMEOUT_RETRIED"):
+        env.pop(name, None)
     env.update(
         HOME=str(home),
         SCOUT_DATA_DIR=str(scout_dir),
         SCOUT_AGENT_RUNTIME="claude-code",
         SCOUT_RETRY_BACKOFF_S="0",
         SCOUT_RETRY_MAX="2",
-        SCOUT_SESSION_START_TIMEOUT_S="2",
+        SCOUT_SESSION_START_TIMEOUT_S="3",
         SCOUT_NO_CAFFEINATE="1",
     )
     exec_argv = [sys.executable, "-P", "-m", "scout.cli", "agent-runtime", "exec", "--runtime", "claude-code"]
     flags = ["--bin", str(fake), "--model", "sonnet", "--name", "scout-morning-briefing-x", "-p", "go"]
+    return scout_dir, scout_dir / "run.log", env, [*exec_argv, *flags]
 
-    result = subprocess.run(
-        [str(script), str(log_file), *exec_argv, *flags],
-        env=env,
-        cwd=scout_dir,
-        capture_output=True,
-        text=True,
-        timeout=120,
+
+def _run_hanging(script: Path, scout_dir: Path, log_file: Path, env: dict[str, str], args: list[str]):
+    return subprocess.run(
+        [str(script), str(log_file), *args], env=env, cwd=scout_dir, capture_output=True, text=True, timeout=180
     )
+
+
+def test_an_attempt_that_starts_no_session_is_recorded_not_stopped_by_default(tmp_path: Path) -> None:
+    """Record-only (review of #875): exec says the attempt would have been stopped, and the attempt goes on."""
+    scout_dir, log_file, env, args = _hanging_vault(tmp_path, hang_attempts=1, hang_s=8)
+    script = _render(TEMPLATE, scout_dir)
+
+    result = _run_hanging(script, scout_dir, log_file, env, args)
+
+    log = log_file.read_text()
+    assert result.returncode == 0, log
+    assert _attempts(scout_dir) == 1, "the slow attempt was left to finish"
+    assert "=== Scout session start watch: Claude Code started no session in 3 s of awake time" in log
+    assert "would have stopped this attempt (record-only" in log and "session complete" in log
+    assert "=== Scout session start timeout: " not in log and "Transient API error detected" not in log
+
+
+def test_with_the_stop_on_an_attempt_that_hangs_before_its_session_is_stopped_and_retried(tmp_path: Path) -> None:
+    """SCOUT_SESSION_START_ACTION=stop: exec stops the attempt (exit 75), the wrapper retries, attempt 2 runs."""
+    scout_dir, log_file, env, args = _hanging_vault(tmp_path, hang_attempts=1, hang_s=120)
+    script = _render(TEMPLATE, scout_dir)
+
+    result = _run_hanging(script, scout_dir, log_file, {**env, "SCOUT_SESSION_START_ACTION": "stop"}, args)
 
     log = log_file.read_text()
     assert result.returncode == 0, log
     assert _attempts(scout_dir) == 2
-    assert "=== Scout session start timeout: Claude Code started no session in 2 s of awake time" in log
+    assert "=== Scout session start timeout: Claude Code started no session in 3 s of awake time" in log
     assert "Transient API error detected" in log and "session complete" in log
+
+
+def test_with_the_stop_on_every_attempt_hanging_ends_the_run_inside_the_retry_budget(tmp_path: Path) -> None:
+    scout_dir, log_file, env, args = _hanging_vault(tmp_path, hang_attempts=9, hang_s=120)
+    script = _render(TEMPLATE, scout_dir)
+
+    result = _run_hanging(script, scout_dir, log_file, {**env, "SCOUT_SESSION_START_ACTION": "stop"}, args)
+
+    log = log_file.read_text()
+    assert result.returncode == 75, log
+    assert _attempts(scout_dir) == 2
+    assert log.count("=== Scout session start timeout: ") == 2
+    assert "=== Retry exhausted: 2 attempts, last exit 75 ===" in log
+    assert "not classified as transient" not in log
+
+
+def test_the_stop_banner_without_its_exit_code_is_not_retried(tmp_path: Path) -> None:
+    """A session that fails some other way and prints the banner's words is not rerun whole."""
+    scout_dir = tmp_path / "Scout"
+    scout_dir.mkdir()
+    script = _render(TEMPLATE, scout_dir)
+    banner = "=== Scout session start timeout: Claude Code started no session in 300 s of awake time ==="
+    fake = _fake_claude(scout_dir, first_attempt_output=banner, first_attempt_exit=1)
+    log_file = scout_dir / "run.log"
+
+    result = _run(script, fake, log_file)
+
+    assert result.returncode == 1
+    assert _attempts(scout_dir) == 1
+    assert "not classified as transient" in log_file.read_text()
+
+
+def test_the_stop_banner_with_its_exit_code_is_retried(tmp_path: Path) -> None:
+    scout_dir = tmp_path / "Scout"
+    scout_dir.mkdir()
+    script = _render(TEMPLATE, scout_dir)
+    banner = "=== Scout session start timeout: Claude Code started no session in 300 s of awake time ==="
+    fake = _fake_claude(scout_dir, first_attempt_output=banner, first_attempt_exit=75)
+    log_file = scout_dir / "run.log"
+
+    result = _run(script, fake, log_file)
+
+    assert result.returncode == 0, log_file.read_text()
+    assert _attempts(scout_dir) == 2
 
 
 def test_existing_transient_pattern_still_retries(tmp_path: Path) -> None:

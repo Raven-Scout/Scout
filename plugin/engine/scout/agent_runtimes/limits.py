@@ -24,6 +24,10 @@ Three layers, per runtime, each a value or ``off`` (``auto`` for the ceiling, me
              run_timeout_minutes: 30     # applies only below the limit above
              max_tokens_per_day: 2000000 # likewise; `auto` applies where it is lower
 
+   The same block holds ``session_start_seconds`` for the session-start watch of ``agent-runtime exec``
+   (``scout.agent_runtimes.exec``): ``off``, or a number of seconds above the default 300. It isn't a limit in
+   this module's sense: a run may turn the watch off or lengthen it, never shorten it.
+
    A value that would loosen a limit, turn one on, or go below its floor, or isn't a whole number (``0.5``,
    ``"5m"``, ``"²"``), is ignored, and says so in
    ``agent-runtime show``, the run's log and ``scoutctl bootstrap doctor``.

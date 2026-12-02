@@ -89,8 +89,15 @@ AUTH_RACE_RE='^(Error: )?(Claude Code )?couldn.{1,3}t verify your sign-in with A
 # AUTH_RACE_RE: on the LAST attempt only.
 ORG_SETTINGS_RE='^(Error: )?Claude Code is still loading your organization.{1,3}s settings|^(Error: )?Claude Code couldn.{1,3}t load your organization.{1,3}s settings( \(timed out\)|: Anthropic (returned an error|asked it to retry shortly))|^(Error: )?Claude Code couldn.{1,3}t reach Anthropic to load your organization.{1,3}s settings'
 # `scoutctl agent-runtime exec` stopped the last attempt because it started no session
-# within SCOUT_SESSION_START_TIMEOUT_S (its banner, and its exit code 75).
+# within SCOUT_SESSION_START_TIMEOUT_S (its banner, and its exit code 75). Off by default:
+# without SCOUT_SESSION_START_ACTION=stop exec only records, in the two lines below.
 START_TIMEOUT_RE='^=== Scout session start timeout: '
+# exec's record-only lines: how long the last attempt took to write its first transcript,
+# and that it would have been stopped for writing none in time. Both go into the ledger
+# row (session_start_s, session_start_late), so a week of rows says whether the stop
+# would ever have ended a working session.
+START_SEEN_RE='^=== Scout session start: .* within [0-9]+ s of awake time'
+START_LATE_RE='^=== Scout session start watch: .* would have stopped this attempt'
 NETWORK_RE='ENOTFOUND|ECONNRESET|ECONNREFUSED|ConnectionRefused|ETIMEDOUT|socket hang up|socket connection was closed unexpectedly|Stream idle timeout|Connection closed mid-response|FailedToOpenSocket'
 GIT_LOCK_RE='index\.lock|HEAD\.lock'
 # Keep in sync with PATTERNS in scripts/rate-limit-detect.sh: that one decides whether to
@@ -226,10 +233,20 @@ cmd_record() {
         case "$resets_at" in ''|*[!0-9]*) resets_at="" ;; esac
     fi
 
+    # The session-start watch's lines for the last attempt (exec.py), when the log has any.
+    local start_txt="" start_s="" start_late=""
+    if [ -n "$log" ] && [ -f "$log" ]; then
+        start_txt="$(awk '/^=== Claude retry attempt /{buf=""; next} /^=== Scout session start/{buf=buf $0 "\n"} END{printf "%s", buf}' "$log" 2>/dev/null || true)"
+        start_s="$(grep -E "$START_SEEN_RE" <<<"$start_txt" | tail -n 1 | sed -E 's/.* within ([0-9]+) s of awake time.*/\1/' || true)"
+        case "$start_s" in ''|*[!0-9]*) start_s="" ;; esac
+        grep -qE "$START_LATE_RE" <<<"$start_txt" && start_late=1
+    fi
+
     read -r commits newest <<<"$(measure_commits "$started" "$finished")" || true
     [ "$newest" = "-" ] && newest=""
 
     mkdir -p "$LOG_DIR"
+    SCOUT_SESSION_START_S="$start_s" SCOUT_SESSION_START_LATE="$start_late" \
     python3 -I - "$LEDGER" "$mode" "$code" "$started" "$finished" "$duration" "$klass" "$log" "$outcome" "$resets_at" \
         "$commits" "$newest" "$(run_trigger)" <<'PY' || true
 import json, os, re, sys
@@ -254,6 +271,13 @@ row = {
 awake_s = os.environ.get("SCOUT_RUN_AWAKE_S", "")
 if awake_s.isdigit():
     row["awake_s"] = int(awake_s)
+# The session-start watch (scoutctl agent-runtime exec): awake seconds until the last attempt's first
+# transcript, and whether that attempt went past the wait without one; left out when exec logged neither.
+start_s = os.environ.get("SCOUT_SESSION_START_S", "")
+if start_s.isdigit():
+    row["session_start_s"] = int(start_s)
+if os.environ.get("SCOUT_SESSION_START_LATE", "") == "1":
+    row["session_start_late"] = True
 agent_runtime = os.environ.get("SCOUT_AGENT_RUNTIME", "")
 if re.fullmatch(r"[a-z0-9][a-z0-9-]{0,40}", agent_runtime):
     row["agent_runtime"] = agent_runtime
