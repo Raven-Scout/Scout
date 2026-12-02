@@ -76,9 +76,10 @@ is retired; tag rules are rulesets now.)
   **Restrict deletions**, bypass list the release maintainers only.
 - **Observed:** no ruleset targets tags (`gh api repos/Raven-Scout/Scout/rulesets`
   lists two, both branch rulesets). Anyone with write access, or a workflow that
-  asks for `contents: write`, can create a `vX.Y.Z` tag, and a pushed
-  `plugin/v*` tag starts `release-plugin.yml`, whose `publish` job has
-  `contents: write`.
+  asks for `contents: write`, can create a `vX.Y.Z` tag. No workflow here runs
+  on a pushed tag any more: `release-plugin.yml`, which published a release for
+  a pushed `plugin/v*` tag with `contents: write`, was retired (no `plugin/v*`
+  tag had been cut since v0.16.0).
 - `release.sh finalize` creates the tag through `gh release create --target`, as
   the person running it, so that person needs the bypass, as for `stable`.
 
@@ -121,13 +122,52 @@ put them in an environment, see below).
   turn on **Require actions to be pinned to a full-length commit SHA**: every
   `uses:` in `.github/workflows/` is pinned since this page was added.
 
+## 8. Keeping the pins current, and linting the workflows
+
+Nothing here is a setting to change; it records how the pins from §7 are kept
+up to date and checked.
+
+- **Pin updates: Dependabot, `github-actions` only** (`.github/dependabot.yml`).
+  Monthly, every action in **one grouped PR**, **at most one open** at a time,
+  and a **14-day cooldown** so a version is two weeks old before it is
+  proposed. Dependabot moves the SHA and its `# vX.Y.Z` comment together.
+  - Why not a manual bump: SHA pins never move on their own, so without a bot
+    they go stale silently and security fixes in `actions/checkout`,
+    `upload-artifact` or `setup-uv` never arrive. Why so throttled: a PR that
+    touches `app-ci.yml` runs app-ci on one of the org's five free macOS runners,
+    so per-action PRs, or several open at once, would queue the real PRs.
+  - A Dependabot PR is reviewed and merged like any other; it gets a read-only
+    token and no secrets, and the release rule (nothing merges to `main` while a
+    release PR is open) applies to it too.
+  - Not covered: the two tool downloads in `workflow-lint.yml` (below) are
+    bumped by hand (the steps are in its comment); Python and Swift
+    dependencies are out of scope here.
+  - To turn it off: delete `.github/dependabot.yml`.
+- **Workflow lint: `workflow-lint.yml`, not a required check.** On a PR or push
+  to `main` that touches `.github/workflows/`, `dependabot.yml` or the two
+  linters' configs, one ubuntu job runs
+  [actionlint](https://github.com/rhysd/actionlint) (syntax, expressions,
+  shellcheck of every `run:`) and [zizmor](https://github.com/zizmorcore/zizmor)
+  (security audits, default persona). Both are release binaries pinned by
+  SHA-256; the job's token is `contents: read`, checkout persists no
+  credentials, and zizmor runs `--offline`, so its token-backed audits
+  (impostor commits, known-vulnerable actions) are skipped.
+  - Waivers live in `.github/actionlint.yaml` and `.github/zizmor.yml`, each
+    with its reason: the `xcode-27` runner label (a GitHub preview image
+    actionlint doesn't know), SC2010 in app-ci's "Select newest Xcode", and
+    `dangerous-triggers` on `rerun-unacquired.yml` (it never checks out or runs
+    the triggering run's code).
+  - **Making it required** (adding `workflow-lint` to the `main` ruleset's
+    checks, §3) is the maintainer's call. It would first need its `paths:`
+    filters replaced by a `changes` job like the other four (ruling R30), or
+    the check stays "Pending" on PRs that don't touch workflows.
+
 ## Write scopes in the workflows
 
-Every workflow starts with `permissions: contents: read`. Two jobs ask for more:
+Every workflow starts with `permissions: contents: read`. One job asks for more:
 
 | Workflow | Job | Scope | Why |
 |---|---|---|---|
-| `release-plugin.yml` | `publish` | `contents: write` | `gh release create` for a pushed `plugin/v*` tag. Legacy: no `plugin/v*` tag has been cut since v0.16.0. |
 | `rerun-unacquired.yml` | `rerun` | `actions: write`, `checks: read` | `gh run rerun --failed` on an app-ci / plugin-test run GitHub left without a runner; reading the job's annotations is how it tells. Runs main's copy of the workflow and script only (`workflow_run`). |
 
 `scripts/release.sh` (`prepare`, `rc`, `finalize`) runs on the maintainer's

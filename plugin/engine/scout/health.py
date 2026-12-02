@@ -1532,6 +1532,40 @@ def engine_push_findings(*, home: Path | None, now: datetime) -> list[Finding]:
     return findings
 
 
+def engine_clone_findings(*, home: Path | None, now: datetime) -> list[Finding]:
+    """The clones the run broker made and hasn't pruned: their count and size, from its own log (never a walk of
+    ~/.scout-worktrees), and how many the prune rules would remove now."""
+    from scout.sandbox import engine_prune
+
+    env = {"HOME": str(home or Path.home())}
+    s = engine_prune.summary(env, now=now)
+    if not s.count:
+        return []
+    mb = round(s.bytes / (1 << 20))
+    due = (
+        f" {count(s.prunable, 'is', 'are')} due to be pruned ({round(s.prunable_bytes / (1 << 20))} MB)."
+        if s.prunable
+        else ""
+    )
+    return [
+        Finding(
+            id="engine.clones",
+            severity="note",
+            since=s.oldest,
+            summary=(
+                f"Runs' engine clones in ~/.scout-worktrees: {count(s.count, 'clone')}, about {mb} MB as made." + due
+            ),
+            fix=(
+                "Each run's broker prunes, as it starts, the clones whose branch was promoted or discarded, and "
+                "those with nothing staged after the owner's engine_push.prune_after_days (7 by default). "
+                "`scoutctl engine prune` lists them, `--yes` removes them now. A clone whose branch waits for review "
+                "is kept."
+            ),
+            source="state",
+        )
+    ]
+
+
 def build_report(
     findings: list[Finding],
     *,
@@ -2626,7 +2660,7 @@ def evaluate(vault: Path, *, now: datetime | None = None, home: Path | None = No
     config = config_findings(vault)
     delegates = delegate_findings(vault) + delegate_inbox_findings(vault)
     edits = kb_edit_findings(rows, vault=vault, now=now)
-    pushes = engine_push_findings(home=home, now=now)
+    pushes = engine_push_findings(home=home, now=now) + engine_clone_findings(home=home, now=now)
     return build_report(
         found + sched + lanes + updates + engine + config + delegates + edits + pushes,
         now=now,

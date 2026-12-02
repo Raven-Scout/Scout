@@ -132,7 +132,8 @@ CASE_RULES = (
     _W + r"ls[^;&|]* -[A-Za-z]*R",
     r"(^|[^A-Za-z0-9_./-]|\\[nt])(env|nohup|setsid|disown|launchctl|osascript|open|tmux|screen|script|at|batch|ssh"
     r"|mosh|systemd-run)([^A-Za-z0-9_./-]|$)",
-    _W + r"(tee|rm|rmdir|unlink|mv|cp|ln|install|rsync|touch|truncate|chmod|chown|chflags|shred|dd|sed|perl|curl"
+    _W + r"g?(tee|rm|rmdir|unlink|mv|cp|ln|install|rsync|split|csplit|touch|truncate|chmod|chown|chflags|shred|dd"
+    r"|sed|perl|curl"
     r"|wget|tar|python[0-9.]*|pypy[0-9.]*|node|nodejs|ruby|php|deno|bun)([^A-Za-z0-9_.-]|$)",
     _W + r"((ba|z|da|k)?sh)([^A-Za-z0-9_.-]|$)",
     _W + r"git[^;&|]* (grep|-c )",
@@ -262,6 +263,10 @@ GREP_REASON = (
     " for -NUM, --depth, --index or a glob with a /: every grep goes to Python"
 )
 GREP_ALT = "[ef]?grep[^;&|]* (-[A-Za-z]*[rR]|--(dereference-)?recursive|-d *recurse|--directories=recurse)"
+GNU_REASON = (
+    "GNU coreutils as Homebrew names them (gcp, gmv, ginstall, gsed), split and csplit write files too"
+    " (copy-extract writes)"
+)
 PATTERN_EDITS: tuple[tuple[str, str, str], ...] = (
     (
         "(rg|find|tree|du|ag|ack|fd|ugrep)",
@@ -273,16 +278,29 @@ PATTERN_EDITS: tuple[tuple[str, str, str], ...] = (
         GREP_ALT + r"|(^|[^A-Za-z0-9_.-]|\\[nt])[ef]?grep([^A-Za-z0-9_./-]|$)",
         GREP_REASON,
     ),
+    (
+        "(tee|rm|rmdir|unlink|mv|cp|ln|install|rsync|",
+        "g?(tee|rm|rmdir|unlink|mv|cp|ln|install|rsync|split|csplit|",
+        GNU_REASON,
+    ),
 )
 # A command that names one of those aliases where the word list looks for a program.
 ALIAS_WORD = re.compile(r"(^|[^A-Za-z0-9_.-]|\\[nt])(ack-grep|fdfind|ug)([^A-Za-z0-9_./-]|$)")
 # A command with a grep in it: every one goes to Python now.
 GREP_WORD = re.compile(r"(^|[^A-Za-z0-9_.-]|\\[nt])[ef]?grep([^A-Za-z0-9_./-]|$)")
+# A command that names one of those programs with Homebrew's g in front, or split or csplit.
+GNU_WORD = re.compile(
+    r"(^|[^A-Za-z0-9_.-]|\\[nt])(g(tee|rm|rmdir|unlink|mv|cp|ln|install|rsync|touch|truncate|chmod|chown|chflags"
+    r"|shred|dd|sed|perl|curl|wget|tar|python[0-9.]*|pypy[0-9.]*|node|nodejs|ruby|php|deno|bun)|g?c?split)"
+    r"([^A-Za-z0-9_.-]|$)"
+)
 
 
 def _edited(pattern: str) -> str:
     for old, new, _reason in PATTERN_EDITS:
-        assert pattern.count(old) == 1, old
+        # Once, or twice in the frozen pattern's repeated block (both copies get the same edit, so dropping one
+        # still changes no match).
+        assert pattern.count(old) in (1, 2), old
         pattern = pattern.replace(old, new)
     return pattern
 
@@ -305,6 +323,8 @@ def _intended(case: Case) -> str | None:
         return ALIAS_REASON
     if case.entry == "kb-read-gate" and GREP_WORD.search(case.payload):
         return GREP_REASON
+    if case.entry == "kb-read-gate" and GNU_WORD.search(case.payload):
+        return GNU_REASON
     if case.entry in PAYLOAD_CWD and not case.payload.lstrip().startswith("{"):
         return NO_CWD_TO_READ
     return None
@@ -315,6 +335,7 @@ CORPUS_SOURCES = (
     "tests/unit/test_hooks_kb_read_gate.py",
     "tests/unit/test_kb_read_gate_hardening.py",
     "tests/unit/test_hooks_write_gate.py",
+    "tests/unit/test_copy_extract_write_gate.py",
     "tests/unit/test_hooks_outbound_gate.py",
     "tests/unit/test_hooks_kb_read_label.py",
     "tests/unit/test_hooks_front_page_reads.py",
@@ -1152,9 +1173,8 @@ def test_bash_corpus_matches_the_old_pattern_plus_the_expansions_exactly() -> No
     assert old < new  # the widening widened
     # The intended edits move a line only towards Python, and only for a command they are about.
     assert old <= edited, sorted(corpus[n - 1] for n in old - edited)
-    assert [
-        corpus[n - 1] for n in edited - old if not (ALIAS_WORD.search(values[n - 1]) or GREP_WORD.search(values[n - 1]))
-    ] == []
+    about = (ALIAS_WORD, GREP_WORD, GNU_WORD)
+    assert [corpus[n - 1] for n in edited - old if not any(w.search(values[n - 1]) for w in about)] == []
     assert edited - old  # the corpus does hold the aliases
     # The corpus exercises both answers, or the comparison above proves little.
     assert len(old) > 300 and len(values) - len(new) > 300
