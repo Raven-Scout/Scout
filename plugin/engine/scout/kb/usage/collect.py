@@ -27,6 +27,7 @@ from scout.kb.usage.ledger import (
     save_state,
 )
 from scout.kb.usage.sessions import context_links, excluded_cwd, session_kind, work_links
+from scout.plural import count
 from scout.sessions.model import dt_to_iso, parse_iso
 
 if TYPE_CHECKING:
@@ -332,7 +333,7 @@ def update_from_index(
     stats.kb_usage_rows += result.rows
     if errors:
         stats.kb_usage_errors += errors
-        print(f"scout: kb usage: {errors} error(s) while recording KB reads", file=sys.stderr)
+        print(f"scout: kb usage: {count(errors, 'error')} while recording KB reads", file=sys.stderr)
 
 
 def _transcript_cwd(path: Path) -> str | None:
