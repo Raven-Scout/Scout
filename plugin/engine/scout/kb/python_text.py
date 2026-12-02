@@ -213,11 +213,10 @@ class PythonText:
         if isinstance(arg, ast.keyword):
             names = {a.arg for a in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)}
             return arg.arg if arg.arg in names else None
-        if arg in call.args:
-            i = call.args.index(arg)
-            params = self._params(fn)
-            return params[i] if i < len(params) and not isinstance(arg, ast.Starred) else None
-        return None
+        # otherwise an argument of the call (``_text`` hands on only those): the parameter at its place
+        i = call.args.index(arg) if arg in call.args else -1
+        params = self._params(fn)
+        return params[i] if 0 <= i < len(params) and not isinstance(arg, ast.Starred) else None
 
     def _param_values(self, name: str) -> list[ast.AST] | None:
         """What each call of the program's own function gives its parameter ``name`` (its default when a call gives

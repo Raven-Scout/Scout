@@ -572,6 +572,10 @@ SCRIPT_PLAIN = "script_plain"  # the same, for a run that isn't bare (_bare_run)
 # not denied, unless DENY_UNRESOLVED_READS or DENY_INTERPRETER_KB_EDITS is on. What the script does with it isn't in
 # the command.
 SCRIPT_OPERAND = "script_operand"
+# A run's own script's text: the gate answers _SCRIPT_TEXT_MARK and the text, or None when it can't read it.
+SCRIPT_TEXT = "script_text"
+# A module a Python program imports, as a path in a folder Python looks in (the gate: KB_READ when one is there).
+MODULE = "module"
 TRUSTED_SCRIPT = "trusted_script"
 # The run of a script outside the vault and the plugin (a run's own scratch script): the gate records it, and a KB
 # note handed to it is recorded too (SCRIPT_OPERAND), not denied. One in the vault or the plugin is judged as before.
@@ -1907,6 +1911,10 @@ def _other_targets(
     from scout.kb.program_reads import INTERPRETER
 
     args = stripped.words[1:]
+    # `sh /tmp/x.sh N`: a script file the shell runs (the shell is taken as a prefix, so it's `x.sh N` here)
+    if stripped.words and _after_shell(words or [], len(stripped.words)):
+        at = cwd if stripped.chdir is None else _into(cwd, _substitute(stripped.chdir)[0])
+        return _shell_script_run(stripped.words[0], args, at, oldpwd)
     if not INTERPRETER.fullmatch(raw_read.program_name(name)):  # a program's text keeps its braces
         args = _fed_operands(_brace_words(args), stripped, fed, words or [])
     interpreter = INTERPRETER.fullmatch(raw_read.program_name(name)) is not None
@@ -1928,6 +1936,7 @@ def _other_targets(
         return [("", where, "deny")]  # it plants a link into the KB where a later read can't be seen
     run_script = False
     if other.script is not None:
+        script = other.script
         bare = _bare_run(other, stripped, words or [], segment, stdin, fed, redirected=redirected, where=where)
         after = bare and any(name == VAULT_SCRIPT_RUN for name, _targets, _sets in _STATE.get("prior", []))
         how = SCRIPT_AFTER if after else SCRIPT if bare else SCRIPT_PLAIN
@@ -1935,6 +1944,10 @@ def _other_targets(
         run_script = verdict == RUN_SCRIPT_RUN
         if run_script:
             verdict = None
+            inline = _run_script_inline(name, args, other.script, stdin, segment, words or [], where, oldpwd)
+            if inline is not None:  # its text, judged as the program it is (its operands read as it reads them)
+                other = program = inline
+                run_script = False
         if verdict == VAULT_SCRIPT_RUN:  # one of the vault's own scripts: recorded, and its operands judged below
             _STATE["vault_now"] = True
             verdict = None
@@ -1944,7 +1957,7 @@ def _other_targets(
             _STATE["trusted_now"] = True
             return []
         if verdict is not None:
-            return [(other.script, where, how)]  # denied (DENY_UNRESOLVED_READS): _kb_read hands that on
+            return [(script, where, how)]  # denied (DENY_UNRESOLVED_READS): _kb_read hands that on
     out: list[tuple[str, str, str]] = []
     if any(n.startswith("PYTHON") for n, _v in stripped.assignments):  # PYTHONSTARTUP, PYTHONPATH…: code not here
         out.append((PROGRAM_PATH, where, "file"))
@@ -1990,11 +2003,20 @@ def _other_targets(
     out += [(_shield_spelled(path, live), where, how) for path, how, live in program.spelled]
     if program.built:
         out.append((PROGRAM_PATH, where, "file"))
+    if program.links_built or other.links_built:
+        out.append(("", where, "deny"))  # a symbolic link it builds at run time: where it points can't be judged
+    if interpreter and program.operands and program.script is None:
+        out += _unread_operands(program, other, stripped, where, oldpwd)
     count = _kb_edit_count(program, other, where, oldpwd) if program.writes_something else None
-    if count is not None and any(_judge_read(word, at, how, oldpwd) == KB_READ for word, at, how in out):
+    if (
+        count is not None
+        and any(_judge_read(word, at, how, oldpwd) == KB_READ for word, at, how in out)
+        and _edit_alone(program, other, interpreter, out, where, oldpwd)
+    ):
         kb, outside, unplaced = count
         # an edit of KB notes: recorded, not judged as a read
-        return [(f"{kb or (0 if unplaced else 1)}:{outside}:{unplaced}", where, "kb_edit")]
+        prints = int(program.prints or other.prints)
+        return [(f"{kb or (0 if unplaced else 1)}:{outside}:{unplaced}:{prints}", where, "kb_edit")]
     if program.unaccounted or (other.unaccounted and not interpreter):
         out.append(("", where, "deny"))
     elif program.opaque and re.search(r"knowledge[-_]base|action-items/context", _STATE.get("command", segment)):
@@ -2084,7 +2106,14 @@ def _bare_run(
         raw_read._command_name(stripped.words[0])
     ):
         return False  # a prefix runs it: `env`, `nice`, `uv run`, `sudo`
-    script = posixpath.normpath(_into(where, other.script or ""))
+    return _left_alone(other.script or "", where)
+
+
+def _left_alone(script_word: str, where: str) -> bool:
+    """Whether no earlier part of the command may have written a script or a module beside it: each is `cd`, `echo`,
+    a read-only filter, Scout's own commands and scripts, or one of those writing neither the script, a module, nor a
+    file in the script's folder."""
+    script = posixpath.normpath(_into(where, script_word))
     folder = posixpath.dirname(script)
 
     def harmless(target: str) -> bool:
@@ -2098,6 +2127,45 @@ def _bare_run(
         and all(harmless(t) for t in targets)
         for name, targets, sets_code in _STATE.get("prior", [])
     )
+
+
+# The flag that hands each interpreter its program as text (a run script's text is judged as that program).
+_INLINE_FLAG = {"python": "-c", "ruby": "-e", "js": "-e", "php": "-r", "lua": "-e", "r": "-e"}
+_SCRIPT_TEXT_MARK = "\0script-text\0"
+
+
+def _run_script_inline(
+    name: str,
+    args: list[str],
+    script: str,
+    stdin: list[str],
+    segment: str,
+    words: list[str],
+    where: str,
+    oldpwd: str | None,
+) -> OtherReads | None:
+    """A run's own script (outside the vault and the plugin) as the program it is: its text, read now (the gate's
+    SCRIPT_TEXT), in place of the file (`python3 /tmp/x.py N` judged as `python3 -c '<its text>' N`), so a send,
+    a copy out or a link in it is judged as one would be inline. None (the run is recorded, its operands too) when
+    the gate can't read it, when a part of the command before it may have written it (it holds what that wrote,
+    not what's there now), or for an interpreter whose program can't be given as text."""
+    from scout.kb import raw_read
+    from scout.kb.other_reads import other_reads
+    from scout.kb.program_reads import _lang
+
+    program = raw_read.program_name(name)
+    flag = "-e" if re.fullmatch(r"perl[0-9.]*", program) else _INLINE_FLAG.get(_lang(program))
+    if flag is None or name in ("deno", "bun") or script not in args:
+        return None
+    if SUBST in segment or any(SUBST in w for w in words) or re.search(r"\$\(|`|<\(|>\(", segment):
+        return None  # a substitution the shell runs first may write it
+    if not _left_alone(script, where):
+        return None
+    text = _judge_read(script, where, SCRIPT_TEXT, oldpwd)
+    if text is None or not text.startswith(_SCRIPT_TEXT_MARK):
+        return None
+    at = args.index(script)
+    return other_reads(name, [*args[:at], flag, text[len(_SCRIPT_TEXT_MARK) :], *args[at + 1 :]], stdin)
 
 
 def _copies_out(other: OtherReads, where: str, oldpwd: str | None, writes: list[str]) -> bool:
@@ -2185,6 +2253,105 @@ def _fed_operands(args: list[str], stripped: _Stripped, fed: str | None, words: 
     return [a.replace(marker, n) for a in args for n in (given if marker in a else [""])]
 
 
+def _after_shell(words: list[str], kept: int) -> bool:
+    """Whether the command a segment's prefixes leave (its last ``kept`` words) is a file a shell runs: the word
+    before it, past the shell's own flags (``-e``, ``-o pipefail``), is ``sh``, ``bash``, ``zsh``…"""
+    from scout.kb import raw_read
+
+    lead = words[: len(words) - kept]
+    i = len(lead) - 1
+    while i >= 0 and (lead[i].startswith(("-", "+")) or (i > 0 and lead[i - 1] in ("-o", "-O", "+o", "+O"))):
+        i -= 1
+    return i >= 0 and raw_read.program_name(raw_read._command_name(lead[i])) in _SHELLS
+
+
+def _shell_script_run(script: str, operands: list[str], where: str, oldpwd: str | None) -> list[tuple[str, str, str]]:
+    """A shell running a script file: the file is read (one in the KB is a KB read). Handed a KB note, a run's own
+    script (outside the vault and the plugin) is recorded as one, and the note as its operand, as a Python one is:
+    what it does with the note isn't in the command. DENY_UNRESOLVED_READS or DENY_INTERPRETER_KB_EDITS denies it."""
+    out = [(script, where, "file")]
+    kb = [o for o in operands if _judge_read(o, where, "dest", oldpwd) == KB_READ]
+    if kb:
+        verdict = _judge_read(script, where, SCRIPT_PLAIN, oldpwd)
+        if verdict == RUN_SCRIPT_RUN:
+            out += [(o, where, SCRIPT_OPERAND) for o in kb]
+        elif verdict not in (None, VAULT_SCRIPT_RUN):
+            out.append((script, where, SCRIPT_PLAIN))  # denied (DENY_UNRESOLVED_READS)
+    return out
+
+
+def _unread_operands(
+    program: OtherReads, other: OtherReads, stripped: _Stripped, where: str, oldpwd: str | None
+) -> list[tuple[str, str, str]]:
+    """A program handed KB notes it doesn't read in its text: each is recorded (SCRIPT_OPERAND: a module it imports
+    may read it), and the program denied when it imports a module that isn't in the standard library from a folder
+    the run may have written: the folder it runs in, or PYTHONPATH's (`cd /tmp && python3 -c 'import m' $OLDPWD/N`,
+    `PYTHONPATH=/tmp python3 -c 'import m' N`)."""
+    kb = [o for o in program.operands if _judge_read(o, where, "dest", oldpwd) == KB_READ]
+    if not kb:
+        return []
+    if program.imports:
+        folders: list[str] = []
+        if not program.no_env_path:
+            assigned = _prefix_assignments(stripped)
+            values = [assigned["PYTHONPATH"]] if "PYTHONPATH" in assigned else _STATE["vars"].get("PYTHONPATH", [])
+            folders += [part for value in values for part in value.split(":") if part]
+        if not program.no_local_path:
+            folders.append(".")
+        for folder in folders:
+            for module in program.imports:
+                if _judge_read(posixpath.join(folder, module), where, MODULE, oldpwd) == KB_READ:
+                    return [("", where, "deny")]  # a module the run may have written, handed a KB note
+    read = {w for w, _how in [*other.reads, *program.reads]}
+    return [(o, where, SCRIPT_OPERAND) for o in kb if o not in read]
+
+
+def _edit_alone(
+    program: OtherReads,
+    other: OtherReads,
+    interpreter: bool,
+    out: list[tuple[str, str, str]],
+    where: str,
+    oldpwd: str | None,
+) -> bool:
+    """Whether a program that writes KB notes does nothing else the edit could hide (an edit is recorded, never
+    judged as a read, so this is judged first): it sends nothing over the network, runs no code it builds and no
+    command, makes no link, has no text naming the KB that the scan didn't judge as a path, and reads in the KB
+    only the files it writes back (an operand it rewrites, a path it writes, the notes a listing it writes back
+    lists). Anything else is judged as the read it is: `open(p, "w").write(t); urlopen(u, data=t)` sends a note."""
+    if program.sends or program.evals or program.links or program.links_built or program.runs_built:
+        return False
+    if program.programs or other.programs or program.opaque or other.opaque:
+        return False
+    if program.unaccounted or (other.unaccounted and not interpreter):
+        return False
+
+    def at(path: str, base: str) -> str:
+        return posixpath.normpath(path if path.startswith(("/", "~")) else posixpath.join(base, path))
+
+    written = {at(w, where) for w in [*program.writes, *other.writes]}
+    if program.operand_writes or program.argv_writes or other.operand_writes or other.argv_writes:
+        written |= {at(_unshield(w), where) for w, _how in other.reads}
+    # a copy that lands in the KB keeps what it read there (`shutil.copy(<note>, <note>)`, as `cp` within the KB is)
+    written |= {
+        at(src, where)
+        for src, dst in [*program.copies, *other.copies]
+        if _judge_read(dst, where, "dest", oldpwd) == KB_READ
+    }
+    for word, base, how in out:
+        if how in ("deny", BUILT_COMMAND):
+            return False
+        if _judge_read(word, base, how, oldpwd) == KB_READ and not _written_back(at(_unshield(word), base), written):
+            return False  # a KB file it reads and doesn't write back: what it read may go anywhere
+    return True
+
+
+def _written_back(path: str, written: set[str]) -> bool:
+    """Whether a path a program reads is one it writes, or below a folder whose listed files it writes back
+    (``for f in glob.glob("kb/x/*.md"): open(f, "w")…`` writes ``kb/x``'s notes)."""
+    return path in written or any(path.startswith(w.rstrip("/") + "/") for w in written)
+
+
 def _kb_edit_count(  # noqa: PLR0911 - one case each
     program: OtherReads, other: OtherReads, where: str, oldpwd: str | None
 ) -> tuple[int, int, int] | None:
@@ -2209,6 +2376,8 @@ def _kb_edit_count(  # noqa: PLR0911 - one case each
         if not ops or not all(ops):
             return None  # an operand outside the KB may be where it writes what it read in it: a copy out
     if program.operand_writes or program.argv_writes:  # `perl -pi`, `ruby -i`: it rewrites each operand in place
+        if any(_judge_read(_shield_single(w), where, "dest", oldpwd) != KB_READ for w in program.writes):
+            return None  # and writes a file outside the KB by name: what it read may land there
         ops = [_judge_read(word, where, "dest", oldpwd) == KB_READ for word, _how in other.reads]
         if all(ops):
             return len(program.writes) + len(ops), 0, unplaced
@@ -2261,7 +2430,7 @@ def _other_programs(words: list[str], stdin: list[str] | None = None) -> list[st
 # read: it asks whether a copy's target is in the KB (KB_READ), and a path the gate can't work out is not.
 KB_READ_HOW = (
     "file", "folder", "covers", "dest", KB_EDIT, SCRIPT, SCRIPT_PLAIN, SCRIPT_AFTER, SCRIPT_OPERAND, BUILT_COMMAND,
-    TREE, ARCHIVE, IS_DIR,
+    TREE, ARCHIVE, IS_DIR, SCRIPT_TEXT, MODULE,
 )  # fmt: skip
 
 

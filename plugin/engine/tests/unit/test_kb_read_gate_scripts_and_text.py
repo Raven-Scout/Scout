@@ -261,7 +261,7 @@ def test_an_edit_in_place_of_kb_notes_and_vault_files_is_recorded(home: Path, pr
     (row,) = [r for r in _events(home) if r["kind"] == "kb_read_gate.kb_edit"]
     # an action-items file rewritten alongside a KB note: counted apart, since the note's text may now be in it
     kb, outside = (2, 0) if "D =" in program else (1, 1)
-    want = {"mode": RUN["SCOUT_MODE"], "targets": kb, "non_kb_targets": outside, "unplaced_targets": 0}
+    want = {"mode": RUN["SCOUT_MODE"], "targets": kb, "non_kb_targets": outside, "unplaced_targets": 0, "prints": 0}
     assert row["payload"] == want
 
 

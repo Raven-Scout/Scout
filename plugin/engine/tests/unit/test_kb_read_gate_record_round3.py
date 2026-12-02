@@ -27,10 +27,11 @@ from tests.unit.test_kb_read_gate_scripts_and_text import home as home  # noqa: 
 
 @pytest.fixture
 def scratch(home: Path) -> Path:
-    """A run's own script, outside the vault and the plugin."""
+    """A run's own script, outside the vault and the plugin, that doesn't read its operands in its text (one that does
+    is judged as the program it is: test_kb_read_gate_round4)."""
     path = home / "scratch" / "tool.py"
     path.parent.mkdir()
-    path.write_text("import sys\nprint(len(open(sys.argv[1]).read()))\n")
+    path.write_text("import sys\nprint(len(sys.argv))\n")
     return path
 
 
@@ -149,7 +150,9 @@ ARGV_EDIT = (
 
 def test_a_program_rewriting_its_kb_operands_is_an_edit(home: Path) -> None:
     assert _run(home, ARGV_EDIT) is None
-    assert _edits(home) == [{"mode": "morning-briefing", "targets": 2, "non_kb_targets": 0, "unplaced_targets": 0}]
+    assert _edits(home) == [
+        {"mode": "morning-briefing", "targets": 2, "non_kb_targets": 0, "unplaced_targets": 0, "prints": 0}
+    ]
 
 
 def test_a_program_writing_to_one_of_a_kb_note_and_another_file_copies_out(home: Path) -> None:

@@ -556,7 +556,8 @@ def test_with_the_switch_on_a_built_path_is_denied(home: Path, monkeypatch: pyte
         (["ruby", "-e", "File.read('a\\'b')"], {"literal": ["a'b"]}),
         (["ruby", "-e", "puts %x(ls #{d})"], {"built": True}),
         (["ruby", "-e", "puts `ls #{d}`"], {"built": True}),
-        (["ruby", "-e", "puts 1", "f"], None),
+        # an operand it doesn't read: kept, and recorded when it's a KB note (live_run._unread_operands)
+        (["ruby", "-e", "puts 1", "f"], {"reads": [], "literal": [], "operands": ["f"]}),
         (["ruby", "-ne", "print", "f"], {"reads": [("f", FILE)]}),
         (["ruby", "-Cd", "-e", "File.read('a')"], {"literal": ["d/a"]}),
         (

@@ -75,6 +75,8 @@ if TYPE_CHECKING:
     from scout.kb.git_read import GitRead
 
 GATE = "kb-read-gate"
+# The most of a run script's text the gate reads to judge it as the program it is (live_run.SCRIPT_TEXT).
+MAX_SCRIPT_TEXT = 256 * 1024
 MARK = f"[scout:{GATE}]"
 # Claude Code's file-writing tools: a run's write into hook or agent config is denied (scout.kb.hook_paths).
 WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
@@ -136,6 +138,8 @@ def _deny_bash() -> str:
         f"(cat, grep, ls, find, head, tail, sed, awk, wc, git show …), directly or through a variable, a loop, "
         f"xargs or a recursive search from the vault: that skips the privacy labels. {_REPLACEMENT} "
         "To change a note, Read it and Edit it, or change it by rule with `scripts/scoutctl kb edit <path> --ops -`. "
+        "To check a note's line lengths and the rest of the KB's rules, stage it and run "
+        "`scripts/scoutctl kb lint --staged`. "
         "To search other folders, name one outside the KB "
         "(e.g. `rg x scripts/`)."
     )
@@ -566,11 +570,20 @@ def _first_in_run(
     return fresh | always
 
 
-def _record_kb_edit(vault: Path, targets: int, non_kb_targets: int, mode: str | None, *, unplaced: int = 0) -> None:
+def _record_kb_edit(
+    vault: Path, targets: int, non_kb_targets: int, mode: str | None, *, unplaced: int = 0, prints: int = 0
+) -> None:
     """Queue an allowed interpreter edit of KB notes (see :data:`DENY_INTERPRETER_KB_EDITS`): how many KB files the
-    command writes, how many files outside the KB it rewrites in place alongside them, and the run's mode, never the
-    command or a path."""
-    payload = {"mode": mode, "targets": targets, "non_kb_targets": non_kb_targets, "unplaced_targets": unplaced}
+    command writes, how many files outside the KB it rewrites in place alongside them, how many it writes where the
+    gate can't place, whether it also prints (stdout or stderr: 1, what it read may be in the transcript), and the
+    run's mode, never the command or a path."""
+    payload = {
+        "mode": mode,
+        "targets": targets,
+        "non_kb_targets": non_kb_targets,
+        "unplaced_targets": unplaced,
+        "prints": prints,
+    }
     _PENDING_AUDIT.append((vault, "kb_read_gate.kb_edit", payload))
 
 
@@ -625,6 +638,7 @@ def _decide_bash(
         HOME_FORM,
         IS_DIR,
         KB_READ,
+        MODULE,
         PLANTED,
         RESOLVED,
         RUN_SCRIPT_RUN,
@@ -632,6 +646,7 @@ def _decide_bash(
         SCRIPT_AFTER,
         SCRIPT_OPERAND,
         SCRIPT_PLAIN,
+        SCRIPT_TEXT,
         TREE,
         TRUSTED_SCRIPT,
         UNRESOLVED_READ,
@@ -718,14 +733,18 @@ def _decide_bash(
                 return KB_READ
             unresolved.add(SCRIPT_KB_OPERAND)
             return None
+        if how == SCRIPT_TEXT:  # a run script's text, to judge as the program it is (live_run.SCRIPT_TEXT)
+            return _script_text(target)
+        if how == MODULE:  # a module a Python program imports, in a folder Python looks in (live_run.MODULE)
+            return _module_here(target)
         if how in (SCRIPT, SCRIPT_PLAIN, SCRIPT_AFTER):  # the script file an interpreter runs (live_run.SCRIPT)
             return _judge_script(target, trustable=how != SCRIPT_PLAIN, after=how == SCRIPT_AFTER)
         if how == "kb_edit":  # an interpreter's edit of KB notes (live_run.KB_EDIT); ``raw``: how many it writes
             if DENY_INTERPRETER_KB_EDITS:
                 return KB_READ
-            parts = raw.split(":") + ["0", "0"]
-            kb, outside, unplaced = (int(p) if p.isdigit() else 0 for p in parts[:3])
-            edits.append((kb if parts[0].isdigit() else 1, outside, unplaced))
+            parts = raw.split(":") + ["0", "0", "0"]
+            kb, outside, unplaced, prints = (int(p) if p.isdigit() else 0 for p in parts[:4])
+            edits.append((kb if parts[0].isdigit() else 1, outside, unplaced, prints))
             return None
         if target is None:
             if DENY_UNRESOLVED_READS:
@@ -750,16 +769,42 @@ def _decide_bash(
                 return KB_READ
         return None
 
+    def _script_text(target: str | None) -> str | None:
+        """A run script's text (live_run._SCRIPT_TEXT_MARK first), or None when it isn't a regular file of at most
+        MAX_SCRIPT_TEXT bytes of UTF-8 text: the run of it is recorded instead."""
+        from scout.kb.live_run import _SCRIPT_TEXT_MARK
+
+        if target is None:
+            return None
+        try:
+            here = paths.resolve_path(target)
+            if not here.is_file() or here.stat().st_size > MAX_SCRIPT_TEXT:
+                return None
+            return _SCRIPT_TEXT_MARK + here.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError, ValueError):
+            return None
+
+    def _module_here(target: str | None) -> str | None:
+        """KB_READ when a module of that name is in that folder (``x.py``, a package ``x/``, ``x.pyc``, an extension
+        ``x.*.so``): a program handed a KB note imports code the run may have written; else None."""
+        if target is None:
+            return None
+        base = str(paths.resolve_path(target))
+        found = any(os.path.exists(base + ext) for ext in (".py", ".pyc", ".pyw")) or os.path.isdir(base)
+        return KB_READ if found or glob.glob(glob.escape(base) + ".*so") else None
+
     def _judge_tree(target: str | None) -> str | None:
         """KB_READ for a copy or link of a folder that holds a link into or above a KB folder
-        (scout.kb.planted_links); PLANTED when it can't tell (the rest of the command reads nothing below where
-        it lands); else None."""
+        (scout.kb.planted_links), or one too big to walk (past MAX_ENTRIES, or a folder it can't list): what it
+        holds lands where a later command's read never reaches the gate, so not knowing is a deny. PLANTED when
+        the gate can't work out the folder at all (the rest of the command reads nothing below where it lands);
+        else None."""
         from scout.kb.planted_links import tree_reaches_kb
 
         if target is None:
             return PLANTED
         found = tree_reaches_kb(paths.resolve_path(target), vault)
-        return KB_READ if found else PLANTED if found is None else None
+        return KB_READ if found or found is None else None
 
     def _judge_archive(raw: str) -> str | None:
         """As _judge_tree, for an archive extracted into a folder (``raw``: the archive, NUL, the folder)."""
@@ -841,7 +886,7 @@ def _decide_bash(
     scripts: dict[str, set[str]] = {}  # category -> the scripts it runs, resolved (_judge_script)
     # each interpreter edit of KB notes the command runs: how many KB files it writes, and how many files outside
     # the KB it rewrites in place alongside them
-    edits: list[tuple[int, int, int]] = []
+    edits: list[tuple[int, int, int, int]] = []
     unresolved_words: set[str] = set()
 
     def command_word(kind: str) -> str | None:
@@ -917,6 +962,7 @@ def _decide_bash(
             sum(e[1] for e in edits),
             mode,
             unplaced=sum(e[2] for e in edits),
+            prints=max(e[3] for e in edits),
         )
     if unresolved_words:
         _record_unresolved_command_word(vault, sorted(unresolved_words), mode)

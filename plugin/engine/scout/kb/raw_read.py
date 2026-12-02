@@ -76,6 +76,7 @@ _PREFIX_VALUE_FLAGS = {
     },  # -J, -R, -S: BSD's replstr, its count and size
     "parallel": {"-j", "-n", "-N", "-I", "--jobs"},
     "nice": {"-n"},
+    "time": {"-o", "-f", "--output", "--format"},  # GNU time's `-o FILE`: FILE gets the timing, not the command
     "sudo": {"-u", "-g", "-C", "-D", "-h", "-p", "-U"},
     "env": {"-u", "-C", "-S", "-P", "--unset", "--chdir", "--split-string"},
     "timeout": {"-s", "-k", "--signal", "--kill-after"},
@@ -1927,7 +1928,28 @@ def _judge_recursive(
 
 def _edits(other: OtherReads, kb: Callable[[str], bool], where: str | None) -> bool:
     """Whether what a program writes is an edit, as live_run's ``_kb_edit_count`` has it: every file in the KB, or
-    one it reads and writes back when all it reads is spelled out and each KB file it reads it writes back too."""
+    one it reads and writes back when all it reads is spelled out and each KB file it reads it writes back too. One
+    that does anything else an edit could hide (sends, runs code or a command, links, names the KB where the scan
+    judged no path, reads a KB file it doesn't write back) is no edit (live_run's ``_edit_alone``)."""
+    if other.sends or other.evals or other.links or other.links_built or other.runs_built or other.programs:
+        return False
+    if other.unaccounted or other.opaque:
+        return False
+
+    def at(path: str) -> str:
+        return posixpath.normpath(path if path.startswith("/") or where is None else posixpath.join(where, path))
+
+    written = {at(w) for w in other.writes}
+    if other.operand_writes or other.argv_writes:
+        written |= {at(w) for w, _how in other.reads}
+    written |= {at(src) for src, dst in other.copies if kb(dst)}  # a copy into the KB (live_run._edit_alone)
+
+    def back(path: str) -> bool:  # one it writes, or below a folder whose listed files it writes back
+        return at(path) in written or any(at(path).startswith(w.rstrip("/") + "/") for w in written)
+
+    reads = [*other.literal, *(p for p, _how, _live in other.spelled), *(w for w, _how in other.reads)]
+    if any(kb(p) and not back(p) for p in reads):
+        return False  # a KB file it reads and doesn't write back (live_run._edit_alone)
     for start in other.writes_pre:  # a path it builds in a folder spelled outside the KB (live_run._kb_edit_count)
         folder = start.rstrip("/") if start.endswith("/") else posixpath.dirname(start)
         if folder and not kb(folder):
@@ -1937,6 +1959,8 @@ def _edits(other: OtherReads, kb: Callable[[str], bool], where: str | None) -> b
     if other.argv_writes and not (other.reads and all(kb(w) for w, _how in other.reads)):
         return False  # an operand outside the KB may be where it writes what it read
     if other.operand_writes or other.argv_writes:
+        if any(not kb(w) for w in other.writes):
+            return False  # and writes a file outside the KB by name (live_run._kb_edit_count)
         if all(kb(w) for w, _how in other.reads):
             return True
         if other.built or other.spelled or other.unaccounted or other.writes:
@@ -1947,11 +1971,7 @@ def _edits(other: OtherReads, kb: Callable[[str], bool], where: str | None) -> b
         return True
     if other.built or other.spelled or other.reads or other.unaccounted:
         return False
-
-    def at(path: str) -> str:
-        return posixpath.normpath(path if path.startswith("/") or where is None else posixpath.join(where, path))
-
-    read, written = {at(p) for p in other.literal}, {at(w) for w in other.writes}
+    read = {at(p) for p in other.literal}
     return all(kb(w) or at(w) in read for w in other.writes) and all(at(p) in written for p in other.literal if kb(p))
 
 
@@ -2049,8 +2069,8 @@ def _judge_other(
                 if any(raw_kb_read(p, in_kb=seg_in_kb, cwd=where, vault=vault, env=env) for p in other.programs):
                     return True
                 continue
-            if other.unaccounted:
-                return True  # it names the KB where no judged call spells a path
+            if other.unaccounted or other.links_built:
+                return True  # it names the KB where no judged call spells a path, or links where it can't be judged
             dests = [*other.dests, *compressor_stdout_dests(name, args, _stdout_targets(piece))]
             relative = [d for d in dests if not d.startswith(("/", "~"))]
             into_kb = into_kb_counts(other) and (any(_names_kb(d) for d in dests) or (seg_in_kb and bool(relative)))

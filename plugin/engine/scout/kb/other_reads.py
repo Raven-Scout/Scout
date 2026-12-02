@@ -73,6 +73,19 @@ class OtherReads:
     # It makes links (`ln`, `link`, `cp -l`/`-s`): a link to a KB note is a way to read it later, wherever it lands, so
     # its sources are reads even when the link goes into the KB.
     links: bool = False
+    # A program's sends, code it runs, prints and links it can't place (scout.kb.program_reads.ProgramReads): an edit
+    # of KB notes that sends, runs built code or links is no edit; one that prints is recorded as such.
+    sends: bool = False
+    evals: bool = False
+    prints: bool = False
+    links_built: bool = False
+    # A program's argv and its imports (scout.kb.program_reads.ProgramReads): a KB note it's handed but doesn't read
+    # in its text is recorded, and denied when it imports a module from a folder the run may have written.
+    operands: list[str] = field(default_factory=list)
+    imports: list[str] = field(default_factory=list)
+    no_local_path: bool = False
+    no_env_path: bool = False
+    copies: list[tuple[str, str]] = field(default_factory=list)  # literal (source, destination) (ProgramReads.copies)
     # Folders it copies or links whole (`cp -R`, `rsync -r`, `ditto`, `ln -s`): one holding a link into the KB plants
     # that link where it lands (the gate walks them: live_run, kb_read_gate).
     trees: list[str] = field(default_factory=list)
@@ -890,7 +903,9 @@ def _perl_open(args: list[str], text: str, out: OtherReads) -> None:
             _perl_command(args[1:], text, out)
             return
         if not mode.startswith(("<", "+<")) and mode:
-            return  # it writes
+            if "&" not in mode:  # `open(O, ">&", STDOUT)` dups a handle
+                _perl_write(args[1], text, out)  # it writes
+            return
         _perl_path(args[1], text, out)
         return
     if _PERL_ARGV_WORDS.fullmatch(args[0].strip()):
@@ -902,10 +917,74 @@ def _perl_open(args: list[str], text: str, out: OtherReads) -> None:
     for value in (v.strip() for v in found):
         if value.startswith("|") or value.endswith("|"):
             out.programs.append(value.strip("|").strip())
-        elif not value.startswith((">", "+>")):
+        elif value.startswith((">", "+>")):  # `open(O, ">docs/o.txt")`: it writes
+            path = re.sub(r"^\+?>>?\s*", "", value)
+            if path and path != "-" and not path.startswith("&"):
+                out.writes.append(path)
+        else:
             path = re.sub(r"^\+?<\s*", "", value)
             if path and path != "-":
                 out.literal.append(path)
+
+
+def _perl_write(arg: str, text: str, out: OtherReads) -> None:
+    """A file a perl program writes (``open(O, ">", "docs/o.txt")``, File::Copy's target): one it builds at run time,
+    or the file ``ARGV`` is on, is a write the gate can't place."""
+    found = None if _PERL_ARGV_WORDS.fullmatch(arg.strip()) else _perl_values(arg, text)
+    if found is None:
+        out.writes_built = True
+    else:
+        out.writes += [v for v in found if v and v != "-"]
+
+
+# `symlink OLD, NEW`, `link OLD, NEW`: a link at NEW to OLD (a symbolic one's OLD is read from NEW's folder).
+_PERL_LINK = re.compile(r"(?<![\w$@%&>:])(symlink|link)\b\s*")
+
+
+def _perl_links(text: str, out: OtherReads) -> None:
+    """perl's links: a hard link is a copy (its source read, its link a write); a symbolic link's target, read from
+    the link's folder and from here, is a read of all below it and a folder the gate walks for links into the KB
+    (as program_reads judges `os.symlink`). One whose target or link is built at run time can't be judged."""
+    spans = _perl_string_spans(text)
+    for m in _PERL_LINK.finditer(text):
+        if any(a < m.start() <= b for a, b in spans):
+            continue  # a word inside a string
+        rest = text[m.end() :]
+        args = _perl_args(rest[1:] if rest.startswith("(") else rest)
+        out.links = True
+        targets = _perl_values(args[0], text) if len(args) >= 2 else None
+        links = _perl_values(args[1], text) if len(args) >= 2 else None
+        if m[1] == "link":
+            if targets is None:
+                out.built = True
+            else:
+                out.literal += targets
+            if links is None:
+                out.writes_built = True
+            else:
+                out.writes += links
+            continue
+        if targets is None or links is None:
+            out.links_built = True
+            continue
+        for target in targets:
+            for link in links:
+                folder = posixpath.dirname(link.rstrip("/"))
+                spots = [target] if target.startswith(("/", "~")) or not folder else [f"{folder}/{target}", target]
+                for spot in dict.fromkeys(spots):
+                    out.spelled.append((spot, COVERS, "tilde" if spot.startswith("~") else "as-is"))
+                    out.trees.append(spot)
+
+
+# What sends over the network, runs code it builds, or prints, in a perl program. Under `-i` a plain `print` writes
+# into the file: only STDOUT, STDERR, `warn` and `die` reach the real ones.
+_PERL_SENDS = re.compile(
+    r"\b(?:IO::Socket\w*|LWP\b|LWP::\w+|HTTP::(?:Tiny|Request)|Net::\w+|Mojo::UserAgent|WWW::\w+|Socket)\b"
+    r"|(?<![\w$@%&>:])(?:socket|connect|send)\s*\("
+)
+_PERL_EVALS = re.compile(r"(?<![\w$@%&>:])eval\b(?!\s*\{)")
+_PERL_PRINTS = re.compile(r"(?<![\w$@%&>:])(?:print|printf|say|warn|die)\b|\bSTD(?:OUT|ERR)\b")
+_PERL_PRINTS_IN_PLACE = re.compile(r"(?<![\w$@%&>:])(?:warn|die)\b|\bSTD(?:OUT|ERR)\b")
 
 
 def _perl_path(arg: str, text: str, out: OtherReads) -> None:
@@ -1020,16 +1099,20 @@ def _perl(args: list[str]) -> OtherReads | None:
     for m in _PERL_BACKTICK.finditer(text):
         command = _perl_unescape(m[1])
         if command is None or re.search(r"(?<!\\)[$@]", m[1]):
-            out.built = True
+            out.built = out.runs_built = True  # a command it builds at run time
         else:
             out.programs.append(command)
     for m in _PERL_QX.finditer(text):
         found = _perl_quoted(text, m.end(), text[m.end()] != "'")
         if found is None or found[2]:
-            out.built = True
+            out.built = out.runs_built = True
         else:
             out.programs.append(found[1])
     _perl_rest(text, any("File::Copy" in a for a in args), inc, out)
+    _perl_links(text, out)
+    out.sends = _PERL_SENDS.search(text) is not None
+    if _PERL_EVALS.search(text):
+        out.evals = out.built = True  # a string it evaluates as code: what that reads isn't in the command
     return out
 
 
@@ -1132,8 +1215,9 @@ def _perl_rest(text: str, file_copy: bool, inc: list[str], out: OtherReads) -> N
                 out.folders += found
         elif word == "readpipe":
             _perl_command(args[:1], text, out)
-        elif file_copy:  # File::Copy's copy, move, syscopy: the source is read
+        elif file_copy:  # File::Copy's copy, move, syscopy: the source is read, the target written
             _perl_path(args[0] if args else "", text, out)
+            _perl_write(args[1] if len(args) > 1 else "", text, out)
     # Every folder @INC gains is read for its files; a relative `do`/`require` file is in one of them.
     out.folders += [d for d in inc if d not in out.folders]
     out.literal += [posixpath.join(d, f) for d in inc for f in required]
@@ -1220,6 +1304,17 @@ def _interpreter(name: str, args: list[str], stdin: Sequence[str]) -> OtherReads
         script=found.script,
         script_bare=found.script_bare,
         runs_built=found.runs_built,
+        links=found.links,
+        sends=found.sends,
+        evals=found.evals,
+        prints=found.prints,
+        links_built=found.links_built,
+        trees=found.trees,
+        operands=found.operands,
+        imports=found.imports,
+        no_local_path=found.no_local_path,
+        no_env_path=found.no_env_path,
+        copies=found.copies,
     )
 
 
@@ -1312,6 +1407,10 @@ def other_reads(name: str, args: list[str], stdin: Sequence[str] = ()) -> OtherR
     if name in ("awk", "gawk", "mawk", "nawk"):
         return _awk(args)
     found = _with_stdin(name, args, stdin) or _perl(args)  # a program on stdin is judged as `perl -e`
-    if found is not None and found.reads and any(_PERL_IN_PLACE.match(a) for a in args if not a.startswith("--")):
+    in_place = any(_PERL_IN_PLACE.match(a) for a in args if not a.startswith("--"))
+    if found is not None and found.reads and in_place:
         found.operand_writes = True  # `perl -pi -e …`: it rewrites its operands, an edit when they're KB notes
+    if found is not None:
+        program = "\n".join([*stdin, *args])
+        found.prints = (_PERL_PRINTS_IN_PLACE if in_place else _PERL_PRINTS).search(program) is not None
     return found
