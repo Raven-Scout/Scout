@@ -156,6 +156,7 @@ TITLE_REWRITES = "Scout's title-rewrite records"
 TOO_MANY = "too many paths to check"
 UNRESOLVED = "a path the gate can't resolve"
 INLINE_WRITE = "an inline program that writes next to a protected name"
+ANYWHERE = "a write the gate can't place"  # an option or variable it can't see decides where the file goes
 
 AGENT_DIRS = (".codex", ".gemini", ".agents", ".grok", ".cursor")
 CLAUDE_SETTINGS_FILES = ("settings.json", "settings.local.json")
@@ -612,8 +613,9 @@ def git_config_files(
 
 def runner_programs(env: Mapping[str, str], home: Path) -> list[str]:
     """Trees the runners and the gate probe run programs from, outside the sandbox, that the user can write: the
-    claude install the runner's claude resolves to (with its side-by-side versions), ``~/.local/bin``, and a
-    user-writable Homebrew prefix's bin/sbin/etc/lib (its python site-packages included)/opt/Cellar. Review of #642.
+    claude install the runner's claude resolves to (with its side-by-side versions), ``~/.local/bin``, and each
+    user-writable Homebrew bin/sbin/etc/lib (its python site-packages included)/opt/Cellar, in a prefix the user
+    can write or not (:data:`BREW_PREFIXES`). Review of #642.
     The PATH folders themselves are :func:`path_dirs`."""
     out: list[str] = []
 
@@ -633,12 +635,21 @@ def runner_programs(env: Mapping[str, str], home: Path) -> list[str]:
         holder = os.path.dirname(real)
         # ~/.local/share/claude/versions/<v>: the native installer keeps every version side by side.
         keep(os.path.dirname(holder) if os.path.basename(holder) == "versions" else holder)
-    for prefix in ("/opt/homebrew", "/usr/local", "/home/linuxbrew/.linuxbrew"):
-        if os.path.isdir(prefix) and os.access(prefix, os.W_OK):
-            for sub in ("bin", "sbin", "etc", "lib", "opt", "Cellar", "Caskroom", "Library"):
-                if os.path.isdir(os.path.join(prefix, sub)):
-                    keep(os.path.join(prefix, sub))
+    for prefix in BREW_PREFIXES:
+        if not os.path.isdir(prefix):
+            continue
+        whole = os.access(prefix, os.W_OK)
+        for sub in ("bin", "sbin", "etc", "lib", "opt", "Cellar", "Caskroom", "Library"):
+            folder = os.path.join(prefix, sub)
+            # Each folder the user can write, even under a prefix it can't: an old Intel Homebrew leaves
+            # /usr/local root's and chowns /usr/local/bin, where the vault's pre-commit hook finds tr and git.
+            if os.path.isdir(folder) and (whole or os.access(folder, os.W_OK)):
+                keep(folder)
     return out
+
+
+# Where Homebrew installs (Apple silicon, Intel, Linux): the hooks and runners resolve tools from its bin and sbin.
+BREW_PREFIXES: tuple[str, ...] = ("/opt/homebrew", "/usr/local", "/home/linuxbrew/.linuxbrew")
 
 
 def path_dirs(env: Mapping[str, str]) -> list[str]:
@@ -732,6 +743,88 @@ def removes_protected(target: str | Path, vault: Path | None, env: Mapping[str, 
     for root in protected_roots(vault, env):
         if any(_under(root.key, k) and root.key != k for k in keys):
             return root.form
+    return None
+
+
+# How many entries of a folder an extract goes into are looked at for a repository (tree_write_protected): past
+# this the folder is refused as too many to check.
+MAX_TREE_ENTRIES = 4096
+
+
+def _git_component(key: str) -> str | None:
+    """The form of a canonical path inside some ``.git`` folder (any repository's: a worktree clone's, the
+    engine checkout's), else None."""
+    parts = key.split("/")
+    if ".git" not in parts:
+        return None
+    return _git_form("/".join(parts[parts.index(".git") + 1 :]))
+
+
+def tree_write_protected(target: str | Path, vault: Path | None, env: Mapping[str, str] | None = None) -> str | None:
+    """The form name when writing anywhere below the folder ``target`` (an extract into it, ditto's merge, a copy
+    of a folder's contents) could change which checks run: :func:`removes_protected`'s answer, or a repository's
+    git dir. Any repository's, not only the vault's: the folder is inside a ``.git``, holds one, or has a direct
+    child that holds one (``~/.scout-worktrees``' clones, the engine checkout). A folder with more than
+    :data:`MAX_TREE_ENTRIES` entries is :data:`TOO_MANY`. The disk is looked at through the folder's resolved and
+    its normalised path, never its spelling: ``R/n/..`` is ``R`` though ``n`` is made only by the same command
+    (review of #842, B3). A repository deeper down (``X/a/b/.git``) is not looked for: a known gap, left so an
+    extract into a big folder isn't refused for the walk it would take."""
+    env = os.environ if env is None else env
+    found = removes_protected(target, vault, env)
+    if found is not None:
+        return found
+    for key in (canon(target, env), spelled(target, env)):
+        found = _git_component(key)
+        if found is not None:
+            return found
+    expanded = _expand(target, env)
+    for folder in dict.fromkeys([os.path.realpath(expanded), os.path.normpath(os.path.abspath(expanded))]):
+        found = _holds_a_repository(folder)
+        if found is not None:
+            return found
+    return None
+
+
+def _holds_a_repository(folder: str) -> str | None:
+    """:data:`GIT_DIR` when ``folder`` or a direct child of it holds a ``.git``, :data:`TOO_MANY` past
+    :data:`MAX_TREE_ENTRIES` entries, else None (a folder not made yet holds nothing)."""
+    if os.path.lexists(os.path.join(folder, ".git")):
+        return GIT_DIR
+    try:
+        with os.scandir(folder) as entries:
+            for n, entry in enumerate(entries):
+                if n >= MAX_TREE_ENTRIES:
+                    return TOO_MANY
+                if os.path.lexists(os.path.join(entry.path, ".git")):
+                    return GIT_DIR
+    except OSError:
+        pass  # not a folder yet: the extract makes it, and only what is above it was there to judge
+    return None
+
+
+def prefix_write_protected(prefix: str | Path, vault: Path | None, env: Mapping[str, str] | None = None) -> str | None:
+    """The form name when a program writes files named ``prefix`` plus a suffix (split's ``PREFIXaa``, csplit's
+    ``PREFIX00``): the prefix's own place (:func:`protected_write`), a place inside any repository's ``.git``
+    (``~/code/r/.git/hooks/pre-commi``), a name that can complete ``.git`` (``.gi``), or a protected path in that
+    folder whose name starts with it (``~/.zshr`` makes ``~/.zshrc`` with ``-a1``). A suffix has no ``/`` in it."""
+    env = os.environ if env is None else env
+    found = protected_write(prefix, vault, env)
+    if found is not None:
+        return found
+    keys = {canon(prefix, env), spelled(prefix, env)}
+    for key in keys:
+        found = _git_component(key)
+        if found is not None:
+            return found
+    name = os.path.basename(str(prefix))
+    if name and ".git".startswith(_norm(name)):
+        return GIT_DIR  # `.gi` and a `t` suffix make a .git file: a pointer to another git dir
+    if str(prefix).endswith("/"):
+        keys = {k.rstrip("/") + "/" for k in keys}  # `split x dir/`: names in dir
+    for root in protected_roots(vault, env):
+        for key in keys:
+            if root.key.startswith(key) and "/" not in root.key[len(key) :]:
+                return root.form
     return None
 
 

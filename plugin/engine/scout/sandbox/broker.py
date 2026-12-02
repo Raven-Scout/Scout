@@ -16,6 +16,12 @@ in the vault's git dir and every read in the secrets dirs (:func:`scout.sandbox.
   :func:`scout.scripts.notify_telegram.send`, which reads the recipient from the owner's files.
 - When the broker doesn't answer, the client writes the request to a queue in the vault (:func:`enqueue`) and
   :func:`drain` applies it after the session, validated exactly like a live request.
+- ``scoutctl engine push <name>`` hands over to :func:`client_engine_push`: the broker checks the run's engine
+  clone and every commit and object of its ``scout/<name>`` branch, and stages it for the owner to promote
+  (:mod:`scout.sandbox.engine_push`); nothing from a run reaches Scout's repository. Never queued.
+- ``scoutctl engine clone <name>`` hands over to :func:`client_engine_clone`: the broker makes the run's clone of
+  Scout's repository in ``~/.scout-worktrees/<name>`` (:mod:`scout.sandbox.engine_clone`), since the run's sandbox
+  refuses the ``.git/config`` a clone writes. Never queued.
 - ``scoutctl lab experiment run`` hands over to :func:`client_experiment`: the broker checks the experiment's
   committed note (:func:`validate_experiment`: notice, veto, holds, started, the owner's cap) and runs its script
   with :func:`scout.lab.runner.run_experiment`, from the commit it checked, since ``sandbox-exec`` can't nest
@@ -39,6 +45,7 @@ import socket
 import stat
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -54,8 +61,13 @@ ENV_SOCKET = "SCOUT_RUN_BROKER"
 SOCKET_NAME = "b.sock"
 QUEUE_DIR = Path(".scout-state") / "broker-queue"
 FAILED_DIR = "failed"
-VERBS = ("commit", "telegram", "experiment")
-# What a client may queue for the drain. An experiment is never queued: it runs live or not at all.
+VERBS = ("commit", "telegram", "experiment", "engine_push", "engine_clone")
+# Verbs `serve` answers in a worker thread, one at a time per run: a clone may take engine_clone.CLONE_TIMEOUT_S and
+# a push engine_push.PUSH_TIMEOUT_S per git call, and the run's commits and Telegram sends mustn't queue behind them.
+ENGINE_VERBS = ("engine_push", "engine_clone")
+WORKER_STOP_GRACE_S = 10.0  # how long a stopping broker waits for its worker once its git is stopped
+# What a client may queue for the drain. An experiment or an engine push or clone is never queued: it runs live or not
+# at all.
 QUEUE_VERBS = ("commit", "telegram")
 # Where the wrapper and `broker profile` say whether this run's brokers are on, next to .claude-sign-in.json.
 STATUS_FILE = ".run-broker.json"
@@ -1062,6 +1074,11 @@ class Broker:
     # The run a drain applies the queue for (the wrapper's drain as its run ends): what its commits are recorded under
     # in the changes map's run-commit ledger. A queued entry's own `run` is the run's claim, never used for that.
     commit_run: str | None = None
+    engine_pushes: int = 0
+    engine_clones: int = 0
+    started_at: float = field(default_factory=time.time)  # a run's clone must be made after this (engine_push)
+    # Held by `serve`'s worker for the clone or push it is answering: one at a time per run, never queued.
+    engine_slot: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def _send(self, fields: Mapping[str, Any]) -> Reply:
         return self.sender(fields) if self.sender is not None else send_telegram(fields, vault=self.vault)
@@ -1083,7 +1100,56 @@ class Broker:
             return self.telegram(req)
         if verb == "experiment":
             return self.experiment(req)
+        if verb == "engine_push":
+            return self.engine_push(req)
+        if verb == "engine_clone":
+            return self.engine_clone(req)
         return Reply(EXIT_REFUSED, "broker: unknown verb\n", kind=REFUSED)
+
+    def engine_push(self, req: Mapping[str, Any]) -> Reply:
+        """Check this run's engine branch and stage it for the owner's review (engine_push); never to Scout's repo."""
+        from scout.sandbox import engine_push
+
+        limits = engine_push.load_limits(self.env)
+        if self.engine_pushes >= limits.max_per_run:
+            result = engine_push.PushResult(
+                engine_push.EXIT_LIMIT,
+                "refused",
+                engine_push.CHECK_LIMITS,
+                f"this run has asked for its {plural.count(limits.max_per_run, 'push', 'pushes')}",
+            )
+        else:
+            # Counted whatever it answers: a refused request still makes the broker read the clone and the vault.
+            self.engine_pushes += 1
+            result = engine_push.push(
+                req.get("name"),
+                vault=self.vault,
+                env=self.env,
+                limits=limits,
+                run=self.run_id,
+                not_before=self.started_at,
+            )
+        engine_push.record(self.vault, result, run=self.run_id, source="broker", env=self.env)
+        return Reply(result.exit, result.line() + "\n", kind=REFUSED if result.status == "refused" else "")
+
+    def engine_clone(self, req: Mapping[str, Any]) -> Reply:
+        """Make this run's clone of Scout's repository in ~/.scout-worktrees/<name> (engine_clone)."""
+        from scout.sandbox import engine_clone, engine_push
+
+        limits = engine_push.load_limits(self.env)
+        if self.engine_clones >= limits.max_per_run:
+            result = engine_clone.CloneResult(
+                engine_clone.EXIT_LIMIT,
+                "refused",
+                engine_push.CHECK_LIMITS,
+                f"this run has asked for its {plural.count(limits.max_per_run, 'clone')}",
+            )
+        else:
+            # Counted whatever it answers, like a push: each request makes the broker clone or read a clone.
+            self.engine_clones += 1
+            result = engine_clone.clone(req.get("name"), env=self.env, limits=limits, not_before=self.started_at)
+        engine_clone.record(self.vault, result, run=self.run_id, source="broker", env=self.env)
+        return Reply(result.exit, result.line() + "\n", kind=REFUSED if result.status == "refused" else "")
 
     def experiment(self, req: Mapping[str, Any]) -> Reply:
         """Run one experiment for this run, outside its sandbox, under the experiment sandbox (lab Task 10)."""
@@ -1282,6 +1348,8 @@ def serve(vault: Path, broker_dir: Path, *, parent: int | None = None, broker: B
     if broker.run_id and _RUN_ID.match(broker.run_id):
         register_run(broker.env, broker.run_id, pid=os.getpid(), folder=broker_dir)
     sweep_stale(broker_dir.parent, keep=broker_dir.name)
+    if broker.run_id and _RUN_ID.match(broker.run_id):
+        _prune_in_background(broker.env)
     with contextlib.suppress(Exception):  # warm the protected-path list, so the first commit isn't the slow one
         hook_paths.protected_roots(vault, broker.env)
     path = broker_dir / SOCKET_NAME
@@ -1302,6 +1370,7 @@ def serve(vault: Path, broker_dir: Path, *, parent: int | None = None, broker: B
     srv.listen(8)
     srv.settimeout(PARENT_POLL_S)
     print(f"broker: listening for vault commits and Telegram sends (pid {os.getpid()})", flush=True)
+    workers: list[threading.Thread] = []
     try:
         while not stop:
             if parent is not None and not _alive(parent):
@@ -1316,16 +1385,62 @@ def serve(vault: Path, broker_dir: Path, *, parent: int | None = None, broker: B
                 if stop:
                     break
                 raise
-            with conn:
-                _answer(conn, broker)
+            handed = False
+            try:
+                handed = _answer(conn, broker, workers)
+            finally:
+                if not handed:
+                    conn.close()
     finally:
         srv.close()
         with contextlib.suppress(OSError):
             path.unlink()
+        _stop_workers(workers)
     return 0
 
 
-def _answer(conn: socket.socket, broker: Broker) -> None:
+def _stop_workers(workers: Sequence[threading.Thread]) -> None:
+    """The run is over: stop the git of a clone or push still running (the wrapper waits for this process), give
+    its worker a moment to clean up its staging folder, then let new git calls run again in this process."""
+    from scout.sandbox import engine_push
+
+    alive = [t for t in workers if t.is_alive()]
+    if not alive:
+        return
+    engine_push.stop_git()
+    try:
+        deadline = time.monotonic() + WORKER_STOP_GRACE_S
+        for t in alive:
+            t.join(max(0.0, deadline - time.monotonic()))
+    finally:
+        engine_push.resume_git()
+    print(f"broker: stopped {plural.count(len(alive), 'engine clone or push', 'engine clones or pushes')}", flush=True)
+
+
+def _prune_in_background(env: Mapping[str, str]) -> threading.Thread:
+    """Prune the clones earlier runs' brokers made (scout.sandbox.engine_prune), off the serving thread: as this run's
+    broker starts, outside its sandbox, as the owner. It never touches a clone made in the last 24 hours."""
+
+    def work() -> None:
+        from scout.sandbox import engine_prune
+
+        try:
+            result = engine_prune.prune(env, apply=True, source="broker")
+        except Exception as e:  # noqa: BLE001 - a prune that fails never stops the run's broker
+            print(f"broker: engine prune failed ({type(e).__name__})", flush=True)
+            return
+        if result.removed:
+            print(f"broker: {result.lines[-1]}", flush=True)
+
+    t = threading.Thread(target=work, name="broker-engine-prune", daemon=True)
+    t.start()
+    return t
+
+
+def _answer(conn: socket.socket, broker: Broker, workers: list[threading.Thread] | None = None) -> bool:
+    """Read one request on ``conn`` and answer it. With ``workers`` (``serve``), an engine clone or push is answered
+    by a worker thread, which owns ``conn`` from then on: True. While one runs, another is answered at once as busy,
+    never queued or counted against the run's allowance."""
     conn.settimeout(REQUEST_READ_TIMEOUT_S)
     req: Any = None
     try:
@@ -1334,10 +1449,61 @@ def _answer(conn: socket.socket, broker: Broker) -> None:
         reply = Reply(EXIT_REFUSED, "broker: a request must be one JSON line under 1 MiB\n")
         req = None
     else:
-        try:
-            reply = broker.handle(req)
-        except Exception as e:  # noqa: BLE001 - a bug answers as a failure, it doesn't stop the broker
-            reply = Reply(1, f"broker: internal error ({type(e).__name__})\n")
+        if workers is not None and _engine_verb(req):
+            if broker.engine_slot.acquire(blocking=False):
+                worker = threading.Thread(
+                    target=_engine_worker, args=(conn, broker, req), name=f"broker-{req['verb']}", daemon=True
+                )
+                workers[:] = [t for t in workers if t.is_alive()]
+                try:
+                    worker.start()
+                except RuntimeError:  # pragma: no cover - no thread to be had: answered here, as before
+                    broker.engine_slot.release()
+                    _reply(conn, req, Reply(1, "broker: internal error (RuntimeError)\n"))
+                    return False
+                workers.append(worker)
+                return True
+            reply = _busy(str(req["verb"]))
+        else:
+            reply = _handle(broker, req)
+    _reply(conn, req, reply)
+    return False
+
+
+def _engine_verb(req: Any) -> bool:
+    return isinstance(req, dict) and req.get("v") == PROTOCOL and req.get("verb") in ENGINE_VERBS
+
+
+def _busy(verb: str) -> Reply:
+    what = verb.replace("_", " ")
+    return Reply(
+        1,
+        f"{what} failed [busy]: this run's other engine clone or push is still running; ask again once it has "
+        "answered\n",
+    )
+
+
+def _handle(broker: Broker, req: Any) -> Reply:
+    try:
+        return broker.handle(req)
+    except Exception as e:  # noqa: BLE001 - a bug answers as a failure, it doesn't stop the broker
+        return Reply(1, f"broker: internal error ({type(e).__name__})\n")
+
+
+def _engine_worker(conn: socket.socket, broker: Broker, req: Mapping[str, Any]) -> None:
+    """Answer an engine clone or push on ``conn`` while ``serve`` goes on answering the run's other requests.
+
+    It shares the process with the commits and sends the serving thread answers: the counts it keeps (one worker at
+    a time, under ``engine_slot``) and the logs, each row one append. A push reads the vault while a commit may land
+    in it; the run could always write the vault's folder while a push was checked, and the owner promotes."""
+    try:
+        with conn:
+            _reply(conn, req, _handle(broker, req))
+    finally:
+        broker.engine_slot.release()
+
+
+def _reply(conn: socket.socket, req: Any, reply: Reply) -> None:
     verb = req.get("verb") if isinstance(req, dict) and req.get("verb") in ("ping", *VERBS) else "request"
     print(f"broker: {verb} -> exit {reply.exit}", flush=True)
     # Each output is cut to MAX_OUTPUT_CHARS, so a reply stays under the client's cap.
@@ -1471,6 +1637,161 @@ def client_telegram(fields: Mapping[str, Any], env: Mapping[str, str] | None = N
 
 
 EXPERIMENT_CLIENT_SLACK_S = 60.0
+ENGINE_PUSH_CLIENT_TIMEOUT_S = 600.0  # the broker's snapshot fetch, its checks and the push, each bounded
+
+
+def client_engine_push(name: str, env: Mapping[str, str] | None = None) -> int:
+    """``scoutctl engine push <name>``: the run's broker checks and stages it for the owner, or, in the owner's own
+    session, this process does.
+
+    A scheduled run never stages from its own process: without an answering broker it gets exit 4 and nothing is
+    staged (the run names the clone in its wrap). Whatever its environment says, a caller inside a scheduled run is
+    refused the in-process path (``live_run.commit_source_now``). Nothing here reaches Scout's repository: the
+    owner promotes (``scoutctl engine promote``). The last stderr line is ``engine push: staged …``,
+    ``engine push refused [<check>]: …``, ``engine push failed [<check>]: …`` or ``engine push not run: …``.
+    """
+    from scout.sandbox import engine_push
+
+    env = os.environ if env is None else env
+    sock = env.get(ENV_SOCKET, "")
+    if sock:
+        try:
+            reply = call(
+                sock, {"v": PROTOCOL, "verb": "engine_push", "name": name}, timeout=ENGINE_PUSH_CLIENT_TIMEOUT_S
+            )
+        except Unreachable:
+            print("engine push not run: this run's broker didn't answer; name the clone in the wrap", file=sys.stderr)
+            return engine_push.EXIT_NOT_RUN
+        return _emit(reply)
+    env = owner_env(env)
+    vault = _vault(env)
+    why = scheduled_caller(env, vault)
+    if why:
+        print(
+            f"engine push not run: {why}; a scheduled run's engine branch is staged by the run broker, and this run "
+            "has none. Name the clone in the wrap",
+            file=sys.stderr,
+        )
+        return engine_push.EXIT_NOT_RUN
+    try:
+        engine_push.owner_probe(env)
+    except engine_push.Refusal as r:
+        print(f"engine push not run: {r.reason}", file=sys.stderr)
+        return r.exit_code
+    result = engine_push.push(name, vault=vault, env=env)
+    engine_push.record(vault, result, run=None, source="cli:engine_push", env=env)
+    print(result.line(), file=sys.stderr)
+    return result.exit
+
+
+ENGINE_CLONE_CLIENT_TIMEOUT_S = 660.0  # the broker's clone, bounded at engine_clone.CLONE_TIMEOUT_S, and its checks
+
+
+def client_engine_clone(name: str, env: Mapping[str, str] | None = None) -> int:
+    """``scoutctl engine clone <name>``: the run's broker makes the clone, or, in the owner's own session, this
+    process does.
+
+    A scheduled run never clones from its own process (its sandbox refuses the clone's ``.git/config``): without an
+    answering broker it gets exit 4 and nothing is made. Whatever its environment says, a caller inside a scheduled
+    run is refused the in-process path, as for ``engine push`` (:func:`scheduled_caller`, ``owner_probe``). The last
+    stderr line is ``engine clone: made …``, ``engine clone: … is already a plain clone …``, ``engine clone refused
+    [<check>]: …``, ``engine clone failed [<check>]: …`` or ``engine clone not run: …``.
+    """
+    from scout.sandbox import engine_clone, engine_push
+
+    env = os.environ if env is None else env
+    sock = env.get(ENV_SOCKET, "")
+    if sock:
+        try:
+            reply = call(
+                sock, {"v": PROTOCOL, "verb": "engine_clone", "name": name}, timeout=ENGINE_CLONE_CLIENT_TIMEOUT_S
+            )
+        except Unreachable:
+            print(
+                "engine clone not run: this run's broker didn't answer; describe the change in the wrap instead",
+                file=sys.stderr,
+            )
+            return engine_clone.EXIT_NOT_RUN
+        return _emit(reply)
+    env = owner_env(env)
+    vault = _vault(env)
+    why = scheduled_caller(env, vault)
+    if why:
+        print(
+            f"engine clone not run: {why}; a scheduled run's engine clone is made by the run broker, and this run has "
+            "none. Describe the change in the wrap instead",
+            file=sys.stderr,
+        )
+        return engine_clone.EXIT_NOT_RUN
+    try:
+        engine_push.owner_probe(env)
+    except engine_push.Refusal as r:
+        print(f"engine clone not run: {r.reason}", file=sys.stderr)
+        return r.exit_code
+    result = engine_clone.clone(name, env=env)
+    engine_clone.record(vault, result, run=None, source="cli:engine_clone", env=env)
+    print(result.line(), file=sys.stderr)
+    return result.exit
+
+
+def owner_env(env: Mapping[str, str]) -> dict[str, str]:
+    """``env`` with ``HOME`` the account's own (``pwd``), never what the caller set: the broker's folder, its
+    config and the run's clone are found there (review H1, Q1: a run-chosen HOME named its own staging remote)."""
+    from scout.kb import hook_paths
+
+    return {**env, "HOME": str(hook_paths.account_home())}
+
+
+def scheduled_caller(env: Mapping[str, str], vault: Path) -> str | None:
+    """Why the caller isn't the owner, or None. Not the environment alone (a run can unset ``SCOUT_MODE`` or point
+    ``SCOUT_DATA_DIR`` elsewhere, review H1):
+
+    - its environment says a scheduled run or another reader;
+    - it runs in a sandbox (a scheduled run's write sandbox; ``sandbox_check``);
+    - the process table can't be read (a sandboxed run can't start ``ps``), so a run can't be ruled out;
+    - a scheduled run's wrapper (``claude-with-retry``) or ``sandbox-exec`` is among its ancestors, for any vault;
+    - a scheduled run of ``vault`` is its ancestor or holds the vault's lock (``live_run.commit_source``).
+
+    A run that detached from its wrapper and runs unsandboxed gets past these; the callers' writes into the run
+    brokers' folder (``engine_push.owner_probe``) are what a sandboxed one can't."""
+    from scout.kb import live_run
+    from scout.scripts.privacy_migrate import headless_reason
+
+    why = headless_reason(env)
+    if why:
+        return why
+    if _sandboxed():
+        return "this process runs in a sandbox"
+    try:
+        table = live_run.process_table()
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return "the process table can't be read, so a scheduled run can't be ruled out"
+    for pid in live_run._ancestry(table, os.getpid()):
+        proc = table.get(pid)
+        if proc is not None and any(mark in proc.command for mark in _RUN_ANCESTORS):
+            return "a scheduled run's wrapper is an ancestor of this command"
+    src = live_run.commit_source(vault, table, start=os.getpid())
+    if src is not None and src.runs:
+        return f"this command runs inside a scheduled run ({src.mode}, by {src.by})"
+    return None
+
+
+_RUN_ANCESTORS = ("claude-with-retry", "sandbox-exec")
+
+
+def _sandboxed() -> bool:
+    """Whether this process runs under a macOS sandbox profile; False where there is no sandbox to ask."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        import ctypes
+
+        check = ctypes.CDLL("/usr/lib/libSystem.dylib").sandbox_check
+        check.restype = ctypes.c_int
+        check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+        return bool(check(os.getpid(), None, 0))
+    except (OSError, AttributeError):  # pragma: no cover - libSystem without sandbox_check: fail closed
+        return True
 
 
 def _outcome_reply(outcome: Any) -> Reply:
