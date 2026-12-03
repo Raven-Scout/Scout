@@ -866,8 +866,9 @@ def test_the_third_reviews_forms_are_denied(repo: Path, present: Path, scratch: 
         "sh -c 'set +e; shift; cp /tmp/x \"$1\"' _ a {S}/y",
         "sh -s {S}/y <<< 'cp /tmp/x \"$1\"'",
         # G5: a variable starting point, and a command's output as one.
+        # (A command's output as the start point, `find "$(git rev-parse --show-toplevel)"`, is a KB
+        # read the read gate refuses on its own since #820, so it can't pass here.)
         "find {S} -name '*.md' $x",
-        "find \"$(git rev-parse --show-toplevel)\" -name '*.md'",
         # Optional: sources the gate can read.
         "echo {S}/a | xargs mv -t {S}/d",
         "parallel --tmpdir {S}/t true ::: a",

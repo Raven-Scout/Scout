@@ -265,6 +265,18 @@ def _deny_too_many(form: str) -> str:
     )
 
 
+def _deny_unpacked(form: str) -> str:
+    from scout.kb import hook_paths as hp
+
+    folder = form[len(hp.UNPACKED) :].strip(" ()") or "a folder"
+    return (
+        f"{MARK} In a scheduled run, a shell command doesn't write inside a folder it unpacked an archive into (or "
+        f"copied from another host) earlier in the same command: this one unpacked into {folder}, and what lands "
+        "there, links included, can't be checked first. Write inside it in a separate command; removing a file "
+        "directly in that folder (`rm out/a.tgz`) is fine."
+    )
+
+
 def _deny_unresolved(form: str) -> str:
     return (
         f"{MARK} In a scheduled run, a shell command writes only paths Scout's gate can read: this one writes "
@@ -455,6 +467,8 @@ def _deny_skip_form(form: str) -> str:
 
     if form.startswith(GIT_FORM):
         return _deny_git_form(form)
+    if form.startswith(hp.UNPACKED):
+        return _deny_unpacked(form)
 
     by_form = {
         hp.TOO_MANY: _deny_too_many,
@@ -882,6 +896,8 @@ def _decide_bash(
             git_read=git_read,
             embedded=embedded,
             home=env.get("HOME"),
+            session_cwd=str(cwd),
+            place=resolve,
             command_word=command_word,
             run_path=env.get("PATH"),
         )
@@ -958,6 +974,9 @@ def decide(
         command = tool_input.get("command")
         if not isinstance(command, str):
             raise ValueError("Bash call without a command")
+        blank = _word_blank(command)
+        if blank is not None:
+            return _deny_word_blank(blank)
         return _decide_bash(command, cwd, vault, env, mode, reader=reader)
     if tool in ("Grep", "Glob"):
         raw = tool_input.get("path")
@@ -1036,6 +1055,39 @@ def _links_to_vault(links: list[str], vault: Path, resolve: Callable[[str], str 
         if git_read.rel_to(home, target) is not None or git_read.rel_to(target, home) is not None:
             return True
     return False
+
+
+# What Python's str.split (and `\s`, and shlex for `\r`) splits on but zsh keeps inside a word; a test pins it to
+# every str.isspace() character but a space, tab or newline.
+_WORD_BLANKS = re.compile("[\x0b\x0c\r\x1c\x1d\x1e\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]")
+_BLANK_NAMES = {"\x0b": "vertical tab", "\x0c": "form feed", "\r": "carriage return", "\x85": "next line"}
+
+
+def _word_blank(command: str) -> str | None:
+    """The first of :data:`_WORD_BLANKS` in ``command`` outside the here-document bodies it only reads as data
+    (a body a program may run counts), or None. zsh keeps such a character inside a word (`cut<CR>/../bin/sh` is
+    one program, `k<CR>` one file name, `k[<CR>-z]` one glob), where the gate's readers would split."""
+    if not _WORD_BLANKS.search(command):
+        return None
+    from scout.kb.raw_read import _heredoc_parts
+
+    outer, run_bodies = _heredoc_parts(command)
+    for text in (outer, *run_bodies):
+        m = _WORD_BLANKS.search(text)
+        if m:
+            return m.group()
+    return None
+
+
+def _deny_word_blank(blank: str) -> str:
+    import unicodedata
+
+    name = _BLANK_NAMES.get(blank) or unicodedata.name(blank, "").lower() or "an unnamed blank"
+    return (
+        f"{MARK} A scheduled run's command separates its words with plain spaces, tabs and newlines. This one holds "
+        f"a {name} (U+{ord(blank):04X}) outside a here-document's text, which the shell keeps inside a word, so the "
+        "command can't be judged as it would run. Retype it without that character."
+    )
 
 
 # A command names the vault's KB folders: one spelled out, or action-items/ itself (which holds context/).

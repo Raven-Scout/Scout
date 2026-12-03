@@ -4219,7 +4219,10 @@ def _register_agent_runtime() -> None:
         The flag names are the retry wrapper's (it reads --name and rewrites --max-budget-usd).
         For claude-code the CLI's argv is the runners' launch line, word for word. With a run
         timeout (on by default only for runtimes that can't cap their own spend) this process
-        stays as the CLI's parent and stops it at the deadline (exit 124).
+        stays as the CLI's parent and stops it at the deadline (exit 124). It also stays, for a
+        runtime that can tell whether a session has started (Claude Code, once the vault has
+        transcripts), to stop an attempt that starts none within SCOUT_SESSION_START_TIMEOUT_S
+        (default 300 s of awake time; exit 75, which the retry wrapper retries).
         """
         import dataclasses as _dataclasses
 
