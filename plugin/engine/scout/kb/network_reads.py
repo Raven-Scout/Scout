@@ -610,7 +610,8 @@ def _gh(args: list[str]) -> OtherReads:
                     _file(out, content[1:])
             return out
         files: tuple[str, ...] = ("-F", "--body-file", "--notes-file")
-        shorts, longs = "F", ("--body-file", "--notes-file")
+        shorts = "F"
+        longs: tuple[str, ...] = ("--body-file", "--notes-file")
         if setting:
             files += ("-f", "--env-file")
             shorts, longs = "Ff", (*longs, "--env-file")
