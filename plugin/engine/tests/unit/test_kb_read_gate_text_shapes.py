@@ -11,7 +11,7 @@ import pytest
 
 from scout.kb.program_reads import program_reads
 from scout.kb.python_text import text_checker
-from tests.unit.test_kb_read_gate_scripts_and_text import _events, _run
+from tests.unit.test_kb_read_gate_scripts_and_text import _categories, _events, _run
 from tests.unit.test_kb_read_gate_scripts_and_text import home as home  # noqa: PLC0414 - the fixture
 
 DAY = "action-items/action-items-2026-11-23.md"
@@ -127,3 +127,34 @@ def test_a_tuple_assignment_gives_each_name_its_value(program: str, expected: li
 def test_a_tuple_assignment_it_cant_split_is_built() -> None:
     found = program_reads("python3", ["-c", "a, b = f()\nprint(open(a).read())"])
     assert found is not None and found.built
+
+
+# A call through a name imported under another is judged as the call it is (`from io import open as oo`).
+BUILT_NOTE = 'x = chr(107) + "nowledge-base/projects/a/a.md"; '
+ALIASED = [
+    "from io import open as oo; print(oo(x).read())",
+    "from io import (open as oo); print(oo(x).read())",
+    "from builtins import open as b; print(b(x).read())",
+    "from codecs import open as c; print(c(x).read())",
+    "from tokenize import open as t; print(t(x).read())",
+    "from linecache import getlines as g; print(g(x))",
+]
+
+
+@pytest.mark.parametrize("program", ALIASED)
+def test_an_aliased_opener_of_a_built_path_is_recorded(home: Path, program: str) -> None:
+    command = f"python3 -c '{BUILT_NOTE}{program}'"
+    assert _run(home, command) is None, command
+    assert _categories(home) == [["program_path"]], command
+
+
+@pytest.mark.parametrize("program", [p.replace("(x)", "('knowledge-base/a.md')") for p in ALIASED])
+def test_an_aliased_opener_of_a_kb_note_is_denied(home: Path, program: str) -> None:
+    assert _run(home, f'python3 -c "{program}"') is not None, program
+
+
+def test_an_aliased_opener_is_judged_in_an_f_string_and_by_its_own_name_only() -> None:
+    found = program_reads("python3", ["-c", "from io import open as oo\nprint(f'{oo(p).read()}')"])
+    assert found is not None and found.built
+    found = program_reads("python3", ["-c", "from io import BytesIO as oo\nprint(oo(b'x').read())"])
+    assert found is None or not found.built

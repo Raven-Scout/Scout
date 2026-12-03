@@ -953,6 +953,16 @@ class _Scan:
                         self.path_names.add(got[1])
             for m in re.finditer(r"\bimport\s+pathlib\s+as\s+([A-Za-z_]\w*)", self.masked):
                 self.path_names |= {f"{m[1]}.Path", f"{m[1]}.PurePath"}
+        # A name imported under another (`from io import open as oo`, `from builtins import (open as b)`): the
+        # dotted names it stands for, so a call through it is judged as the head it is (_heads).
+        self.aliases: dict[str, list[str]] = {}
+        if lang == "python":
+            for m in re.finditer(r"\bfrom\s+([A-Za-z_][\w.]*)\s+import\s+(\([^)]*\)|[^\n;]+)", self.masked):
+                for part in m[2].strip("() \t\\").split(","):
+                    got = re.fullmatch(r"\s*([A-Za-z_]\w*)\s+as\s+([A-Za-z_]\w*)\s*", part)
+                    if got and got[1] != got[2]:
+                        names = [f"{m[1]}.{got[1]}", *([got[1]] if m[1] == "builtins" else [])]
+                        self.aliases.setdefault(got[2], []).extend(names)
         self.starts = {a: b for a, b in self.spans}
         self.argv_read = False
         # It lists a folder its operands give (`os.walk(sys.argv[1])`): they're read as folders (COVERS when the
@@ -1305,8 +1315,20 @@ class _Scan:
         return None
 
     def _heads(self, pattern: str) -> list[tuple[int, int]]:
-        """``(start, end)`` of each call head ``pattern`` matches outside strings and comments."""
-        return [(m.start(), m.end()) for m in re.finditer(rf"(?:{pattern})(?=\s*[(\s'\"`\[])", self.masked)]
+        """``(start, end)`` of each call head ``pattern`` matches outside strings and comments, a call through a
+        name imported as another (``from io import open as oo``; ``oo(p)``) included."""
+        found = [(m.start(), m.end()) for m in re.finditer(rf"(?:{pattern})(?=\s*[(\s'\"`\[])", self.masked)]
+        for alias in self._aliases_of(pattern):
+            found += [(m.start(), m.end()) for m in re.finditer(rf"(?<![\w.]){alias}(?=\s*\()", self.masked)]
+        return sorted(set(found))
+
+    def _aliases_of(self, pattern: str) -> list[str]:
+        """The names imported under another that stand for a call ``pattern`` matches, as regular expressions."""
+        return [
+            re.escape(alias)
+            for alias, names in self.aliases.items()
+            if any(re.fullmatch(rf"(?:{pattern})", name) for name in names)
+        ]
 
     # -- what the program does ----------------------------------------------------------------------------
 
@@ -1538,7 +1560,9 @@ class _Scan:
         self._chdirs(chdirs, out)
         if _EXPANDS_HOME.search(self.text):  # Path("~/x").expanduser(): the `~` is the home folder
             out.spelled += [(p, FILE, TILDE) for p in out.literal if p.startswith("~")]
-        if self.lang == "python" and re.search(_ACTS, self._fstring_code()):
+        aliased = "|".join(self._aliases_of(_PY_HEADS)) if self.lang == "python" else ""
+        acts = rf"{_ACTS}|(?<![\w.])(?:{aliased})\s*\(" if aliased else _ACTS
+        if self.lang == "python" and re.search(acts, self._fstring_code()):
             out.built = True  # an f-string's `{…}` opens or runs something: code the scan doesn't follow
         if self.lang == "python" and not out.built:
             from scout.kb.python_text import text_checker

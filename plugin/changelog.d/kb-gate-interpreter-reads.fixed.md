@@ -98,6 +98,8 @@
   keys of a dict of text are text, and `sorted`/`min`/`max` keep text with keywords whose values are text
   (`reverse=True`; never `key=`). Each counts only while the name is Python's own, not imported or rebound. A tuple
   assignment of plain values (`a, b = sys.argv[1], sys.argv[2]`) gives each name its value; one the gate can't
-  split (`a, b = f()`) is still a path it builds.
+  split (`a, b = f()`) is still a path it builds. A call through a name imported under another
+  (`from io import open as oo`, `from builtins import (open as b)`, `from linecache import getlines as g`) is
+  judged as the call it is, so one that reads a path built at run time is recorded, not missed.
 - The KB read gate's deny for a shell or interpreter read now also says how to check a note's line lengths and the KB's
   other rules: stage it and run `scripts/scoutctl kb lint --staged`.
