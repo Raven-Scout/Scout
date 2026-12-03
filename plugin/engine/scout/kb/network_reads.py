@@ -450,16 +450,14 @@ def _sftp(args: list[str]) -> OtherReads:
 
 
 def _sftp_session(args: list[str]) -> bool:
-    """Whether ``sftp args`` takes its commands from stdin: ``-b -``; else no batch file and a destination that
-    is no file to fetch (a host, a ``host:folder/``, an ``sftp://`` URI)."""
+    """Whether ``sftp args`` takes its commands from stdin: ``-b -``; else no batch file and one destination
+    (a host, a ``host:folder``, an ``sftp://`` URI). ``host:path`` alone may name a folder to start in or a
+    file to fetch, which only the server knows, so it counts as a session; ``host:path local`` fetches."""
     opts, plain = _getopt(args, _SFTP_VALUES)
     batches = _values(opts, "-b")
     if batches:
         return any(value in _STDIN_FILES for value in batches)
-    if not plain:
-        return False
-    target = plain[0]
-    return target.lower().startswith("sftp://") or target.endswith("/") or ":" not in target.rsplit("@", 1)[-1]
+    return len(plain) == 1
 
 
 def _sftp_batch(text: str) -> OtherReads:
@@ -535,6 +533,40 @@ _GH_VALUES = {"-F", "--body-file", "--notes-file", "--field", "--raw-field", "--
               "--app", "-u", "--user"}  # fmt: skip
 
 
+# Text options that take a value in every gh subcommand that has them: `-b '-F c'` is a body, not a file.
+_GH_TEXT_OPTIONS = {"-b", "--body", "-t", "--title"}
+
+
+def _gh_flat_files(args: list[str], shorts: str, longs: tuple[str, ...]) -> list[str]:
+    """The words after every literal file option, whatever came before it. Which short options take a value
+    differs by subcommand (``pr review -c`` is --comment, ``pr merge -m`` is --merge), so a switch the parser
+    took for a value option must not hide the ``-F`` after it: ``-F x``, ``-Fx``, ``-cF x``, ``--body-file x``
+    and ``--body-file=x`` are all judged."""
+    found: list[str] = []
+    for i, word in enumerate(args):
+        if i and args[i - 1] in _GH_TEXT_OPTIONS:
+            continue
+        following = args[i + 1] if i + 1 < len(args) else None
+        name, eq, value = word.partition("=")
+        if word.startswith("--"):
+            if name in longs:
+                if eq:
+                    found.append(value)
+                elif following is not None:
+                    found.append(following)
+            continue
+        if not word.startswith("-") or word == "-":
+            continue
+        at = next((k for k, c in enumerate(word[1:], 1) if c in shorts), None)
+        if at is None:
+            continue
+        if word[at + 1 :]:
+            found.append(word[at + 1 :])
+        elif following is not None:
+            found.append(following)
+    return found
+
+
 def _gh(args: list[str]) -> OtherReads:
     """The files gh posts: ``gist create FILE…``, ``api --input FILE`` and ``-F/-f key=@FILE``, ``release
     create|upload TAG FILE…``, and ``-F``/``--body-file``/``--notes-file FILE`` on an issue, a pull request, a
@@ -578,9 +610,14 @@ def _gh(args: list[str]) -> OtherReads:
                     _file(out, content[1:])
             return out
         files: tuple[str, ...] = ("-F", "--body-file", "--notes-file")
+        shorts, longs = "F", ("--body-file", "--notes-file")
         if setting:
             files += ("-f", "--env-file")
-        for value in _values(opts, *files):
+            shorts, longs = "Ff", (*longs, "--env-file")
+        if group == ("pr", "create"):  # `-T FILE`: the template file it starts the body from
+            files += ("-T", "--template")
+            shorts, longs = shorts + "T", (*longs, "--template")
+        for value in dict.fromkeys([*_values(opts, *files), *_gh_flat_files(args, shorts, longs)]):
             _file(out, value)
     return out
 
