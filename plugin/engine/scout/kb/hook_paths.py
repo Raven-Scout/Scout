@@ -136,6 +136,9 @@ TOO_MANY = "too many paths to check"
 UNRESOLVED = "a path the gate can't resolve"
 INLINE_WRITE = "an inline program that writes next to a protected name"
 ANYWHERE = "a write the gate can't place"  # an option or variable it can't see decides where the file goes
+# A write below a folder the same command unpacked an archive into (or copied from another host, or copied from a
+# folder too big to look through): what landed there, links included, can't be checked first (review of #856).
+UNPACKED = "a write inside a folder this command unpacks an archive into"
 
 AGENT_DIRS = (".codex", ".gemini", ".agents", ".grok", ".cursor")
 CLAUDE_SETTINGS_FILES = ("settings.json", "settings.local.json")
