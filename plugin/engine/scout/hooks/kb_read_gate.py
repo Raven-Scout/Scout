@@ -631,8 +631,10 @@ def _decide_bash(
         if found is not None:
             return found
         could, added, open_ = made_names(write)
-        git = open_ or any(could(n.casefold()) for n in hook_paths.GIT_NAMES)
-        git = git or any(name in (n.casefold() for n in hook_paths.GIT_NAMES) for name in added)
+        # The names that take a git dir with them: git's own for a write below one; for a removal, those `rm` is
+        # judged by (scout.kb.hook_paths.removes_git_dir).
+        names = [n.casefold() for n in (hook_paths.GIT_REMOVAL_NAMES if write.removes else hook_paths.GIT_NAMES)]
+        git = open_ or any(could(n) for n in names) or any(name in names for name in added)
         keys = {hook_paths.canon(root, env), hook_paths.spelled(root, env)}
         for protected in hook_paths.protected_roots(vault, env):
             below = next((k for k in keys if hook_paths._under(protected.key, k) and protected.key != k), None)
@@ -643,7 +645,23 @@ def _decide_bash(
             in_git = protected.form in (hook_paths.GIT_DIR, hook_paths.GIT_HOOKS, hook_paths.GIT_CONFIG_FILE)
             if named or (protected.tree and (open_ or (in_git and git))):
                 return protected.form
-        if not write.removes and git:
+        if write.removes:
+            found = hook_paths.removes_git_dir(root, env)  # the start point in a git dir, or one
+            spec = write.spec
+            tests = spec.names or spec.inames or spec.paths or spec.ipaths or spec.unread
+            if found is not None or not (tests and git):
+                # With no test, a find removes all it walks, as `rm -rf` of the start point does: a whole
+                # repository goes, which is allowed.
+                return found
+            # A removal whose names can be a git dir's, its hooks' or its config's, below a folder the gate can't
+            # walk: where the repositories are in it is unknown, so it is judged as taking one.
+            if open_ or could(".git") or ".git" in added:
+                return hook_paths.GIT_DIR
+            hooks = ("hooks", *hook_paths.GIT_REMOVAL_NAMES[4:])
+            if any(could(n.casefold()) or n.casefold() in added for n in hooks):
+                return hook_paths.GIT_HOOKS
+            return hook_paths.GIT_CONFIG_FILE
+        if git:
             for key in keys:
                 found = hook_paths._git_component(key)
                 if found is not None:
@@ -661,7 +679,13 @@ def _decide_bash(
         the vault's). Where the gate can't walk (too many paths, or a starting point not there yet: one the same
         command makes), only a template whose names could reach a protected path is judged, by the protected paths
         its tests could reach (:func:`past_walk`); a starting point not there is otherwise unresolved."""
-        check = hook_paths.removes_protected if write.removes else hook_paths.tree_write_protected
+
+        def removal(path: str, vault: Path | None, env: Mapping[str, str]) -> str | None:
+            # A removal judged as `rm` is: the protected paths it takes, and any repository's git dir, hooks or
+            # config (not git's housekeeping files, nor a whole repository).
+            return hook_paths.removes_protected(path, vault, env) or hook_paths.removes_git_dir(path, env)
+
+        check = removal if write.removes else hook_paths.tree_write_protected
         spec = write.spec
         # What find prints for the starting point (its -path tests and -execdir folder see that): as written.
         shown = text_of(raw) or root
@@ -673,12 +697,14 @@ def _decide_bash(
         here = resolve(spec.cwd) or str(cwd)
 
         def folder_of(match: str, printed: str) -> str:
+            # find runs -execdir's command in the folder itself, its links followed (bfs and macOS find chdir into
+            # it), so a `..` in the command climbs from where the link leads, not from its spelling.
             if match != root:
-                return os.path.dirname(match)
-            # The starting point itself: find runs -execdir's command in the folder of the path as printed (`.`,
-            # `..` and `x/.` in the folder it names).
+                return os.path.realpath(os.path.dirname(match))
+            # The starting point itself: the folder of the path as printed (`.`, `..` and `x/.` in the folder it
+            # names).
             folder = os.path.dirname(printed.rstrip("/")) if printed not in (".", "..") else ""
-            return os.path.normpath(os.path.join(here, folder)) if folder else here
+            return os.path.realpath(os.path.join(here, folder) if folder else here)
 
         if not os.path.lexists(root):
             if not names_reach(write):
@@ -702,9 +728,18 @@ def _decide_bash(
                 .replace(MATCH_NAME, os.path.basename(printed.rstrip("/")) or printed)
                 .replace(MATCH, match)
             )
-            found = check(os.path.normpath(made), vault, env)
-            if found is not None:
-                return found
+            # As spelled, and as the system resolves it: a `..` after a linked folder climbs from where the link
+            # leads (realpath follows each link before it applies a `..`). Not the last part: removing a link
+            # removes the link, and a write's own judge follows one.
+            parent, last = os.path.split(made.rstrip("/") or "/")
+            if last in ("", ".", ".."):
+                resolved = os.path.realpath(made)
+            else:
+                resolved = os.path.join(os.path.realpath(parent), last)
+            for path in dict.fromkeys([os.path.normpath(made), resolved]):
+                found = check(path, vault, env)
+                if found is not None:
+                    return found
         return None
 
     def protect(raw: str, removes: WriteKind) -> str | None:

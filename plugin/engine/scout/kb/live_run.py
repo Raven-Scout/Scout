@@ -1483,6 +1483,7 @@ class FindSpec:
     maxdepth: int | None = None
     mindepth: int = 0
     follow: bool = False  # -L: it descends into linked folders
+    unread: bool = False  # a test the gate doesn't read narrows what it matches (not: no test at all)
 
 
 # In a template: the path of each match, the folder holding it, and its name (an -execdir command's `{}` is
@@ -2881,7 +2882,49 @@ def _fed_sources(fed: str | None) -> tuple[list[str], list[str]]:
     else:
         roots = _listed_roots(name, args)
         return ([UNSEEN_INPUT], []) if roots is None else ([], roots)
-    return ([UNSEEN_INPUT], []) if text is None else (text.split(), [])
+    if text is None:
+        return [UNSEEN_INPUT], []
+    operands = _xargs_words(text)
+    return ([UNSEEN_INPUT], []) if operands is None else (operands, [])
+
+
+def _xargs_words(text: str) -> list[str] | None:
+    """``text`` cut into operands as xargs cuts its input with no ``-0``, ``-d`` or ``-I``: at blanks and newlines,
+    with its own single and double quotes and backslashes taken off; None when a quote isn't closed on its line
+    (xargs refuses that input), so the gate can't know what runs."""
+    words: list[str] = []
+    word: list[str] = []
+    started = False
+    quote: str | None = None
+    i = 0
+    while i < len(text):
+        c = text[i]
+        if quote is not None:
+            if c == quote:
+                quote = None
+            elif c == "\n":
+                return None
+            else:
+                word.append(c)
+        elif c in "'\"":
+            quote, started = c, True
+        elif c == "\\" and i + 1 < len(text):
+            word.append(text[i + 1])
+            started = True
+            i += 1
+        elif c in " \t\n":
+            if started:
+                words.append("".join(word))
+            word, started = [], False
+        else:
+            word.append(c)
+            started = True
+        i += 1
+    if quote is not None:
+        return None
+    if started:
+        words.append("".join(word))
+    return words
 
 
 def _fed_text(fed: str | None) -> str | None:
@@ -2903,7 +2946,7 @@ def _fed_text(fed: str | None) -> str | None:
             newline = newline and "n" not in args[0]
             args = args[1:]
         text = " ".join(args)
-        return (_unescape(text) if escapes else text) + ("\n" if newline else "")
+        return (_unescape(text, nul_ends=False) if escapes else text) + ("\n" if newline else "")
     if name == "printf":
         args = args[1:] if args[:1] == ["--"] else args
         return _printf(args[0], args[1:]) if args and args[0] != "-v" else None
@@ -2946,7 +2989,7 @@ _PRINTF_SPEC = re.compile(r"%(?:%|[-+ #0-9.]*[sbdiu])")
 
 def _printf(fmt: str, args: list[str]) -> str | None:
     """What ``printf fmt args…`` prints, for ``%s``/``%b``/``%d``-style formats; None for any other."""
-    fmt = _unescape(fmt)
+    fmt = _unescape(fmt, nul_ends=False)
     if "%" in _PRINTF_SPEC.sub("", fmt):
         return None
     out: list[str] = []
@@ -2960,7 +3003,7 @@ def _printf(fmt: str, args: list[str]) -> str | None:
                 return "%"
             value = args[at] if at < len(args) else ""
             at, used = at + 1, used + 1
-            return _unescape(value) if m[0].endswith("b") else value
+            return _unescape(value, nul_ends=False) if m[0].endswith("b") else value
 
         out.append(_PRINTF_SPEC.sub(fill, fmt))
         if not used or at >= len(args):
@@ -2974,9 +3017,10 @@ _ESCAPES = {
 _ESCAPE_DIGITS = {"x": (16, 2), "u": (16, 4), "U": (16, 8)}
 
 
-def _unescape(text: str) -> str:
+def _unescape(text: str, *, nul_ends: bool = True) -> str:
     """``text`` with the backslash escapes ``$'…'``, ``printf`` and ``echo -e`` read: ``\\x2d``, ``\\055``, ``\\n``…
-    A NUL ends the text, as it does for the shell."""
+    A NUL ends the text, as it does for the shell's words; what a program prints keeps it (``nul_ends=False``:
+    ``printf 'a\\0b' | xargs -0`` gets two names)."""
     out: list[str] = []
     i = 0
     while i < len(text):
@@ -3009,7 +3053,8 @@ def _unescape(text: str) -> str:
         else:
             out.append("\\" + n)
             i += 2
-    return "".join(out).split("\0", 1)[0]
+    joined = "".join(out)
+    return joined.split("\0", 1)[0] if nul_ends else joined
 
 
 def _ansi_c(command: str) -> str:
@@ -3138,6 +3183,28 @@ def _hook_write_form(
     return found
 
 
+def _moved_sources(args: list[str], name: str = "mv") -> list[str]:
+    """The sources a ``mv`` (or an ``rsync --remove-source-files``) takes away: every operand but the destination,
+    which is ``-t DIR``'s DIR when there is one (xargs puts what it reads after it: ``xargs mv -t DIR``)."""
+    from scout.kb.other_reads import _VALUES_OF, COPY_PROGRAMS
+
+    program = COPY_PROGRAMS.get(name)
+    takes = _VALUES_OF.get(program.kind, set()) if program is not None else {"-S", "--suffix"}
+    target: int | None = None
+    values: set[int] = set()
+    for k, a in enumerate(args):
+        if name == "mv" and a in ("-t", "--target-directory"):
+            target = k + 1
+        elif a in takes:
+            values.add(k + 1)
+    plain = [k for k, a in enumerate(args) if (not a.startswith("-") or a == "-") and k not in values]
+    if name == "mv" and any(a.startswith(("--target-directory=", "-t")) and len(a) > 2 for a in args):
+        return [args[k] for k in plain if k != target]  # `-tDIR`, `--target-directory=DIR`: every operand
+    if target is not None:
+        return [args[k] for k in plain if k != target]
+    return [args[k] for k in plain[:-1]]
+
+
 def _unseen_sources(name: str, args: list[str]) -> list[str]:
     """``args`` of a copy, each source that holds an operand xargs or parallel gives it from input the gate can't
     read (UNSEEN_INPUT) as _BELOW: only its name lands in the destination, so that is a folder written below
@@ -3178,7 +3245,9 @@ def _command_write_form(words: list[str], targets: list[str], cwd: str, *, guess
         name = _GNU_NAMES.get(name, name)
         plain = [a for a in args if not a.startswith("-")]
         if name in _REMOVERS:
-            removed += plain[:-1] if name == "mv" else plain
+            removed += _moved_sources(args) if name == "mv" else plain
+        if name == "rsync" and any(a in ("--remove-source-files", "--remove-sent-files") for a in args):
+            removed += _moved_sources(args, "rsync")  # each source file it sends goes
         args = _unseen_sources(name, args)
         copied = copy_writes(name, args, guess=guess)
         if copied is not None:
@@ -3635,9 +3704,12 @@ def _runner_end(words: list[str], i: int) -> tuple[int, list[tuple[str, str | No
         elif a in whole or (a.startswith("--") and a in _RUNNER_LONG_VALUES):
             opts.append((a, words[i] if i < n else None))
             i += 1
+        elif name == "parallel" and a.startswith("--") and "=" not in a and _parallel_long(a) != a:
+            opts.append((_parallel_long(a), words[i] if i < n else None))  # `--wor DIR` is --workdir
+            i += 1
         elif a.startswith("--"):
             flag, eq, value = a.partition("=")
-            opts.append((flag, value if eq else None))
+            opts.append((_parallel_long(flag) if name == "parallel" else flag, value if eq else None))
         else:  # each letter its own option, as getopt reads a bundle (`-0n1` is -0 and -n 1)
             optional = _RUNNER_OPTIONAL_VALUES.get(name, "")
             for k in range(1, len(a)):
@@ -3656,6 +3728,24 @@ def _runner_end(words: list[str], i: int) -> tuple[int, list[tuple[str, str | No
     if name == "flock" and any(f in ("-c", "--command") for f, _ in opts):
         return i, opts  # `flock -c 'cmd' FILE`: no command word; _run_commands runs -c's string
     return i + _RUNNER_POSITIONALS.get(name, 0), opts
+
+
+# parallel's long options that take a value (Getopt::Long takes any unique prefix of one: `--wor` is --workdir).
+_PARALLEL_LONG_VALUES = (
+    "--jobs", "--joblog", "--results", "--wd", "--workdir", "--tmpdir", "--tempdir", "--delay", "--timeout",
+    "--retries", "--sshlogin", "--sshloginfile", "--env", "--colsep", "--max-replace-args", "--load", "--memfree",
+    "--nice", "--tagstring", "--basefile", "--return", "--transferfile", "--block", "--block-size", "--halt",
+    "--rpl", "--termseq", "--limit", "--arg-file", "--delimiter", "--max-args",
+)  # fmt: skip
+
+
+def _parallel_long(flag: str) -> str:
+    """parallel's long option ``flag`` as the one its unique prefix names, else as written (a flag the gate
+    doesn't list: it takes no value)."""
+    if flag in _PARALLEL_LONG_VALUES:
+        return flag
+    known = [o for o in _PARALLEL_LONG_VALUES if o.startswith(flag)] if len(flag) > 3 else []
+    return known[0] if len(known) == 1 else flag
 
 
 def _runner_name(word: str) -> str:
@@ -3809,13 +3899,14 @@ def _fed_commands(
     files: list[str] = []
     folders = [cwd]
     replace: str | None = None
+    colsep: str | None = None
     from_file = False
     # How it cuts its input into operands: at blanks (xargs), at each line (xargs -I, parallel), not at all
     # (-0, the whole input one operand), or at a delimiter (-d).
     cut: str | None = "line" if name == "parallel" else None
     for flag, value in opts:
         if flag in ("-0", "--null") or (name == "parallel" and flag == "--null"):
-            cut = "whole"
+            cut = "\0"  # each name ends at a NUL
         elif flag in ("-d", "--delimiter") and value:
             cut = _unescape(value)[:1] or None
         if flag in ("-I", "-J") and value:
@@ -3832,6 +3923,10 @@ def _fed_commands(
             files.append(f"{value.rstrip('/')}/{_BELOW}")
         elif name == "parallel" and value and value != "..." and flag in ("--wd", "--workdir"):
             folders = [_into(cwd, one) for one in _substitute(value)]
+        elif name == "parallel" and value is not None and flag in ("--tmpdir", "--tempdir"):
+            files.append(f"{value.rstrip('/')}/{_BELOW}")  # its temporary files go below it
+        elif name == "parallel" and flag == "--colsep":
+            colsep = value
     operands: list[str] = []
     if name == "parallel" and any(w in _PARALLEL_ARGS for w in command):
         at = next(k for k, w in enumerate(command) if w in _PARALLEL_ARGS)
@@ -3850,14 +3945,30 @@ def _fed_commands(
             cut = "line"  # -I takes each whole line, its leading blanks dropped
         if text is not None and cut is not None:
             if cut == "line":
-                printed = [line.lstrip() for line in text.split("\n") if line.strip()]
-            elif cut == "whole":
-                printed = [text.rstrip("\n")]
-            else:
-                printed = [one for one in text.split(cut) if one]
+                # Each line, its blanks dropped at the start (GNU) and at both ends (BSD), and as xargs takes
+                # quotes off it.
+                printed = []
+                for line in text.split("\n"):
+                    if line.strip():
+                        dequoted = _xargs_words(line) or []
+                        printed += [line.lstrip(), line.strip(), *(dequoted if len(dequoted) == 1 else [])]
+                printed = list(dict.fromkeys(printed))
+            else:  # at NULs (-0) or the delimiter (-d), and without the newline echo ends its text with
+                pieces = [one for one in text.split(cut) if one]
+                printed = list(dict.fromkeys([*pieces, *(p.rstrip("\n") for p in pieces if p.rstrip("\n"))]))
         operands = printed + [f"{root.rstrip('/')}/{_BELOW}" for root in roots]
+    if colsep is not None and operands:
+        # Each column is a `{1}`, `{2}`…: judged one by one, beside the whole line. A separator the gate can't
+        # read as a pattern leaves what the columns are unknown.
+        try:
+            columns = [c for op in operands for c in re.split(colsep, op) if c]
+        except re.error:
+            columns = [UNSEEN_INPUT]
+        operands = list(dict.fromkeys([*operands, *columns]))
     if from_file or len(operands) > _MAX_OPERANDS:
         operands = [*operands[:_MAX_OPERANDS], UNSEEN_INPUT]
+    if name == "parallel" and len(command) == 1 and re.search(r"\s", command[0]):
+        command = _tokens(command[0])  # `parallel 'cp x {}' ::: F`: a command line, run by its shell
     if name == "parallel" and not command:
         return [_tokens(op) for op in operands], files, folders  # each operand is a command
     if not command:
@@ -3897,6 +4008,25 @@ def _find_test_value(value: str) -> str | None:
     return value
 
 
+# A word's plain variables (`$TMPDIR`, `${HOME}`): a starting point the gate resolves from the environment. What a
+# word holds besides them (a command's output, `${x:-…}`, a backtick) the gate can't read here.
+_PLAIN_VAR = re.compile(r"\$(?:\{(?!__scout_)[A-Za-z_]\w*\}|(?!__scout_)[A-Za-z_]\w*)")
+
+
+def _find_word(word: str) -> tuple[str, bool]:
+    """A find expression word as find gets it, and whether the gate can't tell what it is: a word holding a
+    variable the command set is put in (``a=-delete; find x $a``); one it can't fill in that starts with ``-``, or
+    holds anything but plain variables (``$(echo -delete)``, ``-${:-delete}``), may be any action."""
+    if "$" not in word and "`" not in word:
+        return word, False
+    values = _substitute(word)
+    if len(values) == 1 and "$" not in values[0] and "`" not in values[0]:
+        return values[0], False
+    if len(values) == 1 and not word.startswith("-") and not re.search(r"[$`]", _PLAIN_VAR.sub("", values[0])):
+        return values[0], False  # a starting point from the environment, resolved by the gate
+    return word, True
+
+
 def _find_commands(args: list[str], cwd: str) -> tuple[list[tuple[list[str], str]], list[str]]:
     """The commands a ``find args`` runs, each with the folder it runs in, and the files its actions write.
 
@@ -3923,10 +4053,18 @@ def _find_commands(args: list[str], cwd: str) -> tuple[list[tuple[list[str], str
     files: list[str] = []
     tests: dict[str, list[str]] = {"names": [], "inames": [], "paths": [], "ipaths": []}
     depths: dict[str, int] = {}
-    opened = deletes = False
+    opened = deletes = unread = False
+    # Words the gate can't read that may be a starting point or an action: each is both, an action judged as the
+    # strictest one, a removal of what the other starting points (or `.`) match.
+    unknown_roots: list[str] = []
     while i < n:
-        a = args[i]
+        a, unknown = _find_word(args[i])
         i += 1
+        if unknown and a.startswith("-"):
+            deletes = True  # an action the gate can't read (`-${:-delete}`): judged as a removal of each match
+            continue
+        if unknown:
+            unknown_roots.append(a)
         if a in _FIND_EXEC:
             end = _exec_end(args, i)
             spans.append((a, i, end))
@@ -3941,6 +4079,7 @@ def _find_commands(args: list[str], cwd: str) -> tuple[list[tuple[list[str], str
             value = _find_test_value(args[i])
             if value is not None:
                 tests[_FIND_TESTS[a]].append(value)
+            unread = unread or value is None
             i += 1
         elif a in ("-maxdepth", "-mindepth") and i < n:
             if args[i].isdigit():
@@ -3976,6 +4115,8 @@ def _find_commands(args: list[str], cwd: str) -> tuple[list[tuple[list[str], str
             elif args[k] == "+":
                 spans.append((action, start, k))
     expanded = [one for root in roots for one in (raw_read.brace_expand(root) or [root])]
+    if unknown_roots and all(root in unknown_roots for root in roots):
+        expanded.append(".")  # each may be an action, leaving find no starting point but its folder
     commands: list[tuple[list[str], str]] = []
     for root in expanded or ["."]:
         k = len(_STATE["found"])
@@ -3990,6 +4131,7 @@ def _find_commands(args: list[str], cwd: str) -> tuple[list[tuple[list[str], str
                 maxdepth=depths.get("-maxdepth"),
                 mindepth=0 if opened else depths.get("-mindepth", 0),
                 follow=follow,
+                unread=opened or unread,
             )
         )
         for action, start, end in spans:
@@ -3998,7 +4140,7 @@ def _find_commands(args: list[str], cwd: str) -> tuple[list[tuple[list[str], str
             else:  # in the match's folder, `{}` is `./NAME`
                 named = "./" + _name_token(k)
                 commands.append(([w.replace("{}", named) for w in args[start:end]], _folder_token(k) + "/"))
-        if deletes:
+        if deletes or (unknown_roots and root not in unknown_roots):
             commands.append((["rm", "-r", _match_token(k)], cwd))
     return commands, files
 
@@ -4661,10 +4803,29 @@ def _bound_script(args: list[str], shell: str = "sh") -> str | None:
     at = _shell_script_at(args, shell)
     if at is None:
         return None
-    script, rest = _dq_unescape(args[at]), args[at + 1 :]
-    if rest and _substitutable(script):
-        script = _put_args(script, rest[0], rest[1:])
-    return script
+    return _bind_script(_dq_unescape(args[at]), args[at + 1 :])
+
+
+# A script's `shift` (`shift`, `shift 2`): it moves its arguments, so each may become `$1`.
+_SHIFT_WORD = re.compile(r"(?<![\w$-])shift(?![\w-])")
+# A positional parameter in any form, with the `\$`s before it an `eval` would expand (`\$$#` is `$2` there).
+_ANY_POSITIONAL = re.compile(r"(?:\\\$)*\$(?:\{[0-9@*#][^}]*\}|[0-9@*#](?:\[[^\]]*\])?)")
+
+
+def _bind_script(script: str, rest: list[str]) -> str:
+    """A shell script given ``rest`` as its ``$0``, ``$1``…: put in where :func:`_put_args` can, once for each
+    number of arguments a ``shift`` may drop (each a command of its own); where the script sets its own (``set
+    --``, ``argv=``), uses forms _put_args can't fill (``$@[1]``, ``${1:-x}``), or counts them in an ``eval``
+    (``eval "cp x \\$$#"``), its positional parameters are input the gate can't see. ``set -e``, ``set -o
+    pipefail`` and the like set options, not arguments."""
+    if not rest:
+        return script
+    in_eval = re.search(r"(?<![\w$-])eval(?![\w-])", script) is not None and "$#" in script
+    if in_eval or not _substitutable(script):
+        return _ANY_POSITIONAL.sub(UNSEEN_INPUT, script)
+    name, args = rest[0], rest[1:]
+    shifts = range(len(args) + 1) if _SHIFT_WORD.search(script) else range(1)
+    return "\n".join(_put_args(script, name, args[k:]) for k in shifts)
 
 
 def _shell_script_at(args: list[str], shell: str = "sh") -> int | None:
@@ -5357,7 +5518,7 @@ def _segment_escape(
             if found is not None:
                 break
     if found is None and _shell_stdin_program(words):
-        found = _shell_stdin_escape(segment, strings, fed, depth)
+        found = _shell_stdin_escape(segment, strings, fed, depth, _stdin_args(words))
     if found is None and (_SECRET is not None or _KB_READ is not None):
         found = _secret_read(literal_words, literal_reads, cwd)
         if found is None and _KB_READ is not None:
@@ -5428,9 +5589,26 @@ def _ssh_escape(words: list[str], cwd: str, depth: int) -> str | None:
     return None
 
 
-def _shell_stdin_escape(segment: str, strings: list[str], fed: str | None, depth: int) -> str | None:
-    """A shell that runs its stdin (``sh <<EOF``, ``… | bash``): judge those commands. From a pipe, only what
-    ``echo``/``printf``/``cat <<EOF`` feed it can be read; in a run anything else is unresolved."""
+def _stdin_args(words: list[str]) -> list[str]:
+    """What a shell that runs its stdin gets as ``$0``, ``$1``…: its name, then the words after its options
+    (``sh -s a b``), or none."""
+    while words and (_ASSIGN.match(words[0]) or words[0] in _KEYWORDS or _program(words[0]) in _PREFIX):
+        words = words[1:]
+    if not words or _program(words[0]) not in _SHELLS:
+        return []
+    i = 1
+    while i < len(words) and words[i].startswith(("-", "+")) and words[i] not in ("-", "--"):
+        i += 2 if words[i][1:] in ("o", "O") else 1  # `-o pipefail`: an option's value
+    i += 1 if i < len(words) and words[i] in ("-", "--") else 0
+    return [words[0], *words[i:]] if i < len(words) else []
+
+
+def _shell_stdin_escape(
+    segment: str, strings: list[str], fed: str | None, depth: int, args: list[str] | None = None
+) -> str | None:
+    """A shell that runs its stdin (``sh <<EOF``, ``… | bash``): judge those commands, with the arguments it is
+    given (``sh -s a b``) as their ``$1``…. From a pipe, only what ``echo``/``printf``/``cat <<EOF`` feed it can be
+    read; in a run anything else is unresolved."""
     programs = [*_segment_bodies(segment), *strings]
     if not programs and fed is not None:
         feeder = _tokens(_redirects(fed)[0])
@@ -5441,4 +5619,4 @@ def _shell_stdin_escape(segment: str, strings: list[str], fed: str | None, depth
             from scout.kb.hook_paths import UNRESOLVED
 
             return UNRESOLVED
-    return _merge([_run_escape(program, depth + 1) for program in programs])
+    return _merge([_run_escape(_bind_script(program, args or []), depth + 1) for program in programs])

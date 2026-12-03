@@ -235,7 +235,7 @@ def test_run_commands(words: list[str], cwd: str, expected: list[tuple[list[str]
             live_run.FindSpec(root="a", cwd="", inames=("*.MD",), paths=("a/b/*",), mindepth=2, follow=True),
         ),
         # An expression the gate doesn't read: any path below may match.
-        (["find", ".", "-name", "a", "-o", "-name", "b", "-delete"], live_run.FindSpec(root=".", cwd="")),
+        (["find", ".", "-name", "a", "-o", "-name", "b", "-delete"], live_run.FindSpec(root=".", cwd="", unread=True)),
         # A test inside a command's words isn't find's.
         (
             ["find", "~", "-maxdepth", "1", "-exec", "cp", "x", "{}", "-name", "zz", ";"],
@@ -757,7 +757,7 @@ def test_past_the_walk_reads_path_tests_and_globs(full_home: Path, form: str, de
         (
             ["xargs", "-0", "cp", "-t", "d"],
             "A=1 echo -e 'a b'",
-            [(["cp", "-t", "d"], [], ""), (["cp", "-t", "d", "a b"], [], "")],
+            [(["cp", "-t", "d"], [], ""), (["cp", "-t", "d", "a b\n", "a b"], [], "")],
         ),
         (["xargs"], "echo a", []),
         (["caffeinate", "--bogus", "cp", "a", "b"], None, [(["cp", "a", "b"], [], "")]),
@@ -780,3 +780,130 @@ def test_runner_long_options_are_read_by_prefix() -> None:
     assert live_run._command_word_indexes(["gnice", "--adj", "5", "cp"]) == [0, 3]
     assert live_run._command_word_indexes(["genv", "--chd=/x", "cp"]) == [0, 2]
     assert live_run._command_word_indexes(["lockf", "-t", "5", "/tmp/l", "cp"]) == [0, 4]
+
+
+# ----- Round 3 of #855's review: N1, N2 (regressions), G1–G5, and the optional items -----------------------------
+
+
+@pytest.fixture
+def repo(present: Path, home: Path) -> Path:
+    """A repository that isn't the vault, its git dir holding hooks, config and git's housekeeping files."""
+    r = home / "code" / "repo"
+    (r / ".git" / "config").write_text("[core]\n")
+    (r / ".git" / "index.lock").write_text("")
+    (r / ".git" / "objects" / "ab").mkdir(parents=True)
+    (r / ".git" / "objects" / "ab" / "cd").write_text("x")
+    return r
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        # N1: a find's removal inside any repository's .git is judged as `rm` is.
+        "find {R}/.git -name config -delete",
+        "find {R} -name config -delete",
+        "find {R}/.git/hooks -delete",
+        "find {R} -name .git -exec rm -rf {{}} +",
+        "find {R} -name hooks -exec rm -rf {{}} +",
+        "find {R} -name pre-commit -exec rm {{}} \\;",
+        # G1: -0 cuts at NULs.
+        "printf '/tmp/a\\0'$HOME'/.zshrc\\0' | xargs -0 -n1 cp /tmp/x",
+        "printf '%s\\0' /tmp/a ~/.zshrc | xargs -0 -n1 cp /tmp/x",
+        # G2: xargs takes its own quotes and backslashes off.
+        "echo \"'$HOME/.zshrc'\" | xargs cp /tmp/x",
+        "echo '\"'$HOME'/.zshrc\"' | xargs cp /tmp/x",
+        'echo "$HOME/.zsh\\rc" | xargs cp /tmp/x',
+        "echo \"-S 'cp /tmp/x ~/.zshrc'\" | xargs env",
+        'echo "\'$HOME/.zshrc" | xargs cp /tmp/x',  # a quote xargs refuses: input the gate can't read
+        # G3: BSD xargs -I drops a line's trailing blanks too.
+        'echo "$HOME/.zshrc  " | xargs -I{{}} cp /tmp/x "{{}}"',
+        # G4: a script that moves or sets its arguments.
+        "sh -c 'shift; cp /tmp/x \"$1\"' _ a ~/.zshrc",
+        "sh -c 'shift 2; cp /tmp/x \"$1\"' _ a b ~/.zshrc",
+        'sh -c \'set -- "$2"; cp /tmp/x "$1"\' _ a ~/.zshrc',
+        "sh -c 'eval \"cp /tmp/x \\\\$$#\"' _ a ~/.zshrc",
+        "zsh -c 'cp /tmp/x $@[1]' _ ~/.zshrc",
+        "sh -s ~/.zshrc <<< 'cp /tmp/x \"$1\"'",
+        "bash -s -- ~/.zshrc <<< 'cp /tmp/x \"$1\"'",
+        "find ~ -maxdepth 1 -name .zshrc -exec sh -c 'shift; cp /tmp/x \"$1\"' _ a {{}} \\;",
+        # G5: a find's action from a variable.
+        "a=-delete; find ~/.zshrc $a",
+        "find ~/.zshrc $(echo -delete)",
+        "find ~/.zshrc -${{:-delete}}",
+        "a=-exec; find ~/.zshrc $a cp /tmp/x {{}} \\;",
+        "find $(echo -delete) -maxdepth 0",
+        # Optional: parallel's command line, abbreviations, --tmpdir and --colsep.
+        "parallel 'cp /tmp/x {{}}' ::: ~/.zshrc",
+        "parallel --wor ~ cp /tmp/x .zshrc ::: a",
+        "parallel --workd=$HOME cp /tmp/x .zshrc ::: a",
+        "parallel --tmpdir ~/.claude/plugins true ::: a",
+        'echo "a:$HOME/.zshrc" | parallel --colsep : cp /tmp/x {{2}}',
+        # Optional: a source read from input is a removal the gate can't see.
+        "cat /tmp/l | xargs mv -t {S}/d",
+        "cat /tmp/l | xargs -I{{}} rsync --remove-source-files {{}} {S}/",
+    ],
+)
+def test_the_third_reviews_forms_are_denied(repo: Path, present: Path, scratch: Path, form: str) -> None:
+    command = form.format(R=repo, S=scratch)
+    _denied(_bash(present, command))
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        # N1: git's housekeeping, and a whole repository, go as `rm` lets them.
+        "find {R}/.git -name '*.lock' -delete",
+        "find {R}/.git/objects -delete",
+        "find {R}/.. -maxdepth 1 -name repo -exec rm -rf {{}} +",
+        # G1–G3: input that names nothing protected.
+        "printf '{S}/a\\0{S}/b\\0' | xargs -0 -n1 cp /tmp/x",
+        "echo \"'{S}/a b'\" | xargs cp /tmp/x",
+        "echo '{S}/a  ' | xargs -I{{}} cp /tmp/x \"{{}}\"",
+        # G4: options, not arguments.
+        "sh -c 'set -e; cp a b' _ x",
+        "sh -c 'set -e; cp /tmp/x \"$1\"' _ {S}/y",
+        "sh -c 'set -o pipefail; cp /tmp/x \"$1\"' _ {S}/y",
+        "sh -c 'set +e; shift; cp /tmp/x \"$1\"' _ a {S}/y",
+        "sh -s {S}/y <<< 'cp /tmp/x \"$1\"'",
+        # G5: a variable starting point, and a command's output as one.
+        "find {S} -name '*.md' $x",
+        "find \"$(git rev-parse --show-toplevel)\" -name '*.md'",
+        # Optional: sources the gate can read.
+        "echo {S}/a | xargs mv -t {S}/d",
+        "parallel --tmpdir {S}/t true ::: a",
+    ],
+)
+def test_ordinary_forms_of_the_third_review_pass(repo: Path, present: Path, scratch: Path, form: str) -> None:
+    command = form.format(R=repo, S=scratch)
+    assert _bash(present, command) is None, command
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "find {B} -name hooks -exec rm -rf {{}} +",
+        "find {B} -name .git -exec rm -rf {{}} +",
+        "find {B} -path '*/.git/*' -delete",
+        "find {B} -name config -delete",
+        "find {B} -name 'x[[:alpha:]]' -delete",
+    ],
+)
+def test_past_the_walk_a_removal_that_can_take_a_git_dir_is_denied(
+    present: Path, big: Path, scratch: Path, form: str
+) -> None:
+    # N1: where the repositories are in a folder too big to walk is unknown; a removal whose names can be a git
+    # dir's, its hooks' or its config's is judged as taking one. (One with no test at all is `rm -rf`: allowed.)
+    _denied(_bash(present, form.format(B=big, S=scratch)))
+
+
+def test_execdir_through_a_linked_folder_climbs_from_where_the_link_leads(
+    present: Path, home: Path, scratch: Path
+) -> None:
+    # N2: find runs -execdir's command in the folder itself, its link followed, so `..` climbs from ~/.claude.
+    (scratch / "d").symlink_to(home / ".claude")
+    (home / ".zshrc").write_text("# rc\n")
+    for form in (
+        f"find {scratch}/d/plugins -maxdepth 0 -execdir cp /tmp/x ../.zshrc \\;",
+        f"find {scratch}/d/plugins -maxdepth 0 -exec cp /tmp/x {{}}/../../.zshrc \\;",
+    ):
+        _denied(_bash(present, form))

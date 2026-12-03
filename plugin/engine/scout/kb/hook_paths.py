@@ -697,6 +697,25 @@ def removes_protected(target: str | Path, vault: Path | None, env: Mapping[str, 
     return None
 
 
+def removes_git_dir(target: str | Path, env: Mapping[str, str] | None = None) -> str | None:
+    """The form when removing ``target`` takes any repository's git dir, or its hooks or config, with it: judged as a
+    shell ``rm`` is (scout.kb.live_run's ``_HOOK_FILE``), so git's other files (``index.lock``, ``objects/``,
+    ``logs/``) stay its own housekeeping, and removing a whole repository (the folder holding ``.git``) is allowed."""
+    env = os.environ if env is None else env
+    for key in dict.fromkeys([canon(target, env), spelled(target, env)]):
+        folded = [p.casefold() for p in key.split("/")]
+        if ".git" not in folded:
+            continue
+        rest = [p for p in folded[folded.index(".git") + 1 :] if p]
+        if not rest:
+            return GIT_DIR
+        if rest[0] == "hooks":
+            return GIT_HOOKS
+        if rest in (["config"], ["config.worktree"]):
+            return GIT_CONFIG_FILE
+    return None
+
+
 # How many entries of a folder an extract goes into are looked at for a repository (tree_write_protected): past
 # this the folder is refused as too many to check.
 MAX_TREE_ENTRIES = 4096
@@ -770,6 +789,9 @@ GIT_NAMES = (
     "post-rewrite", "sendemail-validate", "fsmonitor-watchman", "post-index-change", "p4-changelist",
     "p4-prepare-changelist", "p4-post-changelist", "p4-pre-submit",
 )  # fmt: skip
+# What a removal's names must be able to reach for it to take a git dir, its hooks or its config (removes_git_dir),
+# when the gate can't walk what it finds: those, and git's hook names.
+GIT_REMOVAL_NAMES = (".git", "hooks", "config", "config.worktree", *GIT_NAMES[GIT_NAMES.index("applypatch-msg") :])
 
 
 def find_matches(root: str, spec: Any, shown: str) -> list[tuple[str, str]] | None:
