@@ -1088,6 +1088,34 @@ def _strip_comments(command: str) -> str:
 _RESERVED = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "time", "function", "coproc", "in"}
 
 
+# zsh's numeric glob (`<1-5>`, `<->`, core zsh) glued to a word: no redirect (`cat ~/<->#.x/key`).
+_NUMBERS = re.compile(r"(?<=[^\s;&|()<>\0])<\d*-\d*>")
+
+
+def _zsh_numbers(command: str) -> str:
+    """``command`` with each numeric glob in a word written as ``[0-9]*``, a superset the read checks can match."""
+    if "<" not in command:
+        return command
+    masked = _mask_quoted(command)
+    out, at = [], 0
+    for m in _NUMBERS.finditer(masked):
+        out += [command[at : m.start()], "[0-9]*"]
+        at = m.end()
+    return "".join([*out, command[at:]])
+
+
+_KSH_OPERATORS = ("@", "!", "+", "*", "?")
+
+
+def _glob_options() -> bool:
+    """Whether the run's command may change the shell's glob options (:func:`scout.kb.hook_paths.glob_options`)."""
+    if _STATE.get("glob_options") is None:
+        from scout.kb.hook_paths import glob_options
+
+        _STATE["glob_options"] = glob_options(_STATE["command"])
+    return bool(_STATE["glob_options"])
+
+
 def _zsh_groups(command: str) -> str:
     """``command`` with each zsh glob group in argument position written as a brace list (``(a|b)`` is ``{a,b}``,
     ``(a)`` is ``a``), so :func:`scout.kb.raw_read.brace_expand` gives every name it can match. A group it can't
@@ -1122,7 +1150,12 @@ def _zsh_groups(command: str) -> str:
         if not inner:
             continue  # `f()`: a function, not a glob
         alts = inner.split("|")
-        out += [command[at:i], ("{" + ",".join(alts) + "}") if len(alts) > 1 else inner]
+        if glued and before[-1:] in _KSH_OPERATORS and _glob_options():
+            # KSH_GLOB's (or bash's extglob) `@(a|b)`, `!(x)`, `+(x)`, `*(x)`, `?(x)`: the gate doesn't model them,
+            # so the group is also any name (`*`), beside what it spells with the operator as a character.
+            out += [command[at : i - 1], "{" + ",".join([*(before[-1] + a for a in alts), "*"]) + "}"]
+        else:
+            out += [command[at:i], ("{" + ",".join(alts) + "}") if len(alts) > 1 else inner]
         at = close + 1
     return "".join([*out, command[at:]])
 
@@ -1494,10 +1527,10 @@ MAX_DEPTH = 6
 _STATE: dict[str, Any] = {
     "checked": 0, "secrets": 0, "reads": 0, "literal": 0, "vars": {}, "bodies": [], "unparsed": False, "capped": False,
     "parsing": False, "fs_changed": "", "links": [], "expanded": set(), "lists": [], "git_env": False,
-    "command": "", "home": None, "engine_clones": [], "texts": [], "run_path": "", "made_links": [],
-    "opaque_trees": [], "link_refusal": None, "place": None, "session_cwd": None, "made_folds": [], "made_set": set(),
-    "made_ops": set(), "link_steps": 0, "link_spellings": [], "opaque_spellings": [], "opaque_first": [],
-    "scanned": {}, "scan_left": 0, "fold_cache": {}, "reorders": False,
+    "command": "", "glob_options": None, "home": None, "engine_clones": [], "texts": [], "run_path": "",
+    "made_links": [], "opaque_trees": [], "link_refusal": None, "place": None, "session_cwd": None, "made_folds": [],
+    "made_set": set(), "made_ops": set(), "link_steps": 0, "link_spellings": [], "opaque_spellings": [],
+    "opaque_first": [], "scanned": {}, "scan_left": 0, "fold_cache": {}, "reorders": False,
     "words": {}, "functions": {}, "calls": 0, "literals": 0,
     "defining": False, "aliased": set(), "sourced": False, "locals": [], "escaped": [], "body_depths": [],
 }  # fmt: skip
@@ -1800,13 +1833,20 @@ def _check(path: str, removes: WriteKind, cwd: str) -> str | None:
 
 def _secret_read(words: list[str], reads: list[str], cwd: str) -> str | None:
     """Whether a command names one of Scout's secrets (best effort: a path it spells out, or one after a ``cd``)."""
+    from scout.kb import raw_read
+    from scout.kb.hook_paths import TOO_MANY
+
     if _SECRET is None or (words and _program(words[0]) in _LISTS_ONLY):
         return None
     for word in [*words[1:], *reads]:
         word = word.split("=", 1)[1] if word.startswith("--") and "=" in word else word.lstrip("@<")  # @file
         if not (cwd or "/" in word or word.startswith(("~", "$"))) or word.startswith("-"):
             continue
-        for one in _substitute(_tilde_dirs(word)):
+        # The shell expands braces first, a zsh group too (`_zsh_groups` wrote it as one): `~/.scout-{secrets,x}`.
+        expanded = raw_read.brace_expand(word)
+        if expanded is None:
+            return TOO_MANY
+        for one in (one for alt in expanded for one in _substitute(_tilde_dirs(alt))):
             _STATE["secrets"] += 1
             if _STATE["secrets"] > MAX_CHECKED_PATHS:
                 return None
@@ -4875,6 +4915,7 @@ def run_escape(
             git_env=False,
             texts=[],
             command=command,
+            glob_options=None,
             home=home,
             session_cwd=session_cwd,
             run_path=run_path or "",
@@ -5070,7 +5111,7 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
     command = _strip_comments(_ansi_c(command)).replace("\\\n", " ")
     _scan_functions(command)
     if _KB_READ is not None:
-        command = _zsh_groups(command)
+        command = _zsh_groups(_zsh_numbers(command))
     # Every verdict with where it sits in the command, so the first form in the text names the deny
     # (`c=$(git commit-tree …) && git update-ref …` is commit-tree; `git update-ref HEAD "$(git commit-tree …)"`
     # is update-ref).
