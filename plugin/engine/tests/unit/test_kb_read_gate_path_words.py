@@ -92,6 +92,50 @@ LEAKS = [
     "env -i -P tmp evil.sh",
     "env -Ptmp evil.sh",
     "env -P /bin:tmp ls",
+    # round 3 of #879, F1: a spaced `PATH =` that arithmetic reads (a substring's offset, zsh's padding flags, the
+    # builtins that take a number)
+    "x=abc; echo ${x: PATH = 1}; ls",
+    "x=abc; echo ${x:0: PATH = 1}; ls",
+    "set -- a b; echo ${@: PATH = 1}; ls",
+    "x=(a b); echo ${x[@]: PATH = 1}; ls",
+    'x=abc; echo "${x: PATH = 1}"; ls',
+    'x=abc; echo "${x:0: PATH = 1}"; ls',
+    "x=abc; echo ${(l: PATH = 1 :)x}; ls",
+    "echo ${(r: PATH = 1 :)x}; ls",
+    "repeat 'PATH = 1' true; ls",
+    "for i in 1; do break 'PATH = 1'; done; ls",
+    "f() { shift 'PATH = 0'; }; f a; ls",
+    "printf '%d' 'PATH = 1'; ls",
+    # F2: an integer variable given such a value
+    "typeset -i x; x='PATH = 1'; ls",
+    "declare -i x; x='PATH = 1'; ls",
+    "integer x; x='PATH = 1'; ls",
+    "f() { local -i x=1; x='PATH = 1'; ls; }; f",
+    "typeset -i x; x+='PATH = 1'; ls",
+    # F3: arithmetic that reads a variable holding one, PATH spelled out or not
+    "x='PATH =1'; : $((x)); ls",
+    "x='PATH =1'; (( x )); ls",
+    "x='PATH =1'; let x; ls",
+    "x='PATH =1'; : $[x]; ls",
+    "x='PATH = 1'; a[x]=2; ls",
+    "x='PATH = 1'; echo ${a[x]}; ls",
+    "x='PATH = 1'; [[ 1 -eq x ]]; ls",
+    'v=PA; x="${v}TH=1"; : $((x)); ls',
+    "x=PA''TH=1; let x; ls",
+    "integer y; x=PAT; x+=H=1; y=x; ls",
+    # F4: the command table with a key the gate can't read
+    "k=ls; commands[$k]=$PWD/tmp/ls; ls",
+    "k=ls; hash $k=$PWD/tmp/ls; ls",
+    "commands[(e)ls]=$PWD/tmp/ls; ls",
+    "k=ls; hash -p $PWD/tmp/ls $k; ls",
+    # F5: zsh's `set -A` with a name built as the command runs
+    "v=pa; set -A ${v}th $PWD/tmp; ls",
+    "v=pa; set +A ${v}th $PWD/tmp; ls",
+    # F6: `env -S` hides `-P` in its value
+    "env -S '-P tmp ls'",
+    "env -S '-Ptmp ls'",
+    "env -S -P\\ tmp\\ ls",
+    "env --split-string='-P tmp ls'",
 ]
 
 
@@ -136,6 +180,17 @@ ALLOWED = [
     "env -P /usr/bin /bin/ls docs",
     "env -P /bin ls docs",
     "hash -p /bin/cat -- c; c docs/a.md",
+    # round 3 of #879: the twins of its findings
+    "echo PATH = x; ls",
+    "x=abc; echo ${x:1}; ls",
+    "echo ${HOME:-/tmp}; ls",
+    'x="a=b"; echo "$x"; ls',
+    "n=3; (( n > 1 )) && ls",
+    "n=0; for f in docs/*; do n=$((n+1)); done; echo $n",
+    'if [ "$n" -gt 0 ]; then ls; fi',
+    "for i in 1 2; do break 1; done; ls",
+    "set -A arr a b; ls",
+    "env -S 'FOO=1 ls' docs",
 ]
 
 

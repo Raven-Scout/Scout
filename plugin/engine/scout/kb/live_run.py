@@ -409,7 +409,7 @@ _ZSH_SETTERS = {"print", "zstyle", "zformat", "strftime", "getln"}
 # could build one, is denied.
 _STRICT_SETTERS = {"zparseopts", "zstat", "sysread", "sysopen", "zselect", "zpty", "zregexparse"}
 _NAMERS = {
-    *_DECLARERS, "unset", "for", "select", "getopts", "printf", "let", *_NAMER_VALUE_OPTIONS, *_ZSH_SETTERS,
+    *_DECLARERS, "unset", "for", "select", "getopts", "printf", "let", "set", *_NAMER_VALUE_OPTIONS, *_ZSH_SETTERS,
     *_STRICT_SETTERS,
 }  # fmt: skip
 # Declarer options whose value is a number: zsh's `typeset -i 10 x`, `-Z 3`, `-L 5`, `-R 5`, `-E 2`, `-F 2`.
@@ -2440,11 +2440,19 @@ def _path_keeps_git(command: str, masked: str | None = None, word: str | None = 
             if _PATH_SETTER.search(segment) or index is not None:
                 return False
             # Arithmetic assigns with spaces and with an operator (`(( PATH = 1 ))`, `$[a, PATH *= 2]`, `let
-            # "PATH = 1"`): a value the gate doesn't work out, refused (review of #879).
+            # "PATH = 1"`), and so do a substring's offset (`${x: PATH = 1}`), zsh's padding flags (`${(l: PATH = 1
+            # :)x}`) and the builtins that take a number (`repeat`, `break`, `shift`, zsh's `printf %d`): a value the
+            # gate doesn't work out. A spaced `PATH =` is data only as a plain `echo`'s argument outside any
+            # expansion (review of #879, round 3); everywhere else it is refused.
             arith = re.match(r"\s*(\*\*|<<|>>|[-+*/%&|^])?=(?!=)", rest)
             if arith is not None:
                 before = text[:start]
-                if arith[1] or before.rfind("((") > before.rfind("))") or before.rfind("[") > before.rfind("]"):
+                inside = (
+                    before.rfind("((") > before.rfind("))")
+                    or before.rfind("[") > before.rfind("]")
+                    or before.rfind("${") > before.rfind("}")
+                )
+                if arith[1] or inside or segment.split()[:1] != ["echo"]:
                     return False
             continue
         rest = rest[len(op[0]) :]
@@ -2471,6 +2479,8 @@ PATH_FORM = "a program found through a PATH the run changed"
 # The key in ``_STATE["hashed"]`` for a change to the whole command table (`commands=(…)`, `set -A commands`): every
 # bare word may then be any file.
 _ANY_WORD = "\0"
+# zsh's `commands[(e)ls]=…`: an assignment through a subscript flag, which the parser's words lose (round 3 of #879).
+_FLAGGED_TABLE_KEY = re.compile(r"(?<![\w$])commands\[\s*\([^\]]*\]\+?=")
 # Words the shell never looks up in PATH: its reserved words and zsh's builtins (bash's are among them).
 _NOT_LOOKED_UP = frozenset(
     """
@@ -2488,9 +2498,34 @@ _NOT_LOOKED_UP = frozenset(
 _TURNS_NAMES_OFF = re.compile(r"(?<![\w/.-])(?:disable|enable|unfunction|unhash|unalias|unset)(?![\w/.-])")
 # Each place a command sets PATH or `path`: `PATH=`, `PATH+=`, `path[1,0]=`, `${PATH::=`.
 _PATH_SET = re.compile(r"(?<![A-Za-z0-9_$])(?:PATH|path)(?:\[[^\]]*\])?\+?=|\$\{PATH:{0,2}=")
-# An assignment to it that double quotes don't stop: arithmetic (`$[PATH=5]`, `$a[PATH=5]`, `$((PATH=5))`) and
-# `${PATH::=…}`.
-_QUOTED_PATH_SET = re.compile(r"[\[(,]\s*(?:PATH|path)\s*(?:\*\*|<<|>>|[-+*/%&|^])?=(?!=)|\$\{(?:PATH|path):{0,2}=")
+# An assignment to it that double quotes don't stop: arithmetic (`$[PATH=5]`, `$a[PATH=5]`, `$((PATH=5))`, a
+# substring's offset `${x: PATH = 1}`) and `${PATH::=…}`.
+_QUOTED_PATH_SET = re.compile(r"[\[(,:]\s*(?:PATH|path)\s*(?:\*\*|<<|>>|[-+*/%&|^])?=(?!=)|\$\{(?:PATH|path):{0,2}=")
+
+
+# An assignment's value (quoted or plain) in any spelling: `x='PATH = 1'`, `x="${v}TH=1"`, `x+=…`, `a[1]=…`.
+_ASSIGNED_VALUE = re.compile(
+    r"(?:^|[\s;&|(){}`])[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=(\"(?:[^\"\\]|\\.)*\"|'[^']*'|[^\s;&|()]*)"
+)
+# Where the shell reads a variable's value as arithmetic, so a value such as `PATH=1` assigns it: `((`, `$((`, `$[`,
+# `let`, an array subscript, a substring's offset (`${x:n}`, not `${x:-…}`), zsh's padding flags, `[[ … -eq … ]]`,
+# an integer or float variable, the builtins that take a number, and a printf numeric format (zsh evaluates it).
+_ARITH_CONTEXT = re.compile(
+    r"\(\(|\$\[|[A-Za-z0-9_@*}]\[|\$\{[^}]*?:(?![-+=?:])|\$\{\([^)]*[lr]:|(?:^|\s)-(?:eq|ne|lt|le|gt|ge)(?![\w-])"
+    r"|(?:^|[\s;&|(){}`])(?:let|integer|float)(?:\s|$)"
+    r"|(?:^|[\s;&|(){}`])(?:repeat|break|continue|shift|return|exit)\s+(?![0-9]+(?:[\s;&|)]|$))[^\s;&|)]"
+    r"|(?:^|[\s;&|(){}`])(?:typeset|declare|local|export|readonly)\s+(?:[-+][A-Za-z0-9]*\s+)*[-+][A-Za-z0-9]*[iEF]"
+    r"|printf\b[^;&|\n]*%[-+ #0-9.*]*[diouxXeEfgGaAc]"
+)
+
+
+def _arith_through_value(text: str) -> bool:
+    """Whether ``text`` assigns a value with an ``=`` (not ``==``) and also reads some value as arithmetic: then
+    ``x='PATH =1'; (( x ))`` or ``typeset -i x; x='PATH = 1'`` may set PATH through a value the gate doesn't follow
+    (round 3 of #879)."""
+    return bool(_ARITH_CONTEXT.search(text)) and any(
+        re.search(r"(?<![=!<>])=(?!=)", m[1]) for m in _ASSIGNED_VALUE.finditer(text)
+    )
 
 
 def _path_word_form(words: list[str]) -> str | None:
@@ -2502,10 +2537,13 @@ def _path_word_form(words: list[str]) -> str | None:
     if _env_alt_path(words):
         return PATH_FORM
     hashed: dict[str, str | None] = _STATE["hashed"]
+    if any(_FLAGGED_TABLE_KEY.search(text) for text in _STATE["texts"]):
+        hashed = {**hashed, _ANY_WORD: None}  # `commands[(e)ls]=…`: the parser drops the flag, so any word
     # A here-document that expands runs its `${PATH::=…}` and `$[PATH=…]` too: its body is read like a command.
     bodies = [body for body, expands in _STATE["bodies"] if expands and _PATH_WORD.search(body)]
     changed = bool(bodies) or any(_PATH_WORD.search(text) for text in _STATE["texts"])
-    if not changed and not hashed:
+    through_value = any(_arith_through_value(text) for text in [*_STATE["texts"], *bodies])
+    if not changed and not hashed and not through_value:
         return None
     scanned: list[tuple[str, str]] | None = None
     allowed = {os.path.normpath(d) for d in (_STATE.get("run_path") or "").split(":") if d.startswith("/")}
@@ -2524,6 +2562,8 @@ def _path_word_form(words: list[str]) -> str | None:
         off = any(_TURNS_NAMES_OFF.search(masked) for _text, masked in scanned)
         if not off and (word in _NOT_LOOKED_UP or word in _STATE["functions"]):
             continue
+        if through_value:
+            return PATH_FORM
         if word in hashed or _ANY_WORD in hashed:
             target = hashed.get(word)
             if target is None or not (os.path.dirname(target) in allowed or _run_cant_write(target)):
@@ -2560,7 +2600,21 @@ def _env_alt_path(words: list[str]) -> bool:
             if a == "--":
                 j += 1
                 break
-            if a in ("-C", "--chdir", "-u", "--unset", "-S", "--split-string", "-P"):
+            split = (
+                args[j + 1 : j + 2]
+                if a in ("-S", "--split-string")
+                else [a.split("=", 1)[1]]
+                if a.startswith("--split-string=")
+                else [a[2:]]
+                if a.startswith("-S")
+                else None
+            )
+            if split is not None:
+                # `env -S '-P tmp ls'`: the value is split into words and read on, as env does (round 3 of #879)
+                skip = 2 if a in ("-S", "--split-string") else 1
+                args = args[:j] + _tokens(_unshield(split[0]) if split else "") + args[j + skip :]
+                continue
+            if a in ("-C", "--chdir", "-u", "--unset", "-P"):
                 if a == "-P":
                     risky = risky or j + 1 >= len(args) or unsafe(args[j + 1])
                 j += 2
@@ -2593,7 +2647,9 @@ def _record_hashed(words: list[str]) -> None:
     for w in words:
         table = re.match(r"commands\[([^\]]+)\]\+?=", w)
         if table is not None:
-            _STATE["hashed"][table[1].strip("\"'")] = place(w[table.end() :])
+            key = table[1].strip("\"'")
+            # `commands[$k]=…`, `commands[(e)ls]=…`: a key the gate can't read, so any word (round 3 of #879)
+            _STATE["hashed"][_ANY_WORD if _dynamic(key) or key.startswith("(") else key] = place(w[table.end() :])
         elif re.match(r"commands\+?=", w) or re.search(r"\$\{commands\[[^\]]*\]:{0,2}=", w):
             # `commands=(ls tmp/ls)`, `${commands[ls]::=…}`: entries the gate doesn't work out (review of #879)
             _STATE["hashed"][_ANY_WORD] = None
@@ -2608,12 +2664,15 @@ def _record_hashed(words: list[str]) -> None:
         m = _ASSIGN_ANY.match(a)
         if m is not None:
             _STATE["hashed"][m[1]] = place(a[m.end() :])
+        elif not a.startswith("-") and "=" in a and _dynamic(a.split("=", 1)[0]):
+            _STATE["hashed"][_ANY_WORD] = None  # `hash $k=/x`: a name built as the command runs
         elif a.startswith("-") and "p" in a[1:] and not a.startswith("--"):
             names = args[k + 2 :]
             if names[:1] in (["--"], ["-"]):
                 names = names[1:]  # bash's `hash -p /x -- c`
             for name in names or args[k + 1 :]:
-                _STATE["hashed"][name] = place(args[k + 1]) if names else None
+                key = _ANY_WORD if _dynamic(name) else name
+                _STATE["hashed"][key] = place(args[k + 1]) if names and key != _ANY_WORD else None
             break
 
 
@@ -4152,6 +4211,13 @@ def _targets(name: str, args: list[str]) -> list[str]:
         return args[:1]
     if name == "getopts":
         return (args[1:] if args[:1] == ["--"] else args)[1:2]
+    if name == "set":  # zsh's `set -A NAME …`, `set +A NAME …`: the array it names (round 3 of #879)
+        for i, a in enumerate(args):
+            if a in ("-", "--") or not a.startswith(("-", "+")):
+                break
+            if "A" in a[1:]:
+                return args[i + 1 : i + 2]
+        return []
     if name in ("printf", "print"):
         for i, a in enumerate(args):
             if a == "--" or not a.startswith("-") or len(a) == 1:

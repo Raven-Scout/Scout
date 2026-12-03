@@ -176,12 +176,19 @@ ADDED_PATTERN_RE = re.compile(ADDED_PATTERN)
 # Where the shell looks for a program (PR #840's security review): any mention of PATH, zsh's `path` as a word,
 # `hash`, `rehash` and `commands[…]` (the command table), and zsh's `emulate`, whose `-c` runs code. After a change a
 # bare command word may run a file of the run's own, so Python judges each one.
+# A builtin that reads a number, or a numeric test: with an `=` anywhere, a value may set PATH as arithmetic
+# (round 3 of #879: `x=PA''TH=1; let x; ls`).
+_ARITH = (
+    r"(^|[^A-Za-z0-9_.-]|\\[nt])(let|integer|float|repeat|break|continue|shift|return|exit|typeset|declare|local"
+    r"|readonly|export|printf)([^A-Za-z0-9_.-]|$)|(^|[^A-Za-z0-9_-]|\\[nt])-(eq|ne|lt|le|gt|ge)([^A-Za-z0-9_-]|$)"
+)
 PATH_ALTERNATIVES = (
     r"(^|[^A-Za-z0-9_]|\\[nt])PATH([^A-Za-z0-9_]|$)",
     r"(^|[^A-Za-z0-9_./-]|\\[nt])path([^A-Za-z0-9_./-]|$)",
     r"(^|[^A-Za-z0-9_.-]|\\[nt])(hash|rehash|emulate)([^A-Za-z0-9_.-]|$)",
     r"commands\[",
     r"(^|[^A-Za-z0-9_.-]|\\[nt])commands([^A-Za-z0-9_.-]|$)",
+    f"=.*({_ARITH})|({_ARITH}).*=",
 )
 PATH_PATTERN = "|".join(PATH_ALTERNATIVES)
 # A run's commands that change where a program is found, or run code through emulate, and that no other rule
@@ -208,6 +215,12 @@ PATH_FORMS = (
     "commands+=(ls tmp/ls); ls",
     "set -A commands ls tmp/ls; ls",
     "read -A commands < f; ls",
+    # round 3 of #879: a value read as arithmetic, with PATH spelled apart
+    "x=PA''TH=1; let x; ls",
+    "x=PA''TH=1; [[ 1 -eq x ]]; ls",
+    "x=PA''TH=1; repeat x true; ls",
+    "x=PA''TH=1; for i in 1; do break x; done; ls",
+    "integer y; x=PAT; x+=H=1; y=x; ls",
 )
 # Their neighbours, which stay in the shell: a longer name, a path's part, a word that only holds the letters.
 NOT_PATH_FORMS = (
@@ -221,6 +234,8 @@ NOT_PATH_FORMS = (
     "echo emulated",
     "echo subcommands",
     "ls commands.txt",
+    "exit 1",
+    "ls -lt",
 )
 # Everything appended to the old pattern, in prefilter.sh's order: the expansions, HOME, the readers, then PATH.
 NEW_ALTERNATIVES_PATTERN = f"{EXPANSION_PATTERN}|{ADDED_PATTERN}|{READER_PATTERN}|{PATH_PATTERN}"
