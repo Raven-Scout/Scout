@@ -636,6 +636,49 @@ def test_the_third_reviews_shapes_are_refused(vault: Path, home: Path, scratch: 
     _denied(_bash(vault, _fill(form, H=home, S=scratch, G=globbed)))
 
 
+@pytest.mark.parametrize(
+    "form",
+    [
+        # rsync from another host brings what it likes, links into ~ included.
+        "rsync -a host:/src/ {S}/m/; cp /tmp/x {S}/m/l/settings.json",
+        "rsync -a user@host:/src/ {S}/m/ && cp /tmp/x {S}/m/l/settings.json",
+        "rsync -a -e ssh host:/src/ {S}/m/; cp /tmp/x {S}/m/l/settings.json",
+        "rsync -a rsync://host/mod/ {S}/m/; cp /tmp/x {S}/m/l/settings.json",
+        "rsync -az --delete host:src/ {S}/m; cp /tmp/x {S}/m/l/settings.json",
+        # `|&` is one operator: the command after it is judged, and its pipeline runs at once.
+        "cp /tmp/x {S}/q/l/settings.json |& tar -xf /tmp/a.tar -C {S}/q",
+        "echo hi |& tar -xf /tmp/a.tar -C {H}",
+        "echo hi |& cp /tmp/x {H}/.zshrc",
+        # A later member of a pipeline, in a subshell or a brace group, still runs beside the earlier ones.
+        "cp /tmp/x {S}/q/l/y | (tar -xf /tmp/a.tar -C {S}/q)",
+        "cp /tmp/x {S}/q/l/y | {{ true; tar -xf /tmp/a.tar -C {S}/q; }}",
+        "cp /tmp/x {S}/q/l/y | (true && tar -xf /tmp/a.tar -C {S}/q)",
+    ],
+)
+def test_the_fourth_reviews_shapes_are_refused(vault: Path, home: Path, scratch: Path, form: str) -> None:
+    _denied(_bash(vault, _fill(form, H=home, S=scratch)))
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "rsync -a /tmp/src/ {S}/m/; cp /tmp/x {S}/m/l/settings.json",  # a local source is walked for links
+        "rsync -a host:/src/ {S}/m/; cp /tmp/x {S}/other/y",
+        "rsync -a {S}/m/ host:/dst/; cp /tmp/x {S}/m/l/y",  # to another host, not from one
+        "scp -r host:/src {S}/m; cp /tmp/x {S}/n/y",
+        "echo hi |& tee {S}/log",
+        # A pipeline after the extract, or the extract first in one, runs in the text's order.
+        "cp /tmp/x {S}/q/y; tar -xf /tmp/a.tar -C {S}/q 2>&1 | tail -5",
+        "cp /tmp/x {S}/q/y && tar -xf /tmp/a.tar -C {S}/q && echo done | tail -1",
+        "cp /tmp/x {S}/q/y | cat; tar -xf /tmp/a.tar -C {S}/q",
+        "{{ cp /tmp/x {S}/q/y | cat; }}; tar -xf /tmp/a.tar -C {S}/q",
+    ],
+)
+def test_the_fourth_reviews_passes(vault: Path, home: Path, scratch: Path, form: str) -> None:
+    command = _fill(form, H=home, S=scratch)
+    assert _bash(vault, command) is None, command
+
+
 def test_a_xargs_or_find_exec_command_counts_as_running_out_of_order() -> None:
     from scout.kb import live_run
 

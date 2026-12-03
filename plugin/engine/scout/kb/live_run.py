@@ -423,7 +423,9 @@ _ARITH_ASSIGN = re.compile(r"([^\s=+\-*/%&|^<>!(),]+)\s*(?:\*\*|<<|>>|[-+*/%&|^]
 _BUILT_HEAD = re.compile(r"[A-Za-z0-9_]*[$`][A-Za-z0-9_{}$`]*\+?=")
 _ARITH_OPS = {"=", "+=", "-=", "*=", "/=", "%=", "<<=", ">>=", "&=", "|=", "^=", "**="}
 # ">|" is a redirect, not a pipe; an escaped `\;`, `\(`, `\)` or `\|` (`find … -exec x {} \;`) is a word.
-_SEGMENTS = re.compile(r"&&|\|\||(?<!\\)[;\n`]|(?<![>\\])\||\$\(|(?<!\\)\(|(?<!\\)\)")
+# `|&` (zsh and bash: stderr too) is one operator: split at its `|` alone, the next command's first word was "&" and it
+# went unjudged (review of #856, round 4).
+_SEGMENTS = re.compile(r"&&|\|\||(?<!\\)[;\n`]|(?<![>\\])\|&?|\$\(|(?<!\\)\(|(?<!\\)\)")
 # An "&" that isn't the first half of "&&" or "&>". Whether it backgrounds is _backgrounds' call.
 _AMPERSAND = re.compile(r"&(?![&>])")
 _HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)\s*(?:'([^']+)'|\"([^\"]+)\"|\\?([A-Za-z_][\w.-]*))")
@@ -3505,6 +3507,12 @@ def _opaque_trees(words: list[str], cwd: str) -> list[tuple[str, str | None]]:
     if program.kind == "ditto":
         operands = _copy_operands(words)
         archive = operands is None or _has(operands[4], "-x", "-k")
+    elif name == "rsync":  # from another host (`host:x`, `user@host:x`, `rsync://`): what it brings, links too, is
+        # unknown (review of #856, round 4). scp -r copies what links point to, so it isn't one.
+        from scout.kb.other_reads import _LONGS, _VALUES_OF, _getopt, _remote
+
+        _opts, plain = _getopt(words[1:], _VALUES_OF[name], _LONGS[name])
+        archive = any(_remote(one) != one for one in plain[:-1])
     if not archive:
         return []
     copied = copy_writes(name, words[1:])
@@ -5063,6 +5071,8 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
     # Where a segment surely runs when its body does: not in a subshell, an if/case branch or a loop, nor after
     # `&&`/`||`, nor in a pipeline but its last element (_record_command_words' `certain`).
     paren_depth, compound = 0, 0
+    brace_depth = 0  # `{ … }` groups, so a pipeline into one doesn't end at its `;`
+    piped_at: tuple[int, int] | None = None  # the paren and brace depths of the pipe this segment's pipeline has
     # The bodies of the functions this command defines (see _function_spans): walked as definitions, where `$1` is
     # the arguments of calls judged on their own, and whose assignments are the body's, not the command's.
     function_bodies = _function_spans(command)
@@ -5074,7 +5084,10 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
         here, position = position, position + len(segment)
         fed = previous if op in ("|", "|&") else None  # the segment piped into this one
         if op in ("|", "|&"):
-            _STATE["reorders"] = True  # a pipeline's commands run at once: an extract may beat a write before it
+            piped_at = (paren_depth, brace_depth)  # in a later member of a pipeline, whose commands run at once
+        elif op in (";", "\n", "&&", "||") and piped_at is not None:
+            if paren_depth <= piped_at[0] and brace_depth <= piped_at[1]:
+                piped_at = None  # the pipeline ended: what follows runs after it
         next_op = segments[k + 1][1] if k + 1 < len(segments) else ""
         inside = next((span for span in function_bodies if here < span[1] and position > span[0]), None)
         if inside != in_body:
@@ -5139,6 +5152,7 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
         paren_depth += (op == "(") - (op == ")")
         leading = list(itertools.takewhile(lambda w: w in _COMPOUND_WORDS, segment.split()))
         compound = max(0, compound + sum(w in _OPENERS for w in leading) - sum(w in _CLOSERS for w in leading))
+        brace_depth = max(0, brace_depth + leading.count("{") - leading.count("}"))
         certain = (
             op in ("", ";", "\n", ")")
             and next_op not in ("|", "|&")
@@ -5176,7 +5190,12 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
             if found is not None:
                 break
         _after_segment(words)
+        grown = len(_STATE["made_links"]) + len(_STATE["opaque_trees"])
         _record_made_links(resolved, cwd, word_literals if resolved is words else None)
+        if piped_at is not None and len(_STATE["made_links"]) + len(_STATE["opaque_trees"]) > grown:
+            # A link or extract in a later member of a pipeline may run before a write in an earlier one; one in
+            # its first member, or a pipeline after it (`tar -C q 2>&1 | tail`), runs in the text's order.
+            _STATE["reorders"] = True
         if found == "env":
             return "env"
         results.append((here, found))
