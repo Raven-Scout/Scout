@@ -384,6 +384,16 @@ ROUND2_OPTION_FORMS = [
     "$'set' -4; cat ~/*/new-key",
     "alias s=set; s -4; cat ~/*/new-key",
     "trap 'setopt globdots' DEBUG; cat ~/*/new-key",
+    # round 3: a builtin assigning a variable it names, and a function or alias defined by assignment
+    "read BASH_ENV <<< ~/e; bash -c 'cat ~/*/new-key'",
+    "read -r ENV <<< ~/e; sh -c 'cat ~/*/new-key'",
+    "IFS= read -A fpath <<< ~/fn; g; cat ~/*/new-key",
+    "printf -v BASH_ENV '%s' ~/e; bash -c 'cat ~/*/new-key'",
+    "print -v ZDOTDIR ~/z; zsh -c 'cat ~/*/new-key'",
+    "for ENV in ~/e; do sh -c 'cat ~/*/new-key'; done",
+    "export BASH_ENV; bash -c 'cat ~/*/new-key'",
+    "functions[f]='set -4'; f; cat ~/*/new-key",
+    "aliases[s]=set; s -4; cat ~/*/new-key",
     # still read fail-closed: what these run or turn on is unknown or may change dot matching
     "source ./env.sh; cat ~/*/new-key",
     ". ~/.zshrc; cat ~/*/new-key",
@@ -430,6 +440,11 @@ ROUND2_PLAIN_FORMS = [
     "python3 -c \"print('(Done)')\"; cat ~/*/notes/a.md",  # a quoted command word in shell text is literal
     'git commit -m "at `date`"; cat ~/*/notes/a.md',
     "echo `date`; cat ~/*/notes/a.md",
+    # a variable that changes no option, assigned by a builtin
+    "read -r line <<< x; cat ~/*/notes/a.md",
+    "printf -v out '%s' env; cat ~/*/notes/a.md",
+    "export NODE_ENV=prod; cat ~/*/notes/a.md",
+    "for f in a b; do cat ~/*/notes/$f.md; done",
     # options that leave dot matching and the pattern syntax alone
     "setopt nullglob; cat ~/*/notes/a.md",
     "setopt NO_NOMATCH; cat ~/*/notes/a.md",

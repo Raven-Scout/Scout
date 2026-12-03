@@ -1045,10 +1045,18 @@ _OPTION_TEXT = re.compile(
     r"(?<![\w.-])(?:setopt|unsetopt|emulate|shopt)(?![\w.-])|globdots|dotglob|globignore|bashopts|shellopts|kshglob|extglob|extendedglob|bareglobqual|globstar|nocaseglob"
     r"|caseglob|braceccl|options\s*(?:\[|\+?=)"
 )
-# A word assigning a variable that changes the options or what a starting shell reads (`fpath+=`, `options[x]=`).
-_OPTION_VARIABLE = re.compile(
-    r"(?:options|globignore|bashopts|shellopts|bashenv|env|zdotdir|fpath|modulepath)(?:\[[^\]]*\])?\+?="
+# A variable that changes the options or what a starting shell reads, or that defines a function or an alias
+# (`functions[f]='set -4'` makes `f` run it), by its name with `_` taken out and case ignored.
+_OPTION_NAMES = (
+    r"(?:options|globignore|bashopts|shellopts|bashenv|env|zdotdir|fpath|modulepath"
+    r"|functions|disfunctions|aliases|disaliases|galiases|saliases)(?:\[[^\]]*\])?"
 )
+# A word assigning one (`fpath+=`, `options[x]=`, `functions[f]=`).
+_OPTION_VARIABLE = re.compile(_OPTION_NAMES + r"\+?=")
+# A word naming one, for a builtin that assigns the variable it names (`read BASH_ENV`, `printf -v ENV …`).
+_OPTION_NAME = re.compile(_OPTION_NAMES)
+_ASSIGNERS = {"read", "vared", "getopts", "mapfile", "readarray", "print", "printf", "for", "select"}
+_ASSIGNERS |= {"typeset", "declare", "local", "export", "integer", "float", "readonly"}
 # Options that change neither which names a wildcard matches nor the pattern syntax, by their names with `_` taken
 # out and case ignored; each may also be spelt with `no` before it. Any other name counts, known or not.
 _SAFE_OPTIONS = {
@@ -1157,6 +1165,8 @@ def glob_options(command: str) -> bool:
             continue
         if any(_OPTION_VARIABLE.match(w) for w in words) or _shell_flags(words):
             return True
+        if words[0] in _ASSIGNERS and any(_OPTION_NAME.fullmatch(w) for w in _assigned(words)):
+            return True
         # A word that is one quoted string is read below as shell text of its own (`bash -c '…'`, `trap '…' x`).
         text = " ".join(w for w, span in zip(words, spans, strict=True) if span not in inside)
         if _OPTION_TEXT.search(text):
@@ -1178,6 +1188,13 @@ def _expands(command: str, start: int, end: int, quoted: list[tuple[int, int]]) 
         at = max(at, b)
     parts.append(command[at:end])
     return bool(_NOT_LITERAL.search("".join(parts)))
+
+
+def _assigned(words: list[str]) -> list[str]:
+    """The words an assigning builtin may name a variable with: for ``print`` and ``printf``, the one after ``-v``."""
+    if words[0] not in ("print", "printf"):
+        return words[1:]
+    return [b for a, b in zip(words[1:], words[2:], strict=False) if re.fullmatch(r"-\w*v", a)]
 
 
 def _assigns_text(words: list[str]) -> bool:

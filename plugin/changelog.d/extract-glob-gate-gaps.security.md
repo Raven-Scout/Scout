@@ -18,8 +18,9 @@
     `autoload`;
   - it starts a shell that reads its commands from stdin or a script (`… | zsh`, `zsh <<< …`), a shell with an
     unusual flag, or any ksh;
-  - it sets `options`, `GLOBIGNORE`, `BASHOPTS`, `SHELLOPTS`, `BASH_ENV`, `ENV`, `ZDOTDIR` or `fpath`, or names
-    `.zshenv`;
+  - it sets `options`, `GLOBIGNORE`, `BASHOPTS`, `SHELLOPTS`, `BASH_ENV`, `ENV`, `ZDOTDIR` or `fpath`, also with
+    `read`, `printf -v`, `export` or a `for` loop, defines a function or alias by assignment
+    (`functions[f]='set -4'`), or names `.zshenv`;
   - a parameter expansion assigns (`echo "${options[globdots]::=on}"`), or a glob qualifier has `D`;
   - a program the gate doesn't know names a glob option in its arguments.
   - Not counted: an option's name in the arguments of git, gh, grep, echo and similar programs is text, and so are
