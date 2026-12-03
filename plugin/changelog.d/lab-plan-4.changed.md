@@ -1,0 +1,2 @@
+- **Research runs no longer read the research queue.** The first research run after this update groups past research into up to 8 proposed Lab threads for you to approve or reject; open queue items are folded into them or listed in lab.md under "Before the lab".
+- `scoutctl lab migration status|sources|finish` and `lab propose --migration` drive that one-time grouping.

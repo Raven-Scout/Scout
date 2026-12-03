@@ -51,6 +51,7 @@ Run `scripts/scoutctl lab list --json` at wrap time, then DM {{USER_NAME}} (Slac
 - **Comments:** N comments still waiting (`unanswered_comments` over `active` and `paused` threads).
 - **Experiments:** each run, any left `not run`, each detached one still running (elapsed), and `checkpoint_bytes` summed across the lab.
 - Insights to act on; any refusal or mandate date.
+- After a grouping run: each proposal by its title, private ones only counted, and how many open queue items joined a proposal, became one or were left out.
 
 Name only normal-visibility threads: "N private threads also moved" is allowed. Send it through the privacy phase's outbound-draft step (`.scout-cache/outbound-draft.md`, `scripts/scoutctl kb check-outbound` with `--surface slack`, send only on exit 0).
 
@@ -77,4 +78,4 @@ scoutctl notify telegram --tier info --parse-mode html --body-file - <<'SCOUT_WR
 SCOUT_WRAP
 ```
 
-Add insights to act on and any refusal or mandate date; 5-8 lines. Use only `<b> <i> <u> <s> <a href="…"> <code> <pre> <blockquote>`, escape `&`, `<` and `>` in any text you did not write, and use only `http(s)://` or `mailto:` links. A non-zero exit means the Telegram wrap was not delivered: say so in your final message, and do not fall back to Slack (never resend this message, or anything only it carried, as a Slack DM).
+Add insights to act on and any refusal or mandate date; 5-8 lines. After a grouping run, add each proposal by its title and how many open queue items joined a proposal, became one or were left out. Use only `<b> <i> <u> <s> <a href="…"> <code> <pre> <blockquote>`, escape `&`, `<` and `>` in any text you did not write, and use only `http(s)://` or `mailto:` links. A non-zero exit means the Telegram wrap was not delivered: say so in your final message, and do not fall back to Slack (never resend this message, or anything only it carried, as a Slack DM).

@@ -718,6 +718,65 @@ def _run_broker_notes(vault: Path) -> list[str]:
     return out
 
 
+LAB_MIGRATION_STALE_DAYS = 3
+_LAB_MIGRATION_SECTION = "Lab migration check"
+
+
+def _check_lab_migration(*, vault: Path, now: datetime | None = None) -> list[str]:
+    """The Lab migration's grouping that cannot finish (Lab plan 4): warnings, silent when it can or is done.
+
+    The grouping is a research run's job, and while it is pending ``research_wanted`` fires every heartbeat. A
+    ``RESEARCH.md`` without its "Lab migration check" section never runs it, so that run loops without a report.
+    Warns when the marker cannot be read, when the grouping has been pending for more than
+    ``LAB_MIGRATION_STALE_DAYS`` days (by the marker's own ``started``), and, while it is pending, when the vault's
+    ``RESEARCH.md`` lacks the section.
+    """
+    from scout.errors import LabError
+    from scout.lab import migration
+
+    try:
+        state = migration.read_state(vault)
+    except LabError as e:
+        return [f"{e}; until then the Lab migration cannot be checked or finished"]
+    if state is None or state.state != "grouping-pending":
+        return []
+    fix = (
+        "run a research run to do the grouping, or `scoutctl lab migration finish` to give it up "
+        "(`scoutctl lab migration status` shows where it stands)"
+    )
+    research = vault / "RESEARCH.md"
+    if not research.exists():
+        return [
+            f"RESEARCH.md is missing, so the Lab migration's grouping (pending since {state.started[:10]}) never runs "
+            f"and research is wanted every heartbeat: restore it with `scoutctl bootstrap upgrade`, or {fix}"
+        ]
+    try:
+        lacks_section = research.is_file() and _LAB_MIGRATION_SECTION not in research.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        lacks_section = False
+    if lacks_section:
+        return [
+            f'RESEARCH.md has no "{_LAB_MIGRATION_SECTION}" section, so the Lab migration\'s grouping (pending since '
+            f"{state.started[:10]}) never runs and research is wanted every heartbeat: add that section from the "
+            f"plugin's phases/research/research-targets.md, or `scoutctl lab migration finish` to give up the grouping"
+        ]
+    try:
+        started = datetime.fromisoformat(state.started)
+    except ValueError:
+        return [f"the Lab migration's marker has an unreadable start time ({state.started!r}); {fix}"]
+    moment = now or datetime.now(UTC)
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=moment.tzinfo)
+    days = (moment - started).days
+    if days > LAB_MIGRATION_STALE_DAYS:
+        return [
+            f"the Lab migration's grouping has been pending for {count(days, 'day')} (since {state.started[:10]}) "
+            f"and research is wanted every heartbeat until it finishes: check RESEARCH.md has the "
+            f'"{_LAB_MIGRATION_SECTION}" section, then {fix}'
+        ]
+    return []
+
+
 def _check_gate_probe(*, vault: Path) -> tuple[list[str], list[str]]:
     """The last gate probe the runners ran (spec 2026-11-13 §3.5): (warnings, notes). Reads the cache only.
 
@@ -1627,6 +1686,7 @@ def run_doctor(
     warnings.extend(_check_backlog_lint(vault=vault))
     warnings.extend(_check_action_items_conflicts(vault=vault))
     warnings.extend(_check_scout_tz(vault=vault))
+    warnings.extend(_check_lab_migration(vault=vault, now=now))
     warnings.extend(_check_undo_leftovers(vault=vault))
     meta: dict[str, WarningMeta] = {}
 

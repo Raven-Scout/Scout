@@ -125,8 +125,19 @@ def _scout_replies(thread: Thread, hidden: set[str]) -> list[dict[str, str]]:
 
 
 def _proposes_close(thread: Thread) -> bool:
-    last = next((c for c in reversed(thread.comments) if c.is_scout), None)
-    return last is not None and last.text.startswith(_CLOSE_PREFIX)
+    """Whether Scout's close proposal still waits on the owner: the last top-level Scout thread comment starts
+    with the close prefix, no verified owner thread comment comes after it, and nobody but Scout replied to it with
+    a verified comment. The owner clears it by closing the thread or by commenting to keep it going; a forged
+    "owner" line (unverified: :mod:`scout.lab.vouch`) clears nothing. Call :func:`scout.lab.vouch.annotate` first."""
+    index = next((i for i in range(len(thread.comments) - 1, -1, -1) if thread.comments[i].is_scout), None)
+    if index is None:
+        return False
+    last = thread.comments[index]
+    if not last.text.startswith(_CLOSE_PREFIX):
+        return False
+    if any(not c.is_scout and c.verified is True for c in thread.comments[index + 1 :]):
+        return False
+    return all(r.is_scout or r.verified is not True for r in last.replies)
 
 
 def _hidden_experiments(vault: Path, thread: Thread, labels: Mapping[str, str] | None, full: bool) -> set[str]:
@@ -266,6 +277,7 @@ def _summary(
         "unanswered_comments": _unanswered(thread, hidden),
         "unverified_comments": len(_unverified(thread, hidden)),
         "scout_replies": _scout_replies(thread, hidden),
+        "proposes_close": _proposes_close(thread),
         "experiments": ids,
         "last_run": None if last_run is None else _json(last_run),
         "problems": len(thread.problems),
@@ -287,6 +299,7 @@ def _broken_summary(vault: Path, thread: Thread, exc: Exception, hidden: set[str
         "unanswered_comments": 0,
         "unverified_comments": 0,
         "scout_replies": [],
+        "proposes_close": False,
         "experiments": {"planned": [], "running": [], "due": [], "held": [], "running_detail": []},
         "last_run": None,
         "problems": len(thread.problems) + 1,
@@ -336,7 +349,9 @@ def lab_list(
         "switches": switches(env),
         "needs_you": {
             "proposals": sum(1 for t, _ in rows if t.status == "proposed"),
-            "close_proposals": sum(1 for t, _ in rows if _proposes_close(t)),
+            # Only a thread the owner can still close waits on them: a closed or rejected thread keeps
+            # Scout's last close comment, and counting it would never clear the app's badge.
+            "close_proposals": sum(1 for t, _ in rows if t.status in ("active", "paused") and _proposes_close(t)),
             "unverified_comments": sum(int(row["unverified_comments"]) for _, row in rows),
         },
     }

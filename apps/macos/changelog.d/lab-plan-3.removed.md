@@ -1,0 +1,1 @@
+- **The Research tab** and its research-queue folder setting, the last one in Settings ▸ Advanced ▸ Folders, so that section is gone too. The Lab tab (⌘7) replaces the Research tab. The research-queue folder stays in your vault untouched.

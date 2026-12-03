@@ -24,7 +24,7 @@ INTEGRATION = PLUGIN / "phases" / "research" / "knowledge-integration.md"
 COMMIT = PLUGIN / "phases" / "research" / "commit-notify.md"
 INBOX = PLUGIN / "phases" / "core" / "inbox-processing.md"
 RUNNER = PLUGIN / "templates" / "run-research.sh.tmpl"
-SUB_GROUPS = {"question", "understanding", "evidence", "timeline", "experiment"}  # ruling R1
+SUB_GROUPS = {"question", "understanding", "evidence", "timeline", "experiment", "migration"}  # ruling R1
 # `scoutctl lab <word>( <word>)?`, and a backticked short form (`lab reply …`) the text uses after naming scoutctl.
 _LAB_COMMAND = re.compile(r"(?:scoutctl |`)lab ([a-z][a-z-]*)(?: ([a-z][a-z-]*))?")
 
@@ -268,6 +268,8 @@ def _named_commands() -> set[tuple[str, ...]]:
 def test_every_lab_command_named_exists() -> None:
     found = _named_commands()
     assert {("experiment", "collect"), ("experiment", "stop"), ("reply",), ("propose",)} <= found
+    # Step 0's grouping run.
+    assert {("migration", "status"), ("migration", "sources"), ("migration", "finish")} <= found
     # Step 3d's thread updates, the wrap's gather and the inbox route.
     assert {
         ("understanding", "set"),
@@ -383,6 +385,9 @@ def test_research_runner_prompt_follows_the_lab_phases() -> None:
     assert "research-queue" not in prompt and "score entities" not in prompt
     steps = [
         "Step 2: Execute Phase 1 (The Lab)",
+        "Lab migration check",
+        "grouping run",
+        "goes to Step 5",
         "owner comments first",
         "PHASE 2E",
         "Step 3: Execute Phase 2 (Deep Research)",
@@ -393,6 +398,8 @@ def test_research_runner_prompt_follows_the_lab_phases() -> None:
     ]
     at = [prompt.index(s) for s in steps]
     assert at == sorted(at), "the runner's steps are out of order"
+    # Ruling R6: the wrap step fits a grouping run too (it researched nothing).
+    assert "after a grouping run, the proposals it made" in prompt.split("Step 6:", 1)[1]
 
 
 def test_inbox_research_entries_go_to_the_lab() -> None:
@@ -426,6 +433,98 @@ def test_for_research_lines_have_an_exit() -> None:
     assert "scripts/scoutctl lab comment <slug> --author scout --relayed-from inbox.md --text 'Q: <entry>'" in line
     assert "never as the owner" in line
     assert "not worth a thread" in line and "named in the wrap" in line
+
+
+# --- Lab plan 4: the grouping run (ruling P4-f) and the last of the research queue ----------------------
+
+
+CHECK = "## Lab migration check (before Step 1a)"
+
+
+def _step0() -> str:
+    return _flat(TARGETS).split(CHECK, 1)[1].split("## Step 1a", 1)[0]
+
+
+def test_the_migration_check_runs_first() -> None:
+    text = _flat(TARGETS)
+    assert CHECK in text and "## Step 0" not in text  # core's "Step 0: Git Setup" is the only Step 0
+    assert text.index(CHECK) < text.index("## Step 1a")
+    step = _step0()
+    for phrase in (
+        "scripts/scoutctl lab migration status",
+        "grouping pending",
+        "scripts/scoutctl lab migration sources --json",
+        "scripts/scoutctl kb read <path> --lines :40",
+        "scripts/scoutctl lab propose --migration",
+        "scripts/scoutctl lab migration finish",
+        "On `not started` or `done`, go on to Step 1a",
+    ):
+        assert phrase in step, phrase
+    verbs = ("lab migration status", "lab migration sources --json", "lab propose --migration", "lab migration finish")
+    order = [step.index(verb) for verb in verbs]
+    assert order == sorted(order), "status, sources, propose, finish"
+    # The commit names its paths: each new thread folder's files and the lab index.
+    commit = step.split("lab migration finish", 1)[1]
+    assert "{{SCOUT_DIR}}/scripts/git-safe-commit.sh" in commit and '"research [HH:MM]:' in commit
+    assert "<n> proposed threads" in commit  # <k> is status's count; <n> is the run's total
+    for path in ("knowledge-base/lab/<slug>/<slug>.md", "knowledge-base/lab/<slug>/<slug>-timeline.md"):
+        assert path in commit, path
+    assert "knowledge-base/lab/lab.md" in commit
+    # A run cut short leaves the migration pending; the next one continues where it stopped.
+    assert "If the budget ends first, commit what was made but don't run `finish`" in step
+    assert "an existing slug is refused" in step
+    # Ruling R9: each group is proposed once formed, so a run cut short keeps every group it made.
+    assert "Propose each group as soon as it is formed, before reading for the next one" in step
+    assert step.index("as soon as it is formed") < step.index("lab migration finish")
+    # A corrupt marker never blocks the run: the error goes in the wrap and the run goes on.
+    assert "If `lab migration status` fails, name its error in the wrap and go on to Step 1a" in step
+
+
+def test_grouping_run_does_no_research() -> None:
+    step = _step0()
+    assert "no new research" in step and "no experiments" in step
+    assert "skip Steps 1a–1f and Phases 2 and 3" in step
+    # Skim, don't read every note in full.
+    assert "read one in full only to resolve a doubt" in step
+
+
+def test_grouping_batch_is_6_to_8_and_at_most_8() -> None:
+    step = _step0()
+    assert "6–8" in step and "At most 8" in step
+    # Ruling R9: a thin set of notes makes fewer groups, never padded ones.
+    assert "Group the topic notes into 6–8 threads, fewer when the notes don't support that many; never pad." in step
+    assert "one driving Question" in step and "2–5" in step
+    # Every open queue item has a fate: joins a group, stands alone, or is left out.
+    for fate in ("--evidence <stem>=<why>", "becomes its own proposal", "out of scope for this vault"):
+        assert fate in step, fate
+    assert "plain reference" in step
+
+
+def test_grouping_privacy() -> None:
+    step = _step0()
+    assert "--visibility private" in step
+    assert "`visibility` isn't `normal`" in step
+
+
+def test_grouping_wrap_names_proposals() -> None:
+    slack = _section(COMMIT, "## Step 4d: Slack Notification")
+    telegram = _section(COMMIT, "## Step 4d: Telegram Notification")
+    for wrap in (slack, telegram):
+        assert "grouping run" in wrap
+        assert "each proposal by its title" in wrap
+        assert "joined a proposal, became one or were left out" in wrap
+    # Slack counts a private proposal and never names it; Telegram's owner-only rule already covers it.
+    assert "private ones only counted" in slack
+
+
+def test_no_research_queue_left_in_phases_or_skills() -> None:
+    hits = [
+        str(path.relative_to(PLUGIN))
+        for folder in ("phases", "skills")
+        for path in sorted((PLUGIN / folder).rglob("*"))
+        if path.is_file() and re.search(r"research[-_]queue", path.read_text(encoding="utf-8", errors="replace"))
+    ]
+    assert hits == [], hits
 
 
 # --- the owner's comment handle (review of 41c527a2): rendered at install, never folded by a run ---------
@@ -501,7 +600,8 @@ def test_only_the_owners_comments_steer_and_relays_are_leads() -> None:
 
 
 def test_run_sandbox_allows_lab_writes(tmp_path: Path) -> None:
-    """Every `scoutctl lab` write a run makes lands in the lock file and the thread folder."""
+    """Every `scoutctl lab` write a run makes lands in the lock file, the thread folder, the lab index or the
+    migration marker (`lab propose --migration` and `lab migration finish` write it)."""
     import os
     import subprocess
 
@@ -519,7 +619,12 @@ def test_run_sandbox_allows_lab_writes(tmp_path: Path) -> None:
     env.pop(launch.ENV_SWITCH, None)
     hook_paths._ROOTS_CACHE.clear()
     rules = profile.build_rules(vault, env)
-    for path in (vault / ".scout-state" / "lab.lock", vault / "knowledge-base" / "lab" / "t" / "t.md"):
+    for path in (
+        vault / ".scout-state" / "lab.lock",
+        vault / "knowledge-base" / "lab" / "t" / "t.md",
+        vault / ".scout-state" / "lab-migration.json",
+        vault / "knowledge-base" / "lab" / "lab.md",
+    ):
         assert profile.decide(rules, str(path)) == "allow", path
 
 

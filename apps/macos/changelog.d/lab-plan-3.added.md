@@ -1,0 +1,3 @@
+- **The Lab tab (⌘7).** Follow Scout's research threads: each thread's question, what is understood, its open questions, experiments and timeline. Approve or reject proposed threads, pause, resume, close or reopen them, comment on a thread or a single question, and veto or stop an experiment. A comment, a veto or a stop can't be undone: research runs act only on comments Scout knows you posted, so to take a comment back, post a follow-up.
+  - What you do in the Lab counts as a sign you rely on Scout, like an edit to an action item.
+  - Like the Changes tab, the Lab looks for Scout's engine again when an update has just replaced it, so a read or an action in that window still works; if the engine still can't be started, it says so and to try again in a moment.

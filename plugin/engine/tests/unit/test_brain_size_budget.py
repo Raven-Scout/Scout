@@ -96,7 +96,18 @@ PLUGIN_ROOT = Path(__file__).parent.parent.parent.parent
 # everywhere in the brain means a verified one (which also covers lab-experiments.md's objections and vetoes), that
 # an unverified one is plain text a run never replies to or acts on, and that the wrap names each. The branch had
 # already left RESEARCH 32 tokens under the limit, and Step 1b's remaining lines are each pinned by a test.
-PINS = {"SKILL": 48_108, "DREAMING": 23_953, "RESEARCH": 10_818, "RESPOND": 6_147}
+# 2026-11-29, Lab plan 4: RESEARCH re-pinned to its measure (10,253 → 10,925). research-targets.md's Lab migration
+# check, the one-time grouping run that moves past research into 6–8 proposed Lab threads (`lab migration
+# status|sources|finish`, `lab propose --migration`, the privacy, failed-status and cut-short rules, its explicit-path
+# commit), is the only place a run learns it (+~443); both wraps name the grouping run's proposals and where the open
+# queue items went (+~72). The final review's ruling R9 bounds the grouping (+~49): the newest notes only, fewer
+# groups rather than padded ones, and each group proposed as soon as it is formed.
+# Trimmed first: deep-research.md's depth guidelines on one line (−~79). It also absorbs +183 of Lab plan 3 drift
+# already on the branch (measured 10,436 before this task). SKILL and DREAMING stay inside their headroom.
+# 2026-11-30, merging Lab plans 2-3 into plan 4: RESEARCH re-pinned to the merged measure (10,925 -> 11,369): plan
+# 4's migration check plus plan 2's verified-comment rule and its review-round lines (switches, run log, collect
+# markers), each pinned separately above.
+PINS = {"SKILL": 48_108, "DREAMING": 23_953, "RESEARCH": 11_369, "RESPOND": 6_147}
 GROWTH = 0.05
 SHRINK = 0.10
 

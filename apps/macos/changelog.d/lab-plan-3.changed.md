@@ -1,0 +1,1 @@
+- **Lab pages are read-only in the Knowledge Base, so change them from the Lab tab.** The Knowledge Base still reads, maps, searches and links to them; a rename elsewhere leaves the links inside them as they are and says so.

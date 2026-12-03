@@ -360,7 +360,11 @@ def vault_has_uncommitted_changes(vault: Path) -> bool:
 def research_wanted(vault: Path) -> bool:
     """Whether the lab has work a research run could do.
 
-    True when any of these holds (spec §7):
+    True first while the lab migration's grouping is pending (``.scout-state/lab-migration.json`` says
+    ``grouping-pending``): a research run owes the move off the old queue, whatever the lab looks like. A
+    marker that cannot be read allows research and says so on stderr, as an unreadable lab does.
+
+    Otherwise true when any of these holds (spec §7):
 
     * a thread is ``active`` and not private: a normal thread is always worth a run (this also covers a
       due experiment, which only runs in an active thread);
@@ -372,6 +376,15 @@ def research_wanted(vault: Path) -> bool:
     allows research and says so on stderr: a broken lab must not silence the run that could report it.
     """
     # Imported here: the heartbeat fires every 30 minutes and its cold start is measured.
+    try:
+        from scout.lab import migration
+
+        pending = migration.read_state(vault)
+    except Exception as exc:  # noqa: BLE001 - a broken marker must not silence research
+        print(f"heartbeat: lab migration marker unreadable ({type(exc).__name__}); research allowed", file=sys.stderr)
+        return True
+    if pending is not None and pending.state == "grouping-pending":
+        return True
     try:
         from scout.lab import ops, summary
 

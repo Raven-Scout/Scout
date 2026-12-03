@@ -30,13 +30,7 @@ Use available tools to discover new information:
 | Slack | Plugin | Internal conversations about the topic |
 | Context7 | MCP | Library/framework documentation |
 
-**Research depth guidelines:**
-- **People (external):** Public contributions, talks, published work, role changes
-- **People (internal):** Linear issues, GitHub PRs, Slack activity, meeting participation
-- **Organizations:** Product updates, funding, competitive landscape, technology stack
-- **Projects:** Best practices, competitor approaches, technology evaluation
-- **Technologies:** Latest versions, breaking changes, community sentiment, alternatives
-- **Personal tasks:** Domain research to reduce {{USER_NAME}}'s effort (pricing, reviews, processes)
+**Depth:** people: public work, role changes, internal activity; organizations: products, funding, competitors, stack; projects and technologies: practices, versions, breaking changes, alternatives; personal tasks: pricing, reviews, processes.
 
 ## Step 2c: Verify and Cross-Reference
 

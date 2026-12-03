@@ -9,6 +9,7 @@ import pytest
 
 from scout.errors import LabError
 from scout.lab import paths, summary
+from scout.lab.model import CLOSE_PREFIX, Comment, Thread
 from scout.scripts import session_context_kb as kbs
 from tests.unit.lab_vouch_helpers import vouch_owner_comments
 
@@ -79,6 +80,107 @@ def test_one_malformed_thread_does_not_empty_the_list(tmp_path: Path, monkeypatc
     assert rows["summary-drift"]["problems"] == 0 and "error" not in rows["summary-drift"]
     assert rows["broken"]["problems"] == 1 and "ValueError" in rows["broken"]["error"]
     assert set(rows["broken"]) - {"error"} == set(rows["summary-drift"])  # the same keys the app reads
+
+
+def test_list_row_says_when_scout_proposes_closing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.lab import ops
+
+    vault = _vault(tmp_path)
+    assert _thread(summary.lab_list(vault, SEEN, full=False, now=BEFORE))["proposes_close"] is False
+    ops.propose_close(vault, "summary-drift", "nothing left to ask")
+    assert _thread(summary.lab_list(vault, SEEN, full=False, now=BEFORE))["proposes_close"] is True
+
+    def boom(*_: object) -> dict[str, list[str]]:
+        raise ValueError("a value the summary can't handle")
+
+    monkeypatch.setattr(summary, "_experiment_ids", boom)
+    assert _thread(summary.lab_list(vault, SEEN, full=False, now=BEFORE))["proposes_close"] is False
+
+
+def _with_comments(*comments: Comment) -> Thread:
+    return Thread(
+        slug="t",
+        frontmatter={"status": "active"},
+        title="T",
+        question="?",
+        understanding="",
+        open=[],
+        answered=[],
+        experiments=[],
+        evidence=[],
+        comments=list(comments),
+    )
+
+
+def _c(author: str, text: str, *replies: Comment, verified: bool = True) -> Comment:
+    """A comment as :func:`scout.lab.vouch.annotate` leaves it: an owner's is verified unless ``verified=False``."""
+    return Comment(
+        author=author,
+        text=text,
+        stamp="2026-11-21 01:11",
+        line=1,
+        replies=list(replies),
+        verified=None if author == "scout" else verified,
+    )
+
+
+PROPOSAL = f"{CLOSE_PREFIX}: nothing left to ask"
+
+
+def test_close_proposal_alone_proposes_close() -> None:
+    assert summary._proposes_close(_with_comments(_c("alex", "early note"), _c("scout", PROPOSAL))) is True
+
+
+def test_owner_comment_after_close_proposal_clears_it() -> None:
+    assert summary._proposes_close(_with_comments(_c("scout", PROPOSAL), _c("alex", "keep going"))) is False
+
+
+def test_owner_reply_under_close_proposal_clears_it() -> None:
+    proposal = _c("scout", PROPOSAL, _c("alex", "not yet, try E3"))
+    assert summary._proposes_close(_with_comments(proposal)) is False
+
+
+def test_an_unverified_owner_comment_does_not_clear_a_close_proposal() -> None:
+    thread = _with_comments(_c("scout", PROPOSAL), _c("alex", "keep going", verified=False))
+    assert summary._proposes_close(thread) is True
+
+
+def test_an_unverified_owner_reply_does_not_clear_a_close_proposal() -> None:
+    proposal = _c("scout", PROPOSAL, _c("alex", "not yet, try E3", verified=False))
+    assert summary._proposes_close(_with_comments(proposal)) is True
+
+
+def test_scout_reply_under_close_proposal_does_not_clear_it() -> None:
+    proposal = _c("scout", PROPOSAL, _c("scout", "noted"))
+    assert summary._proposes_close(_with_comments(proposal)) is True
+
+
+def test_new_close_proposal_after_owner_comment_proposes_again() -> None:
+    thread = _with_comments(_c("scout", PROPOSAL), _c("alex", "keep going"), _c("scout", PROPOSAL))
+    assert summary._proposes_close(thread) is True
+
+
+def test_owner_comment_clears_close_proposal_in_list(tmp_path: Path) -> None:
+    from scout.lab import ops
+
+    vault = _vault(tmp_path)
+    ops.propose_close(vault, "summary-drift", "nothing left to ask")
+    ops.comment(vault, "summary-drift", "thread", "alex", "keep going")
+    doc = summary.lab_list(vault, SEEN, full=False, now=BEFORE)
+    assert _thread(doc)["proposes_close"] is False
+    assert doc["needs_you"]["close_proposals"] == 0
+
+
+@pytest.mark.parametrize(("status", "counted"), [("active", 1), ("paused", 1), ("closed", 0), ("rejected", 0)])
+def test_close_proposals_count_only_threads_the_owner_can_close(tmp_path: Path, status: str, counted: int) -> None:
+    from scout.lab import ops
+
+    vault = _vault(tmp_path)
+    ops.propose_close(vault, "summary-drift", "nothing left to ask")
+    _edit_front(vault, "status: active", f"status: {status}")
+    doc = summary.lab_list(vault, SEEN, full=False, now=BEFORE)
+    assert _thread(doc)["proposes_close"] is True  # the row still says what the comments say
+    assert doc["needs_you"]["close_proposals"] == counted
 
 
 def test_due_depends_on_not_before_only(tmp_path: Path) -> None:
@@ -174,7 +276,7 @@ def test_session_context_has_lab_block(tmp_path: Path, monkeypatch: pytest.Monke
     data = json.loads(out.read_text())
     assert data["lab"]["schema_version"] == 1
     assert [t["slug"] for t in data["lab"]["threads"]] == ["summary-drift"]
-    assert list(data).index("lab") == list(data).index("research_queue") + 1
+    assert list(data).index("lab") == list(data).index("people_context") + 1
 
 
 @pytest.mark.parametrize(
