@@ -825,6 +825,47 @@ def cli_changes_digest(
     typer.echo(_json.dumps(doc) if json_out else render_text(doc))
 
 
+@changes_app.command("snapshot")
+def cli_changes_snapshot(
+    json_out: bool = typer.Option(True, "--json", help="Emit the versioned JSON document the app reads (the default)."),
+    since: str = typer.Option("365d", "--since", help="How far back for changes and engagement: 30d, 48h, ISO."),
+    limit: int = typer.Option(5000, "--limit", min=1, max=5000, help="At most this many changes, newest first."),
+) -> None:
+    """The three documents the app's Changes tab reads, built in one process: ``changes`` and ``engagement`` (as
+    ``changes --json`` and ``engagement --json`` give them) and the ``digest`` built from those two, not read again."""
+    del json_out  # JSON is the only output; the flag keeps the app's argument list the same as the other reads
+    import os
+
+    from scout.changes.digest import build_digest
+    from scout.changes.models import SCHEMA_VERSION
+    from scout.changes.report import changes_report, engagement_report
+    from scout.changes.vault import installed_vault
+    from scout.config import resolve_timezone
+
+    def build(vault: Path, now: datetime, cutoff: datetime) -> dict:
+        try:
+            owner = installed_vault(os.environ)
+        except ValueError as e:  # no home directory to find the installed vault from
+            typer.echo(f"scoutctl changes snapshot: {e}", err=True)
+            raise typer.Exit(code=2) from None
+        tz = resolve_timezone(vault)
+        changes = changes_report(vault, now=now, since=cutoff, env=os.environ, tz=tz, limit=limit, owner_vault=owner)
+        # Engagement is keyed to the installed vault, as `engagement --json` reads it (this one when there is none).
+        home = owner if owner.is_dir() else vault
+        engagement = engagement_report(home, os.environ, now=now, since=cutoff, tz=resolve_timezone(home))
+        digest = build_digest(
+            vault, os.environ, now=now, tz=tz, owner_vault=owner, changes=changes, engagement=engagement
+        )
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "changes": changes,
+            "engagement": engagement,
+            "digest": digest,
+        }
+
+    _changes_document("changes snapshot", since, build)
+
+
 @changes_app.command("diff")
 def cli_changes_diff(change_id: str = typer.Argument(..., metavar="CHG-ID", help="A change id, chg-<12 hex>.")) -> None:
     """Print what a change's commit did to its own files (the diff the app's detail view shows)."""
@@ -1247,13 +1288,17 @@ def cli_changes_discard(
 def cli_changes_announced(
     change_ids: list[str] = typer.Argument(..., help="Change ids (chg-...) the wrap just announced."),
     blocked: bool = typer.Option(False, "--blocked", help="They were reported as blocked undos, not as suspects."),
+    bypassed: bool = typer.Option(
+        False, "--bypassed", help="They were reported as governance changes made without the owner's OK."
+    ),
 ) -> None:
-    """Record that these suspects (or, with --blocked, blocked undos) were reported, so no later run repeats them."""
+    """Record that these suspects (or, with --blocked, blocked undos; with --bypassed, governance bypasses) were
+    reported, so no later run repeats them."""
     from scout.changes.actions import mark_announced
 
     vault, _ = _run_vaults("announced")
     try:
-        mark_announced(vault, change_ids, blocked=blocked)
+        mark_announced(vault, change_ids, blocked=blocked, bypassed=bypassed)
     except (ValueError, OSError) as e:
         typer.echo(f"scoutctl changes announced: {e}", err=True)
         raise typer.Exit(2) from None

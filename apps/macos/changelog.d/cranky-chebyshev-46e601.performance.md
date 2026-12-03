@@ -1,0 +1,1 @@
+- **The Changes tab refreshes with one engine call instead of three.** It reads `scoutctl changes snapshot --json`, so the digest no longer recomputes the change history and engagement. An engine without that command still gets the three separate reads.
