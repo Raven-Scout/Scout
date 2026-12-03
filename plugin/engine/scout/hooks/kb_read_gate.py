@@ -829,6 +829,8 @@ def _decide_bash(
         found = any(os.path.exists(base + ext) for ext in (".py", ".pyc", ".pyw")) or os.path.isdir(base)
         return KB_READ if found or glob.glob(glob.escape(base) + ".*so") else None
 
+    walked: dict[Path, bool | None] = {}  # each folder _judge_tree looks through, once per command
+
     def _judge_tree(target: str | None) -> str | None:
         """KB_READ for a copy or link of a folder that holds a link into or above a KB folder
         (scout.kb.planted_links), or one too big to walk (past MAX_ENTRIES, or a folder it can't list): what it
@@ -839,7 +841,10 @@ def _decide_bash(
 
         if target is None:
             return PLANTED
-        found = tree_reaches_kb(paths.resolve_path(target), vault)
+        root = paths.resolve_path(target)
+        if root not in walked:  # 64 copies of one wide folder walk it once (#856's scan budget)
+            walked[root] = tree_reaches_kb(root, vault)
+        found = walked[root]
         return KB_READ if found or found is None else None
 
     def _judge_archive(raw: str) -> str | None:

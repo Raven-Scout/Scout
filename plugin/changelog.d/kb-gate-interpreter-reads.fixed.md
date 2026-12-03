@@ -80,8 +80,12 @@
   `ln -s ../../Vault x`, `ln -s ../kn* x`, a relative target judged from the link's folder too), and a copy or link
   of a folder (`cp -R`, `cp -RL`, `rsync -a`/`-rL`, `ditto`, `ln -s DIR`) or an extracted archive that holds such a
   link. A later `cat docs/kb/a.md` never reaches the gate (the shell pre-filter can't see links), so the planting
-  is what's denied. A folder copy the gate can't look through (past 5,000 entries) is denied; an archive it can't read
-  makes where it lands unknown for the rest of the command, so a read below it there is denied. An interpreter's
+  is what's denied. A folder copy the gate can't look through (past 5,000 entries) is denied, and each folder is looked
+  through once per command. An archive it can't read makes where it lands unknown from the next step of the command
+  on: a read or a copy below it there is denied, as is an `mv` or `ln` of anything deeper than its top. Removing what
+  landed is allowed, and so is an `mv` or `ln` of the folder or an entry at its top, but where that lands is unknown
+  in turn, so a read through it is denied (`mv s/x.md y.md && cat y.md`, `ln -s s/x y; cat y`, `mv s t; cd t; cat
+  x.md`). An interpreter's
   symbolic or hard link calls (Python's `os.symlink`/`os.link`/`Path.symlink_to`, Ruby's `File.symlink`, Node's
   `fs.symlinkSync`, Perl's `symlink`/`link`, PHP's `symlink`) are judged the same way, the target from the link's
   folder too, and denied when the gate can't resolve them. The shell pre-filter now also

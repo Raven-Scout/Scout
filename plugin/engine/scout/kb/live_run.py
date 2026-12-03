@@ -1939,6 +1939,19 @@ def _kb_read(
     return None
 
 
+def _plant_later(roots: list[str]) -> None:
+    """Make ``roots`` unknown from the next segment on (:func:`_planted_done`): this one's own operands (`tar -xf
+    out/a.tar -C out`, the archive it reads) were there before it ran, and it is judged once per spelling of its
+    command words."""
+    _STATE["planted_next"].setdefault(_STATE.get("depth_now", 0), []).extend(roots)
+
+
+def _planted_done(depth: int) -> None:
+    """The segment at ``depth`` is judged: what it made unknown is so for the rest of the command."""
+    _STATE["planted"].extend(_STATE["planted_next"].pop(depth, []))
+    _STATE["planted_moved"].pop(depth, None)
+
+
 def _other_targets(
     name: str,
     stripped: _Stripped,
@@ -1986,6 +1999,7 @@ def _other_targets(
     where = cwd if stripped.chdir is None else _into(cwd, _substitute(stripped.chdir)[0])
     if (other.trees or other.archives) and _plants(other, where, oldpwd):
         return [("", where, "deny")]  # it plants a link into the KB where a later read can't be seen
+    _moves_planted(other, name, where, oldpwd)
     run_script = False
     if other.script is not None:
         script = other.script
@@ -2253,9 +2267,41 @@ def _names_what_runs_guard(text: str) -> bool:
 
 
 def _below_planted(path: str) -> bool:
-    """Whether ``path`` is in a folder an earlier part of this command made unknown (PLANTED)."""
+    """Whether ``path`` is in a folder an earlier part of this command made unknown (PLANTED), and isn't one of
+    this segment's mv/ln sources at its top (:func:`_moves_planted`): the target inherits that instead."""
     norm = posixpath.normpath(path)
+    if norm in _STATE.get("planted_moved", {}).get(_STATE.get("depth_now", 0), ()):
+        return False
     return any(norm == root or norm.startswith(root.rstrip("/") + "/") for root in _STATE.get("planted", []))
+
+
+def _moves_planted(other: OtherReads, name: str, where: str, oldpwd: str | None) -> None:
+    """An mv or ln (hard or symbolic) of a planted folder, or of an entry at its top, is no read of what's in it:
+    allowed, and where it lands is unknown for the rest of the command instead, so a later read through it is denied
+    as one below the folder would be (``mv s/x.md y.md && cat y.md``, ``ln -s s/x y; cat y``, ``mv s t; cd t; cat
+    x``). Deeper sources are judged as reads, as are a copy's."""
+    from scout.kb import raw_read
+
+    if raw_read.program_name(name) not in ("mv", "gmv", "ln", "gln", "link", "glink") or not _STATE.get("planted"):
+        return
+    roots = [posixpath.normpath(r) for r in _STATE["planted"]]
+    moved = []
+    for word, _how in other.reads:
+        for alt in _substitute(word):
+            src = posixpath.normpath(_into(where, alt))
+            if any(src == r or posixpath.dirname(src) == r for r in roots):
+                moved.append(src)
+    if not moved:
+        return
+    _STATE["planted_moved"].setdefault(_STATE.get("depth_now", 0), set()).update(moved)
+    many = len({posixpath.basename(m) for m in moved}) > 1 or len(other.reads) > 1
+    for dest in other.dests or ["."]:
+        for alt in _substitute(dest):
+            landing = posixpath.normpath(_into(where, alt))
+            if many or dest.endswith("/") or _judge_read(dest, where, IS_DIR, oldpwd) == IS_DIR:
+                _plant_later([posixpath.join(landing, posixpath.basename(m)) for m in moved])
+            else:
+                _plant_later([landing])
 
 
 def _plants(other: OtherReads, where: str, oldpwd: str | None) -> bool:
@@ -2264,7 +2310,7 @@ def _plants(other: OtherReads, where: str, oldpwd: str | None) -> bool:
     for tree in other.trees:
         verdict = _judge_read(tree, where, TREE, oldpwd)
         if verdict == PLANTED:
-            _STATE["planted"].extend(posixpath.normpath(_into(where, d)) for d in other.dests or ["."])
+            _plant_later([posixpath.normpath(_into(where, d)) for d in other.dests or ["."]])
         elif verdict is not None:
             return True
     for archive, dest in other.archives:
@@ -2272,7 +2318,7 @@ def _plants(other: OtherReads, where: str, oldpwd: str | None) -> bool:
         word = "-" if archive == "-" else archive
         verdict = PLANTED if word == "-" else _judge_read(f"{word}\0{landing}", where, ARCHIVE, oldpwd)
         if verdict == PLANTED:
-            _STATE["planted"].append(landing)
+            _plant_later([landing])
         elif verdict is not None:
             return True
     return False
@@ -5420,6 +5466,8 @@ def run_escape(
             trusted_now=False,
             vault_now=False,
             planted=[],  # folders a command made unknown (planted_links): a read below one later is denied
+            planted_next={},  # by depth, made unknown by the segment being judged: unknown from the next one on
+            planted_moved={},  # by depth, the segment's mv/ln sources at a planted folder's top: the target inherits
             depth_now=0,
             command=command,  # as written: a program the shell builds is judged by it (_other_targets)
             git_env=False,
@@ -5451,6 +5499,7 @@ def run_escape(
 
             joined = raw_read.join_continuations(command)
             if joined != command:
+                _STATE.update(planted=[], planted_next={}, planted_moved={})  # each walk finds its own, in order
                 found = _run_escape(joined, depth)
             if found is None and (_STATE["made_links"] or _STATE["opaque_trees"]):
                 # A link made later in the command may be written through earlier: a loop's next pass (`for …; do
@@ -5462,6 +5511,8 @@ def run_escape(
                 repeats = _REPEATS.search(command) or _STATE["reorders"]
                 first = list(_STATE["opaque_trees"]) if repeats else []
                 _STATE.update(checked=0, secrets=0, reads=0, literal=0, opaque_trees=[], opaque_first=first)
+                # The folders it made unknown (_plants) too: in order, but in one that runs again, from the start.
+                _STATE.update(planted=list(_STATE["planted"]) if repeats else [], planted_next={}, planted_moved={})
                 found = _run_escape(command, depth)
         # Fail closed where the walk had to guess: an unclosed quote or a zsh group it can't rewrite (a run's
         # read), or a variable with more values than are checked (a read or a write).
@@ -5781,6 +5832,8 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
             if found is not None:
                 break
         _after_segment(words)
+        if _KB_READ is not None:
+            _planted_done(depth)
         grown = len(_STATE["made_links"]) + len(_STATE["opaque_trees"])
         _record_made_links(resolved, cwd, word_literals if resolved is words else None)
         if piped_at is not None and len(_STATE["made_links"]) + len(_STATE["opaque_trees"]) > grown:
