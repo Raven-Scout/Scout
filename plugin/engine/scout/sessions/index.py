@@ -427,7 +427,7 @@ def build_index(opts: BuildOptions, *, stats: BuildStats | None = None) -> Index
         update_from_index(opts, sessions, stats, transcripts=looked_paths)
     except Exception as exc:  # noqa: BLE001
         stats.kb_usage_errors += 1
-        print(f"scout: kb usage: {type(exc).__name__}: {exc}", file=sys.stderr)
+        print(f"scout: kb usage: {type(exc).__name__}", file=sys.stderr)  # never the text: it can name a path
 
     sessions.sort(key=lambda x: (STATES.index(x.state), -_recency(x)))
     # Write back only what this run used, so deleted transcripts and unlinked PRs drop out,

@@ -503,7 +503,8 @@ def test_index_build_survives_collector_failure(
     assert stats.kb_usage_errors == 1
     assert idx.source_errors == baseline.source_errors
     assert _ids(idx) == _ids(baseline)
-    assert "kb usage: RuntimeError: usage broke" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "kb usage: RuntimeError" in err and "usage broke" not in err  # the type only: text can name a path
 
 
 def test_index_build_fills_the_ledger_only_inside_its_data_dir(fake_data_dir: Path) -> None:

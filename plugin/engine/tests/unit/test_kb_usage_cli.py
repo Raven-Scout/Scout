@@ -22,6 +22,7 @@ from scout.sessions import index
 
 runner = CliRunner()
 ATLAS = "knowledge-base/projects/atlas/atlas.md"
+CEDAR = "knowledge-base/projects/cedar/cedar.md"
 NOW = datetime(2026, 11, 24, 12, 0, tzinfo=UTC)
 
 
@@ -35,6 +36,7 @@ def _page(vault: Path, rel: str, front: str) -> None:
 def vault(tmp_path: Path) -> Path:
     v = (tmp_path / "vault").resolve()
     _page(v, ATLAS, "name: atlas\ntype: project\npriority: 🔴")
+    (v / paths.VAULT_MARKER).write_text("# test vault\n", encoding="utf-8")
     when = datetime.now(UTC).isoformat()
     append_rows(
         paths.cache_dir(v),
@@ -63,7 +65,8 @@ def _no_real_work(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
 
 
 def usage(vault: Path, *args: str, reader: str | None = None, env: dict[str, str] | None = None) -> Result:
-    full = dict(env or {})
+    """``kb usage --repo <vault>`` with ``vault`` as the Scout data directory unless ``env`` says otherwise."""
+    full = {"SCOUT_DATA_DIR": str(vault), **(env or {})}
     if reader is not None:
         full["SCOUT_READER"] = reader
     return runner.invoke(app, ["kb", "usage", *args, "--repo", str(vault)], env=full)
@@ -109,7 +112,7 @@ def test_autonomous_call_is_audited_and_is_not_a_page_read(vault: Path) -> None:
     assert result.exit_code == 0
     row = _log(vault)[-1]
     assert row["command"] == "usage" and row["reader"] == "autonomous"
-    assert row["paths_returned"] == 0
+    assert (row["paths_returned"], row["private_paths"]) == (1, 0)  # the report names ATLAS, labelled normal
     cmd = f"scripts/scoutctl kb usage --page {ATLAS}"
     assert not KB_READ_RE.search(cmd) and not KB_CALL_RE.search(cmd)
     assert command_kb_paths(cmd, vault, [vault]) == []
@@ -135,7 +138,8 @@ def test_refresh_failure_still_reports(vault: Path, monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(index, "run", boom)
     result = usage(vault, env={"SCOUT_DATA_DIR": str(vault)})
     assert result.exit_code == 0
-    assert "refresh failed" in result.stderr and "no index" in result.stderr
+    assert "refresh failed: RuntimeError" in result.stderr
+    assert "no index" not in result.stderr  # never the exception text: it can name a path
     assert ATLAS in result.stdout
 
 
@@ -163,7 +167,7 @@ def test_backfill_failure_still_reports(vault: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(collect, "backfill", boom)
     result = usage(vault, "--backfill", "--no-refresh")
     assert result.exit_code == 0
-    assert "backfill failed" in result.stderr
+    assert "backfill failed: OSError" in result.stderr and "disk" not in result.stderr
     assert ATLAS in result.stdout
 
 
@@ -198,3 +202,53 @@ def test_parse_since_forms() -> None:
         parse_since("99999999999d", NOW)
     with pytest.raises(UsageError):
         vault_page(Path("/nonexistent-vault"), "")
+
+
+def test_backfill_is_skipped_for_another_vault(vault: Path, tmp_path: Path, _no_real_work: dict) -> None:
+    result = usage(vault, "--backfill", "--no-refresh", env={"SCOUT_DATA_DIR": str(tmp_path / "elsewhere")})
+    assert result.exit_code == 0
+    assert _no_real_work["backfill"] == []
+    assert "backfill skipped" in result.stderr
+
+
+@pytest.mark.parametrize("extra", [["--backfill"], []])
+def test_a_scheduled_run_never_aims_the_ledger_at_another_folder(
+    vault: Path, tmp_path: Path, _no_real_work: dict, extra: list[str]
+) -> None:
+    other = tmp_path / "public-checkout"
+    other.mkdir()
+    env = {"SCOUT_DATA_DIR": str(vault), "SCOUT_MODE": "research"}
+    result = runner.invoke(app, ["kb", "usage", *extra, "--json", "--repo", str(other)], env=env)
+    assert result.exit_code == 3
+    assert json.loads(result.stdout)["written"] is False
+    assert _no_real_work == {"run": [], "backfill": []}
+    assert not (other / ".scout-cache").exists()
+    assert _log(vault)[-1]["command"] == "usage"
+
+
+def test_a_scheduled_run_reports_on_its_own_vault(vault: Path, _no_real_work: dict) -> None:
+    result = usage(vault, "--backfill", "--no-refresh", env={"SCOUT_MODE": "research"})
+    assert result.exit_code == 0
+    assert [b[0] for b in _no_real_work["backfill"]] == [vault]
+
+
+def test_private_pages_carry_their_label(vault: Path) -> None:
+    _page(vault, CEDAR, "name: cedar\ntype: project\npriority: 🟡\nvisibility: private")
+    when = datetime.now(UTC).isoformat()
+    append_rows(
+        paths.cache_dir(vault), [], [Work("s2", "cedar", "wrote", [CEDAR], when)], [SessionRow("s2", "run:research")]
+    )
+    text = usage(vault, "--no-refresh", reader="autonomous")
+    assert text.exit_code == 0
+    assert f"  [private] {CEDAR}" in text.stdout.splitlines()  # the unread list
+    assert f"[private] cedar ({CEDAR})" in text.stdout  # the miss
+    assert f"wrote [private] {CEDAR}" in text.stdout
+    row = _log(vault)[-1]
+    assert row["private_paths"] == 1 and row["paths_returned"] == 2
+    doc = json.loads(usage(vault, "--json", "--no-refresh", reader="autonomous").stdout)
+    assert doc["important_unread"] == [{"page": CEDAR, "label": doc["important_unread"][0]["label"]}]
+    assert doc["important_unread"][0]["label"]["visibility"] == "private"
+    miss = doc["misses"][0]
+    assert miss["label"]["visibility"] == "private"
+    assert [lab["visibility"] for lab in miss["sessions"][0]["labels"]] == ["private"]
+    assert {p["page"]: p["label"]["visibility"] for p in doc["pages"]} == {ATLAS: "normal"}

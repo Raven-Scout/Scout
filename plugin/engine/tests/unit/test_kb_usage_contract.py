@@ -3,7 +3,7 @@
 ``tests/fixtures/contract/kb-usage.json`` is the canonical copy. Set ``SCOUT_REGEN_CONTRACT=1`` to rewrite it
 from the deterministic vault and ledger below; never edit it by hand. One document exercises every section:
 two misses (a ``wrote`` link and a repo link), an important page nobody read, a page read by a run and by the
-owner, and ``page_reads``."""
+owner, and ``page_reads``. Every page carries its privacy label; the unread page is a private one."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ def _page(vault: Path, rel: str, front: str) -> None:
 def _build(tmp_path: Path) -> Path:
     vault = tmp_path / "vault"
     _page(vault, ATLAS, "name: atlas\ntype: project\npriority: 🔴\nrepo: atlas-api")
-    _page(vault, BEACON, "name: beacon\ntype: project\npriority: 🟡")
+    _page(vault, BEACON, "name: beacon\ntype: project\npriority: 🟡\nvisibility: private")
     _page(vault, CEDAR, "name: cedar\ntype: project\npriority: 🟢")
     _page(vault, DESIGN, "name: design")
     _page(vault, BEACON_NOTE, "name: roadmap")
@@ -79,7 +79,9 @@ def test_the_fixture_exercises_every_section(tmp_path: Path) -> None:
     assert doc["schema_version"] == SCHEMA_VERSION
     details = {tuple(s["detail"]) for m in doc["misses"] for s in m["sessions"]}
     assert (BEACON_NOTE,) in details and ("atlas-api",) in details
-    assert doc["important_unread"] == [BEACON]
+    assert [(u["page"], u["label"]["visibility"]) for u in doc["important_unread"]] == [(BEACON, "private")]
+    assert all(m["label"]["path"] == m["page"] for m in doc["misses"])
+    assert doc["page_label"]["path"] == ATLAS
     row = next(p for p in doc["pages"] if p["page"] == ATLAS)
     assert row["by_kind"]["run"] == 1 and row["by_kind"]["owner"] == 1
     assert len(doc["page_reads"]) == 2

@@ -16,6 +16,7 @@ from scout.kb.usage.report import (
     PAGE_READS_HEADING,
     PAGES_HEADING,
     UNREAD_HEADING,
+    doc_labels,
     render_text,
     usage_report,
 )
@@ -40,7 +41,13 @@ def vault(tmp_path: Path) -> Path:
     _page(tmp_path, BEACON, "name: beacon\ntype: project\npriority: 🟡\nvisibility: private")
     _page(tmp_path, CEDAR, "name: cedar\ntype: project\npriority: 🟢")
     _page(tmp_path, NOTE, "name: design")
+    for project in ("atlas", "beacon"):
+        _page(tmp_path, f"knowledge-base/projects/{project}/x.md", "name: x")  # _work's default written page
     return tmp_path
+
+
+def _unread(doc: dict) -> list[str]:
+    return [u["page"] for u in doc["important_unread"]]
 
 
 def _read(session: str, page: str, at: str, *, tid: str = "t1", reason: str | None = None, sub: bool = False) -> Read:
@@ -149,14 +156,14 @@ def test_misses_group_sessions_by_kind_with_three_examples(vault: Path) -> None:
 def test_important_unread_listed(vault: Path) -> None:
     _ledger(vault, [_read("s1", ATLAS, "2026-11-10T10:00:00Z")], [])
     doc = _report(vault)
-    assert doc["important_unread"] == [BEACON]
+    assert _unread(doc) == [BEACON]
     assert doc["summary"]["important_unread"] == 1
 
 
 def test_read_before_window_does_not_count_as_read(vault: Path) -> None:
     _ledger(vault, [_read("s1", ATLAS, "2026-09-10T10:00:00Z")], [])
     doc = _report(vault)
-    assert doc["important_unread"] == [ATLAS, BEACON]
+    assert _unread(doc) == [ATLAS, BEACON]
     assert doc["summary"]["reads"] == 0
 
 
@@ -220,7 +227,8 @@ def test_pages_table_counts_and_order(vault: Path) -> None:
     )
     pages = _report(vault)["pages"]
     assert [p["page"] for p in pages] == [ATLAS, BEACON]
-    assert pages[0] == {
+    assert pages[0]["label"]["visibility"] == "normal"
+    assert {k: v for k, v in pages[0].items() if k != "label"} == {
         "page": ATLAS,
         "reads": 4,
         "sessions": 3,
@@ -232,7 +240,7 @@ def test_pages_table_counts_and_order(vault: Path) -> None:
 def test_missing_ledger_gives_an_empty_report(vault: Path) -> None:
     doc = _report(vault)
     assert doc["misses"] == [] and doc["pages"] == [] and doc["skipped_rows"] == 0
-    assert doc["important_unread"] == [ATLAS, BEACON]
+    assert _unread(doc) == [ATLAS, BEACON]
 
 
 def test_json_shape(vault: Path) -> None:
@@ -275,3 +283,35 @@ def test_render_text_empty_sections(vault: Path) -> None:
     lines = render_text({**_report(vault), "important_unread": []})
     assert lines.count("  none") == 3
     assert PAGE_READS_HEADING not in lines
+
+
+def test_every_page_carries_its_label(vault: Path) -> None:
+    _ledger(vault, [_read("s1", ATLAS, "2026-11-10T10:00:00Z")], [_work("s3", "beacon", "2026-11-10T10:00:00Z")])
+    doc = _report(vault, "autonomous", BEACON)
+    by_page = {u["page"]: u["label"]["visibility"] for u in doc["important_unread"]}
+    assert by_page == {BEACON: "private"}
+    assert [(p["page"], p["label"]["visibility"]) for p in doc["pages"]] == [(ATLAS, "normal")]
+    miss = doc["misses"][0]
+    assert (miss["page"], miss["label"]["visibility"]) == (BEACON, "private")
+    entry = miss["sessions"][0]
+    assert [lab["path"] for lab in entry["labels"]] == entry["detail"]
+    assert doc["page_label"]["visibility"] == "private"
+    assert {lab["path"] for lab in doc_labels(doc)} == {ATLAS, BEACON, "knowledge-base/projects/beacon/x.md"}
+    lines = render_text(doc)
+    assert f"  [private] {BEACON}" in lines
+    assert f"  [private] beacon ({BEACON})" in lines
+    assert f"  {ATLAS}  reads 1  sessions 1  last 2026-11-10T10:00:00Z  run 0  owner 0" in lines
+
+
+def test_a_written_path_the_reader_cant_see_is_left_out(vault: Path) -> None:
+    _page(vault, "action-items/context/plan.md", "name: plan")
+    written = ["knowledge-base/projects/atlas/gone.md", "action-items/context/plan.md"]
+    _ledger(vault, [], [_work("s1", "atlas", "2026-11-10T10:00:00Z", detail=written)])
+    entry = _report(vault)["misses"][0]["sessions"][0]
+    assert entry["detail"] == ["action-items/context/plan.md"]  # found by the extra lookup; gone.md isn't a file
+    assert [lab["visibility"] for lab in entry["labels"]] == ["normal"]
+    _ledger(vault, [], [_work("s2", "atlas", "2026-11-11T10:00:00Z", detail=["knowledge-base/projects/atlas/gone.md"])])
+    doc = _report(vault)
+    hidden = next(s for s in doc["misses"][0]["sessions"] if s["session"] == "s2")
+    assert (hidden["detail"], hidden["labels"]) == ([], [])
+    assert "wrote pages this reader can't see" in "\n".join(render_text(doc))

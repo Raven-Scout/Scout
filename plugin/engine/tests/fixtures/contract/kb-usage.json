@@ -1,11 +1,37 @@
 {
   "important_unread": [
-    "knowledge-base/projects/beacon/beacon.md"
+    {
+      "label": {
+        "ceiling": "none",
+        "federation_scope": "none",
+        "federation_scope_declared": "none",
+        "federation_source": "disabled",
+        "local_only": false,
+        "path": "knowledge-base/projects/beacon/beacon.md",
+        "shared_file": false,
+        "visibility": "private",
+        "visibility_source": "frontmatter",
+        "warnings": []
+      },
+      "page": "knowledge-base/projects/beacon/beacon.md"
+    }
   ],
   "misses": [
     {
       "by_kind": {
         "owner:atlas-api": 1
+      },
+      "label": {
+        "ceiling": "org",
+        "federation_scope": "none",
+        "federation_scope_declared": "none",
+        "federation_source": "disabled",
+        "local_only": false,
+        "path": "knowledge-base/projects/atlas/atlas.md",
+        "shared_file": false,
+        "visibility": "normal",
+        "visibility_source": "default",
+        "warnings": []
       },
       "page": "knowledge-base/projects/atlas/atlas.md",
       "project": "atlas",
@@ -17,6 +43,7 @@
           ],
           "did": "repo",
           "kind": "owner:atlas-api",
+          "labels": [],
           "read_notes": false,
           "session": "own-0003"
         }
@@ -25,6 +52,18 @@
     {
       "by_kind": {
         "owner:beacon": 1
+      },
+      "label": {
+        "ceiling": "none",
+        "federation_scope": "none",
+        "federation_scope_declared": "none",
+        "federation_source": "disabled",
+        "local_only": false,
+        "path": "knowledge-base/projects/beacon/beacon.md",
+        "shared_file": false,
+        "visibility": "private",
+        "visibility_source": "frontmatter",
+        "warnings": []
       },
       "page": "knowledge-base/projects/beacon/beacon.md",
       "project": "beacon",
@@ -36,6 +75,20 @@
           ],
           "did": "wrote",
           "kind": "owner:beacon",
+          "labels": [
+            {
+              "ceiling": "org",
+              "federation_scope": "none",
+              "federation_scope_declared": "none",
+              "federation_source": "disabled",
+              "local_only": false,
+              "path": "knowledge-base/projects/beacon/knowledge/roadmap.md",
+              "shared_file": false,
+              "visibility": "normal",
+              "visibility_source": "default",
+              "warnings": []
+            }
+          ],
           "read_notes": true,
           "session": "own-0002"
         }
@@ -43,6 +96,18 @@
     }
   ],
   "now": "2026-11-24T12:00:00+00:00",
+  "page_label": {
+    "ceiling": "org",
+    "federation_scope": "none",
+    "federation_scope_declared": "none",
+    "federation_source": "disabled",
+    "local_only": false,
+    "path": "knowledge-base/projects/atlas/atlas.md",
+    "shared_file": false,
+    "visibility": "normal",
+    "visibility_source": "default",
+    "warnings": []
+  },
   "page_reads": [
     {
       "at": "2026-11-22T09:30:00Z",
@@ -64,6 +129,18 @@
       "by_kind": {
         "owner": 1,
         "run": 1
+      },
+      "label": {
+        "ceiling": "org",
+        "federation_scope": "none",
+        "federation_scope_declared": "none",
+        "federation_source": "disabled",
+        "local_only": false,
+        "path": "knowledge-base/projects/atlas/atlas.md",
+        "shared_file": false,
+        "visibility": "normal",
+        "visibility_source": "default",
+        "warnings": []
       },
       "last_read": "2026-11-22T09:30:00Z",
       "page": "knowledge-base/projects/atlas/atlas.md",

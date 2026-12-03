@@ -133,8 +133,11 @@ def _worktrees_on_disk(root: Path) -> list[Path]:
             pointer = entry / "gitdir"
             if not pointer.is_file():
                 continue
-            named = Path(pointer.read_text(encoding="utf-8", errors="replace").strip())  # relative with
-            tree = _resolved((named if named.is_absolute() else entry / named).parent)  # worktree.useRelativePaths
+            named = Path(pointer.read_text(encoding="utf-8", errors="replace").strip())
+            if named.name != ".git":
+                continue  # git strips only a trailing /.git: any other value never names a folder's parent
+            # relative with worktree.useRelativePaths
+            tree = _resolved((named if named.is_absolute() else entry / named).parent)
             if tree.is_dir() and tree not in trees:
                 trees.append(tree)
         return trees

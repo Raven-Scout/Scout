@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from scout.kb.privacy import Label
 
 IMPORTANT_PRIORITIES = frozenset({"🔴", "🟡"})
 _SEPARATORS = re.compile(r"[-_\s]+")
@@ -26,6 +30,7 @@ class Catalogue:
     projects: dict[str, Project]
     important: frozenset[str]
     visible: frozenset[str]
+    labels: Mapping[str, Label] = field(default_factory=dict)  # visible page -> its privacy label
 
 
 def norm_name(s: str) -> str:
@@ -85,9 +90,11 @@ def catalogue(vault: Path, reader: str, *, fronts_only: bool = False) -> Catalog
     projects: dict[str, Project] = {}
     important: set[str] = set()
     visible: set[str] = set()
+    labels: dict[str, Label] = {}
     globs = [f"{projects_dir}/*/*.md"] if fronts_only else ["knowledge-base/**/*.md"]
-    for rel, _label in visible_files(vault, reader, globs):
+    for rel, label in visible_files(vault, reader, globs):
         visible.add(rel)
+        labels[rel] = label
         fm = _front_matter(root / rel)
         flag = fm.get("important")
         slug = _slug(rel, projects_dir)
@@ -106,4 +113,4 @@ def catalogue(vault: Path, reader: str, *, fronts_only: bool = False) -> Catalog
                 repos=_repos(fm.get("repo")),
                 important=is_important,
             )
-    return Catalogue(projects, frozenset(important), frozenset(visible))
+    return Catalogue(projects, frozenset(important), frozenset(visible), labels)

@@ -151,6 +151,20 @@ def test_on_disk_roots_follow_relative_worktree_paths(tmp_path, monkeypatch):
     assert set(vault_roots(wt, use_git=False)) == {vault.resolve(), wt.resolve()}
 
 
+def test_on_disk_roots_skip_a_gitdir_not_ending_in_dot_git(tmp_path, monkeypatch):
+    # Its parent would make the whole folder above the worktree a vault root.
+    vault = _repo(tmp_path / "Scout")
+    base = tmp_path / "base"
+    wt = base / "w"
+    _git(vault, "worktree", "add", "-q", "--detach", str(wt))
+    meta = next((vault / ".git" / "worktrees").iterdir())
+    (meta / "gitdir").write_text(f"{wt}\n")
+    _no_subprocess(monkeypatch)
+    roots = vault_roots(vault, use_git=False)
+    assert base.resolve() not in roots
+    assert roots == (vault.resolve(),)
+
+
 @pytest.mark.parametrize("dotgit", ["not a pointer\n", "gitdir: /nowhere/at/all\n", None])
 def test_on_disk_roots_of_an_odd_dot_git_are_just_the_vault(tmp_path, monkeypatch, dotgit):
     vault = tmp_path / "Scout"

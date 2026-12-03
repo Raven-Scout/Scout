@@ -2080,7 +2080,13 @@ def kb_usage(
     as_json: bool = _J,
     repo: Path | None = _REPO,
 ) -> None:
-    """Which sessions read which KB pages, and why; flags work on a project without reading its page."""
+    """Which sessions read which KB pages, and why; flags work on a project without reading its page.
+
+    A read is opening the page's file or naming its path to kb read, kb entity or kb related; kb entity <Name>
+    and kb related <Name> by entity name aren't counted, so such a session can show as a miss. Private pages
+    print with a [private] prefix; --json gives every page its label. Refresh and --backfill write the ledger of
+    the Scout data directory only.
+    """
     args = _kb_args("usage", dict(locals()))
 
     def body(who: str, vault: Path) -> object:
@@ -2090,7 +2096,7 @@ def kb_usage(
         from scout.kb.read import Output, UsageError
         from scout.kb.usage import collect
         from scout.kb.usage.cli_args import parse_since, vault_page
-        from scout.kb.usage.report import render_text, usage_report
+        from scout.kb.usage.report import doc_labels, render_text, usage_report
         from scout.sessions import index
 
         if who not in ("owner", "autonomous"):
@@ -2098,16 +2104,20 @@ def kb_usage(
         now = datetime.now(UTC)
         start = parse_since(since, now)
         rel = vault_page(vault, page) if page is not None else None
+        # Both write the ledger: only into the Scout data directory, never a folder --repo names.
+        own = paths.data_dir().resolve() == vault.resolve()
         if not no_refresh:
-            if paths.data_dir().resolve() == vault.resolve():
+            if own:
                 try:
                     index.run(use_gh=False, render=False)
                 except Exception as e:
-                    print(f"scout: kb usage: refresh failed: {e}", file=sys.stderr)
+                    print(f"scout: kb usage: refresh failed: {type(e).__name__}", file=sys.stderr)
             else:
                 print("scout: kb usage: refresh skipped: --repo is not the Scout data directory", file=sys.stderr)
         note: list[str] = []
-        if backfill:
+        if backfill and not own:
+            print("scout: kb usage: backfill skipped: --repo is not the Scout data directory", file=sys.stderr)
+        elif backfill:
             from scout.kb.usage.ledger import RETENTION
 
             reach = now - RETENTION  # as far as the ledger keeps; --since only sets the report window
@@ -2120,11 +2130,12 @@ def kb_usage(
                     + (f", {result.errors} errors" if result.errors else "")
                 )
             except Exception as e:
-                print(f"scout: kb usage: backfill failed: {e}", file=sys.stderr)
+                print(f"scout: kb usage: backfill failed: {type(e).__name__}", file=sys.stderr)
         doc = usage_report(vault, who, since=start, now=now, page=rel)
-        return Output(data=doc, lines=[*note, *render_text(doc)], labels=[])
+        return Output(data=doc, lines=[*note, *render_text(doc)], labels=doc_labels(doc))
 
-    _kb_run(args, reader, repo, as_json, body)
+    # pinned: a scheduled run reports on SCOUT_DATA_DIR's vault only, never one it names (#826's rule).
+    _kb_run(args, reader, repo, as_json, body, pinned=True)
 
 
 @kb_app.command("search")

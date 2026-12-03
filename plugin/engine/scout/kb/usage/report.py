@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from scout import paths
 from scout.kb.usage.catalogue import catalogue
 from scout.kb.usage.extract import Read
 from scout.kb.usage.ledger import Work, read_ledger
 from scout.sessions.model import parse_iso
+
+if TYPE_CHECKING:
+    from scout.kb.privacy import Label
 
 SCHEMA_VERSION = 1
 SUMMARY_HEADING = "Summary"
@@ -37,8 +41,20 @@ def _kind_bucket(kind: str | None) -> str | None:
     return kind.split(":", 1)[0] if kind.startswith(("run:", "owner:")) else None
 
 
+def _detail(w: Work, labels: Mapping[str, Label]) -> tuple[list[str], list[dict[str, Any]]]:
+    """A work row's detail and its labels: a written path the reader can't see is left out; a repo has none."""
+    if w.how != "wrote":
+        return list(w.detail), []
+    shown = [p for p in w.detail if p in labels]
+    return shown, [labels[p].to_json() for p in shown]
+
+
 def _misses(
-    works: list[Work], reads: list[Read], kinds: dict[str, str], fronts: dict[str, str]
+    works: list[Work],
+    reads: list[Read],
+    kinds: dict[str, str],
+    fronts: dict[str, str],
+    labels: Mapping[str, Label],
 ) -> list[dict[str, Any]]:
     """Per project (``fronts``: slug -> front page, important and visible only) the sessions that never read it."""
     read_pages: dict[str, set[str]] = {}
@@ -50,13 +66,15 @@ def _misses(
         if front is None or front in read_pages.get(w.session, set()):
             continue
         notes = str(PurePosixPath(front).parent / "knowledge") + "/"
+        detail, detail_labels = _detail(w, labels)
         by_project.setdefault(w.project, []).append(
             {
                 "session": w.session,
                 "kind": kinds.get(w.session),
                 "at": w.at,
                 "did": w.how,
-                "detail": list(w.detail),
+                "detail": detail,
+                "labels": detail_labels,
                 "read_notes": any(p.startswith(notes) for p in read_pages.get(w.session, set())),
             }
         )
@@ -67,12 +85,17 @@ def _misses(
         for s in sessions:
             by_kind.setdefault(s["kind"] or UNKNOWN_KIND, set()).add(s["session"])
         counts = {k: len(v) for k, v in sorted(by_kind.items(), key=lambda kv: (-len(kv[1]), kv[0]))}
-        out.append({"project": slug, "page": fronts[slug], "sessions": sessions, "by_kind": counts})
+        page = fronts[slug]
+        out.append(
+            {"project": slug, "page": page, "label": labels[page].to_json(), "sessions": sessions, "by_kind": counts}
+        )
     out.sort(key=lambda m: (-len({s["session"] for s in m["sessions"]}), m["project"]))
     return out
 
 
-def _page_rows(reads: list[Read], kinds: dict[str, str], important: frozenset[str]) -> list[dict[str, Any]]:
+def _page_rows(
+    reads: list[Read], kinds: dict[str, str], important: frozenset[str], labels: Mapping[str, Label]
+) -> list[dict[str, Any]]:
     by_page: dict[str, list[Read]] = {}
     for r in reads:
         if r.page in important:
@@ -83,6 +106,7 @@ def _page_rows(reads: list[Read], kinds: dict[str, str], important: frozenset[st
         rows.append(
             {
                 "page": page,
+                "label": labels[page].to_json(),
                 "reads": len(rs),
                 "sessions": len({r.session for r in rs}),
                 "last_read": max(rs, key=lambda r: _when(r.at)).at,
@@ -93,10 +117,26 @@ def _page_rows(reads: list[Read], kinds: dict[str, str], important: frozenset[st
     return rows
 
 
+def _written_labels(vault: Path, reader: str, works: list[Work], known: Mapping[str, Label]) -> dict[str, Label]:
+    """``known`` plus the labels of written paths it lacks (a project's other files, action-item context notes).
+
+    Only when some work row names such a path: the extra lookup lists the project and context folders."""
+    from scout.kb.read import visible_files
+    from scout.kb.structure import load_structure_config
+    from scout.kb.usage.sessions import CONTEXT_PREFIX
+
+    out = dict(known)
+    if any(p not in out for w in works if w.how == "wrote" for p in w.detail):
+        projects_dir = load_structure_config(vault).projects_dir
+        out.update(visible_files(vault, reader, [f"{projects_dir}/**", f"{CONTEXT_PREFIX}**"]))
+    return out
+
+
 def usage_report(
     vault: Path, reader: str, *, since: datetime, now: datetime, page: str | None = None
 ) -> dict[str, Any]:
-    """The report document. Pages ``reader`` can't see are dropped before any count.
+    """The report document. Pages ``reader`` can't see are dropped before any count, and every page it names
+    carries its privacy label (``label``; a miss's written paths: ``labels``, in ``detail``'s order).
 
     ``summary.sessions`` counts the distinct sessions with a read in the window or work on a catalogued
     project in it; ``summary.misses`` counts the distinct sessions per missed project, summed over projects.
@@ -111,11 +151,13 @@ def usage_report(
     reads = [r for r in all_reads if _in_window(r.at, since)]
     works = [w for w in ledger.works if _in_window(w.at, since)]
     fronts = {s: p.front for s, p in cat.projects.items() if p.front in cat.important}
-    misses = _misses([w for w in works if w.project in fronts], all_reads, ledger.kinds, fronts)
+    missed = [w for w in works if w.project in fronts]
+    labels = _written_labels(vault, reader, missed, cat.labels)
+    misses = _misses(missed, all_reads, ledger.kinds, fronts, labels)
     read_pages = {r.page for r in reads}
-    unread = sorted(cat.important - read_pages)
+    unread = [{"page": p, "label": cat.labels[p].to_json()} for p in sorted(cat.important - read_pages)]
     seen = {r.session for r in reads} | {w.session for w in works if w.project in cat.projects}
-    pages = _page_rows(reads, ledger.kinds, cat.important)
+    pages = _page_rows(reads, ledger.kinds, cat.important, cat.labels)
     doc: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "since": since.isoformat(),
@@ -132,6 +174,7 @@ def usage_report(
         "pages": pages,
     }
     if page is not None:
+        doc["page_label"] = cat.labels[page].to_json() if page in cat.labels else None
         hits = sorted((r for r in reads if r.page == page), key=lambda r: (_when(r.at), r.session), reverse=True)
         doc["page_reads"] = [
             {
@@ -146,9 +189,27 @@ def usage_report(
     return doc
 
 
+def doc_labels(doc: dict[str, Any]) -> list[Mapping[str, Any]]:
+    """Every label the report carries, for the audit log's counts."""
+    out: list[Mapping[str, Any]] = []
+    for m in doc["misses"]:
+        out.append(m["label"])
+        out += [lab for s in m["sessions"] for lab in s["labels"]]
+    out += [u["label"] for u in doc["important_unread"]]
+    out += [p["label"] for p in doc["pages"]]
+    if doc.get("page_label"):
+        out.append(doc["page_label"])
+    return out
+
+
 def _did(entry: dict[str, Any]) -> str:
-    what = ", ".join(entry["detail"])
-    return f"wrote {what}" if entry["did"] == "wrote" else f"worked in repo {what}"
+    from scout.kb.read import _mark
+
+    if entry["did"] != "wrote":
+        return f"worked in repo {', '.join(entry['detail'])}"
+    if not entry["detail"]:
+        return "wrote pages this reader can't see"
+    return "wrote " + ", ".join(f"{_mark(lab)}{p}" for p, lab in zip(entry["detail"], entry["labels"], strict=True))
 
 
 def _miss_groups(m: dict[str, Any]) -> list[str]:
@@ -170,7 +231,11 @@ def _miss_groups(m: dict[str, Any]) -> list[str]:
 
 
 def render_text(doc: dict[str, Any]) -> list[str]:
-    """The report as plain text lines: summary, misses, unread pages, page table, then page reads."""
+    """The report as plain text lines: summary, misses, unread pages, page table, then page reads.
+
+    A private page's line starts ``[private] ``, as ``kb files`` marks it."""
+    from scout.kb.read import _mark
+
     s = doc["summary"]
     lines = [
         SUMMARY_HEADING,
@@ -180,17 +245,17 @@ def render_text(doc: dict[str, Any]) -> list[str]:
         MISSES_HEADING,
     ]
     for m in doc["misses"]:
-        lines.append(f"  {m['project']} ({m['page']})")
+        lines.append(f"  {_mark(m['label'])}{m['project']} ({m['page']})")
         lines += _miss_groups(m)
     if not doc["misses"]:
         lines.append("  none")
     lines += ["", UNREAD_HEADING]
-    lines += [f"  {p}" for p in doc["important_unread"]] or ["  none"]
+    lines += [f"  {_mark(u['label'])}{u['page']}" for u in doc["important_unread"]] or ["  none"]
     lines += ["", PAGES_HEADING]
     for p in doc["pages"]:
         k = p["by_kind"]
         lines.append(
-            f"  {p['page']}  reads {p['reads']}  sessions {p['sessions']}  last {p['last_read']}"
+            f"  {_mark(p['label'])}{p['page']}  reads {p['reads']}  sessions {p['sessions']}  last {p['last_read']}"
             f"  run {k['run']}  owner {k['owner']}"
         )
     if not doc["pages"]:
