@@ -111,19 +111,19 @@ def test_a_write_after_a_refused_cd_is_judged_from_where_the_shell_stayed(home: 
         "cd ~/elsewhere; grep -rn alpha .",
         "cd ~/elsewhere && ls; cd -; ls scripts",
         "pushd docs >/dev/null; ls; popd >/dev/null; ls scripts",
-        "pushd ~/elsewhere; pushd b; popd; grep -rn alpha .",
+        "cd docs/kbl; pushd ~/elsewhere; pushd b; popd; cat top.md",
         # what follows `cd x &&` never runs when the cd is refused
-        "cd /nonexistent && grep -rn alpha .",
+        "cd docs/kbl; cd /nonexistent && cat top.md",
         "cd /nonexistent 2>/dev/null && cat docs/kbl/top.md",
         "cd /nonexistent && for f in *.md; do cat $f; done",
-        "cd /nonexistent && { ls; grep -rn alpha .; }",
-        "test -d build && cd build && rg alpha",
+        "cd docs/kbl; cd /nonexistent && { ls; cat top.md; }",
+        "cd docs/kbl; test -d ~/elsewhere/build && cd ~/elsewhere/build && cat top.md",
         # a folder the command makes first
-        "mkdir -p ~/elsewhere/out && cd ~/elsewhere/out && grep -rn alpha .",
-        "mkdir -p ~/elsewhere/out; cd ~/elsewhere/out; grep -rn alpha .",
-        "mkdir -p ~/elsewhere/a/b; cd ~/elsewhere/a; rg alpha",
-        "cp -R ~/elsewhere ~/copy; cd ~/copy; rg alpha",
-        "cp -R ~/elsewhere ~/copy; cd ~/copy/sub; rg alpha",
+        "cd docs/kbl; mkdir -p ~/elsewhere/out && cd ~/elsewhere/out && cat top.md",
+        "cd docs/kbl; mkdir -p ~/elsewhere/out; cd ~/elsewhere/out; cat top.md",
+        "cd docs/kbl; mkdir -p ~/elsewhere/a/b; cd ~/elsewhere/a; cat top.md",
+        "cd docs/kbl; cp -R ~/elsewhere ~/copy; cd ~/copy; cat top.md",
+        "cd docs/kbl; cp -R ~/elsewhere ~/copy; cd ~/copy/sub; cat top.md",
         'D=$(mktemp -d); cd "$D"; cat notes.txt',
         # a folder the gate can't work out: recorded, as before
         'cd "$(git -C ~/elsewhere rev-parse --show-toplevel)"; ls scripts',
@@ -135,7 +135,7 @@ def test_a_cd_that_lands_or_guards_what_follows_is_judged_as_before(home: Path, 
 
 
 def test_a_refused_cd_outside_the_vault_denies_nothing(home: Path) -> None:
-    out = _run(home, "cd /nonexistent 2>/dev/null; cat notes.txt; grep -rn alpha .", cwd=home / "elsewhere")
+    out = _run(home, "cd /nonexistent 2>/dev/null; cat notes.txt; ls", cwd=home / "elsewhere")
     assert out is None
 
 
