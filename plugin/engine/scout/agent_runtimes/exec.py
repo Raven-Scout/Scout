@@ -55,7 +55,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
-from scout.agent_runtimes import awake, registry
+from scout.agent_runtimes import awake, limits, registry
 from scout.agent_runtimes.base import ANTHROPIC_ENV, NON_ANTHROPIC_ENV_ALLOW, AgentRuntime, Launch, RunRequest
 
 TIMEOUT_EXIT = 124
@@ -63,8 +63,8 @@ KILL_GRACE_S = 10.0
 # An attempt that started no session in time: EX_TEMPFAIL, since a later attempt may well start one.
 START_TIMEOUT_EXIT = 75
 START_TIMEOUT_ENV = "SCOUT_SESSION_START_TIMEOUT_S"
-DEFAULT_START_TIMEOUT_S = 300
-START_CONFIG_KEY = "session_start_seconds"
+DEFAULT_START_TIMEOUT_S = limits.SESSION_START_DEFAULT_S
+START_CONFIG_KEY = limits.SESSION_START_KEY
 # "stop" turns the stop on; anything else, or a wrapper that doesn't retry exit 75, records only.
 START_ACTION_ENV = "SCOUT_SESSION_START_ACTION"
 # claude-with-retry.sh sets this to 1 when it retries exit 75 with the banner below.
@@ -181,14 +181,16 @@ def start_timeout_from(env: Mapping[str, str], config_value: object = None) -> i
     the watch off or lengthen it, never shorten it. Else the default.
     """
     raw = env.get(START_TIMEOUT_ENV, "").strip().lower()
-    if raw in {"0", "off"}:
+    if raw == "off":
         return None
     if raw.isascii() and raw.isdigit():
-        return int(raw)
-    if config_value is False or (isinstance(config_value, str) and config_value.strip().lower() == "off"):
+        # Any spelling of zero (``0``, ``00``) is off, never a zero-length wait (review of #875).
+        return int(raw) or None
+    seconds, _note = limits.session_start_config(config_value)
+    if seconds == "off":
         return None
-    if isinstance(config_value, int) and not isinstance(config_value, bool) and config_value > DEFAULT_START_TIMEOUT_S:
-        return config_value
+    if isinstance(seconds, int) and seconds > DEFAULT_START_TIMEOUT_S:
+        return seconds
     return DEFAULT_START_TIMEOUT_S
 
 
@@ -200,8 +202,6 @@ def stops_unstarted(env: Mapping[str, str]) -> bool:
 
 def _config_start(vault: Path, runtime_id: str) -> object:
     try:
-        from scout.agent_runtimes import limits
-
         return limits._block(vault, runtime_id).get(START_CONFIG_KEY)  # noqa: SLF001 - the same config block
     except Exception:  # noqa: BLE001 - an unreadable config means the default
         return None

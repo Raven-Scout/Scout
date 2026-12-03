@@ -300,6 +300,9 @@ def test_a_run_started_ignoring_sighup_still_ignores_it(tmp_path: Path) -> None:
         ("", None, 300),
         ("45", None, 45),
         ("0", None, None),
+        # Any spelling of zero is off, never a zero-length wait that fires on the first poll.
+        ("00", None, None),
+        ("000", 900, None),
         ("off", None, None),
         ("OFF", 900, None),
         ("soon", None, 300),
@@ -307,12 +310,17 @@ def test_a_run_started_ignoring_sighup_still_ignores_it(tmp_path: Path) -> None:
         ("1.5", None, 300),
         ("²", None, 300),
         # scout-config.yaml, which a run can write: off or longer, never shorter.
+        # Off as limits._off reads it: off, 0, none, false.
         (None, "off", None),
         (None, False, None),
+        (None, 0, None),
+        (None, "0", None),
+        (None, "none", None),
         (None, 900, 900),
+        (None, "900", 900),
         (None, 30, 300),
         (None, True, 300),
-        (None, "900", 300),
+        (None, "soon", 300),
         ("45", 900, 45),
     ],
 )
