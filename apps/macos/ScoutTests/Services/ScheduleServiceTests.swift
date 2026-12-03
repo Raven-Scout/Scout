@@ -8,7 +8,10 @@ import Foundation
 /// they can drive the same service instance through a sequence of stubbed
 /// outputs without juggling instances. If the queue is exhausted, the last
 /// payload is reused — most single-refresh tests just push one entry.
-actor StubScheduleRunner: ProcessRunner {
+///
+/// Conforms in an extension: Swift 6.2 can reject an actor that takes a
+/// `nonisolated protocol` conformance on its declaration.
+actor StubScheduleRunner {
     struct Call: Sendable {
         let executable: URL
         let arguments: [String]
@@ -28,15 +31,6 @@ actor StubScheduleRunner: ProcessRunner {
         self.exitCode = exitCode
     }
 
-    nonisolated func run(
-        executable: URL, arguments: [String],
-        environment: [String: String], workingDirectory: URL?
-    ) async throws -> ProcessResult {
-        await record(executable: executable, arguments: arguments)
-        let payload = await consume()
-        return ProcessResult(exitCode: exitCode, stdout: payload, stderr: Data())
-    }
-
     private func record(executable: URL, arguments: [String]) {
         calls.append(.init(executable: executable, arguments: arguments))
     }
@@ -48,6 +42,17 @@ actor StubScheduleRunner: ProcessRunner {
             return outputs.removeFirst()
         }
         return outputs.first ?? Data()
+    }
+}
+
+extension StubScheduleRunner: ProcessRunner {
+    nonisolated func run(
+        executable: URL, arguments: [String],
+        environment: [String: String], workingDirectory: URL?
+    ) async throws -> ProcessResult {
+        await record(executable: executable, arguments: arguments)
+        let payload = await consume()
+        return ProcessResult(exitCode: exitCode, stdout: payload, stderr: Data())
     }
 }
 

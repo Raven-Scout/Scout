@@ -535,6 +535,169 @@ def cli_broker_drain(
         typer.echo(f"  failed: {reason}")
 
 
+engine_app = typer.Typer(help="Engine changes a run made in its own clone of Scout's repository.")
+app.add_typer(engine_app, name="engine")
+
+
+@engine_app.command("clone")
+def cli_engine_clone(
+    name: str = typer.Argument(..., help="The change's name: ~/.scout-worktrees/<name>, branch scout/<name>."),
+) -> None:
+    """Make ~/.scout-worktrees/<name> a fresh clone of Scout's main, for an engine change.
+
+    A scheduled run's write sandbox refuses the .git/config a clone writes, so its run broker makes the clone:
+    from Scout's own URL, with no hooks, and a config holding only what git clone writes. The run then edits, runs
+    `git switch -c scout/<name>` and `git commit` there, and `scoutctl engine push <name>`. A folder already there
+    is used only if it is a plain clone of Scout's (made in this run, for a run). In the owner's own session this
+    process does the same. Exits 0 made (or already a plain clone); 1 git or the remote failed; 2 refused (the check
+    is named); 4 not run (no broker answered, or not the owner); 5 this run has used its clones.
+    """
+    from scout.sandbox import broker
+
+    raise typer.Exit(broker.client_engine_clone(name))
+
+
+@engine_app.command("push")
+def cli_engine_push(
+    name: str = typer.Argument(..., help="The change's name: ~/.scout-worktrees/<name>, branch scout/<name>."),
+) -> None:
+    """Check the clone's scout/<name> and stage it for the owner's review; it never reaches Scout's repository.
+
+    A scheduled run can't `git push`: its broker checks the clone, then every commit and object the branch adds
+    (no KB path, .github/ or top-level file, no private name, secret or encoded run, nothing that is the vault's
+    content, the owner's limits), and stages it in the broker's folder and the owner's private staging remote, if
+    one is set. The owner promotes it (`scoutctl engine promote`). In the owner's own session this process does
+    the same. Exits 0 staged; 1 git or a remote failed; 2 refused (the check is named, counts only); 4 not run
+    (no broker answered); 5 this run has used its pushes.
+    """
+    from scout.sandbox import broker
+
+    raise typer.Exit(broker.client_engine_push(name))
+
+
+def _engine_owner_only(what: str) -> dict[str, str]:
+    """The owner's environment (``HOME`` the account's own) once the caller is shown to be the owner; else exit 4."""
+    import os
+
+    from scout import paths as _paths
+    from scout.sandbox import broker
+
+    env = broker.owner_env(os.environ)
+    why = broker.scheduled_caller(env, _paths.data_dir())
+    if why:
+        typer.echo(f"refused: {why}. Only the owner may {what}, from a terminal; nothing was changed.", err=True)
+        raise typer.Exit(4)
+    return env
+
+
+@engine_app.command("list")
+def cli_engine_list() -> None:
+    """The engine branches runs staged for the owner's review, newest last (the owner's own command)."""
+    from scout.sandbox import engine_push
+
+    env = _engine_owner_only("list staged engine branches")
+    rows = engine_push.reviews(env)
+    if not rows:
+        typer.echo("No engine branches are staged.")
+    for r in rows:
+        d = r.get("diffstat") or {}
+        typer.echo(
+            f"{r['branch']}  {r.get('status')}  {str(r.get('sha'))[:12]}  {r.get('commits', 0)} commits, "
+            f"{d.get('files', 0)} files, +{d.get('insertions', 0)} -{d.get('deletions', 0)}  "
+            f"staged {r.get('at')} ({r.get('where')})"
+        )
+
+
+@engine_app.command("promote")
+def cli_engine_promote(
+    name: str = typer.Argument(..., help="The staged branch's name (scout/<name>)."),
+    yes: bool = typer.Option(False, "--yes", help="Push it, after typing the branch's name at the terminal."),
+) -> None:
+    """Push a staged engine branch's checked commit to Scout's repository: the owner's own step, never a run's.
+
+    Checks the branch again against the vault as it is now, then shows its commit, diff stat, any encoded-looking
+    lines and how to read the whole diff. With --yes, at a terminal, and the branch's name typed back, it pushes
+    exactly that commit to scout/<name>, never forced. Refused inside a scheduled run or a sandbox, whatever the
+    environment says: those are the boundary. The terminal and the typed name are only a speed bump (a process can
+    make its own terminal). Exits 0 pushed; 3 shown, nothing pushed; 2 refused; 1 the push failed; 4 not the owner.
+    """
+    from scout import paths as _paths
+    from scout.sandbox import engine_push
+
+    env = _engine_owner_only("promote an engine branch to Scout's repository")
+    vault = _paths.data_dir()
+    shown = engine_push.promote(name, env=env, vault=vault, yes=False)
+    for line in shown.lines:
+        typer.echo(line, err=shown.exit not in (0, engine_push.EXIT_ASK))
+    if shown.exit != engine_push.EXIT_ASK or not yes:
+        raise typer.Exit(shown.exit)
+    if not _interactive():
+        typer.echo("refused: --yes needs a terminal, to type the branch's name; nothing pushed.", err=True)
+        raise typer.Exit(4)
+    typed = typer.prompt(f"Type scout/{name} to push it", default="", show_default=False)
+    if typed.strip() != f"scout/{name}":
+        typer.echo("Not the branch's name; nothing pushed.", err=True)
+        raise typer.Exit(engine_push.EXIT_ASK)
+    result = engine_push.promote(name, env=env, vault=vault, yes=True)
+    for line in result.lines[-1:]:
+        typer.echo(line, err=result.exit != 0)
+    raise typer.Exit(result.exit)
+
+
+@engine_app.command("inspect")
+def cli_engine_inspect(name: str = typer.Argument(..., help="The run's clone: ~/.scout-worktrees/<name>.")) -> None:
+    """Show a run's clone's commits since origin/main, read from a copy the broker makes, with nothing the run
+    wrote run as you (no config, hook, signature program or lazy fetch of the clone's); control characters escaped.
+    For a refused stage: read it here, never with git in the clone itself."""
+    from scout.sandbox import engine_push
+
+    env = _engine_owner_only("inspect a run's engine clone")
+    result = engine_push.inspect(name, env=env)
+    for line in result.lines:
+        typer.echo(line, err=result.exit != 0)
+    raise typer.Exit(result.exit)
+
+
+@engine_app.command("prune")
+def cli_engine_prune(
+    yes: bool = typer.Option(False, "--yes", help="Remove them; without it, only list them."),
+    days: int | None = typer.Option(
+        None, "--days", min=1, help="Prune a clone with nothing staged after this many days (default: config, 7)."
+    ),
+) -> None:
+    """Remove clones the run broker made in ~/.scout-worktrees once no run needs them (the owner's own command).
+
+    Only clones the broker's own log records, still the folder it made, and over a day old: when their branch was
+    promoted or discarded, or after --days with nothing staged. A branch waiting for review keeps its clone. Your own
+    clones and worktrees are never touched. Each run's broker does the same as it starts. Exits 0 done or nothing to
+    do; 3 listed, nothing removed; 1 the clones folder isn't one; 4 not the owner.
+    """
+    from scout.sandbox import engine_prune, engine_push
+
+    env = _engine_owner_only("prune the run broker's engine clones")
+    try:
+        engine_push.owner_probe(env)
+    except engine_push.Refusal as r:
+        typer.echo(f"engine prune not run: {r.reason}", err=True)
+        raise typer.Exit(r.exit_code) from None
+    result = engine_prune.prune(env, apply=yes, source="cli:engine_prune", stale_days=days)
+    for line in result.lines:
+        typer.echo(line, err=result.exit not in (0, engine_push.EXIT_ASK))
+    raise typer.Exit(result.exit)
+
+
+@engine_app.command("discard")
+def cli_engine_discard(name: str = typer.Argument(..., help="The staged branch's name (scout/<name>).")) -> None:
+    """Drop a staged engine branch, its review record and its branch on the staging remote (the owner's own)."""
+    from scout.sandbox import engine_push
+
+    env = _engine_owner_only("discard a staged engine branch")
+    result = engine_push.discard(name, env=env)
+    for line in result.lines:
+        typer.echo(line, err=result.exit != 0)
+    raise typer.Exit(result.exit)
+
+
 changes_app = typer.Typer(
     help="The changes map: what changed in Scout's own brain, and why.", invoke_without_command=True
 )
@@ -632,6 +795,94 @@ def cli_engagement(
         ),
         installed=True,
     )
+
+
+@changes_app.command("digest")
+def cli_changes_digest(
+    json_out: bool = typer.Option(False, "--json", help="Emit the versioned JSON document the app reads."),
+) -> None:
+    """'What Scout is working on': this week's engagement, tests, shipped changes and what is next."""
+    import json as _json
+    import os
+    from datetime import UTC
+    from datetime import datetime as _dt
+
+    from scout import paths as _paths
+    from scout.changes.digest import build_digest, render_text
+    from scout.changes.vault import installed_vault
+    from scout.config import resolve_timezone
+
+    try:
+        vault = _paths.data_dir()
+        owner = installed_vault(os.environ)
+    except ValueError as e:  # no home directory to find the vault from
+        typer.echo(f"scoutctl changes digest: {e}", err=True)
+        raise typer.Exit(code=2) from None
+    if not vault.is_dir():
+        typer.echo("scoutctl changes digest: vault directory missing", err=True)
+        raise typer.Exit(code=2)
+    doc = build_digest(vault, os.environ, now=_dt.now(UTC), tz=resolve_timezone(vault), owner_vault=owner)
+    typer.echo(_json.dumps(doc) if json_out else render_text(doc))
+
+
+@changes_app.command("snapshot")
+def cli_changes_snapshot(
+    json_out: bool = typer.Option(True, "--json", help="Emit the versioned JSON document the app reads (the default)."),
+    since: str = typer.Option("365d", "--since", help="How far back for changes and engagement: 30d, 48h, ISO."),
+    limit: int = typer.Option(5000, "--limit", min=1, max=5000, help="At most this many changes, newest first."),
+) -> None:
+    """The three documents the app's Changes tab reads, built in one process: ``changes`` and ``engagement`` (as
+    ``changes --json`` and ``engagement --json`` give them) and the ``digest`` built from those two, not read again."""
+    del json_out  # JSON is the only output; the flag keeps the app's argument list the same as the other reads
+    import os
+
+    from scout.changes.digest import build_digest
+    from scout.changes.models import SCHEMA_VERSION
+    from scout.changes.report import changes_report, engagement_report
+    from scout.changes.vault import installed_vault
+    from scout.config import resolve_timezone
+
+    def build(vault: Path, now: datetime, cutoff: datetime) -> dict:
+        try:
+            owner = installed_vault(os.environ)
+        except ValueError as e:  # no home directory to find the installed vault from
+            typer.echo(f"scoutctl changes snapshot: {e}", err=True)
+            raise typer.Exit(code=2) from None
+        tz = resolve_timezone(vault)
+        changes = changes_report(vault, now=now, since=cutoff, env=os.environ, tz=tz, limit=limit, owner_vault=owner)
+        # Engagement is keyed to the installed vault, as `engagement --json` reads it (this one when there is none).
+        home = owner if owner.is_dir() else vault
+        engagement = engagement_report(home, os.environ, now=now, since=cutoff, tz=resolve_timezone(home))
+        digest = build_digest(
+            vault, os.environ, now=now, tz=tz, owner_vault=owner, changes=changes, engagement=engagement
+        )
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "changes": changes,
+            "engagement": engagement,
+            "digest": digest,
+        }
+
+    _changes_document("changes snapshot", since, build)
+
+
+@changes_app.command("diff")
+def cli_changes_diff(change_id: str = typer.Argument(..., metavar="CHG-ID", help="A change id, chg-<12 hex>.")) -> None:
+    """Print what a change's commit did to its own files (the diff the app's detail view shows)."""
+    from scout import paths as _paths
+    from scout.changes.report import change_diff
+
+    try:
+        vault = _paths.data_dir()
+    except ValueError as e:  # no home directory to find the vault from
+        typer.echo(f"scoutctl changes diff: {e}", err=True)
+        raise typer.Exit(code=2) from None
+    text = change_diff(vault, change_id) if vault.is_dir() else None
+    if text is None:
+        typer.echo(f"scoutctl changes diff: no such change {change_id}", err=True)
+        raise typer.Exit(code=2)
+    if text:  # a change with no own paths prints nothing, not a bare newline
+        typer.echo(text, nl=not text.endswith("\n"))
 
 
 @changes_app.command("scan")
@@ -820,7 +1071,29 @@ def cli_changes_undo(
             err=True,
         )
         raise typer.Exit(2)
+    # Refuse now what the run would only flag later (spec §7.5): an undo that can't happen is never queued.
+    from scout.changes import actions
+    from scout.changes.models import Change
+
+    verified = doc["verified"]
+    problem = actions.rollback_problem(vault, Change.from_row(change), change["test"]) if verified else "git-unreadable"
+    if problem is not None:
+        typer.echo(f"scoutctl changes undo: {_UNDO_REFUSALS.get(problem, _UNDO_REFUSAL_OTHER)}", err=True)
+        raise typer.Exit(2)
     _record_decision("undo", "approval", f"undo:{change_id}", surface, installed, once=True)
+
+
+# What `changes undo` says when the run could not undo the change (scout.changes.actions.rollback_problem), in the
+# owner's words: the app shows the line as it is.
+_UNDO_REFUSALS = {
+    "edited-since": (
+        "Scout can't undo this change: its lines were edited after it, or its files have uncommitted edits. "
+        "Undo it by hand, or commit or drop those edits and try again."
+    ),
+    "root-commit": "Scout can't undo this change: it is the first commit in the vault's history.",
+    "git-unreadable": "Scout can't read the vault's history right now, so it can't undo this change. Try again later.",
+}
+_UNDO_REFUSAL_OTHER = "Scout can't undo this change automatically. Undo it by hand."
 
 
 @changes_app.command("wrong")
@@ -843,8 +1116,9 @@ def cli_changes_wrong(
 def cli_changes_auto_rollback(
     mode: str = typer.Argument(..., help="off, targeted or one-at-a-time."),
 ) -> None:
-    """Set the auto-rollback mode (owner only). Only ``off`` for now: the automatic modes stay refused until the
-    rollback race and governance-approval gaps are closed."""
+    """Set the auto-rollback mode (owner only). Only ``off`` for now: the rollback race and governance-approval gaps
+    are closed, but the automatic modes stay refused until the calibration review (turning one on is a governance
+    change, spec §7a)."""
     import os
     from dataclasses import replace
 
@@ -855,8 +1129,9 @@ def cli_changes_auto_rollback(
         raise typer.Exit(2)
     if mode != "off":
         typer.echo(
-            f"scoutctl changes auto-rollback: {mode} isn't available yet; automatic rollback stays off until two "
-            "known gaps are closed (an unapproved governance move, and a race between undo's check and its write). "
+            f"scoutctl changes auto-rollback: {mode} isn't available yet. The two known gaps are closed (an "
+            "unapproved governance move, and a race between undo's check and its write); turning a mode on waits for "
+            "the calibration review, and is itself a governance change. "
             "Undo a change yourself with `scoutctl changes undo <id>`.",
             err=True,
         )
@@ -1013,13 +1288,17 @@ def cli_changes_discard(
 def cli_changes_announced(
     change_ids: list[str] = typer.Argument(..., help="Change ids (chg-...) the wrap just announced."),
     blocked: bool = typer.Option(False, "--blocked", help="They were reported as blocked undos, not as suspects."),
+    bypassed: bool = typer.Option(
+        False, "--bypassed", help="They were reported as governance changes made without the owner's OK."
+    ),
 ) -> None:
-    """Record that these suspects (or, with --blocked, blocked undos) were reported, so no later run repeats them."""
+    """Record that these suspects (or, with --blocked, blocked undos; with --bypassed, governance bypasses) were
+    reported, so no later run repeats them."""
     from scout.changes.actions import mark_announced
 
     vault, _ = _run_vaults("announced")
     try:
-        mark_announced(vault, change_ids, blocked=blocked)
+        mark_announced(vault, change_ids, blocked=blocked, bypassed=bypassed)
     except (ValueError, OSError) as e:
         typer.echo(f"scoutctl changes announced: {e}", err=True)
         raise typer.Exit(2) from None
@@ -3985,7 +4264,10 @@ def _register_agent_runtime() -> None:
         The flag names are the retry wrapper's (it reads --name and rewrites --max-budget-usd).
         For claude-code the CLI's argv is the runners' launch line, word for word. With a run
         timeout (on by default only for runtimes that can't cap their own spend) this process
-        stays as the CLI's parent and stops it at the deadline (exit 124).
+        stays as the CLI's parent and stops it at the deadline (exit 124). It also stays, for a
+        runtime that can tell whether a session has started (Claude Code, once the vault has
+        transcripts), to stop an attempt that starts none within SCOUT_SESSION_START_TIMEOUT_S
+        (default 300 s of awake time; exit 75, which the retry wrapper retries).
         """
         import dataclasses as _dataclasses
 

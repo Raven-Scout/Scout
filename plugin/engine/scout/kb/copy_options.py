@@ -11,7 +11,7 @@ holds the two together).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 
 @dataclass(frozen=True)
@@ -44,8 +44,8 @@ KNOWN: dict[str, Known] = {
             "--no-preserve", "--sparse", "--suffix", "--target-directory"
         }),
         shorts="abdfHiLlnPpRrSstTuvxZcNX",
-        short_values="St",
-        unclear="",
+        short_values="t",
+        unclear="S",  # GNU's -S SUFFIX; macOS cp -S (sparse) takes none
         written=frozenset(),
     ),
     "cpio": Known(
@@ -66,7 +66,7 @@ KNOWN: dict[str, Known] = {
         }),
         shorts="0aABcCdDEfFHiIjJlLmMnoOprRsStuvVyzZ6",
         short_values="CDEFHIMOR",
-        unclear="",
+        unclear="f",  # bsdcpio's -f PATTERN; GNU cpio's -f (--nonmatching) takes none
         written=frozenset(),
     ),
     "csplit": Known(
@@ -144,7 +144,7 @@ KNOWN: dict[str, Known] = {
             "--ignore-non-existing", "--ignore-times", "--include", "--include-from", "--info", "--inplace",
             "--ipv4", "--ipv6", "--itemize-changes", "--keep-dirlinks", "--link-dest", "--links", "--list-only",
             "--log-file", "--log-file-format", "--max-alloc", "--max-delete", "--max-size", "--min-size",
-            "--mkpath", "--modify-window", "--munge-links", "--no-OPTION", "--no-cache", "--no-detach", "--no-dirs",
+            "--mkpath", "--modify-window", "--munge-links", "--no-cache", "--no-detach", "--no-dirs",
             "--no-implied-dirs", "--no-motd", "--no-super", "--numeric-ids", "--old-args", "--old-d", "--old-dirs",
             "--omit-dir-times", "--omit-link-times", "--one-file-system", "--only-write-batch", "--open-noatime",
             "--out-format", "--outbuf", "--owner", "--partial", "--partial-dir", "--password-file", "--perms",
@@ -166,7 +166,7 @@ KNOWN: dict[str, Known] = {
             "--remote-option", "--rsh", "--rsync-path", "--skip-compress", "--sockopts", "--stderr", "--stop-after",
             "--stop-at", "--suffix", "--temp-dir", "--timeout", "--usermap", "--write-batch", "--zc", "--zl"
         }),
-        shorts="vqcarRbuldLkKHpEAXUNogDtOJSnWxCyzhPFiMTBef0468@s",
+        shorts="vqcarRbuldLkKHpEAXUNogDtOJSnWxCyzhPFiMTBef0468@smIV",
         short_values="efMTB@",
         unclear="",
         written=frozenset({
@@ -257,7 +257,7 @@ KNOWN: dict[str, Known] = {
         }),
         shorts="AabBcCdfFgGhHiIjJkKlLmMnNoOpPqrRsStTuUvVwWxXyzZ",
         short_values="bCfFgIKNTVX",
-        unclear="HLs",
+        unclear="HLsW",  # bsdtar's -W NAME=VALUE is --NAME=VALUE (other_reads reads it so); GNU's -W takes none
         written=frozenset({
             "--index-file", "--listed-incremental", "--volno-file", "-g"
         }),
@@ -277,14 +277,14 @@ KNOWN: dict[str, Known] = {
             "--preserve-case", "--preserve-case-2", "--preserve-case-5", "--quiet", "--recurse-paths",
             "--recurse-patterns", "--regex", "--show-command", "--show-files", "--show-just-unicode",
             "--show-options", "--show-unicode", "--split-bell", "--split-pause", "--split-size", "--split-verbose",
-            "--suffixes", "--symlinks", "--system-hidden", "--temp-dir", "--temp-path", "--test", "--to-crlf",
+            "--suffixes", "--symlinks", "--system-hidden", "--temp-path", "--test", "--to-crlf",
             "--unicode", "--unzip-command", "--update", "--use-privileges", "--verbose", "--volume-label",
             "--wild-stop-dirs"
         }),
         long_values=frozenset({
             "--before-date", "--compression-method", "--dot-size", "--exclude", "--from-date", "--include",
-            "--logfile-path", "--out", "--output-file", "--password", "--split-size", "--suffixes", "--temp-dir",
-            "--temp-path", "--unzip-command"
+            "--logfile-path", "--out", "--output-file", "--password", "--split-size", "--suffixes", "--temp-path",
+            "--unzip-command"
         }),
         shorts="",
         short_values="",
@@ -294,3 +294,18 @@ KNOWN: dict[str, Known] = {
         }),
     ),
 }  # fmt: skip
+
+
+# rsync's --no-OPTION forms (upstream's options.c, and openrsync's --no-cache): only an option that others imply,
+# or whose default varies, can be turned off, and none takes a value (review of #842, rounds 5 and 6).
+_RSYNC_NO = (
+    "8", "8-bit-output", "A", "D", "H", "J", "N", "O", "R", "S", "U", "W", "X", "acls", "append", "atimes",
+    "blocking-io", "c", "cache", "checksum", "compress", "contimeout", "crtimes", "d", "detach", "devices", "dirs",
+    "force", "fuzzy", "g", "group", "h", "hard-links", "human-readable", "i", "i-d", "i-r", "iconv",
+    "implied-dirs", "inc-recursive", "inplace", "itemize-changes", "l", "links", "m", "mkpath", "motd",
+    "msgs2stderr", "munge-links", "o", "omit-dir-times", "omit-link-times", "one-file-system", "open-noatime",
+    "owner", "p", "partial", "perms", "progress", "protect-args", "prune-empty-dirs", "r", "recursive", "relative",
+    "s", "secluded-args", "sparse", "specials", "super", "t", "timeout", "times", "v", "verbose", "whole-file",
+    "write-devices", "x", "xattrs", "y", "z",
+)  # fmt: skip
+KNOWN["rsync"] = replace(KNOWN["rsync"], longs=KNOWN["rsync"].longs | {f"--no-{n}" for n in _RSYNC_NO})

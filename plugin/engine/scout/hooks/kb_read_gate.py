@@ -190,6 +190,15 @@ def _deny_delegate_write() -> str:
     )
 
 
+def _deny_engine_owner() -> str:
+    return (
+        f"{MARK} A scheduled run doesn't promote, discard, list or inspect staged engine branches "
+        "(`scoutctl engine promote|discard|list|inspect`): sending a branch to Scout's public repository is the "
+        "owner's step. "
+        "Stage it with `scripts/scoutctl engine push <name>` and name the branch in your wrap notification."
+    )
+
+
 def _deny_hook_skip(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't skip or redirect git's commit hooks ({form}): their checks are what keep "
@@ -241,6 +250,18 @@ def _deny_too_many(form: str) -> str:
     return (
         f"{MARK} This shell command names more files than Scout's gate checks in one call ({form}). Split it into "
         "smaller commands."
+    )
+
+
+def _deny_unpacked(form: str) -> str:
+    from scout.kb import hook_paths as hp
+
+    folder = form[len(hp.UNPACKED) :].strip(" ()") or "a folder"
+    return (
+        f"{MARK} In a scheduled run, a shell command doesn't write inside a folder it unpacked an archive into (or "
+        f"copied from another host) earlier in the same command: this one unpacked into {folder}, and what lands "
+        "there, links included, can't be checked first. Write inside it in a separate command; removing a file "
+        "directly in that folder (`rm out/a.tgz`) is fine."
     )
 
 
@@ -324,6 +345,14 @@ def _deny_inline_write(form: str) -> str:
     )
 
 
+def _deny_anywhere(form: str) -> str:
+    return (
+        f"{MARK} This copy, extract or backup makes {form}: an option or a variable the gate can't see (a backup "
+        "suffix from SIMPLE_BACKUP_SUFFIX, an option it doesn't know, absolute member paths) decides where it "
+        "writes. Spell the option out (`--suffix=.bak`), drop it, or say in the run notes what the run needs."
+    )
+
+
 def _deny_secrets(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't read or change {form} (~/.scout-secrets): API keys and tokens. The "
@@ -388,9 +417,9 @@ def _deny_git_form(form: str) -> str:
 
     if form.startswith(f"{GIT_FORM} (git push"):
         return (
-            f"{MARK} A scheduled run doesn't push ({form}). For an engine or plugin change, commit on "
-            "`scout/<name>` in `~/.scout-worktrees/<name>`; the run broker pushes it, so name the branch in your wrap "
-            "notification."
+            f"{MARK} A scheduled run doesn't push ({form}): commit on `scout/<name>` in `~/.scout-worktrees/<name>`, "
+            "then run `scripts/scoutctl engine push <name>`; the run broker checks the branch and stages it for the "
+            "owner to promote. Name the branch in your wrap notification."
         )
     if form == PICKAXE_FORM:
         return (
@@ -399,8 +428,8 @@ def _deny_git_form(form: str) -> str:
             "To find something in KB notes, use `scoutctl kb search …`."
         )
 
-    # The engine-change flow (phases/core/git-setup.md: clone, branch, commit, push in ~/.scout-worktrees) isn't
-    # a run's to make for now: as in the write sandbox, the change is described in the wrap.
+    # The engine-change flow (phases/core/git-setup.md: clone, branch and commit in ~/.scout-worktrees, then
+    # `scoutctl engine push`, which the run broker checks and stages for the owner, #837).
     engine = (
         any(f"(git {sub}" in form for sub in ("clone", "switch", "checkout", "commit", "push"))
         or "(branch a name" in form
@@ -411,9 +440,10 @@ def _deny_git_form(form: str) -> str:
         "`scoutctl kb …`. "
         + (
             "To change the engine or plugin, follow git-setup's flow exactly: clone Scout's own remote into "
-            "`~/.scout-worktrees/<name>`, then `switch -c scout/<name>` and `commit -m` there; the run broker pushes "
-            "it, so name the branch in the wrap notification. If that can't work, describe the change you would make, "
-            "and why, in the wrap notification. "
+            "`~/.scout-worktrees/<name>`, then `switch -c scout/<name>` and `commit -m` there, then run "
+            "`scripts/scoutctl engine push <name>`; the run broker checks the branch and stages it for the owner, so "
+            "name the branch and the push's last line in the wrap notification. If that can't work, describe the "
+            "change you would make, and why, in the wrap notification. "
             if engine
             else ""
         )
@@ -427,11 +457,14 @@ def _deny_skip_form(form: str) -> str:
 
     if form.startswith(GIT_FORM):
         return _deny_git_form(form)
+    if form.startswith(hp.UNPACKED):
+        return _deny_unpacked(form)
 
     by_form = {
         hp.TOO_MANY: _deny_too_many,
         hp.UNRESOLVED: _deny_unresolved,
         hp.INLINE_WRITE: _deny_inline_write,
+        hp.ANYWHERE: _deny_anywhere,
         hp.SECRETS: _deny_secrets,
         hp.DELEGATE_STATE: _deny_delegate_state,
         hp.TELEGRAM_INBOUND: _deny_telegram_inbound,
@@ -514,6 +547,7 @@ def _decide_bash(
     from scout.kb.live_run import (
         COMMAND_WORD_FORM,
         DELEGATE_FORM,
+        ENGINE_OWNER_FORM,
         GIT_FORM,
         HOME_FORM,
         KB_READ,
@@ -581,9 +615,9 @@ def _decide_bash(
                 return found
         # And as a pattern: a secret the disk doesn't have yet, or a bracket Python's glob reads otherwise than the
         # shell (`[^x]`), is still one the shell could hand the program (security re-check of #831).
-        return hook_paths.secret_glob(_escaped(target), env, dots=dots, covers=covers)
+        return hook_paths.secret_glob(_escaped(target), env, options=options, covers=covers)
 
-    dots = hook_paths.dot_globbing(command)
+    options = hook_paths.glob_options(command)  # read fail-closed: may the command change the glob options?
 
     def kb_read(raw: str, how: str) -> str | None:
         """A reading command's file, as the shell hands it over: a KB note (after its glob, if any), or a path
@@ -684,6 +718,8 @@ def _decide_bash(
             git_read=git_read,
             embedded=embedded,
             home=env.get("HOME"),
+            session_cwd=str(cwd),
+            place=resolve,
             command_word=command_word,
             run_path=env.get("PATH"),
         )
@@ -699,6 +735,8 @@ def _decide_bash(
         return _deny_unresolved_read()
     if escape == DELEGATE_FORM:
         return _deny_delegate_write()
+    if escape == ENGINE_OWNER_FORM:
+        return _deny_engine_owner()
     if escape == "detach":
         return _deny_detach()
     if escape is not None and escape.startswith(COMMAND_WORD_FORM):
@@ -758,6 +796,9 @@ def decide(
         command = tool_input.get("command")
         if not isinstance(command, str):
             raise ValueError("Bash call without a command")
+        blank = _word_blank(command)
+        if blank is not None:
+            return _deny_word_blank(blank)
         return _decide_bash(command, cwd, vault, env, mode, reader=reader)
     if tool in ("Grep", "Glob"):
         raw = tool_input.get("path")
@@ -836,6 +877,39 @@ def _links_to_vault(links: list[str], vault: Path, resolve: Callable[[str], str 
         if git_read.rel_to(home, target) is not None or git_read.rel_to(target, home) is not None:
             return True
     return False
+
+
+# What Python's str.split (and `\s`, and shlex for `\r`) splits on but zsh keeps inside a word; a test pins it to
+# every str.isspace() character but a space, tab or newline.
+_WORD_BLANKS = re.compile("[\x0b\x0c\r\x1c\x1d\x1e\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]")
+_BLANK_NAMES = {"\x0b": "vertical tab", "\x0c": "form feed", "\r": "carriage return", "\x85": "next line"}
+
+
+def _word_blank(command: str) -> str | None:
+    """The first of :data:`_WORD_BLANKS` in ``command`` outside the here-document bodies it only reads as data
+    (a body a program may run counts), or None. zsh keeps such a character inside a word (`cut<CR>/../bin/sh` is
+    one program, `k<CR>` one file name, `k[<CR>-z]` one glob), where the gate's readers would split."""
+    if not _WORD_BLANKS.search(command):
+        return None
+    from scout.kb.raw_read import _heredoc_parts
+
+    outer, run_bodies = _heredoc_parts(command)
+    for text in (outer, *run_bodies):
+        m = _WORD_BLANKS.search(text)
+        if m:
+            return m.group()
+    return None
+
+
+def _deny_word_blank(blank: str) -> str:
+    import unicodedata
+
+    name = _BLANK_NAMES.get(blank) or unicodedata.name(blank, "").lower() or "an unnamed blank"
+    return (
+        f"{MARK} A scheduled run's command separates its words with plain spaces, tabs and newlines. This one holds "
+        f"a {name} (U+{ord(blank):04X}) outside a here-document's text, which the shell keeps inside a word, so the "
+        "command can't be judged as it would run. Retype it without that character."
+    )
 
 
 # A command names the vault's KB folders: one spelled out, or action-items/ itself (which holds context/).
@@ -1263,6 +1337,57 @@ def _escaped(target: str) -> str:
     return "".join("\\" + UNSHIELD[c] if c in UNSHIELD else c for c in target)
 
 
+# POSIX classes in a bracket, as ranges Python's glob reads. Any other class makes the bracket any one character.
+_GLOB_CLASSES = {
+    "upper": "A-Z", "lower": "a-z", "alpha": "A-Za-z", "digit": "0-9", "alnum": "A-Za-z0-9", "word": "A-Za-z0-9_",
+    "xdigit": "0-9A-Fa-f",
+}  # fmt: skip
+
+
+def _shell_brackets(target: str) -> str:
+    """``target`` with each bracket written as Python's glob must read it to match what the shell does: ``[^x]``
+    is ``[!x]`` ("not x", where Python reads ``^`` or ``x``) and a POSIX class is its ranges (review of #861, B6;
+    #873 adds a fuller translation on its branch)."""
+    out: list[str] = []
+    i = 0
+    while i < len(target):
+        if target[i] != "[":
+            out.append(target[i])
+            i += 1
+            continue
+        j = i + 1
+        negate = j < len(target) and target[j] in "^!"
+        j += negate
+        body: list[str] = []
+        if j < len(target) and target[j] == "]":
+            body.append("]")
+            j += 1
+        unknown = False
+        while j < len(target) and target[j] != "]":
+            if target.startswith("[:", j) and (k := target.find(":]", j + 2)) > 0:
+                name = target[j + 2 : k]
+                unknown = unknown or name not in _GLOB_CLASSES
+                body.append(_GLOB_CLASSES.get(name, ""))
+                j = k + 2
+                continue
+            body.append(target[j])
+            j += 1
+        if j >= len(target) and negate and target[i + 2 : i + 3] == "]":  # `[!]` never closing: zsh's any one
+            out.append("?")
+            i += 3
+            continue
+        if j >= len(target):  # never closes: the shell reads a `[` (and Python's glob a literal one too)
+            out.append(target[i])
+            i += 1
+            continue
+        if unknown or not body:
+            out.append("?")  # a class the gate doesn't spell: any one character, a superset
+        else:
+            out.append("[" + ("!" if negate else "") + "".join(body) + "]")
+        i = j + 1
+    return "".join(out)
+
+
 GLOB_BUDGET_S = 2.0  # how long a glob in a command may take to expand; the hook itself times out at 15 s
 GLOB_CAP = 256  # matches judged per glob; more refuses the call
 GLOB_WILD_PARTS = 3  # wildcard path components a glob may have before it is refused unexpanded
@@ -1277,6 +1402,7 @@ def _glob_targets(target: str) -> list[str] | None:
         return [target]
     if sum(1 for part in target.split("/") if glob.has_magic(part)) > GLOB_WILD_PARTS:
         return None
+    pattern = _shell_brackets(target)
     import itertools
     import threading
 
@@ -1284,7 +1410,7 @@ def _glob_targets(target: str) -> list[str] | None:
     over = threading.Event()
 
     def expand() -> None:
-        for match in itertools.islice(glob.iglob(target, recursive=True), GLOB_CAP + 1):  # zsh: `**/` recurses
+        for match in itertools.islice(glob.iglob(pattern, recursive=True), GLOB_CAP + 1):  # zsh: `**/` recurses
             found.append(match)
         if len(found) > GLOB_CAP:
             over.set()
@@ -1344,7 +1470,7 @@ def _secret_tool_read(tool: str, tool_input: Mapping[str, Any], cwd: Path, env: 
         return hook_paths.SECRETS if hook_paths.holds_secrets(root, env) else None
     for one in included:
         for form in _filter_forms(one, root):
-            found = hook_paths.secret_pattern(form, env, dots=True, covers=tool == "Grep")
+            found = hook_paths.secret_pattern(form, env, options=True, covers=tool == "Grep")
             if found is not None:
                 return found
     return None

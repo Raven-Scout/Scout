@@ -59,7 +59,9 @@ whether removing or moving a path (``rm -rf .claude``) takes a protected file wi
 
 from __future__ import annotations
 
+import itertools
 import json
+import operator
 import os
 import re
 import shutil
@@ -133,6 +135,10 @@ TITLE_REWRITES = "Scout's title-rewrite records"
 TOO_MANY = "too many paths to check"
 UNRESOLVED = "a path the gate can't resolve"
 INLINE_WRITE = "an inline program that writes next to a protected name"
+ANYWHERE = "a write the gate can't place"  # an option or variable it can't see decides where the file goes
+# A write below a folder the same command unpacked an archive into (or copied from another host, or copied from a
+# folder too big to look through): what landed there, links included, can't be checked first (review of #856).
+UNPACKED = "a write inside a folder this command unpacks an archive into"
 
 AGENT_DIRS = (".codex", ".gemini", ".agents", ".grok", ".cursor")
 CLAUDE_SETTINGS_FILES = ("settings.json", "settings.local.json")
@@ -817,78 +823,213 @@ def secret_read(target: str | Path, env: Mapping[str, str] | None = None) -> str
     return None
 
 
-# zsh's pattern syntax, outside a backslash escape: a component with none of it names one entry, as written.
-_GLOB_SYNTAX = re.compile(r"(?<!\\)[*?\[(|^#~<]")
-_UNESCAPE = re.compile(r"\\(.)")
+# A run's glob, one component at a time, as the gate reads it. `*`, `?` and `[…]` are wildcards. A `(`, `|` or `)`
+# that reaches here was quoted or escaped: live_run writes each bare zsh group as a brace list (`_zsh_groups`), which
+# the secret check expands first, so here each is the character itself. extendedglob's `^`, `~`, `#` and `<…>` are
+# syntax only when the command may change the shell's glob options (:func:`glob_options`); the gate doesn't model
+# them, so a component with one may be any name.
+_MAYBE_GLOB = re.compile(r"[*?\[^~#<{]")
+_EXTENDED = "^~#<{"  # `{` too: a brace list the gate couldn't expand (BRACE_CCL's `{a-z}`)
+# POSIX classes in a bracket. Any other class matches any one character (a superset of it).
+_CLASSES = {
+    "upper": "A-Z", "lower": "a-z", "alpha": "A-Za-z", "digit": "0-9", "alnum": "A-Za-z0-9", "word": "A-Za-z0-9_",
+    "xdigit": "0-9A-Fa-f", "space": " \t\n\r\f\v", "blank": " \t",
+}  # fmt: skip
+# The longest a pattern match may take before the check stops and counts it a secret read: the hook itself times out
+# at 15 s, and a hook that times out allows the call (review of #861, B1).
+SECRET_GLOB_BUDGET_S = 1.0
+
+_Token = tuple[str, "str | re.Pattern[str] | None"]
+
+
+def _bracket(part: str, at: int) -> tuple[re.Pattern[str] | None, int] | None:
+    """The one-character class zsh reads in ``part`` from the ``[`` at ``at`` and the index after it, or None when
+    it never closes (the ``[`` is itself). Its pattern is None when it may be any one character."""
+    j = at + 1
+    negate = j < len(part) and part[j] in "^!"
+    j += negate
+    body: list[str] = []
+    if j < len(part) and part[j] == "]":
+        body.append("\\]")
+        j += 1
+    unknown = False
+    while j < len(part) and part[j] != "]":
+        if part.startswith("[:", j):
+            k = part.find(":]", j + 2)
+            if k < 0:
+                return None
+            name = part[j + 2 : k]
+            unknown = unknown or name not in _CLASSES
+            body.append(re.escape(_CLASSES.get(name, "")).replace("\\-", "-"))
+            j = k + 2
+            continue
+        if part[j] == "\\" and j + 1 < len(part):
+            j += 1
+        body.append("-" if part[j] == "-" and part[j - 1] != "\\" else re.escape(part[j]))
+        j += 1
+    if j >= len(part):
+        # `[!]` or `[^]` that never closes: bash reads it as itself, zsh as any one character, so it is the second
+        # (review of #861, round 2).
+        return (None, at + 3) if negate and part[at + 2 : at + 3] == "]" else None
+    if unknown and not negate:
+        return None, j + 1
+    try:
+        return re.compile("[" + ("^" if negate else "") + "".join(body) + "]", re.IGNORECASE), j + 1
+    except re.error:
+        return None, j + 1
+
+
+def _glob_tokens(part: str, extended: bool) -> list[_Token] | None:
+    """``part`` as tokens: ``("lit", c)``, ``("star", None)``, ``("one", None)`` or ``("set", class)``; None for
+    syntax the gate doesn't model (``extended``: extendedglob's), which may be any name."""
+    out: list[_Token] = []
+    i, n = 0, len(part)
+    while i < n:
+        c = part[i]
+        if c == "\\" and i + 1 < n:
+            out.append(("lit", part[i + 1]))
+            i += 2
+            continue
+        if c == "[":
+            found = _bracket(part, i)
+            if found is not None:
+                out.append(("set", found[0]))
+                i = found[1]
+                continue
+            out.append(("lit", c))
+        elif c == "*":
+            if not out or out[-1][0] != "star":
+                out.append(("star", None))
+        elif c == "?":
+            out.append(("one", None))
+        elif extended and c in _EXTENDED:
+            return None
+        else:
+            out.append(("lit", c))
+        i += 1
+    return out
+
+
+def _fits(tokens: list[_Token], name: str) -> bool:
+    """Whether ``tokens`` match all of ``name``: one pass per token over the name, so no pattern backtracks."""
+    reach = [True] + [False] * len(name)  # reach[j]: the tokens so far can match name[:j]
+    for kind, value in tokens:
+        if kind == "star":
+            reach = list(itertools.accumulate(reach, operator.or_))
+        else:
+            nxt = [False]
+            for j, ch in enumerate(name):
+                if not reach[j]:
+                    nxt.append(False)
+                elif kind == "lit":
+                    nxt.append(ch == value)
+                elif kind == "one" or value is None:
+                    nxt.append(True)
+                else:
+                    assert isinstance(value, re.Pattern)
+                    nxt.append(value.fullmatch(ch) is not None)
+            reach = nxt
+        if not any(reach):
+            return False
+    return reach[-1]
+
+
+def _literal(tokens: list[_Token] | None) -> str | None:
+    """The one name ``tokens`` match, when they are all literal characters."""
+    if tokens is None or any(kind != "lit" for kind, _v in tokens):
+        return None
+    return "".join(str(value) for _k, value in tokens)
+
+
+class _OverBudget(Exception):
+    pass
 
 
 def secret_glob(
-    pattern: str, env: Mapping[str, str] | None = None, *, dots: bool = False, covers: bool = False
+    pattern: str, env: Mapping[str, str] | None = None, *, options: bool = False, covers: bool = False
 ) -> str | None:
     """:data:`SECRETS` when the shell glob ``pattern`` (absolute, ``~`` expanded; a backslash keeps the next
     character literal) could name one of Scout's secrets, matched as a pattern against every secrets path rather than
     against the disk, else None. The disk misses a secret that isn't there yet (``~/.scout-secr*/new-key``), and
     Python's glob reads ``[^x]`` as ``^`` or ``x`` where the shell reads "not x" (security re-check of #831).
 
-    Each component is matched as zsh would (:func:`scout.kb.live_run._zsh_pattern`: brackets with ``^``/``!`` and
-    POSIX classes, case ignored, as the disk does); one with syntax it doesn't model (extendedglob's ``^``, ``~``,
-    ``#``, ``<1-5>``) may be any name, and ``**`` any run of folders. A wildcard doesn't match a name's leading ``.``
-    (the shell's default), unless ``dots`` (the command turns on zsh's GLOB_DOTS, bash's dotglob or a ``(D)``
-    qualifier). The pattern is matched as spelled and with the folders before its first wildcard resolved, so a link
-    on the way counts. A pattern that names a secrets folder, or anything below it, is a secret read, as its literal
-    spelling is (:func:`secret_read`); only the Telegram two, spelled whole below the folder, are a run's to read.
-    With ``covers`` (the read takes in every file below what the pattern names: ``grep -r``, the Grep tool), a
-    pattern that names a folder above one counts too (:func:`holds_secrets`)."""
-    from scout.kb.live_run import _zsh_pattern
-
+    Each component is matched as zsh would: ``*``, ``?``, brackets with ``^``/``!`` and POSIX classes, case ignored
+    (as the disk does), with no backtracking; ``**`` is any run of folders. A wildcard doesn't match a name's leading
+    ``.`` (the shell's default) unless ``options``: the command may change the shell's glob options
+    (:func:`glob_options`), and then extendedglob's ``^``, ``~``, ``#`` and ``<…>`` may be any name too. The pattern
+    is matched as spelled and with the folders before its first wildcard resolved, so a link on the way counts. A
+    pattern that names a secrets folder, or anything below it, is a secret read, as its literal spelling is
+    (:func:`secret_read`); only the Telegram two, spelled whole below the folder, are a run's to read. A match that
+    takes longer than :data:`SECRET_GLOB_BUDGET_S` counts as a secret read. With ``covers`` (the read takes in every
+    file below what the pattern names: ``grep -r``, the Grep tool), a pattern that names a folder above one counts too
+    (:func:`holds_secrets`)."""
     env = os.environ if env is None else env
-    if not _GLOB_SYNTAX.search(pattern):
+    if not _MAYBE_GLOB.search(pattern):
         return None
     readable = () if env.get(BROKER_ENV) else TELEGRAM_SECRETS
     spelled_ = os.path.normpath(_expand(pattern, env))
     parts = spelled_.split("/")
-    first = next((i for i, p in enumerate(parts) if _GLOB_SYNTAX.search(p)), None)
-    if first is None:  # `x*/..` is gone: the literal spelling is what's left to judge
+
+    def tokens(part: str) -> list[_Token] | None:
+        return _glob_tokens(part, options)
+
+    def wild(part: str) -> bool:
+        return _literal(tokens(part)) is None
+
+    first = next((i for i, p in enumerate(parts) if wild(p)), None)
+    if first is None:  # no wildcard left (`x*/..` is gone): the literal spelling is what's left to judge
         return SECRETS if covers and holds_secrets(spelled_, env) else None
     resolved = "/".join([os.path.realpath("/".join(parts[:first]) or "/").rstrip("/"), *parts[first:]])
     roots = [r.split("/") for r in _secret_roots(env)]
+    deadline = time.monotonic() + SECRET_GLOB_BUDGET_S
 
-    def literal(part: str) -> str | None:
-        return None if _GLOB_SYNTAX.search(part) else _UNESCAPE.sub(r"\1", part)
-
-    def matches(part: str, name: str) -> bool:
-        if name.startswith(".") and not dots and not part.startswith((".", "\\.")):
+    def matches(toks: list[_Token] | None, name: str) -> bool:
+        if time.monotonic() > deadline:
+            raise _OverBudget
+        if toks is None:
+            return True  # syntax the gate doesn't model: any name, a leading `.` too
+        if name.startswith(".") and not options and toks[:1] != [("lit", ".")]:
             return False
-        rx = _zsh_pattern(part)
-        # Both sides are case-folded; ignoring case too keeps `[[:upper:]]` matching a folded name.
-        return rx is None or re.fullmatch(rx.pattern, name, re.IGNORECASE) is not None
+        return _fits(toks, name)
 
-    def reaches(p: list[str], i: int, r: list[str], j: int) -> bool:
-        """Whether ``p[i:]`` could name ``r[j:]``'s last entry or something below it."""
-        if j == len(r):  # the secrets path itself, or below it
-            rest = [literal(part) for part in p[i:]]
-            return not (len(rest) == 1 and rest[0] is not None and rest[0] in readable)
-        if i == len(p):
-            return covers  # stops above it: names a folder holding the secrets, which only a recursive read reads
-        if p[i] in ("**", "***"):  # any run of folders, dot folders only with dots
-            k = j
-            while True:
-                if reaches(p, i + 1, r, k):
-                    return True
-                if k == len(r) or (r[k].startswith(".") and not dots):
-                    return False
-                k += 1
-        return matches(p[i], r[j]) and reaches(p, i + 1, r, j + 1)
+    def reaches(p: list[str], r: list[str]) -> bool:
+        toks = [tokens(part) for part in p]
+        memo: dict[tuple[int, int], bool] = {}
 
-    for form in dict.fromkeys([spelled_, resolved]):
-        p = _norm(form).split("/")
-        if any(reaches(p, 0, r, 0) for r in roots):
-            return SECRETS
+        def walk(i: int, j: int) -> bool:
+            """Whether ``p[i:]`` could name ``r[j:]``'s last entry or something below it."""
+            if (i, j) in memo:
+                return memo[i, j]
+            if j == len(r):  # the secrets path itself, or below it
+                found = not (i == len(p) - 1 and _literal(toks[i]) in readable)
+            elif i == len(p):
+                found = covers  # stops above it: names a folder holding the secrets, which only a recursive read reads
+            elif p[i] in ("**", "***"):  # any run of folders, dot folders only with the options
+                found, k = False, j
+                while not found:
+                    found = walk(i + 1, k)
+                    if found or k == len(r) or (r[k].startswith(".") and not options):
+                        break
+                    k += 1
+            else:
+                found = matches(toks[i], r[j]) and walk(i + 1, j + 1)
+            memo[i, j] = found
+            return found
+
+        return walk(0, 0)
+
+    try:
+        for form in dict.fromkeys([spelled_, resolved]):
+            p = _norm(form).split("/")
+            if any(reaches(p, r) for r in roots):
+                return SECRETS
+    except _OverBudget:
+        return SECRETS  # fail closed: a hook that times out allows the call
     return None
 
 
 def secret_pattern(
-    pattern: str, env: Mapping[str, str] | None = None, *, dots: bool = False, covers: bool = False
+    pattern: str, env: Mapping[str, str] | None = None, *, options: bool = False, covers: bool = False
 ) -> str | None:
     """:data:`SECRETS` when ``pattern`` (absolute, ``~`` expanded or not; a glob or a plain path, a backslash keeping
     the next character literal) can name one of Scout's secrets: :func:`secret_read` for a plain path, and with
@@ -896,9 +1037,9 @@ def secret_pattern(
     env = os.environ if env is None else env
     if pattern.startswith("~"):
         pattern = _expand(pattern, env)  # a leading `~` is no wildcard
-    if _GLOB_SYNTAX.search(pattern):
-        return secret_glob(pattern, env, dots=dots, covers=covers)
-    path = _UNESCAPE.sub(r"\1", pattern)
+    if _literal(_glob_tokens(pattern, options)) is None:
+        return secret_glob(pattern, env, options=options, covers=covers)
+    path = re.sub(r"\\(.)", r"\1", pattern)
     if secret_read(path, env) is not None or (covers and holds_secrets(path, env)):
         return SECRETS
     return None
@@ -913,15 +1054,240 @@ def glob_escape(path: str) -> str:
     return _GLOB_SPECIAL.sub(r"\\\1", path)
 
 
-# A command that lets a wildcard match a leading `.`: zsh's GLOB_DOTS (any case, any `_`; `no` to turn it off counts
-# too), bash's dotglob (or GLOBIGNORE, which sets it), or a zsh glob qualifier with `D` in it (`*(D)`, `*(#qD)`).
-_DOT_OPTIONS = re.compile(r"glob_*dots|dot_*glob|glob_*ignore", re.IGNORECASE)
-_DOT_QUALIFIER = re.compile(r"\([^()\s]*D[^()\s]*\)")
+# A command that may change the shell's glob options, read fail-closed (review of #861, B2 and round 2). It counts
+# when, in any of its simple commands:
+# - the command word isn't a literal name (`$c -4`, `${c}t`, `"${a[@]}"`): it may be any builtin;
+# - it is `emulate`, `eval`, `source`, `.`, `alias` or `autoload`, whose effect the gate can't read;
+# - `setopt`, `unsetopt`, `shopt` or `set` names any option but those that leave dot matching and pattern syntax
+#   alone (:data:`_SAFE_OPTIONS`), or an argument that isn't a literal flag or name (`set $x`, `setopt $o`);
+# - it starts a shell that reads its commands from stdin or a script (`… | zsh`, `zsh <<< …`, `zsh file`), a shell
+#   with any flag but `-c` and the usual ones, or any ksh, which has extended patterns on;
+# - it sets a variable that changes options or what a starting shell reads (`options`, `GLOBIGNORE`, `BASHOPTS`,
+#   `SHELLOPTS`, `BASH_ENV`, `ENV`, `ZDOTDIR`, `fpath`), or the command names `.zshenv`;
+# - it is a program the gate doesn't know and a word of it names a glob option, however it is quoted or spelled
+#   (`glob''dots`, `GLOBIGN\ORE`, `glob_dots`), or its quoted text, read as shell text, counts.
+# A parameter expansion that assigns (`${options[globdots]::=on}`, `${(P)n::=on}`) runs in the outer shell whatever
+# the program, so it counts anywhere outside single quotes. A known plain program's arguments (git, grep, echo…)
+# are text, but a command substitution in them is still read.
+_OPTION_COMMANDS = {"emulate", "eval", "source", ".", "alias", "autoload"}
+_OPTION_BUILTINS = {"setopt", "unsetopt", "shopt", "set"}
+_OPTION_TEXT = re.compile(
+    r"(?<![\w.-])(?:setopt|unsetopt|emulate|shopt)(?![\w.-])|globdots|dotglob|globignore|bashopts|shellopts|kshglob|extglob|extendedglob|bareglobqual|globstar|nocaseglob"
+    r"|caseglob|braceccl|options\s*(?:\[|\+?=)"
+)
+# A variable that changes the options or what a starting shell reads, or that defines a function or an alias
+# (`functions[f]='set -4'` makes `f` run it), by its name with `_` taken out and case ignored.
+_OPTION_NAMES = (
+    r"(?:options|globignore|bashopts|shellopts|bashenv|env|zdotdir|fpath|modulepath"
+    r"|functions|disfunctions|aliases|disaliases|galiases|saliases)(?:\[[^\]]*\])?"
+)
+# A word assigning one (`fpath+=`, `options[x]=`, `functions[f]=`).
+_OPTION_VARIABLE = re.compile(_OPTION_NAMES + r"\+?=")
+# A word naming one, for a builtin that assigns the variable it names (`read BASH_ENV`, `printf -v ENV …`).
+_OPTION_NAME = re.compile(_OPTION_NAMES)
+_ASSIGNERS = {"read", "vared", "getopts", "mapfile", "readarray", "print", "printf", "for", "select"}
+_ASSIGNERS |= {"typeset", "declare", "local", "export", "integer", "float", "readonly"}
+# Options that change neither which names a wildcard matches nor the pattern syntax, by their names with `_` taken
+# out and case ignored; each may also be spelt with `no` before it. Any other name counts, known or not.
+_SAFE_OPTIONS = {
+    "nullglob", "nomatch", "cshnullglob", "failglob", "glob", "markdirs", "numericglobsort", "errexit", "errreturn",
+    "unset", "xtrace", "verbose", "pipefail", "clobber", "interactivecomments", "localoptions", "localtraps",
+    "printexitvalue", "checkwinsize", "histappend",
+}  # fmt: skip
+_SHELLS = {"zsh", "bash", "sh", "dash", "ash", "yash", "busybox"}
+_KSH = re.compile(r"(?:[mo]?|pd|lo)ksh\d*")
+_SET_FLAGS = set("euxvk")  # errexit, nounset, xtrace, verbose, and keyword (bash) or interactive comments (zsh)
+_SHELL_FLAGS = set("ceuxv")
+# Programs that never run their arguments as shell text in this shell, so an option's name in them is text.
+_PLAIN_PROGRAMS = {
+    "echo", "print", "printf", "git", "gh", "grep", "egrep", "fgrep", "rg", "ag", "curl", "wget", "cat", "head",
+    "tail", "wc", "sort", "uniq", "cut", "tr", "ls", "jq", "diff", "touch", "mkdir", "cp", "mv", "rm", "ln", "test",
+    "[", "[[", "true", "false", ":",
+}  # fmt: skip
+_NOT_LITERAL = re.compile(r"[$`*?\[\]{}()<>\0]")
+# A glob qualifier with `D` (GLOB_DOTS for that glob: `*(D)`, `*(#qND)`) glued to a word, outside quotes. The run's
+# shell has BARE_GLOB_QUAL off, but a command may turn it on.
+_QUALIFIER = re.compile(r"(?<=[^\s\0;&|(])\([^()\s\0]*D[^()\s\0]*\)")
+# Words before a command's own: precommand modifiers and reserved words (`if setopt x; then …`, `! setopt x`).
+_PREFIXES = {"builtin", "command", "noglob", "exec", "nocorrect", "-", "if", "then", "else", "elif", "do", "while"}
+_PREFIXES |= {"until", "!", "time", "coproc", "nohup", "sudo", "env"}
+# A backtick substitution in the command word, after any assignments and precommand modifiers.
+_BACKTICK_COMMAND = re.compile(
+    r"(?:^|[;&|\n(){}])\s*(?:(?:[A-Za-z_]\w*=\S*|-\S*|" + "|".join(map(re.escape, sorted(_PREFIXES))) + r")\s+)*`"
+)
 
 
-def dot_globbing(command: str) -> bool:
-    """Whether ``command`` may make a wildcard match a name's leading ``.`` (see :func:`secret_glob`)."""
-    return bool(_DOT_OPTIONS.search(command) or _DOT_QUALIFIER.search(command))
+def _plain(text: str) -> str:
+    return re.sub(r"[\\'\"_]", "", text).casefold()
+
+
+def _safe_option(name: str) -> bool:
+    return name in _SAFE_OPTIONS or (name[:2] == "no" and name[2:] in _SAFE_OPTIONS)
+
+
+def _closing(text: str, at: int, opening: str, closing: str) -> int:
+    """The index after the bracket that closes the one at ``at``, or the end of ``text`` when none does."""
+    depth = 0
+    for i in range(at, len(text)):
+        depth += (text[i] == opening) - (text[i] == closing)
+        if depth == 0:
+            return i + 1
+    return len(text)
+
+
+def _assigning_expansion(command: str, quoted: list[tuple[int, int]]) -> bool:
+    """Whether a parameter expansion outside single quotes assigns or names an option (``${options[x]::=on}``)."""
+    text = list(command)
+    for a, b in quoted:
+        if command[a] == "'":
+            text[a:b] = " " * (b - a)
+    flat = "".join(text)
+    for m in re.finditer(r"\$\{", flat):
+        body = flat[m.end() : _closing(flat, m.start() + 1, "{", "}") - 1]
+        if "=" in body or _OPTION_TEXT.search(_plain(body)):
+            return True
+    return False
+
+
+def _substitutions(command: str, quoted: list[tuple[int, int]]) -> list[str]:
+    """The command substitutions (``$(…)`` and backquotes) inside the double-quoted strings among ``quoted``."""
+    out: list[str] = []
+    for a, b in quoted:
+        if command[a] != '"':
+            continue
+        text = command[a + 1 : b - 1]
+        for m in re.finditer(r"\$\(", text):
+            out.append(text[m.end() : _closing(text, m.start() + 1, "(", ")") - 1])
+        out += re.findall(r"`([^`]*)`", text)
+    return out
+
+
+def glob_options(command: str) -> bool:
+    """Whether ``command`` may change the shell's glob options (see :func:`secret_glob`). The run's shell has none
+    of them on: no GLOB_DOTS, EXTENDED_GLOB, KSH_GLOB or BARE_GLOB_QUAL."""
+    from scout.kb.live_run import _mask_quoted, _quoted_spans
+
+    masked = _mask_quoted(command)
+    quoted = _quoted_spans(command)
+    if _QUALIFIER.search(masked) or "zshenv" in _plain(command) or _assigning_expansion(command, quoted):
+        return True
+    if _BACKTICK_COMMAND.search(masked):
+        return True  # `` `echo set` -4 ``: the segments below split at the backtick, so its output is the command word
+    for seg in re.finditer(r"[^;&|\n(){}`]+", masked):
+        spans = [(seg.start() + m.start(), seg.start() + m.end()) for m in re.finditer(r"\S+", seg[0])]
+        words = [_plain(command[a:b]) for a, b in spans]
+        inside = [(a, b) for a, b in quoted if seg.start() <= a < seg.end()]
+        while words and (words[0] in _PREFIXES or "=" in words[0]):
+            if _OPTION_VARIABLE.match(words[0]) or _OPTION_TEXT.search(words[0]):
+                return True  # `GLOBIGNORE=… cmd`, `BASH_ENV=~/e bash -c …`, `options[globdots]=on`
+            words, spans = words[1:], spans[1:]  # a precommand modifier or an assignment before the command
+        if words and words[0] not in ("[", "[[") and _expands(command, *spans[0], inside):
+            return True  # the command word is an expansion: it may be `set` or `setopt`
+        if not words or (words[0] in _PLAIN_PROGRAMS and not _assigns_text(words)):
+            if any(glob_options(part) for part in _substitutions(command, inside)):
+                return True
+            continue
+        if words[0] in _OPTION_COMMANDS:
+            return True
+        if words[0] in _OPTION_BUILTINS:
+            if _option_builtin(words):
+                return True
+            continue
+        if any(_OPTION_VARIABLE.match(w) for w in words) or _shell_flags(words):
+            return True
+        if words[0] in _ASSIGNERS and any(_OPTION_NAME.fullmatch(w) for w in _assigned(words)):
+            return True
+        # A word that is one quoted string is read below as shell text of its own (`bash -c '…'`, `trap '…' x`).
+        text = " ".join(w for w, span in zip(words, spans, strict=True) if span not in inside)
+        if _OPTION_TEXT.search(text):
+            return True
+        if any(glob_options(command[a : b - 1].lstrip("$")[1:]) for a, b in inside):
+            return True
+    return False
+
+
+def _expands(command: str, start: int, end: int, quoted: list[tuple[int, int]]) -> bool:
+    """Whether the word ``command[start:end]`` holds an expansion or a pattern. Quoted text is literal
+    (``print('(Done)')`` read as shell text names a program), but ``$`` and a backtick inside double quotes still
+    expand (``"${a[@]}"``)."""
+    parts, at = [], start
+    for a, b in sorted(span for span in quoted if start <= span[0] < end):
+        parts.append(command[at:a])  # a `$'…'` keeps its `$`: it is literal, but rare enough to read fail-closed
+        if command[a] == '"':
+            parts.append("".join(ch for ch in command[a:b] if ch in "$`"))
+        at = max(at, b)
+    parts.append(command[at:end])
+    return bool(_NOT_LITERAL.search("".join(parts)))
+
+
+def _assigned(words: list[str]) -> list[str]:
+    """The words an assigning builtin may name a variable with: for ``print`` and ``printf``, the one after ``-v``."""
+    if words[0] not in ("print", "printf"):
+        return words[1:]
+    return [b for a, b in zip(words[1:], words[2:], strict=False) if re.fullmatch(r"-\w*v", a)]
+
+
+def _assigns_text(words: list[str]) -> bool:
+    """``print -v name`` and ``printf -v name`` assign their text to a parameter."""
+    return words[0] in ("print", "printf") and any(re.fullmatch(r"-\w*v\w*", w) for w in words[1:])
+
+
+def _option_builtin(words: list[str]) -> bool:
+    """Whether an option builtin's arguments may turn on an option that changes dot matching or the pattern syntax.
+    A bare ``setopt``, ``shopt`` or ``set -o`` only lists them."""
+    command, args = words[0], words[1:]
+    if command == "set":
+        return _set_options(args)
+    if command == "shopt":
+        return any(not _safe_option(a) for a in args if not re.fullmatch(r"-[supqo]+", a))
+    return any(not _safe_option(a) for a in args)  # setopt, unsetopt: a flag (`-m`) or an expansion is no name
+
+
+def _set_options(args: list[str]) -> bool:
+    rest = iter(args)
+    for arg in rest:
+        if _NOT_LITERAL.search(arg):
+            return True  # `set $x`, `set -$o`, `set "$@"`: may be any flag
+        if arg in ("--", "-") or arg[:1] not in "-+":
+            return False  # the rest are positional parameters
+        letters = set(arg[1:])
+        if "o" in letters:
+            name = next(rest, None)
+            if name is not None and not _safe_option(name):
+                return True
+            letters.discard("o")
+        if not letters <= _SET_FLAGS:
+            return True
+    return False
+
+
+def _shell_flags(words: list[str]) -> bool:
+    """Another shell started with any flag but ``-c`` (which takes the command) and the usual ones, or any ksh, or,
+    as the command itself, one that reads its commands from stdin or a script file."""
+    for i, word in enumerate(words):
+        name = word.rsplit("/", 1)[-1]
+        if _KSH.fullmatch(name):
+            return True
+        if name not in _SHELLS:
+            continue
+        rest = iter(words[i + 1 :])
+        command = False
+        for arg in rest:
+            if arg[:1] not in "-+" or arg in ("-", "--"):
+                break
+            if arg[:2] == "--" or arg[0] == "+":
+                return True  # a long option (`--rcfile`, `--globdots`) or an option turned off
+            letters = set(arg[1:])
+            if "o" in letters:
+                if not _safe_option(next(rest, "")):
+                    return True
+                letters.discard("o")
+            if letters - _SHELL_FLAGS:
+                return True
+            command = command or "c" in letters
+        if i == 0 and not command:
+            return True  # `… | zsh`, `zsh <<< …`, `bash script`: commands the gate doesn't see
+    return False
 
 
 def _agent_text_roots(vault: Path, env: Mapping[str, str]) -> set[str]:
