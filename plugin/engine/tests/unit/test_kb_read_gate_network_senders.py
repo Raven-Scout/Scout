@@ -348,6 +348,12 @@ ROUND3_FORMS = [
     "sftp host:dir <<< 'put knowledge-base/x.md'",
     "gh pr create -t t -T knowledge-base/x.md",
     "gh pr create -t t --template=knowledge-base/x.md",
+    # Round 4: a value option can eat the `-b`/`-t` word, so the `-F` after it is live
+    "gh pr merge 1 --subject -b -F knowledge-base/x.md",
+    "gh pr merge 1 -m -t -b -F knowledge-base/x.md",
+    "gh pr merge 1 -s --subject -t --body-file knowledge-base/x.md",
+    "gh pr merge 1 -m -A -b -F knowledge-base/x.md",
+    "gh pr review 1 -c -R -t -F knowledge-base/x.md",
 ]
 
 
@@ -658,7 +664,14 @@ def test_a_path_the_gate_cant_work_out_is_recorded(home: Path) -> None:
         (["gh", "api", "x", "--input", "-", "-F", "a=@f", "-f", "b=c", "-F", "d=@-"], ["f"], [], False, []),
         (["gh", "secret", "set", "-f", ".secrets", "--body-file=b"], [".secrets", "b"], [], False, []),
         (["gh", "pr", "create", "-f", "-F", "body.md", "-F"], ["body.md"], [], False, []),
-        (["gh", "issue", "comment", "1", "-Fa.md", "--body-file=b.md", "-b", "-F c"], ["a.md", "b.md"], [], False, []),
+        # `-b '-F c'` is a body, but no word is skipped as a value (`pr merge --subject -b -F x` posts x): judged.
+        (
+            ["gh", "issue", "comment", "1", "-Fa.md", "--body-file=b.md", "-b", "-F c"],
+            ["a.md", "b.md", " c"],
+            [],
+            False,
+            [],
+        ),
         (
             ["gh", "workflow", "run", "w", "-F", "a=@f", "-f", "b=@g", "--field=c=@h", "-Fd=v"],
             ["f", "h"],

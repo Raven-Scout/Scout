@@ -533,19 +533,15 @@ _GH_VALUES = {"-F", "--body-file", "--notes-file", "--field", "--raw-field", "--
               "--app", "-u", "--user"}  # fmt: skip
 
 
-# Text options that take a value in every gh subcommand that has them: `-b '-F c'` is a body, not a file.
-_GH_TEXT_OPTIONS = {"-b", "--body", "-t", "--title"}
-
-
 def _gh_flat_files(args: list[str], shorts: str, longs: tuple[str, ...]) -> list[str]:
     """The words after every literal file option, whatever came before it. Which short options take a value
     differs by subcommand (``pr review -c`` is --comment, ``pr merge -m`` is --merge), so a switch the parser
     took for a value option must not hide the ``-F`` after it: ``-F x``, ``-Fx``, ``-cF x``, ``--body-file x``
-    and ``--body-file=x`` are all judged."""
+    and ``--body-file=x`` are all judged. No word is skipped as some option's value: which one eats the next word
+    is the subcommand's to say (`pr merge --subject -b -F x` posts x), so a body or title that is the word ``-F``
+    followed by a note's name is judged too, which is harmless."""
     found: list[str] = []
     for i, word in enumerate(args):
-        if i and args[i - 1] in _GH_TEXT_OPTIONS:
-            continue
         following = args[i + 1] if i + 1 < len(args) else None
         name, eq, value = word.partition("=")
         if word.startswith("--"):
