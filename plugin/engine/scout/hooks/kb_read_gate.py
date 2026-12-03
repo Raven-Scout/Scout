@@ -1314,6 +1314,10 @@ def _shell_brackets(target: str) -> str:
                 continue
             body.append(target[j])
             j += 1
+        if j >= len(target) and negate and target[i + 2 : i + 3] == "]":  # `[!]` never closing: zsh's any one
+            out.append("?")
+            i += 3
+            continue
         if j >= len(target):  # never closes: the shell reads a `[` (and Python's glob a literal one too)
             out.append(target[i])
             i += 1

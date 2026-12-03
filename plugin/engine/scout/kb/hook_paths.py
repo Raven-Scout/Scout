@@ -865,7 +865,9 @@ def _bracket(part: str, at: int) -> tuple[re.Pattern[str] | None, int] | None:
         body.append("-" if part[j] == "-" and part[j - 1] != "\\" else re.escape(part[j]))
         j += 1
     if j >= len(part):
-        return None
+        # `[!]` or `[^]` that never closes: bash reads it as itself, zsh as any one character, so it is the second
+        # (review of #861, round 2).
+        return (None, at + 3) if negate and part[at + 2 : at + 3] == "]" else None
     if unknown and not negate:
         return None, j + 1
     try:
@@ -1019,31 +1021,104 @@ def secret_glob(pattern: str, env: Mapping[str, str] | None = None, *, options: 
     return None
 
 
-# A command that may change the shell's glob options, read fail-closed (review of #861, B2): the option builtins
-# (`setopt`, `unsetopt`, `emulate`, `shopt`), `eval`, `source` or `.`, zsh's `options` array, a `set` with any flag but
-# the usual ones, another shell started with flags (any ksh, which has extended patterns on), and any glob option's or
-# its variable's name. Each word is read with its quotes, backslashes and underscores taken out (`glob''dots`,
-# `GLOBIGN\ORE`, `glob_dots`), case ignored. A quoted argument to echo, print or printf is text, not one.
-_OPTION_COMMANDS = {"setopt", "unsetopt", "emulate", "shopt", "eval", "source", "."}
+# A command that may change the shell's glob options, read fail-closed (review of #861, B2 and round 2). It counts
+# when, in any of its simple commands:
+# - the command word isn't a literal name (`$c -4`, `${c}t`, `"${a[@]}"`): it may be any builtin;
+# - it is `emulate`, `eval`, `source`, `.`, `alias` or `autoload`, whose effect the gate can't read;
+# - `setopt`, `unsetopt`, `shopt` or `set` names any option but those that leave dot matching and pattern syntax
+#   alone (:data:`_SAFE_OPTIONS`), or an argument that isn't a literal flag or name (`set $x`, `setopt $o`);
+# - it starts a shell that reads its commands from stdin or a script (`… | zsh`, `zsh <<< …`, `zsh file`), a shell
+#   with any flag but `-c` and the usual ones, or any ksh, which has extended patterns on;
+# - it sets a variable that changes options or what a starting shell reads (`options`, `GLOBIGNORE`, `BASHOPTS`,
+#   `SHELLOPTS`, `BASH_ENV`, `ENV`, `ZDOTDIR`, `fpath`), or the command names `.zshenv`;
+# - it is a program the gate doesn't know and a word of it names a glob option, however it is quoted or spelled
+#   (`glob''dots`, `GLOBIGN\ORE`, `glob_dots`), or its quoted text, read as shell text, counts.
+# A parameter expansion that assigns (`${options[globdots]::=on}`, `${(P)n::=on}`) runs in the outer shell whatever
+# the program, so it counts anywhere outside single quotes. A known plain program's arguments (git, grep, echo…)
+# are text, but a command substitution in them is still read.
+_OPTION_COMMANDS = {"emulate", "eval", "source", ".", "alias", "autoload"}
+_OPTION_BUILTINS = {"setopt", "unsetopt", "shopt", "set"}
 _OPTION_TEXT = re.compile(
     r"(?<![\w.-])(?:setopt|unsetopt|emulate|shopt)(?![\w.-])|globdots|dotglob|globignore|bashopts|shellopts|kshglob|extglob|extendedglob|bareglobqual|globstar|nocaseglob"
-    r"|caseglob|options\s*(?:\[|\+?=)"
+    r"|caseglob|braceccl|options\s*(?:\[|\+?=)"
 )
+# A word assigning a variable that changes the options or what a starting shell reads (`fpath+=`, `options[x]=`).
+_OPTION_VARIABLE = re.compile(
+    r"(?:options|globignore|bashopts|shellopts|bashenv|env|zdotdir|fpath|modulepath)(?:\[[^\]]*\])?\+?="
+)
+# Options that change neither which names a wildcard matches nor the pattern syntax, by their names with `_` taken
+# out and case ignored; each may also be spelt with `no` before it. Any other name counts, known or not.
+_SAFE_OPTIONS = {
+    "nullglob", "nomatch", "cshnullglob", "failglob", "glob", "markdirs", "numericglobsort", "errexit", "errreturn",
+    "unset", "xtrace", "verbose", "pipefail", "clobber", "interactivecomments", "localoptions", "localtraps",
+    "printexitvalue", "checkwinsize", "histappend",
+}  # fmt: skip
 _SHELLS = {"zsh", "bash", "sh", "dash", "ash", "yash", "busybox"}
 _KSH = re.compile(r"(?:[mo]?|pd|lo)ksh\d*")
-_SET_FLAGS = set("euxv")  # errexit, nounset, xtrace, verbose
-_SET_NAMES = {"errexit", "nounset", "xtrace", "verbose", "pipefail", "noclobber"}
-_TEXT_COMMANDS = {"echo", "print", "printf"}
+_SET_FLAGS = set("euxvk")  # errexit, nounset, xtrace, verbose, and keyword (bash) or interactive comments (zsh)
+_SHELL_FLAGS = set("ceuxv")
+# Programs that never run their arguments as shell text in this shell, so an option's name in them is text.
+_PLAIN_PROGRAMS = {
+    "echo", "print", "printf", "git", "gh", "grep", "egrep", "fgrep", "rg", "ag", "curl", "wget", "cat", "head",
+    "tail", "wc", "sort", "uniq", "cut", "tr", "ls", "jq", "diff", "touch", "mkdir", "cp", "mv", "rm", "ln", "test",
+    "[", "[[", "true", "false", ":",
+}  # fmt: skip
+_NOT_LITERAL = re.compile(r"[$`*?\[\]{}()<>\0]")
 # A glob qualifier with `D` (GLOB_DOTS for that glob: `*(D)`, `*(#qND)`) glued to a word, outside quotes. The run's
 # shell has BARE_GLOB_QUAL off, but a command may turn it on.
 _QUALIFIER = re.compile(r"(?<=[^\s\0;&|(])\([^()\s\0]*D[^()\s\0]*\)")
 # Words before a command's own: precommand modifiers and reserved words (`if setopt x; then …`, `! setopt x`).
 _PREFIXES = {"builtin", "command", "noglob", "exec", "nocorrect", "-", "if", "then", "else", "elif", "do", "while"}
 _PREFIXES |= {"until", "!", "time", "coproc", "nohup", "sudo", "env"}
+# A backtick substitution in the command word, after any assignments and precommand modifiers.
+_BACKTICK_COMMAND = re.compile(
+    r"(?:^|[;&|\n(){}])\s*(?:(?:[A-Za-z_]\w*=\S*|-\S*|" + "|".join(map(re.escape, sorted(_PREFIXES))) + r")\s+)*`"
+)
 
 
 def _plain(text: str) -> str:
     return re.sub(r"[\\'\"_]", "", text).casefold()
+
+
+def _safe_option(name: str) -> bool:
+    return name in _SAFE_OPTIONS or (name[:2] == "no" and name[2:] in _SAFE_OPTIONS)
+
+
+def _closing(text: str, at: int, opening: str, closing: str) -> int:
+    """The index after the bracket that closes the one at ``at``, or the end of ``text`` when none does."""
+    depth = 0
+    for i in range(at, len(text)):
+        depth += (text[i] == opening) - (text[i] == closing)
+        if depth == 0:
+            return i + 1
+    return len(text)
+
+
+def _assigning_expansion(command: str, quoted: list[tuple[int, int]]) -> bool:
+    """Whether a parameter expansion outside single quotes assigns or names an option (``${options[x]::=on}``)."""
+    text = list(command)
+    for a, b in quoted:
+        if command[a] == "'":
+            text[a:b] = " " * (b - a)
+    flat = "".join(text)
+    for m in re.finditer(r"\$\{", flat):
+        body = flat[m.end() : _closing(flat, m.start() + 1, "{", "}") - 1]
+        if "=" in body or _OPTION_TEXT.search(_plain(body)):
+            return True
+    return False
+
+
+def _substitutions(command: str, quoted: list[tuple[int, int]]) -> list[str]:
+    """The command substitutions (``$(…)`` and backquotes) inside the double-quoted strings among ``quoted``."""
+    out: list[str] = []
+    for a, b in quoted:
+        if command[a] != '"':
+            continue
+        text = command[a + 1 : b - 1]
+        for m in re.finditer(r"\$\(", text):
+            out.append(text[m.end() : _closing(text, m.start() + 1, "(", ")") - 1])
+        out += re.findall(r"`([^`]*)`", text)
+    return out
 
 
 def glob_options(command: str) -> bool:
@@ -1052,41 +1127,83 @@ def glob_options(command: str) -> bool:
     from scout.kb.live_run import _mask_quoted, _quoted_spans
 
     masked = _mask_quoted(command)
-    if _QUALIFIER.search(masked):
-        return True
     quoted = _quoted_spans(command)
+    if _QUALIFIER.search(masked) or "zshenv" in _plain(command) or _assigning_expansion(command, quoted):
+        return True
+    if _BACKTICK_COMMAND.search(masked):
+        return True  # `` `echo set` -4 ``: the segments below split at the backtick, so its output is the command word
     for seg in re.finditer(r"[^;&|\n(){}`]+", masked):
         spans = [(seg.start() + m.start(), seg.start() + m.end()) for m in re.finditer(r"\S+", seg[0])]
         words = [_plain(command[a:b]) for a, b in spans]
+        inside = [(a, b) for a, b in quoted if seg.start() <= a < seg.end()]
         while words and (words[0] in _PREFIXES or "=" in words[0]):
+            if _OPTION_VARIABLE.match(words[0]) or _OPTION_TEXT.search(words[0]):
+                return True  # `GLOBIGNORE=… cmd`, `BASH_ENV=~/e bash -c …`, `options[globdots]=on`
             words, spans = words[1:], spans[1:]  # a precommand modifier or an assignment before the command
-        if not words:
-            text = _plain(command[seg.start() : seg.end()])
-        elif words[0] in _TEXT_COMMANDS:
-            text = _plain(masked[seg.start() : seg.end()])  # its quoted text is text
-        else:
-            text = _plain(command[seg.start() : seg.end()])
-            # A quoted argument may be a command of its own (`bash -c '…'`, `eval "…"`): read it the same way.
-            inner = (command[a : b - 1].lstrip("$")[1:] for a, b in quoted if seg.start() <= a < seg.end())
-            if any(glob_options(part) for part in inner):
+        if words and words[0] not in ("[", "[[") and _expands(command, *spans[0], inside):
+            return True  # the command word is an expansion: it may be `set` or `setopt`
+        if not words or (words[0] in _PLAIN_PROGRAMS and not _assigns_text(words)):
+            if any(glob_options(part) for part in _substitutions(command, inside)):
                 return True
+            continue
+        if words[0] in _OPTION_COMMANDS:
+            return True
+        if words[0] in _OPTION_BUILTINS:
+            if _option_builtin(words):
+                return True
+            continue
+        if any(_OPTION_VARIABLE.match(w) for w in words) or _shell_flags(words):
+            return True
+        # A word that is one quoted string is read below as shell text of its own (`bash -c '…'`, `trap '…' x`).
+        text = " ".join(w for w, span in zip(words, spans, strict=True) if span not in inside)
         if _OPTION_TEXT.search(text):
             return True
-        if words and (words[0] in _OPTION_COMMANDS or _set_options(words) or _shell_flags(words)):
+        if any(glob_options(command[a : b - 1].lstrip("$")[1:]) for a, b in inside):
             return True
     return False
 
 
-def _set_options(words: list[str]) -> bool:
-    if words[0] != "set":
-        return False
-    args = iter(words[1:])
-    for arg in args:
+def _expands(command: str, start: int, end: int, quoted: list[tuple[int, int]]) -> bool:
+    """Whether the word ``command[start:end]`` holds an expansion or a pattern. Quoted text is literal
+    (``print('(Done)')`` read as shell text names a program), but ``$`` and a backtick inside double quotes still
+    expand (``"${a[@]}"``)."""
+    parts, at = [], start
+    for a, b in sorted(span for span in quoted if start <= span[0] < end):
+        parts.append(command[at:a])  # a `$'…'` keeps its `$`: it is literal, but rare enough to read fail-closed
+        if command[a] == '"':
+            parts.append("".join(ch for ch in command[a:b] if ch in "$`"))
+        at = max(at, b)
+    parts.append(command[at:end])
+    return bool(_NOT_LITERAL.search("".join(parts)))
+
+
+def _assigns_text(words: list[str]) -> bool:
+    """``print -v name`` and ``printf -v name`` assign their text to a parameter."""
+    return words[0] in ("print", "printf") and any(re.fullmatch(r"-\w*v\w*", w) for w in words[1:])
+
+
+def _option_builtin(words: list[str]) -> bool:
+    """Whether an option builtin's arguments may turn on an option that changes dot matching or the pattern syntax.
+    A bare ``setopt``, ``shopt`` or ``set -o`` only lists them."""
+    command, args = words[0], words[1:]
+    if command == "set":
+        return _set_options(args)
+    if command == "shopt":
+        return any(not _safe_option(a) for a in args if not re.fullmatch(r"-[supqo]+", a))
+    return any(not _safe_option(a) for a in args)  # setopt, unsetopt: a flag (`-m`) or an expansion is no name
+
+
+def _set_options(args: list[str]) -> bool:
+    rest = iter(args)
+    for arg in rest:
+        if _NOT_LITERAL.search(arg):
+            return True  # `set $x`, `set -$o`, `set "$@"`: may be any flag
         if arg in ("--", "-") or arg[:1] not in "-+":
-            return False
+            return False  # the rest are positional parameters
         letters = set(arg[1:])
         if "o" in letters:
-            if next(args, "") not in _SET_NAMES:
+            name = next(rest, None)
+            if name is not None and not _safe_option(name):
                 return True
             letters.discard("o")
         if not letters <= _SET_FLAGS:
@@ -1095,17 +1212,31 @@ def _set_options(words: list[str]) -> bool:
 
 
 def _shell_flags(words: list[str]) -> bool:
-    """Another shell, started with any flag but ``-c`` (which takes the command), or any ksh."""
+    """Another shell started with any flag but ``-c`` (which takes the command) and the usual ones, or any ksh, or,
+    as the command itself, one that reads its commands from stdin or a script file."""
     for i, word in enumerate(words):
         name = word.rsplit("/", 1)[-1]
         if _KSH.fullmatch(name):
             return True
-        if name in _SHELLS:
-            for arg in words[i + 1 :]:
-                if arg[:1] not in "-+":
-                    break
-                if set(arg[1:]) - {"c"}:
+        if name not in _SHELLS:
+            continue
+        rest = iter(words[i + 1 :])
+        command = False
+        for arg in rest:
+            if arg[:1] not in "-+" or arg in ("-", "--"):
+                break
+            if arg[:2] == "--" or arg[0] == "+":
+                return True  # a long option (`--rcfile`, `--globdots`) or an option turned off
+            letters = set(arg[1:])
+            if "o" in letters:
+                if not _safe_option(next(rest, "")):
                     return True
+                letters.discard("o")
+            if letters - _SHELL_FLAGS:
+                return True
+            command = command or "c" in letters
+        if i == 0 and not command:
+            return True  # `… | zsh`, `zsh <<< …`, `bash script`: commands the gate doesn't see
     return False
 
 

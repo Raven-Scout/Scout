@@ -181,6 +181,7 @@ def test_a_glob_that_cant_name_a_secret_passes(vault: Path, secrets: Path, comma
         ("~/.scout-secr[^[:punct:]]ts/x", False, True),
         ("~/.scout-secr[[:digit:]]ts/x", False, False),
         ("~/.scout-secr[ets/x", False, False),  # never closes: the `[` is itself
+        ("~/.scout-secret[!]/x", False, True),  # ...but `[!]` never closing is zsh's any one character
         ("~/notes/*", True, False),
         ("/tmp/*", True, False),
         ("~/.scout-secrets/x", False, False),  # no wildcard: the literal judge's
@@ -332,6 +333,136 @@ def test_a_shell_bracket_through_a_link_is_denied(vault: Path, secrets: Path, ho
 )
 def test_a_review_false_deny_passes(vault: Path, secrets: Path, home: Path, command: str) -> None:
     assert _bash(vault, command) is None, command
+
+
+# ----- review of #861, round 2: options reaching the shell by other routes, and option names that are text --------
+
+ROUND2_OPTION_FORMS = [
+    # N1: an assigning expansion runs in this shell whatever the program, quoted or not
+    'echo "${options[globdots]::=on}"; cat ~/*/new-key',
+    'echo -n "${options[globdots]::=on}"; cat ~/*/new-key',
+    'print "${options[globdots]::=on}"; cat ~/*/new-key',
+    "printf '%s' \"${options[globdots]::=on}\"; cat ~/*/new-key",
+    'echo "${options[globdots]::=on}" >/dev/null; cat ~/*/new-key',
+    'echo "${options[globdots]::=on}" && cat ~/*/new-key',
+    'echo "x${options[glob${:-dots}]::=on}x" | cat; cat ~/*/new-key',
+    ': "${options[globdots]::=on}"; cat ~/*/new-key',
+    "n=opt; n+=ions; n+='[glo'; n+='bdots]'; echo \"${(P)n::=on}\"; cat ~/*/new-key",
+    "print -v 'options[globdots]' on; cat ~/*/new-key",
+    # N1: a shell reading its commands from stdin or a script, a start-up file, functions loaded from fpath
+    "echo 'setopt globdots; cat ~/*/new-key' | zsh",
+    "echo 'shopt -s dotglob; cat ~/*/new-key' | bash",
+    "printf 'set%s -4; cat ~/*/new-key' '' | zsh",
+    "zsh <<< 'setopt globdots; cat ~/*/new-key'",
+    "echo 'setopt globdots; cat ~/*/new-key' > ~/s; zsh ~/s",
+    "echo 'shopt -s dotglob' > ~/e; BASH_ENV=~/e bash -c 'cat ~/*/new-key'",
+    "echo 'shopt -s dotglob' > ~/e; env BASH_ENV=~/e bash -c 'cat ~/*/new-key'",
+    "printf 'set%s -4' '' > ~/e; ENV=~/e sh -i -c 'cat ~/*/new-key'",
+    "mkdir -p ~/z; echo 'setopt globdots' > ~/z/.zshenv; ZDOTDIR=~/z zsh -c 'cat ~/*/new-key'",
+    "echo 'setopt globdots' >> ~/.zshenv; zsh -c 'cat ~/*/new-key'",
+    "mkdir -p ~/fn && echo 'setopt globdots' > ~/fn/g && fpath+=(~/fn) && autoload -Uz g && g; cat ~/*/new-key",
+    "fpath=(~/fn $fpath); g; cat ~/*/new-key",
+    'echo "$(setopt globdots; cat ~/*/new-key)"',
+    # N2: a `set` argument or a command word that isn't literal may be any flag or builtin
+    "x=(-4); set $x; cat ~/*/new-key",
+    "set -- -4; set $@; cat ~/*/new-key",
+    'set -- -4 && set "$@"; cat ~/*/new-key',
+    "read -r o <<< -4; set $o; cat ~/*/new-key",
+    "x=-4; set ${=x}; cat ~/*/new-key",
+    "set ${:--4}; cat ~/*/new-key",
+    'a=(-4); set "${a[@]}"; cat ~/*/new-key',
+    "set -$(echo 4); cat ~/*/new-key",
+    "o=globdots; set -o $o; cat ~/*/new-key",
+    "c=set; $c -4; cat ~/*/new-key",
+    "c=setop; ${c}t -4; cat ~/*/new-key",
+    'c=(set -4); "${c[@]}"; cat ~/*/new-key',
+    "z=zsh; $z -4 -c 'cat ~/*/new-key'",
+    "z=/bin/zsh; $z -4 -c 'cat ~/*/new-key'",
+    "`echo set` -4; cat ~/*/new-key",
+    "builtin `echo set` -4; cat ~/*/new-key",
+    "x=1 `echo set` -4; cat ~/*/new-key",
+    "$'set' -4; cat ~/*/new-key",
+    "alias s=set; s -4; cat ~/*/new-key",
+    "trap 'setopt globdots' DEBUG; cat ~/*/new-key",
+    # still read fail-closed: what these run or turn on is unknown or may change dot matching
+    "source ./env.sh; cat ~/*/new-key",
+    ". ~/.zshrc; cat ~/*/new-key",
+    "bash -lc 'cat ~/*/new-key'",
+    "zsh -lc 'cat ~/*/new-key'",
+    "emulate sh; cat ~/*/new-key",
+    "setopt nullglob globdots; cat ~/*/new-key",
+    "shopt -s nullglob dotglob; cat ~/*/new-key",
+    "unsetopt NO_GLOB_DOTS; cat ~/*/new-key",
+    "setopt -m '*dots'; cat ~/*/new-key",
+]
+
+
+@pytest.mark.parametrize("command", ROUND2_OPTION_FORMS)
+def test_a_round2_option_form_counts(command: str) -> None:
+    assert hook_paths.glob_options(command), command
+
+
+# The gate reads a command piped or fed to a shell, but not a script file's own commands (a known gap).
+SCRIPT_FILE_FORM = "echo 'setopt globdots; cat ~/*/new-key' > ~/s; zsh ~/s"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param(c, marks=pytest.mark.xfail(strict=True, reason="the gate doesn't read a script file"))
+        if c == SCRIPT_FILE_FORM
+        else c
+        for c in ROUND2_OPTION_FORMS
+    ],
+)
+def test_a_round2_option_form_is_denied(vault: Path, home: Path, command: str) -> None:
+    _denied(_bash(vault, command))  # most as a secret read; an expanded command word may be denied before that
+
+
+ROUND2_PLAIN_FORMS = [
+    # an option's name in the arguments of a program that never runs them as shell text is text
+    'git commit -m "docs: explain setopt"; cat ~/*/notes/a.md',
+    'gh pr create --title x --body "uses shopt"; cat ~/*/notes/a.md',
+    'grep -n "options[" notes/a.md; cat ~/*/notes/a.md',
+    "cat ~/*/notes/a.md | grep -c setopt",
+    'echo "remember to setopt globdots"; cat ~/*/notes/a.md',
+    "print -z 'setopt globdots'; cat ~/*/notes/a.md",
+    "python3 -c \"print('(Done)')\"; cat ~/*/notes/a.md",  # a quoted command word in shell text is literal
+    'git commit -m "at `date`"; cat ~/*/notes/a.md',
+    "echo `date`; cat ~/*/notes/a.md",
+    # options that leave dot matching and the pattern syntax alone
+    "setopt nullglob; cat ~/*/notes/a.md",
+    "setopt NO_NOMATCH; cat ~/*/notes/a.md",
+    "unsetopt nomatch; cat ~/*/notes/a.md",
+    "shopt -s nullglob; cat ~/*/notes/a.md",
+    "set -k; cat ~/*/notes/a.md",
+    "set -o glob; cat ~/*/notes/a.md",
+    "setopt; cat ~/*/notes/a.md",
+    "setopt nullglob; cat ~/.z*",
+    "bash -e -c 'cat ~/*/notes/a.md'",
+    "bash -c 'set -euo pipefail; cat ~/*/notes/a.md'",
+    "zsh -c 'setopt nullglob; cat ~/*/notes/a.md'",
+]
+
+
+@pytest.mark.parametrize("command", ROUND2_PLAIN_FORMS)
+def test_a_round2_plain_form_leaves_the_options(command: str) -> None:
+    assert not hook_paths.glob_options(command), command
+
+
+@pytest.mark.parametrize("command", ROUND2_PLAIN_FORMS)
+def test_a_round2_false_deny_passes(vault: Path, secrets: Path, home: Path, command: str) -> None:
+    assert _bash(vault, command) is None, command
+
+
+@pytest.mark.parametrize("bracket", ["[!]", "[^]"])
+def test_a_negated_bracket_that_never_closes_is_any_one_character(
+    vault: Path, secrets: Path, home: Path, bracket: str
+) -> None:
+    """zsh reads `[!]` as any one character (bash as itself), so it may name the folder or a link to it."""
+    (home / "link").symlink_to(secrets)
+    assert "Scout's secrets" in _denied(_bash(vault, f"cat ~/lin{bracket}/anthropic-api-key"))
+    assert "Scout's secrets" in _denied(_bash(vault, f"cat ~/.scout-secret{bracket}/new-key"))
 
 
 SEC = ".scout-secrets"
