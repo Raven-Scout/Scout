@@ -68,7 +68,7 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
 from scout import paths
-from scout.kb.live_run import _DIGIT_PARAMS, _PARAM, _SUBST_NAME, _VAR, PREFIX, TREE, WriteKind
+from scout.kb.live_run import _DIGIT_PARAMS, _PARAM, _SUBST_NAME, _VAR, FOLLOWS, PREFIX, TREE, WriteKind
 from scout.kb.raw_read import KB_DIRS, filter_reaches_kb, is_kb_note_path, is_kb_path, raw_kb_read
 
 if TYPE_CHECKING:
@@ -250,6 +250,15 @@ def _deny_too_many(form: str) -> str:
     return (
         f"{MARK} This shell command names more files than Scout's gate checks in one call ({form}). Split it into "
         "smaller commands."
+    )
+
+
+def _deny_links_unseen(form: str) -> str:
+    return (
+        f"{MARK} In a scheduled run, `ditto -x` runs as a command of its own ({form}): it writes through the folder "
+        "symlinks already in its target, and Scout's gate can't see the ones an earlier step of the same command "
+        "may make. Run the earlier steps first and `ditto -x` in a separate command, or extract with `unzip` or "
+        "`tar`, which don't follow them."
     )
 
 
@@ -447,6 +456,7 @@ def _deny_skip_form(form: str) -> str:
     by_form = {
         hp.TOO_MANY: _deny_too_many,
         hp.UNRESOLVED: _deny_unresolved,
+        hp.LINKS_UNSEEN: _deny_links_unseen,
         hp.INLINE_WRITE: _deny_inline_write,
         hp.ANYWHERE: _deny_anywhere,
         hp.SECRETS: _deny_secrets,
@@ -568,9 +578,11 @@ def _decide_bash(
         if target is None:
             return hook_paths.UNRESOLVED  # round 3, must-fix 1: a run writes only paths the gate can read
         # live_run's kinds: a folder written below (an extract), a name split extends, a removal, a write.
-        check = {TREE: hook_paths.tree_write_protected, PREFIX: hook_paths.prefix_write_protected}.get(
-            str(removes), hook_paths.removes_protected if removes else hook_paths.protected_write
-        )
+        check = {
+            TREE: hook_paths.tree_write_protected,
+            FOLLOWS: hook_paths.follows_links_protected,
+            PREFIX: hook_paths.prefix_write_protected,
+        }.get(str(removes), hook_paths.removes_protected if removes else hook_paths.protected_write)
         # A glob writes (or removes) whatever it matches: judge each match, and the literal spelling.
         targets = _glob_targets(target)
         if targets is None:
