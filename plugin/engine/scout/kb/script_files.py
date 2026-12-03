@@ -204,10 +204,44 @@ def read_script(path: str, how: str, vault: Path, env: Mapping[str, str]) -> Scr
         # review of #840 round 9). An earlier run's change the integrity check put back after that run; one git
         # doesn't track can't be told apart, and is trusted as before.
         return Script(norm, trusted=True)
+    if runner and why in (EDITED, RUN_COMMITTED) and _as_rendered(_runner_rel(real, vault) or "", data, vault, env):
+        # What this engine's bootstrap writes there for this vault, byte for byte: `/scout-update` re-rendered it
+        # and it isn't committed yet (review of #840, round 10). Only while the config the render reads is the
+        # vault's own, unchanged: a run that set `claude_bin` there could have the render run anything.
+        return Script(norm, trusted=True)
     if len(data) > MAX_BYTES and why not in (TRACKED, RUN_COMMITTED):
         return Script(norm, unreadable=True)  # too big to read, unless the vault's git has it unchanged
     text = data.decode("utf-8", "replace")
     return Script(norm, text=text, protected=protected, tracked=why == TRACKED, why="" if why == TRACKED else why)
+
+
+def _as_rendered(rel: str, data: bytes, vault: Path, env: Mapping[str, str]) -> bool:
+    """Whether ``data`` is what this engine's bootstrap renders at the runner path ``rel`` for ``vault``, from a
+    ``scout-config.yaml`` git has unchanged. Anything that fails is a no."""
+    config = vault / "scout-config.yaml"
+    try:
+        if vault_class(config.resolve(), config.read_bytes(), vault, env) != TRACKED:
+            return False
+        return _rendered_runners(str(vault), config.stat().st_mtime_ns).get(rel) == data
+    except Exception:  # noqa: BLE001 - a render the gate can't make vouches for nothing
+        return False
+
+
+_RENDERS: dict[tuple[str, int], dict[str, bytes]] = {}
+
+
+def _rendered_runners(vault: str, stamp: int) -> dict[str, bytes]:
+    if (vault, stamp) not in _RENDERS:
+        import scout
+        from scout.kb.hook_paths import RUNNER_FILES
+        from scout.scripts.bootstrap import config_from_vault, managed_renders
+
+        plugin_root = Path(scout.__file__).resolve().parent.parent.parent
+        cfg = config_from_vault(Path(vault), plugin_root=plugin_root, plugin_version=scout.__version__)
+        _RENDERS[(vault, stamp)] = {
+            r.file.vault_rel: r.text.encode("utf-8") for r in managed_renders(cfg) if r.file.vault_rel in RUNNER_FILES
+        }
+    return _RENDERS[(vault, stamp)]
 
 
 def _git(vault: Path, args: list[str], env: Mapping[str, str]) -> str | None:
@@ -348,7 +382,8 @@ _SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 def _since_run_start(home: Path, stamped: Mapping[str, tuple[str, str]], env: Mapping[str, str]) -> bool:
     """Whether one of ``stamped``'s commits (``{sha: (committer time, subject)}``) was made during the run: not in
     the history of ``SCOUT_RUN_START_HEAD``, or, without it, committed at or after ``SCOUT_RUN_STARTED``. A start
-    HEAD git can't read is a yes. Neither set (not a runner's run): no."""
+    HEAD git can't read is a yes. Neither set is a yes too (review of #840, round 10): the gate judges only runs, and
+    a run whose runner didn't say when it started may have made any commit, so none vouches for a script."""
     start = env.get("SCOUT_RUN_START_HEAD", "").strip()
     if start:
         if not _SHA.fullmatch(start):
@@ -359,7 +394,7 @@ def _since_run_start(home: Path, stamped: Mapping[str, tuple[str, str]], env: Ma
     started = env.get("SCOUT_RUN_STARTED", "").strip()
     if started.isdigit():
         return any(not ct.isdigit() or int(ct) >= int(started) for ct, _subject in stamped.values())
-    return False
+    return True
 
 
 def _git_stdin(vault: Path, args: list[str], data: bytes, env: Mapping[str, str]) -> str | None:

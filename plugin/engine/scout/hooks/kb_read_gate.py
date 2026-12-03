@@ -572,7 +572,6 @@ def _decide_bash(
         RECORDED_SCRIPTS,
         RESOLVED,
         RESOLVED_WHY,
-        RUN_WRITTEN,
         SCRIPT_FORM,
         UNRESOLVED_READ,
         denied_word,
@@ -795,8 +794,10 @@ def _decide_bash(
             break
         if raw_kb_read(text, in_kb=_in_kb(cwd, vault), cwd=str(cwd), vault=str(vault), env=env):
             why, script_mode, script_path = RESOLVED_WHY.get(at, ("", "", ""))
-            if script_mode in (OWN, RUN_WRITTEN) and not DENY_TRACKED_SCRIPT_KB_READS:
-                tracked_reads.add(script_path)  # a tracked script's KB read: recorded (TRACKED_SCRIPT_KB_READ_EVENT)
+            if script_mode == OWN and not DENY_TRACKED_SCRIPT_KB_READS:
+                # The vault's own script's KB read: recorded (TRACKED_SCRIPT_KB_READ_EVENT). A run-written one's
+                # stands (review of #840, round 10: record-only is for the vault's own scripts).
+                tracked_reads.add(script_path)
                 continue
             flagged = True
             if why and not DENIED_IN:
