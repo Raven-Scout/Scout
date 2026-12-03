@@ -24,6 +24,7 @@ from __future__ import annotations
 import posixpath
 import re
 import shlex
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from scout.kb.copy_options import KNOWN
@@ -232,7 +233,9 @@ def _copy(name: str, args: list[str]) -> OtherReads:
         sources, dests = plain[:-1], plain[-1:]
     else:
         sources, dests = (plain if name == "rsync" else []), []  # `rsync -r src` lists what it would copy
-    return OtherReads(reads=[(s, how) for s in sources], dests=dests)
+    # rsync's -e is the command it starts for a remote operand (`-e 'sh -c "…"'`): a command of its own.
+    programs = _values(opts, "-e", "--rsh") if name == "rsync" else []
+    return OtherReads(reads=[(s, how) for s in sources], dests=dests, programs=programs)
 
 
 def _split(name: str, args: list[str]) -> OtherReads:
@@ -1295,10 +1298,70 @@ class CopyWrites:
     # Names it writes files that start with (split's PREFIX makes PREFIXaa, PREFIXab…): a protected name it could
     # complete in that folder is a protected write. "x" in the folder it runs in, by default.
     stems: list[str] = field(default_factory=list)
+    # Sources it removes once they are copied (zip -m, rsync --remove-source-files, 7z -sdel, tar --remove-files):
+    # judged as rm's operands are.
+    removed: list[str] = field(default_factory=list)
 
 
 # What an extract that may write any path at all stands for (tar -P, bsdcpio --insecure, unzip -:, 7z -spf).
 EVERYWHERE = "/"
+
+# The options a program reads from the environment before its command line's (Info-ZIP's unzip and zip, GNU tar):
+# judged as options on the command line (review of #842, F6).
+ENV_OPTIONS: dict[str, tuple[str, ...]] = {
+    "unzip": ("UNZIP", "UNZIPOPT"),
+    "zip": ("ZIPOPT", "ZIP"),
+    "tar": ("TAR_OPTIONS",),
+}
+# The command rsync starts for a remote operand when no -e does, and where it keeps a partial file.
+ENV_RSH = "RSYNC_RSH"
+ENV_PARTIAL_DIR = "RSYNC_PARTIAL_DIR"
+# Every variable a copy or extract program takes an option from that the gate reads. (SIMPLE_BACKUP_SUFFIX is not
+# read: a backup with no suffix given is denied whatever it holds, see _backups.)
+ENV_NAMES = frozenset({n for names in ENV_OPTIONS.values() for n in names} | {ENV_RSH, ENV_PARTIAL_DIR})
+Env = Mapping[str, list[str]]  # a variable's name -> each value it may hold
+# An option word as unzip, zip and tar split a variable into them: no quoting, no variable, no pattern.
+_ENV_WORD = re.compile(r"[A-Za-z0-9_./~+=:,@%^-]+")
+# More values than this are not read one by one.
+_MAX_ENV_VARIANTS = 32
+
+
+def _unread(value: str) -> bool:
+    """Whether a variable's value is one the gate can't read: set by a command (``$(…)``, ``read``) or from a
+    variable it doesn't know."""
+    return "$" in value or "`" in value
+
+
+def _tar_new_style(args: list[str]) -> list[str]:
+    """tar's ``args`` with an old-style bundle (``xvf a.tar``) spelled as the options it is (``-x -v -f a.tar``):
+    GNU tar reads TAR_OPTIONS before them."""
+    if not args or args[0].startswith("-"):
+        return args
+    rest = list(args[1:])
+    out: list[str] = []
+    for ch in args[0]:
+        out.append("-" + ch)
+        if ch in _TAR_LETTER_VALUES and rest:
+            out.append(rest.pop(0))
+    return [*out, *rest]
+
+
+def _env_args(kind: str, args: list[str], env: Env) -> tuple[list[list[str]], bool]:
+    """``args`` as the program reads them, with each value its option variables may hold put first (unzip and zip
+    read the first of their two that is set: each is tried), and whether a value can't be read (quoted, built at
+    run time, or too many of them): the call then writes anywhere."""
+    variants: list[list[str]] = []
+    unread = False
+    for name in ENV_OPTIONS.get(kind, ()):
+        for value in env.get(name, []):
+            words = value.split()
+            if not words:
+                continue
+            if _unread(value) or not all(_ENV_WORD.fullmatch(w) for w in words) or len(variants) >= _MAX_ENV_VARIANTS:
+                unread = True
+            else:
+                variants.append([*words, *(_tar_new_style(args) if kind == "tar" else args)])
+    return variants or [args], unread
 
 
 def _remote(path: str) -> str:
@@ -1364,10 +1427,10 @@ def _backup_files(replaced: list[str], suffixes: list[str], from_env: bool) -> C
     return out
 
 
-def _copy_writes(kind: str, args: list[str]) -> CopyWrites:
+def _copy_writes(kind: str, args: list[str], env: Env) -> CopyWrites:
     """cp, install, rsync, scp: the target (``-t DIR`` or the last operand), and each source's name inside it, or
-    its whole path with cp ``--parents`` and rsync ``-R``; the target itself with ``-T``; and each replaced file's
-    backup."""
+    its whole path with cp ``--parents`` and rsync ``-R``; the target itself with ``-T``; each replaced file's
+    backup; and the sources ``rsync --remove-source-files`` removes."""
     takes = {"cp": _CP_VALUES, "install": _INSTALL_VALUES, "rsync": _RSYNC_VALUES, "scp": _SCP_VALUES}[kind]
     opts, plain = _getopt(args, takes, _LONGS.get(kind, frozenset()))
     out = CopyWrites()
@@ -1380,7 +1443,7 @@ def _copy_writes(kind: str, args: list[str]) -> CopyWrites:
         out.files += _values(opts, "--log-file")
         for batch in _values(opts, "--write-batch", "--only-write-batch"):
             out.files += [batch, f"{batch}.sh"]  # the batch and the script that replays it
-        out.trees += _values(opts, "--backup-dir", "--partial-dir")
+        out.trees += [*_values(opts, "--backup-dir", "--partial-dir"), *env.get(ENV_PARTIAL_DIR, [])]
         out.files += map(_temp_file, _values(opts, "-T", "--temp-dir"))
     target = _values(opts, "-t", "--target-directory")
     if target:
@@ -1424,6 +1487,10 @@ def _copy_writes(kind: str, args: list[str]) -> CopyWrites:
             backups = _backup_files([dest, *landed], suffixes, from_env)
             out.files += backups.files
             out.trees += backups.trees
+    if kind == "rsync" and _has(opts, "--remove-source-files", "--remove-sent-files"):
+        out.removed += [_remote(s) for s in sources]
+        if _has(opts, "--files-from"):  # the names it removes are in a list the command doesn't show
+            out.trees.append(EVERYWHERE)
     return out
 
 
@@ -1460,7 +1527,8 @@ def backup_writes(name: str, args: list[str]) -> CopyWrites:
 
 def _tar_writes(args: list[str]) -> CopyWrites:
     """tar, gtar, bsdtar: an extract writes below each ``-C`` folder (else where it runs), the archive written by
-    ``c``/``r``/``u``, and an incremental snapshot file. ``-P`` (or bsdtar's ``--insecure``) extracts any path."""
+    ``c``/``r``/``u`` (and its backup, with GNU's ``--backup``), and an incremental snapshot file. ``-P`` (or
+    bsdtar's ``--insecure``) extracts any path. GNU's ``--remove-files`` removes what it archived."""
     events = _tar_events(args)
     opts = [(f, v) for f, v in events if f is not None]
     out = CopyWrites(files=_values(opts, "-g", "--listed-incremental", "--index-file", "--volno-file"))
@@ -1468,6 +1536,17 @@ def _tar_writes(args: list[str]) -> CopyWrites:
     if _has(opts, "-c", "-r", "-u", "-A", "--create", "--append", "--update", "--catenate", "--concatenate",
             "--delete"):  # fmt: skip
         out.files += archive
+        if _has(opts, "--backup", "--suffix"):  # GNU tar renames the archive it replaces, as cp -b does
+            given = _values(opts, "--suffix")
+            backups = _backup_files(archive, given or ["~"], not given)
+            out.files += backups.files
+            out.trees += backups.trees
+        if _has(opts, "--remove-files"):
+            read = _tar(args)
+            lists = _values(opts, "-T", "--files-from")
+            out.removed += [word for word, _how in read.reads if word not in lists]
+            if read.built or read.stdin_list:  # the names are in a list file, or on stdin
+                out.trees.append(EVERYWHERE)
         return out
     if not _has(opts, "-x", "--extract", "--get") or _has(opts, "-O", "--to-stdout", "--to-command"):
         return out
@@ -1560,8 +1639,8 @@ def _unzip_writes(args: list[str]) -> CopyWrites:
 
 def _7z_writes(args: list[str]) -> CopyWrites:
     """7z x|e extracts below ``-oDIR`` (else where it runs), unless ``-so`` prints it; a|u|d|rn write the archive
-    (its working folder ``-wDIR`` too). ``-spf`` keeps absolute paths. After ``--`` every word is a name, so
-    ``-- -oDIR`` names no folder (review of #842, round 6)."""
+    (its working folder ``-wDIR`` too). ``-spf`` keeps absolute paths; ``-sdel`` deletes what a|u archived. After
+    ``--`` every word is a name, so ``-- -oDIR`` names no folder (review of #842, round 6)."""
     ended = args.index("--") if "--" in args else len(args)
     flags = [a for a in args[:ended] if a.startswith("-")]
     plain = [a for a in args[:ended] if not a.startswith("-")] + args[ended + 1 :]
@@ -1574,18 +1653,33 @@ def _7z_writes(args: list[str]) -> CopyWrites:
             trees.append(EVERYWHERE)
         return CopyWrites(trees=trees)
     if command in ("a", "u", "d", "rn"):
-        return CopyWrites(files=plain[1:2], trees=[f[2:] for f in flags if f.startswith("-w") and len(f) > 2])
+        out = CopyWrites(files=plain[1:2], trees=[f[2:] for f in flags if f.startswith("-w") and len(f) > 2])
+        if command in ("a", "u") and any(f.casefold() == "-sdel" for f in flags):
+            # -sdel deletes what it archived: the names given, else everything in the folder it runs in. A list
+            # file (@FILE) or an include switch (-i!PATH) names files the gate doesn't read.
+            out.removed += plain[2:] or ["."]
+            if any(p.startswith("@") for p in plain[2:]) or any(f.casefold().startswith("-i") for f in flags):
+                out.trees.append(EVERYWHERE)
+        return out
     return CopyWrites()
 
 
 def _zip_writes(args: list[str]) -> CopyWrites:
     """zip ARCHIVE …: the archive (zip adds ``.zip`` to a name without a suffix), or ``--out``'s, and the log
-    ``-lf``/``--logfile-path`` names."""
+    ``-lf``/``--logfile-path`` names. ``-m`` removes the files it archived."""
     opts, plain = _zip_parse(args)
     out = _values(opts, *_ZIP_OUT) or [a for a in plain[:1] if a != "-"]
     files = [*out, *(f"{a}.zip" for a in out if "." not in posixpath.basename(a))]
     files += _values(opts, "-lf", "--logfile-path")
-    return CopyWrites(files=[*files, *map(_temp_file, _values(opts, "-b", "--temp-path"))])
+    found = CopyWrites(files=[*files, *map(_temp_file, _values(opts, "-b", "--temp-path"))])
+    if _has(opts, "-m", "--move"):
+        read = _zip(args)
+        found.removed += [word for word, _how in read.reads]
+        if _has(opts, "-R", "--recurse-patterns"):
+            found.removed.append(".")  # its operands are patterns, matched below the folder it runs in
+        if read.stdin_list:
+            found.trees.append(EVERYWHERE)  # the names are on its stdin
+    return found
 
 
 def _temp_file(folder: str) -> str:
@@ -1616,17 +1710,28 @@ def _split_writes(kind: str, args: list[str]) -> CopyWrites:
     return out
 
 
-def copy_writes(name: str, args: list[str], *, guess: bool = False) -> CopyWrites | None:
-    """Where ``name args`` writes, for a :data:`COPY_PROGRAMS` program (else None). Destinations only: what it reads
-    is :func:`other_reads`' (or raw_read's). ``--help`` or ``--version`` changes nothing: bsdcpio still copies.
+def copy_writes(name: str, args: list[str], *, guess: bool = False, env: Env | None = None) -> CopyWrites | None:
+    """Where ``name args`` writes, and the sources it removes, for a :data:`COPY_PROGRAMS` program (else None).
+    What it reads is :func:`other_reads`' (or raw_read's). ``--help`` or ``--version`` changes nothing: bsdcpio
+    still copies. ``env`` holds the variables the call sets that a program takes options from (:data:`ENV_NAMES`),
+    each with every value it may hold: they are read as the program reads them.
     An option the program doesn't have fails closed, unless ``name`` is only a ``guess`` at a command word the gate
     can't name (live_run judges it as each program it may be): its options are the unknown program's, and every
     operand is judged as a path on its own."""
     program = COPY_PROGRAMS.get(name)
     if program is None:
         return None
-    out = _copy_writes_of(program.kind, args)
-    if not guess and _unknown_option(program.kind, args):
+    env = env or {}
+    variants, unread = _env_args(program.kind, args, env)
+    out = CopyWrites()
+    for one in variants:
+        found = _copy_writes_of(program.kind, one, env)
+        for mine, more in ((out.files, found.files), (out.trees, found.trees), (out.stems, found.stems),
+                           (out.removed, found.removed)):  # fmt: skip
+            mine += more if len(variants) == 1 else [p for p in more if p not in mine]
+        if not guess and _unknown_option(program.kind, one):
+            unread = True
+    if unread:
         out.trees.append(EVERYWHERE)
     return out
 
@@ -1683,9 +1788,9 @@ def _unknown_option(kind: str, args: list[str]) -> bool:
     return False
 
 
-def _copy_writes_of(kind: str, args: list[str]) -> CopyWrites:
+def _copy_writes_of(kind: str, args: list[str], env: Env) -> CopyWrites:
     if kind in ("cp", "install", "rsync", "scp"):
-        return _copy_writes(kind, args)
+        return _copy_writes(kind, args, env)
     if kind == "tar":
         return _tar_writes(args)
     if kind == "ditto":

@@ -1925,13 +1925,17 @@ def _prefix_assignments(stripped: _Stripped) -> dict[str, str]:
 def _other_programs(words: list[str]) -> list[str]:
     """The shell commands a program in ``words`` runs (awk's ``system()``, perl's backticks, …)."""
     from scout.kb import raw_read
-    from scout.kb.other_reads import other_reads
+    from scout.kb.other_reads import ENV_RSH, other_reads
 
     stripped = raw_read._strip(words).words
     if not stripped:
         return []
-    other = other_reads(raw_read._command_name(stripped[0]), stripped[1:])
-    return other.programs if other is not None else []
+    name = raw_read._command_name(stripped[0])
+    other = other_reads(name, stripped[1:])
+    programs = list(other.programs) if other is not None else []
+    if name == "rsync":  # RSYNC_RSH is its -e: the command it starts for a remote operand
+        programs += [v for v in _program_env(words).get(ENV_RSH, []) if v.strip()]
+    return programs
 
 
 # How a reader takes a path it's handed: "file" opens files (a folder only prints an error), "folder" also reads a
@@ -3090,6 +3094,38 @@ def _edited_files(args: list[str], script_flags: str) -> list[str]:
     return files
 
 
+def _program_env(words: list[str]) -> dict[str, list[str]]:
+    """The variables a copy or extract program takes options from (scout.kb.other_reads.ENV_NAMES: UNZIP,
+    TAR_OPTIONS, RSYNC_RSH, …) that this call set, each with every value it may hold: on the
+    command itself (``UNZIP='-d ~' unzip``, ``env UNZIP=… unzip``) or earlier (``export UNZIP=…; unzip``). One set
+    earlier counts whether or not it was exported: the gate doesn't follow which names are."""
+    from scout.kb.other_reads import ENV_NAMES
+
+    env = {name: list(values) for name in ENV_NAMES if (values := _STATE["vars"].get(name))}
+    for word in words[: len(words) - len(_past_runners(words))]:
+        m = _ASSIGN.match(word)
+        if m is not None and m[1] in ENV_NAMES:
+            env[m[1]] = _substitute(word.partition("=")[2])
+    return env
+
+
+def _past_runners(words: list[str]) -> list[str]:
+    """``words`` from the program that does the work: past keywords, assignments and each program that runs the
+    next one with its options (``env A=1``, ``timeout 5``, ``nice -n 10``, ``sudo -u x``)."""
+    while True:
+        while words and (_ASSIGN.match(words[0]) or words[0] in _KEYWORDS):
+            words = words[1:]
+        if not words or _program(words[0]) not in _RUNS_NEXT:
+            return words
+        at = _command_word_indexes(words)
+        if len(at) > 1:
+            words = words[at[1] :]
+        elif _program(words[0]) in _PREFIX:
+            words = words[1:]  # `command -v x`, a bare `sudo`: as before, the words after it
+        else:
+            return words
+
+
 def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: bool = False) -> str | None:
     """Whether a command writes what decides which checks run: a redirect, or a command that writes files. A copy
     or extract program writes where :func:`scout.kb.other_reads.copy_writes` says: files; folders it may write
@@ -3100,8 +3136,8 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: b
     from scout.kb import hook_paths
     from scout.kb.other_reads import EVERYWHERE, backup_writes, copy_writes
 
-    while words and (_ASSIGN.match(words[0]) or words[0] in _KEYWORDS or _program(words[0]) in _PREFIX):
-        words = words[1:]
+    env = _program_env(words)
+    words = _past_runners(words)
     written = list(targets)
     removed: list[str] = []
     linked: list[str] = []
@@ -3114,12 +3150,15 @@ def _hook_write_form(words: list[str], targets: list[str], cwd: str, *, guess: b
         plain = [a for a in args if not a.startswith("-")]
         if name in _REMOVERS:
             removed += plain[:-1] if name == "mv" else plain
-        copied = copy_writes(name, args, guess=guess)
+        copied = copy_writes(name, args, guess=guess, env=env)
         if copied is not None:
             written += copied.files
             copied_files += copied.files
             trees += copied.trees
             prefixes += copied.stems
+            # zip -m, rsync --remove-source-files, 7z -sdel, tar --remove-files: its sources go, as rm's do.
+            removed += copied.removed
+            copied_files += copied.removed
         # cp, install and rsync write where copy_writes says, read with their own options (`--exclude .git` names
         # no source: review of #842, round 5).
         if name == "mv":
