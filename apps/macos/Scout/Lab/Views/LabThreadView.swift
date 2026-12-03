@@ -115,7 +115,15 @@ struct LabThreadView: View {
 
     /// A question row's composer, or none on a rejected thread (ruling R5).
     private func questionComment(_ q: LabQuestion, in doc: LabThreadDocument) -> ((String) async -> Bool)? {
-        LabThreadModel.canComment(status: doc.status) ? comment(on: .question(q.qid)) : nil
+        guard LabThreadModel.canComment(status: doc.status) else { return nil }
+        return comment(on: .question(q.qid))
+    }
+
+    /// An experiment row's composer, or none on a rejected thread (ruling R5). A guard, not a
+    /// `? closure : nil` ternary: older Xcode (26.3) can't type an optional async closure from that.
+    private func experimentComment(_ e: LabExperiment, in doc: LabThreadDocument) -> ((String) async -> Bool)? {
+        guard LabThreadModel.canComment(status: doc.status) else { return nil }
+        return comment(on: .experiment(e.eid))
     }
 
     /// The composer's send for a comment on `target`. It waits for an in-flight write, as
@@ -373,7 +381,7 @@ struct LabThreadView: View {
                         onAction: verbHandler.map { run in { verb in run(verb, e.eid) } },
                         threadStatus: doc.status,
                         writing: writing,
-                        onComment: LabThreadModel.canComment(status: doc.status) ? comment(on: .experiment(e.eid)) : nil)
+                        onComment: experimentComment(e, in: doc))
                 }
                 if doc.privateExperiments > 0 {
                     Text(LabThreadModel.privateExperimentsLine(doc.privateExperiments))
