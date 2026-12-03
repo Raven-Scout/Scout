@@ -78,6 +78,9 @@ class BootstrapConfig:
     # (phase_assembly.WRAP_CHANNELS) get the wrap notification section.
     # None = all of them.
     wrap_channels: frozenset[str] | None = None
+    # The clock for the times the install stamps (the Lab migration marker). None = the vault's
+    # wall clock. The eval fixture build pins it, so two builds of the same day are identical.
+    now: _dt.datetime | None = None
 
     def __post_init__(self) -> None:
         # Vaults configured before a probe-key rename (gmail → email) carry the
@@ -1338,7 +1341,7 @@ def install(cfg: BootstrapConfig) -> InstallResult:
         _stage_install_scoutctl_shim(cfg)
         _stage_version_stamp(cfg, is_upgrade=False)
         # After the stamp, so the vault's zone is read from its config. Host state, gitignored with its lock.
-        _stage_lab_migration_done(cfg.vault)
+        _stage_lab_migration_done(cfg.vault, cfg.now)
         marker.unlink(missing_ok=True)
         # After the stamp and the marker, so the initial commit holds the whole
         # install (scout-config.yaml included) and never the marker.
@@ -1383,13 +1386,13 @@ def _stage_migrations(cfg: BootstrapConfig) -> None:
         print(f"warning: lab migration skipped: {e}; the next scout-update retries", file=sys.stderr)
 
 
-def _stage_lab_migration_done(vault: Path) -> None:
+def _stage_lab_migration_done(vault: Path, now: _dt.datetime | None = None) -> None:
     """Mark a new vault's Lab migration ``done`` (ruling R8): it never had a research queue to move.
 
     Without the marker, the research topic notes Lab-era runs write would read as past research on the first
-    upgrade and set off a needless grouping run.
+    upgrade and set off a needless grouping run. ``now`` is :attr:`BootstrapConfig.now`.
     """
-    when = lab_ops.stamp(vault).replace(" ", "T")  # as the migration stamps it: the vault's zone
+    when = lab_ops.stamp(vault, now).replace(" ", "T")  # as the migration stamps it: the vault's zone
     lab_migration.write_state(vault, lab_migration.MigrationState("done", when, when, [], []))
 
 
