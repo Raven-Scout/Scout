@@ -177,10 +177,11 @@ ADDED_PATTERN_RE = re.compile(ADDED_PATTERN)
 # `hash`, `rehash` and `commands[…]` (the command table), and zsh's `emulate`, whose `-c` runs code. After a change a
 # bare command word may run a file of the run's own, so Python judges each one.
 PATH_ALTERNATIVES = (
-    r"(^|[^A-Za-z0-9_])PATH([^A-Za-z0-9_]|$)",
+    r"(^|[^A-Za-z0-9_]|\\[nt])PATH([^A-Za-z0-9_]|$)",
     r"(^|[^A-Za-z0-9_./-]|\\[nt])path([^A-Za-z0-9_./-]|$)",
     r"(^|[^A-Za-z0-9_.-]|\\[nt])(hash|rehash|emulate)([^A-Za-z0-9_.-]|$)",
     r"commands\[",
+    r"(^|[^A-Za-z0-9_.-]|\\[nt])commands([^A-Za-z0-9_.-]|$)",
 )
 PATH_PATTERN = "|".join(PATH_ALTERNATIVES)
 # A run's commands that change where a program is found, or run code through emulate, and that no other rule
@@ -199,6 +200,14 @@ PATH_FORMS = (
     "emulate sh -c 'cat notes.md'",
     "emulate -L zsh; ls",
     "commands[ls]=tmp/evil; ls",
+    # review of #879: after a newline or a tab (JSON \n, \t), and the whole table
+    "true\n\tPATH=tmp evil.sh",
+    "echo a;\tPATH=tmp evil.sh",
+    "ls\nPATH=tmp\nls",
+    "commands=(ls tmp/ls); ls",
+    "commands+=(ls tmp/ls); ls",
+    "set -A commands ls tmp/ls; ls",
+    "read -A commands < f; ls",
 )
 # Their neighbours, which stay in the shell: a longer name, a path's part, a word that only holds the letters.
 NOT_PATH_FORMS = (
@@ -210,6 +219,8 @@ NOT_PATH_FORMS = (
     "echo rehashed",
     "ls hash.txt",
     "echo emulated",
+    "echo subcommands",
+    "ls commands.txt",
 )
 # Everything appended to the old pattern, in prefilter.sh's order: the expansions, HOME, the readers, then PATH.
 NEW_ALTERNATIVES_PATTERN = f"{EXPANSION_PATTERN}|{ADDED_PATTERN}|{READER_PATTERN}|{PATH_PATTERN}"

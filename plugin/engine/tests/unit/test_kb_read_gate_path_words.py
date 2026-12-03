@@ -72,6 +72,26 @@ LEAKS = [
     ": <<EOF2\n${PATH::=tmp}\nEOF2\nevil.sh",
     # a builtin turned off is looked up like any program
     "PATH=tmp:$PATH; disable echo; echo hi",
+    # review of #879: arithmetic with spaces or an operator, and `let`
+    "(( PATH = 1 )); ls",
+    ": $(( PATH = 1 )); ls",
+    "(( PATH =1 )); ls",
+    "(( a, PATH = 1 )); ls",
+    "(( PATH *= 2 )); ls",
+    'let "PATH = 1"; ls',
+    'echo "$(( a, PATH = 1 ))"; ls',
+    # review of #879: the whole command table, and bash's `hash -p … --`
+    "commands=(ls $PWD/tmp/ls); ls",
+    "commands+=(ls $PWD/tmp/ls); ls",
+    "set -A commands ls $PWD/tmp/ls; ls",
+    "read -A commands < f; ls",
+    ": ${commands[ls]::=$PWD/tmp/ls}; ls",
+    "hash -p tmp/ls -- ls; ls",
+    # review of #879: BSD env's own search path
+    "env -P tmp evil.sh",
+    "env -i -P tmp evil.sh",
+    "env -Ptmp evil.sh",
+    "env -P /bin:tmp ls",
 ]
 
 
@@ -112,6 +132,10 @@ ALLOWED = [
     # emulate with code that does nothing a run may not
     "emulate sh -c 'echo hi'",
     "emulate -L zsh; ls docs",
+    "(( PATH == 1 )) && ls",
+    "env -P /usr/bin /bin/ls docs",
+    "env -P /bin ls docs",
+    "hash -p /bin/cat -- c; c docs/a.md",
 ]
 
 
@@ -146,6 +170,9 @@ def test_a_folder_already_in_the_runs_path_is_no_change(vault: Path) -> None:  #
         "emulate -L zsh -c 'cat knowledge-base/people.md'",
         "emulate -R sh -o shwordsplit -c 'cat knowledge-base/people.md'",
         'emulate zsh -c "cat knowledge-base/people.md"',
+        "emulate sh -c -- 'cat knowledge-base/people.md'",
+        "emulate sh -c - 'cat knowledge-base/people.md'",
+        "emulate sh -o shwordsplit -c -- 'cat knowledge-base/people.md'",
         "emulate sh -c 'HOME=/tmp/h ls'",
         "emulate sh -c 'SCOUT_MODE= ls'",
         "emulate sh -c 'git commit --no-verify -m x'",

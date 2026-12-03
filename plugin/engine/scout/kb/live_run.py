@@ -2289,7 +2289,7 @@ _SYSTEM_GITS = (
 # Builtins that set the variables they name (a PATH they name is a change the gate can't follow).
 _PATH_SETTER = re.compile(
     r"(?:^|\s)(?:export|declare|typeset|local|readonly|integer|float|read|vared|getopts|zparseopts|unset|print|printf"
-    r"|set|mapfile|readarray|select|for|zstyle|zformat|strftime|getln|sysread)(?:\s|$)"
+    r"|set|mapfile|readarray|select|for|zstyle|zformat|strftime|getln|sysread|let)(?:\s|$)"
 )
 
 
@@ -2433,6 +2433,13 @@ def _path_keeps_git(command: str, masked: str | None = None, word: str | None = 
             segment = re.split(r"[;&|\n(){}`]", text[:start])[-1]
             if _PATH_SETTER.search(segment) or index is not None:
                 return False
+            # Arithmetic assigns with spaces and with an operator (`(( PATH = 1 ))`, `$[a, PATH *= 2]`, `let
+            # "PATH = 1"`): a value the gate doesn't work out, refused (review of #879).
+            arith = re.match(r"\s*(\*\*|<<|>>|[-+*/%&|^])?=(?!=)", rest)
+            if arith is not None:
+                before = text[:start]
+                if arith[1] or before.rfind("((") > before.rfind("))") or before.rfind("[") > before.rfind("]"):
+                    return False
             continue
         rest = rest[len(op[0]) :]
         appends = op[0] == "+=" and index is None  # `PATH+=:x`, `path+=(x)`: after the old value
@@ -2455,6 +2462,9 @@ def _path_keeps_git(command: str, masked: str | None = None, word: str | None = 
 # the run can write, or in one the gate can't work out: a file the run wrote, run by a name the gate never reads
 # (PR #840's security review, 2026-11-30). Refused until the gate reads script files.
 PATH_FORM = "a program found through a PATH the run changed"
+# The key in ``_STATE["hashed"]`` for a change to the whole command table (`commands=(…)`, `set -A commands`): every
+# bare word may then be any file.
+_ANY_WORD = "\0"
 # Words the shell never looks up in PATH: its reserved words and zsh's builtins (bash's are among them).
 _NOT_LOOKED_UP = frozenset(
     """
@@ -2474,7 +2484,7 @@ _TURNS_NAMES_OFF = re.compile(r"(?<![\w/.-])(?:disable|enable|unfunction|unhash|
 _PATH_SET = re.compile(r"(?<![A-Za-z0-9_$])(?:PATH|path)(?:\[[^\]]*\])?\+?=|\$\{PATH:{0,2}=")
 # An assignment to it that double quotes don't stop: arithmetic (`$[PATH=5]`, `$a[PATH=5]`, `$((PATH=5))`) and
 # `${PATH::=…}`.
-_QUOTED_PATH_SET = re.compile(r"[\[(]\s*(?:PATH|path)\s*(?:[-+*/%&|^]|<<|>>)?=(?!=)|\$\{(?:PATH|path):{0,2}=")
+_QUOTED_PATH_SET = re.compile(r"[\[(,]\s*(?:PATH|path)\s*(?:\*\*|<<|>>|[-+*/%&|^])?=(?!=)|\$\{(?:PATH|path):{0,2}=")
 
 
 def _path_word_form(words: list[str]) -> str | None:
@@ -2483,6 +2493,8 @@ def _path_word_form(words: list[str]) -> str | None:
     run can write, or one the gate can't work out, comes before the folder that holds the word
     (:func:`_path_keeps_git`), or ``hash`` or ``commands[…]`` points the word at such a file. Reserved words,
     builtins and the command's own functions are never looked up, unless the command turns one off."""
+    if _env_alt_path(words):
+        return PATH_FORM
     hashed: dict[str, str | None] = _STATE["hashed"]
     # A here-document that expands runs its `${PATH::=…}` and `$[PATH=…]` too: its body is read like a command.
     bodies = [body for body, expands in _STATE["bodies"] if expands and _PATH_WORD.search(body)]
@@ -2506,8 +2518,8 @@ def _path_word_form(words: list[str]) -> str | None:
         off = any(_TURNS_NAMES_OFF.search(masked) for _text, masked in scanned)
         if not off and (word in _NOT_LOOKED_UP or word in _STATE["functions"]):
             continue
-        if word in hashed:
-            target = hashed[word]
+        if word in hashed or _ANY_WORD in hashed:
+            target = hashed.get(word)
             if target is None or not (os.path.dirname(target) in allowed or _run_cant_write(target)):
                 return PATH_FORM
             continue  # the table names the file: PATH isn't searched
@@ -2517,6 +2529,51 @@ def _path_word_form(words: list[str]) -> str | None:
         if any(_PATH_WORD.search(masked) and not _path_keeps_git(text, masked, word, lone) for text, masked in scanned):
             return PATH_FORM
     return None
+
+
+def _env_alt_path(words: list[str]) -> bool:
+    """Whether a command word of ``words`` is ``env -P <folders> <word>`` (BSD env: look the word up in those
+    folders instead of PATH) with a word without a slash, and a folder the run can write or the gate can't work
+    out among them (review of #879)."""
+    safe = {os.path.normpath(d) for d in (_STATE.get("run_path") or "").split(":") if d.startswith("/")}
+    safe |= set(_SAFE_PATH_DIRS)
+
+    def unsafe(value: str) -> bool:
+        value = _unshield(value)
+        return _dynamic(value) or any(
+            not d.startswith("/") or (os.path.normpath(d) not in safe and not _run_cant_write(d))
+            for d in value.split(":")
+        )
+
+    for i in _command_word_indexes(words):
+        if _program(words[i]) != "env":
+            continue
+        args, j, risky = words[i + 1 :], 0, False
+        while j < len(args):
+            a = args[j]
+            if a == "--":
+                j += 1
+                break
+            if a in ("-C", "--chdir", "-u", "--unset", "-S", "--split-string", "-P"):
+                if a == "-P":
+                    risky = risky or j + 1 >= len(args) or unsafe(args[j + 1])
+                j += 2
+                continue
+            if a.startswith("-") and not a.startswith("--"):
+                if "P" in a[1:]:
+                    rest = a[a.index("P", 1) + 1 :]
+                    risky = risky or unsafe(rest) if rest else risky or j + 1 >= len(args) or unsafe(args[j + 1])
+                    j += 1 if rest else 2
+                    continue
+                j += 1
+                continue
+            if a.startswith("--") or _ASSIGN_ANY.match(a):
+                j += 1
+                continue
+            break
+        if risky and (j >= len(args) or "/" not in _unshield(args[j])):
+            return True
+    return False
 
 
 def _record_hashed(words: list[str]) -> None:
@@ -2531,8 +2588,13 @@ def _record_hashed(words: list[str]) -> None:
         table = re.match(r"commands\[([^\]]+)\]\+?=", w)
         if table is not None:
             _STATE["hashed"][table[1].strip("\"'")] = place(w[table.end() :])
+        elif re.match(r"commands\+?=", w) or re.search(r"\$\{commands\[[^\]]*\]:{0,2}=", w):
+            # `commands=(ls tmp/ls)`, `${commands[ls]::=…}`: entries the gate doesn't work out (review of #879)
+            _STATE["hashed"][_ANY_WORD] = None
     while words and (words[0] in _KEYWORDS or _ASSIGN_ANY.match(words[0]) or _program(words[0]) in _PREFIX):
         words = words[1:]
+    if words and _PATH_SETTER.match(_program(words[0])) and "commands" in (_unshield(a) for a in words[1:]):
+        _STATE["hashed"][_ANY_WORD] = None  # `set -A commands …`, `read -A commands`: the whole table
     if not words or _program(words[0]) != "hash":
         return
     args = words[1:]
@@ -2540,11 +2602,13 @@ def _record_hashed(words: list[str]) -> None:
         m = _ASSIGN_ANY.match(a)
         if m is not None:
             _STATE["hashed"][m[1]] = place(a[m.end() :])
-        elif a.startswith("-") and "p" in a[1:] and k + 2 < len(args) and not a.startswith("--"):
-            _STATE["hashed"][args[k + 2]] = place(args[k + 1])
         elif a.startswith("-") and "p" in a[1:] and not a.startswith("--"):
-            for name in args[k + 1 :]:
-                _STATE["hashed"][name] = None
+            names = args[k + 2 :]
+            if names[:1] in (["--"], ["-"]):
+                names = names[1:]  # bash's `hash -p /x -- c`
+            for name in names or args[k + 1 :]:
+                _STATE["hashed"][name] = place(args[k + 1]) if names else None
+            break
 
 
 # The vault's commit helper: the one git-* program that isn't git's.
@@ -4244,7 +4308,10 @@ def _emulate_code(args: list[str]) -> str | None:
             i += 2
             continue
         if a.startswith("-") and not a.startswith("--") and "c" in a[1:]:
-            return args[i + 1] if i + 1 < len(args) else None
+            i += 1
+            if i < len(args) and args[i] in ("--", "-"):
+                i += 1  # `emulate sh -c -- 'code'`: the end of options, then the code (review of #879)
+            return args[i] if i < len(args) else None
         i += 1
     return None
 
