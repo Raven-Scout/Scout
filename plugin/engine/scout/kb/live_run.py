@@ -1493,6 +1493,7 @@ _STATE: dict[str, Any] = {
     "command": "", "home": None, "engine_clones": [], "texts": [], "run_path": "",
     "words": {}, "functions": {}, "calls": 0, "literals": 0,
     "defining": False, "aliased": set(), "sourced": False, "locals": [], "escaped": [], "body_depths": [],
+    "procsubs": [], "fed_group": None,
 }  # fmt: skip
 _VAR = re.compile(r"\$\{(\w+)\}|\$(\w+)")
 # An interpreter given its program inline or on stdin.
@@ -1924,6 +1925,13 @@ def _other_targets(
 # How many ways one sender's words are filled in (a variable with several values, each line `xargs -I` gives it).
 _MAX_SENDER_FORMS = 16
 _WHOLE_REF = re.compile(r"\$(?:\{([A-Za-z_]\w*)(?:\[[@*]\])?\}|([A-Za-z_]\w*))")
+# The variables that move the config file a sender reads options from (`~/.curlrc`, `~/.wgetrc`).
+_SENDER_CONFIG_VARS = {
+    "curl": ("CURL_HOME", "XDG_CONFIG_HOME", "HOME"),
+    "curlie": ("CURL_HOME", "XDG_CONFIG_HOME", "HOME"),
+    "wget": ("WGETRC", "SYSTEM_WGETRC", "HOME"),
+    "wget2": ("WGET2RC", "WGETRC", "XDG_CONFIG_HOME", "HOME"),
+}
 
 
 def _sender_targets(
@@ -1954,6 +1962,11 @@ def _sender_targets(
             found = network_reads(name, filled)
             if found is not None:
                 out += _sent_targets(found, where, cwd, roots)
+    # A config file the command points the sender at (`CURL_HOME=/tmp/h curl …`) holds options it doesn't show,
+    # as `curl -K /tmp/cfg` does; `curl -q` reads none.
+    moved = [v for v in _SENDER_CONFIG_VARS.get(name, ()) if v in _prefix_assignments(stripped) or v in _STATE["vars"]]
+    if moved and not (name in ("curl", "curlie") and args[:1] in (["-q"], ["--disable"])):
+        out.append((PROGRAM_PATH, where, "file"))
     return list(dict.fromkeys(out))
 
 
@@ -2005,16 +2018,20 @@ def _sender_stdin_read(
     if not stripped.words:
         return None
     name, args = raw_read._command_name(stripped.words[0]), [_unshield(w) for w in stripped.words[1:]]
-    if name not in SENDERS or not takes_stdin_commands(name, args):
+    if name not in SENDERS:
+        return None
+    texts: list[str] = []
+    if name in ("curl", "curlie") and any(a.endswith(_PROCESS_FD) for a in args):
+        # `curl -K <(echo …)`: the config is what the process substitution prints, as stdin's would be.
+        for body in _STATE["procsubs"]:
+            texts += _printed_texts(body) or []
+        args = [a[: -len(_PROCESS_FD)] + "-" if a.endswith(_PROCESS_FD) else a for a in args]
+    if not takes_stdin_commands(name, args):
         return None
     where = cwd if stripped.chdir is None else _into(cwd, _substitute(stripped.chdir)[0])
-    texts = [*_segment_bodies(segment), *strings]
+    texts += [*_segment_bodies(segment), *strings]
     if not texts and fed is not None:
-        feeder = _tokens(_redirects(fed)[0])
-        if feeder and _program(feeder[0]) == "echo":
-            texts.append(_unescape(" ".join(w for w in feeder[1:] if not re.fullmatch(r"-[neE]+", w))))
-        elif len(feeder) > 1 and _program(feeder[0]) == "printf" and feeder[1] != "-v":
-            texts.append(_printf(feeder[1], feeder[2:]) or " ".join(feeder[1:]))
+        texts += _printed_texts(fed) or _printed_texts(_STATE["fed_group"] or "") or []
         texts += _segment_bodies(fed)
         if not texts:
             return _judge_read(PROGRAM_PATH, where, "file", oldpwd)
@@ -2030,6 +2047,58 @@ def _sender_stdin_read(
             if inner is not None and inner != "detach":
                 return inner
     return None
+
+
+_PROCESS_FD = "/dev/fd/63"  # what a `<(…)` becomes in the words (see the walk's substitutions)
+
+
+def _group_before(text: str) -> str | None:
+    """The ``{ … }`` or ``( … )`` group ``text`` ends with, from its opening brace; None when it ends otherwise."""
+    text = text.rstrip()
+    if text[-1:] not in ("}", ")"):
+        return None
+    opened: list[int] = []
+    quote, last, i = "", (-1, -1), 0
+    while i < len(text):
+        c = text[i]
+        if quote:
+            if c == "\\" and quote == '"':
+                i += 2
+                continue
+            quote = "" if c == quote else quote
+            i += 1
+            continue
+        if c in "'\"":
+            quote = c
+        elif c == "\\":
+            i += 1
+        elif c in "{(":
+            opened.append(i)
+        elif c in "})" and opened:
+            last = (opened.pop(), i)
+        i += 1
+    return text[last[0] :] if last[1] == len(text) - 1 else None
+
+
+def _printed_texts(command: str) -> list[str] | None:
+    """What ``command`` prints when it is only ``echo``s and ``printf``s, alone or in a ``{ …; }`` or ``( … )``
+    group (``{ echo a; printf b; } | curl -K -``); None for anything else."""
+    body = command.strip()
+    if body[:1] in "{(" and body[-1:] in "})":
+        body = body[1:-1]
+    out: list[str] = []
+    for piece in re.split(r"\s*(?:;|&&|\n)\s*", body):
+        words = _tokens(_redirects(piece)[0]) if piece.strip() else []
+        if not words:
+            continue
+        program = _program(words[0])
+        if program == "echo":
+            out.append(_unescape(" ".join(w for w in words[1:] if not re.fullmatch(r"-[neE]+", w))))
+        elif program == "printf" and len(words) > 1 and words[1] != "-v":
+            out.append(_printf(words[1], words[2:]) or " ".join(words[1:]))
+        else:
+            return None
+    return out or None
 
 
 def _prefix_assignments(stripped: _Stripped) -> dict[str, str]:
@@ -3743,8 +3812,8 @@ def _record_command_words(words: list[str], array: bool, certain: bool = True) -
         for k, w in enumerate(words):
             m = _ASSIGN_ANY.match(w)
             assert m is not None
-            if array and k == len(words) - 1 and not m[2] and m[3] == "=":
-                continue  # `cmd=(…)`: _record_array notes it from its words
+            if array and k == len(words) - 1 and not m[2] and m[3] in ("=", "+="):
+                continue  # `cmd=(…)`, `cmd+=(…)`: _record_array notes it from its words
             computed = m[2] or m[3] == "+=" or (array and k == len(words) - 1)
             _note_word(m[1], *(("computed", []) if computed else _value_kind(w[m.end() :])))
         return
@@ -3819,14 +3888,22 @@ def _record_array(assigning: str, items: list[str]) -> None:
     those words as a command word (``"${cmd[@]}"``, zsh's ``$cmd``) when each is plain, else "computed"."""
     words = _tokens(assigning)
     m = _ASSIGN_ANY.match(words[-1]) if words else None
-    if m is None or m[2] or m[3] != "=" or words[-1] != m[0]:
+    if m is None or m[2] or m[3] not in ("=", "+=") or words[-1] != m[0]:
         return
     declared = [w for w in words[:-1] if w not in _KEYWORDS and w not in _PREFIX and not _ASSIGN_ANY.match(w)]
     found = [_value_kind(w) for w in items]
     plain = all(k == "literal" and len(v) == 1 for k, v in found)
     options = any(w.startswith(("-", "+")) for w in declared[1:])
-    if plain and not options and (not declared or _program(declared[0]) in _DECLARERS):
-        _note_word(m[1], "literal", [" ".join(v[0] for _, v in found)])
+    text = " ".join(v[0] for _, v in found) if plain else ""
+    if m[3] == "+=":  # `args+=(…)`: the words so far, then these
+        old = _STATE["words"].get(m[1])
+        if plain and not declared and old is not None and old[0] == "literal" and len(old[1]) == 1:
+            _STATE["words"].pop(m[1])
+            _note_word(m[1], "literal", [f"{old[1][0]} {text}".strip()])
+        else:
+            _note_word(m[1], "computed", [])
+    elif plain and not options and (not declared or _program(declared[0]) in _DECLARERS):
+        _note_word(m[1], "literal", [text])
     else:
         _note_word(m[1], "computed", [])
 
@@ -4280,6 +4357,7 @@ def run_escape(
             lists=[],
             git_env=False,
             texts=[],
+            procsubs=[],
             command=command,
             home=home,
             run_path=run_path or "",
@@ -4480,6 +4558,8 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
         body = command[a:b]
         if command[start] in "<>":
             known: str | None = "/dev/fd/63"
+            if command[start] == "<":
+                _STATE["procsubs"].append(body)  # what a sender reading /dev/fd/63 gets (_sender_stdin_read)
         else:
             known = _known_output(body) or _one_name_output(body) or (_lister_output(body) if _KB_READ else None)
         rebuilt += [command[at:start], known or SUBST]
@@ -4515,6 +4595,8 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
         position += len(op)
         here, position = position, position + len(segment)
         fed = previous if op in ("|", "|&") else None  # the segment piped into this one
+        # The `{ …; }` or `( … )` piped into it whole (`fed` is only its last segment): _sender_stdin_read's.
+        _STATE["fed_group"] = _group_before(command[: here - len(op)]) if fed is not None else None
         next_op = segments[k + 1][1] if k + 1 < len(segments) else ""
         inside = next((span for span in function_bodies if here < span[1] and position > span[0]), None)
         if inside != in_body:

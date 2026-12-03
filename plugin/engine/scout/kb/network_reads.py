@@ -16,10 +16,12 @@ content leaves the machine. :func:`scout.kb.other_reads.other_reads` asks this m
   ``field:=@file``, ``Header:@file`` and ``param==@file``.
 - **sftp**: the batch file ``-b`` names, whose ``put``s aren't in the command (:attr:`OtherReads.built`), and
   the command ``-o ProxyCommand=`` runs.
-- **socat**: a ``FILE:``/``OPEN:``/``GOPEN:`` address or a bare path; ``EXEC:`` and ``SYSTEM:`` run a command.
+- **socat**: a ``FILE:``/``OPEN:``/``GOPEN:``/``PIPE:``/``CREATE:`` address or a bare path; ``EXEC:`` and
+  ``SYSTEM:`` run a command.
 - **ncat**, **nc**, **netcat**: ``--exec``/``--sh-exec`` (``-e``, ``-c``) run a command, ``--lua-exec`` a script.
 - **gh**: ``gist create FILE``, ``api --input FILE`` and ``-F key=@FILE``, ``release create|upload TAG FILE``,
-  and ``-F``/``--body-file``/``--notes-file FILE``.
+  ``-F``/``--body-file``/``--notes-file FILE``, ``workflow run -F key=@FILE``, ``ssh-key``/``gpg-key add FILE``
+  and ``codespace cp FILE remote:…``.
 
 Three more things are judged here for programs that aren't senders: the senders ``find -exec`` runs
 (:func:`find_exec`), ``python -m http.server``, which serves a folder (:func:`http_server`), and the text a
@@ -32,7 +34,7 @@ stays a labelled read that the outbound rules judge.
 scp and rsync sources are :mod:`scout.kb.other_reads`' copies; a file given to ``nc`` is a redirect or a pipe.
 
 Not judged: files a program reads but doesn't send (``--cert``, ``--key``, ``--cacert``, ``--hsts``,
-``--alt-svc``, wget's certificate options, ``WGETRC``, ``CURL_HOME``), and aws, gsutil, mail, mutt, lftp, ftp,
+``--alt-svc``, wget's certificate options), and aws, gsutil, mail, mutt, lftp, ftp,
 tftp and aria2c.
 
 Pure: it judges words and does no I/O.
@@ -40,9 +42,12 @@ Pure: it judges words and does no I/O.
 
 from __future__ import annotations
 
+import base64
+import json
+import posixpath
 import re
 import shlex
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 from scout.kb.other_reads import COVERS, FILE, SENDERS, OtherReads, _getopt, _values
 
@@ -128,13 +133,13 @@ _CURL_LONGS = (*_CURL_FILES, "--proto-default", *("--expand-" + f[2:] for f in _
 # Options with no value that one of _CURL_FILES starts with: `--head` is not `--header`.
 _CURL_KNOWN = _CURL_VALUES | {"--head", "--netrc", "--netrc-optional", "--form-escape"}
 _CURL_VARIABLE = re.compile(r"%?([A-Za-z0-9_]+)(?:\[[^\]]*\])?([=@])(.*)", re.S)
-_CURL_EXPANDS = re.compile(r"\{\{\s*([^}]*?)\s*\}\}")
+_CURL_EXPANDS = re.compile(r"\{\{\s*([^}:]*?)\s*((?::[^}:]*)*)\}\}")
 # One file of `-F name=@a,"b,c";type=t`: a quoted name (which may hold `,` and `;`) or a bare one, then its
 # `;key=value` settings, up to the next `,`.
 _CURL_FORM_FILE = re.compile(r'(?:"((?:[^"\\]|\\.)*)"|([^,;]*))(?:;[^,]*)?(?:,|$)')
 # A part's `;headers=@file` or `;headers=<file`: curl reads that part's header lines from the file, whatever the
-# part's content is (`k=v;headers=@f`). The name quoted or bare.
-_CURL_FORM_HEADERS = re.compile(r';\s*headers=\s*[@<]\s*(?:"((?:[^"\\]|\\.)*)"|([^;,]*))')
+# part's content is (`k=v;headers=@f`). The name quoted or bare; curl reads a modifier in any case (`HEADERS=`).
+_CURL_FORM_HEADERS = re.compile(r';\s*headers\s*=\s*[@<]\s*(?:"((?:[^"\\]|\\.)*)"|([^;,]*))', re.I)
 _FILE_URL = re.compile(r"file:(.*)", re.I | re.S)
 _CURL_RANGE = re.compile(r"\[(?:([A-Za-z])-([A-Za-z])|(\d+)-(\d+))(?::(\d+))?\]")
 
@@ -189,21 +194,34 @@ def _file_url_path(url: str, file_default: bool) -> str | None:
     return unquote(re.split(r"[?#]", rest, maxsplit=1)[0]) or None
 
 
-def _curl_url(url: str, globs: bool, file_default: bool, out: OtherReads) -> None:
+def _glob_folder(path: str, out: OtherReads) -> None:
+    """A path with more spellings than are judged: every file under the folder its text before the first ``{``
+    or ``[`` names (``knowledge-base/{…}.md`` is any file in ``knowledge-base``), and the spellings unjudged."""
+    prefix = re.split(r"[{\[]", path, maxsplit=1)[0]
+    folder = (prefix.rsplit("/", 1)[0] or "/") if "/" in prefix else "."
+    out.reads.append((folder, COVERS))
+    out.built = True
+
+
+def _curl_url(url: str, file_default: bool, out: OtherReads) -> None:
     """A URL that reads a file, once curl's globbing has spelled it: ``fil{e}://x``, ``[f-f]ile://x`` and
-    ``{file://x,https://y}`` are ``file://x``."""
+    ``{file://x,https://y}`` are ``file://x``. ``-g`` turns the globbing off, but only up to the next ``--next``
+    (or ``--no-globoff``), so the URL is judged both as written and as globbed."""
     url = _plain(url)
-    spellings = _curl_glob(url) if globs else [url]
+    spellings = _curl_glob(url)
     if spellings is None:
         # More spellings than are judged. A URL whose scheme is written out and isn't `file` reads none.
         scheme = url.split("://", 1)[0] if "://" in url else None
         plain_scheme = scheme is not None and re.fullmatch(r"[A-Za-z][A-Za-z0-9+.-]*", scheme) is not None
-        if scheme is None:
+        path = _file_url_path(re.split(r"[{\[]", url, maxsplit=1)[0], file_default) if plain_scheme else None
+        if path is not None:  # `file:///notes/{…}`: the files under the folder written out
+            _glob_folder(path, out)
+        elif scheme is None:
             out.built = out.built or file_default or url.lower().startswith("file:")
         elif not plain_scheme or scheme.lower() == "file":
             out.built = True
-        return
-    for spelling in spellings:
+        spellings = []
+    for spelling in dict.fromkeys([url, *spellings]):
         path = _file_url_path(spelling, file_default)
         if path is not None:
             out.literal.append(path)
@@ -221,14 +239,35 @@ def _curl_form(value: str, out: OtherReads) -> None:
         _file(out, re.sub(r"\\(.)", r"\1", m[1]) if m[1] is not None else m[2])
 
 
+def _curl_function(text: str, function: str) -> str | None:
+    """What one of curl's ``{{name:function}}`` functions makes of ``text``; None for one it doesn't know."""
+    if function == "trim":
+        return text.strip()
+    if function == "json":
+        return json.dumps(text)[1:-1]
+    if function == "url":
+        return quote(text, safe="-._~")
+    if function == "b64":
+        return base64.b64encode(text.encode()).decode()
+    if function == "64dec":
+        try:
+            return base64.b64decode(text.encode(), validate=True).decode()
+        except (ValueError, UnicodeDecodeError):
+            return "[64dec-fail]"
+    return None
+
+
 def _curl_expanded(value: str, variables: dict[str, str | None]) -> str | None:
-    """An ``--expand-*`` value with its ``{{name}}`` filled in, quoted or not; None when one is a variable curl
-    takes from a file or the environment, passes through a function (``{{name:trim}}``), or was never set."""
+    """An ``--expand-*`` value with its ``{{name}}`` filled in, quoted or not, and its functions applied
+    (``{{name:trim:json}}``); None when one is a variable curl takes from a file or the environment, a function
+    it has no model of, or a name never set."""
     plain = _plain(value)
     parts: list[str] = []
     last = 0
     for m in _CURL_EXPANDS.finditer(plain):
         text = variables.get(m[1])
+        for function in (f.strip() for f in m[2].split(":")[1:]):
+            text = _curl_function(text, function) if text is not None else None
         if text is None:
             return None
         parts += [value[last : m.start()], text]
@@ -239,7 +278,6 @@ def _curl_expanded(value: str, variables: dict[str, str | None]) -> str | None:
 def _curl(args: list[str]) -> OtherReads:
     opts, plain = _getopt(_spelled_out(args, _CURL_LONGS, _CURL_KNOWN), _CURL_VALUES)
     out = OtherReads()
-    globs = not any(f in ("-g", "--globoff") for f, _ in opts)
     file_default = any(_plain(v).lower() == "file" for v in _values(opts, "--proto-default"))
     variables: dict[str, str | None] = {}
     urls = list(plain)
@@ -274,14 +312,14 @@ def _curl(args: list[str]) -> OtherReads:
             word = _plain(value)
             if word in ("-", ".", ""):  # `.` is stdin too
                 continue
-            if globs and re.search(r"[{\[]", word):
+            _file(out, value)  # as written: under `-g`, which lasts only to the next `--next`
+            if re.search(r"[{\[]", word):
                 paths = _curl_glob(word)
-                out.built = out.built or paths is None
-                out.literal += [p for p in paths or [] if p not in ("", "-")]
-            else:
-                _file(out, value)
+                if paths is None:
+                    _glob_folder(word, out)
+                out.literal += [p for p in paths or [] if p not in ("", "-", word)]
         elif flag == "--config":
-            if _plain(value) not in ("-", "/dev/stdin"):  # stdin's text is the gate's to find (fed_reads)
+            if _plain(value) not in _STDIN_FILES:  # stdin's text is the gate's to find (fed_reads)
                 _file(out, value)
                 out.built = True  # the options in a config file aren't in the command
         elif flag == "--cookie":
@@ -296,7 +334,7 @@ def _curl(args: list[str]) -> OtherReads:
             else:
                 urls.append(value)
     for url in urls:
-        _curl_url(url, globs, file_default, out)
+        _curl_url(url, file_default, out)
     return out
 
 
@@ -383,8 +421,8 @@ def _httpie(args: list[str]) -> OtherReads:
 # ----- sftp, socat, ncat, nc -------------------------------------------------------------------------------
 
 _SFTP_VALUES = {"-B", "-b", "-c", "-D", "-F", "-i", "-J", "-l", "-o", "-P", "-R", "-S", "-s", "-X"}
-_STDIN_FILES = ("-", "/dev/stdin")
-_SOCAT_FILE = {"FILE", "OPEN", "GOPEN"}
+_STDIN_FILES = ("-", "/dev/stdin", "/dev/fd/0")
+_SOCAT_FILE = {"FILE", "OPEN", "GOPEN", "PIPE", "CREATE", "CREAT"}
 _SOCAT_RUNS = {"EXEC", "SYSTEM", "SHELL"}
 _NCAT_RUNS = ("--exec", "--sh-exec", "--lua-exec")
 _NCAT_VALUES = {"-e", "--exec", "-c", "--sh-exec", "--lua-exec", "-p", "--source-port", "-s", "--source", "-w",
@@ -412,17 +450,23 @@ def _sftp(args: list[str]) -> OtherReads:
 
 
 def _sftp_session(args: list[str]) -> bool:
-    """Whether ``sftp args`` takes its commands from stdin: a host with no ``:path`` to fetch, and no batch file."""
+    """Whether ``sftp args`` takes its commands from stdin: ``-b -``; else no batch file and a destination that
+    is no file to fetch (a host, a ``host:folder/``, an ``sftp://`` URI)."""
     opts, plain = _getopt(args, _SFTP_VALUES)
-    if any(value not in _STDIN_FILES for value in _values(opts, "-b")):
+    batches = _values(opts, "-b")
+    if batches:
+        return any(value in _STDIN_FILES for value in batches)
+    if not plain:
         return False
-    return bool(plain) and ":" not in plain[0].rsplit("@", 1)[-1]
+    target = plain[0]
+    return target.lower().startswith("sftp://") or target.endswith("/") or ":" not in target.rsplit("@", 1)[-1]
 
 
 def _sftp_batch(text: str) -> OtherReads:
-    """The local files an sftp session's commands upload (``put``, ``mput``, ``reput``) and the shell commands
-    its ``!`` lines run."""
+    """The local files an sftp session's commands upload (``put``, ``mput``, ``reput``; from the folder ``lcd``
+    moved to; ``-r`` a whole folder) and the shell commands its ``!`` lines run."""
     out = OtherReads()
+    local = ""
     for line in text.splitlines():
         line = line.strip().lstrip("-@")  # `-put x`: go on if it fails
         if line.startswith("!"):
@@ -432,8 +476,14 @@ def _sftp_batch(text: str) -> OtherReads:
             words = shlex.split(line)
         except ValueError:
             words = line.split()
-        if words and words[0].lower() in ("put", "mput", "reput"):
-            _file(out, next((w for w in words[1:] if not w.startswith("-")), ""))
+        command = words[0].lower() if words else ""
+        operands = [w for w in words[1:] if not w.startswith("-")]
+        if command == "lcd" and operands:
+            local = posixpath.join(local, operands[0])
+        elif command in ("put", "mput", "reput") and operands and operands[0] != "-":
+            path = posixpath.join(local, operands[0])
+            recursive = any(re.fullmatch(r"-[a-zA-Z]*[rR][a-zA-Z]*", w) for w in words[1:])
+            out.reads.append((path, COVERS) if recursive else (path, FILE))
     return out
 
 
@@ -476,7 +526,13 @@ _GH_API_VALUES = {"-F", "--field", "-f", "--raw-field", "--input", "-H", "--head
 _GH_GIST_VALUES = {"-d", "--desc", "-f", "--filename", "-a", "--add", "-r", "--remove"}
 _GH_RELEASE_VALUES = {"-n", "--notes", "-F", "--notes-file", "-t", "--title", "--target", "-R", "--repo",
                       "--discussion-category", "--notes-start-tag", "--generate-notes-from"}  # fmt: skip
-_GH_BODY_FILES = ("-F", "--body-file", "--notes-file")
+# The options of an issue, a pull request, a release, a variable or a workflow run that take a value: none
+# swallows the word after it unless it does (`pr create -f` is --fill), and `-Fnote` is `-F note`.
+_GH_VALUES = {"-F", "--body-file", "--notes-file", "--field", "--raw-field", "--env-file", "-t", "--title",
+              "-b", "--body", "-a", "--assignee", "-l", "--label", "-m", "--milestone", "-p", "--project", "-R",
+              "--repo", "-B", "--base", "-H", "--head", "-T", "--template", "-r", "--reviewer", "-n", "--notes",
+              "--tag", "--ref", "--env", "-o", "--org", "-v", "--visibility", "--repos", "-c", "--codespace",
+              "--app", "-u", "--user"}  # fmt: skip
 
 
 def _gh(args: list[str]) -> OtherReads:
@@ -502,25 +558,70 @@ def _gh(args: list[str]) -> OtherReads:
         opts, plain = _getopt(args, _GH_RELEASE_VALUES)
         for word in [*_values(opts, "-F", "--notes-file"), *(w.split("#", 1)[0] for w in plain[3:])]:
             _file(out, word)
+    elif group in (("ssh-key", "add"), ("gpg-key", "add")):
+        _opts, plain = _getopt(args, {"-t", "--title", "--type"})
+        for word in plain[2:3]:
+            _file(out, word)
+    elif group == ("codespace", "cp"):
+        _opts, plain = _getopt(args, _GH_VALUES)
+        if len(plain) > 3 and plain[-1].startswith("remote:"):  # local sources, then a remote destination
+            for word in plain[2:-1]:
+                if not word.startswith("remote:"):
+                    _file(out, word)
     else:
-        files = (*_GH_BODY_FILES, "-f", "--env-file") if group[1:] == ("set",) else _GH_BODY_FILES
-        for i, a in enumerate(args):
-            flag, eq, value = a.partition("=")
-            if a in files and i + 1 < len(args):
-                _file(out, args[i + 1])
-            elif eq and flag in files:
-                _file(out, value)
+        setting = group[1:] == ("set",)  # `secret set -f FILE`; elsewhere `-f` is a switch (`pr create -f`)
+        opts, _plain_words = _getopt(args, _GH_VALUES | ({"-f"} if setting else set()))
+        if group == ("workflow", "run"):  # `-F key=@file` reads it, as `api -F` does; `-f` is raw
+            for value in _values(opts, "-F", "--field"):
+                _key, _eq, content = value.partition("=")
+                if content.startswith("@"):
+                    _file(out, content[1:])
+            return out
+        files: tuple[str, ...] = ("-F", "--body-file", "--notes-file")
+        if setting:
+            files += ("-f", "--env-file")
+        for value in _values(opts, *files):
+            _file(out, value)
     return out
 
 
 # ----- what serves or sends without being a sender ---------------------------------------------------------
 
 
+def _python_module(args: list[str]) -> tuple[str, list[str]] | None:
+    """The module ``python args`` runs and the words it gets (``-m mod``, ``-mmod``, ``-um mod``); None when it
+    runs a script or ``-c`` text first."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "-" or a == "--" or not a.startswith("-"):
+            return None
+        if a.startswith("--"):
+            i += a in ("--check-hash-based-pycs",)  # the one long option with a value
+            continue
+        for j, ch in enumerate(a[1:], 1):
+            if ch == "c":
+                return None
+            if ch in "mWX":
+                value = a[j + 1 :]
+                if not value and i < len(args):
+                    value, i = args[i], i + 1
+                if ch == "m":
+                    return value, args[i:]
+                break
+    return None
+
+
 def http_server(args: list[str]) -> OtherReads | None:
-    """``python -m http.server`` serves every file under the folder it runs in, or the one ``-d`` names."""
-    if "-m" not in args[:-1] or args[args.index("-m") + 1] not in ("http.server", "SimpleHTTPServer"):
+    """``python -m http.server`` serves every file under the folder it runs in, or the one ``-d`` names
+    (``--help`` serves nothing)."""
+    module = _python_module(args)
+    if module is None or module[0] not in ("http.server", "SimpleHTTPServer"):
         return None
-    opts, _plain_words = _getopt(args[args.index("-m") + 2 :], {"-d", "--directory", "-b", "--bind", "-p"})
+    opts, _plain_words = _getopt(module[1], {"-d", "--directory", "-b", "--bind", "-p", "--protocol"})
+    if any(f in ("-h", "--help") for f, _ in opts):
+        return None
     folder = next(iter(_values(opts, "-d", "--directory")), ".")
     return OtherReads(reads=[(folder, COVERS)])
 
@@ -541,7 +642,10 @@ def _as_command(words: list[str]) -> str:
 
 def find_exec(args: list[str]) -> OtherReads | None:
     """The commands ``find … -exec`` runs that send a file (a sender, or a shell whose ``-c`` text names one):
-    each is a command of its own, with ``{}`` a file find found (its roots are the reader's to judge)."""
+    each is a command of its own, with ``{}`` a file find found (its roots are the reader's to judge). A sender
+    behind a prefix program (``-exec env curl …``, ``-exec timeout 5 curl …``) counts too."""
+    from scout.kb import raw_read
+
     programs: list[str] = []
     i = 0
     while i < len(args):
@@ -551,8 +655,10 @@ def find_exec(args: list[str]) -> OtherReads | None:
         end = next((j for j in range(i + 1, len(args)) if _plain(args[j]) in (";", "\\;", "+")), len(args))
         command = args[i + 1 : end]
         name = _plain(command[0]).rsplit("/", 1)[-1].lower() if command else ""
-        text = " ".join(_plain(w) for w in command[1:])
-        if name in SENDERS or (name in _SHELLS and re.search(rf"\b(?:{'|'.join(sorted(SENDERS))})\b", text)):
+        run = raw_read._strip(command).words  # past `env`, `timeout 5`, `xargs`, `nice`…
+        names = {name, raw_read._command_name(_plain(run[0])) if run else ""}
+        text = " ".join(_plain(w) for w in [*command[1:], *run])
+        if names & SENDERS or (names & _SHELLS and re.search(rf"\b(?:{'|'.join(sorted(SENDERS))})\b", text)):
             programs.append(_as_command(command))
         i = end + 1
     return OtherReads(programs=programs) if programs else None
