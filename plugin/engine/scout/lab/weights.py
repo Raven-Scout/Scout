@@ -196,7 +196,7 @@ def _dir(root: Path, parts: Sequence[str] = (), *, create: bool) -> Iterator[int
         fd: int | None = os.open(base, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0))
     except FileNotFoundError:
         if create:
-            raise
+            raise  # pragma: no cover - made just above; only a concurrent removal of it gets here
         fd = None
     shown = base
     try:
