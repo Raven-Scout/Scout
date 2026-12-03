@@ -14,7 +14,8 @@
   -exec awk 'BEGIN{system(…)}' ';'` are judged as their bare forms are, and a shell's `-c` program has the words
   after it as its `$0`, `$1`… (`sh -c 'cp x "$1"' _ ~/.zshrc`, also on its own). Runner options are read
   getopt-style everywhere the run gate looks for a command word, so `sudo -uroot cmd` no
-  longer takes `cmd` as an option's value.
+  longer takes `cmd` as an option's value, a bundle is each of its letters (`xargs -0n1` is `-0` and `-n 1`),
+  and xargs's `-i`, `-e` and `-l` take only an attached value.
 - **A find's `{}` is each file it matches** (`engine/scout/kb/live_run.py`, `engine/scout/kb/hook_paths.py`).
   `find`'s and `fd`'s commands are judged each up to its `;` (macOS find ends one at any word that starts with
   `;`) or `{} +`, read strictly. A command's `{}` stands for each path the find matches, and `-delete` removes
@@ -22,9 +23,11 @@
   `-path` and `-L`; bfs's starting points anywhere, `-rm` and `-exclude`), and judges each match, or the folder
   holding it for `-execdir` (where `{}` is `./NAME`), at any depth, against the protected paths and any
   repository's `.git`, a removal as a removal. A pattern fnmatch reads otherwise matches anything, and a test's
-  variables are put in. A starting point too big to walk in time, or not there yet, is judged whole only when a
-  name the command makes could be a protected one, so `find "$TMPDIR" -name 'x-*.json' -delete` passes. `find
-  -fprint`, `-fprintf` and `-fls` write their file.
+  variables are put in. Past a starting point too big to walk in time, or not there yet, the gate judges only
+  the protected paths under it that the find's tests could reach (by a path part its `-name` or `-iname`
+  fits, or a protected folder whose contents a name test could match; a test it can't read counts as one
+  that could), and denies with that path's reason, so `find "$TMPDIR" -name 'x-*.json' -delete` passes beside
+  a repository's `.git`. `find -fprint`, `-fprintf` and `-fls` write their file.
 - **xargs and parallel are judged with what they are given** (`engine/scout/kb/live_run.py`): the words an
   `echo` or `printf` before them prints, a path below each folder a lister before them prints, or, from
   anything else (`-a FILE`, `::::`), a path the gate can't resolve, so `echo ~/.zshrc | xargs cp /tmp/x` is

@@ -693,6 +693,88 @@ def test_a_find_past_the_walk_still_denies_what_could_reach(present: Path, big: 
     _denied(_bash(present, command))
 
 
+@pytest.fixture
+def full_home(present: Path, home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A home more than the gate walks, holding a repository's .git and an unrelated log."""
+    (home / "a.log").write_text("x\n")
+    for k in range(8):
+        (home / "code" / f"f{k}.txt").write_text("x\n")
+    monkeypatch.setattr(hook_paths, "MAX_FIND_ENTRIES", 5)
+    return home
+
+
+def test_past_the_walk_a_pattern_that_reaches_nothing_protected_passes(full_home: Path) -> None:
+    # Protected paths lie below the start point (the startup files, ~/.claude's, the owner's state), and a
+    # repository's .git, but `*.log` can name none of them.
+    assert _bash(full_home.parent / "vault", f"find {full_home} -name '*.log' -delete") is None
+
+
+def test_past_the_walk_a_pattern_that_reaches_the_owner_state_names_it(full_home: Path) -> None:
+    # `scout-*.json` can be scout-reviewed-warnings.json, the owner's reviewed warnings, below this home.
+    reason = _denied(_bash(full_home.parent / "vault", f"find {full_home} -name 'scout-*.json' -mmin +60 -delete"))
+    assert hook_paths.OWNER_STATE in reason, reason
+
+
+def test_past_the_walk_an_unread_test_reaches_a_protected_trees_contents(
+    present: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A pattern the gate can't read matches anything: any protected path below the start point, by its own name
+    # or inside a protected tree, and the deny names the first it reaches. Not the vault as the start point: any
+    # find over the vault is a KB read, denied before the write judge.
+    for k in range(8):
+        (home / f"n{k}.md").write_text("x\n")
+    monkeypatch.setattr(hook_paths, "MAX_FIND_ENTRIES", 5)
+    reason = _denied(_bash(present, f"find {home} -name 'x[[:alpha:]]' -delete"))
+    assert "git config" in reason and hook_paths.UNRESOLVED not in reason, reason
+    assert _bash(present, f"find {home} -name '*.log' -delete") is None  # readable, and naming nothing there
+
+
+@pytest.mark.parametrize(
+    ("form", "denied"),
+    [
+        ("find {H} -path '*/code/a.log' -delete", False),  # a -path test's literal last part names nothing
+        ("find {H} -path '*/*.log' -delete", True),  # its last part is a pattern: unread, any name
+        ("find {H} -path '*.log' -delete", True),
+        ("find {H}/.zsh* -maxdepth 0 -delete", True),  # a glob's start points
+        ("find {H} -name '*.log' -execdir cp /tmp/x .zshrc \\;", True),
+    ],
+)
+def test_past_the_walk_reads_path_tests_and_globs(full_home: Path, form: str, denied: bool) -> None:
+    out = _bash(full_home.parent / "vault", form.format(H=full_home))
+    assert (out is not None) == denied, form
+
+
+@pytest.mark.parametrize(
+    ("words", "fed", "expected"),
+    [
+        (["flock", "-c", "cp a b", "/tmp/l"], None, [(["sh", "-c", "cp a b"], [], "")]),
+        (
+            ["xargs", "-d", ",", "cp", "-t", "d"],
+            "printf a,b",
+            [(["cp", "-t", "d"], [], ""), (["cp", "-t", "d", "a", "b"], [], "")],
+        ),
+        (["xargs", "-iR", "cp", "R", "d"], "echo -n a", [(["cp", "a", "d"], [], "")]),
+        (
+            ["xargs", "-0", "cp", "-t", "d"],
+            "A=1 echo -e 'a b'",
+            [(["cp", "-t", "d"], [], ""), (["cp", "-t", "d", "a b"], [], "")],
+        ),
+        (["xargs"], "echo a", []),
+        (["caffeinate", "--bogus", "cp", "a", "b"], None, [(["cp", "a", "b"], [], "")]),
+        (
+            ["find", "-f", "r", "-L", "-regex", "x", "-fprintf", "f", "%p", "-files0-from", "l", "-delete"],
+            None,
+            [([], ["f"], ""), (["rm", "-r", M0], [], "")],
+        ),
+    ],
+)
+def test_run_commands_reads_runners_inputs_and_find_options(words: list[str], fed: str | None, expected: list) -> None:
+    live_run._STATE["found"] = []
+    assert live_run._run_commands(words, "", fed)[: len(expected)] == expected
+    assert live_run._fed_text("cat <<EOF\na\nEOF") is None
+    assert live_run._fed_text("printf '%%s' x") == "%s"
+
+
 def test_runner_long_options_are_read_by_prefix() -> None:
     assert live_run._command_word_indexes(["timeout", "--sig", "KILL", "5", "cp"]) == [0, 4]
     assert live_run._command_word_indexes(["gnice", "--adj", "5", "cp"]) == [0, 3]

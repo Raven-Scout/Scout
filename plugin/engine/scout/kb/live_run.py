@@ -3462,6 +3462,8 @@ _RUNNER_VALUE_OPTIONS = {
     "sandbox-exec": "fnpD", "caffeinate": "tw", "parallel": "jnNIaS", "time": "of", "doas": "uC",
     "taskpolicy": "cdgtlp", "chrt": "TPD", "flock": "wEc", "watch": "n", "lockf": "t",
 }  # fmt: skip
+# Letters whose value, optional, is only ever the rest of their word (GNU xargs' `-i[R]`, `-e[EOF]`, `-l[N]`).
+_RUNNER_OPTIONAL_VALUES = {"xargs": "iel"}
 # Words a runner takes after its options, before the command: timeout's duration, chrt's priority, flock's and
 # lockf's file.
 _RUNNER_POSITIONALS = {"timeout": 1, "gtimeout": 1, "chrt": 1, "flock": 1, "lockf": 1}
@@ -3636,15 +3638,21 @@ def _runner_end(words: list[str], i: int) -> tuple[int, list[tuple[str, str | No
         elif a.startswith("--"):
             flag, eq, value = a.partition("=")
             opts.append((flag, value if eq else None))
-        else:
-            at = next((k for k in range(1, len(a)) if a[k] in takes), None)
-            if at is None:
-                opts.append((a, None))
-            elif at + 1 < len(a):
-                opts.append(("-" + a[at], a[at + 1 :]))  # `-uroot`, `-n5`
-            else:
-                opts.append(("-" + a[at], words[i] if i < n else None))
-                i += 1
+        else:  # each letter its own option, as getopt reads a bundle (`-0n1` is -0 and -n 1)
+            optional = _RUNNER_OPTIONAL_VALUES.get(name, "")
+            for k in range(1, len(a)):
+                if a[k] in optional:  # GNU xargs' `-iR`, `-e`, `-l5`: a value only in the same word
+                    opts.append(("-" + a[k], a[k + 1 :] or None))
+                    break
+                if a[k] not in takes:
+                    opts.append(("-" + a[k], None))
+                elif k + 1 < len(a):
+                    opts.append(("-" + a[k], a[k + 1 :]))  # `-uroot`, `-n5`
+                    break
+                else:
+                    opts.append(("-" + a[k], words[i] if i < n else None))
+                    i += 1
+                    break
     if name == "flock" and any(f in ("-c", "--command") for f, _ in opts):
         return i, opts  # `flock -c 'cmd' FILE`: no command word; _run_commands runs -c's string
     return i + _RUNNER_POSITIONALS.get(name, 0), opts
@@ -3814,8 +3822,8 @@ def _fed_commands(
             replace = value
         elif flag == "--replace":
             replace = value or "{}"  # GNU's `--replace[=R]`
-        elif name == "xargs" and flag.startswith("-i"):
-            replace = value or flag[2:] or "{}"  # GNU's `-i`, `-iR`
+        elif name == "xargs" and flag == "-i":
+            replace = value or "{}"  # GNU's `-i`, `-iR`
         elif flag in ("-a", "--arg-file"):
             from_file = True
         elif name == "parallel" and value is not None and flag == "--joblog":

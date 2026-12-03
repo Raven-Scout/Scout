@@ -578,14 +578,13 @@ def _decide_bash(
     found_memo: dict[tuple[str, object, str], list[tuple[str, str]] | None] = {}
     protected_names: list[str] = []
 
-    def names_reach(write: FoundWrite) -> bool:
-        """Whether a path ``write`` makes could be (or hold) a protected path, by name only: its own name, made from
-        a match's name the find's ``-name``/``-iname``/``-path`` tests let by, or a name the template adds, is a
-        protected path's (any part of one: removing or writing below a folder reaches what it holds) or a git dir's
-        (scout.kb.hook_paths.GIT_NAMES). A test the gate doesn't read lets any name by."""
-        if not protected_names:
-            parts = {p for root in hook_paths.protected_roots(vault, env) for p in root.key.split("/") if p}
-            protected_names.extend(n.casefold() for n in parts | set(hook_paths.GIT_NAMES))
+    def made_names(write: FoundWrite) -> tuple[Callable[[str], bool], list[str], bool]:
+        """What names a path ``write`` makes can have, folded: ``(could, added, open)``. ``could(name)``: the path
+        made from a match can be named so (the match's own name fitting the find's ``-name``/``-iname`` tests and
+        a ``-path`` test's literal last part, with the template's suffix; any name for the folder holding a match).
+        ``added``: the names the template adds below it (``{}/hooks/pre-commit``). ``open``: a name the gate knows
+        nothing of can fit (no test it reads), so a folder's unknown contents are reached. A test the gate doesn't
+        read lets any name by."""
         spec = write.spec
         lasts: list[str] = []
         for pattern in (*spec.paths, *spec.ipaths):
@@ -600,22 +599,68 @@ def _decide_bash(
             return all(fnmatch.fnmatchcase(name, p) for p in patterns) and all(name == last for last in lasts)
 
         at = max(write.template.rfind(m) for m in (MATCH, MATCH_FOLDER, MATCH_NAME))
-        if at < 0:
-            return True
+        if at < 0 or write.template[at] == MATCH_FOLDER:  # the folder holding a match: any folder one may be in
+            return (lambda _name: True), [], True
         suffix, *later = write.template[at + 1 :].split("/")
-        if any(part.casefold() in protected_names for part in later if part not in ("", ".")):
-            return True
-        if write.template[at] == MATCH_FOLDER:  # the folder holding a match: any folder one may be in
-            return any(fits(name) for name in protected_names)
+        added = [part.casefold() for part in later if part not in ("", ".")]
         suffix = suffix.casefold()
-        return any(name.endswith(suffix) and fits(name[: len(name) - len(suffix)]) for name in protected_names)
+
+        def could(name: str) -> bool:
+            return name.endswith(suffix) and fits(name[: len(name) - len(suffix)])
+
+        return could, added, not patterns and not lasts
+
+    def names_reach(write: FoundWrite) -> bool:
+        """Whether a path ``write`` makes could be (or hold) a protected path, by name only (:func:`made_names`):
+        any part of a protected path's (removing or writing below a folder reaches what it holds) or a git dir's
+        name (scout.kb.hook_paths.GIT_NAMES)."""
+        if not protected_names:
+            parts = {p for root in hook_paths.protected_roots(vault, env) for p in root.key.split("/") if p}
+            protected_names.extend(n.casefold() for n in parts | set(hook_paths.GIT_NAMES))
+        could, added, _open = made_names(write)
+        return any(name in protected_names for name in added) or any(could(name) for name in protected_names)
+
+    def past_walk(root: str, write: FoundWrite) -> str | None:
+        """A find's start point the gate can't walk (too big, or not there yet), judged by the protected paths its
+        tests could reach (:func:`made_names`), each named by its own form: the start point itself in one; one
+        below it with a part of its path below the start point a made name can be (the file, or a folder holding
+        it); a folder below it whose contents a made name can fit (any, with no test the gate reads; git's own
+        names inside a git dir). A write also reaches any repository's git dir when a made name can be git's
+        (scout.kb.hook_paths.tree_write_protected's repository rule)."""
+        found = hook_paths.protected_write(root, vault, env)
+        if found is not None:
+            return found
+        could, added, open_ = made_names(write)
+        git = open_ or any(could(n.casefold()) for n in hook_paths.GIT_NAMES)
+        git = git or any(name in (n.casefold() for n in hook_paths.GIT_NAMES) for name in added)
+        keys = {hook_paths.canon(root, env), hook_paths.spelled(root, env)}
+        for protected in hook_paths.protected_roots(vault, env):
+            below = next((k for k in keys if hook_paths._under(protected.key, k) and protected.key != k), None)
+            if below is None:
+                continue
+            parts = [p.casefold() for p in protected.key[len(below) :].split("/") if p]
+            named = any(could(part) for part in parts) or (bool(added) and parts[-len(added) :] == added)
+            in_git = protected.form in (hook_paths.GIT_DIR, hook_paths.GIT_HOOKS, hook_paths.GIT_CONFIG_FILE)
+            if named or (protected.tree and (open_ or (in_git and git))):
+                return protected.form
+        if not write.removes and git:
+            for key in keys:
+                found = hook_paths._git_component(key)
+                if found is not None:
+                    return found
+            expanded = hook_paths._expand(root, env)
+            for folder in dict.fromkeys([os.path.realpath(expanded), os.path.normpath(os.path.abspath(expanded))]):
+                found = hook_paths._holds_a_repository(folder)
+                if found is not None:
+                    return found
+        return None
 
     def found_protected(root: str, raw: str, write: FoundWrite) -> str | None:
         """Each path a find's command makes from what it matches below ``root`` (walked as find would): a removal
         judged as one, a write as a folder written below (a match inside any repository's .git counts, not only
         the vault's). Where the gate can't walk (too many paths, or a starting point not there yet: one the same
-        command makes), only a template whose names could reach a protected path is judged, by the starting point
-        as a whole; one not there is unresolved."""
+        command makes), only a template whose names could reach a protected path is judged, by the protected paths
+        its tests could reach (:func:`past_walk`); a starting point not there is otherwise unresolved."""
         check = hook_paths.removes_protected if write.removes else hook_paths.tree_write_protected
         spec = write.spec
         # What find prints for the starting point (its -path tests and -execdir folder see that): as written.
@@ -638,18 +683,18 @@ def _decide_bash(
         if not os.path.lexists(root):
             if not names_reach(write):
                 return None
-            return check(root, vault, env) or hook_paths.UNRESOLVED
+            return past_walk(root, write) or hook_paths.UNRESOLVED
         key = (root, spec, shown)
         if key not in found_memo:
             found_memo[key] = hook_paths.find_matches(root, spec, shown=shown)
         matches = found_memo[key]
         if matches is None:
-            # More than the gate walks in time: judge the starting point as a whole (and the folder holding it,
-            # for an -execdir command's), when a name the template makes could reach a protected path.
+            # More than the gate walks in time: judge the protected paths its tests could reach below the starting
+            # point (and below the folder holding it, for an -execdir command's).
             if not names_reach(write):
                 return None
-            return check(root, vault, env) or (
-                check(folder_of(root, shown), vault, env) if MATCH_FOLDER in write.template else None
+            return past_walk(root, write) or (
+                past_walk(folder_of(root, shown), write) if MATCH_FOLDER in write.template else None
             )
         for match, printed in matches:
             made = (
