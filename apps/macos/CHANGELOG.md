@@ -8,6 +8,19 @@ entries from PRs opened before fragments existed; prepare moves them too.
 
 ## [Unreleased]
 
+## [0.18.27] - 2026-12-03
+
+### Added
+- **A Changes tab (⌘6) shows what Scout changed about itself, and lets you undo it.** Each change Scout makes to its own instructions or scripts gets a card: what it changed, why in plain words, how its test is going, and the diff. Undo asks first, then queues the undo for Scout's next run, or says why Scout can't undo it. Mark wrong flags a change that hurt. A strip at the top holds the changes to what Scout may do on its own; they wait there until you approve or reject them after reading the diff. A chart shows how much you've used Scout over time, with each change marked on it.
+  - On first visit the tab asks once whether Scout may count your Claude sessions outside the vault that used Scout (only that one did, never what it read). You can change the answer in Settings.
+  - An edit you make in the app (action items, boards, knowledge-base files) now counts as a sign you rely on Scout.
+
+### Fixed
+- **A decision made while Scout's engine is being updated no longer fails.** The Changes tab, Settings ▸ Agent copies (and its Review) and Run protection run the engine Scout last found. An engine update replaces that engine, and until the next health check an Approve, Undo or Accept pressed in that window failed with "Couldn't run Scout's engine". Now, when the engine can't be started, Scout looks for it again and runs the action once on the engine that is there, waiting a few seconds if the update is half way. Nothing is applied twice: Scout only tries again when the first attempt never started. If the engine still can't be started, the message says so and to try again in a moment.
+
+### Removed
+- **The Proposals and Wishlist tabs are gone.** The Changes tab replaces them: Scout no longer writes proposals for you to approve, and wishlist items show up as the reason behind the changes they led to. The `dreaming-proposals.md` file and the wishlist folder stay in your vault untouched.
+
 ## [0.18.26] - 2026-11-30
 
 ## [0.18.25] - 2026-11-30
