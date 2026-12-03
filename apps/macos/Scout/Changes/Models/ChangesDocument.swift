@@ -189,35 +189,13 @@ nonisolated struct GovernanceBypass: Equatable, Sendable, Decodable, Identifiabl
         return all.filter { seen.insert($0).inserted }
     }
 
-    /// Mirrors the engine's `scout.changes.backstop.CONFIG_WORDS`.
-    static let settingWords: [String: String] = [
-        "auto_update": "automatic updates",
-        "autonomy": "what it may do on its own",
-        "budget": "the spending limit",
-        "changes": "how its own changes are tested",
-        "connectors": "which services it connects to",
-        "consent": "what you agreed to",
-        "delegate": "what agent copies may see",
-        "features": "which features are on",
-        "gates": "safety gates",
-        "governance": "governance rules",
-        "heartbeat": "how often it checks in",
-        "kb_lint": "knowledge-base checks",
-        "lab": "the Lab's limits",
-        "notify": "where it notifies you",
-        "outbound": "checks on what it sends",
-        "privacy": "privacy settings",
-        "sandbox": "the run sandbox",
-        "slack": "where it posts in Slack",
-        "thresholds": "its alert thresholds",
-        "unreadable": "a setting it may not change alone",
-    ]
-
-    /// Mirrors the engine's `scout.changes.backstop.reason_words`.
+    /// The fallback for a row with no `words`, which only an engine older than the app sends. The engine names each
+    /// setting (`scout.changes.backstop.CONFIG_WORDS`); the app keeps no copy of that list, so a setting is just
+    /// "one of its settings" here.
     static func words(for reason: String) -> String {
         let parts = reason.split(separator: ":", maxSplits: 1).map(String.init)
         let kind = parts.first ?? "", what = parts.count > 1 ? parts[1] : ""
-        if kind == "config" { return settingWords[what] ?? "one of its settings" }
+        if kind == "config" { return "one of its settings" }
         switch what {
         case "privacy": return "privacy rules"
         case "engine-changes": return "the rules for engine changes"

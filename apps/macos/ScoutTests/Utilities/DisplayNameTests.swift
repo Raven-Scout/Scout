@@ -348,8 +348,7 @@ struct PlainLanguageSurfaceTests {
     func governanceBypassWords() {
         let reasons = ["section:privacy", "section:engine-changes", "section:self-change-commits", "section:autonomy",
                        "section:rollback", "section:vault-git", "section:guardrails", "section:governance",
-                       "term:approval", "term:safety", "term:not-known-yet", "config:not_known_yet"]
-            + GovernanceBypass.settingWords.keys.map { "config:\($0)" }
+                       "term:approval", "term:safety", "term:not-known-yet", "config:not_known_yet", "config:kb_lint"]
         let shown = reasons.map(GovernanceBypass.words(for:)) + [
             BypassedStrip.settingsNote, BypassedStrip.unknownNote, BypassedStrip.title(2),
             DigestCard.bypassedLine(2), ChangeCard.bypassPill,
@@ -359,7 +358,6 @@ struct PlainLanguageSurfaceTests {
                 #expect(!text.contains(banned), "\(text) shows \(banned)")
             }
         }
-        #expect(GovernanceBypass.settingWords.count == 20)
     }
 
     @Test("the Sessions banner speaks plainly and keeps the engine message in details")

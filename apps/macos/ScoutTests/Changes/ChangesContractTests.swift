@@ -147,9 +147,8 @@ struct ChangesContractTests {
         #expect(bypassed.map(\.id) == ["chg-000000000000", "chg-111111111111"])
         #expect(withBypasses.skippedRows == 1)
         #expect(bypassed[0].reasonWords == ["privacy rules", "who approves what"])
-        // No words from the engine: the app's own mirror, never the raw settings key.
-        #expect(bypassed[1].change == nil && bypassed[1].reasonWords == ["the spending limit"])
-        #expect(GovernanceBypass.words(for: "config:kb_lint") == "knowledge-base checks")
+        // No words from the engine (an older one): a plain stand-in, never the raw settings key.
+        #expect(bypassed[1].change == nil && bypassed[1].reasonWords == ["one of its settings"])
         #expect(GovernanceBypass.words(for: "config:brand_new_key") == "one of its settings")
         #expect(withBypasses.changes[0].governanceBypass == ["section:privacy", "term:approval"])
         #expect(GovernanceBypass.words(for: "term:something-new") == "its own rules")   // never a bare reference
