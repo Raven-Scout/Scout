@@ -224,6 +224,42 @@ def test_a_missing_owner_python_runs_nothing_and_keeps_the_allowance(
     assert capsys.readouterr().err.strip().splitlines()[-1] == f"experiment not run: {broker.PYTHON_MISSING}"
 
 
+def test_an_uncollected_detached_run_blocks_a_new_run_in_the_owners_session(
+    vault: Path, env: dict[str, str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _record(vault, env)  # an earlier detached run, no outcome recorded, its supervisor gone
+    monkeypatch.setattr(runs, "alive", lambda *_a: False)
+    monkeypatch.setattr(broker, "validate_experiment", _validated((), ["./run.sh"]))
+    ran: list[object] = []
+    monkeypatch.setattr(runner, "run_experiment", lambda *a, **k: ran.append(a))
+    code = broker.client_experiment(SLUG, EID, ["./run.sh"], env={**env, "SCOUT_DATA_DIR": str(vault)})
+    assert code == broker.EXIT_NOT_RUN and ran == []
+    assert capsys.readouterr().err.strip().splitlines()[-1] == (
+        f"experiment not run: an earlier detached run of {EID} hasn't been collected; collect it first"
+    )
+
+
+def test_a_detached_run_in_the_owners_session_goes_to_a_supervisor(
+    vault: Path, env: dict[str, str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(broker, "validate_experiment", _validated((ModelRef("org/m", "c" * 40),), ["./run.sh"]))
+    handed: list[tuple[Any, ...]] = []
+
+    def start(vault_: Path, env_: Any, limits: Any, checked: tuple[Any, ...], timeout_s: Any) -> broker.Reply:
+        handed.append((vault_, checked[:3], timeout_s))
+        return broker.Reply(0, "experiment started: detached\n")
+
+    monkeypatch.setattr(broker, "start_detached", start)
+    ran: list[object] = []
+    monkeypatch.setattr(runner, "run_experiment", lambda *a, **k: ran.append(a))
+    code = broker.client_experiment(
+        SLUG, EID, ["./run.sh"], env={**env, "SCOUT_DATA_DIR": str(vault)}, detach=True, timeout_s=600
+    )
+    assert code == 0 and ran == []  # a plan with models may run, detached
+    assert handed == [(vault, (SLUG, EID, ["./run.sh"]), 600)]
+    assert capsys.readouterr().err.strip().splitlines()[-1] == "experiment started: detached"
+
+
 # --- the lab-file size check ----------------------------------------------------------------------------------------
 
 

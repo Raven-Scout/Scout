@@ -72,3 +72,10 @@ def test_must_refuses_a_folder_that_wasnt_opened() -> None:
     assert vouch._must(7) == 7
     with pytest.raises(FileNotFoundError, match="the owner's state folder"):
         vouch._must(None)
+
+
+def test_a_state_folder_without_the_record_vouches_for_nothing_without_an_error() -> None:
+    _store()  # the folder is there (another owner store made it); the record isn't yet
+    assert not vouch.store_path().exists()
+    got = vouch.load()
+    assert got.counts == {} and got.error is None
