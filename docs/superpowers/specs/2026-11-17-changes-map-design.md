@@ -377,15 +377,32 @@ The brain files are rendered from `phases/` with no section markers and dreaming
 1. **Sections**: a changed line under a heading the governance phases render: `Privacy…`, `Engine Changes…`,
    `Commits That Change <instance> Itself`, `Step 1d` (the autonomy table and the governance route), `Step 1e`
    (tests and rollbacks), `Changing the vault's git`, `Guardrails`, or any heading naming governance, autonomy,
-   approval or safety.
+   approval or safety. A deeper heading stays in its parent's section, and an unchanged line that now sits in a
+   different section counts for both, so a new heading or an unclosed code fence can't move a rule out of its
+   section for the next commit to edit unseen.
 2. **Terms**: a changed line anywhere in a brain file naming approval or the owner's OK, autonomy, governance,
    privacy and outbound checks, consent, the sandbox and gates, rollbacks or verdicts.
-3. **Config keys**: a changed value of `auto_update`, `autonomy`, `budget`, `changes`, `consent`, `delegate`,
-   `gates`, `governance`, `kb_lint`, `lab`, `notify`, `outbound`, `privacy` or `sandbox` in `scout-config.yaml`,
-   compared parsed; a config that no longer parses counts.
+3. **Config keys**: a changed value of `auto_update`, `autonomy`, `budget`, `changes`, `connectors`, `consent`,
+   `delegate`, `features`, `gates`, `governance`, `heartbeat`, `kb_lint`, `lab`, `notify`, `outbound`, `privacy`,
+   `sandbox`, `slack` or `thresholds` in `scout-config.yaml`, compared parsed; a config that no longer parses
+   counts.
 
-Only run lanes are judged. Owner commits, upgrades and git-confirmed rollbacks are exempt. A flag is a prompt to
-look, so the lists err toward flagging; tune them from what the calibration period shows.
+Only run lanes are judged; owner commits and upgrades are exempt. A merge is judged by what it changed from its
+first parent. A flag is a prompt to look, so the lists err toward flagging; tune them from what the calibration
+period shows.
+
+- **Rollbacks.** A commit git confirms put a change's own lines back is excused for the brain files it restored,
+  and only when the owner asked for that undo or the change it undid was a run's own, made outside the governance
+  route. Undoing the owner's own commit, or an approved governance item, is flagged. Its `scout-config.yaml`
+  change is always judged: an undo never restores that file.
+- **Dating.** A commit counts by its committer date; one dated in the future counts as now. A commit the run-commit
+  ledger recorded is judged whatever its dates say, by the runner's clock.
+- **Outside any commit.** `governance_unstaged` lists a governance file git was told to stop watching
+  (`skip-worktree`, `assume-unchanged`), one that is no longer a plain file, and an uncommitted edit that hits a
+  marker. The engine reports it; no surface shows it yet.
+- **Known limits.** Without a run-commit ledger row a commit is classed by its subject, so a broker-less run can
+  title its commit like the owner's, and can backdate it out of the window. The terms are a heuristic: a rule
+  written outside every governance section in words the list doesn't know, or with look-alike letters, is missed.
 
 ## 9. Surfaces: visual options
 

@@ -161,8 +161,12 @@ nonisolated struct GovernanceBypass: Equatable, Sendable, Decodable, Identifiabl
     let files: [String]
     /// `section:<surface>`, `term:<surface>` or `config:<key>`.
     let reasons: [String]
+    /// The reasons in the engine's plain words; empty from an engine that doesn't send them.
+    let words: [String]
+    /// A later change put its lines back, so there is nothing left to undo.
+    let undone: Bool
 
-    private enum CodingKeys: String, CodingKey { case id, commit, ts, summary, change, files, reasons }
+    private enum CodingKeys: String, CodingKey { case id, commit, ts, summary, change, files, reasons, words, undone }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -173,25 +177,51 @@ nonisolated struct GovernanceBypass: Equatable, Sendable, Decodable, Identifiabl
         change = try c.decodeIfPresent(String.self, forKey: .change)
         files = try c.decodeIfPresent([String].self, forKey: .files) ?? []
         reasons = try c.decodeIfPresent([String].self, forKey: .reasons) ?? []
+        words = (try? c.decodeIfPresent([String].self, forKey: .words)) ?? []
+        undone = (try? c.decodeIfPresent(Bool.self, forKey: .undone)) ?? false
     }
 
-    /// What it changed, in plain words: one phrase per distinct reason, never a bare reference.
+    /// What it changed, in plain words: the engine's own when it sent them, else one phrase per distinct reason.
+    /// Never a bare reference, a file name or a settings key.
     var reasonWords: [String] {
         var seen = Set<String>()
-        return reasons.map(Self.words(for:)).filter { seen.insert($0).inserted }
+        let all = words.isEmpty ? reasons.map(Self.words(for:)) : words
+        return all.filter { seen.insert($0).inserted }
     }
+
+    /// Mirrors the engine's `scout.changes.backstop.CONFIG_WORDS`.
+    static let settingWords: [String: String] = [
+        "auto_update": "automatic updates",
+        "autonomy": "what it may do on its own",
+        "budget": "the spending limit",
+        "changes": "how its own changes are tested",
+        "connectors": "which services it connects to",
+        "consent": "what you agreed to",
+        "delegate": "what agent copies may see",
+        "features": "which features are on",
+        "gates": "safety gates",
+        "governance": "governance rules",
+        "heartbeat": "how often it checks in",
+        "kb_lint": "knowledge-base checks",
+        "lab": "the Lab's limits",
+        "notify": "where it notifies you",
+        "outbound": "checks on what it sends",
+        "privacy": "privacy settings",
+        "sandbox": "the run sandbox",
+        "slack": "where it posts in Slack",
+        "thresholds": "its alert thresholds",
+        "unreadable": "a setting it may not change alone",
+    ]
 
     /// Mirrors the engine's `scout.changes.backstop.reason_words`.
     static func words(for reason: String) -> String {
         let parts = reason.split(separator: ":", maxSplits: 1).map(String.init)
         let kind = parts.first ?? "", what = parts.count > 1 ? parts[1] : ""
-        if kind == "config" {
-            return what == "unreadable" ? "a scout-config.yaml setting it may not change alone" : "the \(what) setting"
-        }
+        if kind == "config" { return settingWords[what] ?? "one of its settings" }
         switch what {
         case "privacy": return "privacy rules"
         case "engine-changes": return "the rules for engine changes"
-        case "self-change-commits": return "how self-changes are committed"
+        case "self-change-commits": return "how its own changes are committed"
         case "autonomy": return "what it may change on its own"
         case "rollback": return "rollbacks and verdicts"
         case "vault-git": return "how it may use the vault's git"

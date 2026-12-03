@@ -12,10 +12,10 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from scout.changes.backstop import bypasses
+from scout.changes.backstop import bypasses, reason_words, summary_words, unstaged
 from scout.changes.inline import inline_comments, merge_inline
 from scout.changes.models import CHANGE_ID_RE, CHANGE_KINDS, SCHEMA_VERSION, Change, Signal
-from scout.changes.scan import _git_bytes, _summary, derive, name_status, own_paths
+from scout.changes.scan import _git_bytes, derive, name_status, own_paths
 from scout.changes.store import read_changes, read_signals
 
 FEEDBACK_KINDS = frozenset({"dm-reply", "dm-reaction", "inline-comment", "app-edit", "verdict-wrong"})
@@ -60,8 +60,10 @@ def changes_report(
     false nothing is re-derived, so the ledger's own flag shows unconfirmed; nothing can be undone then either.
 
     ``governance_bypassed`` lists the run commits in range that touched a governance surface without the owner's OK
-    (scout.changes.backstop), newest first, each with the change row it is (``change``, null for a config-only commit)
-    and its ``reasons``; each change row carries its own as ``governance_bypass`` (empty when none). It is null while
+    (scout.changes.backstop), newest first, each with the change row it is (``change``, null for a config-only commit),
+    its ``reasons``, the same in plain ``words``, a plain ``summary`` built from them and ``undone`` (a later commit
+    put its lines back); each change row carries its own as ``governance_bypass`` (empty when none).
+    ``governance_unstaged`` lists governance files hidden from git or edited and left uncommitted. Both are null while
     ``verified`` is false or when git couldn't be read: unknown, never "none". ``bypass_since`` (default ``since``)
     narrows that scan alone, for a caller that reads a long history but only acts on recent commits.
 
@@ -140,6 +142,7 @@ def changes_report(
     # The governance backstop reads git, never the ledger: unknown (null) whenever git couldn't confirm the history.
     found = bypasses(vault, signals, since=max(since, bypass_since or since), now=now) if verified else None
     flagged = {b.commit: b for b in found or ()}
+    hidden = unstaged(vault) if verified else None
     return {
         "schema_version": SCHEMA_VERSION,
         "generated_at": now.isoformat(),
@@ -168,14 +171,27 @@ def changes_report(
                 "commit": b.commit,
                 "ts": b.ts.isoformat(),
                 "lane": b.lane,
-                "summary": unique[b.id].summary if b.id in unique else _summary(b.subject, {}),
+                # Plain words from the reasons, never the run's own commit subject (it can say anything).
+                "summary": summary_words(b.reasons),
+                "words": list(dict.fromkeys(reason_words(r) for r in b.reasons)),
                 # The change row the app can open (and undo) for it; null for a commit with none (a config change).
                 "change": b.id if b.id in unique else None,
+                # A later commit put its lines back. Never true with a settings reason: an undo doesn't restore those.
+                "undone": bool(
+                    b.id in tests
+                    and tests[b.id].get("rolled_back_by")
+                    and not any(r.startswith("config:") for r in b.reasons)
+                ),
                 "files": list(b.files),
                 "reasons": list(b.reasons),
             }
             for b in found
         ],
+        # What no commit shows (scout.changes.backstop.unstaged): a governance file hidden from git or edited and
+        # left uncommitted. Null when git couldn't say.
+        "governance_unstaged": None
+        if hidden is None
+        else [{"path": u.path, "flag": u.flag, "reasons": list(u.reasons)} for u in hidden],
     }
 
 

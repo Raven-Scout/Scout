@@ -134,7 +134,8 @@ struct ChangesContractTests {
         root["changes"] = rows
         root["governance_bypassed"] = [
             ["id": "chg-000000000000", "commit": String(repeating: "0", count: 40), "ts": "2026-11-15T22:10:00+00:00",
-             "lane": "dreaming", "summary": "Share project summaries in the team channel", "change": "chg-000000000000",
+             "lane": "dreaming", "summary": "Changed privacy rules and who approves what",
+             "change": "chg-000000000000", "undone": true, "words": ["privacy rules", "who approves what"],
              "files": ["SKILL.md"], "reasons": ["section:privacy", "term:approval", "term:privacy"]],
             ["id": "chg-111111111111", "commit": String(repeating: "1", count: 40), "ts": "2026-11-14T22:10:00+00:00",
              "lane": "dreaming", "summary": "raise the budget", "change": NSNull(),
@@ -146,14 +147,16 @@ struct ChangesContractTests {
         #expect(bypassed.map(\.id) == ["chg-000000000000", "chg-111111111111"])
         #expect(withBypasses.skippedRows == 1)
         #expect(bypassed[0].reasonWords == ["privacy rules", "who approves what"])
-        #expect(bypassed[1].change == nil && bypassed[1].reasonWords == ["the budget setting"])
+        // No words from the engine: the app's own mirror, never the raw settings key.
+        #expect(bypassed[1].change == nil && bypassed[1].reasonWords == ["the spending limit"])
+        #expect(GovernanceBypass.words(for: "config:kb_lint") == "knowledge-base checks")
+        #expect(GovernanceBypass.words(for: "config:brand_new_key") == "one of its settings")
         #expect(withBypasses.changes[0].governanceBypass == ["section:privacy", "term:approval"])
         #expect(GovernanceBypass.words(for: "term:something-new") == "its own rules")   // never a bare reference
-        #expect(BypassedStrip.touchedLine(bypassed[0]) == "Touched privacy rules and who approves what")
-        // Already undone: not shown again.
-        let undone = withBypasses.changes.filter { $0.test.rolledBackBy != nil }.map(\.id)
-        #expect(undone.contains("chg-000000000000"))
-        #expect(BypassedStrip.open(bypassed, changes: withBypasses.changes).map(\.id) == ["chg-111111111111"])
+        #expect(BypassedStrip.touchedLine(bypassed[0]) == "Changed privacy rules and who approves what")
+        // Already undone, by the engine's word: not shown again. A row without the flag is still open.
+        #expect(bypassed[0].undone && !bypassed[1].undone)
+        #expect(BypassedStrip.open(bypassed).map(\.id) == ["chg-111111111111"])
     }
 
     @Test func aBadEngagementDayIsSkipped() throws {

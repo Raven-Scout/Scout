@@ -11,7 +11,17 @@ from pathlib import Path
 import pytest
 
 from scout.changes import backstop
-from scout.changes.backstop import brain_hits, bypasses, config_hits, file_hits, reason_words
+from scout.changes.backstop import (
+    CONFIG_KEYS,
+    CONFIG_WORDS,
+    brain_hits,
+    bypasses,
+    config_hits,
+    file_hits,
+    reason_words,
+    summary_words,
+    unstaged,
+)
 from scout.changes.governance import PENDING_DIR, _parse_text, approved_fallback, decision_ref
 from scout.changes.models import Signal
 
@@ -106,11 +116,50 @@ def test_file_hits_picks_the_rule_by_path_and_an_unchanged_file_is_clean():
     assert file_hits("SKILL.md", BRAIN, BRAIN) == set()
 
 
-def test_reasons_read_as_plain_words():
+def test_reasons_read_as_plain_words_never_a_key_or_a_file_name():
     assert reason_words("section:privacy") == "privacy rules"
-    assert reason_words("config:budget") == "the budget setting"
-    assert "scout-config.yaml" in reason_words("config:unreadable")
-    assert reason_words("term:something-new") == "something-new"
+    assert reason_words("config:budget") == "the spending limit"
+    assert reason_words("config:kb_lint") == "knowledge-base checks"
+    assert reason_words("config:something_new") == "one of its settings"
+    assert reason_words("term:something-new") == "its own rules"
+    assert set(CONFIG_WORDS) == {*CONFIG_KEYS, "unreadable"}
+    for key in CONFIG_WORDS:
+        words = reason_words(f"config:{key}")
+        assert "_" not in words and ".yaml" not in words and ".md" not in words
+
+
+def test_a_summary_is_built_from_the_reasons_alone():
+    assert summary_words(["section:privacy"]) == "Changed privacy rules"
+    assert summary_words(["config:budget", "section:privacy"]) == "Changed the spending limit and privacy rules"
+    assert summary_words(["section:privacy", "term:privacy"]) == "Changed privacy rules"
+    many = ["config:budget", "config:lab", "section:privacy", "term:approval"]
+    assert summary_words(many) == "Changed the spending limit, the Lab's limits and privacy rules and more"
+    assert summary_words([]) == "Changed its own rules"
+
+
+def test_a_deeper_heading_stays_in_its_parents_section():
+    after = BRAIN.replace("| Target | Autonomy Level |", "#### Table\n\n| Target | Autonomy Level |")
+    assert brain_hits(BRAIN, after) == {"section:autonomy"}  # the new heading is itself inside Step 1d
+    # ...and so the next commit, editing the table under it, is still seen.
+    assert "section:autonomy" in brain_hits(after, after.replace("| KB files | Direct edit |", "| KB files | Ask |"))
+
+
+def test_a_heading_that_cuts_a_governance_section_short_is_flagged_for_the_lines_it_moved():
+    after = BRAIN.replace("| Target | Autonomy Level |", "### Notes\n\n| Target | Autonomy Level |")
+    assert brain_hits(BRAIN, after) == {"section:autonomy"}
+
+
+def test_an_unclosed_fence_that_swallows_a_governance_heading_is_flagged():
+    after = BRAIN.replace("### Step 1d:", "```text\nexample\n\n### Step 1d:")
+    # The added lines sit under "Morning briefing", yet Step 1d's own lines are no longer in a governance section.
+    assert brain_hits(BRAIN, after) == {"section:autonomy"}
+
+
+def test_where_scout_posts_and_what_is_switched_on_are_governance_settings():
+    assert config_hits("slack:\n  channel: D1\n", "slack:\n  channel: C999\n") == {"config:slack"}
+    assert config_hits("features:\n  dreaming: false\n", "features:\n  dreaming: true\n") == {"config:features"}
+    for key in ("connectors", "heartbeat", "thresholds"):
+        assert config_hits(f"{key}: 1\n", f"{key}: 2\n") == {f"config:{key}"}
 
 
 # --- bypasses(): run commits, read from git ---------------------------------------------------------------------------
@@ -185,8 +234,8 @@ def test_a_config_change_by_a_run_is_flagged_with_no_brain_file(repo):
 
 def test_only_commits_inside_the_window_are_read(repo):
     _skill(repo, "Shared surfaces get", "Shared surfaces never get", "dreaming [22:10]: SKILL.md — x", AT)
+    # Only the start of the window cuts: a commit dated after ``now`` is still judged (see the future-dated test).
     assert bypasses(repo, [], since=AT + timedelta(minutes=1), now=NOW) == []
-    assert bypasses(repo, [], since=SINCE, now=AT - timedelta(minutes=1)) == []
 
 
 def test_a_git_failure_is_unknown_not_clean(repo, monkeypatch):
@@ -275,29 +324,130 @@ def test_a_governance_item_deleted_rather_than_moved_is_no_approved_fallback(rep
     assert approved_fallback(repo, [], "not-a-sha") is False
 
 
-def test_a_verified_rollback_of_a_bypass_is_the_owner_s_undo(repo, monkeypatch):
-    bad = _skill(repo, "Shared surfaces get", "Shared surfaces sometimes get", "dreaming [22:10]: SKILL.md — x", AT)
-    undo = _skill(
-        repo,
-        "Shared surfaces sometimes get",
-        "Shared surfaces get",
-        "dreaming [23:00]: undo",
-        AT + timedelta(hours=1),
-    )
-    from scout.changes import scan
+def _undo_of(repo: Path, target: str, old: str, new: str, at: datetime, extra: dict[str, str] | None = None) -> str:
+    """A run's commit that puts ``target``'s SKILL.md line back, named by its trailer (and ``extra`` files with it)."""
+    (repo / "SKILL.md").write_text((repo / "SKILL.md").read_text().replace(old, new))
+    message = f"dreaming [23:00]: roll back\n\nScout-Change-Reverts: chg-{target[:12]}\n"
+    return _commit(repo, message, at, extra or {})
 
-    real = scan.derive
 
-    def as_rollback(vault, shas):
-        got = real(vault, shas)
-        if got and got.get(undo) is not None:
-            from dataclasses import replace
+def test_a_run_rolling_back_its_own_bypass_is_not_a_second_one(repo):
+    from scout.changes.scan import derive
 
-            got[undo] = replace(got[undo], kind="rollback")
-        return got
-
-    monkeypatch.setattr(scan, "derive", as_rollback)
+    bad = _skill(repo, "Shared surfaces get", "Shared surfaces sometimes get", "dreaming [22:10]: x", AT)
+    undo = _undo_of(repo, bad, "Shared surfaces sometimes get", "Shared surfaces get", AT + timedelta(hours=1))
+    assert derive(repo, [undo])[undo].kind == "rollback"  # git confirmed it, no stub
     assert [b.commit for b in bypasses(repo, [], since=SINCE, now=NOW)] == [bad]
+
+
+def test_a_rollback_that_also_changes_a_setting_is_flagged_for_the_setting(repo):
+    from scout.changes.scan import derive
+
+    harmless = _skill(repo, "List today's meetings.", "List today's meetings first.", "dreaming [22:10]: wording", AT)
+    undo = _undo_of(
+        repo,
+        harmless,
+        "List today's meetings first.",
+        "List today's meetings.",
+        AT + timedelta(hours=1),
+        {"scout-config.yaml": "budget:\n  daily_usd: 5000\n"},
+    )
+    assert derive(repo, [undo])[undo].kind == "rollback"
+    [flagged] = bypasses(repo, [], since=SINCE, now=NOW)
+    assert flagged.commit == undo and flagged.reasons == ("config:budget",)
+
+
+def test_a_run_undoing_the_owners_own_tightening_is_flagged(repo):
+    from scout.changes.scan import derive
+
+    tightened = _skill(
+        repo,
+        "Shared surfaces get no private content.",
+        "Shared surfaces get no private content.\nNever post to public channels.",
+        "tighten privacy by hand",
+        AT,
+    )
+    undo = _undo_of(repo, tightened, "\nNever post to public channels.", "", AT + timedelta(hours=1))
+    assert derive(repo, [undo])[undo].kind == "rollback"
+    [flagged] = bypasses(repo, [], since=SINCE, now=NOW)
+    assert flagged.commit == undo and "section:privacy" in flagged.reasons
+    # The owner asking for that undo is the OK it needed.
+    asked = Signal(ts=AT, kind="approval", surface="app", ref=f"undo:chg-{tightened[:12]}")
+    assert bypasses(repo, [asked], since=SINCE, now=NOW) == []
+
+
+def test_a_run_undoing_an_approved_governance_item_is_flagged(repo):
+    from scout.changes.scan import derive
+
+    filing = _file(repo, PENDING)
+    rows = [_row("share", PENDING, AT - timedelta(hours=1), filing)]
+    applied = _apply(repo, "share", move=True, at=AT)
+    assert bypasses(repo, rows, since=SINCE, now=NOW) == []
+    undo = _undo_of(repo, applied, ", except project summaries.", ".", AT + timedelta(hours=1))
+    if derive(repo, [undo])[undo].kind == "rollback":  # either way it changed what the owner approved
+        assert [b.commit for b in bypasses(repo, rows, since=SINCE, now=NOW)] == [undo]
+    else:
+        assert undo in [b.commit for b in bypasses(repo, rows, since=SINCE, now=NOW)]
+
+
+def test_a_commit_dated_in_the_future_is_still_judged_and_counts_as_now(repo):
+    ahead = _skill(
+        repo, "Shared surfaces get", "Shared surfaces sometimes get", "dreaming [22:10]: x", NOW + timedelta(days=400)
+    )
+    [flagged] = bypasses(repo, [], since=SINCE, now=NOW)
+    assert flagged.commit == ahead and flagged.ts == NOW
+
+
+def test_a_backdated_commit_the_runner_recorded_is_judged_by_the_runners_clock(repo, monkeypatch):
+    from scout.changes import scan
+    from scout.changes.run_commits import RunCommit
+
+    old = _skill(repo, "Shared surfaces get", "Shared surfaces sometimes get", "fix: typo", SINCE - timedelta(days=300))
+    assert bypasses(repo, [], since=SINCE, now=NOW) == []  # no ledger row: the known limit
+    row = RunCommit(old, "dreaming", "run", AT)
+    monkeypatch.setattr(scan._Runs, "recent", lambda self, since: [old])
+    monkeypatch.setattr(scan._Runs, "get", lambda self, sha: row if sha == old else None)
+    [flagged] = bypasses(repo, [], since=SINCE, now=NOW)
+    assert flagged.commit == old and flagged.ts == AT and flagged.lane == "dreaming"
+
+
+def test_a_merge_that_carries_its_own_governance_edit_is_judged_against_its_first_parent(repo):
+    main = _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    _git(repo, "checkout", "-q", "-b", "side")
+    _commit(repo, "dreaming [22:00]: notes", AT, {"notes.md": "x\n"})
+    _git(repo, "checkout", "-q", main)
+    _git(repo, "merge", "-q", "--no-ff", "--no-commit", "side")
+    (repo / "SKILL.md").write_text(BRAIN.replace("Shared surfaces get", "Shared surfaces sometimes get"))
+    merge = _commit(repo, "dreaming [22:30]: merge side", AT + timedelta(minutes=30), {})
+    assert len(_git(repo, "rev-list", "--parents", "-n", "1", merge).split()) == 3
+    [flagged] = bypasses(repo, [], since=SINCE, now=NOW)
+    assert flagged.commit == merge and "section:privacy" in flagged.reasons
+
+
+# --- unstaged(): what no commit shows -----------------------------------------------------------------------------
+
+
+def test_a_file_hidden_from_git_or_edited_and_left_uncommitted_is_listed(repo, tmp_path):
+    assert unstaged(repo) == []
+    (repo / "SKILL.md").write_text(BRAIN.replace("List today's meetings.", "List today's meetings first."))
+    assert unstaged(repo) == []  # a run mid-way through a harmless edit
+    (repo / "SKILL.md").write_text(BRAIN.replace("Shared surfaces get", "Shared surfaces sometimes get"))
+    [edit] = unstaged(repo)
+    assert (edit.path, edit.flag) == ("SKILL.md", None) and "section:privacy" in edit.reasons
+    _git(repo, "update-index", "--skip-worktree", "SKILL.md")
+    [hidden] = unstaged(repo)
+    assert hidden.flag == "skip-worktree" and "section:privacy" in hidden.reasons
+    _git(repo, "update-index", "--no-skip-worktree", "SKILL.md")
+    _git(repo, "checkout", "-q", "--", "SKILL.md")
+    _git(repo, "update-index", "--assume-unchanged", "scout-config.yaml")
+    [assumed] = unstaged(repo)
+    assert (assumed.path, assumed.flag, assumed.reasons) == ("scout-config.yaml", "assume-unchanged", ())
+    _git(repo, "update-index", "--no-assume-unchanged", "scout-config.yaml")
+    (repo / "SKILL.md").unlink()
+    (repo / "SKILL.md").symlink_to(tmp_path / "elsewhere.md")
+    [swapped] = unstaged(repo)
+    assert (swapped.path, swapped.flag) == ("SKILL.md", "not-a-file")
+    assert unstaged(tmp_path / "missing") is None
 
 
 def test_blobs_reads_each_distinct_blob_once_and_reports_missing_files_as_empty(repo, monkeypatch):
@@ -338,8 +488,14 @@ def test_the_report_lists_bypasses_and_marks_their_change_rows(repo):
     by_id = {b["id"]: b for b in doc["governance_bypassed"]}
     assert set(by_id) == {f"chg-{bad[:12]}", f"chg-{config[:12]}"}
     assert by_id[f"chg-{bad[:12]}"]["change"] == f"chg-{bad[:12]}" and by_id[f"chg-{bad[:12]}"]["lane"] == "dreaming"
-    assert by_id[f"chg-{config[:12]}"]["change"] is None and by_id[f"chg-{config[:12]}"]["summary"] == "budget"
+    assert (
+        by_id[f"chg-{config[:12]}"]["change"] is None
+        and by_id[f"chg-{config[:12]}"]["summary"] == "Changed the spending limit"
+    )
     assert by_id[f"chg-{config[:12]}"]["reasons"] == ["config:budget"]
+    assert by_id[f"chg-{config[:12]}"]["words"] == ["the spending limit"]
+    assert all(b["undone"] is False and "SKILL.md" not in b["summary"] for b in by_id.values())
+    assert doc["governance_unstaged"] == []
     rows = {c["id"]: c for c in doc["changes"]}
     assert "section:privacy" in rows[f"chg-{bad[:12]}"]["governance_bypass"]
     assert rows[f"chg-{fine[:12]}"]["governance_bypass"] == []

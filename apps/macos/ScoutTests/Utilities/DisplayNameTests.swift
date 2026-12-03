@@ -344,6 +344,24 @@ struct ProblemTests {
 @MainActor
 struct PlainLanguageSurfaceTests {
 
+    @Test("a change Scout made to its own rules is described without file names or settings keys")
+    func governanceBypassWords() {
+        let reasons = ["section:privacy", "section:engine-changes", "section:self-change-commits", "section:autonomy",
+                       "section:rollback", "section:vault-git", "section:guardrails", "section:governance",
+                       "term:approval", "term:safety", "term:not-known-yet", "config:not_known_yet"]
+            + GovernanceBypass.settingWords.keys.map { "config:\($0)" }
+        let shown = reasons.map(GovernanceBypass.words(for:)) + [
+            BypassedStrip.settingsNote, BypassedStrip.unknownNote, BypassedStrip.title(2),
+            DigestCard.bypassedLine(2), ChangeCard.bypassPill,
+        ]
+        for text in shown {
+            for banned in ["_", ".yaml", ".md", "scout-config", "scoutctl", "config:", "section:", "term:", "SKILL"] {
+                #expect(!text.contains(banned), "\(text) shows \(banned)")
+            }
+        }
+        #expect(GovernanceBypass.settingWords.count == 20)
+    }
+
     @Test("the Sessions banner speaks plainly and keeps the engine message in details")
     func sessionsBanner() throws {
         let missing = try #require(SessionsView.problem(availability: .engineMissing,

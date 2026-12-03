@@ -193,14 +193,15 @@ def build_digest(
         ],
         "up_next": _wishlist(vault),
         "needs_ok": sum(1 for n in changes["needs_ok"] if n["state"] == "awaiting-ok"),
-        # Governance changes a run made this week without the owner's OK (scout.changes.backstop); null when git
+        # Governance changes a run made this week without the owner's OK and that still stand (scout.changes
+        # .backstop; one a later commit undid is not counted, as the Changes tab leaves it out); null when git
         # couldn't say.
         "bypassed": None
         if changes.get("governance_bypassed") is None
         else sum(
             1
             for b in changes["governance_bypassed"]
-            if datetime.fromisoformat(b["ts"]).astimezone(tz).date() >= week_start
+            if not b.get("undone") and datetime.fromisoformat(b["ts"]).astimezone(tz).date() >= week_start
         ),
     }
 
