@@ -15,6 +15,7 @@ from typing import Any
 
 import typer
 
+from scout import plural
 from scout.errors import LabError
 from scout.lab.model import HANDLE_RE, RESERVED_HANDLE
 
@@ -24,11 +25,13 @@ understanding_app = typer.Typer(help="A thread's current understanding.", no_arg
 evidence_app = typer.Typer(help="A thread's evidence list.", no_args_is_help=True)
 timeline_app = typer.Typer(help="A thread's timeline.", no_args_is_help=True)
 experiment_app = typer.Typer(help="Experiments on a thread.", no_args_is_help=True)
+migration_app = typer.Typer(help="The one-time move from the research queue onto the Lab.", no_args_is_help=True)
 app.add_typer(question_app, name="question")
 app.add_typer(understanding_app, name="understanding")
 app.add_typer(evidence_app, name="evidence")
 app.add_typer(timeline_app, name="timeline")
 app.add_typer(experiment_app, name="experiment")
+app.add_typer(migration_app, name="migration")
 
 _HANDLE_RE = HANDLE_RE
 _RESERVED_HANDLE = RESERVED_HANDLE
@@ -377,12 +380,67 @@ def cli_propose(
     open_questions: list[str] = typer.Option(..., "--open", help="An opening question (repeatable)."),
     evidence: list[str] = typer.Option([], "--evidence", help="TARGET=WHY (repeatable)."),
     visibility: str = typer.Option("normal", "--visibility", help="normal or private."),
+    migration: bool = typer.Option(
+        False, "--migration", help="One of the migration's grouping batch (outside the open-proposal cap, at most 8)."
+    ),
 ) -> None:
     """Propose a new thread (status proposed)."""
     from scout.lab import ops
 
-    ops.propose(_vault(ctx), slug, title, question, list(open_questions), _evidence_pairs(list(evidence)), visibility)
+    ops.propose(
+        _vault(ctx), slug, title, question, list(open_questions), _evidence_pairs(list(evidence)), visibility,
+        migration=migration,
+    )  # fmt: skip
     _ok(slug, "propose")
+
+
+# --- migration -------------------------------------------------------------------------
+
+
+@migration_app.command("status")
+def cli_migration_status(ctx: typer.Context) -> None:
+    """One line: 'not started', 'grouping pending: <k> of 8 proposals made' or 'done'."""
+    from scout.lab import migration
+
+    state = migration.read_state(_vault(ctx))
+    if state is None:
+        typer.echo("not started")
+    elif state.state == "grouping-pending":
+        typer.echo(f"grouping pending: {len(state.proposals)} of {migration.MAX_MIGRATION_PROPOSALS} proposals made")
+    else:
+        typer.echo("done")
+
+
+@migration_app.command("sources")
+def cli_migration_sources(
+    ctx: typer.Context,
+    as_json: bool = typer.Option(False, "--json", help="Print the migration-sources JSON document."),
+    reader: str | None = _ReaderOpt,
+) -> None:
+    """What the grouping run reads: open queue items and research topic notes the reader may see."""
+    from scout.lab import migration
+
+    vault = _vault(ctx)
+    labels, full = _labels(vault, reader)
+    doc = migration.sources(vault, labels, full)
+    if as_json:
+        _dump(doc)
+        return
+    for item in doc["queue_items"]:
+        typer.echo(f"queue\t{item['path']}\t{item['visibility']}\t{item['title']}")
+    for note in doc["topic_notes"]:
+        typer.echo(f"topic\t{note['path']}\t{note['visibility']}")
+    for rel in doc["already_in_threads"]:
+        typer.echo(f"in-thread\t{rel}")
+
+
+@migration_app.command("finish")
+def cli_migration_finish(ctx: typer.Context) -> None:
+    """End the grouping: the marker says done."""
+    from scout.lab import migration
+
+    state = migration.finish(_vault(ctx))
+    typer.echo(f"ok lab migration finished ({plural.count(len(state.proposals), 'proposal')})")
 
 
 # --- questions, understanding, evidence, timeline --------------------------------------

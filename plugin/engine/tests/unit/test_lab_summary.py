@@ -276,7 +276,7 @@ def test_session_context_has_lab_block(tmp_path: Path, monkeypatch: pytest.Monke
     data = json.loads(out.read_text())
     assert data["lab"]["schema_version"] == 1
     assert [t["slug"] for t in data["lab"]["threads"]] == ["summary-drift"]
-    assert list(data).index("lab") == list(data).index("research_queue") + 1
+    assert list(data).index("lab") == list(data).index("people_context") + 1
 
 
 @pytest.mark.parametrize(

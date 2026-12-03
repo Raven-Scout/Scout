@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from scout.lab import ops, paths, summary
+from scout.lab import migration, ops, paths, summary
 from scout.scripts.heartbeat import (
     DEFAULT_OFF_PEAK_END,
     DEFAULT_OFF_PEAK_START,
@@ -354,3 +354,29 @@ def test_run_skips_cleanly_with_no_tracker(tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.setattr(hb, "vault_has_uncommitted_changes", lambda *_: False)
     monkeypatch.setattr(hb, "run_budget_check", lambda *_, **__: 0)
     assert hb.run() == 0
+
+
+def _marker(vault: Path, state: migration.State) -> None:
+    migration.write_state(vault, migration.MigrationState(state, "2026-11-29T09:00:00Z", None, [], []))
+
+
+def test_research_is_wanted_while_the_grouping_is_pending(tmp_path: Path) -> None:
+    _five_proposals(tmp_path)
+    assert research_wanted(tmp_path) is False
+    _marker(tmp_path, "grouping-pending")
+    assert research_wanted(tmp_path) is True
+
+
+def test_a_finished_migration_leaves_the_lab_rules_alone(tmp_path: Path) -> None:
+    _five_proposals(tmp_path)
+    _marker(tmp_path, "done")
+    assert research_wanted(tmp_path) is False
+
+
+def test_a_corrupt_migration_marker_allows_research(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _five_proposals(tmp_path)
+    marker = tmp_path / migration.MARKER
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("{not json", encoding="utf-8")
+    assert research_wanted(tmp_path) is True
+    assert capsys.readouterr().err == "heartbeat: lab migration marker unreadable (LabError); research allowed\n"

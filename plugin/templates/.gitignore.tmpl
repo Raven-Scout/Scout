@@ -12,6 +12,10 @@
 .scout-state/repo-sync.json
 .scout-state/repo-sync-host.json
 .scout-state/repo-sync-pending.json
+# The Lab migration marker (scoutctl lab migration): this host's state; another clone reads lab.md's
+# committed "Before the lab" section instead. And the lock every lab write takes: empty, this host's.
+.scout-state/lab-migration.json
+.scout-state/lab.lock
 .obsidian/
 .DS_Store
 __pycache__/
