@@ -1079,8 +1079,25 @@ class _Scan:
             found: list[_Value] = []
             pattern = _ASSIGN[self.lang].format(name=re.escape(name.lstrip("$")))
             for m in re.finditer(pattern, self.masked):
+                if self.lang == "python" and self.masked[: m.start()].rstrip().endswith(","):
+                    continue  # the last name of `a, b = …`: below, by its place
                 end = _statement_end(self.masked, m.end(), self.lang)
                 found += self.values(m.end(), end, depth + 1)
+            if self.lang == "python":  # `a, b = x, y`: each name takes the value at its place (else built)
+                # at a statement's start: never `f(a, b=1)`'s keyword
+                for m in re.finditer(rf"(?:^|(?<=;))[ \t]*({_IDENT['python']}(?:[ \t]*,[ \t]*{_IDENT['python']})+)"
+                                     r"[ \t]*,?[ \t]*=(?!=)\s*", self.masked, re.M):  # fmt: skip
+                    targets = [t.strip() for t in m[1].split(",")]
+                    if name not in targets:
+                        continue
+                    end = _statement_end(self.masked, m.end(), self.lang)
+                    while end < len(self.masked) and self.masked[end] == ",":  # past each top-level comma
+                        end = _statement_end(self.masked, end + 1, self.lang)
+                    parts = _split_top(self.masked, m.end(), end, ",")
+                    if len(parts) == len(targets):
+                        found += self.values(*parts[targets.index(name)], depth + 1)
+                    else:
+                        found.append(_BUILT)  # `a, b = f()`: what each takes isn't spelled out
             for m in re.finditer(_FOR_TARGETS, self.masked):
                 targets = [t.strip() for t in m[1].split(",")]
                 if name not in targets:
