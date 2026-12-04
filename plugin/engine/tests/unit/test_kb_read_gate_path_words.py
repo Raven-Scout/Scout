@@ -132,10 +132,50 @@ LEAKS = [
     "v=pa; set -A ${v}th $PWD/tmp; ls",
     "v=pa; set +A ${v}th $PWD/tmp; ls",
     # F6: `env -S` hides `-P` in its value
+    "x=PA''TH=1; printf '%d' x; ls",
+    "x=PA''TH=1; cat <<EOF\n$((x))\nEOF\nls",
+    "cat <<EOF\n$(( PATH = 1 ))\nEOF\nls",
     "env -S '-P tmp ls'",
     "env -S '-Ptmp ls'",
     "env -S -P\\ tmp\\ ls",
     "env --split-string='-P tmp ls'",
+    # round 4 of #879: a value read from the shell's words, quotes off and pieces joined
+    "x='PA'TH=1; (( x )); ls",
+    'x="PA"TH=1; (( x )); ls',
+    "x='PA'\"TH=1\"; (( x )); ls",
+    "x='$((PA''TH=1))'; echo ${(e)x}; ls",
+    # a value the gate can't read, reaching arithmetic: ANSI-C quoting, input, a command's output
+    "x=$'PATH\\x3d1'; (( x )); ls",
+    "x=$'\\x50ATH\\x3d1'; (( x )); ls",
+    "x=$'PATH\\x3d1'; let x; ls",
+    'v=PA; read x <<< "${v}TH=1"; (( x )); ls',
+    "printf -v x '%sTH%s1' PA =; (( x )); ls",
+    "read x; printf '%d' x; ls",
+    "read x; let 'x'; ls",
+    "read x; y=$x; (( y )); ls",
+    "read x; y=x; (( y )); ls",
+    "read x; typeset -i y; y=x; ls",
+    "read x; echo ${!x}; ls",
+    "read x; cat <<EOF\n$((x))\nEOF\nls",
+    "x=$(cat notes.txt); (( x )); ls",
+    "x=$(date +PATH=1); (( x )); ls",
+    "for x in $(cat notes.txt); do (( x )); done; ls",
+    "mapfile a < notes.txt; (( a[0] )); ls",
+    # array elements, `${x:=…}`, and pieces another value finishes
+    'v=PA; a=(q "${v}TH=1"); (( a[2] )); ls',
+    ": ${x:=PATH=1}; (( x )); ls",
+    "x=PA; y=TH; (( $x$y = 1 )); ls",
+    "env x='PATH=1' zsh -c '(( x )); ls'",
+    # a nested subscript doesn't close the outer one
+    "x=(1); echo $[ x[1], PATH = 1 ]; ls",
+    'x=(1); echo "$[ x[1], PATH = 1 ]"; ls',
+    'a=(q w e); x=(1); echo "$a[ x[1], PATH = 1 ]"; ls',
+    # zsh's `print -f` and `print -C`
+    "x='PATH =1'; print -f '%d\\n' x; ls",
+    "x=PA''TH=1; print -f %d x; ls",
+    "x=PA''TH=1; print -C x a; ls",
+    # `set -o NAME -A …`: the option's value is no array
+    "v=pa; set -o noglob -A ${v}th $PWD/tmp; ls",
 ]
 
 
@@ -191,6 +231,41 @@ ALLOWED = [
     "for i in 1 2; do break 1; done; ls",
     "set -A arr a b; ls",
     "env -S 'FOO=1 ls' docs",
+    # round 4 of #879: a program handed to an interpreter is not shell, nor is a here-document's text
+    "python3 -I - <<'EOF'\ndef f(xs):\n    n = len(xs)\n    for i in range(n):\n        if xs[i] == 0:\n"
+    "            break\n    return n\nEOF\ngrep x docs/d.md",
+    "python3 -I - <<'EOF'\nimport sys\nflag=\"--mode=x\"\nxs=sys.argv[1:]\nfor i in range(len(xs)):\n"
+    "    if xs[i] == flag:\n        break\nEOF\ngrep x docs/d.md",
+    "python3 -I - <<'EOF'\nimport os\nPATH = os.environ[\"PATH\"]\nprint(PATH)\nEOF\ngrep -n x docs/d.md | cut -c1-80",
+    "python3 -I -c 'flag=\"--mode=x\"; xs=[1]; n=xs[0]; exit(n-1)'; grep x docs/d.md",
+    "python3 -I -c \"xs=[1]; flag='a=b'; n=xs[0]; print(n)\"; grep x docs/d.md",
+    "python3 -I - <<< 'flag=\"--mode=x\"\nxs=[1]\nprint(xs[0])'; grep x docs/d.md",
+    "node -e 'const k=\"a=b\"; const xs=[1]; console.log(xs[0])'; grep x docs/d.md",
+    "cat <<EOF > notes.txt\nPATH = /usr/bin\nEOF\nls",
+    "python3 -I - <<'EOF'\nxs = [1]\nprint(xs[0], sep='=')\nEOF\ngrep -c x notes.txt",
+    "python3 -I - <<'EOF'\nxs = [1]\nprint(xs[0], sep='=')\nEOF",
+    "python3 -I - <<'EOF'\nargs=['--x=1']\nprint(args[0])\nEOF\ngrep -c x notes.txt",
+    "python3 -I - <<'EOF'\nargs=['--x=1']\nprint(args[0])\nEOF",
+    "python3 -I - <<'EOF'\ndef f(n):\n    return n\nprint(f(1), end='=\\n')\nEOF\ngrep -c x notes.txt",
+    "python3 -I - <<'EOF'\ndef f(n):\n    return n\nprint(f(1), end='=\\n')\nEOF",
+    "python3 -c \"xs=[1]; print(xs[0], sep='=')\"; grep -c x notes.txt",
+    "python3 - <<< \"xs=[1]; print(xs[0], sep='=')\"; grep -c x notes.txt",
+    "cat > t.py <<'EOF'\nxs = [1]\nprint(xs[0], sep='=')\nEOF\ngrep -c x notes.txt",
+    # a value with an `=` that can't spell PATH, beside arithmetic
+    "q='a=b'; echo $(( 1 + 2 )); ls",
+    "n=0; url='https://x/?a=b'; n=$((n+1)); curl -s \"$url\"",
+    "for i in 1 2; do n=$((n+1)); done; f='k=v'; ls",
+    'git commit -m "PATH = x"',
+    # a value the gate can't read that no arithmetic reads, or a number from a command
+    "while read -r f; do n=$((n+1)); wc -l $f; done < list.txt",
+    "for f in $(ls docs); do n=$((n+1)); done; echo $n; ls",
+    "total=$(wc -l < a.txt); echo $((total / 2)); head -n 5 a.txt",
+    "lines=$(wc -l < a.txt); if [[ $lines -gt 10 ]]; then head a.txt; fi",
+    "start=$(date +%s); sleep 1; end=$(date +%s); echo $((end - start)); ls",
+    "x=$(git rev-parse HEAD); echo ${x:0:7}; git log -1",
+    'out=$(grep -c x a.md); [ "$out" -eq 0 ] && echo none; ls',
+    "for i in $(seq 1 3); do echo $((i * 2)); done; ls",
+    'read x; n=$((n+1)); grep -c "$x" notes.txt',
 ]
 
 

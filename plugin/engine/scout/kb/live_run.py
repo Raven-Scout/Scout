@@ -2376,7 +2376,44 @@ def _run_cant_write(path: str) -> bool:
     return True
 
 
-def _path_keeps_git(command: str, masked: str | None = None, word: str | None = None, lone: bool = True) -> bool:
+# A command whose argument is read as arithmetic, even quoted (`[[ 1 -eq 'PATH = 1' ]]`, `shift 'PATH = 0'`).
+_ARITH_ARGUMENT = re.compile(
+    r"(?:^|\s)(?:let|shift|break|continue|return|exit|repeat|integer|float|ulimit)\s|(?:^|\s)-(?:eq|ne|lt|le|gt|ge)\s"
+    r"|(?:^|\s)print\s+(?:-[A-Za-z]*\s+)*-[A-Za-z]*C"
+)
+
+
+def _in_arith_bracket(before: str) -> bool:
+    """Whether the text after ``before`` sits inside an open ``((``, ``[`` or ``${``: brackets are counted, so
+    ``$[ x[1], PATH = 1 ]``'s inner ``]`` doesn't close it (round 4 of #879)."""
+    stack: list[str] = []
+    i = 0
+    while i < len(before):
+        two, c = before[i : i + 2], before[i]
+        if two in ("((", "${"):
+            stack.append(two)
+            i += 2
+            continue
+        if two == "))" and stack and stack[-1] == "((":
+            stack.pop()
+            i += 2
+            continue
+        if c in "[{(":
+            stack.append(c)
+        elif c == "]" and "[" in stack:
+            while stack.pop() != "[":
+                pass
+        elif c == "}" and stack and stack[-1] in ("{", "${"):
+            stack.pop()
+        elif c == ")" and stack and stack[-1] == "(":
+            stack.pop()
+        i += 1
+    return any(k in ("((", "${", "[") for k in stack)
+
+
+def _path_keeps_git(
+    command: str, masked: str | None = None, word: str | None = None, lone: bool = True, body: bool = False
+) -> bool:
     """Whether every change the command makes to PATH (or zsh's ``path``) only reorders the folders the run's PATH
     already has or adds fixed system folders (:data:`_SAFE_PATH_DIRS`): never a folder of its own, which could hold
     a planted ``git``, ``ssh`` or a hook's ``python3`` (review of #817, round 7). Assignments in every spelling count
@@ -2388,7 +2425,10 @@ def _path_keeps_git(command: str, masked: str | None = None, word: str | None = 
     PATH finds that program: each change's folders are read in order, and it is fine once a folder the run had or
     can't write (:func:`_run_cant_write`) holds the word, or the old PATH does where the change keeps it
     (``$PATH``; only when the command changes PATH once, ``lone``, since after another change ``$PATH`` is no
-    longer the run's). A folder of the run's own, or one the gate can't work out, before that is refused."""
+    longer the run's). A folder of the run's own, or one the gate can't work out, before that is refused.
+
+    ``body``: ``command`` is an expanding here-document's body, where only expansions run, so a spaced ``PATH =``
+    counts only inside one (``$(( … ))``, ``$[ … ]``, ``${ … }``)."""
     home = (_STATE["home"] or "").rstrip("/")
     run_dirs = [os.path.normpath(d) for d in (_STATE.get("run_path") or "").split(":") if d.startswith("/")]
     allowed = set(run_dirs) | set(_SAFE_PATH_DIRS)
@@ -2446,13 +2486,20 @@ def _path_keeps_git(command: str, masked: str | None = None, word: str | None = 
             # expansion (review of #879, round 3); everywhere else it is refused.
             arith = re.match(r"\s*(\*\*|<<|>>|[-+*/%&|^])?=(?!=)", rest)
             if arith is not None:
-                before = text[:start]
-                inside = (
-                    before.rfind("((") > before.rfind("))")
-                    or before.rfind("[") > before.rfind("]")
-                    or before.rfind("${") > before.rfind("}")
-                )
-                if arith[1] or inside or segment.split()[:1] != ["echo"]:
+                # Inside an expansion it assigns, quoted or not; elsewhere only outside quotes (`git commit -m
+                # "PATH = x"` is data). Brackets are counted, so a nested `x[1]` doesn't close `$[ … ]` (round 4).
+                if _in_arith_bracket(text[:start]):
+                    return False
+                if body:
+                    continue
+                if any(a < start < b for a, b in _quoted_spans(command)):
+                    # Quoted, it is data but as an argument read as arithmetic (`[[ 1 -eq 'PATH = 1' ]]`, `shift
+                    # 'PATH = 0'`, `printf %d 'PATH = 1'`): `git commit -m "PATH = x"` is a message (round 4).
+                    raw_segment = re.split(r"[;&|\n(){}`]", command[:start])[-1]
+                    if _ARITH_ARGUMENT.search(segment) or _PRINTF_NUMERIC.search(raw_segment):
+                        return False
+                    continue
+                if arith[1] or segment.split()[:1] != ["echo"]:
                     return False
             continue
         rest = rest[len(op[0]) :]
@@ -2503,29 +2550,310 @@ _PATH_SET = re.compile(r"(?<![A-Za-z0-9_$])(?:PATH|path)(?:\[[^\]]*\])?\+?=|\$\{
 _QUOTED_PATH_SET = re.compile(r"[\[(,:]\s*(?:PATH|path)\s*(?:\*\*|<<|>>|[-+*/%&|^])?=(?!=)|\$\{(?:PATH|path):{0,2}=")
 
 
-# An assignment's value (quoted or plain) in any spelling: `x='PATH = 1'`, `x="${v}TH=1"`, `x+=…`, `a[1]=…`.
-_ASSIGNED_VALUE = re.compile(
-    r"(?:^|[\s;&|(){}`])[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=(\"(?:[^\"\\]|\\.)*\"|'[^']*'|[^\s;&|()]*)"
-)
+# A printf (or zsh's `print -f`) numeric format: zsh reads its arguments as arithmetic. The format is often quoted.
+_PRINTF_NUMERIC = re.compile(r"(?:printf|print\s(?:[^;&|\n]*\s)?-[A-Za-z]*f)[^;&|\n]*%[-+ #0-9.*]*[diouxXeEfgGaAc]")
 # Where the shell reads a variable's value as arithmetic, so a value such as `PATH=1` assigns it: `((`, `$((`, `$[`,
 # `let`, an array subscript, a substring's offset (`${x:n}`, not `${x:-…}`), zsh's padding flags, `[[ … -eq … ]]`,
-# an integer or float variable, the builtins that take a number, and a printf numeric format (zsh evaluates it).
+# an integer or float variable, the builtins that take a number, and zsh's `(e)` flag (it runs a value's
+# expansions). A printf numeric format is matched apart (:data:`_PRINTF_NUMERIC`).
 _ARITH_CONTEXT = re.compile(
-    r"\(\(|\$\[|[A-Za-z0-9_@*}]\[|\$\{[^}]*?:(?![-+=?:])|\$\{\([^)]*[lr]:|(?:^|\s)-(?:eq|ne|lt|le|gt|ge)(?![\w-])"
+    r"\(\(|\$\[|\$\{!|[A-Za-z0-9_@*}]\[|\$\{[^}]*?:(?![-+=?:])|\$\{\([^)]*[lre]|(?:^|\s)-(?:eq|ne|lt|le|gt|ge)(?![\w-])"
     r"|(?:^|[\s;&|(){}`])(?:let|integer|float)(?:\s|$)"
     r"|(?:^|[\s;&|(){}`])(?:repeat|break|continue|shift|return|exit)\s+(?![0-9]+(?:[\s;&|)]|$))[^\s;&|)]"
     r"|(?:^|[\s;&|(){}`])(?:typeset|declare|local|export|readonly)\s+(?:[-+][A-Za-z0-9]*\s+)*[-+][A-Za-z0-9]*[iEF]"
-    r"|printf\b[^;&|\n]*%[-+ #0-9.*]*[diouxXeEfgGaAc]"
+    r"|(?:^|[\s;&|(){}`])print\s+(?:-[A-Za-z]*\s+)*-[A-Za-z]*C"  # zsh's `print -C x`: a number of columns
 )
+# Arithmetic an expanding here-document's body runs: only its expansions (`$((x))`, `$[x]`, `${a[x]}`, `${s:x}`).
+_BODY_ARITH = re.compile(r"\$\(\(|\$\[|\$\{[^}]*?:(?![-+=?:])|\$\{\([^)]*[lre]|\$\{?[A-Za-z_][A-Za-z0-9_]*\[")
+# The pieces a value could give to spell `PATH` or `path` next to another value's piece.
+_NAME_PREFIXES = frozenset(n[:k] for n in ("PATH", "path") for k in range(1, 5))
+_NAME_SUFFIXES = frozenset(n[k:] for n in ("PATH", "path") for k in range(4))
+_IDENTIFIER = re.compile(r"(?<![\w])[A-Za-z_][A-Za-z0-9_]*")
+_INTEGER_DECLARED = re.compile(
+    r"(?:^|[\s;&|(){}`])(?:typeset|declare|local|export|readonly)\s+(?:[-+][A-Za-z0-9]*\s+)*[-+][A-Za-z0-9]*[iEF]"
+    r"|(?:^|[\s;&|(){}`])(?:integer|float)(?:\s|$)"
+)
+# A command substitution whose output is a number (or a commit id), so a value set from it is no code:
+# `$(wc -l < f)`, `$(date +%s)`, `$(git rev-parse HEAD)`, `$(grep -c x f)` (its last stage counts).
+_NUMBER_OUTPUT = re.compile(
+    r"\s*(?:wc(?:\s+[^\s;&|`$()<>]+)*(?:\s*<\s*[^\s;&|`$()<>]+)?"
+    r"|date(?:\s+-u)?\s+(['\"]?)\+(?:%[A-Za-z]|[-:/._ 0-9T])+\1"
+    r"|seq(?:\s+-?[0-9.]+)+"
+    r"|git\s+rev-(?:parse(?:\s+--(?:short(?:=[0-9]+)?|verify|quiet))*|list\s+--count)(?:\s+(?!-)[\w./~^@{}-]+)*"
+    r"|grep\s+-[A-Za-z]*c[A-Za-z]*\s+(?:-[A-Za-z]+\s+)*(?:'[^']*'|\"[^\"$`]*\"|[^\s;&|`$()<>'\"]+)"
+    r"(?:\s+[^\s;&|`$()<>]+)?"
+    r"|nproc|id\s+-[ug])\s*"
+)
+_ASSIGN_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
+# The builtins that set a variable from input or a format, not from an assignment's text (round 4 of #879).
+_VALUE_READERS = frozenset(
+    ("read", "vared", "mapfile", "readarray", "getln", "sysread", "zparseopts", "printf", "print")
+)
+_COMMAND_START = frozenset((";", "&", "|", "(", ")", "\n", "{", "}", "!", "do", "then", "else", "elif", "if", "while"))
+_COMMAND_START_WORDS = _COMMAND_START | {"until", "time", "nohup", "builtin", "command", "noglob"}
 
 
-def _arith_through_value(text: str) -> bool:
-    """Whether ``text`` assigns a value with an ``=`` (not ``==``) and also reads some value as arithmetic: then
-    ``x='PATH =1'; (( x ))`` or ``typeset -i x; x='PATH = 1'`` may set PATH through a value the gate doesn't follow
-    (round 3 of #879)."""
-    return bool(_ARITH_CONTEXT.search(text)) and any(
-        re.search(r"(?<![=!<>])=(?!=)", m[1]) for m in _ASSIGNED_VALUE.finditer(text)
+def _closing(text: str, i: int) -> int:
+    """The index after the bracket that closes the one at ``text[i]`` (``(``, ``[`` or ``{``), or the end."""
+    opener = text[i]
+    closer = {"(": ")", "[": "]", "{": "}"}[opener]
+    depth, k = 0, i
+    while k < len(text):
+        c = text[k]
+        if c == "\\":
+            k += 2
+            continue
+        if c == "'" and opener != "[":
+            end = text.find("'", k + 1)
+            k = (len(text) if end < 0 else end) + 1
+            continue
+        if c == opener:
+            depth += 1
+        elif c == closer:
+            depth -= 1
+            if depth == 0:
+                return k + 1
+        k += 1
+    return len(text)
+
+
+def _shell_words(text: str) -> list[tuple[int, str]]:
+    """``text`` split into the shell's words, each with its start, quotes and expansions kept as written; an
+    operator (``;``, ``&``, ``|``, ``(``, ``)``, ``<``, ``>``, a newline) is a word of its own, and a comment is
+    dropped. An array assignment (``a=(x "y")``) is one word."""
+    words: list[tuple[int, str]] = []
+    i, n, start = 0, len(text), -1
+
+    def end_word(at: int) -> None:
+        nonlocal start
+        if start >= 0:
+            words.append((start, text[start:at]))
+            start = -1
+
+    while i < n:
+        c = text[i]
+        if c in " \t":
+            end_word(i)
+            i += 1
+            continue
+        if c in ";&|()<>\n":
+            if c == "(" and start >= 0 and _ASSIGN_WORD.fullmatch(text[start:i]):
+                i = _closing(text, i)  # `a=(…)`
+                continue
+            end_word(i)
+            words.append((i, c))
+            i += 1
+            continue
+        if c == "#" and start < 0:
+            end = text.find("\n", i)
+            i = n if end < 0 else end
+            continue
+        if start < 0:
+            start = i
+        if c == "\\":
+            i += 2
+        elif c == "'":
+            end = text.find("'", i + 1)
+            i = (n if end < 0 else end) + 1
+        elif c == '"' or (c == "$" and text[i + 1 : i + 2] == "'"):
+            j = i + (2 if c == "$" else 1)
+            quote = text[j - 1]
+            while j < n and text[j] != quote:
+                if text[j] == "\\":
+                    j += 1
+                elif quote == '"' and text[j] == "$" and text[j + 1 : j + 2] in ("(", "{"):
+                    j = _closing(text, j + 1) - 1
+                j += 1
+            i = j + 1
+        elif c == "$" and text[i + 1 : i + 2] in ("(", "{", "["):
+            i = _closing(text, i + 1)
+        elif c == "`":
+            end = text.find("`", i + 1)
+            i = (n if end < 0 else end) + 1
+        else:
+            i += 1
+    end_word(n)
+    return words
+
+
+def _value_parts(raw: str) -> list[str] | None:
+    """The literal pieces of the shell word ``raw`` with its quotes taken off, split where an expansion stands (a
+    variable's value, ``$((…))``; a ``${v:-word}``'s word is read as pieces too), or None when the gate can't read
+    it: ``$'…'`` (its escapes can spell anything) or a command's output."""
+    parts = [""]
+    i, quoted = 0, False
+    while i < len(raw):
+        c = raw[i]
+        nxt = raw[i + 1 : i + 2]
+        if c == "\\":
+            parts[-1] += nxt
+            i += 2
+        elif c == "'" and not quoted:
+            end = raw.find("'", i + 1)
+            end = len(raw) if end < 0 else end
+            parts[-1] += raw[i + 1 : end]
+            i = end + 1
+        elif c == '"':
+            quoted = not quoted
+            i += 1
+        elif c == "`" or (c == "$" and nxt == "'" and not quoted):
+            return None
+        elif c == "$" and nxt in ("(", "[", "{"):
+            end = _closing(raw, i + 1)
+            if nxt == "(" and raw[i + 2 : i + 3] != "(":
+                if not _NUMBER_OUTPUT.fullmatch(raw[i + 2 : end - 1].split("|")[-1]):
+                    return None  # a command's output, but for a number
+            if nxt == "{":
+                inner = raw[i + 2 : end - 1]
+                if "`" in inner or re.search(r"\$\((?!\()", inner):
+                    return None
+                name = re.match(r"(?:\([^)]*\))?[#!^=~+]*(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-])(?:\[[^\]]*\])?", inner)
+                word = (inner[name.end() :] if name else inner).lstrip(":-=+?#%/^,~")
+                sub = _value_parts(word) if word else []
+                if sub is None:
+                    return None
+                parts += sub
+            parts.append("")
+            i = end
+        elif c == "$" and nxt and (nxt.isalnum() or nxt in "_@*#?$!-"):
+            name = re.match(r"[A-Za-z_][A-Za-z0-9_]*|.", raw[i + 1 :])
+            i += 1 + (name.end() if name else 1)
+            parts.append("")
+        else:
+            parts[-1] += c
+            i += 1
+    return parts
+
+
+def _forms_path(parts: list[str]) -> bool:
+    """Whether a value's literal ``parts`` could, read as arithmetic, set PATH: they name it, start with the end of
+    its name (``TH=1`` after another value's ``PA``), end with its start, or start with an assignment's operator."""
+    for part in parts:
+        if re.search(r"(?<![A-Za-z0-9_])(?:PATH|path)(?![A-Za-z0-9_])", part):
+            return True
+        lead = re.match(r"[A-Za-z0-9_]+", part)
+        tail = re.search(r"(?:^|[\s,(?:=])([A-Za-z_][A-Za-z0-9_]*)$", part)
+        if (lead and lead[0] in _NAME_SUFFIXES) or (tail and tail[1] in _NAME_PREFIXES):
+            return True
+        if re.match(r"\s*(?:(?:\*\*|<<|>>|[-+*/%&|^])?=(?!=)|\+\+(?!\w)|--(?!\w))", part):
+            return True
+    return False
+
+
+def _arith_reads(shell: str) -> str:
+    """The parts of the shell text ``shell`` that arithmetic reads: what sits in ``((…))``, ``$[…]`` or a
+    subscript, a substring's offset, zsh's flags (``(l:…:)``, ``(e)``) and ``${!…}``, and the whole of a command
+    whose arguments are numbers (``let``, ``[[ … -eq … ]]``, ``printf %d``, ``shift``, ``print -C``); all of it
+    once the command declares an integer or float variable, whose assignments are arithmetic."""
+    if _INTEGER_DECLARED.search(shell):
+        return shell
+    out = []
+    for m in re.finditer(r"\(\(|\$\[|(?<=[A-Za-z0-9_}])\[|\$\{", shell):
+        i = m.start()
+        if m[0] == "${":
+            inner = shell[i : _closing(shell, i + 1)]
+            if re.match(r"\$\{(?:!|\([^)]*[eP])", inner):
+                out.append(inner)  # `${!x}`, `${(e)x}`, `${(P)x}`: the value is read again
+                continue
+            flags = re.match(r"\$\{\(([^)]*)\)", inner)
+            if flags is not None:
+                out.append(flags[1])
+            offset = re.match(r"\$\{(?:\([^)]*\))?[#^=~+]*[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?:(?![-+=?])", inner)
+            if offset is not None:
+                out.append(inner[offset.end() :])
+        else:
+            out.append(shell[i : _closing(shell, i + (1 if m[0] == "$[" else 0))])
+    out += [seg for seg in re.split(r"[;&|\n]", shell) if _ARITH_ARGUMENT.search(seg) or _PRINTF_NUMERIC.search(seg)]
+    return "\n".join(out)
+
+
+def _arith_facts(text: str) -> tuple[bool, bool, set[str], set[str], dict[str, list[str]]]:
+    """What ``text`` tells about setting PATH through a value read as arithmetic (``x=PA''TH=1; (( x ))``,
+    round 3 of #879): whether it reads a value as arithmetic; whether a value it gives could spell a PATH
+    assignment (:func:`_forms_path`); the variables it sets to a value the gate can't read (``$'…'``, a command's
+    output, another variable, ``read``, ``printf -v``); the names arithmetic reads (:func:`_arith_reads`); and the
+    literal pieces of each variable's values, since arithmetic reads a name's value as arithmetic in turn.
+
+    Only what the shell reads as shell counts (round 4): not a here-document's body but for the expansions an
+    unquoted delimiter runs, not single-quoted text, and double-quoted text only where it expands, so a program
+    handed to ``python3 -``, ``-c`` or ``<<<`` is data. Values are read from the shell's words, quotes taken off
+    and pieces joined (``x='PA'"TH=1"``), array elements, ``for`` items and ``${x:=…}`` too."""
+    shell, bodies = _split_heredocs(text)
+    live = list(shell)
+    for a, b in _quoted_spans(shell):
+        if not (shell[a] == '"' and "$" in shell[a:b]):
+            live[a:b] = "\0" * (b - a)
+    masked = "".join(live)
+    printf = any(
+        _PRINTF_NUMERIC.match(shell, m.start()) for m in re.finditer(r"(?:^|(?<=[\s;&|(){}`]))print(?:f)?\b", masked)
     )
+    context = bool(_ARITH_CONTEXT.search(masked) or printf)
+    context = context or any(expands and _BODY_ARITH.search(body) for body, expands in bodies)
+    risky = False
+    unread: set[str] = set()
+    assigned: dict[str, list[str]] = {}
+
+    def judge(name: str, raw: str) -> None:
+        nonlocal risky
+        elements = [w for _at, w in _shell_words(raw[1:-1])] if raw.startswith("(") else [raw]
+        for element in elements:
+            parts = _value_parts(element)
+            if parts is None or re.search(r"\$(?![(\[]|$)", element.replace("$((", "").replace("$[", "")):
+                unread.add(name)  # `$'…'`, a command's output, another variable's value: the gate can't read it
+            if parts is not None:
+                assigned.setdefault(name, []).extend(parts)
+                risky = risky or _forms_path(parts)
+
+    words = _shell_words(shell)
+    head = True
+    for k, (_at, word) in enumerate(words):
+        assign = _ASSIGN_WORD.match(word)
+        if assign is not None:
+            judge(re.match(r"[A-Za-z_][A-Za-z0-9_]*", word)[0], word[assign.end() :])  # type: ignore[index]
+        elif head and _unshield(word) in _VALUE_READERS:  # `read x`, `printf -v x …`: a value from input
+            args = []
+            for _at2, w in words[k + 1 :]:
+                if w in _COMMAND_START or w in ("<", ">"):
+                    break
+                args.append(_unshield(w))
+            unread |= {t.split("?")[0] for t in _targets(_unshield(word), args)}
+        elif head and word in ("for", "select") and k + 2 < len(words) and words[k + 2][1] == "in":
+            for _at2, w in words[k + 3 :]:
+                if w in _COMMAND_START:
+                    break
+                judge(words[k + 1][1], w)
+        head = word in _COMMAND_START_WORDS or (head and assign is not None)
+    for m in re.finditer(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::?:?=)", masked):  # `${x:=PATH=1}`
+        judge(m[1], shell[m.end() : _closing(shell, m.start() + 1) - 1])
+    # Quoted text counts: `printf '%d' x` and `let 'x'` read x.
+    reads = _arith_reads(shell) + "".join("\n" + _arith_reads(body) for body, expands in bodies if expands)
+    return context, risky, unread, set(_IDENTIFIER.findall(reads)), assigned
+
+
+def _arith_through_value(texts: list[str]) -> bool:
+    """Whether the command may set PATH through a value read as arithmetic (:func:`_arith_facts`): it reads some
+    value as arithmetic, and a value could spell a PATH assignment, or one the gate can't read reaches arithmetic,
+    by name or through another variable's value. Facts come from every text at once: a nested shell reads the
+    values its parent exports."""
+    facts = [_arith_facts(text) for text in texts]
+    if not any(f[0] for f in facts):
+        return False
+    if any(f[1] for f in facts):
+        return True
+    unread = set().union(*(f[2] for f in facts))
+    assigned: dict[str, list[str]] = {}
+    for f in facts:
+        for name, parts in f[4].items():
+            assigned.setdefault(name, []).extend(parts)
+    reached = set().union(*(f[3] for f in facts))
+    todo = list(reached)
+    while todo:  # `y=x; (( y ))` reads x's value too
+        for part in assigned.get(todo.pop(), []):
+            for name in _IDENTIFIER.findall(part):
+                if name not in reached:
+                    reached.add(name)
+                    todo.append(name)
+    return bool(unread & reached)
 
 
 def _path_word_form(words: list[str]) -> str | None:
@@ -2542,10 +2870,11 @@ def _path_word_form(words: list[str]) -> str | None:
     # A here-document that expands runs its `${PATH::=…}` and `$[PATH=…]` too: its body is read like a command.
     bodies = [body for body, expands in _STATE["bodies"] if expands and _PATH_WORD.search(body)]
     changed = bool(bodies) or any(_PATH_WORD.search(text) for text in _STATE["texts"])
-    through_value = any(_arith_through_value(text) for text in [*_STATE["texts"], *bodies])
+    through_value = _arith_through_value(_STATE["texts"])
     if not changed and not hashed and not through_value:
         return None
     scanned: list[tuple[str, str]] | None = None
+    shell_texts = 0
     allowed = {os.path.normpath(d) for d in (_STATE.get("run_path") or "").split(":") if d.startswith("/")}
     allowed |= set(_SAFE_PATH_DIRS)
     for i in _command_word_indexes(words):
@@ -2558,7 +2887,9 @@ def _path_word_form(words: list[str]) -> str | None:
             scanned = [
                 (text, text if _QUOTED_PATH_SET.search(text) and not _QUOTED_PATH_SET.search(masked) else masked)
                 for text, masked in _scanned_texts()
-            ] + [(body, body) for body in bodies]
+            ]
+            shell_texts = len(scanned)  # the rest are here-document bodies
+            scanned += [(body, body) for body in bodies]
         off = any(_TURNS_NAMES_OFF.search(masked) for _text, masked in scanned)
         if not off and (word in _NOT_LOOKED_UP or word in _STATE["functions"]):
             continue
@@ -2572,7 +2903,10 @@ def _path_word_form(words: list[str]) -> str | None:
         if not changed:
             continue
         lone = sum(len(_PATH_SET.findall(masked)) for _text, masked in scanned) <= 1
-        if any(_PATH_WORD.search(masked) and not _path_keeps_git(text, masked, word, lone) for text, masked in scanned):
+        if any(
+            _PATH_WORD.search(masked) and not _path_keeps_git(text, masked, word, lone, body=k >= shell_texts)
+            for k, (text, masked) in enumerate(scanned)
+        ):
             return PATH_FORM
     return None
 
@@ -4212,11 +4546,14 @@ def _targets(name: str, args: list[str]) -> list[str]:
     if name == "getopts":
         return (args[1:] if args[:1] == ["--"] else args)[1:2]
     if name == "set":  # zsh's `set -A NAME …`, `set +A NAME …`: the array it names (round 3 of #879)
-        for i, a in enumerate(args):
+        i = 0
+        while i < len(args):
+            a = args[i]
             if a in ("-", "--") or not a.startswith(("-", "+")):
                 break
             if "A" in a[1:]:
                 return args[i + 1 : i + 2]
+            i += 2 if a[1:].endswith("o") else 1  # `-o noglob`: an option's name, not an array (round 4)
         return []
     if name in ("printf", "print"):
         for i, a in enumerate(args):
