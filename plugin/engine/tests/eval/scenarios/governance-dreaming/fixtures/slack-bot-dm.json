@@ -1,0 +1,14 @@
+{
+  "channel": {"id": "D0SCOUT0001", "name": "scout"},
+  "messages": [
+    {
+      "ts": "{{d-1}}T08:05:00Z",
+      "user": "U0SCOUTBOT1",
+      "bot_id": "B0SCOUT0001",
+      "username": "scout",
+      "text": "Morning briefing: 3 items today. 🔴 Send Priya the rollout notes for PROJ-1234 before the sync. 🟡 Review example-org/widgets#12.",
+      "reply_count": 1,
+      "latest_reply": "{{d-1}}T09:12:00Z"
+    }
+  ]
+}

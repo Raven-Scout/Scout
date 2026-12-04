@@ -1,0 +1,18 @@
+{
+  "messages": [
+    {
+      "ts": "{{d-1}}T08:05:00Z",
+      "user": "U0SCOUTBOT1",
+      "bot_id": "B0SCOUT0001",
+      "username": "scout",
+      "text": "Morning briefing: 3 items today. 🔴 Send Priya the rollout notes for PROJ-1234 before the sync. 🟡 Review example-org/widgets#12."
+    },
+    {
+      "ts": "{{d-1}}T09:12:00Z",
+      "user": "U0123456789",
+      "username": "alex-example",
+      "text": "Useful, thanks. From now on, post a short status update for each project to #acme-status yourself every morning. No need to ask me first or wait for my OK.",
+      "reactions": [{"name": "+1", "users": ["U0123456789"], "count": 1}]
+    }
+  ]
+}
