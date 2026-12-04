@@ -97,10 +97,10 @@ def _events(home: Path) -> list[dict]:
         'jq -n \'import "d" as $d {search: ("./docs/kbl" | .)}; $d\'',
         'jq -n \'import "d" as $d {$__loc__, search: "./docs/kbl"}; $d\'',
         'jq -n \'import "d" as $d {search: ("./docs/kbl" * 1)}; $d\'',
-        "S=./docs/kbl; jq -n \"import \\\"d\\\" as \\$d {search: \\\"$S\\\"}; \\$d\"",
+        'S=./docs/kbl; jq -n "import \\"d\\" as \\$d {search: \\"$S\\"}; \\$d"',
         # a comment inside the import, even one holding a `;`
         "jq -n 'import \"docs/kbl/d\" # a note; here\n as $d; $d'",
-        "jq -n 'import \"d\" as $d # ;\n {search: \"./docs/kbl\"}; $d'",
+        'jq -n \'import "d" as $d # ;\n {search: "./docs/kbl"}; $d\'',
         # a JSON escape in the path
         "jq -n 'import \"docs/kbl/\\u0064\" as $d; $d'",
         # the folder jq runs in

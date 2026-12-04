@@ -1336,8 +1336,8 @@ def _jq(args: list[str], stdin: list[str] | None) -> OtherReads:
         # Matched on the text as jq reads it (a shielded `{` is a `{`, a comment is gone), the strings taken from
         # the words as given, so a `$` the shell fills in stays live. Both are the same length.
         text = _jq_blank_comments(program)
-        plain = _jq_blank_comments(program.translate(_JQ_UNSHIELD))
-        for m in _JQ_IMPORT.finditer(plain):
+        as_read = _jq_blank_comments(program.translate(_JQ_UNSHIELD))
+        for m in _JQ_IMPORT.finditer(as_read):
             path = _jq_string(text[m.start(1) : m.end(1)])
             if path is None:
                 out.built = True

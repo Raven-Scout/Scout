@@ -89,7 +89,7 @@ def _run(home: Path, command: str, *, cwd: Path | None = None):
         "cd docs/kbl; cd /nonexistent/scout-mktemp-x 2>/dev/null; cat top.md",
         "cd docs/kbl; cd $'/nonexistent/\\uE011mktemp-x' 2>/dev/null; cat top.md",
         "cd docs/kbl; cd '/nonexistent/mktemp-XXXXXX' 2>/dev/null; cat top.md",
-        "cd docs/kbl; cd \"/tmp/mktemp-XXXXXX\" 2>/dev/null; cat top.md",
+        'cd docs/kbl; cd "/tmp/mktemp-XXXXXX" 2>/dev/null; cat top.md',
         # a mktemp that makes no folder there, or a folder below the one it made
         'cd docs/kbl; D=$(mktemp); cd "$D" 2>/dev/null; cat top.md',
         'cd docs/kbl; D=$(mktemp -u -d); cd "$D" 2>/dev/null; cat top.md',
