@@ -109,12 +109,16 @@ def test_scouts_script_under_a_plain_runner_is_trusted(home: Path, command: str)
     "command",
     [
         f"timeout 60 env PYTHONPATH=docs python3 {PARSER} knowledge-base/a.md",
-        f"timeout --weird 60 python3 {PARSER} knowledge-base/a.md",
         f"nice uv run python3 {PARSER} knowledge-base/a.md",
     ],
 )
 def test_scouts_script_under_anything_else_is_not_trusted(home: Path, command: str) -> None:
     assert "knowledge-base/" in _denied(_run(home, command)), command
+
+
+def test_scouts_script_under_a_runner_option_the_gate_cant_read_is_denied(home: Path) -> None:
+    # The run gate's write judge speaks first: it can't tell what a wrapper with an unknown option writes (#855).
+    _denied(_run(home, f"timeout --weird 60 python3 {PARSER} knowledge-base/a.md"))
 
 
 def test_scouts_script_after_the_vaults_own_script_is_trusted_and_recorded(home: Path) -> None:
