@@ -363,7 +363,7 @@ ALLOWED = [
     "(( $(date +%s) - 5 )); ls",
     "(( $# > 0 )) && ls",
     # round 6: a quoted `"$F"` set once to a literal word, and a function that redefines no producer
-    "F=action-items/today.md; L=$(grep -n 'Waiting' \"$F\" | cut -d: -f1); sed -n \"${L},$((L+20))p\" \"$F\"; ls",
+    'F=action-items/today.md; L=$(grep -n \'Waiting\' "$F" | cut -d: -f1); sed -n "${L},$((L+20))p" "$F"; ls',
     "show() { echo hi; }; n=$(wc -l < notes.txt); (( n > 1 )) && show; ls",
 ]
 
