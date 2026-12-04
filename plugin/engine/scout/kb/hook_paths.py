@@ -1147,7 +1147,9 @@ class _OverBudget(Exception):
     pass
 
 
-def secret_glob(pattern: str, env: Mapping[str, str] | None = None, *, options: bool = False) -> str | None:
+def secret_glob(
+    pattern: str, env: Mapping[str, str] | None = None, *, options: bool = False, covers: bool = False
+) -> str | None:
     """:data:`SECRETS` when the shell glob ``pattern`` (absolute, ``~`` expanded; a backslash keeps the next
     character literal) could name one of Scout's secrets, matched as a pattern against every secrets path rather than
     against the disk, else None. The disk misses a secret that isn't there yet (``~/.scout-secr*/new-key``), and
@@ -1160,7 +1162,9 @@ def secret_glob(pattern: str, env: Mapping[str, str] | None = None, *, options: 
     is matched as spelled and with the folders before its first wildcard resolved, so a link on the way counts. A
     pattern that names a secrets folder, or anything below it, is a secret read, as its literal spelling is
     (:func:`secret_read`); only the Telegram two, spelled whole below the folder, are a run's to read. A match that
-    takes longer than :data:`SECRET_GLOB_BUDGET_S` counts as a secret read."""
+    takes longer than :data:`SECRET_GLOB_BUDGET_S` counts as a secret read. With ``covers`` (the read takes in every
+    file below what the pattern names: ``grep -r``, the Grep tool), a pattern that names a folder above one counts too
+    (:func:`holds_secrets`)."""
     env = os.environ if env is None else env
     if not _MAYBE_GLOB.search(pattern):
         return None
@@ -1175,8 +1179,8 @@ def secret_glob(pattern: str, env: Mapping[str, str] | None = None, *, options: 
         return _literal(tokens(part)) is None
 
     first = next((i for i, p in enumerate(parts) if wild(p)), None)
-    if first is None:
-        return None  # no wildcard left (`x*/..` is gone): the literal spelling is what's left to judge
+    if first is None:  # no wildcard left (`x*/..` is gone): the literal spelling is what's left to judge
+        return SECRETS if covers and holds_secrets(spelled_, env) else None
     resolved = "/".join([os.path.realpath("/".join(parts[:first]) or "/").rstrip("/"), *parts[first:]])
     roots = [r.split("/") for r in _secret_roots(env)]
     deadline = time.monotonic() + SECRET_GLOB_BUDGET_S
@@ -1201,7 +1205,7 @@ def secret_glob(pattern: str, env: Mapping[str, str] | None = None, *, options: 
             if j == len(r):  # the secrets path itself, or below it
                 found = not (i == len(p) - 1 and _literal(toks[i]) in readable)
             elif i == len(p):
-                found = False  # stops above it: names a folder holding the secrets, not them
+                found = covers  # stops above it: names a folder holding the secrets, which only a recursive read reads
             elif p[i] in ("**", "***"):  # any run of folders, dot folders only with the options
                 found, k = False, j
                 while not found:
@@ -1224,6 +1228,32 @@ def secret_glob(pattern: str, env: Mapping[str, str] | None = None, *, options: 
     except _OverBudget:
         return SECRETS  # fail closed: a hook that times out allows the call
     return None
+
+
+def secret_pattern(
+    pattern: str, env: Mapping[str, str] | None = None, *, options: bool = False, covers: bool = False
+) -> str | None:
+    """:data:`SECRETS` when ``pattern`` (absolute, ``~`` expanded or not; a glob or a plain path, a backslash keeping
+    the next character literal) can name one of Scout's secrets: :func:`secret_read` for a plain path, and with
+    ``covers`` :func:`holds_secrets` too; :func:`secret_glob` for a glob."""
+    env = os.environ if env is None else env
+    if pattern.startswith("~"):
+        pattern = _expand(pattern, env)  # a leading `~` is no wildcard
+    if _literal(_glob_tokens(pattern, options)) is None:
+        return secret_glob(pattern, env, options=options, covers=covers)
+    path = re.sub(r"\\(.)", r"\1", pattern)
+    if secret_read(path, env) is not None or (covers and holds_secrets(path, env)):
+        return SECRETS
+    return None
+
+
+_GLOB_SPECIAL = re.compile(r"([*?\[\]()|^#~<>{}\\])")
+
+
+def glob_escape(path: str) -> str:
+    """``path`` with each character :func:`secret_glob` reads as pattern syntax backslash-escaped: a folder
+    named ``a[1]`` names itself."""
+    return _GLOB_SPECIAL.sub(r"\\\1", path)
 
 
 # A command that may change the shell's glob options, read fail-closed (review of #861, B2 and round 2). It counts
