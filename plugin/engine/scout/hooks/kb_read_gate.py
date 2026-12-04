@@ -578,7 +578,9 @@ def _decide_bash(
 ) -> str | None:
     """The deny reason for a run's shell command in the vault, or None: the path checks, the KB read checks and the
     commands git runs for it (each judged the same way, ``depth`` deep)."""
-    from scout.kb import hook_paths
+    import time
+
+    from scout.kb import hook_paths, live_run
     from scout.kb.live_run import (
         COMMAND_WORD_FORM,
         DELEGATE_FORM,
@@ -625,6 +627,12 @@ def _decide_bash(
         return joined + "/" if text.endswith("/") and not joined.endswith("/") else joined
 
     def protect(raw: str, removes: WriteKind) -> str | None:
+        # The protected roots are built on the first write check (once per process, on a budget of their own: git
+        # rev-parse, resolving every root). That time isn't the walk's: it moves the walk's deadline on (review of
+        # #840, round 2: a loaded machine refused a plain function call as too slow).
+        started = time.monotonic()
+        hook_paths.protected_roots(vault, env)
+        live_run.extend_deadline(time.monotonic() - started)
         target = resolve(raw)
         if target is None:
             return hook_paths.UNRESOLVED  # round 3, must-fix 1: a run writes only paths the gate can read
@@ -670,7 +678,9 @@ def _decide_bash(
             rels = (_vault_rel(vault, paths.resolve_path(one)) for one in globs(target) or [target])
             return KB_READ if any(rel is not None and rel != "." and is_kb_path(rel) for rel in rels) else None
         if target is None:
-            if DENY_UNRESOLVED_READS:
+            # In a script the command handed the KB (`F=knowledge-base/x sh catf.sh`), a read the gate can't place
+            # may be it: live_run counts it as a KB read (review of #840, round 2).
+            if DENY_UNRESOLVED_READS or live_run.in_script_handed_kb():
                 return UNRESOLVED_READ
             unresolved.add(_unresolved_category(raw))
             return None

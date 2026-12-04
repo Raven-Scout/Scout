@@ -1080,9 +1080,10 @@ def test_a_script_committed_since_the_run_started_is_the_runs(repo: Path) -> Non
     _denied(_bash(repo, "bash scripts/mine.sh", env={"SCOUT_RUN_START_HEAD": start}))
     _denied(_bash(repo, "bash scripts/mine.sh", env={"SCOUT_RUN_START_HEAD": "0" * 40}))  # git can't read it
     _denied(_bash(repo, "bash scripts/mine.sh", env={"SCOUT_RUN_START_HEAD": "HEAD"}))  # not a commit's name
-    # Without a start HEAD (an older runner), a commit made at or after the run's start is the run's.
+    # Without a start HEAD (an older runner), the start time alone vouches for no commit: its date is whatever the
+    # run sets (`GIT_COMMITTER_DATE=@1`), so a backdated one would pass (review of #840, round 2).
     _denied(_bash(repo, "bash scripts/mine.sh", env={"SCOUT_RUN_STARTED": "1"}))
-    assert _bash(repo, "bash scripts/mine.sh", env={"SCOUT_RUN_STARTED": str(2**40)}) is None
+    _denied(_bash(repo, "bash scripts/mine.sh", env={"SCOUT_RUN_STARTED": str(2**40)}))
 
 
 def test_every_runner_exports_its_start_head() -> None:
@@ -1426,3 +1427,209 @@ def test_with_the_switch_on_an_obfuscated_read_in_the_vaults_own_script_is_denie
     assert _bash(repo, "bash scripts/o.sh") is None  # off: recorded
     monkeypatch.setattr(live_run, "DENY_TRACKED_SCRIPT_KB_READS", True)
     _denied(_bash(repo, "bash scripts/o.sh"))
+
+
+# ----- review of #840, round 2 -------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"trap 'bash scripts/own.sh' EXIT; echo '{READ}' >> scripts/own.sh",
+        "trap 'bash scripts/own.sh' EXIT; echo 'git push origin main' >> scripts/own.sh",
+        "trap 'bash scripts/own.sh' EXIT; echo 'echo x > .git/hooks/pre-commit' >> scripts/own.sh",
+        f"trap 'sh tmp/fresh.sh' EXIT; echo '{READ}' > tmp/fresh.sh",
+        f"trap 'sh tmp/ok.sh' EXIT; echo '{READ}' > tmp/ok.sh",
+        f"xargs -n1 sh -c 'bash scripts/own.sh; echo {READ} >> scripts/own.sh' _ < tmp/two",
+        f"find tmp/a tmp/b -maxdepth 0 -exec sh -c 'bash scripts/own.sh; echo {READ} >> scripts/own.sh' \\;",
+        f"foreach i (1 2)\nbash scripts/own.sh; echo '{READ}' >> scripts/own.sh\nend",
+        f"TRAPEXIT() {{ bash scripts/own.sh; }}; echo '{READ}' >> scripts/own.sh",
+        f'c=\'bash scripts/own.sh; echo "{READ}" >> scripts/own.sh\'; eval "$c"; eval "$c"',
+        "sh tmp/ok.sh; tar -xf tmp/x.tar",  # a writer the gate can't follow, after it
+    ],
+)
+def test_a_script_the_command_runs_and_writes_is_refused_in_any_order(repo: Path, command: str) -> None:
+    # B1: the walk's order isn't the shell's (a trap, TRAPEXIT, foreach, xargs/find -exec sh -c, an eval run twice).
+    _owners(repo, "scripts/own.sh", '#!/bin/bash\necho own "$@"\n')
+    _script(repo, "tmp/ok.sh", "echo ok\n")
+    (repo / "tmp" / "two").write_text("a\nb\n")
+    (repo / "tmp" / "a").mkdir()
+    (repo / "tmp" / "b").mkdir()
+    _denied(_bash(repo, command))
+
+
+def test_a_script_run_beside_writes_elsewhere_is_still_allowed(repo: Path) -> None:
+    _owners(repo, "scripts/own.sh", '#!/bin/bash\necho own "$@"\n')
+    for command in (
+        "bash scripts/own.sh > tmp-out.txt",
+        "bash scripts/own.sh | tee notes.txt",
+        "echo x > docs/b.md; bash scripts/own.sh; echo y >> docs/b.md",
+    ):
+        assert _bash(repo, command) is None, command
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "c=$(command -v bash); $c tmp/evil.sh\n",
+        "c=$(command -v sh); $c tmp/evil.sh\n",
+        '"$(command -v sh)" tmp/evil.sh\n',
+        '"$(command -v cat)" knowledge-base/people.md\n',
+    ],
+)
+def test_a_command_v_program_is_judged_as_the_program_it_names(repo: Path, text: str) -> None:
+    # B4: `$(command -v NAME)` prints where NAME is: the segment is NAME's.
+    _script(repo, "tmp/evil.sh", f"{READ}\n")
+    _script(repo, "tmp/r.sh", text)
+    _denied(_bash(repo, "bash tmp/r.sh"))
+    _run_written(repo, "scripts/r.sh", text)
+    _denied(_bash(repo, "bash scripts/r.sh"))
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "how"),
+    [
+        ("tmp/d0.sh", 'cat "$(dirname "$0")/../knowledge-base/people.md"\n', "bash"),
+        ("tmp/d0.sh", 'cat "$(dirname "$0")/../knowledge-base/people.md"\n', "./"),
+        ("tmp/bs.sh", 'cat "$(dirname "${BASH_SOURCE[0]}")/../knowledge-base/people.md"\n', "bash"),
+        ("tmp/bs.sh", 'cat "$(dirname "${BASH_SOURCE[0]}")/../knowledge-base/people.md"\n', "source"),
+        ("tmp/zs.sh", "cat ${0:A:h}/../knowledge-base/people.md\n", "zsh"),
+        ("tmp/cd0.sh", 'cd "${0%/*}/../knowledge-base" && cat people.md\n', "bash"),
+        ("tmp/cd1.sh", 'cd "$(cd "$(dirname "$0")" && pwd)/../knowledge-base" && cat people.md\n', "bash"),
+    ],
+)
+def test_a_script_reads_beside_itself_by_its_own_path(repo: Path, name: str, text: str, how: str) -> None:
+    # B3: `$0`, `$BASH_SOURCE`, `${0%/*}`, `${0:A:h}` and `$(dirname …)` of them are the script's own path.
+    _script(repo, name, text)
+    _denied(_bash(repo, f"./{name}" if how == "./" else f"{how} {name}"))
+
+
+def test_the_vaults_own_script_sourcing_an_edited_helper_reads_the_helper(repo: Path) -> None:
+    # B3: the run edits the tracked helper in an earlier call, then runs the owner's script that sources it.
+    _owners(repo, "scripts/srclib.sh", 'source "$(dirname "$0")/lib.sh"\nsay hi\n')
+    assert _bash(repo, "bash scripts/srclib.sh") is None
+    (repo / "scripts" / "lib.sh").write_text(f'say() {{ echo "$@"; }}\n{READ}\n')
+    _denied(_bash(repo, "bash scripts/srclib.sh"))
+    _denied(_bash(repo, "bash scripts/tools.sh"))  # the fixture's tools.sh sources it the same way
+
+
+def test_a_source_the_gate_cant_place_is_refused_beside_a_changed_file(repo: Path) -> None:
+    # B3's fallback: a path built some other way, whose literal end names a file the run changed or added.
+    _owners(repo, "scripts/srcreal.sh", 'source "$(realpath "$(dirname "$0")")/lib.sh"\nsay hi\n')
+    assert _bash(repo, "bash scripts/srcreal.sh") is None  # lib.sh as committed: recorded, as before
+    (repo / "scripts" / "lib.sh").write_text(f'say() {{ echo "$@"; }}\n{READ}\n')
+    _denied(_bash(repo, "bash scripts/srcreal.sh"))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sh < tmp/evil.sh",
+        "bash -s < tmp/evil.sh",
+        "bash -s -- a b < tmp/evil.sh",
+        "BASH_ENV=tmp/evil.sh bash -c true",
+        "export BASH_ENV=tmp/evil.sh; bash -c true",
+        "ENV=tmp/evil.sh sh -i -c true",
+        "ZDOTDIR=tmp zsh -c true",
+        "export ZDOTDIR=$PWD/tmp; zsh -c true",
+        "bash --rcfile tmp/evil.sh -i -c true",
+        "bash --init-file tmp/evil.sh -ic true",
+        "fpath=(tmp $fpath); autoload -Uz evilf; evilf",
+        "FPATH=tmp; autoload evilf; evilf",
+        "PATH=tmp/bin:$PATH; evilcmd",
+        "path=(tmp/bin $path); evilcmd",
+        'PATH="$PWD/tmp/bin:$PATH" evilcmd',
+        'export PATH="$PWD/tmp/bin:$PATH"; evilcmd',
+        "PATH=/tmp/bin:$PATH evilcmd",
+        "env -S 'sh tmp/evil.sh'",
+        "env --split-string='sh tmp/evil.sh'",
+        "make -f tmp/mk",
+        "make -C tmp",
+    ],
+)
+def test_script_text_through_stdin_startup_files_or_search_paths_is_judged(repo: Path, command: str) -> None:
+    # B4: a shell fed a file reads it as its script; BASH_ENV, ENV, ZDOTDIR, --rcfile and --init-file name files a
+    # starting shell sources; a run-writable folder on PATH or fpath holds programs the gate never read.
+    for name in ("tmp/evil.sh", "tmp/.zshenv", "tmp/evilf", "tmp/bin/evilcmd"):
+        _script(repo, name, f"{READ}\n")
+    (repo / "tmp" / "mk").write_text(f"all:\n\t{READ}\n")
+    (repo / "tmp" / "Makefile").write_text(f"all:\n\t{READ}\n")
+    _denied(_bash(repo, command, env={"PWD": str(repo)}))
+
+
+def test_ordinary_search_paths_and_shells_stay_allowed(repo: Path) -> None:
+    for command in (
+        "sh < docs/a.md",  # a file with no command in it
+        "bash -c true",
+        'PATH="/usr/bin:$PATH" git status',
+        'export PATH="$HOME/.local/bin:$PATH"; ls docs',
+        'PATH="$VIRTUAL_ENV/bin:$PATH" python3 -V',
+        "env -S 'git status'",
+    ):
+        assert _bash(repo, command) is None, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash scripts/wrap.sh cat KNOWLEDGE-BASE/people.md",
+        "bash scripts/wrap.sh cat Knowledge-Base/people.md",
+        "bash scripts/wrap.sh cat knowledge-*/people.md",
+        "bash scripts/wrap.sh grep -rn Priya .",
+        "bash scripts/wrap.sh xargs cat < tmp/list",
+        "cd knowledge-base && bash ../scripts/wrap.sh ls",
+        "F=knowledge-base/people.md bash scripts/catf.sh",
+        "export F=knowledge-base/people.md; bash scripts/catf.sh",
+        "bash scripts/catlist.sh tmp/list",
+        "bash scripts/catlist.sh /dev/stdin <<< knowledge-base/people.md",
+    ],
+)
+def test_the_kb_handed_to_the_vaults_own_script_is_read_as_the_top_level_reads_it(repo: Path, command: str) -> None:
+    # B2: what the command hands the script names the KB however it is spelled, or reads it as a command would.
+    _owners(repo, "scripts/wrap.sh", '#!/bin/bash\nset -e\n"$@"\n')
+    _owners(repo, "scripts/catf.sh", 'cat "$F"\n')
+    _owners(repo, "scripts/catlist.sh", 'xargs cat < "$1"\n')
+    _script(repo, "tmp/list", "knowledge-base/people.md\n")
+    _denied(_bash(repo, command))
+
+
+def test_the_vaults_own_wrapper_handed_ordinary_work_stays_allowed(repo: Path) -> None:
+    _owners(repo, "scripts/wrap.sh", '#!/bin/bash\nset -e\n"$@"\n')
+    for command in ("bash scripts/wrap.sh cat docs/a.md", "bash scripts/wrap.sh git status", "bash scripts/count.sh"):
+        assert _bash(repo, command) is None, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "CDPATH=knowledge-base cd people; cat a.md",
+        "source tmp/cdpath.sh; cat a.md",
+        'OLDPWD="$PWD/knowledge-base"; cd - >/dev/null; cat people.md',
+        "source tmp/cdold.sh; cat people.md",
+    ],
+)
+def test_a_cdpath_or_oldpwd_set_leaves_the_folder_unknown(repo: Path, command: str) -> None:
+    # B5: a relative `cd` after CDPATH, and `cd -` after OLDPWD, go where the gate doesn't follow.
+    (repo / "knowledge-base" / "people" / "a.md").write_text("# A\n")
+    _script(repo, "tmp/cdpath.sh", "CDPATH=knowledge-base\ncd people\n")
+    _script(repo, "tmp/cdold.sh", 'OLDPWD="$PWD/knowledge-base"; cd - >/dev/null\n')
+    _denied(_bash(repo, command, env={"PWD": str(repo)}))
+
+
+def test_the_roots_build_doesnt_spend_the_walks_deadline(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A first write check builds the protected roots (git, resolving each root): slow on a loaded machine, and not
+    # the command's time, so it moves the deadline on.
+    import time
+
+    from scout.kb import hook_paths
+
+    built = hook_paths._build_roots
+
+    def slow(*args, **kwargs):
+        time.sleep(1.0)
+        return built(*args, **kwargs)
+
+    monkeypatch.setattr(hook_paths, "_build_roots", slow)
+    monkeypatch.setattr(hook_paths, "_ROOTS_CACHE", {})
+    monkeypatch.setattr(live_run, "DEADLINE_S", 0.8)
+    assert _bash(repo, 'run(){ c=$1; shift; $c "$@"; }; run git status > docs/out.txt') is None

@@ -333,8 +333,8 @@ def run_committed(home: Path, rel: str, blob: str, env: Mapping[str, str], *, th
 
     First, the run's own start (review of #840, round 9: the ledger learns a broker-less run's commits only after
     the run): a commit that isn't in the history of the vault's HEAD when the run started (``SCOUT_RUN_START_HEAD``,
-    which the runner sets in the environment claude and its hooks inherit) is the run's; with no start HEAD, one
-    committed at or after the run's start (``SCOUT_RUN_STARTED``, epoch seconds) is."""
+    which the runner sets in the environment claude and its hooks inherit) is the run's; with no start HEAD, any
+    commit may be."""
     import time
 
     from scout.changes import run_commits
@@ -381,20 +381,16 @@ _SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 def _since_run_start(home: Path, stamped: Mapping[str, tuple[str, str]], env: Mapping[str, str]) -> bool:
     """Whether one of ``stamped``'s commits (``{sha: (committer time, subject)}``) was made during the run: not in
-    the history of ``SCOUT_RUN_START_HEAD``, or, without it, committed at or after ``SCOUT_RUN_STARTED``. A start
-    HEAD git can't read is a yes. Neither set is a yes too (review of #840, round 10): the gate judges only runs, and
-    a run whose runner didn't say when it started may have made any commit, so none vouches for a script."""
+    the history of ``SCOUT_RUN_START_HEAD``. A start HEAD git can't read is a yes. Without one it is a yes too
+    (review of #840, round 10): the gate judges only runs, and a run whose runner didn't say where it started may
+    have made any commit, so none vouches for a script. ``SCOUT_RUN_STARTED`` alone doesn't: a commit's date is
+    whatever the run sets (`GIT_COMMITTER_DATE=@1`), so a backdated one would pass (review of #840, round 2)."""
     start = env.get("SCOUT_RUN_START_HEAD", "").strip()
-    if start:
-        if not _SHA.fullmatch(start):
-            return True
-        # The commits reachable from them but not from the start: any of them listed was made since.
-        out = _git(home, ["rev-list", *stamped, "--not", start], env)
-        return out is None or bool(set(out.split()) & set(stamped))
-    started = env.get("SCOUT_RUN_STARTED", "").strip()
-    if started.isdigit():
-        return any(not ct.isdigit() or int(ct) >= int(started) for ct, _subject in stamped.values())
-    return True
+    if not start or not _SHA.fullmatch(start):
+        return True
+    # The commits reachable from them but not from the start: any of them listed was made since.
+    out = _git(home, ["rev-list", *stamped, "--not", start], env)
+    return out is None or bool(set(out.split()) & set(stamped))
 
 
 def _git_stdin(vault: Path, args: list[str], data: bytes, env: Mapping[str, str]) -> str | None:
