@@ -85,8 +85,7 @@ struct SmokeVault {
         self.root = root
 
         let fm = FileManager.default
-        for sub in ["action-items", "knowledge-base/people",
-                    "knowledge-base/projects", "research-queue",
+        for sub in ["action-items", "knowledge-base/people", "knowledge-base/projects",
                     ".scout-logs", ".scout-state", ".scout-cache"] {
             try fm.createDirectory(at: root.appendingPathComponent(sub),
                                    withIntermediateDirectories: true)
@@ -96,8 +95,6 @@ struct SmokeVault {
         // `action-items/action-items-<YYYY-MM-DD>.md`.
         try Self.write(Self.actionItems, to: root
             .appendingPathComponent("action-items/action-items-2026-06-15.md"))
-        try Self.write(Self.researchItem, to: root
-            .appendingPathComponent("research-queue/2026-06-14-tracing-costs.md"))
         try Self.write("---\ntype: person\n---\n# Alex\nWorks on [[the-demo]].\n",
                        to: root.appendingPathComponent("knowledge-base/people/alex.md"))
         try Self.write("---\ntype: project\n---\n# The demo\nOwned by [[alex]].\n",
@@ -121,7 +118,6 @@ struct SmokeVault {
 
     /// Load the document services synchronously so views render with content.
     func loadDocuments() async {
-        state.researchDocumentService.load()
         state.knowledgeBaseService.load()
         await state.knowledgeBaseService.reparseAndWait()
     }
@@ -157,19 +153,6 @@ struct SmokeVault {
 
     ## 📋 Digest
     - A digest line with a [link](https://github.com/example-org/app/pull/42).
-    """
-
-    private static let researchItem = """
-    ---
-    title: Tracing costs
-    status: in-progress
-    priority: medium
-    date: 2026-06-14
-    area: observability
-    ---
-
-    # Tracing costs
-    Compare the two vendors.
     """
 
     private static let sessionLog = """

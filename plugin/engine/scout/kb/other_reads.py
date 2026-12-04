@@ -18,7 +18,9 @@ files another way, and both of the gate's judges ask this module about them (the
   ``-n``/``-p``/``<>`` read. Such a path is opened as written: no glob, ``~`` or ``$``. One the program builds
   at run time (``"kn" "owledge-base"``, ``open(F, $x)``) can't be read here: :attr:`OtherReads.built`. And the
   shell commands a program runs (awk's ``system("…")`` and ``"cmd" | getline``, perl's ``system``, backticks
-  and piped ``open``, sed's ``e``) are commands of their own: :attr:`OtherReads.programs`.
+  and piped ``open``, sed's ``e``) are commands of their own: :attr:`OtherReads.programs`;
+- a program that sends a file over the network reads it (``curl -d @FILE``, ``wget --post-file``, ``http … @FILE``):
+  :data:`SENDERS`, judged by :mod:`scout.kb.network_reads`.
 
 Pure: it judges words and does no I/O.
 """
@@ -1973,6 +1975,10 @@ _TARS = {name for name, p in COPY_PROGRAMS.items() if p.kind == "tar"}
 NAMES = ({name for name, p in COPY_PROGRAMS.items() if p.sources} | _COMPRESSORS
          | {"diff", "gdiff", "dd", "gdd", "source", ".", "sed", "gsed", "awk", "gawk", "mawk", "nawk", "perl",
             "look", "unzip"})  # fmt: skip
+# Programs that send a file over the network (scout.kb.network_reads judges them; scp and rsync are copies).
+SENDERS = frozenset({"curl", "curlie", "wget", "wget2", "http", "https", "xh", "xhs", "sftp", "socat", "ncat", "nc",
+                     "netcat", "gh"})  # fmt: skip
+NAMES |= SENDERS
 _MOVES = {"mv", "gmv", "ln", "gln", "link", "glink"}
 _PERL_IN_PLACE = re.compile(r"-[aplnswT0-9]*i")  # -i, -pi, -pi.bak; not -Mlib or -I
 
@@ -1984,6 +1990,20 @@ def other_reads(name: str, args: list[str], stdin: Sequence[str] = ()) -> OtherR
     from scout.kb.program_reads import INTERPRETER
     from scout.kb.raw_read import program_name
 
+    if name == "find":
+        from scout.kb.network_reads import find_exec
+
+        return find_exec(args)  # what it sends
+    if re.fullmatch(r"(?:python|pypy)[0-9.]*", name):
+        from scout.kb.network_reads import http_server
+
+        served = http_server(args)
+        if served is not None:
+            return served  # `python3 -m http.server`: what it serves; another program is judged as one below
+    if name in SENDERS:  # before the `--help` shortcut: a sender is judged by every word it is given
+        from scout.kb.network_reads import network_reads
+
+        return network_reads(name, args)
     # A copy or extract program is read whatever its options (bsdcpio copies with --help); another program
     # given --help or --version only prints.
     if name not in COPY_PROGRAMS and any(a in ("--help", "--version") for a in args):

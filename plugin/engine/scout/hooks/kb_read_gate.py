@@ -194,6 +194,14 @@ def _deny_delegate_write() -> str:
     )
 
 
+def _deny_lab_owner_verb() -> str:
+    return (
+        f"{MARK} A scheduled run never acts as the owner in the Lab: `scoutctl lab approve|reject|pause|resume|close|"
+        "reopen|veto` and `lab experiment stop` are the owner's, and a run's comments are Scout's own "
+        "(`scoutctl lab comment … --author scout`; relaying an inbox line, add `--relayed-from inbox.md`)."
+    )
+
+
 def _deny_engine_owner() -> str:
     return (
         f"{MARK} A scheduled run doesn't promote, discard, list or inspect staged engine branches "
@@ -403,7 +411,8 @@ def _deny_anywhere(form: str) -> str:
 
 def _deny_secrets(form: str) -> str:
     return (
-        f"{MARK} A scheduled run doesn't read or change {form} (~/.scout-secrets): API keys and tokens. The "
+        f"{MARK} A scheduled run doesn't read or change {form} (~/.scout-secrets, the owner's Hugging Face login): "
+        "API keys and tokens. The "
         "scoutctl commands that need a key read it themselves; Telegram's token and chat id are the exception."
     )
 
@@ -672,6 +681,7 @@ def _decide_bash(
         HOME_FORM,
         IS_DIR,
         KB_READ,
+        LAB_OWNER_FORM,
         MODULE,
         PLANTED,
         RESOLVED,
@@ -740,7 +750,11 @@ def _decide_bash(
             found = hook_paths.secret_read(one, env) or hook_paths.agent_text_read(one, vault, env)
             if found is not None:
                 return found
-        return None
+        # And as a pattern: a secret the disk doesn't have yet, or a bracket Python's glob reads otherwise than the
+        # shell (`[^x]`), is still one the shell could hand the program (security re-check of #831).
+        return hook_paths.secret_glob(_escaped(target), env, options=options)
+
+    options = hook_paths.glob_options(command)  # read fail-closed: may the command change the glob options?
 
     def kb_read(raw: str, how: str) -> str | None:
         """A reading command's file, as the shell hands it over: a KB note (after its glob, if any), or a path
@@ -971,6 +985,8 @@ def _decide_bash(
         return _deny_unresolved_read()
     if escape == DELEGATE_FORM:
         return _deny_delegate_write()
+    if escape == LAB_OWNER_FORM:
+        return _deny_lab_owner_verb()
     if escape == ENGINE_OWNER_FORM:
         return _deny_engine_owner()
     if escape == "detach":
@@ -1576,6 +1592,65 @@ def _literal_globs(target: str) -> list[str] | None:
     return None if found is None else [literal, *found[1:]]
 
 
+def _escaped(target: str) -> str:
+    """``target`` with each character live_run marked quoted (``UNSHIELD``) written as a backslash escape, the
+    form :func:`scout.kb.hook_paths.secret_glob` reads as literal."""
+    from scout.kb.live_run import UNSHIELD
+
+    return "".join("\\" + UNSHIELD[c] if c in UNSHIELD else c for c in target)
+
+
+# POSIX classes in a bracket, as ranges Python's glob reads. Any other class makes the bracket any one character.
+_GLOB_CLASSES = {
+    "upper": "A-Z", "lower": "a-z", "alpha": "A-Za-z", "digit": "0-9", "alnum": "A-Za-z0-9", "word": "A-Za-z0-9_",
+    "xdigit": "0-9A-Fa-f",
+}  # fmt: skip
+
+
+def _shell_brackets(target: str) -> str:
+    """``target`` with each bracket written as Python's glob must read it to match what the shell does: ``[^x]``
+    is ``[!x]`` ("not x", where Python reads ``^`` or ``x``) and a POSIX class is its ranges (review of #861, B6;
+    #873 adds a fuller translation on its branch)."""
+    out: list[str] = []
+    i = 0
+    while i < len(target):
+        if target[i] != "[":
+            out.append(target[i])
+            i += 1
+            continue
+        j = i + 1
+        negate = j < len(target) and target[j] in "^!"
+        j += negate
+        body: list[str] = []
+        if j < len(target) and target[j] == "]":
+            body.append("]")
+            j += 1
+        unknown = False
+        while j < len(target) and target[j] != "]":
+            if target.startswith("[:", j) and (k := target.find(":]", j + 2)) > 0:
+                name = target[j + 2 : k]
+                unknown = unknown or name not in _GLOB_CLASSES
+                body.append(_GLOB_CLASSES.get(name, ""))
+                j = k + 2
+                continue
+            body.append(target[j])
+            j += 1
+        if j >= len(target) and negate and target[i + 2 : i + 3] == "]":  # `[!]` never closing: zsh's any one
+            out.append("?")
+            i += 3
+            continue
+        if j >= len(target):  # never closes: the shell reads a `[` (and Python's glob a literal one too)
+            out.append(target[i])
+            i += 1
+            continue
+        if unknown or not body:
+            out.append("?")  # a class the gate doesn't spell: any one character, a superset
+        else:
+            out.append("[" + ("!" if negate else "") + "".join(body) + "]")
+        i = j + 1
+    return "".join(out)
+
+
 GLOB_BUDGET_S = 2.0  # how long a glob in a command may take to expand; the hook itself times out at 15 s
 GLOB_CAP = 256  # matches judged per glob; more refuses the call
 GLOB_WILD_PARTS = 3  # wildcard path components a glob may have before it is refused unexpanded
@@ -1590,6 +1665,7 @@ def _glob_targets(target: str) -> list[str] | None:
         return [target]
     if sum(1 for part in target.split("/") if glob.has_magic(part)) > GLOB_WILD_PARTS:
         return None
+    pattern = _shell_brackets(target)
     import itertools
     import threading
 
@@ -1597,7 +1673,7 @@ def _glob_targets(target: str) -> list[str] | None:
     over = threading.Event()
 
     def expand() -> None:
-        for match in itertools.islice(glob.iglob(target, recursive=True), GLOB_CAP + 1):  # zsh: `**/` recurses
+        for match in itertools.islice(glob.iglob(pattern, recursive=True), GLOB_CAP + 1):  # zsh: `**/` recurses
             found.append(match)
         if len(found) > GLOB_CAP:
             over.set()

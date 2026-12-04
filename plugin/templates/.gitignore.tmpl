@@ -12,12 +12,21 @@
 .scout-state/repo-sync.json
 .scout-state/repo-sync-host.json
 .scout-state/repo-sync-pending.json
+# The Lab migration marker (scoutctl lab migration): this host's state; another clone reads lab.md's
+# committed "Before the lab" section instead. And the lock every lab write takes: empty, this host's.
+.scout-state/lab-migration.json
+.scout-state/lab.lock
 .obsidian/
 .DS_Store
 __pycache__/
 *.pyc
 *.bak.*
 *.proposed-merge
+
+# An experiment's checkpoints (weights, caches): large, regenerable, never committed (spec §6.4).
+knowledge-base/lab/*/experiments/*/checkpoints/
+# The runner's scratch dir in an experiment's folder: a detached run's lives for hours.
+knowledge-base/lab/*/experiments/*/.tmp/
 
 # Local Python environment for vault-side scripts
 .venv/

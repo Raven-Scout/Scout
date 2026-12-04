@@ -19,8 +19,9 @@ struct SidebarView: View {
     /// Count of changes that need you (awaiting your OK, plus suspect and not yet
     /// undone) — drives the badge on the Changes row. Hidden when zero.
     var changesBadge: Int = 0
-    /// Count of active research topics — drives the badge on the Research row.
-    var researchBadge: Int = 0
+    /// Lab proposals, close proposals and unseen Scout replies — drives the
+    /// badge on the Lab row (`AppState.labBadge`).
+    var labBadge: Int = 0
     /// Number of update tracks (app, plugin) with an update available — drives
     /// the badge on the Settings row; it opens Settings ▸ Updates.
     var settingsBadge: Int = 0
@@ -78,7 +79,7 @@ struct SidebarView: View {
         switch item {
         case .sessions:  return sessionsBadge
         case .changes:   return changesBadge
-        case .research:  return researchBadge
+        case .lab:       return labBadge
         default:         return 0
         }
     }
