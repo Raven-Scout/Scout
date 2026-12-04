@@ -56,6 +56,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from scout.kb import shell_prefixes
+from scout.kb.shell_syntax import REDIRECT_FD, REDIRECT_OPS, python_glob
 
 if TYPE_CHECKING:
     from scout.kb.git_read import GitRead
@@ -422,10 +423,10 @@ _ARITH_ASSIGN = re.compile(r"([^\s=+\-*/%&|^<>!(),]+)\s*(?:\*\*|<<|>>|[-+*/%&|^]
 # (`$v=x`, `H${v}=x`): `eval` makes it an assignment. A glob there (`HOM?=x`) never assigns.
 _BUILT_HEAD = re.compile(r"[A-Za-z0-9_]*[$`][A-Za-z0-9_{}$`]*\+?=")
 _ARITH_OPS = {"=", "+=", "-=", "*=", "/=", "%=", "<<=", ">>=", "&=", "|=", "^=", "**="}
-# ">|" is a redirect, not a pipe; an escaped `\;`, `\(`, `\)` or `\|` (`find … -exec x {} \;`) is a word.
+# ">|" and ">&|" are redirects, not pipes; an escaped `\;`, `\(`, `\)` or `\|` (`find … -exec x {} \;`) is a word.
 # `|&` (zsh and bash: stderr too) is one operator: split at its `|` alone, the next command's first word was "&" and it
-# went unjudged (review of #856, round 4).
-_SEGMENTS = re.compile(r"&&|\|\||(?<!\\)[;\n`]|(?<![>\\])\|&?|\$\(|(?<!\\)\(|(?<!\\)\)")
+# went unjudged (review of #856, round 4), and `true |& > y cat note` ran cat unseen (review of #873).
+_SEGMENTS = re.compile(r"&&|\|\||(?<!\\)[;\n`]|(?<!>&)(?<![>\\])\|&?|\$\(|(?<!\\)\(|(?<!\\)\)")
 # An "&" that isn't the first half of "&&" or "&>". Whether it backgrounds is _backgrounds' call.
 _AMPERSAND = re.compile(r"&(?![&>])")
 _HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)\s*(?:'([^']+)'|\"([^\"]+)\"|\\?([A-Za-z_][\w.-]*))")
@@ -439,8 +440,11 @@ _DETACH = {
 _PREFIX = set(shell_prefixes.MODIFIERS)
 _SHELLS = set(shell_prefixes.SHELLS)
 _KEYWORDS = {"{", "!", "if", "then", "elif", "else", "do", "while", "until"}
-# An unquoted redirect and its target. Found in the masked text, so a quoted ">" is never one.
-_REDIRECT = re.compile(r"(?:(?<=\s)\d+|&)?(>>|>\||>&|>|<<<|<<-?|<&|<>|<)\s*([^\s<>|]*)")
+# An unquoted redirect and its target. Found in the masked text, so a quoted ">" is never one. The operators are
+# scout.kb.shell_syntax's table (raw_read's too), so zsh's clobbering forms are whole operators here: `>! x cat f`
+# writes x and runs cat, where reading `>` with the target `!` made x the command. A fd counts only at a word's
+# start (`2>f`; `a2>f` is the word `a2`).
+_REDIRECT = re.compile(rf"(?:(?<!\S){REDIRECT_FD})?({REDIRECT_OPS})\s*([^\s<>|]*)")
 
 # What skips or redirects the commit hooks (#607). Git takes a unique prefix of a long option.
 _NO_VERIFY = "--no-verify"
@@ -1555,7 +1559,7 @@ WriteKind = bool | str
 # scout.kb.hook_paths (resolving symlinks, so `ln -s` then `echo >` is caught). None: spelling only.
 _PROTECT: Callable[[str, WriteKind], str | None] | None = None
 # And whether reading a path reads one of Scout's secrets (best effort: only the paths a command spells out).
-_SECRET: Callable[[str], str | None] | None = None
+_SECRET: Callable[[str, bool], str | None] | None = None  # (path, covers: every file below it is read)
 # And whether a reading command's file (scout.kb.raw_read's readers) is a KB note, by the path the shell hands it.
 _KB_READ: Callable[[str, str], str | None] | None = None
 # And what a git call reads (scout.kb.git_read): its tree paths and pathspecs, from the folder it runs in.
@@ -1701,6 +1705,7 @@ def param_value(value: str | None, op: str, word: str) -> str | None:
         return None
     import fnmatch
 
+    word = python_glob(word)  # the shell's `[^…]` negation, as fnmatch spells it
     cuts = range(len(value) + 1)
     if op == "%":  # the shortest suffix that matches
         return next((value[:i] for i in reversed(cuts) if fnmatch.fnmatchcase(value[i:], word)), value)
@@ -1904,7 +1909,7 @@ def _secret_read(words: list[str], reads: list[str], cwd: str) -> str | None:
             _STATE["secrets"] += 1
             if _STATE["secrets"] > MAX_CHECKED_PATHS:
                 return None
-            found = _SECRET(one if one.startswith(("/", "~", "$")) else cwd + one)
+            found = _SECRET(one if one.startswith(("/", "~", "$")) else cwd + one, False)
             if found is not None:
                 return found
     return None
@@ -1917,6 +1922,7 @@ def _kb_read(
     fed: str | None,
     oldpwd: str | None = None,
     writes: list[str] | None = None,
+    stdin: bool = False,
 ) -> str | None:
     """Ask _KB_READ about each file a reading command reads (scout.kb.raw_read's readers, past their prefixes),
     and each input redirect, as the shell hands them over: brace lists expanded, the command's own variables put
@@ -1939,6 +1945,13 @@ def _kb_read(
         if operands is not None:
             where = cwd if stripped.chdir is None else _into(cwd, _substitute(stripped.chdir)[0])
             how = "folder" if raw_read.reads_folders(model, args) else "file"
+            if how == "folder" and raw_read.reads_contents_below(model, args):
+                how = "recursive"  # the KB's "folder", and every file below it for Scout's secrets
+                # `rg x`, `grep -r x`: the folder it runs in, unless it searches a stdin it is handed
+                # (`ps | rg x`, `rg x < f`; ``stdin`` or an input redirect: review of #865, N1)
+                handed = stdin or fed is not None or bool(reads)
+                if not operands and not stripped.fed and not (handed and raw_read.searches_stdin(model, args)):
+                    targets.append((".", where, "cwd"))
             if stripped.fed:
                 names, listed = _fed_sources(fed)
                 roots = [(root, cwd, "covers") for root in listed]
@@ -2225,6 +2238,10 @@ def _other_programs(words: list[str]) -> list[str]:
 # folder (``ls``, ``grep -r``), "covers" reads every file below it (the root an xargs lister lists). "dest" is no
 # read: it asks whether a copy's target is in the KB (KB_READ), and a path the gate can't work out is not.
 KB_READ_HOW = ("file", "folder", "covers", "dest")
+# _judge_read's own two, never handed to _KB_READ: "recursive" (``grep -r``, ``rg``, ``find -exec``: what the files
+# below a folder hold) is the KB's "folder"; "cwd" is the folder a recursive reader given no path searches, judged
+# for Scout's secrets only. Both, and "covers", count every file below the path as read (_SECRET's ``covers``).
+_SECRET_COVERS = ("covers", "recursive", "cwd")
 
 
 def _judge_read(word: str, where: str, how: str, oldpwd: str | None = None) -> str | None:
@@ -2252,9 +2269,15 @@ def _judge_read(word: str, where: str, how: str, oldpwd: str | None = None) -> s
                 return TOO_MANY
             if not one.startswith(("/", "~", "$")):
                 one = where + one
-            found = _KB_READ(_put_pwd(one, where, oldpwd), how)
-            if found is not None:
-                return found
+            path = _put_pwd(one, where, oldpwd)
+            if how != "cwd":  # the KB's rule speaks first: a folder above the vault often holds the secrets too
+                found = _KB_READ(path, "folder" if how == "recursive" else how)
+                if found is not None:
+                    return found
+            if how in _SECRET_COVERS and _SECRET is not None:
+                found = _SECRET(path, True)  # `grep -r x ~`: a folder that holds the secrets
+                if found is not None:
+                    return found
     return None
 
 
@@ -5818,7 +5841,7 @@ def run_escape(
     *,
     depth: int = 0,
     protect: Callable[[str, WriteKind], str | None] | None = None,
-    secret: Callable[[str], str | None] | None = None,
+    secret: Callable[[str, bool], str | None] | None = None,
     kb_read: Callable[[str, str], str | None] | None = None,
     git_read: Callable[[GitRead, str], str | None] | None = None,
     embedded: list[str] | None = None,
@@ -5842,7 +5865,8 @@ def run_escape(
     ``protect`` (a run's gate) judges each path the command writes, removes or links; with it, a written path the
     gate can't work out (a substitution, an unknown variable) is judged unresolved, and an inline program
     (``python3 -c``, a here-document fed to ``python3 -``) that writes files is judged by the paths and protected
-    names it spells. ``secret`` judges each path it names for a read of Scout's secrets. ``kb_read`` judges each
+    names it spells. ``secret`` judges each path it names for a read of Scout's secrets, and (its second argument
+    True) each folder a read takes in whole (``grep -r``, an archive's input). ``kb_read`` judges each
     file a reading command reads (``cat``, ``ls``, ``grep``…, input redirects) by the path the shell hands it,
     returning :data:`KB_READ` or :data:`UNRESOLVED_READ` (see :func:`_kb_read`). ``git_read`` (with ``kb_read``)
     judges what each git call reads, given as a :class:`scout.kb.git_read.GitRead` and the folder it runs in
@@ -6487,7 +6511,15 @@ def _segment_escape(
     if found is None and (_SECRET is not None or _KB_READ is not None):
         found = _secret_read(literal_words, literal_reads, cwd)
         if found is None and _KB_READ is not None:
-            found = _kb_read(literal_words, literal_reads, cwd, fed, oldpwd, targets)
+            found = _kb_read(
+                literal_words,
+                literal_reads,
+                cwd,
+                fed,
+                oldpwd,
+                targets,
+                stdin=bool(strings) or _HD_MARK.search(segment) is not None,
+            )
         if found is None and _KB_READ is not None:
             found = _sender_stdin_read(literal_words, segment, strings, fed, cwd, oldpwd, depth)
         if found is None and _GIT_READ is not None and _KB_READ is not None:

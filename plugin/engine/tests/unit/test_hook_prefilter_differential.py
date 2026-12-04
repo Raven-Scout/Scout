@@ -44,6 +44,12 @@ name shows); a case may differ by now reaching Python for those as well.
 A second: ``CASE_RULES``, the Bash pattern's program rules applied ignoring letter case, since on a
 case-insensitive disk ``FIND`` runs find. A case may now reach Python where the old command let it through for a
 command those rules match, the same allowance.
+
+A third, which no pattern shows: ``names_a_link``, the last step of ``bash_needs_python``. A command that names a
+symbolic link in the folder it runs from (``cat kk/top.md`` with ``kk -> knowledge-base`` on disk) now reaches
+Python, which resolves links; the old command let it through. The world here has no link in any folder a case runs
+from, so the corpus decides as before; ``test_a_command_naming_a_link_in_its_folder_now_reaches_python`` adds one
+and pins the widening, and ``test_kb_read_gate_clobber_negation_links.py`` holds the spellings.
 """
 
 from __future__ import annotations
@@ -1403,6 +1409,27 @@ def test_a_quoted_git_config_name_now_reaches_python(world: World) -> None:
         old, new = world.run(OLD["kb-read-gate"], case), world.run(NEW["kb-read-gate"], case)
         assert not old.python, form
         assert new == Outcome(0, "", "", f"hook kb-read-gate\n{_bash(form)}"), form
+
+
+def test_a_command_naming_a_link_in_its_folder_now_reaches_python(tmp_path: Path) -> None:
+    """The one widening with no pattern: the old command let a read through a link on disk go unjudged. A command
+    that names no link in its folder is decided as before, and so is every command outside a run."""
+    world = World(tmp_path)  # its own world: a link in the shared one would change other cases
+    (world.vault / "kk").symlink_to("projects")
+    for form in ("cat kk/repo/a.md", "cat KK/repo/a.md", "head -3 ./kk/repo/a.md"):
+        case = Case(form, "kb-read-gate", _bash(form), RUN, "vault")
+        old, new = world.run(OLD["kb-read-gate"], case), world.run(NEW["kb-read-gate"], case)
+        assert old == Outcome(0, "", "", ""), form
+        assert new == Outcome(0, "", "", f"hook kb-read-gate\n{_bash(form)}"), form
+    for form, env, where in (
+        ("cat projects/repo/a.md", RUN, "vault"),  # names no link
+        ("cat kk/repo/a.md", RUN, "deep"),  # no link of that name in the folder it runs from
+        ("cat kk/repo/a.md", {}, "vault"),  # not a run
+        ("cat kk/repo/a.md", {"SCOUT_READER": "owner"}, "vault"),
+    ):
+        case = Case(form, "kb-read-gate", _bash(form), env, where)
+        old, new = world.run(OLD["kb-read-gate"], case), world.run(NEW["kb-read-gate"], case)
+        assert old == new == Outcome(0, "", "", ""), (form, env, where)
 
 
 @pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
