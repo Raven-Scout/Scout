@@ -1719,6 +1719,32 @@ def _decode_ansi_c(command: str) -> str:
     return "".join(out)
 
 
+_FED_PROBE = "knowledge-base/x.md"  # a KB path, for what xargs hands a sender from a pipe that carries them
+
+
+def _fed_sender_reads(name: str, raw: list[str], args: list[str]) -> bool:
+    """Whether a sender (:data:`scout.kb.other_reads.SENDERS`) that ``xargs`` feeds reads the file it is handed:
+    ``raw`` is the segment's words, ``args`` the sender's. A KB path goes where ``-I``'s word is, or last."""
+    from scout.kb.other_reads import SENDERS, other_reads
+
+    if name not in SENDERS:
+        return False
+    marker = None
+    for i, word in enumerate(raw[:-1]):
+        if word in ("-I", "-J"):
+            marker = raw[i + 1]
+        elif re.fullmatch(r"-[IJ].+", word):
+            marker = word[2:]
+        elif word in ("-i", "--replace"):
+            marker = "{}"
+        if marker is not None:
+            break
+    words = [_unquoted(a) for a in args]
+    words = [w.replace(marker, _FED_PROBE) for w in words] if marker else [*words, _FED_PROBE]
+    found = other_reads(name, words)
+    return found is not None and any(_names_kb(w) for w in [*(w for w, _ in found.reads), *found.literal])
+
+
 def _judge(command: str, in_kb: bool, cwd: str | None, vault: str | None, env: Mapping[str, str]) -> bool:
     """Every rule but the recursive-read one, on main's split (which also splits inside quotes, so
     every command main denied is still denied)."""
@@ -1766,6 +1792,8 @@ def _judge(command: str, in_kb: bool, cwd: str | None, vault: str | None, env: M
                                     return True
                     if stripped.fed and upstream_kb:
                         return True
+                elif stripped.fed and upstream_kb and _fed_sender_reads(name, raw, args):
+                    return True  # `echo knowledge-base/x | xargs -I{} sh -c 'curl -T {} URL'`
                 elif name in _ARCHIVERS or name in _COMPRESSORS:
                     # What a copy or archive tool writes from, and into, is scout.kb.other_reads' (`tar -czf
                     # knowledge-base/b.tgz knowledge-base/a.md` writes into the KB and reads nothing out of it). A

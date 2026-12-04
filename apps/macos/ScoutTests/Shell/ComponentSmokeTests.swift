@@ -123,17 +123,6 @@ enum SmokeFixtures {
         DetectedError(line: 120, pattern: "429", snippet: "429 Too Many Requests", kind: .api),
     ]
 
-    static func perFileItem(
-        status: ItemStatus = .open, priority: ItemPriority = .high
-    ) -> PerFileItem {
-        PerFileItem(
-            fileURL: URL(fileURLWithPath: "/tmp/2026-06-15-batch-the-digest.md"),
-            date: "2026-06-15", title: "Batch the digest",
-            status: status, priority: priority,
-            source: "briefing", area: "observability",
-            bodyMarkdown: "Group digest lines by source.\n\n```\nscoutctl digest --batch\n```")
-    }
-
     static func kbNode(name: String = "alex.md") -> KBNode {
         KBNode(kind: .file,
                url: URL(fileURLWithPath: "/tmp/knowledge-base/people/\(name)"),
@@ -401,32 +390,6 @@ struct ComponentSmokeTests {
                     onSave: { _, _ in }, onDelete: {}, onFireNow: { _ in },
                     onRevertNewDraft: nil),
                 size: CGSize(width: 520, height: 900))
-        }
-    }
-
-    // MARK: - Per-file cards
-
-    @Test("a per-file card renders across statuses and priorities")
-    func perFileCardRenders() {
-        for status in [ItemStatus.open, .inProgress, .done, .dropped, .unknown("Blocked")] {
-            for priority in [ItemPriority.urgent, .high, .medium, .low] {
-                ViewHost.render(
-                    PerFileItemCardView(
-                        item: SmokeFixtures.perFileItem(status: status, priority: priority),
-                        optionalLabel: "Source",
-                        priorityOptions: [.urgent, .high, .medium, .low],
-                        onResolve: { _ in }),
-                    size: cardSize)
-            }
-        }
-    }
-
-    @Test("the add-item sheet renders for the research tab")
-    func addItemSheetRenders() {
-        for config in [PerFileTabConfig.research] {
-            ViewHost.render(
-                AddItemSheet(config: config, onSubmit: { _, _, _, _ in }, onCancel: {}),
-                size: CGSize(width: 560, height: 620))
         }
     }
 }

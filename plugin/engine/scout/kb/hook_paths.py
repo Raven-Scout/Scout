@@ -36,9 +36,16 @@ Protected (each with the form name a deny and the audit row use):
 - ``startup files``: the shell's login and rc files and ``~/Library/LaunchAgents``;
 - ``ssh config``: ``~/.ssh`` (its config and keys decide what ``git push`` over ssh runs after a run; the OS
   sandbox lets ssh itself add to ``known_hosts``);
-- ``Scout's secrets``: ``~/.scout-secrets`` and ``$SCOUT_SECRETS_DIR`` (also read-gated in runs: Read, Grep, Glob,
-  and a Bash command that spells a secret's path, except :data:`TELEGRAM_SECRETS` when the run has no send-only
-  broker);
+- ``Scout's secrets``: ``~/.scout-secrets``, ``$SCOUT_SECRETS_DIR`` and the owner's Hugging Face login files
+  (:func:`hf_token_files`; the Lab's weights fetch reads them outside every run). Also read-gated in runs: Read, Grep,
+  Glob, and a Bash command that spells a secret's path, except :data:`TELEGRAM_SECRETS` when the run has no send-only
+  broker;
+- ``the Lab's weights cache``: ``~/Library/Caches/Scout/lab-weights`` (:data:`LAB_WEIGHTS_REL`, under each of
+  :func:`homes`), all of it, and the ``Scout`` folder holding it (that one name only, not what else is in it). The
+  supervisor fetches model weights into it outside every sandbox, as the owner (:mod:`scout.lab.weights`): a run that
+  could plant a link there, or one at a missing ``Scout`` folder, could aim that write anywhere the owner can write,
+  and one that could edit its ``index.json`` could swap the weights an approved revision is recorded with. Reading it
+  stays allowed (an experiment's own sandbox allows back only the revisions it names);
 - ``Scout's delegate state``: the vault's ``.scout-state/delegate-mirrors.json``, ``.scout-state/delegate-scan/`` and
   the folder ``.scout-state/delegate-inbox/`` (what each inbox pull took and what ``inbox revert`` restores, its
   temporary files, its lock and each pull's throwaway repository).
@@ -116,6 +123,11 @@ OWNER_STATE_NAMES: tuple[str, ...] = (
 # create files in, so writes fail and reads find nothing. Never a path taken from the environment.
 NO_ACCOUNT_HOME = Path("/var/empty")
 SECRETS = "Scout's secrets"
+# The Lab's model-weights cache (scout.lab.weights.cache_root), relative to a home: written only by the detached
+# experiments' supervisor, unsandboxed, as the owner. Here so both sandboxes and the weights module share one path.
+LAB_WEIGHTS = "the Lab's weights cache"
+LAB_WEIGHTS_NAME = "lab-weights"
+LAB_WEIGHTS_REL: tuple[str, ...] = ("Library", "Caches", "Scout", LAB_WEIGHTS_NAME)
 SCHEDULE = "Scout's schedule"
 PROGRAMS = "programs the runners run"
 SSH_CONFIG = "ssh config"
@@ -291,10 +303,64 @@ def _pointer_venv(pointer: Path) -> Path | None:
     return venv if (venv / "pyvenv.cfg").is_file() else None
 
 
+# The test suite's stand-in for the account's home (tests/conftest.py), inherited by the processes a test starts so
+# none of them reaches the developer's real owner stores. Honoured only in a process shown to be the owner's, by its
+# environment and by its process tree, as the owner's writes are gated (account_home, _owner_process).
+ACCOUNT_HOME_OVERRIDE = "SCOUT_TEST_ACCOUNT_HOME"
+
+# _owner_process's process-tree answer, for the pid that asked (a fork asks again): (pid, owner).
+_OWNER_TREE: tuple[int, bool] | None = None
+
+
+def _owner_process(env: Mapping[str, str]) -> bool:
+    """Whether this process is shown to be the owner's: ``env`` doesn't say a scheduled run
+    (:func:`scout.kb.reader.is_scheduled`), and neither does the process itself
+    (:func:`scout.sandbox.broker.run_process_reason`: a sandbox, a run's wrapper among its ancestors, or a process
+    table that can't be read). Fails closed: a probe that can't run answers no.
+
+    The process-tree answer is cached per pid: it costs a ``ps``, and :func:`account_home` is called often. Caching
+    it is sound because a process can enter a sandbox but never leave one, and its ancestors can be lost (reparented)
+    but never gained; a fork has a new pid and asks again. The environment is read on every call."""
+    global _OWNER_TREE
+    from scout.kb.reader import is_scheduled
+
+    if is_scheduled(env):
+        return False
+    pid = os.getpid()
+    cached = _OWNER_TREE
+    if cached is not None and cached[0] == pid:
+        return cached[1]
+    try:
+        from scout.sandbox.broker import run_process_reason
+
+        owner = run_process_reason() is None
+    except Exception:  # noqa: BLE001 - any failure of the probe: not shown to be the owner's
+        owner = False
+    _OWNER_TREE = (pid, owner)
+    return owner
+
+
 def account_home() -> Path:
     """This user's home from the account database (``pwd``), never ``$HOME``; :data:`NO_ACCOUNT_HOME` when it has
-    none. What the changes map's owner store is found under (scout.changes.store), and what ssh reads ``~/.ssh``
-    from whatever ``HOME`` says."""
+    none. What the owner stores are found under (scout.changes.store, scout.lab.vouch), and what ssh reads ``~/.ssh``
+    from whatever ``HOME`` says.
+
+    One exception, for the test suite: :data:`ACCOUNT_HOME_OVERRIDE` (an absolute path) in this process's
+    environment, in a process shown to be the owner's (:func:`_owner_process`). Not the environment alone: a run
+    could start a child with ``SCOUT_MODE`` unset and the override pointing at a folder of its own, and that child's
+    readers (:func:`scout.lab.vouch.load`) would trust a record the run wrote. So the override is also ignored in a
+    sandboxed process, under a scheduled run's wrapper, or when the process table can't be read, as the owner's
+    writes are refused there (:func:`scout.sandbox.broker.scheduled_caller`). What gets past it is what gets past
+    that: a process a run started that detached from the run's wrapper and runs outside its sandbox. An owner
+    process can set the override, but the owner can write the owner stores anyway."""
+    override = os.environ.get(ACCOUNT_HOME_OVERRIDE)
+    if override and override.startswith("/") and _owner_process(os.environ):
+        return Path(override)
+    return account_home_from_pwd()
+
+
+def account_home_from_pwd() -> Path:
+    """:func:`account_home` from the account database alone, with no override."""
     try:
         import pwd
 
@@ -373,7 +439,7 @@ HOOK_ROOTS_BUDGET_S = 4.0
 
 _ENV_KEYS = (
     "HOME", "GIT_CONFIG_GLOBAL", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_PLUGIN_ROOT", "SCOUT_SECRETS_DIR",
-    "GIT_CONFIG_SYSTEM", "PATH", "SCOUT_CLAUDE_BIN",
+    "GIT_CONFIG_SYSTEM", "PATH", "SCOUT_CLAUDE_BIN", "XDG_CACHE_HOME", "HF_HOME", "HF_TOKEN_PATH",
 )  # fmt: skip
 _ROOTS_CACHE: dict[tuple[str, ...], list[Root]] = {}
 
@@ -412,6 +478,44 @@ def secrets_dirs(env: Mapping[str, str]) -> list[Path]:
     if env.get("SCOUT_SECRETS_DIR"):
         dirs.append(Path(env["SCOUT_SECRETS_DIR"]))
     return dirs
+
+
+# The owner's Hugging Face login, which the Lab's weights fetch reads outside every run (scout.lab.weights.read_token)
+# and the owner's own `hf` CLI uses: `token` and `stored_tokens` (every saved login) in its home folder.
+HF_TOKEN_NAMES = ("token", "stored_tokens")
+
+
+def hf_token_files(env: Mapping[str, str]) -> list[Path]:
+    """The owner's Hugging Face login files: ``token`` and ``stored_tokens`` in ``~/.cache/huggingface`` under each
+    of :func:`homes`, in ``$XDG_CACHE_HOME/huggingface`` and ``$HF_HOME`` when set (huggingface_hub's own lookup;
+    :func:`scout.lab.weights.read_token` reads ``$HF_HOME/token`` or ``~/.cache/huggingface/token``), and
+    ``$HF_TOKEN_PATH`` when set. Scout's secrets to a run: never read, never written."""
+    folders = [home / ".cache" / "huggingface" for home in homes(env)]
+    if env.get("XDG_CACHE_HOME"):
+        folders.append(Path(env["XDG_CACHE_HOME"]) / "huggingface")
+    if env.get("HF_HOME"):
+        folders.append(Path(env["HF_HOME"]))
+    out = [folder / name for folder in folders for name in HF_TOKEN_NAMES]
+    if env.get("HF_TOKEN_PATH"):
+        out.append(Path(env["HF_TOKEN_PATH"]))
+    return [p for i, p in enumerate(out) if p not in out[:i]]
+
+
+def owner_state_folders(env: Mapping[str, str]) -> list[Path]:
+    """``~/.local``, ``~/.local/state`` and ``~/.local/state/scout`` under each of :func:`homes`: the folders every
+    owner store sits under (:data:`OWNER_STATE_NAMES`, ``engine.json``). Each is protected as its own name only, so
+    a run can't make a missing one a link to a folder of its own (or a folder it then fills) that an owner store's
+    next write would follow; what else sits in them stays a run's to write (round 3 of #831)."""
+    out: list[Path] = []
+    for home in homes(env):
+        out += [home / ".local", home / ".local" / "state", home / ".local" / "state" / "scout"]
+    return out
+
+
+def lab_weights_dirs(env: Mapping[str, str]) -> list[Path]:
+    """The Lab's weights cache (:data:`LAB_WEIGHTS_REL`) under each of :func:`homes`: ``$HOME``'s is the one the
+    supervisor writes (scout.lab.weights.cache_root), the account's in case a run starts with another HOME."""
+    return [home.joinpath(*LAB_WEIGHTS_REL) for home in homes(env)]
 
 
 def protected_specs(
@@ -482,12 +586,21 @@ def protected_specs(
         # The owner's stores sit among the engine's roots but aren't the engine (review of #649, N2).
         label = OWNER_STATE if root.parent.name == "scout" and root.name in OWNER_STATE_NAMES else ENGINE
         add(root, label, tree=root.is_dir() or root.suffix == "")
+    for folder in owner_state_folders(env):
+        add(folder, OWNER_STATE, tree=False)
     for home in user_homes:
         for name in SHELL_STARTUP:
             add(home / name, STARTUP, tree=False)
         add(home / "Library" / "LaunchAgents", STARTUP, tree=True)
     for secrets in secrets_dirs(env):
         add(secrets, SECRETS, tree=True)
+    for token in hf_token_files(env):
+        add(token, SECRETS, tree=False)
+    for cache in lab_weights_dirs(env):
+        # The cache, all of it; and its parent's own name, so a run can't make a missing ~/Library/Caches/Scout a link
+        # the supervisor's mkdir would follow (the parent's other entries stay a run's to write).
+        add(cache, LAB_WEIGHTS, tree=True)
+        add(cache.parent, LAB_WEIGHTS, tree=False)
     for ssh in ssh_dirs(env):
         add(ssh, SSH_CONFIG, tree=True)
     if vault is not None:
@@ -803,7 +916,8 @@ BROKER_ENV = "SCOUT_RUN_BROKER"
 
 
 def _secret_roots(env: Mapping[str, str]) -> set[str]:
-    return {key for d in secrets_dirs(env) for key in (canon(d, env), spelled(d, env))}
+    """Scout's secrets folders and the owner's Hugging Face login files (:func:`hf_token_files`), both spellings."""
+    return {key for d in [*secrets_dirs(env), *hf_token_files(env)] for key in (canon(d, env), spelled(d, env))}
 
 
 def secret_read(target: str | Path, env: Mapping[str, str] | None = None) -> str | None:
@@ -1339,6 +1453,7 @@ PROTECTED_TOKENS: tuple[str, ...] = (
     RUN_BROKERS_NAME,
     REVIEWED_WARNINGS_NAME,
     CHANGES_OWNER_NAME,
+    LAB_WEIGHTS_NAME,
     "hooks.json",
     "pyvenv.cfg",
     ".scout-secrets",

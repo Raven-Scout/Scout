@@ -196,10 +196,10 @@ struct ActionItemsWritePathTests {
     }
 
     @Test @MainActor func eachNoUndoReasonReadsDifferently() {
-        let messages = [UndoUnavailable.unreadable, .multiLineText, .mixedEdit].map {
+        let messages = [UndoUnavailable.unreadable, .multiLineText, .mixedEdit, .ownerRecord].map {
             VaultUndoController.notice(for: "Add Comment", $0)
         }
-        #expect(Set(messages).count == 3)
+        #expect(Set(messages).count == 4)
         #expect(messages[1] == "Comment added. Undo isn't available for multi-line comments.")
         #expect(messages[0].contains("couldn't read"))
     }
@@ -332,41 +332,6 @@ struct BoardWritePathTests {
         await #expect(throws: VaultWriteError.undoStale(file: DismissedFileLoader.fileName)) {
             try await w.restore(change, .undo)
         }
-    }
-}
-
-// MARK: - Research (frontmatter field)
-
-@Suite("C10 write path: research")
-struct PerFileWritePathTests {
-    private let item = "---\ntitle: Try the tracing job\nstatus: open\npriority: high\n---\n\n# Try the tracing job\n"
-
-    @Test func markDoneIsUndoable() async throws {
-        let vault = try TempVault()
-        let url = try vault.write("research-queue/t.md", item)
-        let w = PerFileItemWriter(scoutDirectory: vault.root, gitService: nil)
-        let change = try #require(try await w.resolve(.done, fileURL: url, label: "t"))
-        #expect(change.actionName == "Mark Done")
-        try await w.restore(change, .undo)
-        #expect(vault.read("research-queue/t.md") == item)
-    }
-
-    @Test func undoIsRefusedAfterAnotherEdit() async throws {
-        let vault = try TempVault()
-        let url = try vault.write("research-queue/t.md", item)
-        let w = PerFileItemWriter(scoutDirectory: vault.root, gitService: nil)
-        let change = try #require(try await w.setPriority(.low, fileURL: url, label: "t"))
-        try vault.write("research-queue/t.md", item + "\nProgress: a dreaming run logged this.\n")
-        await #expect(throws: VaultWriteError.undoStale(file: "t.md")) { try await w.restore(change, .undo) }
-    }
-
-    @Test func aFileWithoutFrontmatterFails() async throws {
-        let vault = try TempVault()
-        let url = try vault.write("research-queue/t.md", "just text\n")
-        await #expect(throws: PerFileItemWriterError.frontmatterNotFound(file: "t.md")) {
-            try await PerFileItemWriter(scoutDirectory: vault.root, gitService: nil).setStatus(.done, fileURL: url, label: "t")
-        }
-        #expect(vault.read("research-queue/t.md") == "just text\n")
     }
 }
 
