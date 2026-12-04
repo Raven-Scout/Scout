@@ -340,7 +340,8 @@ def test_the_reviews_shapes_are_refused(
         "ln -s {H} {S}/h; rm -f {S}/h",
         "ln -s {H} {S}/h; mv {S}/h {S}/h2",
         "ln -s {H}/.claude {S}/c; rm {S}/c",
-        "ln -s {V} {S}/v && ls {S}/v/notes && rm {S}/v",
+        # A link to the vault or above it is the KB read gate's to deny (test_a_link_to_the_vault_is_denied).
+        "ln -s {S}/other {S}/v && ls {S}/v/notes && rm {S}/v",
         # A link alone writes nothing through itself, though `g` may be a folder (second walk).
         "ln -s {C}/repo/.git/hooks {S}/hk",
         "ln -s {C}/repo/.git {S}/g",
@@ -355,6 +356,11 @@ def test_the_reviews_shapes_are_refused(
 def test_the_reviews_false_denies_pass(vault: Path, home: Path, code: Path, scratch: Path, form: str) -> None:
     command = _fill(form, H=home, V=vault, C=code, S=scratch)
     assert _bash(vault, command) is None, command
+
+
+def test_a_link_to_the_vault_is_denied(vault: Path, scratch: Path) -> None:
+    """A link to the vault plants one above the KB, where a later read through it can't be seen (the KB read gate)."""
+    _denied(_bash(vault, f"ln -s {vault} {scratch}/v && ls {scratch}/v/notes && rm {scratch}/v"))
 
 
 @pytest.fixture

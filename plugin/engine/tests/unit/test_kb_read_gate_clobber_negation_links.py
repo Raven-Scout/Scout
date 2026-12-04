@@ -309,12 +309,8 @@ def test_the_same_command_making_the_link_reaches_python(vault: Path) -> None:
     assert _reaches_python(SAME_COMMAND, vault)  # `ln` is a program that writes
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="the gate resolves only links already on disk; #824 denies making a link into the KB, in the same call. "
-    "Whichever of the two lands second drops this mark.",
-)
 def test_the_same_command_making_the_link_is_denied(vault: Path) -> None:
+    # The gate resolves only links already on disk; making a link into the KB is denied in the same call.
     _denied(_gate(vault, SAME_COMMAND))
 
 
