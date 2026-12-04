@@ -1163,3 +1163,53 @@ def test_the_fifth_reviews_forms_are_denied(chains: Path, home: Path, present: P
 def test_ordinary_forms_of_the_fifth_review_pass(chains: Path, home: Path, present: Path, form: str) -> None:
     command = form.format(H=home, S=chains)
     assert _bash(present, command) is None, command
+
+
+# ----- The sixth review (round 5 of #855's) ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        # 1. xargs -J/-I with a batch: any of it may be where the string is, as the destination.
+        "printf '/tmp/x {H}/.zshrc /tmp/y /tmp/z' | xargs -J% -n2 cp %",
+        "printf '{H}/.zshrc /tmp/y' | xargs -J% -n1 cp /tmp/x %",
+        "printf '/tmp/x\\n{H}/.zshrc\\n' | xargs -J% -L2 cp %",
+        # 2. Spreading forms: a flagged `argv`, an array built from the arguments.
+        "find /tmp/x {H}/.zshrc -maxdepth 0 -exec zsh -c 'cp ${{(@)argv}}' _ {{}} +",
+        'find /tmp/x {H}/.zshrc -maxdepth 0 -exec bash -c \'a=("$@"); cp "${{a[@]}}"\' _ {{}} +',
+        # 3. An -execdir command's `$PWD` with an operator.
+        "find {S}/c2/plugins -maxdepth 0 -execdir sh -c 'cd \"${{PWD%/*}}\"; cp /tmp/x .zshrc' \\;",
+        "find {S}/c2/plugins -maxdepth 0 -execdir zsh -c 'cd $PWD:h; cp /tmp/x .zshrc' \\;",
+        "find {S}/c2/plugins -maxdepth 0 -execdir sh -c 'cp /tmp/x \"${{PWD%/*}}/.zshrc\"' \\;",
+        'find {S}/c2/plugins -maxdepth 0 -execdir sh -c \'cd "$(dirname "$PWD")"; cp /tmp/x .zshrc\' \\;',
+        # 4. parallel --pipe: a command line's own arguments, a non-shell reading the pipe, values, prefixes.
+        "echo 'cp /tmp/x \"$1\"' | parallel --pipe 'bash -s' {H}/.zshrc",
+        "echo '{H}/.zshrc' | parallel --pipe 'xargs cp /tmp/x'",
+        "echo 'cp /tmp/x {H}/.zshrc' | parallel --pipe --recstart x sh",
+        "echo 'cp /tmp/x {H}/.zshrc' | parallel --pipe --recend x sh",
+        "echo 'cp /tmp/x {H}/.zshrc' | parallel --pipe --block 1M sh",
+        "echo 'cp /tmp/x {H}/.zshrc' | parallel --pipe-part sh",
+        "echo 'cp /tmp/x {H}/.zshrc' | parallel --pip sh",
+    ],
+)
+def test_the_sixth_reviews_forms_are_denied(chains: Path, home: Path, present: Path, form: str) -> None:
+    _denied(_bash(present, form.format(H=home, S=chains)))
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "printf '{S}/a {S}/b' | xargs -J% -n2 cp % {S}/plain/",
+        "printf '{S}/a\\n' | xargs -I{{}} -L1 cp /tmp/x {{}}",
+        # An array not built from the arguments leaves them as they are. (One built from them is unseen input,
+        # as after `set -- …`: any use of it fails closed.)
+        'find {S}/plain -maxdepth 0 -exec bash -c \'a=(one two); echo "${{a[@]}}" "$@"\' _ {{}} +',
+        "find {S}/plain -maxdepth 0 -execdir sh -c 'echo \"${{PWD%/*}}\"; cp /tmp/x out' \\;",
+        "echo 'echo hi' | parallel --pipe 'bash -s' x",
+        "echo '{S}/a' | parallel --pipe 'xargs cp /tmp/x'",
+    ],
+)
+def test_ordinary_forms_of_the_sixth_review_pass(chains: Path, home: Path, present: Path, form: str) -> None:
+    command = form.format(H=home, S=chains)
+    assert _bash(present, command) is None, command

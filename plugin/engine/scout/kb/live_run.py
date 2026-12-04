@@ -3134,12 +3134,20 @@ def _replace_string(words: list[str]) -> str | None:
 UNKNOWN_OLDPWD = "$__scout_oldpwd__"
 
 
+# `$PWD` with an operator: `${PWD%/*}`, `${PWD:h}`, `${#PWD}`, zsh's `$PWD:h`.
+_PWD_OPERATOR = re.compile(r"\$\{[#!]?PWD(?!\})|\$PWD:[A-Za-z]")
+
+
 def _put_pwd(word: str, where: str, oldpwd: str | None = None) -> str:
     """``$PWD`` is the folder the command runs in, not the hook's: ``where`` from the session's cwd (``.`` and
     ``./docs`` stay relative, so the gate joins them to it). ``$OLDPWD`` is the folder before the command's last
     ``cd`` (``oldpwd``), unknown before its first."""
     if "PWD" not in word:
         return word
+    if any(m in where for m in (MATCH, MATCH_FOLDER, MATCH_NAME)) and _PWD_OPERATOR.search(word):
+        # A find's folder (an -execdir command's) is the gate's to put in, after the shell has run: what an
+        # operator makes of it (`${PWD%/*}`, zsh's `$PWD:h`) is unknown (review of #855, round 5).
+        return UNSEEN_INPUT
 
     def form(folder: str) -> str:
         # A find's match folder (an -execdir command's) is a place of its own, the gate's to put in, as `/` is.
@@ -4834,8 +4842,10 @@ _PARALLEL_LONG_VALUES = (
     "--retries", "--sshlogin", "--sshloginfile", "--env", "--colsep", "--max-replace-args", "--load", "--memfree",
     "--nice", "--tagstring", "--basefile", "--return", "--transferfile", "--block", "--block-size", "--halt",
     "--rpl", "--termseq", "--limit", "--arg-file", "--delimiter", "--max-args", "--header", "--trim", "--arg-sep",
-    "--arg-file-sep", "--id", "--semaphorename", "--semaphoretimeout",
+    "--arg-file-sep", "--id", "--semaphorename", "--semaphoretimeout", "--recstart", "--recend",
 )  # fmt: skip
+# parallel's --pipe and --pipepart, as Getopt::Long takes them (a unique prefix; `--pipe-part`).
+_PARALLEL_PIPES = ("--pipe", "--pipepart", "--pipe-part")
 
 
 def _parallel_long(flag: str) -> str:
@@ -5017,7 +5027,7 @@ def _fed_commands(
     folders = [cwd]
     replace: str | None = None
     colsep: str | None = None
-    from_file = piped = semaphore = batches = trim = False
+    from_file = piped = semaphore = batches = trim = whole = False
     seps, file_seps = {":::", ":::+"}, {"::::", "::::+"}  # where its argument lists start (`--arg-sep ,,`)
     size = 0  # how many arguments each command is given (`-N 2`), 0 for all it can take
     # How it cuts its input into arguments: at blanks (xargs), at each line (xargs -I, parallel), not at all
@@ -5030,13 +5040,16 @@ def _fed_commands(
             cut = _unescape(value)[:1] or None
         if flag in ("-I", "-J") and value:
             replace = value
+            whole = flag == "-J"  # BSD's -J: every argument (or a batch's) in place of its string, cut at blanks
         elif flag in ("--replace", "-i"):
             replace = value or "{}"  # GNU's `--replace[=R]`, `-i`, `-iR`
         elif flag in ("-a", "--arg-file"):
             from_file = True
-        elif name == "parallel" and flag in ("--pipe", "--pipepart", "--spreadstdin"):
+        elif name == "parallel" and (
+            flag == "--spreadstdin" or (len(flag) >= 5 and any(o.startswith(flag) for o in _PARALLEL_PIPES))
+        ):  # Getopt::Long takes a prefix: `--pip`, `--pipe-p`
             piped = True
-            from_file = from_file or flag == "--pipepart"
+            from_file = from_file or flag.startswith(("--pipep", "--pipe-p"))
         elif name == "parallel" and flag == "--trim":
             trim = True
         elif name == "parallel" and value and flag == "--arg-sep":
@@ -5068,8 +5081,10 @@ def _fed_commands(
         # `… | parallel --pipe sh`: the shell runs what is piped in. Past a launcher (`env sh`, `timeout 5 bash`),
         # a one-word command line split (`'sh -s'`); an interpreter, or a shell given a script, runs what the
         # gate can't read (review of #855, round 4).
-        inner = _tokens(command[0]) if len(command) == 1 and re.search(r"\s", command[0]) else command
-        while inner and _runner_name(inner[0]) in _RUNS_NEXT:
+        # The words after a one-word command line are its own (`--pipe 'bash -s' ~/.zshrc`: review of #855,
+        # round 5).
+        inner = [*_tokens(command[0]), *command[1:]] if command and re.search(r"\s", command[0]) else command
+        while inner and _runner_name(inner[0]) in _RUNS_NEXT - {"xargs", "parallel"}:  # those read the pipe
             past = _runner_end(inner, 0)
             if past is None:
                 break
@@ -5081,7 +5096,7 @@ def _fed_commands(
             return [["sh", "-c", text, *given] for text in texts or [UNSEEN_INPUT]], files, folders
         if program in _SHELLS or _INTERPRETER.match(program):
             return [["sh", "-c", UNSEEN_INPUT]], files, folders
-        return [command], files, folders
+        return [inner], files, folders  # `--pipe 'xargs cp x'`: it reads what is piped in
     jobs: list[list[str]] = []  # the arguments each command it runs is given
     operands: list[str] = []
     # xargs' input read each way it may be (zsh's echo and bash's, BSD's xargs and GNU's): each is one command's
@@ -5109,7 +5124,7 @@ def _fed_commands(
         if not from_file:
             printed, roots = _fed_sources(fed)
             texts = _fed_texts(fed)
-            if texts and (replace is not None and cut is None):
+            if texts and (replace is not None and cut is None and not whole):
                 cut = "line"  # -I takes each whole line, its leading blanks dropped
             if texts and cut is not None:
                 printed = []
@@ -5171,7 +5186,16 @@ def _fed_commands(
         # And as written: with no input GNU xargs runs it once bare, and its last word may be the destination.
         return [command, *([*command, *job] for job in jobs), *last], files, folders
     if replace is not None:
-        return [[w.replace(replace, op) for w in command] for op in operands] or [command], files, folders
+        runs = [[w.replace(replace, op) for w in command] for op in operands]
+        if whole or batches:
+            # `-J% -n2 cp %`, `-I{} -L2`: a batch of arguments goes where the string is, so any of them may be
+            # the last there (`cp`'s destination: review of #855, round 5).
+            words = list(dict.fromkeys([*operands, *(w for w in _fed_sources(fed)[0] if w not in operands)]))
+            words = [*words[:_MAX_OPERANDS], *([UNSEEN_INPUT] if len(words) > _MAX_OPERANDS else [])]
+            for op in words:
+                given = [*(o for o in words if o != op), op]
+                runs.append([x for w in command for x in (given if w == replace else [w.replace(replace, op)])])
+        return runs or [command], files, folders
     if not operands:
         return [command], files, folders
     runs = [[*command, *one] for one in dict.fromkeys(map(tuple, readings))] if readings else [[*command, *operands]]
@@ -6070,7 +6094,7 @@ def _bind_script(script: str, rest: list[str]) -> str:
     # A command word the shell computes (`c=set; $c -- "$2"`, `"$c"`, `${c}`, `$(…)`) may be `set` or `shift`:
     # the arguments are then unknown (review of #855, round 4).
     # zsh's `$argv` is the arguments too, in forms _put_args doesn't fill.
-    computed = _COMPUTED_WORD.search(outside) or _ARGV.search(outside)
+    computed = _COMPUTED_WORD.search(outside) or _ARGV.search(outside) or _ARGS_ARRAY.search(outside)
     if in_eval or unfound or not _substitutable(outside) or computed:
         return _unseen_positionals(script)
     name, args = rest[0], rest[1:]
@@ -6093,7 +6117,10 @@ _COMPUTED_WORD = re.compile(
     r"(?:[A-Za-z_]\w*=\S*\s+)*[\"']?\$(?:\{?[A-Za-z_]|\()"
 )
 # zsh's `$argv`, `${argv[2]}`, `$argv[1,2]`: the arguments as an array.
-_ARGV = re.compile(r"\$\{?argv\b(?:\[[^\]]*\])?\}?")
+_ARGV = re.compile(r"\$\{(?:\([^)]*\))?argv\b[^}]*\}|\$argv\b(?:\[[^\]]*\])?")
+# An array the script builds from its arguments (`a=("$@")`): its every-element forms spread them too.
+_ARGS_ARRAY = re.compile(r"(?<![\w$])[A-Za-z_]\w*\+?=\([^)]*\$(?:\{?[@*0-9]|\{?argv)")
+_ARRAY_ALL = re.compile(r"\$\{[A-Za-z_]\w*\[[@*]\]\}")
 
 
 def _unseen_positionals(script: str) -> str:
@@ -6105,12 +6132,16 @@ def _unseen_positionals(script: str) -> str:
 
     def one(m: re.Match[str]) -> str:
         text = m[0].lstrip("\\")
-        if not (text.startswith(("$@", "$*", "${@", "${*", "${#@", "${#*")) or _ARGV.fullmatch(text)):
+        spread = text.startswith(("$@", "$*", "${@", "${*", "${#@", "${#*")) or _ARGV.fullmatch(text)
+        if not (spread or _ARRAY_ALL.fullmatch(text)):
             return UNSEEN_INPUT
         quoted = any(a < m.start() < b and script[a] == '"' for a, b in spans)
         return f'{UNSEEN_INPUT}" "{UNSEEN_INPUT}' if quoted else f"{UNSEEN_INPUT} {UNSEEN_INPUT}"
 
-    return re.sub(f"{_ANY_POSITIONAL.pattern}|{_ARGV.pattern}", one, script)
+    # An array built from the arguments (`a=("$@"); cp "${a[@]}"`): its every-element forms spread them too
+    # (review of #855, round 5).
+    arrays = f"|{_ARRAY_ALL.pattern}" if _ARGS_ARRAY.search(script) else ""
+    return re.sub(f"{_ANY_POSITIONAL.pattern}|{_ARGV.pattern}{arrays}", one, script)
 
 
 def _unquoted(body: str) -> str:
