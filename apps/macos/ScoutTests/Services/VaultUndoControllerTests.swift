@@ -152,6 +152,22 @@ struct VaultUndoControllerTests {
         #expect(WriteFeedbackOverlay.doneLine(for: "Delete Schedule") == "Schedule deleted")
     }
 
+    /// Every Lab owner verb has its own line: the toast never echoes "Approve Thread".
+    @Test func labWritesSayWhatHappened() {
+        let ops: [LabOp] = [
+            .approve(slug: "t"), .reject(slug: "t", reason: nil), .pause(slug: "t"), .resume(slug: "t"),
+            .close(slug: "t", reason: nil), .reopen(slug: "t"), .comment(slug: "t", on: .thread, text: "x"),
+            .veto(slug: "t", eid: "E1"), .stop(slug: "t", eid: "E1"),
+        ]
+        #expect(ops.map { WriteFeedbackOverlay.doneLine(for: $0.actionName) } == [
+            "Thread approved", "Thread rejected", "Thread paused", "Thread resumed",
+            "Thread closed", "Thread reopened", "Comment added", "Experiment vetoed", "Stop requested",
+        ])
+        #expect(VaultUndoController.notice(for: LabOp.comment(slug: "t", on: .thread, text: "a\nb").actionName,
+                                           .multiLineText)
+                == "Comment added. Undo isn't available for multi-line comments.")
+    }
+
     @Test func undoStaysAvailableAfterManyLaterActions() async {
         // The first action's token must stay alive while its menu entry does.
         let c = VaultUndoController(), m = manager()

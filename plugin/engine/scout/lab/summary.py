@@ -12,11 +12,33 @@ see). A left-out experiment is gone from every part of the document: ``lab show`
 replies and unanswered comments counted on its line. ``lab show`` counts them in ``private_experiments``, as
 ``lab.md`` counts private threads; it is 0 for a full reader. An experiment with no note is kept, with
 ``frontmatter`` null.
+
+``lab list`` gives each thread ``checkpoint_bytes``: the bytes under the ``checkpoints/`` folders of the experiments
+the reader may see (those folders are never committed). A left-out experiment's checkpoints don't count.
+
+``lab list``'s ``experiments.running_detail`` has one entry per ``running`` EID, in the same order: ``detached``
+(whether the owner's folder holds a detached run's record for it, :mod:`scout.lab.runs`), and for a detached one
+``elapsed`` and ``deadline`` (both ``HhMm``, from its start) and ``finished`` (its supervisor recorded an outcome,
+which ``lab experiment collect`` reads). For one that isn't detached they are null.
+
+**Owner comments are verified** against the owner's record (:mod:`scout.lab.vouch`). Every comment and reply carries
+``verified``: true or false for an author other than ``scout``, null for Scout's own. Only verified comments are owner
+steering: ``unanswered_comments`` counts those alone. The others are plain text, listed apart so the owner can post
+them again or delete them: ``lab show``'s ``unverified_comments`` (``target``, ``author``, ``stamp``, ``line``), and
+``lab list``'s per-thread count and ``needs_you.unverified_comments``. An experiment's ``held`` still counts every
+unanswered owner-attributed comment: a hold only stops work (fail closed). None of these are counted on a left-out
+experiment's line.
+
+``lab list``'s ``switches`` are the owner's Lab switches a run plans by (:func:`switches`), all off by default:
+``experiments`` (the run broker runs scripts), ``detached`` (``lab.detached_max_hours`` and ``lab.max_detached``
+both set), ``weights`` (``lab.weights_max_bytes`` set) and ``gpu``. A run reads them in its session context's lab
+block, so it never plans what it can't run (review of #831).
 """
 
 from __future__ import annotations
 
 import datetime as _dt
+import os
 import re
 from collections.abc import Mapping
 from pathlib import Path
@@ -24,7 +46,7 @@ from typing import Any
 
 from scout import config
 from scout.errors import LabError
-from scout.lab import experiments, ops, paths
+from scout.lab import experiments, ops, paths, vouch
 from scout.lab.model import (
     CLOSE_PREFIX,
     THREAD_STATUSES,
@@ -103,8 +125,19 @@ def _scout_replies(thread: Thread, hidden: set[str]) -> list[dict[str, str]]:
 
 
 def _proposes_close(thread: Thread) -> bool:
-    last = next((c for c in reversed(thread.comments) if c.is_scout), None)
-    return last is not None and last.text.startswith(_CLOSE_PREFIX)
+    """Whether Scout's close proposal still waits on the owner: the last top-level Scout thread comment starts
+    with the close prefix, no verified owner thread comment comes after it, and nobody but Scout replied to it with
+    a verified comment. The owner clears it by closing the thread or by commenting to keep it going; a forged
+    "owner" line (unverified: :mod:`scout.lab.vouch`) clears nothing. Call :func:`scout.lab.vouch.annotate` first."""
+    index = next((i for i in range(len(thread.comments) - 1, -1, -1) if thread.comments[i].is_scout), None)
+    if index is None:
+        return False
+    last = thread.comments[index]
+    if not last.text.startswith(_CLOSE_PREFIX):
+        return False
+    if any(not c.is_scout and c.verified is True for c in thread.comments[index + 1 :]):
+        return False
+    return all(r.is_scout or r.verified is not True for r in last.replies)
 
 
 def _hidden_experiments(vault: Path, thread: Thread, labels: Mapping[str, str] | None, full: bool) -> set[str]:
@@ -122,7 +155,48 @@ def _hidden_experiments(vault: Path, thread: Thread, labels: Mapping[str, str] |
 
 
 def _unanswered(thread: Thread, hidden: set[str]) -> int:
-    return sum(1 for target, _ in thread.unanswered_owner_comments() if target not in hidden)
+    """The verified owner comments with no Scout reply (call :func:`scout.lab.vouch.annotate` first)."""
+    return sum(1 for target, _ in thread.unanswered_owner_comments(verified_only=True) if target not in hidden)
+
+
+def _unverified(thread: Thread, hidden: set[str]) -> list[dict[str, Any]]:
+    """The owner-attributed comments and replies the owner's record doesn't vouch for, none on a hidden line."""
+    return [
+        {"target": target, "author": c.author, "stamp": c.stamp, "line": c.line}
+        for target, c in thread.unverified_owner_comments()
+        if target not in hidden
+    ]
+
+
+def _running_detail(
+    vault: Path, slug: str, eids: list[str], now: _dt.datetime, env: Mapping[str, str]
+) -> list[dict[str, Any]]:
+    """Each running experiment's detached run, if any (the module docstring). Reads the owner's records only."""
+    from scout.lab import runs
+
+    out: list[dict[str, Any]] = []
+    for eid in eids:
+        try:
+            record = runs.read(runs.record_path(vault, slug, eid, env))
+        except LabError:
+            record = None
+        started = None if record is None else runs.parse_time(record.started)
+        deadline = None if record is None else runs.parse_time(record.deadline)
+        if record is None or started is None or deadline is None:
+            out.append({"eid": eid, "detached": False, "elapsed": None, "deadline": None, "finished": None})
+            continue
+        finished = runs.parse_time(str((record.outcome or {}).get("finished") or "")) if record.outcome else None
+        end = finished if finished is not None else now
+        out.append(
+            {
+                "eid": eid,
+                "detached": True,
+                "elapsed": runs.hhmm((end - started).total_seconds()),
+                "deadline": runs.hhmm((deadline - started).total_seconds()),
+                "finished": record.outcome is not None,
+            }
+        )
+    return out
 
 
 def _experiment_ids(vault: Path, thread: Thread, now: _dt.datetime, hidden: set[str]) -> dict[str, list[str]]:
@@ -150,9 +224,43 @@ def _experiment_ids(vault: Path, thread: Thread, now: _dt.datetime, hidden: set[
     return {"planned": planned, "running": running, "due": due, "held": held}
 
 
-def _summary(vault: Path, thread: Thread, now: _dt.datetime, hidden: set[str]) -> dict[str, Any]:
+def _checkpoint_bytes(vault: Path, thread: Thread, hidden: set[str]) -> int:
+    """The bytes of the regular files under the ``checkpoints/`` folder of each of the thread's experiments the
+    reader may see (``hidden`` ones are left out, like everywhere else), each inode once and no link followed or
+    counted. Those folders are never committed, so the wrap can say what they hold."""
+    total = 0
+    seen: set[tuple[int, int]] = set()
+    stack: list[Path] = []
+    for e in thread.experiments:
+        note = None if e.eid in hidden else paths.experiment_note(vault, thread.slug, e.eid)
+        if note is not None:
+            stack.append(paths.experiment_dir(note) / "checkpoints")
+    while stack:
+        folder = stack.pop()
+        try:
+            if folder.is_symlink():
+                continue
+            with os.scandir(folder) as it:
+                for entry in it:
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(Path(entry.path))
+                    elif entry.is_file(follow_symlinks=False):
+                        st = entry.stat(follow_symlinks=False)
+                        if (st.st_dev, st.st_ino) not in seen:
+                            seen.add((st.st_dev, st.st_ino))
+                            total += st.st_size
+        except OSError:
+            continue
+    return total
+
+
+def _summary(
+    vault: Path, thread: Thread, now: _dt.datetime, hidden: set[str], env: Mapping[str, str] | None = None
+) -> dict[str, Any]:
     questions = _questions(thread)
     last_run = thread.frontmatter.get("last_run")
+    ids: dict[str, Any] = dict(_experiment_ids(vault, thread, now, hidden))
+    ids["running_detail"] = _running_detail(vault, thread.slug, ids["running"], now, os.environ if env is None else env)
     return {
         "slug": thread.slug,
         "path": _rel(vault, paths.front_page(vault, thread.slug)),
@@ -167,14 +275,17 @@ def _summary(vault: Path, thread: Thread, now: _dt.datetime, hidden: set[str]) -
             "raised_7d": _raised_recently(thread, now),
         },
         "unanswered_comments": _unanswered(thread, hidden),
+        "unverified_comments": len(_unverified(thread, hidden)),
         "scout_replies": _scout_replies(thread, hidden),
-        "experiments": _experiment_ids(vault, thread, now, hidden),
+        "proposes_close": _proposes_close(thread),
+        "experiments": ids,
         "last_run": None if last_run is None else _json(last_run),
         "problems": len(thread.problems),
+        "checkpoint_bytes": _checkpoint_bytes(vault, thread, hidden),
     }
 
 
-def _broken_summary(vault: Path, thread: Thread, exc: Exception) -> dict[str, Any]:
+def _broken_summary(vault: Path, thread: Thread, exc: Exception, hidden: set[str]) -> dict[str, Any]:
     """The row for a thread whose summary couldn't be built: the same keys, nothing counted, the failure named
     in ``error`` and counted as one more problem, so the app shows it as not matching the lab format."""
     return {
@@ -186,10 +297,13 @@ def _broken_summary(vault: Path, thread: Thread, exc: Exception) -> dict[str, An
         "visibility": thread.visibility,
         "counts": {"open": 0, "answered": 0, "dropped": 0, "raised_7d": 0},
         "unanswered_comments": 0,
+        "unverified_comments": 0,
         "scout_replies": [],
-        "experiments": {"planned": [], "running": [], "due": [], "held": []},
+        "proposes_close": False,
+        "experiments": {"planned": [], "running": [], "due": [], "held": [], "running_detail": []},
         "last_run": None,
         "problems": len(thread.problems) + 1,
+        "checkpoint_bytes": _checkpoint_bytes(vault, thread, hidden),
         "error": f"cannot summarize this thread: {exc.__class__.__name__}: {exc}"[:300],
     }
 
@@ -199,34 +313,62 @@ def _status_rank(status: str) -> int:
 
 
 def lab_list(
-    vault: Path, labels: Mapping[str, str] | None, *, full: bool, now: _dt.datetime | None = None
+    vault: Path,
+    labels: Mapping[str, str] | None,
+    *,
+    full: bool,
+    now: _dt.datetime | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Every readable thread as a summary row, plus what needs the owner.
 
     ``labels`` is the reader's visibility map. Unless ``full``, a thread is left out when its front
     page is not in ``labels`` or its own frontmatter says ``visibility: private``, and an experiment when its
-    note isn't labeled ``normal`` there (the module docstring).
+    note isn't labeled ``normal`` there (the module docstring). ``env``'s HOME finds the owner's detached-run
+    records (default this process's environment).
     """
     moment = _moment(vault, now)
     seen = labels or {}
+    vouches = vouch.load()
     rows: list[tuple[Thread, dict[str, Any]]] = []
     for thread in ops._threads(vault):
         rel = _rel(vault, paths.front_page(vault, thread.slug))
         if not full and (rel not in seen or thread.visibility == "private"):
             continue
+        vouch.annotate(thread, vouches)
         try:
-            row = _summary(vault, thread, moment, _hidden_experiments(vault, thread, labels, full))
+            row = _summary(vault, thread, moment, _hidden_experiments(vault, thread, labels, full), env)
         except Exception as exc:  # noqa: BLE001 - one malformed thread must not empty the whole list
-            row = _broken_summary(vault, thread, exc)
+            # A failed summary can't say which experiments the reader may see: a partial reader sees none of them.
+            row = _broken_summary(vault, thread, exc, set() if full else {e.eid for e in thread.experiments})
         rows.append((thread, row))
     rows.sort(key=lambda pair: (_status_rank(pair[0].status), pair[0].title.lower(), pair[0].slug))
     return {
         "schema_version": SCHEMA_VERSION,
         "threads": [row for _, row in rows],
+        "switches": switches(env),
         "needs_you": {
             "proposals": sum(1 for t, _ in rows if t.status == "proposed"),
-            "close_proposals": sum(1 for t, _ in rows if _proposes_close(t)),
+            # Only a thread the owner can still close waits on them: a closed or rejected thread keeps
+            # Scout's last close comment, and counting it would never clear the app's badge.
+            "close_proposals": sum(1 for t, _ in rows if t.status in ("active", "paused") and _proposes_close(t)),
+            "unverified_comments": sum(int(row["unverified_comments"]) for _, row in rows),
         },
+    }
+
+
+def switches(env: Mapping[str, str] | None = None) -> dict[str, bool]:
+    """The owner's Lab switches (``config.json``'s ``"lab"`` block, :func:`scout.sandbox.broker.load_lab_limits`),
+    with ``env``'s HOME (default this process's environment). Each is off until the owner sets it; a missing or
+    unreadable config reads as all off."""
+    from scout.sandbox.broker import load_lab_limits
+
+    limits = load_lab_limits(os.environ if env is None else env)
+    return {
+        "experiments": limits.experiments_enabled,
+        "detached": limits.detached_max_hours > 0 and limits.max_detached > 0,
+        "weights": limits.weights_max_bytes > 0,
+        "gpu": limits.gpu,
     }
 
 
@@ -239,6 +381,7 @@ def _comment(c: Comment) -> dict[str, Any]:
         "text": c.text,
         "stamp": c.stamp,
         "line": c.line,
+        "verified": c.verified,
         "replies": [_comment(r) for r in c.replies],
     }
 
@@ -300,7 +443,7 @@ def lab_thread(
     check (``lab show``)."""
     del now  # accepted for symmetry with lab_list; nothing in this document is relative to the clock
     paths.check_slug(slug)
-    thread = load_thread(vault, slug)
+    thread = vouch.annotate(load_thread(vault, slug))
     hidden = _hidden_experiments(vault, thread, labels, full)
     timeline_file = paths.timeline_path(vault, slug)
     try:
@@ -324,6 +467,7 @@ def lab_thread(
         "evidence": [_evidence(e) for e in thread.evidence],
         "comments": [_comment(c) for c in thread.comments],
         "unanswered_comments": _unanswered(thread, hidden),
+        "unverified_comments": _unverified(thread, hidden),
         "timeline": [{"stamp": t.stamp, "tag": t.tag, "bullets": list(t.bullets)} for t in entries[:TIMELINE_LIMIT]],
         "problems": [_problem(p) for p in thread.problems],
     }

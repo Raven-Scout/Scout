@@ -17,6 +17,8 @@ files another way, and both of the gate's judges ask this module about them (the
   and piped ``open``, sed's ``e``) are commands of their own: :attr:`OtherReads.programs`;
 - jq reads the modules and data files its program imports (``import "p" as $d;``, ``include "p";``), looked for
   in its ``-L`` folders too, and the files ``--slurpfile``, ``--rawfile`` and ``--argfile`` name.
+- a program that sends a file over the network reads it (``curl -d @FILE``, ``wget --post-file``, ``http … @FILE``):
+  :data:`SENDERS`, judged by :mod:`scout.kb.network_reads`.
 
 Pure: it judges words and does no I/O.
 """
@@ -1829,14 +1831,26 @@ _TARS = {name for name, p in COPY_PROGRAMS.items() if p.kind == "tar"}
 NAMES = ({name for name, p in COPY_PROGRAMS.items() if p.sources} | _COMPRESSORS
          | {"diff", "gdiff", "dd", "gdd", "source", ".", "sed", "gsed", "awk", "gawk", "mawk", "nawk", "perl",
             "look", "jq"})  # fmt: skip
+# Programs that send a file over the network (scout.kb.network_reads judges them; scp and rsync are copies).
+SENDERS = frozenset({"curl", "curlie", "wget", "wget2", "http", "https", "xh", "xhs", "sftp", "socat", "ncat", "nc",
+                     "netcat", "gh"})  # fmt: skip
+NAMES |= SENDERS
 
 
 def other_reads(name: str, args: list[str], *, stdin: list[str] | None = None) -> OtherReads | None:
     """What ``name args`` reads beyond its operands (see the module's docstring), or None for a command that
     reads nothing more. ``stdin``: the texts the command is fed, where the caller has them (a here-document, a
     here-string), for a program read from there (``jq -f /dev/stdin``)."""
+    if name == "find" or re.fullmatch(r"(?:python|pypy)[0-9.]*", name):
+        from scout.kb.network_reads import find_exec, http_server
+
+        return find_exec(args) if name == "find" else http_server(args)  # what they send or serve
     if name not in NAMES and not re.fullmatch(r"perl[0-9.]*", name):
         return None
+    if name in SENDERS:  # before the `--help` shortcut: a sender is judged by every word it is given
+        from scout.kb.network_reads import network_reads
+
+        return network_reads(name, args)
     # A copy or extract program is read whatever its options (bsdcpio copies with --help); another program
     # given --help or --version only prints.
     if name not in COPY_PROGRAMS and any(a in ("--help", "--version") for a in args):
