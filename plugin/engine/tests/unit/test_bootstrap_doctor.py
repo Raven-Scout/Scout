@@ -1119,3 +1119,16 @@ def test_doctor_flags_a_stale_host_cache(tmp_path):
 def test_doctor_is_quiet_on_a_fresh_cache_or_an_unlinked_vault(tmp_path):
     assert _repo_sync_warnings(tmp_path / "fresh", cache_age_days=1) == []
     assert _repo_sync_warnings(tmp_path / "unlinked", cache_age_days=None, linked=False) == []
+
+
+def test_a_lab_comment_check_that_crashes_is_a_note_not_a_broken_doctor(tmp_path, monkeypatch):
+    """The Lab's owner-comment check (review of #831) can't take the doctor down: a bug there is one note."""
+    from scout.scripts import bootstrap_doctor
+
+    def broken(*, vault):
+        raise RuntimeError("record went sideways")
+
+    _populate_minimal_vault(tmp_path)
+    monkeypatch.setattr(bootstrap_doctor, "_check_lab_unverified_comments", broken)
+    report = run_doctor(vault=tmp_path, check_jobs=False)
+    assert "could not check the Lab's owner comments: record went sideways" in report.notes

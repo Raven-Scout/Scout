@@ -462,6 +462,11 @@ DELEGATE_FORM = "scoutctl delegate"
 _DELEGATE_WRITES = {"link", "unlink", "key", "trust-state"}
 # And the agents' inboxes (#550 V4b): pulled, applied and reverted by the owner, or by the tick's own step.
 _INBOX_WRITES = {"pull", "apply", "revert", "sync", "review"}  # review: it prints agents' text (V4b2)
+# The Lab's owner verbs (review of #831): a run never acts as the owner. `lab comment` counts unless its author is
+# `scout` (Scout's own comments and its relays of the owner's inbox lines). The engine refuses each in a scheduled
+# run too (scout.lab.cli._refuse_in_a_run); this denies it by name whatever the run did to its environment.
+LAB_OWNER_FORM = "scoutctl lab owner verb"
+_LAB_OWNER_VERBS = {"approve", "reject", "pause", "resume", "close", "reopen", "veto"}
 
 
 def _python_module(args: list[str]) -> tuple[str, list[str]] | None:
@@ -487,6 +492,54 @@ def _python_module(args: list[str]) -> tuple[str, list[str]] | None:
         else:
             i += 1
     return None
+
+
+def _scoutctl_args(name: str, args: list[str]) -> list[str] | None:
+    """The arguments a command gives scoutctl, by any path to scoutctl or as ``python -m scout``; else None."""
+    if name == "scoutctl":
+        return args
+    if (
+        name.startswith("python")
+        and (module := _python_module(args)) is not None
+        and module[0] in ("scout", "scout.cli")
+    ):
+        return module[1]
+    return None
+
+
+def _lab_owner_verb(name: str, args: list[str]) -> bool:
+    """``scoutctl lab approve|reject|pause|resume|close|reopen|veto``, ``lab experiment stop``, or ``lab comment``
+    with any ``--author`` that isn't exactly ``scout`` (or none at all), by any path to scoutctl or as ``python -m
+    scout``. ``--vault`` and its value are skipped wherever they come.
+
+    Every author token counts, in both spellings (``--author X``, ``--author=X``), wherever it sits: Typer keeps the
+    last value of a repeated option, and an option that takes a value swallows the next token even when it looks like
+    an option (``--author alex --text --author=scout`` is author ``alex``, text ``--author=scout``), so the hook can't
+    know which one the CLI will take and denies unless all of them say ``scout`` (round 3 of #831). Typer doesn't
+    expand an abbreviated long option (``--auth`` is an error), so no prefix is matched."""
+    rest = _scoutctl_args(name, args)
+    if rest is None:
+        return False
+    words: list[str] = []
+    authors: list[str] = []
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a in ("--vault", "--author"):
+            if a == "--author":
+                authors.append(rest[i + 1] if i + 1 < len(rest) else "")
+            i += 2
+            continue
+        if a.startswith("--author="):
+            authors.append(a.split("=", 1)[1])
+        elif not a.startswith("-"):
+            words.append(a)
+        i += 1
+    if len(words) < 2 or words[0] != "lab":
+        return False
+    if words[1] in _LAB_OWNER_VERBS or words[1:3] == ["experiment", "stop"]:
+        return True
+    return words[1] == "comment" and (not authors or any(a != "scout" for a in authors))
 
 
 # The owner's step for an engine branch a run staged (#837): only the owner sends it to Scout's public repository.
@@ -520,11 +573,8 @@ def _engine_owner(name: str, args: list[str]) -> bool:
 def _delegate_write(name: str, args: list[str]) -> bool:
     """``scoutctl delegate link|unlink|key|trust-state`` or ``scoutctl inbox pull|apply|revert|sync|review``, by any
     path to scoutctl or as ``python -m scout``."""
-    if name == "scoutctl":
-        rest = args
-    elif name.startswith("python") and (module := _python_module(args)) is not None and module[0] == "scout":
-        rest = module[1]
-    else:
+    rest = _scoutctl_args(name, args)
+    if rest is None:
         return False
     words = [a for a in rest if not a.startswith("-")]
     if len(words) < 2:
@@ -1586,7 +1636,10 @@ _WRITE_TARGET_CALL = re.compile(
 _INVOKED = {"scoutctl", "git-safe-commit.sh"}
 # 'a' + 'b', 'a' 'b' -> 'ab': a protected name split across literals is still that name.
 _ADJACENT_LITERALS = re.compile(r"""(['"])\s*\+?\s*(['"])""")
-_SECRET_WORDS = re.compile(r"\.scout-secrets|SCOUT_SECRETS_DIR", re.IGNORECASE)
+# And the owner's Hugging Face login (scout.kb.hook_paths.hf_token_files), as an inline program would spell it.
+_SECRET_WORDS = re.compile(
+    r"\.scout-secrets|SCOUT_SECRETS_DIR|huggingface[/\\]+(?:token|stored_tokens)\b|HF_TOKEN_PATH", re.IGNORECASE
+)
 _TELEGRAM_AFTER = re.compile(r"""^[\s'"/,)+]*(?:telegram-bot-token|telegram-chat-id)\b""")
 # Commands that only list or test a path, never read what is in it.
 _LISTS_ONLY = {"ls", "stat", "test", "[", "[["}
@@ -5017,6 +5070,8 @@ def _plain_escape(words: list[str], depth: int) -> str | None:
         return "detach"
     if _delegate_write(name, args):
         return DELEGATE_FORM
+    if _lab_owner_verb(name, args):
+        return LAB_OWNER_FORM
     if _engine_owner(name, args):
         return ENGINE_OWNER_FORM
     script = _shell_script(args, name) if name in _SHELLS else None

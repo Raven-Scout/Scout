@@ -1,0 +1,268 @@
+import Foundation
+
+// Codable mirrors of `scoutctl lab list --json` and `scoutctl lab show <slug> --json`.
+// The engine pins the shape in `plugin/engine/tests/unit/test_lab_contract.py`; the three
+// fixtures in `ScoutTests/Fixtures/lab-*.json` are byte copies, checked by `contract.yml`.
+//
+// Stored properties are `var` on purpose: later tests adjust decoded fixture copies in code.
+// Unknown keys are ignored (Codable skips them), so an additive engine change never breaks
+// the app; a change to `schema_version` does, and is refused by `LabDecode`.
+
+// MARK: - lab list
+
+nonisolated struct LabListDocument: Decodable, Equatable, Sendable {
+    var schemaVersion: Int
+    var threads: [LabThreadSummary]
+    var needsYou: LabNeedsYou
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion = "schema_version"
+        case threads
+        case needsYou = "needs_you"
+    }
+}
+
+nonisolated struct LabNeedsYou: Decodable, Equatable, Sendable {
+    var proposals: Int
+    var closeProposals: Int
+
+    enum CodingKeys: String, CodingKey {
+        case proposals
+        case closeProposals = "close_proposals"
+    }
+}
+
+nonisolated struct LabThreadSummary: Decodable, Equatable, Sendable {
+    var slug: String
+    var path: String
+    var title: String
+    var question: String
+    var status: String
+    var visibility: String
+    var counts: LabCounts
+    var unansweredComments: Int
+    var scoutReplies: [LabReplyRef]
+    var experiments: LabExperimentIDs
+    var lastRun: String?
+    var problems: Int
+    var checkpointBytes: Int
+    var proposesClose: Bool
+    var error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case slug, path, title, question, status, visibility, counts, experiments, problems, error
+        case unansweredComments = "unanswered_comments"
+        case scoutReplies = "scout_replies"
+        case lastRun = "last_run"
+        case checkpointBytes = "checkpoint_bytes"
+        case proposesClose = "proposes_close"
+    }
+}
+
+nonisolated extension LabThreadSummary {
+    /// `proposes_close` came later without a schema bump, so a row from an engine that
+    /// doesn't send it reads as false. Every other key is required, as before.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        slug = try c.decode(String.self, forKey: .slug)
+        path = try c.decode(String.self, forKey: .path)
+        title = try c.decode(String.self, forKey: .title)
+        question = try c.decode(String.self, forKey: .question)
+        status = try c.decode(String.self, forKey: .status)
+        visibility = try c.decode(String.self, forKey: .visibility)
+        counts = try c.decode(LabCounts.self, forKey: .counts)
+        unansweredComments = try c.decode(Int.self, forKey: .unansweredComments)
+        scoutReplies = try c.decode([LabReplyRef].self, forKey: .scoutReplies)
+        experiments = try c.decode(LabExperimentIDs.self, forKey: .experiments)
+        lastRun = try c.decodeIfPresent(String.self, forKey: .lastRun)
+        problems = try c.decode(Int.self, forKey: .problems)
+        checkpointBytes = try c.decode(Int.self, forKey: .checkpointBytes)
+        proposesClose = try c.decodeIfPresent(Bool.self, forKey: .proposesClose) ?? false
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+    }
+}
+
+nonisolated struct LabCounts: Decodable, Equatable, Sendable {
+    var open: Int
+    var answered: Int
+    var dropped: Int
+    var raised7d: Int
+
+    enum CodingKeys: String, CodingKey {
+        case open, answered, dropped
+        case raised7d = "raised_7d"
+    }
+}
+
+nonisolated struct LabReplyRef: Decodable, Equatable, Sendable {
+    var target: String
+    var stamp: String
+}
+
+nonisolated struct LabExperimentIDs: Decodable, Equatable, Sendable {
+    var planned: [String]
+    var running: [String]
+    var due: [String]
+    var held: [String]
+    var runningDetail: [LabRunningDetail]
+
+    enum CodingKeys: String, CodingKey {
+        case planned, running, due, held
+        case runningDetail = "running_detail"
+    }
+}
+
+nonisolated struct LabRunningDetail: Decodable, Equatable, Sendable {
+    var eid: String
+    var detached: Bool
+    var elapsed: String?
+    var deadline: String?
+    var finished: Bool?
+}
+
+// MARK: - lab show
+
+nonisolated struct LabThreadDocument: Decodable, Equatable, Sendable {
+    var schemaVersion: Int
+    var slug: String
+    var path: String
+    var title: String
+    var status: String
+    var visibility: String
+    var question: String
+    var understanding: String
+    var open: [LabQuestion]
+    var answered: [LabQuestion]
+    var experiments: [LabExperiment]
+    var privateExperiments: Int
+    var evidence: [LabEvidence]
+    var comments: [LabComment]
+    var unansweredComments: Int
+    var timeline: [LabTimelineEntry]
+    var problems: [LabProblem]
+
+    enum CodingKeys: String, CodingKey {
+        case slug, path, title, status, visibility, question, understanding
+        case open, answered, experiments, evidence, comments, timeline, problems
+        case schemaVersion = "schema_version"
+        case privateExperiments = "private_experiments"
+        case unansweredComments = "unanswered_comments"
+    }
+}
+
+nonisolated struct LabQuestion: Decodable, Equatable, Sendable {
+    var qid: String
+    var text: String
+    var status: String
+    var when: String
+    var note: String?
+    var line: Int
+    var comments: [LabComment]
+}
+
+nonisolated struct LabComment: Decodable, Equatable, Sendable {
+    var author: String
+    var text: String
+    var stamp: String?
+    var line: Int
+    var replies: [LabComment]
+
+    /// Scout's own replies carry the author `scout`; everything else is the owner.
+    var isScout: Bool { author == "scout" }
+}
+
+nonisolated struct LabExperiment: Decodable, Equatable, Sendable {
+    var eid: String
+    var target: String
+    var title: String
+    var status: String
+    var when: String
+    var note: String?
+    var line: Int
+    var comments: [LabComment]
+    var frontmatter: LabExperimentFrontmatter?
+}
+
+/// The few experiment frontmatter keys the app reads. Every field is optional, and the
+/// rest of the frontmatter (`data`, `planned`, `thread`, ...) is ignored.
+nonisolated struct LabExperimentFrontmatter: Decodable, Equatable, Sendable {
+    var notBefore: String?
+    var costCapUsd: Double?
+    var questions: [String]?
+    var timeoutHours: Double?
+    var models: [LabModelRef]?
+
+    enum CodingKeys: String, CodingKey {
+        case questions, models
+        case notBefore = "not_before"
+        case costCapUsd = "cost_cap_usd"
+        case timeoutHours = "timeout_hours"
+    }
+
+    /// A note is hand-edited, so a field of the wrong type reads as nil rather than failing
+    /// the whole `lab show` (spec §9: the app's parser is tolerant).
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        notBefore = (try? c.decodeIfPresent(String.self, forKey: .notBefore)) ?? nil
+        costCapUsd = (try? c.decodeIfPresent(Double.self, forKey: .costCapUsd)) ?? nil
+        questions = (try? c.decodeIfPresent([String].self, forKey: .questions)) ?? nil
+        timeoutHours = (try? c.decodeIfPresent(Double.self, forKey: .timeoutHours)) ?? nil
+        models = (try? c.decodeIfPresent([LabModelRef].self, forKey: .models)) ?? nil
+    }
+}
+
+nonisolated struct LabModelRef: Decodable, Equatable, Sendable {
+    var repo: String
+    var revision: String
+}
+
+nonisolated struct LabEvidence: Decodable, Equatable, Sendable {
+    var target: String
+    var why: String
+    var line: Int
+}
+
+nonisolated struct LabProblem: Decodable, Equatable, Sendable {
+    var line: Int
+    var message: String
+}
+
+nonisolated struct LabTimelineEntry: Decodable, Equatable, Sendable {
+    var stamp: String
+    var tag: String
+    var bullets: [String]
+}
+
+// MARK: - Decoding
+
+nonisolated enum LabDecodeError: Error, Equatable, Sendable {
+    /// The document's `schema_version` isn't one this app reads.
+    case unsupportedSchema(Int)
+}
+
+nonisolated enum LabDecode {
+    static let supportedSchemaVersion = 1
+
+    static func list(_ data: Data) throws -> LabListDocument {
+        try decode(LabListDocument.self, from: data)
+    }
+
+    static func thread(_ data: Data) throws -> LabThreadDocument {
+        try decode(LabThreadDocument.self, from: data)
+    }
+
+    /// Reads `schema_version` first so a future shape is refused by name rather than
+    /// failing somewhere inside its fields.
+    private struct Header: Decodable {
+        var schemaVersion: Int
+        enum CodingKeys: String, CodingKey { case schemaVersion = "schema_version" }
+    }
+
+    private static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        let header = try JSONDecoder().decode(Header.self, from: data)
+        guard header.schemaVersion == supportedSchemaVersion else {
+            throw LabDecodeError.unsupportedSchema(header.schemaVersion)
+        }
+        return try JSONDecoder().decode(type, from: data)
+    }
+}
