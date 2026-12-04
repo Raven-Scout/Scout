@@ -450,3 +450,73 @@ def test_a_deleted_cwd_still_finds_the_configured_vault(vault: Path, monkeypatch
     monkeypatch.setattr(Path, "cwd", staticmethod(gone))
     result = runner.invoke(app, ["query", "info", "--as", "codex"], env={"SCOUT_DATA_DIR": str(vault)})
     assert result.exit_code == 0 and json.loads(result.stdout)["vault"] == str(vault)
+
+
+# ----- changes, list, links ------------------------------------------------------------------
+
+
+def test_changes_lists_the_commits_an_agent_may_see_newest_first(vault: Path) -> None:
+    codex = ok(vault, "changes", "--as", "codex", "--since", "1w")
+    gemini = ok(vault, "changes", "--as", "gemini", "--since", "1w")
+    assert codex["since"] == "1w" and codex["truncated"] is False
+    seen = {n["path"] for c in codex["results"] for n in c["notes"]}
+    assert SAM in seen and PRIYA in seen
+    assert all(c["date"] and len(c["sha"]) == 40 for c in codex["results"])
+    assert all(not n["private"] for c in gemini["results"] for n in c["notes"])
+    assert SAM not in json.dumps(gemini) and PRIYA in json.dumps(gemini)
+    no_canaries(json.dumps(gemini))
+    dates = [c["date"] for c in codex["results"]]
+    assert dates == sorted(dates, reverse=True)
+    one = ok(vault, "changes", "--as", "codex", "--since", "1w", "--limit", "1")
+    assert len(one["results"]) == 1 and one["truncated"] is True
+
+
+@pytest.mark.parametrize(("since", "code"), [("2099-01-01", 1), ("no-such-rev", 2), ("2026-02-30", 2)])
+def test_changes_with_nothing_or_a_bad_since(vault: Path, since: str, code: int) -> None:
+    result = query(vault, "changes", "--as", "codex", "--since", since)
+    assert result.exit_code == code, result.output
+
+
+def test_list_shows_a_folders_notes_and_subfolders(vault: Path) -> None:
+    top = ok(vault, "list", "knowledge-base", "--as", "codex")["results"]
+    folders = {f["path"]: f["notes"] for f in top["folders"]}
+    assert folders["knowledge-base/people"] == 2 and "knowledge-base/projects" in folders
+    people = ok(vault, "list", "knowledge-base/people", "--as", "codex")["results"]
+    assert [n["path"] for n in people["notes"]] == [PRIYA, SAM] and people["folders"] == []
+    assert next(n for n in people["notes"] if n["path"] == SAM)["private"] is True
+    hidden = ok(vault, "list", "knowledge-base/people", "--as", "gemini")
+    assert [n["path"] for n in hidden["results"]["notes"]] == [PRIYA]
+    assert {f["path"]: f["notes"] for f in ok(vault, "list", "knowledge-base", "--as", "gemini")["results"]["folders"]}[
+        "knowledge-base/people"
+    ] == 1
+    no_canaries(json.dumps(hidden))
+
+
+@pytest.mark.parametrize("folder", ["../etc", "knowledge-base/../x", ".scout-state", "knowledge-base/*"])
+def test_list_refuses_what_isnt_a_folder(vault: Path, folder: str) -> None:
+    assert query(vault, "list", folder, "--as", "codex").exit_code == 2
+
+
+def test_list_of_an_empty_folder_is_nothing(vault: Path) -> None:
+    assert query(vault, "list", "knowledge-base/nothing-here", "--as", "codex").exit_code == 1
+
+
+def test_links_both_ways_within_what_the_agent_sees(vault: Path) -> None:
+    codex = ok(vault, "links", "priya", "--as", "codex")["results"]
+    assert codex["note"]["path"] == PRIYA
+    assert [n["path"] for n in codex["links_to"]] == [SAM]
+    assert "knowledge-base/personal/task-buy-gift.md" in [n["path"] for n in codex["linked_from"]]
+    gemini = ok(vault, "links", "priya", "--as", "gemini")
+    assert gemini["results"]["links_to"] == [] and gemini["results"]["unresolved"] == ["sam"]
+    assert [n["path"] for n in gemini["results"]["linked_from"]] == ["knowledge-base/personal/task-buy-gift.md"]
+    no_canaries(json.dumps(gemini))
+    widget = ok(vault, "links", WIDGET, "--as", "gemini")["results"]
+    assert [n["path"] for n in widget["linked_from"]] == [PRIYA]
+    assert widget["linked_from"][0]["lines"][0]["text"]
+    assert query(vault, "links", "Nobody At All", "--as", "codex").exit_code == 1
+
+
+def test_the_new_verbs_print_text_too(vault: Path) -> None:
+    for args in (("changes", "--since", "1w"), ("list", "knowledge-base/people"), ("links", "priya")):
+        result = query(vault, *args, "--as", "codex", "--text")
+        assert result.exit_code == 0 and result.stdout.strip(), result.output

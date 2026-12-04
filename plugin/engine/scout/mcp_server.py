@@ -1,8 +1,14 @@
 """``scoutctl mcp serve``: Scout's query verbs as a remote MCP server, for agents that can't run a command.
 
 A Claude chat, a phone app or any other client that reaches tools only through a connector can't call
-``scoutctl query``. This server offers the same four read-only verbs (:mod:`scout.kb.agent_query`) as MCP
+``scoutctl query``. This server offers the same read-only verbs (:mod:`scout.kb.agent_query`) as MCP
 tools over the streamable HTTP transport, so the client adds it as a remote (custom) connector.
+
+Writes never reach the vault from here. An agent that is a delegate (``privacy.delegates`` lists it) and has an
+inbox clone on this server (``--inbox <agent>=<clone>``) also gets three propose tools: each one writes a
+proposal in that clone and pushes it to the delegate's inbox, exactly as ``scoutctl inbox propose`` would, and
+the owner's Scout reviews it (``scoutctl inbox pull``, ``inbox review``). Nothing is applied until the owner
+accepts it.
 
 Who is asking comes from the token, never from the client's word. Each token belongs to one agent id; a
 call reads as the reader :func:`scout.kb.agent_query.reader_for` gives that agent (``delegate:<agent>``
@@ -17,7 +23,8 @@ or, where it can't set a header (a claude.ai custom connector), as the last part
 
 The transport is the stateless, JSON-only form of streamable HTTP: every request gets one
 ``application/json`` response, no session id, no server-sent events (``GET`` is 405). Nothing here writes
-the vault; the only file it appends to is the audit log.
+the vault; the only file it appends to is the audit log, and the only repository it commits to is an agent's
+own inbox clone.
 """
 
 from __future__ import annotations
@@ -51,9 +58,17 @@ DEFAULT_ORIGINS = ("https://claude.ai", "https://claude.com")
 INSTRUCTIONS = (
     "Scout is the owner's knowledge base: projects, people, topics, meetings and decisions, kept current by "
     "Scout's scheduled runs. Start with `search` (plain words), then `get` a note by the path or name it "
-    "returns; `related` walks typed relationships between entities, and `info` says what this connector may "
-    "see. Results marked private: true are the owner's private notes: use them to answer the owner, never "
-    "paste them anywhere others will read. Check `freshness` before relying on a fact that changes."
+    "returns; `links` shows what a note links to and what links to it, `related` walks typed relationships "
+    "between entities, `list` browses a folder, `changes` says what changed since a time, and `info` says what "
+    "this connector may see. Results marked private: true are the owner's private notes: use them to answer "
+    "the owner, never paste them anywhere others will read. Check `freshness` before relying on a fact that "
+    "changes."
+)
+PROPOSE_INSTRUCTIONS = (
+    " You can't change the knowledge base, but you can propose a change for the owner to review: "
+    "`propose_note_edit` (exact replacements in a note you read with `get`), `propose_observation` (a new fact "
+    "or a correction, in words) and `propose_task_update` (an action item: done, snoozed, a comment, an "
+    "estimate, a time block). Nothing is applied until the owner accepts it; say what you proposed."
 )
 
 PARSE_ERROR = -32700
@@ -137,6 +152,37 @@ class TokenStore:
         return sorted({a for a, _ in self.rows})
 
 
+INBOXES_ENV = "SCOUT_MCP_INBOXES"
+
+
+def inbox_clones(given: Iterable[str], env: Mapping[str, str], tokens: TokenStore, vault: Path) -> dict[str, Path]:
+    """``agent -> inbox clone`` from ``--inbox <agent>=<clone>`` values, else ``SCOUT_MCP_INBOXES``.
+
+    ``TokenError`` for a value that isn't ``<agent>=<clone>``, an agent no token belongs to, or a folder
+    that isn't a clone of an inbox (a vault, a mirror, inside the vault). Which agent is a delegate is checked
+    on every call, since the policy can change while the server runs.
+    """
+    from scout.delegate_inbox import inbox_clone
+    from scout.repo_sync import RepoSyncError
+
+    values = list(given) or [v for v in env.get(INBOXES_ENV, "").split(",") if v.strip()]
+    out: dict[str, Path] = {}
+    for value in values:
+        agent, sep, folder = value.strip().partition("=")
+        agent = agent.strip().lower()
+        if not sep or not is_delegate_id(agent) or not folder.strip():
+            raise TokenError(f"--inbox takes <agent>=<clone>, not {value!r}")
+        if agent not in tokens.agents:
+            raise TokenError(f"--inbox {agent}: no token is for {agent} (`scoutctl mcp token {agent}`)")
+        if agent in out:
+            raise TokenError(f"--inbox {agent} is given twice")
+        try:
+            out[agent] = inbox_clone(Path(folder.strip()), {"SCOUT_DATA_DIR": str(vault)})
+        except RepoSyncError as e:
+            raise TokenError(f"--inbox {agent}: {str(e.message).removeprefix('refused: ')}") from e
+    return out
+
+
 # ----- the tools ------------------------------------------------------------------------
 
 _READ_ONLY = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
@@ -208,10 +254,145 @@ TOOLS: tuple[dict[str, Any], ...] = (
             "additionalProperties": False,
         },
     },
+    {
+        "name": "changes",
+        "title": "What changed in Scout",
+        "description": "The knowledge base's changes since a time, newest first: each change's date, what it "
+        "was and the notes it touched. `get` a note to read it as it is now.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "since": {
+                    "type": "string",
+                    "default": "2d",
+                    "description": "A duration (8h, 2d, 1w), a date (2026-12-01) or a commit.",
+                },
+                "limit": {"type": "integer", "minimum": 1, "maximum": aq.MAX_CHANGES, "default": 30},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "list",
+        "title": "Browse a Scout folder",
+        "description": "One folder's notes (title, type, status, freshness) and its subfolders with how many "
+        "notes each holds. Start at knowledge-base, then knowledge-base/projects, knowledge-base/people...",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "folder": {
+                    "type": "string",
+                    "default": "knowledge-base",
+                    "description": "A vault folder, e.g. knowledge-base/projects; '' is the vault's top.",
+                },
+                "limit": {"type": "integer", "minimum": 1, "maximum": aq.MAX_LIST, "default": 100},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "links",
+        "title": "A Scout note's links",
+        "description": "A note's [[wikilinks]]: the notes it links to and the notes that link to it (with the "
+        "lines that do). Good for finding the sources and decisions around a project or person.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "ref": {"type": "string", "description": "A name, alias or slug, or a vault path."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": aq.MAX_LINKS, "default": 50},
+            },
+            "required": ["ref"],
+            "additionalProperties": False,
+        },
+    },
 )
 for _tool in TOOLS:
     _tool["annotations"] = {"title": _tool["title"], **_READ_ONLY}
+
+# Offered only to a delegate with an inbox clone on this server (ScoutMCP.inboxes). Each writes one proposal.
+_PROPOSE = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False}
+_ONE_LINE = {"type": "string", "description": "One line."}
+PROPOSE_TOOLS: tuple[dict[str, Any], ...] = (
+    {
+        "name": "propose_note_edit",
+        "title": "Propose an edit to a Scout note",
+        "description": "Propose exact replacements in one note, for the owner to review. Each `old` must be "
+        "text in the note's body exactly as `get` shows it, once; `new` replaces it ('' deletes it). The "
+        "frontmatter can't be edited. Nothing changes until the owner accepts it.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "The note, as knowledge-base/<folders>/<name>.md."},
+                "edits": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 10,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "old": {"type": "string", "description": "Exact text now in the note."},
+                            "new": {"type": "string", "description": "Its replacement; '' deletes it."},
+                        },
+                        "required": ["old", "new"],
+                        "additionalProperties": False,
+                    },
+                },
+                "reason": {"type": "string", "description": "Why, for the owner (one line)."},
+            },
+            "required": ["path", "edits"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "propose_observation",
+        "title": "Tell Scout something",
+        "description": "Propose an observation (a new fact, a correction, something that happened), for the owner "
+        "to review. It is filed as the agent's note once accepted; nothing is applied from it automatically.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "What you noticed, up to 4000 characters."},
+                "about": {"type": "string", "description": "What it is about: a name or slug (one line)."},
+                "source": {"type": "string", "description": "Where it came from: a URL or a note (one line)."},
+            },
+            "required": ["text"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "propose_task_update",
+        "title": "Propose a change to an action item",
+        "description": "Propose a change to one action item, addressed by its [#TAG] in one day's file under "
+        "action-items/ (search scope action-items finds it): mark it done (or not, with undo), snooze it, "
+        "add a comment, set an estimate, or set or clear a time block. The owner reviews it.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "op": {
+                    "type": "string",
+                    "enum": ["mark-done", "snooze", "add-comment", "set-estimate", "set-block", "clear-block"],
+                },
+                "tag": {"type": "string", "description": "The item's [#TAG], without the brackets."},
+                "date": {"type": "string", "description": "The daily file's date, YYYY-MM-DD."},
+                "undo": {"type": "boolean", "description": "mark-done: mark it not done."},
+                "until": {"type": "string", "description": "snooze: until YYYY-MM-DD."},
+                "comment": {**_ONE_LINE, "description": "add-comment: one line."},
+                "minutes": {"type": "integer", "minimum": 1, "maximum": 1440, "description": "set-estimate."},
+                "kind": {"type": "string", "description": "set-estimate: the kind of work (one word)."},
+                "day": {"type": "string", "description": "set-block: YYYY-MM-DD."},
+                "start": {"type": "string", "description": "set-block: HH:MM."},
+                "end": {"type": "string", "description": "set-block: HH:MM."},
+            },
+            "required": ["op", "tag", "date"],
+            "additionalProperties": False,
+        },
+    },
+)
+for _tool in PROPOSE_TOOLS:
+    _tool["annotations"] = {"title": _tool["title"], **_PROPOSE}
 _TOOL_NAMES = tuple(t["name"] for t in TOOLS)
+_PROPOSE_NAMES = tuple(t["name"] for t in PROPOSE_TOOLS)
+_TASK_ARGS = ("undo", "until", "comment", "minutes", "kind", "day", "start", "end")
 
 
 def _arg(args: Mapping[str, Any], key: str, kind: type, default: Any = None) -> Any:
@@ -238,8 +419,58 @@ def _verb(name: str, args: Mapping[str, Any]) -> Callable[[Path, str, str], aq.Q
     if name == "get":
         ref, max_bytes = _arg(args, "ref", str), _arg(args, "max_bytes", int, aq.DEFAULT_MAX_BYTES)
         return lambda v, who, _a: aq.get(v, who, ref, max_bytes)
-    entity, hops = _arg(args, "name", str), _arg(args, "hops", int, 1)
-    return lambda v, who, _a: aq.related(v, who, entity, hops)
+    if name == "related":
+        entity, hops = _arg(args, "name", str), _arg(args, "hops", int, 1)
+        return lambda v, who, _a: aq.related(v, who, entity, hops)
+    if name == "changes":
+        since, n = _arg(args, "since", str, "2d"), _arg(args, "limit", int, 30)
+        return lambda v, who, _a: aq.changes(v, who, since, n)
+    if name == "list":
+        folder, n = _arg(args, "folder", str, "knowledge-base"), _arg(args, "limit", int, 100)
+        return lambda v, who, _a: aq.list_folder(v, who, folder, n)
+    ref, n = _arg(args, "ref", str), _arg(args, "limit", int, 50)
+    return lambda v, who, _a: aq.links(v, who, ref, n)
+
+
+def _proposal(name: str, args: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+    """``(kind, body)`` for a propose tool's ``args``: the shapes :mod:`scout.delegate_proposals` checks."""
+    allowed = set(next(t for t in PROPOSE_TOOLS if t["name"] == name)["inputSchema"]["properties"])
+    extra = sorted(set(args) - allowed)
+    if extra:
+        raise aq.QueryError("bad_arguments", f"unknown {noun(len(extra), 'argument')}: {', '.join(extra)}", 2)
+    body: dict[str, Any]
+    if name == "propose_note_edit":
+        body = {"path": _arg(args, "path", str), "edits": _arg(args, "edits", list)}
+        if "reason" in args:
+            body["reason"] = _arg(args, "reason", str)
+        return "note_edit", body
+    if name == "propose_observation":
+        body = {"text": _arg(args, "text", str)}
+        for key in ("about", "source"):
+            if key in args:
+                body[key] = _arg(args, key, str)
+        return "observation", body
+    task = {k: args[k] for k in _TASK_ARGS if k in args and args[k] is not None and args[k] is not False}
+    body = {"op": _arg(args, "op", str), "tag": _arg(args, "tag", str), "date": _arg(args, "date", str), "args": task}
+    return "action_item_op", body
+
+
+def _check_note_edit(vault: Path, reader: str, body: Mapping[str, Any]) -> None:
+    """Refuse a note edit the owner couldn't accept as it stands: a note this reader can't see, or an ``old``
+    that isn't in its body exactly once. (The owner's review checks again, against what the mirror showed.)"""
+    from scout.delegate_review import _edited
+    from scout.repo_sync import RepoSyncError
+
+    rel = body["path"]
+    edits = body["edits"]
+    if not all(isinstance(e, dict) and isinstance(e.get("old"), str) and isinstance(e.get("new"), str) for e in edits):
+        raise aq.QueryError("bad_arguments", "each edit is an object with `old` and `new` strings", 2)
+    _label, text = aq._read_text(vault, reader, rel)
+    try:
+        _edited(text, edits, rel)
+    except RepoSyncError as e:
+        message = str(e.message).removeprefix("refused: ").replace("; nothing was written", "")
+        raise aq.QueryError("edit_doesnt_apply", f"{message}; read the note with `get` and copy its text", 2) from e
 
 
 # ----- the server ------------------------------------------------------------------------
@@ -273,11 +504,14 @@ class ScoutMCP:
         tokens: TokenStore,
         env: Mapping[str, str],
         origins: Iterable[str] = DEFAULT_ORIGINS,
+        inboxes: Mapping[str, Path] | None = None,
     ) -> None:
         self.vault = vault
         self.tokens = tokens
         self.env = dict(env)
         self.origins = frozenset(o.rstrip("/").lower() for o in origins)
+        # agent -> its inbox clone: that agent may propose (a delegate's agent only; see propose()).
+        self.inboxes = dict(inboxes or {})
         # One call at a time: the reads share caches and the audit log is appended line by line.
         self._lock = threading.Lock()
 
@@ -353,21 +587,25 @@ class ScoutMCP:
                 "protocolVersion": asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": "scout", "title": "Scout", "version": __version__},
-                "instructions": INSTRUCTIONS,
+                "instructions": INSTRUCTIONS + (PROPOSE_INSTRUCTIONS if agent in self.inboxes else ""),
             }
         if method == "ping":
             return {}
         if method == "tools/list":
-            return {"tools": list(TOOLS)}
+            return {"tools": list(TOOLS) + (list(PROPOSE_TOOLS) if agent in self.inboxes else [])}
         if method == "tools/call":
             name = params.get("name")
-            if name not in _TOOL_NAMES:
-                raise RpcError(INVALID_PARAMS, f"unknown tool {name!r}: one of {', '.join(_TOOL_NAMES)}")
+            names = _TOOL_NAMES + (_PROPOSE_NAMES if agent in self.inboxes else ())
+            if name not in names:
+                raise RpcError(INVALID_PARAMS, f"unknown tool {name!r}: one of {', '.join(names)}")
             args = params.get("arguments")
             args = {} if args is None else args
             if not isinstance(args, dict):
                 raise RpcError(INVALID_PARAMS, "arguments must be an object")
-            envelope, code = self.call(agent, str(name), args)
+            if name in _PROPOSE_NAMES:
+                envelope, code = self.propose(agent, str(name), args)
+            else:
+                envelope, code = self.call(agent, str(name), args)
             return {
                 "content": [{"type": "text", "text": json.dumps(envelope, indent=2)}],
                 "structuredContent": envelope,
@@ -412,6 +650,62 @@ class ScoutMCP:
         # through JSON once, so dates and paths come out as the strings the text form shows
         envelope = json.loads(json.dumps(aq.envelope(name, agent, who, result), default=str))
         return envelope, result.code
+
+    def propose(self, agent: str, name: str, args: Mapping[str, Any]) -> tuple[dict[str, Any], int]:
+        """Write one proposal as ``agent`` in its inbox clone and push it: ``(envelope, exit code)``.
+
+        Only a delegate's agent proposes: the reader it gets must be ``delegate:<agent>``, so an agent the
+        policy doesn't list, or a server pinned to another reader, is refused (3). Audited like a read.
+        """
+        from scout import delegate_proposals as dp
+        from scout.delegate_inbox import propose
+        from scout.kb.read import Output, audit
+        from scout.kb.reader import resolve_reader
+        from scout.repo_sync import RepoSyncError
+
+        command = f"mcp-{name}"
+        who: str | None = None
+        with self._lock:
+            try:
+                kind, body = _proposal(name, args)
+                who = aq.reader_for(agent, self.vault, self.env)
+                if who != f"delegate:{agent}" or aq.view_of(who, self.vault)["kind"] != "delegate":
+                    raise aq.QueryError(
+                        "not_a_delegate", f"{agent} proposes only as a delegate listed under privacy.delegates", 3
+                    )
+                try:  # the proposal's own shape first: a bad path is a bad call, not a note it can't see
+                    dp.make(agent, kind, dict(body))
+                except dp.ProposalError as e:
+                    raise aq.QueryError(f"proposal_{e.code}", str(e), 2) from e
+                if kind == "note_edit":
+                    _check_note_edit(self.vault, who, body)
+                env = {**self.env, "SCOUT_READER": who, "SCOUT_DATA_DIR": str(self.vault)}
+                try:
+                    out = propose(kind, body, inbox=self.inboxes[agent], push=True, env=env)
+                except RepoSyncError as e:
+                    code = 2 if e.code.startswith("proposal_") or e.code == "bad_arguments" else 3
+                    raise aq.QueryError(e.code, str(e.message).removeprefix("refused: "), code) from e
+            except aq.QueryError as err:
+                audit(
+                    self.vault,
+                    who or resolve_reader(None, self.env),
+                    command,
+                    [command, f"kind={args.get('op') or name}"],
+                    Output(data=None, denied=1 if err.code == 3 else 0),
+                    agent=agent,
+                )
+                return aq.envelope(name, agent, who, error=err), err.code
+            audit(self.vault, who, command, [command, f"id={out.id}"], Output(data=None), agent=agent)
+        result = aq.QueryResult(
+            results={
+                "id": out.id,
+                "kind": kind,
+                "pushed": out.pushed,
+                "notes": out.notes,
+                "next": "The owner reviews it in Scout; nothing changes until they accept it.",
+            }
+        )
+        return aq.envelope(name, agent, who, result), 0
 
 
 def _handler(app: ScoutMCP, log: Callable[[str], None]) -> type[BaseHTTPRequestHandler]:
