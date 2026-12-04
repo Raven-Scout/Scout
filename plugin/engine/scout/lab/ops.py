@@ -439,6 +439,10 @@ def timeline_add(
 # --- proposals -------------------------------------------------------------------------
 
 
+# Proposed threads that may await the owner before `lab propose` refuses more (`lab.max_open_proposals`).
+DEFAULT_MAX_OPEN_PROPOSALS = 10
+
+
 def _lab_settings(vault: Path) -> dict[str, Any]:
     raw = config.load_config(vault).get("lab")
     return raw if isinstance(raw, dict) else {}
@@ -483,7 +487,7 @@ def propose(
     parsed = parse_front_page(slug, page)
     entry = TimelineEntry(when, "proposal", [f"**Proposed:** {question}"])
     timeline_text = writer.prepend_timeline(writer.new_timeline(slug, title, parsed.visibility), entry)
-    limit = int(_lab_settings(vault).get("max_open_proposals", 5))
+    limit = int(_lab_settings(vault).get("max_open_proposals", DEFAULT_MAX_OPEN_PROPOSALS))
     folder = paths.thread_dir(vault, slug)
     if migration:
         from scout.lab import migration as lab_migration

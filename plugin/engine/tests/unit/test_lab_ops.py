@@ -280,14 +280,25 @@ def test_a_private_threads_timeline_says_it_is_private(tmp_path: Path) -> None:
     assert paths.timeline_path(tmp_path, "cache-warmup").read_text(encoding="utf-8").startswith("# Cache warmup")
 
 
-def test_propose_refuses_sixth_open_proposal(tmp_path: Path) -> None:
-    for i in range(5):
+def test_shipped_config_default_matches_the_code_default() -> None:
+    """The commented default in defaults/scout-config.yaml and the fallback in code are the same number."""
+    import yaml
+
+    shipped = Path(ops.__file__).resolve().parents[1] / "defaults" / "scout-config.yaml"
+    lab = yaml.safe_load(shipped.read_text(encoding="utf-8"))["lab"]
+    assert lab["max_open_proposals"] == ops.DEFAULT_MAX_OPEN_PROPOSALS
+
+
+def test_propose_refuses_one_past_the_default_open_proposal_limit(tmp_path: Path) -> None:
+    cap = ops.DEFAULT_MAX_OPEN_PROPOSALS
+    assert cap == 10
+    for i in range(cap):
         _propose(tmp_path, f"idea-{i}")
-    with pytest.raises(LabError, match="open proposals"):
-        _propose(tmp_path, "idea-5")
-    assert not paths.thread_dir(tmp_path, "idea-5").exists()
+    with pytest.raises(LabError, match=f"{cap} open proposals already \\(limit {cap}\\)"):
+        _propose(tmp_path, f"idea-{cap}")
+    assert not paths.thread_dir(tmp_path, f"idea-{cap}").exists()
     ops.owner_verb(tmp_path, "idea-0", "approve", "alex", now=NOW)
-    _propose(tmp_path, "idea-5")  # an approved thread no longer counts
+    _propose(tmp_path, f"idea-{cap}")  # an approved thread no longer counts
 
 
 def test_propose_refuses_bad_or_existing_slug(tmp_path: Path) -> None:
