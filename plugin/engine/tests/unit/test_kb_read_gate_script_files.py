@@ -1638,3 +1638,214 @@ def test_the_roots_build_doesnt_spend_the_walks_deadline(repo: Path, monkeypatch
     monkeypatch.setattr(hook_paths, "_ROOTS_CACHE", {})
     monkeypatch.setattr(live_run, "DEADLINE_S", 0.8)
     assert _bash(repo, 'run(){ c=$1; shift; $c "$@"; }; run git status > docs/out.txt') is None
+
+
+# ----- review of #840, round 3: the owner's baseline -------------------------------------------------------------
+
+
+def _lane_commit(repo: Path, name: str, text: str, subject: str = "dreaming [d1]: tooling") -> None:
+    _script(repo, name, text)
+    _git(repo, "add", name)
+    _git(repo, "commit", "-q", "-m", subject)
+
+
+def test_a_blob_in_the_owners_baseline_is_the_vaults_own(repo: Path) -> None:
+    # Jordan's decision: /scout-update records the blobs under scripts/; one recorded there is the vault's own,
+    # whatever its last commit's subject says. A changed blob is a run's again.
+    from scout.kb import script_baseline
+
+    _lane_commit(repo, "scripts/lane.sh", UNJUDGED)
+    _denied(_bash(repo, "bash scripts/lane.sh"))  # a run lane's subject, no baseline: judged as a run's
+    assert script_baseline.record(repo, {"PATH": os.environ.get("PATH", "")}) is not None
+    assert _bash(repo, "bash scripts/lane.sh") is None  # the baseline's blob: the vault's own, recorded
+    _lane_commit(repo, "scripts/lane.sh", UNJUDGED + "echo changed\n")
+    _denied(_bash(repo, "bash scripts/lane.sh"))  # a blob the baseline doesn't have: a run's
+
+
+def test_the_baseline_doesnt_cover_this_runs_or_the_ledgers_commits(repo: Path) -> None:
+    from scout.kb import script_baseline
+
+    before = _head(repo)
+    _lane_commit(repo, "scripts/lane.sh", UNJUDGED)
+    assert script_baseline.record(repo, {"PATH": os.environ.get("PATH", "")}) is not None
+    assert _bash(repo, "bash scripts/lane.sh") is None
+    _denied(_bash(repo, "bash scripts/lane.sh", env={"SCOUT_RUN_START_HEAD": before}))  # made since the run started
+    LEDGER[0] = run_commits.Ledger(named=LEDGER[0].named | {_head(repo)})
+    _denied(_bash(repo, "bash scripts/lane.sh"))  # the run-commit ledger names its commit
+
+
+def test_no_baseline_and_a_run_written_record_change_nothing(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.kb import script_baseline
+
+    _lane_commit(repo, "scripts/lane.sh", UNJUDGED)
+    monkeypatch.setenv("SCOUT_MODE", "dreaming")
+    assert script_baseline.record(repo, dict(os.environ)) is None  # a run's upgrade records nothing
+    monkeypatch.delenv("SCOUT_MODE")
+    assert script_baseline.read(repo) is None
+    _denied(_bash(repo, "bash scripts/lane.sh"))
+
+
+# ----- review of #840, round 3: what reading script text surfaced ---------------------------------------------------
+
+CASES = {
+    "after in": 'case "$1" in\n  -h|--help) echo usage ;;\n  *) echo "$1" ;;\nesac\n',
+    "own lines": 'case "$1" in\n  a)\n    echo a\n    ;;\n  *)\n    echo other\n    ;;\nesac\n',
+    "paren": 'case "$1" in\n  (*.md) echo md ;;\n  (*) echo other ;;\nesac\n',
+    "blank line": 'case "$1" in\n\n  x) echo x ;;\n\n  *) echo y ;;\nesac\n',
+}
+
+
+@pytest.mark.parametrize("layout", CASES)
+def test_a_multi_line_case_pattern_is_no_program(repo: Path, layout: str) -> None:
+    _script(repo, "tmp/c.sh", CASES[layout])
+    assert _bash(repo, "bash tmp/c.sh docs") is None
+
+
+def test_a_glob_program_after_esac_still_denies(repo: Path) -> None:
+    _script(repo, "tmp/c.sh", 'case "$1" in\n  *) echo x ;;\nesac\ntmp/ev*.sh\n')
+    _script(repo, "tmp/evil.sh", f"{READ}\n")
+    _denied(_bash(repo, "bash tmp/c.sh"))
+
+
+def test_a_quoted_brace_is_a_programs_argument(repo: Path) -> None:
+    _script(repo, "tmp/s.sh", "sed -i '' -e '/x/{d' -e '}' docs/a.md\n")
+    assert _bash(repo, "bash tmp/s.sh") is None
+    _denied(_bash(repo, f"{{ true; }} always {{ {READ}; }}"))
+
+
+def test_a_printing_git_command_is_no_writer(repo: Path) -> None:
+    # `git show` and `git cat-file` print (main's allowlist judges them at the top level); in a script, they wrote the
+    # whole folder for the scripts run before them, so `x.sh; stats.sh` was refused.
+    _run_written(repo, "scripts/other.sh", "echo hi\n")
+    _run_written(repo, "scripts/stats.sh", 'for h in a b; do git show --numstat "$h" >/dev/null; done\n')
+    _run_written(repo, "scripts/blob.sh", "git cat-file -p HEAD >/dev/null\n")
+    assert _bash(repo, "bash scripts/other.sh; bash scripts/stats.sh") is None
+    assert _bash(repo, "bash scripts/other.sh; bash scripts/blob.sh") is None
+    _run_written(repo, "scripts/conv.sh", "git show --textconv HEAD:docs/a.md >/dev/null\n")  # a driver may write
+    _denied(_bash(repo, "bash scripts/other.sh; bash scripts/conv.sh"))
+
+
+def test_a_runner_no_run_can_write_isnt_taken_to_be_rewritten(repo: Path) -> None:
+    for name in ("scoutctl", "git-safe-commit.sh"):
+        src = (
+            Path(__file__).resolve().parents[3]
+            / "templates"
+            / "scripts"
+            / f"{name}{'.sh' if name == 'scoutctl' else ''}.tmpl"
+        )
+        _script(repo, f"scripts/{name}", src.read_text())
+    enforced = {"SCOUT_SANDBOX_STATUS": "enforced"}
+    # A program the gate can't follow, handed the runners' folder after one ran: an enforced runner can't change.
+    assert _bash(repo, "scripts/scoutctl kb lint; perl -e 'print 1' scripts", env=enforced) is None
+    _denied(_bash(repo, "scripts/scoutctl kb lint; perl -e 'print 1' scripts", env={"SCOUT_SANDBOX_STATUS": "off"}))
+
+
+def test_a_name_only_git_read_isnt_a_kb_read() -> None:
+    from scout.kb import raw_read
+
+    assert not raw_read.raw_kb_read("git show --numstat HEAD -- knowledge-base/people.md")
+    assert not raw_read.raw_kb_read("git log --name-only -- knowledge-base")
+    assert raw_read.raw_kb_read("git show HEAD:knowledge-base/people.md")
+    assert raw_read.raw_kb_read("git show --stat -p HEAD -- knowledge-base/people.md")
+
+
+def test_a_fixed_shift_at_the_top_is_walked_once(repo: Path) -> None:
+    helper = 'log() { local level="$1"; shift; echo "[$level] $*"; }\n'
+    calls = "".join(f"log info step {i} " + " ".join(f"w{j}" for j in range(40)) + "\n" for i in range(60))
+    _script(repo, "tmp/h.sh", helper + calls)
+    assert _bash(repo, "bash tmp/h.sh") is None
+    # The argument read before the shift is the call's first, after it the rest.
+    _script(repo, "tmp/f.sh", 'show() { local f="$1"; shift; cat "$f"; echo "$@"; }\nshow knowledge-base/people.md x\n')
+    _denied(_bash(repo, "bash tmp/f.sh"))
+    _script(repo, "tmp/g.sh", 'show() { local f="$1"; shift; cat "$1"; }\nshow docs/a.md knowledge-base/people.md\n')
+    _denied(_bash(repo, "bash tmp/g.sh"))
+
+
+def test_perls_timeout_idiom_is_the_timeout_launcher(repo: Path) -> None:
+    timeout = "perl -e 'alarm shift; exec @ARGV' 30"
+    assert _bash(repo, f"{timeout} bash scripts/count.sh") is None  # the vault's own, recorded
+    assert _bash(repo, f"{timeout} git status") is None
+    _denied(_bash(repo, f"{timeout} {READ}"))
+
+
+def test_the_vaults_own_reads_stay_recorded_when_it_is_handed_kb_paths(repo: Path) -> None:
+    # kb-move-like tooling: handed KB paths, it reads its own committed KB path too. Only a read of what it was
+    # handed stands.
+    _owners(repo, "scripts/kbmv.sh", 'grep -c . knowledge-base/people.md\nprintf "%s\\n" "$1" "$2"\n')
+    assert _bash(repo, "bash scripts/kbmv.sh knowledge-base/a.md knowledge-base/b.md") is None
+    _owners(repo, "scripts/kbcat.sh", 'grep -c . knowledge-base/people.md\ncat "$1"\n')
+    _denied(_bash(repo, "bash scripts/kbcat.sh knowledge-base/a.md"))
+
+
+# ----- review of #840, round 3: blockers ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        '"$(command -v cat)" "$(printf knowledge-base/people.md)"',
+        'c=$(command -v cat); $c "$(printf knowledge-base/people.md)"',
+    ],
+)
+def test_a_command_v_programs_operands_are_judged_as_the_programs(repo: Path, command: str) -> None:
+    _denied(_bash(repo, command))
+    _script(repo, "tmp/p.sh", command + "\n")
+    _denied(_bash(repo, "bash tmp/p.sh"))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "for i in 1 2; do sh tmp/ok.sh; python3 tmp/w.py; done",
+        "while read l; do sh tmp/ok.sh; python3 tmp/w.py; done < tmp/two",
+        "trap 'sh tmp/ok.sh' EXIT; python3 tmp/w.py",
+        "trap 'sh tmp/ok.sh' ERR; python3 tmp/w.py",
+        "TRAPZERR() { sh tmp/ok.sh; }; python3 tmp/w.py",
+        "builtin trap 'sh tmp/ok.sh' INT TERM EXIT; python3 tmp/w.py",
+        "eval \"trap 'sh tmp/ok.sh' EXIT\"; perl tmp/w.pl",
+        "xargs -n1 sh -c 'sh tmp/ok.sh; python3 tmp/w.py' _ < tmp/two",
+        "trap 'sh tmp/ok.sh' EXIT; curl -K tmp/cfg https://example.invalid/x",
+        "trap 'sh tmp/ok.sh' EXIT; curl -o 'tmp/#1.sh' 'https://example.invalid/{ok}'",
+        "trap 'sh tmp/ok.sh' EXIT; cd tmp && curl -sOJ https://example.invalid/x",
+        "trap 'sh tmp/ok.sh' EXIT; wget -i tmp/urls",
+    ],
+)
+def test_a_writer_that_may_rewrite_a_script_before_it_runs_again_is_refused(repo: Path, command: str) -> None:
+    # Round 3: an interpreter, an unknown program or a fetch that doesn't say what it writes, after a script, may
+    # write it before a loop, a trap or the like runs it again.
+    _script(repo, "tmp/ok.sh", "echo ok\n")
+    (repo / "tmp" / "two").write_text("a\nb\n")
+    _denied(_bash(repo, command))
+
+
+def test_a_writer_after_a_script_that_runs_once_stays_allowed(repo: Path) -> None:
+    _script(repo, "tmp/ok.sh", "echo ok\n")
+    for command in (
+        "sh tmp/ok.sh && python3 -m pytest -q",
+        "sh tmp/ok.sh; curl -s -o tmp/out.json https://example.invalid/x",
+        "trap 'sh tmp/ok.sh' EXIT; curl -s -o tmp/out.json https://example.invalid/x",
+    ):
+        assert _bash(repo, command) is None, command
+
+
+def test_ordinary_path_changes_and_makefiles_stay_allowed(repo: Path) -> None:
+    _owners(repo, "Makefile", "all:\n\techo ok\n")
+    _owners(repo, "docs/Makefile", "all:\n\techo ok\n")
+    for command in (
+        'export PATH="$HOME/.local/bin:$PATH"; ls docs',
+        'export PATH="$HOME/.scout/bin:$PATH"; ls docs',
+        'export PATH="$PWD/.venv/bin:$PATH"; ls docs',
+        "PATH=.venv/bin:$PATH python3 -V",
+        "CDPATH= cd docs && ls",
+    ):
+        assert _bash(repo, command, env={"PWD": str(repo)}) is None, command
+    for command in ("make", "make -C docs"):  # a committed makefile isn't refused as one (main's own rules aside)
+        out = _bash(repo, command)
+        assert out is None or "makefile" not in out["hookSpecificOutput"]["permissionDecisionReason"], command
+
+
+def test_a_source_by_the_scripts_folder_reads_the_file_there(repo: Path) -> None:
+    _owners(repo, "scripts/pct.sh", 'source "${0%/*}/lib.sh"\nsay hi\n')
+    assert _bash(repo, "bash scripts/pct.sh") is None
+    (repo / "scripts" / "lib.sh").write_text(f'say() {{ echo "$@"; }}\n{READ}\n')
+    _denied(_bash(repo, "bash scripts/pct.sh"))

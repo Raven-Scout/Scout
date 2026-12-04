@@ -358,12 +358,27 @@ def run_committed(home: Path, rel: str, blob: str, env: Mapping[str, str], *, th
         ledger = run_commits.read()
     except Exception:  # noqa: BLE001 - read() never raises; a ledger that does can't vouch for anything
         return True
-    for sha, subject in commits.items():
+    for sha in commits:
         row = ledger.commits.get(sha)
         if sha in ledger.named or (row is not None and row.by in ("broker", "run")):
             return True
+    # The owner's baseline (scout.kb.script_baseline): a blob /scout-update recorded is the vault's own, whatever a
+    # commit's subject or a run's git window says about commits made up to then; a run's commit after it still counts.
+    from scout.kb import script_baseline
+
+    baseline = script_baseline.read(home)
+    blessed = baseline is not None and blob in baseline.blobs
+    later = {
+        sha
+        for sha, (ct, _subject) in stamped.items()
+        if not ct.isdigit() or baseline is None or int(ct) > baseline.recorded
+    }
+    judged = {sha: subject for sha, subject in commits.items() if not blessed or sha in later}
+    for subject in judged.values():
         if lane_of(subject) not in ("interactive", "update"):
             return True
+    if not judged:
+        return False
     deadline = time.monotonic() + _WINDOW_BUDGET_S
     for window in sorted(ledger.windows, key=lambda w: w.ts.timestamp() if w.ts else 0.0, reverse=True):
         if time.monotonic() > deadline:
@@ -371,7 +386,7 @@ def run_committed(home: Path, rel: str, blob: str, env: Mapping[str, str], *, th
         # The ledger holds every vault's windows: another repository's shas are missing here, not an error.
         listing = ["rev-list", "--no-merges", "--ignore-missing", "--stdin"]
         members = _git_stdin(home, listing, window.rev_list_input(), env)
-        if members is None or any(sha in members.split() for sha in commits):
+        if members is None or any(sha in members.split() for sha in judged):
             return True
     return False
 

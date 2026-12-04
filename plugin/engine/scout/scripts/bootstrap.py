@@ -1449,6 +1449,15 @@ def _stage_shared_edits_notice(vault: Path) -> None:
     print(SHARED_EDITS_NOTICE, file=sys.stderr)
 
 
+def _stage_script_baseline(cfg: BootstrapConfig) -> None:
+    """Record the blobs under ``scripts/`` at HEAD as the owner's baseline (scout.kb.script_baseline): a script the
+    owner kept through an upgrade is the vault's own to the run gate, whatever its last commit's subject says. Only
+    the owner's upgrade records one; a failure leaves the last one."""
+    from scout.kb import script_baseline
+
+    script_baseline.record(cfg.vault, os.environ)
+
+
 def upgrade(cfg: BootstrapConfig) -> UpgradeResult:
     """Run the upgrade pipeline. Refuses if no vault, an interrupted install, or a legacy (pre-Plan-8) vault."""
     _refuse_interrupted_install(cfg.vault)
@@ -1488,6 +1497,7 @@ def upgrade(cfg: BootstrapConfig) -> UpgradeResult:
         # A vault installed before #433 was never initialized: repair it here.
         _stage_git_init(cfg)
         _stage_install_git_hook(cfg)
+        _stage_script_baseline(cfg)
         pointer = _stage_write_engine_pointer(cfg)
         _stage_privacy_report(cfg.vault)
         _stage_shared_edits_notice(cfg.vault)

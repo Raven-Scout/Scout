@@ -701,7 +701,7 @@ def _decide_bash(
         if target is None:
             # In a script the command handed the KB (`F=knowledge-base/x sh catf.sh`), a read the gate can't place
             # may be it: live_run counts it as a KB read (review of #840, round 2).
-            if DENY_UNRESOLVED_READS or live_run.in_script_handed_kb():
+            if DENY_UNRESOLVED_READS or live_run.in_script_handed_kb(raw):
                 return UNRESOLVED_READ
             unresolved.add(_unresolved_category(raw))
             return None
