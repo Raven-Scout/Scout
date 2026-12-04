@@ -799,6 +799,17 @@ def _follows_links(name: str, args: list[str]) -> bool:
     )
 
 
+def follows_links(name: str, args: list[str]) -> bool:
+    """Whether reading command ``name args`` opens what a link below its operands points to: ``grep -R``/``-S``,
+    ``rg -L``, ``find -L``/``-H``/``-follow``, ``du -L``, ``ls -RL``, ``tree -l``… (``ls -L`` alone lists one
+    level). Plain ``grep -r`` follows none."""
+    if name == "ls":
+        return _follows_links(name, args) and any(f == "-R" for f, _v in _options(name, args))
+    if name in ("find", "bfs") and any(_FIND_CLUSTER.match(a.strip("\"'")) and "H" in a for a in args):
+        return True
+    return _follows_links(name, args)
+
+
 def _int(value: str | None) -> int | None:
     try:
         return int(value) if value is not None else None

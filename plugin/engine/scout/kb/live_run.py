@@ -1990,6 +1990,7 @@ def _kb_read(
     # (word, folder it runs in, how it reads: "file", "folder" or "covers", see KB_READ_HOW)
     targets = [] if lead == "[[" else [(word, cwd, "file") for word in reads]  # `[[ a < b ]]` compares
     roots: list[tuple[str, str, str]] = []
+    linked: set[tuple[str, str]] = set()
     stripped = raw_read._strip(words)
     name = raw_read._command_name(stripped.words[0]) if stripped.words else ""
     # A bare `grep`/`find` may be the shell snapshot's ugrep/bfs (raw_read.run_models): its operands count either way.
@@ -1999,6 +2000,9 @@ def _kb_read(
         if operands is not None:
             where = cwd if stripped.chdir is None else _into(cwd, _substitute(stripped.chdir)[0])
             how = "folder" if raw_read.reads_folders(model, args) else "file"
+            # Following links (`grep -R`, `rg -L`, `find -L`) or handing on what it finds (`find … -exec cp -RL {}`), a
+            # read of a folder above one this command made unknown reaches into it (_below_planted's `whole`).
+            whole = raw_read.follows_links(model, args) or _runs_on_found(model, args)
             if stripped.fed:
                 names, listed = _fed_sources(fed)
                 roots = [(root, cwd, "covers") for root in listed]
@@ -2013,6 +2017,8 @@ def _kb_read(
                     if listed and any(marker in o and o != marker for o in stripped.words[1:]):
                         operands.append(UNSEEN_INPUT)  # a listed path inside a longer word: not one the gate can judge
             targets += [(word, where, how) for word in operands]
+            if whole:
+                linked.update((word, where) for word in operands or ["."])  # a recursive search's own `.`
     if stripped.words:
         targets += _other_targets(
             name, stripped, cwd, fed, oldpwd, stdin or [], words, segment, writes or [], redirected=bool(reads)
@@ -2027,9 +2033,15 @@ def _kb_read(
             return KB_READ  # a program naming the KB where the scan can't judge it (_other_targets)
         if how == BUILT_COMMAND:
             return BUILT_COMMAND
-        found = _KB_READ(word, "kb_edit") if how == "kb_edit" else _judge_read(word, where, how, oldpwd)
+        if how == "kb_edit":
+            found = _KB_READ(word, "kb_edit")
+        else:
+            found = _judge_read(word, where, how, oldpwd, whole=(word, where) in linked)
         if found is not None:
             return found
+    for word, where in linked - {(word, where) for word, where, _how in targets}:
+        if _below_planted(where + word, whole=True):  # `grep -R x` searches `.`, which it doesn't name
+            return KB_READ
     return None
 
 
@@ -2366,21 +2378,44 @@ def _names_what_runs_guard(text: str) -> bool:
 
 _MOVERS = ("mv", "gmv", "ln", "gln", "link", "glink")
 _GLOB_PART = re.compile(r"[*?\[$]")
+# zsh's own patterns, which Python's fnmatch doesn't read: `<1-9>`/`<->`, `(a|b)`, `^x`, `x~y`, `x#`.
+_ZSH_PATTERN = re.compile(r"<\d*-\d*>|[()|^~#]")
+_BRACKETS = re.compile(r"\[[^\]]*\]")
+
+
+def _as_fnmatch(word: str) -> str:
+    """A path component as the shell matches it, for fnmatch: a quoted glob character (shielded) is itself, and
+    zsh's ``[^…]`` is ``[!…]``."""
+    out = []
+    for i, c in enumerate(word):
+        plain = UNSHIELD.get(c)
+        if plain is not None:
+            out.append(f"[{plain}]" if plain in "*?[" else plain)
+        elif c == "^" and i and word[i - 1] == "[":
+            out.append("!")
+        else:
+            out.append(c)
+    return "".join(out)
 
 
 def _part_may_match(word: str, name: str) -> bool:
     """Whether one path component as the command spells it may name the same entry as another: equal, or a glob
-    (``d*``, ``[st]``) one of them matches. Two globs, or a ``$`` the gate couldn't fill in, may match anything."""
+    (``d*``, ``[st]``, ``[^e]``) one of them matches. Two globs, a zsh-only pattern, or a ``$`` the gate couldn't
+    fill in, may match anything. A component is also taken as written (``[b]`` for a folder named so), since a
+    backslashed glob character (``\\[b\\]``) reaches here bare."""
     import fnmatch
 
-    if word == name:
+    if word == name or _unshield(word) == _unshield(name):
         return True
     glob_word, glob_name = _GLOB_PART.search(word), _GLOB_PART.search(name)
     if glob_word and glob_name or "$" in word or "$" in name:
         return True
-    if glob_word:
-        return fnmatch.fnmatchcase(name, word)
-    return bool(glob_name) and fnmatch.fnmatchcase(word, name)
+    if glob_word or glob_name:
+        pattern, text = (word, name) if glob_word else (name, word)
+        if _ZSH_PATTERN.search(_BRACKETS.sub("", pattern)):
+            return True
+        return fnmatch.fnmatchcase(_unshield(text), _as_fnmatch(pattern))
+    return bool(re.search(r"[<(]", word) and _ZSH_PATTERN.search(word))  # `<1-9>`, `(s|x)`, with no `*?[`
 
 
 def _planted_depth(path: str, root: str) -> int | None:
@@ -2398,6 +2433,40 @@ def _planted_depth(path: str, root: str) -> int | None:
     if deep is not None:
         return max(len(parts) - len(under), 0)
     return len(parts) - len(under)
+
+
+# What `find -exec` or `fd -x` may run on a name it found without opening it or what a link there points to.
+_NAME_ONLY = {"rm", "rmdir", "unlink", "echo", "printf", "true", "false", "test", "[", "touch", "chmod"}
+
+
+def _runs_on_found(name: str, args: list[str]) -> bool:
+    """Whether ``find``/``bfs`` (``-exec``, ``-execdir``, ``-ok``, ``-okdir`` with ``{}``) or ``fd`` (``-x``,
+    ``-X``) runs a command on what it finds that may read it, links and all (``-exec cp -RL {} docs/c \\;``):
+    anything but ``rm``, ``echo`` and the like. A command the gate can't pick out counts."""
+    from scout.kb import raw_read
+
+    if name not in ("find", "bfs", "fd"):
+        return False
+    plain = [a.strip("\"'\\") for a in args]
+    i = 0
+    while i < len(args):
+        if name == "fd":
+            starts = raw_read._fd_exec_starts(args[i])
+            if starts and plain[i] not in ("-x", "-X", "--exec", "--exec-batch"):
+                return True  # `-xcat`, `--exec=cat`: a command inside the flag's own word
+        else:
+            starts = plain[i] in _FIND_EXEC
+        if not starts:
+            i += 1
+            continue
+        end = next((j for j in range(i + 1, len(args)) if plain[j] in (";", "+")), len(args))
+        command = args[i + 1 : end]
+        run = raw_read._strip(command).words
+        program = raw_read._command_name(run[0]) if run else ""
+        if (name == "fd" or any("{}" in w for w in command)) and program not in _NAME_ONLY:
+            return True
+        i = end + 1
+    return False
 
 
 def _below_planted(path: str, *, whole: bool = False) -> bool:
@@ -2883,7 +2952,10 @@ KB_READ_HOW = (
 )  # fmt: skip
 
 
-def _judge_read(word: str, where: str, how: str, oldpwd: str | None = None) -> str | None:
+def _judge_read(word: str, where: str, how: str, oldpwd: str | None = None, *, whole: bool = False) -> str | None:
+    """Ask _KB_READ whether reading ``word`` from ``where`` as ``how`` reads the KB; first, whether it reaches into a
+    folder this command made unknown (``whole``: a recursive read that follows links or hands on what it finds,
+    which an ancestor of that folder does too)."""
     from scout.kb import raw_read
     from scout.kb.hook_paths import TOO_MANY
 
@@ -2908,7 +2980,7 @@ def _judge_read(word: str, where: str, how: str, oldpwd: str | None = None) -> s
                 return TOO_MANY
             if not one.startswith(("/", "~", "$")):
                 one = where + one
-            if how not in (TREE, ARCHIVE, IS_DIR, "dest") and _below_planted(one, whole=how == "covers"):
+            if how not in (TREE, ARCHIVE, IS_DIR, "dest") and _below_planted(one, whole=whole or how == "covers"):
                 return KB_READ  # below a folder this command filled with what the gate couldn't look through
             found = _KB_READ(_put_pwd(one, where, oldpwd), how)
             if found is not None:

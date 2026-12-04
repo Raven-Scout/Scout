@@ -3,7 +3,8 @@ command, live_run's PLANTED): removing it, or moving or linking the folder, an e
 reads nothing there and is allowed, but where that lands is unknown in turn, so a read through it is denied as one
 below the folder would be. A symbolic link's source is judged from the link's folder too, and a glob that may name
 the folder counts as naming it. A read, a copy, and a move or hard link of anything deeper are denied as before; so
-are a copy, an archive or a recursive read of a folder above it, and an interpreter handed a path there. The
+are a copy, an archive or a recursive read of a folder above it (one that follows links, or hands on what it finds:
+`grep -R`, `rg -L`, `find -L`, `find … -exec cp -RL {}`), and an interpreter handed a path there. The
 archive's own path, read by the command that extracts it, was there before it ran."""
 
 from __future__ import annotations
@@ -33,6 +34,16 @@ ALLOWED = [
     # a glob that can't name the folder, and an interpreter handed something else
     "tar -xf /tmp/a.tar -C {S}/s && cat {S}/d*/n.md",
     "tar -xf /tmp/a.tar -C {S}/s && python3 -c 'print(1)' {S}/other",
+    # a recursive read of a folder above it that follows no link (the run's ugrep), or of another folder
+    "tar -xf /tmp/a.tar -C {S}/s && grep -r kbnote {S}",
+    "tar -xf /tmp/a.tar -C {S}/s && grep -R kbnote {S}/other",
+    # what find finds above it, removed
+    "tar -xf /tmp/a.tar -C {S}/s && find {S} -name s -exec rm -rf {} +",
+    # a glob that can't name it: zsh's `[^s]` is `[!s]`, `<->` names digits only
+    "tar -xf /tmp/a.tar -C {S}/s && cat {S}/[!s]/n.md",
+    "tar -xf /tmp/a.tar -C {S}/s && cat {S}/[^s]/n.md",
+    "tar -xf /tmp/a.tar -C {S}/s && cat {S}/[s]x/n.md",
+    "tar -xf /tmp/a.tar -C {S}/s && cat {S}/<->/t/k/n.md",
 ]
 
 # What lands at {S}/s; `t/k` in it may be a link to the KB.
@@ -74,15 +85,43 @@ DENIED = [
     W + " && zip -qr /tmp/o.zip {S}/w",
     # an interpreter handed it, whose program may move it
     X + " && perl -e 'rename shift, shift' {S}/s/t {S}/d && cat {S}/d/k/n.md",
+    # a recursive read of a folder above it that follows links (`grep -R`, `rg -L`, `find -L`…)
+    X + " && grep -R kbnote {S}",
+    X + " && cd {S} && grep -R kbnote .",
+    X + " && cd {S} && grep -R kbnote",
+    X + " && echo {S} | xargs grep -R kbnote",
+    X + " && grep -rS kbnote {S}",
+    X + " && grep --dereference-recursive kbnote {S}",
+    X + " && rg -L kbnote {S}",
+    X + " && rg --follow kbnote {S}",
+    X + " && find -L {S} -name a.md -exec cat {} +",
+    X + " && find {S} -follow -name a.md -exec cat {} +",
+    X + " && find -H {S} -name a.md",
+    X + " && du -L {S}",
+    X + " && ls -RL {S}",
+    X + " && tree -l {S}",
+    # find handing on what it finds above it
+    X + " && find {S} -maxdepth 1 -name s -exec cp -RL {} docs/c \\;",
+    X + " && find {S} -name s -execdir cp -RL {} /tmp/c \\;",
+    X + " && find {S} -name s -ok cat {} \\;",
+    X + " && fd s {S} -x cp -RL",
+    # a folder whose own name has glob characters, and zsh's patterns
+    "tar -xf /tmp/a.tar -C '{S}/[b]' && cat {S}/\\[b\\]/t/k/n.md",
+    "tar -xf /tmp/a.tar -C '{S}/[b]' && cat '{S}/[b]/t/k/n.md'",
+    X + " && cat {S}/[^e]/t/k/n.md",
+    X + " && cat {S}/[^e]*/t/k/n.md",
+    X + " && cat {S}/(s|x)/t/k/n.md",
+    "tar -xf /tmp/a.tar -C {S}/12 && cat {S}/<->/t/k/n.md",
+    "tar -xf /tmp/a.tar -C {S}/12 && cat {S}/<1-20>/t/k/n.md",
 ]
 
 
 @pytest.mark.parametrize("form", ALLOWED)
 def test_removing_or_moving_what_landed_reads_nothing(vault: Path, scratch: Path, form: str) -> None:
-    command = form.format(S=scratch)
+    command = form.replace("{S}", str(scratch))
     assert _bash(vault, command) is None, command
 
 
 @pytest.mark.parametrize("form", DENIED)
 def test_a_read_through_what_landed_is_denied(vault: Path, scratch: Path, form: str) -> None:
-    _denied(_bash(vault, form.format(S=scratch)))
+    _denied(_bash(vault, form.replace("{S}", str(scratch))))
