@@ -151,11 +151,44 @@ def test_blob_head_reads_only_the_head(tmp_path: Path) -> None:
     assert git_io.blob_head(vault, "HEAD", PRIYA, 10**6) == (vault / PRIYA).read_bytes()
 
 
+def test_blob_heads_answers_like_blob_head_over_one_process(tmp_path: Path) -> None:
+    vault = build_privacy_vault(tmp_path)
+    (vault / "big.md").write_text("x" * 200_000 + "TAIL", encoding="utf-8")
+    _commit(vault, "big")
+    with git_io.BlobHeads(vault) as heads:
+        # the big blob's tail is drained, so the reads after it stay in step
+        for rel, limit in (("big.md", 1000), ("no-such.md", 1000), (PRIYA, 10**6), ("big.md", 10**6), (SAM, 50)):
+            assert heads.head("HEAD", rel, limit) == git_io.blob_head(vault, "HEAD", rel, limit), rel
+        assert heads.head("HEAD~1", "big.md", 10) is None  # not there yet
+        with pytest.raises(git_io.BlobUnreadable):  # a tree at that path: there, but not a file
+            heads.head("HEAD", "knowledge-base/people", 10)
+        assert heads.head("HEAD", PRIYA, 10**6) == (vault / PRIYA).read_bytes()  # still in step after it
+        proc = heads._proc
+    assert proc is not None and proc.poll() is not None  # closed with the block
+
+
+def test_iter_delta_labels_only_the_commits_it_is_asked_for(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str] = []
+    real = delta_mod.commit_changes
+
+    def counting(root: Path, commit: git_io.LogCommit) -> list[git_io.Change]:
+        seen.append(commit.subject)
+        return real(root, commit)
+
+    monkeypatch.setattr(delta_mod, "commit_changes", counting)
+    commits = delta_mod.iter_delta(vault, "owner", "HEAD~3", with_diff=False)
+    first = next(commits)
+    commits.close()  # type: ignore[attr-defined]
+    assert first.subject == COMMITS[-1][0] and seen == [COMMITS[-1][0]]
+    with pytest.raises(UsageError):  # a bad since is refused before the first commit, as delta() refuses it
+        delta_mod.iter_delta(vault, "owner", "no-such-rev", with_diff=False)
+
+
 def test_unreadable_blob_is_private(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def boom(*_args: object) -> bytes:
         raise git_io.BlobUnreadable("x")
 
-    monkeypatch.setattr(delta_mod, "blob_head", boom)
+    monkeypatch.setattr(git_io.BlobHeads, "head", boom)
     (normal, mixed, _private) = delta(vault, "owner", "HEAD~3", with_diff=False)
     assert _vis(normal) == {PRIYA: "private"}
     assert mixed.paths[1][1].visibility_source == "forced"

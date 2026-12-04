@@ -299,6 +299,26 @@ def test_changes_list_and_links_answer_like_the_cli(server: ms.ScoutMCP) -> None
             no_canaries(json.dumps(tool(server, verb, agent, **args)))
 
 
+def test_changes_stops_at_its_limit(server: ms.ScoutMCP, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.kb import delta as delta_mod
+
+    seen: list[str] = []
+    real = delta_mod.commit_changes
+    monkeypatch.setattr(delta_mod, "commit_changes", lambda root, c: seen.append(c.sha) or real(root, c))
+    out = tool(server, "changes", "duet", since="1w", limit=1)["structuredContent"]
+    assert len(out["results"]) == 1 and out["truncated"] is True
+    assert len(seen) == 2  # the one it shows and the one that says there are more: not the whole week
+
+
+def test_a_call_behind_a_stuck_one_is_told_busy_not_left_hanging(server: ms.ScoutMCP) -> None:
+    server.busy_wait = 0.05
+    with server._lock:  # an earlier call still running
+        result = tool(server, "info", "duet")
+    assert result["isError"] is True
+    assert result["structuredContent"]["error"]["kind"] == "busy"
+    assert tool(server, "info", "duet")["isError"] is False  # once it's done, calls answer again
+
+
 def test_nothing_found_is_an_answer_not_an_error(server: ms.ScoutMCP) -> None:
     out = tool(server, "search", query="zeppelin")
     assert out["isError"] is False and out["structuredContent"]["ok"] is False

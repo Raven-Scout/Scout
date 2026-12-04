@@ -468,7 +468,7 @@ def changes(vault: Path, reader: str, since: str, limit: int) -> QueryResult:
     """The vault's commits since ``since`` (a duration such as 2d, a date such as 2026-12-01, or a
     commit) that touch a note this reader sees, newest first: each with its date, subject and the
     visible notes it changed. No diffs: ``get`` a note to read it as it is now."""
-    from scout.kb.delta import delta
+    from scout.kb.delta import iter_delta
     from scout.kb.read import UsageError
 
     if not 1 <= limit <= MAX_CHANGES:
@@ -477,9 +477,26 @@ def changes(vault: Path, reader: str, since: str, limit: int) -> QueryResult:
     if not since:
         raise QueryError("bad_since", "say since when: a duration (8h, 2d, 1w), a date (2026-12-01) or a commit", 2)
     try:
-        commits = delta(vault, reader, since, with_diff=False)
+        commits = iter_delta(vault, reader, since, with_diff=False)
     except UsageError as e:
         raise QueryError("bad_since", str(e), 2) from e
+    # Lazily: only the commits up to the limit (and one more, to say there are more) are labelled;
+    # labelling all of a busy two days took most of a minute.
+    try:
+        rows, labels, more = _change_rows(commits, limit)
+    finally:
+        close = getattr(commits, "close", None)
+        if close is not None:
+            close()
+    return QueryResult(
+        results=rows,
+        extra={"since": since, "limit": limit, "truncated": more},
+        labels=list(labels.values()),
+        code=0 if rows else 1,
+    )
+
+
+def _change_rows(commits: Any, limit: int) -> tuple[list[dict[str, Any]], dict[str, Mapping[str, Any]], bool]:
     rows: list[dict[str, Any]] = []
     labels: dict[str, Mapping[str, Any]] = {}
     more = False
@@ -505,12 +522,7 @@ def changes(vault: Path, reader: str, since: str, limit: int) -> QueryResult:
                 "shallow_boundary": c.shallow_boundary,
             }
         )
-    return QueryResult(
-        results=rows,
-        extra={"since": since, "limit": limit, "truncated": more},
-        labels=list(labels.values()),
-        code=0 if rows else 1,
-    )
+    return rows, labels, more
 
 
 def _folder(raw: str) -> str:

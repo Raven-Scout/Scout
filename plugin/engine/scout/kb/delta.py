@@ -38,15 +38,16 @@ Git plumbing lives in :mod:`scout.kb.git_io`; this module keeps
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from scout.kb.git_io import (
+    BlobHeads,
     BlobUnreadable,
     Change,
     LogCommit,
-    blob_head,
     commit_changes,
     commit_diff,
     git_bytes,
@@ -135,9 +136,10 @@ def _log(root: Path, since: str) -> list[LogCommit]:
 class _Labeller:
     """Labels for one ``delta`` call: the current index is read once."""
 
-    def __init__(self, root: Path, policy: Policy) -> None:
+    def __init__(self, root: Path, policy: Policy, heads: BlobHeads) -> None:
         self.root = root
         self.policy = policy
+        self.heads = heads
         self.now = all_labels(root, policy)
 
     def _current(self, rel: str) -> Label | None:
@@ -155,7 +157,7 @@ class _Labeller:
         text = None
         if rev is not None and rel.lower().endswith(".md"):
             try:
-                data = blob_head(self.root, rev, rel, HEAD_BYTES)
+                data = self.heads.head(rev, rel, HEAD_BYTES)
             except BlobUnreadable:
                 return classify(rel, None, self.policy, unreadable=True)
             text = decode_head(data) if data is not None else None
@@ -188,38 +190,49 @@ def delta(vault: Path, reader: str, since: str, with_diff: bool) -> list[Commit]
 
     ``UsageError`` when ``since`` is neither a commit nor a duration, or the vault isn't a git repository.
     """
+    return list(iter_delta(vault, reader, since, with_diff))
+
+
+def iter_delta(vault: Path, reader: str, since: str, with_diff: bool) -> Iterator[Commit]:
+    """:func:`delta`, one commit at a time, newest first: a caller that wants only the first few
+    stops there, and the older commits are never labelled.
+
+    ``UsageError`` is raised here, before the first commit, as :func:`delta` raises it. Close the
+    iterator (or run it out) to stop its git process.
+    """
     if not reads_any(reader):
-        return []
+        return iter(())
     root = vault.resolve()
     commits = _log(root, since)
     if not commits:
-        return []
-    labeller = _Labeller(root, load_policy(root))
+        return iter(())
+    return _labelled(root, reader, commits, with_diff)
+
+
+def _labelled(root: Path, reader: str, commits: list[LogCommit], with_diff: bool) -> Iterator[Commit]:
     full = reader in FULL_READERS
     shallow = shallow_boundaries(root)
-    out: list[Commit] = []
-    for commit in commits:
-        if commit.parent is None and commit.sha in shallow:
-            parent = recorded_parent(root, commit.sha)
-            if parent is None:  # not a root that added every file: its own changes are unknown
-                if full:
-                    out.append(
-                        Commit(
+    with BlobHeads(root) as heads:
+        labeller = _Labeller(root, load_policy(root), heads)
+        for commit in commits:
+            if commit.parent is None and commit.sha in shallow:
+                parent = recorded_parent(root, commit.sha)
+                if parent is None:  # not a root that added every file: its own changes are unknown
+                    if full:
+                        yield Commit(
                             commit.sha, commit.subject, commit.author, [], None, shallow_boundary=True, date=commit.date
                         )
-                    )
+                    continue
+                commit = replace(commit, parent=parent)
+            touched = _paths(labeller, commit, commit_changes(root, commit))
+            paths = [(p, label) for p, label in touched if visible_to(label, reader, labeller.policy)]
+            if not paths:
                 continue
-            commit = replace(commit, parent=parent)
-        touched = _paths(labeller, commit, commit_changes(root, commit))
-        paths = [(p, label) for p, label in touched if visible_to(label, reader, labeller.policy)]
-        if not paths:
-            continue
-        subject = commit.subject if len(paths) == len(touched) else WITHHELD_SUBJECT
-        diff = commit_diff(root, commit, [p for p, _ in paths]) if with_diff else None
-        out.append(
-            Commit(sha=commit.sha, subject=subject, author=commit.author, paths=paths, diff=diff, date=commit.date)
-        )
-    return out
+            subject = commit.subject if len(paths) == len(touched) else WITHHELD_SUBJECT
+            diff = commit_diff(root, commit, [p for p, _ in paths]) if with_diff else None
+            yield Commit(
+                sha=commit.sha, subject=subject, author=commit.author, paths=paths, diff=diff, date=commit.date
+            )
 
 
 def cmd_delta(vault: Path, reader: str, since: str, with_diff: bool) -> Output:
