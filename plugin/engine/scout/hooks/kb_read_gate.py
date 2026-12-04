@@ -875,6 +875,30 @@ def _decide_bash(
                 return KB_READ
         return None
 
+    def folder(raw: str) -> bool | None:
+        """Whether the folder a ``cd`` names is there (a glob: any match that is one), so the walk knows a ``cd``
+        the shell refuses from one that lands; None for a path the gate can't work out."""
+        target = resolve(raw)
+        found = None if target is None else globs(target)
+        return None if found is None else any(os.path.isdir(one) for one in found)
+
+    def makes(raw: str, parents: bool) -> bool | None:
+        """Whether ``mkdir`` (``-p``: ``parents``) leaves a folder at the path a word names: it is one already, or
+        nothing is there and the folder it goes in (with ``-p``, the nearest one that is there) is a folder the run
+        may write in. None for a path the gate can't work out."""
+        target = resolve(raw)
+        if target is None:
+            return None
+        path = os.path.normpath(target)
+        if os.path.isdir(path):
+            return True
+        if os.path.lexists(path):
+            return False
+        parent = os.path.dirname(path)
+        while parents and not os.path.lexists(parent) and parent != os.path.dirname(parent):
+            parent = os.path.dirname(parent)
+        return os.path.isdir(parent) and os.access(parent, os.W_OK | os.X_OK)
+
     def git_read(read: GitRead, where: str) -> str | None:
         """A git call's reads (:func:`_git_reads_kb`), from the folder ``where`` it runs in."""
         found = _git_reads_kb(read, where, vault, env, resolve, text_of, names_vault)
@@ -942,6 +966,8 @@ def _decide_bash(
             place=resolve,
             command_word=command_word,
             run_path=env.get("PATH"),
+            folder=folder,
+            makes=makes,
         )
         or even_dollar_escape(command)
     )
