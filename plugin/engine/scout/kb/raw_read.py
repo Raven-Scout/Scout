@@ -605,6 +605,15 @@ def reads_contents_below(name: str, args: list[str]) -> bool:
     return False
 
 
+def searches_stdin(name: str, args: list[str]) -> bool:
+    """Whether ``name args``, given no path, searches its stdin when one is piped or redirected in rather than the
+    folder it runs in: ``rg``, ``ag``, ``ack``, and ``ugrep`` unless told to recurse (``echo hi | grep h`` under the
+    shell snapshot's ugrep). ``grep -r`` (GNU searches the folder whatever stdin is) and ``find``/``fd`` don't."""
+    if name in ("rg", "ag", "ack"):
+        return True
+    return name == "ugrep" and not _grep_recursive(name, args)
+
+
 # The flags whose value is a file the reader opens: a pattern file, a script, a file list.
 _FILE_FLAGS: dict[str, set[str]] = {
     **dict.fromkeys(("grep", "egrep", "fgrep", "rg"), {"-f", "--file"}),

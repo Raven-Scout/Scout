@@ -1863,6 +1863,7 @@ def _kb_read(
     fed: str | None,
     oldpwd: str | None = None,
     writes: list[str] | None = None,
+    stdin: bool = False,
 ) -> str | None:
     """Ask _KB_READ about each file a reading command reads (scout.kb.raw_read's readers, past their prefixes),
     and each input redirect, as the shell hands them over: brace lists expanded, the command's own variables put
@@ -1887,8 +1888,11 @@ def _kb_read(
             how = "folder" if raw_read.reads_folders(model, args) else "file"
             if how == "folder" and raw_read.reads_contents_below(model, args):
                 how = "recursive"  # the KB's "folder", and every file below it for Scout's secrets
-                if not operands and not stripped.fed:
-                    targets.append((".", where, "cwd"))  # `rg x`, `grep -r x`: the folder it runs in
+                # `rg x`, `grep -r x`: the folder it runs in, unless it searches a stdin it is handed
+                # (`ps | rg x`, `rg x < f`; ``stdin`` or an input redirect: review of #865, N1)
+                handed = stdin or fed is not None or bool(reads)
+                if not operands and not stripped.fed and not (handed and raw_read.searches_stdin(model, args)):
+                    targets.append((".", where, "cwd"))
             if stripped.fed:
                 names, listed = _fed_sources(fed)
                 roots = [(root, cwd, "covers") for root in listed]
@@ -5514,7 +5518,15 @@ def _segment_escape(
     if found is None and (_SECRET is not None or _KB_READ is not None):
         found = _secret_read(literal_words, literal_reads, cwd)
         if found is None and _KB_READ is not None:
-            found = _kb_read(literal_words, literal_reads, cwd, fed, oldpwd, targets)
+            found = _kb_read(
+                literal_words,
+                literal_reads,
+                cwd,
+                fed,
+                oldpwd,
+                targets,
+                stdin=bool(strings) or _HD_MARK.search(segment) is not None,
+            )
         if found is None and _GIT_READ is not None and _KB_READ is not None:
             found = _git_read(literal_words, cwd, oldpwd)
         if found is None and _GIT_READ is not None and _KB_READ is not None:

@@ -208,6 +208,8 @@ RECURSIVE_SECRET_READS = (
     "zip -qr out.zip ~",
     "cp -R ~ copy",  # a recursive copy reads what it copies
     "rsync -a ~/ copy/",
+    "cd ~ && echo hi | grep -r h",  # grep -r given no path searches the folder, piped stdin or not
+    "cd ~ && echo hi | ugrep -r h",
 )
 
 
@@ -241,6 +243,13 @@ def test_a_recursive_read_of_a_folder_holding_the_secrets_is_denied(
         "grep x ~/.scout-secrets/telegram-bot-token",
         "grep -r x ~/.scout-secrets/telegram-chat-id",
         "cat notes/a.md | grep x",
+        # A search given no path reads a stdin it is handed, not the folder it runs in (review of #865, N1).
+        "cd ~ && echo hi | grep h",  # the shell snapshot's ugrep too
+        "cd ~ && ps aux | rg scout",
+        "cd ~ && ag x < /dev/null",
+        "cd ~ && rg x <<< hi",
+        "cd ~ && rg x <<EOF\nhi\nEOF",
+        "cd ~ && echo hi | ack x",
     ],
 )
 def test_a_recursive_read_that_holds_no_secret_is_allowed(vault: Path, secrets: Path, command: str) -> None:
