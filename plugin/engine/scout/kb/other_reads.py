@@ -1458,16 +1458,39 @@ class CopyWrites:
 EVERYWHERE = "/"
 
 
+# `[::1]:path`, `user@[fe80::1%en0]:path`: a bracketed host, which a `:` inside doesn't end.
+_BRACKET_HOST = re.compile(r"(?:[^/:@\[\]]*@)?\[[^\]/]*\]:(.*)", re.S)
+# scp's `scp://[user@]host[:port][/path]`.
+_SCP_URI = re.compile(r"scp://[^/]*(?:/(.*))?", re.S)
+
+
 def _remote(path: str) -> str:
     """A local spelling of an scp/rsync remote operand (``host:x`` is ``~/x`` on a host that may be this one), or
-    ``path`` when it is local: a ``:`` before any ``/``."""
+    ``path`` when it is local: a ``:`` before any ``/``. A bracketed host (``[::1]:x``) is a host too, and scp's
+    ``scp://host/x`` is ``~/x`` (:func:`_remotes` also gives ``/x``: security review of #842, F9)."""
     if path.startswith("rsync://"):
         rest = path[len("rsync://") :].partition("/")[2]
         return "~/" + rest
-    head, colon, rest = path.partition(":")
-    if not colon or "/" in head or not head:
-        return path
+    uri = _SCP_URI.fullmatch(path)
+    if uri is not None:
+        return "~/" + (uri[1] or "").lstrip("/")
+    bracket = _BRACKET_HOST.fullmatch(path)
+    if bracket is not None:
+        rest = bracket[1]
+    else:
+        head, colon, rest = path.partition(":")
+        if not colon or "/" in head or not head:
+            return path
     return rest if rest.startswith(("/", "~")) else "~/" + rest
+
+
+def _remotes(path: str) -> list[str]:
+    """Every local spelling of a remote target: :func:`_remote`'s, and for ``scp://host/x``, whose path some scp
+    builds read from the remote's home and others from its root, ``/x`` too."""
+    local = _remote(path)
+    if _SCP_URI.fullmatch(path) is not None:
+        return [local, "/" + local.removeprefix("~/")]
+    return [local]
 
 
 def _inside(dest: str, source: str) -> str:
@@ -1546,7 +1569,7 @@ def _copy_writes(kind: str, args: list[str]) -> CopyWrites:
         dests, sources = plain[-1:], plain[:-1]
     else:
         return out  # `rsync -r src` lists what it would copy
-    dests = [_remote(d) for d in dests] if kind in ("rsync", "scp") else dests
+    dests = [local for d in dests for local in _remotes(d)] if kind in ("rsync", "scp") else dests
     # rsync's -R is --relative, not a recursive copy.
     recursive = kind != "install" and _recursive(opts, "ra" if kind == "rsync" else "rRa", ("--recursive", "--archive"))
     relative = kind == "cp" and _has(opts, "--parents")
