@@ -88,6 +88,8 @@ if TYPE_CHECKING:
     from scout.kb.git_read import GitRead
 
 GATE = "kb-read-gate"
+# The most of a run script's text the gate reads to judge it as the program it is (live_run.SCRIPT_TEXT).
+MAX_SCRIPT_TEXT = 256 * 1024
 MARK = f"[scout:{GATE}]"
 # Claude Code's file-writing tools: a run's write into hook or agent config is denied (scout.kb.hook_paths).
 WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
@@ -149,6 +151,8 @@ def _deny_bash() -> str:
         f"(cat, grep, ls, find, head, tail, sed, awk, wc, git show …), directly or through a variable, a loop, "
         f"xargs or a recursive search from the vault: that skips the privacy labels. {_REPLACEMENT} "
         "To change a note, Read it and Edit it, or change it by rule with `scripts/scoutctl kb edit <path> --ops -`. "
+        "To check a note's line lengths and the rest of the KB's rules, stage it and run "
+        "`scripts/scoutctl kb lint --staged`. "
         "To search other folders, name one outside the KB "
         "(e.g. `rg x scripts/`)."
     )
@@ -253,6 +257,22 @@ def _deny_git_dir(form: str) -> str:
     )
 
 
+def _deny_built_command(form: str) -> str:
+    return (
+        f"{MARK} In a scheduled run, a program doesn't start {form} (an argument list from variables, joins or its "
+        "operands) when the command names git, a knowledge-base/ path or a file that decides Scout's checks: the gate "
+        "can't tell what it runs. Spell the command out as a list of literals, or run it from the shell."
+    )
+
+
+def _deny_python_startup(form: str) -> str:
+    return (
+        f"{MARK} A scheduled run doesn't write {form} (Python's user site-packages: a usercustomize.py or .pth file "
+        "there runs in every python3, outside Scout's checks). Install nothing there; say in the run notes what you "
+        "need."
+    )
+
+
 def _deny_startup(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't write {form} (the shell's login and rc files, LaunchAgents): they run "
@@ -300,6 +320,19 @@ def _deny_unresolved(form: str) -> str:
 # allowed and recorded as a `kb_read_gate.unresolved_read` event with its categories (UNRESOLVED_CATEGORIES)
 # until there's data to decide on. The KB reads the gate can work out are denied either way.
 DENY_UNRESOLVED_READS = False
+# A run's interpreter program (python, ruby, node, php, perl…) that reads a KB note and writes only into the KB: an
+# edit in place (read the note, change it, write it back; `ruby -i -pe`, `perl -pi -e`). True denies it as the read
+# it also is. Off for now (Jordan's call, #824's review): a replay of real runs found about one per run, keeping the
+# KB up to date, and runs have no sanctioned edit path yet. So each is allowed and recorded as a
+# `kb_read_gate.kb_edit` event, once per command: {"mode": <SCOUT_MODE>, "targets": <how many KB files it
+# writes>, "non_kb_targets": <how many files outside the KB it rewrites in place alongside them>}, counts only, no
+# paths. A program that edits a KB note and a vault file in place (each file it reads it writes back, each file it
+# writes outside the KB it read) is one too: non_kb_targets > 0 tells it apart, since what it read in the KB may
+# now be in that file. What the program does with what it read isn't followed: a file name, an exit code or an
+# exception carries data, so the record is the safety net until runs get a sanctioned edit command. Neither switch
+# touches the other's reads. Every other interpreter read of a KB note is denied either way: read-only, or read
+# there and written outside the KB (a copy out).
+DENY_INTERPRETER_KB_EDITS = False
 # A run's git call that prints file contents from a folder, a repository or a path the gate can't work out (a
 # variable or substitution in -C, --git-dir, --work-tree or a path). True denies it; off, like
 # DENY_UNRESOLVED_READS, until a replay of real runs says how often it happens: recorded as `git_unresolved`.
@@ -310,7 +343,21 @@ DENY_UNRESOLVED_GIT_READS = False
 # event's `git_whole_repo` list. A call that prints names only (`--stat`, `--name-only`, `status`) is never counted.
 DENY_GIT_WHOLE_REPO_READS = False
 # What made a read unresolved, by the placeholder live_run left in its word; and the two git kinds above.
-# program_path: a file a program's text opens by a path it builds at run time (awk, perl; scout.kb.other_reads).
+# program_path: a file a program's text opens by a path it builds at run time (awk, perl; scout.kb.other_reads), or a
+# script or module run from outside the vault that isn't Scout's own. program_path:vault_script: a script in the vault
+# that isn't Scout's own (scout.kb.trusted_scripts; a run may have written it). program_path:trusted_script: a script
+# of Scout's own, allowed as scoutctl is but still recorded (what a script reads isn't in the command). Each script is
+# recorded once per run, as long as its content stays the same (_first_in_run).
+VAULT_SCRIPT = "program_path:vault_script"
+# A script outside the vault and the plugin (a run's scratch file): recorded once per run, as vault scripts are.
+RUN_SCRIPT = "program_path:run_script"
+# A KB note handed to a script that isn't Scout's own (`python3 /tmp/x.py knowledge-base/a.md`): what it does with it
+# isn't in the command. Recorded every time, not denied, unless DENY_UNRESOLVED_READS or DENY_INTERPRETER_KB_EDITS.
+SCRIPT_KB_OPERAND = "script_kb_operand"
+# A script of Scout's own run bare after one of the vault's own scripts in the same command: trusted, though what that
+# script wrote first can't be seen. Recorded every time; DENY_UNRESOLVED_READS denies it.
+TRUSTED_AFTER_VAULT_SCRIPT = "program_path:trusted_after_vault_script"
+TRUSTED_SCRIPT_RUN = "program_path:trusted_script"
 # program_path:vault_script: a script the vault's git tracks unchanged (scout.kb.script_files.vault_tracked) whose text
 # reads the KB, or runs a script the gate can't read: the vault's own tooling, recorded rather than denied (#840).
 VAULT_SCRIPT_READ = "program_path:vault_script"
@@ -326,8 +373,10 @@ REWRITABLE_SCRIPT = "program_path:rewritable_script"
 TRACKED_SCRIPT_KB_READ_EVENT = "kb_read_gate.tracked_script_kb_read"
 UNRESOLVED_CATEGORIES = (
     "xargs_input", "command_output", "unset_variable", "program_path", "git_unresolved", "git_whole_repo",
-    "git_pickaxe", VAULT_SCRIPT_READ, RUN_SCRIPT_UNFOLLOWED, REWRITABLE_SCRIPT,
+    "git_pickaxe", VAULT_SCRIPT, TRUSTED_SCRIPT_RUN, RUN_SCRIPT, SCRIPT_KB_OPERAND, TRUSTED_AFTER_VAULT_SCRIPT,
+    RUN_SCRIPT_UNFOLLOWED, REWRITABLE_SCRIPT,
 )  # fmt: skip
+_SCRIPTS_SEEN_RUNS = 64
 # How many files a script word's glob may match (`bash scripts/*.sh`) for the gate to judge each.
 MAX_SCRIPT_MATCHES = 64
 
@@ -515,7 +564,7 @@ def _deny_path_word(form: str) -> str:
 
 def _deny_skip_form(form: str) -> str:
     from scout.kb import hook_paths as hp
-    from scout.kb.live_run import GIT_FORM, PATH_FORM
+    from scout.kb.live_run import BUILT_COMMAND, GIT_FORM, PATH_FORM
 
     if form.startswith(GIT_FORM):
         return _deny_git_form(form)
@@ -538,6 +587,9 @@ def _deny_skip_form(form: str) -> str:
         hp.AGENT_SETTINGS: _deny_agent_settings,
         hp.ENGINE: _deny_engine,
         hp.RUNNER_SCRIPTS: _deny_engine,
+        hp.INSTALLED_SCRIPTS: _deny_engine,
+        BUILT_COMMAND: _deny_built_command,
+        hp.PYTHON_STARTUP: _deny_python_startup,
         hp.STARTUP: _deny_startup,
         hp.HARD_LINK: _deny_hard_link,
         hp.GIT_DIR: _deny_git_dir,
@@ -570,6 +622,75 @@ def _record_tracked_script_kb_reads(vault: Path, scripts: int, mode: str | None)
     """Queue the KB reads the vault's tracked scripts made in one command: how many scripts and the run's mode, never
     a path (see :data:`TRACKED_SCRIPT_KB_READ_EVENT`)."""
     _PENDING_AUDIT.append((vault, TRACKED_SCRIPT_KB_READ_EVENT, {"mode": mode, "scripts": scripts}))
+
+
+def _first_in_run(
+    env: Mapping[str, str], run: object, scripts: dict[str, set[str]], vault: Path | None = None
+) -> set[str]:
+    """The categories in ``scripts`` (category -> the scripts' resolved paths) with a script this run hasn't had
+    recorded yet, as it is now: keyed on the script's path and a hash of its content, so a script the run edits
+    after its first record is recorded again. Kept as hashes, never names, in the owner's store
+    (:func:`scout.kb.hook_paths.kb_gate_scripts_path`: ``~/.local/state/scout/``, or ``$SCOUT_STATE_DIR``;
+    protected, so a run can't poison it), for the last :data:`_SCRIPTS_SEEN_RUNS` runs. Fails toward recording:
+    without a run id, a file it can't read, a script it can't hash, a store it can't write, or one in the vault
+    (where a run could write it), every category is recorded. It only ever skips a record, never a decision."""
+    import hashlib
+
+    from scout.kb.hook_paths import kb_gate_scripts_path
+
+    path = kb_gate_scripts_path(env)
+    if not isinstance(run, str) or not run or (vault is not None and _vault_rel(vault, path) is not None):
+        return set(scripts)
+    keys: dict[str, set[str]] = {}
+    always: set[str] = set()
+    for category, found in scripts.items():
+        for script in found:
+            try:
+                content = hashlib.sha256(Path(script).read_bytes()).hexdigest()
+            except OSError:
+                always.add(category)  # one it can't hash: recorded every time
+                continue
+            key = hashlib.sha256(f"{category}\0{script}\0{content}".encode("utf-8", "surrogateescape"))
+            keys.setdefault(category, set()).add(key.hexdigest()[:24])
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8")) if path.is_file() and not path.is_symlink() else {}
+    except (OSError, ValueError):
+        loaded = {}
+    runs = loaded.get("runs", {}) if isinstance(loaded, dict) else {}
+    if not isinstance(runs, dict):
+        runs = {}
+    seen = set(runs.get(run) or [])
+    fresh = {category for category, ks in keys.items() if not ks <= seen}
+    every = set().union(*keys.values()) if keys else set()
+    if every - seen:
+        runs.pop(run, None)
+        runs[run] = sorted(seen | every)
+        runs = dict(list(runs.items())[-_SCRIPTS_SEEN_RUNS:])
+        try:
+            from scout import safe_write
+
+            path.parent.mkdir(parents=True, exist_ok=True)
+            safe_write.atomic_write_text(path, json.dumps({"runs": runs}, sort_keys=True) + "\n", fsync=False)
+        except Exception:  # noqa: BLE001 - it can't keep what it recorded: record every one this time and next
+            return set(scripts)
+    return fresh | always
+
+
+def _record_kb_edit(
+    vault: Path, targets: int, non_kb_targets: int, mode: str | None, *, unplaced: int = 0, prints: int = 0
+) -> None:
+    """Queue an allowed interpreter edit of KB notes (see :data:`DENY_INTERPRETER_KB_EDITS`): how many KB files the
+    command writes, how many files outside the KB it rewrites in place alongside them, how many it writes where the
+    gate can't place, whether it also prints (stdout or stderr: 1, what it read may be in the transcript), and the
+    run's mode, never the command or a path."""
+    payload = {
+        "mode": mode,
+        "targets": targets,
+        "non_kb_targets": non_kb_targets,
+        "unplaced_targets": unplaced,
+        "prints": prints,
+    }
+    _PENDING_AUDIT.append((vault, "kb_read_gate.kb_edit", payload))
 
 
 def _record_unresolved_command_word(vault: Path, kinds: list[str], mode: str | None) -> None:
@@ -610,6 +731,7 @@ def _decide_bash(
     mode: str | None,
     depth: int = 0,
     reader: str = "autonomous",
+    run: object = None,
 ) -> str | None:
     """The deny reason for a run's shell command in the vault, or None: the path checks, the KB read checks and the
     commands git runs for it (each judged the same way, ``depth`` deep)."""
@@ -617,6 +739,7 @@ def _decide_bash(
 
     from scout.kb import hook_paths, live_run
     from scout.kb.live_run import (
+        ARCHIVE,
         COMMAND_WORD_FORM,
         DELEGATE_FORM,
         DENIED_IN,
@@ -624,17 +747,28 @@ def _decide_bash(
         ENGINE_OWNER_FORM,
         GIT_FORM,
         HOME_FORM,
+        IS_DIR,
         KB_READ,
         LAB_OWNER_FORM,
+        MODULE,
         OWN,
+        PLANTED,
         RECORDED_KB_READS,
         RECORDED_REWRITABLE,
         RECORDED_RUN_SCRIPTS,
         RECORDED_SCRIPTS,
         RESOLVED,
         RESOLVED_WHY,
+        RUN_SCRIPT_RUN,
+        SCRIPT,
+        SCRIPT_AFTER,
         SCRIPT_FORM,
+        SCRIPT_OPERAND,
+        SCRIPT_PLAIN,
+        SCRIPT_TEXT,
+        TRUSTED_SCRIPT,
         UNRESOLVED_READ,
+        VAULT_SCRIPT_RUN,
         denied_word,
         even_dollar_escape,
         expansion_escape,
@@ -907,6 +1041,33 @@ def _decide_bash(
                 return None
             rels = (_vault_rel(vault, paths.resolve_path(one)) for one in globs(target) or [target])
             return KB_READ if any(rel is not None and rel != "." and is_kb_path(rel) for rel in rels) else None
+        if how == IS_DIR:  # whether a word names a folder (live_run.IS_DIR)
+            return IS_DIR if target is not None and os.path.isdir(target) else None
+        if how == TREE:  # a folder a command copies or links whole (live_run.TREE)
+            return _judge_tree(target)
+        if how == ARCHIVE:  # an archive a command extracts, and where (live_run.ARCHIVE)
+            return _judge_archive(raw)
+        if how == SCRIPT_OPERAND:  # handed to a script that isn't Scout's own (live_run.SCRIPT_OPERAND)
+            found = kb_read(raw, "file")
+            if found != KB_READ:
+                return found
+            if DENY_UNRESOLVED_READS or DENY_INTERPRETER_KB_EDITS:
+                return KB_READ
+            unresolved.add(SCRIPT_KB_OPERAND)
+            return None
+        if how == SCRIPT_TEXT:  # a run script's text, to judge as the program it is (live_run.SCRIPT_TEXT)
+            return _script_text(target)
+        if how == MODULE:  # a module a Python program imports, in a folder Python looks in (live_run.MODULE)
+            return _module_here(target)
+        if how in (SCRIPT, SCRIPT_PLAIN, SCRIPT_AFTER):  # the script file an interpreter runs (live_run.SCRIPT)
+            return _judge_script(target, trustable=how != SCRIPT_PLAIN, after=how == SCRIPT_AFTER)
+        if how == "kb_edit":  # an interpreter's edit of KB notes (live_run.KB_EDIT); ``raw``: how many it writes
+            if DENY_INTERPRETER_KB_EDITS:
+                return KB_READ
+            parts = raw.split(":") + ["0", "0", "0"]
+            kb, outside, unplaced, prints = (int(p) if p.isdigit() else 0 for p in parts[:4])
+            edits.append((kb if parts[0].isdigit() else 1, outside, unplaced, prints))
+            return None
         if target is None:
             # In a script the command handed the KB (`F=knowledge-base/x sh catf.sh`), a read the gate can't place
             # may be it: live_run counts it as a KB read (review of #840, round 2).
@@ -930,6 +1091,88 @@ def _decide_bash(
                     return KB_READ
             elif how == "covers" and (rel == "." or any(d.startswith(rel + "/") for d in KB_DIRS)):
                 return KB_READ
+        return None
+
+    def _script_text(target: str | None) -> str | None:
+        """A run script's text (live_run._SCRIPT_TEXT_MARK first), or None when it isn't a regular file of at most
+        MAX_SCRIPT_TEXT bytes of UTF-8 text: the run of it is recorded instead."""
+        from scout.kb.live_run import _SCRIPT_TEXT_MARK
+
+        if target is None:
+            return None
+        try:
+            here = paths.resolve_path(target)
+            if not here.is_file() or here.stat().st_size > MAX_SCRIPT_TEXT:
+                return None
+            return _SCRIPT_TEXT_MARK + here.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError, ValueError):
+            return None
+
+    def _module_here(target: str | None) -> str | None:
+        """KB_READ when a module of that name is in that folder (``x.py``, a package ``x/``, ``x.pyc``, an extension
+        ``x.*.so``): a program handed a KB note imports code the run may have written; else None."""
+        if target is None:
+            return None
+        base = str(paths.resolve_path(target))
+        found = any(os.path.exists(base + ext) for ext in (".py", ".pyc", ".pyw")) or os.path.isdir(base)
+        return KB_READ if found or glob.glob(glob.escape(base) + ".*so") else None
+
+    walked: dict[Path, bool | None] = {}  # each folder _judge_tree looks through, once per command
+
+    def _judge_tree(target: str | None) -> str | None:
+        """KB_READ for a copy or link of a folder that holds a link into or above a KB folder
+        (scout.kb.planted_links), or one too big to walk (past MAX_ENTRIES, or a folder it can't list): what it
+        holds lands where a later command's read never reaches the gate, so not knowing is a deny. PLANTED when
+        the gate can't work out the folder at all (the rest of the command reads nothing below where it lands);
+        else None."""
+        from scout.kb.planted_links import tree_reaches_kb
+
+        if target is None:
+            return PLANTED
+        root = paths.resolve_path(target)
+        if root not in walked:  # 64 copies of one wide folder walk it once (#856's scan budget)
+            walked[root] = tree_reaches_kb(root, vault)
+        found = walked[root]
+        return KB_READ if found or found is None else None
+
+    def _judge_archive(raw: str) -> str | None:
+        """As _judge_tree, for an archive extracted into a folder (``raw``: the archive, NUL, the folder)."""
+        from scout.kb.planted_links import archive_reaches_kb
+
+        word, _, dest = raw.partition("\0")
+        target = resolve(word)
+        if target is None or word.rstrip("/").endswith("/-") or not dest:
+            return PLANTED
+        found = archive_reaches_kb(paths.resolve_path(target), Path(dest), vault)
+        return KB_READ if found else PLANTED if found is None else None
+
+    def _judge_script(target: str | None, *, trustable: bool, after: bool = False) -> str | None:
+        """TRUSTED_SCRIPT for Scout's own script run bare (``trustable``: live_run._bare_run;
+        scout.kb.trusted_scripts), noted as a trusted run; else None, noting the run of it: one in the vault (not a
+        KB file: that one's read is judged as a file) as a vault script (VAULT_SCRIPT_RUN, so a script of Scout's
+        own run after it is still trusted, ``after``, and recorded), any other as a run script, or a program_path
+        when the gate can't work it out. DENY_UNRESOLVED_READS denies one that isn't Scout's own, and one ``after``."""
+        from scout.kb.trusted_scripts import plugin_roots, trusted_script
+
+        here = None if target is None else paths.resolve_path(target)
+        if here is not None and trustable and trusted_script(here, vault, env):
+            if after and DENY_UNRESOLVED_READS:
+                return UNRESOLVED_READ
+            if after:
+                unresolved.add(TRUSTED_AFTER_VAULT_SCRIPT)
+            scripts.setdefault(TRUSTED_SCRIPT_RUN, set()).add(str(here))
+            return TRUSTED_SCRIPT
+        if DENY_UNRESOLVED_READS:
+            return UNRESOLVED_READ
+        rel = None if here is None else _vault_rel(vault, here)
+        if here is None or (rel is None and any(here.is_relative_to(root) for root in plugin_roots(env))):
+            unresolved.add("program_path")  # a script path the gate can't work out, or the plugin's run another way
+        elif rel is None:  # a run's own script: what it reads isn't in the command
+            scripts.setdefault(RUN_SCRIPT, set()).add(str(here))
+            return RUN_SCRIPT_RUN
+        elif rel != "." and not is_kb_path(rel):
+            scripts.setdefault(VAULT_SCRIPT, set()).add(str(here))
+            return VAULT_SCRIPT_RUN
         return None
 
     def folder(raw: str) -> bool | None:
@@ -993,6 +1236,10 @@ def _decide_bash(
     memo: dict[str, list[str] | None] = {}
     unresolved: set[str] = set()
     whole_repo: set[str] = set()
+    scripts: dict[str, set[str]] = {}  # category -> the scripts it runs, resolved (_judge_script)
+    # each interpreter edit of KB notes the command runs: how many KB files it writes, and how many files outside
+    # the KB it rewrites in place alongside them
+    edits: list[tuple[int, int, int, int]] = []
     unresolved_words: set[str] = set()
 
     def command_word(kind: str) -> str | None:
@@ -1106,13 +1353,24 @@ def _decide_bash(
         if depth >= EMBEDDED_DEPTH:
             _record_hook_skip(vault, hook_paths.TOO_MANY, mode)
             return _deny_skip_form(hook_paths.TOO_MANY)
-        reason = _decide_bash(program, cwd, vault, env, mode, depth + 1, reader)
+        reason = _decide_bash(program, cwd, vault, env, mode, depth + 1, reader, run)
         if reason is not None:
             return reason
     if tracked_reads:
         _record_tracked_script_kb_reads(vault, len(tracked_reads), mode)
+    if scripts:
+        unresolved |= _first_in_run(env, run, scripts, vault)
     if unresolved:
         _record_unresolved_read(vault, sorted(unresolved), mode, sorted(whole_repo))
+    if edits:
+        _record_kb_edit(
+            vault,
+            sum(e[0] for e in edits),
+            sum(e[1] for e in edits),
+            mode,
+            unplaced=sum(e[2] for e in edits),
+            prints=max(e[3] for e in edits),
+        )
     if unresolved_words:
         _record_unresolved_command_word(vault, sorted(unresolved_words), mode)
     return None
@@ -1150,7 +1408,7 @@ def decide(
         blank = _word_blank(command)
         if blank is not None:
             return _deny_word_blank(blank)
-        reason = _decide_bash(command, cwd, vault, env, mode, reader=reader)
+        reason = _decide_bash(command, cwd, vault, env, mode, reader=reader, run=payload.get("session_id"))
         from scout.kb.live_run import DENIED_IN
 
         if reason is not None and DENIED_IN and reason.startswith(f"{MARK} "):

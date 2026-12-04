@@ -1438,7 +1438,7 @@ def lease_findings(rows: list[OutcomeRow], *, vault: Path, cutoff: datetime) -> 
 
 
 # A scheduled run's python (or other interpreter) program that edits a KB note: the read gate is to record it as
-# a `kb_read_gate.kb_edit` event (once per command, {"mode", "targets"}, no paths) and allow it while
+# a `kb_read_gate.kb_edit` event (once per command, {"mode", "targets", "non_kb_targets"}, no paths) and allow it while
 # DENY_INTERPRETER_KB_EDITS is off (follow-up to #824). `scoutctl kb edit` replaces it; this finding counts the
 # records per run, so the owner can see when runs have stopped and the switch can go on.
 KB_EDIT_EVENT = "kb_read_gate.kb_edit"
