@@ -785,3 +785,10 @@ html:not(.js) .vb-trace { display: none; }
 .legal .lead { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 4px 24px 8px; margin: 0 0 20px; }
 .legal .lead p { font-size: 18px; color: var(--ink); }
 .legal .code { padding-right: 16px; margin: 0 0 16px; }
+
+/* ---------- hero preview link and 07 · across your agents ---------- */
+.hero-news { display: inline-flex; align-items: center; gap: 10px; margin: 0 0 18px; padding: 5px 12px 5px 5px; border: 1px solid var(--line-2); border-radius: 999px; background: var(--surface); color: var(--ink-2); font-size: 13.5px; line-height: 1.35; text-decoration: none; max-width: 100%; }
+.hero-news b { font: 500 11px/1 var(--mono); letter-spacing: .04em; text-transform: uppercase; color: var(--acc-ink); background: var(--acc-wash); border-radius: 999px; padding: 5px 9px; flex: none; }
+.hero-news:hover { color: var(--ink); border-color: var(--acc); }
+.agents { border-bottom: 1px solid var(--line); }
+.agents .chat-fig .msg .tag { margin-left: 4px; white-space: nowrap; }

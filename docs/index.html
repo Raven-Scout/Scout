@@ -61,6 +61,7 @@
       <a href="#self"><span>04</span>Edits itself</a>
       <a href="#commits"><span>05</span>Commits</a>
       <a href="#anywhere"><span>06</span>Read anywhere</a>
+      <a href="#agents"><span>07</span>Across agents</a>
     </div>
   </nav>
   <div class="progress" aria-hidden="true"><i id="progress"></i></div>
@@ -72,6 +73,7 @@
   <section class="hero" aria-labelledby="hero-title">
     <div class="wrap hero-grid">
       <div>
+        <a class="hero-news" href="#agents"><b>Preview</b><span>Your vault, in an always-on agent: Claude Duet reads it over MCP</span><span aria-hidden="true">→</span></a>
         <p class="kicker">Scout · for Claude Code</p>
         <h1 id="hero-title">Your work, as files you own.</h1>
         <p class="lede">Scout is a background agent for Claude Code. Through the day it reads your Slack, email, calendar, tickets and meeting notes, checks them against each other, and leaves you a short list of what needs you, with its sources. Everything it learns goes into plain Markdown in <code>~/Scout</code> on your Mac, one git commit per run.</p>
@@ -478,6 +480,7 @@ On track for the December beta.
           <li><b>Claude Code</b><span><code>/scout-ask</code> answers from your notes; <code>/scout-work</code> works today's list.</span></li>
           <li><b>Slack or Telegram</b><span>A short summary after each run, if you connect one, and now and then one question no tool can answer.</span></li>
           <li><b>Your team</b><span>Share chosen folders. Everything private stays on your Mac.</span></li>
+          <li><b>Claude Duet</b><span>An always-on agent on the web and your phone reads your vault over MCP. In preview: <a href="#agents">see how</a>.</span></li>
           <li class="soon"><b>Other agents</b><span>Antigravity, Codex and Gemini CLIs are planned, not supported yet.</span></li>
         </ul>
         <figure class="mock-fig chat-fig">
@@ -494,6 +497,39 @@ On track for the December beta.
           <figcaption>A run's summary in a Slack DM, and the one question Scout asks. Pick an answer, or wait and one is sent for you. Your answer goes into your notes, and it never asks twice. Names are invented.</figcaption>
         </figure>
       </div>
+    </div>
+  </section>
+
+  <!-- ============ 07 · ACROSS YOUR AGENTS ============ -->
+  <section id="agents" class="agents" aria-labelledby="agents-title" data-chapter>
+    <div class="wrap">
+      <div class="section-head">
+        <p class="kicker">07 · Across your agents</p>
+        <h2 id="agents-title">One vault, across your agents and devices.</h2>
+        <p>Scout is the engine behind your agents: a knowledge graph and query layer above any one agent's memory. Its runs keep the vault current on your machine. Your other agents read it, and suggest additions you accept or reject, wherever you are. Claude Duet, an always-on agent on the web and your phone, is the first to work this way.</p>
+      </div>
+      <div class="grid-2">
+        <div class="layers">
+          <div class="layer"><span class="n">1</span><div><b>One engine, one vault</b><span>Scout's scheduled runs keep writing your vault on your machine, as they always have. Nothing about them changes.</span></div></div>
+          <div class="layer"><span class="n">2</span><div><b>A query layer other agents can call</b><span><code>scoutctl query</code> for agent CLIs, and <code>scoutctl mcp serve</code>, the same verbs as a remote MCP server that you run yourself and add to Claude as a connector.</span></div></div>
+          <div class="layer"><span class="n">3</span><div><b>Read from any device</b><span>Duet searches your notes, reads a note and follows its links, and asks what changed since yesterday.</span></div></div>
+          <div class="layer"><span class="n">4</span><div><b>Proposals, not writes</b><span>Duet can propose a note edit, a new fact or a task update. Each lands in its own inbox and changes nothing until you accept it.</span></div></div>
+          <div class="layer"><span class="n">5</span><div><b>A view per agent</b><span>Each agent has its own token and its own view of the vault. It sees private notes only if you allow it, and every read is logged with its name.</span></div></div>
+        </div>
+        <figure class="mock-fig chat-fig">
+          <div class="demo chat" aria-hidden="true">
+            <div class="chat-head"><span class="av">D</span><div><b>Claude Duet</b><span>on your phone · reading your Scout vault</span></div></div>
+            <div class="chat-body">
+              <div class="msg me">What changed on PROJ-1234 since yesterday?</div>
+              <div class="msg">From your notes: Sam moved PROJ-1234 to Done at 18:12, but its pull request is still open with no approvals. Priya's review is the next step.</div>
+              <div class="msg me">Remind me to chase Priya tomorrow</div>
+              <div class="msg">Proposed a task update in Scout: <b>Chase Priya's review of PROJ-1234</b>, tomorrow. <span class="tag warn">waiting for your OK</span></div>
+            </div>
+          </div>
+          <figcaption>Illustration of Claude Duet answering from a Scout vault and proposing a change. Names are invented.</figcaption>
+        </figure>
+      </div>
+      <p class="note"><b>Preview.</b> This works today on the maintainer's own vault, with the server running on their Mac. The code is in review (<a href="https://github.com/Raven-Scout/Scout/pull/845">#845</a>, <a href="https://github.com/Raven-Scout/Scout/pull/853">#853</a>, <a href="https://github.com/Raven-Scout/Scout/pull/884">#884</a>, <a href="https://github.com/Raven-Scout/Scout/pull/885">#885</a>) and isn't in a release yet.</p>
     </div>
   </section>
 
@@ -706,6 +742,7 @@ On track for the December beta.
       <li role="option" id="ck-5" data-href="#self">04 It edits itself</li>
       <li role="option" id="ck-6" data-href="#commits">05 Every run is a commit</li>
       <li role="option" id="ck-7" data-href="#anywhere">06 Read it anywhere</li>
+      <li role="option" id="ck-12" data-href="#agents">07 One vault, across your agents</li>
       <li role="option" id="ck-8" data-href="#app">The Mac app</li>
       <li role="option" id="ck-9" data-href="#privacy">Privacy and trust</li>
       <li role="option" id="ck-10" data-href="#install">Install</li>
