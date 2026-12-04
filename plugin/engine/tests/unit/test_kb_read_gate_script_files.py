@@ -1541,6 +1541,7 @@ def test_a_source_the_gate_cant_place_is_refused_beside_a_changed_file(repo: Pat
         "bash --init-file tmp/evil.sh -ic true",
         "fpath=(tmp $fpath); autoload -Uz evilf; evilf",
         "FPATH=tmp; autoload evilf; evilf",
+        "fpath=(.venv $fpath); autoload evilf; evilf",
         "PATH=tmp/bin:$PATH; evilcmd",
         "path=(tmp/bin $path); evilcmd",
         'PATH="$PWD/tmp/bin:$PATH" evilcmd',
@@ -1567,8 +1568,7 @@ def test_ordinary_search_paths_and_shells_stay_allowed(repo: Path) -> None:
         "sh < docs/a.md",  # a file with no command in it
         "bash -c true",
         'PATH="/usr/bin:$PATH" git status',
-        'export PATH="$HOME/.local/bin:$PATH"; ls docs',
-        'PATH="$VIRTUAL_ENV/bin:$PATH" python3 -V',
+        'export PATH="$HOME/.local/bin:$PATH"',
         "env -S 'git status'",
     ):
         assert _bash(repo, command) is None, command
@@ -1587,6 +1587,7 @@ def test_ordinary_search_paths_and_shells_stay_allowed(repo: Path) -> None:
         "export F=knowledge-base/people.md; bash scripts/catf.sh",
         "bash scripts/catlist.sh tmp/list",
         "bash scripts/catlist.sh /dev/stdin <<< knowledge-base/people.md",
+        "bash scripts/wrap.sh trap 'cat knowledge-base/people.md' EXIT",
     ],
 )
 def test_the_kb_handed_to_the_vaults_own_script_is_read_as_the_top_level_reads_it(repo: Path, command: str) -> None:
@@ -1832,10 +1833,10 @@ def test_ordinary_path_changes_and_makefiles_stay_allowed(repo: Path) -> None:
     _owners(repo, "Makefile", "all:\n\techo ok\n")
     _owners(repo, "docs/Makefile", "all:\n\techo ok\n")
     for command in (
-        'export PATH="$HOME/.local/bin:$PATH"; ls docs',
-        'export PATH="$HOME/.scout/bin:$PATH"; ls docs',
-        'export PATH="$PWD/.venv/bin:$PATH"; ls docs',
-        "PATH=.venv/bin:$PATH python3 -V",
+        'export PATH="$HOME/.local/bin:$PATH"',
+        'export PATH="$HOME/.scout/bin:$PATH"',
+        'export PATH="$PWD/.venv/bin:$PATH"',
+        "PATH=.venv/bin:$PATH /usr/bin/true",
         "CDPATH= cd docs && ls",
     ):
         assert _bash(repo, command, env={"PWD": str(repo)}) is None, command
@@ -1849,3 +1850,18 @@ def test_a_source_by_the_scripts_folder_reads_the_file_there(repo: Path) -> None
     assert _bash(repo, "bash scripts/pct.sh") is None
     (repo / "scripts" / "lib.sh").write_text(f'say() {{ echo "$@"; }}\n{READ}\n')
     _denied(_bash(repo, "bash scripts/pct.sh"))
+
+
+def test_a_venvs_activate_is_judged_but_its_path_isnt_the_bare_word_rules(repo: Path) -> None:
+    # Main never read activate, so the PATH it sets (its own bin/) never reached #879's bare-word rule; reading it
+    # here must not change that. Its text is still judged in full.
+    subprocess.run(["python3", "-m", "venv", "--without-pip", str(repo / ".venv")], check=True)
+    for command in (
+        "source .venv/bin/activate",
+        "source .venv/bin/activate && python3 -m pytest -q",
+        ". .venv/bin/activate && pip list",
+    ):
+        assert _bash(repo, command) is None, command
+    activate = repo / ".venv" / "bin" / "activate"
+    activate.write_text(activate.read_text() + f"\n{READ}\n")
+    _denied(_bash(repo, "source .venv/bin/activate && python3 -V"))

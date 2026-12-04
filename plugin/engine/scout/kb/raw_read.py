@@ -1577,9 +1577,7 @@ _GIT_NAMES_ONLY = ("--numstat", "--stat", "--shortstat", "--name-only", "--name-
 
 def _git_names_only(sub: str | None, args: list[str]) -> bool:
     """Whether a git command prints only names or counts: `git show --numstat`, `git log --name-only` (no patch)."""
-    if sub not in ("show", "diff", "log", "whatchanged") or not any(
-        a.split("=", 1)[0] in _GIT_NAMES_ONLY for a in args
-    ):
+    if sub not in ("show", "log", "whatchanged") or not any(a.split("=", 1)[0] in _GIT_NAMES_ONLY for a in args):
         return False
     return not any(a in ("-p", "-u", "--patch", "--patch-with-stat", "--patch-with-raw") for a in args)
 

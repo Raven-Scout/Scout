@@ -41,6 +41,7 @@ a live PID with a marker naming the same PID counts as the run's (fail closed).
 
 from __future__ import annotations
 
+import functools
 import itertools
 import os
 import posixpath
@@ -2805,14 +2806,13 @@ _OLD_SEARCH_PATH = re.compile(r"\$\{?(?:PATH|path|FPATH|fpath)\}?|\$\{?(?:path|f
 # Folders a run writes freely besides the vault: the temp folders.
 _TEMP_DIRS = ("/tmp", "/private/tmp", "/var/folders", "/private/var/folders")
 # Why a run-writable folder on PATH or fpath is refused (with SCRIPT_FORM, whose message the gate knows).
-PATH_FOLDER_WHY = "a folder the run can write, put on PATH or fpath: a program there is one the gate never read"
+PATH_FOLDER_WHY = "a folder the run can write, put on fpath: a function file there is one the gate never read"
 
 
 def _search_path_escape(command: str) -> str | None:
-    """A SCRIPT_FORM refusal when the command puts on PATH, zsh's path, or fpath a folder a run can write: a relative
-    one, one in the folder the command runs in (the vault), or a temp folder (review of #840, round 2:
-    `PATH=tmp/bin:$PATH; evilcmd`, `fpath=(tmp $fpath); autoload f; f`). A folder built at run time is left to the
-    PATH checks (#879); `.venv/bin` is the vault's own environment, whose programs a run runs by path anyway."""
+    """A SCRIPT_FORM refusal when the command puts on zsh's fpath (FPATH) a folder a run can write: a relative one,
+    one in the folder the command runs in (the vault), or a temp folder (review of #840, round 2: `fpath=(tmp
+    $fpath); autoload f; f`). PATH is the bare-word rule's (#879), which judges each program found after a change."""
     masked = _mask_quoted(command)
     base = (_STATE.get("session_cwd") or "").rstrip("/")
     home = (_STATE.get("home") or "").rstrip("/")
@@ -2820,6 +2820,8 @@ def _search_path_escape(command: str) -> str | None:
     for m in _SEARCH_PATH_SET.finditer(command):
         if masked[m.start()] == "\0":
             continue  # inside quotes: text
+        if m[1] in ("PATH", "path"):
+            continue  # the bare-word PATH rule's (#879): a program found there is judged where it runs
         value = m[2]
         array = value.startswith("(")
         value = value[1:-1] if array else value.strip("\"'")
@@ -2839,7 +2841,7 @@ def _search_path_escape(command: str) -> str | None:
             folder = os.path.normpath(entry if entry.startswith("/") else (base or ".") + "/" + entry)
             if folder in known:
                 continue  # already on the run's PATH: reordered, not added
-            if base and (folder + "/").startswith(base + "/.venv/"):
+            if base and m[1] in ("PATH", "path") and folder == base + "/.venv/bin":
                 continue  # the vault's own environment (`.venv/bin`, `$PWD/.venv/bin`): its programs run by path anyway
             if not entry.startswith("/"):
                 return f"{SCRIPT_FORM} ({PATH_FOLDER_WHY})"
@@ -3218,14 +3220,29 @@ def _redefined_producers(texts: list[str]) -> frozenset[str]:
     """The producers (:data:`_PRODUCERS`) the command defines as functions or aliases, in any text the walk read:
     all of them once it sources a file or aliases, loads or remaps any name (:data:`_RENAMES_PROGRAMS`), since a
     ``cut() { printf 'PATH=1'; }`` prints what it likes."""
-    if _STATE.get("sourced") or any(_RENAMES_PROGRAMS.search(text) for text in texts):
+    found = [_text_producers(text) for text in texts]
+    if _STATE.get("sourced") or any(renames for renames, _names in found):
         return _PRODUCERS
     named = set(_STATE.get("functions", {})) | set(_STATE.get("aliased", set()))
-    for text in texts:
-        for name in _PRODUCERS:
-            if re.search(rf"(?:^|[\s;&|(){{}}`])(?:function\s+(?:[\w.-]+\s+)*{name}\b|{name}\s*\(\s*\))", text):
-                named.add(name)
+    for _renames, names in found:
+        named |= names
     return frozenset(named & _PRODUCERS)
+
+
+# The walk asks these of every text it has read, at each segment: once per text (a script's text is walked segment
+# by segment, so asking again made a 16 KiB script take seconds: review of #840, round 3).
+@functools.lru_cache(maxsize=4096)
+def _text_producers(text: str) -> tuple[bool, frozenset[str]]:
+    """Whether ``text`` renames programs (:data:`_RENAMES_PROGRAMS`), and the producers it defines."""
+    if _RENAMES_PROGRAMS.search(text):
+        return True, frozenset()
+    pattern = r"(?:^|[\s;&|(){{}}`])(?:function\s+(?:[\w.-]+\s+)*{name}\b|{name}\s*\(\s*\))"
+    return False, frozenset(name for name in _PRODUCERS if re.search(pattern.format(name=name), text))
+
+
+@functools.lru_cache(maxsize=8192)
+def _text_has(pattern: re.Pattern[str], text: str) -> bool:
+    return pattern.search(text) is not None
 
 
 def _number_body(body: str) -> bool:
@@ -3379,6 +3396,11 @@ _Facts = tuple[bool, bool, set[str], set[str], dict[str, list[str]], dict[str, s
 
 
 def _arith_facts(text: str) -> _Facts:
+    return _arith_facts_for(text, _STATE.get("redefined", frozenset()))
+
+
+@functools.lru_cache(maxsize=4096)
+def _arith_facts_for(text: str, redefined: frozenset[str]) -> _Facts:
     """What ``text`` tells about setting PATH through a value read as arithmetic (``x=PA''TH=1; (( x ))``,
     round 3 of #879): whether it reads a value as arithmetic; whether a value it gives could spell a PATH
     assignment (:func:`_forms_path`); the variables it sets to a value the gate can't read (``$'…'``, a command's
@@ -3488,6 +3510,12 @@ def _arith_through_value(texts: list[str]) -> bool:
     return bool(unread & reached)
 
 
+# What a Python venv's activate script holds (`VIRTUAL_ENV=…`, and its `deactivate` function).
+_VENV_ACTIVATE = re.compile(
+    r"(?m)^\s*VIRTUAL_ENV=.*$[\s\S]*\bdeactivate\s*\(\s*\)|\bdeactivate\s*\(\s*\)[\s\S]*^\s*VIRTUAL_ENV="
+)
+
+
 def _path_word_form(words: list[str]) -> str | None:
     """:data:`PATH_FORM` when a command word of ``words`` without a slash may be a program of the run's own: the
     command (any text the walk has read: a nested shell's too) changes PATH or zsh's ``path`` so that a folder the
@@ -3496,12 +3524,14 @@ def _path_word_form(words: list[str]) -> str | None:
     builtins and the command's own functions are never looked up, unless the command turns one off."""
     if _env_alt_path(words):
         return PATH_FORM
+    if _STATE.get("path_words_off"):
+        return None  # inside a venv's activate script (_script_text_escape)
     hashed: dict[str, str | None] = _STATE["hashed"]
-    if any(_FLAGGED_TABLE_KEY.search(text) for text in _STATE["texts"]):
+    if any(_text_has(_FLAGGED_TABLE_KEY, text) for text in _STATE["texts"]):
         hashed = {**hashed, _ANY_WORD: None}  # `commands[(e)ls]=…`: the parser drops the flag, so any word
     # A here-document that expands runs its `${PATH::=…}` and `$[PATH=…]` too: its body is read like a command.
     bodies = [body for body, expands in _STATE["bodies"] if expands and _PATH_WORD.search(body)]
-    changed = bool(bodies) or any(_PATH_WORD.search(text) for text in _STATE["texts"])
+    changed = bool(bodies) or any(_text_has(_PATH_WORD, text) for text in _STATE["texts"])
     through_value = _arith_through_value(_STATE["texts"])
     if not changed and not hashed and not through_value:
         return None
@@ -7602,6 +7632,7 @@ def run_escape(
             scan_left=MAX_SCANNED_ENTRIES,
             fold_cache={},
             reorders=False,
+            path_words_off=0,
             cdpath=False,
             exported=set(),
             expanded=set(),
@@ -8189,6 +8220,8 @@ def _walk(command: str, depth: int, *, split: bool = True, arith: bool = False) 
                 stack = []  # `dirs -c`, zsh's `dirs a b`: the stack is the shell's now
             if _OLDPWD_SET.search(segment):
                 oldpwd = _assigned_oldpwd(words, cwd)
+                if oldpwd is not None and oldpwd.startswith(UNPLACED_CWD):
+                    oldpwd = _UNKNOWN_CWD  # where `cd -` goes is one the gate can't tell: it may be the KB (#840)
                 maybe = [(c, oldpwd, w) for c, _o, w in maybe]
         sourced = _STATE.get("sourced_cwd")
         if sourced is not None and sourced[0] == depth:  # a sourced script's `cd` moved this shell (review of #840)
@@ -9217,6 +9250,12 @@ def _script_text_escape(
     from scout.kb.raw_read import KB_PATH
 
     _STATE["recording"].append((name, why or "a script judged in full", mode, bool(KB_PATH.search(text))))
+    # A Python virtual environment's activate script, sourced: judged in full like any other, but the PATH it sets
+    # (its own `bin/`) isn't one the bare-word PATH rule (#879) follows, inside it or after it, as main never read it
+    # (review of #840, round 3: `source .venv/bin/activate && python3 -m pytest` stays a run's ordinary command).
+    venv = sourced and os.path.basename(name).startswith("activate") and bool(_VENV_ACTIVATE.search(text))
+    if venv:
+        _STATE["path_words_off"] = _STATE.get("path_words_off", 0) + 1
     filled = not own and _substitutable(text)
     from scout.kb.raw_read import fold
 
@@ -9273,8 +9312,10 @@ def _script_text_escape(
         _STATE.update(saved, handed=handed, repeats=repeats)
         _STATE["recording"].pop()
         _STATE["handed_kb"].pop()
-        if not sourced:
+        if not sourced or venv:
             del _STATE["texts"][texts_at:]
+        if venv:
+            _STATE["path_words_off"] -= 1
         if mode != FULL and (_STATE["unparsed"], _STATE["capped"]) != flags:
             # A guess the gate made in a script that records: recorded, as what it can't follow
             (RECORDED_SCRIPTS if mode == OWN else RECORDED_RUN_SCRIPTS).add(name)
@@ -9479,8 +9520,18 @@ def _makefile_escape(args: list[str], cwd: str) -> str | None:
 
 
 def _found_file(name: str, folder: str) -> bool:
-    scripts = _script_lookup(_in_folder(name, folder), "source")
-    return bool(scripts) and not any(s.missing for s in scripts or [])
+    """Whether ``folder`` holds a file named exactly ``name``: make looks for `GNUmakefile`, `makefile` and
+    `Makefile` by name, and a case-insensitive disk would answer `makefile` with `Makefile` (which git, matching
+    case, then calls untracked)."""
+    base = _STATE.get("session_cwd") or ""
+    if not base or folder.startswith(("$", "~")):
+        scripts = _script_lookup(_in_folder(name, folder), "source")
+        return bool(scripts) and not any(s.missing for s in scripts or [])
+    where = folder if folder.startswith("/") else os.path.join(base, folder)
+    try:
+        return name in os.listdir(where)
+    except OSError:
+        return False
 
 
 def _hands_kb(before: list[str], args: list[str], reads: list[str], strings: list[str], cwd: str) -> tuple[str, ...]:
@@ -9505,6 +9556,8 @@ def _hands_kb(before: list[str], args: list[str], reads: list[str], strings: lis
         if names(value):
             named += [raw_read.fold(_unshield(value)), "$" + name]
     named += [raw_read.fold(_unshield(v)) for v in [*args, *strings] if names(v)]
+    # and each KB path inside one (`wrap.sh trap 'cat knowledge-base/x' EXIT` hands `knowledge-base/x`)
+    named += [raw_read.fold(_unshield(t)) for v in [*args, *strings] for t in _tokens(v) if t != v and names(t)]
     base = _STATE.get("session_cwd") or ""
     for one in [*args, *reads][:16]:
         if _dynamic(one) or one.startswith("-") or not base:
@@ -9541,6 +9594,7 @@ def _script_escape(
     words: list[str], cwd: str, depth: int, reads: list[str] | None = None, strings: list[str] | None = None
 ) -> str | None:
     """The scripts a segment runs or sources (see the section's comment), each judged as part of the command."""
+    words = _split_env_strings(words)  # `env -S 'sh x.sh'` runs `sh x.sh`
     fed = False  # after xargs, or as find's -exec: the script's arguments, or the script itself, are its input
     for i in _command_word_indexes(words):
         word, name = words[i], _program(words[i])
@@ -9595,10 +9649,19 @@ def _script_escape(
             if found is not None:
                 return found
             continue
+        elif "/" in word and re.search(r"\s", word) and any(_program(w) == "parallel" for w in words[:i]):
+            # parallel runs a command string through the shell (`parallel --pipe 'xargs cp /tmp/x'`): the scripts
+            # it runs are the string's own (what else it does is the wrapper checks', which read parallel's input)
+            found = _script_escape(_tokens(_unshield(word)), cwd, depth + 1)
+            if found is not None:
+                return found
+            continue
         elif "/" in word:
             operand, args, how = word, words[i + 1 :], "word"
         else:
-            fed = fed or name in ("xargs", "parallel")
+            # xargs hands the script its input as words; `parallel --pipe` hands it the input on stdin instead
+            piped = name == "parallel" and any(w in ("--pipe", "--pipepart", "--spreadstdin") for w in words[i + 1 :])
+            fed = fed or (name in ("xargs", "parallel") and not piped)
             continue
         hands = _hands_kb(words[:i], args, reads or [], strings or [], cwd)
         found = _run_script(operand, [*args, _FED] if fed else args, how, cwd, depth, hands_kb=hands)
@@ -9702,6 +9765,11 @@ def _perl_timeout(words: list[str]) -> list[str]:
     return words
 
 
+def _env_words(value: str) -> list[str]:
+    """The words of an `env -S` string (BSD env's `\\_` is a space, as _runner_targets reads it)."""
+    return _tokens(value.replace("\\_", " "))
+
+
 def _split_env_strings(words: list[str]) -> list[str]:
     """``words`` with `env -S STRING` (`--split-string`) spelled out: STRING is the words of the command env runs
     (`env -S 'sh x.sh'` runs `sh x.sh`; review of #840, round 2)."""
@@ -9713,12 +9781,12 @@ def _split_env_strings(words: list[str]) -> list[str]:
             a = words[j]
             if (a == "--split-string" or re.fullmatch(r"-[i0v]*S", a)) and j + 1 < len(words):
                 keep = [a[:-1]] if len(a) > 2 and not a.startswith("--") else []  # `-iS 'sh x'`: -i stays
-                return [*words[:j], *keep, *_split_env_strings(_tokens(words[j + 1]) + words[j + 2 :])]
+                return [*words[:j], *keep, *_split_env_strings(_env_words(words[j + 1]) + words[j + 2 :])]
             if a.startswith("--split-string="):
-                return [*words[:j], *_split_env_strings(_tokens(a.split("=", 1)[1]) + words[j + 1 :])]
+                return [*words[:j], *_split_env_strings(_env_words(a.split("=", 1)[1]) + words[j + 1 :])]
             if re.fullmatch(r"-[i0v]*S.+", a):
                 at = a.index("S")
-                return [*words[:j], *[a[:at]] * (at > 1), *_split_env_strings(_tokens(a[at + 1 :]) + words[j + 1 :])]
+                return [*words[:j], *[a[:at]] * (at > 1), *_split_env_strings(_env_words(a[at + 1 :]) + words[j + 1 :])]
             if a in ("-u", "--unset", "-C", "--chdir", "-P"):
                 j += 2  # an option with its value
                 continue
@@ -9744,7 +9812,6 @@ def _segment_escape(
     """One segment's verdict, its command words filled in (see :func:`_command_word_variants`)."""
     if _STATE.get("late") or (_STATE.get("deadline") is not None and time.monotonic() > _STATE["deadline"]):
         return TOO_SLOW  # fail closed before the hook's timeout would allow the call
-    words, literal_words = _split_env_strings(words), _split_env_strings(literal_words)
     if _UNKNOWN_READER in words:
         # A program built at run time: guessed at as each program it may be (_unknown_reader_escape), in a script's
         # text too, where each guess's verdict is then recorded or stands as the script's mode has it
