@@ -52,6 +52,9 @@ class OtherReads:
     piped: bool = False
     # Paths a program takes from the environment (awk's `ENVIRON["F"]`): the variable's name, judged as `$F`.
     environ: list[str] = field(default_factory=list)
+    # The program expands a leading `~` in its ``literal`` paths itself (jq's -L and search folders), so it names
+    # HOME there however the shell quoted it.
+    home: bool = False
 
 
 def into_kb_counts(other: OtherReads) -> bool:
@@ -1330,8 +1333,9 @@ def _jq(args: list[str], stdin: list[str] | None) -> OtherReads:
     for program in programs:
         for m in _JQ_IMPORT.finditer(program):
             path = _jq_string(m[1])
-            found = [_jq_string(lit) for lit in _JQ_LITERAL.findall(m[2])] if "search" in m[2] else []
-            if path is None or None in found:
+            meta = _jq_fold(m[2])
+            found = [_jq_string(lit) for lit in _JQ_LITERAL.findall(meta)] if "search" in meta else []
+            if path is None or None in found or not _jq_constant(meta):
                 out.built = True
                 continue
             search = [folder for folder in found if folder and folder != "search"]
@@ -1339,7 +1343,30 @@ def _jq(args: list[str], stdin: list[str] | None) -> OtherReads:
             names = [f"{path}.json", f"{path}.jq", f"{path}/{base}.jq", f"{path}/{base}.json"]
             for folder in dict.fromkeys([*_JQ_DEFAULT_FOLDERS, *libs, *search]):
                 out.literal += [posixpath.join(folder, name) for name in names]
+    out.home = True  # jq expands `~` and `~/` in its search folders itself
     return out
+
+
+def _jq_fold(rest: str) -> str:
+    """An import's metadata with the string sums jq works out itself (``"./a" + "b"``, ``("./a")``) joined."""
+    while True:
+        folded = re.sub(rf"\(\s*({_JQ_STRING})\s*\)", r"\1", rest)
+        folded = re.sub(
+            rf"({_JQ_STRING})\s*\+\s*({_JQ_STRING})",
+            lambda m: json.dumps((_jq_string(m[1]) or "") + (_jq_string(m[2]) or "")),
+            folded,
+        )
+        if folded == rest:
+            return rest
+        rest = folded
+
+
+def _jq_constant(rest: str) -> bool:
+    """Whether an import's ``as NAME {…}`` holds only literals: strings, numbers, keys and brackets. jq works out
+    a constant expression there, so anything else (once :func:`_jq_fold` has joined string sums) builds its
+    search folders at run time."""
+    rest = re.sub(r"^\s*as\s+[^\s{]+", "", _JQ_LITERAL.sub('""', rest))
+    return re.fullmatch(r'[\s\w.\-\[\],:{}"]*', rest) is not None
 
 
 # ----- what a copy or an extract writes --------------------------------------------------------------------

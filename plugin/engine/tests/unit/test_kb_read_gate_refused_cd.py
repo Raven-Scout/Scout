@@ -1,8 +1,10 @@
 """kb-read-gate judges a run's command from every folder its shell may be in. A ``cd`` or ``pushd`` the shell
 refuses (a folder that isn't there, an option it doesn't take, a stack entry it doesn't have) leaves the shell
 where it was, so what follows is judged from there too; ``popd`` and a stack entry (``pushd +1``) go back to a
-folder the command was in before. A folder the command makes first (``mkdir x && cd x``) and one the gate can't
-work out are taken as entered, as before, and what follows ``cd x &&`` only runs when the ``cd`` worked.
+folder the command was in before, and ``popd`` with an option may stay. A folder the command surely makes first
+(``mkdir x && cd x``, ``cp -R dir x``, ``$(mktemp -d)``) is taken as entered unless it removes it again; one the
+gate can't place (``cd "$(…)"``, an unset variable) may be refused. What follows ``cd x &&`` only runs when the
+``cd`` worked.
 
 Synthetic vault only; these tests call the gate directly.
 """
@@ -83,6 +85,49 @@ def _run(home: Path, command: str, *, cwd: Path | None = None):
         # inside a loop and a group
         "for d in /nonexistent; do cd $d 2>/dev/null; cat docs/kbl/top.md; done",
         "cd docs; { cd /nonexistent 2>/dev/null; cat kbl/top.md; }",
+        # a path that only looks like the gate's own mktemp folder
+        "cd docs/kbl; cd /nonexistent/scout-mktemp-x 2>/dev/null; cat top.md",
+        # a folder the command may not have made: a mkdir that doesn't surely run before the cd, or that fails
+        "cd docs/kbl; true || mkdir -p ~/elsewhere/out; cd ~/elsewhere/out 2>/dev/null; cat top.md",
+        "cd docs/kbl; false && mkdir -p ~/elsewhere/out; cd ~/elsewhere/out 2>/dev/null; cat top.md",
+        "cd docs/kbl; (false && mkdir -p ~/elsewhere/out); cd ~/elsewhere/out 2>/dev/null; cat top.md",
+        "cd docs/kbl; x=$(false && mkdir -p ~/elsewhere/out); cd ~/elsewhere/out 2>/dev/null; cat top.md",
+        "cd docs/kbl; if false; then mkdir -p ~/elsewhere/out; fi; cd ~/elsewhere/out 2>/dev/null; cat top.md",
+        "cd docs/kbl; mkdir -p /nonexistent/x 2>/dev/null; cd /nonexistent/x 2>/dev/null; cat top.md",
+        "cd docs/kbl; mkdir ~/elsewhere/c/d 2>/dev/null; cd ~/elsewhere/c/d 2>/dev/null; cat top.md",
+        "cd docs/kbl; mkdir -p ~/Vault/docs/a.md 2>/dev/null; cd ~/Vault/docs/a.md 2>/dev/null; cat top.md",
+        "cd docs/kbl; cp -R ~/missing ~/copy 2>/dev/null; cd ~/copy 2>/dev/null; cat top.md",
+        "cd docs/kbl; mv ~/missing ~/moved 2>/dev/null; cd ~/moved 2>/dev/null; cat top.md",
+        "cd docs/kbl; ln -s ~/missing ~/link; cd ~/link 2>/dev/null; cat top.md",
+        "cd docs/kbl; ln ~/elsewhere ~/hard 2>/dev/null; cd ~/hard 2>/dev/null; cat top.md",
+        # a folder the command removes before the cd
+        "cd docs/kbl; mkdir -p ~/elsewhere/out; rm -rf ~/elsewhere/out; cd ~/elsewhere/out 2>/dev/null; cat top.md",
+        'cd docs/kbl; D=$(mktemp -d); rmdir "$D"; cd "$D" 2>/dev/null; cat top.md',
+        "cd docs/kbl; rm -rf ~/elsewhere/b; cd ~/elsewhere/b 2>/dev/null; cat top.md",
+        "cd docs/kbl; rm -rf ~/elsewhere/*; cd ~/elsewhere/b 2>/dev/null; cat top.md",
+        "cd docs/kbl; rm -rf ~/elsewhere; cd ~/elsewhere/b 2>/dev/null; cat top.md",
+        "cd docs/kbl; mv ~/elsewhere/b ~/elsewhere/c; cd ~/elsewhere/b 2>/dev/null; cat top.md",
+        "cd ~/elsewhere/b; cd ~/Vault/docs/kbl; rmdir ~/elsewhere/b; cd - 2>/dev/null; cat top.md",
+        # a folder the gate can't place: the shell may stay
+        'cd docs/kbl; cd "$(echo /x)" 2>/dev/null; cat top.md',
+        "cd docs/kbl; cd `echo /x` 2>/dev/null; cat top.md",
+        'cd docs/kbl; cd "$NOPE/x" 2>/dev/null; cat top.md',
+        'cd docs/kbl; cd "$NOPE"; cat top.md',
+        # popd with an option leaves the stack's order to the shell
+        "pushd ~/elsewhere; pushd ~/Vault/docs/kbl; popd -n; cat top.md",
+        "pushd ~/elsewhere; pushd ~/Vault/docs/kbl; popd +1; cat top.md",
+        "pushd ~/elsewhere; pushd ~/Vault/docs/kbl; popd -0 2>/dev/null; cat top.md",
+        # dirs with options changes the stack
+        "pushd docs/kbl; dirs -c; popd 2>/dev/null; cat top.md",
+        # bash's pushd -n puts a folder on the stack
+        "pushd -n docs/kbl 2>/dev/null; popd 2>/dev/null; cat top.md",
+        # zsh's cd old new swaps old for new in $PWD
+        "cd scripts; cd scripts docs/kbl 2>/dev/null; cat top.md",
+        # cd - after OLDPWD changes
+        "cd ~/elsewhere; cd ~/Vault/docs/kbl; unset OLDPWD; cd - 2>/dev/null; cat top.md",
+        "cd ~/elsewhere; OLDPWD=~/Vault/docs/kbl; cd -; cat top.md",
+        "cd ~/elsewhere; export OLDPWD=~/Vault/docs/kbl; cd -; cat top.md",
+        "cd ~/elsewhere; cd ~/Vault/docs/kbl; OLDPWD=; cd - 2>/dev/null; cat top.md",
     ],
 )
 def test_a_read_after_a_refused_cd_is_judged_from_where_the_shell_stayed(home: Path, command: str) -> None:
@@ -125,7 +170,16 @@ def test_a_write_after_a_refused_cd_is_judged_from_where_the_shell_stayed(home: 
         "cd docs/kbl; cp -R ~/elsewhere ~/copy; cd ~/copy; cat top.md",
         "cd docs/kbl; cp -R ~/elsewhere ~/copy; cd ~/copy/sub; cat top.md",
         'D=$(mktemp -d); cd "$D"; cat notes.txt',
-        # a folder the gate can't work out: recorded, as before
+        'cd docs/kbl; D=$(mktemp -d); cd "$D"; cat top.md',
+        "cd docs/kbl; rm -rf ~/elsewhere/out; mkdir -p ~/elsewhere/out; cd ~/elsewhere/out; cat top.md",
+        "cd docs/kbl; ln -s ~/elsewhere ~/link; cd ~/link; cat top.md",
+        "cd docs/kbl; install -d ~/elsewhere/i; cd ~/elsewhere/i; cat top.md",
+        "cd docs/kbl; mkdir ~/elsewhere/c; cd ~/elsewhere/c; cat top.md",
+        "cd docs/kbl; { mkdir -p ~/elsewhere/out; }; cd ~/elsewhere/out; cat top.md",
+        "pushd ~/elsewhere >/dev/null; popd -n 2>/dev/null; ls",
+        "cd ~/elsewhere; dirs -v; ls",
+        'echo "$OLDPWD"; cd docs; cat a.md',
+        # a folder the gate can't place, from outside the KB: judged from both
         'cd "$(git -C ~/elsewhere rev-parse --show-toplevel)"; ls scripts',
         'cd "$SOMEWHERE"; ls',
     ],

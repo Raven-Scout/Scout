@@ -1916,6 +1916,9 @@ def _other_targets(
     for i, path in enumerate(program.literal):
         quoted = other.literal[i] if paired else ""
         live = paired and re.search(r"\$(?=[A-Za-z_{(])", quoted) is not None
+        if program.home and re.match(r"~(?:/|$)", path):  # jq's own `~`: HOME, as the gate expands it
+            out.append(("~" + _shield_single(path[1:]), where, "file"))
+            continue
         out.append(("".join(_SHIELD.get(c, c) for c in quoted) if live else _shield_single(path), where, "file"))
     out += [(_shield_single(folder), where, "folder") for folder in program.folders]  # opendir, @INC, chdir
     if re.fullmatch(r"perl[0-9.]*", name):  # PERL5LIB / PERLLIB put folders in @INC too
@@ -2865,9 +2868,60 @@ def _placed(word: str, cwd: str) -> str:
 
 
 def _made_folders(words: list[str], cwd: str) -> list[tuple[str, bool]]:
-    """The folders a command makes, each with whether what's below it counts as made too: ``mkdir``'s operands
-    (not below: it makes them empty) and a copy's, move's or link's last operand. (A run's ``git clone`` and
-    ``worktree add`` are refused outright.)"""
+    """The folders a command surely leaves there, each with whether what's below it counts as made too: a ``mkdir``
+    operand the shell can make (:func:`_makes`: not below, it makes them empty; ``install -d`` too), and a copy's,
+    move's or link's last operand when what it copies, moves or links to is a folder. A source or link target that
+    isn't there makes nothing, nor does a hard link. (A run's ``git clone`` and ``worktree add`` are refused
+    outright.)"""
+    from scout.kb import raw_read
+
+    stripped = raw_read._strip(words)
+    if not stripped.words:
+        return []
+    name = raw_read._command_name(stripped.words[0])
+    options = [w for w in stripped.words[1:] if w.startswith("-")]
+    plain = [w for w in stripped.words[1:] if not w.startswith("-")]
+
+    def placed(word: str) -> list[str]:
+        return [posixpath.normpath(_placed(one, cwd)) for one in _substitute(word)] if word else []
+
+    def has(letter: str, long: str) -> bool:
+        return any(o == long or re.fullmatch(rf"-[A-Za-z]*{letter}[A-Za-z]*", o) for o in options)
+
+    if name in ("mkdir", "gmkdir") or (name == "install" and has("d", "--directory")):
+        parents = name == "install" or has("p", "--parents")
+        return [(one, False) for word in plain for one in placed(word) if _makes(one, parents)]
+    if name not in _FOLDER_CHANGERS or len(plain) < 2:
+        return []
+    sources, dest = plain[:-1], plain[-1]
+    if name == "ln":
+        if not has("s", "--symbolic"):
+            return []  # a hard link to a folder is refused
+        # A relative target is read from the link's own folder.
+        there = posixpath.dirname(placed(dest)[0]) if placed(dest) else cwd
+        sources = [s if s.startswith(("/", "~", "$")) else posixpath.join(there, s) for s in sources]
+    if not all(_FOLDER is not None and _FOLDER(one) is True for s in sources for one in placed(s)):
+        return []
+    return [(one, True) for one in placed(dest)]
+
+
+def _makes(path: str, parents: bool) -> bool:
+    """Whether ``mkdir`` (``-p``: ``parents``) leaves a folder at ``path``, as the gate's ``makes`` reads the disk;
+    without it, or for a path it can't work out, the gate doesn't count on it."""
+    makes = _STATE.get("makes")
+    return bool(makes is not None and makes(path, parents) is True)
+
+
+def _gone_key(raw: str) -> str:
+    """A path as the gate places it (variables and ``~`` filled in), to match a removed folder against."""
+    place = _STATE.get("place")
+    placed = place(raw) if place is not None and raw else None
+    return posixpath.normpath(placed or raw or ".")
+
+
+def _removed_folders(words: list[str], cwd: str) -> list[tuple[str, bool]]:
+    """What a command may remove, each with whether only what's below it goes: ``rm``/``rmdir``/``unlink``'s operands
+    and a move's sources; a glob's fixed folder loses what's below it (``rm -rf out/*``)."""
     from scout.kb import raw_read
 
     stripped = raw_read._strip(words)
@@ -2875,43 +2929,110 @@ def _made_folders(words: list[str], cwd: str) -> list[tuple[str, bool]]:
         return []
     name = raw_read._command_name(stripped.words[0])
     plain = [w for w in stripped.words[1:] if not w.startswith("-")]
-    made: list[str] = []
-    below = True
-    if name in ("mkdir", "gmkdir"):
-        made, below = plain, False
-    elif name in _FOLDER_CHANGERS:
-        made = plain[-1:]
-    return [(posixpath.normpath(_placed(one, cwd)), below) for word in made if word for one in _substitute(word)]
+    if name in ("rm", "grm", "rmdir", "grmdir", "unlink"):
+        gone = plain
+    elif name in ("mv", "gmv"):
+        gone = plain[:-1]
+    else:
+        return []
+    out: list[tuple[str, bool]] = []
+    for word in gone:
+        for one in _substitute(word):
+            at = re.search(r"[*?\[]", one)
+            if at is None:
+                out.append((_gone_key(_placed(one, cwd)), False))
+            else:  # what the glob may match: anything below its fixed folder
+                out.append((_gone_key(_placed(posixpath.dirname(one[: at.start()]) or ".", cwd)), True))
+    return out
+
+
+def _is_gone(raw: str) -> bool:
+    key = _gone_key(raw)
+    return any(key.startswith(g.rstrip("/") + "/") or (not below and key == g) for g, below in _STATE["gone"])
+
+
+def _record_removed(words: list[str], cwd: str) -> None:
+    """Forget the made folders at or below what the command removes, and remember it as gone."""
+    removed = _removed_folders(words, cwd)
+    for g, below in removed:
+        _STATE["made"] = [
+            (m, b) for m, b in _STATE["made"]
+            if not ((k := _gone_key(m)).startswith(g.rstrip("/") + "/") or (not below and k == g))
+        ]  # fmt: skip
+    _STATE["gone"].extend(removed)
+
+
+def _record_made(made: list[tuple[str, bool]]) -> None:
+    """Remember what a command made; a folder made inside one it removed earlier may not be there (fail closed)."""
+    for path, below in made:
+        key = _gone_key(path)
+        if any(key.startswith(g.rstrip("/") + "/") for g, _b in _STATE["gone"]):
+            continue
+        _STATE["gone"] = [(g, b) for g, b in _STATE["gone"] if g != key]
+        _STATE["made"].append((path, below))
 
 
 def _folder_there(raw: str) -> bool:
-    """Whether a ``cd`` into ``raw`` lands, as far as the gate can tell: the folder is there, the command made it
-    first (:func:`_made_folders`, ``$(mktemp -d)``), or its path can't be worked out (judged as before: a read
-    from it is unresolved, a write refused)."""
-    if _FOLDER is None or "scout-mktemp-" in raw:
+    """Whether a ``cd`` into ``raw`` lands, as far as the gate can tell: the folder is there (and the command didn't
+    remove it first), the command made it first (:func:`_made_folders`, ``$(mktemp -d)``). A path the gate can't
+    work out (a substitution, an unset variable) may not be there."""
+    if _FOLDER is None:
+        return True
+    if _is_gone(raw):
+        return False
+    if MKTEMP_MARK in raw:
         return True
     path = posixpath.normpath(raw)
     for made, below in _STATE["made"]:
         if made == path or made.startswith(path.rstrip("/") + "/") or (below and path.startswith(made + "/")):
             return True
-    return _FOLDER(raw) is not False
+    return _FOLDER(raw) is True
+
+
+# A command that sets or unsets OLDPWD (`OLDPWD=…`, `export OLDPWD=…`, `unset OLDPWD`, `read OLDPWD`), not one that
+# reads it (`$OLDPWD`, `${OLDPWD}`).
+_OLDPWD_SET = re.compile(r"(?<![\w${])OLDPWD\b(?!\})")
+
+
+def _assigned_oldpwd(words: list[str], cwd: str) -> str:
+    """Where ``cd -`` goes after a command that changes OLDPWD: the folder ``OLDPWD=…`` (alone, or after
+    ``export``/``typeset``/``declare``/``local``) names; :data:`UNPLACED_CWD` after any other change (``unset``,
+    ``read``, an assignment for one command), from where ``cd -`` may also stay."""
+    rest = words[1:] if words[:1] in (["export"], ["typeset"], ["declare"], ["local"]) else words
+    if len(rest) == 1 and rest[0].startswith("OLDPWD="):
+        value = _substitute(rest[0].split("=", 1)[1])[0]
+        return _into(cwd, value) if value else UNPLACED_CWD
+    return UNPLACED_CWD
+
+
+def _swapped(cwd: str, old: str, new: str) -> str | None:
+    """zsh's ``cd old new``: ``$PWD`` with its first ``old`` swapped for ``new`` (None when it has no ``old``)."""
+    place = _STATE.get("place")
+    pwd = (place(cwd) if place is not None and cwd else None) or (_STATE.get("session_cwd") if not cwd else cwd)
+    return pwd.replace(old, new, 1) if pwd and old and old in pwd else None
 
 
 def _cd_folders(
     words: list[str], cwd: str, oldpwd: str | None, seen: list[str], stack: list[str]
 ) -> tuple[str, list[str]]:
     """Where a ``cd``, ``chdir``, ``pushd`` or ``popd`` leaves the shell: the folder it names, and the others the
-    shell may be in instead. It stays in ``cwd`` when the shell refuses the command: a folder that isn't there (and
-    that the command didn't make first), an option ``cd`` doesn't take (zsh reads ``-n /x`` as two folders, bash's
-    ``pushd -n`` moves nothing), two folders (zsh swaps one for the other in ``$PWD``, or refuses), a stack entry
-    the stack doesn't have. ``popd``, a stack entry (``pushd +1``, ``cd -2``) and a bare ``pushd`` go to a folder
-    the command was in before: any of ``seen``. Without the gate's folder check (``_FOLDER``) there are no others."""
+    shell may be in instead. It stays in ``cwd`` when the shell refuses the command: a folder that isn't there (or
+    that the command removed, and didn't make first), one the gate can't place, an option ``cd`` doesn't take (zsh
+    reads ``-n /x`` as two folders, bash's ``pushd -n`` moves nothing), two folders (zsh swaps one for the other in
+    ``$PWD``, or refuses), a stack entry the stack doesn't have, ``cd -`` once ``$OLDPWD`` is unset or gone.
+    ``popd``, a stack entry (``pushd +1``, ``cd -2``) and a bare ``pushd`` go to a folder the command was in before:
+    any of ``seen``; ``popd`` with an option (``-n``, ``+N``) may stay too. Without the gate's folder check
+    (``_FOLDER``) there are no others."""
     known = _FOLDER is not None
     if words[0] == "popd":
+        if len(words) > 1:  # `-n`, `+N`, `-N`: it may stay, or go to any folder on the stack
+            return cwd, ([*seen] if known else [])
         if stack:  # the folder the last `pushd` that landed left
             return stack[-1], []
         return "", ([cwd, *seen] if known else [])
     args = words[1:]
+    if words[0] == "pushd" and args[:1] == ["-n"]:
+        return cwd, []  # bash's: the folder goes on the stack, the shell stays (zsh refuses)
     odd = False
     while args and _CD_OPTIONS.fullmatch(args[0]):
         odd = odd or bool(set(args[0]) & set("e@"))  # bash's: to zsh the word is a folder's name
@@ -2926,8 +3047,11 @@ def _cd_folders(
     if not args:
         return landed, ([] if words[0] != "pushd" else [cwd, *seen])
     if len(args) > 1 or odd:
-        return landed, [cwd]
+        swapped = _swapped(cwd, args[0], args[1]) if len(args) == 2 and not odd else None
+        return landed, [cwd, *([swapped] if swapped else [])]
     if dest == "-":
+        if oldpwd == UNPLACED_CWD or (oldpwd and not _folder_there(oldpwd)):
+            return landed, [cwd]
         return landed, []
     if _STACK_ENTRY.fullmatch(dest):
         return landed, [cwd, *seen]
@@ -4118,6 +4242,8 @@ _COMMAND_WORD: Callable[[str], str | None] | None = None
 # What a COMMAND_WORD_KINDS word let be stands for: a program that may read every operand, recursively, and set a
 # variable it names (see _unknown_reader_escape). No real word is spelled so.
 _UNKNOWN_READER = "\ue010"
+# What `$(mktemp …)` prints, ahead of its template: a folder the command made. No real path is spelled so.
+MKTEMP_MARK = "\ue011"
 # What `$HOME` and `$PWD` stand for in a command word: only its last part names the program.
 _PLACES = {"HOME": "/__scout_home__", "PWD": "/__scout_pwd__"}
 # A reference in a word: `${…}` (1), `$NAME` (2), `$` and one more character (3), or a lone `$` at the end.
@@ -4902,6 +5028,7 @@ def run_escape(
     folder: Callable[[str], bool | None] | None = None,
     session_cwd: str | None = None,
     place: Callable[[str], str | None] | None = None,
+    makes: Callable[[str, bool], bool | None] | None = None,
 ) -> str | None:
     """Whether a run's shell command gets around the commit hook's checks: "env" (changes SCOUT_MODE/SCOUT_READER
     or clears the environment), "detach" (backgrounds or hands work to another process), else the name of the form
@@ -4930,7 +5057,8 @@ def run_escape(
     decides a command word of one of COMMAND_WORD_KINDS (a form to deny it, or None); every command word the gate
     can't work out otherwise is denied as :func:`denied_word` says. ``folder`` says whether the folder a ``cd``
     names is there (None: a path it can't work out): with it, what follows a ``cd`` the shell may refuse is judged
-    from each folder the shell may be in (see :func:`_cd_folders`).
+    from each folder the shell may be in (see :func:`_cd_folders`); ``makes`` (a path, and whether ``-p``) says
+    whether ``mkdir`` would leave a folder there, so a ``cd`` into a folder the command made lands.
     """
     global _PROTECT, _SECRET, _KB_READ, _GIT_READ, _EMBEDDED, _COMMAND_WORD, _FOLDER
     outer = depth == 0
@@ -4950,6 +5078,8 @@ def run_escape(
             parsing=False,
             fs_changed="",
             made=[],
+            gone=[],
+            makes=makes,
             links=[],
             made_links=[],
             opaque_trees=[],
@@ -4998,6 +5128,7 @@ def run_escape(
 
             joined = raw_read.join_continuations(command)
             if joined != command:
+                _STATE.update(made=[], gone=[])
                 found = _run_escape(joined, depth)
             if found is None and (_STATE["made_links"] or _STATE["opaque_trees"]):
                 # A link made later in the command may be written through earlier: a loop's next pass (`for …; do
@@ -5008,7 +5139,9 @@ def run_escape(
                 # writes before them too (review of #856, G-c).
                 repeats = _REPEATS.search(command) or _STATE["reorders"]
                 first = list(_STATE["opaque_trees"]) if repeats else []
-                _STATE.update(checked=0, secrets=0, reads=0, literal=0, opaque_trees=[], opaque_first=first)
+                _STATE.update(
+                    checked=0, secrets=0, reads=0, literal=0, opaque_trees=[], opaque_first=first, made=[], gone=[]
+                )
                 found = _run_escape(command, depth)
         # Fail closed where the walk had to guess: an unclosed quote or a zsh group it can't rewrite (a run's
         # read), or a variable with more values than are checked (a read or a write).
@@ -5141,7 +5274,7 @@ def _known_output(body: str) -> str | None:
         i += 1
     if template is not None and "/" in template:
         folder = os.path.dirname(template)
-    return f"{folder.rstrip('/') or '/'}/scout-mktemp-XXXXXX" if folder and " " not in folder else None
+    return f"{folder.rstrip('/') or '/'}/{MKTEMP_MARK}mktemp-XXXXXX" if folder and " " not in folder else None
 
 
 def _merge(results: list[str | None], detach: bool = False) -> str | None:
@@ -5372,7 +5505,25 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
         if _KB_READ is not None:  # for the gate's text check, from each other folder the shell may be in
             RESOLVED.extend(f"cd {shlex.quote(c)} && {previous}" if c else previous for c, _o in others)
         if _FOLDER is not None:
-            _STATE["made"].extend(_made_folders(words, cwd))
+            for where_ in dict.fromkeys([cwd, *(c for c, _o in others)]):
+                _record_removed(words, where_)  # wherever it may run: what it may remove may be gone
+            # A folder counts as made only where the segment surely runs, and before what follows: not in a
+            # substitution, a subshell, a branch or loop, a function body, a pipeline, nor after `&&`/`||`.
+            if (
+                depth == 0
+                and op not in ("&&", "||", "|", "|&")
+                and next_op not in ("|", "|&")
+                and piped_at is None
+                and paren_depth <= 0
+                and compound == 0
+                and inside is None
+            ):
+                _record_made(_made_folders(words, cwd))
+            if words[:1] == ["dirs"] and len(words) > 1:
+                stack = []  # `dirs -c`, zsh's `dirs a b`: the stack is the shell's now
+            if _OLDPWD_SET.search(segment):
+                oldpwd = _assigned_oldpwd(words, cwd)
+                maybe = [(c, oldpwd, w) for c, _o, w in maybe]
         if words[:1] in (["cd"], ["pushd"], ["chdir"], ["popd"]):
             wait = (paren_depth, compound, brace_depth) if next_op == "&&" else None
             landed, stays = _cd_folders(words, cwd, oldpwd, seen, stack)
@@ -5386,8 +5537,16 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
             moved += [(s, oldpwd, wait) for s in stays]
             if cwd not in seen:
                 seen.append(cwd)
-            if words[0] == "pushd":
+            if words[0] == "pushd" and words[1:2] == ["-n"]:
+                # bash's: the folder goes on the stack for a later `popd`, whose order the gate stops following
+                seen += [f for f in (_into(cwd, d) for w in words[2:3] for d in _substitute(w)) if f not in seen]
+                stack = []
+            elif words[0] == "pushd" and any(_STACK_ENTRY.fullmatch(w) for w in words[1:]):
+                stack = []  # a rotation: the stack's order is the shell's
+            elif words[0] == "pushd":
                 stack.append(cwd)
+            elif words[0] == "popd" and len(words) > 1:
+                stack = []  # `-n`, `+N`: which entry goes is the shell's
             elif words[0] == "popd" and stack:
                 stack.pop()
             cwd, oldpwd = landed, cwd

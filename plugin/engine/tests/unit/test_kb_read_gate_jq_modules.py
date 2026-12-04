@@ -81,6 +81,18 @@ def _events(home: Path) -> list[dict]:
         'jq -n \'import "d" as $d {search: "./docs/kbl"}; $d\'',
         'jq -n \'import "d" as $d {"search": ["./docs", "docs/kbl"]}; $d\'',
         'jq -n \'include "m" {search: "docs/kbl"}; f\'',
+        # jq expands a leading `~` in its -L folders and search folders itself, however the word is quoted
+        "jq -n -L ~/Vault/docs/kbl 'import \"d\" as $d; $d'",
+        "jq -n -L~/Vault/docs/kbl 'import \"d\" as $d; $d'",
+        "jq -n -L '~/Vault/docs/kbl' 'import \"d\" as $d; $d'",
+        "jq -n --library-path=~/Vault/docs/kbl 'include \"m\"; f'",
+        "jq -n -L ~ 'import \"Vault/docs/kbl/d\" as $d; $d'",
+        'jq -n \'import "d" as $d {search: "~/Vault/docs/kbl"}; $d\'',
+        'jq -n \'include "m" {search: ["~/Vault/docs/kbl"]}; f\'',
+        # search folders the program builds: jq works out a constant expression
+        'jq -n \'import "d" as $d {search: ["./docs/" + "kbl"]}; $d\'',
+        'jq -n \'import "d" as $d {search: ("./docs/" + "kbl")}; $d\'',
+        'jq -n \'include "m" {search: "./docs/kb" + "l"}; f\'',
         # a JSON escape in the path
         "jq -n 'import \"docs/kbl/\\u0064\" as $d; $d'",
         # the folder jq runs in
@@ -128,12 +140,19 @@ def test_the_evals_judge_counts_them_by_spelling_too(command: str) -> None:
         "jq -n --slurpfile x docs/d.json '$x'",
         "jq --arg x import '.[$x]' docs/d.json",
         "jq -L docs/lib . docs/d.json",
+        "jq -n -L ~/Vault/docs/lib 'include \"m\"; f'",
+        'jq -n \'import "d" as $d {search: "~/Vault/docs", other: [1, true]}; $d\'',
         "jq '.a | \"include me\"' docs/d.json",
     ],
 )
 def test_an_ordinary_jq_call_is_allowed_and_recorded_as_nothing(home: Path, command: str) -> None:
     assert _run(home, command) is None
     assert not [r for r in _events(home) if r["kind"] == "kb_read_gate.unresolved_read"], command
+
+
+def test_jq_looks_in_the_runs_own_home_jq_folder(home: Path) -> None:
+    (home / ".jq").symlink_to(home / "Vault" / "knowledge-base")
+    _denied(_run(home, "jq -n 'import \"d\" as $d; $d'"))
 
 
 @pytest.mark.parametrize(
@@ -174,6 +193,10 @@ def _looked_for(path: str, *folders: str) -> list[str]:
         (["-n", 'import "p" as $d {search: "./s"}; $d'], [], _looked_for("p", "./s"), False),
         (["-n", 'import "p" as $d {"search": ["s", "t"]}; $d'], [], _looked_for("p", "s", "t"), False),
         (["-n", 'import "\\u0070" as $d; $d'], [], _looked_for("p"), False),
+        (["-n", 'import "p" as $d {search: "./" + "s"}; $d'], [], _looked_for("p", "./s"), False),
+        (["-n", 'import "p" as $d {search: ("." + "/") + ("s")}; $d'], [], _looked_for("p", "./s"), False),
+        (["-n", 'import "p" as $d {search: ["s"] | map(.)}; $d'], [], [], True),
+        (["-n", 'include "p" {search: "s", n: -1.5, ok: null}; f'], [], _looked_for("p", "s"), False),
         (["-n", "-f", "prog.jq"], [("prog.jq", FILE)], [], True),
         (["-nf", "prog.jq"], [("prog.jq", FILE)], [], True),
         (["-n", "-L", "x", "--from-file=prog.jq"], [("prog.jq", FILE), ("x", COVERS)], [], True),
