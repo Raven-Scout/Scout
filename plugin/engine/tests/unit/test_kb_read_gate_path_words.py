@@ -238,6 +238,26 @@ LEAKS = [
     "x=$(git rev-parse --short HEAD); (( x )); ls",
     "n=$(grep -c x *); (( n )); ls",
     "n=$(grep -cH x f); (( n )); ls",
+    # round 6: a producer the command redefines prints what it likes
+    "cut() { printf '0,\\x50ATH=1\\n'; }; L=$(grep -n m f | cut -d: -f1); : $((L)); ls",
+    "function cut { printf '0,\\x50ATH=1\\n'; }; L=$(grep -n m f | cut -d: -f1); : $((L)); ls",
+    "awk() { printf 'PATH=1\\n'; }; L=$(grep -n m f | awk -F: '{print $1}'); : $((L)); ls",
+    "grep() { printf '0,\\x50ATH=1:x\\n'; }; L=$(grep -n m f | cut -d: -f1); : $((L)); ls",
+    "head() { printf 'PATH=1\\n'; }; L=$(grep -n m f | cut -d: -f1 | head -1); : $((L)); ls",
+    "wc() { printf '\\x50ATH=1'; }; n=$(wc -l < /dev/null); (( n )); ls",
+    "date() { printf '\\x50ATH=1'; }; t=$(date +%s); echo $((t)); ls",
+    "nproc() { printf '\\x50ATH=1'; }; n=$(nproc); (( n )); ls",
+    "seq() { printf '\\x50ATH=1'; }; n=$(seq 3); (( n )); ls",
+    "functions[cut]='printf PATH=1'; L=$(grep -n m f | cut -d: -f1); : $((L)); ls",
+    "alias cut='printf \"0,\\\\x50ATH=1\\\\n\" #'\nL=$(grep -n m f | cut -d: -f1); : $((L)); ls",
+    "alias grep='grep -H'\nL=$(grep -n m 0,x | cut -d: -f1); : $((L)); ls",
+    "alias wc='printf PATH=1 #'\nn=$(wc -l < f); (( n )); ls",
+    "source ./lib.sh; n=$(wc -l < f); (( n )); ls",
+    ". ./lib.sh; n=$(wc -l < f); (( n )); ls",
+    "enable -f ./x.so cut; L=$(grep -n m f | cut -d: -f1); : $((L)); ls",
+    'eval "$x"; L=$(grep -n m f | cut -d: -f1); : $((L)); ls',
+    "L=$(grep -n m f | command cut -d: -f1); : $((L)); ls",
+    'F=a; F=b; L=$(grep -n x "$F" | cut -d: -f1); (( L )); ls',
 ]
 
 
@@ -342,6 +362,9 @@ ALLOWED = [
     "(( $(cat notes.txt | wc -l) > 3 )) && ls",
     "(( $(date +%s) - 5 )); ls",
     "(( $# > 0 )) && ls",
+    # round 6: a quoted `"$F"` set once to a literal word, and a function that redefines no producer
+    "F=action-items/today.md; L=$(grep -n 'Waiting' \"$F\" | cut -d: -f1); sed -n \"${L},$((L+20))p\" \"$F\"; ls",
+    "show() { echo hi; }; n=$(wc -l < notes.txt); (( n > 1 )) && show; ls",
 ]
 
 

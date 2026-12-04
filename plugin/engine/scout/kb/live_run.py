@@ -2896,13 +2896,13 @@ _NUMBER_OUTPUT = re.compile(
 # A pipeline that prints line numbers (#879 replay): `grep -n PAT FILE | cut -d: -f1` or `| awk -F: '{print $1}'`,
 # with `head`/`tail -n K` before or after, `sort -n` or `uniq` after. grep's options are only those that keep each
 # line `N:…` (round 5: no `-A`/`-B`/`-C`/`-NUM` context, `-H`, `-r`, `-Z`, `-z`, `-l`, `-c`, `--color`, `-P`); it
-# reads its input or ONE literal file, so no file name leads a line. A bare `$NAME` file (group 2) counts only
-# when the command sets NAME once, to a literal word, and never sets IFS (:func:`_arith_through_value`).
+# reads its input or ONE literal file, so no file name leads a line. A `$NAME` or `"$NAME"` file (group `file`)
+# counts only when the command sets NAME once, to a literal word, and never sets IFS (:func:`_arith_through_value`).
 _HEAD_TAIL = r"(?:head|tail)(?:\s+(?:-n\s*\+?[0-9]+|-[0-9]+))?"
 _LINE_NUMBER_OUTPUT = re.compile(
     r"\s*grep((?:\s+(?:-[nivwxEFGhsob]+|-m\s*[0-9]+|--color=never))*)"
     rf"(?:\s+-e\s*{_GREP_PATTERN}|(?:\s+--)?\s+{_GREP_PATTERN})"
-    rf"(?:\s+(?:{_FILE_WORD}|\$\{{?([A-Za-z_][A-Za-z0-9_]*)\}}?)|\s*<\s*{_FILE_WORD})?"
+    rf"(?:\s+(?:{_FILE_WORD}|(?P<quote>\"?)\$\{{?(?P<file>[A-Za-z_][A-Za-z0-9_]*)\}}?(?P=quote))|\s*<\s*{_FILE_WORD})?"
     rf"(?:\s*\|\s*{_HEAD_TAIL})*"
     r"\s*\|\s*(?:cut\s+(?:-d\s*(?::|':'|\":\")\s+-f\s*1|-f\s*1\s+-d\s*(?::|':'|\":\"))"
     r"|awk\s+-F\s*(?::|':'|\":\")\s+'\{\s*print\s+\$1;?\s*\}')"
@@ -3007,12 +3007,42 @@ def _shell_words(text: str) -> list[tuple[int, str]]:
     return words
 
 
+# The programs a "number" substitution runs (:data:`_NUMBER_OUTPUT`, :data:`_LINE_NUMBER_OUTPUT`).
+_PRODUCERS = frozenset(
+    ("grep", "cut", "awk", "head", "tail", "sort", "uniq", "wc", "date", "seq", "nproc", "id", "git")
+)
+# What makes every program word mean something the gate can't read (round 6 of #879): an alias, a sourced or
+# autoloaded file, a builtin loaded or remapped, a hash entry, a function set through zsh's `functions[…]`, code
+# built for `eval`.
+_RENAMES_PROGRAMS = re.compile(
+    r"(?:^|[\s;&|(){}`])(?:alias|unalias|source|enable|builtin|hash|autoload|zmodload|eval)(?=[\s;&|)]|$)"
+    r"|(?:^|[;&|(){}\n`])\s*\.\s|\bfunctions\["
+)
+
+
+def _redefined_producers(texts: list[str]) -> frozenset[str]:
+    """The producers (:data:`_PRODUCERS`) the command defines as functions or aliases, in any text the walk read:
+    all of them once it sources a file or aliases, loads or remaps any name (:data:`_RENAMES_PROGRAMS`), since a
+    ``cut() { printf 'PATH=1'; }`` prints what it likes."""
+    if _STATE.get("sourced") or any(_RENAMES_PROGRAMS.search(text) for text in texts):
+        return _PRODUCERS
+    named = set(_STATE.get("functions", {})) | set(_STATE.get("aliased", set()))
+    for text in texts:
+        for name in _PRODUCERS:
+            if re.search(rf"(?:^|[\s;&|(){{}}`])(?:function\s+(?:[\w.-]+\s+)*{name}\b|{name}\s*\(\s*\))", text):
+                named.add(name)
+    return frozenset(named & _PRODUCERS)
+
+
 def _number_body(body: str) -> bool:
     """Whether the command substitution ``body`` prints only a number (:data:`_NUMBER_OUTPUT`, on its last stage)
     or line numbers (:func:`_line_numbers`): one pipeline, since ``echo PATH=1; wc -l < f`` and ``|| wc -l`` print
     another command's output too."""
     if re.search(r"[;&\n`]|\|\||\$\(", body):
         return False
+    words = {(stage.split() or [""])[0] for stage in body.split("|")}
+    if words & _STATE.get("redefined", frozenset()):
+        return False  # `cut() { printf 'PATH=1'; }`: the command's own `cut` prints what it likes
     return bool(_NUMBER_OUTPUT.fullmatch(body.split("|")[-1]) or _line_numbers(body))
 
 
@@ -3029,7 +3059,7 @@ def _arith_unreadable(reads: str) -> bool:
             continue
         end = _closing(reads, k + 1)
         m = _line_numbers(reads[k + 2 : end - 1])
-        if not _number_body(reads[k + 2 : end - 1]) or (m and m[2]):
+        if not _number_body(reads[k + 2 : end - 1]) or (m and m["file"]):
             return True
         i = end
     return False
@@ -3053,8 +3083,8 @@ def _line_number_subs(element: str) -> tuple[str, set[str]]:
         end = _closing(element, k + 1)
         m = _line_numbers(element[k + 2 : end - 1])
         out += element[i:k] + ("0" if m else element[k:end])
-        if m and m[2]:
-            names.add(m[2])
+        if m and m["file"]:
+            names.add(m["file"])
         i = end
     return out + element[i:], names
 
@@ -3231,6 +3261,7 @@ def _arith_through_value(texts: list[str]) -> bool:
     value as arithmetic, and a value could spell a PATH assignment, or one the gate can't read reaches arithmetic,
     by name or through another variable's value. Facts come from every text at once: a nested shell reads the
     values its parent exports."""
+    _STATE["redefined"] = _redefined_producers(texts)
     facts = [_arith_facts(text) for text in texts]
     if not any(f[0] for f in facts):
         return False
