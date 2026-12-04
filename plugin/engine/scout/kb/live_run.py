@@ -2161,9 +2161,10 @@ def _other_targets(
     if not (into_kb and into_kb_counts(other)):
         # `ln -s T DIR` points DIR/T's name at DIR/T: that's only so when DIR is a folder (else the link is DIR)
         skip = {w for w, dest in other.in_dest if _judge_read(dest, where, IS_DIR, oldpwd) != IS_DIR}
+        mover = raw_read.program_name(name) in _MOVERS
         out += [
             # a run's own script's operands (outside the vault and the plugin): recorded, not judged
-            (word, where, SCRIPT_OPERAND if run_script and word != other.script else how)
+            (word, where, SCRIPT_OPERAND if run_script and word != other.script else _moved(how, mover))
             for word, how in other.reads
             if word not in skip
         ]
@@ -2451,6 +2452,11 @@ def _planted_depth(path: str, root: str) -> int | None:
 
 # What `find -exec` or `fd -x` may run on a name it found without opening it or what a link there points to.
 _NAME_ONLY = {"rm", "rmdir", "unlink", "echo", "printf", "true", "false", "test", "[", "touch", "chmod"}
+
+
+def _moved(how: str, mover: bool) -> str:
+    """How an ``mv``/``ln`` source is judged: what it moves or links whole is MOVED, no read of Scout's secrets."""
+    return MOVED if mover and how == "covers" else how
 
 
 def _runs_on_found(name: str, args: list[str]) -> bool:
@@ -2968,6 +2974,9 @@ KB_READ_HOW = (
 # below a folder hold) is the KB's "folder"; "cwd" is the folder a recursive reader given no path searches, judged
 # for Scout's secrets only. Both, and "covers", count every file below the path as read (_SECRET's ``covers``).
 _SECRET_COVERS = ("covers", "recursive", "cwd")
+# A third: what `mv`/`ln` move or link, the KB's "covers" (a note or folder taken out of the KB), but no read of
+# what it holds, so not one of Scout's secrets.
+MOVED = "moved"
 
 
 def _judge_read(word: str, where: str, how: str, oldpwd: str | None = None, *, whole: bool = False) -> str | None:
@@ -2998,11 +3007,12 @@ def _judge_read(word: str, where: str, how: str, oldpwd: str | None = None, *, w
                 return TOO_MANY
             if not one.startswith(("/", "~", "$")):
                 one = where + one
-            if how not in (TREE, ARCHIVE, IS_DIR, "dest") and _below_planted(one, whole=whole or how == "covers"):
+            planted = how not in (TREE, ARCHIVE, IS_DIR, "dest")
+            if planted and _below_planted(one, whole=whole or how in ("covers", MOVED)):
                 return KB_READ  # below a folder this command filled with what the gate couldn't look through
             path = _put_pwd(one, where, oldpwd)
             if how != "cwd":  # the KB's rule speaks first: a folder above the vault often holds the secrets too
-                found = _KB_READ(path, "folder" if how == "recursive" else how)
+                found = _KB_READ(path, {"recursive": "folder", MOVED: "covers"}.get(how, how))
                 if found is not None:
                     return found
             if how in _SECRET_COVERS and _SECRET is not None:
