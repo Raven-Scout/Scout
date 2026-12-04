@@ -30,6 +30,7 @@ struct ChangesFixWaveTests {
             changes = changes.replacingOccurrences(of: #""verified": false"#, with: #""verified": true"#)
         }
         extra(runner)
+        LoadedChangesService.oldEngine(runner)
         let engagement = try fixture("engagement")
         runner.on({ url, args in url.lastPathComponent == "scoutctl" && args.prefix(2) == ["engagement", "--json"] }) { _, _, _ in
             broken.on ? ProcessResult(exitCode: 1, stdout: Data("not json".utf8), stderr: Data("boom".utf8))

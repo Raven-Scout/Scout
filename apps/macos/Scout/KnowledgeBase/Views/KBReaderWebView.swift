@@ -19,6 +19,11 @@ struct KBReaderWebView: View {
     var onRequestSave: () -> Void = {}
     /// ⌘F's find bar searches this page (UI audit #77).
     var find: KBFindController? = nil
+    /// False on a page the Knowledge Base doesn't change (a Lab page,
+    /// `KBLabPages`): no in-place edits, comments, retractions or task
+    /// ticks. The page hides those controls, and any such message it still
+    /// sends is dropped here.
+    var editable: Bool = true
 
     @Environment(\.kbWikilinkHandler) private var kbWikilinkHandler
     @Environment(\.kbTagHandler) private var kbTagHandler
@@ -37,6 +42,18 @@ struct KBReaderWebView: View {
         /// each change it asks for, and one made against an older render is
         /// dropped: its line numbers describe a note that has since changed.
         var version = 0
+        /// The view's `editable`, read by the message handler.
+        var editable = true
+    }
+
+    /// The page's messages that change the note.
+    nonisolated static let changeMessages: Set<String> = ["edit", "editDone", "editDiscard", "comment", "retract", "toggleTask"]
+
+    /// Whether a message from the page is acted on. Pure, so tests pin it:
+    /// on a read-only page nothing that changes the note gets through.
+    nonisolated static func accepts(_ type: String, version: Int?, current: Int, editable: Bool) -> Bool {
+        guard changeMessages.contains(type) else { return true }
+        return editable && version == current
     }
 
     var body: some View {
@@ -44,9 +61,17 @@ struct KBReaderWebView: View {
             .accessibilityLabel("Note")
             .onAppear {
                 find?.webView = bridge.webView
+                session.editable = editable
                 wire()
                 // A new page renders on `ready`; one already up needs the note now.
-                if bridge.isReady { render(reset: true) }
+                if bridge.isReady {
+                    Self.sendEditable(bridge, session: session)
+                    render(reset: true)
+                }
+            }
+            .onChange(of: editable) { _, new in
+                session.editable = new
+                Self.sendEditable(bridge, session: session)
             }
             .onChange(of: source) { _, new in
                 if let edit = session.inline {
@@ -75,13 +100,14 @@ struct KBReaderWebView: View {
             if LinkSchemePolicy.allowsExternalOpen(url) { NSWorkspace.shared.open(url) }
         }
         bridge.onMessage = { [weak bridge = self.bridge] type, body in
-            let changes: Set<String> = ["edit", "editDone", "editDiscard", "comment", "retract", "toggleTask"]
-            if changes.contains(type), (body["v"] as? NSNumber)?.intValue != session.version { return }
+            guard Self.accepts(type, version: (body["v"] as? NSNumber)?.intValue,
+                               current: session.version, editable: session.editable) else { return }
             switch type {
             case "ready":
                 // A fresh (or reloaded) page: give it the note. Any edit the
                 // old page had open is gone with it.
                 session.rendered = nil
+                Self.sendEditable(bridge, session: session)
                 Self.sendRender(bridge, source: binding.wrappedValue, resolve: resolve, reset: true, session: session)
             case "openWiki":
                 guard let target = body["target"] as? String else { return }
@@ -133,6 +159,10 @@ struct KBReaderWebView: View {
                 break
             }
         }
+    }
+
+    private static func sendEditable(_ bridge: KBWebBridge?, session: Session) {
+        bridge?.send("setEditable", ["editable": session.editable])
     }
 
     private static func sendRender(_ bridge: KBWebBridge?, source: String, resolve: (String) -> String?,

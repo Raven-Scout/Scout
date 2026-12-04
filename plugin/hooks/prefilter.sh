@@ -390,7 +390,10 @@ bash_needs_python() {
 # above), so a link it goes through is spelled in it: any link's name anywhere in the command counts,
 # in any letter case (the disk may fold it). Only the run's own folder is looked at; a link further
 # down (`docs/kk`, or after `cd docs`) is not seen here; the folders above it are, when the command
-# holds `..` (add_links).
+# holds `..` (add_links), up to the root, whose own links (`etc`, `tmp`, `var` on macOS) then count too.
+# A link in a folder the command moves to some other way is not seen either: a bare `cd` goes to HOME,
+# so `cd; cat hk/top.md` with `~/hk -> knowledge-base` does not start Python. That is the same
+# "reached after a cd" gap, and making such a link is the planting rule's to deny.
 #
 # The folder is the payload's top-level "cwd", which Python judges relative paths from. Claude Code's
 # own payload shape is read by builtins (claude_code_cwd). For any other shape the shell does not work
