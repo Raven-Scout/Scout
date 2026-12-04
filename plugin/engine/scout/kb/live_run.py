@@ -2745,6 +2745,7 @@ def _search_path_escape(command: str) -> str | None:
     masked = _mask_quoted(command)
     base = (_STATE.get("session_cwd") or "").rstrip("/")
     home = (_STATE.get("home") or "").rstrip("/")
+    known = {os.path.normpath(d) for d in (_STATE.get("run_path") or "").split(":") if d.startswith("/")}
     for m in _SEARCH_PATH_SET.finditer(command):
         if masked[m.start()] == "\0":
             continue  # inside quotes: text
@@ -2765,6 +2766,8 @@ def _search_path_escape(command: str) -> str | None:
             if not entry or _dynamic(entry) or entry.startswith("~"):
                 continue
             folder = os.path.normpath(entry if entry.startswith("/") else (base or ".") + "/" + entry)
+            if folder in known:
+                continue  # already on the run's PATH: reordered, not added
             if not entry.startswith("/"):
                 return f"{SCRIPT_FORM} ({PATH_FOLDER_WHY})"
             in_vault = bool(base) and (folder == base or folder.startswith(base + "/"))
@@ -5634,7 +5637,7 @@ def _walk(command: str, depth: int, *, split: bool = True, arith: bool = False) 
     # is update-ref).
     results: list[tuple[int, str | None]] = []
     if _KB_READ is not None:
-        results.append((0, _search_path_escape(command)))
+        results.append((len(command), _search_path_escape(command)))
     # Each substitution's command on its own, and a placeholder in its place (see SUBST): `> $(printf .claude)/x`.
     # Each body is judged when the walk below gets to it, so it sees the variables set before it
     # (`f=docs/a.md && echo "$(wc -c < $f)"`, `for f in a b; do n=$(grep -c x "$f"); done`).
@@ -5860,6 +5863,9 @@ def _walk(command: str, depth: int, *, split: bool = True, arith: bool = False) 
         previous = segment if resolved is words else _resolved_text(segment, words, resolved)
         if resolved is not words:  # for the gate's text check too (raw_read), in the folder it runs in
             RESOLVED.append(f"cd {shlex.quote(cwd)} && {previous}" if cwd else previous)
+            top_ = _top()
+            if top_ is not None:  # a line of a script's text: judged as the script's mode has it
+                RESOLVED_WHY[len(RESOLVED) - 1] = (top_[1], FULL if _handed_kb() else top_[2], top_[0])
         moved = _STATE.get("sourced_cwd")
         if moved is not None and moved[0] == depth:  # a sourced script's `cd` moved this shell (review of #840)
             cwd, oldpwd, _STATE["sourced_cwd"] = moved[1], (_UNKNOWN_CWD if moved[2] else cwd), None
@@ -6149,6 +6155,7 @@ class _Blind:
     seq: int
     in_tracked: bool  # inside the text of a script the vault tracks
     targets: tuple[str, ...] = ()  # the paths it was handed (and the folder it writes into, for some): absolute
+    shallow: bool = False  # a fetch: it writes a file of its own in a folder it is handed, never below it
 
 
 def _reset_script_writes() -> None:
@@ -6261,7 +6268,7 @@ def _segment_found(found: str | None, words: list[str]) -> str | None:
     return found
 
 
-def _blind(args: list[str] | None = None, cwd: str = "", *, here: bool = False) -> None:
+def _blind(args: list[str] | None = None, cwd: str = "", *, here: bool = False, shallow: bool = False) -> None:
     """A writer the gate can't follow, with the paths it is handed (``args``) and, ``here``, the folder it runs in
     (an archive, a git checkout or a fetch writes there without being told)."""
     top = _top()
@@ -6269,7 +6276,7 @@ def _blind(args: list[str] | None = None, cwd: str = "", *, here: bool = False) 
     if here:
         found = _script_lookup(_in_folder(".", cwd), "locate")
         targets += [s.path for s in found or []]
-    _STATE["blind"].append(_Blind(_STATE["seq"], top is not None and top[2] == OWN, tuple(targets)))
+    _STATE["blind"].append(_Blind(_STATE["seq"], top is not None and top[2] == OWN, tuple(targets), shallow))
 
 
 def _operand_paths(args: list[str], cwd: str) -> list[str]:
@@ -6549,7 +6556,9 @@ def _record_script_writes(
             told = any(a in ("-O", "-P", "--output-document", "--directory-prefix") for a in args) or any(
                 a.startswith(("--output-document=", "--directory-prefix=")) for a in args
             )
-        _blind(args, cwd, here=not told)
+        # A fetch is handed only the paths it saves to (`curl -T . url` uploads stdin: no write of the folder).
+        fetch = name in ("curl", "wget")
+        _blind(_fetch_outputs(name, args) if fetch else args, cwd, here=not told, shallow=fetch)
     elif name == "git":
         git = _git_words(command)
         sub = next((w for w in (git or []) if not w.startswith("-")), None)
@@ -6559,6 +6568,26 @@ def _record_script_writes(
         programs = _interpreter_programs(command, segment, strings, fed)
         if not programs or any(_program_writes(p) for p in programs):
             _blind(args, cwd)  # a program from a file, or one that writes: any file may be the script
+
+
+def _fetch_outputs(name: str, args: list[str]) -> list[str]:
+    """The paths curl or wget saves to: curl's `-o FILE`/`--output` and `--output-dir`, wget's `-O FILE` and
+    `-P DIR` (also glued, `=`-joined and at the end of a cluster: `-sSLo FILE`)."""
+    short, long_ = (
+        ("o", ("--output", "--output-dir")) if name == "curl" else ("OP", ("--output-document", "--directory-prefix"))
+    )
+    out: list[str] = []
+    for k, a in enumerate(args):
+        value = args[k + 1] if k + 1 < len(args) else ""
+        if a in long_:
+            out.append(value)
+        elif a.startswith(tuple(f"{opt}=" for opt in long_)):
+            out.append(a.split("=", 1)[1])
+        elif re.fullmatch(rf"-[a-zA-Z]*[{short}]", a):
+            out.append(value)
+        elif re.fullmatch(rf"-[{short}].+", a):
+            out.append(a[2:])
+    return [o for o in out if o]
 
 
 def _shell_operand(args: list[str], shell: str) -> tuple[int | None, bool]:
@@ -7078,7 +7107,7 @@ def _script_escape(
                 # round 2).
                 rest = words[i + 1 :]
                 given = rest[rest.index("--") + 1 :] if "--" in rest else []
-                for one in reads:
+                for one in (r for r in reads if r != "/dev/null"):
                     found = _run_script(one, given, "run", cwd, depth)
                     if found is not None:
                         return found
@@ -7164,7 +7193,17 @@ def _script_writes_escape() -> str | None:
         for b in blind:
             if own(b.seq) or (run.tracked and b.in_tracked):
                 continue  # the vault's own tooling isn't taken to rewrite the vault's own scripts
-            handed = any(run.path == t or run.path.startswith(t.rstrip("/") + "/") for t in b.targets)
+            handed = any(
+                run.path == t
+                or (
+                    os.path.dirname(run.path) == t.rstrip("/")
+                    if b.shallow
+                    else run.path.startswith(t.rstrip("/") + "/")
+                )
+                for t in b.targets
+            )
+            if b.seq > run.seq and not handed:
+                continue  # after it: only one handed its path or a folder above it may write it (and run it again)
             if run.vault and not handed:
                 RECORDED_REWRITABLE.add(run.path)  # its bytes were the committed ones when judged; not handed over
                 continue

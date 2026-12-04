@@ -304,8 +304,7 @@ def test_an_ordinary_script_is_allowed(vault: Path, text: str) -> None:
         "bash --version",
         "git status; sh x.sh",
         "python3 -c 'print(1)'; sh x.sh",
-        "sh x.sh; printf 'echo' > x.sh",  # written after it runs, and nothing runs it again: the next call reads it
-        "sh x.sh && python3 -m pytest -q",  # a writer after the script, with no loop or pipe to run it again
+        "sh x.sh && python3 -m pytest -q",  # a writer after the script, not handed its path or folder
     ],
 )
 def test_a_script_command_that_reads_no_kb_is_allowed(vault: Path, command: str) -> None:
@@ -1043,13 +1042,18 @@ def test_the_vaults_own_scripts_critical_forms_stand_through_a_computed_word(rep
 
 
 def test_the_vaults_own_scripts_computed_words_are_still_recorded(repo: Path) -> None:
-    _owners(repo, "scripts/own-tool.sh", 'x="$(command -v cat)"\n"$x" docs/a.md\nd="$(date +%s)"\n"$x" "notes/$d.md"\n')
+    # A `command -v` of a name the run's PATH doesn't have prints nothing the gate can know: a computed word.
+    _owners(
+        repo,
+        "scripts/own-tool.sh",
+        'x="$(command -v nosuchtool)"\n"$x" docs/a.md\nd="$(date +%s)"\n"$x" "notes/$d.md"\n',
+    )
     assert _bash(repo, "bash scripts/own-tool.sh") is None
     assert any(gate.VAULT_SCRIPT_READ in cats for cats in RECORDED)
 
 
 def test_a_run_written_scripts_ordinary_computed_word_is_recorded(repo: Path) -> None:
-    _run_written(repo, "scripts/run-tool.sh", 'x="$(command -v wc)"\n"$x" -l docs/a.md\n')
+    _run_written(repo, "scripts/run-tool.sh", 'x="$(command -v nosuchtool)"\n"$x" -l docs/a.md\n')
     assert _bash(repo, "bash scripts/run-tool.sh") is None
     assert any(gate.RUN_SCRIPT_UNFOLLOWED in cats for cats in RECORDED)
 
@@ -1445,7 +1449,8 @@ def test_with_the_switch_on_an_obfuscated_read_in_the_vaults_own_script_is_denie
         f"foreach i (1 2)\nbash scripts/own.sh; echo '{READ}' >> scripts/own.sh\nend",
         f"TRAPEXIT() {{ bash scripts/own.sh; }}; echo '{READ}' >> scripts/own.sh",
         f'c=\'bash scripts/own.sh; echo "{READ}" >> scripts/own.sh\'; eval "$c"; eval "$c"',
-        "sh tmp/ok.sh; tar -xf tmp/x.tar",  # a writer the gate can't follow, after it
+        "sh tmp/ok.sh; printf 'echo' > tmp/ok.sh",  # written after it runs: refused whatever the order
+        "sh tmp/ok.sh; tar -xf tmp/x.tar",  # after it, a writer the gate can't follow that writes its folder
     ],
 )
 def test_a_script_the_command_runs_and_writes_is_refused_in_any_order(repo: Path, command: str) -> None:
