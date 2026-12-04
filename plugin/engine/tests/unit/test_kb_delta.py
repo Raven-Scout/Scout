@@ -81,11 +81,23 @@ def test_delta_duration_includes_seed(vault: Path) -> None:
         assert len(delta(vault, "owner", spec, with_diff=False)) == len(COMMITS) + 1
 
 
+def test_delta_since_a_date(vault: Path) -> None:
+    import datetime as dt
+
+    today = dt.date.today()
+    every = len(COMMITS) + 1
+    assert len(delta(vault, "owner", (today - dt.timedelta(days=2)).isoformat(), with_diff=False)) == every
+    assert len(delta(vault, "owner", f"{today - dt.timedelta(days=2)}T00:00Z", with_diff=False)) == every
+    assert delta(vault, "owner", (today + dt.timedelta(days=2)).isoformat(), with_diff=False) == []
+    commits = delta(vault, "owner", "2d", with_diff=False)
+    assert all(dt.datetime.fromisoformat(c.date) for c in commits)
+
+
 def test_delta_agent_gets_nothing(vault: Path) -> None:
     assert delta(vault, AGENT, "HEAD~3", with_diff=True) == []
 
 
-@pytest.mark.parametrize("since", ["no-such-rev", "--all", "-1", ""])
+@pytest.mark.parametrize("since", ["no-such-rev", "--all", "-1", "", "2026-02-30", "2026-13-01"])
 def test_delta_bad_since(vault: Path, since: str) -> None:
     with pytest.raises(UsageError):
         delta(vault, "owner", since, with_diff=False)
@@ -175,7 +187,7 @@ def test_cli_delta_json_and_text(vault: Path, reader: str) -> None:
     private = rows[-1]
     assert {p["path"]: p["label"]["visibility"] for p in private["paths"]} == {PERMIT: "private", SAM: "private"}
     assert private["diff"] is None
-    assert set(private) == {"sha", "subject", "author", "paths", "diff", "shallow_boundary"}
+    assert set(private) == {"sha", "subject", "author", "paths", "diff", "shallow_boundary", "date"}
     assert private["shallow_boundary"] is False
 
     text = kb(vault, "delta", "--since", "HEAD~3", reader=reader).stdout.splitlines()

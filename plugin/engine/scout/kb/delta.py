@@ -1,8 +1,9 @@
 """``scoutctl kb delta``: the vault's own commits since a point, each changed path labelled (#453, spec §6.1).
 
 Replaces ``git log`` / ``git diff HEAD~1`` in the phases. ``since`` is a git
-revision (``HEAD~3``, a sha: the commits after it) or a duration ``<n>h``,
-``<n>d`` or ``<n>w`` (``git log --since``). Commits come newest first, each
+revision (``HEAD~3``, a sha: the commits after it), a duration ``<n>h``,
+``<n>d`` or ``<n>w``, or a date ``YYYY-MM-DD`` (midnight, local time) or
+``YYYY-MM-DDTHH:MM[:SS]`` with an optional offset (all ``git log --since``). Commits come newest first, each
 compared with its first parent (a merge shows what it brought in), with
 renames detected; a rename lists both its source and its destination. In a
 shallow clone, the boundary commit is compared with its recorded parent when
@@ -70,6 +71,7 @@ from scout.kb.privacy import (
 from scout.kb.read import FROM_AGENT_NOTICE, Output, UsageError, _mark, all_labels
 
 _DURATION = re.compile(r"^(\d{1,6})([hdw])$")
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?\Z")
 _UNITS = {"h": "hours", "d": "days", "w": "weeks"}
 
 
@@ -81,6 +83,7 @@ class Commit:
     paths: list[tuple[str, Label]]
     diff: str | None
     shallow_boundary: bool = False  # a shallow clone cut its parent off: its changes are unknown
+    date: str = ""  # the committer date, ISO 8601
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -90,6 +93,7 @@ class Commit:
             "paths": [{"path": p, "label": label.to_json()} for p, label in self.paths],
             "diff": self.diff,
             "shallow_boundary": self.shallow_boundary,
+            "date": self.date,
         }
 
 
@@ -98,15 +102,33 @@ def _is_repo(root: Path) -> bool:
     return proc.returncode == 0 and proc.stdout.strip() == b"true"
 
 
+def _as_date(since: str) -> str | None:
+    """``since`` as a date ``git log --since`` takes, when it is one (a real calendar date), else None."""
+    import datetime as dt
+
+    if not _DATE.match(since):
+        return None
+    try:
+        dt.date.fromisoformat(since[:10])
+    except ValueError:
+        return None
+    return since if len(since) > 10 else f"{since} 00:00"
+
+
 def _log(root: Path, since: str) -> list[LogCommit]:
     if not _is_repo(root):
         raise UsageError(f"not a git repository: {root}")
     m = _DURATION.match(since)
     if m:
         return log_commits(root, since_date=f"{int(m.group(1))} {_UNITS[m.group(2)]} ago")
+    when = _as_date(since)
+    if when is not None:
+        return log_commits(root, since_date=when)
     sha = git_resolve_commit(root, since)
     if sha is None:
-        raise UsageError(f"--since must be a commit or a duration such as 8h, 2d or 1w: {since!r}")
+        raise UsageError(
+            f"--since must be a commit, a duration such as 8h, 2d or 1w, or a date such as 2026-12-01: {since!r}"
+        )
     return log_commits(root, since_sha=sha)
 
 
@@ -181,7 +203,11 @@ def delta(vault: Path, reader: str, since: str, with_diff: bool) -> list[Commit]
             parent = recorded_parent(root, commit.sha)
             if parent is None:  # not a root that added every file: its own changes are unknown
                 if full:
-                    out.append(Commit(commit.sha, commit.subject, commit.author, [], None, shallow_boundary=True))
+                    out.append(
+                        Commit(
+                            commit.sha, commit.subject, commit.author, [], None, shallow_boundary=True, date=commit.date
+                        )
+                    )
                 continue
             commit = replace(commit, parent=parent)
         touched = _paths(labeller, commit, commit_changes(root, commit))
@@ -190,7 +216,9 @@ def delta(vault: Path, reader: str, since: str, with_diff: bool) -> list[Commit]
             continue
         subject = commit.subject if len(paths) == len(touched) else WITHHELD_SUBJECT
         diff = commit_diff(root, commit, [p for p, _ in paths]) if with_diff else None
-        out.append(Commit(sha=commit.sha, subject=subject, author=commit.author, paths=paths, diff=diff))
+        out.append(
+            Commit(sha=commit.sha, subject=subject, author=commit.author, paths=paths, diff=diff, date=commit.date)
+        )
     return out
 
 

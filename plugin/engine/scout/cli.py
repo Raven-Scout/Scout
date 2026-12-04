@@ -2001,7 +2001,9 @@ def kb_edit(
 
 @kb_app.command("delta")
 def kb_delta(
-    since: str = typer.Option(..., "--since", help="A commit (the commits after it) or a duration: 8h, 2d, 1w."),
+    since: str = typer.Option(
+        ..., "--since", help="A commit (the commits after it), a duration (8h, 2d, 1w) or a date (2026-12-01)."
+    ),
     diff: bool = typer.Option(False, "--diff", help="Include each commit's unified diff (may hold private content)."),
     reader: str | None = _R,
     as_json: bool = _J,
