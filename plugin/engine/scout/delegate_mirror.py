@@ -1767,7 +1767,8 @@ resolves names.
 - `scoutctl kb search "<words>"`, `scoutctl kb read <path>` and `scoutctl kb related <path>`
   find and read notes and what they link to.
 - `scoutctl kb query`, `scoutctl kb entity` and `scoutctl kb traverse` walk the graph.
-- `scoutctl kb delta --since 2d` lists what changed (a duration such as 8h, 2d or 1w, or a commit).
+- `scoutctl kb delta --since 2d` lists what changed (a duration such as 8h, 2d or 1w, a date
+  such as 2026-12-01, or a commit).
 - `scoutctl pre-session data` gives today's dates, recent changes and open tasks.
 
 Add `--help` to any of them for their options.
@@ -1776,8 +1777,10 @@ Add `--help` to any of them for their options.
 
 - Don't edit, commit or push in this clone: each sync replaces it.
 - Every `scoutctl` command that writes the vault refuses here (exit 3).
-- To suggest a change, such as a new fact or a finished task, tell the owner in your
-  reply. (Scout's inbox for an agent's proposals comes later.)
+- To suggest a change, propose it: `scoutctl inbox propose observation`, `action` (a task)
+  or `note-edit` (exact replacements in a note), with `--push`, from your inbox clone
+  (`scoutctl delegate init --inbox <clone>`). The owner reviews each one. If you have no
+  inbox clone, tell the owner in your reply.
 
 ## Brain files
 

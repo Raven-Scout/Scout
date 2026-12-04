@@ -371,6 +371,7 @@ class LogCommit:
     parent: str | None  # the first parent; None for a root commit
     author: str
     subject: str
+    date: str = ""  # the committer date, ISO 8601 with its offset
 
 
 def resolve_commit(repo: Path, rev: str) -> str | None:
@@ -388,7 +389,7 @@ def log_commits(repo: Path, *, since_sha: str | None = None, since_date: str | N
     Empty when HEAD doesn't exist."""
     if not _has_head(repo):
         return []
-    args = ["log", "-z", "--format=%H%x1f%P%x1f%an%x1f%s"]
+    args = ["log", "-z", "--format=%H%x1f%P%x1f%an%x1f%cI%x1f%s"]
     if since_date is not None:
         args += [f"--since={since_date}", "HEAD"]
     else:
@@ -399,9 +400,9 @@ def log_commits(repo: Path, *, since_sha: str | None = None, since_date: str | N
         record = record.lstrip("\n")
         if not record:
             continue
-        sha, parents, author, subject = [*record.split("\x1f", 3), "", "", ""][:4]
+        sha, parents, author, date, subject = [*record.split("\x1f", 4), "", "", "", ""][:5]
         first = parents.split()[0] if parents.split() else None
-        commits.append(LogCommit(sha=sha, parent=first, author=author, subject=subject))
+        commits.append(LogCommit(sha=sha, parent=first, author=author, subject=subject, date=date))
     return commits
 
 

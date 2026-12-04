@@ -1,0 +1,256 @@
+"""``scoutctl mcp serve --inbox``: a delegate's agent proposes changes over MCP, for the owner to review.
+
+The privacy fixture vault, with ``duet`` (include_private) and ``gemini`` listed as delegates, a local bare
+repository as duet's inbox, and the agent's clone of it on the server. A proposal goes through
+:func:`scout.delegate_inbox.propose`, so the owner's ``inbox pull`` takes it like any other.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+from scout import delegate_inbox as di
+from scout import delegate_mirror as dm
+from scout import delegate_proposals as dp
+from scout import mcp_server as ms
+from scout.cli import app
+from scout.kb.ontology import clear_frontmatter_cache
+from tests.unit.privacy_vault_helpers import build_privacy_vault, git_env
+
+runner = CliRunner()
+PRIYA = "knowledge-base/people/priya.md"
+SAM = "knowledge-base/people/sam.md"
+DELEGATES_BLOCK = """\
+  delegates:
+    gemini: {}
+    duet:
+      include_private: true
+"""
+TOKENS = {"duet": "scout_duet-token", "gemini": "scout_gemini-token", "stranger": "scout_stranger-token"}
+TOKEN_LINES = "\n".join(f"{agent} {ms.token_hash(tok)}" for agent, tok in TOKENS.items())
+
+
+def _run(*args: str) -> str:
+    return subprocess.run(list(args), capture_output=True, check=True, text=True, env=git_env()).stdout.strip()
+
+
+@pytest.fixture
+def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path / "home"  # the inbox state key goes here, never to the real home
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    for key, value in git_env().items():
+        if key.startswith("GIT_"):
+            monkeypatch.setenv(key, value)
+    for key in ("SCOUT_MODE", "SCOUT_READER", "SCOUT_INBOX_DIR", "SCOUT_DATA_DIR", ms.INBOXES_ENV):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv(di.ALLOW_LOCAL_ENV, "1")  # a local bare inbox: tests only
+    clear_frontmatter_cache()
+    v = build_privacy_vault(tmp_path)
+    config = v / "scout-config.yaml"
+    config.write_text(config.read_text(encoding="utf-8") + DELEGATES_BLOCK, encoding="utf-8")
+    links = {
+        d: dm.DelegateLink(id=d, remote=str(tmp_path / f"{d}-mirror.git"), linked_at="2026-11-19T00:00:00Z",
+                           account_unshared=True)
+        for d in ("duet", "gemini")
+    }  # fmt: skip
+    dm.save_links(v, links)
+    return v
+
+
+@pytest.fixture
+def inbox(vault: Path, tmp_path: Path) -> Path:
+    bare = tmp_path / "duet-inbox.git"
+    _run("git", "init", "-q", "--bare", "-b", "main", str(bare))
+    _run("git", "-C", str(bare), "config", "uploadpack.allowFilter", "true")
+    di.link(vault, "duet", str(bare))
+    return bare
+
+
+@pytest.fixture
+def clone(inbox: Path, tmp_path: Path) -> Path:
+    c = tmp_path / "server" / "inbox-duet"
+    c.parent.mkdir()
+    _run("git", "clone", "-q", str(inbox), str(c))
+    return c
+
+
+@pytest.fixture
+def server(vault: Path, clone: Path) -> ms.ScoutMCP:
+    store = ms.TokenStore.parse(TOKEN_LINES, "test")
+    return ms.ScoutMCP(vault, store, {}, inboxes=ms.inbox_clones([f"duet={clone}"], {}, store, vault))
+
+
+def rpc(srv: ms.ScoutMCP, method: str, params: dict[str, Any] | None = None, agent: str = "duet") -> Any:
+    message: dict[str, Any] = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}
+    resp = srv.handle("POST", ms.ENDPOINT, {"Authorization": f"Bearer {TOKENS[agent]}"}, json.dumps(message).encode())
+    assert resp.status == 200, resp.body
+    return resp.body
+
+
+def tool(srv: ms.ScoutMCP, name: str, agent: str = "duet", **arguments: Any) -> dict[str, Any]:
+    body = rpc(srv, "tools/call", {"name": name, "arguments": arguments}, agent)
+    assert "result" in body, body
+    result: dict[str, Any] = body["result"]
+    return result
+
+
+def _main_files(bare: Path) -> set[str]:
+    out = subprocess.run(["git", "-C", str(bare), "ls-tree", "-r", "--name-only", "main"], capture_output=True)
+    return set(out.stdout.decode().split()) if out.returncode == 0 else set()
+
+
+# ----- who may propose ---------------------------------------------------------------------------
+
+
+def test_only_an_agent_with_an_inbox_is_offered_the_propose_tools(server: ms.ScoutMCP) -> None:
+    duet = [t["name"] for t in rpc(server, "tools/list")["result"]["tools"]]
+    gemini = [t["name"] for t in rpc(server, "tools/list", agent="gemini")["result"]["tools"]]
+    assert duet == [*gemini, "propose_note_edit", "propose_observation", "propose_task_update"]
+    assert not any(n.startswith("propose") for n in gemini)
+    for t in rpc(server, "tools/list")["result"]["tools"]:
+        if t["name"].startswith("propose"):
+            assert t["annotations"]["readOnlyHint"] is False and t["annotations"]["destructiveHint"] is False
+    assert "propose_note_edit" in rpc(server, "initialize")["result"]["instructions"]
+    assert "propose" not in rpc(server, "initialize", agent="gemini")["result"]["instructions"]
+    refused = rpc(server, "tools/call", {"name": "propose_observation", "arguments": {"text": "x"}}, "gemini")
+    assert refused["error"]["code"] == ms.INVALID_PARAMS
+
+
+def test_an_agent_that_isnt_a_delegate_is_refused_even_with_an_inbox(vault: Path, clone: Path) -> None:
+    srv = ms.ScoutMCP(vault, ms.TokenStore.parse(TOKEN_LINES, "t"), {}, inboxes={"stranger": clone})
+    out = tool(srv, "propose_observation", "stranger", text="A deadline moved")
+    assert out["isError"] is True and out["structuredContent"]["error"]["kind"] == "not_a_delegate"
+    pinned = ms.ScoutMCP(vault, ms.TokenStore.parse(TOKEN_LINES, "t"), {"SCOUT_READER": "elsewhere"},
+                         inboxes={"duet": clone})  # fmt: skip
+    assert tool(pinned, "propose_observation", text="x")["isError"] is True
+
+
+# ----- the three kinds -----------------------------------------------------------------------------
+
+
+def test_an_observation_is_pushed_and_the_owner_takes_it(server: ms.ScoutMCP, vault: Path, inbox: Path) -> None:
+    out = tool(server, "propose_observation", text="The widget ships in April now", about="widget")
+    assert out["isError"] is False, out
+    sc = out["structuredContent"]
+    assert (sc["agent"], sc["reader"], sc["ok"]) == ("duet", "delegate:duet", True)
+    assert sc["results"]["kind"] == "observation" and sc["results"]["pushed"] is True
+    ulid = sc["results"]["id"]
+    assert _main_files(inbox) == {f"inbox/duet/{ulid}.json"}
+    assert di.pull(vault, "duet").taken == [ulid]
+    copy = dp.parse(f"inbox/duet/{ulid}.json", di.copy_path(vault, "duet", ulid).read_bytes(), "duet")
+    assert copy.kind == "observation" and copy.body == {"text": "The widget ships in April now", "about": "widget"}
+    rows = [json.loads(line) for line in (vault / ".scout-logs" / "kb-reads.jsonl").read_text().splitlines()]
+    assert (rows[-1]["command"], rows[-1]["agent"], rows[-1]["reader"]) == (
+        "mcp-propose_observation",
+        "duet",
+        "delegate:duet",
+    )
+
+
+def test_a_note_edit_is_checked_against_the_note_then_pushed(server: ms.ScoutMCP, vault: Path, inbox: Path) -> None:
+    edits = [{"old": "Engineer at example-org", "new": "Staff engineer at example-org"}]
+    out = tool(server, "propose_note_edit", path=PRIYA, edits=edits, reason="promoted")
+    assert out["isError"] is False, out
+    ulid = out["structuredContent"]["results"]["id"]
+    assert di.pull(vault, "duet").taken == [ulid]
+    copy = dp.parse(f"inbox/duet/{ulid}.json", di.copy_path(vault, "duet", ulid).read_bytes(), "duet")
+    assert copy.kind == "note_edit" and copy.body["edits"] == edits and copy.body["path"] == PRIYA
+    assert "Engineer at example-org" in (vault / PRIYA).read_text(encoding="utf-8")  # nothing applied
+
+
+@pytest.mark.parametrize(
+    ("arguments", "kind"),
+    [
+        ({"path": PRIYA, "edits": [{"old": "not in the note", "new": "x"}]}, "edit_doesnt_apply"),
+        ({"path": PRIYA, "edits": [{"old": "type: person", "new": "type: robot"}]}, "edit_doesnt_apply"),
+        ({"path": PRIYA, "edits": [{"old": "e", "new": "x"}]}, "edit_doesnt_apply"),  # many times
+        ({"path": PRIYA, "edits": ["Engineer"]}, "proposal_bad_field"),
+        ({"path": PRIYA, "edits": "Engineer"}, "bad_arguments"),
+        ({"path": "notes/a.md", "edits": [{"old": "a", "new": "b"}]}, "proposal_bad_field"),
+        ({"path": PRIYA, "edits": [{"old": "Engineer at example-org", "new": "x" * 5000}]}, "proposal_bad_field"),
+        ({"path": PRIYA, "edits": [{"old": "Engineer at example-org", "new": "x"}], "extra": 1}, "bad_arguments"),
+    ],
+)
+def test_a_note_edit_that_couldnt_apply_is_refused_before_anything_is_written(
+    server: ms.ScoutMCP, inbox: Path, arguments: dict[str, Any], kind: str
+) -> None:
+    out = tool(server, "propose_note_edit", **arguments)
+    assert out["isError"] is True and out["structuredContent"]["error"]["kind"] == kind, out
+    assert _main_files(inbox) == set()
+
+
+def test_a_note_another_agent_cant_see_is_refused(vault: Path, inbox: Path, tmp_path: Path) -> None:
+    c = tmp_path / "gemini-clone"
+    _run("git", "clone", "-q", str(inbox), str(c))
+    srv = ms.ScoutMCP(vault, ms.TokenStore.parse(TOKEN_LINES, "t"), {}, inboxes={"gemini": c})
+    out = tool(srv, "propose_note_edit", "gemini", path=SAM, edits=[{"old": "Contractor", "new": "Lead"}])
+    assert out["isError"] is True and out["structuredContent"]["error"]["kind"] == "denied"
+    assert "CANARY" not in json.dumps(out)
+
+
+def test_a_task_update_carries_only_the_args_given(server: ms.ScoutMCP, vault: Path) -> None:
+    out = tool(server, "propose_task_update", op="snooze", tag="AB12", date="2026-11-19", until="2026-11-25",
+               undo=False)  # fmt: skip
+    assert out["isError"] is False, out
+    ulid = out["structuredContent"]["results"]["id"]
+    di.pull(vault, "duet")
+    copy = dp.parse(f"inbox/duet/{ulid}.json", di.copy_path(vault, "duet", ulid).read_bytes(), "duet")
+    assert copy.kind == "action_item_op"
+    assert copy.body == {"op": "snooze", "tag": "AB12", "date": "2026-11-19", "args": {"until": "2026-11-25"}}
+    bad = tool(server, "propose_task_update", op="explode", tag="AB12", date="2026-11-19")
+    assert bad["isError"] is True and bad["structuredContent"]["error"]["kind"].startswith("proposal_")
+
+
+def test_a_proposal_that_cant_be_pushed_stays_committed(server: ms.ScoutMCP, inbox: Path, clone: Path) -> None:
+    _run("git", "-C", str(clone), "remote", "set-url", "origin", str(inbox.parent / "gone.git"))
+    out = tool(server, "propose_observation", text="A deadline moved")
+    assert out["isError"] is False
+    assert out["structuredContent"]["results"]["pushed"] is False and out["structuredContent"]["results"]["notes"]
+
+
+# ----- configuration -----------------------------------------------------------------------------
+
+
+def test_inbox_clones_come_from_flags_or_the_environment(vault: Path, clone: Path) -> None:
+    store = ms.TokenStore.parse(TOKEN_LINES, "t")
+    assert ms.inbox_clones([], {ms.INBOXES_ENV: f" duet={clone} "}, store, vault) == {"duet": clone.resolve()}
+    assert ms.inbox_clones([], {}, store, vault) == {}
+
+
+@pytest.mark.parametrize(
+    ("value", "fragment"),
+    [
+        ("duet", "<agent>=<clone>"),
+        ("=x", "<agent>=<clone>"),
+        ("Bad Agent=x", "<agent>=<clone>"),
+        ("codex={clone}", "no token is for codex"),
+        ("duet={vault}", "a vault or a mirror"),
+        ("duet={vault}/sub", "isn't a git clone"),
+    ],
+)
+def test_a_bad_inbox_is_refused(vault: Path, clone: Path, value: str, fragment: str) -> None:
+    (vault / "sub").mkdir(exist_ok=True)
+    store = ms.TokenStore.parse(TOKEN_LINES, "t")
+    with pytest.raises(ms.TokenError, match=fragment.replace("<", "<").replace("(", r"\(")):
+        ms.inbox_clones([value.format(vault=vault, clone=clone)], {}, store, vault)
+
+
+def test_a_clone_inside_the_vault_is_refused(vault: Path, inbox: Path) -> None:
+    inside = vault / "inbox-duet"
+    _run("git", "clone", "-q", str(inbox), str(inside))
+    with pytest.raises(ms.TokenError, match="inside"):
+        ms.inbox_clones([f"duet={inside}"], {}, ms.TokenStore.parse(TOKEN_LINES, "t"), vault)
+
+
+def test_mcp_serve_refuses_a_bad_inbox(vault: Path) -> None:
+    result = runner.invoke(
+        app, ["mcp", "serve", "--repo", str(vault), "--inbox", "duet=/nowhere"], env={ms.TOKENS_ENV: TOKEN_LINES}
+    )
+    assert result.exit_code == 2 and "--inbox duet" in result.output

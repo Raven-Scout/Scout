@@ -220,7 +220,7 @@ def test_initialize_negotiates_the_version_and_offers_tools(server: ms.ScoutMCP)
     assert newer["protocolVersion"] == ms.PROTOCOL_VERSIONS[0]
 
 
-def test_tools_list_offers_the_four_read_only_verbs(server: ms.ScoutMCP) -> None:
+def test_tools_list_offers_the_read_only_verbs(server: ms.ScoutMCP) -> None:
     tools = rpc(server, "tools/list").body["result"]["tools"]
     assert [t["name"] for t in tools] == list(aq.VERBS)
     for t in tools:
@@ -283,6 +283,20 @@ def test_search_get_and_related_answer_like_the_cli(server: ms.ScoutMCP) -> None
     assert priya["path"] == PRIYA and priya["truncated"] is True
     near = tool(server, "related", "stranger", name="priya", hops=1)["structuredContent"]
     assert near["entity"] == {"name": "priya", "path": PRIYA}
+
+
+def test_changes_list_and_links_answer_like_the_cli(server: ms.ScoutMCP) -> None:
+    changed = tool(server, "changes", "gemini", since="1w")["structuredContent"]
+    assert changed["ok"] is True and all(n["path"] != SAM for c in changed["results"] for n in c["notes"])
+    people = tool(server, "list", "duet", folder="knowledge-base/people")["structuredContent"]["results"]
+    assert [n["path"] for n in people["notes"]] == [PRIYA, SAM]
+    hidden = tool(server, "list", "gemini", folder="knowledge-base/people")["structuredContent"]["results"]
+    assert [n["path"] for n in hidden["notes"]] == [PRIYA]
+    links = tool(server, "links", "gemini", ref="priya")["structuredContent"]["results"]
+    assert links["links_to"] == [] and links["unresolved"] == ["sam"]
+    for agent in ("gemini", "stranger"):
+        for verb, args in (("changes", {"since": "1w"}), ("list", {"folder": ""}), ("links", {"ref": "widget"})):
+            no_canaries(json.dumps(tool(server, verb, agent, **args)))
 
 
 def test_nothing_found_is_an_answer_not_an_error(server: ms.ScoutMCP) -> None:

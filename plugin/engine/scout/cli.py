@@ -2001,7 +2001,9 @@ def kb_edit(
 
 @kb_app.command("delta")
 def kb_delta(
-    since: str = typer.Option(..., "--since", help="A commit (the commits after it) or a duration: 8h, 2d, 1w."),
+    since: str = typer.Option(
+        ..., "--since", help="A commit (the commits after it), a duration (8h, 2d, 1w) or a date (2026-12-01)."
+    ),
     diff: bool = typer.Option(False, "--diff", help="Include each commit's unified diff (may hold private content)."),
     reader: str | None = _R,
     as_json: bool = _J,
@@ -2571,11 +2573,82 @@ def query_related(
     _query_run("related", agent, repo, text, params, lambda v, who, _n: aq.related(v, who, name, hops), lines)
 
 
+@query_app.command("changes")
+def query_changes(
+    since: str = typer.Option("2d", "--since", help="A duration (8h, 2d, 1w), a date (2026-12-01) or a commit."),
+    limit: int = typer.Option(30, "--limit", help="Commits to return, 1-200."),
+    agent: str | None = _AS,
+    text: bool = _TEXT,
+    repo: Path | None = _QREPO,
+) -> None:
+    """The vault's commits since a point that touch a note this agent sees, newest first, each with its
+    date and the notes it changed. Exit 1 = nothing changed.
+    """
+    from scout.kb import agent_query as aq
+
+    def lines(r: Any) -> list[str]:
+        out: list[str] = []
+        for c in r.results:
+            out.append(f"{c['date'][:16]} {c['subject']}")
+            out += [f"  {_private_mark(n)}{n['path']}" for n in c["notes"]]
+        return out or [f"Nothing changed since {since}."]
+
+    params = {"since": since, "limit": limit}
+    _query_run("changes", agent, repo, text, params, lambda v, who, _n: aq.changes(v, who, since, limit), lines)
+
+
+@query_app.command("list")
+def query_list(
+    folder: str = typer.Argument("knowledge-base", help="A vault folder, e.g. knowledge-base/projects ('' = top)."),
+    limit: int = typer.Option(100, "--limit", help="Notes to return, 1-500."),
+    agent: str | None = _AS,
+    text: bool = _TEXT,
+    repo: Path | None = _QREPO,
+) -> None:
+    """One folder's notes (title, type, status, freshness) and its subfolders with their note counts.
+
+    Exit 1 = nothing this agent sees there.
+    """
+    from scout.kb import agent_query as aq
+
+    def lines(r: Any) -> list[str]:
+        out = [f"{f['path']}/  ({f['notes']})" for f in r.results["folders"]]
+        out += [f"{_private_mark(n)}{n['path']}  ({n['title']})" for n in r.results["notes"]]
+        return out or [f"Nothing in {folder!r}."]
+
+    params = {"folder": folder, "limit": limit}
+    _query_run("list", agent, repo, text, params, lambda v, who, _n: aq.list_folder(v, who, folder, limit), lines)
+
+
+@query_app.command("links")
+def query_links(
+    ref: str = typer.Argument(..., help="A name, alias or slug (resolved), or a vault path."),
+    limit: int = typer.Option(50, "--limit", help="Links to return each way, 1-200."),
+    agent: str | None = _AS,
+    text: bool = _TEXT,
+    repo: Path | None = _QREPO,
+) -> None:
+    """A note's [[wikilinks]]: the notes it links to and the notes that link to it. Exit 1 = no such note."""
+    from scout.kb import agent_query as aq
+
+    def lines(r: Any) -> list[str]:
+        if r.results is None:
+            return [f"No note matches {ref!r}."]
+        out = [f"links to: {_private_mark(n)}{n['path']}" for n in r.results["links_to"]]
+        out += [f"links to (unresolved): {t}" for t in r.results["unresolved"]]
+        out += [f"linked from: {_private_mark(n)}{n['path']}" for n in r.results["linked_from"]]
+        return out or ["No links either way."]
+
+    params = {"ref": ref, "limit": limit}
+    _query_run("links", agent, repo, text, params, lambda v, who, _n: aq.links(v, who, ref, limit), lines)
+
+
 # ----- scoutctl mcp: the query verbs as a remote MCP server (logic in scout/mcp_server.py) ----------
 
 mcp_app = typer.Typer(
-    help="Serve Scout's query verbs (info, search, get, related) as a remote MCP server, for clients that "
-    "reach tools only through a connector (a Claude chat, a phone). Read-only; each token is one agent."
+    help="Serve Scout's query verbs (info, search, get, related, changes, list, links) as a remote MCP server, "
+    "for clients that reach tools only through a connector (a Claude chat, a phone). Each token is one agent; "
+    "a delegate's agent with an inbox clone here may also propose changes for the owner to review."
 )
 app.add_typer(mcp_app, name="mcp")
 
@@ -2590,13 +2663,20 @@ def mcp_serve(
     allow_origin: list[str] = typer.Option(
         [], "--allow-origin", help="Another browser Origin to accept (claude.ai and claude.com always are)."
     ),
+    inbox: list[str] = typer.Option(
+        [],
+        "--inbox",
+        help="<agent>=<clone>: that delegate's inbox clone, so its agent may propose changes. "
+        "Default: $SCOUT_MCP_INBOXES (comma-separated).",
+    ),
     repo: Path | None = _QREPO,
 ) -> None:
-    """Serve MCP over streamable HTTP at /mcp until stopped. Exit 2 = no vault or no usable tokens.
+    """Serve MCP over streamable HTTP at /mcp until stopped. Exit 2 = no vault, no usable tokens or a bad inbox.
 
     A client authenticates with `Authorization: Bearer <token>`, or with the token as the URL's last part
     (`https://<host>/mcp/<token>`) where it can't set a header, as a claude.ai custom connector can't.
-    Each call reads as the token's agent: what `scoutctl query --as <agent>` would show it.
+    Each call reads as the token's agent: what `scoutctl query --as <agent>` would show it. A delegate's
+    agent with an inbox clone here (--inbox) can also propose changes, which the owner reviews.
     """
     import os
 
@@ -2612,6 +2692,11 @@ def mcp_serve(
     if vault is None:
         print("scoutctl mcp serve: no Scout vault is configured on this machine (pass --repo)", file=sys.stderr)
         raise typer.Exit(2)
+    try:
+        inboxes = ms.inbox_clones(inbox, os.environ, store, vault)
+    except ms.TokenError as e:
+        print(f"scoutctl mcp serve: {e}", file=sys.stderr)
+        raise typer.Exit(2) from e
     for agent in store.agents:
         try:
             who = aq.reader_for(agent, vault, os.environ)
@@ -2619,11 +2704,15 @@ def mcp_serve(
             seen = f"reads as {who}" + (", private notes included" if view["includes_private"] else "")
             if view["kind"] == "none":
                 seen += ": sees nothing (not under privacy.delegates)"
+            elif agent in inboxes:
+                seen += f"; proposes to its inbox from {inboxes[agent]}"
         except aq.QueryError as e:
             seen = f"refused: {e}"
         print(f"scoutctl mcp serve: {agent} {seen}", file=sys.stderr)
     server = ms.make_server(
-        ms.ScoutMCP(vault, store, os.environ, origins=[*ms.DEFAULT_ORIGINS, *allow_origin]), host, port
+        ms.ScoutMCP(vault, store, os.environ, origins=[*ms.DEFAULT_ORIGINS, *allow_origin], inboxes=inboxes),
+        host,
+        port,
     )
     bound_host, bound_port = server.server_address[:2]
     print(
@@ -7243,6 +7332,45 @@ def _register_inbox() -> None:
         args = {k: v for k, v in given.items() if v is not None}
         _propose("action_item_op", {"op": op, "tag": tag, "date": date, "args": args}, inbox, push, as_json)
 
+    @propose_app.command("note-edit")
+    def cli_inbox_propose_note_edit(
+        path: str = typer.Option(..., "--path", help="The note, as knowledge-base/<folders>/<name>.md."),
+        old: list[str] | None = typer.Option(None, "--old", help="Exact text now in the note (repeat per edit)."),
+        new: list[str] | None = typer.Option(None, "--new", help="Its replacement, '' to delete (one per --old)."),
+        edits_file: Path | None = typer.Option(
+            None, "--edits-file", help='A JSON list of {"old": ..., "new": ...} in place of --old/--new.'
+        ),
+        reason: str | None = typer.Option(None, "--reason", help="Why, for the owner (one line)."),
+        inbox: Path | None = inbox_opt,
+        push: bool = push_opt,
+        as_json: bool = json_opt,
+    ) -> None:
+        """Propose exact replacements in a note this delegate's mirror shows. The owner reviews each one.
+
+        Every old text must be in the note as the mirror shows it, exactly once,
+        below its frontmatter. Nothing is applied until the owner accepts it.
+        """
+        import json as _json
+
+        from scout.repo_sync import RepoSyncError
+
+        olds, news = old or [], new or []
+        if edits_file is not None:
+            if olds or news:
+                _fail(RepoSyncError("bad_arguments", "refused: give --edits-file or --old/--new, not both"), as_json)
+            try:
+                edits: object = _json.loads(edits_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as e:
+                _fail(RepoSyncError("bad_arguments", f"refused: {edits_file} isn't readable JSON ({e})"), as_json)
+        elif len(olds) != len(news) or not olds:
+            _fail(RepoSyncError("bad_arguments", "refused: give one --new for each --old, at least one"), as_json)
+        else:
+            edits = [{"old": o, "new": n} for o, n in zip(olds, news, strict=True)]
+        body: dict[str, object] = {"path": path, "edits": edits}
+        if reason is not None:
+            body["reason"] = reason
+        _propose("note_edit", body, inbox, push, as_json)
+
     @inbox_app.command("pull")
     def cli_inbox_pull(
         delegate: str | None = typer.Argument(None, help="One delegate id. Omit with --all."),
@@ -7421,10 +7549,11 @@ def _register_inbox() -> None:
         what = item.kind if item.op is None else f"{item.kind} {item.op} [#{item.tag}] {item.date}"
         when = f"{item.status}, proposed {item.proposed}"
         typer.echo(f"{item.ulid}  FROM AGENT delegate-{item.delegate}  {what}  ({when})")
+        note_edit = item.kind == "note_edit"
         if item.about:
-            typer.echo(f"  about: {item.about}")
+            typer.echo(f"  {'note' if note_edit else 'about'}: {item.about}")
         if item.source:
-            typer.echo(f"  source: {item.source}")
+            typer.echo(f"  {'reason' if note_edit else 'source'}: {item.source}")
         if item.look_alikes:
             typer.echo(f"  LOOK-ALIKE WORDS (mixed or other scripts): {', '.join(item.look_alikes)}")
         for line in item.text.split("\n"):
@@ -7494,9 +7623,11 @@ def _register_inbox() -> None:
         confirm: str | None = typer.Option(None, "--confirm", help="The ULID again, to confirm without a terminal."),
         as_json: bool = json_opt,
     ) -> None:
-        """Write an observation into knowledge-base/from-agents/, or a held comment into today's file.
+        """Write an observation into knowledge-base/from-agents/, a note edit into its note, or a held comment into
+        today's file.
 
         Runs read it from then on. An observation stays private and hidden from every delegate until you promote it.
+        A note edit keeps the note's own label, so whoever reads that note reads the change.
         """
         from scout import delegate_review
         from scout import paths as _paths
@@ -7656,7 +7787,7 @@ _DELEGATE_COMMANDS = frozenset(
         ("pre-session", "data"),
         ("bootstrap", "doctor"),
         ("manifest", "show"),
-        *(("query", name) for name in ("info", "search", "get", "related")),
+        *(("query", name) for name in ("info", "search", "get", "related", "changes", "list", "links")),
         ("mcp", "serve"),  # reads the vault; appends only to the audit log, like `query`
         ("mcp", "token"),  # prints a new token, touches no file
         ("delegate", "init"),  # writes only the clone's .git/scout-delegate.env, never the tree
