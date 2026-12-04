@@ -1088,7 +1088,9 @@ _CLASSES = {
     "xdigit": "0-9A-Fa-f", "space": " \t\n\r\f\v", "blank": " \t",
 }  # fmt: skip
 # The longest a pattern match may take before the check stops and counts it a secret read: the hook itself times out
-# at 15 s, and a hook that times out allows the call (review of #861, B1).
+# at 15 s, and a hook that times out allows the call (review of #861, B1). Counted in the hook thread's CPU time
+# (time.thread_time), not the wall clock: the match does no I/O, so only its own work can run long, and a busy machine
+# that pauses the hook for a second mustn't turn a search of ~/repo into a secret read (#830's macOS CI).
 SECRET_GLOB_BUDGET_S = 1.0
 
 _Token = tuple[str, "str | re.Pattern[str] | None"]
@@ -1233,10 +1235,10 @@ def secret_glob(
         return SECRETS if covers and holds_secrets(spelled_, env) else None
     resolved = "/".join([os.path.realpath("/".join(parts[:first]) or "/").rstrip("/"), *parts[first:]])
     roots = [r.split("/") for r in _secret_roots(env)]
-    deadline = time.monotonic() + SECRET_GLOB_BUDGET_S
+    deadline = time.thread_time() + SECRET_GLOB_BUDGET_S
 
     def matches(toks: list[_Token] | None, name: str) -> bool:
-        if time.monotonic() > deadline:
+        if time.thread_time() > deadline:
             raise _OverBudget
         if toks is None:
             return True  # syntax the gate doesn't model: any name, a leading `.` too
