@@ -68,7 +68,19 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
 from scout import paths
-from scout.kb.live_run import _DIGIT_PARAMS, _PARAM, _SUBST_NAME, _VAR, PREFIX, TREE, WriteKind
+from scout.kb.live_run import (
+    _DIGIT_PARAMS,
+    _PARAM,
+    _SUBST_NAME,
+    _VAR,
+    MATCH,
+    MATCH_FOLDER,
+    MATCH_NAME,
+    PREFIX,
+    TREE,
+    FoundWrite,
+    WriteKind,
+)
 from scout.kb.raw_read import KB_DIRS, filter_reaches_kb, is_kb_note_path, is_kb_path, raw_kb_read
 from scout.kb.shell_syntax import python_glob
 
@@ -723,13 +735,199 @@ def _decide_bash(
         # `*/` is folders only: keep the slash a join drops, or the glob would match files too.
         return joined + "/" if text.endswith("/") and not joined.endswith("/") else joined
 
+    found_memo: dict[tuple[str, object, str], list[tuple[str, str]] | None] = {}
+    protected_names: list[str] = []
+
+    def made_names(write: FoundWrite) -> tuple[Callable[[str], bool], list[str], bool]:
+        """What names a path ``write`` makes can have, folded: ``(could, added, open)``. ``could(name)``: the path
+        made from a match can be named so (the match's own name fitting the find's ``-name``/``-iname`` tests and
+        a ``-path`` test's literal last part, with the template's suffix; any name for the folder holding a match).
+        ``added``: the names the template adds below it (``{}/hooks/pre-commit``). ``open``: a name the gate knows
+        nothing of can fit (no test it reads), so a folder's unknown contents are reached. A test the gate doesn't
+        read lets any name by."""
+        spec = write.spec
+        lasts: list[str] = []
+        for pattern in (*spec.paths, *spec.ipaths):
+            last = pattern.rsplit("/", 1)[-1] if "/" in pattern else ""
+            if not last or any(c in last for c in "*?["):
+                lasts = []
+                break
+            lasts.append(last.casefold())
+        patterns = [p.casefold() for p in (*spec.names, *spec.inames)]
+
+        def fits(name: str) -> bool:
+            return all(fnmatch.fnmatchcase(name, p) for p in patterns) and all(name == last for last in lasts)
+
+        at = max(write.template.rfind(m) for m in (MATCH, MATCH_FOLDER, MATCH_NAME))
+        if at < 0 or write.template[at] == MATCH_FOLDER:  # the folder holding a match: any folder one may be in
+            return (lambda _name: True), [], True
+        suffix, *later = write.template[at + 1 :].split("/")
+        added = [part.casefold() for part in later if part not in ("", ".")]
+        suffix = suffix.casefold()
+
+        def could(name: str) -> bool:
+            return name.endswith(suffix) and fits(name[: len(name) - len(suffix)])
+
+        return could, added, not patterns and not lasts
+
+    def names_reach(write: FoundWrite) -> bool:
+        """Whether a path ``write`` makes could be (or hold) a protected path, by name only (:func:`made_names`):
+        any part of a protected path's (removing or writing below a folder reaches what it holds) or a git dir's
+        name (scout.kb.hook_paths.GIT_NAMES)."""
+        if not protected_names:
+            parts = {p for root in hook_paths.protected_roots(vault, env) for p in root.key.split("/") if p}
+            protected_names.extend(n.casefold() for n in parts | set(hook_paths.GIT_NAMES))
+        could, added, _open = made_names(write)
+        return any(name in protected_names for name in added) or any(could(name) for name in protected_names)
+
+    def past_walk(root: str, write: FoundWrite) -> str | None:
+        """A find's start point the gate can't walk (too big, or not there yet), judged by the protected paths its
+        tests could reach (:func:`made_names`), each named by its own form: the start point itself in one; one
+        below it with a part of its path below the start point a made name can be (the file, or a folder holding
+        it); a folder below it whose contents a made name can fit (any, with no test the gate reads; git's own
+        names inside a git dir). A write also reaches any repository's git dir when a made name can be git's
+        (scout.kb.hook_paths.tree_write_protected's repository rule)."""
+        found = hook_paths.protected_write(root, vault, env)
+        if found is not None:
+            return found
+        could, added, open_ = made_names(write)
+        # The names that take a git dir with them: git's own for a write below one; for a removal, those `rm` is
+        # judged by (scout.kb.hook_paths.removes_git_dir).
+        names = [n.casefold() for n in (hook_paths.GIT_REMOVAL_NAMES if write.removes else hook_paths.GIT_NAMES)]
+        git = open_ or any(could(n) for n in names) or any(name in names for name in added)
+        keys = {hook_paths.canon(root, env), hook_paths.spelled(root, env)}
+        for protected in hook_paths.protected_roots(vault, env):
+            below = next((k for k in keys if hook_paths._under(protected.key, k) and protected.key != k), None)
+            if below is None:
+                continue
+            parts = [p.casefold() for p in protected.key[len(below) :].split("/") if p]
+            named = any(could(part) for part in parts) or (bool(added) and parts[-len(added) :] == added)
+            in_git = protected.form in (hook_paths.GIT_DIR, hook_paths.GIT_HOOKS, hook_paths.GIT_CONFIG_FILE)
+            if named or (protected.tree and (open_ or (in_git and git))):
+                return protected.form
+        if write.removes:
+            found = hook_paths.removes_git_dir(root, env)  # the start point in a git dir, or one
+            spec = write.spec
+            tests = spec.names or spec.inames or spec.paths or spec.ipaths or spec.unread
+            if found is not None or not (tests and git):
+                # With no test, a find removes all it walks, as `rm -rf` of the start point does: a whole
+                # repository goes, which is allowed.
+                return found
+            # A removal whose names can be a git dir's, its hooks' or its config's, below a folder the gate can't
+            # walk: where the repositories are in it is unknown, so it is judged as taking one.
+            if open_ or could(".git") or ".git" in added:
+                return hook_paths.GIT_DIR
+            hooks = ("hooks", *hook_paths.GIT_REMOVAL_NAMES[4:])
+            if any(could(n.casefold()) or n.casefold() in added for n in hooks):
+                return hook_paths.GIT_HOOKS
+            return hook_paths.GIT_CONFIG_FILE
+        if git:
+            for key in keys:
+                found = hook_paths._git_component(key)
+                if found is not None:
+                    return found
+            expanded = hook_paths._expand(root, env)
+            for folder in dict.fromkeys([os.path.realpath(expanded), os.path.normpath(os.path.abspath(expanded))]):
+                found = hook_paths._holds_a_repository(folder)
+                if found is not None:
+                    return found
+        return None
+
+    def found_protected(root: str, raw: str, write: FoundWrite) -> str | None:
+        """Each path a find's command makes from what it matches below ``root`` (walked as find would): a removal
+        judged as one, a write as a folder written below (a match inside any repository's .git counts, not only
+        the vault's). Where the gate can't walk (too many paths, or a starting point not there yet: one the same
+        command makes), only a template whose names could reach a protected path is judged, by the protected paths
+        its tests could reach (:func:`past_walk`); a starting point not there is otherwise unresolved."""
+
+        def removal(path: str, vault: Path | None, env: Mapping[str, str]) -> str | None:
+            # A removal judged as `rm` is: the protected paths it takes, and any repository's git dir, hooks or
+            # config (not git's housekeeping files, nor a whole repository).
+            return hook_paths.removes_protected(path, vault, env) or hook_paths.removes_git_dir(path, env)
+
+        check = removal if write.removes else hook_paths.tree_write_protected
+        spec = write.spec
+        # What find prints for the starting point (its -path tests and -execdir folder see that): as written.
+        shown = text_of(raw) or root
+        if not spec.root.startswith(("/", "~", "$")) and spec.cwd and shown.startswith(spec.cwd):
+            shown = shown[len(spec.cwd) :]
+        shown = hook_paths._expand(shown, env)
+        if _glob_targets(resolve(raw) or root) != [root]:
+            shown = root  # a glob's match: printed as the shell expanded it
+        here = resolve(spec.cwd) or str(cwd)
+
+        def folder_of(match: str, printed: str) -> str:
+            # find runs -execdir's command in the folder itself, its links followed (bfs and macOS find chdir into
+            # it), so a `..` in the command climbs from where the link leads, not from its spelling.
+            if match != root:
+                return os.path.realpath(os.path.dirname(match))
+            # The starting point itself: the folder of the path as printed (`.`, `..` and `x/.` in the folder it
+            # names).
+            folder = os.path.dirname(printed.rstrip("/")) if printed not in (".", "..") else ""
+            return os.path.realpath(os.path.join(here, folder) if folder else here)
+
+        if not os.path.lexists(root):
+            if not names_reach(write):
+                return None
+            return past_walk(root, write) or hook_paths.UNRESOLVED
+        if write.removes and spec.whole and write.template == MATCH:
+            # `find R -delete` with nothing to narrow it takes R and all below it: judged as `rm -rf R` is (a whole
+            # repository may go), as past_walk judges one it can't walk (review of #855, round 3).
+            return removal(root, vault, env)
+        key = (root, spec, shown)
+        if key not in found_memo:
+            found_memo[key] = hook_paths.find_matches(root, spec, shown=shown)
+        matches = found_memo[key]
+        if matches is None:
+            # More than the gate walks in time: judge the protected paths its tests could reach below the starting
+            # point (and below the folder holding it, for an -execdir command's).
+            if not names_reach(write):
+                return None
+            return past_walk(root, write) or (
+                past_walk(folder_of(root, shown), write) if MATCH_FOLDER in write.template else None
+            )
+        for match, printed in matches:
+            made = (
+                write.template.replace(MATCH_FOLDER, folder_of(match, printed))
+                .replace(MATCH_NAME, os.path.basename(printed.rstrip("/")) or printed)
+                .replace(MATCH, match)
+            )
+            # As spelled, and as the system resolves it: a `..` after a linked folder climbs from where the link
+            # leads (realpath follows each link before it applies a `..`). Not the last part: removing a link
+            # removes the link, and a write's own judge follows one.
+            parent, last = os.path.split(made.rstrip("/") or "/")
+            if last in ("", ".", ".."):
+                resolved = os.path.realpath(made)
+            else:
+                resolved = os.path.join(os.path.realpath(parent), last)
+            for path in dict.fromkeys([os.path.normpath(made), resolved]):
+                found = check(path, vault, env)
+                if found is not None:
+                    return found
+        return None
+
+    def removal_of(path: str, vault: Path | None, env: Mapping[str, str]) -> str | None:
+        return hook_paths.removes_protected(path, vault, env) or hook_paths.removes_git_dir(path, env)
+
     def protect(raw: str, removes: WriteKind) -> str | None:
         target = resolve(raw)
         if target is None:
             return hook_paths.UNRESOLVED  # round 3, must-fix 1: a run writes only paths the gate can read
-        # live_run's kinds: a folder written below (an extract), a name split extends, a removal, a write.
+        if isinstance(removes, FoundWrite):  # a find's `{}`: each path it matches below this starting point
+            roots = _glob_targets(target)
+            if roots is None:
+                return hook_paths.TOO_MANY
+            for root in roots:
+                found = found_protected(root, raw, removes)
+                if found is not None:
+                    return found
+            return None
+        # live_run's kinds: a folder written below (an extract), a name split extends, a removal, a write. A
+        # removal is also judged as taking any repository's git dir, hooks or config (not only the vault's): by
+        # each path a glob matches and as normalised (`rm -rf R/.git/`, `R/.git//hooks`, `R/.g*`, `R/.git/hook?`:
+        # review of #855, round 3).
         check = {TREE: hook_paths.tree_write_protected, PREFIX: hook_paths.prefix_write_protected}.get(
-            str(removes), hook_paths.removes_protected if removes else hook_paths.protected_write
+            str(removes), removal_of if removes else hook_paths.protected_write
         )
         # A glob writes (or removes) whatever it matches: judge each match, and the literal spelling.
         targets = _glob_targets(target)

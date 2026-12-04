@@ -80,6 +80,7 @@ import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 GIT_HOOKS = ".git/hooks"
 GIT_CONFIG_FILE = ".git/config"
@@ -864,6 +865,25 @@ def removes_protected(target: str | Path, vault: Path | None, env: Mapping[str, 
     return None
 
 
+def removes_git_dir(target: str | Path, env: Mapping[str, str] | None = None) -> str | None:
+    """The form when removing ``target`` takes any repository's git dir, or its hooks or config, with it: judged as a
+    shell ``rm`` is (scout.kb.live_run's ``_HOOK_FILE``), so git's other files (``index.lock``, ``objects/``,
+    ``logs/``) stay its own housekeeping, and removing a whole repository (the folder holding ``.git``) is allowed."""
+    env = os.environ if env is None else env
+    for key in dict.fromkeys([canon(target, env), spelled(target, env)]):
+        folded = [p.casefold() for p in key.split("/")]
+        if ".git" not in folded:
+            continue
+        rest = [p for p in folded[folded.index(".git") + 1 :] if p]
+        if not rest:
+            return GIT_DIR
+        if rest[0] == "hooks":
+            return GIT_HOOKS
+        if rest in (["config"], ["config.worktree"]):
+            return GIT_CONFIG_FILE
+    return None
+
+
 # How many entries of a folder an extract goes into are looked at for a repository (tree_write_protected): past
 # this the folder is refused as too many to check.
 MAX_TREE_ENTRIES = 4096
@@ -918,6 +938,74 @@ def _holds_a_repository(folder: str) -> str | None:
     except OSError:
         pass  # not a folder yet: the extract makes it, and only what is above it was there to judge
     return None
+
+
+# How many paths below a find's starting point the gate looks at (find_matches), and for how long, before it judges
+# the starting point as a whole instead (a hook that times out allows the call).
+MAX_FIND_ENTRIES = 20000
+FIND_BUDGET_S = 0.75
+# The names inside a repository's git dir that change what git runs or reads (its hooks, config, refs, objects…),
+# and git's hook names: with the protected paths' own names, what a find's -name must be able to match for a write
+# or removal of what it finds to reach one, when the gate can't walk what it finds.
+GIT_NAMES = (
+    ".git", "config", "config.worktree", "HEAD", "hooks", "index", "packed-refs", "info", "objects", "refs",
+    "logs", "modules", "worktrees", "description", "FETCH_HEAD", "ORIG_HEAD", "MERGE_HEAD", "COMMIT_EDITMSG",
+    "attributes", "exclude", "alternates", "commondir", "gitdir", "shallow", "sparse-checkout", "applypatch-msg",
+    "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit", "prepare-commit-msg", "commit-msg",
+    "post-commit", "pre-rebase", "post-checkout", "post-merge", "pre-push", "pre-receive", "update",
+    "proc-receive", "post-receive", "post-update", "reference-transaction", "push-to-checkout", "pre-auto-gc",
+    "post-rewrite", "sendemail-validate", "fsmonitor-watchman", "post-index-change", "p4-changelist",
+    "p4-prepare-changelist", "p4-post-changelist", "p4-pre-submit",
+)  # fmt: skip
+# What a removal's names must be able to reach for it to take a git dir, its hooks or its config (removes_git_dir),
+# when the gate can't walk what it finds: those, and git's hook names.
+GIT_REMOVAL_NAMES = (".git", "hooks", "config", "config.worktree", *GIT_NAMES[GIT_NAMES.index("applypatch-msg") :])
+
+
+def find_matches(root: str, spec: Any, shown: str) -> list[tuple[str, str]] | None:
+    """The paths ``find`` matches below ``root`` (its starting point, resolved; ``shown`` as find prints it, which
+    its ``-path`` tests see), each with the path as printed, as find would walk it: to ``spec.maxdepth``, from
+    ``spec.mindepth``, into linked folders only with ``spec.follow``, each name fitting every ``-name``/``-iname``
+    pattern and each printed path every ``-path``/``-ipath`` one (scout.kb.live_run.FindSpec). None past
+    :data:`MAX_FIND_ENTRIES` paths or :data:`FIND_BUDGET_S`: the caller judges the starting point as a whole
+    instead. A starting point that isn't there matches nothing."""
+    import fnmatch
+
+    deadline = time.monotonic() + FIND_BUDGET_S
+
+    def fits(path: str, printed: str, depth: int) -> bool:
+        if depth < spec.mindepth:
+            return False
+        name = os.path.basename(path.rstrip("/")) or path
+        return (
+            all(fnmatch.fnmatchcase(name, p) for p in spec.names)
+            and all(fnmatch.fnmatchcase(name.lower(), p.lower()) for p in spec.inames)
+            and all(fnmatch.fnmatchcase(printed, p) for p in spec.paths)
+            and all(fnmatch.fnmatchcase(printed.lower(), p.lower()) for p in spec.ipaths)
+        )
+
+    if not os.path.lexists(root):
+        return []
+    out: list[tuple[str, str]] = []
+    stack = [(root, shown.rstrip("/") or shown, 0)]
+    seen = 0
+    while stack:
+        path, printed, depth = stack.pop()
+        seen += 1
+        if seen > MAX_FIND_ENTRIES or time.monotonic() > deadline:
+            return None
+        if fits(path, printed, depth):
+            out.append((path, printed))
+        if spec.maxdepth is not None and depth >= spec.maxdepth:
+            continue
+        if not os.path.isdir(path) or (depth > 0 and not spec.follow and os.path.islink(path)):
+            continue
+        try:
+            with os.scandir(path) as entries:
+                stack += [(e.path, f"{printed}/{e.name}", depth + 1) for e in entries]
+        except OSError:
+            continue
+    return out
 
 
 def prefix_write_protected(prefix: str | Path, vault: Path | None, env: Mapping[str, str] | None = None) -> str | None:
