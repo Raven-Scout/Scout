@@ -176,6 +176,19 @@ LEAKS = [
     "x=PA''TH=1; print -C x a; ls",
     # `set -o NAME -A …`: the option's value is no array
     "v=pa; set -o noglob -A ${v}th $PWD/tmp; ls",
+    # line numbers only from `grep -n` on one file: another field, a file read, two files or a split `$F` aren't
+    "F=action-items/today.md; L=$(grep -n 'Waiting' $F | cut -d: -f2); echo $((L+1)); ls",
+    "L=$(cut -d: -f1 notes.txt); echo $((L+1)); ls",
+    "L=$(grep -n x a b | cut -d: -f1); echo $((L+1)); ls",
+    "F='a b'; L=$(grep -n x $F | cut -d: -f1); echo $((L+1)); ls",
+    "read F; L=$(grep -n x $F | cut -d: -f1); echo $((L+1)); ls",
+    "L=$(grep -n x $F | cut -d: -f1); echo $((L+1)); ls",
+    "L=$(grep -n x * | cut -d: -f1); echo $((L+1)); ls",
+    "L=$(grep -nH x f | cut -d: -f1); echo $((L+1)); ls",
+    "L=$(grep -n -A2 x f | cut -d: -f1); echo $((L+1)); ls",
+    "L=$(grep x f | cut -d: -f1); echo $((L+1)); ls",
+    "L=$(grep -n x f | cut -d: -f1 | sed s/1/PATH=x/); echo $((L+1)); ls",
+    "L=$(grep -n x f | awk -F: '{print $2}'); echo $((L+1)); ls",
 ]
 
 
@@ -266,6 +279,13 @@ ALLOWED = [
     'out=$(grep -c x a.md); [ "$out" -eq 0 ] && echo none; ls',
     "for i in $(seq 1 3); do echo $((i * 2)); done; ls",
     'read x; n=$((n+1)); grep -c "$x" notes.txt',
+    # `grep -n … | cut -d: -f1` prints line numbers (the #879 replay's midday runs), single and doubled
+    "F=action-items/today.md; L=$(grep -n 'Waiting' $F | cut -d: -f1); sed -n \"${L},$((L+20))p\" $F; ls",
+    "F=action-items/today.md; L=$(grep -n 'Waiting' $F | cut -d: -f1); sed -n \"${L},$((L+20))p\" $F; "
+    "M=$(grep -n 'Done' $F | cut -d: -f1); sed -n \"${M},$((M+10))p\" $F; ls",
+    "F=action-items/today.md; L=$(grep -n 'Waiting' $F | cut -d: -f1 | head -1); sed -n \"${L},$((L+20))p\" $F; ls",
+    "F=action-items/today.md; L=$(grep -n 'Waiting' $F | cut -d ':' -f 1 | tail -n 1); echo $((L+3)); ls",
+    "L=$(grep -in Waiting \"$F\" | awk -F: '{print $1}' | sort -n | uniq | head -1); echo $((L+3)); ls",
 ]
 
 

@@ -2864,6 +2864,21 @@ _NUMBER_OUTPUT = re.compile(
     r"(?:\s+[^\s;&|`$()<>]+)?"
     r"|nproc|id\s+-[ug])\s*"
 )
+# A pipeline that prints line numbers (#879 replay): `grep -n PAT FILE | cut -d: -f1` or `| awk -F: '{print $1}'`,
+# then `head`/`tail -n K`, `sort -n` or `uniq`. grep's options are those that keep each output line `N:…` (no
+# `-A`/`-B`/`-C` context, `-l`, `-c`, `-H`, `-z`); one file at most, so no file name leads a line. The file is a
+# literal word, a quoted variable, or a bare `$NAME` (group 2) that must hold a literal word, since bash splits it.
+_LINE_NUMBER_OUTPUT = re.compile(
+    r"\s*grep((?:\s+(?:-[nivwxEFGPosaIUhb]+|-m\s*[0-9]+))*)"
+    r"(?:\s+--)?\s+(?:'[^']*'|\"[^\"$`\\]*\"|[A-Za-z0-9_./~@%+,:=^][A-Za-z0-9_./~@%+,:=^-]*)"
+    r"(?:\s+(?:[A-Za-z0-9_./~@%+,:=-]+|\"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?\"|\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?)"
+    r"|\s*<\s*[A-Za-z0-9_./~@%+,:=-]+)?"
+    r"\s*\|\s*(?:cut\s+(?:-d\s*(?::|':'|\":\")\s+-f\s*1|-f\s*1\s+-d\s*(?::|':'|\":\"))"
+    r"|awk\s+-F\s*(?::|':'|\":\")\s+'\{\s*print\s+\$1;?\s*\}')"
+    r"(?:\s*\|\s*(?:(?:head|tail)(?:\s+(?:-n\s*\+?[0-9]+|-[0-9]+))?|sort(?:\s+-[nru]+)*|uniq))*\s*"
+)
+# A word the shell can't split or glob: the value a bare `$NAME` file operand above must hold.
+_LITERAL_WORD = re.compile(r"[A-Za-z0-9_./~@%+,:=-]+")
 _ASSIGN_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
 # The builtins that set a variable from input or a format, not from an assignment's text (round 4 of #879).
 _VALUE_READERS = frozenset(
@@ -2956,6 +2971,30 @@ def _shell_words(text: str) -> list[tuple[int, str]]:
     return words
 
 
+def _line_numbers(body: str) -> re.Match[str] | None:
+    """The match when the command substitution ``body`` prints only line numbers (:data:`_LINE_NUMBER_OUTPUT`)."""
+    m = _LINE_NUMBER_OUTPUT.fullmatch(body)
+    return m if m and any("n" in flag for flag in re.findall(r"-([A-Za-z]+)", m[1])) else None
+
+
+def _line_number_subs(element: str) -> tuple[str, set[str]]:
+    """``element`` with each line-number substitution (:func:`_line_numbers`) put as ``0``, and the variables named
+    bare as their file, which must hold a literal word (bash splits ``$F``: two files lead each line with a name)."""
+    out, names, i = "", set(), 0
+    while (k := element.find("$(", i)) >= 0:
+        if element[k + 2 : k + 3] == "(":
+            out += element[i : k + 3]
+            i = k + 3
+            continue
+        end = _closing(element, k + 1)
+        m = _line_numbers(element[k + 2 : end - 1])
+        out += element[i:k] + ("0" if m else element[k:end])
+        if m and m[2]:
+            names.add(m[2])
+        i = end
+    return out + element[i:], names
+
+
 def _value_parts(raw: str) -> list[str] | None:
     """The literal pieces of the shell word ``raw`` with its quotes taken off, split where an expansion stands (a
     variable's value, ``$((…))``; a ``${v:-word}``'s word is read as pieces too), or None when the gate can't read
@@ -2981,7 +3020,8 @@ def _value_parts(raw: str) -> list[str] | None:
         elif c == "$" and nxt in ("(", "[", "{"):
             end = _closing(raw, i + 1)
             if nxt == "(" and raw[i + 2 : i + 3] != "(":
-                if not _NUMBER_OUTPUT.fullmatch(raw[i + 2 : end - 1].split("|")[-1]):
+                body = raw[i + 2 : end - 1]
+                if not (_NUMBER_OUTPUT.fullmatch(body.split("|")[-1]) or _line_numbers(body)):
                     return None  # a command's output, but for a number
             if nxt == "{":
                 inner = raw[i + 2 : end - 1]
@@ -3047,12 +3087,17 @@ def _arith_reads(shell: str) -> str:
     return "\n".join(out)
 
 
-def _arith_facts(text: str) -> tuple[bool, bool, set[str], set[str], dict[str, list[str]]]:
+_Facts = tuple[bool, bool, set[str], set[str], dict[str, list[str]], dict[str, set[str]], dict[str, list[str]]]
+
+
+def _arith_facts(text: str) -> _Facts:
     """What ``text`` tells about setting PATH through a value read as arithmetic (``x=PA''TH=1; (( x ))``,
     round 3 of #879): whether it reads a value as arithmetic; whether a value it gives could spell a PATH
     assignment (:func:`_forms_path`); the variables it sets to a value the gate can't read (``$'…'``, a command's
     output, another variable, ``read``, ``printf -v``); the names arithmetic reads (:func:`_arith_reads`); and the
-    literal pieces of each variable's values, since arithmetic reads a name's value as arithmetic in turn.
+    literal pieces of each variable's values, since arithmetic reads a name's value as arithmetic in turn. Then,
+    for a value set from line numbers (:func:`_line_number_subs`), the variables that must hold a literal word for
+    it to be read, and each variable's values as written, to check that.
 
     Only what the shell reads as shell counts (round 4): not a here-document's body but for the expansions an
     unquoted delimiter runs, not single-quoted text, and double-quoted text only where it expands, so a program
@@ -3072,13 +3117,19 @@ def _arith_facts(text: str) -> tuple[bool, bool, set[str], set[str], dict[str, l
     risky = False
     unread: set[str] = set()
     assigned: dict[str, list[str]] = {}
+    needs: dict[str, set[str]] = {}
+    written: dict[str, list[str]] = {}
 
     def judge(name: str, raw: str) -> None:
         nonlocal risky
         elements = [w for _at, w in _shell_words(raw[1:-1])] if raw.startswith("(") else [raw]
         for element in elements:
+            written.setdefault(name, []).append(element)
             parts = _value_parts(element)
-            if parts is None or re.search(r"\$(?![(\[]|$)", element.replace("$((", "").replace("$[", "")):
+            plain, files = _line_number_subs(element)
+            if files:
+                needs.setdefault(name, set()).update(files)
+            if parts is None or re.search(r"\$(?![(\[]|$)", plain.replace("$((", "").replace("$[", "")):
                 unread.add(name)  # `$'…'`, a command's output, another variable's value: the gate can't read it
             if parts is not None:
                 assigned.setdefault(name, []).extend(parts)
@@ -3107,7 +3158,7 @@ def _arith_facts(text: str) -> tuple[bool, bool, set[str], set[str], dict[str, l
         judge(m[1], shell[m.end() : _closing(shell, m.start() + 1) - 1])
     # Quoted text counts: `printf '%d' x` and `let 'x'` read x.
     reads = _arith_reads(shell) + "".join("\n" + _arith_reads(body) for body, expands in bodies if expands)
-    return context, risky, unread, set(_IDENTIFIER.findall(reads)), assigned
+    return context, risky, unread, set(_IDENTIFIER.findall(reads)), assigned, needs, written
 
 
 def _arith_through_value(texts: list[str]) -> bool:
@@ -3121,6 +3172,14 @@ def _arith_through_value(texts: list[str]) -> bool:
     if any(f[1] for f in facts):
         return True
     unread = set().union(*(f[2] for f in facts))
+    written: dict[str, list[str]] = {}
+    for f in facts:
+        for name, values in f[6].items():
+            written.setdefault(name, []).extend(values)
+    for f in facts:  # `L=$(grep -n x $F | cut -d: -f1)` reads only when F holds one literal word
+        for name, files in f[5].items():
+            if any(v in unread or not all(map(_LITERAL_WORD.fullmatch, written.get(v) or [""])) for v in files):
+                unread.add(name)
     assigned: dict[str, list[str]] = {}
     for f in facts:
         for name, parts in f[4].items():
