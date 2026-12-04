@@ -118,11 +118,13 @@ _READ_VALUE_FLAGS = {
     "mapfile": {"-d", "-n", "-O", "-s", "-u", "-C", "-c"},
     "readarray": {"-d", "-n", "-O", "-s", "-u", "-C", "-c"},
 }
-# What puts KB paths in front of a later command: a KB path, or a `scoutctl kb` command that prints paths.
+# What puts KB paths in front of a later command: a KB path, or a `scoutctl kb` (or `scoutctl query`) command that
+# prints paths.
 # (`kb read` prints a note's labelled text: reading that through a pipe or a variable is fine.)
 _KB_SOURCE = re.compile(
     r"(?:knowledge-base|knowledge_base|action-items/context)"
     r"|\b(?i:scoutctl)\s+kb\s+(?:files|search|resolve|name-lookup|delta|structure|query|related|traverse|path|stat)\b"
+    r"|\b(?i:scoutctl)\s+query\s+(?:search|related)\b"
 )
 # knowledge-base/ontology/schema.yaml and parser.py are tooling, not notes: reading them is fine.
 ONTOLOGY_TOOLING = re.compile(r"(?:^|/)(?:knowledge-base|knowledge_base)/ontology/(?:schema\.ya?ml|parser\.py)$")
@@ -290,7 +292,7 @@ def _with_kb_paths(command: str) -> str:
     return "".join(out) + command[last:] if out else command
 
 
-_SCOUTCTL_KB = re.compile(r"\b(?i:scoutctl)\s+kb\b")
+_SCOUTCTL_KB = re.compile(r"\b(?i:scoutctl)\s+(?:kb|query)\b")
 
 
 def _kb_variables(command: str) -> set[str]:

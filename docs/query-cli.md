@@ -1,0 +1,129 @@
+# Asking Scout from another agent: `scoutctl query`
+
+Scout's knowledge base is a set of plain Markdown notes your scheduled runs keep current: projects,
+people, decisions, meetings. `scoutctl query` is how another agent on your computer reads it. Codex,
+Gemini CLI, Antigravity, Claude Code outside the Scout plugin, or anything else that can run a command
+asks a question and gets one JSON document back.
+
+It is the command-line half of Scout's query interface. An MCP server over the same verbs comes next.
+
+## The four verbs
+
+Every call names the agent that is asking, with `--as <agent>` or `SCOUT_AGENT`.
+
+```bash
+scoutctl query info    --as codex                       # who you are, your view, notes you can see per folder
+scoutctl query search  "pricing rollout" --as codex     # notes that best match some words, best first
+scoutctl query get     "Widget" --as codex              # one note by name, alias, slug or vault path
+scoutctl query related "Priya" --hops 2 --as codex      # entities linked by typed relationships
+```
+
+| Verb | Options | Exit 1 means |
+|---|---|---|
+| `info` | | (never) |
+| `search <words>` | `--in kb\|projects\|people\|topics\|sources\|meetings\|action-items\|all` (default `kb`), `--limit 1-50` (default 10) | no note matched |
+| `get <name or path>` | `--max-bytes N` (default 60000) | no note by that name |
+| `related <name>` | `--hops 1-3` (default 1) | no such entity |
+
+All verbs take `--text` (lines for a person instead of JSON) and `--repo <vault>`. Without `--repo`
+the vault comes from Scout's configuration, the same way `scoutctl kb vault` finds it: never from the
+folder the agent is working in.
+
+`search` takes plain words, not a regex. A note ranks higher the more of the words it holds, when the
+words are in its path, when it is a canonical project, person or topic note rather than an archive or a
+run log, and then by how often they appear. Each result carries up to three matching lines.
+
+## The output
+
+Every verb prints the same envelope:
+
+```json
+{
+  "schema_version": 1,
+  "command": "get",
+  "agent": "codex",
+  "reader": "elsewhere",
+  "ok": true,
+  "ref": "Widget",
+  "alternatives": [],
+  "results": {
+    "path": "knowledge-base/projects/widget/widget.md",
+    "title": "Widget",
+    "type": "project",
+    "status": "active",
+    "private": false,
+    "freshness": {"last_updated": "2026-11-20", "last_verified": "2026-11-27", "verified_against": ["slack"]},
+    "frontmatter": {"name": "widget", "type": "project", "status": "active"},
+    "body": "# Widget\n\n...",
+    "body_bytes": 1834,
+    "truncated": false,
+    "matched": {"by": "name", "strength": "exact", "entity": "widget"}
+  }
+}
+```
+
+A failed call keeps the first four keys and sets `"ok": false` with
+`"error": {"kind": "...", "message": "..."}`. Exit codes: **0** found, **1** nothing found (or no vault
+configured), **2** a bad call, **3** refused.
+
+`freshness` is what makes an answer safe to repeat: `last_verified` is the last time a Scout run
+checked the note against its sources. An agent should say how old a note is when that matters, and
+carry the note's own hedges (`[unverified]`, "not yet decided") into its answer.
+
+`schema_version` changes only when a key is removed or changes meaning. New keys may appear at any
+time.
+
+## What each agent can see
+
+This is the part that matters. Scout does not hand every agent the whole vault.
+
+- **An agent you list** under `privacy.delegates` in your vault's `scout-config.yaml` reads as that
+  delegate: normal notes, and private notes only if you wrote `include_private: true`.
+- **Any other agent** reads as `elsewhere`: what scout-ask sees from another repository. No private
+  note, no local-only path, nothing a colleague shared with you, no phone inbox.
+- **No agent** ever sees a local-only path, a note holding someone else's shared content, or the phone
+  inbox, whatever you list.
+
+```yaml
+# scout-config.yaml
+privacy:
+  delegates:
+    codex: {}                 # normal notes, the same as an unlisted agent
+    claude-code:
+      include_private: true   # also your private notes
+```
+
+A note an agent can't see doesn't exist for it: `search` and `related` leave it out, `get` by name
+finds nothing (exit 1), and `get` by path answers `denied` (exit 3) whether the note is hidden or
+missing. A private note an agent *may* see comes back with `"private": true`, and the agent should keep
+it out of anything shared.
+
+Every call is written to the vault's audit log, `.scout-logs/kb-reads.jsonl`, with the agent's name, its
+reader, and how many notes it returned. The log keeps a hash of the arguments, never the words or paths.
+
+### What enforces it
+
+`--as` is the agent's own word. An agent that runs as your user account could still call
+`scoutctl kb read` as you. What holds it is the ambient reader: set `SCOUT_READER=delegate:<agent>` in
+the environment you start that agent in (a wrapper script or launcher), and every `scoutctl` read in it
+is pinned there. `--as` can't name another agent or widen it, and the call is refused (exit 3) if it tries. A
+pinned agent that `privacy.delegates` doesn't list sees nothing (`info` reports its view as `"kind": "none"`).
+For an agent on another machine, a delegate checkout (`scoutctl delegate init`) is the boundary.
+
+## Telling your agent about it
+
+Put something like this in the agent's instructions (`AGENTS.md` for Codex, `GEMINI.md` for Gemini CLI):
+
+```markdown
+## Scout
+
+Scout keeps a knowledge base of my projects, people, decisions and meetings. Before answering
+"where are we on X", "who is Y" or "what was decided about Z", ask it:
+
+- `scoutctl query search "<words>" --as codex` to find notes, then
+  `scoutctl query get "<name or path>" --as codex` to read one.
+- `scoutctl query related "<name>" --as codex` for who and what is linked to it.
+
+Say how old the note is (`freshness.last_verified`). Keep anything marked `"private": true` out of
+commits, PRs, issues and files. Read the vault only through `scoutctl query`.
+```

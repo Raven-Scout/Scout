@@ -1304,8 +1304,11 @@ def cmd_validate(graph: KnowledgeGraph) -> Output:
 # ----- the audit -----------------------------------------------------------------------
 
 
-def audit(vault: Path, reader: str, command: str, args: Sequence[str], out: Output) -> None:
-    """Log one command's call (spec §7.4): counts of what it returned, never the paths."""
+def audit(vault: Path, reader: str, command: str, args: Sequence[str], out: Output, agent: str | None = None) -> None:
+    """Log one command's call (spec §7.4): counts of what it returned, never the paths.
+
+    ``agent`` is the calling agent a ``scoutctl query`` names (``--as``), logged beside the reader.
+    """
     paths = {str(label.get("path")): label for label in out.labels if label}
     log_event(
         vault,
@@ -1317,4 +1320,5 @@ def audit(vault: Path, reader: str, command: str, args: Sequence[str], out: Outp
         denied=out.denied,
         private_paths=sum(1 for label in paths.values() if label.get("visibility") == "private"),
         blocked=out.blocked,
+        agent=agent,
     )
