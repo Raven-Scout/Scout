@@ -82,10 +82,13 @@
   link. A later `cat docs/kb/a.md` never reaches the gate (the shell pre-filter can't see links), so the planting
   is what's denied. A folder copy the gate can't look through (past 5,000 entries) is denied, and each folder is looked
   through once per command. An archive it can't read makes where it lands unknown from the next step of the command
-  on: a read or a copy below it there is denied, as is an `mv` or `ln` of anything deeper than its top. Removing what
-  landed is allowed, and so is an `mv` or `ln` of the folder or an entry at its top, but where that lands is unknown
-  in turn, so a read through it is denied (`mv s/x.md y.md && cat y.md`, `ln -s s/x y; cat y`, `mv s t; cd t; cat
-  x.md`). An interpreter's
+  on: a read or a copy below it there is denied, and so is a glob that may name it (`cat d*/…`), an `mv` or hard `ln`
+  of anything deeper than its top, a copy, an archive or a recursive read of a folder above it (`cp -R w c`, `tar c
+  w`, `zip -r`), and an interpreter handed a path in or above it (`perl -e 'rename shift, shift' s/t d`). Removing
+  what landed is allowed, and so is an `mv` or `ln` of the folder, an entry at its top or a folder above it, or a
+  symbolic link to anything in it, but where that lands is unknown in turn, so a read through it is denied (`mv
+  s/x.md y.md && cat y.md`, `ln -s s/x y; cat y`, `mv s t; cd t; cat x.md`, `mv w z; cat z/x/y/…`). A symbolic link's
+  relative source is judged from the link's folder as well as the command's. An interpreter's
   symbolic or hard link calls (Python's `os.symlink`/`os.link`/`Path.symlink_to`, Ruby's `File.symlink`, Node's
   `fs.symlinkSync`, Perl's `symlink`/`link`, PHP's `symlink`) are judged the same way, the target from the link's
   folder too, and denied when the gate can't resolve them. The shell pre-filter now also

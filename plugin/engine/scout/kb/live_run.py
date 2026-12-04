@@ -2000,6 +2000,8 @@ def _other_targets(
     if (other.trees or other.archives) and _plants(other, where, oldpwd):
         return [("", where, "deny")]  # it plants a link into the KB where a later read can't be seen
     _moves_planted(other, name, where, oldpwd)
+    if (interpreter or raw_read.program_name(name) == "perl") and _operand_planted(args, where):
+        return [("", where, "deny")]  # what its program does with a planted folder can't be told
     run_script = False
     if other.script is not None:
         script = other.script
@@ -2266,42 +2268,116 @@ def _names_what_runs_guard(text: str) -> bool:
     return hook_paths.protected_token(text) is not None
 
 
-def _below_planted(path: str) -> bool:
-    """Whether ``path`` is in a folder an earlier part of this command made unknown (PLANTED), and isn't one of
-    this segment's mv/ln sources at its top (:func:`_moves_planted`): the target inherits that instead."""
+_MOVERS = ("mv", "gmv", "ln", "gln", "link", "glink")
+_GLOB_PART = re.compile(r"[*?\[$]")
+
+
+def _part_may_match(word: str, name: str) -> bool:
+    """Whether one path component as the command spells it may name the same entry as another: equal, or a glob
+    (``d*``, ``[st]``) one of them matches. Two globs, or a ``$`` the gate couldn't fill in, may match anything."""
+    import fnmatch
+
+    if word == name:
+        return True
+    glob_word, glob_name = _GLOB_PART.search(word), _GLOB_PART.search(name)
+    if glob_word and glob_name or "$" in word or "$" in name:
+        return True
+    if glob_word:
+        return fnmatch.fnmatchcase(name, word)
+    return bool(glob_name) and fnmatch.fnmatchcase(word, name)
+
+
+def _planted_depth(path: str, root: str) -> int | None:
+    """Where ``path`` lies from the planted folder ``root``, component by component, globs matched: how many levels
+    below it (0 for the folder itself), minus how many above it for an ancestor, None for neither. A zsh ``**`` may
+    be any number of folders: from there on, ``path`` is taken to be below ``root``."""
+    parts = [p for p in posixpath.normpath(path).split("/") if p]
+    under = [p for p in posixpath.normpath(root).split("/") if p]
+    deep = next((i for i, p in enumerate(parts) if "**" in p), None)
+    if deep is not None:
+        parts = parts[:deep]
+    shared = min(len(parts), len(under))
+    if not all(_part_may_match(parts[i], under[i]) for i in range(shared)):
+        return None
+    if deep is not None:
+        return max(len(parts) - len(under), 0)
+    return len(parts) - len(under)
+
+
+def _below_planted(path: str, *, whole: bool = False) -> bool:
+    """Whether ``path`` reaches into a folder an earlier part of this command made unknown (PLANTED): in it, a glob
+    that may name it or what's in it, or (``whole``: a recursive read, a copy or an archive of a folder) one of its
+    ancestors. One of this segment's mv/ln sources (:func:`_moves_planted`) isn't: where it lands inherits it."""
+    if not _STATE.get("planted"):
+        return False
     norm = posixpath.normpath(path)
     if norm in _STATE.get("planted_moved", {}).get(_STATE.get("depth_now", 0), ()):
         return False
-    return any(norm == root or norm.startswith(root.rstrip("/") + "/") for root in _STATE.get("planted", []))
+    for root in _STATE["planted"]:
+        depth = _planted_depth(norm, root)
+        if depth is not None and (depth >= 0 or whole):
+            return True
+    return False
 
 
 def _moves_planted(other: OtherReads, name: str, where: str, oldpwd: str | None) -> None:
-    """An mv or ln (hard or symbolic) of a planted folder, or of an entry at its top, is no read of what's in it:
-    allowed, and where it lands is unknown for the rest of the command instead, so a later read through it is denied
-    as one below the folder would be (``mv s/x.md y.md && cat y.md``, ``ln -s s/x y; cat y``, ``mv s t; cd t; cat
-    x``). Deeper sources are judged as reads, as are a copy's."""
+    """An mv or ln (hard or symbolic) of a planted folder, of an entry at its top or of a folder above it is no read
+    of what's in it: allowed, and where it lands is unknown for the rest of the command instead (with the path from
+    the source down to the planted folder, for an ancestor), so a later read through it is denied as one below the
+    folder would be (``mv s/x.md y.md && cat y.md``, ``ln -s s/x y; cat y``, ``mv s t; cd t; cat x``, ``mv w z; cat
+    z/x/y/…``). A symbolic link's source is judged from the link's folder as well as the command's (other_reads gives
+    both), and a link reads nothing, so one to anything in a planted folder only plants where it lands. A move or hard
+    link of anything deeper is judged as the read it is, as is a copy's source."""
     from scout.kb import raw_read
 
-    if raw_read.program_name(name) not in ("mv", "gmv", "ln", "gln", "link", "glink") or not _STATE.get("planted"):
+    if raw_read.program_name(name) not in _MOVERS or not _STATE.get("planted"):
         return
-    roots = [posixpath.normpath(r) for r in _STATE["planted"]]
-    moved = []
-    for word, _how in other.reads:
+    symbolic = bool(other.trees)  # other_reads gives a symbolic link's sources, each way it resolves, as trees
+    words = [word for word, _how in other.reads]
+    derived = {
+        w
+        for w in words
+        for u in words
+        for d in other.dests
+        if w != u and w in (posixpath.join(d, u), posixpath.join(posixpath.dirname(d), u))
+    }
+    sources = [w for w in words if w not in derived]
+    exempt: set[str] = set()
+    landed: list[tuple[str, str]] = []  # (the source as resolved, the path from it down to the planted folder)
+    for word in words:
         for alt in _substitute(word):
             src = posixpath.normpath(_into(where, alt))
-            if any(src == r or posixpath.dirname(src) == r for r in roots):
-                moved.append(src)
-    if not moved:
+            for root in _STATE["planted"]:
+                depth = _planted_depth(src, root)
+                if depth is None or (depth > 1 and not symbolic):
+                    continue
+                exempt.add(src)
+                below = "/".join([p for p in posixpath.normpath(root).split("/") if p][depth:]) if depth < 0 else ""
+                landed.append((src, below))
+    if not landed:
         return
-    _STATE["planted_moved"].setdefault(_STATE.get("depth_now", 0), set()).update(moved)
-    many = len({posixpath.basename(m) for m in moved}) > 1 or len(other.reads) > 1
+    _STATE["planted_moved"].setdefault(_STATE.get("depth_now", 0), set()).update(exempt)
     for dest in other.dests or ["."]:
+        into_dir = len(sources) > 1 or dest.endswith("/") or _judge_read(dest, where, IS_DIR, oldpwd) == IS_DIR
         for alt in _substitute(dest):
             landing = posixpath.normpath(_into(where, alt))
-            if many or dest.endswith("/") or _judge_read(dest, where, IS_DIR, oldpwd) == IS_DIR:
-                _plant_later([posixpath.join(landing, posixpath.basename(m)) for m in moved])
-            else:
-                _plant_later([landing])
+            for src, below in landed:
+                at = posixpath.join(landing, posixpath.basename(src)) if into_dir else landing
+                _plant_later([posixpath.join(at, below) if below else at])
+
+
+def _operand_planted(args: list[str], where: str) -> bool:
+    """Whether an interpreter is handed a path in a folder this command made unknown, or above one: its program may
+    read, copy or move it (``perl -e 'rename shift, shift' s/t d``) in ways the gate doesn't model, so it is taken
+    as a read of what's there. Words that can't be a path (an option, program text) are skipped."""
+    if not _STATE.get("planted"):
+        return False
+    for word in args:
+        if word.startswith("-") or re.search(r"[\s;(){}'\"`=,]", word):
+            continue
+        if any(_below_planted(_into(where, alt), whole=True) for alt in _substitute(word)):
+            return True
+    return False
 
 
 def _plants(other: OtherReads, where: str, oldpwd: str | None) -> bool:
@@ -2557,7 +2633,7 @@ def _judge_read(word: str, where: str, how: str, oldpwd: str | None = None) -> s
                 return TOO_MANY
             if not one.startswith(("/", "~", "$")):
                 one = where + one
-            if how not in (TREE, ARCHIVE, IS_DIR, "dest") and _below_planted(one):
+            if how not in (TREE, ARCHIVE, IS_DIR, "dest") and _below_planted(one, whole=how == "covers"):
                 return KB_READ  # below a folder this command filled with what the gate couldn't look through
             found = _KB_READ(_put_pwd(one, where, oldpwd), how)
             if found is not None:
