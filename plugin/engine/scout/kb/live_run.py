@@ -2853,32 +2853,45 @@ _INTEGER_DECLARED = re.compile(
     r"(?:^|[\s;&|(){}`])(?:typeset|declare|local|export|readonly)\s+(?:[-+][A-Za-z0-9]*\s+)*[-+][A-Za-z0-9]*[iEF]"
     r"|(?:^|[\s;&|(){}`])(?:integer|float)(?:\s|$)"
 )
-# A command substitution whose output is a number (or a commit id), so a value set from it is no code:
-# `$(wc -l < f)`, `$(date +%s)`, `$(git rev-parse HEAD)`, `$(grep -c x f)` (its last stage counts).
+# A word the shell can't split, glob or read as an option: a file operand, or the value a bare `$NAME` one holds.
+_FILE_WORD = r"[A-Za-z0-9_./~@%+,:=][A-Za-z0-9_./~@%+,:=-]*"
+_LITERAL_WORD = re.compile(_FILE_WORD)
+_GREP_PATTERN = r"(?:'[^']*'|\"[^\"$`\\]*\"|[A-Za-z0-9_./~@%+,:=^][A-Za-z0-9_./~@%+,:=^-]*)"
+_GREP_INPUT = rf"(?:\s+{_FILE_WORD}|\s*<\s*{_FILE_WORD})?"
+# The last stage of a command substitution whose output is a number, so a value set from it is no code (round 5 of
+# #879): `wc` on its input (with a file argument it prints the name too), `date` with numeric conversions only
+# (`%Z`, `%A` print words), `seq`, `git rev-list --count`, `grep -c` on its input or one literal file, `nproc`,
+# `id -u`. A commit id is no number: `abc1234` names a variable.
 _NUMBER_OUTPUT = re.compile(
-    r"\s*(?:wc(?:\s+[^\s;&|`$()<>]+)*(?:\s*<\s*[^\s;&|`$()<>]+)?"
-    r"|date(?:\s+-u)?\s+(['\"]?)\+(?:%[A-Za-z]|[-:/._ 0-9T])+\1"
+    rf"\s*(?:wc(?:\s+-[lwcmL]+)*(?:\s*<\s*{_FILE_WORD})?"
+    r"|date(?:\s+-u)?\s+(['\"]?)\+(?:%[sYmdHMSjuwyeGVUWCgklz]|[-:/. 0-9])+\1"
     r"|seq(?:\s+-?[0-9.]+)+"
-    r"|git\s+rev-(?:parse(?:\s+--(?:short(?:=[0-9]+)?|verify|quiet))*|list\s+--count)(?:\s+(?!-)[\w./~^@{}-]+)*"
-    r"|grep\s+-[A-Za-z]*c[A-Za-z]*\s+(?:-[A-Za-z]+\s+)*(?:'[^']*'|\"[^\"$`]*\"|[^\s;&|`$()<>'\"]+)"
-    r"(?:\s+[^\s;&|`$()<>]+)?"
+    r"|git\s+rev-list\s+--count(?:\s+(?!-)[\w./~^@{}-]+)*"
+    rf"|grep(?=(?:\s+-[civwxEFGhs]+)*?\s+-[A-Za-z]*c)(?:\s+-[civwxEFGhs]+)*(?:\s+--)?\s+{_GREP_PATTERN}{_GREP_INPUT}"
     r"|nproc|id\s+-[ug])\s*"
 )
 # A pipeline that prints line numbers (#879 replay): `grep -n PAT FILE | cut -d: -f1` or `| awk -F: '{print $1}'`,
-# then `head`/`tail -n K`, `sort -n` or `uniq`. grep's options are those that keep each output line `N:…` (no
-# `-A`/`-B`/`-C` context, `-l`, `-c`, `-H`, `-z`); one file at most, so no file name leads a line. The file is a
-# literal word, a quoted variable, or a bare `$NAME` (group 2) that must hold a literal word, since bash splits it.
+# with `head`/`tail -n K` before or after, `sort -n` or `uniq` after. grep's options are only those that keep each
+# line `N:…` (round 5: no `-A`/`-B`/`-C`/`-NUM` context, `-H`, `-r`, `-Z`, `-z`, `-l`, `-c`, `--color`, `-P`); it
+# reads its input or ONE literal file, so no file name leads a line. A bare `$NAME` file (group 2) counts only
+# when the command sets NAME once, to a literal word, and never sets IFS (:func:`_arith_through_value`).
+_HEAD_TAIL = r"(?:head|tail)(?:\s+(?:-n\s*\+?[0-9]+|-[0-9]+))?"
 _LINE_NUMBER_OUTPUT = re.compile(
-    r"\s*grep((?:\s+(?:-[nivwxEFGPosaIUhb]+|-m\s*[0-9]+))*)"
-    r"(?:\s+--)?\s+(?:'[^']*'|\"[^\"$`\\]*\"|[A-Za-z0-9_./~@%+,:=^][A-Za-z0-9_./~@%+,:=^-]*)"
-    r"(?:\s+(?:[A-Za-z0-9_./~@%+,:=-]+|\"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?\"|\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?)"
-    r"|\s*<\s*[A-Za-z0-9_./~@%+,:=-]+)?"
+    r"\s*grep((?:\s+(?:-[nivwxEFGhsob]+|-m\s*[0-9]+|--color=never))*)"
+    rf"(?:\s+-e\s*{_GREP_PATTERN}|(?:\s+--)?\s+{_GREP_PATTERN})"
+    rf"(?:\s+(?:{_FILE_WORD}|\$\{{?([A-Za-z_][A-Za-z0-9_]*)\}}?)|\s*<\s*{_FILE_WORD})?"
+    rf"(?:\s*\|\s*{_HEAD_TAIL})*"
     r"\s*\|\s*(?:cut\s+(?:-d\s*(?::|':'|\":\")\s+-f\s*1|-f\s*1\s+-d\s*(?::|':'|\":\"))"
     r"|awk\s+-F\s*(?::|':'|\":\")\s+'\{\s*print\s+\$1;?\s*\}')"
-    r"(?:\s*\|\s*(?:(?:head|tail)(?:\s+(?:-n\s*\+?[0-9]+|-[0-9]+))?|sort(?:\s+-[nru]+)*|uniq))*\s*"
+    rf"(?:\s*\|\s*(?:{_HEAD_TAIL}|sort(?:\s+-[nru]+)*|uniq))*\s*"
 )
-# A word the shell can't split or glob: the value a bare `$NAME` file operand above must hold.
-_LITERAL_WORD = re.compile(r"[A-Za-z0-9_./~@%+,:=-]+")
+# Variables the shell sets from input or the last command, never from an assignment the gate reads: `read` and
+# `select` with no name, `getopts`, zsh's `=~` and `mapfile`, `$_`, and zsh's `argv` (the positional parameters).
+_INPUT_NAMES = frozenset(("REPLY", "reply", "OPTARG", "MAPFILE", "BASH_REMATCH", "MATCH", "match", "argv", "_"))
+# In text arithmetic reads, what the gate can't read (round 5 of #879): a positional or special parameter whose
+# value comes from outside (`$1`, `${@}`, `$*`, `$_`, `$-`, `$0`), and a name built as the command runs: a word
+# glued to an expansion (`x$v`, `${v}x`, `$v$w`).
+_ARITH_UNREADABLE = re.compile(r"\$(?:[0-9*@_-]|\{[0-9*@_-])|(?<=[A-Za-z0-9_}])\$|\$\{[^{}]*\}(?=[A-Za-z0-9_])|`")
 _ASSIGN_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
 # The builtins that set a variable from input or a format, not from an assignment's text (round 4 of #879).
 _VALUE_READERS = frozenset(
@@ -2971,6 +2984,34 @@ def _shell_words(text: str) -> list[tuple[int, str]]:
     return words
 
 
+def _number_body(body: str) -> bool:
+    """Whether the command substitution ``body`` prints only a number (:data:`_NUMBER_OUTPUT`, on its last stage)
+    or line numbers (:func:`_line_numbers`): one pipeline, since ``echo PATH=1; wc -l < f`` and ``|| wc -l`` print
+    another command's output too."""
+    if re.search(r"[;&\n`]|\|\||\$\(", body):
+        return False
+    return bool(_NUMBER_OUTPUT.fullmatch(body.split("|")[-1]) or _line_numbers(body))
+
+
+def _arith_unreadable(reads: str) -> bool:
+    """Whether text arithmetic reads (:func:`_arith_reads`) holds a value the gate can't read (round 5 of #879): a
+    command's output but for a number (``(( $(cat f) ))``, `` `…` ``, ``$(<f)``), a positional or special parameter
+    or a name built as the command runs (:data:`_ARITH_UNREADABLE`)."""
+    if _ARITH_UNREADABLE.search(reads):
+        return True
+    i = 0
+    while (k := reads.find("$(", i)) >= 0:
+        if reads[k + 2 : k + 3] == "(":
+            i = k + 3
+            continue
+        end = _closing(reads, k + 1)
+        m = _line_numbers(reads[k + 2 : end - 1])
+        if not _number_body(reads[k + 2 : end - 1]) or (m and m[2]):
+            return True
+        i = end
+    return False
+
+
 def _line_numbers(body: str) -> re.Match[str] | None:
     """The match when the command substitution ``body`` prints only line numbers (:data:`_LINE_NUMBER_OUTPUT`)."""
     m = _LINE_NUMBER_OUTPUT.fullmatch(body)
@@ -3021,7 +3062,7 @@ def _value_parts(raw: str) -> list[str] | None:
             end = _closing(raw, i + 1)
             if nxt == "(" and raw[i + 2 : i + 3] != "(":
                 body = raw[i + 2 : end - 1]
-                if not (_NUMBER_OUTPUT.fullmatch(body.split("|")[-1]) or _line_numbers(body)):
+                if not _number_body(body):
                     return None  # a command's output, but for a number
             if nxt == "{":
                 inner = raw[i + 2 : end - 1]
@@ -3087,7 +3128,7 @@ def _arith_reads(shell: str) -> str:
     return "\n".join(out)
 
 
-_Facts = tuple[bool, bool, set[str], set[str], dict[str, list[str]], dict[str, set[str]], dict[str, list[str]]]
+_Facts = tuple[bool, bool, set[str], set[str], dict[str, list[str]], dict[str, set[str]], dict[str, list[str]], bool]
 
 
 def _arith_facts(text: str) -> _Facts:
@@ -3158,7 +3199,8 @@ def _arith_facts(text: str) -> _Facts:
         judge(m[1], shell[m.end() : _closing(shell, m.start() + 1) - 1])
     # Quoted text counts: `printf '%d' x` and `let 'x'` read x.
     reads = _arith_reads(shell) + "".join("\n" + _arith_reads(body) for body, expands in bodies if expands)
-    return context, risky, unread, set(_IDENTIFIER.findall(reads)), assigned, needs, written
+    direct = _arith_unreadable(reads)
+    return context, risky, unread, set(_IDENTIFIER.findall(reads)), assigned, needs, written, direct
 
 
 def _arith_through_value(texts: list[str]) -> bool:
@@ -3169,16 +3211,19 @@ def _arith_through_value(texts: list[str]) -> bool:
     facts = [_arith_facts(text) for text in texts]
     if not any(f[0] for f in facts):
         return False
-    if any(f[1] for f in facts):
+    if any(f[1] or f[7] for f in facts):  # a risky literal, or `(( $(…) ))`, `(( $1 ))`, `(( x$v ))`
         return True
-    unread = set().union(*(f[2] for f in facts))
+    unread = set().union(*(f[2] for f in facts)) | _INPUT_NAMES
     written: dict[str, list[str]] = {}
     for f in facts:
         for name, values in f[6].items():
             written.setdefault(name, []).extend(values)
-    for f in facts:  # `L=$(grep -n x $F | cut -d: -f1)` reads only when F holds one literal word
+    split = any(re.search(r"\bIFS\b", text) for text in texts)
+    for f in facts:  # `L=$(grep -n x $F | cut -d: -f1)` reads only when F is set once, to a literal word
         for name, files in f[5].items():
-            if any(v in unread or not all(map(_LITERAL_WORD.fullmatch, written.get(v) or [""])) for v in files):
+            if split or any(
+                v in unread or len(written.get(v, [])) != 1 or not _LITERAL_WORD.fullmatch(written[v][0]) for v in files
+            ):
                 unread.add(name)
     assigned: dict[str, list[str]] = {}
     for f in facts:

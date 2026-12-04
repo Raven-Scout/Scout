@@ -189,6 +189,55 @@ LEAKS = [
     "L=$(grep x f | cut -d: -f1); echo $((L+1)); ls",
     "L=$(grep -n x f | cut -d: -f1 | sed s/1/PATH=x/); echo $((L+1)); ls",
     "L=$(grep -n x f | awk -F: '{print $2}'); echo $((L+1)); ls",
+    # round 5: grep options that put a context line, a file name or a NUL before the number, a `$` file operand
+    "L=$(grep -n -2 x f | cut -d: -f1); (( L )); ls",
+    "L=$(grep -n --context=1 x f | cut -d: -f1); (( L )); ls",
+    "L=$(grep -rn x . | cut -d: -f1); (( L )); ls",
+    "L=$(grep -n x *.md | cut -d: -f1); (( L )); ls",
+    "L=$(grep -n x -H f | cut -d: -f1); (( L )); ls",
+    "L=$(grep -nZ x f | cut -d: -f1); (( L )); ls",
+    "L=$(grep -n --null x f | cut -d: -f1); (( L )); ls",
+    "L=$(grep -nz x f | cut -d: -f1); (( L )); ls",
+    "L=$(grep -n --color=always x f | cut -d: -f1); (( L )); ls",
+    "L=$(grep -n --label=PATH=1 x | cut -d: -f1); (( L )); ls",
+    "L=$(grep -nl x f | cut -d: -f1); (( L )); ls",
+    "L=$(grep -nP x f | cut -d: -f1); (( L )); ls",
+    'L=$(grep -n x "$F" | cut -d: -f1); (( L )); ls',
+    "L=$(grep -in Waiting \"$F\" | awk -F: '{print $1}' | head -1); echo $((L+3)); ls",
+    "F=a; F=b; L=$(grep -n x $F | cut -d: -f1); (( L )); ls",
+    "F=a/b; IFS=/; L=$(grep -n x $F | cut -d: -f1); (( L )); ls",
+    "F=-r; L=$(grep -n x $F | cut -d: -f1); (( L )); ls",
+    "(( $(grep -n x $F | cut -d: -f1) )); ls",
+    # R1: a command's output read straight as arithmetic
+    "(( $(printf '\\x50ATH=1') )); ls",
+    ": $(( $(printf '\\x50ATH=1') )); ls",
+    "printf 'PATH=1' > f; (( $(cat f) )); ls",
+    "printf 'PATH=1' > f; let \"$(cat f)\"; ls",
+    "(( `cat f` )); ls",
+    "(( $(<f) )); ls",
+    "(( $(echo PATH=1 || wc -l) )); ls",
+    "(( $(echo PATH=1; wc -l < f) )); ls",
+    # R2: positional and special parameters, and the names the shell sets from input
+    "set -- \"$(printf '\\x50ATH=1')\"; (( $1 )); ls",
+    "set -- \"$(printf '\\x50ATH=1')\"; : $(( $@ )); ls",
+    "set -- x; (( ${1} )); ls",
+    "f() { (( $1 )); }; f \"$(printf '\\x50ATH=1')\"; ls",
+    "read <<< \"$(printf '\\x50ATH=1')\"; (( REPLY )); ls",
+    "read -A <<< x; (( reply[1] )); ls",
+    "getopts a: o; (( OPTARG )); ls",
+    "(( argv[1] )); ls",
+    # R3: a name built as the command runs
+    "v=y; xy=$(printf '\\x50ATH=1'); (( x$v )); ls",
+    "v=y; xy=$(printf '\\x50ATH=1'); (( ${v}x )); ls",
+    "v=x; w=y; xy=$(printf '\\x50ATH=1'); (( $v$w )); ls",
+    # R4: "number" producers that print words or names
+    "z=$(date -u +%Z); UTC=$(printf '\\x50ATH=1'); (( z )); ls",
+    "d=$(date +%A); Friday=$(printf '\\x50ATH=1'); (( d )); ls",
+    "printf '' > ,PA''TH=1; n=$(wc -l ,*); (( n )); ls",
+    "n=$(wc -l notes.txt); (( n )); ls",
+    "x=$(git rev-parse --short HEAD); (( x )); ls",
+    "n=$(grep -c x *); (( n )); ls",
+    "n=$(grep -cH x f); (( n )); ls",
 ]
 
 
@@ -285,7 +334,14 @@ ALLOWED = [
     "M=$(grep -n 'Done' $F | cut -d: -f1); sed -n \"${M},$((M+10))p\" $F; ls",
     "F=action-items/today.md; L=$(grep -n 'Waiting' $F | cut -d: -f1 | head -1); sed -n \"${L},$((L+20))p\" $F; ls",
     "F=action-items/today.md; L=$(grep -n 'Waiting' $F | cut -d ':' -f 1 | tail -n 1); echo $((L+3)); ls",
-    "L=$(grep -in Waiting \"$F\" | awk -F: '{print $1}' | sort -n | uniq | head -1); echo $((L+3)); ls",
+    "L=$(grep -in Waiting notes.txt | awk -F: '{print $1}' | sort -n | uniq | head -1); echo $((L+3)); ls",
+    "L=$(grep -n -i -e Waiting notes.txt | head -3 | cut -d: -f1 | tail -n 1); echo $((L+3)); ls",
+    "L=$(grep -n -m 1 --color=never Waiting < notes.txt | cut -d: -f1); echo $((L+3)); ls",
+    # a number from a command's output, its whole output (round 5)
+    "(( $(wc -l < notes.txt) > 3 )) && ls",
+    "(( $(cat notes.txt | wc -l) > 3 )) && ls",
+    "(( $(date +%s) - 5 )); ls",
+    "(( $# > 0 )) && ls",
 ]
 
 
