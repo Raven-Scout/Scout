@@ -1,0 +1,285 @@
+import Foundation
+
+/// One owner action on the thread page: a thread verb in the header, or an
+/// experiment's action on its line. Task 8 wires them; until then they render
+/// disabled.
+nonisolated enum LabVerb: Equatable, Sendable {
+    case approve, edit, reject, pause, resume, close, reopen, veto, stop, open, comment
+
+    /// The button's word.
+    var title: String {
+        switch self {
+        case .approve: return "Approve"
+        case .edit:    return "Edit"
+        case .reject:  return "Reject"
+        case .pause:   return "Pause"
+        case .resume:  return "Resume"
+        case .close:   return "Close"
+        case .reopen:  return "Reopen"
+        case .veto:    return "Veto"
+        case .stop:    return "Stop"
+        case .open:    return "Open"
+        case .comment: return "Comment"
+        }
+    }
+}
+
+/// The thread page's text and rules, kept out of the view so they can be tested.
+/// Everything here reads `lab show` (and the list row, for `last_run` and
+/// `running_detail`); nothing parses a lab file.
+nonisolated enum LabThreadModel {
+    /// The owner reads every thread, private ones too, so a thread is gone only when its
+    /// folder is: rejected and cleaned up, renamed, or deleted.
+    static let goneMessage = "This thread is gone. It may have been renamed or removed."
+    /// The pill on a private thread, in the list and on its page.
+    static let privatePill = "Private"
+    static let privateHelp = "Private: only you and your own scheduled runs see this thread"
+
+    /// Whether a thread shows the Private pill: its `visibility` read the way the KB tree
+    /// reads a note's (`KBPrivacyBadge`), so an odd value counts as private, as the engine
+    /// reads it.
+    static func isPrivate(visibility: String, path: String) -> Bool {
+        KBPrivacyBadge.badge(for: KBPrivacyLabel(path: path, visibility: visibility, localOnly: nil, denied: nil))
+            == .locked
+    }
+    static let formatProblem = "This thread doesn't match the lab format. Scout's lint names each line below."
+    /// Under an owner comment Scout hasn't answered yet, so it never seems to vanish.
+    static let waiting = "Waiting for the next research run"
+
+    // MARK: - Header
+
+    /// "Active · last Nov 21 01:11", or just the status before the first run.
+    static func header(_ doc: LabThreadDocument, summary: LabThreadSummary?) -> String {
+        let status = capitalized(doc.status)
+        guard let lastRun = summary?.lastRun else { return status }
+        return "\(status) · last \(stampText(lastRun))"
+    }
+
+    /// The owner's verbs for a thread in `status`. A thread with problems keeps them.
+    static func verbs(for status: String) -> [LabVerb] {
+        switch status {
+        case "proposed": return [.approve, .edit, .reject]
+        case "active":   return [.pause, .close]
+        case "paused":   return [.resume, .close]
+        case "closed", "rejected": return [.reopen]
+        default:         return []
+        }
+    }
+
+    /// Whether the owner can comment on a thread in `status`: the engine refuses every
+    /// comment on a rejected thread until it is reopened (ruling R5).
+    static func canComment(status: String) -> Bool {
+        status != "rejected"
+    }
+
+    // MARK: - Experiments
+
+    /// The running detail the list row carries for `eid`, if any.
+    static func detail(for eid: String, in summary: LabThreadSummary?) -> LabRunningDetail? {
+        summary?.experiments.runningDetail.first { $0.eid == eid }
+    }
+
+    /// What an experiment is doing, in a few words.
+    static func experimentLine(_ e: LabExperiment, detail: LabRunningDetail?) -> String {
+        switch e.status {
+        case "planned":
+            guard let notBefore = e.frontmatter?.notBefore else { return "planned" }
+            return "planned, runs after \(stampText(notBefore))"
+        case "running":
+            if let detail, detail.detached {
+                if detail.finished == true { return "finished, waiting for the next research run" }
+                if let elapsed = detail.elapsed, let deadline = detail.deadline {
+                    return "running, \(elapsed) of \(deadline)"
+                }
+            }
+            return e.when.isEmpty ? "running" : "running, \(startedText(e.when))"
+        default:
+            // done, abandoned, vetoed: the status word, when, and the note.
+            var line = e.when.isEmpty ? e.status : "\(e.status) \(e.when)"
+            if let note = e.note, !note.isEmpty { line += " — \(note)" }
+            return line
+        }
+    }
+
+    /// The actions on an experiment's line. There is never a Start or "Run now".
+    static func experimentActions(_ e: LabExperiment, threadStatus: String, detail: LabRunningDetail?) -> [LabVerb] {
+        var actions: [LabVerb] = []
+        let live = e.status == "planned" || e.status == "running"
+        if live && (threadStatus == "active" || threadStatus == "paused") { actions.append(.veto) }
+        if e.status == "running" && detail?.detached == true && detail?.finished != true { actions.append(.stop) }
+        actions.append(.open)
+        if canComment(status: threadStatus) { actions.append(.comment) }
+        return actions
+    }
+
+    /// The engine's "started 2026-11-21 13:05" with its stamp read like the planned
+    /// line's ("started Nov 21 13:05"). Anything else is shown as written.
+    private static func startedText(_ when: String) -> String {
+        let prefix = "started "
+        guard when.hasPrefix(prefix) else { return when }
+        return prefix + stampText(String(when.dropFirst(prefix.count)))
+    }
+
+    /// "cap $1.00 · targets Q3" under a planned or running experiment, from its note's
+    /// frontmatter; either half alone when the other is missing, nil when both are or the
+    /// experiment is over.
+    static func experimentTerms(_ e: LabExperiment) -> String? {
+        guard e.status == "planned" || e.status == "running" else { return nil }
+        var parts: [String] = []
+        if let cap = e.frontmatter?.costCapUsd {
+            parts.append("cap " + String(format: "$%.2f", locale: Locale(identifier: "en_US_POSIX"), cap))
+        }
+        if let questions = e.frontmatter?.questions, !questions.isEmpty {
+            parts.append("targets " + questions.joined(separator: ", "))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    static func privateExperimentsLine(_ count: Int) -> String {
+        "\(count) private experiment\(count == 1 ? "" : "s") not shown"
+    }
+
+    // MARK: - Questions
+
+    /// "Open questions (2 of 4 open)": answered and dropped count toward the total.
+    /// nil for a thread with no questions at all, which shows no Open questions section.
+    static func openQuestionsTitle(_ doc: LabThreadDocument) -> String? {
+        let total = doc.open.count + doc.answered.count
+        guard total > 0 else { return nil }
+        return "Open questions (\(doc.open.count) of \(total) open)"
+    }
+
+    /// "answered 2026-11-20 — <note>" under an answered or dropped question; the date
+    /// and the note each drop out when the engine gives none.
+    static func closedQuestionLine(_ q: LabQuestion) -> String {
+        var line = q.when.isEmpty ? q.status : "\(q.status) \(q.when)"
+        if let note = q.note, !note.isEmpty { line += " — \(note)" }
+        return line
+    }
+
+    /// "Answered (1) · Dropped (1)", the closed questions' disclosure.
+    static func answeredTitle(_ doc: LabThreadDocument) -> String {
+        let answered = doc.answered.filter { $0.status == "answered" }.count
+        let dropped = doc.answered.filter { $0.status == "dropped" }.count
+        return "Answered (\(answered)) · Dropped (\(dropped))"
+    }
+
+    /// The experiments whose frontmatter names `qid` among their questions.
+    static func experimentIDs(targeting qid: String, in doc: LabThreadDocument) -> [String] {
+        doc.experiments.filter { $0.frontmatter?.questions?.contains(qid) == true }.map(\.eid)
+    }
+
+    /// Scout's replies anywhere under `comments`.
+    static func replyCount(_ comments: [LabComment]) -> Int {
+        comments.reduce(0) { total, c in total + (c.isScout ? 1 : 0) + replyCount(c.replies) }
+    }
+
+    // MARK: - Timeline
+
+    /// "<tag> — <first bullet>", with `**Did:**`-style labels taken out.
+    static func timelineLine(_ t: LabTimelineEntry) -> String {
+        guard let first = t.bullets.first else { return t.tag }
+        let text = first
+            .replacingOccurrences(of: #"\*\*[^*]+:\*\*\s*"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        return text.isEmpty ? t.tag : "\(t.tag) — \(text)"
+    }
+
+    /// The timeline, newest first. Stamps compare as strings (one zone), with the
+    /// `T` form read as a space: raw, "…T09:00" would sort after "… 13:00".
+    static func timelineNewestFirst(_ doc: LabThreadDocument) -> [LabTimelineEntry] {
+        func key(_ stamp: String) -> String { stamp.replacingOccurrences(of: "T", with: " ") }
+        return doc.timeline.enumerated()
+            .map { (key: key($0.element.stamp), offset: $0.offset, entry: $0.element) }
+            .sorted { $0.key != $1.key ? $0.key > $1.key : $0.offset < $1.offset }
+            .map(\.entry)
+    }
+
+    // MARK: - Replies and seen
+
+    /// The newest Scout reply stamp anywhere in the thread: its own comments and
+    /// every question's and experiment's, at any depth. nil when Scout hasn't replied;
+    /// "" when it has but no reply carries a stamp, so opening the thread still records
+    /// those replies as seen (`LabListModel.unseen`).
+    static func newestReply(_ doc: LabThreadDocument) -> String? {
+        let all = doc.comments
+            + doc.open.flatMap(\.comments)
+            + doc.answered.flatMap(\.comments)
+            + doc.experiments.flatMap(\.comments)
+        let stamps = scoutStamps(all)
+        guard !stamps.isEmpty else { return nil }
+        return stamps.compactMap { $0 }.filter { !$0.isEmpty }.max() ?? ""
+    }
+
+    /// What an unanswered owner comment says in a thread in `status` (ruling R6). Research
+    /// runs answer only in active and paused threads; a rejected thread shows nothing.
+    static func waitingLine(status: String) -> String? {
+        switch status {
+        case "active", "paused": return waiting
+        case "proposed": return "Scout answers once you approve this thread"
+        case "closed": return "Scout answers if you reopen this thread"
+        default: return nil
+        }
+    }
+
+    /// The line under `c` in a thread in `status`, or nil when it shows none.
+    static func waitingNote(_ c: LabComment, status: String) -> String? {
+        isWaiting(c) ? waitingLine(status: status) : nil
+    }
+
+    /// An owner comment Scout hasn't replied to yet.
+    static func isWaiting(_ c: LabComment) -> Bool {
+        !c.isScout && !hasScoutReply(c.replies)
+    }
+
+    private static func hasScoutReply(_ comments: [LabComment]) -> Bool {
+        comments.contains { $0.isScout || hasScoutReply($0.replies) }
+    }
+
+    /// One entry per Scout comment at any depth: its stamp, or nil when it has none.
+    private static func scoutStamps(_ comments: [LabComment]) -> [String?] {
+        comments.flatMap { c -> [String?] in
+            let own: [String?] = c.isScout ? [c.stamp] : []
+            return own + scoutStamps(c.replies)
+        }
+    }
+
+    // MARK: - Problems
+
+    static func problemLine(_ p: LabProblem) -> String {
+        "line \(p.line): \(p.message)"
+    }
+
+    /// The format banner's lines: each lint problem, then the list row's `error` when the
+    /// engine couldn't summarize the thread. Empty means the page shows no banner.
+    static func problemLines(_ doc: LabThreadDocument, summary: LabThreadSummary?) -> [String] {
+        doc.problems.map(problemLine) + [summary?.error].compactMap { $0 }
+    }
+
+    // MARK: - Dates
+
+    /// "Nov 21 13:00" from the engine's `2026-11-21 13:00` or `2026-11-21T13:00`.
+    /// These are vault-local times, so nothing shifts zones: both formatters use
+    /// one fixed zone. A stamp the app can't read is shown as written.
+    static func stampText(_ stamp: String) -> String {
+        for format in ["yyyy-MM-dd HH:mm", "yyyy-MM-dd'T'HH:mm"] {
+            let parse = fixedFormatter(format)
+            if let date = parse.date(from: stamp) {
+                return fixedFormatter("MMM d HH:mm").string(from: date)
+            }
+        }
+        return stamp
+    }
+
+    private static func fixedFormatter(_ format: String) -> DateFormatter {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = format
+        return f
+    }
+
+    private static func capitalized(_ word: String) -> String {
+        word.prefix(1).uppercased() + word.dropFirst()
+    }
+}

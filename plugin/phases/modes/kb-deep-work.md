@@ -20,7 +20,7 @@ Before doing anything else, read the caches that the runner script generated bef
 |---|---|---|
 | `.scout-cache/kb-filter.md` | Per-file staleness: which KB files are stale, fresh, or undated, with ages | Reading every KB file's `last_verified:` / `last_updated:` frontmatter |
 | `.scout-cache/vault-freshness.md` | The same files ranked by their last git commit against their freshness budget, plus files whose claimed "Last verified" date disagrees with git | Walking the vault's history per file to see what actually changed |
-| `.scout-cache/session-context.json` | Recent vault commits (labelled rows, as `scripts/scoutctl kb delta` prints them), open PRs, PR review requests, KB file dates, open personal tasks (each labelled), each active project's knowledge/ notes with `as_of` (`project_knowledge`), leave states and manager relations (`people_context`), the open research queue (`research_queue`), `fact_check_targets` | Running `scripts/scoutctl kb delta`, `gh pr list`, `gh search prs`, `scripts/scoutctl kb query` |
+| `.scout-cache/session-context.json` | Recent vault commits (labelled rows, as `scripts/scoutctl kb delta` prints them), open PRs, PR review requests, KB file dates, open personal tasks (each labelled), each active project's knowledge/ notes with `as_of` (`project_knowledge`), leave states and manager relations (`people_context`), the Lab's threads (`lab`), `fact_check_targets` | Running `scripts/scoutctl kb delta`, `gh pr list`, `gh search prs`, `scripts/scoutctl kb query` |
 | `.scout-cache/cc-sessions.md` | Non-{{INSTANCE_NAME}} Claude Code sessions from the last 24h: project paths, first prompts, files touched | Manually discovering + parsing `~/.claude/projects/*/**.jsonl` |
 
 Prefer these caches over live tool calls during scoring. Fall back to live queries only when a cache is missing, obviously stale, or you need deeper detail (e.g., full PR diff, full session transcript).
@@ -55,7 +55,7 @@ These inline comments are high-priority — they represent explicit {{USER_NAME}
 1. **Do not attempt to resolve them all.** Stay high-level.
 2. **Inventory** every marker (file, gist, line) into a single dated index: `knowledge-base/comment-triage-YYYY-MM-DD.md`.
 3. **Categorize** each: KB-staleness · vault-org/structure · system/self-improvement feature · search-depth/coverage miss · cruft · verify · approval/decision-gated · process-directive.
-4. **Route** each to the right queue with a back-link (research-queue/, wishlist/, mistake-audit, review-queue, the vault-reorg plan, the idea-capture page, or a `governance-pending/<slug>.md` file for governance, as in feedback processing Step 1d).
+4. **Route** each to the right queue with a back-link (a research idea as a `- research: <idea> [for research]` line in `inbox.md`, which the Lab picks up; wishlist/, mistake-audit, review-queue, the vault-reorg plan, the idea-capture page, or a `governance-pending/<slug>.md` file for governance, as in feedback processing Step 1d).
 5. **Leave the markers in place** — they mark the spot; strip one only when its underlying request is *resolved* (the REM-cleanup pruning duty then removes processed ones).
 6. **Surface** the triage index + any approval-gated or 🔴 items in the wrap notification, so the batch is visibly captured and routed.
 
