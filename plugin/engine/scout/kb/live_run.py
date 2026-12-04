@@ -56,6 +56,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from scout.kb import shell_prefixes
+from scout.kb.shell_syntax import REDIRECT_FD, REDIRECT_OPS, python_glob
 
 if TYPE_CHECKING:
     from scout.kb.git_read import GitRead
@@ -422,10 +423,10 @@ _ARITH_ASSIGN = re.compile(r"([^\s=+\-*/%&|^<>!(),]+)\s*(?:\*\*|<<|>>|[-+*/%&|^]
 # (`$v=x`, `H${v}=x`): `eval` makes it an assignment. A glob there (`HOM?=x`) never assigns.
 _BUILT_HEAD = re.compile(r"[A-Za-z0-9_]*[$`][A-Za-z0-9_{}$`]*\+?=")
 _ARITH_OPS = {"=", "+=", "-=", "*=", "/=", "%=", "<<=", ">>=", "&=", "|=", "^=", "**="}
-# ">|" is a redirect, not a pipe; an escaped `\;`, `\(`, `\)` or `\|` (`find … -exec x {} \;`) is a word.
+# ">|" and ">&|" are redirects, not pipes; an escaped `\;`, `\(`, `\)` or `\|` (`find … -exec x {} \;`) is a word.
 # `|&` (zsh and bash: stderr too) is one operator: split at its `|` alone, the next command's first word was "&" and it
-# went unjudged (review of #856, round 4).
-_SEGMENTS = re.compile(r"&&|\|\||(?<!\\)[;\n`]|(?<![>\\])\|&?|\$\(|(?<!\\)\(|(?<!\\)\)")
+# went unjudged (review of #856, round 4), and `true |& > y cat note` ran cat unseen (review of #873).
+_SEGMENTS = re.compile(r"&&|\|\||(?<!\\)[;\n`]|(?<!>&)(?<![>\\])\|&?|\$\(|(?<!\\)\(|(?<!\\)\)")
 # An "&" that isn't the first half of "&&" or "&>". Whether it backgrounds is _backgrounds' call.
 _AMPERSAND = re.compile(r"&(?![&>])")
 _HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)\s*(?:'([^']+)'|\"([^\"]+)\"|\\?([A-Za-z_][\w.-]*))")
@@ -439,8 +440,11 @@ _DETACH = {
 _PREFIX = set(shell_prefixes.MODIFIERS)
 _SHELLS = set(shell_prefixes.SHELLS)
 _KEYWORDS = {"{", "!", "if", "then", "elif", "else", "do", "while", "until"}
-# An unquoted redirect and its target. Found in the masked text, so a quoted ">" is never one.
-_REDIRECT = re.compile(r"(?:(?<=\s)\d+|&)?(>>|>\||>&|>|<<<|<<-?|<&|<>|<)\s*([^\s<>|]*)")
+# An unquoted redirect and its target. Found in the masked text, so a quoted ">" is never one. The operators are
+# scout.kb.shell_syntax's table (raw_read's too), so zsh's clobbering forms are whole operators here: `>! x cat f`
+# writes x and runs cat, where reading `>` with the target `!` made x the command. A fd counts only at a word's
+# start (`2>f`; `a2>f` is the word `a2`).
+_REDIRECT = re.compile(rf"(?:(?<!\S){REDIRECT_FD})?({REDIRECT_OPS})\s*([^\s<>|]*)")
 
 # What skips or redirects the commit hooks (#607). Git takes a unique prefix of a long option.
 _NO_VERIFY = "--no-verify"
@@ -1701,6 +1705,7 @@ def param_value(value: str | None, op: str, word: str) -> str | None:
         return None
     import fnmatch
 
+    word = python_glob(word)  # the shell's `[^…]` negation, as fnmatch spells it
     cuts = range(len(value) + 1)
     if op == "%":  # the shortest suffix that matches
         return next((value[:i] for i in reversed(cuts) if fnmatch.fnmatchcase(value[i:], word)), value)

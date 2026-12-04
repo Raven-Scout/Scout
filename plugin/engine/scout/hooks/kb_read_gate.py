@@ -70,6 +70,7 @@ from typing import IO, TYPE_CHECKING, Any
 from scout import paths
 from scout.kb.live_run import _DIGIT_PARAMS, _PARAM, _SUBST_NAME, _VAR, PREFIX, TREE, WriteKind
 from scout.kb.raw_read import KB_DIRS, filter_reaches_kb, is_kb_note_path, is_kb_path, raw_kb_read
+from scout.kb.shell_syntax import python_glob
 
 if TYPE_CHECKING:
     from scout.kb.git_read import GitRead
@@ -1212,7 +1213,7 @@ def _git_tree_reads_kb(
             return True
         if not covers(fixed):
             return False  # the wildcard starts below a folder outside the KB
-        pattern = spec.casefold()
+        pattern = python_glob(spec.casefold())  # git negates a bracket with `^` too
         if any(fnmatch.fnmatchcase(d, pattern) for d in kb_dirs):
             return True
         return _kb_file_matches(vault, tree_of, pattern)
@@ -1422,6 +1423,8 @@ def _glob_targets(target: str) -> list[str] | None:
     over = threading.Event()
 
     def expand() -> None:
+        # `pattern` is #861's bracket translation (`^` negation, POSIX classes as ranges), which covers what
+        # shell_syntax.python_glob does for the matchers and is exact where that one widens to `?`.
         for match in itertools.islice(glob.iglob(pattern, recursive=True), GLOB_CAP + 1):  # zsh: `**/` recurses
             found.append(match)
         if len(found) > GLOB_CAP:
@@ -1534,7 +1537,7 @@ def _filter_reaches_copies(pattern: str) -> bool:
 
     if re.search(r"inbox|agents", pattern, re.IGNORECASE):
         return True
-    for one in _braces(pattern):  # `*.{json,ledger}`: Claude Code's Glob expands braces
+    for one in map(python_glob, _braces(pattern)):  # `*.{json,ledger}`: Claude Code's Glob expands braces
         for sample in _AGENT_TEXT_SAMPLES:
             name = sample.rsplit("/", 1)[-1]
             if fnmatch.fnmatch(sample, one) or fnmatch.fnmatch(name, one) or glob_match(one, sample):
