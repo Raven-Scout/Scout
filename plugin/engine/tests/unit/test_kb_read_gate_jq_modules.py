@@ -93,6 +93,14 @@ def _events(home: Path) -> list[dict]:
         'jq -n \'import "d" as $d {search: ["./docs/" + "kbl"]}; $d\'',
         'jq -n \'import "d" as $d {search: ("./docs/" + "kbl")}; $d\'',
         'jq -n \'include "m" {search: "./docs/kb" + "l"}; f\'',
+        # metadata jq works out at run time: every string in it may be a search folder
+        'jq -n \'import "d" as $d {search: ("./docs/kbl" | .)}; $d\'',
+        'jq -n \'import "d" as $d {$__loc__, search: "./docs/kbl"}; $d\'',
+        'jq -n \'import "d" as $d {search: ("./docs/kbl" * 1)}; $d\'',
+        "S=./docs/kbl; jq -n \"import \\\"d\\\" as \\$d {search: \\\"$S\\\"}; \\$d\"",
+        # a comment inside the import, even one holding a `;`
+        "jq -n 'import \"docs/kbl/d\" # a note; here\n as $d; $d'",
+        "jq -n 'import \"d\" as $d # ;\n {search: \"./docs/kbl\"}; $d'",
         # a JSON escape in the path
         "jq -n 'import \"docs/kbl/\\u0064\" as $d; $d'",
         # the folder jq runs in
@@ -195,7 +203,11 @@ def _looked_for(path: str, *folders: str) -> list[str]:
         (["-n", 'import "\\u0070" as $d; $d'], [], _looked_for("p"), False),
         (["-n", 'import "p" as $d {search: "./" + "s"}; $d'], [], _looked_for("p", "./s"), False),
         (["-n", 'import "p" as $d {search: ("." + "/") + ("s")}; $d'], [], _looked_for("p", "./s"), False),
-        (["-n", 'import "p" as $d {search: ["s"] | map(.)}; $d'], [], [], True),
+        (["-n", 'import "p" as $d {search: ["s"] | map(.)}; $d'], [], _looked_for("p", "s"), True),
+        (["-n", 'import "p" as $d {$__loc__, search: "s"}; $d'], [], _looked_for("p", "s"), True),
+        (["-n", 'import "p" # as x; "q"\n as $d; $d'], [], _looked_for("p"), False),
+        (["-n", '# import "q" as $q;\nimport "p" as $d; "#"'], [], _looked_for("p"), False),
+        (["-n", 'import "p" as $d \ue003search: "s"}; $d'], [], _looked_for("p", "s"), False),
         (["-n", 'include "p" {search: "s", n: -1.5, ok: null}; f'], [], _looked_for("p", "s"), False),
         (["-n", "-f", "prog.jq"], [("prog.jq", FILE)], [], True),
         (["-nf", "prog.jq"], [("prog.jq", FILE)], [], True),

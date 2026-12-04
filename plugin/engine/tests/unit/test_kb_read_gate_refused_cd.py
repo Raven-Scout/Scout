@@ -87,6 +87,23 @@ def _run(home: Path, command: str, *, cwd: Path | None = None):
         "cd docs; { cd /nonexistent 2>/dev/null; cat kbl/top.md; }",
         # a path that only looks like the gate's own mktemp folder
         "cd docs/kbl; cd /nonexistent/scout-mktemp-x 2>/dev/null; cat top.md",
+        "cd docs/kbl; cd $'/nonexistent/\\uE011mktemp-x' 2>/dev/null; cat top.md",
+        "cd docs/kbl; cd '/nonexistent/mktemp-XXXXXX' 2>/dev/null; cat top.md",
+        "cd docs/kbl; cd \"/tmp/mktemp-XXXXXX\" 2>/dev/null; cat top.md",
+        # a mktemp that makes no folder there, or a folder below the one it made
+        'cd docs/kbl; D=$(mktemp); cd "$D" 2>/dev/null; cat top.md',
+        'cd docs/kbl; D=$(mktemp -u -d); cd "$D" 2>/dev/null; cat top.md',
+        'cd docs/kbl; D=$(mktemp -d --dry-run); cd "$D" 2>/dev/null; cat top.md',
+        'cd docs/kbl; D=$(mktemp -d -p /nonexistent); cd "$D" 2>/dev/null; cat top.md',
+        'cd docs/kbl; D=$(mktemp -d); cd "$D/sub" 2>/dev/null; cat top.md',
+        # an option's value is no folder made (a bad mode, owner or group makes nothing at all)
+        "cd docs/kbl; mkdir -m ~/elsewhere/new ~/elsewhere/x 2>/dev/null; cd ~/elsewhere/new 2>/dev/null; cat top.md",
+        "cd docs/kbl; mkdir -pm ~/elsewhere/new ~/elsewhere/x 2>/dev/null; cd ~/elsewhere/new 2>/dev/null; cat top.md",
+        "cd docs/kbl; mkdir --mode ~/elsewhere/new x 2>/dev/null; cd ~/elsewhere/new 2>/dev/null; cat top.md",
+        "cd docs/kbl; install -d -o ~/elsewhere/new x 2>/dev/null; cd ~/elsewhere/new 2>/dev/null; cat top.md",
+        "cd docs/kbl; install -d -g ~/elsewhere/new x 2>/dev/null; cd ~/elsewhere/new 2>/dev/null; cat top.md",
+        "cd docs/kbl; install -d -m ~/elsewhere/new x 2>/dev/null; cd ~/elsewhere/new 2>/dev/null; cat top.md",
+        "cd docs/kbl; install -dt ~/elsewhere/new x 2>/dev/null; cd ~/elsewhere/new 2>/dev/null; cat top.md",
         # a folder the command may not have made: a mkdir that doesn't surely run before the cd, or that fails
         "cd docs/kbl; true || mkdir -p ~/elsewhere/out; cd ~/elsewhere/out 2>/dev/null; cat top.md",
         "cd docs/kbl; false && mkdir -p ~/elsewhere/out; cd ~/elsewhere/out 2>/dev/null; cat top.md",
@@ -171,6 +188,9 @@ def test_a_write_after_a_refused_cd_is_judged_from_where_the_shell_stayed(home: 
         "cd docs/kbl; cp -R ~/elsewhere ~/copy; cd ~/copy/sub; cat top.md",
         'D=$(mktemp -d); cd "$D"; cat notes.txt',
         'cd docs/kbl; D=$(mktemp -d); cd "$D"; cat top.md',
+        'cd docs/kbl; cd "$(mktemp -d -t x)"; cat top.md',
+        "cd docs/kbl; mkdir -m 755 ~/elsewhere/out; cd ~/elsewhere/out; cat top.md",
+        "cd docs/kbl; mkdir -- ~/elsewhere/-x; cd ~/elsewhere/-x; cat top.md",
         "cd docs/kbl; rm -rf ~/elsewhere/out; mkdir -p ~/elsewhere/out; cd ~/elsewhere/out; cat top.md",
         "cd docs/kbl; ln -s ~/elsewhere ~/link; cd ~/link; cat top.md",
         "cd docs/kbl; install -d ~/elsewhere/i; cd ~/elsewhere/i; cat top.md",

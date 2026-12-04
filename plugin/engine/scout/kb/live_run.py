@@ -45,6 +45,7 @@ import itertools
 import os
 import posixpath
 import re
+import secrets
 import shlex
 import subprocess
 import sys
@@ -1579,7 +1580,7 @@ MAX_DEPTH = 6
 _STATE: dict[str, Any] = {
     "checked": 0, "secrets": 0, "reads": 0, "literal": 0, "vars": {}, "bodies": [], "unparsed": False, "capped": False,
     "parsing": False, "fs_changed": "", "links": [], "expanded": set(), "lists": [], "git_env": False, "made": [],
-    "gone": [], "makes": None, "command": "", "glob_options": None, "home": None, "engine_clones": [], "texts": [],
+    "gone": [], "makes": None, "mktemp_nonce": "", "mktemps": set(), "command": "", "glob_options": None, "home": None, "engine_clones": [], "texts": [],
     "run_path": "", "made_links": [], "opaque_trees": [], "link_refusal": None, "place": None, "session_cwd": None,
     "made_folds": [], "made_set": set(), "made_ops": set(), "link_steps": 0, "link_spellings": [],
     "opaque_spellings": [], "opaque_first": [], "scanned": {}, "scan_left": 0, "fold_cache": {}, "reorders": False,
@@ -3143,6 +3144,36 @@ def _placed(word: str, cwd: str) -> str:
     return word if word.startswith(("/", "~", "$")) else cwd + word
 
 
+# The options of mkdir and install whose value is the next word (or the rest of the word): a mode, owner, group or
+# target folder, never a folder made.
+_MADE_VALUES = {"mkdir": "m", "gmkdir": "m", "install": "mogtS"}
+_MADE_LONG_VALUES = ("--mode", "--owner", "--group", "--target-directory", "--suffix")
+
+
+def _split_options(args: list[str], takes: str) -> tuple[list[str], list[str]]:
+    """A command's options and operands: the short options in ``takes`` (and their long forms) take a value, which
+    is neither; every word after ``--`` is an operand."""
+    options: list[str] = []
+    plain: list[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            plain += args[i + 1 :]
+            break
+        if not a.startswith("-") or a == "-":
+            plain.append(a)
+        elif a.startswith("--"):
+            options.append(a)
+            i += takes != "" and a in _MADE_LONG_VALUES  # `--mode 755`; `--mode=755` holds its value
+        else:
+            options.append(a)
+            at = next((k for k, c in enumerate(a[1:], 1) if c in takes), None)
+            i += at is not None and at == len(a) - 1  # `-m 755`, `-pm 755`; `-m755` holds its value
+        i += 1
+    return options, plain
+
+
 def _made_folders(words: list[str], cwd: str) -> list[tuple[str, bool]]:
     """The folders a command surely leaves there, each with whether what's below it counts as made too: a ``mkdir``
     operand the shell can make (:func:`_makes`: not below, it makes them empty; ``install -d`` too), and a copy's,
@@ -3155,8 +3186,7 @@ def _made_folders(words: list[str], cwd: str) -> list[tuple[str, bool]]:
     if not stripped.words:
         return []
     name = raw_read._command_name(stripped.words[0])
-    options = [w for w in stripped.words[1:] if w.startswith("-")]
-    plain = [w for w in stripped.words[1:] if not w.startswith("-")]
+    options, plain = _split_options(stripped.words[1:], _MADE_VALUES.get(name, ""))
 
     def placed(word: str) -> list[str]:
         return [posixpath.normpath(_placed(one, cwd)) for one in _substitute(word)] if word else []
@@ -3256,8 +3286,8 @@ def _folder_there(raw: str) -> bool:
         return True
     if _is_gone(raw):
         return False
-    if MKTEMP_MARK in raw:
-        return True
+    if MKTEMP_MARK in raw:  # only the very folder a `mktemp -d` here made (not `$D/sub`, not a file it made)
+        return posixpath.normpath(raw) in _STATE["mktemps"]
     path = posixpath.normpath(raw)
     for made, below in _STATE["made"]:
         if made == path or made.startswith(path.rstrip("/") + "/") or (below and path.startswith(made + "/")):
@@ -5366,6 +5396,8 @@ def run_escape(
             made=[],
             gone=[],
             makes=makes,
+            mktemp_nonce=secrets.token_hex(8),
+            mktemps=set(),
             links=[],
             made_links=[],
             opaque_trees=[],
@@ -5547,9 +5579,13 @@ def _known_output(body: str) -> str | None:
     words = _tokens(body)
     if not words or _program(words[0]) != "mktemp":
         return None
-    folder, template, i = "/tmp", None, 1
+    folder, template, i, flags = "/tmp", None, 1, ""
     while i < len(words):
         a = words[i]
+        if a == "--directory" or re.fullmatch(r"-[A-Za-z]+", a):
+            flags += "d" if a == "--directory" else a[1:]
+        if a == "--dry-run":
+            flags += "u"
         if a in ("-p", "--tmpdir") and i + 1 < len(words):
             folder, i = words[i + 1], i + 2
             continue
@@ -5562,7 +5598,13 @@ def _known_output(body: str) -> str | None:
         i += 1
     if template is not None and "/" in template:
         folder = os.path.dirname(template)
-    return f"{folder.rstrip('/') or '/'}/{MKTEMP_MARK}mktemp-XXXXXX" if folder and " " not in folder else None
+    if not folder or " " in folder:
+        return None
+    # The mark carries this walk's own nonce, so no word the command spells can pass for it (review of #878).
+    made = f"{folder.rstrip('/') or '/'}/{MKTEMP_MARK}{_STATE['mktemp_nonce']}mktemp-XXXXXX"
+    if "d" in flags and "u" not in flags and _makes(f"{folder.rstrip('/') or '/'}/mktemp-XXXXXX", False):
+        _STATE["mktemps"].add(posixpath.normpath(made))  # a folder `mktemp -d` surely makes: `cd` lands there
+    return made
 
 
 def _merge(results: list[str | None], detach: bool = False) -> str | None:

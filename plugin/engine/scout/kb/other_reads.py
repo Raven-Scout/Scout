@@ -1333,13 +1333,20 @@ def _jq(args: list[str], stdin: list[str] | None) -> OtherReads:
         out.reads += [(lib, COVERS) for lib in libs]
         return out
     for program in programs:
-        for m in _JQ_IMPORT.finditer(program):
-            path = _jq_string(m[1])
-            meta = _jq_fold(m[2])
-            found = [_jq_string(lit) for lit in _JQ_LITERAL.findall(meta)] if "search" in meta else []
-            if path is None or None in found or not _jq_constant(meta):
+        # Matched on the text as jq reads it (a shielded `{` is a `{`, a comment is gone), the strings taken from
+        # the words as given, so a `$` the shell fills in stays live. Both are the same length.
+        text = _jq_blank_comments(program)
+        plain = _jq_blank_comments(program.translate(_JQ_UNSHIELD))
+        for m in _JQ_IMPORT.finditer(plain):
+            path = _jq_string(text[m.start(1) : m.end(1)])
+            if path is None:
                 out.built = True
                 continue
+            meta = _jq_fold(text[m.start(2) : m.end(2)])
+            found = [_jq_string(lit) for lit in _JQ_LITERAL.findall(meta)] if "search" in meta else []
+            if None in found or not _jq_constant(_jq_fold(m[2])):
+                # jq works the metadata out at run time: any string in it may still be a search folder.
+                out.built = True
             search = [folder for folder in found if folder and folder != "search"]
             base = path.rstrip("/").rsplit("/", 1)[-1]
             names = [f"{path}.json", f"{path}.jq", f"{path}/{base}.jq", f"{path}/{base}.json"]
@@ -1347,6 +1354,30 @@ def _jq(args: list[str], stdin: list[str] | None) -> OtherReads:
                 out.literal += [posixpath.join(folder, name) for name in names]
     out.home = True  # jq expands `~` and `~/` in its search folders itself
     return out
+
+
+# live_run's shields (`*?[{~`, a literal `$` and backtick), read back as the characters jq sees.
+_JQ_UNSHIELD = str.maketrans(dict(zip("\ue000\ue001\ue002\ue003\ue004\ue005\ue006", "*?[{~$`", strict=True)))
+
+
+def _jq_blank_comments(program: str) -> str:
+    """``program`` with each ``#`` comment (outside a string, to the end of its line) turned into spaces."""
+    out = list(program)
+    i, quoted = 0, False
+    while i < len(out):
+        c = out[i]
+        if quoted and c == "\\":
+            i += 2
+            continue
+        if c == '"':
+            quoted = not quoted
+        elif c == "#" and not quoted:
+            while i < len(out) and out[i] != "\n":
+                out[i] = " "
+                i += 1
+            continue
+        i += 1
+    return "".join(out)
 
 
 def _jq_fold(rest: str) -> str:
