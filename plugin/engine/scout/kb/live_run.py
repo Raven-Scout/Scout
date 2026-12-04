@@ -2417,9 +2417,13 @@ def _part_may_match(word: str, name: str) -> bool:
     """Whether one path component as the command spells it may name the same entry as another: equal, or a glob
     (``d*``, ``[st]``, ``[^e]``) one of them matches. Two globs, a zsh-only pattern, or a ``$`` the gate couldn't
     fill in, may match anything. A component is also taken as written (``[b]`` for a folder named so), since a
-    backslashed glob character (``\\[b\\]``) reaches here bare."""
+    backslashed glob character (``\\[b\\]``) reaches here bare. Both are compared as the case-insensitive disk does
+    (``S`` names ``s``), and a POSIX class (``[[:alpha:]]``), which fnmatch can't read, may match anything."""
     import fnmatch
 
+    from scout.kb import raw_read
+
+    word, name = raw_read.fold(word), raw_read.fold(name)
     if word == name or _unshield(word) == _unshield(name):
         return True
     glob_word, glob_name = _GLOB_PART.search(word), _GLOB_PART.search(name)
@@ -2427,7 +2431,7 @@ def _part_may_match(word: str, name: str) -> bool:
         return True
     if glob_word or glob_name:
         pattern, text = (word, name) if glob_word else (name, word)
-        if _ZSH_PATTERN.search(_BRACKETS.sub("", pattern)):
+        if "[:" in pattern or _ZSH_PATTERN.search(_BRACKETS.sub("", pattern)):
             return True
         return fnmatch.fnmatchcase(_unshield(text), _as_fnmatch(pattern))
     return bool(re.search(r"[<(]", word) and _ZSH_PATTERN.search(word))  # `<1-9>`, `(s|x)`, with no `*?[`

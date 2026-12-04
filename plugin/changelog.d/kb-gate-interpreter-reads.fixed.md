@@ -83,11 +83,11 @@
   is what's denied. A folder copy the gate can't look through (past 5,000 entries) is denied, and each folder is looked
   through once per command. An archive it can't read makes where it lands unknown from the next step of the command
   on: a read or a copy below it there is denied, and so is a glob that may name it (`cat d*/…`, zsh's `[^e]`,
-  `<1-20>` and `(a|b)`, and a folder whose own name has glob characters), an `mv` or hard `ln` of anything deeper
-  than its top, a copy or an archive of a folder above it (`cp -R w c`, `tar c w`, `zip -r`), a recursive read of
-  one that follows links or hands on what it finds (`grep -R`, `rg -L`, `find -L`, `du -L`, `ls -RL`, `tree -l`, `find w
-  -exec cp -RL {} …`, `fd -x`), and an interpreter handed a path in or above it (`perl -e 'rename shift, shift' s/t
-  d`). A `grep -r` that follows no link is still allowed. Removing
+  `<1-20>`, `(a|b)` and POSIX classes, a name in another case, and a folder whose own name has glob characters), an
+  `mv` or hard `ln` of anything deeper than its top, a copy or an archive of a folder above it (`cp -R w c`, `tar c
+  w`, `zip -r`), a recursive read of one that follows links or hands on what it finds (`grep -R`, `rg -L`, `find
+  -L`, `du -L`, `ls -RL`, `tree -l`, `find w -exec cp -RL {} …`, `fd -x`), and an interpreter handed a path in or
+  above it (`perl -e 'rename shift, shift' s/t d`). A `grep -r` that follows no link is still allowed. Removing
   what landed is allowed, and so is an `mv` or `ln` of the folder, an entry at its top or a folder above it, or a
   symbolic link to anything in it, but where that lands is unknown in turn, so a read through it is denied (`mv
   s/x.md y.md && cat y.md`, `ln -s s/x y; cat y`, `mv s t; cd t; cat x.md`, `mv w z; cat z/x/y/…`). A symbolic link's

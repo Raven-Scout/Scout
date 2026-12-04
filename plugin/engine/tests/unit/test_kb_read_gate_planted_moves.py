@@ -111,6 +111,12 @@ DENIED = [
     X + " && cat {S}/[^e]/t/k/n.md",
     X + " && cat {S}/[^e]*/t/k/n.md",
     X + " && cat {S}/(s|x)/t/k/n.md",
+    # a POSIX class fnmatch can't read (`[[:digit:]]` too: any class may match), and the disk's case
+    X + " && cat {S}/[[:alpha:]]/t/k/n.md",
+    X + " && cat {S}/[[:digit:]]/t/k/n.md",
+    X + " && cat {S}/S/t/k/n.md",
+    X + " && cat {S}/S/T/K/n.md",
+    X + " && mv {S}/S/t {S}/d && cat {S}/d/k/n.md",
     "tar -xf /tmp/a.tar -C {S}/12 && cat {S}/<->/t/k/n.md",
     "tar -xf /tmp/a.tar -C {S}/12 && cat {S}/<1-20>/t/k/n.md",
 ]
