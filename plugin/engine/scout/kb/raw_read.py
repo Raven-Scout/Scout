@@ -2884,7 +2884,9 @@ def _judge_other(
     return False
 
 
-_STDOUT_TO = re.compile(r"(?:^|(?<=\s))(?:1|&)?>>?(?:&(?![0-9-]))?[|!]?\s*([^\s;&|<>]+)")
+# `>& 2`, `>& 1` and `>& -` duplicate or close a descriptor, with or without the space: no file is named, so the
+# output still reaches the run. Only the clobbering `>&! 2` writes a file called `2`.
+_STDOUT_TO = re.compile(r"(?:^|(?<=\s))(?:1|&)?>>?(?:&(?!\s*[0-9-]))?[|!]?\s*([^\s;&|<>]+)")
 
 
 def _stdout_targets(piece: str) -> list[str]:

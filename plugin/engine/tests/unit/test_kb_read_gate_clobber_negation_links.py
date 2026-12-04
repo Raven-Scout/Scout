@@ -120,11 +120,22 @@ CLOBBER_READS = [
     "cat >!x knowledge-base/top.md; cat x",
     ">! x <knowledge-base/top.md cat; cat x",
     ">!x cat knowledge-base/top.md; cat x",
+    # `|&` is one operator, and `>&|` none (review of #873): the command after each is still judged
+    "true |& > y cat knowledge-base/top.md; cat y",
+    "echo x >&| f |& cat knowledge-base/top.md",
+    "true |& cat knowledge-base/top.md",
 ]
 CLOBBER_READS_NO_ECHO = [
     ">! x cat knowledge-base/top.md",  # the copy is left for a later call: a read all the same
     ">! x grep -r TODO .; cat x",  # a run's grep is ugrep, which plain zsh lacks: gate only
     "cd knowledge-base && >! ../x cat top.md",
+    # a redirection first in the command `|&` feeds (review of #873, B2)
+    "true |& > y cat knowledge-base/top.md",
+    "true |& >! y cat knowledge-base/top.md",
+    "true |& >| y cat knowledge-base/top.md",
+    "true |& 2> y cat knowledge-base/top.md",
+    "true |& >&! y cat knowledge-base/top.md",
+    "true |& >y cat knowledge-base/top.md",
 ]
 # The same operators on commands that read no note: allowed before, allowed now.
 CLOBBER_BENIGN = [
@@ -143,6 +154,10 @@ CLOBBER_BENIGN = [
     "2>/dev/null cat <<'EOF' > f\nx\nEOF",
     "echo a | cat",
     "ls 2>&1 | cat",
+    "echo a |& cat",
+    "ls 2>&1 |& tee f",
+    "echo a >&| f |& cat",
+    "true |& cat docs/d.md",
 ]
 
 
@@ -167,6 +182,22 @@ def test_a_clobbering_redirection_that_reads_no_note_stays_allowed(vault: Path, 
     assert out is None or MARK not in out
 
 
+# `>& 2`, `>& 1` and `>& -` name no file, with or without the space: the compressor's output reaches the run
+# (review of #873, B1: read as a file called `2`, the command counted as a copy into the KB and was allowed).
+FD_DUPLICATES = ["gzip -dc top.md.gz >& 2", "gzip -c top.md >& 2", "gzip -dc top.md.gz >& 1", "bzip2 -c top.md >& -"]
+
+
+@pytest.mark.parametrize("command", FD_DUPLICATES)
+def test_a_compressor_whose_output_goes_to_a_duplicated_fd_is_denied(vault: Path, command: str) -> None:
+    subprocess.run(["gzip", "-k", str(vault / "knowledge-base/top.md")], check=True)
+    command = f"cd knowledge-base && {command}"
+    assert _reaches_python(command, vault)
+    _denied(_gate(vault, command))
+    if "-dc" in command:
+        out = _zsh(vault, command)
+        assert out is None or MARK in out, out
+
+
 # --- 2. a bracket negated with `^` ------------------------------------------------------------------------------
 
 NEGATED_READS = [
@@ -180,12 +211,24 @@ NEGATED_READS = [
     "head -1 k[^a-m]owledge-base/top.md",
     "cat k[^]x]owledge-base/top.md",  # `]` first is a member
     "cat k[!x]owledge-base/top.md",  # the spelling fnmatch already knew
+    # review of #873, N1: a negation with nothing closing it is "any one character" to zsh
+    "cat k[^]owledge-base/top.md",
+    "cat k[!]owledge-base/top.md",
+    # and a POSIX class, which Python's matchers don't know
+    "cat kno[[:alpha:]]ledge-base/top.md",
+    "cat kno[[:alnum:]]ledge-base/top.md",
+    "cat kno[[:print:]]ledge-base/top.md",
+    "cat k[^[:space:]]owledge-base/top.md",
+    "cat k[^[:upper:]]owledge-base/top.md",
+    "cat k[[:lower:]x]owledge-base/top.md",
 ]
 NEGATED_BENIGN = [
     "cat docs/[^x].md",
     "cat d[^x]cs/d.md",
     "cat k[^n]owledge-base/top.md",  # negates the one letter that is there: matches nothing
     "ls d[^x]cs",
+    "cat d[^]cs/d.md",
+    "cat d[[:alpha:]]cs/d.md",
 ]
 
 
@@ -286,6 +329,22 @@ def test_a_command_naming_no_link_starts_no_python(linked: Path) -> None:
         assert not _reaches_python(command, linked), command
         assert not _reaches_python(command, linked, shape="cwd-first"), command
     assert not _reaches_python("cat kk/top.md", linked / "docs")  # the run's folder holds no link
+
+
+@pytest.mark.parametrize("command", ["cat ../kk/top.md", "cd ..; cat kk/top.md", "cat ../../kk/top.md"])
+def test_a_link_in_a_folder_above_is_seen_when_the_command_goes_up(linked: Path, command: str) -> None:
+    """Review of #873, N2: from ``docs/``, ``../kk`` is the link in the folder above."""
+    below = linked / "docs" / "sub" if "../.." in command else linked / "docs"
+    below.mkdir(exist_ok=True)
+    assert _reaches_python(command, below)
+    assert _reaches_python(command, below, shape="cwd-first")
+    _denied(gate.run(stdin=_payload("Bash", {"command": command}, below), env={**RUN, "HOME": str(linked.parent)}))
+
+
+def test_going_up_through_a_folder_that_is_a_link_reaches_python(vault: Path, tmp_path: Path) -> None:
+    """The kernel's ``..`` and the shell's differ there, so the shell does not guess."""
+    (tmp_path / "way").symlink_to(vault / "docs")
+    assert _reaches_python("ls ..", tmp_path / "way")
 
 
 def test_a_folder_without_links_changes_nothing(vault: Path) -> None:

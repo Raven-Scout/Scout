@@ -389,15 +389,17 @@ bash_needs_python() {
 # that gets this far is plain words (a glob, a `$`, an absolute path or a non-ASCII byte went to Python
 # above), so a link it goes through is spelled in it: any link's name anywhere in the command counts,
 # in any letter case (the disk may fold it). Only the run's own folder is looked at; a link further
-# down (`docs/kk`) or reached after a `cd` is not seen here.
+# down (`docs/kk`, or after `cd docs`) is not seen here; the folders above it are, when the command
+# holds `..` (add_links).
 #
 # The folder is the payload's top-level "cwd", which Python judges relative paths from. Claude Code's
 # own payload shape is read by builtins (claude_code_cwd). For any other shape the shell does not work
 # out which "cwd" key is the top-level one: it looks in the folder of every "cwd" key the payload holds,
 # and in this process's own (Python's when there is no such key), so the real one is among them.
 # Unknown stays closed (add_links).
-# Cost: builtins only for Claude Code's shape in a folder with no link, the usual case; one grep more
-# when the folder holds a link, or for another payload shape.
+# Cost: no new process for Claude Code's shape in a folder with no link, the usual case, but the shell
+# does test every entry of the folder (about 8 ms per thousand); one grep more when the folder holds a
+# link, or for another payload shape.
 names_a_link() {
     links=
     if claude_code_cwd; then
@@ -434,14 +436,29 @@ EOF
 }
 
 # Adds the name of each symbolic link in directory $cw to $links, one per line (grep reads a pattern's
-# lines as alternatives). Fails, for the caller to start Python, when the shell cannot tell for certain:
-# a $cw that is not absolute, holds a JSON escape or is over 4096 bytes; or a link whose name has a
-# character outside the plain set below, which a command could spell in ways the match does not follow.
+# lines as alternatives). When the command holds `..` (`cat ../kk/top.md`, `cd ..; cat kk/top.md`), the
+# links in every directory above $cw are added too. Fails, for the caller to start Python, when the shell
+# cannot tell for certain: a $cw that is not absolute, holds a JSON escape or is over 4096 bytes; a link
+# whose name has a character outside the plain set below, which a command could spell in ways the match
+# does not follow; or, with `..` in the command, a directory above $cw that is itself a link (the
+# kernel's `..` and the shell's then differ).
 add_links() {
     case "$cw" in /*) ;; *) return 1 ;; esac
     case "$cw" in *\\*) return 1 ;; esac
     [ "${#cw}" -le 4096 ] || return 1
-    for e in "$cw"/* "$cw"/.*; do
+    d=${cw%/}
+    scan_links || return 1
+    case "$v" in *..*) ;; *) return 0 ;; esac
+    while [ -n "$d" ]; do
+        [ -L "$d" ] && return 1
+        d=${d%/*}
+        scan_links || return 1
+    done
+}
+
+# The links in directory $d ("" is the root), for add_links.
+scan_links() {
+    for e in "$d"/* "$d"/.*; do
         [ -L "$e" ] || continue
         e="${e##*/}"
         case "$e" in

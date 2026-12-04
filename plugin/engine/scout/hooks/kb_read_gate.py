@@ -254,6 +254,18 @@ def _deny_too_many(form: str) -> str:
     )
 
 
+def _deny_unpacked(form: str) -> str:
+    from scout.kb import hook_paths as hp
+
+    folder = form[len(hp.UNPACKED) :].strip(" ()") or "a folder"
+    return (
+        f"{MARK} In a scheduled run, a shell command doesn't write inside a folder it unpacked an archive into (or "
+        f"copied from another host) earlier in the same command: this one unpacked into {folder}, and what lands "
+        "there, links included, can't be checked first. Write inside it in a separate command; removing a file "
+        "directly in that folder (`rm out/a.tgz`) is fine."
+    )
+
+
 def _deny_unresolved(form: str) -> str:
     return (
         f"{MARK} In a scheduled run, a shell command writes only paths Scout's gate can read: this one writes "
@@ -444,6 +456,8 @@ def _deny_skip_form(form: str) -> str:
 
     if form.startswith(GIT_FORM):
         return _deny_git_form(form)
+    if form.startswith(hp.UNPACKED):
+        return _deny_unpacked(form)
 
     by_form = {
         hp.TOO_MANY: _deny_too_many,
@@ -695,6 +709,8 @@ def _decide_bash(
             git_read=git_read,
             embedded=embedded,
             home=env.get("HOME"),
+            session_cwd=str(cwd),
+            place=resolve,
             command_word=command_word,
             run_path=env.get("PATH"),
         )

@@ -23,11 +23,18 @@ REDIRECT_FD = r"(?:[0-9]|\{\w+\})"
 
 
 def python_glob(pattern: str) -> str:
-    """``pattern`` with each bracket the shell negates by ``^`` spelled ``[!…]``, which is how ``fnmatch`` and
-    ``glob`` negate (to them ``[^x]`` is the set of ``^`` and ``x``). Only a bracket's first character is its
-    negation, so the ``^`` in ``[a^]`` and one outside any bracket (literal with EXTENDED_GLOB off, as runs have
-    it) stay as they are. An unclosed ``[`` is a plain character to both and is left alone."""
-    if "[^" not in pattern:
+    """``pattern`` as ``fnmatch`` and ``glob`` must be given it to match what zsh matches, or more.
+
+    - A bracket the shell negates by ``^`` is spelled ``[!…]`` (to Python ``[^x]`` is the set of ``^`` and ``x``).
+      Only a bracket's first character is its negation, so the ``^`` in ``[a^]`` and one outside any bracket
+      (literal with EXTENDED_GLOB off, as runs have it) stay as they are.
+    - ``[^]`` and ``[!]`` with no ``]`` anywhere after them are zsh's "any one character"
+      (``k[^]owledge-base``): ``?``.
+    - A bracket holding a POSIX class (``[[:alpha:]]``, ``[^[:space:]]``) becomes ``?``. Python has no classes,
+      and every caller asks "can this reach a KB name", where matching more is the safe side.
+
+    Any other unclosed ``[`` is a plain character to Python and an error to zsh, and is left alone."""
+    if "[^" not in pattern and "[!]" not in pattern and "[:" not in pattern:
         return pattern
     out: list[str] = []
     i, n = 0, len(pattern)
@@ -39,11 +46,33 @@ def python_glob(pattern: str) -> str:
             continue
         negated = pattern.startswith(("^", "!"), i + 1)
         first = i + 2 if negated else i + 1
-        end = pattern.find("]", first + 1)  # a `]` right after the opening (or its negation) is a member
-        if end < 0:
+        end, has_class = _bracket_end(pattern, first)
+        if end < 0 and negated and pattern.startswith("]", first):
+            out.append("?")
+            i = first + 1
+        elif end < 0:
             out.append(c)
             i += 1
-            continue
-        out.append("[" + ("!" if negated else "") + pattern[first : end + 1])
-        i = end + 1
+        elif has_class:
+            out.append("?")
+            i = end + 1
+        else:
+            out.append("[" + ("!" if negated else "") + pattern[first : end + 1])
+            i = end + 1
     return "".join(out)
+
+
+def _bracket_end(pattern: str, first: int) -> tuple[int, bool]:
+    """Where the bracket whose members start at ``first`` closes (-1: it doesn't), and whether it holds a POSIX
+    class. A ``]`` in the first place is a member, and so is the one that ends ``[:alpha:]``."""
+    j, has_class = first + pattern.startswith("]", first), False
+    while j < len(pattern):
+        if pattern.startswith("[:", j):
+            k = pattern.find(":]", j + 2)
+            if k >= 0:
+                j, has_class = k + 2, True
+                continue
+        if pattern[j] == "]":
+            return j, has_class
+        j += 1
+    return -1, has_class

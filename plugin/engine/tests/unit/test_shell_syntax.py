@@ -52,6 +52,21 @@ def test_a_clobbering_redirection_is_no_pipe_to_either_gate(op: str) -> None:
     assert [segment for segment, _op in live_run._segments_with_ops(command)] == [f"{op} x cat f", " wc f"]
 
 
+@pytest.mark.parametrize(
+    "command, pieces",
+    [
+        ("true |& > y cat a", 2),
+        ("echo x >&| f |& cat a", 2),
+        ("echo x >&| f", 1),
+        ("a |& b | c", 3),
+    ],
+)
+def test_pipe_with_stderr_is_one_operator_beside_the_clobbering_redirect(command: str, pieces: int) -> None:
+    parts = [p for p in live_run._SEGMENTS.split(command) if p and p.strip()]
+    assert len(parts) == pieces, parts
+    assert not any(p.lstrip().startswith("&") for p in parts), parts
+
+
 def test_a_real_pipe_still_splits() -> None:
     assert raw_read._shell_split("ls 2>&1 | cat")[0] == [["ls 2>&1 ", " cat"]]
     assert raw_read._shell_split("ls >&2|cat")[0] == [["ls >&2", "cat"]]
@@ -89,6 +104,15 @@ def test_a_non_ascii_digit_is_no_fd_to_raw_read() -> None:
         ("gzip -c a &>>! f", ["f"]),
         ("gzip -c a 1>| f", ["f"]),
         ("gzip -c a >&2", []),  # a duplicated fd is no file
+        ("gzip -c a >& 2", []),  # nor with a space
+        ("gzip -c a >& 1", []),
+        ("gzip -c a >& -", []),
+        ("gzip -c a >>& 2", []),
+        ("gzip -c a >&! 2", ["2"]),  # the clobbering form writes a file called 2
+        ("gzip -c a >& f", ["f"]),
+        ("gzip -c a >&| f", ["f"]),
+        ("gzip -c a &> f", ["f"]),
+        ("gzip -c a >>&! f", ["f"]),
         ("gzip -c a 2>&1", []),
     ],
 )
@@ -109,6 +133,16 @@ def test_stdout_targets_know_the_clobbering_forms(piece: str, targets: list[str]
         ("x[^", "x[^"),  # an unclosed bracket is plain characters
         ("[a[^]", "[a[^]"),  # a `[` inside a bracket opens nothing
         ("plain/path.md", "plain/path.md"),
+        ("k[^]owledge", "k?owledge"),  # zsh: a negation nothing closes is any one character
+        ("k[!]owledge", "k?owledge"),
+        ("k[^]o/t]p", "k[!]o/t]p"),  # a later `]` closes it, in another path component too (zsh matches nothing)
+        ("k[^]o/t[^]p", "k[!]o/t[^]p"),
+        ("k[]owledge", "k[]owledge"),  # not negated: an error to zsh, plain to Python
+        ("kno[[:alpha:]]ledge", "kno?ledge"),  # a class: any one character, which matches no less
+        ("k[^[:space:]]o", "k?o"),
+        ("k[[:lower:]x]o", "k?o"),
+        ("k[[:alpha:]o", "k[[:alpha:]o"),  # unclosed
+        ("k[[:x]o", "k[[:x]o"),  # no class: the set of `[`, `:` and `x`
     ],
 )
 def test_python_glob(shell: str, python: str) -> None:
