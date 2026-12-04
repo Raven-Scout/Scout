@@ -15,6 +15,8 @@ files another way, and both of the gate's judges ask this module about them (the
   at run time (``"kn" "owledge-base"``, ``open(F, $x)``) can't be read here: :attr:`OtherReads.built`. And the
   shell commands a program runs (awk's ``system("…")`` and ``"cmd" | getline``, perl's ``system``, backticks
   and piped ``open``, sed's ``e``) are commands of their own: :attr:`OtherReads.programs`;
+- jq reads the modules and data files its program imports (``import "p" as $d;``, ``include "p";``), looked for
+  in its ``-L`` folders too, and the files ``--slurpfile``, ``--rawfile`` and ``--argfile`` name.
 - a program that sends a file over the network reads it (``curl -d @FILE``, ``wget --post-file``, ``http … @FILE``):
   :data:`SENDERS`, judged by :mod:`scout.kb.network_reads`.
 
@@ -23,6 +25,7 @@ Pure: it judges words and does no I/O.
 
 from __future__ import annotations
 
+import json
 import posixpath
 import re
 import shlex
@@ -51,6 +54,9 @@ class OtherReads:
     piped: bool = False
     # Paths a program takes from the environment (awk's `ENVIRON["F"]`): the variable's name, judged as `$F`.
     environ: list[str] = field(default_factory=list)
+    # The program expands a leading `~` in its ``literal`` paths itself (jq's -L and search folders), so it names
+    # HOME there however the shell quoted it.
+    home: bool = False
 
 
 def into_kb_counts(other: OtherReads) -> bool:
@@ -289,7 +295,7 @@ def _tar_events(args: list[str]) -> list[_Event]:
     words after it in order."""
     words = list(args)
     events: list[_Event] = []
-    if words and not words[0].startswith("-"):  # old style: `tar cvf out.tar dir`
+    if words and not words[0].startswith("-"):
         bundle, words = words[0], words[1:]
         for ch in bundle:
             events.append(("-" + ch, words.pop(0) if ch in _TAR_LETTER_VALUES and words else None))
@@ -311,13 +317,7 @@ def _tar(args: list[str]) -> OtherReads:
             sources.append(posixpath.join(base, value) if base and not value.startswith(("/", "~", "@")) else value)
     creates = _has(opts, "-c", "-r", "-u", "--create", "--append", "--update")
     archive = _values(opts, "-f", "--file")
-    out = OtherReads()
-    # A program the archive's bytes go through: a command of its own, and one that sees every file tar reads.
-    filters = _values(opts, "-I", "--use-compress-program", "--to-command")
-    filters += [v.split("=", 1)[1] for v in _values(opts, "--checkpoint-action") if v.startswith("exec=")]
-    if filters:
-        out.programs += filters
-        out.piped = True
+    out = OtherReads()  # what its options run (-I, --to-command…) is copy_commands', added by other_reads
     for listed in _values(opts, "-T", "--files-from"):
         if listed == "-":
             out.stdin_list = True
@@ -1252,6 +1252,150 @@ def _perl_rest(text: str, file_copy: bool, inc: list[str], out: OtherReads) -> N
     out.reads += [(posixpath.join(d, w), how) for d in chdirs for w, how in list(out.reads) if not w.startswith("/")]
 
 
+# ----- jq ---------------------------------------------------------------------------------------------------
+
+_JQ_STRING = r'"(?:[^"\\\n]|\\.)*"'
+# `import "p" as $d;`, `import "p" as m {search: "./lib"};`, `include "p";`: the path, and what is left to the `;`.
+_JQ_IMPORT = re.compile(rf"\b(?:import|include)\s+({_JQ_STRING})([^;]*);")
+_JQ_LITERAL = re.compile(_JQ_STRING)
+_JQ_STDIN = ("/dev/stdin", "/dev/fd/0", "/proc/self/fd/0")
+# Where jq looks for a relative module besides its -L folders and an import's own `search`: the folder it runs in,
+# and its default list (`~/.jq`, `$ORIGIN/../lib/jq`, `$ORIGIN/lib`; some builds place `$ORIGIN` at that folder).
+_JQ_DEFAULT_FOLDERS = ("", "lib", "lib/jq", "../lib/jq", "~/.jq")
+
+
+def _jq_string(literal: str) -> str | None:
+    try:
+        value = json.loads(literal)
+    except ValueError:
+        return None
+    return value if isinstance(value, str) else None
+
+
+def _jq(args: list[str], stdin: list[str] | None) -> OtherReads:
+    """jq reads more than its operands: ``--slurpfile``/``--rawfile``/``--argfile NAME FILE`` read FILE, and its
+    program's ``import "p" as $d;`` reads ``p.json`` and ``import "p" as m;`` / ``include "p";`` read ``p.jq`` or
+    ``p/p.jq``, each looked for in the folder jq runs in, its default folders, every ``-L``/``--library-path``
+    folder and the import's own ``{search: …}``. The program is the first operand, or ``-f FILE``: its text is
+    ``stdin`` when FILE is stdin and the caller has it, else it isn't in the command, and it may import anything
+    below its ``-L`` folders."""
+    out = OtherReads()
+    libs: list[str] = []
+    files: list[str] = []
+    plain: list[str] = []
+    i, options = 0, True
+    while i < len(args):
+        a = args[i]
+        value = args[i + 1] if i + 1 < len(args) else None
+        if not options or not a.startswith("-") or a == "-":
+            plain.append(a)
+        elif a == "--":
+            options = False
+        elif a in ("-L", "--library-path", "-f", "--from-file", "--indent"):
+            if value is not None and a in ("-L", "--library-path"):
+                libs.append(value)
+            elif value is not None and a in ("-f", "--from-file"):
+                files.append(value)
+            i += 1
+        elif a.startswith(("--library-path=", "--from-file=")):
+            (libs if a.startswith("--l") else files).append(a.split("=", 1)[1])
+        elif a.startswith("-L"):
+            libs.append(a[2:])
+        elif a in ("--arg", "--argjson"):
+            i += 2
+        elif a in ("--slurpfile", "--rawfile", "--argfile"):
+            if i + 2 < len(args):
+                out.reads.append((args[i + 2], FILE))
+            i += 2
+        elif re.fullmatch(r"-[A-Za-z]*f", a):  # `-nf prog.jq`: the last letter of a cluster takes the file
+            if value is not None:
+                files.append(value)
+            i += 1
+        i += 1
+    libs = [part for lib in libs for part in dict.fromkeys([lib, *lib.split(":")]) if part]
+    programs: list[str] | None
+    if files:
+        seen = [f for f in files if f not in _JQ_STDIN]
+        out.reads += [(f, FILE) for f in seen]
+        programs = None if seen or not stdin else stdin
+    else:
+        programs = plain[:1]
+    if programs is None or any("$__scout_" in program or "`" in program for program in programs):
+        # A program the command doesn't hold (a file, a substitution): what it imports is unknown, and may be
+        # anything below a folder it looks in.
+        out.built = True
+        out.reads += [(lib, COVERS) for lib in libs]
+        return out
+    for program in programs:
+        # Matched on the text as jq reads it (a shielded `{` is a `{`, a comment is gone), the strings taken from
+        # the words as given, so a `$` the shell fills in stays live. Both are the same length.
+        text = _jq_blank_comments(program)
+        as_read = _jq_blank_comments(program.translate(_JQ_UNSHIELD))
+        for m in _JQ_IMPORT.finditer(as_read):
+            path = _jq_string(text[m.start(1) : m.end(1)])
+            if path is None:
+                out.built = True
+                continue
+            meta = _jq_fold(text[m.start(2) : m.end(2)])
+            found = [_jq_string(lit) for lit in _JQ_LITERAL.findall(meta)] if "search" in meta else []
+            if None in found or not _jq_constant(_jq_fold(m[2])):
+                # jq works the metadata out at run time: any string in it may still be a search folder.
+                out.built = True
+            search = [folder for folder in found if folder and folder != "search"]
+            base = path.rstrip("/").rsplit("/", 1)[-1]
+            names = [f"{path}.json", f"{path}.jq", f"{path}/{base}.jq", f"{path}/{base}.json"]
+            for folder in dict.fromkeys([*_JQ_DEFAULT_FOLDERS, *libs, *search]):
+                out.literal += [posixpath.join(folder, name) for name in names]
+    out.home = True  # jq expands `~` and `~/` in its search folders itself
+    return out
+
+
+# live_run's shields (`*?[{~`, a literal `$` and backtick), read back as the characters jq sees.
+_JQ_UNSHIELD = str.maketrans(dict(zip("\ue000\ue001\ue002\ue003\ue004\ue005\ue006", "*?[{~$`", strict=True)))
+
+
+def _jq_blank_comments(program: str) -> str:
+    """``program`` with each ``#`` comment (outside a string, to the end of its line) turned into spaces."""
+    out = list(program)
+    i, quoted = 0, False
+    while i < len(out):
+        c = out[i]
+        if quoted and c == "\\":
+            i += 2
+            continue
+        if c == '"':
+            quoted = not quoted
+        elif c == "#" and not quoted:
+            while i < len(out) and out[i] != "\n":
+                out[i] = " "
+                i += 1
+            continue
+        i += 1
+    return "".join(out)
+
+
+def _jq_fold(rest: str) -> str:
+    """An import's metadata with the string sums jq works out itself (``"./a" + "b"``, ``("./a")``) joined."""
+    while True:
+        folded = re.sub(rf"\(\s*({_JQ_STRING})\s*\)", r"\1", rest)
+        folded = re.sub(
+            rf"({_JQ_STRING})\s*\+\s*({_JQ_STRING})",
+            lambda m: json.dumps((_jq_string(m[1]) or "") + (_jq_string(m[2]) or "")),
+            folded,
+        )
+        if folded == rest:
+            return rest
+        rest = folded
+
+
+def _jq_constant(rest: str) -> bool:
+    """Whether an import's ``as NAME {…}`` holds only literals: strings, numbers, keys and brackets. jq works out
+    a constant expression there, so anything else (once :func:`_jq_fold` has joined string sums) builds its
+    search folders at run time."""
+    rest = re.sub(r"^\s*as\s+[^\s{]+", "", _JQ_LITERAL.sub('""', rest))
+    return re.fullmatch(r'[\s\w.\-\[\],:{}"]*', rest) is not None
+
+
 # ----- what a copy or an extract writes --------------------------------------------------------------------
 
 
@@ -1263,23 +1407,34 @@ class CopyProgram:
     # Whether this module judges its sources (``other_reads``); else raw_read's archive readers judge what it reads
     # (an archive's members), and only its destinations are this module's (``copy_writes``).
     sources: bool
+    # Its options whose value is a command it runs (``copy_commands``): ``"-e"``, the value whole; ``"-o=KEY"``, a
+    # value ``KEY=cmd`` or ``KEY cmd`` (the key in any letter case), its ``cmd``.
+    commands: tuple[str, ...] = ()
 
+
+# What tar's options run: a compressor, a program each member is piped to, a checkpoint's `exec=` action, a
+# script at each volume's end, the remote shell and rmt for a `host:archive`, and GNU tar's mtime command.
+_TAR_COMMANDS = ("-I", "--use-compress-program", "--to-command", "--checkpoint-action=exec", "-F", "--info-script",
+                 "--new-volume-script", "--rsh-command", "--rmt-command", "--set-mtime-command")  # fmt: skip
+# ssh's options that run a command: `scp -o ProxyCommand=…` (and LocalCommand, KnownHostsCommand, `Match exec`).
+_SSH_COMMANDS = ("-o=ProxyCommand", "-o=LocalCommand", "-o=KnownHostsCommand", "-o=Match exec")
 
 # The copy and extract programs, for both gates: what each reads (``other_reads``, and raw_read's archive readers
-# for the rows without ``sources``) and where it writes (``copy_writes``, which scout.kb.live_run judges by the
-# protected-write rules every write goes through). A program added here is judged both ways.
+# for the rows without ``sources``), where it writes (``copy_writes``, which scout.kb.live_run judges by the
+# protected-write rules every write goes through) and the commands its options run (``copy_commands``, which both
+# judge as commands of their own). A program added here is judged every way.
 COPY_PROGRAMS: dict[str, CopyProgram] = {
     **{name: CopyProgram("cp", True) for name in ("cp", "gcp")},
     **{name: CopyProgram("install", True) for name in ("install", "ginstall")},
-    "rsync": CopyProgram("rsync", True),
-    "scp": CopyProgram("scp", True),
+    "rsync": CopyProgram("rsync", True, ("-e", "--rsh", "--rsync-path")),
+    "scp": CopyProgram("scp", True, ("-S", *_SSH_COMMANDS)),
     "ditto": CopyProgram("ditto", True),
-    **{name: CopyProgram("tar", True) for name in ("tar", "gtar", "bsdtar")},
+    **{name: CopyProgram("tar", True, _TAR_COMMANDS) for name in ("tar", "gtar", "bsdtar")},
     "pax": CopyProgram("pax", True),
-    "cpio": CopyProgram("cpio", True),
+    "cpio": CopyProgram("cpio", True, ("--rsh-command",)),
     "bsdcpio": CopyProgram("cpio", False),
-    "zip": CopyProgram("zip", True),
-    **{name: CopyProgram("split", True) for name in ("split", "gsplit")},
+    "zip": CopyProgram("zip", True, ("-TT", "--unzip-command")),
+    **{name: CopyProgram("split", True) for name in ("split", "gsplit")},  # --filter: other_reads' programs
     **{name: CopyProgram("csplit", True) for name in ("csplit", "gcsplit")},
     "unzip": CopyProgram("unzip", False),
     **{name: CopyProgram("7z", False) for name in ("7z", "7za", "7zz", "7zr")},
@@ -1303,16 +1458,39 @@ class CopyWrites:
 EVERYWHERE = "/"
 
 
+# `[::1]:path`, `user@[fe80::1%en0]:path`: a bracketed host, which a `:` inside doesn't end.
+_BRACKET_HOST = re.compile(r"(?:[^/:@\[\]]*@)?\[[^\]/]*\]:(.*)", re.S)
+# scp's `scp://[user@]host[:port][/path]`.
+_SCP_URI = re.compile(r"scp://[^/]*(?:/(.*))?", re.S)
+
+
 def _remote(path: str) -> str:
     """A local spelling of an scp/rsync remote operand (``host:x`` is ``~/x`` on a host that may be this one), or
-    ``path`` when it is local: a ``:`` before any ``/``."""
+    ``path`` when it is local: a ``:`` before any ``/``. A bracketed host (``[::1]:x``) is a host too, and scp's
+    ``scp://host/x`` is ``~/x`` (:func:`_remotes` also gives ``/x``: security review of #842, F9)."""
     if path.startswith("rsync://"):
         rest = path[len("rsync://") :].partition("/")[2]
         return "~/" + rest
-    head, colon, rest = path.partition(":")
-    if not colon or "/" in head or not head:
-        return path
+    uri = _SCP_URI.fullmatch(path)
+    if uri is not None:
+        return "~/" + (uri[1] or "").lstrip("/")
+    bracket = _BRACKET_HOST.fullmatch(path)
+    if bracket is not None:
+        rest = bracket[1]
+    else:
+        head, colon, rest = path.partition(":")
+        if not colon or "/" in head or not head:
+            return path
     return rest if rest.startswith(("/", "~")) else "~/" + rest
+
+
+def _remotes(path: str) -> list[str]:
+    """Every local spelling of a remote target: :func:`_remote`'s, and for ``scp://host/x``, whose path some scp
+    builds read from the remote's home and others from its root, ``/x`` too."""
+    local = _remote(path)
+    if _SCP_URI.fullmatch(path) is not None:
+        return [local, "/" + local.removeprefix("~/")]
+    return [local]
 
 
 def _inside(dest: str, source: str) -> str:
@@ -1391,7 +1569,7 @@ def _copy_writes(kind: str, args: list[str]) -> CopyWrites:
         dests, sources = plain[-1:], plain[:-1]
     else:
         return out  # `rsync -r src` lists what it would copy
-    dests = [_remote(d) for d in dests] if kind in ("rsync", "scp") else dests
+    dests = [local for d in dests for local in _remotes(d)] if kind in ("rsync", "scp") else dests
     # rsync's -R is --relative, not a recursive copy.
     recursive = kind != "install" and _recursive(opts, "ra" if kind == "rsync" else "rRa", ("--recursive", "--archive"))
     relative = kind == "cp" and _has(opts, "--parents")
@@ -1618,6 +1796,81 @@ def _split_writes(kind: str, args: list[str]) -> CopyWrites:
     return out
 
 
+def copy_commands(name: str, args: list[str]) -> list[str]:
+    """The commands ``name args`` runs through its options, for a :data:`COPY_PROGRAMS` program (its row's
+    ``commands``), in the order given: rsync's ``-e 'ssh …'``, scp's ``-o ProxyCommand=…``, zip's ``-TT``, tar's
+    ``-I`` (split's ``--filter`` is :func:`other_reads`' already). Each is a shell command of its own, judged as
+    one, as awk's ``system()`` is."""
+    program = COPY_PROGRAMS.get(name)
+    if program is None or not program.commands:
+        return []
+    if program.kind == "zip":
+        opts = _zip_parse(args)[0]  # `-TT cmd`, `-qTTcmd`, `--unzip-command[=]cmd`, each read as zip reads it
+    elif program.kind == "tar":
+        opts = [(f, v) for f, v in _tar_events(args) if f is not None]
+    else:  # an abbreviated long option counts as the one it stands for (`--rsync-p=…`)
+        opts, _plain = _getopt(args, _VALUES_OF[program.kind], _LONGS.get(program.kind, frozenset()))
+    return _option_commands(opts, program.commands)
+
+
+def _option_commands(opts: list[tuple[str, str | None]], specs: tuple[str, ...]) -> list[str]:
+    """The values of ``opts`` that ``specs`` name as commands (a ``CopyProgram.commands`` row), in order. A keyed
+    spec's key may be quoted (``-o '"ProxyCommand" cmd'``), and so may the command (``ProxyCommand="cmd"``)."""
+    split = [spec.partition("=") for spec in specs]
+    out: list[str] = []
+    for flag, value in opts:
+        if value is None:
+            continue
+        for option, keyed, key in split:
+            if flag != option:
+                continue
+            if not keyed:
+                out.append(value)
+                break
+            words = r"\s+".join(re.escape(w) for w in key.split())
+            m = re.match(rf"\s*\"?{words}\"?\s*(?:=|\s)\s*(.*)", value, re.I | re.S)
+            if m is not None:
+                command = m[1].strip()
+                quoted = len(command) > 1 and command[0] == command[-1] and command[0] in "\"'"
+                out.append(command[1:-1] if quoted else command)
+                break
+    return out
+
+
+# ssh's and sftp's options that take a value, their options that run a command on this machine (sftp's `-S`
+# program and `-D` server; ssh's `-S` is a socket), and the files they write: ssh's `-E` log, and the known-hosts
+# files `-o` names.
+_SSH_VALUES = {"-B", "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-P", "-p",
+               "-Q", "-R", "-S", "-W", "-w"}  # fmt: skip
+_SFTP_VALUES = {"-B", "-b", "-c", "-D", "-F", "-i", "-J", "-l", "-o", "-P", "-R", "-S", "-s", "-X"}
+_SSH_PROGRAMS = {"ssh": _SSH_COMMANDS, "sftp": ("-S", "-D", *_SSH_COMMANDS)}
+_KNOWN_HOSTS = re.compile(r"\s*\"?(?:User|Global)KnownHostsFile\"?\s*(?:=|\s)\s*(.*)", re.I | re.S)
+
+
+def ssh_commands(name: str, args: list[str]) -> list[str]:
+    """The commands ``ssh args`` or ``sftp args`` runs on this machine (``-o ProxyCommand=…`` and kin), in order."""
+    specs = _SSH_PROGRAMS.get(name)
+    if specs is None:
+        return []
+    opts, _plain = _getopt(args, _SSH_VALUES if name == "ssh" else _SFTP_VALUES)
+    return _option_commands(opts, specs)
+
+
+def ssh_writes(name: str, args: list[str]) -> list[str]:
+    """The files ``ssh``, ``sftp`` or ``scp`` writes beside what it copies: ssh's ``-E`` log, and each
+    known-hosts file an ``-o UserKnownHostsFile=…`` (or GlobalKnownHostsFile) names, where it adds a host."""
+    takes = {"ssh": _SSH_VALUES, "sftp": _SFTP_VALUES, "scp": _SCP_VALUES}.get(name)
+    if takes is None:
+        return []
+    opts, _plain = _getopt(args, takes)
+    out = _values(opts, "-E") if name == "ssh" else []
+    for value in _values(opts, "-o"):
+        m = _KNOWN_HOSTS.match(value)
+        if m is not None:
+            out += [w.strip("\"'") for w in m[1].split()]
+    return out
+
+
 def copy_writes(name: str, args: list[str], *, guess: bool = False) -> CopyWrites | None:
     """Where ``name args`` writes, for a :data:`COPY_PROGRAMS` program (else None). Destinations only: what it reads
     is :func:`other_reads`' (or raw_read's). ``--help`` or ``--version`` changes nothing: bsdcpio still copies.
@@ -1711,16 +1964,27 @@ _COPIES = {name for name, p in COPY_PROGRAMS.items() if p.kind in ("cp", "instal
 _TARS = {name for name, p in COPY_PROGRAMS.items() if p.kind == "tar"}
 NAMES = ({name for name, p in COPY_PROGRAMS.items() if p.sources} | _COMPRESSORS
          | {"diff", "gdiff", "dd", "gdd", "source", ".", "sed", "gsed", "awk", "gawk", "mawk", "nawk", "perl",
-            "look"})  # fmt: skip
+            "look", "jq"})  # fmt: skip
 # Programs that send a file over the network (scout.kb.network_reads judges them; scp and rsync are copies).
 SENDERS = frozenset({"curl", "curlie", "wget", "wget2", "http", "https", "xh", "xhs", "sftp", "socat", "ncat", "nc",
                      "netcat", "gh"})  # fmt: skip
 NAMES |= SENDERS
 
 
-def other_reads(name: str, args: list[str]) -> OtherReads | None:
+def other_reads(name: str, args: list[str], *, stdin: list[str] | None = None) -> OtherReads | None:
     """What ``name args`` reads beyond its operands (see the module's docstring), or None for a command that
-    reads nothing more."""
+    reads nothing more. ``stdin``: the texts the command is fed, where the caller has them (a here-document, a
+    here-string), for a program read from there (``jq -f /dev/stdin``). A copy program's commands
+    (:func:`copy_commands`) are its programs, and see the data it copies on the way (``piped``)."""
+    out = _other_reads(name, args, stdin)
+    commands = copy_commands(name, args)
+    if out is not None and commands:
+        out.programs += commands
+        out.piped = True
+    return out
+
+
+def _other_reads(name: str, args: list[str], stdin: list[str] | None = None) -> OtherReads | None:
     if name == "find" or re.fullmatch(r"(?:python|pypy)[0-9.]*", name):
         from scout.kb.network_reads import find_exec, http_server
 
@@ -1764,4 +2028,6 @@ def other_reads(name: str, args: list[str]) -> OtherReads | None:
         return _sed(args)
     if name in ("awk", "gawk", "mawk", "nawk"):
         return _awk(args)
+    if name == "jq":
+        return _jq(args, stdin)
     return _perl(args)
