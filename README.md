@@ -116,8 +116,8 @@ to its own instructions. `git revert` any of them.
 <td valign="top">
 
 ### 🌙 It reviews its own day
-Evening "dreaming" runs read your 👍 and 👎, log Scout's mistakes and fix its instructions. Bigger changes become
-proposals that apply after a few days unless you reject them.
+Evening "dreaming" runs read your 👍 and 👎, log Scout's mistakes and fix its instructions, then check whether each
+fix held.
 
 </td>
 </tr>
@@ -153,6 +153,23 @@ questions from your notes.
 
 </td>
 </tr>
+<tr>
+<td valign="top">
+
+### 🔬 Research you steer
+Research runs follow a few long-lived threads in the Lab, each with a question, open questions and the evidence so
+far. Scout proposes threads and works only the ones you approve. Comment on a thread or a single question to steer
+it. Once you turn them on, it can also run small experiments in a sandbox.
+
+</td>
+<td valign="top">
+
+### 🗺️ Every change it makes to itself
+The app's Changes tab lists each change Scout makes to its own instructions and scripts: what changed, why, whether
+it's helping, and an undo. Changes to what Scout may do on its own wait for your OK, and one made without it is flagged.
+
+</td>
+</tr>
 </table>
 
 ## A day with Scout
@@ -164,7 +181,7 @@ These are the default times. You can move them, pick each run's model, or turn r
 |---|---|---|
 | 08:00 weekdays · 08:30 weekends | **Morning briefing** | Reads every connected tool and the knowledge base, cross-checks them, and writes today's action items. |
 | 11:00 · 13:00 · 17:00 · 19:00 weekdays | **Consolidation** | Looks only at what changed since the last run (a reply, a merged pull request, a moved meeting) and updates the list. |
-| 14:00 weekdays | **Research** | Picks the thinnest or stalest part of the knowledge base and fills it in from the web, docs and your tools. |
+| 14:00 weekdays | **Research** | Answers your comments in the Lab, then moves one or two of your approved research threads forward from the web, docs and your tools. |
 | 18:30 · 22:00 daily | **Dreaming** | Processes your feedback, logs mistakes, improves Scout's own instructions, and works its wishlist. |
 | Whenever you like | **You, in Claude Code** | `/scout-work`, `/scout-plan`, `/scout-ask` and `/scout-status`. See [commands](#commands). |
 

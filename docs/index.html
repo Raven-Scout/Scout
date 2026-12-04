@@ -246,7 +246,7 @@
         <li class="slot" data-pos="58.33" data-time="14:00" data-name="Research" data-reads="the web, docs and your tools" data-writes="fuller, fresher notes" data-commit="research [14:00]: refreshed report-builder · 4 sources">
           <span class="when">14:00 weekdays</span>
           <h3>Research</h3>
-          <p>Picks the part of your knowledge base that's thinnest or most out of date and fills it in from the web, docs and your tools. Scroll on and it works down the queue, or run it yourself.</p>
+          <p>Works the Lab: a few long-running research threads, each with a question, open questions and the evidence so far. Scout proposes threads and researches only the ones you approve, answers your comments on a thread or a single question, and, once you turn them on, runs small experiments in a sandbox.</p>
           <div class="demo rq" id="rq">
             <div class="rq-pin"><code>//==&lt;&lt; check the vendor's new pricing &gt;&gt;==//</code><span>your note, moved to the front</span></div>
             <ol class="rq-list" id="rq-list" aria-live="polite">
@@ -262,7 +262,7 @@
         <li class="slot" data-pos="77.08" data-time="18:30" data-name="Dreaming" data-reads="your 👍 and 👎, and its own mistakes" data-writes="better instructions for tomorrow" data-commit="dreaming [18:30]: logged pattern #12 · 1 fix · 1 proposal">
           <span class="when">18:30 · 22:00</span>
           <h3>Dreaming: it reviews its own day</h3>
-          <p>Reads your 👍 and 👎, logs its mistakes and fixes its own instructions. Small fixes apply directly. Bigger ones become proposals that apply after a few days unless you reject them.</p>
+          <p>Reads your 👍 and 👎, logs its mistakes and fixes its own instructions. Every change shows up in the app's Changes tab, where you can undo it. A change to what Scout may do on its own waits for your OK.</p>
         </li>
         <li class="slot" data-pos="91.67" data-time="22:00" data-name="Knowledge base tidy-up" data-reads="one overgrown project page" data-writes="a one-screen page + linked notes" data-commit="dreaming [22:00]: nightly KB pass · report-builder.md back to one screen">
           <span class="when">Nightly</span>
@@ -403,7 +403,7 @@ On track for the December beta.
 
         <article class="demo-card">
           <h3>It edits its own instructions, in the open</h3>
-          <p>Each evening it decides what to change about itself. Small fixes apply directly; bigger ones become proposals that apply after a few days unless you reject them. Every change is a git commit you can revert.</p>
+          <p>Each evening it decides what to change about itself. The Changes tab shows every change, why it was made and whether it's helping, and undoes it if you ask. Changes to what Scout may do on its own wait for your OK, and one made without it is flagged. Every change is a git commit you can revert.</p>
           <div class="demo prop" id="prop" data-state="pending">
             <div class="pr-head"><span class="mono">proposal · match-names-to-notes</span><span class="pr-timer" id="pr-timer" aria-live="polite">applies in 3 days</span></div>
             <div class="pr-file"><span class="mono">SKILL.md</span><span class="diffstat" aria-label="2 lines added, 1 removed"><span class="a">+2</span> <span class="r">−1</span></span></div>
@@ -512,6 +512,7 @@ On track for the December beta.
             <li><b>Onboarding sets up everything.</b> It checks for Claude Code and opens Anthropic's installer if it's missing, installs and registers the Scout engine, asks for your name, email, tools and daily budget, creates your vault (<code>~/Scout</code> by default) and schedules the runs.</li>
             <li><b>Updates itself.</b> The app checks for signed updates once a day, and updating the app updates the engine it installed.</li>
             <li><b>Tells you when runs stop working.</b> An expired Claude sign-in, runs that keep failing, or a run type that has quietly stopped producing anything gets a desktop notification or a Telegram message with the fix, a reminder while it lasts, and a note when it recovers. At your plan's usage limit, runs pause until it resets instead of failing.</li>
+            <li><b>The Lab and the Changes tab.</b> Follow Scout's research threads, approve or reject the ones it proposes, and comment on a single open question. See every change Scout made to itself and whether it helped, and ask it to undo one.</li>
             <li><b>Your model and your budget.</b> Opus, Sonnet or Haiku for each scheduled run. A daily cap, a cap per run and a rolling five-hour limit skip runs before you hit your plan's ceiling, and Scout backs off after failures.</li>
           </ul>
         </div>
@@ -525,9 +526,8 @@ On track for the December beta.
                 <div class="s">Sessions</div>
                 <div class="s">Action Items</div>
                 <div class="s">Schedules</div>
-                <div class="s">Proposals <em>1</em></div>
-                <div class="s">Wishlist</div>
-                <div class="s">Research</div>
+                <div class="s">Changes <em>1</em></div>
+                <div class="s">Lab</div>
                 <div class="s">Knowledge Base</div>
                 <div class="g" style="margin-top:10px">App</div>
                 <div class="s">Settings</div>
