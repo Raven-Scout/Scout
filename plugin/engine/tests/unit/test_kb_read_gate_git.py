@@ -1401,7 +1401,7 @@ def test_a_clone_that_isnt_a_plain_clone_of_scouts_is_refused(engine_home: Path)
 
 def test_a_push_is_refused_and_pointed_to_the_broker(engine_home: Path) -> None:
     reason = _denied(_run(engine_home, "git -C ~/.scout-worktrees/done push -u origin scout/done"))
-    assert "broker pushes it" in reason and "scout/<name>" in reason
+    assert "scoutctl engine push" in reason and "scout/<name>" in reason
 
 
 @pytest.mark.parametrize(
@@ -1497,7 +1497,9 @@ def test_a_path_change_that_puts_another_git_first_is_refused(home: Path) -> Non
         "mkdir -p ~/nb && cp ~/out/bin/git ~/nb/git && PATH=~/nb:$PATH git log --oneline",  # made there first
         "sh -c 'PATH=$HOME/out/bin:$PATH git log --oneline'",
     ):
-        assert "another git" in _denied(_run(home, command)) or GIT_FORMS_MESSAGE in _denied(_run(home, command))
+        reason = _denied(_run(home, command))
+        # `mkdir` and `cp` before the change are bare words the changed PATH may find too: refused first, as such
+        assert "another git" in reason or GIT_FORMS_MESSAGE in reason or "where the shell looks" in reason
     _denied(_run(home, "PATH=$PATH:~/out/bin git log --oneline"))  # a folder of the run's, even after
 
 

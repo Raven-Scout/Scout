@@ -1,6 +1,6 @@
 """The KB parts of ``session-context.json`` a run otherwise spends dozens of reads on.
 
-A usage audit of scheduled runs found three gaps the pre-session step can close:
+A usage audit of scheduled runs found two gaps the pre-session step can close:
 
 - **Project knowledge.** A front page edit rarely came after a read of that
   project's ``knowledge/`` notes. :func:`project_knowledge` lists, for each
@@ -13,9 +13,6 @@ A usage audit of scheduled runs found three gaps the pre-session step can close:
   a dated ``oof:``/``leave:`` frontmatter block, a ``### 🚨 ACTIVE STATUS`` body
   header, ``role``/``team``, and the ontology's ``manages``/``managed_by``/
   ``reports_to`` relations.
-- **Research queue.** Each research run listed ``knowledge-base/research-queue/``
-  and read every entry just to filter by ``status:``. :func:`research_queue`
-  reads the frontmatter once and keeps a compact row per open entry.
 
 Every row carries the path's ``visibility`` from the same labels ``scoutctl kb``
 uses; a path the reader may not see is left out. :func:`fit_budget` keeps each
@@ -40,7 +37,6 @@ SESSION_CONTEXT_MAX_BYTES = 320_000
 PROJECT_KNOWLEDGE_MAX_BYTES = 64_000
 GRAPH_CONTEXT_MAX_BYTES = 32_000
 PEOPLE_CONTEXT_MAX_BYTES = 24_000
-RESEARCH_QUEUE_MAX_BYTES = 16_000
 LAB_MAX_BYTES = 16_000
 
 GRAPH_CONTEXT_ENV = "SCOUT_KB_GRAPH_CONTEXT"
@@ -51,7 +47,6 @@ GRAPH_PROJECT_PEOPLE_MAX = 20
 GRAPH_PROJECT_NOTES_MAX = 10
 GRAPH_PROJECT_GAPS_MAX = 10
 RELEVANT_PEOPLE_MAX = 40
-RESEARCH_TITLE_CHARS = 140
 NOTE_MAX_BYTES = 256_000  # a note read whole (frontmatter, body headers); a bigger one is read this far
 FRONTMATTER_MAX_LINES = 2_000
 
@@ -78,8 +73,6 @@ _LEAVE_KEYS = ("oof", "leave", "ooo", "out_of_office", "on_leave")
 _WIKILINK = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]")
 _MANAGER_RELS = ("managed_by", "reports_to")
 _REPORT_RELS = ("manages",)
-_QUEUE_OPEN = ("open", "in-progress", "in_progress", "")
-_PRIORITY_RANK = {"urgent": 0, "high": 1, "medium": 2, "low": 3}
 
 
 def _text(value: Any) -> str:
@@ -442,49 +435,6 @@ def items_text_for(vault: Path, day: dt.date) -> str:
         return ""
 
 
-# ----- research queue ------------------------------------------------------------
-
-
-def research_queue(vault: Path, labels: Mapping[str, str], *, full: bool) -> dict[str, Any]:
-    """``{"open": [{"id", "path", "status", "priority", "title", "area", "date", "visibility"}], "counts": {…}}``.
-
-    One frontmatter read per ``knowledge-base/research-queue/*.md``. ``open`` holds the work
-    queue (``status`` open or in-progress, or none), ``urgent`` first, then by priority and
-    newest ``date``; ``counts`` counts every entry by status.
-    """
-    folder = vault / "knowledge-base" / "research-queue"
-    counts: dict[str, int] = {}
-    rows: list[dict[str, Any]] = []
-    if not folder.is_dir():
-        return {"open": [], "open_total": 0, "counts": counts}
-    for entry in sorted(folder.glob("*.md")):
-        rel = entry.relative_to(vault).as_posix()
-        visibility = _visibility(rel, labels, full)
-        if visibility is None:
-            continue
-        fm = read_frontmatter(entry)
-        status = _text(fm.get("status")).lower()
-        counts[status or "none"] = counts.get(status or "none", 0) + 1
-        if status not in _QUEUE_OPEN:
-            continue
-        when = _date(fm.get("date"))
-        rows.append(
-            {
-                "id": entry.stem,
-                "path": rel,
-                "status": status or None,
-                "priority": _text(fm.get("priority")).lower() or None,
-                "title": _clip(_text(fm.get("title")) or entry.stem, RESEARCH_TITLE_CHARS),
-                "area": _text(fm.get("area")) or None,
-                "date": when.isoformat() if when else None,
-                "visibility": visibility,
-            }
-        )
-    rows.sort(key=lambda r: r["date"] or "", reverse=True)
-    rows.sort(key=lambda r: _PRIORITY_RANK.get(r["priority"] or "", 4))
-    return {"open": rows, "open_total": len(rows), "counts": dict(sorted(counts.items()))}
-
-
 # ----- lab ------------------------------------------------------------------------
 
 
@@ -801,14 +751,6 @@ def _trim_people(ctx: dict[str, Any], limit: int) -> dict[str, Any]:
     return ctx
 
 
-def _trim_queue(queue: dict[str, Any], limit: int) -> dict[str, Any]:
-    queue = {**queue, "open": list(queue.get("open") or [])}
-    while queue["open"] and _size(queue) > limit:
-        queue["open"].pop()  # sorted urgent first: the tail is the lowest priority
-        queue["truncated"] = True
-    return queue
-
-
 def _trim_lab(lab: dict[str, Any], limit: int) -> dict[str, Any]:
     """Drop closed and rejected threads first, then the thread with the oldest ``last_run``. ``needs_you`` stays."""
     lab = {**lab, "threads": list(lab.get("threads") or [])}
@@ -846,7 +788,6 @@ _SECTIONS: tuple[tuple[str, int, Callable[[Any, int], Any]], ...] = (
     ("project_knowledge", PROJECT_KNOWLEDGE_MAX_BYTES, _trim_projects),
     ("graph_context", GRAPH_CONTEXT_MAX_BYTES, _trim_graph_context),
     ("people_context", PEOPLE_CONTEXT_MAX_BYTES, _trim_people),
-    ("research_queue", RESEARCH_QUEUE_MAX_BYTES, _trim_queue),
     ("lab", LAB_MAX_BYTES, _trim_lab),
 )
 
@@ -876,7 +817,6 @@ __all__ = [
     "PEOPLE_CONTEXT_MAX_BYTES",
     "PROJECT_KNOWLEDGE_MAX_BYTES",
     "LAB_MAX_BYTES",
-    "RESEARCH_QUEUE_MAX_BYTES",
     "SESSION_CONTEXT_MAX_BYTES",
     "fit_budget",
     "graph_context",
@@ -887,6 +827,5 @@ __all__ = [
     "mentioned_people",
     "people_context",
     "project_knowledge",
-    "research_queue",
     "should_precompute_graph_context",
 ]

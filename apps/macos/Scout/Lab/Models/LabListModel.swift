@@ -1,0 +1,119 @@
+import Foundation
+
+nonisolated enum LabGroup: CaseIterable {
+    case needsYou, active, paused, closedAndRejected
+
+    var title: String {
+        switch self {
+        case .needsYou: "Needs you"
+        case .active: "Active"
+        case .paused: "Paused"
+        case .closedAndRejected: "Closed and rejected"
+        }
+    }
+}
+
+/// One line of the Lab list. A row keeps its markers as plain values so the view stays dumb.
+nonisolated struct LabRow: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let question: String
+    let progress: String
+    /// The engine's raw `last_run` stamp; the views format it.
+    let lastRun: String?
+    /// ⚗ shows when an experiment is planned or running.
+    let hasExperiment: Bool
+    /// 💬 shows when this is above 0.
+    let unseenReplies: Int
+    /// Why the thread is under "Needs you"; nil in every other group.
+    let needsYouReason: String?
+    /// The engine couldn't read the thread cleanly, or found problems in it.
+    let isBroken: Bool
+    /// The thread's `visibility` is private: the row shows the Private pill.
+    let isPrivate: Bool
+}
+
+/// Pure logic behind the Lab list: its groups, row text and markers, and the sidebar badge.
+nonisolated enum LabListModel {
+    /// Non-empty groups only, in `LabGroup` order, each keeping the engine's row order.
+    /// Each thread appears once; a row's reason is the first of proposed, close proposal, planned.
+    static func groups(_ list: LabListDocument, seen: LabSeenStore) -> [(LabGroup, [LabRow])] {
+        var buckets: [LabGroup: [LabRow]] = [:]
+        for thread in list.threads {
+            let reason = needsYouReason(thread)
+            let group = reason == nil ? group(for: thread.status) : .needsYou
+            buckets[group, default: []].append(row(thread, reason: reason, seen: seen))
+        }
+        return LabGroup.allCases.compactMap { group in
+            guard let rows = buckets[group], !rows.isEmpty else { return nil }
+            return (group, rows)
+        }
+    }
+
+    /// Proposals, close proposals and Scout replies the owner hasn't seen. Unanswered owner
+    /// comments are left out: they are Scout's to act on.
+    ///
+    /// Both counts are the engine's `needs_you`, which counts close proposals on active and
+    /// paused threads only (a closed thread keeps Scout's last close comment).
+    static func badge(_ list: LabListDocument?, seen: LabSeenStore) -> Int {
+        guard let list else { return 0 }
+        let unseenTotal = list.threads.reduce(0) { $0 + unseen($1, seen: seen) }
+        return list.needsYou.proposals + list.needsYou.closeProposals + unseenTotal
+    }
+
+    static func progress(_ counts: LabCounts) -> String {
+        let total = counts.open + counts.answered + counts.dropped
+        guard total > 0 else { return "No questions yet" }
+        var text = "\(counts.open) of \(total) open"
+        if counts.raised7d > 0 { text += " · \(counts.raised7d) raised this week" }
+        return text
+    }
+
+    /// Scout replies stamped after the newest one the owner has seen, or all of them when
+    /// nothing is stored. An unstamped reply (stamp "") is seen once anything is stored for
+    /// the thread: opening a thread whose replies are all unstamped stores "".
+    static func unseen(_ row: LabThreadSummary, seen: LabSeenStore) -> Int {
+        guard let newest = seen.newestSeen(row.slug) else { return row.scoutReplies.count }
+        return row.scoutReplies.filter { !$0.stamp.isEmpty && $0.stamp > newest }.count
+    }
+
+    // MARK: - Private
+
+    private static func needsYouReason(_ thread: LabThreadSummary) -> String? {
+        if thread.status == "proposed" { return "Proposed" }
+        // A thread can be closed from active or paused, and experiments vetoed in either, so a
+        // close proposal or planned experiment waits on the owner in both. Closed and rejected never do.
+        guard isOpenToOwner(thread.status) else { return nil }
+        if thread.proposesClose { return "Scout proposes closing it" }
+        let notYetDue = Set(thread.experiments.planned).subtracting(thread.experiments.due)
+        return notYetDue.isEmpty ? nil : "Experiment planned"
+    }
+
+    private static func isOpenToOwner(_ status: String) -> Bool {
+        status == "active" || status == "paused"
+    }
+
+    private static func group(for status: String) -> LabGroup {
+        switch status {
+        case "paused": .paused
+        case "closed", "rejected": .closedAndRejected
+        // An unknown status goes under Active, so a row is never dropped from the list.
+        default: .active
+        }
+    }
+
+    private static func row(_ thread: LabThreadSummary, reason: String?, seen: LabSeenStore) -> LabRow {
+        LabRow(
+            id: thread.slug,
+            title: thread.title,
+            question: thread.question,
+            progress: progress(thread.counts),
+            lastRun: thread.lastRun,
+            hasExperiment: !thread.experiments.planned.isEmpty || !thread.experiments.running.isEmpty,
+            unseenReplies: unseen(thread, seen: seen),
+            needsYouReason: reason,
+            isBroken: thread.error != nil || thread.problems > 0,
+            isPrivate: LabThreadModel.isPrivate(visibility: thread.visibility, path: thread.path)
+        )
+    }
+}

@@ -91,10 +91,10 @@ Read each with `kb read <path> <elsewhere> --repo <vault>`; list a folder with `
 | A person | `knowledge-base/people/<name>.md`, then `knowledge-base/people.md`. Roster facts only; for current work, read the project files in its `works_on` |
 | What's on my plate | `action-items/action-items-<YYYY-MM-DD>.md` (today's date) |
 | A recurring meeting | `meetings/meetings.md` lists the tracked meetings; each has `meetings/<slug>/<slug>.md` (purpose, attendees, decisions) and dated `meetings/<slug>/<YYYY-MM-DD>.md` session files. Present only once meetings are being tracked; if `meetings/meetings.md` has no rows, there are none |
-| What Scout did recently | `knowledge-base/session-log/<YYYY-MM>*.md`: this month's shard, which splits into `<YYYY-MM>-pNN.md` parts as it grows; list them and read the newest part |
+| What Scout did recently | `knowledge-base/session-log/<YYYY-MM>*.md`: this month's shard, which splits into `<YYYY-MM>-pNN.md` parts; list them and read the newest |
 | Typed / graph query | `kb query --type task --status open`; `kb related <name>`, `kb traverse <name>`, `kb path <from> <to>` (each with `<elsewhere> --repo <vault>`) |
 | A Slack channel | `knowledge-base/channels.md` |
-| What Scout is unsure about | `knowledge-base/review-queue.md`, `knowledge-base/research-queue/` |
+| What Scout is unsure about | `knowledge-base/review-queue.md`; Lab proposals and open questions: `knowledge-base/lab/lab.md` |
 
 ## Common mistakes
 

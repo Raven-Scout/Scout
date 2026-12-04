@@ -236,7 +236,7 @@ ENGINE_SUBCOMMANDS = ("clone", "switch", "checkout", "commit")
 
 def engine_form(sub: str, args: list[str]) -> str | None:
     """:data:`CLONE` or :data:`WORKTREE` for a form of the engine-change flow, else None. A run never pushes: the
-    run broker pushes an engine branch, checking the objects it sends (review of #817, round 8). ``args`` as
+    run broker checks an engine branch and stages it for the owner to promote (#817 round 8, #837). ``args`` as
     git gets them, with the command's own variables put in (a word with a ``$`` left is refused). A clone's source
     must be Scout's own remote, spelled out, and its folder one in ``~/.scout-worktrees``; the caller checks it."""
     quiet = [a for a in args if a not in ("-q", "--quiet")]

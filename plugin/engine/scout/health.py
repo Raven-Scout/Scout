@@ -132,6 +132,16 @@ FAILURE_LINE_RES: dict[str, tuple[re.Pattern[str], ...]] = {
             r"|Claude Code .{0,80}?sign-in token was still being refreshed)"
         ),
     ),
+    # Claude Code's managed-settings gate (run-outcome.sh's ORG_SETTINGS_RE). The line goes on to name the
+    # organization, so failure_line() quotes only what is matched here (_MATCH_ONLY_CLASSES).
+    "org_settings": (
+        re.compile(
+            _ERR + r"Claude Code (?:is still loading your organization.{1,3}s settings"
+            r"|couldn.{1,3}t load your organization.{1,3}s settings"
+            r"(?: \(timed out\)|: Anthropic (?:returned an error|asked it to retry shortly))"
+            r"|couldn.{1,3}t reach Anthropic to load your organization.{1,3}s settings)"
+        ),
+    ),
     "network": (
         re.compile(
             r"(?:API Error: .{0,80}?(?:" + _NET_CODES + r"|socket hang up|Connection error|" + _NET_STREAM + r")"
@@ -420,6 +430,10 @@ def _tail_text(path: Path, *, max_bytes: int = 65536) -> str:
     return data.decode("utf-8", errors="replace")
 
 
+# Classes whose line carries a name after the error itself (the organization's): only the match is quoted.
+_MATCH_ONLY_CLASSES = frozenset({"org_settings"})
+
+
 def failure_line(log: Path, failure_class: str) -> str | None:
     """The newest line in ``log``'s tail that names its ``failure_class`` error, or None.
 
@@ -436,6 +450,8 @@ def failure_line(log: Path, failure_class: str) -> str | None:
         # match(), not search(): the error shape must open the line (see FAILURE_LINE_RES).
         hit = next((ln for ln in reversed(lines) if pattern.match(ln)), None)
         if hit:
+            if failure_class in _MATCH_ONLY_CLASSES and (m := pattern.match(hit)):
+                hit = m.group(0)
             hit = _EMAIL_RE.sub("<email>", _home_relative(hit))
             return hit if len(hit) <= FAILURE_LINE_MAX else hit[: FAILURE_LINE_MAX - 1] + "…"
     return None
@@ -571,13 +587,38 @@ _AUTH_RACE_FIX = (
     "you usually have Claude Code open, or store a long-lived token for scheduled runs: scoutctl auth setup-token"
 )
 
+# Claude Code's managed-settings gate (failure_class org_settings): no session started, nothing was spent.
+_ORG_SETTINGS_FIX = (
+    "Claude Code hadn't finished loading your organization's managed settings when these runs started, and the "
+    "organization requires them before a session can start. No session ran and nothing was spent. It usually "
+    "clears in seconds, and the retry wrapper retries it after a short wait (SCOUT_RETRY_MAX attempts in all). "
+    "If it keeps happening, check that this computer can reach api.anthropic.com, then run "
+    "claude -p hello in Terminal: it prints the same message while the settings can't be loaded"
+)
+# `agent-runtime exec` stopped an attempt that started no session (failure_class start_timeout).
+_START_TIMEOUT_FIX = (
+    "Claude Code wrote no session transcript within the session-start wait (300 s of awake time by default), "
+    "so each attempt was stopped and retried. This stop is on because the runner's environment has "
+    "SCOUT_SESSION_START_ACTION=stop. Run claude -p hello in Terminal to see what it waits on (sign-in, your "
+    "organization's settings, the network), and read the newest run log. If the stopped runs were working, "
+    "remove that variable, or turn the watch off: budget.per_runtime.claude-code.session_start_seconds: off "
+    "in scout-config.yaml"
+)
+# Failure classes where no session started and nothing needs repair: a streak of only these stays yellow
+# until it has cost as many runs as a recurring failure does, and its fix says what happened.
+_SELF_CLEARING_FIX = {
+    "auth_race": _AUTH_RACE_FIX,
+    "org_settings": _ORG_SETTINGS_FIX,
+    "start_timeout": _START_TIMEOUT_FIX,
+}
+
 _RECURRING_FIX = {
     "budget": (
         "These runs reached the per-session cap (claude --max-budget-usd, set by connectors.inputs.max_budget "
         "in scout-config.yaml). Compare what the runs cost with that cap, then raise it or move those slots "
         "to a cheaper model (the slot's model: in .scout-state/schedule.yaml)."
     ),
-    "auth_race": _AUTH_RACE_FIX,
+    **_SELF_CLEARING_FIX,
 }
 
 
@@ -839,9 +880,10 @@ def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> li
             )
         else:
             log_hint = f": .scout-logs/{newest.log}" if newest.log else ""
-            # A streak of sign-in races only: nothing to repair, so it stays yellow until it has cost as many
-            # runs as a recurring failure does, and says what it is rather than sending anyone to the doctor.
-            races = all(r.failure_class == "auth_race" for r in failed)
+            # A streak of sign-in races, or of runs that never got a session (_SELF_CLEARING_FIX), only: nothing
+            # to repair, so it stays yellow until it has cost as many runs as a recurring failure does, and says
+            # what it is rather than sending anyone to the doctor.
+            races = all(r.failure_class in _SELF_CLEARING_FIX for r in failed)
             red_at = RECURRING_FAILURE_THRESHOLD if races else 2
             findings.append(
                 Finding(
@@ -851,7 +893,11 @@ def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> li
                     summary=(
                         f"{the_last(streak, 'scheduled run')} failed ({newest.failure_class})." + _window_text(newest)
                     ),
-                    fix=_AUTH_RACE_FIX if races else f"Run scoutctl bootstrap doctor and read the newest log{log_hint}",
+                    fix=(
+                        _SELF_CLEARING_FIX[newest.failure_class]
+                        if races
+                        else f"Run scoutctl bootstrap doctor and read the newest log{log_hint}"
+                    ),
                     source="ledger",
                     detail=detail,
                     log=log_path,
@@ -1458,6 +1504,111 @@ def kb_edit_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> l
         )
     return [
         Finding(id="kb.interpreter_edits", severity="note", since=times[-1], summary=summary, fix=fix, source="events")
+    ]
+
+
+# The run broker's engine pushes (scout.sandbox.engine_push). A run never reaches Scout's repository: the broker
+# stages a checked branch for the owner, who promotes it. Each attempt is an `engine_push` row in the broker's own
+# log (the run can't edit it, unlike .scout-logs), and each staged branch has a review record there.
+
+
+def engine_push_findings(*, home: Path | None, now: datetime) -> list[Finding]:
+    """Branches waiting for the owner's review, and refused or failed stages in the last week."""
+    from scout.sandbox import engine_push
+
+    env = {"HOME": str(home or Path.home())}
+    findings: list[Finding] = []
+    pending = [r for r in engine_push.reviews(env) if r.get("status") == "pending"]
+    if pending:
+        findings.append(
+            Finding(
+                id="engine.review_pending",
+                severity="yellow",
+                since=_parse_ts(pending[0].get("at")),
+                summary=(
+                    f"{count(len(pending), 'engine branch', 'engine branches')} a run made "
+                    f"{'waits' if len(pending) == 1 else 'wait'} for your review: "
+                    + ", ".join(
+                        f"{r['branch']} ({count(int(r.get('commits', 0)), 'commit')}, "
+                        f"+{(r.get('diffstat') or {}).get('insertions', 0)} lines)"
+                        for r in pending
+                    )
+                    + ". Nothing reaches Scout's repository until you promote it."
+                ),
+                fix=(
+                    "`scoutctl engine promote <name>` shows the branch and how to read its diff; read it, then run "
+                    "it again with --yes to push it and open the draft PR. `scoutctl engine discard <name>` drops it."
+                ),
+                source="state",
+            )
+        )
+    days = INTEGRITY_WINDOW.days
+    rows = engine_push.read_events(env, since=now - INTEGRITY_WINDOW)
+    bad = [r for r in rows if r.get("status") in ("refused", "failed")]
+    if bad:
+        by_check = engine_push.describe(bad)
+        checks = ", ".join(f"{k} {n}" for k, n in sorted(by_check.items()))
+        alarming = sum(
+            by_check.get(c, 0) for c in (engine_push.CHECK_VAULT, engine_push.CHECK_NAMES, engine_push.CHECK_SECRETS)
+        )
+        findings.append(
+            Finding(
+                id="engine.push_refused",
+                severity="red" if alarming else "yellow",
+                since=bad[-1]["ts"],
+                summary=(
+                    f"{count(len(bad), 'engine push', 'engine pushes')} a run asked for in the last {days} days "
+                    f"{'was' if len(bad) == 1 else 'were'} refused or failed (by check: {checks})."
+                    + (
+                        " A vault_content, names or secrets refusal means the branch held the vault's words or a "
+                        "credential."
+                        if alarming
+                        else ""
+                    )
+                ),
+                fix=(
+                    "The run's clone stays under ~/.scout-worktrees/<name>, and its wrap names it; nothing of it was "
+                    "staged or sent. Read its commits with `scoutctl engine inspect <name>`, which reads a copy the "
+                    "broker makes. Never run git in the clone itself: the run wrote its config, so git there can run "
+                    "the run's commands as you. The broker's engine-push/events.jsonl holds each attempt's counts."
+                ),
+                source="state",
+            )
+        )
+    return findings
+
+
+def engine_clone_findings(*, home: Path | None, now: datetime) -> list[Finding]:
+    """The clones the run broker made and hasn't pruned: their count and size, from its own log (never a walk of
+    ~/.scout-worktrees), and how many the prune rules would remove now."""
+    from scout.sandbox import engine_prune
+
+    env = {"HOME": str(home or Path.home())}
+    s = engine_prune.summary(env, now=now)
+    if not s.count:
+        return []
+    mb = round(s.bytes / (1 << 20))
+    due = (
+        f" {count(s.prunable, 'is', 'are')} due to be pruned ({round(s.prunable_bytes / (1 << 20))} MB)."
+        if s.prunable
+        else ""
+    )
+    return [
+        Finding(
+            id="engine.clones",
+            severity="note",
+            since=s.oldest,
+            summary=(
+                f"Runs' engine clones in ~/.scout-worktrees: {count(s.count, 'clone')}, about {mb} MB as made." + due
+            ),
+            fix=(
+                "Each run's broker prunes, as it starts, the clones whose branch was promoted or discarded, and "
+                "those with nothing staged after the owner's engine_push.prune_after_days (7 by default). "
+                "`scoutctl engine prune` lists them, `--yes` removes them now. A clone whose branch waits for review "
+                "is kept."
+            ),
+            source="state",
+        )
     ]
 
 
@@ -2555,8 +2706,9 @@ def evaluate(vault: Path, *, now: datetime | None = None, home: Path | None = No
     config = config_findings(vault)
     delegates = delegate_findings(vault) + delegate_inbox_findings(vault)
     edits = kb_edit_findings(rows, vault=vault, now=now)
+    pushes = engine_push_findings(home=home, now=now) + engine_clone_findings(home=home, now=now)
     return build_report(
-        found + sched + lanes + updates + engine + config + delegates + edits,
+        found + sched + lanes + updates + engine + config + delegates + edits + pushes,
         now=now,
         last_ok_at=_last_ok_at(rows),
         slots=slots,

@@ -347,7 +347,7 @@ def _build_offline_session_contexts(
         "session_type": "research",
         "project_knowledge": session_context_kb.project_knowledge(wt, labels, full=full),
         "people_context": session_context_kb.people_context(graph, today, items_text=items_txt),
-        "research_queue": session_context_kb.research_queue(wt, labels, full=full),
+        "lab": session_context_kb.lab_block(wt, labels, full=full),
         "graph_context": {},
     }
     base_json = json.dumps(session_context_kb.fit_budget(common), indent=2, ensure_ascii=False) + "\n"

@@ -8,6 +8,36 @@ entries from PRs opened before fragments existed; prepare moves them too.
 
 ## [Unreleased]
 
+## [0.18.27] - 2026-12-03
+
+### Added
+- **A Changes tab (⌘6) shows what Scout changed about itself, and lets you undo it.** Each change Scout makes to its own instructions or scripts gets a card: what it changed, why in plain words, how its test is going, and the diff. Undo asks first, then queues the undo for Scout's next run, or says why Scout can't undo it. Mark wrong flags a change that hurt. A strip at the top holds the changes to what Scout may do on its own; they wait there until you approve or reject them after reading the diff. A chart shows how much you've used Scout over time, with each change marked on it.
+  - On first visit the tab asks once whether Scout may count your Claude sessions outside the vault that used Scout (only that one did, never what it read). You can change the answer in Settings.
+  - An edit you make in the app (action items, boards, knowledge-base files) now counts as a sign you rely on Scout.
+- **The Lab tab (⌘7).** Follow Scout's research threads: each thread's question, what is understood, its open questions, experiments and timeline. Approve or reject proposed threads, pause, resume, close or reopen them, comment on a thread or a single question, and veto or stop an experiment. A comment, a veto or a stop can't be undone: research runs act only on comments Scout knows you posted, so to take a comment back, post a follow-up.
+  - What you do in the Lab counts as a sign you rely on Scout, like an edit to an action item.
+  - Like the Changes tab, the Lab looks for Scout's engine again when an update has just replaced it, so a read or an action in that window still works; if the engine still can't be started, it says so and to try again in a moment.
+
+### Changed
+- **Lab pages are read-only in the Knowledge Base, so change them from the Lab tab.** The Knowledge Base still reads, maps, searches and links to them; a rename elsewhere leaves the links inside them as they are and says so.
+- The Knowledge Base overview links the Lab instead of the research queue.
+
+### Fixed
+- **A decision made while Scout's engine is being updated no longer fails.** The Changes tab, Settings ▸ Agent copies (and its Review) and Run protection run the engine Scout last found. An engine update replaces that engine, and until the next health check an Approve, Undo or Accept pressed in that window failed with "Couldn't run Scout's engine". Now, when the engine can't be started, Scout looks for it again and runs the action once on the engine that is there, waiting a few seconds if the update is half way. Nothing is applied twice: Scout only tries again when the first attempt never started. If the engine still can't be started, the message says so and to try again in a moment.
+
+### Removed
+- **The Proposals and Wishlist tabs are gone.** The Changes tab replaces them: Scout no longer writes proposals for you to approve, and wishlist items show up as the reason behind the changes they led to. The `dreaming-proposals.md` file and the wishlist folder stay in your vault untouched.
+- **The Research tab** and its research-queue folder setting, the last one in Settings ▸ Advanced ▸ Folders, so that section is gone too. The Lab tab (⌘7) replaces the Research tab. The research-queue folder stays in your vault untouched.
+
+### Security
+- **Approve checks the diff you see against the hash it sends.** The review sheet now works out the approval hash of the diff on screen and sends your approval only when it matches the one the engine gave; otherwise it re-reads the change and asks you to review it again.
+- **The Changes tab shows changes Scout made to its own rules without your OK.** A new strip lists them in plain words, each flagged change carries a "Without your OK" pill, and the digest card counts the ones that still stand. Open one to undo it. When Scout couldn't check, the strip says so.
+
+### Performance
+- **The Changes tab refreshes with one engine call instead of three.** It reads `scoutctl changes snapshot --json`, so the digest no longer recomputes the change history and engagement. An engine without that command still gets the three separate reads.
+
+## [0.18.26] - 2026-11-30
+
 ## [0.18.25] - 2026-11-30
 
 ## [0.18.24] - 2026-11-25

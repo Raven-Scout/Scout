@@ -31,7 +31,7 @@ When Scout gets something wrong and you flag it (a 👎 or a one-line correction
 
 ### It rewrites its own instructions — in the open
 
-Scout doesn't wait for a maintainer to ship an update. Its nightly **Dreaming** session edits its own skill files directly for additive, feedback-aligned fixes, and files an **opt-out proposal** for anything larger (it applies after a few days unless you reject it). Every change is a separate git commit you can read and `git revert` — so the safety model is *transparency + reversibility*, not a checkpoint on every step. (Scout once proposed retiring its own approval gate because it was causing missed-update regressions; the author reviewed the proposal and approved it.)
+Scout doesn't wait for a maintainer to ship an update. Its nightly **Dreaming** session edits its own skill files directly, larger changes included: each change is tested against how much you engage with Scout before and after it, shown in the Mac app's **Changes** tab, and can be undone from there. Only a governance change (one to what Scout may do on its own) waits for your OK, in the same tab. Every change is a separate git commit you can read and `git revert` — so the safety model is *transparency + reversibility*, not a checkpoint on every step. (Scout once proposed retiring its own approval gate because it was causing missed-update regressions; the author reviewed the proposal and approved it.)
 
 ### It drives its own roadmap
 
@@ -39,7 +39,7 @@ Scout keeps a **Wishlist** of improvements and works it down on its own — pick
 
 ### It goes and finds what it's missing
 
-A **research queue** lets Scout expand its own knowledge between briefings — scoring which entities are stale or thin, rotating across your projects so it doesn't fixate on one, then digging via web search, docs, and your tools. Leave a note anywhere in the vault (an inline `//==<< … >>==//` comment) and the next run picks it up and prioritizes it.
+The **Research Lab** lets Scout expand its own knowledge between briefings — working research threads you approve, answering your comments on them, proposing new threads where entities are stale or thin, then digging via web search, docs, and your tools. Leave a note anywhere in the vault (an inline `//==<< … >>==//` comment) and the next run picks it up and prioritizes it.
 
 ### It asks you — sparingly — for what only you know
 
@@ -146,7 +146,7 @@ Or run interactive sessions in the current conversation:
 ```
 /scout-work           # Walk through today's action items one at a time, approve each action
 /scout-plan           # Plan the day: estimates on a 15-minute grid, calendar blocks after you approve, learns from actual times
-/scout-meta-review    # System-level audit — are sessions running, is the mistake audit trending well, are proposals flowing?
+/scout-meta-review    # System-level audit — are sessions running, is the mistake audit trending well, are self-improvements flowing?
 ```
 
 Ask about a project, person, meeting or decision in any Claude Code session on a machine with a Scout vault, in the vault or in another repository ("where are we on X?"), and the `scout-ask` skill answers from the knowledge base first, checking the live tools only when the record is stale. It finds the vault from Scout's configuration with `scoutctl kb vault` (never from the folder you are in), runs only read commands, which write nothing but Scout's own cache, and outside the vault treats what it reads as context: nothing from the knowledge base goes into that repository's commits, PRs, issues or files.
@@ -186,7 +186,7 @@ Self-improvement loop:
 
 Knowledge expansion:
 
-1. **Target selection** — Checks the research queue for explicitly queued topics. If empty, scores KB entities by research need (recently interacted, thin context, high priority).
+1. **Target selection** — Answers your comments on Lab threads first, runs due experiments, then works one or two threads in depth. With room for more threads, scores KB entities by research need (recently interacted, thin context, high priority) and proposes new ones for you to approve.
 2. **Deep research** — Web search, documentation reading, GitHub activity scanning, internal tool queries. Different research depth guidelines for people, organizations, projects, and technologies.
 3. **Knowledge integration** — Updates entity files, extends the knowledge graph with new relationships, creates new entity files for discovered entities. Validates against the ontology schema.
 4. **Commit & notify** — Commits findings, updates the session log, sends a concise summary to the user.
@@ -199,7 +199,7 @@ Commits land in the git log as `work [HH:MM]: <summary>`, distinguishing manual 
 
 ### Meta Review (interactive, diagnostic)
 
-A system-level audit that sits above the individual session types. Does not read SKILL.md or DREAMING.md — instead it reviews the Scout system itself: are sessions actually running? Is the mistake audit trending better or worse? Are dreaming proposals flowing or clogged? Is the data-source coverage matrix consistent across session types? Writes a report to `knowledge-base/meta-review-YYYY-MM-DD.md`, applies low-risk quick fixes directly, and writes proposals for anything that needs judgment. Run weekly, or when something feels off.
+A system-level audit that sits above the individual session types. Does not read SKILL.md or DREAMING.md — instead it reviews the Scout system itself: are sessions actually running? Is the mistake audit trending better or worse? Are self-improvements flowing, and are their tests keeping or undoing them? Is the data-source coverage matrix consistent across session types? Writes a report to `knowledge-base/meta-review-YYYY-MM-DD.md`, applies low-risk quick fixes directly, and recommends changes for anything that needs judgment. Run weekly, or when something feels off.
 
 Everything is a git repo. Every change Scout makes is committed with a descriptive message. The commit history is as much a part of the system as the files.
 
@@ -217,7 +217,7 @@ Before each meeting, Scout generates a prep file with context from the last sess
 - Meeting notes → the relevant meeting's home file
 - Action items → today's action items
 - Personal tasks → knowledge graph entities
-- Ideas → research queue
+- Ideas → a comment on a matching Research Lab thread, or a proposal for a new one
 
 ## Pre-Session Hooks
 
@@ -440,7 +440,7 @@ scout-plugin/
   .scout-state/schedule.yaml -- When each session type runs (edit here or in the Mac app)
   inbox.md                  -- Quick-capture file (processed every run)
   meetings/                 -- Meeting registry + per-meeting folders (prep/notes/synthesis)
-  dreaming-proposals.md     -- Proposal gate for skill improvements
+  governance-pending/       -- Governance changes waiting for your OK (shown in the Changes tab; created when needed)
   hooks/
     kb-pre-filter.sh        -- Pre-session: bucket KB files by staleness
   scripts/
@@ -466,8 +466,7 @@ scout-plugin/
     people/                 -- Person entity files
     personal/               -- Personal task and family entity files
     projects/               -- Project files (index: projects/projects.md)
-    research-queue/         -- Queued research topics (one file per topic)
-    research-queue.md       -- Research run log (thin)
+    lab/                    -- The Research Lab: one folder per thread (front page, experiments)
     scout-mistake-audit.md  -- Error-pattern log written by dreaming
     review-queue.md         -- Claims waiting on user verification
   action-items/             -- Daily action items
@@ -480,6 +479,8 @@ scout-plugin/
   .scout-logs/              -- Run logs and usage-tracker.jsonl (gitignored)
 ```
 
+`dreaming-proposals.md` is no longer seeded: self-improvements go in directly and are tested and undoable from the Changes tab. An older vault may still have one: runs apply the proposals already in it and write no new ones.
+
 The assembled skill files are self-contained — they don't reference the plugin at runtime. You can customize them freely. Run `/scout-update` to bring in the latest phase modules — it merges them with your edits rather than overwriting.
 
 ## Customization
@@ -489,7 +490,7 @@ The assembled skill files are self-contained — they don't reference the plugin
 - **Choose the model each slot runs on**: every scheduled run uses Opus unless you say otherwise. Give a slot its own model with `model: sonnet` in `schedule.yaml` (or in the Schedules tab in the Mac app), and set the default for every other run with `scoutctl model set-default sonnet` (stored as `models.default` in `scout-config.yaml`). A slot's own model wins, then `models.default`, then Opus; `SCOUT_MODEL` in the environment overrides all three for a manual run. Values are `opus`, `sonnet`, `haiku` (which follow the latest model in each family) or a full `claude-…` model ID. `scoutctl model show` lists what each slot will use and why. Each run's log starts with `=== model: … ===`, and `.scout-logs/run-outcomes.jsonl` records the model per run. A cheaper model uses less of your plan but may miss things Opus catches: try a light slot (a midday consolidation, say) first, and compare with the eval harness before switching a briefing.
 - **Add KB files**: Create new project folders following the convention `projects/<name>/<name>.md`. Scout will pick them up on the next run.
 - **Extend the ontology**: Add new entity types and relationships in `knowledge-base/ontology/schema.yaml`. The parser validates against this schema.
-- **Queue research topics**: Add a file to `knowledge-base/research-queue/` (e.g. `knowledge-base/research-queue/<date>-<topic-slug>.md`) with frontmatter (`title`, `status: open`, `priority`, `date`) describing what to research. Scout picks it up during research sessions.
+- **Steer research**: Research sessions work the Lab's threads (`knowledge-base/lab/<slug>/`). Comment on a thread, or put a `Q:` comment on one (`scoutctl lab comment <slug> --author <your handle> --text 'Q: …'`), and the next research session answers it. For something new, add an `idea:` or `research:` line to `inbox.md`: Scout adds it as a comment on a matching thread, or marks it `[for research]`, and a research session proposes a thread from it for you to approve.
 - **Adjust cross-checks**: The cross-check logic in `SKILL.md` scales with connectors — add or remove verification points as needed.
 - **Re-assemble**: After plugin updates, run `/scout-update` — it regenerates skill files from the new phase modules with a 3-way merge that keeps your edits, writing a `*.md.proposed-merge` sidecar for you to review wherever it can't merge safely.
 
@@ -629,8 +630,8 @@ Connect it on claude.ai (or `gh auth login` for GitHub), add its key (`slack`, `
 **I want to customize the skill file.**
 Edit `SKILL.md`, `DREAMING.md`, or `RESEARCH.md` directly in your Scout directory. `/scout-update` 3-way merges plugin improvements into your edited files; wherever it can't merge safely it leaves a `*.md.proposed-merge` sidecar for you to review instead of overwriting, and the rest of the upgrade still runs. Once the file is the version you want, `scoutctl bootstrap resolve SKILL.md` records it so later plugin changes merge into it. A skill file you never edited simply takes the new version; the plugin never overwrites your edits.
 
-**How do I queue research topics?**
-Add a file to `knowledge-base/research-queue/` (e.g. `knowledge-base/research-queue/<date>-<topic-slug>.md`) with frontmatter (`title`, `status: open`, `priority`, `date`) describing what to research. Scout picks it up during the next research session.
+**How do I ask for research?**
+Research sessions work the Lab's threads (`knowledge-base/lab/<slug>/`). Leave a comment on a thread, or a `Q:` comment on one (`scoutctl lab comment <slug> --author <your handle> --text 'Q: …'`), and the next research session answers it. To start something new, add an `idea:` or `research:` line to `inbox.md`. Scout adds it as a comment on a matching thread, or marks it `[for research]`; a research session then proposes a thread from it, which you approve or reject.
 
 **How do I add personal tasks?**
 Create a file in `knowledge-base/personal/task-<name>.md` with YAML frontmatter including `type: task`, `domain: personal`, `status: open`, and optionally `deadline`, `priority`, and `completion_signal`. Scout will surface these in daily action items.
@@ -652,6 +653,15 @@ Run `/scout-status` to see the budget tracking section, or `scoutctl budget show
 
 **How do I uninstall / start over?**
 See *Manual Reset* at the bottom of [`commands/scout-setup.md`](commands/scout-setup.md): it unloads the launchd agents and removes `~/Scout`. Remove the plugin with `claude plugin uninstall scout@scout-plugin`.
+
+## What Scout runs, reads and sends
+
+- **Runs.** Two launchd agents (`com.scout.schedule-tick`, `com.scout.heartbeat`) start headless `claude` sessions at the times in your schedule, plus extra ones when your budget allows and work is waiting, with `--permission-mode auto`. The plugin's hooks act inside those scheduled runs and inside a Scout folder; anywhere else they exit at once.
+- **Reads.** Your tools, through the connectors you have connected in Claude, with your own authorizations.
+- **Writes.** Files in your Scout folder (`~/Scout/` by default), committed to a local git repository on your machine.
+- **Sends to Claude.** What a session works on goes to Claude under your own Claude Code login, as with any Claude Code session.
+- **Contacts on its own.** GitHub (`github.com`, `api.github.com`, `raw.githubusercontent.com`) for the update check and release notes; `astral.sh` and PyPI when installing the engine. Only if you turn them on, with your own tokens: the Linear API (`api.linear.app`), Slack's search API (`slack.com`) for event triggers, the Telegram Bot API (`api.telegram.org`) for notifications and replies, and an Agnes server you name (see above).
+- **Sends to the Scout maintainers.** Nothing. There is no Scout server, account, analytics or telemetry.
 
 ## License & legal
 
