@@ -121,6 +121,43 @@ struct ChangesContractTests {
         #expect(doc.skippedRows == 2)
     }
 
+    /// The fixture's vault isn't a git repository, so the backstop couldn't say: null, never an empty "none".
+    @Test func governanceBypassesDecodeAndUnknownStaysUnknown() throws {
+        let doc = try Self.changes()
+        #expect(doc.governanceBypassed == nil)
+        #expect(doc.changes.allSatisfy { $0.governanceBypass.isEmpty })
+        #expect(try ChangesDigest.parse(Self.data("changes-digest")).get().bypassed == nil)
+
+        var root = try #require(JSONSerialization.jsonObject(with: Self.data("changes")) as? [String: Any])
+        var rows = try #require(root["changes"] as? [[String: Any]])
+        rows[0]["governance_bypass"] = ["section:privacy", "term:approval"]
+        root["changes"] = rows
+        root["governance_bypassed"] = [
+            ["id": "chg-000000000000", "commit": String(repeating: "0", count: 40), "ts": "2026-11-15T22:10:00+00:00",
+             "lane": "dreaming", "summary": "Changed privacy rules and who approves what",
+             "change": "chg-000000000000", "undone": true, "words": ["privacy rules", "who approves what"],
+             "files": ["SKILL.md"], "reasons": ["section:privacy", "term:approval", "term:privacy"]],
+            ["id": "chg-111111111111", "commit": String(repeating: "1", count: 40), "ts": "2026-11-14T22:10:00+00:00",
+             "lane": "dreaming", "summary": "raise the budget", "change": NSNull(),
+             "files": ["scout-config.yaml"], "reasons": ["config:budget"]],
+            ["id": "chg-bad", "ts": "nope"],
+        ]
+        let withBypasses = try ChangesDocument.parse(JSONSerialization.data(withJSONObject: root)).get()
+        let bypassed = try #require(withBypasses.governanceBypassed)
+        #expect(bypassed.map(\.id) == ["chg-000000000000", "chg-111111111111"])
+        #expect(withBypasses.skippedRows == 1)
+        #expect(bypassed[0].reasonWords == ["privacy rules", "who approves what"])
+        // No words from the engine (an older one): a plain stand-in, never the raw settings key.
+        #expect(bypassed[1].change == nil && bypassed[1].reasonWords == ["one of its settings"])
+        #expect(GovernanceBypass.words(for: "config:brand_new_key") == "one of its settings")
+        #expect(withBypasses.changes[0].governanceBypass == ["section:privacy", "term:approval"])
+        #expect(GovernanceBypass.words(for: "term:something-new") == "its own rules")   // never a bare reference
+        #expect(BypassedStrip.touchedLine(bypassed[0]) == "Changed privacy rules and who approves what")
+        // Already undone, by the engine's word: not shown again. A row without the flag is still open.
+        #expect(bypassed[0].undone && !bypassed[1].undone)
+        #expect(BypassedStrip.open(bypassed).map(\.id) == ["chg-111111111111"])
+    }
+
     @Test func aBadEngagementDayIsSkipped() throws {
         let json = #"{"schema_version":1,"days":[{"date":"2026-11-01","feedback":1},{"feedback":2},{"date":"2026-11-03","noise":"x"}],"pending":{}}"#
         let doc = try EngagementDocument.parse(Data(json.utf8)).get()

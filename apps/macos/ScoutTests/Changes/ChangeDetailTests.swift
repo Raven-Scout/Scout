@@ -56,6 +56,7 @@ struct ChangeDetailTests {
         let runner = RuleBasedRunner()
         let box = Box(try changesJSON(verified: verified))
         func fixture(_ name: String) throws -> String { String(decoding: try ChangesContractTests.data(name), as: UTF8.self) }
+        LoadedChangesService.oldEngine(runner)
         runner.on(tool: "scoutctl", prefix: ["changes", "digest"], stdout: try fixture("changes-digest"))
         runner.on({ url, args in url.lastPathComponent == "scoutctl" && args.prefix(2) == ["changes", "--json"] }) { _, _, _ in
             ProcessResult(exitCode: 0, stdout: Data(box.changes.utf8), stderr: Data())

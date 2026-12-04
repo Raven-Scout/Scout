@@ -56,6 +56,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from scout.kb import shell_prefixes
+from scout.kb.shell_syntax import REDIRECT_FD, REDIRECT_OPS, python_glob
 
 if TYPE_CHECKING:
     from scout.kb.git_read import GitRead
@@ -423,10 +424,10 @@ _ARITH_ASSIGN = re.compile(r"([^\s=+\-*/%&|^<>!(),]+)\s*(?:\*\*|<<|>>|[-+*/%&|^]
 # (`$v=x`, `H${v}=x`): `eval` makes it an assignment. A glob there (`HOM?=x`) never assigns.
 _BUILT_HEAD = re.compile(r"[A-Za-z0-9_]*[$`][A-Za-z0-9_{}$`]*\+?=")
 _ARITH_OPS = {"=", "+=", "-=", "*=", "/=", "%=", "<<=", ">>=", "&=", "|=", "^=", "**="}
-# ">|" is a redirect, not a pipe; an escaped `\;`, `\(`, `\)` or `\|` (`find … -exec x {} \;`) is a word.
+# ">|" and ">&|" are redirects, not pipes; an escaped `\;`, `\(`, `\)` or `\|` (`find … -exec x {} \;`) is a word.
 # `|&` (zsh and bash: stderr too) is one operator: split at its `|` alone, the next command's first word was "&" and it
-# went unjudged (review of #856, round 4).
-_SEGMENTS = re.compile(r"&&|\|\||(?<!\\)[;\n`]|(?<![>\\])\|&?|\$\(|(?<!\\)\(|(?<!\\)\)")
+# went unjudged (review of #856, round 4), and `true |& > y cat note` ran cat unseen (review of #873).
+_SEGMENTS = re.compile(r"&&|\|\||(?<!\\)[;\n`]|(?<!>&)(?<![>\\])\|&?|\$\(|(?<!\\)\(|(?<!\\)\)")
 # An "&" that isn't the first half of "&&" or "&>". Whether it backgrounds is _backgrounds' call.
 _AMPERSAND = re.compile(r"&(?![&>])")
 _HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)\s*(?:'([^']+)'|\"([^\"]+)\"|\\?([A-Za-z_][\w.-]*))")
@@ -440,8 +441,11 @@ _DETACH = {
 _PREFIX = set(shell_prefixes.MODIFIERS)
 _SHELLS = set(shell_prefixes.SHELLS)
 _KEYWORDS = {"{", "!", "if", "then", "elif", "else", "do", "while", "until"}
-# An unquoted redirect and its target. Found in the masked text, so a quoted ">" is never one.
-_REDIRECT = re.compile(r"(?:(?<=\s)\d+|&)?(>>|>\||>&|>|<<<|<<-?|<&|<>|<)\s*([^\s<>|]*)")
+# An unquoted redirect and its target. Found in the masked text, so a quoted ">" is never one. The operators are
+# scout.kb.shell_syntax's table (raw_read's too), so zsh's clobbering forms are whole operators here: `>! x cat f`
+# writes x and runs cat, where reading `>` with the target `!` made x the command. A fd counts only at a word's
+# start (`2>f`; `a2>f` is the word `a2`).
+_REDIRECT = re.compile(rf"(?:(?<!\S){REDIRECT_FD})?({REDIRECT_OPS})\s*([^\s<>|]*)")
 
 # What skips or redirects the commit hooks (#607). Git takes a unique prefix of a long option.
 _NO_VERIFY = "--no-verify"
@@ -463,6 +467,11 @@ DELEGATE_FORM = "scoutctl delegate"
 _DELEGATE_WRITES = {"link", "unlink", "key", "trust-state"}
 # And the agents' inboxes (#550 V4b): pulled, applied and reverted by the owner, or by the tick's own step.
 _INBOX_WRITES = {"pull", "apply", "revert", "sync", "review"}  # review: it prints agents' text (V4b2)
+# The Lab's owner verbs (review of #831): a run never acts as the owner. `lab comment` counts unless its author is
+# `scout` (Scout's own comments and its relays of the owner's inbox lines). The engine refuses each in a scheduled
+# run too (scout.lab.cli._refuse_in_a_run); this denies it by name whatever the run did to its environment.
+LAB_OWNER_FORM = "scoutctl lab owner verb"
+_LAB_OWNER_VERBS = {"approve", "reject", "pause", "resume", "close", "reopen", "veto"}
 
 
 def _python_module(args: list[str]) -> tuple[str, list[str]] | None:
@@ -488,6 +497,54 @@ def _python_module(args: list[str]) -> tuple[str, list[str]] | None:
         else:
             i += 1
     return None
+
+
+def _scoutctl_args(name: str, args: list[str]) -> list[str] | None:
+    """The arguments a command gives scoutctl, by any path to scoutctl or as ``python -m scout``; else None."""
+    if name == "scoutctl":
+        return args
+    if (
+        name.startswith("python")
+        and (module := _python_module(args)) is not None
+        and module[0] in ("scout", "scout.cli")
+    ):
+        return module[1]
+    return None
+
+
+def _lab_owner_verb(name: str, args: list[str]) -> bool:
+    """``scoutctl lab approve|reject|pause|resume|close|reopen|veto``, ``lab experiment stop``, or ``lab comment``
+    with any ``--author`` that isn't exactly ``scout`` (or none at all), by any path to scoutctl or as ``python -m
+    scout``. ``--vault`` and its value are skipped wherever they come.
+
+    Every author token counts, in both spellings (``--author X``, ``--author=X``), wherever it sits: Typer keeps the
+    last value of a repeated option, and an option that takes a value swallows the next token even when it looks like
+    an option (``--author alex --text --author=scout`` is author ``alex``, text ``--author=scout``), so the hook can't
+    know which one the CLI will take and denies unless all of them say ``scout`` (round 3 of #831). Typer doesn't
+    expand an abbreviated long option (``--auth`` is an error), so no prefix is matched."""
+    rest = _scoutctl_args(name, args)
+    if rest is None:
+        return False
+    words: list[str] = []
+    authors: list[str] = []
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a in ("--vault", "--author"):
+            if a == "--author":
+                authors.append(rest[i + 1] if i + 1 < len(rest) else "")
+            i += 2
+            continue
+        if a.startswith("--author="):
+            authors.append(a.split("=", 1)[1])
+        elif not a.startswith("-"):
+            words.append(a)
+        i += 1
+    if len(words) < 2 or words[0] != "lab":
+        return False
+    if words[1] in _LAB_OWNER_VERBS or words[1:3] == ["experiment", "stop"]:
+        return True
+    return words[1] == "comment" and (not authors or any(a != "scout" for a in authors))
 
 
 # The owner's step for an engine branch a run staged (#837): only the owner sends it to Scout's public repository.
@@ -521,11 +578,8 @@ def _engine_owner(name: str, args: list[str]) -> bool:
 def _delegate_write(name: str, args: list[str]) -> bool:
     """``scoutctl delegate link|unlink|key|trust-state`` or ``scoutctl inbox pull|apply|revert|sync|review``, by any
     path to scoutctl or as ``python -m scout``."""
-    if name == "scoutctl":
-        rest = args
-    elif name.startswith("python") and (module := _python_module(args)) is not None and module[0] == "scout":
-        rest = module[1]
-    else:
+    rest = _scoutctl_args(name, args)
+    if rest is None:
         return False
     words = [a for a in rest if not a.startswith("-")]
     if len(words) < 2:
@@ -1089,6 +1143,34 @@ def _strip_comments(command: str) -> str:
 _RESERVED = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "time", "function", "coproc", "in"}
 
 
+# zsh's numeric glob (`<1-5>`, `<->`, core zsh) glued to a word: no redirect (`cat ~/<->#.x/key`).
+_NUMBERS = re.compile(r"(?<=[^\s;&|()<>\0])<\d*-\d*>")
+
+
+def _zsh_numbers(command: str) -> str:
+    """``command`` with each numeric glob in a word written as ``[0-9]*``, a superset the read checks can match."""
+    if "<" not in command:
+        return command
+    masked = _mask_quoted(command)
+    out, at = [], 0
+    for m in _NUMBERS.finditer(masked):
+        out += [command[at : m.start()], "[0-9]*"]
+        at = m.end()
+    return "".join([*out, command[at:]])
+
+
+_KSH_OPERATORS = ("@", "!", "+", "*", "?")
+
+
+def _glob_options() -> bool:
+    """Whether the run's command may change the shell's glob options (:func:`scout.kb.hook_paths.glob_options`)."""
+    if _STATE.get("glob_options") is None:
+        from scout.kb.hook_paths import glob_options
+
+        _STATE["glob_options"] = glob_options(_STATE["command"])
+    return bool(_STATE["glob_options"])
+
+
 def _zsh_groups(command: str) -> str:
     """``command`` with each zsh glob group in argument position written as a brace list (``(a|b)`` is ``{a,b}``,
     ``(a)`` is ``a``), so :func:`scout.kb.raw_read.brace_expand` gives every name it can match. A group it can't
@@ -1123,7 +1205,12 @@ def _zsh_groups(command: str) -> str:
         if not inner:
             continue  # `f()`: a function, not a glob
         alts = inner.split("|")
-        out += [command[at:i], ("{" + ",".join(alts) + "}") if len(alts) > 1 else inner]
+        if glued and before[-1:] in _KSH_OPERATORS and _glob_options():
+            # KSH_GLOB's (or bash's extglob) `@(a|b)`, `!(x)`, `+(x)`, `*(x)`, `?(x)`: the gate doesn't model them,
+            # so the group is also any name (`*`), beside what it spells with the operator as a character.
+            out += [command[at : i - 1], "{" + ",".join([*(before[-1] + a for a in alts), "*"]) + "}"]
+        else:
+            out += [command[at:i], ("{" + ",".join(alts) + "}") if len(alts) > 1 else inner]
         at = close + 1
     return "".join([*out, command[at:]])
 
@@ -1473,7 +1560,7 @@ WriteKind = bool | str
 # scout.kb.hook_paths (resolving symlinks, so `ln -s` then `echo >` is caught). None: spelling only.
 _PROTECT: Callable[[str, WriteKind], str | None] | None = None
 # And whether reading a path reads one of Scout's secrets (best effort: only the paths a command spells out).
-_SECRET: Callable[[str], str | None] | None = None
+_SECRET: Callable[[str, bool], str | None] | None = None  # (path, covers: every file below it is read)
 # And whether a reading command's file (scout.kb.raw_read's readers) is a KB note, by the path the shell hands it.
 _KB_READ: Callable[[str, str], str | None] | None = None
 # And what a git call reads (scout.kb.git_read): its tree paths and pathspecs, from the folder it runs in.
@@ -1523,12 +1610,14 @@ MAX_DEPTH = 6
 _STATE: dict[str, Any] = {
     "checked": 0, "secrets": 0, "reads": 0, "literal": 0, "vars": {}, "bodies": [], "unparsed": False, "capped": False,
     "parsing": False, "fs_changed": "", "links": [], "expanded": set(), "lists": [], "git_env": False,
-    "command": "", "home": None, "engine_clones": [], "texts": [], "run_path": "", "made_links": [],
-    "opaque_trees": [], "link_refusal": None, "place": None, "session_cwd": None, "made_folds": [], "made_set": set(),
-    "made_ops": set(), "link_steps": 0, "link_spellings": [], "opaque_spellings": [], "opaque_first": [],
-    "scanned": {}, "scan_left": 0, "fold_cache": {}, "reorders": False, "cdpath": False, "exported": set(),
+    "command": "", "glob_options": None, "home": None, "engine_clones": [], "texts": [], "run_path": "",
+    "made_links": [], "opaque_trees": [], "link_refusal": None, "place": None, "session_cwd": None, "made_folds": [],
+    "made_set": set(), "made_ops": set(), "link_steps": 0, "link_spellings": [], "opaque_spellings": [],
+    "opaque_first": [], "scanned": {}, "scan_left": 0, "fold_cache": {}, "reorders": False,
+    "cdpath": False, "exported": set(),
     "words": {}, "functions": {}, "calls": 0, "literals": 0,
     "defining": False, "aliased": set(), "sourced": False, "locals": [], "escaped": [], "body_depths": [],
+    "procsubs": [], "fed_group": None,
     "seq": 0, "writes": [], "blind": [], "script_runs": [], "script_cache": {}, "scripts": 0,
     "recording": [], "handed_kb": [], "cmdv": {}, "cmdv_ok": False,
 }  # fmt: skip
@@ -1583,7 +1672,10 @@ _WRITE_TARGET_CALL = re.compile(
 _INVOKED = {"scoutctl", "git-safe-commit.sh"}
 # 'a' + 'b', 'a' 'b' -> 'ab': a protected name split across literals is still that name.
 _ADJACENT_LITERALS = re.compile(r"""(['"])\s*\+?\s*(['"])""")
-_SECRET_WORDS = re.compile(r"\.scout-secrets|SCOUT_SECRETS_DIR", re.IGNORECASE)
+# And the owner's Hugging Face login (scout.kb.hook_paths.hf_token_files), as an inline program would spell it.
+_SECRET_WORDS = re.compile(
+    r"\.scout-secrets|SCOUT_SECRETS_DIR|huggingface[/\\]+(?:token|stored_tokens)\b|HF_TOKEN_PATH", re.IGNORECASE
+)
 _TELEGRAM_AFTER = re.compile(r"""^[\s'"/,)+]*(?:telegram-bot-token|telegram-chat-id)\b""")
 # Commands that only list or test a path, never read what is in it.
 _LISTS_ONLY = {"ls", "stat", "test", "[", "[["}
@@ -1647,6 +1739,7 @@ def param_value(value: str | None, op: str, word: str) -> str | None:
         return None
     import fnmatch
 
+    word = python_glob(word)  # the shell's `[^…]` negation, as fnmatch spells it
     cuts = range(len(value) + 1)
     if op == "%":  # the shortest suffix that matches
         return next((value[:i] for i in reversed(cuts) if fnmatch.fnmatchcase(value[i:], word)), value)
@@ -1846,17 +1939,24 @@ def _check(path: str, removes: WriteKind, cwd: str) -> str | None:
 
 def _secret_read(words: list[str], reads: list[str], cwd: str) -> str | None:
     """Whether a command names one of Scout's secrets (best effort: a path it spells out, or one after a ``cd``)."""
+    from scout.kb import raw_read
+    from scout.kb.hook_paths import TOO_MANY
+
     if _SECRET is None or (words and _program(words[0]) in _LISTS_ONLY):
         return None
     for word in [*words[1:], *reads]:
         word = word.split("=", 1)[1] if word.startswith("--") and "=" in word else word.lstrip("@<")  # @file
         if not (cwd or "/" in word or word.startswith(("~", "$"))) or word.startswith("-"):
             continue
-        for one in _substitute(_tilde_dirs(word)):
+        # The shell expands braces first, a zsh group too (`_zsh_groups` wrote it as one): `~/.scout-{secrets,x}`.
+        expanded = raw_read.brace_expand(word)
+        if expanded is None:
+            return TOO_MANY
+        for one in (one for alt in expanded for one in _substitute(_tilde_dirs(alt))):
             _STATE["secrets"] += 1
             if _STATE["secrets"] > MAX_CHECKED_PATHS:
                 return None
-            found = _SECRET(one if one.startswith(("/", "~", "$")) else cwd + one)
+            found = _SECRET(one if one.startswith(("/", "~", "$")) else cwd + one, False)
             if found is not None:
                 return found
     return None
@@ -1869,6 +1969,7 @@ def _kb_read(
     fed: str | None,
     oldpwd: str | None = None,
     writes: list[str] | None = None,
+    stdin: bool = False,
 ) -> str | None:
     """Ask _KB_READ about each file a reading command reads (scout.kb.raw_read's readers, past their prefixes),
     and each input redirect, as the shell hands them over: brace lists expanded, the command's own variables put
@@ -1891,6 +1992,13 @@ def _kb_read(
         if operands is not None:
             where = cwd if stripped.chdir is None else _into(cwd, _substitute(stripped.chdir)[0])
             how = "folder" if raw_read.reads_folders(model, args) else "file"
+            if how == "folder" and raw_read.reads_contents_below(model, args):
+                how = "recursive"  # the KB's "folder", and every file below it for Scout's secrets
+                # `rg x`, `grep -r x`: the folder it runs in, unless it searches a stdin it is handed
+                # (`ps | rg x`, `rg x < f`; ``stdin`` or an input redirect: review of #865, N1)
+                handed = stdin or fed is not None or bool(reads)
+                if not operands and not stripped.fed and not (handed and raw_read.searches_stdin(model, args)):
+                    targets.append((".", where, "cwd"))
             if stripped.fed:
                 names, listed = _fed_sources(fed)
                 roots = [(root, cwd, "covers") for root in listed]
@@ -1910,7 +2018,7 @@ def _kb_read(
                 operands, how = ["."], "folder"
             targets += [(word, where, how) for word in operands]
     if stripped.words:
-        targets += _other_targets(name, stripped, cwd, fed, oldpwd, writes or [])
+        targets += _other_targets(name, stripped, cwd, fed, oldpwd, writes or [], words)
         if (name in raw_read._ARCHIVERS or name in raw_read._COMPRESSORS) and not raw_read._other_models(name):
             # What it archives or compresses, placed as a lister's root (`tar -cf - .`, `zip -r x.zip ~/link`).
             where = cwd if stripped.chdir is None else _into(cwd, _substitute(stripped.chdir)[0])
@@ -1924,16 +2032,24 @@ def _kb_read(
 
 
 def _other_targets(
-    name: str, stripped: _Stripped, cwd: str, fed: str | None, oldpwd: str | None, writes: list[str] | None = None
+    name: str,
+    stripped: _Stripped,
+    cwd: str,
+    fed: str | None,
+    oldpwd: str | None,
+    writes: list[str] | None = None,
+    words: list[str] | None = None,
 ) -> list[tuple[str, str, str]]:
     """What :mod:`scout.kb.other_reads` says the command reads beyond its operands, as ``_kb_read`` targets: a
     copy's sources (none when it copies into the KB), the files a stdin list names, the paths a program opens
     as written (no glob or ``~``, and no ``$`` but one the shell fills in before the program sees it:
     ``sed "r $(…)"``), the environment variables a program opens (awk's ``ENVIRON["F"]``, from a ``F=…`` the
     command sets or the run's own), and :data:`PROGRAM_PATH` for a path it builds at run time."""
-    from scout.kb.other_reads import into_kb_counts, other_reads
+    from scout.kb.other_reads import SENDERS, into_kb_counts, other_reads
 
     args = stripped.words[1:]
+    if name in SENDERS:
+        return _sender_targets(name, stripped, cwd, fed, words or stripped.words)
     other = other_reads(name, args)  # the words as quoted: a quoted `*` in a copy's source is no glob
     if other is None:
         return []
@@ -1973,6 +2089,185 @@ def _other_targets(
     return out
 
 
+# How many ways one sender's words are filled in (a variable with several values, each line `xargs -I` gives it).
+_MAX_SENDER_FORMS = 16
+_WHOLE_REF = re.compile(r"\$(?:\{([A-Za-z_]\w*)(?:\[[@*]\])?\}|([A-Za-z_]\w*))")
+# The variables that move the config file a sender reads options from (`~/.curlrc`, `~/.wgetrc`).
+_SENDER_CONFIG_VARS = {
+    "curl": ("CURL_HOME", "XDG_CONFIG_HOME", "HOME"),
+    "curlie": ("CURL_HOME", "XDG_CONFIG_HOME", "HOME"),
+    "wget": ("WGETRC", "SYSTEM_WGETRC", "HOME"),
+    "wget2": ("WGET2RC", "WGETRC", "XDG_CONFIG_HOME", "HOME"),
+}
+
+
+def _sender_targets(
+    name: str, stripped: _Stripped, cwd: str, fed: str | None, words: list[str]
+) -> list[tuple[str, str, str]]:
+    """What a program that sends files (:data:`scout.kb.other_reads.SENDERS`) reads, as ``_kb_read`` targets. Its
+    words are judged as the program gets them: the command's own variables and arrays put in first, since the
+    syntax that names a file may be in one (``D=@note; curl -d "$D"``, ``args=(-d @note); curl "${args[@]}"``),
+    and what ``xargs`` feeds it put where xargs puts it (``… | xargs -I% curl -T %``)."""
+    from scout.kb.network_reads import network_reads
+
+    where = cwd if stripped.chdir is None else _into(cwd, _substitute(stripped.chdir)[0])
+    args = stripped.words[1:]
+    roots: list[str] = []
+    forms = [args]
+    if stripped.fed:
+        names, roots = _fed_sources(fed)
+        given = names or [UNSEEN_INPUT]
+        marker = _replace_string([_unshield(w) for w in words])
+        if marker is None:
+            forms = [[*args, *given]]
+        else:  # each input line goes where the marker is, quoted or not
+            quoted = "".join(_SHIELD.get(c, c) for c in marker)
+            forms = [[a.replace(marker, n).replace(quoted, n) for a in args] for n in given[:_MAX_SENDER_FORMS]]
+    out: list[tuple[str, str, str]] = []
+    for form in forms:
+        for filled in _sender_filled(form):
+            found = network_reads(name, filled)
+            if found is not None:
+                out += _sent_targets(found, where, cwd, roots)
+    # A config file the command points the sender at (`CURL_HOME=/tmp/h curl …`) holds options it doesn't show,
+    # as `curl -K /tmp/cfg` does; `curl -q` reads none.
+    moved = [v for v in _SENDER_CONFIG_VARS.get(name, ()) if v in _prefix_assignments(stripped) or v in _STATE["vars"]]
+    if moved and not (name in ("curl", "curlie") and args[:1] in (["-q"], ["--disable"])):
+        out.append((PROGRAM_PATH, where, "file"))
+    return list(dict.fromkeys(out))
+
+
+def _sender_filled(args: list[str]) -> list[list[str]]:
+    """``args`` with the command's own variables put in. A word that is one variable is that variable's words:
+    an array's (``"${args[@]}"``), and a value with spaces both whole and split, since only its quotes say which."""
+    noted: dict[str, tuple[str, list[str]]] = _STATE["words"]
+    out: list[list[str]] = [[]]
+    for arg in args:
+        m = _WHOLE_REF.fullmatch(arg)
+        kind, values = noted.get(m[1] or m[2], ("", [])) if m is not None else ("", [])
+        if kind == "literal" and len(values) == 1 and re.search(r"\s", values[0].strip()):
+            choices = [values[0].split(), *([v] for v in _substitute(arg) if v != arg)]
+        else:
+            choices = [[v] for v in _substitute(arg)]
+        out = [o + c for o in out for c in choices][:_MAX_SENDER_FORMS]
+    return out
+
+
+def _sent_targets(found: Any, where: str, cwd: str, roots: list[str]) -> list[tuple[str, str, str]]:
+    """A sender's reads (an :class:`scout.kb.other_reads.OtherReads`) as ``_kb_read`` targets: the words the
+    shell hands it, the paths it opens as written (a ``$`` the shell fills in still live), and
+    :data:`PROGRAM_PATH` for what the command doesn't show. A file ``xargs`` took from a lister is any file
+    under ``roots``."""
+    out: list[tuple[str, str, str]] = []
+    paths = [(word, how) for word, how in found.reads]
+    paths += [("".join(_SHIELD.get(c, c) for c in path), "file") for path in found.literal]
+    for word, how in paths:
+        if roots and UNSEEN_INPUT in word:
+            out += [(root, cwd, "covers") for root in roots]
+        else:
+            out.append((word, where, how))
+    if found.built:
+        out.append((PROGRAM_PATH, where, "file"))
+    return out
+
+
+def _sender_stdin_read(
+    words: list[str], segment: str, strings: list[str], fed: str | None, cwd: str, oldpwd: str | None, depth: int
+) -> str | None:
+    """A sender that takes what to send from its stdin (``curl -K -``, an sftp session): judge the text the
+    command feeds it (a here-document, a here-string, an ``echo`` or ``printf`` piped in), the files it names
+    and the commands it runs. Text from any other pipe is unresolved."""
+    from scout.kb import raw_read
+    from scout.kb.network_reads import fed_reads, takes_stdin_commands
+    from scout.kb.other_reads import SENDERS
+
+    stripped = raw_read._strip(words)
+    if not stripped.words:
+        return None
+    name, args = raw_read._command_name(stripped.words[0]), [_unshield(w) for w in stripped.words[1:]]
+    if name not in SENDERS:
+        return None
+    texts: list[str] = []
+    if name in ("curl", "curlie") and any(a.endswith(_PROCESS_FD) for a in args):
+        # `curl -K <(echo …)`: the config is what the process substitution prints, as stdin's would be.
+        for body in _STATE["procsubs"]:
+            texts += _printed_texts(body) or []
+        args = [a[: -len(_PROCESS_FD)] + "-" if a.endswith(_PROCESS_FD) else a for a in args]
+    if not takes_stdin_commands(name, args):
+        return None
+    where = cwd if stripped.chdir is None else _into(cwd, _substitute(stripped.chdir)[0])
+    texts += [*_segment_bodies(segment), *strings]
+    if not texts and fed is not None:
+        texts += _printed_texts(fed) or _printed_texts(_STATE["fed_group"] or "") or []
+        texts += _segment_bodies(fed)
+        if not texts:
+            return _judge_read(PROGRAM_PATH, where, "file", oldpwd)
+    for text in texts:
+        found = fed_reads(name, args, _unshield(text))
+        assert found is not None  # takes_stdin_commands said so
+        for word, folder, how in _sent_targets(found, where, cwd, []):
+            verdict = _judge_read(word, folder, how, oldpwd)
+            if verdict is not None:
+                return verdict
+        for program in found.programs:
+            inner = _run_escape(f"cd {shlex.quote(cwd)} && {program}" if cwd else program, depth + 1)
+            if inner is not None and inner != "detach":
+                return inner
+    return None
+
+
+_PROCESS_FD = "/dev/fd/63"  # what a `<(…)` becomes in the words (see the walk's substitutions)
+
+
+def _group_before(text: str) -> str | None:
+    """The ``{ … }`` or ``( … )`` group ``text`` ends with, from its opening brace; None when it ends otherwise."""
+    text = text.rstrip()
+    if text[-1:] not in ("}", ")"):
+        return None
+    opened: list[int] = []
+    quote, last, i = "", (-1, -1), 0
+    while i < len(text):
+        c = text[i]
+        if quote:
+            if c == "\\" and quote == '"':
+                i += 2
+                continue
+            quote = "" if c == quote else quote
+            i += 1
+            continue
+        if c in "'\"":
+            quote = c
+        elif c == "\\":
+            i += 1
+        elif c in "{(":
+            opened.append(i)
+        elif c in "})" and opened:
+            last = (opened.pop(), i)
+        i += 1
+    return text[last[0] :] if last[1] == len(text) - 1 else None
+
+
+def _printed_texts(command: str) -> list[str] | None:
+    """What ``command`` prints when it is only ``echo``s and ``printf``s, alone or in a ``{ …; }`` or ``( … )``
+    group (``{ echo a; printf b; } | curl -K -``); None for anything else."""
+    body = command.strip()
+    if body[:1] in "{(" and body[-1:] in "})":
+        body = body[1:-1]
+    out: list[str] = []
+    for piece in re.split(r"\s*(?:;|&&|\n)\s*", body):
+        words = _tokens(_redirects(piece)[0]) if piece.strip() else []
+        if not words:
+            continue
+        program = _program(words[0])
+        if program == "echo":
+            out.append(_unescape(" ".join(w for w in words[1:] if not re.fullmatch(r"-[neE]+", w))))
+        elif program == "printf" and len(words) > 1 and words[1] != "-v":
+            out.append(_printf(words[1], words[2:]) or " ".join(words[1:]))
+        else:
+            return None
+    return out or None
+
+
 def _prefix_assignments(stripped: _Stripped) -> dict[str, str]:
     """``NAME=value`` words the command puts in its own environment (``F=x awk …``, ``env F=x awk …``)."""
     return dict(stripped.assignments)
@@ -2006,6 +2301,10 @@ def _reads_its_folder(name: str, args: list[str]) -> bool:
 # folder (``ls``, ``grep -r``), "covers" reads every file below it (the root an xargs lister lists). "dest" is no
 # read: it asks whether a copy's target is in the KB (KB_READ), and a path the gate can't work out is not.
 KB_READ_HOW = ("file", "folder", "covers", "dest")
+# _judge_read's own two, never handed to _KB_READ: "recursive" (``grep -r``, ``rg``, ``find -exec``: what the files
+# below a folder hold) is the KB's "folder"; "cwd" is the folder a recursive reader given no path searches, judged
+# for Scout's secrets only. Both, and "covers", count every file below the path as read (_SECRET's ``covers``).
+_SECRET_COVERS = ("covers", "recursive", "cwd")
 
 
 def _judge_read(word: str, where: str, how: str, oldpwd: str | None = None) -> str | None:
@@ -2035,14 +2334,19 @@ def _judge_read(word: str, where: str, how: str, oldpwd: str | None = None) -> s
                 return KB_READ  # a folder on the stack a sourced script's `pushd` left: it may be the KB
             if not one.startswith(("/", "~", "$")):
                 one = where + one
-            one = _put_pwd(one, where, oldpwd)
-            if one.startswith(_UNKNOWN_CWD) and how != "dest":
+            path = _put_pwd(one, where, oldpwd)
+            if path.startswith(_UNKNOWN_CWD) and how != "dest":
                 # Relative to a folder the gate can't tell (a sourced script's or eval's `cd`, `$OLDPWD` after one):
                 # it may be the KB, and is judged so, as `cd knowledge-base; cat x` is (review of #840, round 10).
                 return KB_READ
-            found = _KB_READ(one, how)
-            if found is not None:
-                return found
+            if how != "cwd":  # the KB's rule speaks first: a folder above the vault often holds the secrets too
+                found = _KB_READ(path, "folder" if how == "recursive" else how)
+                if found is not None:
+                    return found
+            if how in _SECRET_COVERS and _SECRET is not None:
+                found = _SECRET(path, True)  # `grep -r x ~`: a folder that holds the secrets
+                if found is not None:
+                    return found
     return None
 
 
@@ -4480,8 +4784,8 @@ def _record_command_words(words: list[str], array: bool, certain: bool = True) -
         for k, w in enumerate(words):
             m = _ASSIGN_ANY.match(w)
             assert m is not None
-            if array and k == len(words) - 1 and not m[2] and m[3] == "=":
-                continue  # `cmd=(…)`: _record_array notes it from its words
+            if array and k == len(words) - 1 and not m[2] and m[3] in ("=", "+="):
+                continue  # `cmd=(…)`, `cmd+=(…)`: _record_array notes it from its words
             computed = m[2] or m[3] == "+=" or (array and k == len(words) - 1)
             _note_word(m[1], *(("computed", []) if computed else _value_kind(w[m.end() :])))
         return
@@ -4556,14 +4860,22 @@ def _record_array(assigning: str, items: list[str]) -> None:
     those words as a command word (``"${cmd[@]}"``, zsh's ``$cmd``) when each is plain, else "computed"."""
     words = _tokens(assigning)
     m = _ASSIGN_ANY.match(words[-1]) if words else None
-    if m is None or m[2] or m[3] != "=" or words[-1] != m[0]:
+    if m is None or m[2] or m[3] not in ("=", "+=") or words[-1] != m[0]:
         return
     declared = [w for w in words[:-1] if w not in _KEYWORDS and w not in _PREFIX and not _ASSIGN_ANY.match(w)]
     found = [_value_kind(w) for w in items]
     plain = all(k == "literal" and len(v) == 1 for k, v in found)
     options = any(w.startswith(("-", "+")) for w in declared[1:])
-    if plain and not options and (not declared or _program(declared[0]) in _DECLARERS):
-        _note_word(m[1], "literal", [" ".join(v[0] for _, v in found)])
+    text = " ".join(v[0] for _, v in found) if plain else ""
+    if m[3] == "+=":  # `args+=(…)`: the words so far, then these
+        old = _STATE["words"].get(m[1])
+        if plain and not declared and old is not None and old[0] == "literal" and len(old[1]) == 1:
+            _STATE["words"].pop(m[1])
+            _note_word(m[1], "literal", [f"{old[1][0]} {text}".strip()])
+        else:
+            _note_word(m[1], "computed", [])
+    elif plain and not options and (not declared or _program(declared[0]) in _DECLARERS):
+        _note_word(m[1], "literal", [text])
     else:
         _note_word(m[1], "computed", [])
 
@@ -4953,6 +5265,8 @@ def _plain_escape(words: list[str], depth: int) -> str | None:
         return "detach"
     if _delegate_write(name, args):
         return DELEGATE_FORM
+    if _lab_owner_verb(name, args):
+        return LAB_OWNER_FORM
     if _engine_owner(name, args):
         return ENGINE_OWNER_FORM
     script = _shell_script(args, name) if name in _SHELLS else None
@@ -4997,7 +5311,7 @@ def run_escape(
     *,
     depth: int = 0,
     protect: Callable[[str, WriteKind], str | None] | None = None,
-    secret: Callable[[str], str | None] | None = None,
+    secret: Callable[[str, bool], str | None] | None = None,
     kb_read: Callable[[str, str], str | None] | None = None,
     git_read: Callable[[GitRead, str], str | None] | None = None,
     embedded: list[str] | None = None,
@@ -5022,7 +5336,8 @@ def run_escape(
     ``protect`` (a run's gate) judges each path the command writes, removes or links; with it, a written path the
     gate can't work out (a substitution, an unknown variable) is judged unresolved, and an inline program
     (``python3 -c``, a here-document fed to ``python3 -``) that writes files is judged by the paths and protected
-    names it spells. ``secret`` judges each path it names for a read of Scout's secrets. ``kb_read`` judges each
+    names it spells. ``secret`` judges each path it names for a read of Scout's secrets, and (its second argument
+    True) each folder a read takes in whole (``grep -r``, an archive's input). ``kb_read`` judges each
     file a reading command reads (``cat``, ``ls``, ``grep``…, input redirects) by the path the shell hands it,
     returning :data:`KB_READ` or :data:`UNRESOLVED_READ` (see :func:`_kb_read`). ``git_read`` (with ``kb_read``)
     judges what each git call reads, given as a :class:`scout.kb.git_read.GitRead` and the folder it runs in
@@ -5080,7 +5395,9 @@ def run_escape(
             lists=[],
             git_env=False,
             texts=[],
+            procsubs=[],
             command=command,
+            glob_options=None,
             home=home,
             session_cwd=session_cwd,
             run_path=run_path or "",
@@ -5311,7 +5628,7 @@ def _walk(command: str, depth: int, *, split: bool = True, arith: bool = False) 
     command = _strip_comments(_ansi_c(command)).replace("\\\n", " ")
     _scan_functions(command)
     if _KB_READ is not None:
-        command = _zsh_groups(command)
+        command = _zsh_groups(_zsh_numbers(command))
     # Every verdict with where it sits in the command, so the first form in the text names the deny
     # (`c=$(git commit-tree …) && git update-ref …` is commit-tree; `git update-ref HEAD "$(git commit-tree …)"`
     # is update-ref).
@@ -5331,6 +5648,8 @@ def _walk(command: str, depth: int, *, split: bool = True, arith: bool = False) 
         if command[start] in "<>":
             _STATE["reorders"] = True  # a process substitution runs beside the command, in no set order
             known: str | None = "/dev/fd/63"
+            if command[start] == "<":
+                _STATE["procsubs"].append(body)  # what a sender reading /dev/fd/63 gets (_sender_stdin_read)
         else:
             known = (
                 _known_output(body)
@@ -5376,6 +5695,8 @@ def _walk(command: str, depth: int, *, split: bool = True, arith: bool = False) 
         position += len(op)
         here, position = position, position + len(segment)
         fed = previous if op in ("|", "|&") else None  # the segment piped into this one
+        # The `{ …; }` or `( … )` piped into it whole (`fed` is only its last segment): _sender_stdin_read's.
+        _STATE["fed_group"] = _group_before(command[: here - len(op)]) if fed is not None else None
         if op in ("|", "|&"):
             piped_at = (paren_depth, brace_depth)  # in a later member of a pipeline, whose commands run at once
         elif op in (";", "\n", "&&", "||") and piped_at is not None:
@@ -6944,7 +7265,17 @@ def _segment_escape(
     if found is None and (_SECRET is not None or _KB_READ is not None):
         found = _secret_read(literal_words, literal_reads, cwd)
         if found is None and _KB_READ is not None:
-            found = _kb_read(literal_words, literal_reads, cwd, fed, oldpwd, targets)
+            found = _kb_read(
+                literal_words,
+                literal_reads,
+                cwd,
+                fed,
+                oldpwd,
+                targets,
+                stdin=bool(strings) or _HD_MARK.search(segment) is not None,
+            )
+        if found is None and _KB_READ is not None:
+            found = _sender_stdin_read(literal_words, segment, strings, fed, cwd, oldpwd, depth)
         if found is None and _GIT_READ is not None and _KB_READ is not None:
             found = _git_read(literal_words, cwd, oldpwd)
         if found is None and _GIT_READ is not None and _KB_READ is not None:

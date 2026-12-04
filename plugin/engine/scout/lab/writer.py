@@ -13,7 +13,7 @@ import functools
 import json
 import re
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 
@@ -32,6 +32,9 @@ from scout.lab.model import (
     TimelineEntry,
 )
 from scout.lab.parser import fenced, h2_name, parse_front_page, unclosed_fence
+
+if TYPE_CHECKING:
+    from scout.lab.vouch import Vouches
 
 MAX_TEXT = 2000
 
@@ -330,27 +333,45 @@ def answer_question(text: str, qid: str, note: str, day: str) -> str:
 
 
 def _owner_comments(comments: list[Comment]) -> list[Comment]:
+    """Each comment and reply attributed to the owner, but none the owner's record found unvouched."""
     out: list[Comment] = []
     for c in comments:
-        if not c.is_scout:
+        if not c.is_scout and c.verified is not False:
             out.append(c)
         out.extend(_owner_comments(c.replies))
     return out
 
 
 @keeps_line_endings
-def drop_question(text: str, qid: str, reason: str, day: str, owner_comment: int | None = None) -> str:
+def drop_question(
+    text: str,
+    qid: str,
+    reason: str,
+    day: str,
+    owner_comment: int | None = None,
+    *,
+    slug: str = "",
+    vouches: Vouches | None = None,
+) -> str:
     """Move an open question to Answered as ``dropped``.
 
     A question the owner has commented on is dropped only when ``owner_comment`` (1-based among
-    its top-level comments) names one of the owner's comments.
+    its top-level comments) names one of the owner's comments. With ``vouches`` (the owner's record,
+    :mod:`scout.lab.vouch`, for thread ``slug``), a comment it doesn't vouch for is plain text: it
+    neither needs naming nor counts when named.
     """
     t = _thread(text)
+    if vouches is not None:
+        from scout.lab import vouch
+
+        t.slug = slug
+        vouch.annotate(t, vouches)
     _section(_split(text), "Answered questions")
     q = _open_question(t, qid)
     if _owner_comments(q.comments):
         named = owner_comment is not None and 1 <= owner_comment <= len(q.comments)
-        if owner_comment is None or not named or q.comments[owner_comment - 1].is_scout:
+        chosen = q.comments[owner_comment - 1] if owner_comment is not None and named else None
+        if chosen is None or chosen.is_scout or chosen.verified is False:
             raise LabError(
                 f"question {qid} has an owner comment; dropping it needs owner_comment=<n> naming one of "
                 "the owner's top-level comments"

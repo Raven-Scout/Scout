@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from scout.kb import shell_prefixes
+from scout.kb.shell_syntax import REDIRECT_FD, REDIRECT_OPS, python_glob
 
 KB_PATH = re.compile(r"(?:^|[\s'\"=:/<{,])(?:knowledge-base|knowledge_base|action-items/context)(?:/|\b|$)")
 KB_DIRS = ("knowledge-base", "knowledge_base", "action-items/context")
@@ -580,6 +581,41 @@ def reads_folders(name: str, args: list[str]) -> bool:
     return False
 
 
+def reads_contents_below(name: str, args: list[str]) -> bool:
+    """Whether ``name args`` reads what the files below a folder operand hold, at any depth: ``grep -r``,
+    ``ugrep``, ``rg`` (not ``--files``), ``ag`` (not ``-g``), ``ack`` (not ``-f``), ``diff -r``, ``find -exec``,
+    ``fd -x``. Listing names (``ls -R``, ``find``, ``fd``, ``tree``, ``du``) isn't. Unlike :func:`_recursive`, no
+    file filter bounds it: what it would let through is judged elsewhere, for the KB only."""
+    if _not_a_read(name, args):
+        return False
+    if name in ("grep", "egrep", "fgrep"):
+        return _grep_recursive(name, args)
+    if name == "rg":
+        return "--files" not in args
+    if name == "ag":
+        return "-g" not in args
+    if name == "ack":
+        return "-f" not in args
+    if name == "ugrep":  # its -d default and -NUM depths recurse too: taken as recursing always
+        return True
+    if name == "diff":
+        return any(f in ("-r", "--recursive") or re.fullmatch(r"-[A-Za-z]*r[A-Za-z]*", f) for f in args)
+    if name == "find":
+        return any(a in ("-exec", "-execdir", "-ok", "-okdir") for a in args)
+    if name == "fd":
+        return _fd_without_exec(args)[1]
+    return False
+
+
+def searches_stdin(name: str, args: list[str]) -> bool:
+    """Whether ``name args``, given no path, searches its stdin when one is piped or redirected in rather than the
+    folder it runs in: ``rg``, ``ag``, ``ack``, and ``ugrep`` unless told to recurse (``echo hi | grep h`` under the
+    shell snapshot's ugrep). ``grep -r`` (GNU searches the folder whatever stdin is) and ``find``/``fd`` don't."""
+    if name in ("rg", "ag", "ack"):
+        return True
+    return name == "ugrep" and not _grep_recursive(name, args)
+
+
 # The flags whose value is a file the reader opens: a pattern file, a script, a file list.
 _FILE_FLAGS: dict[str, set[str]] = {
     **dict.fromkeys(("grep", "egrep", "fgrep", "rg"), {"-f", "--file"}),
@@ -982,7 +1018,7 @@ def _ugrep_dir_bound(name: str, args: list[str]) -> bool:
         return False
 
     def can(folder: str) -> bool:  # folded, as --iglob and a case-insensitive disk match: more matches bound less
-        return any(fnmatch.fnmatchcase(fold(folder), fold(g)) for g in globs)
+        return any(fnmatch.fnmatchcase(fold(folder), python_glob(fold(g))) for g in globs)
 
     return not (can("knowledge-base") or can("knowledge_base") or (can("action-items") and can("context")))
 
@@ -1685,6 +1721,32 @@ def _decode_ansi_c(command: str) -> str:
     return "".join(out)
 
 
+_FED_PROBE = "knowledge-base/x.md"  # a KB path, for what xargs hands a sender from a pipe that carries them
+
+
+def _fed_sender_reads(name: str, raw: list[str], args: list[str]) -> bool:
+    """Whether a sender (:data:`scout.kb.other_reads.SENDERS`) that ``xargs`` feeds reads the file it is handed:
+    ``raw`` is the segment's words, ``args`` the sender's. A KB path goes where ``-I``'s word is, or last."""
+    from scout.kb.other_reads import SENDERS, other_reads
+
+    if name not in SENDERS:
+        return False
+    marker = None
+    for i, word in enumerate(raw[:-1]):
+        if word in ("-I", "-J"):
+            marker = raw[i + 1]
+        elif re.fullmatch(r"-[IJ].+", word):
+            marker = word[2:]
+        elif word in ("-i", "--replace"):
+            marker = "{}"
+        if marker is not None:
+            break
+    words = [_unquoted(a) for a in args]
+    words = [w.replace(marker, _FED_PROBE) for w in words] if marker else [*words, _FED_PROBE]
+    found = other_reads(name, words)
+    return found is not None and any(_names_kb(w) for w in [*(w for w, _ in found.reads), *found.literal])
+
+
 def _judge(command: str, in_kb: bool, cwd: str | None, vault: str | None, env: Mapping[str, str]) -> bool:
     """Every rule but the recursive-read one, on main's split (which also splits inside quotes, so
     every command main denied is still denied)."""
@@ -1732,6 +1794,8 @@ def _judge(command: str, in_kb: bool, cwd: str | None, vault: str | None, env: M
                                     return True
                     if stripped.fed and upstream_kb:
                         return True
+                elif stripped.fed and upstream_kb and _fed_sender_reads(name, raw, args):
+                    return True  # `echo knowledge-base/x | xargs -I{} sh -c 'curl -T {} URL'`
                 elif name in _ARCHIVERS or name in _COMPRESSORS:
                     # What a copy or archive tool writes from, and into, is scout.kb.other_reads' (`tar -czf
                     # knowledge-base/b.tgz knowledge-base/a.md` writes into the KB and reads nothing out of it). A
@@ -1820,7 +1884,7 @@ def _glob_names_kb(word: str) -> bool:
         for i in range(len(parts) - len(want) + 1):
             got = parts[i : i + len(want)]
             globbed = [(g, w) for g, w in zip(got, want, strict=True) if _GLOB_CHARS.search(g)]
-            if not globbed or not all(fnmatch.fnmatchcase(w, g) for g, w in zip(got, want, strict=True)):
+            if not globbed or not all(fnmatch.fnmatchcase(w, python_glob(g)) for g, w in zip(got, want, strict=True)):
                 continue
             if any(_stem_letters(g, w) for g, w in globbed):
                 return True
@@ -1929,7 +1993,8 @@ def _shell_split_joined(command: str) -> tuple[list[list[str]], list[str], list[
             statement(";")
         elif c == "&" and not (buf and buf[-1].endswith((">", "<"))) and not command.startswith((">", "&"), i + 1):
             statement("&")
-        elif c == "|" and not (buf and buf[-1] == ">"):  # `>|`, `>>|`, `&>|`: a clobbering redirection
+        elif c == "|" and not (buf and (buf[-1] == ">" or buf[-2:] == [">", "&"])):
+            # `>|`, `>>|`, `&>|`, `>&|`, `>>&|`: a clobbering redirection
             piece()
         else:
             buf.append(c)
@@ -1973,8 +2038,9 @@ def _substitution_end(command: str, start: int) -> int:
 
 # A word that starts with a redirection operator, as zsh lexes it: longest operator first (`>&` before `>`), a
 # one-digit or named fd before it (`10>f` is the command `10`, and only an ASCII digit counts: `٢>f` runs `٢`), the
-# clobbering and read-write forms included.
-_REDIRECT = re.compile(r"^(?:[0-9]|\{\w+\})?(?:<<<|<<-?|<>|&>>?[|!]?|>>?&[|!]?|>>?[|!]?|<&|<)")
+# clobbering and read-write forms included. The fd and the operators are scout.kb.shell_syntax's table, which
+# live_run's own redirection regex is built from too.
+_REDIRECT = re.compile(rf"^{REDIRECT_FD}?(?:{REDIRECT_OPS})")
 # The blanks zsh splits words on: a carriage return is part of a word (shlex would split there).
 _BLANKS = " \t\n"
 
@@ -2243,7 +2309,9 @@ def _glob_reaches_kb(path: str, vault: str, rec: _Recursive) -> bool:
         if not (target + "/").startswith(prefix.rstrip("/") + "/"):
             continue
         rel = posixpath.relpath(target, prefix).split("/")
-        if not all(fnmatch.fnmatchcase(fold(name), fold(glob)) for name, glob in zip(rel, pattern, strict=False)):
+        if not all(
+            fnmatch.fnmatchcase(fold(name), python_glob(fold(glob))) for name, glob in zip(rel, pattern, strict=False)
+        ):
             continue
         if len(pattern) > len(rel):
             return True  # its matches are inside the KB folder
@@ -2883,11 +2951,14 @@ def _judge_other(
     return False
 
 
-_STDOUT_TO = re.compile(r"(?:^|(?<=\s))(?:1|&)?>>?\|?\s*([^\s;&|<>]+)")
+# `>& 2`, `>& 1` and `>& -` duplicate or close a descriptor, with or without the space: no file is named, so the
+# output still reaches the run. Only the clobbering `>&! 2` writes a file called `2`.
+_STDOUT_TO = re.compile(r"(?:^|(?<=\s))(?:1|&)?>>?(?:&(?!\s*[0-9-]))?[|!]?\s*([^\s;&|<>]+)")
 
 
 def _stdout_targets(piece: str) -> list[str]:
-    """The files a piece's standard output goes to (``> f``, ``>> f``, ``1> f``, ``&> f``), unquoted."""
+    """The files a piece's standard output goes to (``> f``, ``>> f``, ``1> f``, ``&> f``, and zsh's
+    clobbering ``>! f``, ``>>| f``, ``>&! f``), unquoted."""
     return [_unquoted(m.group(1)) for m in _STDOUT_TO.finditer(piece)]
 
 

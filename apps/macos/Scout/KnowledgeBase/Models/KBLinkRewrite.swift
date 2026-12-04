@@ -183,6 +183,9 @@ nonisolated struct KBRenameLinkReport: Equatable, Sendable {
         case unreadable
         /// Writing it failed (permissions, a full disk).
         case writeFailed
+        /// It's a Lab page, which the Knowledge Base never changes
+        /// (`KBLabPages`): the Lab tab does.
+        case labPage
     }
 
     struct Skip: Equatable, Sendable {

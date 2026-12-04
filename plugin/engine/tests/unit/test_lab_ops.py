@@ -188,6 +188,11 @@ N = 150
 
 
 def _comment_worker(vault: str, barrier: multiprocessing.synchronize.Barrier) -> None:
+    # This test is about concurrent writes, not run detection: skip the process-table read (`ps`) that each owner
+    # comment's run check makes, which made N comments take a minute (a spawned worker gets no monkeypatch).
+    from scout.sandbox import broker
+
+    broker.scheduled_caller = lambda env, vault: None
     barrier.wait(60)
     for i in range(N):
         ops.comment(Path(vault), "summary-drift", "thread", "alex", f"one {i}", now=NOW)
@@ -293,6 +298,69 @@ def test_propose_refuses_bad_or_existing_slug(tmp_path: Path) -> None:
     with pytest.raises(LabError, match="already exists"):
         _propose(tmp_path)
     assert paths.front_page(tmp_path, "cache-warmup").read_bytes() == before
+
+
+def test_propose_reuses_a_slug_stranded_by_a_killed_proposal(tmp_path: Path) -> None:
+    """A proposal killed after the mkdir leaves an empty folder, or one holding only the timeline and temp files."""
+    for leftovers in ([], ["cache-warmup-timeline.md"], [".cache-warmup.md.0123456789ab.tmp"]):
+        folder = paths.thread_dir(tmp_path, "cache-warmup")
+        folder.mkdir(parents=True)
+        for name in leftovers:
+            (folder / name).write_text("partial", encoding="utf-8")
+        assert _propose(tmp_path).status == "proposed"
+        assert sorted(f.name for f in folder.iterdir()) == ["cache-warmup-timeline.md", "cache-warmup.md"]
+        shutil.rmtree(folder)
+
+
+def test_propose_refuses_a_folder_that_holds_a_thread_or_other_files(tmp_path: Path) -> None:
+    folder = paths.thread_dir(tmp_path, "cache-warmup")
+    for leftovers in (
+        ["cache-warmup.md"],
+        ["cache-warmup-timeline.md", "cache-warmup.md"],
+        ["cache-warmup-timeline.md", "notes.md"],
+    ):
+        folder.mkdir(parents=True)
+        for name in leftovers:
+            (folder / name).write_text("mine", encoding="utf-8")
+        with pytest.raises(LabError, match="already exists"):
+            _propose(tmp_path)
+        assert sorted(f.name for f in folder.iterdir()) == sorted(leftovers)
+        assert all((folder / n).read_text(encoding="utf-8") == "mine" for n in leftovers)
+        shutil.rmtree(folder)
+
+
+def test_propose_keeps_a_git_tracked_timeline_but_clears_an_untracked_one(tmp_path: Path) -> None:
+    import subprocess
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    folder = paths.thread_dir(tmp_path, "cache-warmup")
+    folder.mkdir(parents=True)
+    timeline = paths.timeline_path(tmp_path, "cache-warmup")
+    timeline.write_text("# Cache warmup - timeline\n", encoding="utf-8")
+    rel = timeline.relative_to(tmp_path).as_posix()
+    subprocess.run(["git", "add", "--", rel], cwd=tmp_path, check=True)
+    with pytest.raises(LabError, match="already exists"):
+        _propose(tmp_path)
+    assert timeline.read_text(encoding="utf-8") == "# Cache warmup - timeline\n"
+    subprocess.run(["git", "rm", "-q", "--cached", "--", rel], cwd=tmp_path, check=True)
+    assert _propose(tmp_path).status == "proposed"
+
+
+def test_a_git_failure_keeps_the_timeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+
+    from scout.kb import git_io
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    paths.thread_dir(tmp_path, "cache-warmup").mkdir(parents=True)
+    timeline = paths.timeline_path(tmp_path, "cache-warmup")
+    timeline.write_text("# Cache warmup - timeline\n", encoding="utf-8")
+    monkeypatch.setattr(
+        git_io, "git_bytes", lambda *a, **k: subprocess.CompletedProcess(args=a, returncode=128, stdout=b"", stderr=b"")
+    )
+    with pytest.raises(LabError, match="already exists"):
+        _propose(tmp_path)
+    assert timeline.read_text(encoding="utf-8") == "# Cache warmup - timeline\n"
 
 
 def test_propose_failure_leaves_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

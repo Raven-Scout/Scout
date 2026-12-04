@@ -44,6 +44,9 @@ APPLIED_DIR = "applied"
 # How far back `due` looks for changes: everything the ledger can hold (as `scoutctl changes undo` reads it).
 _HISTORY = timedelta(days=3650)
 _HISTORY_LIMIT = 1_000_000
+# How far back `due` looks for governance bypasses to announce (scout.changes.backstop): a wrap reports a recent one;
+# the map still shows every one in its own range.
+BYPASS_WINDOW = timedelta(days=30)
 _FULL_SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 # Modes a rollback can restore (a regular file, executable or not) or remove (those, or a symlink).
 _RESTORABLE_MODES = frozenset({"100644", "100755"})
@@ -87,39 +90,51 @@ def _announced_path(vault: Path) -> Path:
     return vault / ".scout-logs" / ANNOUNCED_NAME
 
 
+_ANNOUNCED_KEYS = ("ids", "blocked", "bypassed")
+
+
+def _announced_key(*, blocked: bool, bypassed: bool) -> str:
+    if blocked and bypassed:
+        raise ValueError("an announcement is a blocked undo or a bypass, not both")
+    return "blocked" if blocked else "bypassed" if bypassed else "ids"
+
+
 def _read_announced_doc(vault: Path) -> dict[str, set[str]]:
+    empty: dict[str, set[str]] = {key: set() for key in _ANNOUNCED_KEYS}
     try:
         data = json.loads(_announced_path(vault).read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
-        return {"ids": set(), "blocked": set()}
+        return empty
     if not isinstance(data, dict) or data.get("schema") != _ANNOUNCED_SCHEMA:
-        return {"ids": set(), "blocked": set()}
+        return empty
     out: dict[str, set[str]] = {}
-    for key in ("ids", "blocked"):
-        raw = data.get(key)
+    for key in _ANNOUNCED_KEYS:
+        raw = data.get(key)  # an older engine's file has no "bypassed": none announced yet
         out[key] = {i for i in raw if isinstance(i, str) and CHANGE_ID_RE.match(i)} if isinstance(raw, list) else set()
     return out
 
 
-def read_announced(vault: Path, *, blocked: bool = False) -> set[str]:
-    """Change ids a wrap already announced: as suspect, or (``blocked``) as an undo that may not run. The two lists
-    are apart so an announced suspect whose undo the owner then asks for, and which is blocked, is still reported.
-    Never raises: anything unreadable is none."""
-    return _read_announced_doc(vault)["blocked" if blocked else "ids"]
+def read_announced(vault: Path, *, blocked: bool = False, bypassed: bool = False) -> set[str]:
+    """Change ids a wrap already announced: as suspect, (``blocked``) as an undo that may not run, or (``bypassed``)
+    as a governance change that went in without the owner's OK. The lists are apart so an announced suspect whose undo
+    the owner then asks for, and which is blocked, is still reported. Never raises: anything unreadable is none."""
+    return _read_announced_doc(vault)[_announced_key(blocked=blocked, bypassed=bypassed)]
 
 
-def mark_announced(vault: Path, ids: Sequence[str], *, blocked: bool = False) -> None:
-    """Add ``ids`` to ``.scout-logs/changes-announced.json`` (the suspect list, or with ``blocked`` the blocked list).
-    Run-writable on purpose: forging it only hides a wrap line, and the map still shows the verdict. Raises
-    ValueError for a non-change id, OSError when it didn't save."""
+def mark_announced(vault: Path, ids: Sequence[str], *, blocked: bool = False, bypassed: bool = False) -> None:
+    """Add ``ids`` to ``.scout-logs/changes-announced.json`` (the suspect list, or with ``blocked`` the blocked list,
+    or with ``bypassed`` the governance-bypass list). Run-writable on purpose: forging it only hides a wrap line, and
+    the map still shows the verdict and the bypass. Raises ValueError for a non-change id, OSError when it didn't
+    save."""
     from scout.changes.store import atomic_write_json
 
+    key = _announced_key(blocked=blocked, bypassed=bypassed)
     bad = [i for i in ids if not CHANGE_ID_RE.match(i)]
     if bad:
         raise ValueError(f"not a change id: {bad[0]!r}")
     doc = _read_announced_doc(vault)
-    doc["blocked" if blocked else "ids"] |= set(ids)
-    data = {"schema": _ANNOUNCED_SCHEMA, "ids": sorted(doc["ids"]), "blocked": sorted(doc["blocked"])}
+    doc[key] |= set(ids)
+    data = {"schema": _ANNOUNCED_SCHEMA, **{k: sorted(doc[k]) for k in _ANNOUNCED_KEYS}}
     if not atomic_write_json(_announced_path(vault), data):
         raise OSError(f"{ANNOUNCED_NAME}: could not save")
 
@@ -760,6 +775,7 @@ def empty_due() -> dict[str, Any]:
         "apply": [],
         "discard": [],
         "suspect_unannounced": [],
+        "governance_bypassed_unannounced": [],
         "engagement_tests_running": 0,
         "calibration_report_due": False,
     }
@@ -783,7 +799,14 @@ def _compute(
     from scout.changes.store import read_signals
 
     doc = report.changes_report(
-        vault, now=now, since=now - _HISTORY, env=env, tz=tz, limit=_HISTORY_LIMIT, owner_vault=owner_vault
+        vault,
+        now=now,
+        since=now - _HISTORY,
+        env=env,
+        tz=tz,
+        limit=_HISTORY_LIMIT,
+        owner_vault=owner_vault,
+        bypass_since=now - BYPASS_WINDOW,
     )
     signals, _ = read_signals(vault, env, owner_vault=owner_vault)
     out = empty_due()
@@ -862,6 +885,21 @@ def _compute(
         for r in rows
         if r["test"].get("suspect") and r["id"] not in announced
     ]
+    # A governance change that went in without the owner's OK (scout.changes.backstop): reported once, like a suspect.
+    announced_bypassed = read_announced(vault, bypassed=True)
+    out["governance_bypassed_unannounced"] = [
+        {
+            "id": b["id"],
+            "summary": b["summary"],
+            "reasons": list(b["reasons"]),
+            # Null when the Changes tab can undo it; else why not (no change row: a config change, undone by hand).
+            "undo_blocked": rollback_problem(vault, changes[b["change"]], by_id[b["change"]]["test"])
+            if b["change"] in changes
+            else "not-a-change",
+        }
+        for b in doc.get("governance_bypassed") or ()
+        if b["id"] not in announced_bypassed
+    ]
     return out, changes
 
 
@@ -881,7 +919,8 @@ def due(
 
     Git, ``.scout-logs/`` and ``governance-pending/`` are read from ``vault``; owner rows and settings are keyed to
     ``owner_vault`` (default ``vault``), as ``changes --json`` reads them. When git can't verify the change rows
-    (``verified`` false), ``rollbacks``, ``blocked`` and ``suspect_unannounced`` are empty."""
+    (``verified`` false), ``rollbacks``, ``blocked``, ``suspect_unannounced`` and ``governance_bypassed_unannounced``
+    are empty. ``governance_bypassed_unannounced`` reads the last :data:`BYPASS_WINDOW` only."""
     return _safe_compute(vault, env, now=now, tz=tz, owner_vault=owner_vault)[0]
 
 

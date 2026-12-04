@@ -1,11 +1,19 @@
 {
   "needs_you": {
     "close_proposals": 0,
-    "proposals": 0
+    "proposals": 0,
+    "unverified_comments": 1
   },
   "schema_version": 1,
+  "switches": {
+    "detached": false,
+    "experiments": false,
+    "gpu": false,
+    "weights": false
+  },
   "threads": [
     {
+      "checkpoint_bytes": 0,
       "counts": {
         "answered": 1,
         "dropped": 1,
@@ -18,11 +26,13 @@
         "planned": [
           "E2"
         ],
-        "running": []
+        "running": [],
+        "running_detail": []
       },
       "last_run": "2026-11-21T01:11",
       "path": "knowledge-base/lab/summary-drift/summary-drift.md",
       "problems": 0,
+      "proposes_close": false,
       "question": "What is the cheapest signal that a stored summary no longer matches the page it summarises?",
       "scout_replies": [
         {
@@ -38,6 +48,7 @@
       "status": "active",
       "title": "Keeping cached summaries honest",
       "unanswered_comments": 1,
+      "unverified_comments": 1,
       "visibility": "normal"
     }
   ]
