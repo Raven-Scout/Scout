@@ -7243,6 +7243,45 @@ def _register_inbox() -> None:
         args = {k: v for k, v in given.items() if v is not None}
         _propose("action_item_op", {"op": op, "tag": tag, "date": date, "args": args}, inbox, push, as_json)
 
+    @propose_app.command("note-edit")
+    def cli_inbox_propose_note_edit(
+        path: str = typer.Option(..., "--path", help="The note, as knowledge-base/<folders>/<name>.md."),
+        old: list[str] | None = typer.Option(None, "--old", help="Exact text now in the note (repeat per edit)."),
+        new: list[str] | None = typer.Option(None, "--new", help="Its replacement, '' to delete (one per --old)."),
+        edits_file: Path | None = typer.Option(
+            None, "--edits-file", help='A JSON list of {"old": ..., "new": ...} in place of --old/--new.'
+        ),
+        reason: str | None = typer.Option(None, "--reason", help="Why, for the owner (one line)."),
+        inbox: Path | None = inbox_opt,
+        push: bool = push_opt,
+        as_json: bool = json_opt,
+    ) -> None:
+        """Propose exact replacements in a note this delegate's mirror shows. The owner reviews each one.
+
+        Every old text must be in the note as the mirror shows it, exactly once,
+        below its frontmatter. Nothing is applied until the owner accepts it.
+        """
+        import json as _json
+
+        from scout.repo_sync import RepoSyncError
+
+        olds, news = old or [], new or []
+        if edits_file is not None:
+            if olds or news:
+                _fail(RepoSyncError("bad_arguments", "refused: give --edits-file or --old/--new, not both"), as_json)
+            try:
+                edits: object = _json.loads(edits_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as e:
+                _fail(RepoSyncError("bad_arguments", f"refused: {edits_file} isn't readable JSON ({e})"), as_json)
+        elif len(olds) != len(news) or not olds:
+            _fail(RepoSyncError("bad_arguments", "refused: give one --new for each --old, at least one"), as_json)
+        else:
+            edits = [{"old": o, "new": n} for o, n in zip(olds, news, strict=True)]
+        body: dict[str, object] = {"path": path, "edits": edits}
+        if reason is not None:
+            body["reason"] = reason
+        _propose("note_edit", body, inbox, push, as_json)
+
     @inbox_app.command("pull")
     def cli_inbox_pull(
         delegate: str | None = typer.Argument(None, help="One delegate id. Omit with --all."),
@@ -7421,10 +7460,11 @@ def _register_inbox() -> None:
         what = item.kind if item.op is None else f"{item.kind} {item.op} [#{item.tag}] {item.date}"
         when = f"{item.status}, proposed {item.proposed}"
         typer.echo(f"{item.ulid}  FROM AGENT delegate-{item.delegate}  {what}  ({when})")
+        note_edit = item.kind == "note_edit"
         if item.about:
-            typer.echo(f"  about: {item.about}")
+            typer.echo(f"  {'note' if note_edit else 'about'}: {item.about}")
         if item.source:
-            typer.echo(f"  source: {item.source}")
+            typer.echo(f"  {'reason' if note_edit else 'source'}: {item.source}")
         if item.look_alikes:
             typer.echo(f"  LOOK-ALIKE WORDS (mixed or other scripts): {', '.join(item.look_alikes)}")
         for line in item.text.split("\n"):
@@ -7494,9 +7534,11 @@ def _register_inbox() -> None:
         confirm: str | None = typer.Option(None, "--confirm", help="The ULID again, to confirm without a terminal."),
         as_json: bool = json_opt,
     ) -> None:
-        """Write an observation into knowledge-base/from-agents/, or a held comment into today's file.
+        """Write an observation into knowledge-base/from-agents/, a note edit into its note, or a held comment into
+        today's file.
 
         Runs read it from then on. An observation stays private and hidden from every delegate until you promote it.
+        A note edit keeps the note's own label, so whoever reads that note reads the change.
         """
         from scout import delegate_review
         from scout import paths as _paths
