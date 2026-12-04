@@ -3155,8 +3155,13 @@ def _into(cwd: str, dest: str) -> str:
     the link target's parent). A path holding a placeholder is kept as written."""
     if dest == "-":
         return ""
-    joined = dest if dest.startswith(("/", "~")) else cwd + dest
-    if "$" in joined or "`" in joined or any(m in joined for m in (MATCH, MATCH_FOLDER, MATCH_NAME)):
+    joined = dest if dest.startswith(("/", "~", MATCH, MATCH_FOLDER)) else cwd + dest
+    found = any(m in joined for m in (MATCH, MATCH_FOLDER, MATCH_NAME))
+    if found and ("$" in joined or "`" in joined):
+        # Below a find's match with an expansion the gate can't put in (`cd "${0%/*}/.."` in an -execdir
+        # command): where it lands is unknown (review of #855, round 4).
+        return UNPLACED_CWD
+    if "$" in joined or "`" in joined or found:
         # A find's match or its folder (an -execdir command's own): the gate puts in where it is, and a `..`
         # after it climbs from there (`-execdir sh -c 'cd ..; cp x .zshrc'`: review of #855, round 3).
         return joined.rstrip("/") + "/"
@@ -3169,6 +3174,10 @@ def _into(cwd: str, dest: str) -> str:
 UNPLACED_CWD = SUBST + "/"
 
 
+# `$(pwd)`, `$(pwd -L)`, `` `pwd -P` ``: the shell's folder, as `$PWD` (-P's links resolved, as the gate does).
+_PWD_SUBST = re.compile(r"\$\(\s*pwd(?:\s+-[LP])?\s*\)|`\s*pwd(?:\s+-[LP])?\s*`")
+
+
 def _cd_into(cwd: str, oldpwd: str | None, words: list[str]) -> str:
     """Where ``cd``/``pushd``/``chdir`` ``words[1:]`` leaves the shell, as :func:`_into` keeps it, or
     :data:`UNPLACED_CWD` for a form the gate can't place."""
@@ -3179,7 +3188,10 @@ def _cd_into(cwd: str, oldpwd: str | None, words: list[str]) -> str:
         rest = rest[1:]
     if (words[0] == "pushd" and not rest) or len(rest) > 1 or any(re.fullmatch(r"[+-]\d+", w) for w in rest):
         return UNPLACED_CWD
-    dest = _substitute(rest[0])[0] if rest else "~"
+    # `$(pwd)`, `$(pwd -P)` and `$PWD` are the folder it is in (an -execdir command's own: review of #855,
+    # round 4), not the hook's.
+    word = _PWD_SUBST.sub("$PWD", rest[0]) if rest else "~"
+    dest = _put_pwd(_substitute(word)[0], cwd, oldpwd) if rest else "~"
     if dest == "-":
         return oldpwd or ""
     if dest.startswith("~") and dest != "~" and not dest.startswith("~/"):
@@ -3265,7 +3277,9 @@ def _loose_words(text: str) -> list[str]:
     quotes): every quote and backslash gone, a backslash-newline joining its lines (``.zs\\<newline>hrc`` is
     ``.zshrc``), cut at any blank or NUL (review of #855, round 3)."""
     loose = re.sub(r"[\\'\"]", "", re.sub(r"\\\n", "", text))
-    return [w for w in re.split(r"[\s\0]+", loose) if w]
+    # A NUL cuts a name, or (BSD xargs with no -0) is dropped from it: `.zsh\0rc` is `.zshrc`.
+    words = [w for text in (loose, loose.replace("\0", "")) for w in re.split(r"[\s\0]+", text) if w]
+    return list(dict.fromkeys(words))
 
 
 def _fed_texts(fed: str | None) -> list[str]:
@@ -4299,6 +4313,10 @@ def _command_write_form(words: list[str], targets: list[str], cwd: str, *, guess
             written += args[-1:]
         elif name == "dd":
             written += [a[3:] for a in args if a.startswith("of=")]
+        elif name == "parsort":  # sort's -o, --output
+            written += [v for f, v in zip(args, args[1:], strict=False) if f in ("-o", "--output")]
+            written += [a[2:] for a in args if a.startswith("-o") and len(a) > 2]  # `-oFILE`
+            written += [a.split("=", 1)[1] for a in args if a.startswith("--output=")]
         elif name in ("curl", "wget"):
             for flag, value in zip(args, args[1:], strict=False):
                 if flag in ("-o", "--output", "-O", "--output-document"):
@@ -4570,6 +4588,7 @@ _BRACE_LIST = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
 # (shell_prefixes: the modifiers and launchers both gates share, and env/nohup, judged on their own besides).
 _RUNS_NEXT = _PREFIX | shell_prefixes.LAUNCHERS | {
     "env", "nohup", "ionice", "chronic", "setsid", "doas", "taskpolicy", "chrt", "flock", "watch", "lockf",
+    "niceload",
 }  # fmt: skip
 # Read getopt-style (`-uroot`, `-n 5`, `-o0`): the first of these letters in a bundle takes the rest, else the
 # next word. GNU time's `-o FILE` is a file it writes (_run_commands).
@@ -4577,7 +4596,7 @@ _RUNNER_VALUE_OPTIONS = {
     "sudo": "ugChpUrtDT", "nice": "n", "exec": "a", "xargs": "ILnPsdEJRSa", "env": "uCSPa", "timeout": "sk",
     "gtimeout": "sk", "stdbuf": "ioe", "gstdbuf": "ioe", "ionice": "cnp", "xcrun": "", "arch": "",
     "sandbox-exec": "fnpD", "caffeinate": "tw", "parallel": "jnNIaSCdELsP", "time": "of", "doas": "uC",
-    "taskpolicy": "cdgtlp", "chrt": "TPD", "flock": "wEc", "watch": "n", "lockf": "t",
+    "taskpolicy": "cdgtlp", "chrt": "TPD", "flock": "wEc", "watch": "n", "lockf": "t", "niceload": "nlLmtsp",
 }  # fmt: skip
 # Letters whose value, optional, is only ever the rest of their word (GNU xargs' `-i[R]`, `-e[EOF]`, `-l[N]`).
 _RUNNER_OPTIONAL_VALUES = {"xargs": "iel", "parallel": "i"}
@@ -4760,7 +4779,7 @@ def _runner_end(words: list[str], i: int) -> tuple[int, list[tuple[str, str | No
         elif a in whole or (a.startswith("--") and a in _RUNNER_LONG_VALUES):
             opts.append((a, words[i] if i < n else None))
             i += 1
-        elif name == "parallel" and a.startswith("--") and "=" not in a and _parallel_long(a) != a:
+        elif name == "parallel" and a.startswith("--") and "=" not in a and _parallel_long(a) in _PARALLEL_LONG_VALUES:
             opts.append((_parallel_long(a), words[i] if i < n else None))  # `--wor DIR` is --workdir
             i += 1
         elif a.startswith("--"):
@@ -4791,7 +4810,8 @@ _PARALLEL_LONG_VALUES = (
     "--jobs", "--joblog", "--results", "--wd", "--workdir", "--tmpdir", "--tempdir", "--delay", "--timeout",
     "--retries", "--sshlogin", "--sshloginfile", "--env", "--colsep", "--max-replace-args", "--load", "--memfree",
     "--nice", "--tagstring", "--basefile", "--return", "--transferfile", "--block", "--block-size", "--halt",
-    "--rpl", "--termseq", "--limit", "--arg-file", "--delimiter", "--max-args",
+    "--rpl", "--termseq", "--limit", "--arg-file", "--delimiter", "--max-args", "--header", "--trim", "--arg-sep",
+    "--arg-file-sep", "--id", "--semaphorename", "--semaphoretimeout",
 )  # fmt: skip
 
 
@@ -4974,7 +4994,8 @@ def _fed_commands(
     folders = [cwd]
     replace: str | None = None
     colsep: str | None = None
-    from_file = piped = semaphore = batches = False
+    from_file = piped = semaphore = batches = trim = False
+    seps, file_seps = {":::", ":::+"}, {"::::", "::::+"}  # where its argument lists start (`--arg-sep ,,`)
     size = 0  # how many arguments each command is given (`-N 2`), 0 for all it can take
     # How it cuts its input into arguments: at blanks (xargs), at each line (xargs -I, parallel), not at all
     # (-0, the whole input one argument), or at a delimiter (-d).
@@ -4990,9 +5011,15 @@ def _fed_commands(
             replace = value or "{}"  # GNU's `--replace[=R]`, `-i`, `-iR`
         elif flag in ("-a", "--arg-file"):
             from_file = True
-        elif name == "parallel" and flag in ("--pipe", "--pipepart"):
+        elif name == "parallel" and flag in ("--pipe", "--pipepart", "--spreadstdin"):
             piped = True
             from_file = from_file or flag == "--pipepart"
+        elif name == "parallel" and flag == "--trim":
+            trim = True
+        elif name == "parallel" and value and flag == "--arg-sep":
+            seps.add(value)
+        elif name == "parallel" and value and flag == "--arg-file-sep":
+            file_seps.add(value)
         elif name == "parallel" and flag == "--semaphore":
             semaphore = True
         elif name == "parallel" and value is not None and flag == "--joblog":
@@ -5008,26 +5035,44 @@ def _fed_commands(
         if flag in (_PARALLEL_BATCHES if name == "parallel" else _XARGS_BATCHES):
             batches = True
             size = int(value) if value and value.isdigit() and flag in ("-n", "-N", "-L", "--max-args") else 0
+    if name == "xargs" and replace is not None and not any(replace in w for w in command):
+        # BSD xargs appends what it reads when -I's or -J's string isn't in the command (review of #855, round
+        # 4): as plain xargs, any of it may be the last word.
+        replace, batches = None, True
     if semaphore:
         return [command], files, folders  # `sem cmd`: run once, as written
     if piped:
-        if command and _shell_stdin_program(command):  # `… | parallel --pipe sh`: the shell runs what is piped in
+        # `… | parallel --pipe sh`: the shell runs what is piped in. Past a launcher (`env sh`, `timeout 5 bash`),
+        # a one-word command line split (`'sh -s'`); an interpreter, or a shell given a script, runs what the
+        # gate can't read (review of #855, round 4).
+        inner = _tokens(command[0]) if len(command) == 1 and re.search(r"\s", command[0]) else command
+        while inner and _runner_name(inner[0]) in _RUNS_NEXT:
+            past = _runner_end(inner, 0)
+            if past is None:
+                break
+            inner = inner[past[0] :]
+        program = _program(inner[0]) if inner else ""
+        if program in _SHELLS and _shell_stdin_program(inner):
             texts = [] if from_file else _fed_texts(fed)
-            given = _stdin_args(command)
+            given = _stdin_args(inner)
             return [["sh", "-c", text, *given] for text in texts or [UNSEEN_INPUT]], files, folders
+        if program in _SHELLS or _INTERPRETER.match(program):
+            return [["sh", "-c", UNSEEN_INPUT]], files, folders
         return [command], files, folders
     jobs: list[list[str]] = []  # the arguments each command it runs is given
     operands: list[str] = []
     # xargs' input read each way it may be (zsh's echo and bash's, BSD's xargs and GNU's): each is one command's
     # arguments, in order, so its last stays the last (`cp`'s destination). None: just `operands`, in one.
     readings: list[list[str]] | None = None
-    if name == "parallel" and any(w in _PARALLEL_ARGS for w in command):
-        at = next(k for k, w in enumerate(command) if w in _PARALLEL_ARGS)
+    starts = seps | file_seps | {sep + "+" for sep in seps | file_seps}
+    if name == "parallel" and any(w in starts for w in command):
+        at = next(k for k, w in enumerate(command) if w in starts)
         command, lists = command[:at], command[at:]
         groups: list[list[str]] = [[UNSEEN_INPUT]] if from_file else []  # `-a FILE` is one more source
         for word in lists:
-            if word in _PARALLEL_ARGS:  # `:::+` pairs with the group before: read as `:::`, every pairing
-                groups.append([UNSEEN_INPUT] if word.startswith("::::") else [])
+            if word in starts:  # `:::+` pairs with the group before: read as `:::`, every pairing
+                files_group = word in file_seps or (word.endswith("+") and word[:-1] in file_seps)
+                groups.append([UNSEEN_INPUT] if files_group else [])
             elif groups[-1] != [UNSEEN_INPUT]:
                 groups[-1].append(word)
         import itertools
@@ -5074,12 +5119,16 @@ def _fed_commands(
         # Each command is given the next `size` arguments (all, with no count): any run of them, from any start.
         width = size or len(operands)
         jobs += [operands[k : k + width] for k in range(len(operands)) if len(operands[k : k + width]) > 1]
+    if trim:
+        jobs += [t for job in jobs if (t := [a.strip() for a in job]) != job]  # `--trim lr`: blanks taken off
     if colsep is not None and jobs:
         # Each column is a `{1}`, `{2}`…: judged as a job's arguments of their own, beside the whole line. A
-        # separator the gate can't read as a pattern leaves what the columns are unknown.
-        try:
-            split = [[c for arg in job for c in re.split(colsep, arg) if c] for job in jobs]
-        except re.error:
+        # separator other than plain text (`\t` too) or a plain class (`[,;]`), which perl and Python read
+        # alike, leaves what the columns are unknown (`'\v'`, `'[[:space:]]'`: review of #855, round 4).
+        literal = colsep.replace("\\t", "\t")
+        if re.fullmatch(r"[^\\\[\]().*+?{}|^$]+|\[[^\[\]\\:^]+\]", literal):
+            split = [[c for arg in job for c in re.split(literal, arg) if c] for job in jobs]
+        else:
             split = [[UNSEEN_INPUT]]
         jobs += [job for job in split if job not in jobs]
         operands = list(dict.fromkeys([*operands, *(w for job in split for w in job)]))
@@ -5995,8 +6044,12 @@ def _bind_script(script: str, rest: list[str]) -> str:
     unfound = len(re.findall(r"\(\s*\)", masked)) > len(bodies)
     starts, ends = [0, *(e for _, e in bodies)], [*(b for b, _ in bodies), len(script)]
     outside = "".join(script[a:b] for a, b in zip(starts, ends, strict=True))
-    if in_eval or unfound or not _substitutable(outside):
-        return _ANY_POSITIONAL.sub(UNSEEN_INPUT, script)
+    # A command word the shell computes (`c=set; $c -- "$2"`, `"$c"`, `${c}`, `$(…)`) may be `set` or `shift`:
+    # the arguments are then unknown (review of #855, round 4).
+    # zsh's `$argv` is the arguments too, in forms _put_args doesn't fill.
+    computed = _COMPUTED_WORD.search(outside) or _ARGV.search(outside)
+    if in_eval or unfound or not _substitutable(outside) or computed:
+        return _unseen_positionals(script)
     name, args = rest[0], rest[1:]
     moves = _SHIFT_WORD.search(outside) or _SHIFT_WORD.search(_unquoted(outside))  # `sh""ift` is shift too
 
@@ -6009,6 +6062,32 @@ def _bind_script(script: str, rest: list[str]) -> str:
 
     shifts = range(len(args) + 1) if moves else range(1)
     return "\n".join(put(args[k:]) for k in shifts)
+
+
+# A command word that is an expansion, where a command starts (past its assignments).
+_COMPUTED_WORD = re.compile(
+    r"(?:^|[;&|\n(){}]|(?<![\w-])(?:then|do|else|elif|!|builtin|command|exec))\s*"
+    r"(?:[A-Za-z_]\w*=\S*\s+)*[\"']?\$(?:\{?[A-Za-z_]|\()"
+)
+# zsh's `$argv`, `${argv[2]}`, `$argv[1,2]`: the arguments as an array.
+_ARGV = re.compile(r"\$\{?argv\b(?:\[[^\]]*\])?\}?")
+
+
+def _unseen_positionals(script: str) -> str:
+    """``script`` with each positional parameter as input the gate can't see. One that can spread into several
+    words (``"$@"``, ``${@: -2}``, ``$*``, zsh's ``$argv``) is two of them, each a word of its own even inside
+    double quotes, so a ``cp`` given them still has a destination (``find a ~/.zshrc -exec bash -c 'cp
+    "${@: -2}"' _ {} +``: review of #855, round 4)."""
+    spans = _quoted_spans(script)
+
+    def one(m: re.Match[str]) -> str:
+        text = m[0].lstrip("\\")
+        if not (text.startswith(("$@", "$*", "${@", "${*", "${#@", "${#*")) or _ARGV.fullmatch(text)):
+            return UNSEEN_INPUT
+        quoted = any(a < m.start() < b and script[a] == '"' for a, b in spans)
+        return f'{UNSEEN_INPUT}" "{UNSEEN_INPUT}' if quoted else f"{UNSEEN_INPUT} {UNSEEN_INPUT}"
+
+    return re.sub(f"{_ANY_POSITIONAL.pattern}|{_ARGV.pattern}", one, script)
 
 
 def _unquoted(body: str) -> str:
@@ -6578,10 +6657,15 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
         previous = segment if resolved is words else _resolved_text(segment, words, resolved)
         if resolved is not words:  # for the gate's text check too (raw_read), in the folder it runs in
             RESOLVED.append(f"cd {shlex.quote(cwd)} && {previous}" if cwd else previous)
-        if words[:1] in (["cd"], ["pushd"], ["chdir"]):
-            if words[0] == "pushd":
+        bare = words
+        while bare and _ASSIGN.match(bare[0]):
+            bare = bare[1:]
+        if bare[:1] in (["cd"], ["pushd"], ["chdir"]):
+            if bare[0] == "pushd":
                 dirstack.append(cwd)
-            cwd, oldpwd = _cd_into(cwd, oldpwd, words), cwd
+            # `CDPATH=.. cd .` looks for `.` in `..` first: where it lands is unknown (review of #855, round 4).
+            cdpath = any(w.startswith("CDPATH=") for w in words[: len(words) - len(bare)])
+            cwd, oldpwd = (UNPLACED_CWD if cdpath else _cd_into(cwd, oldpwd, bare)), cwd
         elif words[:1] == ["popd"]:
             # Back where the last pushd left; with none (a popd the command didn't push) where the shell started,
             # as far as a run's `pushd x && …; popd` goes (an unknown folder would deny every write after it).

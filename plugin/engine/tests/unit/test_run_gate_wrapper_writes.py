@@ -403,7 +403,8 @@ def test_the_reviews_forms_are_denied(present: Path, home: Path, form: str) -> N
         "find {S} -name '*.pyc' -delete",
         "find {S} -type f -exec cp {{}} {S}/out/ \\;",
         "find {S} -name x -execdir cp /tmp/x y \\;",
-        "find ~ -maxdepth 0 -execdir true \\;",
+        # Not `~`: since #865 a search of a folder that holds secrets is a secret read of its own.
+        "find {S} -maxdepth 0 -execdir true \\;",
         "find notes -name '*.md' -print0 | xargs -0 grep -l TODO",
         "ls notes | xargs -I{{}} cp notes/{{}} {S}/n/",
         "echo {S}/a | xargs rm",
@@ -1089,3 +1090,76 @@ def test_xargs_words_cut_at_a_nul_and_read_loosely() -> None:
     assert live_run._xargs_words("notes/a.md\0notes/b.md\0") == ["notes/a.md", "notes/b.md"]
     assert live_run._loose_words("'/h/.zs\\'hrc") == ["/h/.zshrc"]
     assert live_run._loose_words("/h/.zs\\\nhrc") == ["/h/.zshrc"]
+
+
+# ----- The fifth review (round 4 of #855's) ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        # 1. `set` behind a variable.
+        'sh -c \'c=set; $c -- "$2"; cp /tmp/x "$1"\' _ a {H}/.zshrc',
+        'sh -c \'c=set; $c "$2"; cp /tmp/x "$1"\' _ a {H}/.zshrc',
+        'sh -c \'c=set; ${{c}} -- "$2"; cp /tmp/x "$1"\' _ a {H}/.zshrc',
+        'sh -c \'c=set; "$c" -- "$2"; cp /tmp/x "$1"\' _ a {H}/.zshrc',
+        # 2. BSD xargs -J (and -I) appends its input when its string isn't in the command.
+        "printf '{H}/.zshrc\\n' | xargs -J{{}} cp /tmp/x",
+        "printf '{H}/.zshrc\\n' | xargs -J % cp /tmp/x",
+        "printf '{H}/.zshrc\\n' | xargs -J{{}} -L1 cp /tmp/x",
+        "printf '/tmp/x {H}/.zshrc\\n' | xargs -I{{}} -L1 cp",
+        # 3. `{} +` into a shell that spreads its arguments.
+        "find /tmp/x {H}/.zshrc -maxdepth 0 -exec bash -c 'cp \"${{@: -2}}\"' _ {{}} +",
+        "find /tmp/x {H}/.zshrc -maxdepth 0 -exec bash -c 'cp \"${{@:1}}\"' _ {{}} +",
+        "find /tmp/x {H}/.zshrc -maxdepth 0 -exec zsh -c 'cp $argv' _ {{}} +",
+        # 4. An -execdir command's folder spelled through an expansion.
+        "find {S}/c2/plugins -maxdepth 0 -execdir sh -c 'cd \"$PWD/..\"; cp /tmp/x .zshrc' \\;",
+        "find {S}/c2/plugins -maxdepth 0 -execdir sh -c 'cd \"$PWD\"/..; cp /tmp/x .zshrc' \\;",
+        "find {S}/c2/plugins -maxdepth 0 -execdir sh -c 'cd \"$(pwd)/..\"; cp /tmp/x .zshrc' \\;",
+        "find {S}/c2/plugins -maxdepth 0 -execdir sh -c 'cd \"$(pwd -P)/..\"; cp /tmp/x .zshrc' \\;",
+        "find {S}/c2/plugins -maxdepth 0 -execdir sh -c 'cd \"${{0%/*}}/..\"; cp /tmp/x .zshrc' {{}} \\;",
+        "find {S}/c2/plugins -maxdepth 0 -execdir sh -c 'CDPATH=.. cd . ; cp /tmp/x .zshrc' \\;",
+        # 5. parallel's residuals, sem's and niceload's options, parsort's -o, a NUL BSD xargs drops.
+        "parallel --colsep '\\v' cp {{1}} {{2}} ::: '/tmp/x {H}/.zshrc'",
+        "parallel --colsep '[[:space:]]' cp {{1}} {{2}} ::: '/tmp/x {H}/.zshrc'",
+        "parallel --header : cp /tmp/x {{f}} ::: f ::: {H}/.zshrc",
+        "parallel --trim lr cp /tmp/x {{}} ::: ' {H}/.zshrc '",
+        "parallel --arg-sep ,, cp /tmp/x ,, {H}/.zshrc",
+        "parallel --arg-file-sep ++ cp /tmp/x ++ /tmp/list",
+        "echo 'cp /tmp/x {H}/.zshrc' | parallel --pipe env sh",
+        "echo 'cp /tmp/x {H}/.zshrc' | parallel --pipe timeout 5 bash",
+        "echo 'cp /tmp/x {H}/.zshrc' | parallel --pipe 'sh -s'",
+        "echo 'cp /tmp/x {H}/.zshrc' | parallel --pipe python3",
+        "echo 'cp /tmp/x {H}/.zshrc' | parallel --spreadstdin sh",
+        "sem --id x cp /tmp/x {H}/.zshrc",
+        "sem -j 2 --id x cp /tmp/x {H}/.zshrc",
+        "niceload cp /tmp/x {H}/.zshrc",
+        "niceload -l 2 cp /tmp/x {H}/.zshrc",
+        "parsort -o {H}/.zshrc /tmp/x",
+        "printf '{H}/.zsh\\0rc' | xargs cp /tmp/x",
+    ],
+)
+def test_the_fifth_reviews_forms_are_denied(chains: Path, home: Path, present: Path, form: str) -> None:
+    _denied(_bash(present, form.format(H=home, S=chains)))
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "sh -c 'c=echo; \"$c\" hi; cp /tmp/x {S}/y'",
+        "printf '{S}/a\\n' | xargs -J% cp % {S}/plain/",
+        "find {S}/plain -maxdepth 0 -exec bash -c 'ls \"$@\"' _ {{}} +",
+        "find {S}/plain -maxdepth 0 -execdir sh -c 'cd \"$PWD\"; cp /tmp/x out' \\;",
+        'cd {S} && cd "$PWD/plain" && cp /tmp/x out',
+        "parallel --colsep , cp {{1}} {{2}} ::: '{S}/a,{S}/b'",
+        "parallel --colsep '\\t' echo {{1}} ::: a",
+        "echo 'echo hi' | parallel --pipe env sh",
+        "echo x | parallel --pipe wc -l",
+        "sem --id x echo hi",
+        "niceload -l 2 echo hi",
+        "parsort -o {S}/sorted /tmp/x",
+    ],
+)
+def test_ordinary_forms_of_the_fifth_review_pass(chains: Path, home: Path, present: Path, form: str) -> None:
+    command = form.format(H=home, S=chains)
+    assert _bash(present, command) is None, command
