@@ -194,8 +194,72 @@ ADDED_ALTERNATIVES = (
 )
 ADDED_PATTERN = "|".join(ADDED_ALTERNATIVES)
 ADDED_PATTERN_RE = re.compile(ADDED_PATTERN)
-# Everything appended to the old pattern, in prefilter.sh's order: the expansions, HOME, then the readers.
-NEW_ALTERNATIVES_PATTERN = f"{EXPANSION_PATTERN}|{ADDED_PATTERN}|{READER_PATTERN}"
+# Where the shell looks for a program (PR #840's security review): any mention of PATH, zsh's `path` as a word,
+# `hash`, `rehash` and `commands[…]` (the command table), and zsh's `emulate`, whose `-c` runs code. After a change a
+# bare command word may run a file of the run's own, so Python judges each one.
+# A builtin that reads a number, or a numeric test: with an `=` anywhere, a value may set PATH as arithmetic
+# (round 3 of #879: `x=PA''TH=1; let x; ls`).
+_ARITH = (
+    r"(^|[^A-Za-z0-9_.-]|\\[nt])(let|integer|float|repeat|break|continue|shift|return|exit|typeset|declare|local"
+    r"|readonly|export|printf)([^A-Za-z0-9_.-]|$)|(^|[^A-Za-z0-9_-]|\\[nt])-(eq|ne|lt|le|gt|ge)([^A-Za-z0-9_-]|$)"
+)
+PATH_ALTERNATIVES = (
+    r"(^|[^A-Za-z0-9_]|\\[nt])PATH([^A-Za-z0-9_]|$)",
+    r"(^|[^A-Za-z0-9_./-]|\\[nt])path([^A-Za-z0-9_./-]|$)",
+    r"(^|[^A-Za-z0-9_.-]|\\[nt])(hash|rehash|emulate)([^A-Za-z0-9_.-]|$)",
+    r"commands\[",
+    r"(^|[^A-Za-z0-9_.-]|\\[nt])commands([^A-Za-z0-9_.-]|$)",
+    f"=.*({_ARITH})|({_ARITH}).*=",
+)
+PATH_PATTERN = "|".join(PATH_ALTERNATIVES)
+# A run's commands that change where a program is found, or run code through emulate, and that no other rule
+# matched: each must now reach Python.
+PATH_FORMS = (
+    "PATH=tmp evil.sh",
+    "PATH=tmp ls",
+    "PATH= evil.sh",
+    "export PATH",
+    "path=tmp; evil.sh",
+    "path+=tmp; evil.sh",
+    "typeset -U path",
+    "hash ls=tmp/evil; ls",
+    "hash -p tmp/evil ls; ls",
+    "rehash; ls",
+    "emulate sh -c 'cat notes.md'",
+    "emulate -L zsh; ls",
+    "commands[ls]=tmp/evil; ls",
+    # review of #879: after a newline or a tab (JSON \n, \t), and the whole table
+    "true\n\tPATH=tmp evil.sh",
+    "echo a;\tPATH=tmp evil.sh",
+    "ls\nPATH=tmp\nls",
+    "commands=(ls tmp/ls); ls",
+    "commands+=(ls tmp/ls); ls",
+    "set -A commands ls tmp/ls; ls",
+    "read -A commands < f; ls",
+    # round 3 of #879: a value read as arithmetic, with PATH spelled apart
+    "x=PA''TH=1; let x; ls",
+    "x=PA''TH=1; [[ 1 -eq x ]]; ls",
+    "x=PA''TH=1; repeat x true; ls",
+    "x=PA''TH=1; for i in 1; do break x; done; ls",
+    "integer y; x=PAT; x+=H=1; y=x; ls",
+)
+# Their neighbours, which stay in the shell: a longer name, a path's part, a word that only holds the letters.
+NOT_PATH_FORMS = (
+    "echo MANPATH",
+    "ls docs/path",
+    "ls path/docs",
+    "ls my-path",
+    "echo pathway",
+    "echo rehashed",
+    "ls hash.txt",
+    "echo emulated",
+    "echo subcommands",
+    "ls commands.txt",
+    "exit 1",
+    "ls -lt",
+)
+# Everything appended to the old pattern, in prefilter.sh's order: the expansions, HOME, the readers, then PATH.
+NEW_ALTERNATIVES_PATTERN = f"{EXPANSION_PATTERN}|{ADDED_PATTERN}|{READER_PATTERN}|{PATH_PATTERN}"
 # What the last, case-sensitive match finds once quotes and backslashes are removed (\n and \t as spaces): the
 # names a run may not set, and, anywhere in the command, a builtin that sets or unsets what it names, its own name
 # perhaps quoted (`"read"`, `\export`), since its target may be built at run time (`read HOM?`, `export H$v=…`).
@@ -1430,6 +1494,26 @@ def test_harmless_neighbours_stay_in_the_shell(world: World) -> None:
 @pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
 def test_every_reader_form_reaches_python_in_a_run(world: World, shell: str) -> None:
     assert [c for c in READER_FORMS if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_path_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    assert [c for c in PATH_FORMS if not _judged(world, c, shell)] == []
+
+
+def test_the_path_alternatives_are_what_sends_the_path_forms() -> None:
+    """What this change is for: before it, none of these reached a gate."""
+    values = ['"command": ' + json.dumps(c) for c in PATH_FORMS]
+    assert len(_matching_lines(PATH_PATTERN, values)) == len(PATH_FORMS)
+    before = f"{_edited(_pattern(OLD['kb-read-gate']))}|{EXPANSION_PATTERN}|{ADDED_PATTERN}|{READER_PATTERN}"
+    unseen = ("PATH=tmp evil.sh", "PATH= evil.sh", "path=tmp; evil.sh", "hash ls=tmp/evil; ls", "rehash; ls")
+    assert set(unseen) <= set(PATH_FORMS)
+    assert _matching_lines(before, ['"command": ' + json.dumps(c) for c in unseen]) == set()
+    assert all(_balanced(a) for a in PATH_ALTERNATIVES)
+
+
+def test_harmless_path_neighbours_stay_in_the_shell(world: World) -> None:
+    assert [c for c in NOT_PATH_FORMS if _judged(world, c)] == []
 
 
 def test_the_reader_alternatives_are_what_sends_the_vault_root_forms(world: World) -> None:

@@ -1497,7 +1497,9 @@ def test_a_path_change_that_puts_another_git_first_is_refused(home: Path) -> Non
         "mkdir -p ~/nb && cp ~/out/bin/git ~/nb/git && PATH=~/nb:$PATH git log --oneline",  # made there first
         "sh -c 'PATH=$HOME/out/bin:$PATH git log --oneline'",
     ):
-        assert "another git" in _denied(_run(home, command)) or GIT_FORMS_MESSAGE in _denied(_run(home, command))
+        reason = _denied(_run(home, command))
+        # `mkdir` and `cp` before the change are bare words the changed PATH may find too: refused first, as such
+        assert "another git" in reason or GIT_FORMS_MESSAGE in reason or "where the shell looks" in reason
     _denied(_run(home, "PATH=$PATH:~/out/bin git log --oneline"))  # a folder of the run's, even after
 
 
