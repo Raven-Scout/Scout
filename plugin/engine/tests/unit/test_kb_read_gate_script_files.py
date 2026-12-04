@@ -893,8 +893,11 @@ def test_a_tracked_script_after_a_writer_not_handed_it_is_recorded(repo: Path, b
 )
 def test_a_tracked_script_after_a_writer_handed_it_is_still_refused(repo: Path, before: str) -> None:
     reason = _denied(_bash(repo, f"{before}; bash scripts/count.sh"))
-    # an unpack at the vault's top may also replace its runner scripts, and that deny comes first (round 10, B6)
-    assert "may write it first" in reason or (before.startswith("tar") and "runner scripts" in reason)
+    # an unpack at the vault's top may also replace its git folder or runner scripts, and that deny comes first
+    # (round 10, B6; #842's folder check)
+    assert "may write it first" in reason or (
+        before.startswith("tar") and ("runner scripts" in reason or ".git" in reason)
+    )
 
 
 def test_an_untracked_script_after_any_writer_the_gate_cant_follow_is_refused(repo: Path) -> None:

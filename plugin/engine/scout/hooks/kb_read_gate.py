@@ -68,7 +68,7 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
 from scout import paths
-from scout.kb.live_run import _DIGIT_PARAMS, _PARAM, _SUBST_NAME, _VAR
+from scout.kb.live_run import _DIGIT_PARAMS, _PARAM, _SUBST_NAME, _VAR, PREFIX, TREE, WriteKind
 from scout.kb.raw_read import KB_DIRS, filter_reaches_kb, is_kb_note_path, is_kb_path, raw_kb_read
 
 if TYPE_CHECKING:
@@ -253,6 +253,18 @@ def _deny_too_many(form: str) -> str:
     )
 
 
+def _deny_unpacked(form: str) -> str:
+    from scout.kb import hook_paths as hp
+
+    folder = form[len(hp.UNPACKED) :].strip(" ()") or "a folder"
+    return (
+        f"{MARK} In a scheduled run, a shell command doesn't write inside a folder it unpacked an archive into (or "
+        f"copied from another host) earlier in the same command: this one unpacked into {folder}, and what lands "
+        "there, links included, can't be checked first. Write inside it in a separate command; removing a file "
+        "directly in that folder (`rm out/a.tgz`) is fine."
+    )
+
+
 def _deny_unresolved(form: str) -> str:
     return (
         f"{MARK} In a scheduled run, a shell command writes only paths Scout's gate can read: this one writes "
@@ -364,6 +376,14 @@ def _deny_inline_write(form: str) -> str:
     )
 
 
+def _deny_anywhere(form: str) -> str:
+    return (
+        f"{MARK} This copy, extract or backup makes {form}: an option or a variable the gate can't see (a backup "
+        "suffix from SIMPLE_BACKUP_SUFFIX, an option it doesn't know, absolute member paths) decides where it "
+        "writes. Spell the option out (`--suffix=.bak`), drop it, or say in the run notes what the run needs."
+    )
+
+
 def _deny_secrets(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't read or change {form} (~/.scout-secrets): API keys and tokens. The "
@@ -466,11 +486,14 @@ def _deny_skip_form(form: str) -> str:
 
     if form.startswith(GIT_FORM):
         return _deny_git_form(form)
+    if form.startswith(hp.UNPACKED):
+        return _deny_unpacked(form)
 
     by_form = {
         hp.TOO_MANY: _deny_too_many,
         hp.UNRESOLVED: _deny_unresolved,
         hp.INLINE_WRITE: _deny_inline_write,
+        hp.ANYWHERE: _deny_anywhere,
         hp.SECRETS: _deny_secrets,
         hp.DELEGATE_STATE: _deny_delegate_state,
         hp.TELEGRAM_INBOUND: _deny_telegram_inbound,
@@ -601,11 +624,14 @@ def _decide_bash(
         # `*/` is folders only: keep the slash a join drops, or the glob would match files too.
         return joined + "/" if text.endswith("/") and not joined.endswith("/") else joined
 
-    def protect(raw: str, removes: bool) -> str | None:
+    def protect(raw: str, removes: WriteKind) -> str | None:
         target = resolve(raw)
         if target is None:
             return hook_paths.UNRESOLVED  # round 3, must-fix 1: a run writes only paths the gate can read
-        check = hook_paths.removes_protected if removes else hook_paths.protected_write
+        # live_run's kinds: a folder written below (an extract), a name split extends, a removal, a write.
+        check = {TREE: hook_paths.tree_write_protected, PREFIX: hook_paths.prefix_write_protected}.get(
+            str(removes), hook_paths.removes_protected if removes else hook_paths.protected_write
+        )
         # A glob writes (or removes) whatever it matches: judge each match, and the literal spelling.
         targets = _glob_targets(target)
         if targets is None:
@@ -753,6 +779,8 @@ def _decide_bash(
             git_read=git_read,
             embedded=embedded,
             home=env.get("HOME"),
+            session_cwd=str(cwd),
+            place=resolve,
             command_word=command_word,
             run_path=env.get("PATH"),
             script=script,
@@ -851,6 +879,9 @@ def decide(
         command = tool_input.get("command")
         if not isinstance(command, str):
             raise ValueError("Bash call without a command")
+        blank = _word_blank(command)
+        if blank is not None:
+            return _deny_word_blank(blank)
         reason = _decide_bash(command, cwd, vault, env, mode, reader=reader)
         from scout.kb.live_run import DENIED_IN
 
@@ -936,6 +967,39 @@ def _links_to_vault(links: list[str], vault: Path, resolve: Callable[[str], str 
         if git_read.rel_to(home, target) is not None or git_read.rel_to(target, home) is not None:
             return True
     return False
+
+
+# What Python's str.split (and `\s`, and shlex for `\r`) splits on but zsh keeps inside a word; a test pins it to
+# every str.isspace() character but a space, tab or newline.
+_WORD_BLANKS = re.compile("[\x0b\x0c\r\x1c\x1d\x1e\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]")
+_BLANK_NAMES = {"\x0b": "vertical tab", "\x0c": "form feed", "\r": "carriage return", "\x85": "next line"}
+
+
+def _word_blank(command: str) -> str | None:
+    """The first of :data:`_WORD_BLANKS` in ``command`` outside the here-document bodies it only reads as data
+    (a body a program may run counts), or None. zsh keeps such a character inside a word (`cut<CR>/../bin/sh` is
+    one program, `k<CR>` one file name, `k[<CR>-z]` one glob), where the gate's readers would split."""
+    if not _WORD_BLANKS.search(command):
+        return None
+    from scout.kb.raw_read import _heredoc_parts
+
+    outer, run_bodies = _heredoc_parts(command)
+    for text in (outer, *run_bodies):
+        m = _WORD_BLANKS.search(text)
+        if m:
+            return m.group()
+    return None
+
+
+def _deny_word_blank(blank: str) -> str:
+    import unicodedata
+
+    name = _BLANK_NAMES.get(blank) or unicodedata.name(blank, "").lower() or "an unnamed blank"
+    return (
+        f"{MARK} A scheduled run's command separates its words with plain spaces, tabs and newlines. This one holds "
+        f"a {name} (U+{ord(blank):04X}) outside a here-document's text, which the shell keeps inside a word, so the "
+        "command can't be judged as it would run. Retype it without that character."
+    )
 
 
 # A command names the vault's KB folders: one spelled out, or action-items/ itself (which holds context/).
