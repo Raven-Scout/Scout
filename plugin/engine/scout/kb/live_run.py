@@ -1628,7 +1628,7 @@ MAX_DEPTH = 6
 _STATE: dict[str, Any] = {
     "checked": 0, "secrets": 0, "reads": 0, "literal": 0, "vars": {}, "bodies": [], "unparsed": False, "capped": False,
     "parsing": False, "fs_changed": "", "links": [], "expanded": set(), "lists": [], "git_env": False, "made": [],
-    "gone": [], "makes": None, "mktemp_nonce": "", "mktemps": set(), "command": "", "glob_options": None,
+    "gone": [], "makes": None, "mktemp_nonce": "", "mktemps": set(), "mktemp_calls": 0, "command": "", "glob_options": None,
     "home": None, "engine_clones": [], "texts": [],
     "run_path": "", "made_links": [], "opaque_trees": [], "link_refusal": None, "place": None, "session_cwd": None,
     "made_folds": [], "made_set": set(), "made_ops": set(), "link_steps": 0, "link_spellings": [],
@@ -6564,6 +6564,7 @@ def run_escape(
             makes=makes,
             mktemp_nonce=secrets.token_hex(8),
             mktemps=set(),
+            mktemp_calls=0,
             links=[],
             made_links=[],
             opaque_trees=[],
@@ -6615,7 +6616,7 @@ def run_escape(
 
             joined = raw_read.join_continuations(command)
             if joined != command:
-                _STATE.update(made=[], gone=[])
+                _STATE.update(made=[], gone=[], mktemps=set(), mktemp_calls=0)
                 found = _run_escape(joined, depth)
             if found is None and (_STATE["made_links"] or _STATE["opaque_trees"]):
                 # A link made later in the command may be written through earlier: a loop's next pass (`for …; do
@@ -6627,7 +6628,16 @@ def run_escape(
                 repeats = _REPEATS.search(command) or _STATE["reorders"]
                 first = list(_STATE["opaque_trees"]) if repeats else []
                 _STATE.update(
-                    checked=0, secrets=0, reads=0, literal=0, opaque_trees=[], opaque_first=first, made=[], gone=[]
+                    checked=0,
+                    secrets=0,
+                    reads=0,
+                    literal=0,
+                    opaque_trees=[],
+                    opaque_first=first,
+                    made=[],
+                    gone=[],
+                    mktemps=set(),
+                    mktemp_calls=0,
                 )
                 found = _run_escape(command, depth)
         # Fail closed where the walk had to guess: an unclosed quote or a zsh group it can't rewrite (a run's
@@ -6768,7 +6778,9 @@ def _known_output(body: str) -> str | None:
     if not folder or " " in folder:
         return None
     # The mark carries this walk's own nonce, so no word the command spells can pass for it (review of #878).
-    made = f"{folder.rstrip('/') or '/'}/{MKTEMP_MARK}{_STATE['mktemp_nonce']}mktemp-XXXXXX"
+    # Each call is its own path (its count in the walk), so one `mktemp -d` vouches for no other call.
+    _STATE["mktemp_calls"] += 1
+    made = f"{folder.rstrip('/') or '/'}/{MKTEMP_MARK}{_STATE['mktemp_nonce']}-{_STATE['mktemp_calls']}mktemp-XXXXXX"
     if "d" in flags and "u" not in flags and _makes(f"{folder.rstrip('/') or '/'}/mktemp-XXXXXX", False):
         _STATE["mktemps"].add(posixpath.normpath(made))  # a folder `mktemp -d` surely makes: `cd` lands there
     return made

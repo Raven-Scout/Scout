@@ -96,6 +96,11 @@ def _run(home: Path, command: str, *, cwd: Path | None = None):
         'cd docs/kbl; D=$(mktemp -d --dry-run); cd "$D" 2>/dev/null; cat top.md',
         'cd docs/kbl; D=$(mktemp -d -p /nonexistent); cd "$D" 2>/dev/null; cat top.md',
         'cd docs/kbl; D=$(mktemp -d); cd "$D/sub" 2>/dev/null; cat top.md',
+        # each mktemp call is its own path: a real `mktemp -d` vouches for no other one
+        'cd docs/kbl; D=$(mktemp -d); E=$(mktemp -u -d); cd "$E"; cat top.md',
+        'cd docs/kbl; D=$(mktemp -d); E=$(mktemp); cd "$E"; cat top.md',
+        'cd docs/kbl; E=$(mktemp -u -d); D=$(mktemp -d); cd "$E"; cat top.md',
+        'cd docs/kbl; D=$(mktemp -d); D=$(mktemp -u -d); cd "$D"; cat top.md',
         # an option's value is no folder made (a bad mode, owner or group makes nothing at all)
         "cd docs/kbl; mkdir -m ~/elsewhere/new ~/elsewhere/x 2>/dev/null; cd ~/elsewhere/new 2>/dev/null; cat top.md",
         "cd docs/kbl; mkdir -pm ~/elsewhere/new ~/elsewhere/x 2>/dev/null; cd ~/elsewhere/new 2>/dev/null; cat top.md",
@@ -189,6 +194,7 @@ def test_a_write_after_a_refused_cd_is_judged_from_where_the_shell_stayed(home: 
         'D=$(mktemp -d); cd "$D"; cat notes.txt',
         'cd docs/kbl; D=$(mktemp -d); cd "$D"; cat top.md',
         'cd docs/kbl; cd "$(mktemp -d -t x)"; cat top.md',
+        'cd docs/kbl; D=$(mktemp -d); E=$(mktemp -d); rmdir "$D"; cd "$E"; cat top.md',
         "cd docs/kbl; mkdir -m 755 ~/elsewhere/out; cd ~/elsewhere/out; cat top.md",
         "cd docs/kbl; mkdir -- ~/elsewhere/-x; cd ~/elsewhere/-x; cat top.md",
         "cd docs/kbl; rm -rf ~/elsewhere/out; mkdir -p ~/elsewhere/out; cd ~/elsewhere/out; cat top.md",
