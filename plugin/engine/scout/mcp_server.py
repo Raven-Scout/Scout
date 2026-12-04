@@ -35,7 +35,8 @@ import json
 import secrets
 import sys
 import threading
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -52,6 +53,10 @@ HEALTH = "/healthz"
 # Newest first. A client that asks for one of these gets it; any other gets the newest.
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 MAX_BODY = 1 << 20
+# How long a call waits for the one before it. Calls run one at a time, and an
+# HTTP client that gives up doesn't stop the call it sent: without a limit, one
+# slow call (or a client retrying it) left every later call hanging with no answer.
+BUSY_WAIT_S = 45.0
 # Browser origins allowed to call (a request with no Origin header, as a connector's backend sends, always is).
 DEFAULT_ORIGINS = ("https://claude.ai", "https://claude.com")
 
@@ -495,6 +500,10 @@ def _rpc_error(msg_id: Any, code: int, message: str) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": code, "message": message}}
 
 
+class _Busy(Exception):
+    """The call before this one held the lock for longer than the server waits."""
+
+
 class ScoutMCP:
     """The MCP server's logic, without the socket: :meth:`handle` takes one HTTP request's parts."""
 
@@ -514,6 +523,7 @@ class ScoutMCP:
         self.inboxes = dict(inboxes or {})
         # One call at a time: the reads share caches and the audit log is appended line by line.
         self._lock = threading.Lock()
+        self.busy_wait = BUSY_WAIT_S
 
     # -- HTTP -----------------------------------------------------------------------
 
@@ -602,10 +612,16 @@ class ScoutMCP:
             args = {} if args is None else args
             if not isinstance(args, dict):
                 raise RpcError(INVALID_PARAMS, "arguments must be an object")
-            if name in _PROPOSE_NAMES:
-                envelope, code = self.propose(agent, str(name), args)
-            else:
-                envelope, code = self.call(agent, str(name), args)
+            try:
+                if name in _PROPOSE_NAMES:
+                    envelope, code = self.propose(agent, str(name), args)
+                else:
+                    envelope, code = self.call(agent, str(name), args)
+            except _Busy:
+                busy = aq.QueryError(
+                    "busy", f"Scout is still answering an earlier call; try {name} again in a minute", 2
+                )
+                envelope, code = aq.envelope(str(name), agent, None, error=busy), busy.code
             return {
                 "content": [{"type": "text", "text": json.dumps(envelope, indent=2)}],
                 "structuredContent": envelope,
@@ -613,6 +629,17 @@ class ScoutMCP:
                 "isError": code >= 2,
             }
         raise RpcError(METHOD_NOT_FOUND, f"method {method!r} isn't offered")
+
+    @contextmanager
+    def _turn(self) -> Iterator[None]:
+        """This call's turn at the lock; ``_Busy`` when the call before it is still running after
+        :attr:`busy_wait` seconds (nothing has run, so nothing is audited)."""
+        if not self._lock.acquire(timeout=self.busy_wait):
+            raise _Busy
+        try:
+            yield
+        finally:
+            self._lock.release()
 
     def call(self, agent: str, name: str, args: Mapping[str, Any]) -> tuple[dict[str, Any], int]:
         """Run one verb as ``agent``: ``(envelope, exit code)``, audited like ``scoutctl query``."""
@@ -623,7 +650,7 @@ class ScoutMCP:
         command = f"mcp-{name}"
         audit_args = [command, *(f"{k}={args[k]}" for k in sorted(args))]
         who: str | None = None
-        with self._lock:
+        with self._turn():
             try:
                 body = _verb(name, args)
                 who = aq.reader_for(agent, self.vault, self.env)
@@ -665,7 +692,7 @@ class ScoutMCP:
 
         command = f"mcp-{name}"
         who: str | None = None
-        with self._lock:
+        with self._turn():
             try:
                 kind, body = _proposal(name, args)
                 who = aq.reader_for(agent, self.vault, self.env)
