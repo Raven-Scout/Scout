@@ -473,12 +473,23 @@ def _deny_git_form(form: str) -> str:
     )
 
 
+def _deny_path_word(form: str) -> str:
+    return (
+        f"{MARK} A scheduled run doesn't run a program by a bare name after changing where the shell looks for it "
+        f"({form}): PATH, zsh's `path` or `hash` then decide which file runs, and the gate can't read it. Leave "
+        "PATH as it is, or only add a folder after `$PATH`, and call a program outside it by its full path. If the "
+        "run needs a tool that isn't on PATH, say so in the run notes."
+    )
+
+
 def _deny_skip_form(form: str) -> str:
     from scout.kb import hook_paths as hp
-    from scout.kb.live_run import GIT_FORM
+    from scout.kb.live_run import GIT_FORM, PATH_FORM
 
     if form.startswith(GIT_FORM):
         return _deny_git_form(form)
+    if form == PATH_FORM:
+        return _deny_path_word(form)
     if form.startswith(hp.UNPACKED):
         return _deny_unpacked(form)
 
