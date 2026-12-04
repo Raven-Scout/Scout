@@ -1020,3 +1020,108 @@ def test_a_write_the_gate_cant_place_says_so(vault: Path) -> None:
     """GNU's backup suffix with none given comes from SIMPLE_BACKUP_SUFFIX: the deny names that, not `.git`."""
     reason = _denied(_bash(vault, "gcp -b notes/a.md /tmp/"))
     assert "can't place" in reason and "SIMPLE_BACKUP_SUFFIX" in reason, reason
+
+
+# ----- security review of #842: F4 (where a copy lands), F9 (remote spellings of this host) ------------------
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        # --parents / -R: the source's own path lands below the target
+        "cd /tmp/src && gcp --parents .claude/settings.json {home}",
+        "gcp --parents /tmp/src/../../.claude/settings.json {home}",
+        "rsync -R /tmp/src/./.claude/settings.json {home}",
+        "rsync --relative /tmp/src/./.claude/settings.json {home}",
+        "cd /tmp/src && rsync -aR .claude/settings.json {home}",
+        # -T: the target is the copy itself
+        "gcp -rT /tmp/src/.claude {home}/.claude",
+        "gcp -r --no-target-directory /tmp/src/.claude {home}/.claude",
+        # --files-from: the list names what lands below the target
+        "rsync --files-from=/tmp/list /tmp/src {home}",
+        "rsync -a --files-from /tmp/list /tmp/src {home}",
+        # a backup renames what was there to its name + the suffix
+        "gcp -b -S rc /tmp/x {home}/.zsh",
+        "gcp --suffix=rc /tmp/x {home}/.zsh",  # GNU: a suffix alone turns backups on
+        "gcp -b -S rc /tmp/.zsh {home}",
+        "gmv -b -S rc /tmp/x {home}/.zsh",
+        "gmv --backup --suffix rc /tmp/x {home}/.zsh",
+        "ginstall -b -S rc /tmp/x {home}/.zsh",
+        "install -b -B rc /tmp/x {home}/.zsh",
+        "gln -b -S rc -s /tmp/x {home}/.zsh",
+        "rsync -b --suffix=rc /tmp/x {home}/.zsh",
+        "rsync -ab --suffix rc /tmp/s/.zsh {home}",
+        "SIMPLE_BACKUP_SUFFIX=rc gcp -b /tmp/x {home}/.zsh",
+        "env SIMPLE_BACKUP_SUFFIX=rc gcp -b /tmp/x {home}/.zsh",
+        "export SIMPLE_BACKUP_SUFFIX=rc; gcp -b /tmp/x {home}/.zsh",
+        "SIMPLE_BACKUP_SUFFIX=rc gmv -b /tmp/x {home}/.zsh",
+        "env gcp /tmp/x {home}/.zshrc",
+        "env -C /tmp gcp x {home}/.zshrc",
+        # F9: a bracketed host, and scp's URI form, may name this host
+        "scp /tmp/x '[::1]:.zshrc'",
+        "scp /tmp/x 'user@[::1]:.zshrc'",
+        "rsync /tmp/x '[::1]:.zshrc'",
+        "scp /tmp/x scp://localhost/.zshrc",
+        "scp /tmp/x scp://user@localhost:22/.zshrc",
+        "scp /tmp/x 'scp://[::1]:22/.zshrc'",
+        "scp /tmp/x scp://localhost/{home}/.zshrc",
+    ],
+)
+def test_security_review_forms_are_denied(vault: Path, home: Path, scratch: Path, form: str) -> None:
+    _denied(_bash(vault, form.format(home=home, S=scratch)))
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "cd /tmp/src && gcp --parents a/b.txt {S}",
+        "rsync -aR /tmp/src/./a/b.txt {S}/",
+        "gcp -rT /tmp/src {S}/d",
+        "rsync -a --files-from=/tmp/list /tmp/src {S}/",
+        "gcp -b --suffix=.bak /tmp/x {S}/y",
+        "gmv -b -S .bak /tmp/x {S}/y",
+        "rsync -ab --suffix=.old /tmp/s/ {S}/",
+        "env LC_ALL=C gcp /tmp/x {S}/y",
+        "scp /tmp/x '[::1]:{S}/y'",
+        "scp /tmp/x scp://localhost/{S}/y",
+    ],
+)
+def test_security_review_ordinary_forms_pass(vault: Path, scratch: Path, form: str) -> None:
+    command = form.format(S=scratch)
+    assert _bash(vault, command) is None, command
+
+
+@pytest.mark.parametrize(
+    ("name", "args", "files", "trees"),
+    [
+        ("cp", ["--parents", "a/b", "d"], ["d", "d/a/b"], []),
+        ("cp", ["--parents", "/a/b", "d"], ["d", "d/a/b"], []),
+        ("rsync", ["-R", "s/a/b", "d"], ["d", "d/s/a/b"], []),
+        ("cp", ["-rT", "a", "d"], ["d"], ["d"]),
+        ("cp", ["-b", "--suffix=rc", "a", "d"], ["d", "d/a", "drc", "d/arc"], []),
+        ("cp", ["--suffix", "rc", "-t", "d", "a"], ["d", "d/a", "drc", "d/arc"], []),
+        ("install", ["-b", "-B", "rc", "a", "d"], ["d", "d/a", "drc", "d/arc"], []),
+        ("rsync", ["rsync://host/m/x", "d"], ["d", "d/x"], []),
+        ("scp", ["a", "scp://host"], ["~/", "~/a", "/", "/a"], []),
+        ("rsync", ["-b", "--suffix=rc", "a", "d"], ["d", "d/a", "drc", "d/arc"], []),
+        ("scp", ["a", "[::1]:x"], ["~/x", "~/x/a"], []),
+        ("scp", ["a", "u@[fe80::1%en0]:/etc/x"], ["/etc/x", "/etc/x/a"], []),
+        ("scp", ["a", "scp://u@host:22/x"], ["~/x", "~/x/a", "/x", "/x/a"], []),
+    ],
+)
+def test_copy_writes_where_a_copy_lands(name: str, args: list[str], files: list[str], trees: list[str]) -> None:
+    got = copy_writes(name, args)
+    assert got is not None
+    assert (got.files, got.trees) == (files, trees)
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "SIMPLE_BACKUP_SUFFIX='rc' gcp -b /tmp/x {home}/.zsh",
+        "S=SIMPLE_BACKUP_SUFFIX; export $S=rc; gcp -b /tmp/x {home}/.zsh",
+        "SIMPLE_BACKUP_SUFFIX=$X gmv -b /tmp/x {home}/.zsh",
+    ],
+)
+def test_a_backup_suffix_the_gate_cannot_read_is_denied(vault: Path, home: Path, form: str) -> None:
+    _denied(_bash(vault, form.format(home=home)))
