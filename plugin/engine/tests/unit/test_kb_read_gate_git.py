@@ -1401,7 +1401,7 @@ def test_a_clone_that_isnt_a_plain_clone_of_scouts_is_refused(engine_home: Path)
 
 def test_a_push_is_refused_and_pointed_to_the_broker(engine_home: Path) -> None:
     reason = _denied(_run(engine_home, "git -C ~/.scout-worktrees/done push -u origin scout/done"))
-    assert "broker pushes it" in reason and "scout/<name>" in reason
+    assert "scoutctl engine push" in reason and "scout/<name>" in reason
 
 
 @pytest.mark.parametrize(

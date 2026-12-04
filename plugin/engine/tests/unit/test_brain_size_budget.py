@@ -66,7 +66,48 @@ PLUGIN_ROOT = Path(__file__).parent.parent.parent.parent
 #   critical-blocks check naming governance files (+~100). RESEARCH +~440: the trailer rule and the dm-sent record.
 #   RESPOND +~100: privacy's dm-sent record only; the trailer rule is its own section, kept out of respond runs, which
 #   never change Scout itself. (Measured against main's phases at 895a11b2: 47,464 / 21,743 / 7,615 / 6,044.)
-PINS = {"SKILL": 48_138, "DREAMING": 23_954, "RESEARCH": 8_057, "RESPOND": 6_147}
+# 2026-11-24 (changes map plan 3, task 14): SKILL and DREAMING re-pinned to their measure, RESEARCH and RESPOND
+# unchanged. The Changes tab replaces proposals: feedback processing's proposals paragraph (the opt-out format and its
+# apply rule) shrinks to one "Earlier proposals" line and a one-sentence "goes in directly too", while the harness
+# fallback and the owner lines gain the Changes tab wording (DREAMING -1, a wash). The critical-blocks check drops its
+# approved-proposal clause and the `scoutctl changes approve|reject` pointer for "waits in the Changes tab" (SKILL -30).
+# 2026-11-25 (Lab plan 2, task 10): RESEARCH re-pinned to its measure (+~1,926). research-targets.md now chooses the
+# run's work from the lab (owner comments, due experiments, 1–2 threads, proposals, refusals) in place of the
+# research queue (+~109 net), and the new lab-experiments.md (+~1,819) is the only place a run learns to run, collect,
+# finish and plan sandboxed experiments and to read each broker status line. Spec §6, §6.4 and §7 require both.
+# (Measured after review trims: base phases at 4efb64a5 assemble to 8,055, 2 under the old pin; the parts sum to it.)
+# 2026-11-25 (Lab plan 2, task 11): RESEARCH re-pinned by this task's added text only (+423, measured 9,982 →
+# 10,405). knowledge-integration.md's Step 3d, updating each thread worked (understanding, questions, evidence, one
+# timeline entry), and Step 3c's research→Scout route (+~185, net of a tighter 3a/3b); commit-notify.md's lab wrap in
+# both Step 4d sections (threads, approvals, comments still waiting, experiments, checkpoint bytes, the Slack privacy
+# rule) and the lab paths in Step 4a (+~169, net of the old entity list and a shorter timestamp line);
+# deep-research.md's thread targets (+~17); research-targets.md's `[for research]` inbox source and its exits (+~56,
+# net of two trimmed lines). Spec §7 and §11 require all of it. The review fixes after it (the rendered
+# `{{USER_HANDLE}}`, the `[for research]` exits) were trimmed to fit: RESEARCH measures 10,406. SKILL (+~60,
+# inbox-processing.md's route into the lab) stays inside its headroom.
+# 2026-11-25 (Lab plan 2, final review): RESEARCH lowered to its measure (10,406 → 10,253). Trims that keep every
+# rule: lab-experiments.md's folder and lifecycle restatement, one-line In/Out of bounds, the shorter not-run lines
+# and the inverted collect rule; research-targets.md's Step 1a field list, Step 1f's entity scoring on one line and
+# the lab-lock rationale. Net of the review's additions: a collected `not run` is final except three exact retry
+# answers, a `killed: <flag>` line and each model's repo, revision and sha256s go in the Result, and a missing
+# `lab.python` is not run. SKILL (48,201) stays over its literal pin, inside its headroom.
+# 2026-11-30 (Lab plan 2, review of #831: owner comments verified at read time): RESEARCH re-pinned to its measure
+# (10,733 -> 10,818, +85). Step 1b now says owner steering is a comment `lab show` marks verified, that "owner comment"
+# everywhere in the brain means a verified one (which also covers lab-experiments.md's objections and vetoes), that
+# an unverified one is plain text a run never replies to or acts on, and that the wrap names each. The branch had
+# already left RESEARCH 32 tokens under the limit, and Step 1b's remaining lines are each pinned by a test.
+# 2026-11-29, Lab plan 4: RESEARCH re-pinned to its measure (10,253 → 10,925). research-targets.md's Lab migration
+# check, the one-time grouping run that moves past research into 6–8 proposed Lab threads (`lab migration
+# status|sources|finish`, `lab propose --migration`, the privacy, failed-status and cut-short rules, its explicit-path
+# commit), is the only place a run learns it (+~443); both wraps name the grouping run's proposals and where the open
+# queue items went (+~72). The final review's ruling R9 bounds the grouping (+~49): the newest notes only, fewer
+# groups rather than padded ones, and each group proposed as soon as it is formed.
+# Trimmed first: deep-research.md's depth guidelines on one line (−~79). It also absorbs +183 of Lab plan 3 drift
+# already on the branch (measured 10,436 before this task). SKILL and DREAMING stay inside their headroom.
+# 2026-11-30, merging Lab plans 2-3 into plan 4: RESEARCH re-pinned to the merged measure (10,925 -> 11,369): plan
+# 4's migration check plus plan 2's verified-comment rule and its review-round lines (switches, run log, collect
+# markers), each pinned separately above.
+PINS = {"SKILL": 48_108, "DREAMING": 23_953, "RESEARCH": 11_369, "RESPOND": 6_147}
 GROWTH = 0.05
 SHRINK = 0.10
 
