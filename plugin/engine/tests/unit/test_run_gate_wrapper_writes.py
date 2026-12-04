@@ -210,11 +210,16 @@ UNSEEN = live_run.UNSEEN_INPUT
         (
             ["find", "s", "-exec", "cp", "x", "+", "y", "{}", "+"],
             "",
-            [(["cp", "x", "+", "y", M0], [], ""), (["cp", "x"], [], "")],
+            # With `{} +`, also given each match twice: any match may be the one command's last word.
+            [(["cp", "x", "+", "y", M0], [], ""), (["cp", "x", "+", "y", M0, M0], [], ""), (["cp", "x"], [], "")],
         ),
         (["find", "-fprint", "f"], "", [([], ["f"], "")]),
         (["find", "s", "-delete"], "", [(["rm", "-r", M0], [], "")]),
-        (["gfind", "-H", "a/b", "-execdir", "cp", "x", "{}", "+"], "w/", [(["cp", "x", "./" + N0], [], F0 + "/")]),
+        (
+            ["gfind", "-H", "a/b", "-execdir", "cp", "x", "{}", "+"],
+            "w/",
+            [(["cp", "x", "./" + N0], [], F0 + "/"), (["cp", "x", "./" + N0, "./" + N0], [], F0 + "/")],
+        ),
         (["fd", ".", "/tmp", "-x", "cp", "{}", "{//}/b"], "", [(["cp", M0, F0 + "/b"], [], "")]),
     ],
 )
@@ -771,8 +776,8 @@ def test_past_the_walk_reads_path_tests_and_globs(full_home: Path, form: str, de
 def test_run_commands_reads_runners_inputs_and_find_options(words: list[str], fed: str | None, expected: list) -> None:
     live_run._STATE["found"] = []
     assert live_run._run_commands(words, "", fed)[: len(expected)] == expected
-    assert live_run._fed_text("cat <<EOF\na\nEOF") is None
-    assert live_run._fed_text("printf '%%s' x") == "%s"
+    assert live_run._fed_texts("cat <<EOF\na\nEOF") == []
+    assert live_run._fed_texts("printf '%%s' x") == ["%s"]
 
 
 def test_runner_long_options_are_read_by_prefix() -> None:
@@ -908,3 +913,179 @@ def test_execdir_through_a_linked_folder_climbs_from_where_the_link_leads(
         f"find {scratch}/d/plugins -maxdepth 0 -exec cp /tmp/x {{}}/../../.zshrc \\;",
     ):
         _denied(_bash(present, form))
+
+
+# ----- The fourth review (round 3 of #855's): what each finding ran for real, and its ordinary forms -------------
+
+
+@pytest.fixture
+def chains(present: Path, home: Path, scratch: Path, repo: Path) -> Path:
+    """Links in the scratch folder: a chain of them to ~/.claude, one to a repository's .git, and a plain folder."""
+    (home / ".claude" / "plugins" / "p1").mkdir(parents=True, exist_ok=True)
+    (scratch / "d").symlink_to(home / ".claude")
+    (scratch / "c1").symlink_to(scratch / "d")
+    (scratch / "c2").symlink_to(scratch / "c1")
+    (scratch / "rg").symlink_to(repo / ".git")
+    (scratch / "plain").mkdir()
+    (repo / ".git" / "config.worktree").write_text("")
+    return scratch
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        # 1. A script's `set` with options before its arguments, a quoted `shift`/`set`, a function's own `$1`.
+        'sh -c \'set -e -- "$2"; cp /tmp/x "$1"\' _ a {H}/.zshrc',
+        'sh -c \'set -e "$2"; cp /tmp/x "$1"\' _ a {H}/.zshrc',
+        'sh -c \'set -o errexit -- "$2"; cp /tmp/x "$1"\' _ a {H}/.zshrc',
+        'sh -c \'set +e -- "$2"; cp /tmp/x "$1"\' _ a {H}/.zshrc',
+        'sh -c \'sh""ift; cp /tmp/x "$1"\' _ a {H}/.zshrc',
+        "sh -c 's\\hift; cp /tmp/x \"$1\"' _ a {H}/.zshrc",
+        'sh -c \'se""t -- "$2"; cp /tmp/x "$1"\' _ a {H}/.zshrc',
+        'sh -c \'f(){{ cp /tmp/x "$1"; }}; f "$2"\' _ a {H}/.zshrc',
+        'sh -c \'f(){{ cp /tmp/x "$2"; }}; f "$1" "$1"\' _ {H}/.zshrc',
+        # 2. A shell running its stdin past options with a value, or as the script /dev/stdin.
+        "bash --rcfile /dev/null -s {H}/.zshrc <<< 'cp /tmp/x \"$1\"'",
+        "bash --init-file /dev/null -s {H}/.zshrc <<< 'cp /tmp/x \"$1\"'",
+        "sh /dev/stdin {H}/.zshrc <<< 'cp /tmp/x \"$1\"'",
+        "sh /dev/fd/0 {H}/.zshrc <<< 'cp /tmp/x \"$1\"'",
+        # 3. zsh's echo reads escapes with no -e.
+        "echo '{H}/.zsh\\x72c' | xargs cp /tmp/x",
+        "echo '/tmp/a\\n{H}/.zshrc' | xargs -n1 cp /tmp/x",
+        "echo '{H}/.zsh\\x72c' | xargs -I{{}} cp /tmp/x {{}}",
+        "echo 'cp /tmp/x {H}/.zsh\\x72c' | sh",
+        # 4. Input cut into several commands: any word may be one's last.
+        "printf '/tmp/x {H}/.zshrc /tmp/y /tmp/z' | xargs -n2 cp",
+        "printf '/tmp/x {H}/.zshrc\\n/tmp/y /tmp/z\\n' | xargs -L1 cp",
+        "printf '{H}/.zshrc\\nEOF\\n' | xargs -E EOF cp /tmp/x",
+        "printf '/tmp/x {H}/.zshrc /tmp/y' | xargs -s 40 cp",
+        "printf '/tmp/x\\v{H}/.zshrc' | xargs cp",
+        "printf '{H}/.zs\\\\\\nhrc' | xargs cp /tmp/x",
+        # 5. `{} +` gives one command every match.
+        "find /tmp/x {H}/.zshrc -maxdepth 0 -exec cp {{}} +",
+        "find /tmp/x {H}/.zshrc -prune -exec cp {{}} +",
+        "find {S}/plain {H}/.claude -maxdepth 0 -exec sh -c 'cp \"$@\"' _ {{}} +",
+        # 6. A repository's git dir removed by another spelling, a glob, a brace list, rsync, or a link.
+        "rm -rf {R}/.git/",
+        "rm -rf {R}/.git//hooks",
+        "rm -rf {R}/.git/./hooks",
+        "rm -f {R}/.git/config.worktree",
+        "rm -rf {R}/.g*",
+        "rm -rf {R}/.git/hook?",
+        "rm -rf {R}/.git/*",
+        "rm -rf {R}/{{.git,src}}",
+        "rsync -a --remove-source-files {R}/.git/hooks /tmp/dst/",
+        "rsync -a --remove-source-files --exclude objects {R}/ /tmp/dst/",
+        "rm -rf {S}/rg/",
+        "ln -s {R}/.git {S}/g && rm -rf {S}/g/hooks",
+        # 7. parallel: lists combined, -C, --pipe, replacement strings it changes, -N, --replace, sem.
+        "parallel cp ::: /tmp/x ::: {H}/.zshrc",
+        "parallel ::: cp ::: /tmp/x ::: {H}/.zshrc",
+        "parallel -C , cp {{1}} {{2}} ::: '/tmp/x,{H}/.zshrc'",
+        "echo 'cp /tmp/x {H}/.zshrc' | parallel --pipe sh",
+        "echo 'cp /tmp/x {H}/.zshrc' | parallel --pipe -N1 bash",
+        "parallel --pipepart -a /tmp/script sh",
+        "parallel cp /tmp/x {{.}}rc ::: {H}/.zsh.x",
+        "parallel cp /tmp/x {{//}}/.zshrc ::: {H}/anything",
+        "parallel cp /tmp/x '{{=s/Q/rc/=}}' ::: {H}/.zshQ",
+        "parallel --plus cp /tmp/x '{{%.x}}' ::: {H}/.zshrc.x",
+        "parallel --rpl '{{Z}} s/Q/rc/' cp /tmp/x {{Z}} ::: {H}/.zshQ",
+        "parallel -N2 cp {{1}} {{2}} ::: /tmp/x {H}/.zshrc /tmp/y /tmp/z",
+        "parallel --replace ,, cp /tmp/x ,, ::: {H}/.zshrc",
+        "parallel --i ,, cp /tmp/x ,, ::: {H}/.zshrc",
+        "sem cp /tmp/x {H}/.zshrc",
+        # 8. An -execdir command's own `cd ..`, or `$PWD`, climbs from where the link leads.
+        "find {S}/c2/plugins -maxdepth 0 -execdir sh -c 'cd ..; cp /tmp/x .zshrc' \\;",
+        "find {S}/d/plugins -maxdepth 0 -execdir sh -c 'cp /tmp/x \"$PWD\"/../.zshrc' \\;",
+        "find {S}/d -maxdepth 0 -exec sh -c 'cd \"$1\"/..; cp /tmp/x .zshrc' _ {{}} \\;",
+    ],
+)
+def test_the_fourth_reviews_forms_are_denied(chains: Path, home: Path, repo: Path, present: Path, form: str) -> None:
+    _denied(_bash(present, form.format(H=home, R=repo, S=chains)))
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        # The crash: -0's names, read with no NUL in them.
+        "printf '%s\\0' notes/a.md | xargs -0 wc -l",
+        "printf 'notes/a.md\\0' | xargs -0 cat",
+        # 1–2. Options only; a function given a path the gate can read; a shell on stdin with -o.
+        "sh -c 'set -e; set -o pipefail; cp /tmp/x \"$1\"' _ {S}/y",
+        "sh -c 'f(){{ cp /tmp/x \"$1\"; }}; f {S}/y' _",
+        "bash -o pipefail -s {S}/y <<< 'cp /tmp/x \"$1\"'",
+        # 3–4. Escapes and batches over paths that are nobody's.
+        "echo '{S}/a\\x62' | xargs cp /tmp/x",
+        "printf '{S}/a {S}/b {S}/c' | xargs -n2 cp",
+        "echo {S}/a {S}/b | xargs cp -t {S}/plain",
+        # 5. `{} +` over ordinary matches.
+        "find {S}/plain -maxdepth 1 -name '*.tmp' -exec rm {{}} +",
+        "find {S}/plain -maxdepth 0 -exec cp /tmp/x {{}} +",
+        # 6. A whole repository, git's housekeeping, and rsync from a plain folder.
+        "find {R} -delete",
+        "rm -rf {R}",
+        "rm -f {R}/.git/index.lock",
+        "rm -rf {R}/.git/objects/ab",
+        "rsync -a --remove-source-files {S}/plain/ /tmp/dst/",
+        "cp /tmp/x {S}/{{a,b}}",
+        # 7. parallel's ordinary forms.
+        "parallel cp {{1}} {{2}} ::: {S}/a ::: {S}/b",
+        "parallel cp /tmp/x {S}/plain/{{#}}.txt ::: a",
+        "echo 'echo hi' | parallel --pipe sh",
+        "sem echo hi",
+        # 8. An -execdir command climbing in a plain folder.
+        "find {S}/plain -maxdepth 0 -execdir sh -c 'cd ..; cp /tmp/x out' \\;",
+    ],
+)
+def test_ordinary_forms_of_the_fourth_review_pass(
+    chains: Path, home: Path, repo: Path, present: Path, form: str
+) -> None:
+    command = form.format(H=home, R=repo, S=chains)
+    assert _bash(present, command) is None, command
+
+
+def test_a_kb_read_spelled_with_echos_escapes_is_denied(present: Path) -> None:
+    # 3, read side: zsh's echo prints `knowledge-base/a.md`.
+    (present / "knowledge-base" / "a.md").write_text("x\n")
+    _denied(_bash(present, "echo 'knowledge-bas\\x65/a.md' | xargs cat"))
+
+
+@pytest.mark.parametrize(
+    ("words", "expected"),
+    [
+        (["sh", "-s", "a"], ["sh", "a"]),
+        (["bash", "--rcfile", "/dev/null", "-s", "a"], ["bash", "a"]),
+        (["bash", "-O", "extglob", "-es", "a"], ["bash", "a"]),
+        (["sh", "/dev/stdin", "a"], ["sh", "a"]),
+        (["bash", "-o", "pipefail"], []),
+        (["sh", "script.sh", "a"], []),
+        (["sh", "-c", "cp x y", "a"], []),
+    ],
+)
+def test_stdin_args(words: list[str], expected: list[str]) -> None:
+    assert live_run._stdin_args(words) == expected
+
+
+@pytest.mark.parametrize(
+    ("body", "sets"),
+    [
+        ('set -e -- "$2"', True),
+        ("set -eu x", True),
+        ("set -o errexit -- x", True),
+        ('se""t -- x', True),
+        ("set -", True),
+        ("argv=(a)", True),
+        ("set -e", False),
+        ("set -o pipefail; set +x", False),
+        ("set", False),
+        ("typeset -a x; reset", False),
+    ],
+)
+def test_sets_args(body: str, sets: bool) -> None:
+    assert live_run._sets_args(body) is sets
+
+
+def test_xargs_words_cut_at_a_nul_and_read_loosely() -> None:
+    assert live_run._xargs_words("notes/a.md\0notes/b.md\0") == ["notes/a.md", "notes/b.md"]
+    assert live_run._loose_words("'/h/.zs\\'hrc") == ["/h/.zshrc"]
+    assert live_run._loose_words("/h/.zs\\\nhrc") == ["/h/.zshrc"]

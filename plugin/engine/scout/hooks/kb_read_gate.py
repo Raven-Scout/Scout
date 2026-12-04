@@ -724,6 +724,10 @@ def _decide_bash(
             if not names_reach(write):
                 return None
             return past_walk(root, write) or hook_paths.UNRESOLVED
+        if write.removes and spec.whole and write.template == MATCH:
+            # `find R -delete` with nothing to narrow it takes R and all below it: judged as `rm -rf R` is (a whole
+            # repository may go), as past_walk judges one it can't walk (review of #855, round 3).
+            return removal(root, vault, env)
         key = (root, spec, shown)
         if key not in found_memo:
             found_memo[key] = hook_paths.find_matches(root, spec, shown=shown)
@@ -756,6 +760,9 @@ def _decide_bash(
                     return found
         return None
 
+    def removal_of(path: str, vault: Path | None, env: Mapping[str, str]) -> str | None:
+        return hook_paths.removes_protected(path, vault, env) or hook_paths.removes_git_dir(path, env)
+
     def protect(raw: str, removes: WriteKind) -> str | None:
         target = resolve(raw)
         if target is None:
@@ -769,9 +776,12 @@ def _decide_bash(
                 if found is not None:
                     return found
             return None
-        # live_run's kinds: a folder written below (an extract), a name split extends, a removal, a write.
+        # live_run's kinds: a folder written below (an extract), a name split extends, a removal, a write. A
+        # removal is also judged as taking any repository's git dir, hooks or config (not only the vault's): by
+        # each path a glob matches and as normalised (`rm -rf R/.git/`, `R/.git//hooks`, `R/.g*`, `R/.git/hook?`:
+        # review of #855, round 3).
         check = {TREE: hook_paths.tree_write_protected, PREFIX: hook_paths.prefix_write_protected}.get(
-            str(removes), hook_paths.removes_protected if removes else hook_paths.protected_write
+            str(removes), removal_of if removes else hook_paths.protected_write
         )
         # A glob writes (or removes) whatever it matches: judge each match, and the literal spelling.
         targets = _glob_targets(target)
