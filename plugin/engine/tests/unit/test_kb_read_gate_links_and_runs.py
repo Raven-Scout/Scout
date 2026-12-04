@@ -122,13 +122,13 @@ def test_the_planting_step_is_where_the_two_step_read_is_denied(home: Path) -> N
     assert not (home / "Vault/docs/kblink").exists()
 
 
-def test_a_tree_too_big_to_look_through_makes_where_it_lands_unknown(
-    home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_tree_too_big_to_look_through_is_denied(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """What it holds lands where a later command's read never reaches the gate, so not knowing is a deny (#824's
+    round 4: a later `cat docs/clean2/…` is a command of its own). One small enough to look through is judged."""
+    assert _run(home, "cp -R docs/clean docs/clean2") is None
     monkeypatch.setattr(planted_links, "MAX_ENTRIES", 1)
-    assert _run(home, "cp -R docs/clean docs/clean2") is None  # the copy itself: nothing it can see
-    assert "knowledge-base/" in _denied(_run(home, "cp -R docs/clean docs/clean2 && cat docs/clean2/x.md"))
-    assert _run(home, "cp -R docs/clean docs/clean2 && cat docs/a.md") is None  # elsewhere: as before
+    assert _denied(_run(home, "cp -R docs/clean docs/clean2"))
+    assert _denied(_run(home, "cp -R docs/clean docs/clean2 && cat docs/a.md"))
 
 
 @pytest.mark.parametrize(

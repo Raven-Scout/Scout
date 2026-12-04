@@ -36,7 +36,11 @@ slots:
 """
 
 /// A runner whose `schedule list` fails to launch, like a missing scoutctl.
-private actor ScheduleLaunchFailingRunner: ProcessRunner {
+/// (Conforms in an extension: Swift 6.2 can reject an actor that takes a
+/// `nonisolated protocol` conformance on its declaration.)
+private actor ScheduleLaunchFailingRunner {}
+
+extension ScheduleLaunchFailingRunner: ProcessRunner {
     nonisolated func run(
         executable: URL, arguments: [String],
         environment: [String: String], workingDirectory: URL?

@@ -806,12 +806,43 @@ RUN_USAGE = [
     "git status --short | grep path | grep -E 'action-items/.*\\.md' | head -5",
     "git status --short | grep 'path' | grep -c 'PATH'",
     "git log --oneline -- path",
+    # the replay after #817: `git check-ignore` asks whether a path matches an ignore rule (names only)
+    "git check-ignore -q docs/a.md",
+    "git check-ignore -v docs/a.md",
+    "git check-ignore -q knowledge-base/a.md",  # a KB path as a name: no content is printed
+    "git check-ignore -v -n --no-index docs/a.md action-items/context/x.md",
+    "git check-ignore --quiet --verbose --non-matching -- docs/a.md",
+    "git -C docs check-ignore -qz a.md",
+    "git ls-files -o | git check-ignore --stdin -vn",
+    "git check-ref-format --branch scout/x",
+    "git check-ref-format --normalize refs/heads/scout/x",
+    "git check-ref-format --allow-onelevel --refspec-pattern 'refs/*'",
 ]
 
 
 @pytest.mark.parametrize("command", RUN_USAGE)
 def test_the_git_runs_use_is_allowed(home: Path, command: str) -> None:
     assert _run(home, command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # `--stdin -nv` prints each line it is fed: the gate judges the note it is fed from
+        "git check-ignore --stdin -nv < action-items/context/x.md",
+        "git check-ignore --stdin -n -v < knowledge-base/a.md",
+        "cat knowledge-base/a.md | git check-ignore --stdin -nv",
+        # an option check-ignore doesn't list, or a prefix of one
+        "git check-ignore --index docs/a.md",
+        "git check-ignore --verb docs/a.md",
+        "git check-ignore -x docs/a.md",
+        # check-attr prints the words of an attributes file's matching lines (git follows a link at info/attributes)
+        "git check-attr -a docs/a.md",
+        "git check-attr --all -- docs/a.md",
+    ],
+)
+def test_check_ignore_prints_no_note(home: Path, command: str) -> None:
+    _denied(_run(home, command))
 
 
 # Round 6 of the review: forms the denylists missed, all off the allowlist. `~/out` is a folder of the run's.
@@ -1370,7 +1401,7 @@ def test_a_clone_that_isnt_a_plain_clone_of_scouts_is_refused(engine_home: Path)
 
 def test_a_push_is_refused_and_pointed_to_the_broker(engine_home: Path) -> None:
     reason = _denied(_run(engine_home, "git -C ~/.scout-worktrees/done push -u origin scout/done"))
-    assert "broker pushes it" in reason and "scout/<name>" in reason
+    assert "scoutctl engine push" in reason and "scout/<name>" in reason
 
 
 @pytest.mark.parametrize(
@@ -1466,7 +1497,9 @@ def test_a_path_change_that_puts_another_git_first_is_refused(home: Path) -> Non
         "mkdir -p ~/nb && cp ~/out/bin/git ~/nb/git && PATH=~/nb:$PATH git log --oneline",  # made there first
         "sh -c 'PATH=$HOME/out/bin:$PATH git log --oneline'",
     ):
-        assert "another git" in _denied(_run(home, command)) or GIT_FORMS_MESSAGE in _denied(_run(home, command))
+        reason = _denied(_run(home, command))
+        # `mkdir` and `cp` before the change are bare words the changed PATH may find too: refused first, as such
+        assert "another git" in reason or GIT_FORMS_MESSAGE in reason or "where the shell looks" in reason
     _denied(_run(home, "PATH=$PATH:~/out/bin git log --oneline"))  # a folder of the run's, even after
 
 

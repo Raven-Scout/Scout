@@ -102,13 +102,23 @@ EDITS = [
     ("Rscript -e 'p <- \"knowledge-base/a.md\"; writeLines(toupper(readLines(p)), p)'", 1),
 ]
 
+# The edits that also print (flagged in the record: what they print may be what they read)
+PRINTING = {EDITS[2][0], EDITS[7][0]}
+
 
 @pytest.mark.parametrize(("command", "targets"), EDITS)
 def test_an_edit_of_kb_notes_is_allowed_and_recorded(home: Path, command: str, targets: int) -> None:
     assert gate.DENY_INTERPRETER_KB_EDITS is False
     assert _run(home, command) is None, command
     (row,) = _events(home, "kb_read_gate.kb_edit")
-    assert row["payload"] == {"mode": RUN["SCOUT_MODE"], "targets": targets, "non_kb_targets": 0, "unplaced_targets": 0}
+    prints = int(command in PRINTING)
+    assert row["payload"] == {
+        "mode": RUN["SCOUT_MODE"],
+        "targets": targets,
+        "non_kb_targets": 0,
+        "unplaced_targets": 0,
+        "prints": prints,
+    }
     assert row["source"] == "hook:kb-read-gate"
     assert "knowledge" not in json.dumps(row["payload"])  # no paths
 
@@ -187,7 +197,13 @@ def test_an_in_place_edit_of_a_kb_note_and_a_vault_file_counts_the_vault_file(ho
     counted apart (what it read in the KB may now be there). DENY_INTERPRETER_KB_EDITS denies it."""
     assert _run(home, command) is None, command
     (row,) = _events(home, "kb_read_gate.kb_edit")
-    assert row["payload"] == {"mode": RUN["SCOUT_MODE"], "targets": 1, "non_kb_targets": 1, "unplaced_targets": 0}
+    assert row["payload"] == {
+        "mode": RUN["SCOUT_MODE"],
+        "targets": 1,
+        "non_kb_targets": 1,
+        "unplaced_targets": 0,
+        "prints": 0,
+    }
 
 
 @pytest.mark.parametrize(

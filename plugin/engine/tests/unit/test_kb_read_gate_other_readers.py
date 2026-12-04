@@ -273,7 +273,10 @@ BUILT = [
 @pytest.mark.parametrize(
     ("command", "category"),
     [
-        ('sed "r $(echo knowledge-base/a.md)" docs/a.md', "command_output"),  # a path the shell fills in
+        (
+            'sed "r $(head -1 docs/a.md)" docs/a.md',
+            "command_output",
+        ),  # a path the shell fills in (an echo'd one is placed)
         ("awk 'BEGIN{getline l < ENVIRON[\"F\"]; print l}'", "unset_variable"),  # F set neither here nor in the run
     ],
 )
@@ -374,10 +377,17 @@ def test_other_reads_finds_what_a_command_reads(
 
 @pytest.mark.parametrize(
     "words",
-    [["diff", "a", "b"], ["dd", "of=x"], ["cat", "x"], ["perl", "-v"], ["cp", "--help"], ["source"]],
+    [["diff", "a", "b"], ["dd", "of=x"], ["cat", "x"], ["perl", "-v"], ["sed", "--help"], ["source"]],
 )
 def test_other_reads_finds_nothing_more_for_these(words: list[str]) -> None:
     assert other_reads(words[0], words[1:]) is None
+
+
+def test_a_copy_programs_help_is_read_and_reads_nothing() -> None:
+    """A copy program is read whatever its options (bsdcpio copies with --help, review of #842): ``cp --help``
+    names no source."""
+    found = other_reads("cp", ["--help"])
+    assert found is not None and (found.reads, found.dests) == ([], [])
 
 
 @pytest.mark.parametrize(

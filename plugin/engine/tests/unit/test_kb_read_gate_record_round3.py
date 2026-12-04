@@ -27,10 +27,11 @@ from tests.unit.test_kb_read_gate_scripts_and_text import home as home  # noqa: 
 
 @pytest.fixture
 def scratch(home: Path) -> Path:
-    """A run's own script, outside the vault and the plugin."""
+    """A run's own script, outside the vault and the plugin, that doesn't read its operands in its text (one that does
+    is judged as the program it is: test_kb_read_gate_round4)."""
     path = home / "scratch" / "tool.py"
     path.parent.mkdir()
-    path.write_text("import sys\nprint(len(open(sys.argv[1]).read()))\n")
+    path.write_text("import sys\nprint(len(sys.argv))\n")
     return path
 
 
@@ -108,12 +109,16 @@ def test_scouts_script_under_a_plain_runner_is_trusted(home: Path, command: str)
     "command",
     [
         f"timeout 60 env PYTHONPATH=docs python3 {PARSER} knowledge-base/a.md",
-        f"timeout --weird 60 python3 {PARSER} knowledge-base/a.md",
         f"nice uv run python3 {PARSER} knowledge-base/a.md",
     ],
 )
 def test_scouts_script_under_anything_else_is_not_trusted(home: Path, command: str) -> None:
     assert "knowledge-base/" in _denied(_run(home, command)), command
+
+
+def test_scouts_script_under_a_runner_option_the_gate_cant_read_is_denied(home: Path) -> None:
+    # The run gate's write judge speaks first: it can't tell what a wrapper with an unknown option writes (#855).
+    _denied(_run(home, f"timeout --weird 60 python3 {PARSER} knowledge-base/a.md"))
 
 
 def test_scouts_script_after_the_vaults_own_script_is_trusted_and_recorded(home: Path) -> None:
@@ -149,7 +154,9 @@ ARGV_EDIT = (
 
 def test_a_program_rewriting_its_kb_operands_is_an_edit(home: Path) -> None:
     assert _run(home, ARGV_EDIT) is None
-    assert _edits(home) == [{"mode": "morning-briefing", "targets": 2, "non_kb_targets": 0, "unplaced_targets": 0}]
+    assert _edits(home) == [
+        {"mode": "morning-briefing", "targets": 2, "non_kb_targets": 0, "unplaced_targets": 0, "prints": 0}
+    ]
 
 
 def test_a_program_writing_to_one_of_a_kb_note_and_another_file_copies_out(home: Path) -> None:

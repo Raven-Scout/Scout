@@ -106,6 +106,28 @@ class ProgramReads:
     # A process it starts from an argument list it builds at run time (`[x, "push"]`, `"g" + "it"`): a command the gate
     # can't spell, denied when the command names git, a KB path or a protected file, else recorded (built).
     runs_built: bool = False
+    # It may send over the network (an HTTP request, a socket), run code it builds (`exec`, `eval`), make a link
+    # (`os.symlink`, `os.link`), or print (to stdout or stderr): an edit of KB notes that does any of the first three is
+    # no edit (live_run judges it as the read it is); one that prints is recorded as such.
+    sends: bool = False
+    evals: bool = False
+    links: bool = False
+    prints: bool = False
+    # A symbolic link whose target or link path it builds at run time: where it points can't be judged (denied).
+    links_built: bool = False
+    # Where its symbolic links point, from the link's own folder: a folder holding a link into the KB plants it there.
+    trees: list[str] = field(default_factory=list)
+    # Its operands (its argv), whether its program reads them or not: a KB note handed to a program that doesn't
+    # read it in its text (it may in a module it imports) is recorded (live_run).
+    operands: list[str] = field(default_factory=list)
+    # The modules a Python program imports that aren't in the standard library, and where Python won't look for them:
+    # `-I`/`-P` put neither the folder it runs in nor its script's on the path, `-I`/`-E` ignore PYTHONPATH.
+    imports: list[str] = field(default_factory=list)
+    no_local_path: bool = False
+    no_env_path: bool = False
+    # A copy's source and destination when both are spelled as literals: one that lands in the KB keeps what it read
+    # there (an edit, as `cp knowledge-base/a.md knowledge-base/b.md` is allowed), any other is judged as a read.
+    copies: list[tuple[str, str]] = field(default_factory=list)
 
     def __bool__(self) -> bool:
         return bool(
@@ -119,6 +141,9 @@ class ProgramReads:
             or self.writes_built
             or self.argv_writes
             or self.unaccounted
+            or self.links_built
+            or self.operands
+            or self.imports
         )
 
 
@@ -171,6 +196,58 @@ _RUNS_CODE = {
     "php": r"(?<![\w$>:])(?:eval|create_function|assert|call_user_func\w*)\s*\(",
     "lua": r"(?<![\w.])(?:load|loadstring|loadfile|dofile)\s*\(",
     "r": r"(?<![\w.])(?:eval|parse|source|do\.call|get)\s*\(",
+}
+# What sends over the network, by its code (strings blanked): a module, class or call. JS's `require("https")` is
+# in a string, so its own pattern reads the text as written (_SENDS_TEXT).
+_SENDS = {
+    "python": r"\b(?:urllib\w*|http\.client|httplib\w*|requests|httpx|aiohttp|socket|ssl|ftplib|smtplib|telnetlib"
+    r"|xmlrpc|websockets?|paramiko|imaplib|poplib|nntplib|asyncio\.open_connection|webbrowser)\b",
+    "ruby": r"\b(?:Net::\w+|TCPSocket|UDPSocket|UNIXSocket|Socket|OpenURI|URI\.open|HTTParty|Faraday|RestClient"
+    r"|Excon)\b",
+    "js": r"(?<![\w$.])(?:fetch|XMLHttpRequest|WebSocket|EventSource|axios|undici)\b|\bDeno\.(?:connect\w*|listen\w*)"
+    r"|\bBun\.(?:connect|listen|serve)\b",
+    "php": r"(?<![\w$>:])(?:curl_\w+|fsockopen|pfsockopen|stream_socket_\w+|socket_\w+|stream_context_create|mail"
+    r"|ftp_\w+)\b",
+    "lua": r"\bsocket\b|\bhttp\.request\b",
+    "r": r"(?<![\w.:])(?:url|download\.file|socketConnection|make_socket|curl\w*|POST|PUT)\s*\(|\b(?:httr2?|RCurl)\b",
+}
+_SENDS_TEXT = {
+    "js": r"\b(?:require|import)\s*\(?\s*[\"'`](?:node:)?(?:https?|http2|net|dgram|tls)[\"'`]"
+    r"|\bfrom\s*[\"'`](?:node:)?(?:https?|http2|net|dgram|tls)[\"'`]",
+    "ruby": r"\brequire\s*\(?\s*[\"'](?:open-uri|net/\w+|socket)[\"']",
+    "lua": r"\brequire\s*\(?\s*[\"']socket",
+}
+# What prints (stdout, stderr, an exception's message). ``in_place``: under `ruby -i` the program's own `print`
+# writes into the file, so only what reaches the real stdout or stderr counts.
+_PRINTS = {
+    "python": r"(?<![\w.])(?:print|input|breakpoint)\s*\(|\bsys\.(?:stdout|stderr|__stdout__|__stderr__|exit)\b"
+    r"|\bos\.write\s*\(|\b(?:logging|pprint|warnings|traceback)\b|(?<![\w.])(?:raise|assert)\b|\bSystemExit\b",
+    "ruby": r"\$stderr|\$stdout|\bSTD(?:ERR|OUT)\b|(?<![\w.:])(?:warn|abort|raise|fail|puts|print|pp|printf|putc"
+    r"|display)\b",
+    "js": r"\bconsole\.|\bprocess\.(?:stdout|stderr)\b|(?<![\w$.])throw\b",
+    "php": r"(?<![\w$>:])(?:echo|print|printf|vprintf|print_r|var_dump|var_export|error_log|trigger_error|die|exit"
+    r"|debug_zval_dump)\b|\bSTD(?:OUT|ERR)\b",
+    "lua": r"(?<![\w.])(?:print|error)\s*\(|\bio\.(?:write|stdout|stderr)\b",
+    "r": r"(?<![\w.:])(?:print|cat|message|warning|stop|writeLines|show|str)\s*\(",
+}
+_PRINTS_IN_PLACE = {"ruby": r"\$stderr|\bSTD(?:ERR|OUT)\b|(?<![\w.:])(?:warn|abort|raise|fail)\b"}
+# Symbolic links: (call head, target argument, link argument). The target is read from the link's folder.
+_SYMLINKS: dict[str, list[tuple[str, int, int]]] = {
+    "python": [(r"\bos\.symlink", 0, 1)],
+    "ruby": [(r"\bFile\.symlink|\bFileUtils\.(?:ln_sf?|symlink)", 0, 1)],
+    "js": [(r"(?<![\w$])(?:[\w$]+\.)*(?:symlinkSync|symlink)", 0, 1)],
+    "php": [(r"(?<![\w$>:])symlink", 0, 1)],
+    "lua": [(r"\blfs\.link", 0, 1)],
+    "r": [(r"(?<![\w.])(?:file\.symlink|Sys\.junction)", 0, 1)],
+}
+# Every call that makes a link, symbolic or hard (the hard ones are copies too: _COPIES).
+_LINKS = {
+    "python": r"\bos\.(?:symlink|link)\s*\(|\.(?:symlink_to|hardlink_to|link_to)\s*\(",
+    "ruby": r"\bFile\.(?:symlink|link)\b|\bFileUtils\.(?:ln\w*|symlink)\b",
+    "js": r"(?<![\w$])(?:[\w$]+\.)*(?:symlinkSync|symlink|linkSync|link)\s*\(",
+    "php": r"(?<![\w$>:])(?:symlink|link)\s*\(",
+    "lua": r"\blfs\.link\b",
+    "r": r"(?<![\w.])(?:file\.symlink|file\.link|Sys\.junction)\s*\(",
 }
 
 
@@ -343,6 +420,17 @@ def _call(name: str, args: list[str], stdin: Sequence[str]) -> _Call | None:  # 
     return _Call(lexer, programs, operands, loops, chdir, files, in_place=in_place)
 
 
+def _writes_a_file(scan: _Scan, m: re.Match[str]) -> bool:
+    """Whether an R print call writes a file instead (``writeLines(x, p)``, ``cat(x, file = p)``): no print."""
+    if scan.lang != "r" or not re.match(r"(?:writeLines|cat)\b", m[0]):
+        return False
+    args = scan.args(m.end() - 1)
+    if not args:
+        return False
+    named = any(re.match(r"\s*(?:con|file)\s*=", scan.masked[a:b]) for a, b in args)
+    return named or (m[0].startswith("writeLines") and len(args) >= 2)
+
+
 def program_reads(name: str, args: list[str], stdin: Sequence[str] = ()) -> ProgramReads | None:
     """What ``name args`` reads and writes when ``name`` is one of this module's interpreters (see the module's
     docstring), with ``stdin`` the programs it would get there (here-documents, here-strings, a pipe's text); None
@@ -360,8 +448,8 @@ def program_reads(name: str, args: list[str], stdin: Sequence[str] = ()) -> Prog
     scan = _Scan(text, call.lang)
     reads_operands = call.loops or call.operands_read or scan.reads_operands()
     scan.judge(out)
-    if reads_operands or scan.argv_read:
-        out.reads += [(o, FILE) for o in call.operands if o not in ("-", "--")]
+    if reads_operands or scan.argv_read or scan.argv_listed:
+        out.reads += [(o, scan.argv_listed or FILE) for o in call.operands if o not in ("-", "--")]
     out.reads += [(f, FILE) for f in call.files]
     # `ruby -i`, or a program writing to its one operand (`open(sys.argv[1], "w")`): it rewrites what it's given. With
     # more operands, which one it writes isn't known (`open(sys.argv[2], "w")` may be a copy out): argv_writes. With
@@ -380,7 +468,19 @@ def program_reads(name: str, args: list[str], stdin: Sequence[str] = ()) -> Prog
     if re.search(r"\$__scout_\w+__", text):  # live_run's placeholder for what the shell fills in
         out.built = out.opaque = True
     if re.search(_RUNS_CODE.get(call.lang, r"(?!)"), scan.masked):  # code it builds or reads, then runs
-        out.built = True
+        out.built = out.evals = True
+    out.sends = bool(
+        re.search(_SENDS.get(call.lang, r"(?!)"), scan.masked) or re.search(_SENDS_TEXT.get(call.lang, r"(?!)"), text)
+    )
+    out.links = out.links or bool(re.search(_LINKS.get(call.lang, r"(?!)"), scan.masked))
+    prints = (_PRINTS_IN_PLACE if call.in_place else _PRINTS).get(call.lang)
+    out.prints = prints is not None and any(not _writes_a_file(scan, m) for m in re.finditer(prints, scan.masked))
+    out.operands = [o for o in call.operands if o not in ("-", "--")]
+    if call.lang == "python":
+        out.imports = _python_imports(scan.masked)
+        letters = "".join(a[1:] for a in _python_flags(args))
+        out.no_local_path = "I" in letters or "P" in letters
+        out.no_env_path = "I" in letters or "E" in letters
     if call.chdir:
 
         def into(p: str) -> str:
@@ -391,10 +491,41 @@ def program_reads(name: str, args: list[str], stdin: Sequence[str] = ()) -> Prog
         out.literal = [into(p) for p in out.literal]
         out.writes = [into(p) for p in out.writes]
         out.spelled = [(p if live == TILDE else into(p), how, live) for p, how, live in out.spelled]
+        out.trees = [into(p) for p in out.trees]
     out.literal = list(dict.fromkeys(out.literal))
     out.spelled = list(dict.fromkeys(out.spelled))
     out.writes = list(dict.fromkeys(out.writes))
     return out or None
+
+
+def _python_imports(masked: str) -> list[str]:
+    """The top-level modules a Python program imports (``import a.b, c as d``, ``from e.f import g``) that aren't in
+    the standard library: code Python finds on its path, which may be a file the run wrote."""
+    import sys
+
+    names: list[str] = []
+    for statement in re.split(r"[\n;]", masked):
+        statement = statement.strip()
+        found = re.match(r"from\s+([A-Za-z_]\w*)[\w.]*\s+import\b", statement)
+        if found is not None:
+            names.append(found[1])
+            continue
+        found = re.match(r"import\s+(.+)", statement)
+        if found is not None:
+            names += [m[1] for m in (re.match(r"\s*([A-Za-z_]\w*)", part) for part in found[1].split(",")) if m]
+    return list(dict.fromkeys(n for n in names if n not in sys.stdlib_module_names and n != "__future__"))
+
+
+def _python_flags(args: list[str]) -> list[str]:
+    """The single-dash flags before a Python command's program (``-I``, ``-Ec``), up to its ``-c``, ``-m`` or script."""
+    flags: list[str] = []
+    for a in args:
+        if not a.startswith("-") or a in ("-", "--") or a.startswith("--"):
+            break
+        flags.append(a)
+        if "c" in a[1:] or a.startswith("-m"):
+            break
+    return flags
 
 
 def _printed(text: str) -> str:
@@ -858,8 +989,21 @@ class _Scan:
                         self.path_names.add(got[1])
             for m in re.finditer(r"\bimport\s+pathlib\s+as\s+([A-Za-z_]\w*)", self.masked):
                 self.path_names |= {f"{m[1]}.Path", f"{m[1]}.PurePath"}
+        # A name imported under another (`from io import open as oo`, `from builtins import (open as b)`): the
+        # dotted names it stands for, so a call through it is judged as the head it is (_heads).
+        self.aliases: dict[str, list[str]] = {}
+        if lang == "python":
+            for m in re.finditer(r"\bfrom\s+([A-Za-z_][\w.]*)\s+import\s+(\([^)]*\)|[^\n;]+)", self.masked):
+                for part in m[2].strip("() \t\\").split(","):
+                    got = re.fullmatch(r"\s*([A-Za-z_]\w*)\s+as\s+([A-Za-z_]\w*)\s*", part)
+                    if got and got[1] != got[2]:
+                        names = [f"{m[1]}.{got[1]}", *([got[1]] if m[1] == "builtins" else [])]
+                        self.aliases.setdefault(got[2], []).extend(names)
         self.starts = {a: b for a, b in self.spans}
         self.argv_read = False
+        # It lists a folder its operands give (`os.walk(sys.argv[1])`): they're read as folders (COVERS when the
+        # listing goes down the tree), not as files.
+        self.argv_listed: str | None = None
         self.argv_write = False  # it writes to a path its operands give (`open(sys.argv[1], "w")`)
         self.chdirs: list[_Value] = []
         self.used: set[tuple[int, int]] = set()  # the literals a judged call's path arguments spell
@@ -981,8 +1125,25 @@ class _Scan:
             found: list[_Value] = []
             pattern = _ASSIGN[self.lang].format(name=re.escape(name.lstrip("$")))
             for m in re.finditer(pattern, self.masked):
+                if self.lang == "python" and self.masked[: m.start()].rstrip().endswith(","):
+                    continue  # the last name of `a, b = …`: below, by its place
                 end = _statement_end(self.masked, m.end(), self.lang)
                 found += self.values(m.end(), end, depth + 1)
+            if self.lang == "python":  # `a, b = x, y`: each name takes the value at its place (else built)
+                # at a statement's start: never `f(a, b=1)`'s keyword
+                for m in re.finditer(rf"(?:^|(?<=;))[ \t]*({_IDENT['python']}(?:[ \t]*,[ \t]*{_IDENT['python']})+)"
+                                     r"[ \t]*,?[ \t]*=(?!=)\s*", self.masked, re.M):  # fmt: skip
+                    targets = [t.strip() for t in m[1].split(",")]
+                    if name not in targets:
+                        continue
+                    end = _statement_end(self.masked, m.end(), self.lang)
+                    while end < len(self.masked) and self.masked[end] == ",":  # past each top-level comma
+                        end = _statement_end(self.masked, end + 1, self.lang)
+                    parts = _split_top(self.masked, m.end(), end, ",")
+                    if len(parts) == len(targets):
+                        found += self.values(*parts[targets.index(name)], depth + 1)
+                    else:
+                        found.append(_BUILT)  # `a, b = f()`: what each takes isn't spelled out
             for m in re.finditer(_FOR_TARGETS, self.masked):
                 targets = [t.strip() for t in m[1].split(",")]
                 if name not in targets:
@@ -1321,8 +1482,20 @@ class _Scan:
         return None
 
     def _heads(self, pattern: str) -> list[tuple[int, int]]:
-        """``(start, end)`` of each call head ``pattern`` matches outside strings and comments."""
-        return [(m.start(), m.end()) for m in re.finditer(rf"(?:{pattern})(?=\s*[(\s'\"`\[])", self.masked)]
+        """``(start, end)`` of each call head ``pattern`` matches outside strings and comments, a call through a
+        name imported as another (``from io import open as oo``; ``oo(p)``) included."""
+        found = [(m.start(), m.end()) for m in re.finditer(rf"(?:{pattern})(?=\s*[(\s'\"`\[])", self.masked)]
+        for alias in self._aliases_of(pattern):
+            found += [(m.start(), m.end()) for m in re.finditer(rf"(?<![\w.]){alias}(?=\s*\()", self.masked)]
+        return sorted(set(found))
+
+    def _aliases_of(self, pattern: str) -> list[str]:
+        """The names imported under another that stand for a call ``pattern`` matches, as regular expressions."""
+        return [
+            re.escape(alias)
+            for alias, names in self.aliases.items()
+            if any(re.fullmatch(rf"(?:{pattern})", name) for name in names)
+        ]
 
     # -- what the program does ----------------------------------------------------------------------------
 
@@ -1462,8 +1635,29 @@ class _Scan:
                 args = self._call_args(end)
                 if args is None:
                     continue
-                writes += self._path_args(args, dst) or [_BUILT]  # judged where it lands (live_run, raw_read)
-                copied += self._path_args(args, src)
+                landed = self._path_args(args, dst)
+                writes += landed or [_BUILT]  # judged where it lands (live_run, raw_read)
+                sources = self._path_args(args, src)
+                copied += sources
+                out.copies += [(s.text, d.text) for s in sources for d in landed if s.kind == d.kind == "lit"]
+        for head, target, link in _SYMLINKS[self.lang]:
+            for _start, end in self._heads(head):
+                args = self._call_args(end)
+                if args is not None:
+                    self._symlink(self._path_args(args, target), self._path_args(args, link), out)
+        if self.lang == "python":  # Path(link).symlink_to(target), .hardlink_to(target); Path(target).link_to(link)
+            for m in re.finditer(r"\.(symlink_to|hardlink_to|link_to)\s*\(", self.masked):
+                receiver = self._receiver(m.start())
+                on = self.values(*receiver) if receiver is not None else [_BUILT]
+                given = self._path_args(self.args(m.end() - 1), 0) or [_BUILT]
+                if m[1] == "symlink_to":
+                    self._symlink(given, on, out)
+                elif m[1] == "hardlink_to":  # a hard link is a copy: the note's own file under another name
+                    copied += given
+                    writes += on
+                else:
+                    copied += on
+                    writes += given
         listed: list[tuple[str, str]] = []
         for head, index, recursive in _LISTS[self.lang]:
             for start, end in self._heads(head):
@@ -1479,6 +1673,8 @@ class _Scan:
                     bases = self.values(*receiver) if receiver is not None else [_BUILT]
                     values = [_join([b, v], "/") for b in bases for v in values or [_Value("lit", "")]]
                 for value in values or [_Value("lit", ".")]:
+                    if value.kind == "argv":
+                        self.argv_listed = COVERS if recursive or self.argv_listed == COVERS else FOLDER
                     if value.kind in ("lit", "pre"):
                         deep = recursive if recursive is not None else "**" in value.text
                         after = self.text[end : end + 200]
@@ -1531,7 +1727,9 @@ class _Scan:
         self._chdirs(chdirs, out)
         if _EXPANDS_HOME.search(self.text):  # Path("~/x").expanduser(): the `~` is the home folder
             out.spelled += [(p, FILE, TILDE) for p in out.literal if p.startswith("~")]
-        if self.lang == "python" and re.search(_ACTS, self._fstring_code()):
+        aliased = "|".join(self._aliases_of(_PY_HEADS)) if self.lang == "python" else ""
+        acts = rf"{_ACTS}|(?<![\w.])(?:{aliased})\s*\(" if aliased else _ACTS
+        if self.lang == "python" and re.search(acts, self._fstring_code()):
             out.built = True  # an f-string's `{…}` opens or runs something: code the scan doesn't follow
         if self.lang == "python" and not out.built:
             from scout.kb.python_text import text_checker
@@ -1648,6 +1846,32 @@ class _Scan:
             ]
             if reads:
                 out.spelled.append((here, FOLDER, AS_IS))
+
+    @staticmethod
+    def _symlink(targets: list[_Value], links: list[_Value], out: ProgramReads) -> None:
+        """A symbolic link to each of ``targets`` at each of ``links``: the target, read from the link's folder (and
+        from here, as `ln -s` is judged), is a read of all below it (a link to a KB folder, or one above it, plants a
+        way in for a later read the gate never sees), and a folder the gate walks for links into the KB. Where
+        either is built at run time, where it points can't be judged: ``links_built`` (denied)."""
+        if not targets or not links:
+            out.links_built = True
+            return
+        for target in targets:
+            if target.kind != "lit":
+                out.links_built = True
+                continue
+            for link in links:
+                if target.text.startswith(("/", "~")):
+                    spots = [target.text]
+                elif link.kind == "lit":
+                    folder = posixpath.dirname(link.text.rstrip("/"))
+                    spots = [posixpath.join(folder, target.text) if folder else target.text, target.text]
+                else:
+                    out.links_built = True
+                    continue
+                for spot in dict.fromkeys(spots):
+                    out.spelled.append((spot, COVERS, TILDE if spot.startswith("~") else AS_IS))
+                    out.trees.append(spot)
 
     def _receiver(self, dot: int) -> tuple[int, int] | None:
         """The expression a method call at ``dot`` (``.read_text``) is called on: a call (``Path("x")``), a

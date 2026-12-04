@@ -25,6 +25,7 @@ text, or a variable only ever set to text (or a loop's item over text). Never a 
 from __future__ import annotations
 
 import ast
+import builtins
 from collections.abc import Callable
 
 # Methods whose result is a value made from what they're called on and given: it must be used as text.
@@ -69,6 +70,11 @@ _SAFE_MODULE_PREFIXES = ("re.", "json.", "os.path.", "os.getcwd", "os.environ.ge
                          "functools.reduce", "dataclasses.", "typing.", "enum.", "html.escape", "html.unescape",
                          "urllib.parse.")  # fmt: skip
 # Builtins that open, run or reach nothing.
+# Python's own exception classes (`SystemExit(msg)`, `ValueError(…)`): they keep the text they're given, to show
+# it; none opens a file. Only when the program neither imports nor assigns the name (PythonText._exception).
+_EXCEPTIONS = frozenset(
+    name for name, value in vars(builtins).items() if isinstance(value, type) and issubclass(value, BaseException)
+)
 _SAFE_BUILTINS = frozenset(
     """print len str int float bool repr sorted list dict set frozenset tuple min max sum any all enumerate zip range
     isinstance issubclass type abs round format hash id iter next reversed chr ord hex oct bin divmod pow input slice
@@ -213,11 +219,10 @@ class PythonText:
         if isinstance(arg, ast.keyword):
             names = {a.arg for a in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)}
             return arg.arg if arg.arg in names else None
-        if arg in call.args:
-            i = call.args.index(arg)
-            params = self._params(fn)
-            return params[i] if i < len(params) and not isinstance(arg, ast.Starred) else None
-        return None
+        # otherwise an argument of the call (``_text`` hands on only those): the parameter at its place
+        i = call.args.index(arg) if arg in call.args else -1
+        params = self._params(fn)
+        return params[i] if 0 <= i < len(params) and not isinstance(arg, ast.Starred) else None
 
     def _param_values(self, name: str) -> list[ast.AST] | None:
         """What each call of the program's own function gives its parameter ``name`` (its default when a call gives
@@ -314,8 +319,10 @@ class PythonText:
                 if any(not isinstance(v, ast.Constant) for v in values):
                     return True
                 continue
-            if isinstance(func, ast.Name) and (func.id in _SAFE_BUILTINS or self._own(func.id) is not None):
-                continue  # a safe builtin, or the program's own function (its body is judged as it is)
+            if isinstance(func, ast.Name) and (
+                func.id in _SAFE_BUILTINS or self._exception(func.id) or self._own(func.id) is not None
+            ):
+                continue  # a safe builtin or exception, or the program's own function (its body is judged as it is)
             if isinstance(func, ast.Attribute) and func.attr in ("write", "writelines") and self._file(func.value):
                 continue  # what a file `open()` gave writes is content, never a path
             if isinstance(func, ast.Attribute) and func.attr in _SAFE_METHODS and self._known_receiver(func.value):
@@ -328,6 +335,10 @@ class PythonText:
             if any(not isinstance(v, ast.Constant) for v in values):
                 return True
         return False
+
+    def _exception(self, name: str) -> bool:
+        """Whether ``name`` is one of Python's own exception classes, not one the program imports or assigns."""
+        return name in _EXCEPTIONS and name not in self.imported and not self.stores.get(name)
 
     def _callable(self, value: ast.AST) -> bool:
         """Whether a call's argument is a function for it to call: a lambda, an import's attribute, a builtin that
@@ -440,7 +451,7 @@ class PythonText:
             param = self._param_for(own, call, arg)
             return param is not None and self._var_text(param, seen, depth)
         if isinstance(func, ast.Name) and func.id not in self.imported:
-            if func.id in _SHOWN:
+            if func.id in _SHOWN or self._exception(func.id):
                 return True
             if func.id in _PASSES and all(k.arg in _PASS_KEYWORDS for k in call.keywords):
                 return self._text(call, seen, depth + 1)
@@ -503,6 +514,13 @@ class PythonText:
             return False
         if isinstance(expr, ast.Constant):
             return True  # text, a number, None: a plain value
+        if (
+            isinstance(expr, ast.Attribute)
+            and expr.attr.isupper()
+            and self.qualname(expr) == f"re.{expr.attr}"
+            and not self.stores.get("re")
+        ):
+            return True  # a regular expression flag (`re.M`, `re.IGNORECASE`): a number
         if isinstance(expr, ast.JoinedStr):
             return True
         if isinstance(expr, ast.BinOp):
@@ -523,6 +541,8 @@ class PythonText:
             return self._texty(expr.value, names, depth + 1)
         if isinstance(expr, ast.Call):
             func = expr.func
+            if isinstance(func, ast.Attribute) and func.attr in ("items", "values", "keys"):
+                return not expr.args and not expr.keywords and self._texty(func.value, names, depth + 1)
             if isinstance(func, ast.Attribute):
                 return func.attr in _GIVES_TEXT or func.attr in _TEXT_TESTS  # text, or a number or bool made of it
             if isinstance(func, ast.Name) and (own := self._own(func.id)) is not None:  # what it returns
@@ -532,7 +552,9 @@ class PythonText:
                 returned = [r.value for r in ast.walk(own) if isinstance(r, ast.Return) and r.value is not None]
                 return all(self._texty(v, names, depth + 1) for v in returned)
             if isinstance(func, ast.Name) and func.id not in self.imported and func.id in _PASSES | _NUMBERS:
-                return all(self._texty(a, names, depth + 1) for a in expr.args) and not expr.keywords
+                return all(self._texty(a, names, depth + 1) for a in expr.args) and all(
+                    k.arg in _PASS_KEYWORDS and self._texty(k.value, names, depth + 1) for k in expr.keywords
+                )  # `sorted(xs, reverse=True)`; never `key=`, a function it calls
             return False
         if isinstance(expr, ast.Name):
             if expr.id == "str" and "str" not in self.stores:

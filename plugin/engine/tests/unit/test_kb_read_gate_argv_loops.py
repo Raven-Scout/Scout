@@ -218,9 +218,11 @@ def test_a_loop_rewriting_kb_operands_in_place_is_an_edit(home: Path, form: str)
     assert gate.DENY_INTERPRETER_KB_EDITS is False
     assert _run(home, form.format(ops=KB)) is None, form
     assert _events(home, "kb_edit") == [
-        {"mode": RUN["SCOUT_MODE"], "targets": 2, "non_kb_targets": 0, "unplaced_targets": 0}
+        {"mode": RUN["SCOUT_MODE"], "targets": 2, "non_kb_targets": 0, "unplaced_targets": 0, "prints": 0}
     ]
-    assert _events(home, "unresolved_read") == []
+    # ``map(Path, …)`` hands a call a function, so ``python_text`` counts a built path: recorded beside the edit
+    built = [{"mode": RUN["SCOUT_MODE"], "categories": ["program_path"]}] if "map(Path" in form else []
+    assert _events(home, "unresolved_read") == built
     assert not _raw(form.format(ops=KB)), form  # an edit is no read to the evals' judge either
 
 
