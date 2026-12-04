@@ -102,8 +102,10 @@ def _form(target: str, vault: Path, rules: list[sbx.Rule]) -> str:
 def _collect(command: str) -> list[tuple[str, bool]]:
     out: list[tuple[str, bool]] = []
 
-    def collect(path: str, removes: bool) -> None:
-        out.append((path, removes))
+    def collect(path: str, removes: live_run.WriteKind) -> None:
+        # A folder an extract writes below counts as a removal does here (the sandbox's unlink rules hold a folder
+        # with a protected path in it); a name split extends is a write.
+        out.append((path, bool(removes) and removes != live_run.PREFIX))
 
     live_run.run_escape(command, protect=collect)
     return out

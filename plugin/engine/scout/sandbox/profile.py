@@ -75,6 +75,27 @@ GIT_REDENY: tuple[str, ...] = (
     "commondir",
     "gitdir",
 )
+# The engine-change flow's clones (phases/core/git-setup.md): the run broker makes ~/.scout-worktrees/<name>
+# (scout.sandbox.engine_clone), and the run edits its work tree, runs `git switch -c scout/<name>` and `git commit`.
+# In the clone's .git a run writes only what those two write (measured with git 2.52 under sandbox-exec: loose
+# objects, the new ref and its reflog, HEAD, the index, the commit message, and the AUTO_MERGE and packed-refs locks
+# `switch` takes to delete AUTO_MERGE) and `git commit <paths>`'s next index. Never the config, hooks, info/,
+# objects/info/ (alternates), packed-refs itself, a linked worktree's pointers or a shallow file: the base deny
+# keeps every other name. The folder of clones, a whole clone and any .git in one can't be made, moved or removed,
+# so no prepared git dir is moved in. #817's write gate refuses a run's shell writes in the same places.
+WORKTREES_DIR = ".scout-worktrees"
+ENGINE_GIT_CARVE_DIRS: tuple[str, ...] = ("objects", "refs", "logs")
+ENGINE_GIT_CARVE_FILES: tuple[str, ...] = (
+    "HEAD",
+    "HEAD.lock",
+    "index",
+    "index.lock",
+    "COMMIT_EDITMSG",
+    "AUTO_MERGE.lock",
+    "packed-refs.lock",
+)
+ENGINE_GIT_CARVE_REGEXES: tuple[str, ...] = (r"next-index-[0-9]+\.lock",)
+ENGINE_GIT_REDENY_DIRS: tuple[str, ...] = ("objects/info",)
 # Claude Code's CLAUDE_PLUGIN_DATA: plugins and their MCP servers keep their state here (Q4, Jordan 2026-11-15).
 PLUGIN_DATA = "data"
 # ~/.claude (and $CLAUDE_CONFIG_DIR) is denied as a whole, like the git dir, and only what Claude Code writes for a
@@ -325,6 +346,11 @@ def build_rules(
             readable += [Rule("allow", "file-read-data", "literal", f"{form}/{name}") for name in SECRETS_READABLE]
             # Listing the folder shows names, not secrets: runs check `ls ~/.scout-secrets/ | grep telegram`.
             readable.append(Rule("allow", "file-read-data", "literal", form))
+    for token in hook_paths.hf_token_files(env):
+        # The owner's Hugging Face login (review of #831): the Lab's weights fetch reads it outside every run.
+        # Writes are denied above (a protected spec); this adds the kernel's read deny.
+        for form in _forms(str(token), env):
+            secrets.append(Rule("deny", "file-read-data", "literal", form))
     if vault is not None:
         # What the owner's agents proposed (#550 V4b): untrusted text a run never reads (spec §7.1b). Writes are
         # already denied above (hook_paths.AGENT_TEXT is a protected tree); this adds the kernel's read deny.
@@ -372,7 +398,7 @@ def build_rules(
             for a in allows
         ):
             redeny.append(rule)
-    rules += redeny + readable
+    rules += redeny + engine_clone_rules(env) + readable
     # 4. ancestors: no rename or unlink of a folder that holds a protected root (or the secrets)
     ancestors: list[str] = []
     for rule in [*protected, *secrets]:
@@ -398,6 +424,32 @@ def build_rules(
             seen.add(rule)
             ordered.append(rule)
     return ordered[::-1]
+
+
+def engine_clone_rules(env: Mapping[str, str]) -> list[Rule]:
+    """The engine-change clones' rules (:data:`ENGINE_GIT_CARVE_FILES`), in order, for every form of each home's
+    ``~/.scout-worktrees``: deny the folder of clones, a whole clone and any ``.git`` in one (at any depth, the
+    folder or file itself and all inside it); allow back what ``switch -c`` and ``commit`` write in a clone's own
+    ``.git`` (inside the carved folders, never the folders themselves); deny ``objects/info`` again. A clone's name
+    is ``[^/]+`` here: the profile is built before the run picks one."""
+    files = "|".join([*(_rx_escape(f) for f in ENGINE_GIT_CARVE_FILES), *ENGINE_GIT_CARVE_REGEXES])
+    dirs = "|".join(_rx_escape(d) for d in ENGINE_GIT_CARVE_DIRS)
+    denies: list[Rule] = []
+    allows: list[Rule] = []
+    redeny: list[Rule] = []
+    for h in hook_paths.homes(env):
+        for form in _forms(str(h / WORKTREES_DIR), env):
+            w = _rx_escape(form)
+            denies.append(Rule("deny", "file-write*", "literal", form))
+            denies.append(Rule("deny", "file-write*", "regex", f"^{w}/[^/]+$"))
+            denies.append(Rule("deny", "file-write*", "regex", f"^{w}/[^/]+/(.*/)?\\.git(/|$)"))
+            allows.append(Rule("allow", "file-write*", "regex", f"^{w}/[^/]+/\\.git/({dirs})/"))
+            allows.append(Rule("allow", "file-write*", "regex", f"^{w}/[^/]+/\\.git/({files})$"))
+            redeny += [
+                Rule("deny", "file-write*", "regex", f"^{w}/[^/]+/\\.git/{_rx_escape(d)}(/|$)")
+                for d in ENGINE_GIT_REDENY_DIRS
+            ]
+    return denies + allows + redeny
 
 
 def _device(path: str) -> bool:

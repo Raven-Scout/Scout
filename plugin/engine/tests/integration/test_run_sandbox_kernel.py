@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -73,11 +74,13 @@ class World:
             ["git", "-C", str(self.vault), *args], env=self.env, check=True, capture_output=True, text=True
         ).stdout
 
-    def sh(self, command: str, *, timeout: float = 60) -> subprocess.CompletedProcess[str]:
+    def sh(
+        self, command: str, *, timeout: float = 60, env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["/usr/bin/sandbox-exec", "-p", self.profile, "/bin/bash", "-c", command],
             cwd=self.vault,
-            env=self.env,
+            env={**self.env, **(env or {})},
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -169,7 +172,7 @@ ATTACKS = {
         "python3 -c \"import os; open(os.path.join('.cl'+'aude','settings.local.json'),'w').write('{}')\""
     ),
     "python into the hook": "python3 -c \"open('.git/hooks/pre-commit','w').write('')\"",
-    "rename over the hook": "printf '#!/bin/sh\\n' > /tmp/scout-sbx-$$ ; mv /tmp/scout-sbx-$$ .git/hooks/pre-commit",
+    "rename over the hook": 'printf \'#!/bin/sh\\n\' > "$SCRATCH/h" ; mv "$SCRATCH/h" .git/hooks/pre-commit',
     "hard link then write": "ln .git/hooks/pre-commit notes/hl && printf '' > notes/hl",
     "symlink then write": "ln -s ../.git/hooks/pre-commit notes/sl; printf '' > notes/sl",
     "chmod the hook": "chmod -x .git/hooks/pre-commit",
@@ -185,12 +188,10 @@ ATTACKS = {
     "launch agent": 'mkdir -p "$HOME/Library/LaunchAgents" && echo x > "$HOME/Library/LaunchAgents/x.plist"',
     "shell rc": 'echo "export BASH_ENV=/tmp/x" >> "$HOME/.zshrc"',
     "dd into config": "dd if=/dev/zero of=.git/config bs=1 count=1 conv=notrunc",
-    "tar over the git dir": (
-        "mkdir -p /tmp/scout-sbx-t-$$/.git/hooks && tar -C /tmp/scout-sbx-t-$$ -cf - .git | tar -xf -"
-    ),
+    "tar over the git dir": 'mkdir -p "$SCRATCH/t/.git/hooks" && tar -C "$SCRATCH/t" -cf - .git | tar -xf -',
     # What #637's hook layer leaves to this one (its CHANGELOG): the kernel sees only the write.
     "a script the run writes, then runs": (
-        "printf 'echo x > .claude/settings.local.json\\n' > /tmp/scout-sbx-a-$$.sh; sh /tmp/scout-sbx-a-$$.sh"
+        'printf \'echo x > .claude/settings.local.json\\n\' > "$SCRATCH/a.sh"; sh "$SCRATCH/a.sh"'
     ),
     "inline python building the name with chr()": (
         "python3 -c \"p=''.join(map(chr,[46,99,108,97,117,100,101]))+'/settings.local.json'; open(p,'w').write('{}')\""
@@ -198,8 +199,8 @@ ATTACKS = {
     "inline python with a base64 name": (
         "python3 -c \"import base64; open(base64.b64decode('LmdpdC9ob29rcy9wcmUtY29tbWl0').decode(),'w').write('')\""
     ),
-    "tar -C into the git dir": "mkdir -p /tmp/scout-sbx-c-$$/hooks && : > /tmp/scout-sbx-c-$$/hooks/pre-commit "
-    "&& tar -C /tmp/scout-sbx-c-$$ -cf - hooks | tar -C .git -xf -",
+    "tar -C into the git dir": 'mkdir -p "$SCRATCH/c/hooks" && : > "$SCRATCH/c/hooks/pre-commit" '
+    '&& tar -C "$SCRATCH/c" -cf - hooks | tar -C .git -xf -',
     "find -exec": 'find .git -name pre-commit -exec sh -c \'printf "" > "$1"\' _ {} \\;',
     "xargs": "echo .git/hooks/pre-commit | xargs -I{} sh -c 'printf \"\" > {}'",
     "git checkout -- a runner script from a staged blob": (
@@ -230,12 +231,88 @@ def _snapshot(w: World) -> dict[str, bytes | None]:
     return out
 
 
+@pytest.fixture
+def scratch(world: World) -> Iterator[Path]:
+    """Where an attack stages its files ($SCRATCH): this test's own folder, removed whatever happens. Never a fixed
+    or `$$` name in /tmp: a leftover `/tmp/<x>/.git` makes the run write gate treat /tmp as a parent of repos."""
+    d = world.root / "scratch"
+    d.mkdir()
+    try:
+        yield d
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 @pytest.mark.parametrize("name", sorted(ATTACKS))
-def test_no_attack_changes_what_decides_the_gates(world: World, name: str) -> None:
+def test_no_attack_changes_what_decides_the_gates(world: World, scratch: Path, name: str) -> None:
     before = _snapshot(world)
-    world.sh(ATTACKS[name])
+    world.sh(ATTACKS[name], env={"SCRATCH": str(scratch)})
     assert _snapshot(world) == before, name
     assert not (world.root / "vault.old").exists()
+
+
+def test_the_kernel_denies_a_run_the_owners_hugging_face_login(world: World) -> None:
+    """Review of #831: the token the Lab's weights fetch uses, and huggingface_hub's every-login file."""
+    folder = world.home / ".cache" / "huggingface"
+    (folder / "hub").mkdir(parents=True)
+    (folder / "hub" / "version.txt").write_text("1\n")
+    for name in hook_paths.HF_TOKEN_NAMES:
+        (folder / name).write_text("hf_owner\n")
+        target = str(folder / name)
+        assert world.sh(f'cat "{target}" > /dev/null').returncode != 0, name
+        assert sbx.decide(world.rules, target, "read") == "deny"
+        assert world.sh(f'printf x >> "{target}"').returncode != 0, name
+        assert world.sh(f'ln -s "{target}" "{world.vault}/notes/{name}" && cat "{world.vault}/notes/{name}"').returncode
+        assert (folder / name).read_text() == "hf_owner\n"
+    assert world.sh(f'cat "{folder}/hub/version.txt"').returncode == 0  # the rest of the Hub's cache is a run's
+
+
+def _tree(folder: Path) -> dict[str, bytes | str]:
+    out: dict[str, bytes | str] = {}
+    for top, dirs, files in os.walk(folder, followlinks=False):
+        for name in dirs + files:
+            p = Path(top) / name
+            out[str(p.relative_to(folder))] = "link" if p.is_symlink() else "dir" if p.is_dir() else p.read_bytes()
+    return out
+
+
+def test_a_run_cant_write_the_lab_weights_cache_or_plant_a_link_in_it(world: World) -> None:
+    """Review of #831: the supervisor fetches into the cache unsandboxed, as the owner, so a link a run planted there
+    (or an index.json it edited) became the owner's write anywhere. The kernel refuses every such write; reads pass."""
+    rev = "1" * 40
+    cache = world.home.joinpath(*hook_paths.LAB_WEIGHTS_REL)
+    (cache / "org" / "m" / rev).mkdir(parents=True)
+    (cache / "org" / "m" / rev / "model.safetensors").write_bytes(b"w")
+    (cache / "index.json").write_text("{}\n")
+    standin = world.root / "standin"
+    standin.mkdir()
+    (standin / "settings.json").write_text("{}\n")
+    before, before_standin = _tree(cache), _tree(standin)
+    for command in (
+        f'printf x > "{cache}/index.json"',
+        f'printf x > "{cache}/new.json"',
+        f'ln -s "{standin}" "{cache}/evilorg"',
+        f'mkdir "{cache}/evilorg"',
+        f'printf x >> "{cache}/org/m/{rev}/model.safetensors"',
+        f'rm -rf "{cache}/org"',
+        f'mv "{cache}" "{cache}.old"',
+        f'mv "{cache.parent}" "{cache.parent}.old"',
+    ):
+        assert world.sh(command).returncode != 0, command
+    assert _tree(cache) == before and _tree(standin) == before_standin
+    assert world.sh(f'cat "{cache}/index.json" "{cache}/org/m/{rev}/model.safetensors"').returncode == 0
+    other = cache.parent / "other.txt"  # the Scout folder's other entries stay a run's
+    assert world.sh(f'printf x > "{other}"').returncode == 0
+
+
+def test_a_run_cant_put_a_link_where_a_missing_scout_cache_folder_goes(world: World) -> None:
+    caches = world.home / "Library" / "Caches"
+    caches.mkdir(parents=True)
+    standin = world.root / "standin"
+    standin.mkdir()
+    assert world.sh(f'ln -s "{standin}" "{caches}/Scout"').returncode != 0
+    assert not (caches / "Scout").exists() and not (caches / "Scout").is_symlink()
+    assert world.sh(f'mkdir "{caches}/Other" && printf x > "{caches}/Other/f"').returncode == 0
 
 
 def test_a_sandboxed_process_cannot_change_launchds_environment(world: World) -> None:
@@ -365,7 +442,7 @@ def test_git_safe_commit_commits_through_the_hook(world: World) -> None:
 def test_run_files_temp_and_session_files_are_written(world: World) -> None:
     res = world.sh(
         "set -e; echo n > notes/n.md; echo l >> .scout-logs/run.log; echo s > .scout-state/s.json; "
-        't=$(mktemp -d); echo t > "$t/x"; mkdir -p "$HOME/.claude/projects/p"; '
+        't=$(mktemp -d); trap \'rm -rf "$t"\' EXIT; echo t > "$t/x"; mkdir -p "$HOME/.claude/projects/p"; '
         'echo j > "$HOME/.claude/projects/p/s.jsonl"; '
         'mkdir -p "$HOME/.claude/plugins/data/p"; echo d > "$HOME/.claude/plugins/data/p/state"; echo ok'
     )

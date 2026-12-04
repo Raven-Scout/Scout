@@ -18,6 +18,8 @@ struct FocusContainerGuardTests {
         "Schedules/SchedulesMasterTable.swift": "Schedules/SchedulesMasterTable.swift",
         "Schedules/SchedulesMasterCards.swift": "Schedules/SchedulesMasterCards.swift",
         "KnowledgeBase/Views/KBTreeView.swift": "KnowledgeBase/Views/KBTreeView.swift",
+        "Changes/Views/ChangesView.swift": "Changes/Views/ChangesView.swift",
+        "Lab/Views/LabListView.swift": "Lab/Views/LabListView.swift",
     ]
 
     /// Files with a `.focusable()` of their own, and why.

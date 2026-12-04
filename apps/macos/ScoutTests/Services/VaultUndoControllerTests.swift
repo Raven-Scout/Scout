@@ -140,16 +140,32 @@ struct VaultUndoControllerTests {
 
     @Test func feedbackOverlayRendersToastAndProblem() {
         let c = VaultUndoController(), p = Probe()
-        c.register(p.step("Approve"), with: nil) {}
+        c.register(p.step("Mark Done"), with: nil) {}
         c.problem = WriteProblem.from(VaultWriteError.undoStale(file: "p.md"), action: "undo approve")
         ViewHost.render(WriteFeedbackOverlay(controller: c), size: CGSize(width: 600, height: 300))
-        #expect(WriteFeedbackOverlay.doneLine(for: "Approve") == "Proposal approved")
+        #expect(WriteFeedbackOverlay.doneLine(for: "Mark Done") == "Marked done")
     }
 
     @Test func scheduleWritesSaySchedule() {
         #expect(WriteFeedbackOverlay.doneLine(for: "Add Schedule") == "Schedule added")
         #expect(WriteFeedbackOverlay.doneLine(for: "Edit Schedule") == "Schedule saved")
         #expect(WriteFeedbackOverlay.doneLine(for: "Delete Schedule") == "Schedule deleted")
+    }
+
+    /// Every Lab owner verb has its own line: the toast never echoes "Approve Thread".
+    @Test func labWritesSayWhatHappened() {
+        let ops: [LabOp] = [
+            .approve(slug: "t"), .reject(slug: "t", reason: nil), .pause(slug: "t"), .resume(slug: "t"),
+            .close(slug: "t", reason: nil), .reopen(slug: "t"), .comment(slug: "t", on: .thread, text: "x"),
+            .veto(slug: "t", eid: "E1"), .stop(slug: "t", eid: "E1"),
+        ]
+        #expect(ops.map { WriteFeedbackOverlay.doneLine(for: $0.actionName) } == [
+            "Thread approved", "Thread rejected", "Thread paused", "Thread resumed",
+            "Thread closed", "Thread reopened", "Comment added", "Experiment vetoed", "Stop requested",
+        ])
+        #expect(VaultUndoController.notice(for: LabOp.comment(slug: "t", on: .thread, text: "a\nb").actionName,
+                                           .multiLineText)
+                == "Comment added. Undo isn't available for multi-line comments.")
     }
 
     @Test func undoStaysAvailableAfterManyLaterActions() async {
