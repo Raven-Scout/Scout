@@ -1,1 +1,0 @@
-- The Knowledge Base overview links the Lab instead of the research queue.
