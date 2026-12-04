@@ -14,7 +14,9 @@ files another way, and both of the gate's judges ask this module about them (the
   ``-n``/``-p``/``<>`` read. Such a path is opened as written: no glob, ``~`` or ``$``. One the program builds
   at run time (``"kn" "owledge-base"``, ``open(F, $x)``) can't be read here: :attr:`OtherReads.built`. And the
   shell commands a program runs (awk's ``system("…")`` and ``"cmd" | getline``, perl's ``system``, backticks
-  and piped ``open``, sed's ``e``) are commands of their own: :attr:`OtherReads.programs`.
+  and piped ``open``, sed's ``e``) are commands of their own: :attr:`OtherReads.programs`;
+- a program that sends a file over the network reads it (``curl -d @FILE``, ``wget --post-file``, ``http … @FILE``):
+  :data:`SENDERS`, judged by :mod:`scout.kb.network_reads`.
 
 Pure: it judges words and does no I/O.
 """
@@ -287,7 +289,7 @@ def _tar_events(args: list[str]) -> list[_Event]:
     words after it in order."""
     words = list(args)
     events: list[_Event] = []
-    if words and not words[0].startswith("-"):  # old style: `tar cvf out.tar dir`
+    if words and not words[0].startswith("-"):
         bundle, words = words[0], words[1:]
         for ch in bundle:
             events.append(("-" + ch, words.pop(0) if ch in _TAR_LETTER_VALUES and words else None))
@@ -309,13 +311,7 @@ def _tar(args: list[str]) -> OtherReads:
             sources.append(posixpath.join(base, value) if base and not value.startswith(("/", "~", "@")) else value)
     creates = _has(opts, "-c", "-r", "-u", "--create", "--append", "--update")
     archive = _values(opts, "-f", "--file")
-    out = OtherReads()
-    # A program the archive's bytes go through: a command of its own, and one that sees every file tar reads.
-    filters = _values(opts, "-I", "--use-compress-program", "--to-command")
-    filters += [v.split("=", 1)[1] for v in _values(opts, "--checkpoint-action") if v.startswith("exec=")]
-    if filters:
-        out.programs += filters
-        out.piped = True
+    out = OtherReads()  # what its options run (-I, --to-command…) is copy_commands', added by other_reads
     for listed in _values(opts, "-T", "--files-from"):
         if listed == "-":
             out.stdin_list = True
@@ -1261,23 +1257,34 @@ class CopyProgram:
     # Whether this module judges its sources (``other_reads``); else raw_read's archive readers judge what it reads
     # (an archive's members), and only its destinations are this module's (``copy_writes``).
     sources: bool
+    # Its options whose value is a command it runs (``copy_commands``): ``"-e"``, the value whole; ``"-o=KEY"``, a
+    # value ``KEY=cmd`` or ``KEY cmd`` (the key in any letter case), its ``cmd``.
+    commands: tuple[str, ...] = ()
 
+
+# What tar's options run: a compressor, a program each member is piped to, a checkpoint's `exec=` action, a
+# script at each volume's end, the remote shell and rmt for a `host:archive`, and GNU tar's mtime command.
+_TAR_COMMANDS = ("-I", "--use-compress-program", "--to-command", "--checkpoint-action=exec", "-F", "--info-script",
+                 "--new-volume-script", "--rsh-command", "--rmt-command", "--set-mtime-command")  # fmt: skip
+# ssh's options that run a command: `scp -o ProxyCommand=…` (and LocalCommand, KnownHostsCommand, `Match exec`).
+_SSH_COMMANDS = ("-o=ProxyCommand", "-o=LocalCommand", "-o=KnownHostsCommand", "-o=Match exec")
 
 # The copy and extract programs, for both gates: what each reads (``other_reads``, and raw_read's archive readers
-# for the rows without ``sources``) and where it writes (``copy_writes``, which scout.kb.live_run judges by the
-# protected-write rules every write goes through). A program added here is judged both ways.
+# for the rows without ``sources``), where it writes (``copy_writes``, which scout.kb.live_run judges by the
+# protected-write rules every write goes through) and the commands its options run (``copy_commands``, which both
+# judge as commands of their own). A program added here is judged every way.
 COPY_PROGRAMS: dict[str, CopyProgram] = {
     **{name: CopyProgram("cp", True) for name in ("cp", "gcp")},
     **{name: CopyProgram("install", True) for name in ("install", "ginstall")},
-    "rsync": CopyProgram("rsync", True),
-    "scp": CopyProgram("scp", True),
+    "rsync": CopyProgram("rsync", True, ("-e", "--rsh", "--rsync-path")),
+    "scp": CopyProgram("scp", True, ("-S", *_SSH_COMMANDS)),
     "ditto": CopyProgram("ditto", True),
-    **{name: CopyProgram("tar", True) for name in ("tar", "gtar", "bsdtar")},
+    **{name: CopyProgram("tar", True, _TAR_COMMANDS) for name in ("tar", "gtar", "bsdtar")},
     "pax": CopyProgram("pax", True),
-    "cpio": CopyProgram("cpio", True),
+    "cpio": CopyProgram("cpio", True, ("--rsh-command",)),
     "bsdcpio": CopyProgram("cpio", False),
-    "zip": CopyProgram("zip", True),
-    **{name: CopyProgram("split", True) for name in ("split", "gsplit")},
+    "zip": CopyProgram("zip", True, ("-TT", "--unzip-command")),
+    **{name: CopyProgram("split", True) for name in ("split", "gsplit")},  # --filter: other_reads' programs
     **{name: CopyProgram("csplit", True) for name in ("csplit", "gcsplit")},
     "unzip": CopyProgram("unzip", False),
     **{name: CopyProgram("7z", False) for name in ("7z", "7za", "7zz", "7zr")},
@@ -1639,6 +1646,81 @@ def _split_writes(kind: str, args: list[str]) -> CopyWrites:
     return out
 
 
+def copy_commands(name: str, args: list[str]) -> list[str]:
+    """The commands ``name args`` runs through its options, for a :data:`COPY_PROGRAMS` program (its row's
+    ``commands``), in the order given: rsync's ``-e 'ssh …'``, scp's ``-o ProxyCommand=…``, zip's ``-TT``, tar's
+    ``-I`` (split's ``--filter`` is :func:`other_reads`' already). Each is a shell command of its own, judged as
+    one, as awk's ``system()`` is."""
+    program = COPY_PROGRAMS.get(name)
+    if program is None or not program.commands:
+        return []
+    if program.kind == "zip":
+        opts = _zip_parse(args)[0]  # `-TT cmd`, `-qTTcmd`, `--unzip-command[=]cmd`, each read as zip reads it
+    elif program.kind == "tar":
+        opts = [(f, v) for f, v in _tar_events(args) if f is not None]
+    else:  # an abbreviated long option counts as the one it stands for (`--rsync-p=…`)
+        opts, _plain = _getopt(args, _VALUES_OF[program.kind], _LONGS.get(program.kind, frozenset()))
+    return _option_commands(opts, program.commands)
+
+
+def _option_commands(opts: list[tuple[str, str | None]], specs: tuple[str, ...]) -> list[str]:
+    """The values of ``opts`` that ``specs`` name as commands (a ``CopyProgram.commands`` row), in order. A keyed
+    spec's key may be quoted (``-o '"ProxyCommand" cmd'``), and so may the command (``ProxyCommand="cmd"``)."""
+    split = [spec.partition("=") for spec in specs]
+    out: list[str] = []
+    for flag, value in opts:
+        if value is None:
+            continue
+        for option, keyed, key in split:
+            if flag != option:
+                continue
+            if not keyed:
+                out.append(value)
+                break
+            words = r"\s+".join(re.escape(w) for w in key.split())
+            m = re.match(rf"\s*\"?{words}\"?\s*(?:=|\s)\s*(.*)", value, re.I | re.S)
+            if m is not None:
+                command = m[1].strip()
+                quoted = len(command) > 1 and command[0] == command[-1] and command[0] in "\"'"
+                out.append(command[1:-1] if quoted else command)
+                break
+    return out
+
+
+# ssh's and sftp's options that take a value, their options that run a command on this machine (sftp's `-S`
+# program and `-D` server; ssh's `-S` is a socket), and the files they write: ssh's `-E` log, and the known-hosts
+# files `-o` names.
+_SSH_VALUES = {"-B", "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-P", "-p",
+               "-Q", "-R", "-S", "-W", "-w"}  # fmt: skip
+_SFTP_VALUES = {"-B", "-b", "-c", "-D", "-F", "-i", "-J", "-l", "-o", "-P", "-R", "-S", "-s", "-X"}
+_SSH_PROGRAMS = {"ssh": _SSH_COMMANDS, "sftp": ("-S", "-D", *_SSH_COMMANDS)}
+_KNOWN_HOSTS = re.compile(r"\s*\"?(?:User|Global)KnownHostsFile\"?\s*(?:=|\s)\s*(.*)", re.I | re.S)
+
+
+def ssh_commands(name: str, args: list[str]) -> list[str]:
+    """The commands ``ssh args`` or ``sftp args`` runs on this machine (``-o ProxyCommand=…`` and kin), in order."""
+    specs = _SSH_PROGRAMS.get(name)
+    if specs is None:
+        return []
+    opts, _plain = _getopt(args, _SSH_VALUES if name == "ssh" else _SFTP_VALUES)
+    return _option_commands(opts, specs)
+
+
+def ssh_writes(name: str, args: list[str]) -> list[str]:
+    """The files ``ssh``, ``sftp`` or ``scp`` writes beside what it copies: ssh's ``-E`` log, and each
+    known-hosts file an ``-o UserKnownHostsFile=…`` (or GlobalKnownHostsFile) names, where it adds a host."""
+    takes = {"ssh": _SSH_VALUES, "sftp": _SFTP_VALUES, "scp": _SCP_VALUES}.get(name)
+    if takes is None:
+        return []
+    opts, _plain = _getopt(args, takes)
+    out = _values(opts, "-E") if name == "ssh" else []
+    for value in _values(opts, "-o"):
+        m = _KNOWN_HOSTS.match(value)
+        if m is not None:
+            out += [w.strip("\"'") for w in m[1].split()]
+    return out
+
+
 def copy_writes(name: str, args: list[str], *, guess: bool = False) -> CopyWrites | None:
     """Where ``name args`` writes, for a :data:`COPY_PROGRAMS` program (else None). Destinations only: what it reads
     is :func:`other_reads`' (or raw_read's). ``--help`` or ``--version`` changes nothing: bsdcpio still copies.
@@ -1733,13 +1815,35 @@ _TARS = {name for name, p in COPY_PROGRAMS.items() if p.kind == "tar"}
 NAMES = ({name for name, p in COPY_PROGRAMS.items() if p.sources} | _COMPRESSORS
          | {"diff", "gdiff", "dd", "gdd", "source", ".", "sed", "gsed", "awk", "gawk", "mawk", "nawk", "perl",
             "look"})  # fmt: skip
+# Programs that send a file over the network (scout.kb.network_reads judges them; scp and rsync are copies).
+SENDERS = frozenset({"curl", "curlie", "wget", "wget2", "http", "https", "xh", "xhs", "sftp", "socat", "ncat", "nc",
+                     "netcat", "gh"})  # fmt: skip
+NAMES |= SENDERS
 
 
 def other_reads(name: str, args: list[str]) -> OtherReads | None:
     """What ``name args`` reads beyond its operands (see the module's docstring), or None for a command that
-    reads nothing more."""
+    reads nothing more. A copy program's commands (:func:`copy_commands`) are its programs, and see the data it
+    copies on the way (``piped``)."""
+    out = _other_reads(name, args)
+    commands = copy_commands(name, args)
+    if out is not None and commands:
+        out.programs += commands
+        out.piped = True
+    return out
+
+
+def _other_reads(name: str, args: list[str]) -> OtherReads | None:
+    if name == "find" or re.fullmatch(r"(?:python|pypy)[0-9.]*", name):
+        from scout.kb.network_reads import find_exec, http_server
+
+        return find_exec(args) if name == "find" else http_server(args)  # what they send or serve
     if name not in NAMES and not re.fullmatch(r"perl[0-9.]*", name):
         return None
+    if name in SENDERS:  # before the `--help` shortcut: a sender is judged by every word it is given
+        from scout.kb.network_reads import network_reads
+
+        return network_reads(name, args)
     # A copy or extract program is read whatever its options (bsdcpio copies with --help); another program
     # given --help or --version only prints.
     if name not in COPY_PROGRAMS and any(a in ("--help", "--version") for a in args):

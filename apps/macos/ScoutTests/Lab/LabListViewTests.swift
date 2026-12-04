@@ -1,0 +1,344 @@
+import AppKit
+import Foundation
+import SwiftUI
+import Testing
+@testable import Scout
+
+private func labFixture(_ name: String) throws -> Data {
+    let url = try #require(Bundle(for: FixtureAnchor.self).url(forResource: name, withExtension: "json"))
+    return try Data(contentsOf: url)
+}
+
+private let emptyLabList = Data(#"{"schema_version":1,"threads":[],"needs_you":{"proposals":0,"close_proposals":0}}"#.utf8)
+
+@MainActor
+@Suite("Lab list", .serialized)
+struct LabListViewTests {
+
+    @Test func copyIsPlain() {
+        #expect(LabListCopy.subtitle == "Scout's research")
+        #expect(LabListCopy.empty == "No research threads yet. Scout proposes some in its next research run.")
+        #expect(LabListCopy.engineTooOld == "The Lab needs a newer Scout engine. Update Scout to see research threads.")
+        #expect(LabListCopy.engineUnavailable == "The Lab appears once the Scout engine is ready.")
+        #expect(LabListCopy.failed("lab lock busy") == "Couldn't read the lab: lab lock busy")
+        // The engine's stderr line starts "Error: "; the banner already says it couldn't read.
+        #expect(LabListCopy.failed("Error: lab lock busy") == "Couldn't read the lab: lab lock busy")
+    }
+
+    /// What the engine answers `lab list` with, and the availability that leaves.
+    enum Answer: String, CaseIterable, CustomTestStringConvertible {
+        case fixture, empty, engineTooOld, failed
+
+        var testDescription: String { rawValue }
+
+        func result() throws -> ProcessResult {
+            switch self {
+            case .fixture:
+                return ProcessResult(exitCode: 0, stdout: try labFixture("lab-list"), stderr: Data())
+            case .empty:
+                return ProcessResult(exitCode: 0, stdout: emptyLabList, stderr: Data())
+            case .engineTooOld:
+                return ProcessResult(exitCode: 2, stdout: Data(),
+                                     stderr: Data("Usage: scoutctl [OPTIONS] COMMAND\nError: No such command 'lab'.".utf8))
+            case .failed:
+                return ProcessResult(exitCode: 1, stdout: Data(), stderr: Data("Error: lab lock busy\n".utf8))
+            }
+        }
+
+        var availability: LabAvailability {
+            switch self {
+            case .fixture, .empty: return .ready
+            case .engineTooOld: return .engineTooOld
+            case .failed: return .failed("Error: lab lock busy")
+            }
+        }
+    }
+
+    @Test("renders each availability", arguments: Answer.allCases)
+    func rendersEachAvailability(_ answer: Answer) async throws {
+        let vault = try SmokeVault(); defer { vault.tearDown() }
+        let lab = LabService(scoutctl: { URL(fileURLWithPath: "/usr/bin/scoutctl") }, argumentsPrefix: [],
+                             runner: StubRunner(result: try answer.result()), vault: vault.root, fileEvents: NoopFS())
+        await lab.refresh()
+        #expect(lab.availability == answer.availability)
+        for selection in [nil, "summary-drift"] as [String?] {
+            ViewHost.render(
+                LabListView(initialSelection: selection)
+                    .environmentObject(lab)
+                    .environmentObject(vault.state)
+                    .environmentObject(vault.state.vaultUndo))
+        }
+    }
+
+    @Test("renders while the engine is unavailable")
+    func rendersUnavailable() async throws {
+        let vault = try SmokeVault(); defer { vault.tearDown() }
+        let lab = LabService(scoutctl: { nil }, argumentsPrefix: [],
+                             runner: StubRunner(result: ProcessResult(exitCode: 0, stdout: emptyLabList, stderr: Data())),
+                             vault: vault.root, fileEvents: NoopFS())
+        await lab.refresh()
+        #expect(lab.availability == .engineUnavailable)
+        ViewHost.render(LabListView().environmentObject(lab).environmentObject(vault.state)
+            .environmentObject(vault.state.vaultUndo))
+    }
+
+    /// The thread page in each state: the fixture loaded (and with a problem), gone and failed.
+    @Test func rendersTheThreadPage() async throws {
+        let vault = try SmokeVault(); defer { vault.tearDown() }
+        let lab = LabService(scoutctl: { URL(fileURLWithPath: "/usr/bin/scoutctl") }, argumentsPrefix: [],
+                             runner: StubRunner(result: try Answer.fixture.result()), vault: vault.root, fileEvents: NoopFS())
+        await lab.refresh()
+        var doc = try LabDecode.thread(labFixture("lab-thread"))
+        var withProblem = doc
+        withProblem.problems = [LabProblem(line: 12, message: "missing status")]
+        withProblem.privateExperiments = 2
+        doc.timeline = Array(repeating: doc.timeline[0], count: 7)
+        let phases: [LabThreadPhase] = [.loading, .loaded(doc), .loaded(withProblem), .gone, .failed("lab lock busy")]
+        for phase in phases {
+            for onVerb in [nil, { (_: LabVerb, _: String?) in }] as [((LabVerb, String?) -> Void)?] {
+                ViewHost.render(
+                    LabThreadView(slug: "summary-drift", initialPhase: phase, onVerb: onVerb)
+                        .environmentObject(lab)
+                        .environmentObject(vault.state))
+            }
+        }
+    }
+
+    @Test func aMissingThreadIsGone() {
+        #expect(LabThreadView.phase(for: LabServiceError.noSuchThread("summary-drift")) == .gone)
+        #expect(LabThreadView.phase(for: LabServiceError.failed("lab lock busy")) == .failed("lab lock busy"))
+        #expect(LabThreadView.phase(for: LabServiceError.engineTooOld) == .failed(LabListCopy.engineTooOld))
+        // The engine's own "Error: " prefix is dropped, so the banner doesn't say it twice.
+        #expect(LabThreadView.phase(for: LabServiceError.failed("Error: lab lock busy")) == .failed("lab lock busy"))
+        #expect(LabThreadCopy.failed("lab lock busy") == "Couldn't read this thread: lab lock busy")
+    }
+
+    /// Scout's mark follows `LabComment.isScout`, the rule the ink, the waiting
+    /// note and the reply count use, not Action Items' looser author match.
+    @Test func scoutMarkIsExactlyScout() {
+        let scout = LabComment(author: "scout", text: "ok", stamp: "2026-11-21 01:11", line: 1, replies: [])
+        #expect(LabCommentList.markGlyph(for: scout) == ">")
+        for author in ["scout-briefing", "dreaming", "Scout"] {
+            let other = LabComment(author: author, text: "ok", stamp: nil, line: 2, replies: [])
+            #expect(other.isScout == false)
+            #expect(LabCommentList.markGlyph(for: other) != ">", "\(author)")
+        }
+    }
+
+    /// A page that loads marks its replies seen; a gone or failed one doesn't.
+    @Test func onlyALoadedThreadIsMarkedSeen() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lab-thread-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runner = RuleBasedRunner()
+        runner.on(tool: "false", prefix: ["lab", "list", "--json"],
+                  stdout: String(decoding: try labFixture("lab-list"), as: UTF8.self))
+        runner.on(tool: "false", prefix: ["lab", "show", "summary-drift", "--json"],
+                  stdout: String(decoding: try labFixture("lab-thread"), as: UTF8.self))
+        runner.on(tool: "false", prefix: ["lab", "show", "gone-thread"],
+                  stderr: "Error: no lab thread 'gone-thread'\n", exit: 1)
+        runner.on(tool: "false", prefix: ["lab", "show", "busy-thread"],
+                  stderr: "Error: lab lock busy\n", exit: 1)
+        let suite = "scout.tests.lab-thread.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = AppState(configuration: .testing(scoutDirectory: root, runner: runner, defaults: defaults))
+        await state.labService.refresh()
+        #expect(try await waitUntil { state.labBadge == 2 })
+
+        let gone = await LabThreadView.read("gone-thread", lab: state.labService, appState: state)
+        #expect(gone == .gone)
+        let failed = await LabThreadView.read("busy-thread", lab: state.labService, appState: state)
+        #expect(failed == .failed("lab lock busy"))
+        #expect(state.labBadge == 2)
+        #expect(state.labSeen.newestSeen("summary-drift") == nil)
+
+        let loaded = await LabThreadView.read("summary-drift", lab: state.labService, appState: state)
+        guard case .loaded(let doc) = loaded else {
+            Issue.record("expected the fixture thread, got \(loaded)")
+            return
+        }
+        #expect(doc.slug == "summary-drift")
+        #expect(state.labSeen.newestSeen("summary-drift") == "2026-11-21 01:11")
+        #expect(state.labBadge == 0)
+    }
+
+    /// `running_detail` lives outside the vault and fires no file event, so a page that
+    /// opens re-reads the list once. Only a new page does: a reload the list's own change
+    /// caused doesn't, so the two can't drive each other.
+    @Test func openingAThreadRefreshesTheListOnce() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lab-open-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runner = RuleBasedRunner()
+        runner.on(tool: "false", prefix: ["lab", "list", "--json"],
+                  stdout: String(decoding: try labFixture("lab-list"), as: UTF8.self))
+        runner.on(tool: "false", prefix: ["lab", "show", "summary-drift", "--json"],
+                  stdout: String(decoding: try labFixture("lab-thread"), as: UTF8.self))
+        let suite = "scout.tests.lab-open.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = AppState(configuration: .testing(scoutDirectory: root, runner: runner, defaults: defaults))
+        await state.labService.refresh()
+        let listReads = { runner.calls(to: "false").filter { $0.contains("lab") && $0.contains("list") }.count }
+        let before = listReads()
+        let revision = state.labService.revision
+
+        let loaded = await LabThreadView.read("summary-drift", lab: state.labService, appState: state)
+        await LabThreadView.afterLoad(loaded, isNewPage: true, lab: state.labService)
+        #expect(listReads() == before + 1)
+        // The same list again: no new revision, so the page doesn't reload.
+        #expect(state.labService.revision == revision)
+
+        await LabThreadView.afterLoad(loaded, isNewPage: false, lab: state.labService)
+        await LabThreadView.afterLoad(.gone, isNewPage: true, lab: state.labService)
+        await LabThreadView.afterLoad(.failed("lab lock busy"), isNewPage: true, lab: state.labService)
+        #expect(listReads() == before + 1)
+
+        #expect(LabThreadView.pageKey(slug: "a", attempt: 0) == LabThreadView.pageKey(slug: "a", attempt: 0))
+        #expect(LabThreadView.pageKey(slug: "a", attempt: 0) != LabThreadView.pageKey(slug: "a", attempt: 1))
+        #expect(LabThreadView.pageKey(slug: "a", attempt: 0) != LabThreadView.pageKey(slug: "b", attempt: 0))
+    }
+
+    /// A comment's Send waits while another write is in flight, as the verb buttons do.
+    @Test func commentSendWaitsForAWriteInFlight() {
+        #expect(LabCommentComposer.canSend(canSubmit: true, writing: false))
+        #expect(!LabCommentComposer.canSend(canSubmit: true, writing: true))
+        #expect(!LabCommentComposer.canSend(canSubmit: false, writing: false))
+        for writing in [false, true] {
+            ViewHost.render(LabCommentComposer(target: .thread, writing: writing, onSubmit: { _ in true }))
+        }
+    }
+
+    /// A rejected thread's old unanswered comment renders with no waiting line.
+    @Test func rendersCommentsInEveryStatus() throws {
+        let doc = try LabDecode.thread(labFixture("lab-thread"))
+        for status in ["proposed", "active", "paused", "closed", "rejected"] {
+            ViewHost.render(LabCommentList(comments: doc.open[0].comments, status: status))
+        }
+    }
+
+    @Test func closedAndRejectedStartsCollapsed() {
+        for group in LabGroup.allCases {
+            #expect(LabListView.startsCollapsed(group) == (group == .closedAndRejected), "\(group)")
+        }
+    }
+
+    @Test func lastRunReadsAsADate() {
+        #expect(LabListView.lastRunText("2026-11-21T01:11") == "Last run Nov 21")
+        #expect(LabListView.lastRunText("2026-11-21 01:11") == "Last run Nov 21")
+        #expect(LabListView.lastRunText(nil) == "No runs yet")
+        // Something the app can't read is shown as written, never dropped.
+        #expect(LabListView.lastRunText("soon") == "Last run soon")
+    }
+
+    /// The sidebar badge follows the list, and opening a thread clears its replies.
+    @Test func appStateBadgeFollowsTheListAndSeenReplies() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lab-badge-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runner = RuleBasedRunner()
+        runner.on(tool: "false", prefix: ["lab", "list", "--json"],
+                  stdout: String(decoding: try labFixture("lab-list"), as: UTF8.self))
+        let suite = "scout.tests.lab-badge.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = AppState(configuration: .testing(scoutDirectory: root, runner: runner, defaults: defaults))
+        #expect(state.labBadge == 0)
+
+        await state.labService.refresh()
+        #expect(state.labService.availability == .ready)
+        // The fixture thread has two Scout replies the owner hasn't seen, and nothing else waiting.
+        #expect(try await waitUntil { state.labBadge == 2 })
+
+        state.markLabSeen("summary-drift", newest: "2026-11-21 01:11")
+        #expect(state.labBadge == 0)
+        #expect(state.labSeen.newestSeen("summary-drift") == "2026-11-21 01:11")
+    }
+
+    // MARK: - Keyboard, retry, privacy
+
+    private static func row(_ id: String, _ title: String) -> LabRow {
+        LabRow(id: id, title: title, question: "?", progress: "", lastRun: nil, hasExperiment: false,
+               unseenReplies: 0, needsYouReason: nil, isBroken: false, isPrivate: false)
+    }
+
+    /// ↑ ↓ Home End walk the rows as drawn: groups in order, a collapsed group's rows
+    /// skipped. VoiceOver hears the row's title.
+    @Test func arrowKeysWalkTheOpenGroups() {
+        let groups: [(LabGroup, [LabRow])] = [
+            (.needsYou, [Self.row("p", "Proposed thread")]),
+            (.active, [Self.row("a1", "First active"), Self.row("a2", "Second active")]),
+            (.closedAndRejected, [Self.row("c", "Closed thread")]),
+        ]
+        let collapsed: Set<LabGroup> = [.closedAndRejected]
+        let order = LabListView.keyboardOrder(groups, collapsed: collapsed)
+        #expect(order == ["p", "a1", "a2"])
+        #expect(LabListView.keyboardOrder(groups, collapsed: []) == ["p", "a1", "a2", "c"])
+        #expect(KeyboardListNavigation.target(from: "p", in: order, move: .next) == "a1")
+        #expect(KeyboardListNavigation.target(from: nil, in: order, move: .next) == "p")
+        #expect(KeyboardListNavigation.target(from: "a1", in: order, move: .last) == "a2")
+        // An open thread in a collapsed group: the ring goes to the first row, where ↓ starts.
+        #expect(KeyboardListNavigation.ringed("c", in: order) == "p")
+        #expect(LabListView.rowTitle("a2", in: groups) == "Second active")
+        #expect(LabListView.rowTitle("gone", in: groups) == nil)
+    }
+
+    /// The list's failure banners offer Try again, which reads the list once more.
+    @Test func tryAgainRereadsTheList() async throws {
+        let vault = try SmokeVault(); defer { vault.tearDown() }
+        let runner = RuleBasedRunner()
+        runner.on(tool: "scoutctl", prefix: ["lab", "list", "--json"], stderr: "Error: lab lock busy\n", exit: 1)
+        let lab = LabService(scoutctl: { URL(fileURLWithPath: "/usr/bin/scoutctl") }, argumentsPrefix: [],
+                             runner: runner, vault: vault.root, fileEvents: NoopFS())
+        await lab.refresh()
+        #expect(lab.availability == .failed("Error: lab lock busy"))
+        #expect(runner.calls(to: "scoutctl").count == 1)
+        ViewHost.render(LabListView().environmentObject(lab).environmentObject(vault.state)
+            .environmentObject(vault.state.vaultUndo))
+
+        let retry = LabListView.retry(lab)
+        #expect(retry.title == "Try again")
+        retry.perform()
+        #expect(try await waitUntil { runner.calls(to: "scoutctl").count == 2 })
+    }
+
+    /// A private thread renders its pill in the list row and on its page.
+    @Test func rendersAPrivateThread() async throws {
+        let vault = try SmokeVault(); defer { vault.tearDown() }
+        var list = try #require(JSONSerialization.jsonObject(with: labFixture("lab-list")) as? [String: Any])
+        var threads = try #require(list["threads"] as? [[String: Any]])
+        threads[0]["visibility"] = "private"
+        list["threads"] = threads
+        let data = try JSONSerialization.data(withJSONObject: list)
+        let lab = LabService(scoutctl: { URL(fileURLWithPath: "/usr/bin/scoutctl") }, argumentsPrefix: [],
+                             runner: StubRunner(result: ProcessResult(exitCode: 0, stdout: data, stderr: Data())),
+                             vault: vault.root, fileEvents: NoopFS())
+        await lab.refresh()
+        #expect(lab.list?.threads.first?.visibility == "private")
+        var doc = try LabDecode.thread(labFixture("lab-thread"))
+        doc.visibility = "private"
+        ViewHost.render(LabListView().environmentObject(lab).environmentObject(vault.state)
+            .environmentObject(vault.state.vaultUndo))
+        ViewHost.render(LabThreadView(slug: "summary-drift", initialPhase: .loaded(doc))
+            .environmentObject(lab).environmentObject(vault.state))
+        ViewHost.render(LabPrivatePill())
+    }
+
+    /// The page reloads on the list's change, its own folder's edit, or Try again.
+    @Test func loadKeyMovesWithEachReason() {
+        let base = LabThreadView.loadKey(slug: "a", revision: 1, threadEdit: 0, attempt: 0)
+        #expect(base != LabThreadView.loadKey(slug: "a", revision: 2, threadEdit: 0, attempt: 0))
+        #expect(base != LabThreadView.loadKey(slug: "a", revision: 1, threadEdit: 1, attempt: 0))
+        #expect(base != LabThreadView.loadKey(slug: "a", revision: 1, threadEdit: 0, attempt: 1))
+        #expect(base == LabThreadView.loadKey(slug: "a", revision: 1, threadEdit: 0, attempt: 0))
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws -> Bool {
+        for _ in 0..<400 {
+            if condition() { return true }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        return condition()
+    }
+}

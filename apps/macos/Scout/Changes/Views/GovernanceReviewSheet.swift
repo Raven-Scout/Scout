@@ -1,4 +1,5 @@
 import Combine
+import CryptoKit
 import Foundation
 import SwiftUI
 
@@ -47,8 +48,11 @@ final class GovernanceReviewModel: ObservableObject {
 
     func approve() async {
         guard canApprove else { return }
-        // The hash covers what the owner saw: read the file once more and send only if it is still that diff.
-        guard Self.readDiff(vault: vault, path: item.path) == diff else {
+        // The hash covers what the owner saw: read the file once more and send only if it is still that diff, and
+        // only if that diff (with the item's summary, why, targets and governance flag) is the one the engine hashed.
+        // The engine refuses a stale hash too; this keeps the app from vouching for a diff it never showed.
+        guard let shown = diff, Self.readDiff(vault: vault, path: item.path) == shown,
+              Self.itemHash(diff: shown, item: item) == item.diffHash else {
             busy = true
             await service.refresh()
             reload()
@@ -104,10 +108,48 @@ final class GovernanceReviewModel: ObservableObject {
     // MARK: - Reading the pending file
 
     /// Read-only. Nil when the path isn't a safe one inside the vault's pending folder or has no single diff block.
+    /// Line ends are read as the engine reads them (universal newlines), so the hash matches the engine's.
     static func readDiff(vault: URL?, path: String) -> String? {
         guard let url = pendingFileURL(vault: vault, path: path), let vault,
               let text = readRegularFile(vault.appendingPathComponent(path)) else { return nil }
-        return diffBlock(fromPendingFile: text)
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        return diffBlock(fromPendingFile: lines)
+    }
+
+    // MARK: - The approval hash
+
+    /// The engine's `scout.changes.governance.item_hash` of what the sheet shows: SHA-256, as 64 lowercase hex
+    /// digits, of `{"diff","governance","summary","targets","why"}` encoded as Python's
+    /// `json.dumps(sort_keys=True, ensure_ascii=False, separators=(",", ":"))` encodes it.
+    nonisolated static func itemHash(diff: String, item: NeedsOKItem) -> String {
+        let targets = "[" + item.targets.map(pythonJSONString).joined(separator: ",") + "]"
+        let canonical = "{\"diff\":\(pythonJSONString(diff)),\"governance\":\(item.governance ? "true" : "false"),"
+            + "\"summary\":\(pythonJSONString(item.summary)),\"targets\":\(targets),\"why\":\(pythonJSONString(item.why))}"
+        return SHA256.hash(data: Data(canonical.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// A JSON string as Python's encoder writes it with `ensure_ascii=False`: `"`, `\` and the control characters
+    /// escaped (the short forms where JSON has them, else `\u00xx`), everything else as is.
+    nonisolated static func pythonJSONString(_ text: String) -> String {
+        var out = "\""
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case "\"": out += "\\\""
+            case "\\": out += "\\\\"
+            case "\n": out += "\\n"
+            case "\r": out += "\\r"
+            case "\t": out += "\\t"
+            case "\u{08}": out += "\\b"
+            case "\u{0C}": out += "\\f"
+            default:
+                if scalar.value < 0x20 {
+                    out += String(format: "\\u%04x", scalar.value)
+                } else {
+                    out.unicodeScalars.append(scalar)
+                }
+            }
+        }
+        return out + "\""
     }
 
     /// The file's text, refusing a symlink at the final component (O_NOFOLLOW), a non-regular file or one over 1 MB.

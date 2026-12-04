@@ -44,6 +44,12 @@ name shows); a case may differ by now reaching Python for those as well.
 A second: ``CASE_RULES``, the Bash pattern's program rules applied ignoring letter case, since on a
 case-insensitive disk ``FIND`` runs find. A case may now reach Python where the old command let it through for a
 command those rules match, the same allowance.
+
+A third, which no pattern shows: ``names_a_link``, the last step of ``bash_needs_python``. A command that names a
+symbolic link in the folder it runs from (``cat kk/top.md`` with ``kk -> knowledge-base`` on disk) now reaches
+Python, which resolves links; the old command let it through. The world here has no link in any folder a case runs
+from, so the corpus decides as before; ``test_a_command_naming_a_link_in_its_folder_now_reaches_python`` adds one
+and pins the widening, and ``test_kb_read_gate_clobber_negation_links.py`` holds the spellings.
 """
 
 from __future__ import annotations
@@ -258,6 +264,11 @@ COMMAND_WORDS = (
 # pattern checks below compare prefilter.sh against the frozen pattern with these applied, and the
 # end-to-end runs accept a difference only on a command the edit is about.
 ALIAS_REASON = "the search tools' other names (ug, fdfind, ack-grep) are recursive reads too (#791)"
+GREP_REASON = (
+    "a run's bare grep is the shell snapshot's ugrep, which reads a folder it's given without -r and recurses"
+    " for -NUM, --depth, --index or a glob with a /: every grep goes to Python"
+)
+GREP_ALT = "[ef]?grep[^;&|]* (-[A-Za-z]*[rR]|--(dereference-)?recursive|-d *recurse|--directories=recurse)"
 GNU_REASON = (
     "GNU coreutils as Homebrew names them (gcp, gmv, ginstall, gsed), split and csplit write files too"
     " (copy-extract writes)"
@@ -269,6 +280,11 @@ PATTERN_EDITS: tuple[tuple[str, str, str], ...] = (
         ALIAS_REASON,
     ),
     (
+        GREP_ALT,
+        GREP_ALT + r"|(^|[^A-Za-z0-9_.-]|\\[nt])[ef]?grep([^A-Za-z0-9_./-]|$)",
+        GREP_REASON,
+    ),
+    (
         "(tee|rm|rmdir|unlink|mv|cp|ln|install|rsync|",
         "g?(tee|rm|rmdir|unlink|mv|cp|ln|install|rsync|split|csplit|",
         GNU_REASON,
@@ -276,6 +292,8 @@ PATTERN_EDITS: tuple[tuple[str, str, str], ...] = (
 )
 # A command that names one of those aliases where the word list looks for a program.
 ALIAS_WORD = re.compile(r"(^|[^A-Za-z0-9_.-]|\\[nt])(ack-grep|fdfind|ug)([^A-Za-z0-9_./-]|$)")
+# A command with a grep in it: every one goes to Python now.
+GREP_WORD = re.compile(r"(^|[^A-Za-z0-9_.-]|\\[nt])[ef]?grep([^A-Za-z0-9_./-]|$)")
 # A command that names one of those programs with Homebrew's g in front, or split or csplit.
 GNU_WORD = re.compile(
     r"(^|[^A-Za-z0-9_.-]|\\[nt])(g(tee|rm|rmdir|unlink|mv|cp|ln|install|rsync|touch|truncate|chmod|chown|chflags"
@@ -309,6 +327,8 @@ def _intended(case: Case) -> str | None:
         return INTENDED_DIFFERENCES[case.id]
     if case.entry == "kb-read-gate" and ALIAS_WORD.search(case.payload):
         return ALIAS_REASON
+    if case.entry == "kb-read-gate" and GREP_WORD.search(case.payload):
+        return GREP_REASON
     if case.entry == "kb-read-gate" and GNU_WORD.search(case.payload):
         return GNU_REASON
     if case.entry in PAYLOAD_CWD and not case.payload.lstrip().startswith("{"):
@@ -1159,7 +1179,7 @@ def test_bash_corpus_matches_the_old_pattern_plus_the_expansions_exactly() -> No
     assert old < new  # the widening widened
     # The intended edits move a line only towards Python, and only for a command they are about.
     assert old <= edited, sorted(corpus[n - 1] for n in old - edited)
-    about = (ALIAS_WORD, GNU_WORD)
+    about = (ALIAS_WORD, GREP_WORD, GNU_WORD)
     assert [corpus[n - 1] for n in edited - old if not any(w.search(values[n - 1]) for w in about)] == []
     assert edited - old  # the corpus does hold the aliases
     # The corpus exercises both answers, or the comparison above proves little.
@@ -1327,6 +1347,27 @@ def test_a_quoted_git_config_name_now_reaches_python(world: World) -> None:
         assert new == Outcome(0, "", "", f"hook kb-read-gate\n{_bash(form)}"), form
 
 
+def test_a_command_naming_a_link_in_its_folder_now_reaches_python(tmp_path: Path) -> None:
+    """The one widening with no pattern: the old command let a read through a link on disk go unjudged. A command
+    that names no link in its folder is decided as before, and so is every command outside a run."""
+    world = World(tmp_path)  # its own world: a link in the shared one would change other cases
+    (world.vault / "kk").symlink_to("projects")
+    for form in ("cat kk/repo/a.md", "cat KK/repo/a.md", "head -3 ./kk/repo/a.md"):
+        case = Case(form, "kb-read-gate", _bash(form), RUN, "vault")
+        old, new = world.run(OLD["kb-read-gate"], case), world.run(NEW["kb-read-gate"], case)
+        assert old == Outcome(0, "", "", ""), form
+        assert new == Outcome(0, "", "", f"hook kb-read-gate\n{_bash(form)}"), form
+    for form, env, where in (
+        ("cat projects/repo/a.md", RUN, "vault"),  # names no link
+        ("cat kk/repo/a.md", RUN, "deep"),  # no link of that name in the folder it runs from
+        ("cat kk/repo/a.md", {}, "vault"),  # not a run
+        ("cat kk/repo/a.md", {"SCOUT_READER": "owner"}, "vault"),
+    ):
+        case = Case(form, "kb-read-gate", _bash(form), env, where)
+        old, new = world.run(OLD["kb-read-gate"], case), world.run(NEW["kb-read-gate"], case)
+        assert old == new == Outcome(0, "", "", ""), (form, env, where)
+
+
 @pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
 def test_every_built_command_word_reaches_python_in_a_run(world: World, shell: str) -> None:
     assert [c for c in COMMAND_WORDS if not _judged(world, c, shell)] == []
@@ -1364,7 +1405,8 @@ def test_the_old_filter_let_the_reviews_forms_through() -> None:
 
 
 def test_harmless_neighbours_stay_in_the_shell(world: World) -> None:
-    assert [c for c in NOT_EXPANSIONS if _judged(world, c)] == []
+    # A grep goes to Python for its own reason now (GREP_REASON), whatever the expansions say.
+    assert [c for c in NOT_EXPANSIONS if _judged(world, c) and not GREP_WORD.search(c)] == []
 
 
 @pytest.mark.parametrize("shell", ["sh", "/bin/bash"])

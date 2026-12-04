@@ -18,6 +18,8 @@ nonisolated struct ChangesDigest: Equatable, Sendable, Decodable {
     let noise: DigestNoise
     /// How many changes wait for the owner's decision.
     let needsOK: Int
+    /// Governance changes a run made this week without the owner's OK; nil when the engine couldn't say.
+    let bypassed: Int?
     let shipped: [DigestChange]
     let testing: [DigestTesting]
     let learned: [DigestLearned]
@@ -26,7 +28,7 @@ nonisolated struct ChangesDigest: Equatable, Sendable, Decodable {
 
     private enum CodingKeys: String, CodingKey {
         case generatedAt = "generated_at", weekOf = "week_of", verified, days, engagement, noise
-        case needsOK = "needs_ok", shipped, testing, learned, upNext = "up_next"
+        case needsOK = "needs_ok", shipped, testing, learned, upNext = "up_next", bypassed
     }
 
     init(from decoder: Decoder) throws {
@@ -37,6 +39,7 @@ nonisolated struct ChangesDigest: Equatable, Sendable, Decodable {
         engagement = try c.decodeIfPresent(DigestEngagement.self, forKey: .engagement) ?? DigestEngagement()
         noise = try c.decodeIfPresent(DigestNoise.self, forKey: .noise) ?? DigestNoise()
         needsOK = try c.decodeIfPresent(Int.self, forKey: .needsOK) ?? 0
+        bypassed = try? c.decodeIfPresent(Int.self, forKey: .bypassed)
         let d: (rows: [DigestDay], skipped: Int) = try ChangesDecoding.lossyRows(c, .days)
         let s: (rows: [DigestChange], skipped: Int) = try ChangesDecoding.lossyRows(c, .shipped)
         let t: (rows: [DigestTesting], skipped: Int) = try ChangesDecoding.lossyRows(c, .testing)

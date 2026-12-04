@@ -825,6 +825,47 @@ def cli_changes_digest(
     typer.echo(_json.dumps(doc) if json_out else render_text(doc))
 
 
+@changes_app.command("snapshot")
+def cli_changes_snapshot(
+    json_out: bool = typer.Option(True, "--json", help="Emit the versioned JSON document the app reads (the default)."),
+    since: str = typer.Option("365d", "--since", help="How far back for changes and engagement: 30d, 48h, ISO."),
+    limit: int = typer.Option(5000, "--limit", min=1, max=5000, help="At most this many changes, newest first."),
+) -> None:
+    """The three documents the app's Changes tab reads, built in one process: ``changes`` and ``engagement`` (as
+    ``changes --json`` and ``engagement --json`` give them) and the ``digest`` built from those two, not read again."""
+    del json_out  # JSON is the only output; the flag keeps the app's argument list the same as the other reads
+    import os
+
+    from scout.changes.digest import build_digest
+    from scout.changes.models import SCHEMA_VERSION
+    from scout.changes.report import changes_report, engagement_report
+    from scout.changes.vault import installed_vault
+    from scout.config import resolve_timezone
+
+    def build(vault: Path, now: datetime, cutoff: datetime) -> dict:
+        try:
+            owner = installed_vault(os.environ)
+        except ValueError as e:  # no home directory to find the installed vault from
+            typer.echo(f"scoutctl changes snapshot: {e}", err=True)
+            raise typer.Exit(code=2) from None
+        tz = resolve_timezone(vault)
+        changes = changes_report(vault, now=now, since=cutoff, env=os.environ, tz=tz, limit=limit, owner_vault=owner)
+        # Engagement is keyed to the installed vault, as `engagement --json` reads it (this one when there is none).
+        home = owner if owner.is_dir() else vault
+        engagement = engagement_report(home, os.environ, now=now, since=cutoff, tz=resolve_timezone(home))
+        digest = build_digest(
+            vault, os.environ, now=now, tz=tz, owner_vault=owner, changes=changes, engagement=engagement
+        )
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "changes": changes,
+            "engagement": engagement,
+            "digest": digest,
+        }
+
+    _changes_document("changes snapshot", since, build)
+
+
 @changes_app.command("diff")
 def cli_changes_diff(change_id: str = typer.Argument(..., metavar="CHG-ID", help="A change id, chg-<12 hex>.")) -> None:
     """Print what a change's commit did to its own files (the diff the app's detail view shows)."""
@@ -1247,13 +1288,17 @@ def cli_changes_discard(
 def cli_changes_announced(
     change_ids: list[str] = typer.Argument(..., help="Change ids (chg-...) the wrap just announced."),
     blocked: bool = typer.Option(False, "--blocked", help="They were reported as blocked undos, not as suspects."),
+    bypassed: bool = typer.Option(
+        False, "--bypassed", help="They were reported as governance changes made without the owner's OK."
+    ),
 ) -> None:
-    """Record that these suspects (or, with --blocked, blocked undos) were reported, so no later run repeats them."""
+    """Record that these suspects (or, with --blocked, blocked undos; with --bypassed, governance bypasses) were
+    reported, so no later run repeats them."""
     from scout.changes.actions import mark_announced
 
     vault, _ = _run_vaults("announced")
     try:
-        mark_announced(vault, change_ids, blocked=blocked)
+        mark_announced(vault, change_ids, blocked=blocked, bypassed=bypassed)
     except (ValueError, OSError) as e:
         typer.echo(f"scoutctl changes announced: {e}", err=True)
         raise typer.Exit(2) from None
@@ -2094,6 +2139,76 @@ def kb_files(
     from scout.kb.read import cmd_files
 
     _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_files(vault, who, glob or ()))
+
+
+@kb_app.command("usage")
+def kb_usage(
+    since: str = typer.Option("30d", "--since", help="How far back: <N>d (N >= 1) or an ISO date."),
+    page: str | None = typer.Option(None, "--page", help="Also list who read this page, and why."),
+    no_refresh: bool = typer.Option(False, "--no-refresh", help="Report from the ledger without refreshing it."),
+    backfill: bool = typer.Option(
+        False, "--backfill", help="First load the past year's transcripts into the ledger, whatever --since says."
+    ),
+    reader: str | None = _R,
+    as_json: bool = _J,
+    repo: Path | None = _REPO,
+) -> None:
+    """Which sessions read which KB pages, and why; flags work on a project without reading its page.
+
+    A read is opening the page's file or naming its path to kb read, kb entity or kb related; kb entity <Name>
+    and kb related <Name> by entity name aren't counted, so such a session can show as a miss. Private pages
+    print with a [private] prefix; --json gives every page its label. Refresh and --backfill write the ledger of
+    the Scout data directory only.
+    """
+    args = _kb_args("usage", dict(locals()))
+
+    def body(who: str, vault: Path) -> object:
+        from datetime import UTC, datetime
+
+        from scout import paths
+        from scout.kb.read import Output, UsageError
+        from scout.kb.usage import collect
+        from scout.kb.usage.cli_args import parse_since, vault_page
+        from scout.kb.usage.report import doc_labels, render_text, usage_report
+        from scout.sessions import index
+
+        if who not in ("owner", "autonomous"):
+            raise UsageError("kb usage is only for the owner's own sessions")
+        now = datetime.now(UTC)
+        start = parse_since(since, now)
+        rel = vault_page(vault, page) if page is not None else None
+        # Both write the ledger: only into the Scout data directory, never a folder --repo names.
+        own = paths.data_dir().resolve() == vault.resolve()
+        if not no_refresh:
+            if own:
+                try:
+                    index.run(use_gh=False, render=False)
+                except Exception as e:
+                    print(f"scout: kb usage: refresh failed: {type(e).__name__}", file=sys.stderr)
+            else:
+                print("scout: kb usage: refresh skipped: --repo is not the Scout data directory", file=sys.stderr)
+        note: list[str] = []
+        if backfill and not own:
+            print("scout: kb usage: backfill skipped: --repo is not the Scout data directory", file=sys.stderr)
+        elif backfill:
+            from scout.kb.usage.ledger import RETENTION
+
+            reach = now - RETENTION  # as far as the ledger keeps; --since only sets the report window
+            try:
+                result = collect.backfill(
+                    vault, index.default_options(vault).claude_home, since=reach, home=Path.home()
+                )
+                note.append(
+                    f"Backfilled since {reach.date()}: {result.files_read} transcripts, {result.rows} rows"
+                    + (f", {result.errors} errors" if result.errors else "")
+                )
+            except Exception as e:
+                print(f"scout: kb usage: backfill failed: {type(e).__name__}", file=sys.stderr)
+        doc = usage_report(vault, who, since=start, now=now, page=rel)
+        return Output(data=doc, lines=[*note, *render_text(doc)], labels=doc_labels(doc))
+
+    # pinned: a scheduled run reports on SCOUT_DATA_DIR's vault only, never one it names (#826's rule).
+    _kb_run(args, reader, repo, as_json, body, pinned=True)
 
 
 @kb_app.command("search")
@@ -4219,7 +4334,10 @@ def _register_agent_runtime() -> None:
         The flag names are the retry wrapper's (it reads --name and rewrites --max-budget-usd).
         For claude-code the CLI's argv is the runners' launch line, word for word. With a run
         timeout (on by default only for runtimes that can't cap their own spend) this process
-        stays as the CLI's parent and stops it at the deadline (exit 124).
+        stays as the CLI's parent and stops it at the deadline (exit 124). It also stays, for a
+        runtime that can tell whether a session has started (Claude Code, once the vault has
+        transcripts), to stop an attempt that starts none within SCOUT_SESSION_START_TIMEOUT_S
+        (default 300 s of awake time; exit 75, which the retry wrapper retries).
         """
         import dataclasses as _dataclasses
 

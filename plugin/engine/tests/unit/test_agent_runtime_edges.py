@@ -436,3 +436,30 @@ def test_config_off_for_the_ceiling_is_ignored_where_one_is_on(vault: Path) -> N
         "budget:\n  per_runtime:\n    claude-code:\n      max_tokens_per_day: off\n", encoding="utf-8"
     )
     assert limits.limits_for(vault, ClaudeCode()).ignored == ()  # off on an off ceiling changes nothing
+
+
+@pytest.mark.parametrize(
+    ("value", "note"),
+    [
+        ("off", None),
+        ("0", None),
+        ("none", None),
+        ("900", None),
+        ("300", None),
+        (
+            "30",
+            "session_start_seconds: 30 (shorter than the default 300; scout-config.yaml can only lengthen the wait)",
+        ),
+        ("soon", "session_start_seconds: 'soon' (not a whole number of seconds or off)"),
+        ("1.5", "session_start_seconds: 1.5 (not a whole number of seconds or off)"),
+    ],
+    ids=["off", "zero", "none", "longer", "default", "shorter", "word", "fraction"],
+)
+def test_a_session_start_wait_the_watch_cant_use_is_reported_with_the_limits(
+    vault: Path, value: str, note: str | None
+) -> None:
+    """``agent-runtime show``, the run log and the doctor all list ``limits_for(...).ignored`` (review of #875)."""
+    (vault / "scout-config.yaml").write_text(
+        f"budget:\n  per_runtime:\n    claude-code:\n      session_start_seconds: {value}\n", encoding="utf-8"
+    )
+    assert limits.limits_for(vault, ClaudeCode()).ignored == (() if note is None else (note,))
