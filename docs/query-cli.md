@@ -5,7 +5,7 @@ people, decisions, meetings. `scoutctl query` is how another agent on your compu
 Gemini CLI, Antigravity, Claude Code outside the Scout plugin, or anything else that can run a command
 asks a question and gets one JSON document back.
 
-It is the command-line half of Scout's query interface. An MCP server over the same verbs comes next.
+It is the command-line half of Scout's query interface. For a client that can't run a command, such as a Claude chat, `scoutctl mcp serve` offers the same verbs as a remote MCP server: see [mcp-server.md](mcp-server.md).
 
 ## The four verbs
 
