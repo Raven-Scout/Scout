@@ -67,6 +67,9 @@ _FOLDER_WEIGHT = (
     ("knowledge-base/sources/", 1.0),
 )
 _DEMOTED = ("/archive/", "/archived/", "knowledge-base/session-log/", "knowledge-base/knowledge-base.md")
+# The dated daily lists (``action-items/action-items-YYYY-MM-DD.md``, a thousand and more of
+# them) repeat the same task day after day: outside ``--in action-items`` they rank below a note.
+_DAILY_LISTS = "action-items/"
 
 MAX_TERMS = 8
 MAX_LIMIT = 50
@@ -287,9 +290,15 @@ def _terms(text: str) -> list[str]:
 
 
 def _folder_weight(rel: str) -> float:
-    if any(d in rel for d in _DEMOTED):
+    if any(d in rel for d in _DEMOTED) or rel.startswith(_DAILY_LISTS):
         return -2.0
     return next((w for prefix, w in _FOLDER_WEIGHT if rel.startswith(prefix)), 0.0)
+
+
+def _search_order(rel: str) -> tuple[float, str]:
+    """The order a search that may run out of time looks at files: canonical notes first,
+    daily lists, logs and archives last."""
+    return (-_folder_weight(rel), rel)
 
 
 def _clip(line: str, terms: Sequence[str]) -> str:
@@ -302,11 +311,18 @@ def _clip(line: str, terms: Sequence[str]) -> str:
     return ("…" if start else "") + line[start : start + SNIPPET_WIDTH] + "…"
 
 
-def search(vault: Path, reader: str, text: str, scope: str, limit: int) -> QueryResult:
+def search(
+    vault: Path, reader: str, text: str, scope: str, limit: int, *, deadline: float | None = None
+) -> QueryResult:
     """The notes that best match ``text``'s words, best first: a lexical rank over the reader's
     visible notes (distinct words matched first, then words in the path and title, then the folder,
-    then how often), each with up to three matching lines."""
-    from scout.kb.read import search as kb_search
+    then how often), each with up to three matching lines.
+
+    With ``deadline`` (a :func:`time.monotonic` value) the scan stops when it passes and ranks what
+    it found: ``partial`` is then true, and ``searched_notes`` says how many of ``notes_in_scope``
+    it looked at (canonical notes first, so those are the ones it covered)."""
+    from scout.kb import timing
+    from scout.kb.read import search_within
 
     if scope not in SCOPES:
         raise QueryError("bad_scope", f"--in takes one of: {', '.join(SCOPES)}", 2)
@@ -316,7 +332,8 @@ def search(vault: Path, reader: str, text: str, scope: str, limit: int) -> Query
     if not terms:
         raise QueryError("bad_query", "the search has no words in it", 2)
     pattern = "|".join(re.escape(t) for t in terms)
-    hits = kb_search(vault, reader, pattern, SCOPES[scope], ignore_case=True)
+    run = search_within(vault, reader, pattern, SCOPES[scope], ignore_case=True, deadline=deadline, first=_search_order)
+    hits = run.matches
 
     by_file: dict[str, dict[str, Any]] = {}
     for m in hits:
@@ -337,10 +354,10 @@ def search(vault: Path, reader: str, text: str, scope: str, limit: int) -> Query
     shown = ranked[:limit]
     results = []
     labels: list[Mapping[str, Any]] = []
-    for rel, row in shown:
-        try:
-            label, body = _read_text(vault, reader, rel)
-        except QueryError:  # changed under us since the search: leave it out
+    with timing.phase("read"):
+        rows = [(rel, row, *_read_shown(vault, reader, rel)) for rel, row in shown]
+    for rel, row, label, body in rows:
+        if label is None:  # changed under us since the search: leave it out
             continue
         note = _note_row(rel, label, body)
         start = _body_start(body)  # body lines first: a frontmatter line says less than a sentence does
@@ -358,12 +375,22 @@ def search(vault: Path, reader: str, text: str, scope: str, limit: int) -> Query
         results=results,
         extra={
             "query": {"text": text, "terms": terms, "scope": scope, "limit": limit},
-            "truncated": len(ranked) > limit,
+            "truncated": len(ranked) > limit or not run.complete,
             "total_matching_notes": len(ranked),
+            "partial": not run.complete,
+            "searched_notes": run.searched,
+            "notes_in_scope": run.files,
         },
         labels=labels,
         code=0 if results else 1,
     )
+
+
+def _read_shown(vault: Path, reader: str, rel: str) -> tuple[Label | None, str]:
+    try:
+        return _read_text(vault, reader, rel)
+    except QueryError:
+        return None, ""
 
 
 def _looks_like_path(ref: str) -> bool:
