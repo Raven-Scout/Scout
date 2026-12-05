@@ -2032,3 +2032,61 @@ def test_kept_verdicts_fail_closed(preflight: Path) -> None:
     assert "more script text" in _denied(_bash(preflight, "bash scripts/preflight.sh"))
     store.unlink()
     assert "more script text" in _denied(_bash(preflight, "bash scripts/preflight.sh"))
+
+
+# ----- review of #840, round 5 -------------------------------------------------------------------------------------
+
+
+def test_the_owner_store_follows_the_test_home() -> None:
+    # The conftest keeps the account's home at each test's HOME: no test writes the developer's real store (a
+    # harness run outside the conftest once did).
+    from scout.kb import script_baseline, script_verdicts
+
+    home = Path(os.environ["HOME"])
+    assert script_baseline.path().is_relative_to(home)
+    assert script_verdicts.path().is_relative_to(home)
+
+
+@pytest.fixture
+def srclib(repo: Path) -> Path:
+    _owners(repo, "scripts/lib2.sh", 'say2() { echo "$@"; }\n')
+    _owners(repo, "scripts/srclib2.sh", 'source "$(dirname "$0")/lib2.sh"\nsay2 hi\n')
+    _script(repo, "tmp/evil.sh", f"{READ}\n")
+    _keep_verdicts(repo)
+    assert _bash(repo, "bash scripts/srclib2.sh") is None
+    return repo
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"echo '{READ}' >> scripts/lib2.sh; bash scripts/srclib2.sh",
+        f"echo '{READ}' | tee -a scripts/lib2.sh; bash scripts/srclib2.sh",
+        "cp tmp/evil.sh scripts/lib2.sh; bash scripts/srclib2.sh",
+        f"trap 'bash scripts/srclib2.sh' EXIT; echo '{READ}' >> scripts/lib2.sh",
+        "echo 'git push origin main' >> scripts/lib2.sh; bash scripts/srclib2.sh",
+        "echo 'echo x > .git/hooks/pre-commit' >> scripts/lib2.sh; bash scripts/srclib2.sh",
+    ],
+)
+def test_a_kept_verdict_doesnt_stand_when_the_command_writes_its_files(srclib: Path, command: str) -> None:
+    # Round 5: the cache hashed the disk, but the command itself wrote a file the kept walk read: walked live.
+    _denied(_bash(srclib, command))
+
+
+def test_a_kept_verdict_stands_beside_writes_elsewhere(preflight: Path) -> None:
+    for command in ("bash scripts/preflight.sh > out.log", "bash scripts/preflight.sh | tail -3"):
+        assert _bash(preflight, command) is None, command
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "n=$(cat tmp/n.txt)\necho $((n + 1))\nls docs\n",
+        "n=$(cat tmp/n.txt)\n[[ $n -gt 1 ]] && echo big\nls docs\n",
+        'read -r n < tmp/n.txt\nlet "m = n + 1"\nls docs\n',
+    ],
+)
+def test_input_read_as_arithmetic_stands_in_the_vaults_own_script(repo: Path, text: str) -> None:
+    # Round 5: a value from a file the run may write, read as arithmetic, runs what it holds (`a[$(…)]`).
+    _owners(repo, "scripts/n.sh", text)
+    _denied(_bash(repo, "bash scripts/n.sh"))

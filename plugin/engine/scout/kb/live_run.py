@@ -4156,7 +4156,9 @@ def _arith_reads(shell: str) -> str:
     return "\n".join(out)
 
 
-_Facts = tuple[bool, bool, set[str], set[str], dict[str, list[str]], dict[str, set[str]], dict[str, list[str]], bool]
+_Facts = tuple[
+    bool, bool, set[str], set[str], dict[str, list[str]], dict[str, set[str]], dict[str, list[str]], bool, set[str]
+]
 
 
 def _arith_facts(text: str) -> _Facts:
@@ -4190,6 +4192,7 @@ def _arith_facts_for(text: str, redefined: frozenset[str]) -> _Facts:
     context = context or any(expands and _BODY_ARITH.search(body) for body, expands in bodies)
     risky = False
     unread: set[str] = set()
+    inputs: set[str] = set()  # of those, set from input: a command's output, `read`, `printf -v` (round 5 of #840)
     assigned: dict[str, list[str]] = {}
     needs: dict[str, set[str]] = {}
     written: dict[str, list[str]] = {}
@@ -4206,6 +4209,8 @@ def _arith_facts_for(text: str, redefined: frozenset[str]) -> _Facts:
             # `$?`, `$#`, `$$`, `$!` are numbers the shell sets (round 4 of #840: `code=$?` then `(( code ))`)
             if parts is None or re.search(r"\$(?![(\[?#$!]|$)", plain.replace("$((", "").replace("$[", "")):
                 unread.add(name)  # `$'…'`, a command's output, another variable's value: the gate can't read it
+                if parts is None:
+                    inputs.add(name)  # a command's output or `$'…'`: input, not a value merely unread
             if parts is not None:
                 assigned.setdefault(name, []).extend(parts)
                 risky = risky or _forms_path(parts)
@@ -4222,7 +4227,9 @@ def _arith_facts_for(text: str, redefined: frozenset[str]) -> _Facts:
                 if w in _COMMAND_START or w in ("<", ">"):
                     break
                 args.append(_unshield(w))
-            unread |= {t.split("?")[0] for t in _targets(_unshield(word), args)}
+            read_into = {t.split("?")[0] for t in _targets(_unshield(word), args)}
+            unread |= read_into
+            inputs |= read_into
         elif head and word in ("for", "select") and k + 2 < len(words) and words[k + 2][1] == "in":
             for _at2, w in words[k + 3 :]:
                 if w in _COMMAND_START:
@@ -4234,7 +4241,7 @@ def _arith_facts_for(text: str, redefined: frozenset[str]) -> _Facts:
     # Quoted text counts: `printf '%d' x` and `let 'x'` read x.
     reads = _arith_reads(shell) + "".join("\n" + _arith_reads(body) for body, expands in bodies if expands)
     direct = _arith_unreadable(reads)
-    return context, risky, unread, set(_IDENTIFIER.findall(reads)), assigned, needs, written, direct
+    return context, risky, unread, set(_IDENTIFIER.findall(reads)), assigned, needs, written, direct, inputs
 
 
 def _arith_through_value(texts: list[str]) -> bool:
@@ -4243,12 +4250,17 @@ def _arith_through_value(texts: list[str]) -> bool:
     by name or through another variable's value. Facts come from every text at once: a nested shell reads the
     values its parent exports."""
     _STATE["redefined"] = _redefined_producers(texts)
+    # Whether what reaches arithmetic is input (a command's output, a file's line, `read`) or a literal that may spell
+    # PATH: that stands even in the vault's own scripts (_recordable), where a value the gate merely can't read (an
+    # environment default) is recorded (review of #840, round 5).
+    _STATE["arith_stands"] = True
     facts = [_arith_facts(text) for text in texts]
     if not any(f[0] for f in facts):
         return False
     if any(f[1] or f[7] for f in facts):  # a risky literal, or `(( $(…) ))`, `(( $1 ))`, `(( x$v ))`
         return True
     unread = set().union(*(f[2] for f in facts)) | _INPUT_NAMES
+    inputs = set().union(*(f[8] for f in facts)) | _INPUT_NAMES
     written: dict[str, list[str]] = {}
     for f in facts:
         for name, values in f[6].items():
@@ -4260,6 +4272,7 @@ def _arith_through_value(texts: list[str]) -> bool:
                 v in unread or len(written.get(v, [])) != 1 or not _LITERAL_WORD.fullmatch(written[v][0]) for v in files
             ):
                 unread.add(name)
+                inputs.add(name)  # line numbers of a file the gate can't name
     assigned: dict[str, list[str]] = {}
     for f in facts:
         for name, parts in f[4].items():
@@ -4272,6 +4285,7 @@ def _arith_through_value(texts: list[str]) -> bool:
                 if name not in reached:
                     reached.add(name)
                     todo.append(name)
+    _STATE["arith_stands"] = bool(inputs & reached)
     return bool(unread & reached)
 
 
@@ -4304,6 +4318,7 @@ def _path_facts() -> dict[str, Any]:
         "bodies": bodies,
         "changed": bool(bodies) or any(_text_has(_PATH_WORD, text) for text in texts),
         "through_value": _arith_through_value(texts),
+        "arith_stands": bool(_STATE.get("arith_stands", True)),
         "scanned": None,
     }
     _STATE["path_facts"] = (key, facts)
@@ -4356,7 +4371,8 @@ def _path_word_form(words: list[str]) -> str | None:
         if not off and (word in _NOT_LOOKED_UP or word in _STATE["functions"]):
             continue
         if through_value:
-            _STATE["path_arith"] = True  # by a value read as arithmetic (_recordable: the vault's own records it)
+            # By a value read as arithmetic the gate merely can't read: the vault's own records it (_recordable).
+            _STATE["path_arith"] = not facts["arith_stands"]
             return PATH_FORM
         if word in hashed or _ANY_WORD in hashed:
             target = hashed.get(word)
@@ -8461,6 +8477,7 @@ def run_escape(
             scan_left=MAX_SCANNED_ENTRIES,
             fold_cache={},
             reorders=False,
+            no_cache=False,
             path_words_off=0,
             path_facts=None,
             cdpath=False,
@@ -8560,6 +8577,15 @@ def run_escape(
                 # The folders it made unknown (_plants) too: in order, but in one that runs again, from the start.
                 _STATE.update(planted=list(_STATE["planted"]) if repeats else [], planted_next={}, planted_moved={})
                 _reset_script_writes()  # and a fresh script budget: the same scripts are walked again
+                _STATE.update(scripts=0, script_bytes=0)
+                found = _run_escape(command, depth) or _script_writes_escape()
+            if found is None and _cache_spoiled():
+                # A kept verdict stood for a script whose files this command writes, links or hands a program the
+                # gate can't follow, in any order (`echo … >> scripts/lib.sh; bash scripts/uses-lib.sh`): walked
+                # again, live (review of #840, round 5).
+                _STATE.update(checked=0, secrets=0, reads=0, literal=0, made=[], gone=[], mktemps=set(), mktemp_calls=0)
+                _STATE.update(planted=[], planted_next={}, planted_moved={}, no_cache=True)
+                _reset_script_writes()
                 _STATE.update(scripts=0, script_bytes=0)
                 found = _run_escape(command, depth) or _script_writes_escape()
         # Fail closed where the walk had to guess: an unclosed quote or a zsh group it can't rewrite (a run's
@@ -9401,6 +9427,7 @@ class _Blind:
     targets: tuple[str, ...] = ()  # the paths it was handed (and the folder it writes into, for some): absolute
     shallow: bool = False  # a fetch: it writes a file of its own in a folder it is handed, never below it
     exact: bool = False  # a fetch whose output paths are all literal: it writes those and nothing else
+    unplaced: bool = False  # a write to a path the gate can't place (`> "$x"`): it may be any file
 
 
 def _reset_script_writes() -> None:
@@ -9415,6 +9442,7 @@ def _reset_script_writes() -> None:
         cmdv_ok=False,
         repeats=False,
         cmdv_vars=set(),
+        cache_hits=[],
     )
 
 
@@ -9569,7 +9597,13 @@ def _segment_found(found: str | None, words: list[str]) -> str | None:
 
 
 def _blind(
-    args: list[str] | None = None, cwd: str = "", *, here: bool = False, shallow: bool = False, exact: bool = False
+    args: list[str] | None = None,
+    cwd: str = "",
+    *,
+    here: bool = False,
+    shallow: bool = False,
+    exact: bool = False,
+    unplaced: bool = False,
 ) -> None:
     """A writer the gate can't follow, with the paths it is handed (``args``) and, ``here``, the folder it runs in
     (an archive, a git checkout or a fetch writes there without being told)."""
@@ -9578,7 +9612,8 @@ def _blind(
     if here:
         found = _script_lookup(_in_folder(".", cwd), "locate")
         targets += [s.path for s in found or []]
-    _STATE["blind"].append(_Blind(_STATE["seq"], top is not None and top[2] == OWN, tuple(targets), shallow, exact))
+    in_tracked = top is not None and top[2] == OWN
+    _STATE["blind"].append(_Blind(_STATE["seq"], in_tracked, tuple(targets), shallow, exact, unplaced))
 
 
 def _operand_paths(args: list[str], cwd: str) -> list[str]:
@@ -9751,14 +9786,14 @@ def _note_write(raw: str, cwd: str, append: bool, content: list[str] | None, *, 
 
     expanded = raw_read.brace_expand(raw)  # `> tmp/{a,b}.sh` writes both (review of #840, round 10)
     if expanded is None:
-        _blind()
+        _blind(unplaced=True)
         return
     for value in (v for one in expanded for v in _substitute(_tilde_dirs(one))):
         if not value or value.startswith("/dev/"):
             continue
         found = _script_lookup(_in_folder(value, cwd), "locate")
         if not found:
-            _blind()  # a write the gate can't place may be the script
+            _blind(unplaced=True)  # a write the gate can't place may be the script
             continue
         _STATE["writes"] += [
             _Write(_STATE["seq"], one.path, append, content, tree, _path_key(one.path), _inode(one.path))
@@ -10276,7 +10311,9 @@ def _cached_verdict(path: str, args: list[str], cwd: str, hands_kb: tuple[str, .
     from scout.kb import script_verdicts
 
     base = _STATE.get("session_cwd") or ""
-    if CACHE_BUILD is not None or not base or cwd or hands_kb or not stdin_free or _FED in args:
+    if _STATE.get("no_cache") or CACHE_BUILD is not None or not base or cwd or hands_kb or not stdin_free:
+        return False
+    if _FED in args:
         return False
     if not all(_inert(a, cwd) for a in args):
         return False
@@ -10302,11 +10339,43 @@ def _cached_verdict(path: str, args: list[str], cwd: str, hands_kb: tuple[str, .
     CACHED_TRACKED[0] += entry.tracked_reads
     RECORDED_SCRIPTS.update(entry.recorded)
     seq = _STATE["seq"]
+    home = vault.resolve()
+    _STATE["cache_hits"].append((seq, [str(home / rel) for rel, _blob in entry.deps]))
     for write in entry.writes:
         _STATE["writes"].append(_Write(seq, write, False, None, False, _path_key(write), _inode(write)))
     for targets in entry.blind:
         _STATE["blind"].append(_Blind(seq, True, tuple(targets)))
     return True
+
+
+def _cache_spoiled() -> bool:
+    """Whether the command writes, links or hands a program the gate can't follow a file a kept verdict's walk read
+    (_cached_verdict), anywhere in it: then that verdict can't stand for the walk."""
+    hits: list[tuple[int, list[str]]] = _STATE["cache_hits"]
+    if not hits:
+        return False
+    if _STATE.get("made_links") or _STATE.get("links") or _STATE.get("opaque_trees"):
+        return True  # a link may be another name for one of them
+    replayed = {seq for seq, _deps in hits}
+    deps = [dep for _seq, paths in hits for dep in paths]
+    writes: list[_Write] = _STATE["writes"]
+    for w in writes:
+        if w.seq in replayed:
+            continue  # the kept walk's own writes
+        if any(_covers(w, dep) or _misplaced(w, dep) for dep in deps):
+            return True
+    blind: list[_Blind] = _STATE["blind"]
+    for b in blind:
+        if b.seq in replayed:
+            continue
+        if b.unplaced:
+            return True
+        for dep in deps:
+            for t in b.targets:
+                near = os.path.dirname(dep) == t.rstrip("/") if b.shallow else dep.startswith(t.rstrip("/") + "/")
+                if dep == t or near:
+                    return True
+    return False
 
 
 def _run_script(
