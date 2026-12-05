@@ -2186,6 +2186,14 @@ def _other_targets(
             return []
         other = other or unquoted
         program = unquoted
+        if other is not unquoted:
+            # Which operands it reads, the program as it runs says too: a loop over `sys.argv[1:]` or a Ruby block
+            # is nothing the quoted parse can read (its `[` and `{` are blanked). Each word as the command quoted it.
+            spellings: dict[str, list[str]] = {}
+            for word in args:
+                spellings.setdefault(_unshield(word), []).append(word)
+            more = [(w, how) for word, how in program.reads for w in spellings.get(word, [word])]
+            other.reads = list(dict.fromkeys([*other.reads, *more]))
     elif other is None:
         return []
     else:

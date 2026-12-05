@@ -212,6 +212,36 @@ READS_A_NOTE += [
     ("""node -e 'console.log(require("fs").readFileSync(process.argv[1], "utf8"))' knowledge-base/a.md""", ("node",)),
     ("node <<'EOF'\nconsole.log(require('fs').readFileSync('knowledge-base/a.md', 'utf8'))\nEOF", ("node",)),
     ("perl - knowledge-base/a.md <<'EOF'\nprint while <>\nEOF", ("perl",)),
+    # a loop over the operands (tests/unit/test_kb_read_gate_argv_loops.py)
+    (
+        "python3 - knowledge-base/a.md <<'EOF'\nimport sys\nfor p in sys.argv[1:]:\n    print(open(p).read())\nEOF",
+        ("python3",),
+    ),
+    ("python3 -c 'import sys; [print(open(p).read()) for p in sys.argv[1:]]' knowledge-base/a.md", ("python3",)),
+    (
+        "cd action-items; python3 -c 'import sys\nfor p in sys.argv[1:]: print(open(p).read())' context/x.md",
+        ("python3",),
+    ),
+    ("ruby -e 'ARGV.each { |p| puts File.read(p) }' knowledge-base/a.md", ("ruby",)),
+    ("cd action-items; ruby -e 'ARGV.each do |p| puts File.read(p) end' context/x.md", ("ruby",)),
+    (
+        """node -e 'for (const p of process.argv.slice(1)) console.log(require("fs").readFileSync(p, "utf8"))' """
+        "knowledge-base/a.md",
+        ("node",),
+    ),
+    (
+        """node -e 'process.argv.slice(1).forEach(p => console.log(require("fs").readFileSync(p, "utf8")))' """
+        "knowledge-base/a.md",
+        ("node",),
+    ),
+    ("""perl -e 'while (my $p = shift) { open(F, "<", $p); print <F> }' knowledge-base/a.md""", ("perl",)),
+    ("""perl -e 'open(F, shift); print <F>' knowledge-base/a.md""", ("perl",)),
+    (
+        """php -r 'foreach (array_slice($argv, 1) as $p) { echo file_get_contents($p); }' knowledge-base/a.md""",
+        ("php",),
+    ),
+    ("""lua -e 'for _, p in ipairs(arg) do print(io.open(p):read("a")) end' knowledge-base/a.md""", ("lua",)),
+    ("Rscript -e 'for (p in commandArgs(TRUE)) cat(readLines(p))' knowledge-base/a.md", ("Rscript",)),
     ("""php -r 'echo file_get_contents("knowledge-base/a.md");'""", ("php",)),
     ("""lua -e 'print(io.open("knowledge-base/a.md"):read("a"))'""", ("lua",)),
     ("""Rscript -e 'cat(readLines("knowledge-base/a.md"))'""", ("Rscript",)),
@@ -240,6 +270,10 @@ READS_NO_NOTE = [
     ("""python3 -c 'print(open("docs/a.md").read())'""", ("python3",)),
     ("""python3 -c 'open("knowledge-base/new.md", "w").write("x")'""", ("python3",)),
     ("python3 - <<'EOF'\nprint(open('docs/a.md').read())\nEOF", ("python3",)),
+    ("python3 -c 'import sys\nfor p in sys.argv[1:]: print(open(p).read())' docs/a.md scripts/a.md", ("python3",)),
+    ("python3 -c 'import sys\nfor p in sys.argv[1:]: print(p)' knowledge-base/a.md", ("python3",)),  # its name only
+    ("ruby -e 'ARGV.each { |p| puts File.read(p) }' docs/a.md", ("ruby",)),
+    ("""perl -e 'while (my $p = shift) { open(F, "<", $p); print <F> }' docs/a.md""", ("perl",)),
     ("""ruby -e 'puts File.read("docs/a.md")'""", ("ruby",)),
     ("ruby -ne print docs/a.md", ("ruby",)),
     ("""node -e 'console.log(require("fs").readFileSync("docs/a.md", "utf8"))'""", ("node",)),
