@@ -1,0 +1,1 @@
+- Run `/scout-update` to re-render `run-dreaming.sh`, which now runs the dreaming preflight before the session. If your vault's own dreaming text (a brain file or custom section) tells the session to run `scripts/dreaming-preflight.sh`, point it at `.scout-cache/dreaming-preflight.out` instead: the run gate may refuse the script inside a session.

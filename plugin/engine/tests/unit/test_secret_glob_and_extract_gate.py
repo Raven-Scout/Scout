@@ -412,19 +412,7 @@ def test_a_round2_option_form_counts(command: str) -> None:
     assert hook_paths.glob_options(command), command
 
 
-# The gate reads a command piped or fed to a shell, but not a script file's own commands (a known gap).
-SCRIPT_FILE_FORM = "echo 'setopt globdots; cat ~/*/new-key' > ~/s; zsh ~/s"
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        pytest.param(c, marks=pytest.mark.xfail(strict=True, reason="the gate doesn't read a script file"))
-        if c == SCRIPT_FILE_FORM
-        else c
-        for c in ROUND2_OPTION_FORMS
-    ],
-)
+@pytest.mark.parametrize("command", ROUND2_OPTION_FORMS)  # a script file's own commands too, since #840
 def test_a_round2_option_form_is_denied(vault: Path, home: Path, command: str) -> None:
     _denied(_bash(vault, command))  # most as a secret read; an expanded command word may be denied before that
 

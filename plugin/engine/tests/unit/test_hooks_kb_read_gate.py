@@ -661,7 +661,8 @@ def test_a_run_env_change_is_denied_through_the_real_cli(vault):
 )
 def test_ordinary_run_commands_still_exit_in_the_shell(vault, tmp_path, command):
     payload = _payload("Bash", {"command": command}, vault).getvalue()
-    res = _sh({**RUN, "SCOUT_DATA_DIR": str(vault)}, payload, vault, root=tmp_path / "missing")
+    env = {**RUN, "SCOUT_DATA_DIR": str(vault), "SCOUT_SANDBOX_STATUS": "enforced"}  # runner scripts: see #840
+    res = _sh(env, payload, vault, root=tmp_path / "missing")
     assert res.returncode == 0 and res.stdout == "" and res.stderr == ""
 
 
@@ -730,7 +731,8 @@ def test_a_hook_skip_reaches_python_from_the_shell(vault, tmp_path, command):
 @pytest.mark.parametrize("command", ["scripts/scoutctl kb search commit", "ls notes -n"])
 def test_a_mention_of_commit_stays_in_the_shell(vault, tmp_path, command):
     payload = _payload("Bash", {"command": command}, vault).getvalue()
-    res = _sh({**RUN, "SCOUT_DATA_DIR": str(vault)}, payload, vault, root=tmp_path / "missing")
+    env = {**RUN, "SCOUT_DATA_DIR": str(vault), "SCOUT_SANDBOX_STATUS": "enforced"}  # runner scripts: see #840
+    res = _sh(env, payload, vault, root=tmp_path / "missing")
     assert res.returncode == 0 and res.stdout == "" and res.stderr == "", command
 
 

@@ -273,6 +273,61 @@ bash_pattern() {
     alt "=.*($arith)|($arith).*="
 }
 
+# Sets $re: a script file run or sourced by its path, or sourced with `.` (`./x.sh`, `scripts/x.sh`, `X=1
+# tmp/x.sh`, `exec ./x`, `find . -exec ./x {} ;`, `. x.sh`). The gate reads the file and judges its commands
+# (review of #817, round 8). A command word with a `/` in it, at the start of a command (the JSON value's
+# start, a separator, assignments, or a word that runs the next one). `sh x.sh` and
+# `source x.sh` are bash_pattern's shell rule, an absolute path its expansions'. Matched against
+# runner_free's value, not the command as it is.
+script_pattern() {
+    re=
+    word='(^|[^A-Za-z0-9_.-]|\\[nt])'
+    start='(^|"command": *"|[;&|(){}!]|\\[nt])[[:space:]]*'
+    alt "$start"'[^[:space:];&|(){}<>=]*/'
+    alt "$start"'([A-Za-z_][A-Za-z0-9_]*=[^[:space:];&|]*[[:space:]]+)+[^[:space:];&|(){}<>=]*/'
+    alt "$word"'(exec|env|command|builtin|nohup|nice|time|sudo|xargs|then|do|else|-exec|-execdir|-ok|-okdir)[[:space:]]+[^[:space:];&|]*/'
+    alt "$word"'\.([[:space:]]|\\[nt])'
+}
+
+# Sets $sv: the command value $v with the runner scripts runs call all the time (`scripts/scoutctl`,
+# `scripts/git-safe-commit.sh`, `scripts/scout-tz.sh`, `./` before them or not) taken out as command words,
+# where they can only be the vault's own: the session's folder is the vault's root (the payload's top-level
+# cwd, or this process's own when the payload has none, as the gate goes by), SCOUT_DATA_DIR if set, and
+# the command changes no folder, and the run's sandbox is enforced (SCOUT_SANDBOX_STATUS): it is what keeps a run
+# from writing the vault's runner scripts, so what runs there is what bootstrap installed, as before this rule.
+# Without it a recursive copy or an archive could replace one (review of #840, round 9), and the gate checks git
+# shows no change to it in this run. Anything else keeps them, and they go to Python.
+runner_free() {
+    sv=$v
+    [ "${SCOUT_SANDBOX_STATUS:-}" = enforced ] || return 0
+    case "$p" in *'"cwd"'*'"cwd"'*) return 0 ;; esac # more than one: the shell can't tell which is the session's
+    case "$p" in
+    *'"cwd"'*)
+        if claude_code_cwd; then
+            :
+        elif [ -n "$SCOUT_DATA_DIR" ]; then
+            # Another payload shape: its one cwd must be SCOUT_DATA_DIR exactly.
+            case "$SCOUT_DATA_DIR" in *[\"\\]*) return 0 ;; esac
+            case "$p" in
+            *"\"cwd\": \"$SCOUT_DATA_DIR\""* | *"\"cwd\":\"$SCOUT_DATA_DIR\""*) cw=$SCOUT_DATA_DIR ;;
+            *) return 0 ;;
+            esac
+        else
+            return 0
+        fi
+        ;;
+    *) cw=$PWD ;;
+    esac
+    case "$cw" in /*) ;; *) return 0 ;; esac
+    case "$cw" in *\\*) return 0 ;; esac
+    [ -f "$cw/scout-config.yaml" ] || return 0
+    if [ -n "$SCOUT_DATA_DIR" ] && [ "$SCOUT_DATA_DIR" != "$cw" ]; then return 0; fi
+    matches '(^|[^A-Za-z0-9_.-])(cd|pushd|popd)([^A-Za-z0-9_.-]|$)'
+    [ "$?" -eq 1 ] || return 0
+    tool sed
+    sv=$(printf '%s' "$v" | "$t" -E 's#(^|["(){};&|!]|\\[nt])([[:space:]]*)(\./)?scripts/(scoutctl|git-safe-commit\.sh|scout-tz\.sh)([[:space:]";&|)]|\\[nt]|$)#\1\2:\5#g') || sv=$v
+}
+
 # Sets $re: the rules bash_needs_python also applies ignoring letter case (grep -i). On a case-insensitive
 # disk, macOS's default, the shell finds a program in any letter case (FIND, Rg, NOHUP, XARGS and GIT run
 # find, rg, nohup, xargs and git) and ACTION-ITEMS is the folder. So: a program fed paths by another, a cd
@@ -360,6 +415,15 @@ bash_needs_python() {
     bash_pattern
     matches "$re"
     [ "$?" -ne 1 ] && return 0
+    # A script file run by its path (script_pattern), the vault's own runner scripts aside (runner_free).
+    runner_free
+    script_pattern
+    ov=$v
+    v=$sv
+    matches "$re"
+    st=$?
+    v=$ov
+    [ "$st" -ne 1 ] && return 0
     # case_pattern's rules in any letter case, and below with quotes and backslashes gone (`cd
     # 'action'-items`, `x\args`, `NO''HUP`), where a KB folder's name counts too.
     case_pattern
@@ -805,9 +869,10 @@ front-page-reads)
     verdict 0
     ;;
 
-# For the tests: the assembled Bash pattern, one line (`print-bash-pattern case`: case_pattern's).
+# For the tests: the assembled Bash pattern, one line (`print-bash-pattern case`: case_pattern's,
+# `print-bash-pattern script`: script_pattern's).
 print-bash-pattern)
-    if [ "${1-}" = case ]; then case_pattern; else bash_pattern; fi
+    case "${1-}" in case) case_pattern ;; script) script_pattern ;; *) bash_pattern ;; esac
     printf '%s\n' "$re"
     ;;
 

@@ -182,11 +182,17 @@ def _owner_store_follows_home(monkeypatch: pytest.MonkeyPatch, _hermetic_env: No
 # background jobs): no test may change them. The rest of run-brokers/ (runs/, telegram-sent.jsonl) is left out on
 # purpose: a live Scout on the same Mac writes it while the suite runs.
 _GUARDED_OWNER_FILES = ("lab-owner-acts.jsonl", "lab-vetoes.jsonl")
+# The owner's script baseline and kept verdicts (scout.kb.script_baseline, script_verdicts): only the owner's
+# `/scout-update` writes them, and the run gate trusts what they hold (review of #840, round 5: a harness run outside
+# this conftest wrote them).
+_GUARDED_CHANGES_OWNER_FILES = ("script-baseline.json", "script-verdicts.json")
 
 
-def _owner_files_state(folder: Path) -> dict[str, tuple[int, int, int] | None]:
+def _owner_files_state(
+    folder: Path, names: tuple[str, ...] = _GUARDED_OWNER_FILES
+) -> dict[str, tuple[int, int, int] | None]:
     out: dict[str, tuple[int, int, int] | None] = {}
-    for name in _GUARDED_OWNER_FILES:
+    for name in names:
         try:
             st = os.lstat(folder / name)
         except OSError:
@@ -204,11 +210,16 @@ def _real_owner_stores_untouched() -> Iterator[None]:
 
     real = hook_paths.account_home_from_pwd()
     folder = real / ".local" / "state" / "scout" / hook_paths.RUN_BROKERS_NAME
+    changes = real / ".local" / "state" / "scout" / hook_paths.CHANGES_OWNER_NAME
     before = _owner_files_state(folder)
+    before_changes = _owner_files_state(changes, _GUARDED_CHANGES_OWNER_FILES)
     yield
     after = _owner_files_state(folder)
     changed = [name for name in _GUARDED_OWNER_FILES if before[name] != after[name]]
     assert not changed, f"the test session changed the real owner store(s) {changed} in {folder}"
+    after_changes = _owner_files_state(changes, _GUARDED_CHANGES_OWNER_FILES)
+    changed = [n for n in _GUARDED_CHANGES_OWNER_FILES if before_changes[n] != after_changes[n]]
+    assert not changed, f"the test session changed the real owner store(s) {changed} in {changes}"
 
 
 # ---- protected roots: the machine's git config, asked once per process ---------
