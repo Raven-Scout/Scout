@@ -9808,8 +9808,28 @@ def _record_script_writes(
             _blind(args, cwd, here=True)  # a checkout, reset or merge writes the whole worktree
     elif _INTERPRETER.match(name):
         programs = _interpreter_programs(command, segment, strings, fed)
+        if not programs and _trusted_program_file(args, cwd):
+            return  # Scout's own program (`python3 <plugin>/scripts/x.py`): it writes nothing the gate doesn't know
         if not programs or any(_program_writes(p) for p in programs):
             _blind(args, cwd)  # a program from a file, or one that writes: any file may be the script
+
+
+def _trusted_program_file(args: list[str], cwd: str) -> bool:
+    """Whether an interpreter's program file (its first operand) is one of Scout's own: a plugin file, or one the
+    plugin installs in the vault unchanged (scout.kb.trusted_scripts, #824)."""
+    operand = next((a for a in args if not a.startswith("-")), None)
+    base = _STATE.get("session_cwd") or ""
+    if operand is None or _dynamic(operand) or not base or cwd.startswith(("$", "~")):
+        return False
+    from pathlib import Path
+
+    from scout.kb.trusted_scripts import trusted_script
+
+    path = operand if operand.startswith("/") else os.path.join(base, cwd, operand)
+    try:
+        return trusted_script(path, Path(base), os.environ)
+    except Exception:  # noqa: BLE001 - a check that fails trusts nothing
+        return False
 
 
 def _fetch_exact(name: str, args: list[str], outputs: list[str]) -> bool:

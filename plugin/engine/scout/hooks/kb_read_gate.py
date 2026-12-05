@@ -735,7 +735,6 @@ def _decide_bash(
 ) -> str | None:
     """The deny reason for a run's shell command in the vault, or None: the path checks, the KB read checks and the
     commands git runs for it (each judged the same way, ``depth`` deep)."""
-    import time
 
     from scout.kb import hook_paths, live_run
     from scout.kb.live_run import (
@@ -971,12 +970,6 @@ def _decide_bash(
         return hook_paths.removes_protected(path, vault, env) or hook_paths.removes_git_dir(path, env)
 
     def protect(raw: str, removes: WriteKind) -> str | None:
-        # The protected roots are built on the first write check (once per process, on a budget of their own: git
-        # rev-parse, resolving every root). That time isn't the walk's: it moves the walk's deadline on (review of
-        # #840, round 2: a loaded machine refused a plain function call as too slow).
-        started = time.monotonic()
-        hook_paths.protected_roots(vault, env)
-        live_run.extend_deadline(time.monotonic() - started)
         target = resolve(raw)
         if target is None:
             return hook_paths.UNRESOLVED  # round 3, must-fix 1: a run writes only paths the gate can read

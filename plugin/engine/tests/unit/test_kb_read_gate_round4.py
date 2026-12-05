@@ -276,12 +276,13 @@ def test_a_run_script_the_gate_cant_read_is_recorded(home: Path) -> None:
 
 
 @pytest.mark.parametrize("shell", ["sh", "bash", "bash -e", "zsh"])
-def test_a_shell_run_script_given_a_kb_note_is_recorded(home: Path, shell: str) -> None:
+def test_a_shell_run_script_reading_the_kb_note_it_is_handed_is_denied(home: Path, shell: str) -> None:
+    # Since #840 the gate reads a shell script's text (scout.kb.script_files): one that reads the note the command
+    # hands it is the command's own KB read, denied; a script it can't read is still recorded (above).
     script = home / "scratch" / "x.sh"
     script.parent.mkdir()
     script.write_text('cat "$1"\n')
-    assert _run(home, f"{shell} {script} {N}") is None
-    assert ["program_path:run_script", "script_kb_operand"] in _categories(home)
+    assert _run(home, f"{shell} {script} {N}") is not None
 
 
 @pytest.mark.parametrize("switch", ["DENY_UNRESOLVED_READS", "DENY_INTERPRETER_KB_EDITS"])
