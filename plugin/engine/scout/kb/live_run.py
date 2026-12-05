@@ -4244,6 +4244,37 @@ def _arith_facts_for(text: str, redefined: frozenset[str]) -> _Facts:
     return context, risky, unread, set(_IDENTIFIER.findall(reads)), assigned, needs, written, direct, inputs
 
 
+def _input_arithmetic(text: str) -> bool:
+    """Whether ``text`` reads as arithmetic a value that came from input: a command's output (`$(cat f)`, `$(< f)`),
+    `read` (any options, from any input), `printf -v`, a file's line numbers, by name or through another variable."""
+    facts = _arith_facts(text)
+    if not facts[0]:
+        return False
+    inputs = set(facts[8]) | (_INPUT_NAMES & facts[3])
+    if not inputs:
+        return False
+    grown = True
+    while grown:  # `m=$n` with n from input: m is input too
+        grown = False
+        for name, values in facts[6].items():
+            if name not in inputs and any(
+                re.search(r"\$\{?" + re.escape(source) + r"(?![A-Za-z0-9_])", value)
+                for value in values
+                for source in inputs
+            ):
+                inputs.add(name)
+                grown = True
+    reached = set(facts[3])
+    todo = list(reached)
+    while todo:  # `y=$x; (( y ))` reads x's value too
+        for part in facts[4].get(todo.pop(), []):
+            for name in _IDENTIFIER.findall(part):
+                if name not in reached:
+                    reached.add(name)
+                    todo.append(name)
+    return bool(inputs & reached)
+
+
 def _arith_through_value(texts: list[str]) -> bool:
     """Whether the command may set PATH through a value read as arithmetic (:func:`_arith_facts`): it reads some
     value as arithmetic, and a value could spell a PATH assignment, or one the gate can't read reaches arithmetic,
@@ -10213,6 +10244,10 @@ def _script_text_escape(
             _STATE["end_cwd"] = None
             results.append(_run_escape(body, depth + 1))
             ends.append(_STATE.get("end_cwd"))
+            if results[-1] is None and _input_arithmetic(body):
+                # A value from input (a file, a command's output, `read`) read as arithmetic: the shell runs what it
+                # holds (`a[$(cat knowledge-base/x)]`), whatever the script is (review of #840, round 6).
+                results[-1] = _KEEP + f"{SCRIPT_FORM} (a value from a file or a command read as arithmetic)"
         moves = list(_DIR_CHANGE.finditer(text))
         if sourced and (moves or any(end is None or end != (cwd or "") for end in ends)):
             # It runs in the caller's shell: a `cd` in it moves the commands after it (`cd knowledge-base` in the file,

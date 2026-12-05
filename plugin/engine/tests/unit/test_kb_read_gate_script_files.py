@@ -2081,9 +2081,14 @@ def test_a_kept_verdict_stands_beside_writes_elsewhere(preflight: Path) -> None:
 @pytest.mark.parametrize(
     "text",
     [
-        "n=$(cat tmp/n.txt)\necho $((n + 1))\nls docs\n",
-        "n=$(cat tmp/n.txt)\n[[ $n -gt 1 ]] && echo big\nls docs\n",
-        'read -r n < tmp/n.txt\nlet "m = n + 1"\nls docs\n',
+        "n=$(cat tmp/n.txt)\necho $((n + 1))\n",
+        "n=$(cat tmp/n.txt)\n[[ $n -gt 1 ]] && echo big\n",
+        'read -r n < tmp/n.txt\nlet "m = n + 1"\n',  # no bare program after it: round 6
+        "IFS= read -r n < tmp/n.txt\necho $((n + 1))\n",
+        "n=$(< tmp/n.txt)\necho $((n + 1))\n",
+        "while IFS= read -r line; do echo $((line + 1)); done < tmp/n.txt\n",
+        "printf '%s' x | { read -r n; echo $((n + 1)); }\n",
+        'read -r n <<< "$(cat tmp/n.txt)"\nm=$n\n(( m > 1 )) && echo big\n',
     ],
 )
 def test_input_read_as_arithmetic_stands_in_the_vaults_own_script(repo: Path, text: str) -> None:
