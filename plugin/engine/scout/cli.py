@@ -3011,7 +3011,10 @@ def query_info(agent: str | None = _AS, text: bool = _TEXT, repo: Path | None = 
 
     def lines(r: Any) -> list[str]:
         view = r.results["view"]
-        out = [f"view: {view['kind']}" + (" (includes private notes)" if view["includes_private"] else "")]
+        if view.get("profile") == "owner":
+            out = ["view: delegate, as the owner's own agent (includes private and kept-home notes)"]
+        else:
+            out = [f"view: {view['kind']}" + (" (includes private notes)" if view["includes_private"] else "")]
         out += [f"  {folder}: {n}" for folder, n in r.results["notes_visible"].items()]
         return out
 
@@ -3142,6 +3145,8 @@ def mcp_serve(
             who = aq.reader_for(agent, vault, os.environ)
             view = aq.view_of(who, vault)
             seen = f"reads as {who}" + (", private notes included" if view["includes_private"] else "")
+            if view.get("profile") == "owner":
+                seen = f"reads as {who}, the owner's own agent: private and kept-home notes included"
             if view["kind"] == "none":
                 seen += ": sees nothing (not under privacy.delegates)"
         except aq.QueryError as e:

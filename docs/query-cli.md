@@ -81,8 +81,13 @@ This is the part that matters. Scout does not hand every agent the whole vault.
   delegate: normal notes, and private notes only if you wrote `include_private: true`.
 - **Any other agent** reads as `elsewhere`: what scout-ask sees from another repository. No private
   note, no local-only path, nothing a colleague shared with you, no phone inbox.
-- **No agent** ever sees a local-only path, a note holding someone else's shared content, or the phone
-  inbox, whatever you list.
+- **Your own agent**, listed with `profile: owner`, reads as you: private notes, and the paths you
+  keep home with `local_only_add` (say, a `personal/` folder you keep off Agnes). Use it for an agent
+  that works for you alone, not one a teammate or a shared tool runs.
+- **No agent** ever sees machine plumbing (`local_only.always`: `.env*`, `.scout-state/`, logs), a
+  note holding someone else's shared content, or the phone inbox, whatever you list. Only an owner
+  profile sees the rest of what's local-only.
+- **`never:`** lists globs one agent never sees, whatever else it may read. Any listed agent takes it.
 
 ```yaml
 # scout-config.yaml
@@ -91,7 +96,17 @@ privacy:
     codex: {}                 # normal notes, the same as an unlisted agent
     claude-code:
       include_private: true   # also your private notes
+    duet:
+      profile: owner          # your own agent: what you see, minus plumbing and the phone inbox
+      never: ["trading/**"]   # still kept from this one
 ```
+
+A `profile` other than `owner` or `delegate`, or a `never:` that isn't a list of globs, is a config
+mistake: Scout warns, reads the profile as `delegate`, and hides everything from an agent whose
+`never:` it can't read. A delegate's mirror (`scoutctl delegate link`) takes an owner profile as
+`include_private` plus `ignore_sync_only` when both your live and committed config say so; a mirror
+sits on GitHub, so local-only paths still stay home, and the owner's agent reads them live through
+`scoutctl mcp serve`.
 
 A note an agent can't see doesn't exist for it: `search` and `related` leave it out, `get` by name
 finds nothing (exit 1), and `get` by path answers `denied` (exit 3) whether the note is hidden or
