@@ -5,9 +5,10 @@ Spec ``docs/superpowers/specs/2026-11-13-runtime-agnostic-design.md`` §3.1, §8
 counterpart of agy's 2A plus the parts of 2B that need no model: who it is, where ``codex`` lives, its version,
 whether it is signed in, the launch line, its model ids, how it fails and how ``live_run`` tells its process.
 
-It isn't registered (``registry._FACTORIES``), so no run can choose it. It joins the registry with its gate
-translation (``hook_in``/``hook_out``, the managed ``~/.codex/hooks.json`` block) and the fake Responses-API probe,
-because until those land ``check`` has nothing to prove its hooks with (spec §8.3 rule 4).
+It is registered as preview (findings §8.5): a slot may name it, and ``check`` decides each run. Its hook
+capabilities come only from the fake Responses-API probe (``hook_probe.cached_probe``, spec §8.3 rule 4), and a
+run also needs Scout's block in the owner's ``~/.codex/hooks.json`` (``scoutctl agent-runtime install codex``).
+Until local-only paths can be kept from a non-Anthropic run (plan 2D), ``check`` refuses every run on the vault.
 
 What a run would look like, from Phase 0 (§2.1) and ``codex exec --help`` on 0.172.0 (findings §8.1):
 
@@ -102,10 +103,9 @@ _TRANSIENT_RE = re.compile(TRANSIENT_PATTERNS, re.IGNORECASE)
 _AUTH_RE = re.compile(AUTH_PATTERNS, re.IGNORECASE)
 _USAGE_LIMIT_RE = re.compile(USAGE_LIMIT_PATTERNS, re.IGNORECASE)
 
-_NO_DEFAULT = (
-    "the codex adapter has no default model yet: it is chosen from a signed-in codex when the adapter is "
-    "registered, never guessed"
-)
+# Codex CLI's own first pick: priority 1 in ``codex debug models`` on 0.172.0, "Fast, go-to model for coding and
+# everyday work" (findings §8.5). gpt-6.2-astra (priority 2) is its most capable; a slot can name it.
+DEFAULT_MODEL = "gpt-6.2-sol"
 
 
 def _home(env: Mapping[str, str]) -> Path:
@@ -180,8 +180,11 @@ class Codex:
         return RuntimeAuth(signed_in=None, mode="login", detail=f"codex login status exited {code}")
 
     def capabilities(self, vault: Path, binary: Path, version: str | None) -> frozenset[Capability]:
-        """The declared set until the fake Responses-API probe can prove the hook capabilities for a version."""
-        return DECLARED_CAPABILITIES
+        """The declared set, plus the hook capabilities when the fake Responses-API probe passed for this version
+        (``hook_probe.proven``, cached a day per version, gate code and generated config)."""
+        from scout.agent_runtimes import hook_probe
+
+        return DECLARED_CAPABILITIES | hook_probe.proven(vault, self.id, binary, version)
 
     # -- models -------------------------------------------------------------------
 
@@ -193,7 +196,7 @@ class Codex:
         raise ConfigError(f"{where}: model {value!r} isn't a Codex model id (gpt-…, o<n>…, or codex-…)")
 
     def default_model(self) -> str:
-        raise NotImplementedError(_NO_DEFAULT)
+        return DEFAULT_MODEL
 
     def known_models(self) -> tuple[str, ...]:
         return ()
@@ -251,6 +254,7 @@ def _run(binary: Path, args: list[str], timeout: float) -> tuple[int, str] | Non
 __all__ = [
     "AUTH_PATTERNS",
     "DECLARED_CAPABILITIES",
+    "DEFAULT_MODEL",
     "HOME_DIR_REL",
     "MARKER_WORDS",
     "RUN_FLAGS",

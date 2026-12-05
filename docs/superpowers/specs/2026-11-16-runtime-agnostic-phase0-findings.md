@@ -769,13 +769,14 @@ tests. No model call was made. Checked on Linux against the npm packages, with n
 
 1. **macOS sandbox spike** for each: which of `~/.codex` and `~/.gemini` a run must write (state DBs,
    sessions, history, tmp), and an `AGENT_DATA_DIRS` / `AGENT_DATA_REDENY` row for each, as agy got in 2A.
-2. ~~**Gate translation** (`hook_in`/`hook_out`) and the managed hook block~~: done, §8.4. Installing the
-   block into the owner's home (`agent-runtime install --check`, plan 2C.4) is still open.
-3. ~~**The fake-endpoint probe** for each~~: done, §8.4. Wiring it into `check` and `doctor` comes with
-   registration.
-4. **A default model** each, chosen from a signed-in CLI, never guessed.
-5. **Registration** in `registry._FACTORIES`, after 1 to 4, and a row in `docs/runtimes.md` once the probe
-   passes. Both ship as preview until someone with the plans passes the live gate.
+2. ~~**Gate translation** (`hook_in`/`hook_out`) and the managed hook block~~: done, §8.4. ~~Installing the
+   block into the owner's home (`agent-runtime install --check`, plan 2C.4)~~: done, §8.5.
+3. ~~**The fake-endpoint probe** for each~~: done, §8.4. ~~Wiring it into `check` and `doctor`~~: done, §8.5.
+4. ~~**A default model** each~~: done, §8.5, from each CLI's own catalogue. Still to confirm on a signed-in
+   CLI (a ChatGPT plan may not offer every model the catalogue lists).
+5. ~~**Registration** in `registry._FACTORIES` and a row in `docs/runtimes.md`~~: done as preview, §8.5,
+   before item 1, because registering lets no run read the vault (§8.5). Both stay preview until someone
+   with the plans passes the live gate.
 6. **Interactive use** (spec §8.10) reaches Scout through stable `scoutctl` commands first; an MCP server
    config for each agent (codex `mcp_servers`, gemini `mcpServers`) follows once Scout's MCP server exists.
 
@@ -815,3 +816,42 @@ Items 2 and 3 of §8.3. Still unregistered; no model call was made.
 - **Still open:** the probe proves the CLI version honours a config of this shape, not that the owner's
   installed config is intact (2C.4's `install --check`). And it exercises the shell tool only; each tool name
   a real model is offered belongs to the conformance suite.
+
+### 8.5 Switched on as preview (2026-12-05, codex 0.172.0, gemini 0.71.1)
+
+Items 2 to 5 of §8.3. No model call was made.
+
+- **Registered:** `codex` and `gemini` are in `registry._FACTORIES`, so a slot, `agent_runtimes.default` or
+  `SCOUT_AGENT_RUNTIME` may name them, and `agent-runtime list` shows them. Registering lets no run read the
+  vault. `check` refuses each run, in order: no CLI or version (`version_unverified`); Scout's hook block
+  missing, edited or turned off in the owner's config (`version_unverified`, below); no passing probe for
+  this version (`tier_too_low`); no consent to the provider (`provider_not_consented`); and, until plan 2D
+  keeps local-only paths from a non-Anthropic run, every run (`local_only_unenforced`). `agent-runtime exec`
+  runs the same check again for a non-Anthropic runtime before it starts one, so registered never means
+  launchable without the rule.
+- **Default models:** codex `gpt-6.2-sol`, priority 1 in `codex debug models` on 0.172.0 ("Fast, go-to model
+  for coding and everyday work"; `gpt-6.2-astra`, priority 2, is its most capable). gemini `auto`, Gemini
+  CLI's own default routing between Pro and Flash. Read without signing in (a throwaway `CODEX_HOME`; the
+  bundle's constants for gemini), so a signed-in check on a real plan is still owed.
+- **Hook capabilities from the probe:** each adapter's `capabilities()` adds the Tier L hook set
+  (`gate_probe.GATE_CAPABILITIES`) only when `hook_probe.cached_probe` passed for this CLI version. A pass is
+  cached in `.scout-state/hook-probe.json` for 24 hours, keyed by the version, the CLI's path, a hash of the
+  gate code (`scout/hooks/*.py`, the translator, `gate_io`, the probe) and a hash of the generated config; a
+  fail is recorded but never reused. `scoutctl gates probe --runtime codex|gemini` shows the verdict. Neither
+  CLI labels a read after the fact, so the best either reaches is Tier L.
+- **The installer (plan 2C.4):** `scoutctl agent-runtime install codex|gemini [--check] [--json]` merges
+  Scout's entry into `~/.codex/hooks.json` (`hooks.PreToolUse`) or `~/.gemini/settings.json`
+  (`hooks.BeforeTool`), first in the list, and keeps every other key and hook. Running it twice changes
+  nothing. A file that isn't plain JSON (gemini allows comments) is left alone, and the block is printed to
+  add by hand. Installing is the owner's only (exit 2 in a run); `--check` writes nothing and exits 1 on
+  drift. The hook command calls the managed `~/.local/bin/scoutctl` shim when there is one, so an engine
+  upgrade doesn't break it.
+- **Drift:** Scout's entry missing or not the generated one, codex `[features] hooks = false` in
+  `~/.codex/config.toml` (0.172.0's `hooks` feature, stable, on by default), or gemini
+  `hooksConfig.enabled: false` or `scout` in `hooksConfig.disabled`, in the home's or the vault's
+  `.gemini/settings.json`. A config Scout can't read counts as drift. `check` refuses on drift, because the
+  probe proves a config of the generated shape, not the owner's. The doctor reports drift as an error for
+  each runtime the schedule uses, and notes the last probe from its cache without running one.
+- **Still open:** item 1 (the macOS sandbox rows, on a Mac), plan 2D (local-only reads for a non-Anthropic
+  run), the conformance suite (each tool name a real model is offered), a signed-in check of both default
+  models, and the live gate on real plans.

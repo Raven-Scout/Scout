@@ -1,7 +1,10 @@
 """The agent runtimes Scout knows, by id (spec §8.2).
 
-Phase 1 registers only ``claude-code``. A runtime gets an adapter only once it can
-be probed (spec §14 Q11), so this list stays short on purpose.
+A runtime is registered only once it can be probed (spec §14 Q11), so this list stays short on purpose:
+``claude-code``, and, as preview, ``codex`` and ``gemini`` (findings §8.5). Registering one lets a slot name it,
+never lets it read a vault: ``check`` still refuses each run until its hooks are proven
+(``hook_probe.cached_probe``), its installed hook config is intact (``install.gate_drift``), its provider is
+consented and local-only paths can be kept from it (§8.4).
 """
 
 from __future__ import annotations
@@ -31,8 +34,20 @@ def _claude_code() -> AgentRuntime:
     return ClaudeCode()
 
 
+def _codex() -> AgentRuntime:
+    from scout.agent_runtimes.codex import Codex
+
+    return Codex()
+
+
+def _gemini() -> AgentRuntime:
+    from scout.agent_runtimes.gemini import Gemini
+
+    return Gemini()
+
+
 # id -> factory, so importing the registry doesn't import every adapter.
-_FACTORIES: dict[str, Callable[[], AgentRuntime]] = {BUILTIN_DEFAULT: _claude_code}
+_FACTORIES: dict[str, Callable[[], AgentRuntime]] = {BUILTIN_DEFAULT: _claude_code, "codex": _codex, "gemini": _gemini}
 _INSTANCES: dict[str, AgentRuntime] = {}
 
 

@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from scout.agent_runtimes import check as rt_check
 from scout.agent_runtimes import exec as rt_exec
 from scout.agent_runtimes.base import TIER_F_REQUIRES, Launch
 from tests._agent_runtimes import DummyRuntime, registered
@@ -139,8 +140,22 @@ def test_exec_print_argv(vault: Path) -> None:
 
 def test_exec_unknown_runtime_never_falls_back(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     calls = _capture_execve(monkeypatch)
-    code, out, _ = _cli(*_exec_args(runtime="codex"))
-    assert code == 2 and "unknown agent runtime 'codex'" in out
+    code, out, _ = _cli(*_exec_args(runtime="grok-build"))
+    assert code == 2 and "unknown agent runtime 'grok-build'" in out
+    assert calls == []
+
+
+@pytest.mark.parametrize("runtime", ["codex", "gemini"])
+def test_exec_checks_a_registered_preview_runtime_itself(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, runtime: str
+) -> None:
+    """Registered isn't launchable: exec runs the refusal rule again for another provider's CLI (findings §8.5)."""
+    calls = _capture_execve(monkeypatch)
+    args = _exec_args(runtime=runtime)
+    args[args.index("--bin") + 1] = "/bin/true"  # installed, but no version: refused before any hook question
+    args[args.index("--model") + 1] = "auto" if runtime == "gemini" else "gpt-6.2-sol"
+    code, out, _ = _cli(*args)
+    assert code == 3 and "version_unverified" in out
     assert calls == []
 
 
@@ -252,6 +267,15 @@ def test_run_with_timeout_passes_the_exit_code_and_shares_the_deadline(tmp_path:
     assert rt_exec.run_with_timeout(Launch(argv=(str(script),)), late, timeout_s=60, runtime_name="Q") == 124
 
 
+def _allow_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """exec checks a non-Anthropic runtime itself; these tests are about what it does once a check allows."""
+
+    def allowed(_vault: Path, runtime: object, **_kw: object) -> rt_check.CheckReport:
+        return rt_check.CheckReport("dummy", "openai", "/bin/dummy", "1.0.0", "F", None)
+
+    monkeypatch.setattr(rt_check, "evaluate", allowed)
+
+
 def test_a_runtime_without_a_cap_runs_under_the_timeout(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, object] = {}
 
@@ -260,6 +284,7 @@ def test_a_runtime_without_a_cap_runs_under_the_timeout(vault: Path, monkeypatch
         return 0
 
     monkeypatch.setattr(rt_exec, "run_with_timeout", fake_run)
+    _allow_check(monkeypatch)
     calls = _capture_execve(monkeypatch)
     with registered(DummyRuntime("dummy", binary=Path("/bin/dummy"))):
         code, _, _ = _cli(*_exec_args(runtime="dummy"))
@@ -278,8 +303,10 @@ def test_a_runtime_without_a_cap_runs_under_the_timeout(vault: Path, monkeypatch
 def test_resolve(vault: Path) -> None:
     code, out, _ = _cli("agent-runtime", "resolve", "--slot", "morning-briefing", "--json")
     assert code == 0 and json.loads(out) == {"runtime": "claude-code", "source": "builtin"}
+    code, out, _ = _cli("agent-runtime", "resolve", env={"SCOUT_AGENT_RUNTIME": "grok-build"})
+    assert code == 1 and "grok-build" in out
     code, out, _ = _cli("agent-runtime", "resolve", env={"SCOUT_AGENT_RUNTIME": "codex"})
-    assert code == 1 and "codex" in out
+    assert code == 0 and out.strip() == "codex"  # resolvable; check decides whether it runs
 
 
 def test_check_exit_codes(vault: Path) -> None:
@@ -309,8 +336,12 @@ def test_check_exit_codes(vault: Path) -> None:
 def test_list_and_show(vault: Path) -> None:
     code, out, _ = _cli("agent-runtime", "list", "--json")
     rows = json.loads(out)
-    assert code == 0 and [r["id"] for r in rows] == ["claude-code"]
+    assert code == 0 and [r["id"] for r in rows] == ["claude-code", "codex", "gemini"]
     assert rows[0]["provider"] == "anthropic" and rows[0]["consented"] is True
+    assert [(r["provider"], r["consented"], r["default_model"]) for r in rows[1:]] == [
+        ("openai", False, "gpt-6.2-sol"),
+        ("google", False, "auto"),
+    ]
     code, out, _ = _cli("agent-runtime", "show", "--json")
     payload = json.loads(out)
     assert code == 0
@@ -437,6 +468,7 @@ def test_exec_reads_the_slot_kind_from_the_runners_run_type(vault: Path, monkeyp
         return 0
 
     monkeypatch.setattr(rt_exec, "run_with_timeout", fake_run)
+    _allow_check(monkeypatch)
     _capture_execve(monkeypatch)
     with registered(DummyRuntime("dummy", binary=Path("/bin/dummy"))):
         _cli(*_exec_args(runtime="dummy"), env={"SCOUT_MODE": "midday-x", "SCOUT_RUN_TYPE": "research"})

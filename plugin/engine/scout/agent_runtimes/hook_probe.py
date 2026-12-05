@@ -21,12 +21,16 @@ under the run's flags, and obeys its deny. It doesn't check the owner's installe
 install --check``, plan 2C.4) or each tool name a real model is offered (the conformance suite).
 
 ``python -m scout.agent_runtimes.hook_probe codex|gemini [--binary PATH]`` runs it and exits 0 on a pass, 3 on
-a fail.
+a fail. ``check`` reaches it through each adapter's ``capabilities()`` (:func:`proven`), which uses a pass cached
+in ``.scout-state/hook-probe.json`` for a day, while the CLI version, its path, the gate code and the generated
+config are unchanged (:func:`cached_probe`), and re-probes otherwise. ``scoutctl gates probe --runtime codex``
+shows the verdict.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import signal
@@ -36,17 +40,21 @@ import tempfile
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from scout.agent_runtimes import codex_gate, gemini_gate
-from scout.agent_runtimes.base import GateContext, RunRequest
+from scout import safe_write
+from scout.agent_runtimes import codex_gate, gate_io, gemini_gate
+from scout.agent_runtimes.base import Capability, GateContext, RunRequest
 from scout.agent_runtimes.codex import Codex
 from scout.agent_runtimes.fake_anthropic import ScriptedTurn
 from scout.agent_runtimes.fake_models import FakeGemini, FakeResponses, _Fake
 from scout.agent_runtimes.gate_probe import (
     CANARY,
+    GATE_CAPABILITIES,
+    MAX_AGE,
     PROBE_COMMAND,
     PROBE_MODE,
     RuntimeProbe,
@@ -266,6 +274,122 @@ def judge(name: str, fake: _Fake, exit_code: int | None, tail: str, version: str
         return RuntimeProbe(False, why, runtime, version)
     why = f"Scout's gate denied the probe's shell read of a KB note in {name} {version or '(version unknown)'}"
     return RuntimeProbe(True, why, runtime, version)
+
+
+# -- the cache that check reads (findings §8.5) ---------------------------------------------------------------
+
+CACHE_REL = Path(".scout-state") / "hook-probe.json"
+# What a pass proves, as the Claude probe's pass does for Claude Code: the CLI loads a hook config of the generated
+# shape (outside the session, in its home), runs it under the run's flags with the run's environment, and obeys
+# its deny; the command denies when Scout can't answer; the config has no matcher (codex) or ``*`` (gemini).
+# Not post_tool_context: neither CLI labels a read after the fact, so the best is Tier L.
+PROVEN: frozenset[Capability] = GATE_CAPABILITIES
+
+
+def code_sha256(runtime: str) -> str:
+    """Every source a probe's verdict rests on: the hook entry and Scout's gates (``scout/hooks``), the runtime's
+    translator, the shared gate I/O and this module (what the probe home holds)."""
+    spec = SPECS[runtime]
+    hooks = sorted((Path(__file__).resolve().parents[1] / "hooks").glob("*.py"))
+    files = [*hooks, Path(spec.translator.__file__ or ""), Path(gate_io.__file__ or ""), Path(__file__)]
+    digest = hashlib.sha256()
+    for path in files:
+        digest.update(f"{path.name}\0".encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def config_sha256(runtime: str, scoutctl: Path) -> str:
+    """The generated gate config the probe installs, which names the launcher."""
+    gen = SPECS[runtime].translator.gate_config(GateContext(scoutctl=scoutctl, home=Path("/home")))
+    return hashlib.sha256("".join(g.content for g in gen).encode()).hexdigest()
+
+
+def cache_key(runtime: str, binary: Path, version: str, scoutctl: Path) -> dict[str, str]:
+    return {
+        "version": version,
+        "binary": str(binary),
+        "code_sha256": code_sha256(runtime),
+        "config_sha256": config_sha256(runtime, scoutctl),
+    }
+
+
+def read_cache(vault: Path) -> dict[str, dict[str, Any]]:
+    """Each runtime's last probe; any unreadable cache is empty (a miss, never a wedge)."""
+    try:
+        data = json.loads((vault / CACHE_REL).read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return {}
+    return {k: v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
+
+
+def _write_entry(vault: Path, runtime: str, entry: dict[str, Any]) -> None:
+    path = vault / CACHE_REL
+    data = read_cache(vault)
+    data[runtime] = entry
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        safe_write.atomic_write_text(path, json.dumps(data, indent=2, sort_keys=True) + "\n")
+    except OSError:
+        pass  # a cache we can't write only costs a re-probe next time
+
+
+def _fresh(entry: dict[str, Any] | None, key: dict[str, str], now: datetime) -> bool:
+    if not entry:
+        return False
+    try:
+        age = now - datetime.fromisoformat(entry["checked_at"])
+        return entry.get("ok") is True and entry.get("key") == key and age.total_seconds() >= 0 and age < MAX_AGE
+    except Exception:  # noqa: BLE001 - a cache we can't compare is stale
+        return False
+
+
+def cached_probe(
+    vault: Path,
+    runtime: str,
+    binary: Path | None = None,
+    version: str | None = None,
+    *,
+    scoutctl: Path | None = None,
+    now: datetime | None = None,
+    runner: Callable[..., RuntimeProbe] | None = None,
+) -> RuntimeProbe:
+    """A fresh matching pass from the cache, else a new probe, whose result is cached. A CLI that isn't there, or
+    whose version can't be read, fails without a probe: a pass must name the version it was for."""
+    spec = SPECS.get(runtime)
+    if spec is None:
+        return RuntimeProbe(False, f"no hook probe for {runtime!r}", runtime, None)
+    name = spec.adapter.display_name
+    found = spec.adapter.locate(binary)
+    if found is None:
+        return RuntimeProbe(False, f"{name} isn't installed", runtime, None)
+    version = version or spec.adapter.version(found)
+    if version is None:
+        return RuntimeProbe(False, f"can't read the {name} version", runtime, None)
+    hook = scoutctl or default_scoutctl()
+    key = cache_key(runtime, found, version, hook)
+    when = now or datetime.now(UTC)
+    entry = read_cache(vault).get(runtime)
+    if _fresh(entry, key, when):
+        return RuntimeProbe(True, str(entry["reason"]), runtime, version)  # type: ignore[index]
+    res = (runner or probe)(runtime, found, scoutctl=hook)
+    if res.ok and res.version != version:
+        res = RuntimeProbe(
+            False, f"{name} changed version during the probe ({version}, then {res.version})", runtime, version
+        )
+    _write_entry(vault, runtime, {"ok": res.ok, "reason": res.reason, "key": key, "checked_at": when.isoformat()})
+    return res
+
+
+def proven(vault: Path, runtime: str, binary: Path, version: str | None) -> frozenset[Capability]:
+    """:data:`PROVEN` when the probe passed for this version of the CLI, else nothing. Never raises."""
+    if version is None:
+        return frozenset()
+    try:
+        res = cached_probe(vault, runtime, binary, version)
+    except Exception:  # noqa: BLE001 - a probe that can't run proves nothing
+        return frozenset()
+    return PROVEN if res.ok and res.version == version else frozenset()
 
 
 def main(argv: list[str] | None = None) -> int:

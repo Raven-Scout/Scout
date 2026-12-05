@@ -4548,11 +4548,14 @@ _register_model()
 
 
 def _register_agent_runtime() -> None:
-    """scoutctl agent-runtime {list,show,resolve,check,exec} — which agent CLI runs a session (spec 2026-11-13 §8).
+    """scoutctl agent-runtime {list,show,set-limit,install,resolve,check,exec} — which agent CLI runs a session
+    (spec 2026-11-13 §8).
 
     The runners call `resolve --slot "$MODE"`, then `check`, then launch through
-    `exec` (by way of claude-with-retry.sh). Only `claude-code` is registered in
-    Phase 1, and `exec` launches it exactly as the runners did.
+    `exec` (by way of claude-with-retry.sh). `exec` launches `claude-code` exactly as
+    the runners did. `codex` and `gemini` are registered as preview: `check` refuses
+    their runs until their hooks are proven and installed and local-only paths can be
+    kept from them, and `exec` checks them again itself.
     """
     import json as _json
     import os as _os
@@ -4684,6 +4687,51 @@ def _register_agent_runtime() -> None:
             raise typer.Exit(1) from e
         typer.echo(f"{runtime}: {_json.dumps(block, sort_keys=True) if block else 'defaults'}")
 
+    @agent_runtime_app.command("install")
+    def cli_agent_runtime_install(
+        runtime: str = typer.Argument(..., help="codex or gemini."),
+        check: bool = typer.Option(False, "--check", help="Write nothing; exit 1 when the installed block drifted."),
+        as_json: bool = typer.Option(False, "--json", help="Emit the report as JSON."),
+    ) -> None:
+        """Put Scout's hook block in RUNTIME's own config: ~/.codex/hooks.json or ~/.gemini/settings.json.
+
+        Only Scout's entry is replaced; every other key and hook stays. Running it again changes nothing.
+        `--check` writes nothing and exits 1 when the installed block is missing, edited, or turned off by a
+        setting (scheduled runs refuse the runtime then). Installing is the owner's only, never a run's (exit 2).
+        See scout/agent_runtimes/install.py.
+        """
+        from scout import paths as _paths
+        from scout.agent_runtimes import install as _install
+        from scout.scripts.privacy_migrate import headless_reason
+
+        rid = runtime.strip().lower()
+        if rid not in _install.MANAGED:
+            _adapter(rid)  # an unknown id says so, with the known ones
+            typer.echo(f"error: {rid} has no hook config to install (only {', '.join(_install.MANAGED)} do)", err=True)
+            raise typer.Exit(2)
+        if not check and (why := headless_reason(_os.environ)):
+            typer.echo(f"refused: {why}. Only the owner may install a hook config; nothing was changed.", err=True)
+            raise typer.Exit(2)
+        try:
+            vault: Path | None = _paths.data_dir()
+        except Exception:  # noqa: BLE001 - no vault here: the home's settings are still checked
+            vault = None
+        try:
+            report = _install.install(rid, vault=vault, check=check)
+        except _install.InstallError as e:
+            typer.echo(f"error: {e}. Add this to it by hand:\n{_install.block_text(rid)}", err=True)
+            raise typer.Exit(1) from e
+        if as_json:
+            typer.echo(_json.dumps(report.to_json()))
+        elif check:
+            typer.echo(f"drift: {report.drift}" if report.drift else f"ok: Scout's hook is in place in {report.path}")
+        elif report.drift:
+            typer.echo(f"installed in {report.path}, but {report.drift}")
+        else:
+            typer.echo(f"{'installed in' if report.changed else 'already in place in'} {report.path}")
+        if report.drift:
+            raise typer.Exit(1)
+
     @agent_runtime_app.command("resolve")
     def cli_agent_runtime_resolve(
         slot: str | None = typer.Option(None, "--slot", help="The run's slot key (the runners pass $MODE)."),
@@ -4809,6 +4857,22 @@ def _register_agent_runtime() -> None:
         if print_argv:
             typer.echo(_json.dumps(list(adapter.headless_argv(req).argv)))
             return
+        if not _exec.is_anthropic(adapter):
+            # The runners check before they exec; a runtime from another provider is checked here again, so
+            # registering one never makes it launchable without the refusal rule (findings §8.5).
+            from scout.agent_runtimes import check as _check
+
+            report = _check.evaluate(
+                vault,
+                adapter,
+                reader=_os.environ.get("SCOUT_READER") or "autonomous",
+                mode=req.mode or None,
+                interactive=False,
+                binary=Path(binary) if binary else None,
+            )
+            if report.refusal is not None:
+                typer.echo(f"[scout:agent-runtime] {report.refusal.code}: {report.refusal.reason}", err=True)
+                raise typer.Exit(report.refusal.exit_code)
         timeout_s: int | None
         try:
             run_type = _os.environ.get("SCOUT_RUN_TYPE") or None

@@ -6,9 +6,11 @@ counterpart of agy's 2A plus the parts of 2B that need no model. Gemini CLI is n
 logins moved to agy on 2026-06-18, and Gemini CLI now runs on a paid Gemini API key, Vertex AI or a Code Assist
 Standard/Enterprise licence (spec §3.2).
 
-It isn't registered (``registry._FACTORIES``), so no run can choose it. It joins the registry with its gate
-translation (a managed block in ``~/.gemini/settings.json``, owned by the same installer as agy's
-``~/.gemini/config`` block) and the fake-endpoint probe through ``GOOGLE_GEMINI_BASE_URL``.
+It is registered as preview (findings §8.5): a slot may name it, and ``check`` decides each run. Its hook
+capabilities come only from the fake-endpoint probe through ``GOOGLE_GEMINI_BASE_URL`` (``hook_probe.cached_probe``),
+and a run also needs Scout's block in the owner's ``~/.gemini/settings.json`` (``scoutctl agent-runtime install
+gemini``). Until local-only paths can be kept from a non-Anthropic run (plan 2D), ``check`` refuses every run on
+the vault.
 
 What a run would look like, from Phase 0 (§2.2) and ``gemini --help`` on 0.71.1 (findings §8.2):
 
@@ -97,7 +99,9 @@ _TRANSIENT_RE = re.compile(TRANSIENT_PATTERNS)
 _AUTH_RE = re.compile(AUTH_PATTERNS)
 _USAGE_LIMIT_RE = re.compile(USAGE_LIMIT_PATTERNS, re.IGNORECASE)
 
-_NO_DEFAULT = "the gemini adapter has no default model yet: it is chosen when the adapter is registered, never guessed"
+# Gemini CLI's own default: ``auto`` lets it route each turn between Pro and Flash (0.71.1's
+# DEFAULT_GEMINI_MODEL_AUTO), on whatever the owner's key or licence allows (findings §8.5).
+DEFAULT_MODEL = "auto"
 
 
 def _home(env: Mapping[str, str]) -> Path:
@@ -181,8 +185,11 @@ class Gemini:
         return RuntimeAuth(signed_in=None, mode="key", detail="API key, Vertex or Code Assist (not checked yet)")
 
     def capabilities(self, vault: Path, binary: Path, version: str | None) -> frozenset[Capability]:
-        """The declared set until the fake-endpoint probe can prove the hook capabilities for a version."""
-        return DECLARED_CAPABILITIES
+        """The declared set, plus the hook capabilities when the fake-endpoint probe passed for this version
+        (``hook_probe.proven``, cached a day per version, gate code and generated config)."""
+        from scout.agent_runtimes import hook_probe
+
+        return DECLARED_CAPABILITIES | hook_probe.proven(vault, self.id, binary, version)
 
     # -- models -------------------------------------------------------------------
 
@@ -194,7 +201,7 @@ class Gemini:
         raise ConfigError(f"{where}: model {value!r} isn't a Gemini CLI model ({', '.join(ALIASES)}, or a gemini-… id)")
 
     def default_model(self) -> str:
-        raise NotImplementedError(_NO_DEFAULT)
+        return DEFAULT_MODEL
 
     def known_models(self) -> tuple[str, ...]:
         return ALIASES
@@ -237,6 +244,7 @@ __all__ = [
     "ALIASES",
     "AUTH_PATTERNS",
     "DECLARED_CAPABILITIES",
+    "DEFAULT_MODEL",
     "HOME_DIR_REL",
     "MARKER_WORDS",
     "RUN_FLAGS",
