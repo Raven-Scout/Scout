@@ -16,7 +16,9 @@ its arguments spell:
   ``f"knowledge-base/{n}"``) reads in the folder the literal names (:data:`FOLDER`), and is built too;
 - anything else is built at run time (:attr:`ProgramReads.built`), which the gate records as ``program_path``;
 - ``sys.argv``, ``ARGV``, ``ARGF``, ``process.argv``, ``$argv``, ``arg[n]`` and ``commandArgs()`` read the
-  program's operands, as ``ruby -n``/``-p`` loops and a script's or a module's operands do.
+  program's operands, as ``ruby -n``/``-p`` loops and a script's or a module's operands do. So does the variable
+  of a loop over that list (``for p in sys.argv[1:]``, ``ARGV.each { |p| … }``, ``for (const p of
+  process.argv.slice(2))``, ``foreach ($argv as $p)``, ``for _, p in ipairs(arg)``): each item is an operand.
 
 The files it writes (an open with a mode that writes, ``write_text``, ``File.write``, ``fs.writeFileSync``,
 ``file_put_contents``, a copy's target, ``ruby -i``'s operands) are :attr:`ProgramReads.writes`: a program that
@@ -740,6 +742,40 @@ _ARGV = {
     "lua": r"\barg\s*\[|\.\.\.",
     "r": r"\bcommandArgs\s*\(",
 }
+# The operand list itself, whole, sliced or reordered: what a loop goes over when its variable is an operand
+# (`for p in sys.argv[1:]`, `ARGV.each { |p| … }`, `for (const p of process.argv.slice(2))`). Anything made from the
+# operands another way (`open(sys.argv[1]).read().split()`) is no operand list: its items are built at run time.
+_INDEX = r"(?:\s*\[[^\[\]()]*\])?"
+_OPERAND_LIST = {
+    "python": rf"sys\.argv{_INDEX}",
+    "ruby": rf"(?:ARGV|\$\*){_INDEX}"
+    r"(?:\.(?:drop|take|first|last|sort|uniq|reverse|compact|to_a|dup)(?:\(\s*\d*\s*\))?)*"
+    r"(?:\.(?:each|each_with_index|each_entry|map|flat_map|collect|select|filter|reject)\b)?",
+    "js": r"(?:process\.argv|Deno\.args|Bun\.argv)"
+    r"(?:\.(?:slice|sort|reverse|toSorted|toReversed|entries|values)\(\s*[\d\s,-]*\))*",
+    "php": r"\$argv|array_(?:slice|reverse|unique|values)\(\s*\$argv\s*(?:,[\s\d,-]*)?\)",
+    "lua": r"(?:ipairs|pairs)\(\s*(?:arg|\{\s*\.\.\.\s*\})\s*\)",
+    "r": rf"commandArgs\(\s*(?:(?:trailingOnly\s*=\s*)?(?:TRUE|T|FALSE|F))?\s*\){_INDEX}",
+}
+# The operand list's own name, for a program that adds to it (`sys.argv += …`, `ARGV << …`): no operand list then.
+_ARGV_NAME = {
+    "python": r"\bsys\.argv",
+    "ruby": r"\bARGV|\$\*",
+    "js": r"\b(?:process\.argv|Deno\.args|Bun\.argv)",
+    "php": r"\$argv\b",
+    "lua": r"\barg\b",
+    "r": r"(?!)",
+}
+# Python calls that give the list they're handed back, reordered, counted or as paths: `sorted(sys.argv[1:])`,
+# `enumerate(sys.argv[1:], 1)`, `map(Path, sys.argv[1:])`.
+_PY_SAME_ITEMS = r"(?:sorted|list|tuple|set|reversed|iter|enumerate)\s*\("
+_PY_MAPS_PATHS = r"map\s*\(\s*(?:(?:pathlib\.)?(?:Pure(?:Posix)?)?Path|PosixPath|str|os\.fspath)\s*,"
+# Where a JS callback or a Ruby block takes each item of the list it's called on: group 1 is its parameters.
+_JS_EACH = (
+    r"\.(?:forEach|map|flatMap|filter|some|every|find|findLast)\s*\(\s*(?:async\s+)?(?:function\b\s*[\w$]*\s*)?"
+    r"\(?\s*([\w$\s,]*?)\s*\)?\s*(?:=>|\{)"
+)
+_RUBY_BLOCK = r"(?:\{|\bdo\b)[ \t]*(?:\|([^|\n]*)\|)?"
 # A program that reads the files its operands name without naming them: fileinput, ARGF and kin.
 _READS_OPERANDS = {
     "python": r"\bfileinput\.input\s*\(\s*\)",
@@ -1112,6 +1148,9 @@ class _Scan:
                 targets = [t.strip() for t in m[1].split(",")]
                 if name not in targets:
                     continue  # a loop variable: what it takes, from what the loop goes over
+                if self._operands(m.end(), self._loop_end(m.end()), depth + 1):
+                    found += self._operand(name)  # `for p in sys.argv[1:]`: each operand, as `sys.argv[1]` is
+                    continue
                 items = self._items(m.end(), self._iter_end(m.end()), depth + 1)
                 k = targets.index(name)
                 listed = self._listing(m.end(), self._iter_end(m.end()), depth + 1) if items is None else None
@@ -1125,8 +1164,136 @@ class _Scan:
                         found += self.values(*item[k], depth + 1)
                     else:
                         found += self.values(item[0][0], item[-1][1], depth + 1)
+            if any(self._operands(x, y, depth + 1) for x, y in self._each(name)):
+                found += self._operand(name)
             return found or [_BUILT]
         return [_BUILT]
+
+    # -- a loop over the program's operands ---------------------------------------------------------------
+
+    def _operands(self, a: int, b: int, depth: int = 0) -> bool:
+        """Whether ``text[a:b]`` is the program's operand list (:data:`_OPERAND_LIST`): spelled out, inside a Python
+        call that hands the same items back (``sorted(…)``, ``enumerate(…)``, ``map(Path, …)``), or a variable the
+        program only ever sets to one. Never when the program adds to that list (``sys.argv += …``, ``ARGV << …``,
+        ``files.append(…)``): what it adds is no operand."""
+        while a < b and self.masked[a].isspace():
+            a += 1
+        while b > a and self.masked[b - 1].isspace():
+            b -= 1
+        if a >= b or depth > _MAX_DEPTH + 2:
+            return False
+        expr = self.masked[a:b]
+        if expr[0] == "(" and _close(self.masked, a) == b:
+            return self._operands(a + 1, b - 1, depth + 1)
+        if re.fullmatch(_OPERAND_LIST[self.lang], expr):
+            return not self._grows(_ARGV_NAME[self.lang], argv=True)
+        wrap = re.match(rf"{_PY_SAME_ITEMS}|{_PY_MAPS_PATHS}", expr) if self.lang == "python" else None
+        if wrap is not None:
+            paren = a + expr.index("(")
+            args = self.args(paren) if _close(self.masked, paren) == b else []
+            index = 1 if expr.startswith("map") else 0
+            return index < len(args) and self._operands(*args[index], depth + 1)
+        if re.fullmatch(_IDENT[self.lang], expr):
+            bare = re.escape(expr.lstrip("$"))
+            # (Python's `name: type = …` pattern also reads `for p in name:<NL>    s = …` as one: no assignment)
+            sets = [
+                m
+                for m in re.finditer(_ASSIGN[self.lang].format(name=bare), self.masked)
+                if not (self.lang == "python" and "\n" in m[0].rstrip())
+            ]
+            if not sets or self._grows((r"\$" if self.lang == "php" else r"(?<![\w.$@])") + bare, argv=False):
+                return False
+            return all(
+                self._operands(m.end(), _statement_end(self.masked, m.end(), self.lang), depth + 1) for m in sets
+            )
+        return False
+
+    def _operand(self, name: str) -> list[_Value]:
+        """What a loop's variable over the operand list is: an operand, and a path built at run time too when the
+        program changes it where it stands (``p.sub!(…)``, ``p << "…"``, ``p += "…"``, ``$p .= "…"``), which no
+        assignment the scan reads shows."""
+        ident = (r"\$" if self.lang == "php" else r"(?<![\w.$@])") + re.escape(name.lstrip("$"))
+        changes = (
+            r"[-+*/.|&^%]{1,2}=|<<|\.\w+!|\.(?:replace|concat|prepend|insert|append|extend)\b|\[[^\]\n]*\]\s*=(?!=)"
+        )
+        changed = re.search(rf"{ident}\s*(?:{changes})", self.masked) is not None
+        return [_Value("argv"), _BUILT] if changed else [_Value("argv")]
+
+    def _grows(self, name: str, *, argv: bool) -> bool:
+        """Whether the program puts items of its own into the list ``name`` (a pattern) matches: ``+=``, ``<<``,
+        ``.append(…)`` and kin, an item or a slice assigned, ``array_push``/``table.insert``; for the operand list
+        itself (``argv``), setting it anew too."""
+        adds = (
+            r"\+=|<<|\.(?:append|extend|insert|push|unshift|concat|replace|splice|add|update)\b|\[[^\]\n]*\]\s*=(?!=)"
+        )
+        if argv:
+            adds += r"|=(?![=~>])"
+        if re.search(rf"(?:{name})\s*(?:{adds})", self.masked):
+            return True
+        return bool(
+            re.search(rf"\b(?:array_push|array_unshift|array_splice|table\.insert)\s*\(\s*(?:{name})", self.masked)
+        )
+
+    def _loop_end(self, j: int) -> int:
+        """Where the list a ``for … in`` loop goes over, from ``j``, ends: :meth:`_iter_end`, or the ``do`` before a
+        Ruby or Lua loop's body."""
+        end = self._iter_end(j)
+        body = re.search(r"\s+do\b", self.masked[j:end]) if self.lang in ("ruby", "lua") else None
+        return j + body.start() if body else end
+
+    def _each(self, name: str) -> list[tuple[int, int]]:
+        """The lists the program goes over with ``name`` as each item, where a ``for … in`` loop isn't how: JS's
+        ``for (const p of LIST)`` and a callback's parameter (``LIST.forEach(p => …)``), Ruby's block parameter
+        (``LIST.each { |p| … }``, ``_1``, ``it``), PHP's ``foreach (LIST as $p)``."""
+        out: list[tuple[int, int]] = []
+        word = rf"(?<![\w$]){re.escape(name)}(?![\w$])"
+        if self.lang == "js":
+            for m in re.finditer(
+                r"\bfor\s*(?:await\s*)?\(\s*(?:const|let|var)?\s*([\w$]+|[\[{][^()]*?[\]}])\s+of\s+", self.masked
+            ):
+                if re.search(word, m[1]):
+                    out.append((m.end(), _close(self.masked, self.masked.index("(", m.start())) - 1))
+            for m in re.finditer(_JS_EACH, self.masked):
+                if name in [p.strip() for p in m[1].split(",")]:
+                    out.append((self._chain_start(m.start()), m.start()))
+        elif self.lang == "ruby":
+            for m in re.finditer(_RUBY_BLOCK, self.masked):
+                params = [p.strip() for p in m[1].split(",")] if m[1] is not None else ["_1", "it"]
+                if name in params:
+                    end = len(self.masked[: m.start()].rstrip(" \t"))
+                    out.append((self._chain_start(end), end))
+        elif self.lang == "php":
+            for m in re.finditer(r"\bforeach\s*\(", self.masked):
+                inner_end = _close(self.masked, m.end() - 1) - 1
+                taken = re.search(r"\s+as\s+", self.masked[m.end() : inner_end])
+                if taken is not None and re.search(word, self.masked[m.end() + taken.end() : inner_end]):
+                    out.append((m.end(), m.end() + taken.start()))
+        return out
+
+    def _chain_start(self, end: int) -> int:
+        """Where the expression a method is called on, ending at ``end``, starts: back over names, dots and
+        bracketed groups (``process.argv.slice(2)``, ``ARGV[1..]``, ``$*``)."""
+        j = end
+        while j > 0:
+            c = self.masked[j - 1]
+            if c in ")]":
+                depth, k = 0, j - 1
+                while k >= 0:
+                    if self.masked[k] in ")]":
+                        depth += 1
+                    elif self.masked[k] in "([":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                    k -= 1
+                if k < 0:
+                    return end
+                j = k
+            elif c.isalnum() or c in "_.$" or (c == "*" and self.masked[j - 2 : j - 1] == "$"):
+                j -= 1
+            else:
+                break
+        return j
 
     def _listing(self, a: int, b: int, depth: int = 0) -> list[_Value] | None:
         """What a Python loop over a listing of a folder it spells takes, by position: `glob.glob("kb/*.md")`,

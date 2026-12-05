@@ -844,13 +844,47 @@ def _awk_program(program: str, given: dict[str, str], out: OtherReads) -> None:
 
 
 _PERL_OPEN = re.compile(r"\bopen\s*\(?\s*(?:(?:my|our|local)\s+)?(?:\$\w+|\*?\w+)\s*,\s*")
+# `shift` and `pop` with no array of their own take an operand off `@ARGV`. Not a hash key (`$h{shift}`), a method
+# (`$q->shift`) or a variable of that name; and in a sub's body they take the sub's arguments, not an operand
+# (`_perl_outside_subs`: the scalar is still a path built at run time, `_perl_operand`).
+_PERL_SHIFT = re.compile(r"(?<![\w$@%&{])(?<!->)(?:shift|pop)\b(?!\s*(?:->|=>|\(?\s*[@$]))")
 _PERL_READS_ARGV = re.compile(r"<<?>>?|<ARGV>|\bARGV\b|\$ARGV\b|\breadline\s*\(?\s*\)?\s*;|\beof\s*\(\s*\)")
+_PERL_SUB = re.compile(r"(?<![$@%&])\bsub\b(?:\s+\w+)?\s*\{")
+# What may hold a brace that is no block's: a string, a comment, a regex, a quote-like operator, a here-document.
+_PERL_MAY_HIDE_BRACE = re.compile(r"""['"`/#\\]|<<|\b(?:q[qwxr]?|m|s|tr|y)\s*[^\w\s;,)=]""")
+
+
+def _perl_outside_subs(text: str) -> str:
+    """``text`` without the bodies of its subs (``sub f { … }``, ``sub { … }``), by brace depth. A body is dropped
+    only when its braces are plainly blocks': one that never closes, or that holds anything a brace may hide in
+    (``sub f { print "{" } open(F, shift)``), is kept, so a ``shift`` in it or after it still counts."""
+    kept: list[str] = []
+    at = 0
+    for m in _PERL_SUB.finditer(text):
+        if m.start() < at:
+            continue  # a sub inside a body already dropped
+        depth, end = 1, m.end()
+        while end < len(text) and depth:
+            depth += {"{": 1, "}": -1}.get(text[end], 0)
+            end += 1
+        if depth or _PERL_MAY_HIDE_BRACE.search(text, m.end(), end):
+            continue  # kept whole
+        kept += [text[at : m.end()], "}"]
+        at = end
+    return "".join(kept) + text[at:]
+
+
 _PERL_SYSTEM = re.compile(r"\b(?:system|exec)\b\s*")
 _PERL_BACKTICK = re.compile(r"`([^`]*)`")
 _PERL_QX = re.compile(r"\bqx\s*(?=[^\w\s])")
 # `@ARGV = (…)`, `local @ARGV = …`, `push @ARGV, …`, `unshift(@ARGV, …)`: the files `<>` will read.
 _PERL_SETS_ARGV = re.compile(r"@ARGV\s*=(?!=)\s*|\b(?:push|unshift)\s*\(?\s*@ARGV\s*,\s*")
 _PERL_ARGV_WORDS = re.compile(r"\$ARGV(?:\[\d+\])?|shift(?:\s*\(?\s*@ARGV\s*\)?)?|\$_")
+# An operand as a scalar's whole value: `$ARGV[0]`, `shift`, `shift @ARGV`, `pop`, up to the end of the statement.
+_PERL_OPERAND_VALUE = re.compile(
+    r"(\$ARGV\s*\[[^\]]*\]|(?:shift|pop)\b\s*\(?\s*@ARGV\s*\)?)\s*(?=[;)}]|$)"
+    r"|(?:shift|pop)\b\s*(?:\(\s*\))?\s*(?=[;)}]|$)"
+)
 _PAIRS = {"(": ")", "{": "}", "[": "]", "<": ">"}
 
 
@@ -1061,6 +1095,42 @@ def _perl_values(arg: str, text: str, depth: int = 0) -> list[str] | None:
     return values or None
 
 
+def _perl_operand(arg: str, text: str) -> bool:
+    """Whether scalar ``arg`` only ever holds one of the program's operands, so the path it gives is judged as they
+    are (as ``$ARGV[0]`` is): the variable of a loop over ``@ARGV`` (``for my $p (@ARGV)``), one of a list set to
+    it (``my ($p, $q) = @ARGV``), or a scalar every value of which is ``$ARGV[n]``, ``shift`` or ``pop``
+    (``while (my $p = shift)``). A bare ``shift`` in a program with a ``sub`` may be that sub's argument: no
+    operand. Nor is a scalar the program changes where it stands (``$p =~ s/…/…/``, ``$p .= "…"``)."""
+    name = re.fullmatch(r"\$([A-Za-z_]\w*)", arg.strip())
+    if name is None or name[1] in ("ARGV", "_"):
+        return False
+    var = re.escape(name[1])
+    if re.search(rf"\${var}\s*(?:=~\s*(?:s|tr|y)\b|[-+*/.|x]{{1,2}}=)", text):
+        return False  # changed where it stands (`$p =~ s/…/…/`, `$p .= "…"`): no longer the operand
+    has_sub = re.search(r"\bsub\b", text) is not None
+    sets = list(re.finditer(rf"\${var}\s*=(?![=~])\s*", text))
+    for m in sets:
+        value = _PERL_OPERAND_VALUE.match(text, m.end())
+        if value is None or (has_sub and value[1] is None):
+            return False
+    if sets:
+        return True
+    listed = rf"\(\s*(?:\$\w+\s*,\s*)*\${var}\s*(?:,\s*\$\w+\s*)*\)\s*=\s*@ARGV\s*;"
+    looped = rf"\bfor(?:each)?\s+(?:(?:my|our)\s+)?\${var}\s*\(\s*(?:(?:sort|reverse)\s+)?@ARGV\s*\)"
+    return re.search(rf"{listed}|{looped}", text) is not None
+
+
+def _perl_argv_word(arg: str, text: str, out: OtherReads) -> bool:
+    """Whether ``arg`` is an operand by name (``$ARGV[0]``, ``shift``, ``$_``): judged with the operands. A bare
+    ``shift`` in a program with a ``sub`` may be the sub's own argument, so it's a path built at run time too."""
+    word = arg.strip()
+    if not _PERL_ARGV_WORDS.fullmatch(word):
+        return False
+    if word.startswith("shift") and "ARGV" not in word and re.search(r"\bsub\b", text):
+        out.built = True
+    return True
+
+
 def _perl_open(args: list[str], text: str, out: OtherReads) -> None:
     if not args:
         return
@@ -1079,11 +1149,11 @@ def _perl_open(args: list[str], text: str, out: OtherReads) -> None:
             return
         _perl_path(args[1], text, out)
         return
-    if _PERL_ARGV_WORDS.fullmatch(args[0].strip()):
+    if _perl_argv_word(args[0], text, out):
         return  # the files ARGV names are judged as operands
     found = _perl_values(args[0], text)
     if found is None:
-        out.built = True
+        out.built = out.built or not _perl_operand(args[0], text)  # a scalar holding an operand: judged as they are
         return
     for value in (v.strip() for v in found):
         if value.startswith("|") or value.endswith("|"):
@@ -1159,11 +1229,11 @@ _PERL_PRINTS_IN_PLACE = re.compile(r"(?<![\w$@%&>:])(?:warn|die)\b|\bSTD(?:OUT|E
 
 
 def _perl_path(arg: str, text: str, out: OtherReads) -> None:
-    if _PERL_ARGV_WORDS.fullmatch(arg.strip()):
+    if _perl_argv_word(arg, text, out):
         return  # the files ARGV names are judged as operands
     found = _perl_values(arg, text)
     if found is None:
-        out.built = True
+        out.built = out.built or not _perl_operand(arg, text)  # a scalar holding an operand: judged as they are
     else:
         out.literal += [v for v in found if v and v != "-"]
 
@@ -1187,8 +1257,8 @@ def _perl_command(args: list[str], text: str, out: OtherReads) -> None:
 
 def _perl(args: list[str]) -> OtherReads | None:
     """perl -e/-E: the files ``open`` names and those ``@ARGV`` is set to, its operands when it reads ``ARGV``
-    (``-n``, ``-p``, ``<>``); the commands ``system``, ``exec``, backticks, ``qx`` and a piped ``open`` run. A
-    path or a command built at run time is built. A script file is its own business."""
+    (``-n``, ``-p``, ``<>``, a bare ``shift`` or ``pop``); the commands ``system``, ``exec``, backticks, ``qx`` and a
+    piped ``open`` run. A path or a command built at run time is built. A script file is its own business."""
     programs: list[str] = []
     operands: list[str] = []
     inc: list[str] = []  # folders `-I DIR` and `-Mlib=DIR` put in @INC
@@ -1235,7 +1305,9 @@ def _perl(args: list[str]) -> OtherReads | None:
         return OtherReads(reads=reads, folders=inc, built=True)
     out = OtherReads(folders=list(inc))
     text = "\n".join(programs)
-    if loops or _PERL_READS_ARGV.search(text):
+    # `shift` is looked for in the text as perl reads it: quoted, the command's `{` and `$` come here shielded.
+    as_read = _perl_outside_subs(text.translate(_JQ_UNSHIELD))
+    if loops or _PERL_READS_ARGV.search(text) or _PERL_SHIFT.search(as_read):
         out.reads += [(o, FILE) for o in operands if o != "-"]
     for m in _PERL_OPEN.finditer(text):
         _perl_open(_perl_args(text[m.end() :]), text, out)

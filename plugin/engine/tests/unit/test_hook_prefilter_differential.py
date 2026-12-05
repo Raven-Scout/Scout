@@ -976,6 +976,14 @@ INTERPRETER_FORMS = (
     'cd action-items; node -e \'console.log(require("fs").readFileSync("context/x.md", "utf8"))\'',
     'node -e \'console.log(require("fs").readFileSync("kn" + "owledge-base/a.md", "utf8"))\'',
     "cd action-items; perl - context/x.md <<'EOF'\nprint while <>\nEOF",
+    # a loop over the operands, which names no file itself (tests/unit/test_kb_read_gate_argv_loops.py)
+    "cd action-items; python3 - context/x.md <<'EOF'\nimport sys\nfor p in sys.argv[1:]:\n    print(open(p).read())\n"
+    "EOF",
+    "cd action-items; python3 -c 'import sys\nfor p in sys.argv[1:]: print(open(p).read())' context/x.md",
+    "cd action-items; ruby -e 'ARGV.each { |p| puts File.read(p) }' context/x.md",
+    'cd action-items; node -e \'process.argv.slice(1).forEach(p => console.log(require("fs").readFileSync(p) + ""))\''
+    " context/x.md",
+    "cd action-items; perl -e 'while (my $p = shift) { open(F, \"<\", $p); print <F> }' context/x.md",
     "cd action-items; mv context ../docs/c; cat ../docs/c/x.md",
     "cd action-items; ln context/x.md ../docs/h.md; cat ../docs/h.md",
     "cd action-items; ln -s ../action-items/context ../docs/l; cat ../docs/l/x.md",

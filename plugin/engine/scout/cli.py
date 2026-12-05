@@ -1484,6 +1484,16 @@ def hook_outbound_gate() -> None:
     raise typer.Exit(outbound_gate_main())
 
 
+@hook_app.command("pre-tool")
+def hook_pre_tool(
+    agent_runtime: str = typer.Option(..., "--agent-runtime", help="The CLI calling: codex or gemini."),
+) -> None:
+    """Pre-tool hook for Codex CLI and Gemini CLI: Claude Code's gates on their payload, their reply out."""
+    from scout.hooks.pre_tool import main as pre_tool_main
+
+    raise typer.Exit(pre_tool_main(["--agent-runtime", agent_runtime]))
+
+
 @hook_app.command("kb-pre-filter")
 def hook_kb_pre_filter(
     session_type: str = typer.Option(
@@ -2213,10 +2223,19 @@ def kb_usage(
 
 @kb_app.command("search")
 def kb_search(
-    pattern: str = typer.Argument(..., help="A regex (ripgrep syntax; Python's when rg is absent)."),
+    pattern: str = typer.Argument(
+        ..., help="A regex (ripgrep syntax; Python's when rg is absent), or full-text terms with --ranked."
+    ),
     glob: list[str] | None = typer.Option(None, "--glob", help="Vault-relative glob; repeat to OR them."),
     fixed: bool = typer.Option(False, "--fixed", help="Treat the pattern as a literal string."),
     ignore_case: bool = typer.Option(False, "-i", "--ignore-case", help="Case-insensitive."),
+    ranked: bool = typer.Option(
+        False, "--ranked", help="Full-text ranked search over KB notes via the active KBBackend."
+    ),
+    project: str | None = typer.Option(
+        None, "--project", help="With --ranked, scope results to notes linked to or about this project."
+    ),
+    limit: int | None = typer.Option(None, "--limit", help="With --ranked, max notes returned (default 10)."),
     max_matches: int | None = typer.Option(
         None, "--max-matches", help="Matching lines printed in all. Default 200; 0 = no limit."
     ),
@@ -2232,6 +2251,8 @@ def kb_search(
     reader: str | None = _R,
     as_json: bool = _J,
     repo: Path | None = _REPO,
+    kb_root: str | None = _KBR,
+    schema: str | None = _SCH,
 ) -> None:
     """Search the reader's visible files only. Each match carries its file's label. Exit 2 = bad pattern.
 
@@ -2244,9 +2265,38 @@ def kb_search(
     given = {k: v for k, v in given.items() if v is not None}
     if not params["everything"]:
         del params["everything"]
+    if not params["ranked"]:
+        del params["ranked"]
+    for opt_k in ("project", "limit", "kb_root", "schema"):
+        if params[opt_k] is None:
+            del params[opt_k]
     # a search at the default caps keeps the audit arguments it had before the caps existed
     args = _kb_args("search", params | given)
-    from scout.kb.read import Output, cmd_search
+    from scout.kb.read import Output, UsageError, cmd_ranked_search, cmd_search
+
+    if ranked:
+        if glob or fixed or ignore_case or everything or given:
+
+            def bad_opts(_who: str, _vault: Path) -> Output:
+                raise UsageError("--ranked cannot be combined with --glob, --fixed, -i, --all or --max-*")
+
+            _kb_run(args, reader, repo, as_json, bad_opts, kb_root)
+        _kb_run(
+            args,
+            reader,
+            repo,
+            as_json,
+            lambda who, vault: cmd_ranked_search(
+                vault, who, pattern, project, limit if limit is not None else 10, kb_root, schema
+            ),
+            kb_root,
+        )
+    if project is not None or limit is not None:
+
+        def need_ranked(_who: str, _vault: Path) -> Output:
+            raise UsageError("--project and --limit require --ranked")
+
+        _kb_run(args, reader, repo, as_json, need_ranked, kb_root)
 
     lifted = dict.fromkeys(("max_matches", "max_per_file"), 0) if everything or as_json else {}
     caps = lifted | ({"max_line": 0} if as_json else {}) | given
@@ -2521,6 +2571,106 @@ def kb_path(
     src, dst = name_opt or source, to or target
     run = lambda g, _v: cmd_path(g, str(src), str(dst), hops)  # noqa: E731
     _kb_graph_cmd(args, reader, repo, kb_root, schema, as_json, run, ((src, "SOURCE"), (dst, "TARGET")))
+
+
+@kb_app.command("neighbors")
+def kb_neighbors(
+    name: str | None = typer.Argument(None, help="Seed entity name."),
+    name_opt: str | None = typer.Option(None, "--name", help="Seed entity name."),
+    depth: int = typer.Option(2, "--depth", help="Max hop depth (default 2)."),
+    rels: str | None = typer.Option(
+        None, "--rels", "--rel-types", help="Comma-separated relationship types to follow."
+    ),
+    node_types: str | None = typer.Option(None, "--node-types", help="Comma-separated target entity types to keep."),
+    limit: int | None = typer.Option(None, "--limit", help="Maximum neighbors to return."),
+    reader: str | None = _R,
+    as_json: bool = _J,
+    repo: Path | None = _REPO,
+    kb_root: str | None = _KBR,
+    schema: str | None = _SCH,
+) -> None:
+    """Multi-hop typed neighbourhood around an entity via the active KBBackend, labelled."""
+    args = _kb_args("neighbors", dict(locals()))
+    from scout.kb.read import cmd_neighbors
+
+    seed = name_opt or name
+
+    def body(who: str, vault: Path) -> object:
+        _need(seed, "NAME")
+        return cmd_neighbors(vault, who, str(seed), depth, rels, node_types, limit, kb_root, schema)
+
+    _kb_run(args, reader, repo, as_json, body, kb_root)
+
+
+@kb_app.command("paths")
+def kb_paths(
+    source: str | None = typer.Argument(None, help="Source entity."),
+    target: str | None = typer.Argument(None, help="Target entity."),
+    name_opt: str | None = typer.Option(None, "--name", help="Source entity."),
+    to: str | None = typer.Option(None, "--to", help="Target entity."),
+    hops: int = typer.Option(6, "--hops", help="Max hops (default 6)."),
+    rels: str | None = typer.Option(
+        None, "--rels", "--rel-types", help="Comma-separated relationship types to follow."
+    ),
+    k: int = typer.Option(1, "--k", help="Number of shortest paths to return (default 1)."),
+    reader: str | None = _R,
+    as_json: bool = _J,
+    repo: Path | None = _REPO,
+    kb_root: str | None = _KBR,
+    schema: str | None = _SCH,
+) -> None:
+    """Up to k shortest typed paths between two entities via the active KBBackend, labelled."""
+    args = _kb_args("paths", dict(locals()))
+    from scout.kb.read import cmd_paths
+
+    src, dst = name_opt or source, to or target
+
+    def body(who: str, vault: Path) -> object:
+        _need(src, "SOURCE")
+        _need(dst, "TARGET")
+        return cmd_paths(vault, who, str(src), str(dst), hops, rels, k, kb_root, schema)
+
+    _kb_run(args, reader, repo, as_json, body, kb_root)
+
+
+@kb_app.command("backlinks")
+def kb_backlinks(
+    path: str = typer.Argument(..., help="Target vault note path."),
+    reader: str | None = _R,
+    as_json: bool = _J,
+    repo: Path | None = _REPO,
+    kb_root: str | None = _KBR,
+    schema: str | None = _SCH,
+) -> None:
+    """Visible notes whose markdown body [[wikilinks]] to PATH, with section and line counts, labelled."""
+    args = _kb_args("backlinks", dict(locals()))
+    from scout.kb.read import cmd_backlinks
+
+    _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_backlinks(vault, who, path, kb_root, schema), kb_root)
+
+
+@kb_app.command("link-gaps")
+def kb_link_gaps(
+    scope: str | None = typer.Option(None, "--scope", help="Vault-relative path prefix or glob filter."),
+    limit: int = typer.Option(25, "--limit", help="Maximum gaps returned (default 25)."),
+    reader: str | None = _R,
+    as_json: bool = _J,
+    repo: Path | None = _REPO,
+    kb_root: str | None = _KBR,
+    schema: str | None = _SCH,
+) -> None:
+    """Entity pairs connected by body [[wikilinks]] but missing any typed frontmatter relationship, labelled."""
+    args = _kb_args("link-gaps", dict(locals()))
+    from scout.kb.read import cmd_link_gaps
+
+    _kb_run(
+        args,
+        reader,
+        repo,
+        as_json,
+        lambda who, vault: cmd_link_gaps(vault, who, scope, limit, kb_root, schema),
+        kb_root,
+    )
 
 
 @kb_app.command("entity")
@@ -2944,6 +3094,92 @@ def query_related(
 
     params = {"name": name, "hops": hops}
     _query_run("related", agent, repo, text, params, lambda v, who, _n: aq.related(v, who, name, hops), lines)
+
+
+# ----- scoutctl mcp: the query verbs as a remote MCP server (logic in scout/mcp_server.py) ----------
+
+mcp_app = typer.Typer(
+    help="Serve Scout's query verbs (info, search, get, related) as a remote MCP server, for clients that "
+    "reach tools only through a connector (a Claude chat, a phone). Read-only; each token is one agent."
+)
+app.add_typer(mcp_app, name="mcp")
+
+
+@mcp_app.command("serve")
+def mcp_serve(
+    host: str = typer.Option("127.0.0.1", "--host", help="Address to listen on (0.0.0.0 in a container)."),
+    port: int = typer.Option(8765, "--port", help="Port to listen on."),
+    tokens: Path | None = typer.Option(
+        None, "--tokens", help="File of `<agent> <sha256>` lines. Default: $SCOUT_MCP_TOKENS."
+    ),
+    allow_origin: list[str] = typer.Option(
+        [], "--allow-origin", help="Another browser Origin to accept (claude.ai and claude.com always are)."
+    ),
+    repo: Path | None = _QREPO,
+) -> None:
+    """Serve MCP over streamable HTTP at /mcp until stopped. Exit 2 = no vault or no usable tokens.
+
+    A client authenticates with `Authorization: Bearer <token>`, or with the token as the URL's last part
+    (`https://<host>/mcp/<token>`) where it can't set a header, as a claude.ai custom connector can't.
+    Each call reads as the token's agent: what `scoutctl query --as <agent>` would show it.
+    """
+    import os
+
+    from scout import mcp_server as ms
+    from scout.kb import agent_query as aq
+
+    try:
+        store = ms.TokenStore.load(tokens, os.environ)
+    except ms.TokenError as e:
+        print(f"scoutctl mcp serve: {e}", file=sys.stderr)
+        raise typer.Exit(2) from e
+    vault = _query_vault(repo)
+    if vault is None:
+        print("scoutctl mcp serve: no Scout vault is configured on this machine (pass --repo)", file=sys.stderr)
+        raise typer.Exit(2)
+    for agent in store.agents:
+        try:
+            who = aq.reader_for(agent, vault, os.environ)
+            view = aq.view_of(who, vault)
+            seen = f"reads as {who}" + (", private notes included" if view["includes_private"] else "")
+            if view["kind"] == "none":
+                seen += ": sees nothing (not under privacy.delegates)"
+        except aq.QueryError as e:
+            seen = f"refused: {e}"
+        print(f"scoutctl mcp serve: {agent} {seen}", file=sys.stderr)
+    server = ms.make_server(
+        ms.ScoutMCP(vault, store, os.environ, origins=[*ms.DEFAULT_ORIGINS, *allow_origin]), host, port
+    )
+    bound_host, bound_port = server.server_address[:2]
+    print(
+        f"scoutctl mcp serve: {vault} on http://{bound_host!s}:{bound_port}{ms.ENDPOINT}", file=sys.stderr, flush=True
+    )
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+@mcp_app.command("token")
+def mcp_token(agent: str = typer.Argument(..., help="The agent this token is for: duet, codex, claude-ai...")) -> None:
+    """Make a token for one agent. Prints the token (give it to the client) and the hash line the server keeps."""
+    from scout import mcp_server as ms
+    from scout.kb.reader import is_delegate_id
+
+    name = agent.strip().lower()
+    if not is_delegate_id(name):
+        print(
+            f"scoutctl mcp token: {agent!r} isn't an agent id: lower-case letters, digits and hyphens, at most 40",
+            file=sys.stderr,
+        )
+        raise typer.Exit(2)
+    token = ms.new_token()
+    print(f"Token for {name}. It is shown once: put it in the client, not in the server's files.")
+    print(f"  {token}")
+    print(f"The server's line for it (--tokens file or {ms.TOKENS_ENV}):")
+    print(f"  {name} {ms.token_hash(token)}")
 
 
 # Top-level command — `connector-health-report` is a script, not a hook
@@ -7935,6 +8171,10 @@ _DELEGATE_COMMANDS = frozenset(
                 "related",
                 "traverse",
                 "path",
+                "paths",
+                "neighbors",
+                "backlinks",
+                "link-gaps",
                 "name-lookup",
                 "delta",
                 "classify",
@@ -7949,6 +8189,8 @@ _DELEGATE_COMMANDS = frozenset(
         ("bootstrap", "doctor"),
         ("manifest", "show"),
         *(("query", name) for name in ("info", "search", "get", "related")),
+        ("mcp", "serve"),  # reads the vault; appends only to the audit log, like `query`
+        ("mcp", "token"),  # prints a new token, touches no file
         ("delegate", "init"),  # writes only the clone's .git/scout-delegate.env, never the tree
         ("inbox", "propose"),  # writes only the agent's inbox clone, never the vault or the mirror
     }
