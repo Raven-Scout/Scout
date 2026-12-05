@@ -151,7 +151,10 @@ def view_of(reader: str, vault: Path) -> dict[str, Any]:
     rule = load_policy(vault).delegate(reader)
     if rule is None:  # a pinned delegate the policy doesn't list sees nothing
         return {"kind": "none", "includes_private": False}
-    return {"kind": "delegate", "includes_private": rule.include_private}
+    view: dict[str, Any] = {"kind": "delegate", "includes_private": rule.sees_private}
+    if rule.owner:  # the owner's own agent: private notes and local_only_add paths too (privacy.visible_to)
+        view["profile"] = "owner"
+    return view
 
 
 def envelope(

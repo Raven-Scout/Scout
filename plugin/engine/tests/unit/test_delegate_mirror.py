@@ -2349,3 +2349,52 @@ def test_check_tree_refuses_a_mirror_that_carries_a_now_left_out_office_file_or_
     assert "attachments/bundle.zip" in {f.path for f in the_plan.files}
     commit = git(vault, "commit-tree", dm.write_tree(vault, the_plan), "-m", "x").strip()
     dm.check_tree(vault, commit, "grok-personal", head)  # opted in: the check agrees
+
+
+def _owner_profile(vault: Path, live: bool = True, committed: bool = True, never: str = "") -> None:
+    """grok-personal as ``profile: owner`` (and ``never``) in the live and/or committed config, widget allowlist on."""
+    plain = (vault / "scout-config.yaml").read_text(encoding="utf-8") + WIDGET_ONLY
+    owner = plain.replace("    grok-personal: {}\n", f"    grok-personal:\n      profile: owner\n{never}")
+    _commit_files(vault, {"scout-config.yaml": (owner if committed else plain).encode()}, "grok-personal as owner")
+    privacy_migrate.accept(vault)
+    (vault / "scout-config.yaml").write_text(owner if live else plain, encoding="utf-8")
+
+
+def test_an_owner_profile_mirror_carries_private_notes_past_the_allowlist_but_keeps_local_only_home(
+    vault: Path, tmp_path: Path
+) -> None:
+    """``profile: owner`` widens a mirror as include_private plus ignore_sync_only would, nothing more.
+
+    A mirror sits on GitHub, so local-only paths (trading here) and the phone inbox stay home even for
+    the owner's own agent; it reads those live, through ``scoutctl mcp serve``.
+    """
+    _owner_profile(vault)
+    bare = _bare(tmp_path, "grok")
+    _link(vault, "grok-personal", bare)
+    files = _head_files(bare)
+    assert {"knowledge-base/projects/widget/notes.md", "knowledge-base/topics/misc/plain.md"} <= files
+    assert "knowledge-base/people/sam.md" in files  # private, so only an owner or include_private sees it
+    assert "trading/positions.md" not in files
+    blobs = "\n".join(_all_blobs(bare).values())
+    assert TRADING_CANARY not in blobs and INBOX_CANARY not in blobs and PROVENANCE_CANARY not in blobs
+    mirrored = yaml.safe_load(_show(bare, "scout-config.yaml"))
+    assert mirrored["privacy"]["delegates"] == {"grok-personal": {"include_private": True}}  # the profile stays home
+
+
+@pytest.mark.parametrize(("live", "committed"), [(True, False), (False, True)])
+def test_an_owner_profile_needs_both_the_live_and_the_committed_config(
+    vault: Path, live: bool, committed: bool
+) -> None:
+    _widget_only(vault, None)
+    allowlisted = dm.preview(vault, "grok-personal").files
+    _owner_profile(vault, live=live, committed=committed)
+    assert dm.preview(vault, "grok-personal").files == allowlisted
+
+
+def test_a_never_list_keeps_paths_out_of_the_owners_mirror(vault: Path, tmp_path: Path) -> None:
+    _owner_profile(vault, never='      never: ["knowledge-base/people/**"]\n')
+    bare = _bare(tmp_path, "grok")
+    _link(vault, "grok-personal", bare)
+    files = _head_files(bare)
+    assert "knowledge-base/topics/misc/plain.md" in files
+    assert not [f for f in files if f.startswith("knowledge-base/people/")]
