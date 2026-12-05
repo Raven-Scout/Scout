@@ -29,11 +29,13 @@
           "line": 41,
           "replies": [],
           "stamp": "2026-11-21 01:11",
-          "text": "Understood, new questions here will be about detection."
+          "text": "Understood, new questions here will be about detection.",
+          "verified": null
         }
       ],
       "stamp": null,
-      "text": "keep this thread on detection, not on how summaries get rewritten"
+      "text": "keep this thread on detection, not on how summaries get rewritten",
+      "verified": false
     }
   ],
   "evidence": [
@@ -124,18 +126,21 @@
               "line": 23,
               "replies": [],
               "stamp": "2026-11-21 01:11",
-              "text": "Planned [[summary-drift-E2-section-hash|E2]] for the next run."
+              "text": "Planned [[summary-drift-E2-section-hash|E2]] for the next run.",
+              "verified": null
             }
           ],
           "stamp": null,
-          "text": "try it on a real sample of pages, not only synthetic ones"
+          "text": "try it on a real sample of pages, not only synthetic ones",
+          "verified": true
         },
         {
           "author": "alex",
           "line": 24,
           "replies": [],
           "stamp": null,
-          "text": "and report how many false alarms it raises"
+          "text": "and report how many false alarms it raises",
+          "verified": true
         }
       ],
       "line": 21,
@@ -185,5 +190,13 @@
   "title": "Keeping cached summaries honest",
   "unanswered_comments": 1,
   "understanding": "Changed length is a weak guide to staleness; see [[summary-drift-notes]]. Hashing only the sections a summary cites looks cheap and has not been tried on real pages. Regenerating on every save is the safe default but costs more than it needs to; see [[regeneration-cost-notes]].",
+  "unverified_comments": [
+    {
+      "author": "alex",
+      "line": 40,
+      "stamp": null,
+      "target": "thread"
+    }
+  ],
   "visibility": "normal"
 }

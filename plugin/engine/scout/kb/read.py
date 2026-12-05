@@ -1218,9 +1218,31 @@ def cmd_name_lookup(graph: KnowledgeGraph, token: str, threshold: float, lookup_
     return Output(data=rows, lines=lines, labels=[r["label"] for r in rows if r["label"]])
 
 
-def cmd_export(graph: KnowledgeGraph) -> Output:
-    text = graph.export_json()
-    return Output(data=json.loads(text), lines=[text], labels=_node_labels(graph, list(graph.entities)))
+def cmd_export(
+    graph: KnowledgeGraph,
+    vault: Path | None = None,
+    fmt: str = "json",
+    include_body: bool = True,
+    body_scope: str = "knowledge-base/",
+) -> Output:
+    if fmt == "json":
+        text = graph.export_json()
+        return Output(data=json.loads(text), lines=[text], labels=_node_labels(graph, list(graph.entities)))
+    if fmt != "jsonl":
+        raise UsageError(f"--format takes json or jsonl, not {fmt!r}")
+    from scout.kb.export_jsonl import build_property_graph, format_jsonl
+
+    root = vault if vault is not None else (graph.vault if graph.vault is not None else find_vault(graph.kb_root))
+    pg = build_property_graph(
+        root,
+        graph.reader,
+        graph=graph,
+        include_body=include_body,
+        body_scope=body_scope,
+    )
+    raw_jsonl = format_jsonl(pg)
+    rows = [json.loads(line) for line in raw_jsonl.splitlines()] if raw_jsonl else []
+    return Output(data=rows, raw=raw_jsonl + "\n", labels=pg.labels)
 
 
 def cmd_stats(graph: KnowledgeGraph) -> Output:
@@ -1282,8 +1304,11 @@ def cmd_validate(graph: KnowledgeGraph) -> Output:
 # ----- the audit -----------------------------------------------------------------------
 
 
-def audit(vault: Path, reader: str, command: str, args: Sequence[str], out: Output) -> None:
-    """Log one command's call (spec §7.4): counts of what it returned, never the paths."""
+def audit(vault: Path, reader: str, command: str, args: Sequence[str], out: Output, agent: str | None = None) -> None:
+    """Log one command's call (spec §7.4): counts of what it returned, never the paths.
+
+    ``agent`` is the calling agent a ``scoutctl query`` names (``--as``), logged beside the reader.
+    """
     paths = {str(label.get("path")): label for label in out.labels if label}
     log_event(
         vault,
@@ -1295,4 +1320,5 @@ def audit(vault: Path, reader: str, command: str, args: Sequence[str], out: Outp
         denied=out.denied,
         private_paths=sum(1 for label in paths.values() if label.get("visibility") == "private"),
         blocked=out.blocked,
+        agent=agent,
     )
