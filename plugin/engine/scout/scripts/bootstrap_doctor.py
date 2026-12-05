@@ -609,6 +609,35 @@ def _check_runtime_bin(*, runtime: str, slots: list[str]) -> tuple[list[str], li
     return [], []
 
 
+def _check_runtime_hooks(*, runtime: str, slots: list[str], vault: Path, home: Path) -> tuple[list[str], list[str]]:
+    """A non-Claude runtime's installed hook config and last hook probe (findings §8.5): (errors, notes).
+
+    Drift makes ``scoutctl agent-runtime check`` refuse each run (``version_unverified``), so it is an error,
+    like a missing CLI. The probe's verdict is read from its cache, never run here.
+    """
+    from scout.agent_runtimes import hook_probe, install, registry
+
+    if runtime not in install.MANAGED:
+        return [], []
+    name = registry.get(runtime).display_name
+    errors: list[str] = []
+    drift = install.gate_drift(runtime, env={"HOME": str(home)}, vault=vault)
+    if drift is not None:
+        errors.append(
+            f"{name} ({runtime}): {drift}. The runs of {noun(len(slots), 'slot')} {_slot_list(slots)} on it are "
+            f"refused until it is fixed. Fix: `{install.fix_command(runtime)}`, then "
+            f"`{install.fix_command(runtime)} --check`."
+        )
+    entry = hook_probe.read_cache(vault).get(runtime)
+    if not entry:
+        note = f"{name}'s hook probe hasn't run on this vault yet (`scoutctl gates probe --runtime {runtime}`)"
+    else:
+        verdict = "passed" if entry.get("ok") is True else "failed"
+        version = (entry.get("key") or {}).get("version") or "unknown version"
+        note = f"{name}'s last hook probe {verdict} ({version}, {entry.get('checked_at')}): {entry.get('reason')}"
+    return errors, [note]
+
+
 def _check_runtime_auth(*, runtime: str, slots: list[str]) -> tuple[list[str], list[str]]:
     """How a non-Claude runtime signs in for scheduled runs: (warnings, notes).
 
@@ -1766,6 +1795,14 @@ def run_doctor(
                 bin_errors, bin_warnings = _check_runner_claude_bin(vault=vault)
             else:
                 bin_errors, bin_warnings = _check_runtime_bin(runtime=runtime_id, slots=slots)
+                try:
+                    hook_errors, hook_notes = _check_runtime_hooks(
+                        runtime=runtime_id, slots=slots, vault=vault, home=home
+                    )
+                except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+                    hook_errors, hook_notes = [], [f"could not check {runtime_id}'s hook config: {e}"]
+                bin_errors = [*bin_errors, *hook_errors]
+                notes.extend(hook_notes)
             errors.extend(bin_errors)
             warnings.extend(bin_warnings)
         # Whether that claude loads Scout's privacy hooks, from the runners' last gate probe.

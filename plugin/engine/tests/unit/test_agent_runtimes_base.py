@@ -80,8 +80,9 @@ def test_registry_unknown_id_names_known_ids() -> None:
     assert "claude-code" in str(exc.value)
 
 
-def test_registry_has_only_claude_code_in_phase_1() -> None:
-    assert registry.ids() == ("claude-code",)
+def test_registry_has_claude_code_and_the_two_preview_runtimes() -> None:
+    assert registry.ids() == ("claude-code", "codex", "gemini")
+    assert registry.ANTHROPIC_RUNTIMES == frozenset({"claude-code"})
     assert registry.BUILTIN_DEFAULT == "claude-code"
     claude = registry.get("claude-code")
     assert isinstance(claude, AgentRuntime)
@@ -90,9 +91,9 @@ def test_registry_has_only_claude_code_in_phase_1() -> None:
 
 def test_register_and_unregister_a_dummy() -> None:
     with registered(DummyRuntime("dummy")) as dummy:
-        assert registry.ids() == ("claude-code", "dummy")
+        assert registry.ids() == ("claude-code", "codex", "dummy", "gemini")
         assert registry.get("dummy") is dummy
         assert isinstance(dummy, AgentRuntime)
-    assert registry.ids() == ("claude-code",)
+    assert registry.ids() == ("claude-code", "codex", "gemini")
     with pytest.raises(ValueError):
         registry.unregister("claude-code")

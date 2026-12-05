@@ -2,7 +2,9 @@
 
 ``check`` returns ``None`` to allow, or a ``Refusal``. Codes, in the order they are tried:
 
-- ``version_unverified``: the binary is missing, or its version can't be read (rule 4).
+- ``version_unverified``: the binary is missing, or its version can't be read (rule 4), or the hook config a
+  run of it reads (``~/.codex/hooks.json``, ``~/.gemini/settings.json``) has drifted from what Scout installs
+  (``install.gate_drift``, plan 2C.4): the probe proves a config of that shape, not the owner's.
 - ``tier_too_low``: a run on the canonical vault needs Tier F or L (rule 1). Tier S
   isn't built (Q10) and Tier D is delegate-mirror-only (rule 2), so both are refused.
 - ``restrict_tools_unenforceable``: the vault's custom connectors use ``restrict_tools``
@@ -27,7 +29,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from scout.agent_runtimes import consent, limits
+from scout.agent_runtimes import consent, install, limits
 from scout.agent_runtimes.base import AgentRuntime, Capability, Tier, tier_for
 
 EXIT_ALLOW = 0
@@ -99,6 +101,17 @@ def evaluate(
         if version is None:
             return _report(
                 runtime, found, None, None, "version_unverified", f"can't read the {runtime.display_name} version"
+            )
+
+        if (drift := install.gate_drift(runtime.id, env=env, vault=vault)) is not None:
+            return _report(
+                runtime,
+                found,
+                version,
+                None,
+                "version_unverified",
+                f"{drift}, so a run of {runtime.display_name} wouldn't be gated "
+                f"(fix: {install.fix_command(runtime.id)})",
             )
 
         caps = runtime.capabilities(vault, found, version)

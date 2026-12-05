@@ -19,7 +19,7 @@ from scout.agent_runtimes.base import (
     RunRequest,
     caps_own_spend,
 )
-from scout.agent_runtimes.gemini import ALIASES, DECLARED_CAPABILITIES, MARKER_WORDS, Gemini, env_files
+from scout.agent_runtimes.gemini import ALIASES, DECLARED_CAPABILITIES, DEFAULT_MODEL, MARKER_WORDS, Gemini, env_files
 from scout.errors import ConfigError
 from scout.kb import hook_paths
 from scout.sandbox import launch
@@ -73,19 +73,26 @@ def test_who_it_is() -> None:
     assert Capability.MCP_TOOL_ALLOWLIST not in g.declared_capabilities
 
 
-def test_it_keeps_the_protocol_and_passes_the_registrys_adapter_check() -> None:
+def test_it_keeps_the_protocol_and_passes_the_registrys_adapter_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scout.agent_runtimes import hook_probe
+
     g = Gemini()
     assert isinstance(g, AgentRuntime)
     registry.check_adapter(g)
-    assert g.capabilities(Path("/v"), Path("/bin/true"), "0.71.1") == DECLARED_CAPABILITIES
+    monkeypatch.setattr(hook_probe, "proven", lambda *_a: frozenset())
+    assert g.capabilities(tmp_path, Path("/bin/true"), "0.71.1") == DECLARED_CAPABILITIES
 
 
-def test_it_isnt_registered_yet() -> None:
-    assert "gemini" not in registry.ids()
-    with pytest.raises(KeyError):
-        registry.get("gemini")
-    with pytest.raises(NotImplementedError):
-        Gemini().default_model()
+def test_it_is_registered_as_preview_with_geminis_own_default_model() -> None:
+    """Registered with its gate translation, probe and installer (findings §8.5); ``auto`` is Gemini CLI's own
+    default routing."""
+    assert "gemini" in registry.ids()
+    assert isinstance(registry.get("gemini"), Gemini)
+    assert "gemini" not in registry.ANTHROPIC_RUNTIMES
+    assert Gemini().default_model() == DEFAULT_MODEL == "auto"
+    assert DEFAULT_MODEL in Gemini().known_models()
 
 
 def test_golden_argv(tmp_path: Path) -> None:

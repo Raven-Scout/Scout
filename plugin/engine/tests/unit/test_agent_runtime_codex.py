@@ -1,5 +1,5 @@
 """The codex adapter's no-model groundwork (runtime-agnostic Phase 3, findings §8): who it is, where codex lives,
-its sign-in, its launch line, its models and failures, and that no run can choose it yet."""
+its sign-in, its launch line, its models and failures, and that it is registered as preview."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from scout.agent_runtimes.base import (
     RunRequest,
     caps_own_spend,
 )
-from scout.agent_runtimes.codex import DECLARED_CAPABILITIES, MARKER_WORDS, Codex
+from scout.agent_runtimes.codex import DECLARED_CAPABILITIES, DEFAULT_MODEL, MARKER_WORDS, Codex
 from scout.errors import ConfigError
 from scout.kb import hook_paths
 from scout.sandbox import launch
@@ -74,20 +74,26 @@ def test_who_it_is() -> None:
     assert Capability.MCP_TOOL_ALLOWLIST not in c.declared_capabilities  # restrict_tools isn't translated yet
 
 
-def test_it_keeps_the_protocol_and_passes_the_registrys_adapter_check() -> None:
+def test_it_keeps_the_protocol_and_passes_the_registrys_adapter_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scout.agent_runtimes import hook_probe
+
     c = Codex()
     assert isinstance(c, AgentRuntime)
     registry.check_adapter(c)
-    assert c.capabilities(Path("/v"), Path("/bin/true"), "0.172.0") == DECLARED_CAPABILITIES
+    monkeypatch.setattr(hook_probe, "proven", lambda *_a: frozenset())
+    assert c.capabilities(tmp_path, Path("/bin/true"), "0.172.0") == DECLARED_CAPABILITIES
 
 
-def test_it_isnt_registered_yet() -> None:
-    """It joins the registry with its gate translation and probe, not before (findings §8.3)."""
-    assert "codex" not in registry.ids()
-    with pytest.raises(KeyError):
-        registry.get("codex")
-    with pytest.raises(NotImplementedError):
-        Codex().default_model()
+def test_it_is_registered_as_preview_with_codexs_own_default_model() -> None:
+    """Registered with its gate translation, probe and installer (findings §8.5); the default is codex's own
+    first pick in ``codex debug models`` on 0.172.0."""
+    assert "codex" in registry.ids()
+    assert isinstance(registry.get("codex"), Codex)
+    assert "codex" not in registry.ANTHROPIC_RUNTIMES
+    assert Codex().default_model() == DEFAULT_MODEL == "gpt-6.2-sol"
+    assert Codex().validate_model(DEFAULT_MODEL, where="x") == DEFAULT_MODEL
 
 
 def test_golden_argv(tmp_path: Path) -> None:
