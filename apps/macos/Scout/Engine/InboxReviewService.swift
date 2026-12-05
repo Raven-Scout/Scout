@@ -168,7 +168,7 @@ final class InboxReviewService: ObservableObject {
             message = f.message
             failed = true
         } catch {
-            message = "Couldn't run scoutctl: \(String(describing: error).prefix(160))"
+            message = EngineLaunchFailure.explain(error)
             failed = true
         }
         guard reload, let id = started, id == delegate else { return }
@@ -187,7 +187,7 @@ final class InboxReviewService: ObservableObject {
             items = newItems.filter { $0.delegate == id }
             accepted = newAccepted.filter { $0.delegate == id }
         } catch {
-            if !failed { message = "Couldn't run scoutctl: \(String(describing: error).prefix(160))"; failed = true }
+            if !failed { message = EngineLaunchFailure.explain(error); failed = true }
         }
     }
 }

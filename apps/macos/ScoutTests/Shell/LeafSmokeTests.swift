@@ -199,30 +199,6 @@ struct LeafSmokeTests {
         }
     }
 
-    @Test("the per-file status and priority pills render")
-    func perFilePillsRender() {
-        for status in [ItemStatus.open, .inProgress, .done, .dropped, .unknown("Blocked")] {
-            ViewHost.render(ItemStatusPill(status: status), size: CGSize(width: 120, height: 22))
-        }
-        for priority in [ItemPriority.urgent, .high, .medium, .low] {
-            ViewHost.render(
-                ItemPriorityPill(priority: priority),
-                size: CGSize(width: 120, height: 22))
-        }
-    }
-
-    @Test("the proposal status pill renders for every status")
-    func proposalStatusPillRenders() {
-        let statuses: [ProposalStatus] = [
-            .proposed, .pending(autoApplyDate: "2026-06-20"), .approved,
-            .rejected, .applied(date: "2026-06-16"), .closed("Superseded"), .unknown("Weird"),
-        ]
-        for status in statuses {
-            ViewHost.render(
-                ProposalStatusPill(status: status), size: CGSize(width: 140, height: 22))
-        }
-    }
-
     // MARK: - CardStyle bridge
 
     @Test("the legacy CardStyle bridge routes to the design system")

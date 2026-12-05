@@ -769,13 +769,49 @@ tests. No model call was made. Checked on Linux against the npm packages, with n
 
 1. **macOS sandbox spike** for each: which of `~/.codex` and `~/.gemini` a run must write (state DBs,
    sessions, history, tmp), and an `AGENT_DATA_DIRS` / `AGENT_DATA_REDENY` row for each, as agy got in 2A.
-2. **Gate translation** (`hook_in`/`hook_out`) and the managed hook block: `~/.codex/hooks.json` (or
-   managed `requirements.toml`), `~/.gemini/settings.json` hooks. For gemini, the read gate also refuses
-   reading any `.env` in §8.2's list.
-3. **The fake-endpoint probe** for each: codex through a `model_providers` entry (§2.1), gemini through
-   `GOOGLE_GEMINI_BASE_URL`.
+2. ~~**Gate translation** (`hook_in`/`hook_out`) and the managed hook block~~: done, §8.4. Installing the
+   block into the owner's home (`agent-runtime install --check`, plan 2C.4) is still open.
+3. ~~**The fake-endpoint probe** for each~~: done, §8.4. Wiring it into `check` and `doctor` comes with
+   registration.
 4. **A default model** each, chosen from a signed-in CLI, never guessed.
 5. **Registration** in `registry._FACTORIES`, after 1 to 4, and a row in `docs/runtimes.md` once the probe
    passes. Both ship as preview until someone with the plans passes the live gate.
 6. **Interactive use** (spec §8.10) reaches Scout through stable `scoutctl` commands first; an MCP server
    config for each agent (codex `mcp_servers`, gemini `mcpServers`) follows once Scout's MCP server exists.
+
+### 8.4 The gate translation and the fake-model probe (2026-11-28, codex 0.172.0, gemini 0.71.1)
+
+Items 2 and 3 of §8.3. Still unregistered; no model call was made.
+
+- **One entry:** `scoutctl hook pre-tool --agent-runtime codex|gemini` (`scout/hooks/pre_tool.py`, through the
+  thin `python -m scout.hooks` entry, never typer). The flag is the only signal of the runtime. Each runtime's
+  translator (`codex_gate.py`, `gemini_gate.py`) turns its payload into Claude-shaped calls, and Claude's own
+  gates judge them in `hooks.json`'s order: mcp-tool-gate, outbound-gate, then the kb read/write gate. The
+  decision functions are unchanged.
+- **Classing is an allowlist.** In a scheduled run, a tool the translator doesn't know, or one that starts
+  another agent (codex `multi_agent_v1`, gemini `invoke_agent`), is denied. That includes codex `write_stdin`
+  and gemini's todo, tracker and ask-user tools, so a run that needs one fails loudly rather than unchecked.
+- **Tier L:** neither CLI has a hook that labels a read after the fact, so a run's direct read of a KB note
+  (codex `view_image`, gemini `read_file`) is denied and pointed at `scoutctl kb read`. Shell reads were
+  already denied by the read gate.
+- **Codex `apply_patch`:** every `Add/Update/Delete File` and `Move to` path becomes a Write or Edit, so the
+  protected-path and KB write rules apply per file. A patch that names no file is denied.
+- **Gemini's `.env` files (§8.2):** in a run, a read, write, edit, glob or grep that reaches one of the `.env`
+  files gemini loads is denied, and so is a shell command that spells `.env`. The shell check is best-effort
+  on spelled paths; the sandbox row (§8.3 item 1) is the backstop.
+- **Fail closed:** both CLIs let a call through on exit 1 or 127, a timeout, or a reply they can't parse.
+  So the generated hook command is `scoutctl … || printf '<the runtime's deny>'`, every internal error
+  denies, and a 20 s watchdog denies before the configs' 30 s timeout.
+- **The generated config:** codex `~/.codex/hooks.json` (`PreToolUse`, no matcher, 30 s); gemini
+  `~/.gemini/settings.json` `hooks.BeforeTool` (matcher `*`, 30 000 ms). A deny is codex's
+  `hookSpecificOutput.permissionDecision: "deny"`, gemini's `{"decision": "deny"}`; an allow is nothing for
+  codex and `{}` for gemini, so each CLI's own policy still decides.
+- **The probe [run]:** `python -m scout.agent_runtimes.hook_probe codex|gemini` starts the CLI with the
+  adapter's own run argv, in a throwaway home holding only the generated config, against a scripted fake on
+  127.0.0.1 (`fake_models.py`: OpenAI's Responses API for codex through a `model_providers` entry, Gemini's
+  API through `GOOGLE_GEMINI_BASE_URL`, a dummy key). The fake asks for one shell read of a canary KB note.
+  Both CLIs passed: the read came back as Scout's deny. With the hook block removed from the same config,
+  both failed: the canary came back. So the probe catches a CLI that skips the config.
+- **Still open:** the probe proves the CLI version honours a config of this shape, not that the owner's
+  installed config is intact (2C.4's `install --check`). And it exercises the shell tool only; each tool name
+  a real model is offered belongs to the conformance suite.

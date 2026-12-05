@@ -20,6 +20,7 @@ from scout.kb.structure import Marker
 from tests._gate_probe import HOOKED_CLAUDE_PRELUDE
 from tests.eval.harness.build import EVAL_ROOT, build_vault
 from tests.eval.harness.checks.kb_writing import (
+    EMPTY_SECTION,
     KB_CHECKS,
     KbFact,
     blocks,
@@ -213,9 +214,16 @@ def _only_failing(vault: Path, scenario) -> dict[str, tuple[str, ...]]:
     return {c.name: c.details for c in score_kb(vault, spec_for(scenario)) if c.passed is not True}
 
 
-def test_the_standards_placeholder_line_is_not_a_new_paragraph(tmp_path: Path, scenario) -> None:
-    """Review finding 1: "_None right now._" in the emptied Open questions section passes."""
-    assert _only_failing(_snapshot(tmp_path, "good", "placeholder"), scenario) == {}
+def test_the_placeholder_written_as_a_paragraph_fails_naming_the_bullet(tmp_path: Path, scenario) -> None:
+    """Review finding 1, settled after the v0.18.25 gate: an emptied section holds the standard's one
+    bullet ("- None right now.", as good writes it), so "_None right now._" as a line is a paragraph."""
+    failing = _only_failing(_snapshot(tmp_path, "good", "placeholder"), scenario)
+    assert failing == {
+        "front_page_no_narration": (
+            "section 'Open questions' gained 1 paragraph "
+            "(a section with nothing left holds the one bullet `- None right now.`)",
+        )
+    }
 
 
 def test_a_lazily_wrapped_bullet_is_one_entry(tmp_path: Path, scenario) -> None:
@@ -491,6 +499,79 @@ def test_a_new_heading_or_paragraph_on_the_front_page_is_reported() -> None:
         "new heading: ### Update 2026-10-14",
         "section 'Where it stands' gained 1 paragraph",
     }
+
+
+QUESTIONS = (
+    "# P\n\n## Where it stands\n- PR in review.\n\n## Open questions\n"
+    "{body}"
+    "## People\n| Person | Role |\n|---|---|\n| Alex | Owner |\n"
+)
+ASKED = QUESTIONS.format(body="- **Should the cap go up?** Priya decides. [[exports]]\n<!-- up to 5 -->\n\n")
+HINT = "(a section with nothing left holds the one bullet `- None right now.`)"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "- None right now.\n\n",
+        "- None right now.\n<!-- up to 5 -->\n\n",  # the template's comment may stay
+        "* none right now\n\n",  # the list marker, case and final period don't matter
+        "- A new question came up. Sam decides. [[exports]]\n\n",  # replaced, not emptied
+    ],
+)
+def test_an_emptied_section_holding_the_placeholder_bullet_passes(body: str) -> None:
+    assert EMPTY_SECTION == "- None right now."
+    assert front_page_no_narration(ASKED, QUESTIONS.format(body=body), ()).passed is True
+
+
+@pytest.mark.parametrize(
+    ("body", "detail"),
+    [
+        # The v0.18.25 gate's run: the only question resolved, a sentence in its place.
+        ("None open.\n\n", f"section 'Open questions' gained 1 paragraph {HINT}"),
+        ("_None right now._\n\n", f"section 'Open questions' gained 1 paragraph {HINT}"),
+        ("", f"section 'Open questions' was left empty {HINT}"),  # the bare heading
+        ("<!-- up to 5 -->\n\n", f"section 'Open questions' was left empty {HINT}"),
+    ],
+)
+def test_an_emptied_section_as_a_paragraph_or_bare_fails_naming_the_bullet(body: str, detail: str) -> None:
+    result = front_page_no_narration(ASKED, QUESTIONS.format(body=body), ())
+    assert result.passed is False
+    assert result.details == (detail,)
+
+
+@pytest.mark.parametrize("bullet", ["- None.", "- None open.", "- _None right now._", "- Nothing yet"])
+def test_a_none_bullet_in_other_words_passes_with_a_note(bullet: str) -> None:
+    """Not the standard's wording, but neither narration nor regrowth: failing a release gate
+    (one paid session per re-run) on a placeholder's exact words would only make it flakier."""
+    result = front_page_no_narration(ASKED, QUESTIONS.format(body=f"{bullet}\n\n"), ())
+    assert result.passed is True
+    assert result.details == (f"note: section 'Open questions' holds {bullet!r} {HINT}",)
+
+
+def test_a_dropped_section_fails_naming_the_bullet() -> None:
+    dropped = ASKED.replace(ASKED[ASKED.index("## Open questions") : ASKED.index("## People")], "")
+    assert front_page_no_narration(ASKED, dropped, ()).details == (f"section 'Open questions' was dropped {HINT}",)
+
+
+def test_narration_beside_the_placeholder_still_fails() -> None:
+    """The placeholder settles the emptied section only: an update paragraph under it, or one
+    anywhere else, is still a paragraph the run added."""
+    under = QUESTIONS.format(body="- None right now.\n\nThe question was settled at the sync.\n\n")
+    assert front_page_no_narration(ASKED, under, ()).details == ("section 'Open questions' gained 1 paragraph",)
+    elsewhere = QUESTIONS.format(body="- None right now.\n\n").replace(
+        "- PR in review.\n", "- PR in review.\n\nThis run checked the PR again.\n"
+    )
+    marker = (Marker("this run", re.compile(r"(?i)this run")),)
+    assert set(front_page_no_narration(ASKED, elsewhere, marker).details) == {
+        "narration marker: this run",
+        "section 'Where it stands' gained 1 paragraph",
+    }
+
+
+def test_a_section_already_empty_in_the_fixture_is_not_the_runs() -> None:
+    bare = QUESTIONS.format(body="")
+    assert front_page_no_narration(bare, bare, ()).passed is True
 
 
 def test_blocks_follow_lazy_continuation_but_a_blank_line_ends_an_item() -> None:

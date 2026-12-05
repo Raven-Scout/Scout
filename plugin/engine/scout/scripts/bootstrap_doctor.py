@@ -12,6 +12,7 @@ import platform
 import plistlib
 import re
 import shlex
+import stat
 import subprocess
 import xml.parsers.expat
 from dataclasses import dataclass, field
@@ -487,6 +488,51 @@ def _check_scout_tz(*, vault: Path) -> list[str]:
     ]
 
 
+_UNDO_TMP_FOLDERS = ("", "scripts", "docs/wishlist", "knowledge-base")  # "" is the vault root (not recursive)
+_UNDO_TMP_STALE = timedelta(minutes=10)
+_UNDO_TMP_SHOWN = 5
+
+
+def _check_undo_leftovers(*, vault: Path, now: datetime | None = None) -> list[str]:
+    """Warn about ``.<name>.<hex>.scout-undo`` files a crashed undo left beside their targets.
+
+    The undo write path stages one next to each file it replaces and removes it on success, so one older than
+    ten minutes is a crash's leftover. The name test matches ``scout.changes.actions._sweep``. Read-only: it
+    never deletes, never follows a link, and an unreadable entry is skipped.
+    """
+    cutoff = (now or datetime.now(UTC)).timestamp() - _UNDO_TMP_STALE.total_seconds()
+    found: set[str] = set()
+
+    def visit(folder: Path, *, recurse: bool) -> None:
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:
+            return
+        for entry in entries:
+            try:
+                st = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                if recurse:
+                    visit(Path(entry.path), recurse=True)
+            elif stat.S_ISREG(st.st_mode):
+                name = entry.name
+                if name.startswith(".") and name.endswith(".scout-undo") and st.st_mtime < cutoff:
+                    found.add(Path(entry.path).relative_to(vault).as_posix())
+
+    for rel in _UNDO_TMP_FOLDERS:
+        visit(vault / rel if rel else vault, recurse=rel in ("knowledge-base",))
+    if not found:
+        return []
+    paths = sorted(found)
+    shown = ", ".join(paths[:_UNDO_TMP_SHOWN]) + (", ..." if len(paths) > _UNDO_TMP_SHOWN else "")
+    return [
+        f"{len(paths)} leftover undo temp file{'' if len(paths) == 1 else 's'} from an interrupted undo: {shown}. "
+        "Nothing reads them; delete them."
+    ]
+
+
 def _scheduled_runtimes(*, vault: Path) -> tuple[dict[str, list[str]], list[str], list[str]]:
     """The agent runtimes the schedule uses, each with its slot keys, plus warnings and notes (spec 2026-11-13 §8.9).
 
@@ -670,6 +716,65 @@ def _run_broker_notes(vault: Path) -> list[str]:
             "(.scout-state/broker-queue/failed/; `scoutctl broker drain` retries the waiting ones)"
         )
     return out
+
+
+LAB_MIGRATION_STALE_DAYS = 3
+_LAB_MIGRATION_SECTION = "Lab migration check"
+
+
+def _check_lab_migration(*, vault: Path, now: datetime | None = None) -> list[str]:
+    """The Lab migration's grouping that cannot finish (Lab plan 4): warnings, silent when it can or is done.
+
+    The grouping is a research run's job, and while it is pending ``research_wanted`` fires every heartbeat. A
+    ``RESEARCH.md`` without its "Lab migration check" section never runs it, so that run loops without a report.
+    Warns when the marker cannot be read, when the grouping has been pending for more than
+    ``LAB_MIGRATION_STALE_DAYS`` days (by the marker's own ``started``), and, while it is pending, when the vault's
+    ``RESEARCH.md`` lacks the section.
+    """
+    from scout.errors import LabError
+    from scout.lab import migration
+
+    try:
+        state = migration.read_state(vault)
+    except LabError as e:
+        return [f"{e}; until then the Lab migration cannot be checked or finished"]
+    if state is None or state.state != "grouping-pending":
+        return []
+    fix = (
+        "run a research run to do the grouping, or `scoutctl lab migration finish` to give it up "
+        "(`scoutctl lab migration status` shows where it stands)"
+    )
+    research = vault / "RESEARCH.md"
+    if not research.exists():
+        return [
+            f"RESEARCH.md is missing, so the Lab migration's grouping (pending since {state.started[:10]}) never runs "
+            f"and research is wanted every heartbeat: restore it with `scoutctl bootstrap upgrade`, or {fix}"
+        ]
+    try:
+        lacks_section = research.is_file() and _LAB_MIGRATION_SECTION not in research.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        lacks_section = False
+    if lacks_section:
+        return [
+            f'RESEARCH.md has no "{_LAB_MIGRATION_SECTION}" section, so the Lab migration\'s grouping (pending since '
+            f"{state.started[:10]}) never runs and research is wanted every heartbeat: add that section from the "
+            f"plugin's phases/research/research-targets.md, or `scoutctl lab migration finish` to give up the grouping"
+        ]
+    try:
+        started = datetime.fromisoformat(state.started)
+    except ValueError:
+        return [f"the Lab migration's marker has an unreadable start time ({state.started!r}); {fix}"]
+    moment = now or datetime.now(UTC)
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=moment.tzinfo)
+    days = (moment - started).days
+    if days > LAB_MIGRATION_STALE_DAYS:
+        return [
+            f"the Lab migration's grouping has been pending for {count(days, 'day')} (since {state.started[:10]}) "
+            f"and research is wanted every heartbeat until it finishes: check RESEARCH.md has the "
+            f'"{_LAB_MIGRATION_SECTION}" section, then {fix}'
+        ]
+    return []
 
 
 def _check_gate_probe(*, vault: Path) -> tuple[list[str], list[str]]:
@@ -1010,6 +1115,43 @@ def _check_plugin_drift(*, vault: Path) -> tuple[list[str], list[str]]:
             f"with `scoutctl bootstrap drift --resolve <file>`"
         )
     return warnings, notes
+
+
+def _check_lab_unverified_comments(*, vault: Path) -> list[str]:
+    """A warning when a lab thread holds comments attributed to the owner that the owner's record doesn't vouch for
+    (:mod:`scout.lab.vouch`, review of #831): a line a run wrote by hand, or one the owner typed in an editor. Runs
+    treat them as plain text, so the owner's steering in them is lost until it is posted again. Names the threads
+    whose front page isn't private, and counts the private ones without naming them."""
+    from scout.lab import ops, vouch
+
+    vouches = vouch.load()
+    named: list[tuple[str, int]] = []
+    private = 0
+    for thread in ops._threads(vault):
+        n = len(vouch.annotate(thread, vouches).unverified_owner_comments())
+        if n and thread.visibility == "private":
+            private += n
+        elif n:
+            named.append((thread.slug, n))
+    total = private + sum(n for _, n in named)
+    if not total:
+        if vouches.error:
+            return [
+                f"the Lab's record of the owner's comments can't be trusted: {vouches.error}, so every owner comment "
+                "reads as unverified and runs treat it as plain text. Move the file aside (a new one is made at the "
+                "next `scoutctl lab comment`) and post the comments that matter again"
+            ]
+        return []
+    parts = [f"{slug} ({n})" for slug, n in named] + ([f"{private} in private threads"] if private else [])
+    them = "them" if total != 1 else "it"
+    why = f" (the record can't be trusted: {vouches.error})" if vouches.error else ""
+    return [
+        f"unverified owner-attributed comment{'s' if total != 1 else ''} in the Lab: {', '.join(parts)}. The owner's "
+        f"record of comments doesn't vouch for {them}{why}, so runs treat {them} as plain text, not steering. For "
+        "each one that is yours, post it again through the app or `scoutctl lab comment` and delete the hand-typed "
+        "line (the new comment gets a new stamp, so the old line stays unverified); delete any that isn't "
+        "(`scoutctl lab show <slug>` lists them)"
+    ]
 
 
 def _check_custom_connectors(*, vault: Path) -> list[str]:
@@ -1544,6 +1686,8 @@ def run_doctor(
     warnings.extend(_check_backlog_lint(vault=vault))
     warnings.extend(_check_action_items_conflicts(vault=vault))
     warnings.extend(_check_scout_tz(vault=vault))
+    warnings.extend(_check_lab_migration(vault=vault, now=now))
+    warnings.extend(_check_undo_leftovers(vault=vault))
     meta: dict[str, WarningMeta] = {}
 
     def protection(found: list[str]) -> list[str]:
@@ -1558,6 +1702,10 @@ def run_doctor(
         # A lint config that can't be read blocks nothing: a run could break it on purpose (#717 review).
         warnings.extend(protection([line]) if "can't be read" in line else [line])
     warnings.extend(protection(_check_repo_sync_host_cache(vault=vault, now=now)))
+    try:
+        warnings.extend(protection(_check_lab_unverified_comments(vault=vault)))
+    except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+        notes.append(f"could not check the Lab's owner comments: {e}")
     notes.extend(_check_kb_interactive(vault=vault))
     notes.extend(_check_fact_check_skips(vault=vault, now=now))
     delegate_warnings, delegate_notes = _check_delegate_mirrors(vault=vault, now=now)
@@ -1624,6 +1772,13 @@ def run_doctor(
         probe_warnings, probe_notes = _check_gate_probe(vault=vault)
         warnings.extend(protection(probe_warnings))
         notes.extend(probe_notes)
+        # Which programs Claude Code's shell snapshot runs for a run's grep and find, against what the gate models.
+        if "claude-code" in runtimes:
+            from scout.kb import shell_shadows
+
+            shadow_warnings, shadow_notes = shell_shadows.check(home)
+            warnings.extend(protection(shadow_warnings))
+            notes.extend(shadow_notes)
         # Whether those runs are kept from writing what decides which gates run (OS write sandbox, Phase 1c).
         sandbox_warnings, sandbox_notes = _check_run_sandbox(vault=vault, home=home)
         warnings.extend(protection(sandbox_warnings))

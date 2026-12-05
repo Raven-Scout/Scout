@@ -63,3 +63,28 @@ def test_an_experiment_without_a_note_has_no_frontmatter(vault: Path) -> None:
     doc = summary.lab_thread(vault, SLUG)
     [e1] = [e for e in doc["experiments"] if e["eid"] == "E1"]
     assert e1["frontmatter"] is None and e1["title"]
+
+
+def test_a_run_record_that_cant_be_named_reads_as_not_detached(vault: Path, tmp_path: Path) -> None:
+    """The record is named by the slug and EID; one that can't name a record has no detached run to show."""
+    env = {"HOME": str(tmp_path / "home")}
+    got = summary._running_detail(vault, SLUG, ["E2", "not-an-eid"], NOW, env)
+    assert got == [
+        {"eid": eid, "detached": False, "elapsed": None, "deadline": None, "finished": None}
+        for eid in ("E2", "not-an-eid")
+    ]
+
+
+def test_a_checkpoints_folder_that_is_a_link_counts_nothing(vault: Path, tmp_path: Path) -> None:
+    """Checkpoints are counted where they are: a link (to a folder of big files elsewhere) is never followed."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "big.bin").write_bytes(b"x" * 5000)
+    folder = paths.experiment_dir(_note(vault, "E1"))
+    folder.mkdir(exist_ok=True)
+    (folder / "checkpoints").symlink_to(elsewhere, target_is_directory=True)
+    folder2 = paths.experiment_dir(_note(vault, "E2"))
+    (folder2 / "checkpoints").mkdir(parents=True)
+    (folder2 / "checkpoints" / "real.bin").write_bytes(b"y" * 100)
+    [row] = summary.lab_list(vault, None, full=True, now=NOW)["threads"]
+    assert row["checkpoint_bytes"] == 100
