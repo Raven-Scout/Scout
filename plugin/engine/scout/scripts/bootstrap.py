@@ -1453,22 +1453,19 @@ def _stage_script_baseline(cfg: BootstrapConfig) -> None:
     """Record the blobs under ``scripts/`` at HEAD as the owner's baseline (scout.kb.script_baseline): a script the
     owner kept through an upgrade is the vault's own to the run gate, whatever its last commit's subject says. Only
     the owner's upgrade records one; a failure leaves the last one."""
-    from scout.kb import script_baseline
+    from scout.kb import script_baseline, script_verdicts
 
     if script_baseline.record(cfg.vault, os.environ) is None:
         # Said, never fatal: without a baseline the run gate judges the vault's scripts by their last commit, as
         # before. A live Scout run refuses it (a run's upgrade would bless its own scripts).
-        sys.stderr.write(
-            "  script baseline not recorded: a Scout run is live, the vault has no commit, or the owner store "
-            "couldn't be written. Run /scout-update again when no run is going.\n"
-        )
+        why = script_verdicts.refused_why(cfg.vault, os.environ)
+        sys.stderr.write(f"  script baseline not recorded: {why}. Run /scout-update again when no run is going.\n")
         return
-    from scout.kb import script_verdicts
-
     # The run gate's verdicts for the scripts it just vouched for, worked out here, without a hook's time limit
     # (scout.kb.script_verdicts): a script too big to judge in a hook (the dreaming preflight) is taken as kept.
     if script_verdicts.record(cfg.vault, os.environ) is None:
-        sys.stderr.write("  script verdicts not kept: the run gate will judge the vault's scripts live.\n")
+        why = script_verdicts.refused_why(cfg.vault, os.environ)
+        sys.stderr.write(f"  script verdicts not kept ({why}): the run gate will judge the vault's scripts live.\n")
 
 
 def upgrade(cfg: BootstrapConfig) -> UpgradeResult:

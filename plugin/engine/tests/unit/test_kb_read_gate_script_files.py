@@ -2095,3 +2095,81 @@ def test_input_read_as_arithmetic_stands_in_the_vaults_own_script(repo: Path, te
     # Round 5: a value from a file the run may write, read as arithmetic, runs what it holds (`a[$(…)]`).
     _owners(repo, "scripts/n.sh", text)
     _denied(_bash(repo, "bash scripts/n.sh"))
+
+
+# ----- review of #840, round 7 -------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '# a 357-line file\nwhile read -r line; do echo "$line"; done < docs/a.md\n',  # a comment isn't arithmetic
+        "while read -r line; do echo \"$line\"; done < docs/a.md\nawk '{ n = line + 1 } END { print n }' docs/a.md\n",
+        'read -r v < docs/a.md\nprintf "%-34s %s\\n" "$(date)" "$v"\n',  # a string format
+        'read -r n < docs/a.md\necho "n -gt 3 or so"\n',  # a message
+        "n=$(wc -l < docs/a.md)\necho $((n + 1))\n",
+        "n=$(grep -c x docs/a.md)\n(( n > 2 )) && echo many\n",
+        "n=$(git log --oneline | wc -l)\n(( n > 2 )) && echo many\n",
+        "m=$(stat -f %m docs/a.md)\necho $((m + 1))\n",
+        "read -r n < docs/a.md\n[[ $n =~ ^[0-9]+$ ]] || exit 1\necho $((n + 1))\n",  # checked to be digits
+        "date +%s > tmp-ts\nn=$(< tmp-ts)\necho $((n + 1))\n",  # a number this script wrote itself
+    ],
+)
+def test_the_vaults_own_scripts_ordinary_text_isnt_input_arithmetic(repo: Path, text: str) -> None:
+    # Round 7: #879's reader counted comments, other programs' text, string formats and messages as arithmetic, and
+    # any command's output as input; a number producer's output, or a value checked to be digits, is no input.
+    _owners(repo, "scripts/t.sh", text)
+    assert _bash(repo, "bash scripts/t.sh") is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'read -r v < tmp/n.txt\nprintf "%d" "$v"\n',  # a numeric format reads its argument as arithmetic
+        "date +%s > tmp-ts\ncp tmp/n.txt tmp-ts\nn=$(< tmp-ts)\necho $((n + 1))\n",  # another writer in between
+        "n=$(python3 -c 'print(1)')\necho $((n + 1))\n",  # any other program's output
+    ],
+)
+def test_input_still_stands_where_the_shell_evaluates_it(repo: Path, text: str) -> None:
+    _owners(repo, "scripts/t.sh", text)
+    _denied(_bash(repo, "bash scripts/t.sh"))
+
+
+def test_the_kept_verdicts_build_order_and_skips(repo: Path) -> None:
+    from scout.kb import script_baseline, script_verdicts
+
+    _owners(repo, "scripts/b-preflight.sh", "bash scripts/a-check.sh\n")
+    _owners(repo, "scripts/a-check.sh", "echo check\n")
+    _owners(repo, "scripts/helper.py", "print(1)\n")
+    _owners(repo, "scripts/notes.txt", "hello\n")
+    _owners(repo, "scripts/data.expected", "x\n")
+    assert script_baseline.record(repo, dict(os.environ)) is not None
+    baseline = script_baseline.read(repo)
+    assert baseline is not None
+    listing = subprocess.run(
+        ["git", "-C", str(repo), "ls-tree", "-r", "-z", "HEAD", "--", "scripts/"], capture_output=True, text=True
+    ).stdout
+    order = script_verdicts._build_order(repo, listing, baseline.blobs)
+    assert order[:2] == ["scripts/b-preflight.sh", "scripts/a-check.sh"]  # the preflight, then what it names
+    assert not {"scripts/helper.py", "scripts/notes.txt", "scripts/data.expected"} & set(order)
+
+
+def test_the_kept_verdicts_build_keeps_to_its_budget(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.kb import script_baseline, script_verdicts
+
+    assert script_baseline.record(repo, dict(os.environ)) is not None
+    given: list[float] = []
+    monkeypatch.setattr(script_verdicts, "_walk", lambda _v, _r, _e, seconds=600.0: given.append(seconds))
+    monkeypatch.setattr(script_verdicts, "BUILD_BUDGET_S", 20.0)
+    assert script_verdicts.record(repo, dict(os.environ)) == 0
+    assert given and all(s <= 20.0 for s in given)  # no walk is given more than the build has left
+    monkeypatch.setattr(script_verdicts, "BUILD_BUDGET_S", 0.0)
+    given.clear()
+    assert script_verdicts.record(repo, dict(os.environ)) == 0 and not given  # past it: nothing walked
+
+
+def test_a_refused_build_says_why(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.kb import script_verdicts
+
+    monkeypatch.setenv("SCOUT_MODE", "dreaming")
+    assert "run is live" in script_verdicts.refused_why(repo, dict(os.environ))

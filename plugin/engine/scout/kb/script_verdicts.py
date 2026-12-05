@@ -143,12 +143,12 @@ def deps_unchanged(vault: Path, entry: Entry, is_own: Callable[[Path], bool]) ->
 
 
 @contextmanager
-def _wide_budgets() -> Iterator[None]:
+def _wide_budgets(seconds: float = 600.0) -> Iterator[None]:
     """The live gate's caps, widened for an upgrade's walk (no hook timeout to beat)."""
     from scout.kb import live_run
 
     names = {
-        "DEADLINE_S": 600.0,
+        "DEADLINE_S": seconds,
         "MAX_SCRIPT_BYTES": 1 << 20,
         "MAX_SCRIPTS": 4096,
         "MAX_SCRIPT_CALLS": 1 << 14,
@@ -166,7 +166,7 @@ def _wide_budgets() -> Iterator[None]:
             setattr(live_run, name, value)
 
 
-def _walk(vault: Path, rel: str, env: Mapping[str, str]) -> dict[str, Any] | None:
+def _walk(vault: Path, rel: str, env: Mapping[str, str], seconds: float = 600.0) -> dict[str, Any] | None:
     """One script's verdict as a run would get it, walked whole: the entry to keep, or None (denied, or the gate
     couldn't finish it)."""
     from scout.hooks import kb_read_gate as gate
@@ -186,7 +186,7 @@ def _walk(vault: Path, rel: str, env: Mapping[str, str]) -> dict[str, Any] | Non
     entry = str((vault / rel).resolve())
     live_run.CACHE_BUILD = {"entry": entry, "deps": [], "env": set()}
     try:
-        with _wide_budgets():
+        with _wide_budgets(seconds):
             reason = gate._decide_bash(f"bash {rel}", vault, vault, env, "dreaming")
         build = live_run.CACHE_BUILD
         writes = sorted({w.path for w in live_run._STATE.get("writes", [])})
@@ -225,12 +225,56 @@ def _walk(vault: Path, rel: str, env: Mapping[str, str]) -> dict[str, Any] | Non
     }
 
 
+# What isn't a shell script, by its name, when it has no `#!`: never run as one.
+_NOT_SHELL = frozenset({
+    ".py", ".pyc", ".txt", ".md", ".json", ".jsonl", ".yaml", ".yml", ".toml", ".csv", ".expected", ".gitkeep",
+    ".js", ".ts", ".rb", ".pl", ".lua", ".r", ".php", ".html", ".css", ".tmpl", ".example", ".lock",
+})  # fmt: skip
+
+
+def _build_order(vault: Path, listing: str, blobs: frozenset[str]) -> list[str]:
+    """The baselined shell scripts to work out, the ones runs call first: a preflight (and the scripts it names),
+    then the rest from the smallest, so the budget covers the most of them."""
+    from scout.kb.script_files import program_kind
+
+    found: dict[str, tuple[int, bytes]] = {}
+    for row in listing.split("\0"):
+        meta, _, rel = row.partition("\t")
+        parts = meta.split()
+        if len(parts) != 3 or parts[1] != "blob" or parts[2] not in blobs:
+            continue
+        try:
+            data = (vault / rel).read_bytes()
+        except OSError:
+            continue
+        if not data.startswith(b"#!") and Path(rel).suffix.lower() in _NOT_SHELL:
+            continue
+        if program_kind(data[:4096]) != "shell":
+            continue
+        found[rel] = (len(data), data)
+    first = [rel for rel in found if "preflight" in Path(rel).name]
+    named = [rel for rel in found if rel not in first and any(Path(rel).name.encode() in found[f][1] for f in first)]
+    rest = sorted((rel for rel in found if rel not in first and rel not in named), key=lambda r: found[r][0])
+    return [*first, *named, *rest]
+
+
+def refused_why(vault: Path, env: Mapping[str, str]) -> str:
+    """Why :func:`record` (here or in scout.kb.script_baseline) kept nothing, for the upgrade's output."""
+    from scout.kb import script_baseline
+
+    if not store.is_owner_caller(env, vault):
+        return "a Scout run is live (only the owner may record these)"
+    if script_baseline.read(vault) is None:
+        return "no script baseline is recorded"
+    return "the vault has no commit, or the owner store couldn't be written"
+
+
 def record(vault: Path, env: Mapping[str, str]) -> int | None:
     """Work out and keep the verdicts of the shell scripts the owner's baseline holds; how many were kept, or None
     when it didn't (not the owner, no baseline, or the store can't be written). Only the owner may: a run's would
     vouch for its own scripts."""
     from scout.kb import script_baseline
-    from scout.kb.script_files import _git, program_kind
+    from scout.kb.script_files import _git
 
     if not store.is_owner_caller(env, vault):
         return None
@@ -242,18 +286,11 @@ def record(vault: Path, env: Mapping[str, str]) -> int | None:
     run_env = {**env, "SCOUT_MODE": "dreaming", "SCOUT_READER": "autonomous", "SCOUT_RUN_START_HEAD": head.strip()}
     entries: dict[str, Any] = {}
     deadline = time.monotonic() + BUILD_BUDGET_S
-    for row in listing.split("\0"):
-        meta, _, rel = row.partition("\t")
-        parts = meta.split()
-        if len(parts) != 3 or parts[1] != "blob" or parts[2] not in baseline.blobs or time.monotonic() > deadline:
-            continue
-        try:
-            head_bytes = (vault / rel).read_bytes()[:4096]
-        except OSError:
-            continue
-        if program_kind(head_bytes) != "shell":
-            continue
-        kept = _walk(vault, rel, run_env)
+    for rel in _build_order(vault, listing, baseline.blobs):
+        left = deadline - time.monotonic()
+        if left <= 1.0:
+            break  # past the budget: the rest stay walked live
+        kept = _walk(vault, rel, run_env, min(600.0, left))  # each walk ends with the budget
         if kept is not None:
             entries[rel] = kept
     data = _load() or {"schema": SCHEMA, "vaults": {}}

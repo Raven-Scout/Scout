@@ -4244,27 +4244,137 @@ def _arith_facts_for(text: str, redefined: frozenset[str]) -> _Facts:
     return context, risky, unread, set(_IDENTIFIER.findall(reads)), assigned, needs, written, direct, inputs
 
 
-def _input_arithmetic(text: str) -> bool:
-    """Whether ``text`` reads as arithmetic a value that came from input: a command's output (`$(cat f)`, `$(< f)`),
-    `read` (any options, from any input), `printf -v`, a file's line numbers, by name or through another variable."""
-    facts = _arith_facts(text)
+# Programs that can only print a number, for a value read as arithmetic (review of #840, round 7): wc's counts (of
+# its input or files), grep -c, git rev-list --count, date +%s, stat's times and sizes, as a pipeline's last stage.
+_NUMERIC_BODY = re.compile(
+    r"\s*(?:[^;&`$()]*\|\s*)?(?:"
+    r"wc(?:\s+-[lcwmL]+)+(?:\s*<?\s*[^\s;&|<>()`$]+)*"
+    r"|grep(?:\s+-[A-Za-z]+)*\s+(?:-[A-Za-z]*c[A-Za-z]*|--count)\b[^;&|<>`$()]*"
+    r"|git\s+rev-list\s+(?:[^;&|<>`$()]*\s)?--count\b[^;&|<>`$()]*"
+    r"|date(?:\s+-u)?\s+['\"]?\+%s['\"]?"
+    r"|stat\s+(?:-c\s*['\"]?%[YXZs]['\"]?|-f\s*['\"]?%[mazc]['\"]?)(?:\s+[^\s;&|<>()`$]+)+"
+    r")\s*"
+)
+# `$(< f)` or `$(cat f)` of a literal path, read back.
+_FILE_BACK = re.compile(r"\$\(\s*(?:<|cat\s+)\s*([^\s;&|<>()`$\"']+)\s*\)")
+# Programs that write files without a redirect: between a script's own write and its read-back, one of these makes
+# the file's content unknown.
+_OTHER_WRITERS = re.compile(
+    r"(?<![\w.-])(?:cp|mv|tee|dd|install|rsync|ditto|sed|perl|python3?|ruby|node|awk|ln)(?![\w.-])"
+)
+
+
+def _numeric_value(value: str) -> bool:
+    """Whether a variable's value (as written) is a command's output that can only be a number."""
+    m = re.fullmatch(r'"?\$\((?!\()(.*)\)"?', value.strip(), re.S)
+    return m is not None and bool(_NUMERIC_BODY.fullmatch(m[1]))
+
+
+def _digit_guarded(text: str, name: str) -> bool:
+    """Whether ``text`` checks ``name``'s value is digits only (`[[ $x =~ ^[0-9]+$ ]]`, `case $x in *[!0-9]*)`)."""
+    ref = r"\"?\$\{?" + re.escape(name) + r"\}?\"?"
+    return bool(
+        re.search(r"\[\[\s*" + ref + r"\s*=~\s*['\"]?\^\[0-9\]\+\$['\"]?\s*\]\]", text)
+        or re.search(r"\bcase\s+" + ref + r"\s+in\b[\s\S]*?\*\[!0-9\]\*\s*\)", text)
+    )
+
+
+def _self_written_number(text: str, value: str) -> bool:
+    """Whether ``value`` (`$(< f)`, `$(cat f)`) reads back a file the same text wrote first with `>` from a numeric
+    producer (:data:`_NUMERIC_BODY`), with no other write of it, and no program that writes files, in between."""
+    m = _FILE_BACK.search(value)
+    if m is None:
+        return False
+    path = m[1]
+    read_at = text.find(value)
+    if read_at < 0:
+        return False
+    target = re.escape(path)
+    writes = [w for w in re.finditer(r"([^;&|\n]*?)>\|?\s*" + target + r"(?![\w./-])", text) if w.start() < read_at]
+    if not writes or ">>" in text[writes[-1].start() : writes[-1].end()]:
+        return False
+    last = writes[-1]
+    if not _NUMERIC_BODY.fullmatch(last[1].strip()):
+        return False
+    between = text[last.end() : read_at]
+    return not (re.search(r">>?\|?\s*" + target + r"(?![\w./-])", between) or _OTHER_WRITERS.search(between))
+
+
+def _strict_arith_reads(shell: str) -> str:
+    """The parts of ``shell`` that the shell itself evaluates as arithmetic (round 7 of #840), for whether input
+    reaches it: `((…))`, `$((…))`, `$[…]`, an array subscript, a substring's offsets, the operands of a numeric test in
+    `[ ]`, `[[ ]]` or `test`, `let`'s arguments, and printf's arguments when its format has a numeric conversion.
+    Comments and single-quoted text (another program's, an awk or perl one, a message) are not shell arithmetic."""
+    shell = _strip_comments(shell)
+    text = list(shell)
+    for a, b in _quoted_spans(shell):
+        if shell[a] == "'":
+            text[a:b] = " " * (b - a)
+    masked = "".join(text)
+    out: list[str] = []
+    for m in re.finditer(
+        r"\$?\(\(|\$\[|(?<=[A-Za-z0-9_}])\[|\$\{[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?:(?![-+=?])", masked
+    ):
+        i = m.start()
+        if m[0].startswith("${"):
+            out.append(masked[m.end() : _closing(masked, i + 1) - 1])
+        else:
+            opening = i + (1 if m[0].startswith("$") else 0)
+            out.append(masked[m.end() : _closing(masked, opening)])
+    numeric = r"-(?:eq|ne|lt|le|gt|ge)"
+    for seg in re.split(r"[;&|\n]", masked):
+        words = seg.split()
+        if not words:
+            continue
+        if words[0] in ("[", "[[", "test") or "[[" in words:
+            for k, w in enumerate(words):
+                if re.fullmatch(numeric, w):
+                    out += words[max(k - 1, 0) : k] + words[k + 1 : k + 2]
+        elif words[0] == "let":
+            out += words[1:]
+        elif words[0] == "printf":
+            raw = seg  # the format is often single-quoted: read it from the unmasked text at the same place
+            at = masked.find(seg)
+            if at >= 0:
+                raw = shell[at : at + len(seg)]
+            fmt = re.match(r"\s*printf\s+(?:-v\s+\S+\s+)?(['\"]?)(.*?)\1(?:\s|$)", raw)
+            if fmt is not None and re.search(r"%[-+ #0-9.*]*[diouxXc]", fmt[2]):
+                out += words[2:]
+    return "\n".join(out)
+
+
+@functools.lru_cache(maxsize=4096)
+def _input_arithmetic_for(text: str, redefined: frozenset[str]) -> bool:
+    facts = _arith_facts_for(text, redefined)
     if not facts[0]:
         return False
+    written: dict[str, list[str]] = facts[6]
     inputs = set(facts[8]) | (_INPUT_NAMES & facts[3])
+    for name in list(inputs):
+        values = written.get(name, [])
+        # A number producer's output, a file this text wrote from one, or a value checked to be digits: no input.
+        if values and all(_numeric_value(v) or _self_written_number(text, v) for v in values):
+            inputs.discard(name)
+        elif _digit_guarded(text, name):
+            inputs.discard(name)
     if not inputs:
         return False
     grown = True
     while grown:  # `m=$n` with n from input: m is input too
         grown = False
-        for name, values in facts[6].items():
-            if name not in inputs and any(
-                re.search(r"\$\{?" + re.escape(source) + r"(?![A-Za-z0-9_])", value)
-                for value in values
-                for source in inputs
+        for name, values in written.items():
+            if (
+                name not in inputs
+                and not _digit_guarded(text, name)
+                and any(
+                    re.search(r"\$\{?" + re.escape(source) + r"(?![A-Za-z0-9_])", value)
+                    for value in values
+                    for source in inputs
+                )
             ):
                 inputs.add(name)
                 grown = True
-    reached = set(facts[3])
+    reached = set(_IDENTIFIER.findall(_strict_arith_reads(_split_heredocs(text)[0])))
     todo = list(reached)
     while todo:  # `y=$x; (( y ))` reads x's value too
         for part in facts[4].get(todo.pop(), []):
@@ -4273,6 +4383,14 @@ def _input_arithmetic(text: str) -> bool:
                     reached.add(name)
                     todo.append(name)
     return bool(inputs & reached)
+
+
+def _input_arithmetic(text: str) -> bool:
+    """Whether ``text`` reads as arithmetic (:func:`_strict_arith_reads`) a value that came from input: a command's
+    output (`$(cat f)`, `$(< f)`), `read` (any options, from any input), `printf -v`, a file's line numbers, by name
+    or through another variable. Not a number producer's output, a file the text wrote from one and reads back, or a
+    value checked to be digits only (round 7 of #840)."""
+    return _input_arithmetic_for(text, _STATE.get("redefined", frozenset()))
 
 
 def _arith_through_value(texts: list[str]) -> bool:
@@ -4316,7 +4434,8 @@ def _arith_through_value(texts: list[str]) -> bool:
                 if name not in reached:
                     reached.add(name)
                     todo.append(name)
-    _STATE["arith_stands"] = bool(inputs & reached)
+    # It stands where real arithmetic reads input (_input_arithmetic), not where #879's wider reader merely may.
+    _STATE["arith_stands"] = any(_input_arithmetic(text) for text in texts)
     return bool(unread & reached)
 
 
