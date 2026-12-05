@@ -849,23 +849,28 @@ _PERL_OPEN = re.compile(r"\bopen\s*\(?\s*(?:(?:my|our|local)\s+)?(?:\$\w+|\*?\w+
 # (`_perl_outside_subs`: the scalar is still a path built at run time, `_perl_operand`).
 _PERL_SHIFT = re.compile(r"(?<![\w$@%&{])(?<!->)(?:shift|pop)\b(?!\s*(?:->|=>|\(?\s*[@$]))")
 _PERL_READS_ARGV = re.compile(r"<<?>>?|<ARGV>|\bARGV\b|\$ARGV\b|\breadline\s*\(?\s*\)?\s*;|\beof\s*\(\s*\)")
-_PERL_SUB = re.compile(r"\bsub\b(?:\s+\w+)?\s*\{")
+_PERL_SUB = re.compile(r"(?<![$@%&])\bsub\b(?:\s+\w+)?\s*\{")
+# What may hold a brace that is no block's: a string, a comment, a regex, a quote-like operator, a here-document.
+_PERL_MAY_HIDE_BRACE = re.compile(r"""['"`/#\\]|<<|\b(?:q[qwxr]?|m|s|tr|y)\s*[^\w\s;,)=]""")
 
 
 def _perl_outside_subs(text: str) -> str:
-    """``text`` without the bodies of its subs (``sub f { … }``, ``sub { … }``), by brace depth; a body that never
-    closes runs to the end."""
+    """``text`` without the bodies of its subs (``sub f { … }``, ``sub { … }``), by brace depth. A body is dropped
+    only when its braces are plainly blocks': one that never closes, or that holds anything a brace may hide in
+    (``sub f { print "{" } open(F, shift)``), is kept, so a ``shift`` in it or after it still counts."""
     kept: list[str] = []
     at = 0
     for m in _PERL_SUB.finditer(text):
         if m.start() < at:
             continue  # a sub inside a body already dropped
-        kept.append(text[at : m.end()])
-        depth, at = 1, m.end()
-        while at < len(text) and depth:
-            depth += {"{": 1, "}": -1}.get(text[at], 0)
-            at += 1
-        kept.append("}" if not depth else "")
+        depth, end = 1, m.end()
+        while end < len(text) and depth:
+            depth += {"{": 1, "}": -1}.get(text[end], 0)
+            end += 1
+        if depth or _PERL_MAY_HIDE_BRACE.search(text, m.end(), end):
+            continue  # kept whole
+        kept += [text[at : m.end()], "}"]
+        at = end
     return "".join(kept) + text[at:]
 
 

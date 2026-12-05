@@ -401,11 +401,37 @@ def test_perls_shift_of_another_list_reads_no_operand(program: str) -> None:
 def test_perls_shift_in_a_subs_body_reads_no_operand_and_stays_built() -> None:
     """In a sub ``shift`` takes the sub's own arguments: the scalar may be any path, so it stays a path built at
     run time, and no operand is read by it. One the program hands the sub is (``r(shift)``, ``r(@ARGV)``)."""
-    found = other_reads("perl", ["-e", "sub r { my $p = shift; open(F, '<', $p); print <F> } r($x)", "f1"])
+    found = other_reads("perl", ["-e", "sub r { my $p = shift; open(F, $p); print <F> } r($x)", "f1"])
     assert found is not None and found.built and found.reads == []
     for call in ("r(shift)", "r(@ARGV)", "r($_) for @ARGV", "my $c = sub { r(shift) }; $c->(shift)"):
-        found = other_reads("perl", ["-e", f"sub r {{ my $p = shift; open(F, '<', $p); print <F> }} {call}", "f1"])
+        found = other_reads("perl", ["-e", f"sub r {{ my $p = shift; open(F, $p); print <F> }} {call}", "f1"])
         assert found is not None and found.reads == [("f1", FILE)], call
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        """perl -e 'sub f {{ print "{{" }} open(F, "<", shift); print <F>' {ops}""",
+        """perl -e 'sub f {{ print q({{) }} open(F, "<", shift); print <F>' {ops}""",
+        """perl -e 'sub f {{ $_[0] =~ m/\\{{/ }} open(F, "<", shift); print <F>' {ops}""",
+    ],
+)
+def test_a_brace_a_subs_body_hides_does_not_hide_a_shift_after_it(home: Path, form: str) -> None:
+    """A ``{`` in a string, a ``q{…}``, a regex or a comment is no block's: the sub's body is kept, not dropped to
+    the end of the program, so the ``shift`` after it still reads the KB operand."""
+    assert KB_DENY in _denied(_run(home, form.format(ops="knowledge-base/a.md"))), form
+    assert _raw(form.format(ops="knowledge-base/a.md")), form
+
+
+@pytest.mark.parametrize(
+    "body",
+    ['print "{"', "print q{x}, q<{>", "$_[0] =~ /\\{/", "1 # {", "print <<X;\n{\nX\n", "my $x = 1"],
+)
+def test_perl_keeps_a_subs_body_it_cannot_be_sure_of(body: str) -> None:
+    found = other_reads("perl", ["-e", f"sub f {{ {body} }} open(F, '<', shift); print <F>", "f1"])
+    assert found is not None and ("f1", FILE) in found.reads, body  # ``q<{>`` is read as a ``<…>`` of its own too
+    never_closes = other_reads("perl", ["-e", "sub f { if (1) { 1 } open(F, '<', shift); print <F>", "f1"])
+    assert never_closes is not None and never_closes.reads == [("f1", FILE)]
 
 
 @pytest.mark.parametrize(
