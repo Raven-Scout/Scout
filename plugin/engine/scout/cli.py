@@ -1484,6 +1484,16 @@ def hook_outbound_gate() -> None:
     raise typer.Exit(outbound_gate_main())
 
 
+@hook_app.command("pre-tool")
+def hook_pre_tool(
+    agent_runtime: str = typer.Option(..., "--agent-runtime", help="The CLI calling: codex or gemini."),
+) -> None:
+    """Pre-tool hook for Codex CLI and Gemini CLI: Claude Code's gates on their payload, their reply out."""
+    from scout.hooks.pre_tool import main as pre_tool_main
+
+    raise typer.Exit(pre_tool_main(["--agent-runtime", agent_runtime]))
+
+
 @hook_app.command("kb-pre-filter")
 def hook_kb_pre_filter(
     session_type: str = typer.Option(
