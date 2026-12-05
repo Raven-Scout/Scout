@@ -1299,7 +1299,8 @@ def _decide_bash(
         unresolved.add(RUN_SCRIPT_UNFOLLOWED)  # a run-written script did what the gate can't follow: recorded
     if RECORDED_REWRITABLE:
         unresolved.add(REWRITABLE_SCRIPT)  # a tracked script a program the gate can't follow could rewrite first
-    tracked_reads = set(RECORDED_KB_READS)
+    unresolved |= live_run.CACHED_CATEGORIES  # what a kept verdict's walk recorded (scout.kb.script_verdicts)
+    tracked_reads = set(RECORDED_KB_READS) | {f"\0cached{k}" for k in range(live_run.CACHED_TRACKED[0])}
     if escape == "env":
         return _deny_run_env()
     if escape == HOME_FORM:

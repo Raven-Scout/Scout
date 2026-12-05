@@ -339,10 +339,15 @@ def run_committed(home: Path, rel: str, blob: str, env: Mapping[str, str], *, th
 
     from scout.changes import run_commits
     from scout.changes.scan import lane_of
+    from scout.kb import script_baseline
 
+    baseline = script_baseline.read(home)
+    blessed = baseline is not None and blob in baseline.blobs
     fmt = "--format=%H%x1f%ct%x1f%s%x1e"
     last = _git(home, ["log", "-n", "1", fmt, "--", rel], env)
-    added = _git(home, ["log", f"--find-object={blob}", fmt, "--", rel], env)
+    # A blob the owner's baseline holds needs no history search for who added it: its last commit and the run's
+    # start (below) say whether anything since is a run's (review of #840, round 4: ~0.9 s a script).
+    added = "" if blessed else _git(home, ["log", f"--find-object={blob}", fmt, "--", rel], env)
     if last is None or added is None:
         return True
     rows = [row.strip("\n").split("\x1f", 2) for row in f"{last}{added}".split("\x1e")]
@@ -364,10 +369,6 @@ def run_committed(home: Path, rel: str, blob: str, env: Mapping[str, str], *, th
             return True
     # The owner's baseline (scout.kb.script_baseline): a blob /scout-update recorded is the vault's own, whatever a
     # commit's subject or a run's git window says about commits made up to then; a run's commit after it still counts.
-    from scout.kb import script_baseline
-
-    baseline = script_baseline.read(home)
-    blessed = baseline is not None and blob in baseline.blobs
     later = {
         sha
         for sha, (ct, _subject) in stamped.items()

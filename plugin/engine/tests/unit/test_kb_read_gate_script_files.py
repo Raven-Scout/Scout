@@ -1865,3 +1865,170 @@ def test_a_venvs_activate_is_judged_but_its_path_isnt_the_bare_word_rules(repo: 
     activate = repo / ".venv" / "bin" / "activate"
     activate.write_text(activate.read_text() + f"\n{READ}\n")
     _denied(_bash(repo, "source .venv/bin/activate && python3 -V"))
+
+
+# ----- review of #840, round 4 -------------------------------------------------------------------------------------
+
+ARITH_TOOL = (
+    "ls docs >/dev/null\n"
+    "code=$?\n"
+    "if [[ $code -ne 0 ]]; then echo fail; fi\n"
+    'N="${1:-4}"\n'
+    '[ "$N" -gt 2 ] && echo many\n'
+    'T="${SCOUT_STEP_TIMEOUT:-30}"\n'
+    "(( T > 10 )) && echo long\n"
+    "git status\n"
+)
+
+
+def test_the_vaults_own_scripts_ordinary_arithmetic_isnt_a_path_change(repo: Path) -> None:
+    # #879's arithmetic rule inside the vault's own scripts: `$?` and a filled `${1:-4}` are numbers, and what it
+    # still can't read (an environment default) is recorded there, not denied.
+    _owners(repo, "scripts/collect.sh", ARITH_TOOL)
+    assert _bash(repo, "bash scripts/collect.sh") is None
+    assert _bash(repo, "bash scripts/collect.sh 7 > tmp-out.txt") is None
+
+
+def test_an_arithmetic_path_change_still_denies_outside_the_vaults_own(repo: Path) -> None:
+    risky = "x=PA''TH=1\n(( x ))\nls docs\n"
+    _denied(_bash(repo, risky.replace("\n", "; ")))  # the top level
+    _script(repo, "tmp/r.sh", risky)
+    _denied(_bash(repo, "bash tmp/r.sh"))  # judged in full
+    _run_written(repo, "scripts/rw.sh", "read -r v\n(( v ))\nls docs\n")
+    _denied(_bash(repo, "bash scripts/rw.sh"))  # a run's
+    _owners(repo, "scripts/env-arith.sh", "(( T > 1 ))\nls docs\n")
+    _denied(_bash(repo, "T=PATH=1 bash scripts/env-arith.sh"))  # the command sets what its arithmetic reads
+
+
+def test_the_path_facts_are_worked_out_once_per_text(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # #879 asked them again at every command word: a long script's text was quadratic (8 s for 14 KiB).
+    calls = [0]
+    real = live_run._arith_through_value
+
+    def counted(texts: list[str]) -> bool:
+        calls[0] += 1
+        return real(texts)
+
+    monkeypatch.setattr(live_run, "_arith_through_value", counted)
+    _script(repo, "tmp/long.sh", "PATH=/usr/bin:$PATH\n" + "echo step; date\n" * 300)
+    assert _bash(repo, "bash tmp/long.sh") is None
+    assert calls[0] < 50, calls[0]
+
+
+def test_the_vaults_perl_timeout_idiom_is_the_launcher(repo: Path) -> None:
+    timeout = "perl -e 'alarm shift; exec @ARGV or exit 127' \"${DRIVER_TIMEOUT:-300}\""
+    assert _bash(repo, f"{timeout} bash scripts/count.sh") is None
+    _denied(_bash(repo, f"{timeout} {READ}"))
+    _denied(_bash(repo, "perl -e 'open F, \">scripts/vault-freshness.py\"' 300 x"))
+
+
+# ----- review of #840, round 4: kept verdicts (scout.kb.script_verdicts) ----------------------------------------
+
+PREFLIGHT = (
+    "echo step\n" * (live_run.MAX_SCRIPT_BYTES // 10 + 50)
+    + 'T="${DRIVER_TIMEOUT:-300}"\n'
+    + 'bash scripts/check.sh "$1"\n'
+)
+
+
+def _keep_verdicts(repo: Path) -> None:
+    from scout.kb import script_baseline, script_verdicts
+
+    env = dict(os.environ)
+    assert script_baseline.record(repo, env) is not None
+    assert script_verdicts.record(repo, env)
+
+
+@pytest.fixture
+def preflight(repo: Path) -> Path:
+    # A preflight bigger than the gate judges in a hook (live: "more script text"), with a nested checker.
+    _owners(repo, "scripts/check.sh", 'echo check "$1"\n')
+    _owners(repo, "scripts/preflight.sh", PREFLIGHT)
+    assert "more script text" in _denied(_bash(repo, "bash scripts/preflight.sh"))
+    _keep_verdicts(repo)
+    return repo
+
+
+def test_a_kept_verdict_stands_for_the_walk(preflight: Path) -> None:
+    for command in (
+        "bash scripts/preflight.sh",
+        "bash scripts/preflight.sh --mode dreaming",
+        "bash scripts/preflight.sh 30 > tmp-out.txt",
+    ):
+        assert _bash(preflight, command) is None, command
+
+
+def test_an_edited_nested_checker_walks_live(preflight: Path) -> None:
+    (preflight / "scripts" / "check.sh").write_text(f'echo check "$1"\n{READ}\n')
+    assert "more script text" in _denied(_bash(preflight, "bash scripts/preflight.sh"))
+
+
+def test_a_dependency_a_run_committed_after_the_baseline_walks_live(preflight: Path) -> None:
+    _script(preflight, "scripts/check.sh", 'echo check "$1"; echo more\n')
+    _git(preflight, "add", "scripts/check.sh")
+    _git(preflight, "commit", "-q", "-m", "dreaming [d1]: checker")
+    assert "more script text" in _denied(_bash(preflight, "bash scripts/preflight.sh"))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "DRIVER_TIMEOUT=1 bash scripts/preflight.sh",  # a name its text reads
+        "export DRIVER_TIMEOUT=1; bash scripts/preflight.sh",
+        "PATH=/tmp:$PATH bash scripts/preflight.sh",  # one that changes how programs run
+        "BASH_ENV=tmp/x bash scripts/preflight.sh",
+        "GIT_DIR=/tmp/x bash scripts/preflight.sh",
+    ],
+)
+def test_an_environment_the_command_sets_walks_live(preflight: Path, command: str) -> None:
+    _denied(_bash(preflight, command))
+
+
+@pytest.mark.parametrize(
+    "args",
+    ["knowledge-base/people.md", "Knowledge-Base", "docs", "push", "tmp/x.sh", "sh", "-c", "$X"],
+)
+def test_an_argument_that_isnt_inert_walks_live(preflight: Path, args: str) -> None:
+    assert "more script text" in _denied(_bash(preflight, f"bash scripts/preflight.sh {args}"))
+
+
+def test_stdin_or_a_folder_elsewhere_walks_live(preflight: Path) -> None:
+    for command in (
+        "bash scripts/preflight.sh < docs/a.md",
+        "echo x | bash scripts/preflight.sh",
+        "bash scripts/preflight.sh <<< x",
+        "cd docs && bash ../scripts/preflight.sh",
+    ):
+        _denied(_bash(preflight, command))
+
+
+def test_a_run_cant_keep_verdicts(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.kb import script_baseline, script_verdicts
+
+    _owners(repo, "scripts/check.sh", 'echo check "$1"\n')
+    assert script_baseline.record(repo, dict(os.environ)) is not None
+    monkeypatch.setenv("SCOUT_MODE", "dreaming")
+    assert script_verdicts.record(repo, dict(os.environ)) is None
+    assert not script_verdicts.path().exists()
+
+
+def test_kept_verdicts_fail_closed(preflight: Path) -> None:
+    import json
+
+    from scout.kb import script_baseline, script_verdicts
+
+    store = script_verdicts.path()
+    good = store.read_text()
+    store.write_text("{not json")
+    assert "more script text" in _denied(_bash(preflight, "bash scripts/preflight.sh"))
+    store.write_text(json.dumps({**json.loads(good), "schema": 999}))
+    assert "more script text" in _denied(_bash(preflight, "bash scripts/preflight.sh"))
+    store.write_text(good)
+    assert _bash(preflight, "bash scripts/preflight.sh") is None
+    import time
+
+    time.sleep(1.1)
+    assert script_baseline.record(preflight, dict(os.environ)) is not None  # a newer baseline: the verdicts are older
+    assert "more script text" in _denied(_bash(preflight, "bash scripts/preflight.sh"))
+    store.unlink()
+    assert "more script text" in _denied(_bash(preflight, "bash scripts/preflight.sh"))

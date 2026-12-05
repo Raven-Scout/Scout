@@ -11,6 +11,10 @@ run started, one the run-commit ledger names, and a run's commit after the basel
 The file is ``~/.local/state/scout/scout-change-ledger-owner/script-baseline.json`` (beside the run-commit ledger,
 under a protected engine root), one entry per vault (:func:`scout.changes.store.vault_key`):
 ``{"<vault key>": {"blobs": [...], "head": "<sha>", "recorded": <epoch seconds>}}``. Without an entry nothing changes.
+
+The record reads HEAD: a script the upgrade itself rewrites and doesn't commit is judged as edited (in full) until it
+is committed, and a commit after the record is judged by the commit rule again; the next upgrade records it. When a
+run is live (or the store can't be written) nothing is recorded, and the upgrade says so.
 """
 
 from __future__ import annotations
