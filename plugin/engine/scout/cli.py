@@ -3266,6 +3266,15 @@ def mcp_serve(
     print(
         f"scoutctl mcp serve: {vault} on http://{bound_host!s}:{bound_port}{ms.ENDPOINT}", file=sys.stderr, flush=True
     )
+    from scout.kb.read import find_rg
+
+    if find_rg() is None:
+        print(
+            "scoutctl mcp serve: rg (ripgrep) isn't on PATH, so search reads every file in Python, "
+            "which is much slower on a large vault: `brew install ripgrep`, then restart the server",
+            file=sys.stderr,
+            flush=True,
+        )
     try:
         server.serve_forever()
     except KeyboardInterrupt:
