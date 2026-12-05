@@ -220,7 +220,7 @@ def test_initialize_negotiates_the_version_and_offers_tools(server: ms.ScoutMCP)
     assert newer["protocolVersion"] == ms.PROTOCOL_VERSIONS[0]
 
 
-def test_tools_list_offers_the_four_read_only_verbs(server: ms.ScoutMCP) -> None:
+def test_tools_list_offers_the_read_only_verbs(server: ms.ScoutMCP) -> None:
     tools = rpc(server, "tools/list").body["result"]["tools"]
     assert [t["name"] for t in tools] == list(aq.VERBS)
     for t in tools:
@@ -283,6 +283,155 @@ def test_search_get_and_related_answer_like_the_cli(server: ms.ScoutMCP) -> None
     assert priya["path"] == PRIYA and priya["truncated"] is True
     near = tool(server, "related", "stranger", name="priya", hops=1)["structuredContent"]
     assert near["entity"] == {"name": "priya", "path": PRIYA}
+
+
+def test_changes_list_and_links_answer_like_the_cli(server: ms.ScoutMCP) -> None:
+    changed = tool(server, "changes", "gemini", since="1w")["structuredContent"]
+    assert changed["ok"] is True and all(n["path"] != SAM for c in changed["results"] for n in c["notes"])
+    people = tool(server, "list", "duet", folder="knowledge-base/people")["structuredContent"]["results"]
+    assert [n["path"] for n in people["notes"]] == [PRIYA, SAM]
+    hidden = tool(server, "list", "gemini", folder="knowledge-base/people")["structuredContent"]["results"]
+    assert [n["path"] for n in hidden["notes"]] == [PRIYA]
+    links = tool(server, "links", "gemini", ref="priya")["structuredContent"]["results"]
+    assert links["links_to"] == [] and links["unresolved"] == ["sam"]
+    for agent in ("gemini", "stranger"):
+        for verb, args in (("changes", {"since": "1w"}), ("list", {"folder": ""}), ("links", {"ref": "widget"})):
+            no_canaries(json.dumps(tool(server, verb, agent, **args)))
+
+
+def test_changes_stops_at_its_limit(server: ms.ScoutMCP, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.kb import delta as delta_mod
+
+    seen: list[str] = []
+    real = delta_mod.commit_changes
+    monkeypatch.setattr(delta_mod, "commit_changes", lambda root, c: seen.append(c.sha) or real(root, c))
+    out = tool(server, "changes", "duet", since="1w", limit=1)["structuredContent"]
+    assert len(out["results"]) == 1 and out["truncated"] is True
+    assert len(seen) == 2  # the one it shows and the one that says there are more: not the whole week
+
+
+@pytest.fixture
+def stuck(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[threading.Event, list[str]]]:
+    """``related`` blocks until the event is set; each run is listed (by entity name)."""
+    release = threading.Event()
+    runs: list[str] = []
+    real = aq.related
+
+    def slow(vault: Path, reader: str, name: str, hops: int) -> aq.QueryResult:
+        runs.append(name)
+        assert release.wait(10)
+        return real(vault, reader, name, hops)
+
+    monkeypatch.setattr(aq, "related", slow)
+    yield release, runs
+    release.set()
+
+
+def _in_thread(fn: Any, *args: Any, **kwargs: Any) -> tuple[threading.Thread, list[Any]]:
+    out: list[Any] = []
+    thread = threading.Thread(target=lambda: out.append(fn(*args, **kwargs)), daemon=True)
+    thread.start()
+    return thread, out
+
+
+def _until(check: Any, timeout: float = 5.0) -> None:
+    import time
+
+    end = time.monotonic() + timeout
+    while not check():
+        assert time.monotonic() < end, "timed out waiting"
+        time.sleep(0.01)
+
+
+def test_a_slow_call_doesnt_hold_up_the_others(server: ms.ScoutMCP, stuck: tuple[threading.Event, list[str]]) -> None:
+    release, runs = stuck
+    thread, out = _in_thread(tool, server, "related", "duet", name="priya")
+    _until(lambda: runs)
+    assert tool(server, "info", "duet")["isError"] is False  # answered while related is still running
+    assert tool(server, "search", "gemini", query="widget")["isError"] is False
+    release.set()
+    thread.join(5)
+    assert out and out[0]["isError"] is False
+
+
+def test_a_call_past_its_time_is_told_so_and_its_answer_waits_for_the_retry(
+    server: ms.ScoutMCP, stuck: tuple[threading.Event, list[str]]
+) -> None:
+    release, runs = stuck
+    lines: list[str] = []
+    server.log, server.call_timeout = lines.append, 0.05
+    first = tool(server, "related", "duet", name="priya")
+    assert first["isError"] is True and first["structuredContent"]["error"]["kind"] == "timed_out"
+    release.set()
+    _until(lambda: any("kept for its retry" in line for line in lines))
+    again = tool(server, "related", "duet", name="priya")
+    assert again["isError"] is False and again["structuredContent"]["command"] == "related"
+    assert runs == ["priya"]  # the retry took the kept answer: related ran once
+    tool(server, "related", "duet", name="priya")
+    assert runs == ["priya", "priya"]  # a kept answer is handed out once; the next call runs afresh
+
+
+def test_the_same_call_asked_twice_runs_once(server: ms.ScoutMCP, stuck: tuple[threading.Event, list[str]]) -> None:
+    release, runs = stuck
+    a, out_a = _in_thread(tool, server, "related", "duet", name="priya")
+    _until(lambda: runs)
+    b, out_b = _in_thread(tool, server, "related", "duet", name="priya")
+    _until(lambda: server._waiting.get(next(iter(server._running), ("", "", "")), 0) == 2)
+    release.set()
+    a.join(5)
+    b.join(5)
+    assert runs == ["priya"]
+    assert out_a[0]["structuredContent"] == out_b[0]["structuredContent"]
+    # another agent's call is its own, even with the same arguments: it reads as another reader
+    assert tool(server, "related", "gemini", name="priya")["structuredContent"]["agent"] == "gemini"
+    assert runs == ["priya", "priya"]
+
+
+def test_a_call_that_never_gets_a_worker_is_told_busy_and_doesnt_run(
+    vault: Path, stuck: tuple[threading.Event, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release, runs = stuck
+    server = ms.ScoutMCP(vault, ms.TokenStore.parse(TOKEN_LINES, "test"), {}, workers=1, log=lambda _l: None)
+    server.call_timeout = 0.1
+    infos: list[str] = []
+    real_info = aq.info
+    monkeypatch.setattr(aq, "info", lambda v, who, agent: infos.append(agent) or real_info(v, who, agent))
+    thread, _out = _in_thread(tool, server, "related", "duet", name="priya")
+    _until(lambda: runs)
+    busy = tool(server, "info", "duet")
+    assert busy["isError"] is True and busy["structuredContent"]["error"]["kind"] == "busy"
+    release.set()
+    thread.join(5)
+    assert infos == []  # it was taken off the queue, not run late
+    assert tool(server, "info", "duet")["isError"] is False
+
+
+def test_a_proposal_behind_a_stuck_one_is_told_busy(server: ms.ScoutMCP) -> None:
+    server.busy_wait = 0.05
+    with server._lock, pytest.raises(ms._Busy):  # proposals still go one at a time
+        with server._turn():
+            pass
+
+
+def test_each_call_logs_where_its_time_went_without_what_it_asked(server: ms.ScoutMCP) -> None:
+    lines: list[str] = []
+    server.log = lines.append
+    tool(server, "search", "duet", query="widget rollout", scope="all", limit=3)
+    (line,) = [entry for entry in lines if entry.startswith("call search")]
+    assert line.startswith("call search duet scope=all limit=3: ok in ")
+    # The counts are always there; a phase under 1 ms (a warm index on a tiny vault) is left out.
+    assert all(f" {k}=" in line or f"({k}=" in line for k in ("files", "index", "grep", "searched", "results"))
+    assert "widget" not in line and "rollout" not in line and "knowledge-base" not in line
+
+
+def test_a_search_out_of_time_says_its_answer_is_partial(server: ms.ScoutMCP) -> None:
+    server.search_budget = -1.0  # out of time before the scan starts
+    out = tool(server, "search", "duet", query="widget", scope="all")["structuredContent"]
+    assert out["partial"] is True and out["searched_notes"] == 0 and out["notes_in_scope"] > 0
+    assert out["truncated"] is True
+    server.search_budget = ms.SEARCH_BUDGET_S
+    whole = tool(server, "search", "duet", query="widget", scope="all")["structuredContent"]
+    assert whole["partial"] is False and whole["searched_notes"] == whole["notes_in_scope"]
 
 
 def test_nothing_found_is_an_answer_not_an_error(server: ms.ScoutMCP) -> None:
