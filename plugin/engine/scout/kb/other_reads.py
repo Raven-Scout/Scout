@@ -7,6 +7,10 @@ files another way, and both of the gate's judges ask this module about them (the
 - a copy or an archive reads its sources, all of them below a folder when it is recursive (``cp -r``,
   ``rsync -a``, ``ditto``, ``tar c``, ``zip -r``, ``pax -w``, ``cpio -o``, ``split``, ``gzip -c``); a copy
   into the KB is a write there, not a read out of it;
+- a move or a link out of the KB (``mv``, ``ln``, ``ln -s``, ``link``) leaves a note where a later call reads it
+  (a hard link is the note's own inode, which no path check sees through); one into the KB reads nothing;
+- an interpreter's inline program (``python3 -c``, ``ruby -e``, ``node -e``, ``php -r``, ``lua -e``,
+  ``Rscript -e``, or one read from stdin) reads the files its text names: :mod:`scout.kb.program_reads`;
 - ``diff -r`` reads every file below each folder it compares;
 - ``dd if=FILE``, ``source FILE`` and ``. FILE``;
 - a program names files in its own text: sed's ``r FILE`` / ``R FILE``, awk's ``getline < "FILE"`` (and
@@ -29,6 +33,7 @@ import json
 import posixpath
 import re
 import shlex
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from scout.kb.copy_options import KNOWN
@@ -46,6 +51,9 @@ class OtherReads:
     folders: list[str] = field(default_factory=list)  # folders a program lists exactly as written (opendir)
     requires: list[str] = field(default_factory=list)  # relative files `do`/`require` look for in each @INC folder
     dests: list[str] = field(default_factory=list)  # where a copy writes: one in the KB makes ``reads`` none
+    # Paths a program's text reads another way (scout.kb.program_reads.ProgramReads.spelled): (path, how, what of
+    # it is live).
+    spelled: list[tuple[str, str, str]] = field(default_factory=list)
     built: bool = False  # a program opens a path it builds at run time
     stdin_list: bool = False  # it reads the files named on its stdin (``find . | cpio -o``)
     programs: list[str] = field(default_factory=list)  # shell commands a program runs
@@ -54,14 +62,58 @@ class OtherReads:
     piped: bool = False
     # Paths a program takes from the environment (awk's `ENVIRON["F"]`): the variable's name, judged as `$F`.
     environ: list[str] = field(default_factory=list)
+    # What a program writes (scout.kb.program_reads.ProgramReads.writes, writes_built, operand_writes), so the gate
+    # can tell an edit of KB notes (read there, written only there: recorded as kb_edit) from a copy out of the KB.
+    writes: list[str] = field(default_factory=list)
+    writes_built: bool = False
+    operand_writes: bool = False
+    argv_writes: bool = False  # it writes to one of its several operands (ProgramReads.argv_writes)
+    writes_pre: list[str] = field(default_factory=list)  # built writes from a spelled start (ProgramReads.writes_pre)
+    # Its text names the KB where no judged call spells a path (scout.kb.program_reads): denied, unless an edit.
+    unaccounted: bool = False
+    opaque: bool = False  # its program is text the shell fills in (`-c "$(…)"`): denied when the command names the KB
+    # The script file an interpreter runs (`python3 x.py`, `perl x.pl`), as the shell hands it: what it reads isn't in
+    # the command, so the gate judges the file itself (Scout's own scripts are trusted, any other recorded).
+    script: str | None = None
+    script_bare: bool = False  # `python3 <script> args`, no interpreter flag (ProgramReads.script_bare)
+    runs_built: bool = False  # it starts a process from a list it builds (ProgramReads.runs_built)
+    # It makes links (`ln`, `link`, `cp -l`/`-s`): a link to a KB note is a way to read it later, wherever it lands, so
+    # its sources are reads even when the link goes into the KB.
+    links: bool = False
+    # A program's sends, code it runs, prints and links it can't place (scout.kb.program_reads.ProgramReads): an edit
+    # of KB notes that sends, runs built code or links is no edit; one that prints is recorded as such.
+    sends: bool = False
+    evals: bool = False
+    prints: bool = False
+    links_built: bool = False
+    # A program's argv and its imports (scout.kb.program_reads.ProgramReads): a KB note it's handed but doesn't read
+    # in its text is recorded, and denied when it imports a module from a folder the run may have written.
+    operands: list[str] = field(default_factory=list)
+    imports: list[str] = field(default_factory=list)
+    no_local_path: bool = False
+    no_env_path: bool = False
+    copies: list[tuple[str, str]] = field(default_factory=list)  # literal (source, destination) (ProgramReads.copies)
+    # Folders it copies or links whole (`cp -R`, `rsync -r`, `ditto`, `ln -s`): one holding a link into the KB plants
+    # that link where it lands (the gate walks them: live_run, kb_read_gate).
+    trees: list[str] = field(default_factory=list)
+    # Archives it extracts (`tar -x`, `unzip`), each with the folder it extracts into: a link inside lands there.
+    archives: list[tuple[str, str]] = field(default_factory=list)
+    # A symbolic link's target as read from inside its destination, and that destination: what `ln -s T DIR` makes
+    # (DIR/T's name, pointing at DIR/T). Only a read when DIR is a folder (live_run asks the gate).
+    in_dest: list[tuple[str, str]] = field(default_factory=list)
     # The program expands a leading `~` in its ``literal`` paths itself (jq's -L and search folders), so it names
     # HOME there however the shell quoted it.
     home: bool = False
 
+    @property
+    def writes_something(self) -> bool:
+        return bool(self.writes or self.writes_built or self.operand_writes or self.argv_writes)
+
 
 def into_kb_counts(other: OtherReads) -> bool:
-    """Whether a copy whose target is in the KB reads nothing out of it (true unless its data is piped)."""
-    return not other.piped
+    """Whether a copy whose target is in the KB reads nothing out of it: true unless its data is piped, or it makes
+    links (a link to a note is a later read of it wherever it lands)."""
+    return not (other.piped or other.links)
 
 
 # ----- options ---------------------------------------------------------------------------------------------
@@ -240,7 +292,12 @@ def _copy(name: str, args: list[str]) -> OtherReads:
         sources, dests = plain[:-1], plain[-1:]
     else:
         sources, dests = (plain if name == "rsync" else []), []  # `rsync -r src` lists what it would copy
-    return OtherReads(reads=[(s, how) for s in sources], dests=dests)
+    links = name == "cp" and (
+        _has(opts, "--link", "--symbolic-link")
+        or any(f.startswith("-") and not f.startswith("--") and ("l" in f or "s" in f) for f, _v in opts)
+    )  # `cp -l`, `cp -s`, `cp -al`: links, not copies
+    trees = sources if how == COVERS else []
+    return OtherReads(reads=[(s, how) for s in sources], dests=dests, links=links, trees=trees)
 
 
 def _split(name: str, args: list[str]) -> OtherReads:
@@ -329,6 +386,12 @@ def _tar(args: list[str]) -> OtherReads:
         out.dests = [a for a in archive if a != "-"]
     else:  # extract or list: it reads the archive
         out.reads += [(a, FILE) for a in archive if a != "-"]
+        extracts = any(
+            f in ("-x", "--extract", "--get") or (f.startswith("-") and not f.startswith("--") and "x" in f)
+            for f, _v in opts
+        )
+        if extracts:  # a link inside lands where it extracts
+            out.archives = [(a, base) for a in (archive or ["-"])]
     return out
 
 
@@ -1011,7 +1074,9 @@ def _perl_open(args: list[str], text: str, out: OtherReads) -> None:
             _perl_command(args[1:], text, out)
             return
         if not mode.startswith(("<", "+<")) and mode:
-            return  # it writes
+            if "&" not in mode:  # `open(O, ">&", STDOUT)` dups a handle
+                _perl_write(args[1], text, out)  # it writes
+            return
         _perl_path(args[1], text, out)
         return
     if _PERL_ARGV_WORDS.fullmatch(args[0].strip()):
@@ -1023,10 +1088,74 @@ def _perl_open(args: list[str], text: str, out: OtherReads) -> None:
     for value in (v.strip() for v in found):
         if value.startswith("|") or value.endswith("|"):
             out.programs.append(value.strip("|").strip())
-        elif not value.startswith((">", "+>")):
+        elif value.startswith((">", "+>")):  # `open(O, ">docs/o.txt")`: it writes
+            path = re.sub(r"^\+?>>?\s*", "", value)
+            if path and path != "-" and not path.startswith("&"):
+                out.writes.append(path)
+        else:
             path = re.sub(r"^\+?<\s*", "", value)
             if path and path != "-":
                 out.literal.append(path)
+
+
+def _perl_write(arg: str, text: str, out: OtherReads) -> None:
+    """A file a perl program writes (``open(O, ">", "docs/o.txt")``, File::Copy's target): one it builds at run time,
+    or the file ``ARGV`` is on, is a write the gate can't place."""
+    found = None if _PERL_ARGV_WORDS.fullmatch(arg.strip()) else _perl_values(arg, text)
+    if found is None:
+        out.writes_built = True
+    else:
+        out.writes += [v for v in found if v and v != "-"]
+
+
+# `symlink OLD, NEW`, `link OLD, NEW`: a link at NEW to OLD (a symbolic one's OLD is read from NEW's folder).
+_PERL_LINK = re.compile(r"(?<![\w$@%&>:])(symlink|link)\b\s*")
+
+
+def _perl_links(text: str, out: OtherReads) -> None:
+    """perl's links: a hard link is a copy (its source read, its link a write); a symbolic link's target, read from
+    the link's folder and from here, is a read of all below it and a folder the gate walks for links into the KB
+    (as program_reads judges `os.symlink`). One whose target or link is built at run time can't be judged."""
+    spans = _perl_string_spans(text)
+    for m in _PERL_LINK.finditer(text):
+        if any(a < m.start() <= b for a, b in spans):
+            continue  # a word inside a string
+        rest = text[m.end() :]
+        args = _perl_args(rest[1:] if rest.startswith("(") else rest)
+        out.links = True
+        targets = _perl_values(args[0], text) if len(args) >= 2 else None
+        links = _perl_values(args[1], text) if len(args) >= 2 else None
+        if m[1] == "link":
+            if targets is None:
+                out.built = True
+            else:
+                out.literal += targets
+            if links is None:
+                out.writes_built = True
+            else:
+                out.writes += links
+            continue
+        if targets is None or links is None:
+            out.links_built = True
+            continue
+        for target in targets:
+            for link in links:
+                folder = posixpath.dirname(link.rstrip("/"))
+                spots = [target] if target.startswith(("/", "~")) or not folder else [f"{folder}/{target}", target]
+                for spot in dict.fromkeys(spots):
+                    out.spelled.append((spot, COVERS, "tilde" if spot.startswith("~") else "as-is"))
+                    out.trees.append(spot)
+
+
+# What sends over the network, runs code it builds, or prints, in a perl program. Under `-i` a plain `print` writes
+# into the file: only STDOUT, STDERR, `warn` and `die` reach the real ones.
+_PERL_SENDS = re.compile(
+    r"\b(?:IO::Socket\w*|LWP\b|LWP::\w+|HTTP::(?:Tiny|Request)|Net::\w+|Mojo::UserAgent|WWW::\w+|Socket)\b"
+    r"|(?<![\w$@%&>:])(?:socket|connect|send)\s*\("
+)
+_PERL_EVALS = re.compile(r"(?<![\w$@%&>:])eval\b(?!\s*\{)")
+_PERL_PRINTS = re.compile(r"(?<![\w$@%&>:])(?:print|printf|say|warn|die)\b|\bSTD(?:OUT|ERR)\b")
+_PERL_PRINTS_IN_PLACE = re.compile(r"(?<![\w$@%&>:])(?:warn|die)\b|\bSTD(?:OUT|ERR)\b")
 
 
 def _perl_path(arg: str, text: str, out: OtherReads) -> None:
@@ -1046,7 +1175,7 @@ def _perl_command(args: list[str], text: str, out: OtherReads) -> None:
     for arg in args:
         found = _perl_values(arg, text)
         if found is None or len(found) != 1:
-            out.built = True
+            out.built = out.runs_built = True
             return
         words.append(found[0])
     if words:
@@ -1101,6 +1230,8 @@ def _perl(args: list[str]) -> OtherReads | None:
             return None  # `perl -v`, `perl -V`: no program runs
         # A program from a file (`perl x.pl`, `-x`) or from stdin: what it reads isn't in the command.
         reads = [(script, FILE)] if script not in (None, "-") else []
+        if reads and not embedded:
+            return OtherReads(reads=reads, folders=inc, script=script)
         return OtherReads(reads=reads, folders=inc, built=True)
     out = OtherReads(folders=list(inc))
     text = "\n".join(programs)
@@ -1123,20 +1254,36 @@ def _perl(args: list[str]) -> OtherReads | None:
             _perl_path(arg, text, out)
     for m in _PERL_SYSTEM.finditer(text):
         rest = text[m.end() :]
+        block = re.match(r"\{\s*(['\"])([^'\"$@\\]*)\1\s*\}\s*", rest)  # `exec {"git"} "git", "push"`
+        if block is not None:  # the program is the block's, then the list is its argv (from argv0)
+            argv: list[str] = []
+            for arg in _perl_args(rest[block.end() :]):
+                values = _perl_values(arg, text)
+                if values is None or len(values) != 1:
+                    out.built = out.runs_built = True
+                    break
+                argv.append(values[0])
+            else:
+                out.programs.append(shlex.join([block[2], *argv[1:]]))
+            continue
         _perl_command(_perl_args(rest[1:] if rest.startswith("(") else rest), text, out)
     for m in _PERL_BACKTICK.finditer(text):
         command = _perl_unescape(m[1])
         if command is None or re.search(r"(?<!\\)[$@]", m[1]):
-            out.built = True
+            out.built = out.runs_built = True  # a command it builds at run time
         else:
             out.programs.append(command)
     for m in _PERL_QX.finditer(text):
         found = _perl_quoted(text, m.end(), text[m.end()] != "'")
         if found is None or found[2]:
-            out.built = True
+            out.built = out.runs_built = True
         else:
             out.programs.append(found[1])
     _perl_rest(text, any("File::Copy" in a for a in args), inc, out)
+    _perl_links(text, out)
+    out.sends = _PERL_SENDS.search(text) is not None
+    if _PERL_EVALS.search(text):
+        out.evals = out.built = True  # a string it evaluates as code: what that reads isn't in the command
     return out
 
 
@@ -1239,8 +1386,9 @@ def _perl_rest(text: str, file_copy: bool, inc: list[str], out: OtherReads) -> N
                 out.folders += found
         elif word == "readpipe":
             _perl_command(args[:1], text, out)
-        elif file_copy:  # File::Copy's copy, move, syscopy: the source is read
+        elif file_copy:  # File::Copy's copy, move, syscopy: the source is read, the target written
             _perl_path(args[0] if args else "", text, out)
+            _perl_write(args[1] if len(args) > 1 else "", text, out)
     # Every folder @INC gains is read for its files; a relative `do`/`require` file is in one of them.
     out.folders += [d for d in inc if d not in out.folders]
     out.literal += [posixpath.join(d, f) for d in inc for f in required]
@@ -1250,6 +1398,121 @@ def _perl_rest(text: str, file_copy: bool, inc: list[str], out: OtherReads) -> N
     relative = [p for p in out.literal if not p.startswith("/")]
     out.literal += [posixpath.join(d, p) for d in chdirs for p in relative]
     out.reads += [(posixpath.join(d, w), how) for d in chdirs for w, how in list(out.reads) if not w.startswith("/")]
+
+
+# ----- moves and links --------------------------------------------------------------------------------------
+
+_MOVE_VALUES = {"-t", "--target-directory", "-S", "--suffix"}
+
+
+def _move(name: str, args: list[str]) -> OtherReads:
+    """mv, ln and link take a file out of where it was: a move or a hard link out of the KB leaves a copy of a
+    note for a later read (a hard link is the note's own inode, which no path check sees through), and a symbolic
+    link one that a reader following links (``grep -R``) reads. Their sources are reads, as a copy's are, unless
+    the target is in the KB. A symbolic link's target is relative to the link's folder, not the command's, so it
+    is judged from both (and from the target as a folder)."""
+    opts, plain = _getopt(args, _MOVE_VALUES)
+    target = _values(opts, "-t", "--target-directory")
+    symbolic = name == "ln" and _has(opts, "-s", "--symbolic")
+    if target:
+        sources, dests = plain, target
+    elif len(plain) >= 2:
+        sources, dests = plain[:-1], plain[-1:]
+    else:  # `ln -s ../x`: a link in this folder
+        sources, dests = (plain if name == "ln" else []), []
+    how = COVERS if name == "mv" or symbolic else FILE
+    reads = [(s, how) for s in sources]
+    links = name in ("ln", "link")
+    in_dest: list[tuple[str, str]] = []
+    if symbolic and not _has(opts, "-r", "--relative"):
+        for s in sources:
+            if s.startswith(("/", "~")):
+                continue
+            for dest in dests:
+                inside = posixpath.join(dest, s)
+                reads += [(inside, how), (posixpath.join(posixpath.dirname(dest), s), how)]
+                in_dest.append((inside, dest))
+    trees = [w for w, _how in reads] if symbolic else []
+    return OtherReads(
+        reads=list(dict.fromkeys(reads)),
+        dests=dests,
+        links=links,
+        trees=list(dict.fromkeys(trees)),
+        in_dest=in_dest,
+    )
+
+
+def _with_stdin(name: str, args: list[str], stdin: Sequence[str]) -> OtherReads | None:
+    """perl reading its program from stdin (``perl <<EOF``, ``perl - FILE <<EOF``): as ``perl -e``."""
+    if not stdin or any(a == "-e" or re.fullmatch(r"-[a-zA-Z]*[eE]", a) for a in args):
+        return None
+    flags = [a for a in args if a.startswith("-") and a != "-"]
+    rest = [a for a in args if not a.startswith("-") or a == "-"]
+    if rest and rest[0] != "-":
+        return None  # a script file
+    return _perl([*flags, "-e", "\n".join(stdin), *rest[1:]])
+
+
+def _interpreter(name: str, args: list[str], stdin: Sequence[str]) -> OtherReads | None:
+    from scout.kb.program_reads import program_reads
+
+    found = program_reads(name, args, stdin)
+    if found is None:
+        return None
+    return OtherReads(
+        reads=found.reads,
+        literal=found.literal,
+        spelled=found.spelled,
+        built=found.built,
+        programs=found.programs,
+        writes=found.writes,
+        writes_built=found.writes_built,
+        operand_writes=found.operand_writes,
+        argv_writes=found.argv_writes,
+        writes_pre=found.writes_pre,
+        unaccounted=found.unaccounted,
+        opaque=found.opaque,
+        script=found.script,
+        script_bare=found.script_bare,
+        runs_built=found.runs_built,
+        links=found.links,
+        sends=found.sends,
+        evals=found.evals,
+        prints=found.prints,
+        links_built=found.links_built,
+        trees=found.trees,
+        operands=found.operands,
+        imports=found.imports,
+        no_local_path=found.no_local_path,
+        no_env_path=found.no_env_path,
+        copies=found.copies,
+    )
+
+
+_SQLITE_VALUES = {"-cmd", "-init", "-separator", "-newline", "-nullvalue", "-vfs", "-mmap", "-pagecache",
+                  "-heap", "-lookaside", "-maxsize"}  # fmt: skip
+
+
+def _sqlite(args: list[str]) -> OtherReads:
+    """sqlite3 DB [SQL…]: the database it opens, the files its SQL reads (``readfile('…')``, ``.read F``,
+    ``.import F T``, ``.open F``, ``-init F``), and any other KB name in its SQL, which the gate denies."""
+    opts, plain = _getopt(args, _SQLITE_VALUES)
+    out = OtherReads(reads=[(d, FILE) for d in plain[:1] if d not in ("", ":memory:")])
+    out.reads += [(f, FILE) for f in _values(opts, "-init")]
+    sql = "\n".join([*plain[1:], *_values(opts, "-cmd")])
+    for m in re.finditer(r"\breadfile\s*\(\s*(?:'((?:[^']|'')*)'\s*\)|)", sql, re.I):
+        if m[1] is None:
+            out.built = True
+        else:
+            out.literal.append(m[1].replace("''", "'"))
+    for m in re.finditer(r"^\s*\.(?:read|import|open|restore|load)\s+(\S+)", sql, re.M | re.I):
+        out.literal.append(m[1].strip("'\""))
+    named = " ".join([*out.literal, *(w for w, _ in out.reads)])
+    out.unaccounted = bool(re.search(r"knowledge[-_]base|action-items/context", sql)) and not re.search(
+        r"knowledge[-_]base|action-items/context", named
+    )
+    out.writes += [f for f in (m[1] for m in re.finditer(r"\bwritefile\s*\(\s*'([^']*)'", sql, re.I))]
+    return out
 
 
 # ----- jq ---------------------------------------------------------------------------------------------------
@@ -1964,18 +2227,21 @@ _COPIES = {name for name, p in COPY_PROGRAMS.items() if p.kind in ("cp", "instal
 _TARS = {name for name, p in COPY_PROGRAMS.items() if p.kind == "tar"}
 NAMES = ({name for name, p in COPY_PROGRAMS.items() if p.sources} | _COMPRESSORS
          | {"diff", "gdiff", "dd", "gdd", "source", ".", "sed", "gsed", "awk", "gawk", "mawk", "nawk", "perl",
-            "look", "jq"})  # fmt: skip
+            "look", "unzip", "jq"})  # fmt: skip
 # Programs that send a file over the network (scout.kb.network_reads judges them; scp and rsync are copies).
 SENDERS = frozenset({"curl", "curlie", "wget", "wget2", "http", "https", "xh", "xhs", "sftp", "socat", "ncat", "nc",
                      "netcat", "gh"})  # fmt: skip
 NAMES |= SENDERS
+_MOVES = {"mv", "gmv", "ln", "gln", "link", "glink"}
+_PERL_IN_PLACE = re.compile(r"-[aplnswT0-9]*i")  # -i, -pi, -pi.bak; not -Mlib or -I
 
 
-def other_reads(name: str, args: list[str], *, stdin: list[str] | None = None) -> OtherReads | None:
+def other_reads(name: str, args: list[str], stdin: Sequence[str] = ()) -> OtherReads | None:
     """What ``name args`` reads beyond its operands (see the module's docstring), or None for a command that
-    reads nothing more. ``stdin``: the texts the command is fed, where the caller has them (a here-document, a
-    here-string), for a program read from there (``jq -f /dev/stdin``). A copy program's commands
-    (:func:`copy_commands`) are its programs, and see the data it copies on the way (``piped``)."""
+    reads nothing more. ``stdin``: the programs an interpreter would read there (its here-documents, a pipe's
+    text), for one that takes its program from stdin (:mod:`scout.kb.program_reads`), and jq's ``-f /dev/stdin``.
+    A copy program's commands (:func:`copy_commands`) are its programs, and see the data it copies on the way
+    (``piped``)."""
     out = _other_reads(name, args, stdin)
     commands = copy_commands(name, args)
     if out is not None and commands:
@@ -1984,13 +2250,20 @@ def other_reads(name: str, args: list[str], *, stdin: list[str] | None = None) -
     return out
 
 
-def _other_reads(name: str, args: list[str], stdin: list[str] | None = None) -> OtherReads | None:
-    if name == "find" or re.fullmatch(r"(?:python|pypy)[0-9.]*", name):
-        from scout.kb.network_reads import find_exec, http_server
+def _other_reads(name: str, args: list[str], stdin: Sequence[str] = ()) -> OtherReads | None:
+    from scout.kb.program_reads import INTERPRETER
+    from scout.kb.raw_read import program_name
 
-        return find_exec(args) if name == "find" else http_server(args)  # what they send or serve
-    if name not in NAMES and not re.fullmatch(r"perl[0-9.]*", name):
-        return None
+    if name == "find":
+        from scout.kb.network_reads import find_exec
+
+        return find_exec(args)  # what it sends
+    if re.fullmatch(r"(?:python|pypy)[0-9.]*", name):
+        from scout.kb.network_reads import http_server
+
+        served = http_server(args)
+        if served is not None:
+            return served  # `python3 -m http.server`: what it serves; another program is judged as one below
     if name in SENDERS:  # before the `--help` shortcut: a sender is judged by every word it is given
         from scout.kb.network_reads import network_reads
 
@@ -1998,6 +2271,15 @@ def _other_reads(name: str, args: list[str], stdin: list[str] | None = None) -> 
     # A copy or extract program is read whatever its options (bsdcpio copies with --help); another program
     # given --help or --version only prints.
     if name not in COPY_PROGRAMS and any(a in ("--help", "--version") for a in args):
+        return None
+    folded = program_name(name)  # `MV`, `Ln` and `PYTHON3` run them on a case-insensitive disk
+    if folded in _MOVES:
+        return _move(folded.removeprefix("g"), args)
+    if folded in ("sqlite3", "sqlite"):
+        return _sqlite(args)
+    if INTERPRETER.fullmatch(folded):
+        return _interpreter(folded, args, stdin)
+    if name not in NAMES and not re.fullmatch(r"perl[0-9.]*", name):
         return None
     if name in _COPIES:
         return _copy(COPY_PROGRAMS[name].kind, args)
@@ -2007,6 +2289,10 @@ def _other_reads(name: str, args: list[str], stdin: list[str] | None = None) -> 
         return _compressor(args)
     if name == "zip":
         return _zip(args)
+    if name == "unzip":  # unzip [-o…] ARCHIVE [FILES…] [-d DIR]: a link inside lands in DIR
+        opts, plain = _getopt(args, {"-d", "-x", "-P"})
+        dest = (_values(opts, "-d") or [""])[0]
+        return OtherReads(reads=[(a, FILE) for a in plain[:1]], archives=[(a, dest) for a in plain[:1]])
     if name == "pax":
         return _pax(args)
     if name == "cpio":
@@ -2029,5 +2315,12 @@ def _other_reads(name: str, args: list[str], stdin: list[str] | None = None) -> 
     if name in ("awk", "gawk", "mawk", "nawk"):
         return _awk(args)
     if name == "jq":
-        return _jq(args, stdin)
-    return _perl(args)
+        return _jq(args, list(stdin))
+    found = _with_stdin(name, args, stdin) or _perl(args)  # a program on stdin is judged as `perl -e`
+    in_place = any(_PERL_IN_PLACE.match(a) for a in args if not a.startswith("--"))
+    if found is not None and found.reads and in_place:
+        found.operand_writes = True  # `perl -pi -e …`: it rewrites its operands, an edit when they're KB notes
+    if found is not None:
+        program = "\n".join([*stdin, *args])
+        found.prints = (_PERL_PRINTS_IN_PLACE if in_place else _PERL_PRINTS).search(program) is not None
+    return found

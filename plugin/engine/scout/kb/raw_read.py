@@ -20,10 +20,13 @@ import shlex
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from scout.kb import shell_prefixes
 from scout.kb.shell_syntax import REDIRECT_FD, REDIRECT_OPS, python_glob
+
+if TYPE_CHECKING:
+    from scout.kb.other_reads import OtherReads
 
 KB_PATH = re.compile(r"(?:^|[\s'\"=:/<{,])(?:knowledge-base|knowledge_base|action-items/context)(?:/|\b|$)")
 KB_DIRS = ("knowledge-base", "knowledge_base", "action-items/context")
@@ -56,9 +59,25 @@ _READ_COMMANDS |= _DECOMPRESSING_READERS
 _PREFIX_WORDS = set(shell_prefixes.ALL)
 # Prefix flags that take a separate value (`xargs -n 1 wc`, `nice -n 10 cat`): the value is not the command.
 _PREFIX_VALUE_FLAGS = {
-    "xargs": {"-n", "-I", "-L", "-P", "-s", "-d", "-E", "-a", "--max-args", "--max-procs", "--delimiter"},
+    "xargs": {
+        "-n",
+        "-I",
+        "-J",
+        "-R",
+        "-S",
+        "-L",
+        "-P",
+        "-s",
+        "-d",
+        "-E",
+        "-a",
+        "--max-args",
+        "--max-procs",
+        "--delimiter",
+    },  # -J, -R, -S: BSD's replstr, its count and size
     "parallel": {"-j", "-n", "-N", "-I", "--jobs"},
     "nice": {"-n"},
+    "time": {"-o", "-f", "--output", "--format"},  # GNU time's `-o FILE`: FILE gets the timing, not the command
     "sudo": {"-u", "-g", "-C", "-D", "-h", "-p", "-U"},
     "env": {"-u", "-C", "-S", "-P", "--unset", "--chdir", "--split-string"},
     "timeout": {"-s", "-k", "--signal", "--kill-after"},
@@ -99,11 +118,13 @@ _READ_VALUE_FLAGS = {
     "mapfile": {"-d", "-n", "-O", "-s", "-u", "-C", "-c"},
     "readarray": {"-d", "-n", "-O", "-s", "-u", "-C", "-c"},
 }
-# What puts KB paths in front of a later command: a KB path, or a `scoutctl kb` command that prints paths.
+# What puts KB paths in front of a later command: a KB path, or a `scoutctl kb` (or `scoutctl query`) command that
+# prints paths.
 # (`kb read` prints a note's labelled text: reading that through a pipe or a variable is fine.)
 _KB_SOURCE = re.compile(
     r"(?:knowledge-base|knowledge_base|action-items/context)"
     r"|\b(?i:scoutctl)\s+kb\s+(?:files|search|resolve|name-lookup|delta|structure|query|related|traverse|path|paths|neighbors|backlinks|link-gaps|stat)\b"
+    r"|\b(?i:scoutctl)\s+query\s+(?:search|related)\b"
 )
 # knowledge-base/ontology/schema.yaml and parser.py are tooling, not notes: reading them is fine.
 ONTOLOGY_TOOLING = re.compile(r"(?:^|/)(?:knowledge-base|knowledge_base)/ontology/(?:schema\.ya?ml|parser\.py)$")
@@ -129,6 +150,13 @@ class _Stripped:
         self.assignments = assignments or []  # `F=x cmd`, `env F=x cmd`: what it puts in the command's environment
 
 
+# Tools that run a command in an environment they set up: `uv run`, `poetry run`, `pipx run`, `conda run -n x`.
+_RUNNERS = {"uv", "uvx", "poetry", "pipx", "pdm", "hatch", "rye", "conda", "mamba", "micromamba", "pixi", "pipenv"}
+_RUNNER_VALUES = {"--with", "--python", "-p", "--project", "--directory", "--env-file", "--extra", "--group",
+                  "--package", "--index", "--with-requirements", "--from", "-n", "--name", "--prefix", "--spec",
+                  "-e", "--env", "--manifest-path"}  # fmt: skip
+
+
 def _strip(words: list[str]) -> _Stripped:
     """``words`` without what runs before the command: prefix programs (``xargs``, ``sudo``,
     ``env X=1``, ``timeout -s KILL 10``) with their flags and values, assignments and shell
@@ -142,6 +170,16 @@ def _strip(words: list[str]) -> _Stripped:
     while words:
         word = words[0]
         base = _command_name(word)  # `/usr/bin/env`, `/usr/bin/xargs` are prefixes too
+        if base in _RUNNERS and (base in ("uvx", "pipx") or (len(words) > 1 and _command_name(words[1]) == "run")):
+            prefix = "runner"  # `uv run python3 …`, `poetry run x.py`, `uvx tool`: what runs is the next word
+            words.pop(0)
+            if words and _command_name(words[0]) == "run":
+                words.pop(0)
+            pending = 0
+            continue
+        if prefix == "runner" and not word.startswith("-") and re.search(r"\.py[w]?$", _unquoted(word)):
+            words.insert(0, "python3")  # `uv run x.py`: python runs it
+            break
         if base in _PREFIX_WORDS and (fold(_unquoted(word)) == base or "/" in word):
             if base == "command" and len(words) > 1 and words[1] in ("-v", "-V") and not _names_kb(" ".join(words[2:])):
                 return _Stripped([], fed, chdir)  # a lookup: nothing runs (main denied one naming a KB path)
@@ -183,7 +221,7 @@ def _prefix_option(prefix: str, word: str, words: list[str]) -> tuple[str | None
     read getopt-style: ``-la x`` is ``-l`` then ``-a x``, ``-oL`` is ``-o L``, ``-Scat`` is ``-S cat``. A long or
     exact multi-letter option (``--chdir=x``, ``--sdk x``, ``-arch x``) is matched whole. ``(None, None)`` for a flag
     that takes nothing."""
-    values = _PREFIX_VALUE_FLAGS.get(prefix, set())
+    values = _RUNNER_VALUES if prefix == "runner" else _PREFIX_VALUE_FLAGS.get(prefix, set())  # `uv run --with x`
     if word.startswith("--") or word in values:
         flag, eq, attached = word.partition("=")
         if eq:
@@ -254,7 +292,7 @@ def _with_kb_paths(command: str) -> str:
     return "".join(out) + command[last:] if out else command
 
 
-_SCOUTCTL_KB = re.compile(r"\b(?i:scoutctl)\s+kb\b")
+_SCOUTCTL_KB = re.compile(r"\b(?i:scoutctl)\s+(?:kb|query)\b")
 
 
 def _kb_variables(command: str) -> set[str]:
@@ -797,6 +835,17 @@ def _follows_links(name: str, args: list[str]) -> bool:
     return any(
         f in flags or (f in ("-d", "--directories") and v == "dereference-recurse") for f, v in _options(name, args)
     )
+
+
+def follows_links(name: str, args: list[str]) -> bool:
+    """Whether reading command ``name args`` opens what a link below its operands points to: ``grep -R``/``-S``,
+    ``rg -L``, ``find -L``/``-H``/``-follow``, ``du -L``, ``ls -RL``, ``tree -l``… (``ls -L`` alone lists one
+    level). Plain ``grep -r`` follows none."""
+    if name == "ls":
+        return _follows_links(name, args) and any(f == "-R" for f, _v in _options(name, args))
+    if name in ("find", "bfs") and any(_FIND_CLUSTER.match(a.strip("\"'")) and "H" in a for a in args):
+        return True
+    return _follows_links(name, args)
 
 
 def _int(value: str | None) -> int | None:
@@ -2885,6 +2934,91 @@ def _judge_recursive(
     return any(_judge_recursive(s, in_kb, start, vault, env, depth + 1) for s in rest)
 
 
+def _edits(other: OtherReads, kb: Callable[[str], bool], where: str | None) -> bool:
+    """Whether what a program writes is an edit, as live_run's ``_kb_edit_count`` has it: every file in the KB, or
+    one it reads and writes back when all it reads is spelled out and each KB file it reads it writes back too. One
+    that does anything else an edit could hide (sends, runs code or a command, links, names the KB where the scan
+    judged no path, reads a KB file it doesn't write back) is no edit (live_run's ``_edit_alone``)."""
+    if other.sends or other.evals or other.links or other.links_built or other.runs_built or other.programs:
+        return False
+    if other.unaccounted or other.opaque:
+        return False
+
+    def at(path: str) -> str:
+        return posixpath.normpath(path if path.startswith("/") or where is None else posixpath.join(where, path))
+
+    written = {at(w) for w in other.writes}
+    if other.operand_writes or other.argv_writes:
+        written |= {at(w) for w, _how in other.reads}
+    written |= {at(src) for src, dst in other.copies if kb(dst)}  # a copy into the KB (live_run._edit_alone)
+
+    def back(path: str) -> bool:  # one it writes, or below a folder whose listed files it writes back
+        return at(path) in written or any(at(path).startswith(w.rstrip("/") + "/") for w in written)
+
+    reads = [*other.literal, *(p for p, _how, _live in other.spelled), *(w for w, _how in other.reads)]
+    if any(kb(p) and not back(p) for p in reads):
+        return False  # a KB file it reads and doesn't write back (live_run._edit_alone)
+    for start in other.writes_pre:  # a path it builds in a folder spelled outside the KB (live_run._kb_edit_count)
+        folder = start.rstrip("/") if start.endswith("/") else posixpath.dirname(start)
+        if folder and not kb(folder):
+            return False
+    if other.writes_built and not (other.writes or other.operand_writes or other.argv_writes):
+        return False  # only a path it builds (live_run._kb_edit_count)
+    if other.argv_writes and not (other.reads and all(kb(w) for w, _how in other.reads)):
+        return False  # an operand outside the KB may be where it writes what it read
+    if other.operand_writes or other.argv_writes:
+        if any(not kb(w) for w in other.writes):
+            return False  # and writes a file outside the KB by name (live_run._kb_edit_count)
+        if all(kb(w) for w, _how in other.reads):
+            return True
+        if other.built or other.spelled or other.unaccounted or other.writes:
+            return False
+        rewritten = {posixpath.normpath(w) for w, _how in other.reads}
+        return all(posixpath.normpath(p) in rewritten for p in other.literal if kb(p))
+    if all(kb(w) for w in other.writes):
+        return True
+    if other.built or other.spelled or other.reads or other.unaccounted:
+        return False
+    read = {at(p) for p in other.literal}
+    return all(kb(w) or at(w) in read for w in other.writes) and all(at(p) in written for p in other.literal if kb(p))
+
+
+def _copies_out_text(other: OtherReads, in_kb: bool) -> bool:
+    """Whether a script given a KB note also names a path outside the KB (live_run._copies_out, by spelling)."""
+    ops = [w for w, _how in other.reads if w != other.script and not w.startswith("-")]
+    kb = _lands_in_kb(in_kb)
+    return any(kb(w) for w in ops) and any(not kb(w) and ("/" in w or re.search(r"\.\w{1,8}$", w)) for w in ops)
+
+
+def _scouts_own(
+    script: str, where: str | None, vault: str | None, env: Mapping[str, str], local: Mapping[str, str]
+) -> bool:
+    """Whether the script file an interpreter runs, spelled ``script`` from ``where``, is Scout's own
+    (:func:`scout.kb.trusted_scripts.trusted_script`); False for one whose path the text can't settle."""
+    from scout.kb.trusted_scripts import trusted_script
+
+    if vault is None or where is None or re.search(r"[$`*?\[]", script):
+        return False
+    path = _cd(where, script, env, local)
+    return path is not None and trusted_script(path, Path(vault), env)
+
+
+def _runs_own_script(
+    script: str, where: str | None, vault: str | None, env: Mapping[str, str], local: Mapping[str, str]
+) -> bool:
+    """Whether the script file an interpreter runs is a run's own: outside the vault and the plugin (live_run's
+    RUN_SCRIPT_RUN); False for one whose path the text can't settle."""
+    from scout.kb.trusted_scripts import plugin_roots
+
+    if vault is None or where is None or re.search(r"[$`*?\[]", script):
+        return False
+    path = _cd(where, script, env, local)
+    if path is None:
+        return False
+    here = Path(path).resolve()
+    return not here.is_relative_to(Path(vault).resolve()) and not any(here.is_relative_to(r) for r in plugin_roots(env))
+
+
 def _judge_other(
     command: str, in_kb: bool, cwd: str | None, vault: str | None, env: Mapping[str, str], depth: int = 0
 ) -> bool:
@@ -2918,33 +3052,69 @@ def _judge_other(
                 in_kb = _names_kb(" ".join(args))
                 here = _cd(here, args[0] if args else "~", env, local)
                 continue
-            other = other_reads(name, args)
+            from scout.kb.program_reads import PIPED
+
+            # What an interpreter reading its program from stdin is fed: `echo` prints it; anything else is unseen.
+            echoed = upstream and re.match(r"\s*(?:echo|printf)\s", upstream)
+            fed = [] if not upstream else [upstream] if echoed else [PIPED + command]
+            other = other_reads(name, args, fed)
             if other is None:
                 continue
             seg_in_kb = in_kb if stripped.chdir is None else _names_kb(stripped.chdir)
             where = here if stripped.chdir is None else _cd(here, stripped.chdir, env, local)
+            if (
+                other.script is not None
+                and other.script_bare
+                and not upstream
+                and not any(n.startswith(("PYTHON", "LD_", "DYLD_")) or n == "PATH" for n, _v in stripped.assignments)
+                and not _copies_out_text(other, seg_in_kb)
+                and _scouts_own(other.script, where, vault, env, local)
+            ):
+                continue  # Scout's own script, run bare, as scoutctl (scout.kb.trusted_scripts; live_run._bare_run)
+            kb = _lands_in_kb(seg_in_kb)
+            if other.writes_something and _edits(other, kb, where):
+                # Writes only into the KB: an edit when it reads there (the gate records it), else no read at all.
+                if any(raw_kb_read(p, in_kb=seg_in_kb, cwd=where, vault=vault, env=env) for p in other.programs):
+                    return True
+                continue
+            if other.unaccounted or other.links_built:
+                return True  # it names the KB where no judged call spells a path, or links where it can't be judged
             dests = [*other.dests, *compressor_stdout_dests(name, args, _stdout_targets(piece))]
             relative = [d for d in dests if not d.startswith(("/", "~"))]
             into_kb = into_kb_counts(other) and (any(_names_kb(d) for d in dests) or (seg_in_kb and bool(relative)))
-            reads = [] if into_kb else other.reads
-            if any(_names_kb(w) or _glob_names_kb(w) for w, _how in reads) or any(
+            # `ln -s T DIR`'s DIR/T only when DIR is spelled as a folder (the text can't look)
+            not_dirs = {w for w, dest in other.in_dest if not dest.endswith("/")}
+            reads = [] if into_kb else [(w, how) for w, how in other.reads if w not in not_dirs]
+            if other.script is not None and _runs_own_script(other.script, where, vault, env, local):
+                reads = [(w, how) for w, how in reads if w == other.script]  # its operands: recorded (live_run)
+            if other.links:  # a link's target read from its folder: `knowledge-base/../docs/a.md` is docs/a.md
+                reads = [(posixpath.normpath(w) if "/" in w else w, how) for w, how in reads]
+            spelled = [(p, how) for p, how, _live in other.spelled]  # a program's own paths
+            if any(_names_kb(w) or _glob_names_kb(w) for w, _how in [*reads, *spelled]) or any(
                 _names_kb(p) for p in [*other.literal, *other.folders]
             ):
                 return True
-            if seg_in_kb and any(not w.startswith(("/", "~")) for w in [*(w for w, _ in reads), *other.literal]):
+            near = [w for w in [*(w for w, _ in [*reads, *spelled]), *other.literal] if not w.startswith(("/", "~"))]
+            if seg_in_kb and near:
                 return True
             if other.stdin_list and not into_kb and _KB_SOURCE.search(upstream):
                 return True
             if (
                 vault is not None
                 and where is not None
-                and _covers(reads, where, vault, env, local, follows=_archive_follows(name, args))
+                and _covers([*reads, *spelled], where, vault, env, local, follows=_archive_follows(name, args))
             ):
                 return True
             for program in other.programs:
                 if raw_kb_read(program, in_kb=seg_in_kb, cwd=where, vault=vault, env=env):
                     return True
     return False
+
+
+def _lands_in_kb(seg_in_kb: bool) -> Callable[[str], bool]:
+    """Whether a path a program writes lands in the KB, by its spelling: it names a KB folder, or it's relative
+    and the command runs in one."""
+    return lambda word: _names_kb(word) or (seg_in_kb and not word.startswith(("/", "~")))
 
 
 # `>& 2`, `>& 1` and `>& -` duplicate or close a descriptor, with or without the space: no file is named, so the
