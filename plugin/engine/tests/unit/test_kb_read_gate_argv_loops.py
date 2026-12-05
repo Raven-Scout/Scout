@@ -398,8 +398,25 @@ def test_perls_shift_of_another_list_reads_no_operand(program: str) -> None:
     assert found is None or found.reads == [], program
 
 
-def test_perls_shift_in_a_program_with_a_sub_reads_the_operands_and_stays_built() -> None:
+def test_perls_shift_in_a_subs_body_reads_no_operand_and_stays_built() -> None:
     """In a sub ``shift`` takes the sub's own arguments: the scalar may be any path, so it stays a path built at
-    run time, and the operands are judged too."""
+    run time, and no operand is read by it. One the program hands the sub is (``r(shift)``, ``r(@ARGV)``)."""
     found = other_reads("perl", ["-e", "sub r { my $p = shift; open(F, '<', $p); print <F> } r($x)", "f1"])
-    assert found is not None and found.built and found.reads == [("f1", FILE)]
+    assert found is not None and found.built and found.reads == []
+    for call in ("r(shift)", "r(@ARGV)", "r($_) for @ARGV", "my $c = sub { r(shift) }; $c->(shift)"):
+        found = other_reads("perl", ["-e", f"sub r {{ my $p = shift; open(F, '<', $p); print <F> }} {call}", "f1"])
+        assert found is not None and found.reads == [("f1", FILE)], call
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        """perl -e 'my %h = (a => 1); print $h{{shift}} // "none"' {ops}""",  # a hash key
+        """perl -e 'my $q = Queue->new; print $q->shift' {ops}""",  # a method
+        """perl -e 'sub first {{ my $x = shift; return $x + 1 }} print first(2)' {ops}""",  # the sub's own argument
+    ],
+)
+def test_perls_shift_that_takes_no_operand_reads_no_kb_operand(home: Path, form: str) -> None:
+    assert _run(home, form.format(ops=KB)) is None, form
+    assert _events(home, "unresolved_read") == []
+    assert not _raw(form.format(ops=KB)), form

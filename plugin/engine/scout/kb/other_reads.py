@@ -844,12 +844,31 @@ def _awk_program(program: str, given: dict[str, str], out: OtherReads) -> None:
 
 
 _PERL_OPEN = re.compile(r"\bopen\s*\(?\s*(?:(?:my|our|local)\s+)?(?:\$\w+|\*?\w+)\s*,\s*")
-# `shift` and `pop` with no array of their own take an operand off `@ARGV` (in a sub, one of the sub's arguments: the
-# operands are judged all the same, and the scalar is a path built at run time, `_perl_operand`).
-_PERL_SHIFT = r"\b(?:shift|pop)\b(?!\s*(?:->|=>|\(?\s*[@$]))"
-_PERL_READS_ARGV = re.compile(
-    r"<<?>>?|<ARGV>|\bARGV\b|\$ARGV\b|\breadline\s*\(?\s*\)?\s*;|\beof\s*\(\s*\)|" + _PERL_SHIFT
-)
+# `shift` and `pop` with no array of their own take an operand off `@ARGV`. Not a hash key (`$h{shift}`), a method
+# (`$q->shift`) or a variable of that name; and in a sub's body they take the sub's arguments, not an operand
+# (`_perl_outside_subs`: the scalar is still a path built at run time, `_perl_operand`).
+_PERL_SHIFT = re.compile(r"(?<![\w$@%&{])(?<!->)(?:shift|pop)\b(?!\s*(?:->|=>|\(?\s*[@$]))")
+_PERL_READS_ARGV = re.compile(r"<<?>>?|<ARGV>|\bARGV\b|\$ARGV\b|\breadline\s*\(?\s*\)?\s*;|\beof\s*\(\s*\)")
+_PERL_SUB = re.compile(r"\bsub\b(?:\s+\w+)?\s*\{")
+
+
+def _perl_outside_subs(text: str) -> str:
+    """``text`` without the bodies of its subs (``sub f { … }``, ``sub { … }``), by brace depth; a body that never
+    closes runs to the end."""
+    kept: list[str] = []
+    at = 0
+    for m in _PERL_SUB.finditer(text):
+        if m.start() < at:
+            continue  # a sub inside a body already dropped
+        kept.append(text[at : m.end()])
+        depth, at = 1, m.end()
+        while at < len(text) and depth:
+            depth += {"{": 1, "}": -1}.get(text[at], 0)
+            at += 1
+        kept.append("}" if not depth else "")
+    return "".join(kept) + text[at:]
+
+
 _PERL_SYSTEM = re.compile(r"\b(?:system|exec)\b\s*")
 _PERL_BACKTICK = re.compile(r"`([^`]*)`")
 _PERL_QX = re.compile(r"\bqx\s*(?=[^\w\s])")
@@ -1281,7 +1300,9 @@ def _perl(args: list[str]) -> OtherReads | None:
         return OtherReads(reads=reads, folders=inc, built=True)
     out = OtherReads(folders=list(inc))
     text = "\n".join(programs)
-    if loops or _PERL_READS_ARGV.search(text):
+    # `shift` is looked for in the text as perl reads it: quoted, the command's `{` and `$` come here shielded.
+    as_read = _perl_outside_subs(text.translate(_JQ_UNSHIELD))
+    if loops or _PERL_READS_ARGV.search(text) or _PERL_SHIFT.search(as_read):
         out.reads += [(o, FILE) for o in operands if o != "-"]
     for m in _PERL_OPEN.finditer(text):
         _perl_open(_perl_args(text[m.end() :]), text, out)
