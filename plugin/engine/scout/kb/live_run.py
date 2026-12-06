@@ -4246,15 +4246,20 @@ def _arith_facts_for(text: str, redefined: frozenset[str]) -> _Facts:
 
 # Programs that can only print a number, for a value read as arithmetic (review of #840, round 7): wc's counts (of
 # its input or files), grep -c, git rev-list --count, date +%s, stat's times and sizes, as a pipeline's last stage.
+# One literal file operand of a number producer: no glob (a run may name a file `1+a[$(cmd)]`, and `grep -c x tmp/*`
+# prints names beside counts), no quote, no expansion (round 9 of #840).
+_NUM_OPERAND = r"[^\s;&|<>()`$*?\[\]{}'\"]+"
 _NUMERIC_BODY = re.compile(
     r"\s*(?:(?:[^;&`$()|]|\$(?!\())*\|\s*)?"  # one stage before it, `$x` allowed but no substitution
     r"(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|<>()`]*\s+)*"  # `TZ=UTC date +%s`
     r"(?:"
-    r"wc(?:\s+-[lcwmL]+)+(?:\s*<?\s*[^\s;&|<>()`$]+)*"
-    r"|grep(?:\s+-[A-Za-z]+)*\s+(?:-[A-Za-z]*c[A-Za-z]*|--count)\b[^;&|<>`$()]*"
-    r"|git\s+rev-list\s+(?:[^;&|<>`$()]*\s)?--count\b[^;&|<>`$()]*"
+    r"wc(?:\s+-[lcwmL]+)+(?:\s*<\s*" + _NUM_OPERAND + r"|\s+" + _NUM_OPERAND + r")?"
+    # grep's count of one file or its stdin; never -r, -H, -l or -L, which print names
+    r"|grep(?=(?:\s+-[A-Za-z]+)*\s+(?:-[A-Za-z]*c[A-Za-z]*|--count)(?:\s|$))(?:\s+(?:-[cEFiwvxsPhoaUz]+|--count))+"
+    r"\s+(?:-e\s+)?(?:'[^']*'|\"[^\"$`]*\"|" + _NUM_OPERAND + r")(?:\s*<?\s*" + _NUM_OPERAND + r")?"
+    r"|git\s+rev-list(?:\s+" + _NUM_OPERAND + r")*?\s+--count(?:\s+" + _NUM_OPERAND + r")*"
     r"|date(?:\s+(?:-[A-Za-z]+|\"[^\"`]*\"|'[^']*'|[^\s;&|<>()`'\"+][^\s;&|<>()`]*))*\s+['\"]?\+%s['\"]?"
-    r"|stat\s+(?:-c\s*['\"]?%[YXZs]['\"]?|-f\s*['\"]?%[mazc]['\"]?)(?:\s+[^\s;&|<>()`$]+)+"
+    r"|stat\s+(?:-c\s*['\"]?%[YXZs]['\"]?|-f\s*['\"]?%[mazc]['\"]?)\s+" + _NUM_OPERAND + r""
     r")"
     r"(?:\s*2>\s*/dev/null)?(?:\s*\|\|\s*(?:true|:|echo\s+['\"]?[0-9]+['\"]?))?\s*"  # `… || true`, `… || echo 0`
 )
@@ -4305,12 +4310,33 @@ def _arith_piece(shell: str, masked: str, a: int, b: int) -> str:
 
 
 _GUARD_DIGITS = r"""['"]?\^\[(?:0-9|\[:digit:\])\]\+\$['"]?"""
-_GUARD_EXITS = r"(?:exit|return)(?![\w.-])"
+# Only `exit` stops a script run as a program: at its top level `return` fails and the script goes on (round 9).
+_GUARD_EXITS = r"exit(?:\s+(?:[0-9]+|\$\?))?"
 
 
 def _exits(body: str) -> bool:
-    """Whether ``body`` (a guard's failure branch) runs `exit` or `return` as one of its commands."""
-    return bool(re.search(r"(?:^|[;&\n{]|\bthen\b|\belse\b)\s*" + _GUARD_EXITS, body))
+    """Whether ``body`` (a guard's failure branch) runs `exit` unconditionally in the current shell: a command of
+    its own (after `;` or a newline, never after `&&`, `||` or in a pipe), with no condition, loop, subshell or
+    substitution before it in the branch (round 9 of #840: `{ false && exit 1; }` stops nothing)."""
+    for k, seg in enumerate(re.split(r"[;\n]", body)):
+        if re.fullmatch(r"\s*" + _GUARD_EXITS + r"\s*", seg):
+            before = ";".join(re.split(r"[;\n]", body)[:k])
+            return not re.search(r"(?<![\w$-])(?:if|while|until|for|select|case)(?![\w-])|[()`]", before)
+    return False
+
+
+def _first_in_list(masked: str, start: int) -> bool:
+    """Whether the command at ``start`` begins its and-or list: nothing but a `;`, a newline or the text's start
+    before it (round 9: in `true || [[ … ]] || exit` the test never runs)."""
+    before = masked[:start].rstrip(" \t")
+    return not before or before[-1] in ";\n"
+
+
+def _ends_list(masked: str, end: int) -> bool:
+    """Whether the and-or list ends at ``end`` in the current shell: a `;`, a newline or the text's end next, never
+    a pipe or `&` (round 9: `… || exit 1 | cat` exits a pipeline's subshell)."""
+    after = masked[end:].lstrip(" \t")
+    return not after or after[0] in ";\n" and not after.startswith(";;")
 
 
 def _top_level(text: str, pos: int) -> bool:
@@ -4346,12 +4372,22 @@ def _digit_guarded(text: str, name: str) -> bool:
     test = r"\[\[\s*" + ref + r"\s*=~\s*" + _GUARD_DIGITS + r"\s*\]\]"
     negated = r"(?:!\s*" + test + r"|\[\[\s*!\s*" + ref + r"\s*=~\s*" + _GUARD_DIGITS + r"\s*\]\])"
     branch = r"(?:" + _GUARD_EXITS + r"|\{(?P<body>[^{}]*)\})"
+    empty = r"""(?:''|""|)"""
+    first_arm = r"\(?\s*(?:" + empty + r"\s*\|\s*)?\*\[!0-9\]\*(?:\s*\|\s*" + empty + r")?\s*\)"
     forms = [
         test + r"\s*\|\|\s*" + branch,
         negated + r"\s*&&\s*" + branch,
         r"\bif\s+" + negated + r"\s*;?\s*then\b(?P<then>(?:(?!\b(?:if|fi|else|elif)\b)[\s\S])*?)\bfi\b",
-        r"\bcase\s+" + ref + r"\s+in\b(?P<pre>(?:(?!\besac\b)[\s\S])*?)\*\[!0-9\]\*\s*\)(?P<arm>[\s\S]*?);;",
+        # The exiting arm must be the first: an earlier one catches the value first (round 9).
+        r"\bcase\s+" + ref + r"\s+in\s+" + first_arm + r"(?P<arm>(?:(?!;;)[\s\S])*?);;",
     ]
+    # Set again after the guard (`n=$(cat …)`, `read -r n`, `printf -v n`, `for n in`, `mapfile n`): unchecked.
+    reset = re.compile(
+        r"(?<![\w$-])" + re.escape(name) + r"\+?="
+        r"|(?<![\w-])(?:read|mapfile|readarray)\b[^;&|\n]*(?<![\w$-])" + re.escape(name) + r"(?![\w-])"
+        r"|(?<![\w-])printf\s+-v\s*" + re.escape(name) + r"(?![\w-])"
+        r"|(?<![\w-])(?:for|select)\s+" + re.escape(name) + r"\s+in\b"
+    )
     for form in forms:
         for m in re.finditer(form, masked):
             body = m.groupdict().get("body")
@@ -4360,10 +4396,20 @@ def _digit_guarded(text: str, name: str) -> bool:
                 continue
             if arm is not None and not _exits(arm):
                 continue
+            if not _first_in_list(masked, m.start()):
+                continue
+            end = m.end()
+            if m[0].startswith("case"):
+                esac = re.compile(r"(?<![\w-])esac(?![\w-])").search(masked, end)
+                end = esac.end() if esac else len(masked)
+            if not _ends_list(masked, end):
+                continue  # `fi | cat`, `esac &`, `|| exit 1 | cat`: the exit is a subshell's
             if not _top_level(masked, m.start()):
                 continue
             if name in _IDENTIFIER.findall(_strict_arith_reads(shell[: m.start()])):
                 continue  # read before it was checked
+            if reset.search(masked, m.end()):
+                continue  # set again after it was checked
             return True
     return False
 
@@ -4494,11 +4540,38 @@ def _shell_arith_reads(text: str) -> str:
     return "\n".join(reads)
 
 
+def _runs_unknown_shell(text: str) -> bool:
+    """Whether ``text`` runs shell text the gate can't read (round 9 of #840): a variable or substitution handed to
+    `eval` or a shell's `-c` (`eval "$c"`, `bash -c "$c"`), a process substitution sourced or run (`source <(…)`,
+    `bash <(…)`, `bash < <(…)`), or a pipe into a shell reading its stdin (`printf '…' | bash`). A here-document
+    fed to a shell is read (:func:`_shell_arith_reads`), not this."""
+    cut = _strip_comments(_split_heredocs(text)[0])
+    blank = list(cut)
+    for a, b in _quoted_spans(cut):
+        if cut[a] == "'":
+            blank[a:b] = " " * (b - a)
+    masked = "".join(blank)
+    if re.search(r"(?<![\w.-])eval\s+[^;&|\n]*[$`]", masked):
+        return True
+    if re.search(_SHELL_C.pattern + r"[^;&|\n]*[$`]", masked):
+        return True
+    if re.search(r"(?<![\w.-])(?:source|\.|" + _SHELL_NAME + r")\s+(?:<\s*)?<\(", masked):
+        return True
+    for line in re.split(r"[;&\n]", masked):
+        stages = line.split("|")
+        if "<<__scout_hd_" in line:
+            continue  # a here-document's body is read as shell already
+        if len(stages) > 1 and any(_runs_shell_stdin(stage) for stage in stages[1:]):
+            return True
+    return False
+
+
 @functools.lru_cache(maxsize=4096)
 def _input_arithmetic_for(text: str, redefined: frozenset[str]) -> bool:
     facts = _arith_facts_for(text, redefined)
     strict = _shell_arith_reads(text)
-    if not facts[0] and not strict.strip():
+    unknown = _runs_unknown_shell(text)
+    if not facts[0] and not strict.strip() and not unknown:
         return False
     if _CMD_OUTPUT in strict:  # `$(( $(python3 -c …) ))`: what a program prints, read as arithmetic
         return True
@@ -4529,6 +4602,8 @@ def _input_arithmetic_for(text: str, redefined: frozenset[str]) -> bool:
             ):
                 inputs.add(name)
                 grown = True
+    if unknown:
+        return True  # shell text the gate can't read runs while a value from input is in scope
     reached = set(_IDENTIFIER.findall(strict))
     todo = list(reached)
     while todo:  # `y=$x; (( y ))` reads x's value too

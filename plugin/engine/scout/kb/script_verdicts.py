@@ -169,6 +169,23 @@ def _wide_budgets(seconds: float = 600.0) -> Iterator[None]:
             setattr(live_run, name, value)
 
 
+# The files the last :func:`_walk` read, in the vault, by blob: what a denial is kept against (round 9 of #840).
+LAST_DEPS: dict[str, str] = {}
+
+
+def _dep_blobs(home: Path, paths: list[str]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for one in dict.fromkeys(paths):
+        real = Path(one).resolve()
+        if not real.is_relative_to(home):
+            continue
+        try:
+            out[real.relative_to(home).as_posix()] = _blob(real.read_bytes(), "0" * 40)
+        except OSError:
+            out[real.relative_to(home).as_posix()] = ""
+    return out
+
+
 def _walk(vault: Path, rel: str, env: Mapping[str, str], seconds: float = 600.0) -> dict[str, Any] | None:
     """One script's verdict as a run would get it, walked whole: the entry to keep, or None (denied, or the gate
     couldn't finish it)."""
@@ -200,11 +217,14 @@ def _walk(vault: Path, rel: str, env: Mapping[str, str], seconds: float = 600.0)
     finally:
         live_run.CACHE_BUILD = None
         gate._record_unresolved_read, gate._record_tracked_script_kb_reads = real_unresolved, real_tracked
+    home = vault.resolve()
+    if build is not None:
+        LAST_DEPS.clear()
+        LAST_DEPS.update(_dep_blobs(home, [entry, *build["deps"]]))
     if reason is not None or build is None:
         return None
     from scout.kb.script_files import TRACKED, vault_class
 
-    home = vault.resolve()
     deps: list[list[str]] = []
     for one in dict.fromkeys([entry, *build["deps"]]):
         real = Path(one).resolve()
@@ -311,27 +331,36 @@ def record(vault: Path, env: Mapping[str, str]) -> int | None:
     # the gate's switches changed (round 8 of #840), so a script too big to judge doesn't spend the budget each time.
     previous = data["vaults"].get(store.vault_key(vault))
     engine = _engine_version()
-    denied_before: dict[str, str] = {}
+    denied_before: dict[str, dict[str, str]] = {}
     if isinstance(previous, dict) and previous.get("engine") == engine and previous.get("switches") == _switches():
         raw = previous.get("denied")
         if isinstance(raw, dict):
-            denied_before = {k: v for k, v in raw.items() if isinstance(k, str) and isinstance(v, str)}
+            for k, v in raw.items():
+                if isinstance(k, str) and isinstance(v, dict) and all(isinstance(x, str) for x in v.values()):
+                    denied_before[k] = {str(a): str(b) for a, b in v.items()}
+    home = vault.resolve()
     entries: dict[str, Any] = {}
-    denied: dict[str, str] = {}
+    denied: dict[str, dict[str, str]] = {}
     deadline = time.monotonic() + BUILD_BUDGET_S
     for rel in _build_order(vault, listing, baseline.blobs):
-        blob = blob_of.get(rel, "")
-        if blob and denied_before.get(rel) == blob:
-            denied[rel] = blob  # unchanged since its last walk kept nothing
+        before = denied_before.get(rel)
+        # Unchanged since its last walk kept nothing: it, and every file that walk read (round 9 of #840).
+        if (
+            before
+            and before.get(rel) == blob_of.get(rel)
+            and _dep_blobs(home, [str(home / d) for d in before]) == before
+        ):
+            denied[rel] = before
             continue
         left = deadline - time.monotonic()
         if left <= 1.0:
             break  # past the budget: the rest stay walked live
+        LAST_DEPS.clear()
         kept = _walk(vault, rel, run_env, min(WALK_CAP_S, left))  # each walk ends with its cap or the budget
         if kept is not None:
             entries[rel] = kept
-        elif blob and left > WALK_CAP_S:  # a walk cut short by the budget's end, not its cap, is tried again
-            denied[rel] = blob
+        elif left > WALK_CAP_S:  # a walk cut short by the budget's end, not its cap, is tried again
+            denied[rel] = {**LAST_DEPS, **_dep_blobs(home, [str(home / rel)])}
     data["vaults"][store.vault_key(vault)] = {
         "baseline": baseline.recorded,
         "switches": _switches(),

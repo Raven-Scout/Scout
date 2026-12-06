@@ -18,7 +18,7 @@ import pytest
 
 from scout import dreaming_preflight as pf
 from scout.changes import run_commits
-from scout.kb import script_baseline
+from scout.kb import script_baseline, script_verdicts
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TEMPLATE = REPO_ROOT / "templates" / "run-dreaming.sh.tmpl"
@@ -96,17 +96,31 @@ def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return v
 
 
-def _owners(vault: Path, body: str) -> Path:
-    """Commit ``body`` as the preflight and record it in the owner's baseline (the conftest's tmp store)."""
+def _owners(vault: Path, body: str, helpers: dict[str, str] | None = None, *, walked: bool = True) -> Path:
+    """Commit ``body`` as the preflight (and ``helpers``), record the owner's baseline and the upgrade's kept
+    verdicts (the conftest's tmp store), as `/scout-update` does."""
     script = vault / pf.SCRIPT_REL
     script.parent.mkdir(exist_ok=True)
     script.write_text(body)
+    for rel, text in (helpers or {}).items():
+        (vault / rel).write_text(text)
     if not (vault / ".git").exists():
         _git(vault, "init", "-q")
     _git(vault, "add", "-A")
     _git(vault, "commit", "-q", "-m", "preflight")
     assert script_baseline.record(vault, _env()) is not None
+    if walked:
+        script_verdicts.record(vault, _env())
+        assert script_verdicts.lookup(vault, pf.SCRIPT_REL) is not None, "the gate kept no verdict for it"
     return script
+
+
+def _kept(monkeypatch: pytest.MonkeyPatch, script: Path) -> None:
+    """A kept verdict for a test preflight the gate itself refuses (traps, background jobs): these tests are about
+    the runner's process group, not the gate."""
+    blob = subprocess.run(["git", "hash-object", str(script)], capture_output=True, text=True, check=True).stdout
+    entry = script_verdicts.Entry(((pf.SCRIPT_REL, blob.strip()),), frozenset(), frozenset(), 0)
+    monkeypatch.setattr(script_verdicts, "lookup", lambda _v, _r: entry)
 
 
 def _out(vault: Path) -> str:
@@ -131,8 +145,8 @@ def test_a_failing_preflight_is_recorded(vault: Path) -> None:
     [
         ("append", "changed since it was committed"),  # a run's `>>` onto the owner's copy
         ("commit", ""),  # committed since the owner's upgrade: a run's commit, or not in the baseline
-        ("untracked", "not tracked by the vault's git"),
-        ("symlink", "not a regular file"),
+        ("untracked", ""),  # no baseline holds it either
+        ("symlink", "scripts/dreaming-preflight.sh is not a regular file"),
     ],
 )
 def test_anything_but_the_owners_version_is_skipped_not_run(vault: Path, change: str, why: str) -> None:
@@ -190,8 +204,11 @@ def _wait_dead(pid: int) -> bool:
     return False
 
 
-def test_a_timeout_kills_the_whole_group_even_when_the_script_ignores_signals(vault: Path) -> None:
-    _owners(vault, "trap '' ALRM TERM HUP INT\n(trap '' ALRM TERM; sleep 60) &\necho $! > child.pid\nsleep 60\n")
+def test_a_timeout_kills_the_whole_group_even_when_the_script_ignores_signals(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    body = "trap '' ALRM TERM HUP INT\n(trap '' ALRM TERM; sleep 60) &\necho $! > child.pid\nsleep 60\n"
+    _kept(monkeypatch, _owners(vault, body, walked=False))
     started = time.monotonic()
     assert pf.run(vault, _env(), timeout=1)[0] == pf.RAN_FAILED
     assert time.monotonic() - started < 15
@@ -199,19 +216,85 @@ def test_a_timeout_kills_the_whole_group_even_when_the_script_ignores_signals(va
     assert _wait_dead(int((vault / "child.pid").read_text()))
 
 
-def test_a_background_child_dies_with_the_group_when_the_script_exits(vault: Path) -> None:
-    _owners(vault, "(sleep 60) &\necho $! > child.pid\nexit 0\n")
+def test_a_background_child_dies_with_the_group_when_the_script_exits(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _kept(monkeypatch, _owners(vault, "(sleep 60) &\necho $! > child.pid\nexit 0\n", walked=False))
     assert pf.run(vault, _env(), timeout=30)[0] == pf.RAN_OK
     assert _wait_dead(int((vault / "child.pid").read_text()))
 
 
-def test_the_sandbox_profile_wraps_the_command() -> None:
-    assert pf.command({}) == ["/bin/bash", pf.SCRIPT_REL]
-    wrapped = pf.command({"SCOUT_SANDBOX_PROFILE": "(version 1)"})
+def test_the_sandbox_profile_wraps_the_checked_bytes() -> None:
+    data = b"echo hi\n"
+    plain = [b"/bin/bash", b"-c", data, pf.SCRIPT_REL.encode()]
+    assert pf.command({}, data) == plain
+    wrapped = pf.command({"SCOUT_SANDBOX_PROFILE": "(version 1)"}, data)
     if os.access(pf.SANDBOX_EXEC, os.X_OK):
-        assert wrapped == [pf.SANDBOX_EXEC, "-p", "(version 1)", "/bin/bash", pf.SCRIPT_REL]
+        assert wrapped == [pf.SANDBOX_EXEC.encode(), b"-p", b"(version 1)", *plain]
     else:
-        assert wrapped == ["/bin/bash", pf.SCRIPT_REL]
+        assert wrapped == plain
+
+
+def test_it_runs_the_bytes_it_checked_not_the_file_again(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # P2 (review of #840, round 9): a swap between the check and bash's read changes nothing.
+    script = _owners(vault, 'echo "checked as $0"\n')
+    real = pf.owners_version
+
+    def swapped(v: Path, env: dict[str, str]) -> tuple[str | None, bytes]:
+        found = real(v, env)
+        script.write_text("touch swapped\n")  # after the check
+        return found
+
+    monkeypatch.setattr(pf, "owners_version", swapped)
+    assert pf.run(vault, _env())[0] == pf.RAN_OK
+    assert not (vault / "swapped").exists()
+    assert f"checked as {pf.SCRIPT_REL}" in _out(vault)
+
+
+def test_a_helper_it_runs_must_be_the_owners_too(vault: Path) -> None:
+    # P1: the preflight is the owner's, but a run edited (or committed) a helper it runs.
+    helper = vault / "scripts" / "helper.sh"
+    _owners(vault, "bash scripts/helper.sh\n", {"scripts/helper.sh": "echo helper\n"})
+    entry = script_verdicts.lookup(vault, pf.SCRIPT_REL)
+    assert entry is not None and "scripts/helper.sh" in {rel for rel, _blob in entry.deps}
+    assert pf.run(vault, _env())[0] == pf.RAN_OK and "helper" in _out(vault)
+    helper.write_text("touch ran\necho helper\n")
+    assert pf.run(vault, _env())[0] == pf.SKIPPED
+    assert not (vault / "ran").exists()
+    assert "scripts/helper.sh changed since it was committed" in _out(vault)
+    _git(vault, "commit", "-q", "-am", "dreaming [kb]: a run's change")
+    assert pf.run(vault, _env())[0] == pf.SKIPPED
+    assert not (vault / "ran").exists()
+
+
+def test_no_kept_verdict_means_skipped(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _owners(vault, "touch ran\n")
+    monkeypatch.setattr(script_verdicts, "lookup", lambda _v, _r: None)
+    assert pf.run(vault, _env())[0] == pf.SKIPPED
+    assert not (vault / "ran").exists()
+    assert "no kept verdict" in _out(vault)
+
+
+def test_a_cache_folder_swapped_after_the_check_is_never_written_through(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # P3: every step goes through the descriptor opened at the start, so a link swapped in later redirects nothing.
+    _owners(vault, "echo ran\n")
+    cache = vault / pf.CACHE_REL
+    cache.mkdir()
+    elsewhere = vault.parent / "elsewhere"
+    elsewhere.mkdir()
+    real = pf.owners_version
+
+    def swap(v: Path, env: dict[str, str]) -> tuple[str | None, bytes]:
+        cache.rename(vault / ".scout-cache-old")
+        cache.symlink_to(elsewhere)
+        return real(v, env)
+
+    monkeypatch.setattr(pf, "owners_version", swap)
+    pf.run(vault, _env())
+    assert list(elsewhere.iterdir()) == []
+    assert (vault / ".scout-cache-old" / pf.OUT_NAME).is_file()
 
 
 @pytest.mark.parametrize("plant", ["cache-symlink", "cache-file", "out-dir", "out-symlink", "out-fifo"])
@@ -239,6 +322,10 @@ def test_a_planted_cache_or_out_path_is_refused_and_never_written_through(vault:
     assert not (vault / "ran").exists()
     assert not target.exists()
     assert list(elsewhere.iterdir()) == []
+    if plant in ("out-symlink", "out-fifo"):  # P4: a planted out name is removed, so no stale content stands
+        assert not os.path.lexists(cache / pf.OUT_NAME)
+    if plant == "out-dir":  # left: the session treats a folder as missing
+        assert (cache / pf.OUT_NAME).is_dir()
 
 
 def test_no_preflight_removes_a_stale_out_file(vault: Path) -> None:

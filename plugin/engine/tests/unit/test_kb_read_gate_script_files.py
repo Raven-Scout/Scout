@@ -2170,6 +2170,24 @@ READ_N = "n=$(cat tmp/n.txt)\n"
         READ_N + "export n\nsh -ec 'echo $((n + 1))'\n",
         READ_N + "trap 'echo $((n + 1))' EXIT\n",
         READ_N + "export n\nbash <<< 'echo $((n + 1))'\n",
+        # Round 9: guards that still don't hold.
+        READ_N + "[[ $n =~ ^[0-9]+$ ]] || return 1\necho $((n + 1))\n",  # `return` at a script's top level
+        READ_N + "true || [[ $n =~ ^[0-9]+$ ]] || exit 1\necho $((n + 1))\n",  # not the list's first command
+        READ_N + "[[ $n =~ ^[0-9]+$ ]] || exit 1 | cat\necho $((n + 1))\n",  # a pipeline's subshell exits
+        READ_N + "if ! [[ $n =~ ^[0-9]+$ ]]; then exit 1; fi | cat\necho $((n + 1))\n",
+        READ_N + "[[ $n =~ ^[0-9]+$ ]] || { false && exit 1; }\necho $((n + 1))\n",  # a conditional exit
+        READ_N + "case $n in [0-9]*) ;; *[!0-9]*) exit 1 ;; esac\necho $((n + 1))\n",  # an earlier arm catches it
+        READ_N + "[[ $n =~ ^[0-9]+$ ]] || exit 1\nn=$(cat tmp/n.txt)\necho $((n + 1))\n",  # read again after
+        READ_N + "[[ $n =~ ^[0-9]+$ ]] || exit 1\nread -r n < tmp/n.txt\necho $((n + 1))\n",
+        # Shell text the gate can't read, run while input is in scope.
+        READ_N + "c='echo $((n + 1))'\neval \"$c\"\n",
+        READ_N + "export n\nc='echo $((n + 1))'\nbash -c \"$c\"\n",
+        READ_N + "export n\nsource <(echo 'echo $((n + 1))')\n",
+        READ_N + "export n\nprintf '%s\\n' 'echo $((n + 1))' | bash\n",
+        # A number producer handed a glob prints what files are named (`1+a[$(cmd)]`).
+        "echo $(( $(grep -c x tmp/*) ))\n",
+        "c=$(grep -c x tmp/*)\necho $((c + 1))\n",
+        "c=$(wc -l tmp/*)\necho $((c + 1))\n",
     ],
 )
 def test_guards_that_dont_stop_and_arithmetic_in_shell_run_text_deny(repo: Path, text: str) -> None:
@@ -2184,6 +2202,7 @@ def test_guards_that_dont_stop_and_arithmetic_in_shell_run_text_deny(repo: Path,
         READ_N + "[[ $n =~ ^[0-9]+$ ]] || { echo bad >&2; exit 1; }\necho $((n + 1))\n",
         READ_N + 'if ! [[ "$n" =~ ^[0-9]+$ ]]; then\n  echo bad >&2\n  exit 1\nfi\necho $((n + 1))\n',
         READ_N + "case $n in *[!0-9]*) echo bad; exit 1 ;; esac\necho $((n + 1))\n",
+        READ_N + "case $n in ''|*[!0-9]*) echo bad >&2; exit 1 ;; esac\necho $((n + 1))\n",
         READ_N + "cat <<'EOF'\ntotal: $((n + 1))\nEOF\n",  # a quoted body to cat: data
         READ_N + "awk 'BEGIN { print 1 + 1 }'\necho \"$n\"\n",  # another program's text
     ],
@@ -2259,6 +2278,28 @@ def test_the_kept_verdicts_build_skips_dotfiles_and_unchanged_denials(
     walked.clear()
     script_verdicts.record(repo, dict(os.environ))
     assert "scripts/big.sh" in walked  # its blob changed: walked again
+
+    # Round 9: a denial is kept against every file its walk read, so a helper's change walks it again too.
+    def walk_with_helper(_v: Path, rel: str, _e: object, seconds: float = 600.0) -> None:
+        walked.append(rel)
+        if rel == "scripts/big.sh":
+            helper = repo / "scripts" / "helper.sh"
+            script_verdicts.LAST_DEPS[("scripts/helper.sh")] = script_verdicts._blob(helper.read_bytes(), "0" * 40)
+        return None
+
+    _owners(repo, "scripts/helper.sh", "echo help\n")
+    assert script_baseline.record(repo, dict(os.environ)) is not None
+    monkeypatch.setattr(script_verdicts, "_walk", walk_with_helper)
+    monkeypatch.setattr(script_verdicts, "_engine_version", lambda: "next")  # a new engine walks every script again
+    script_verdicts.record(repo, dict(os.environ))
+    walked.clear()
+    script_verdicts.record(repo, dict(os.environ))
+    assert "scripts/big.sh" not in walked
+    _owners(repo, "scripts/helper.sh", "echo helped\n")
+    assert script_baseline.record(repo, dict(os.environ)) is not None
+    walked.clear()
+    script_verdicts.record(repo, dict(os.environ))
+    assert "scripts/big.sh" in walked  # a file its last walk read changed: walked again
 
 
 def test_a_refused_build_says_why(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
