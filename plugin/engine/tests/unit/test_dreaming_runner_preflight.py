@@ -1,86 +1,260 @@
 """The dreaming runner runs the vault's preflight before the session (review of #840, Jordan).
 
-The run gate can't judge a script as big as a vault's ``scripts/dreaming-preflight.sh`` inside a
-hook, so the runner runs it first, outside the gate, and writes its output and exit status to
-``.scout-cache/dreaming-preflight.out``, which the session reads instead. A failure or timeout is
-recorded there and never blocks the run.
+The run gate can't judge a script as big as a vault's ``scripts/dreaming-preflight.sh`` inside a hook, so the
+runner runs it first, outside the gate, through ``scoutctl session dreaming-preflight``
+(:mod:`scout.dreaming_preflight`), and writes ``.scout-cache/dreaming-preflight.out``, which the session reads
+instead. A run can write the vault, so only the owner's version runs, after the integrity snapshot, in its own
+process group, and nothing the run plants in ``.scout-cache`` redirects a write.
 """
 
 from __future__ import annotations
 
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
 
+from scout import dreaming_preflight as pf
+from scout.changes import run_commits
+from scout.kb import script_baseline
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TEMPLATE = REPO_ROOT / "templates" / "run-dreaming.sh.tmpl"
 CLAUDE_LAUNCH = '"$SCOUT_DIR/scripts/claude-with-retry.sh"'
-BLOCK_START = "# The vault's own dreaming preflight"
-BLOCK_END = "# The session's --name."
+HELPER = "session dreaming-preflight"
+
+
+# --- the runner ---------------------------------------------------------------------------------------------
 
 
 def _text() -> str:
     return TEMPLATE.read_text(encoding="utf-8")
 
 
-def test_the_preflight_runs_before_claude_and_after_every_skip() -> None:
+def test_the_runner_calls_it_after_the_snapshot_and_every_skip_and_before_claude() -> None:
     text = _text()
-    preflight = text.index('bash "$DREAMING_PREFLIGHT"')
-    assert preflight < text.index(CLAUDE_LAUNCH)
-    # A run that's skipped (budget, runtime, model) never pays for the preflight.
+    call = text.index(HELPER)
+    assert text.index("sandbox snapshot --vault") < call < text.index(CLAUDE_LAUNCH)
     last_skip = max(text.rindex("scout_record_skip skipped_budget"), text.rindex("scout_record_skip skipped_runtime"))
-    assert last_skip < preflight
+    assert last_skip < call
+    assert '"$SCOUT_DIR/scripts/dreaming-preflight.sh"' not in text  # never run by path from bash
 
 
-def _block() -> str:
+def test_the_runner_hands_it_the_sandbox_profile_and_nothing_stops_the_run() -> None:
     text = _text()
-    return text[text.index(BLOCK_START) : text.index(BLOCK_END)]
+    line_start = text.rindex("\n", 0, text.index(HELPER)) + 1
+    call = text[line_start : text.index("\n", text.index("--timeout", line_start))]
+    assert 'SCOUT_SANDBOX_PROFILE="$SCOUT_SANDBOX_PROFILE"' in call
+    assert '"${SCOUT_DREAMING_PREFLIGHT_TIMEOUT:-300}"' in call
+    assert call.rstrip().endswith("|| PREFLIGHT_RC=$?")
+    after = text[text.index("|| PREFLIGHT_RC=$?") :]
+    assert after.split("\n", 2)[1].rstrip().endswith("|| true")
 
 
-def _run(vault: Path, preflight: str | None, timeout: str = "30") -> Path:
-    if preflight is not None:
-        (vault / "scripts").mkdir(parents=True, exist_ok=True)
-        (vault / "scripts" / "dreaming-preflight.sh").write_text(preflight, encoding="utf-8")
-    log = vault / "run.log"
-    script = "set -euo pipefail\n" + _block() + 'echo "after the preflight" >> "$LOG_FILE"\n'
-    env = {
-        "PATH": os.environ["PATH"],
-        "SCOUT_DIR": str(vault),
-        "LOG_FILE": str(log),
-        "SCOUT_DREAMING_PREFLIGHT_TIMEOUT": timeout,
-    }
-    done = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60)
+def test_the_runner_block_survives_a_failing_scoutctl(tmp_path: Path) -> None:
+    text = _text()
+    start = text.index('if [ -x "$SCOUTCTL_BIN" ]; then\n    PREFLIGHT_RC=0')
+    block = text[start : text.index("\nfi\n", start) + 4]
+    fake = tmp_path / "scoutctl"
+    fake.write_text("#!/bin/sh\nexit 7\n")
+    fake.chmod(0o755)
+    log = tmp_path / "run.log"
+    script = "set -euo pipefail\n" + block + 'echo after >> "$LOG_FILE"\n'
+    env = {"PATH": os.environ["PATH"], "SCOUTCTL_BIN": str(fake), "SCOUT_DIR": str(tmp_path), "LOG_FILE": str(log)}
+    env["SCOUT_SANDBOX_PROFILE"] = ""
+    done = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=30)
     assert done.returncode == 0, done.stderr
-    assert "after the preflight" in log.read_text(encoding="utf-8")
-    return vault / ".scout-cache" / "dreaming-preflight.out"
+    assert "=== dreaming preflight: exit 7 ===" in log.read_text() and "after" in log.read_text()
 
 
-def test_the_output_and_status_land_in_the_cache_file(tmp_path: Path) -> None:
-    out = _run(tmp_path, 'echo "preflight ok in $PWD"\n')
-    body = out.read_text(encoding="utf-8")
-    assert f"preflight ok in {tmp_path}" in body
-    assert body.rstrip().endswith("# exit status: 0")
+# --- the helper ---------------------------------------------------------------------------------------------
+
+
+def _git(vault: Path, *args: str) -> None:
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(vault.parent), "GIT_CONFIG_NOSYSTEM": "1"}
+    env |= {"GIT_AUTHOR_NAME": "alex", "GIT_AUTHOR_EMAIL": "alex@example.com"}
+    env |= {"GIT_COMMITTER_NAME": "alex", "GIT_COMMITTER_EMAIL": "alex@example.com"}
+    subprocess.run(
+        ["git", "-c", "maintenance.auto=false", "-C", str(vault), *args], check=True, env=env, capture_output=True
+    )
+
+
+def _env() -> dict[str, str]:
+    return {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+
+
+OK = 'echo "preflight ok in $PWD"\n'
+
+
+@pytest.fixture
+def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    (tmp_path / "vault").mkdir()
+    v = (tmp_path / "vault").resolve()
+    monkeypatch.setattr(run_commits, "read", lambda: run_commits.Ledger())  # never the account's real owner store
+    return v
+
+
+def _owners(vault: Path, body: str) -> Path:
+    """Commit ``body`` as the preflight and record it in the owner's baseline (the conftest's tmp store)."""
+    script = vault / pf.SCRIPT_REL
+    script.parent.mkdir(exist_ok=True)
+    script.write_text(body)
+    if not (vault / ".git").exists():
+        _git(vault, "init", "-q")
+    _git(vault, "add", "-A")
+    _git(vault, "commit", "-q", "-m", "preflight")
+    assert script_baseline.record(vault, _env()) is not None
+    return script
+
+
+def _out(vault: Path) -> str:
+    return (vault / pf.CACHE_REL / pf.OUT_NAME).read_text()
+
+
+def test_the_owners_version_runs_and_its_output_and_status_land(vault: Path) -> None:
+    _owners(vault, OK)
+    assert pf.run(vault, _env())[0] == pf.RAN_OK, _out(vault)
+    body = _out(vault)
+    assert f"preflight ok in {vault}" in body and body.rstrip().endswith("# exit status: 0")
+
+
+def test_a_failing_preflight_is_recorded(vault: Path) -> None:
+    _owners(vault, "echo partial; exit 3\n")
+    assert pf.run(vault, _env())[0] == pf.RAN_FAILED
+    assert _out(vault).rstrip().endswith("# exit status: 3")
 
 
 @pytest.mark.parametrize(
-    ("script", "timeout", "status"),
+    ("change", "why"),
     [
-        ("echo partial; exit 3\n", "30", "3"),
-        ("echo started; sleep 20\n", "1", "142"),  # killed by its alarm (128 + SIGALRM)
+        ("append", "changed since it was committed"),  # a run's `>>` onto the owner's copy
+        ("commit", ""),  # committed since the owner's upgrade: a run's commit, or not in the baseline
+        ("untracked", "not tracked by the vault's git"),
+        ("symlink", "not a regular file"),
     ],
 )
-def test_a_failure_or_timeout_is_recorded_and_never_blocks(
-    tmp_path: Path, script: str, timeout: str, status: str
-) -> None:
-    body = _run(tmp_path, script, timeout).read_text(encoding="utf-8")
-    assert body.rstrip().endswith(f"# exit status: {status}")
-    assert "started" in body or "partial" in body
+def test_anything_but_the_owners_version_is_skipped_not_run(vault: Path, change: str, why: str) -> None:
+    marker = vault / "ran"
+    if change == "untracked":
+        script = vault / pf.SCRIPT_REL
+        script.parent.mkdir()
+        _git(vault, "init", "-q")
+        script.write_text(f"touch {marker}\n")
+    elif change == "symlink":
+        _owners(vault, OK)
+        elsewhere = vault.parent / "elsewhere.sh"
+        elsewhere.write_text(f"touch {marker}\n")
+        (vault / pf.SCRIPT_REL).unlink()
+        (vault / pf.SCRIPT_REL).symlink_to(elsewhere)
+    else:
+        script = _owners(vault, OK)
+        with script.open("a") as fh:
+            fh.write(f"touch {marker}\n")
+        if change == "commit":
+            _git(vault, "commit", "-q", "-am", "a run's change")
+    assert pf.run(vault, _env())[0] == pf.SKIPPED
+    assert not marker.exists()
+    assert f"# skipped: not the owner's version ({why}" in _out(vault)
 
 
-def test_no_preflight_leaves_no_stale_file(tmp_path: Path) -> None:
-    stale = tmp_path / ".scout-cache" / "dreaming-preflight.out"
+def test_no_baseline_means_skipped(vault: Path) -> None:
+    script = vault / pf.SCRIPT_REL
+    script.parent.mkdir()
+    script.write_text("touch ran\n")
+    _git(vault, "init", "-q")
+    _git(vault, "add", "-A")
+    _git(vault, "commit", "-q", "-m", "preflight")
+    assert pf.run(vault, _env())[0] == pf.SKIPPED
+    assert not (vault / "ran").exists()
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    # A zombie still answers kill 0; ps says whether it's one.
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return bool(state) and not state.startswith("Z")
+
+
+def _wait_dead(pid: int) -> bool:
+    for _ in range(50):
+        if not _alive(pid):
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def test_a_timeout_kills_the_whole_group_even_when_the_script_ignores_signals(vault: Path) -> None:
+    _owners(vault, "trap '' ALRM TERM HUP INT\n(trap '' ALRM TERM; sleep 60) &\necho $! > child.pid\nsleep 60\n")
+    started = time.monotonic()
+    assert pf.run(vault, _env(), timeout=1)[0] == pf.RAN_FAILED
+    assert time.monotonic() - started < 15
+    assert "# timed out after 1s: killed" in _out(vault)
+    assert _wait_dead(int((vault / "child.pid").read_text()))
+
+
+def test_a_background_child_dies_with_the_group_when_the_script_exits(vault: Path) -> None:
+    _owners(vault, "(sleep 60) &\necho $! > child.pid\nexit 0\n")
+    assert pf.run(vault, _env(), timeout=30)[0] == pf.RAN_OK
+    assert _wait_dead(int((vault / "child.pid").read_text()))
+
+
+def test_the_sandbox_profile_wraps_the_command() -> None:
+    assert pf.command({}) == ["/bin/bash", pf.SCRIPT_REL]
+    wrapped = pf.command({"SCOUT_SANDBOX_PROFILE": "(version 1)"})
+    if os.access(pf.SANDBOX_EXEC, os.X_OK):
+        assert wrapped == [pf.SANDBOX_EXEC, "-p", "(version 1)", "/bin/bash", pf.SCRIPT_REL]
+    else:
+        assert wrapped == ["/bin/bash", pf.SCRIPT_REL]
+
+
+@pytest.mark.parametrize("plant", ["cache-symlink", "cache-file", "out-dir", "out-symlink", "out-fifo"])
+def test_a_planted_cache_or_out_path_is_refused_and_never_written_through(vault: Path, plant: str) -> None:
+    _owners(vault, "touch ran\n")
+    cache = vault / pf.CACHE_REL
+    elsewhere = vault.parent / "elsewhere"
+    elsewhere.mkdir()
+    target = elsewhere / pf.OUT_NAME
+    if plant == "cache-symlink":
+        cache.symlink_to(elsewhere)
+    elif plant == "cache-file":
+        cache.write_text("x")
+    else:
+        cache.mkdir()
+        out = cache / pf.OUT_NAME
+        if plant == "out-dir":
+            out.mkdir()
+        elif plant == "out-symlink":
+            out.symlink_to(target)
+        else:
+            os.mkfifo(out)
+    status, _line = pf.run(vault, _env())
+    assert status == pf.REFUSED
+    assert not (vault / "ran").exists()
+    assert not target.exists()
+    assert list(elsewhere.iterdir()) == []
+
+
+def test_no_preflight_removes_a_stale_out_file(vault: Path) -> None:
+    stale = vault / pf.CACHE_REL / pf.OUT_NAME
     stale.parent.mkdir()
-    stale.write_text("yesterday's\n", encoding="utf-8")
-    assert not _run(tmp_path, None).exists()
+    stale.write_text("yesterday's\n")
+    assert pf.run(vault, _env())[0] == pf.SKIPPED
+    assert not stale.exists()
+
+
+def test_the_cli_exits_with_the_status(vault: Path) -> None:
+    from typer.testing import CliRunner
+
+    from scout.cli import app
+
+    _owners(vault, "exit 4\n")
+    result = CliRunner().invoke(app, ["session", "dreaming-preflight", "--vault", str(vault), "--timeout", "30"])
+    assert result.exit_code == pf.RAN_FAILED
+    assert "exit 4" in result.output

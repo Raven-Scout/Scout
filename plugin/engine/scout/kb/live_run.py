@@ -4247,14 +4247,19 @@ def _arith_facts_for(text: str, redefined: frozenset[str]) -> _Facts:
 # Programs that can only print a number, for a value read as arithmetic (review of #840, round 7): wc's counts (of
 # its input or files), grep -c, git rev-list --count, date +%s, stat's times and sizes, as a pipeline's last stage.
 _NUMERIC_BODY = re.compile(
-    r"\s*(?:[^;&`$()]*\|\s*)?(?:"
+    r"\s*(?:(?:[^;&`$()|]|\$(?!\())*\|\s*)?"  # one stage before it, `$x` allowed but no substitution
+    r"(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|<>()`]*\s+)*"  # `TZ=UTC date +%s`
+    r"(?:"
     r"wc(?:\s+-[lcwmL]+)+(?:\s*<?\s*[^\s;&|<>()`$]+)*"
     r"|grep(?:\s+-[A-Za-z]+)*\s+(?:-[A-Za-z]*c[A-Za-z]*|--count)\b[^;&|<>`$()]*"
     r"|git\s+rev-list\s+(?:[^;&|<>`$()]*\s)?--count\b[^;&|<>`$()]*"
-    r"|date(?:\s+-u)?\s+['\"]?\+%s['\"]?"
+    r"|date(?:\s+(?:-[A-Za-z]+|\"[^\"`]*\"|'[^']*'|[^\s;&|<>()`'\"+][^\s;&|<>()`]*))*\s+['\"]?\+%s['\"]?"
     r"|stat\s+(?:-c\s*['\"]?%[YXZs]['\"]?|-f\s*['\"]?%[mazc]['\"]?)(?:\s+[^\s;&|<>()`$]+)+"
-    r")\s*"
+    r")"
+    r"(?:\s*2>\s*/dev/null)?(?:\s*\|\|\s*(?:true|:|echo\s+['\"]?[0-9]+['\"]?))?\s*"  # `… || true`, `… || echo 0`
 )
+# What stands for a command's output inside arithmetic when it may print anything (round 8 of #840): always input.
+_CMD_OUTPUT = "__scout_cmd_output__"
 # `$(< f)` or `$(cat f)` of a literal path, read back.
 _FILE_BACK = re.compile(r"\$\(\s*(?:<|cat\s+)\s*([^\s;&|<>()`$\"']+)\s*\)")
 # Programs that write files without a redirect: between a script's own write and its read-back, one of these makes
@@ -4266,17 +4271,101 @@ _OTHER_WRITERS = re.compile(
 
 def _numeric_value(value: str) -> bool:
     """Whether a variable's value (as written) is a command's output that can only be a number."""
+    if re.fullmatch(r'"?\$\{#[A-Za-z_][A-Za-z0-9_]*(?:\[[@*]\])?\}"?', value.strip()):
+        return True  # `${#x}`, `${#a[@]}`: a length
     m = re.fullmatch(r'"?\$\((?!\()(.*)\)"?', value.strip(), re.S)
     return m is not None and bool(_NUMERIC_BODY.fullmatch(m[1]))
 
 
+def _arith_piece(shell: str, masked: str, a: int, b: int) -> str:
+    """``masked[a:b]``, a piece the shell reads as arithmetic, with each command substitution in it put as ``0`` when
+    it can only print a number (:data:`_NUMERIC_BODY`) and as :data:`_CMD_OUTPUT` otherwise, and each `${#x}` as
+    ``0``: the names inside a substitution are that command's arguments, not arithmetic (round 8 of #840)."""
+    out: list[str] = []
+    i = a
+    while i < b:
+        if masked.startswith("$(", i) and not masked.startswith("$((", i):
+            end = min(_closing(shell, i + 1), b)
+            out.append(" 0 " if _NUMERIC_BODY.fullmatch(shell[i + 2 : end - 1]) else f" {_CMD_OUTPUT} ")
+            i = end
+        elif masked[i] == "`":
+            end = masked.find("`", i + 1)
+            end = b if end < 0 or end >= b else end + 1
+            out.append(" 0 " if _NUMERIC_BODY.fullmatch(shell[i + 1 : end - 1]) else f" {_CMD_OUTPUT} ")
+            i = end
+        else:
+            m = re.compile(r"\$\{#[A-Za-z_][A-Za-z0-9_]*(?:\[[@*]\])?\}").match(masked, i)
+            if m is not None and m.end() <= b:
+                out.append(" 0 ")
+                i = m.end()
+            else:
+                out.append(masked[i])
+                i += 1
+    return "".join(out)
+
+
+_GUARD_DIGITS = r"""['"]?\^\[(?:0-9|\[:digit:\])\]\+\$['"]?"""
+_GUARD_EXITS = r"(?:exit|return)(?![\w.-])"
+
+
+def _exits(body: str) -> bool:
+    """Whether ``body`` (a guard's failure branch) runs `exit` or `return` as one of its commands."""
+    return bool(re.search(r"(?:^|[;&\n{]|\bthen\b|\belse\b)\s*" + _GUARD_EXITS, body))
+
+
+def _top_level(text: str, pos: int) -> bool:
+    """Whether ``pos`` in ``text`` (comments and single-quoted text already blanked) sits outside every block:
+    no open `if`, `case`, `do`, `{`, subshell or command substitution, so what runs there runs on every path."""
+    prefix = text[:pos]
+    depth = 0
+    for m in re.finditer(r"(?<![\w$-])(if|fi|case|esac|do|done)(?![\w-])|(?:^|(?<=[\s;&|]))([{}])(?=[\s;]|$)", prefix):
+        word = m[1] or m[2]
+        depth += 1 if word in ("if", "case", "do", "{") else -1
+    if depth > 0:
+        return False
+    for m in re.finditer(r"\((?!\()", prefix):
+        if prefix[m.start() - 1 : m.start()] == "(":
+            continue
+        if _closing(text, m.start()) > pos:
+            return False
+    return True
+
+
 def _digit_guarded(text: str, name: str) -> bool:
-    """Whether ``text`` checks ``name``'s value is digits only (`[[ $x =~ ^[0-9]+$ ]]`, `case $x in *[!0-9]*)`)."""
-    ref = r"\"?\$\{?" + re.escape(name) + r"\}?\"?"
-    return bool(
-        re.search(r"\[\[\s*" + ref + r"\s*=~\s*['\"]?\^\[0-9\]\+\$['\"]?\s*\]\]", text)
-        or re.search(r"\bcase\s+" + ref + r"\s+in\b[\s\S]*?\*\[!0-9\]\*\s*\)", text)
-    )
+    """Whether ``text`` stops unless ``name``'s value is digits only, before reading it as arithmetic (round 8 of
+    #840): `[[ $x =~ ^[0-9]+$ ]] || exit`, `if ! [[ … ]]; then …; exit; fi`, `case $x in *[!0-9]*) …; exit ;; esac`,
+    at the top level, with no arithmetic read of ``name`` before it. A failure branch that only warns guards
+    nothing, nor one in a block, a subshell, a function or a here-document's body."""
+    shell = _strip_comments(_split_heredocs(text)[0])
+    blank = list(shell)
+    for a, b in _quoted_spans(shell):
+        if shell[a] == "'" and not re.fullmatch(r"'[\^\[\]:0-9a-z+$!*]*'", shell[a:b]):
+            blank[a:b] = " " * (b - a)
+    masked = "".join(blank)
+    ref = r'"?\$\{?' + re.escape(name) + r'\}?"?'
+    test = r"\[\[\s*" + ref + r"\s*=~\s*" + _GUARD_DIGITS + r"\s*\]\]"
+    negated = r"(?:!\s*" + test + r"|\[\[\s*!\s*" + ref + r"\s*=~\s*" + _GUARD_DIGITS + r"\s*\]\])"
+    branch = r"(?:" + _GUARD_EXITS + r"|\{(?P<body>[^{}]*)\})"
+    forms = [
+        test + r"\s*\|\|\s*" + branch,
+        negated + r"\s*&&\s*" + branch,
+        r"\bif\s+" + negated + r"\s*;?\s*then\b(?P<then>(?:(?!\b(?:if|fi|else|elif)\b)[\s\S])*?)\bfi\b",
+        r"\bcase\s+" + ref + r"\s+in\b(?P<pre>(?:(?!\besac\b)[\s\S])*?)\*\[!0-9\]\*\s*\)(?P<arm>[\s\S]*?);;",
+    ]
+    for form in forms:
+        for m in re.finditer(form, masked):
+            body = m.groupdict().get("body")
+            arm = m.groupdict().get("then") or m.groupdict().get("arm")
+            if body is not None and not _exits(body):
+                continue
+            if arm is not None and not _exits(arm):
+                continue
+            if not _top_level(masked, m.start()):
+                continue
+            if name in _IDENTIFIER.findall(_strict_arith_reads(shell[: m.start()])):
+                continue  # read before it was checked
+            return True
+    return False
 
 
 def _self_written_number(text: str, value: str) -> bool:
@@ -4300,27 +4389,70 @@ def _self_written_number(text: str, value: str) -> bool:
     return not (re.search(r">>?\|?\s*" + target + r"(?![\w./-])", between) or _OTHER_WRITERS.search(between))
 
 
-def _strict_arith_reads(shell: str) -> str:
+# A shell that runs its argument (`bash -c '…'`, `sh -ec '…'`), and the builtins that run theirs as shell.
+_SHELL_NAME = r"(?:[\w./-]*/)?(?:ba|z|da|k|mk|y)?sh"
+_SHELL_C = re.compile(r"(?<![\w.-])" + _SHELL_NAME + r"(?:\s+[-+][A-Za-z]+)*\s+-[A-Za-z]*c[A-Za-z]*(?:\s|$)")
+_EVAL_TRAP = re.compile(r"(?<![\w.-])(?:eval|trap)(?![\w.-])")
+_WRAPPERS = frozenset({"env", "command", "exec", "nohup", "sudo", "time", "nice", "builtin", "!"})
+
+
+def _stage_start(text: str, at: int) -> int:
+    return max(text.rfind(c, 0, at) for c in ";&|\n") + 1
+
+
+def _runs_shell_stdin(stage: str) -> bool:
+    """Whether ``stage`` (one command of a pipeline) is a shell that runs its standard input: `bash`, `sh -s`, …,
+    or `source`/`.` of /dev/stdin, and no `-c`."""
+    words = stage.split()
+    while words and (_ASSIGN_WORD.match(words[0]) or words[0] in _WRAPPERS or words[0].startswith("-")):
+        words = words[1:]
+    if not words:
+        return False
+    first = words[0].strip("'\"")
+    if first in ("source", ".") and len(words) > 1 and words[1].strip("'\"") in ("/dev/stdin", "/proc/self/fd/0"):
+        return True
+    return bool(re.fullmatch(_SHELL_NAME, first)) and not any(re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", w) for w in words)
+
+
+def _runs_as_shell(shell: str, at: int) -> bool:
+    """Whether the single-quoted text at ``shell[at]`` is run as shell: an argument of `eval`, `trap`,
+    `bash -c` (and the other shells' `-c`), or a here-string fed to a shell."""
+    stage = shell[_stage_start(shell, at) : at]
+    if _EVAL_TRAP.search(stage) or _SHELL_C.search(stage):
+        return True
+    return bool(re.search(r"<<<\s*$", stage)) and _runs_shell_stdin(stage)
+
+
+def _strict_arith_reads(shell: str, *, expansions_only: bool = False) -> str:
     """The parts of ``shell`` that the shell itself evaluates as arithmetic (round 7 of #840), for whether input
     reaches it: `((…))`, `$((…))`, `$[…]`, an array subscript, a substring's offsets, the operands of a numeric test in
     `[ ]`, `[[ ]]` or `test`, `let`'s arguments, and printf's arguments when its format has a numeric conversion.
-    Comments and single-quoted text (another program's, an awk or perl one, a message) are not shell arithmetic."""
+    Comments and single-quoted text (another program's, an awk or perl one, a message) are not shell arithmetic,
+    unless a shell runs it (round 8: `eval '…'`, `trap '…'`, `bash -c '…'`, `bash <<< '…'`). ``expansions_only``
+    reads just what an unquoted here-document's body expands (`$((…))`, `$[…]`, `${x:…}`, `${a[…]}`)."""
     shell = _strip_comments(shell)
     text = list(shell)
     for a, b in _quoted_spans(shell):
-        if shell[a] == "'":
+        if shell[a] == "'" and (expansions_only or not _runs_as_shell(shell, a)):
             text[a:b] = " " * (b - a)
     masked = "".join(text)
     out: list[str] = []
-    for m in re.finditer(
-        r"\$?\(\(|\$\[|(?<=[A-Za-z0-9_}])\[|\$\{[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?:(?![-+=?])", masked
-    ):
+    pattern = (
+        r"\$\(\(|\$\[|\$\{[A-Za-z_][A-Za-z0-9_]*\[|\$\{[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?:(?![-+=?])"
+        if expansions_only
+        else r"\$?\(\(|\$\[|(?<=[A-Za-z0-9_}])\[|\$\{[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?:(?![-+=?])"
+    )
+    for m in re.finditer(pattern, masked):
         i = m.start()
-        if m[0].startswith("${"):
-            out.append(masked[m.end() : _closing(masked, i + 1) - 1])
+        if m[0].startswith("${") and m[0].endswith("["):
+            out.append(_arith_piece(shell, masked, m.end(), _closing(masked, m.end() - 1) - 1))
+        elif m[0].startswith("${"):
+            out.append(_arith_piece(shell, masked, m.end(), _closing(masked, i + 1) - 1))
         else:
             opening = i + (1 if m[0].startswith("$") else 0)
-            out.append(masked[m.end() : _closing(masked, opening)])
+            out.append(_arith_piece(shell, masked, m.end(), _closing(masked, opening)))
+    if expansions_only:
+        return "\n".join(out)
     numeric = r"-(?:eq|ne|lt|le|gt|ge)"
     for seg in re.split(r"[;&|\n]", masked):
         words = seg.split()
@@ -4343,11 +4475,33 @@ def _strict_arith_reads(shell: str) -> str:
     return "\n".join(out)
 
 
+def _shell_arith_reads(text: str) -> str:
+    """:func:`_strict_arith_reads` of ``text`` with its here-documents: a body fed to a shell (`bash <<'EOF'`,
+    `cat <<EOF | sh`) read as shell, an unquoted one for the expansions the outer shell runs, a quoted one not."""
+    cut, bodies = _split_heredocs(text)
+    reads = [_strict_arith_reads(cut)]
+    for number, (body, expands) in enumerate(bodies):
+        at = cut.find(f"<<__scout_hd_{number}__")
+        if at < 0 or not body:
+            continue
+        start = max(cut.rfind(c, 0, at) for c in ";&\n") + 1
+        ends = [e for e in (cut.find(c, at) for c in ";&\n") if e >= 0]
+        pipeline = cut[start : min(ends) if ends else len(cut)]
+        if any(_runs_shell_stdin(stage) for stage in pipeline.split("|")):
+            reads.append(_shell_arith_reads(body))
+        elif expands:
+            reads.append(_strict_arith_reads(body, expansions_only=True))
+    return "\n".join(reads)
+
+
 @functools.lru_cache(maxsize=4096)
 def _input_arithmetic_for(text: str, redefined: frozenset[str]) -> bool:
     facts = _arith_facts_for(text, redefined)
-    if not facts[0]:
+    strict = _shell_arith_reads(text)
+    if not facts[0] and not strict.strip():
         return False
+    if _CMD_OUTPUT in strict:  # `$(( $(python3 -c …) ))`: what a program prints, read as arithmetic
+        return True
     written: dict[str, list[str]] = facts[6]
     inputs = set(facts[8]) | (_INPUT_NAMES & facts[3])
     for name in list(inputs):
@@ -4366,6 +4520,7 @@ def _input_arithmetic_for(text: str, redefined: frozenset[str]) -> bool:
             if (
                 name not in inputs
                 and not _digit_guarded(text, name)
+                and not (values and all(_numeric_value(v) or _self_written_number(text, v) for v in values))
                 and any(
                     re.search(r"\$\{?" + re.escape(source) + r"(?![A-Za-z0-9_])", value)
                     for value in values
@@ -4374,7 +4529,7 @@ def _input_arithmetic_for(text: str, redefined: frozenset[str]) -> bool:
             ):
                 inputs.add(name)
                 grown = True
-    reached = set(_IDENTIFIER.findall(_strict_arith_reads(_split_heredocs(text)[0])))
+    reached = set(_IDENTIFIER.findall(strict))
     todo = list(reached)
     while todo:  # `y=$x; (( y ))` reads x's value too
         for part in facts[4].get(todo.pop(), []):
@@ -4407,6 +4562,9 @@ def _arith_through_value(texts: list[str]) -> bool:
     if not any(f[0] for f in facts):
         return False
     if any(f[1] or f[7] for f in facts):  # a risky literal, or `(( $(…) ))`, `(( $1 ))`, `(( x$v ))`
+        # A literal that may spell PATH stands anywhere; a value the gate merely can't read stands only where real
+        # arithmetic reads input (review of #840, round 8: the wide reader's True stood here before).
+        _STATE["arith_stands"] = any(f[1] for f in facts) or any(_input_arithmetic(text) for text in texts)
         return True
     unread = set().union(*(f[2] for f in facts)) | _INPUT_NAMES
     inputs = set().union(*(f[8] for f in facts)) | _INPUT_NAMES

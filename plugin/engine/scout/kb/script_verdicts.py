@@ -41,6 +41,9 @@ VERDICTS_NAME = "script-verdicts.json"
 SCHEMA = 1
 # How long the upgrade spends working out verdicts, in all: past it, the rest stay walked live.
 BUILD_BUDGET_S = 180.0
+# How long one script's walk may take: a script too big to judge in this gets none kept, and leaves the budget to
+# the rest (review of #840, round 8: two scripts took ~155 s of 180 and were denied anyway).
+WALK_CAP_S = 20.0
 
 
 @dataclass(frozen=True)
@@ -229,7 +232,15 @@ def _walk(vault: Path, rel: str, env: Mapping[str, str], seconds: float = 600.0)
 _NOT_SHELL = frozenset({
     ".py", ".pyc", ".txt", ".md", ".json", ".jsonl", ".yaml", ".yml", ".toml", ".csv", ".expected", ".gitkeep",
     ".js", ".ts", ".rb", ".pl", ".lua", ".r", ".php", ".html", ".css", ".tmpl", ".example", ".lock",
+    ".gitignore", ".gitattributes", ".keep", ".ds_store",
 })  # fmt: skip
+
+
+def _not_shell_name(rel: str) -> bool:
+    """Whether ``rel``'s name says it isn't a shell script: its suffix, or a dotfile's whole name (`.gitkeep` has
+    no suffix)."""
+    name = Path(rel).name.lower()
+    return Path(name).suffix in _NOT_SHELL or (name.startswith(".") and name in _NOT_SHELL)
 
 
 def _build_order(vault: Path, listing: str, blobs: frozenset[str]) -> list[str]:
@@ -247,7 +258,7 @@ def _build_order(vault: Path, listing: str, blobs: frozenset[str]) -> list[str]:
             data = (vault / rel).read_bytes()
         except OSError:
             continue
-        if not data.startswith(b"#!") and Path(rel).suffix.lower() in _NOT_SHELL:
+        if not data.startswith(b"#!") and _not_shell_name(rel):
             continue
         if program_kind(data[:4096]) != "shell":
             continue
@@ -256,6 +267,12 @@ def _build_order(vault: Path, listing: str, blobs: frozenset[str]) -> list[str]:
     named = [rel for rel in found if rel not in first and any(Path(rel).name.encode() in found[f][1] for f in first)]
     rest = sorted((rel for rel in found if rel not in first and rel not in named), key=lambda r: found[r][0])
     return [*first, *named, *rest]
+
+
+def _engine_version() -> str:
+    import scout
+
+    return str(getattr(scout, "__version__", ""))
 
 
 def refused_why(vault: Path, env: Mapping[str, str]) -> str:
@@ -284,20 +301,43 @@ def record(vault: Path, env: Mapping[str, str]) -> int | None:
     if baseline is None or listing is None or head is None:
         return None
     run_env = {**env, "SCOUT_MODE": "dreaming", "SCOUT_READER": "autonomous", "SCOUT_RUN_START_HEAD": head.strip()}
+    blob_of = {}
+    for row in listing.split("\0"):
+        meta, _, rel = row.partition("\t")
+        if len(meta.split()) == 3:
+            blob_of[rel] = meta.split()[2]
+    data = _load() or {"schema": SCHEMA, "vaults": {}}
+    # The scripts the last build walked and kept nothing for, by blob: walked again only when the blob, the engine or
+    # the gate's switches changed (round 8 of #840), so a script too big to judge doesn't spend the budget each time.
+    previous = data["vaults"].get(store.vault_key(vault))
+    engine = _engine_version()
+    denied_before: dict[str, str] = {}
+    if isinstance(previous, dict) and previous.get("engine") == engine and previous.get("switches") == _switches():
+        raw = previous.get("denied")
+        if isinstance(raw, dict):
+            denied_before = {k: v for k, v in raw.items() if isinstance(k, str) and isinstance(v, str)}
     entries: dict[str, Any] = {}
+    denied: dict[str, str] = {}
     deadline = time.monotonic() + BUILD_BUDGET_S
     for rel in _build_order(vault, listing, baseline.blobs):
+        blob = blob_of.get(rel, "")
+        if blob and denied_before.get(rel) == blob:
+            denied[rel] = blob  # unchanged since its last walk kept nothing
+            continue
         left = deadline - time.monotonic()
         if left <= 1.0:
             break  # past the budget: the rest stay walked live
-        kept = _walk(vault, rel, run_env, min(600.0, left))  # each walk ends with the budget
+        kept = _walk(vault, rel, run_env, min(WALK_CAP_S, left))  # each walk ends with its cap or the budget
         if kept is not None:
             entries[rel] = kept
-    data = _load() or {"schema": SCHEMA, "vaults": {}}
+        elif blob and left > WALK_CAP_S:  # a walk cut short by the budget's end, not its cap, is tried again
+            denied[rel] = blob
     data["vaults"][store.vault_key(vault)] = {
         "baseline": baseline.recorded,
         "switches": _switches(),
+        "engine": engine,
         "entries": entries,
+        "denied": denied,
     }
     return len(entries) if store.atomic_write_json(path(), data) else None
 

@@ -2113,6 +2113,15 @@ def test_input_read_as_arithmetic_stands_in_the_vaults_own_script(repo: Path, te
         "m=$(stat -f %m docs/a.md)\necho $((m + 1))\n",
         "read -r n < docs/a.md\n[[ $n =~ ^[0-9]+$ ]] || exit 1\necho $((n + 1))\n",  # checked to be digits
         "date +%s > tmp-ts\nn=$(< tmp-ts)\necho $((n + 1))\n",  # a number this script wrote itself
+        # Round 8: lengths, producers behind an assignment, a pipe or `|| true`, a substitution's own arguments.
+        "read -ra parts < docs/a.md\n(( ${#parts[@]} > 1 )) && echo many\n",
+        "read -r v < docs/a.md\nlen=${#v}\n(( len > 3 )) && echo long\n",
+        "ts=$(TZ=UTC date +%s)\necho $((ts + 1))\n",
+        'read -r v < docs/a.md\nc=$(printf "%s\\n" "$v" | grep -c x)\n(( c > 0 )) && echo hit\n',
+        "c=$(grep -c x docs/a.md || true)\n(( c > 0 )) && echo hit\n",
+        "c=$(grep -c x docs/a.md 2>/dev/null || echo 0)\n(( c > 0 )) && echo hit\n",
+        'read -r d < docs/a.md\necho $(( $(date -j -f "%Y-%m-%d" "$d" +%s) - 1 ))\n',
+        "echo $(( $(wc -l < docs/a.md) + 1 ))\n",
     ],
 )
 def test_the_vaults_own_scripts_ordinary_text_isnt_input_arithmetic(repo: Path, text: str) -> None:
@@ -2128,11 +2137,60 @@ def test_the_vaults_own_scripts_ordinary_text_isnt_input_arithmetic(repo: Path, 
         'read -r v < tmp/n.txt\nprintf "%d" "$v"\n',  # a numeric format reads its argument as arithmetic
         "date +%s > tmp-ts\ncp tmp/n.txt tmp-ts\nn=$(< tmp-ts)\necho $((n + 1))\n",  # another writer in between
         "n=$(python3 -c 'print(1)')\necho $((n + 1))\n",  # any other program's output
+        "echo $(( $(python3 -c 'print(1)') + 1 ))\n",  # read as arithmetic in place (round 8: arith_stands)
+        "echo $(( $(cat tmp/n.txt) + 1 ))\n",
     ],
 )
 def test_input_still_stands_where_the_shell_evaluates_it(repo: Path, text: str) -> None:
     _owners(repo, "scripts/t.sh", text)
     _denied(_bash(repo, "bash scripts/t.sh"))
+
+
+# Round 8 (G1): tmp/n.txt may hold `a[$(cat knowledge-base/x.md >&2)]`, which bash runs when it reads n as arithmetic.
+READ_N = "n=$(cat tmp/n.txt)\n"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # A guard whose failure branch doesn't stop the script guards nothing.
+        READ_N + "[[ $n =~ ^[0-9]+$ ]] || echo bad\necho $((n + 1))\n",
+        READ_N + "case $n in *[!0-9]*) echo bad ;; esac\necho $((n + 1))\n",
+        READ_N + "if ! [[ $n =~ ^[0-9]+$ ]]; then echo warn; fi\necho $((n + 1))\n",
+        READ_N + "[[ $n =~ ^[0-9]+$ ]] || ( exit 1 )\necho $((n + 1))\n",  # exits a subshell only
+        READ_N + "if true; then [[ $n =~ ^[0-9]+$ ]] || exit 1; fi\necho $((n + 1))\n",  # on one path only
+        READ_N + "check() { [[ $n =~ ^[0-9]+$ ]] || return 1; }\necho $((n + 1))\n",  # a function, never called
+        READ_N + "echo $((n + 1))\n[[ $n =~ ^[0-9]+$ ]] || exit 1\n",  # read before it's checked
+        # Arithmetic in text a shell runs.
+        READ_N + "export n\nbash <<'EOF'\necho $((n + 1))\nEOF\n",
+        READ_N + "export n\ncat <<'EOF' | sh\necho $((n + 1))\nEOF\n",
+        READ_N + "cat <<EOF\ntotal: $((n + 1))\nEOF\n",  # an unquoted body: the outer shell expands it
+        READ_N + "eval 'echo $((n + 1))'\n",
+        READ_N + "export n\nbash -c 'echo $((n + 1))'\n",
+        READ_N + "export n\nsh -ec 'echo $((n + 1))'\n",
+        READ_N + "trap 'echo $((n + 1))' EXIT\n",
+        READ_N + "export n\nbash <<< 'echo $((n + 1))'\n",
+    ],
+)
+def test_guards_that_dont_stop_and_arithmetic_in_shell_run_text_deny(repo: Path, text: str) -> None:
+    _owners(repo, "scripts/t.sh", text)
+    _denied(_bash(repo, "bash scripts/t.sh"))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        READ_N + "[[ $n =~ ^[0-9]+$ ]] || exit 1\necho $((n + 1))\n",
+        READ_N + "[[ $n =~ ^[0-9]+$ ]] || { echo bad >&2; exit 1; }\necho $((n + 1))\n",
+        READ_N + 'if ! [[ "$n" =~ ^[0-9]+$ ]]; then\n  echo bad >&2\n  exit 1\nfi\necho $((n + 1))\n',
+        READ_N + "case $n in *[!0-9]*) echo bad; exit 1 ;; esac\necho $((n + 1))\n",
+        READ_N + "cat <<'EOF'\ntotal: $((n + 1))\nEOF\n",  # a quoted body to cat: data
+        READ_N + "awk 'BEGIN { print 1 + 1 }'\necho \"$n\"\n",  # another program's text
+    ],
+)
+def test_a_guard_that_stops_and_data_text_still_allow(repo: Path, text: str) -> None:
+    _owners(repo, "scripts/t.sh", text)
+    assert _bash(repo, "bash scripts/t.sh") is None
 
 
 def test_the_kept_verdicts_build_order_and_skips(repo: Path) -> None:
@@ -2166,6 +2224,41 @@ def test_the_kept_verdicts_build_keeps_to_its_budget(repo: Path, monkeypatch: py
     monkeypatch.setattr(script_verdicts, "BUILD_BUDGET_S", 0.0)
     given.clear()
     assert script_verdicts.record(repo, dict(os.environ)) == 0 and not given  # past it: nothing walked
+
+
+def test_the_kept_verdicts_build_skips_dotfiles_and_unchanged_denials(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scout.kb import script_baseline, script_verdicts
+
+    _owners(repo, "scripts/.gitkeep", "")
+    _owners(repo, "scripts/big.sh", "echo big\n")
+    assert script_baseline.record(repo, dict(os.environ)) is not None
+    baseline = script_baseline.read(repo)
+    assert baseline is not None
+    listing = subprocess.run(
+        ["git", "-C", str(repo), "ls-tree", "-r", "-z", "HEAD", "--", "scripts/"], capture_output=True, text=True
+    ).stdout
+    assert "scripts/.gitkeep" not in script_verdicts._build_order(repo, listing, baseline.blobs)  # a dotfile's name
+
+    walked: list[str] = []
+
+    def walk(_v: Path, rel: str, _e: object, seconds: float = 600.0) -> None:
+        walked.append(rel)
+        assert seconds <= script_verdicts.WALK_CAP_S
+        return None  # every walk keeps nothing: denied
+
+    monkeypatch.setattr(script_verdicts, "_walk", walk)
+    script_verdicts.record(repo, dict(os.environ))
+    assert "scripts/big.sh" in walked
+    walked.clear()
+    script_verdicts.record(repo, dict(os.environ))
+    assert "scripts/big.sh" not in walked  # denied last time, blob unchanged: not walked again
+    _owners(repo, "scripts/big.sh", "echo bigger\n")
+    assert script_baseline.record(repo, dict(os.environ)) is not None
+    walked.clear()
+    script_verdicts.record(repo, dict(os.environ))
+    assert "scripts/big.sh" in walked  # its blob changed: walked again
 
 
 def test_a_refused_build_says_why(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
