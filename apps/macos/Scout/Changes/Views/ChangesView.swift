@@ -136,6 +136,11 @@ struct ChangesView: View {
         DigestCard(digest: snapshot.digest)
         NeedsOKStrip(items: snapshot.changes.needsOK, vaultDirectory: vaultDirectory,
                      decisions: decisions, service: service)
+        // Nil while the history is unverified too: the banner above already says that, so stay quiet then.
+        if snapshot.changes.verified || snapshot.changes.governanceBypassed != nil {
+            BypassedStrip(items: snapshot.changes.governanceBypassed,
+                          onOpen: { opened = ChangeSelection(id: $0) })
+        }
         EngagementTrendView(days: snapshot.engagement.days, changes: snapshot.changes.changes,
                             today: Date(), onSelect: { opened = ChangeSelection(id: $0) })
         changeList(snapshot)

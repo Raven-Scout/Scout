@@ -1,6 +1,6 @@
 {
   "name": "scout",
-  "version": "0.18.26",
+  "version": "0.18.27",
   "description": "Runs scheduled Claude Code sessions on your own machine that read the tools you connect (Slack, email, calendar, Linear, GitHub, meeting notes), cross-check them, and write a daily action list and a linked Markdown knowledge base into a local git folder. What it writes stays on your machine; there is no Scout server.",
   "author": {
     "name": "Raven Scout",

@@ -18,7 +18,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Literal, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 
 class Capability(enum.StrEnum):
@@ -227,6 +227,54 @@ class RuntimeAuth:
     detail: str
 
 
+# -- gates on another runtime (spec §8.5; plan 2026-11-24 task 2C.1) -------------------------------------------
+
+# What a tool call is, as Scout's gates judge it. A tool the runtime's translator doesn't class is "unknown";
+# one that starts further agents is "agent". Both are denied in a scheduled run.
+ToolKind = Literal["shell", "read", "search", "glob", "list", "write", "edit", "web", "mcp", "agent", "unknown"]
+
+
+@dataclass(frozen=True)
+class GatePayload:
+    """One runtime's pre-tool hook payload, put the way Claude Code's gates read it.
+
+    ``claude_payload`` is what ``decide()`` judges: ``{"tool_name", "tool_input", "cwd", "session_id"}`` in Claude
+    Code's names. ``extra_payloads`` holds more of them when one call is several in Claude's terms (a patch that
+    touches three files is three Edits): every one must pass.
+    """
+
+    tool_kind: ToolKind
+    tool_name: str  # the runtime's own name, for messages and audit
+    claude_payload: Mapping[str, Any]
+    cwd: Path
+    extra_payloads: tuple[Mapping[str, Any], ...] = ()
+
+    @property
+    def claude_payloads(self) -> tuple[Mapping[str, Any], ...]:
+        return (self.claude_payload, *self.extra_payloads)
+
+
+@dataclass(frozen=True)
+class HookReply:
+    """What the hook process prints and exits with, in the runtime's own terms."""
+
+    stdout: str
+    exit_code: int
+
+
+@dataclass(frozen=True)
+class GateContext:
+    scoutctl: Path  # the engine's launcher, as the hook command calls it
+    home: Path
+
+
+@dataclass(frozen=True)
+class GeneratedFile:
+    path: Path
+    marker: str  # the managed block's tag
+    content: str  # the block's body
+
+
 @runtime_checkable
 class AgentRuntime(Protocol):
     """One local agent CLI (spec §8.2), minus the Phase 2 members (see the module docstring)."""
@@ -273,12 +321,17 @@ __all__ = [
     "CostSource",
     "Failure",
     "FailureKind",
+    "GateContext",
+    "GatePayload",
+    "GeneratedFile",
+    "HookReply",
     "Launch",
     "ProcessMarkers",
     "RunRequest",
     "RuntimeAuth",
     "SandboxPaths",
     "Tier",
+    "ToolKind",
     "Usage",
     "caps_own_spend",
     "tier_for",

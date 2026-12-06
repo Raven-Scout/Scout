@@ -4,8 +4,8 @@ import Foundation
 
 /// A synthetic vault at the scale of a real, long-used one (UI audit card C6):
 /// hundreds of action items with paragraph-length titles, hundreds of KB notes
-/// with long names, ~150 sessions across many projects, dozens of research
-/// files, two weeks of run logs and many connectors with
+/// with long names, ~150 sessions across many projects, a lab thread, two
+/// weeks of run logs and many connectors with
 /// long names. Layout problems only show at this size: clipped filter rows,
 /// wrapped titles, cards a screen tall.
 ///
@@ -26,7 +26,6 @@ struct BigVault {
         var kbNotes = 400
         var sessions = 150
         var projects = 14
-        var research = 40
         var runDays = 12
         var connectors = 36
         var slots = 14
@@ -35,7 +34,7 @@ struct BigVault {
         /// Enough to overflow every row and list, small enough for a test
         /// that renders many sizes.
         static let layout = Scale(actionItems: 160, kbNotes: 160, sessions: 150,
-                                  research: 20, runDays: 8, connectors: 36, slots: 14)
+                                  runDays: 8, connectors: 36, slots: 14)
     }
 
     /// The action-items day the fixture writes.
@@ -69,6 +68,8 @@ struct BigVault {
         let runner = RuleBasedRunner()
         runner.on(tool: "false", prefix: ["schedule", "list-upcoming"], stdout: Self.upcomingJSON(scale: scale, now: now))
         runner.on(tool: "false", prefix: ["schedule", "list"], stdout: Self.slotListJSON(scale: scale))
+        // The Lab reads its list from the engine, so the thread is the contract fixture.
+        runner.on(tool: "false", prefix: LabService.listArguments, stdout: try Self.labListJSON())
         self.runner = runner
 
         self.sessionsIndexFile = root.appendingPathComponent("sessions-index.big.json")
@@ -86,7 +87,7 @@ struct BigVault {
         _ = try? await state.sessionLogService.loadInitial()
         await state.scheduleService.refresh()
         try? await state.scheduleEditService.loadAll()
-        state.researchDocumentService.load()
+        await state.labService.refresh()
         state.knowledgeBaseService.load()
         await state.knowledgeBaseService.reparseAndWait()
         await state.actionItemsDocumentService.load(date: Self.dayDate)
@@ -102,16 +103,11 @@ struct BigVault {
 
     private static func writeVault(at root: URL, scale: Scale, now: Date) throws {
         let fm = FileManager.default
-        for sub in ["action-items",
-                    PerFileTabConfig.research.directoryDefaultRelative, ".scout-logs", ".scout-state", ".scout-cache"] {
+        for sub in ["action-items", ".scout-logs", ".scout-state", ".scout-cache"] {
             try fm.createDirectory(at: root.appendingPathComponent(sub), withIntermediateDirectories: true)
         }
         try write(actionItems(scale: scale), to: root.appendingPathComponent("action-items/action-items-\(day).md"))
         try writeKB(at: root.appendingPathComponent("knowledge-base"), scale: scale)
-        for i in 0..<scale.research {
-            try write(perFileItem(i, kind: "research"), to: root.appendingPathComponent(
-                "\(PerFileTabConfig.research.directoryDefaultRelative)/2026-06-\(String(format: "%02d", 1 + i % 28))-\(slug(longTitle(i + 7), max: 70))-\(i).md"))
-        }
         try writeLogs(at: root.appendingPathComponent(".scout-logs"), scale: scale, now: now)
         try write(sessionsIndex(scale: scale, now: now), to: root.appendingPathComponent("sessions-index.big.json"))
     }
@@ -214,30 +210,14 @@ struct BigVault {
         }
     }
 
-    // MARK: - Research
+    // MARK: - Lab
 
-    private static func perFileItem(_ i: Int, kind: String) -> String {
-        let statuses = ["open", "in-progress", "blocked", "done"]
-        let priorities = ["high", "medium", "low"]
-        var progress = ""
-        for d in 0..<(i % 4 == 0 ? 18 : 3) {
-            progress += "- 2026-06-\(String(format: "%02d", 1 + d)): \(tails[(i + d) % tails.count]).\n"
+    /// `scoutctl lab list --json` for one thread: the engine-generated fixture.
+    private static func labListJSON() throws -> String {
+        guard let url = Bundle(for: FixtureAnchor.self).url(forResource: "lab-list", withExtension: "json") else {
+            throw CocoaError(.fileNoSuchFile)
         }
-        return """
-            ---
-            title: \(longTitle(i + (kind == "research" ? 7 : 0)))
-            status: \(statuses[i % statuses.count])
-            priority: \(priorities[i % priorities.count])
-            date: 2026-06-\(String(format: "%02d", 1 + i % 28))
-            area: \(subjects[i % subjects.count])
-            ---
-
-            # \(longTitle(i))
-            \(tails[i % tails.count]).
-
-            ## Progress
-            \(progress)
-            """
+        return String(decoding: try Data(contentsOf: url), as: UTF8.self)
     }
 
     // MARK: - Logs, usage, connectors

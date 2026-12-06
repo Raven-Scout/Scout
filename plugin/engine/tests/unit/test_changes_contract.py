@@ -12,6 +12,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from scout.changes.governance import item_hash
 from scout.changes.models import CHANGE_KINDS, Change, Signal, Why
 from scout.changes.report import changes_report, daily_counts, engagement_report, pending_dm_count
@@ -315,6 +317,63 @@ def test_digest_contract_matches_canonical(tmp_path):
     ]
     assert str(vault) not in json.dumps(doc) and "/Users/" not in json.dumps(doc)
     _check_or_regen(CANONICAL_DIGEST, _text(doc))
+
+
+@pytest.mark.parametrize("limit", [5000, 1])
+def test_a_digest_from_precomputed_reports_is_the_digest_from_its_own_reads(tmp_path, limit):
+    """`changes snapshot` hands the digest the year-long reports it already built; rows outside the digest's range
+    are left out, and a report cut at its limit before the range ends is read again, so nothing differs."""
+    from scout.changes import digest as digest_mod
+    from scout.changes.digest import build_digest
+
+    vault, _, env = _build(tmp_path)
+    since = NOW - timedelta(days=365)
+    changes = changes_report(vault, now=NOW, since=since, env=env, tz=PRAGUE, limit=limit)
+    engagement = engagement_report(vault, env, now=NOW, since=since, tz=PRAGUE)
+    fresh = build_digest(vault, env, now=NOW, tz=PRAGUE)
+    reads: list[str] = []
+    real_changes, real_engagement = digest_mod.changes_report, digest_mod.engagement_report
+
+    def counting_changes(*a, **k):
+        reads.append("changes")
+        return real_changes(*a, **k)
+
+    def counting_engagement(*a, **k):
+        reads.append("engagement")
+        return real_engagement(*a, **k)
+
+    import unittest.mock as mock
+
+    with (
+        mock.patch.object(digest_mod, "changes_report", counting_changes),
+        mock.patch.object(digest_mod, "engagement_report", counting_engagement),
+    ):
+        reused = build_digest(vault, env, now=NOW, tz=PRAGUE, changes=changes, engagement=engagement)
+        assert reused == fresh
+        assert reads == ([] if limit == 5000 else ["changes"])
+        # A report that doesn't reach back far enough is read again too.
+        reads.clear()
+        short = engagement_report(vault, env, now=NOW, since=NOW - timedelta(days=3), tz=PRAGUE)
+        assert build_digest(vault, env, now=NOW, tz=PRAGUE, changes=changes, engagement=short) == fresh
+        assert "engagement" in reads
+
+
+def test_cli_snapshot_is_the_three_documents(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from scout.cli import app
+
+    vault, home, _ = _build(tmp_path)
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(vault))
+    monkeypatch.setenv("HOME", str(home))
+    out = CliRunner().invoke(app, ["changes", "snapshot", "--json", "--since", "3650d", "--limit", "5000"])
+    assert out.exit_code == 0, out.output
+    doc = json.loads(out.stdout)
+    assert set(doc) == {"schema_version", "changes", "engagement", "digest"} and doc["schema_version"] == 1
+    assert len(doc["changes"]["changes"]) == 7 and doc["changes"]["governance_bypassed"] is None
+    assert doc["engagement"]["schema_version"] == 1 and doc["digest"]["week_of"]
+    assert doc["digest"]["generated_at"] == doc["changes"]["generated_at"] == doc["engagement"]["generated_at"]
+    assert CliRunner().invoke(app, ["changes", "snapshot", "--since", "soon"]).exit_code == 2
 
 
 def test_reports_carry_no_absolute_paths(tmp_path):

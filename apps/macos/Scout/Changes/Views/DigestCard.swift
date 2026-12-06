@@ -53,6 +53,11 @@ struct DigestCard: View {
                     .font(DS.font(.label, weight: .semibold))
                     .foregroundStyle(DS.Attention.you)
             }
+            if let bypassed = digest.bypassed, bypassed > 0 {
+                Text(Self.bypassedLine(bypassed))
+                    .font(DS.font(.label, weight: .semibold))
+                    .foregroundStyle(DS.Attention.you)
+            }
         }
         .editorialCard()
         .accessibilityElement(children: .contain)
@@ -142,6 +147,10 @@ struct DigestCard: View {
         "Needs your OK (\(count)), shown below"
     }
 
+    nonisolated static func bypassedLine(_ count: Int) -> String {
+        "Changed its own rules without your OK (\(count)), shown below"
+    }
+
     nonisolated static func daysLeft(_ days: Int) -> String {
         "\(days) day\(days == 1 ? "" : "s") left"
     }
@@ -184,6 +193,6 @@ struct DigestCard: View {
 
     nonisolated static func isQuiet(_ digest: ChangesDigest) -> Bool {
         digest.testing.isEmpty && digest.shipped.isEmpty && digest.learned.isEmpty
-            && digest.upNext.isEmpty && digest.needsOK == 0
+            && digest.upNext.isEmpty && digest.needsOK == 0 && (digest.bypassed ?? 0) == 0
     }
 }

@@ -74,6 +74,7 @@ def test_raw_reads_are_flagged(command):
     [
         "scripts/scoutctl kb read knowledge-base/people.md",
         "scripts/scoutctl kb files knowledge-base/people | head -20",
+        "scripts/scoutctl kb usage --page knowledge-base/people.md",
         "python3 scripts/recurring-task-status.py --date 2026-10-29 --json",
         'scripts/git-safe-commit.sh "update knowledge-base/people.md" knowledge-base/people.md',
         "ls action-items/",
@@ -149,6 +150,8 @@ def test_a_reader_kb_shows_nothing_is_denied_a_kb_read(vault, env, rel):
     [
         ("Bash", {"command": "scripts/scoutctl kb search Priya"}),
         ("Bash", {"command": "scripts/scoutctl kb read knowledge-base/people.md"}),
+        ("Bash", {"command": "scripts/scoutctl kb usage --since 7d --json"}),
+        ("Bash", {"command": "scripts/scoutctl kb usage --page knowledge-base/people.md | head -20"}),
         ("Bash", {"command": "scripts/git-safe-commit.sh 'kb: people' knowledge-base/people.md"}),
         ("Bash", {"command": "python3 scripts/recurring-task-status.py --json"}),
         ("Bash", {"command": "ls action-items/"}),
@@ -395,7 +398,7 @@ def test_env_and_detach_denies_keep_their_messages_and_record_no_hook_skip(vault
         "scripts/git-safe-commit.sh 'x' notes/a.md",
         "cat .git/hooks/pre-commit",
         "cat < .git/config",
-        "python3 x.py < .git/hooks/pre-commit",
+        "python3 -c 'import sys; print(len(sys.stdin.read()))' < .git/hooks/pre-commit",  # a script file is recorded
         'grep core <<< ".git/config"',
     ],
 )

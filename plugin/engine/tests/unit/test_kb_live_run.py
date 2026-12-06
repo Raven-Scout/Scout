@@ -1747,6 +1747,8 @@ def test_git_config_env_vars_are_named_before_what_they_prefix() -> None:
     [
         ("scoutctl delegate link duet --remote x", True),
         ("scoutctl --json delegate trust-state", True),
+        ("scoutctl delegate trust duet", True),  # profile: owner's grant is the owner's alone
+        ("python3 -m scout delegate untrust duet", True),
         ("/abs/plugin/engine/bin/scoutctl delegate key duet --revoke", True),
         ("python -m scout delegate unlink duet", True),
         ("python3 -Pm scout delegate unlink duet", True),  # -m closing a short-option cluster

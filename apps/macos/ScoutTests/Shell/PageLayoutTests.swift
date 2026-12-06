@@ -44,10 +44,10 @@ struct PageLayoutTests {
             view = AnyView(ChangesView()
                 .environmentObject(state.changesService)
                 .environmentObject(state.changesDecisions))
-        case .research:
-            view = AnyView(PerFileListView(config: .research)
-                .environmentObject(state.researchDocumentService)
-                .environmentObject(state.perFileWriterBox))
+        case .lab:
+            view = AnyView(LabListView()
+                .environmentObject(state.labService)
+                .environment(\.openKBNote, StableAction { [state] in state.requestOpenKBNote($0) }))
         case .knowledgeBase:
             view = AnyView(KnowledgeBaseView()
                 .environmentObject(state.knowledgeBaseService)
@@ -72,7 +72,7 @@ struct PageLayoutTests {
         #expect(doc.sections.flatMap(\.tasks).count >= 100)
         #expect(!state.knowledgeBaseService.tree.isEmpty)
         #expect((state.sessionIndexService.index?.sessions.count ?? 0) >= 100)
-        #expect(!state.researchDocumentService.items.isEmpty)
+        #expect(state.labService.list?.threads.isEmpty == false)
         #expect(!state.scheduleEditService.slots.isEmpty)
         #expect(!state.sessionLogService.runs.isEmpty)
         return vault
@@ -264,18 +264,6 @@ struct PageLayoutTests {
         #expect(LayoutSize.minimumWindowHeight == MainWindowSize.minHeight)
         // Lowered from 1100 × 640 (UI audit #8/#98).
         #expect(MainWindowSize.minWidth < 1100)
-    }
-
-    @Test("a progress-log body collapses; a short one doesn't")
-    func longBodies() {
-        #expect(!PerFileItemCardView.isLongBody([.prose("Group digest lines by source.")]))
-        let log = (1...18).map { "- 2026-06-\($0): \(BigVault.longTitle($0))." }.joined(separator: "\n")
-        #expect(PerFileItemCardView.isLongBody([.prose("Context."), .prose(log)]))
-        #expect(PerFileItemCardView.isLongBody([.prose(String(repeating: "word ", count: 200))]))
-        // Headings and task lists count too: a card's status is short, its sub-tasks can be many.
-        #expect(!PerFileItemCardView.isLongBody([.heading(level: 2, text: "Status"), .prose("Two of four done.")]))
-        let tasks = (1...10).map { MarkdownTask(checked: false, text: "Sub-task \($0)") }
-        #expect(PerFileItemCardView.isLongBody([.heading(level: 2, text: "Status"), .tasks(tasks)]))
     }
 
     @Test("the adaptive control names the chosen option")

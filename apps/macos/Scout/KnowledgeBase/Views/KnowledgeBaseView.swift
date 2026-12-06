@@ -14,6 +14,8 @@ struct KnowledgeBaseView: View {
     var pendingNote: Binding<String?> = .constant(nil)
     /// Privacy labels for the tree's lock badge (#453); nil shows no badges.
     var privacy: KBPrivacyLabelService? = nil
+    /// Opens the Lab tab, from a Lab page's read-only notice (`KBLabPages`).
+    var openLab: (() -> Void)? = nil
 
     @State private var selectedPath: String? = nil
     /// The note the overview map should select ("Show on full map").
@@ -211,7 +213,8 @@ struct KnowledgeBaseView: View {
         .onDisappear { pendingNote.wrappedValue = nil }
         .sheet(isPresented: $showNewFile) {
             KBNewFileSheet(
-                directories: Self.directories(in: service.tree, kbRoot: service.kbDirectory),
+                directories: Self.directories(in: service.tree, kbRoot: service.kbDirectory,
+                                              isLab: { service.isLabPage($0) }),
                 defaultDirectory: defaultNewFileDirectory(),
                 onCreate: createFile
             )
@@ -426,7 +429,8 @@ struct KnowledgeBaseView: View {
                     }
                 },
                 linksPanelShown: linksPanelShown,
-                onToggleLinksPanel: { linksPanelChoice = Self.toggledLinksPanel(shown: linksPanelShown) }
+                onToggleLinksPanel: { linksPanelChoice = Self.toggledLinksPanel(shown: linksPanelShown) },
+                onOpenLab: openLab
             )
             .id(node.id)
         } else {
@@ -475,9 +479,10 @@ struct KnowledgeBaseView: View {
     }
 
     /// Directory the New-note sheet defaults to: the folder of the current
-    /// selection, else the KB root.
+    /// selection, else the KB root. Never the Lab: no note is created there
+    /// from the Knowledge Base (`KBLabPages`).
     private func defaultNewFileDirectory() -> URL {
-        if let node = selectedNode {
+        if let node = selectedNode, !service.isLabPage(node.url) {
             return node.isDirectory ? node.url : node.url.deletingLastPathComponent()
         }
         return service.kbDirectory
@@ -518,11 +523,13 @@ struct KnowledgeBaseView: View {
         return nil
     }
 
-    /// All directory nodes (plus the KB root) for the New-note folder picker.
-    static func directories(in nodes: [KBNode], kbRoot: URL) -> [(label: String, url: URL)] {
+    /// All directory nodes (plus the KB root) for the New-note folder picker,
+    /// without the Lab's: Lab pages are changed from the Lab tab (`KBLabPages`).
+    static func directories(in nodes: [KBNode], kbRoot: URL,
+                            isLab: (URL) -> Bool = { _ in false }) -> [(label: String, url: URL)] {
         var result: [(label: String, url: URL)] = [(label: "knowledge-base", url: kbRoot)]
         func walk(_ nodes: [KBNode]) {
-            for node in nodes where node.isDirectory {
+            for node in nodes where node.isDirectory && !isLab(node.url) {
                 result.append((label: node.relativePath, url: node.url))
                 walk(node.children)
             }

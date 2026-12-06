@@ -1,0 +1,477 @@
+"""``scoutctl mcp serve``: the query verbs as a remote MCP server (streamable HTTP, JSON responses).
+
+Built on the privacy fixture vault, like ``test_cli_query.py``: every private file carries a
+``CANARY-PRIV-<n>`` token that must never reach an agent that may not see it. Who is asking comes from
+the token alone, so these tests hold the canaries against each token, not against a claimed name.
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import threading
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+from scout import mcp_server as ms
+from scout.cli import app, delegate_write_refusal
+from scout.kb import agent_query as aq
+from scout.kb.ontology import clear_frontmatter_cache
+from tests.unit.privacy_vault_helpers import CANARIES, build_privacy_vault
+
+runner = CliRunner()
+
+PRIYA = "knowledge-base/people/priya.md"
+SAM = "knowledge-base/people/sam.md"
+
+DELEGATES_BLOCK = """\
+  delegates:
+    gemini: {}
+    duet:
+      include_private: true
+"""
+
+TOKENS = {"duet": "scout_duet-token", "gemini": "scout_gemini-token", "stranger": "scout_stranger-token"}
+TOKEN_LINES = "\n".join(f"{agent} {ms.token_hash(tok)}" for agent, tok in TOKENS.items())
+
+
+@pytest.fixture(scope="module")
+def shared_vault(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    vault = build_privacy_vault(tmp_path_factory.mktemp("mcp"))
+    config = vault / "scout-config.yaml"
+    config.write_text(config.read_text(encoding="utf-8") + DELEGATES_BLOCK, encoding="utf-8")
+    return vault
+
+
+@pytest.fixture
+def vault(shared_vault: Path) -> Path:
+    clear_frontmatter_cache()
+    return shared_vault
+
+
+@pytest.fixture
+def server(vault: Path) -> ms.ScoutMCP:
+    return ms.ScoutMCP(vault, ms.TokenStore.parse(TOKEN_LINES, "test"), {})
+
+
+def rpc(
+    srv: ms.ScoutMCP,
+    method: str,
+    params: dict[str, Any] | None = None,
+    *,
+    agent: str = "duet",
+    headers: dict[str, str] | None = None,
+    path: str = ms.ENDPOINT,
+    msg_id: Any = 1,
+) -> ms.Response:
+    message: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
+    if msg_id is not None:
+        message["id"] = msg_id
+    if params is not None:
+        message["params"] = params
+    h = {"Authorization": f"Bearer {TOKENS[agent]}", **(headers or {})}
+    return srv.handle("POST", path, h, json.dumps(message).encode())
+
+
+def tool(srv: ms.ScoutMCP, verb: str, agent: str = "duet", **arguments: Any) -> dict[str, Any]:
+    resp = rpc(srv, "tools/call", {"name": verb, "arguments": arguments}, agent=agent)
+    assert resp.status == 200, resp.body
+    result: dict[str, Any] = resp.body["result"]
+    assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
+    return result
+
+
+def no_canaries(text: str, *, except_for: tuple[str, ...] = ()) -> None:
+    for rel, canary in CANARIES.items():
+        if rel not in except_for:
+            assert canary not in text, f"{rel} leaked"
+
+
+# ----- tokens ---------------------------------------------------------------------------
+
+
+def test_a_token_store_finds_the_agent_by_hash() -> None:
+    store = ms.TokenStore.parse(f"# comment\nDuet {ms.token_hash('a')}  # phone\n\n, duet {ms.token_hash('b')}", "x")
+    assert store.agent_for("a") == "duet" and store.agent_for("b") == "duet"
+    assert store.agent_for("c") is None and store.agent_for("") is None and store.agent_for(None) is None
+    assert store.agents == ["duet"]
+
+
+@pytest.mark.parametrize(
+    ("text", "fragment"),
+    [
+        ("", "lists no tokens"),
+        ("duet", "expected"),
+        (f"Duet Codex {'a' * 64}", "expected"),
+        (f"duet cli {'a' * 64}", "expected"),
+        (f"-duet {'a' * 64}", "isn't an agent id"),
+        ("duet abc", "64 hex"),
+        (f"duet {'g' * 64}", "64 hex"),
+        (f"duet {'a' * 64}\ncodex {'A' * 64}", "listed twice"),
+    ],
+)
+def test_a_bad_token_store_is_refused(text: str, fragment: str) -> None:
+    with pytest.raises(ms.TokenError, match=fragment):
+        ms.TokenStore.parse(text, "x")
+
+
+def test_tokens_load_from_a_file_or_the_environment(tmp_path: Path) -> None:
+    f = tmp_path / "tokens"
+    f.write_text(TOKEN_LINES, encoding="utf-8")
+    assert ms.TokenStore.load(f, {}).agents == ["duet", "gemini", "stranger"]
+    assert ms.TokenStore.load(None, {ms.TOKENS_ENV: TOKEN_LINES}).agent_for(TOKENS["gemini"]) == "gemini"
+    with pytest.raises(ms.TokenError, match="no tokens"):
+        ms.TokenStore.load(None, {})
+    with pytest.raises(ms.TokenError, match="can't read"):
+        ms.TokenStore.load(tmp_path / "missing", {})
+
+
+def test_new_tokens_are_long_unique_and_url_safe() -> None:
+    a, b = ms.new_token(), ms.new_token()
+    assert a != b and a.startswith("scout_") and len(a) > 40
+    assert all(c.isalnum() or c in "-_" for c in a)
+
+
+# ----- HTTP: routes, auth, origin -------------------------------------------------------
+
+
+def test_health_needs_no_token(server: ms.ScoutMCP) -> None:
+    assert server.handle("GET", "/healthz", {}, b"").status == 200
+    assert server.handle("GET", "/elsewhere", {}, b"").status == 404
+
+
+@pytest.mark.parametrize(
+    "auth",
+    [None, "Bearer", "Bearer wrong", "Basic " + TOKENS["duet"], "bearer  " + TOKENS["duet"] + "x"],
+)
+def test_a_call_without_a_valid_token_is_401(server: ms.ScoutMCP, auth: str | None) -> None:
+    headers = {} if auth is None else {"Authorization": auth}
+    resp = server.handle("POST", ms.ENDPOINT, headers, b"{}")
+    assert resp.status == 401
+    assert ("WWW-Authenticate", 'Bearer realm="scout"') in resp.headers
+
+
+def test_the_bearer_scheme_is_case_blind(server: ms.ScoutMCP) -> None:
+    resp = rpc(server, "ping", headers={"Authorization": "bearer " + TOKENS["duet"]})
+    assert resp.status == 200 and resp.body == {"jsonrpc": "2.0", "id": 1, "result": {}}
+
+
+def test_a_token_in_the_path_works_for_a_client_without_headers(server: ms.ScoutMCP) -> None:
+    body = json.dumps({"jsonrpc": "2.0", "id": 7, "method": "ping"}).encode()
+    assert server.handle("POST", f"{ms.ENDPOINT}/{TOKENS['gemini']}", {}, body).status == 200
+    assert server.handle("POST", f"{ms.ENDPOINT}/{TOKENS['gemini']}?x=1", {}, body).status == 200
+    assert server.handle("POST", f"{ms.ENDPOINT}/nope", {}, body).status == 401
+    assert server.handle("POST", f"{ms.ENDPOINT}/", {}, body).status == 404
+    assert server.handle("POST", f"{ms.ENDPOINT}/{TOKENS['gemini']}/more", {}, body).status == 404
+
+
+def test_a_browser_origin_must_be_allowed(vault: Path) -> None:
+    srv = ms.ScoutMCP(vault, ms.TokenStore.parse(TOKEN_LINES, "t"), {}, origins=[*ms.DEFAULT_ORIGINS, "https://x.dev/"])
+    assert rpc(srv, "ping", headers={"Origin": "https://evil.example"}).status == 403
+    assert rpc(srv, "ping", headers={"Origin": "https://claude.ai"}).status == 200
+    assert rpc(srv, "ping", headers={"Origin": "https://x.dev"}).status == 200
+
+
+def test_only_post_carries_messages(server: ms.ScoutMCP) -> None:
+    resp = server.handle("GET", ms.ENDPOINT, {"Authorization": f"Bearer {TOKENS['duet']}"}, b"")
+    assert resp.status == 405 and ("Allow", "POST") in resp.headers
+
+
+@pytest.mark.parametrize(
+    ("body", "code"),
+    [
+        (b"\xff", ms.PARSE_ERROR),
+        (b"{not json", ms.PARSE_ERROR),
+        (b"[]", ms.INVALID_REQUEST),
+        (b'{"id": 1, "method": "ping"}', ms.INVALID_REQUEST),
+    ],
+)
+def test_a_malformed_message_is_400(server: ms.ScoutMCP, body: bytes, code: int) -> None:
+    resp = server.handle("POST", ms.ENDPOINT, {"Authorization": f"Bearer {TOKENS['duet']}"}, body)
+    assert resp.status == 400 and resp.body["error"]["code"] == code
+
+
+def test_notifications_and_responses_get_202(server: ms.ScoutMCP) -> None:
+    assert rpc(server, "notifications/initialized", msg_id=None).status == 202
+    resp = server.handle(
+        "POST", ms.ENDPOINT, {"Authorization": f"Bearer {TOKENS['duet']}"}, b'{"jsonrpc":"2.0","id":3,"result":{}}'
+    )
+    assert resp.status == 202 and resp.body is None
+
+
+def test_an_unsupported_protocol_header_is_400(server: ms.ScoutMCP) -> None:
+    assert rpc(server, "ping", headers={"MCP-Protocol-Version": "1999-01-01"}).status == 400
+    assert rpc(server, "ping", headers={"MCP-Protocol-Version": "2025-06-18"}).status == 200
+
+
+# ----- JSON-RPC ------------------------------------------------------------------------
+
+
+def test_initialize_negotiates_the_version_and_offers_tools(server: ms.ScoutMCP) -> None:
+    result = rpc(server, "initialize", {"protocolVersion": "2025-03-26", "capabilities": {}}).body["result"]
+    assert result["protocolVersion"] == "2025-03-26"
+    assert result["capabilities"] == {"tools": {"listChanged": False}}
+    assert result["serverInfo"]["name"] == "scout" and "search" in result["instructions"]
+    newer = rpc(server, "initialize", {"protocolVersion": "2099-01-01"}).body["result"]
+    assert newer["protocolVersion"] == ms.PROTOCOL_VERSIONS[0]
+
+
+def test_tools_list_offers_the_four_read_only_verbs(server: ms.ScoutMCP) -> None:
+    tools = rpc(server, "tools/list").body["result"]["tools"]
+    assert [t["name"] for t in tools] == list(aq.VERBS)
+    for t in tools:
+        assert t["annotations"]["readOnlyHint"] is True and t["annotations"]["destructiveHint"] is False
+        assert t["inputSchema"]["type"] == "object"
+    search = next(t for t in tools if t["name"] == "search")
+    assert search["inputSchema"]["properties"]["scope"]["enum"] == list(aq.SCOPES)
+
+
+@pytest.mark.parametrize(
+    ("method", "params", "code"),
+    [
+        ("resources/list", {}, ms.METHOD_NOT_FOUND),
+        ("tools/call", {"name": "delete"}, ms.INVALID_PARAMS),
+        ("tools/call", {"name": "info", "arguments": []}, ms.INVALID_PARAMS),
+    ],
+)
+def test_an_rpc_error_answers_with_the_id(server: ms.ScoutMCP, method: str, params: Any, code: int) -> None:
+    resp = rpc(server, method, params, msg_id="abc")
+    assert resp.status == 200 and resp.body["id"] == "abc" and resp.body["error"]["code"] == code
+
+
+def test_params_must_be_an_object(server: ms.ScoutMCP) -> None:
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": [1]}).encode()
+    resp = server.handle("POST", ms.ENDPOINT, {"Authorization": f"Bearer {TOKENS['duet']}"}, body)
+    assert resp.body["error"]["code"] == ms.INVALID_PARAMS
+
+
+# ----- the tools: who is asking comes from the token ----------------------------------------
+
+
+def test_each_token_reads_as_its_own_agent(server: ms.ScoutMCP) -> None:
+    duet = tool(server, "info", "duet")["structuredContent"]
+    gemini = tool(server, "info", "gemini")["structuredContent"]
+    stranger = tool(server, "info", "stranger")["structuredContent"]
+    assert (duet["agent"], duet["reader"]) == ("duet", "delegate:duet")
+    assert duet["results"]["view"] == {"kind": "delegate", "includes_private": True}
+    assert (gemini["reader"], gemini["results"]["view"]["includes_private"]) == ("delegate:gemini", False)
+    assert (stranger["reader"], stranger["results"]["view"]["kind"]) == ("elsewhere", "elsewhere")
+
+
+def test_private_notes_reach_only_an_include_private_agent(server: ms.ScoutMCP) -> None:
+    sam = tool(server, "get", "duet", ref=SAM)
+    assert sam["isError"] is False and sam["structuredContent"]["results"]["private"] is True
+    for agent in ("gemini", "stranger"):
+        denied = tool(server, "get", agent, ref=SAM)
+        assert denied["isError"] is True
+        assert denied["structuredContent"]["error"]["kind"] == "denied"
+        for words in ("contractor", "sam", "billing", "permit", "draft"):
+            out = tool(server, "search", agent, query=words, scope="all")
+            no_canaries(json.dumps(out))
+            assert SAM not in json.dumps(out)
+
+
+def test_search_get_and_related_answer_like_the_cli(server: ms.ScoutMCP) -> None:
+    found = tool(server, "search", "gemini", query="widget", scope="people", limit=5)["structuredContent"]
+    assert [r["path"] for r in found["results"]] == [PRIYA]
+    assert found["query"] == {"text": "widget", "terms": ["widget"], "scope": "people", "limit": 5}
+    priya = tool(server, "get", "gemini", ref="Priya", max_bytes=10)["structuredContent"]["results"]
+    assert priya["path"] == PRIYA and priya["truncated"] is True
+    near = tool(server, "related", "stranger", name="priya", hops=1)["structuredContent"]
+    assert near["entity"] == {"name": "priya", "path": PRIYA}
+
+
+def test_nothing_found_is_an_answer_not_an_error(server: ms.ScoutMCP) -> None:
+    out = tool(server, "search", query="zeppelin")
+    assert out["isError"] is False and out["structuredContent"]["ok"] is False
+    assert tool(server, "get", ref="Nobody At All")["isError"] is False
+
+
+@pytest.mark.parametrize(
+    ("verb", "arguments", "kind"),
+    [
+        ("search", {}, "bad_arguments"),
+        ("search", {"query": 3}, "bad_arguments"),
+        ("search", {"query": "x", "limit": True}, "bad_arguments"),
+        ("search", {"query": "x", "limit": "5"}, "bad_arguments"),
+        ("search", {"query": "x", "scope": "everything"}, "bad_scope"),
+        ("search", {"query": "x", "limit": 51}, "bad_limit"),
+        ("search", {"query": "x", "regex": True}, "bad_arguments"),
+        ("get", {"ref": "../outside.md"}, "bad_path"),
+        ("related", {"name": "priya", "hops": 9}, "bad_hops"),
+        ("info", {"anything": 1}, "bad_arguments"),
+    ],
+)
+def test_bad_arguments_are_tool_errors(server: ms.ScoutMCP, verb: str, arguments: dict[str, Any], kind: str) -> None:
+    out = tool(server, verb, **arguments)
+    assert out["isError"] is True and out["structuredContent"]["error"]["kind"] == kind
+
+
+def test_a_kb_error_is_a_tool_error(server: ms.ScoutMCP, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.errors import KBError
+
+    def boom(*_a: Any) -> aq.QueryResult:
+        raise KBError("graph unreadable")
+
+    monkeypatch.setattr(aq, "info", boom)
+    out = tool(server, "info")
+    assert out["isError"] is True and out["structuredContent"]["error"]["kind"] == "kb_error"
+
+
+def test_the_servers_own_reader_pins_every_token(vault: Path) -> None:
+    pinned = ms.ScoutMCP(vault, ms.TokenStore.parse(TOKEN_LINES, "t"), {"SCOUT_READER": "delegate:duet"})
+    assert tool(pinned, "info", "duet")["structuredContent"]["reader"] == "delegate:duet"
+    refused = tool(pinned, "info", "gemini")
+    assert refused["isError"] is True and refused["structuredContent"]["error"]["kind"] == "reader_refused"
+
+
+def test_every_call_is_audited_with_the_tokens_agent(server: ms.ScoutMCP, vault: Path) -> None:
+    log = vault / ".scout-logs" / "kb-reads.jsonl"
+    before = len(log.read_text(encoding="utf-8").splitlines()) if log.exists() else 0
+    tool(server, "search", "stranger", query="widget")
+    tool(server, "get", "gemini", ref=SAM)
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()[before:]]
+    assert [(r["command"], r["agent"], r["reader"]) for r in rows] == [
+        ("mcp-search", "stranger", "elsewhere"),
+        ("mcp-get", "gemini", "delegate:gemini"),
+    ]
+    assert rows[0]["paths_returned"] >= 1 and rows[1]["paths_denied"] == 1
+    assert all("widget" not in json.dumps(r) for r in rows)
+
+
+# ----- over a real socket ---------------------------------------------------------------
+
+
+@pytest.fixture
+def live(server: ms.ScoutMCP) -> Iterator[tuple[str, int, list[str]]]:
+    lines: list[str] = []
+    httpd = ms.make_server(server, "127.0.0.1", 0, log=lines.append)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    host, port = httpd.server_address[:2]
+    try:
+        yield str(host), int(port), lines
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def _post(host: str, port: int, path: str, body: bytes, headers: dict[str, str]) -> tuple[int, dict[str, str], bytes]:
+    conn = http.client.HTTPConnection(host, port, timeout=10)
+    conn.request("POST", path, body=body, headers=headers)
+    resp = conn.getresponse()
+    data = resp.read()
+    conn.close()
+    return resp.status, {k.lower(): v for k, v in resp.getheaders()}, data
+
+
+def test_a_session_over_http(live: tuple[str, int, list[str]]) -> None:
+    host, port, lines = live
+    auth = {"Authorization": f"Bearer {TOKENS['duet']}", "Content-Type": "application/json"}
+    init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}
+    status, headers, data = _post(host, port, ms.ENDPOINT, json.dumps(init).encode(), auth)
+    assert status == 200 and headers["content-type"] == "application/json"
+    assert json.loads(data)["result"]["protocolVersion"] == "2025-06-18"
+    note = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+    assert _post(host, port, ms.ENDPOINT, json.dumps(note).encode(), auth)[0] == 202
+    call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "get", "arguments": {"ref": SAM}}}
+    path = f"{ms.ENDPOINT}/{TOKENS['duet']}"
+    status, _h, data = _post(host, port, path, json.dumps(call).encode(), {"Content-Type": "application/json"})
+    assert status == 200 and json.loads(data)["result"]["structuredContent"]["results"]["path"] == SAM
+    # the log never shows a token from the path
+    assert lines and not any(TOKENS["duet"] in line for line in lines)
+    assert any(f"{ms.ENDPOINT}/…" in line for line in lines)
+
+
+def test_an_oversized_body_is_413(live: tuple[str, int, list[str]]) -> None:
+    host, port, _lines = live
+    conn = http.client.HTTPConnection(host, port, timeout=10)
+    conn.putrequest("POST", ms.ENDPOINT)
+    conn.putheader("Content-Length", str(ms.MAX_BODY + 1))
+    conn.endheaders()
+    assert conn.getresponse().status == 413
+    conn.close()
+    conn = http.client.HTTPConnection(host, port, timeout=10)
+    conn.putrequest("POST", ms.ENDPOINT)
+    conn.putheader("Content-Length", "lots")
+    conn.endheaders()
+    assert conn.getresponse().status == 413
+    conn.close()
+
+
+def test_head_health_has_no_body(live: tuple[str, int, list[str]]) -> None:
+    host, port, _lines = live
+    conn = http.client.HTTPConnection(host, port, timeout=10)
+    conn.request("HEAD", ms.HEALTH)
+    resp = conn.getresponse()
+    assert resp.status == 200 and resp.read() == b""
+    conn.close()
+
+
+# ----- the CLI ---------------------------------------------------------------------------
+
+
+def test_mcp_token_prints_a_token_and_its_line() -> None:
+    result = runner.invoke(app, ["mcp", "token", "Duet"])
+    assert result.exit_code == 0, result.output
+    lines = [line.strip() for line in result.stdout.splitlines()]
+    token = lines[1]
+    assert lines[3] == f"duet {ms.token_hash(token)}"
+    assert runner.invoke(app, ["mcp", "token", "not valid"]).exit_code == 2
+
+
+def test_mcp_serve_needs_tokens_and_a_vault(vault: Path, tmp_path: Path) -> None:
+    result = runner.invoke(app, ["mcp", "serve", "--repo", str(vault)], env={})
+    assert result.exit_code == 2 and "no tokens" in result.stderr
+    result = runner.invoke(app, ["mcp", "serve"], env={ms.TOKENS_ENV: TOKEN_LINES, "HOME": str(tmp_path)})
+    assert result.exit_code == 2 and "no Scout vault" in result.stderr
+
+
+def test_mcp_serve_says_what_each_token_sees_then_serves(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    served: list[ms.ScoutMCP] = []
+
+    class FakeServer:
+        server_address = ("127.0.0.1", 9999)
+
+        def serve_forever(self) -> None:
+            raise KeyboardInterrupt
+
+        def server_close(self) -> None:
+            served.append(app_seen[0])
+
+    app_seen: list[ms.ScoutMCP] = []
+
+    def fake_make(app_: ms.ScoutMCP, host: str, port: int, log: Any = None) -> FakeServer:
+        app_seen.append(app_)
+        return FakeServer()
+
+    monkeypatch.setattr(ms, "make_server", fake_make)
+    env = {ms.TOKENS_ENV: TOKEN_LINES + f"\nnobody {ms.token_hash('n')}", "SCOUT_READER": "delegate:nobody"}
+    result = runner.invoke(app, ["mcp", "serve", "--repo", str(vault), "--allow-origin", "https://x.dev"], env=env)
+    assert result.exit_code == 0, result.output
+    assert "nobody reads as delegate:nobody: sees nothing" in result.stderr
+    assert "duet refused" in result.stderr
+    assert "on http://127.0.0.1:9999/mcp" in result.stderr
+    assert served and "https://x.dev" in served[0].origins
+
+    env = {ms.TOKENS_ENV: TOKEN_LINES}
+    result = runner.invoke(app, ["mcp", "serve", "--repo", str(vault)], env=env)
+    assert "duet reads as delegate:duet, private notes included" in result.stderr
+    assert "stranger reads as elsewhere" in result.stderr
+
+
+def test_a_delegate_checkout_may_serve() -> None:
+    env = {"SCOUT_READER": "delegate:duet"}
+    assert delegate_write_refusal(["mcp", "serve", "--port", "1"], env) is None
+    assert delegate_write_refusal(["mcp", "token", "duet"], env) is None
+
+
+def test_a_refusal_over_http_carries_its_headers(live: tuple[str, int, list[str]]) -> None:
+    host, port, _lines = live
+    status, headers, data = _post(host, port, ms.ENDPOINT, b"{}", {"Content-Type": "application/json"})
+    assert status == 401 and headers["www-authenticate"] == 'Bearer realm="scout"'
+    assert json.loads(data)["error"]["message"] == "a valid Scout token is required"

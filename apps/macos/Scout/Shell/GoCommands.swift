@@ -13,7 +13,7 @@ nonisolated extension SidebarItem {
         case .actionItems:   return "Action Items"
         case .schedules:     return "Schedules"
         case .changes:       return "Changes"
-        case .research:      return "Research"
+        case .lab:           return "Lab"
         case .knowledgeBase: return "Knowledge Base"
         }
     }
@@ -26,7 +26,7 @@ nonisolated extension SidebarItem {
         case .actionItems:   return "checklist"
         case .schedules:     return "calendar.badge.clock"
         case .changes:       return "chart.xyaxis.line"
-        case .research:      return "magnifyingglass"
+        case .lab:           return "flask"
         case .knowledgeBase: return "books.vertical"
         }
     }
@@ -47,7 +47,7 @@ nonisolated extension SidebarItem {
         case .actionItems:   return "4"
         case .schedules:     return "5"
         case .changes:       return "6"
-        case .research:      return "7"
+        case .lab:           return "7"
         case .knowledgeBase: return "8"
         }
     }
@@ -61,7 +61,7 @@ nonisolated extension SidebarItem {
         case .actionItems:   return "sidebar-action-items"
         case .schedules:     return "sidebar-schedules"
         case .changes:       return "sidebar-changes"
-        case .research:      return "sidebar-research"
+        case .lab:           return "sidebar-lab"
         case .knowledgeBase: return "sidebar-knowledge-base"
         }
     }
@@ -69,8 +69,7 @@ nonisolated extension SidebarItem {
     /// How VoiceOver reads a row's badge ("3 need you", "1 update").
     func badgeDescription(_ count: Int) -> String {
         switch self {
-        case .sessions, .changes: return "\(count) need\(count == 1 ? "s" : "") you"
-        case .research:  return "\(count) active"
+        case .sessions, .changes, .lab: return "\(count) need\(count == 1 ? "s" : "") you"
         default:         return "\(count)"
         }
     }
