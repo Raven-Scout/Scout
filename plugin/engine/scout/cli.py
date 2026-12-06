@@ -3015,6 +3015,8 @@ def query_info(agent: str | None = _AS, text: bool = _TEXT, repo: Path | None = 
             out = ["view: delegate, as the owner's own agent (includes private and kept-home notes)"]
         else:
             out = [f"view: {view['kind']}" + (" (includes private notes)" if view["includes_private"] else "")]
+        if view.get("warning"):
+            out.append(f"warning: {view['warning']}")
         out += [f"  {folder}: {n}" for folder, n in r.results["notes_visible"].items()]
         return out
 
@@ -3149,6 +3151,8 @@ def mcp_serve(
                 seen = f"reads as {who}, the owner's own agent: private and kept-home notes included"
             if view["kind"] == "none":
                 seen += ": sees nothing (not under privacy.delegates)"
+            if view.get("warning"):
+                seen += f" (warning: {view['warning']})"
         except aq.QueryError as e:
             seen = f"refused: {e}"
         print(f"scoutctl mcp serve: {agent} {seen}", file=sys.stderr)
@@ -7643,6 +7647,60 @@ def _register_delegate() -> None:
         except RepoSyncError as e:
             _fail(e, as_json)
         _say_inbox(result, as_json)
+
+    def _trust(delegate: str, repo: Path | None, on: bool) -> None:
+        import os
+
+        from scout.kb import delegate_trust
+        from scout.kb.privacy import load_policy
+        from scout.kb.reader import is_delegate_id
+
+        verb = "trust" if on else "untrust"
+        if not is_delegate_id(delegate):
+            typer.echo(f"scoutctl delegate {verb}: {delegate!r} isn't a delegate id", err=True)
+            raise typer.Exit(2)
+        vault = _query_vault(repo)
+        if vault is None:
+            typer.echo(
+                f"scoutctl delegate {verb}: no Scout vault is configured on this machine (pass --repo)", err=True
+            )
+            raise typer.Exit(2)
+        try:
+            changed = (delegate_trust.grant if on else delegate_trust.revoke)(vault, delegate, os.environ)
+        except (PermissionError, OSError) as e:
+            typer.echo(f"scoutctl delegate {verb}: {e}", err=True)
+            raise typer.Exit(2) from None
+        rule = load_policy(vault).delegate(f"delegate:{delegate}")
+        if on:
+            typer.echo(f"{delegate}: trusted to read as you" + ("" if changed else " (already was)"))
+            if rule is None or rule.profile != "owner":
+                typer.echo(
+                    f"{delegate} reads as a plain delegate until scout-config.yaml gives it "
+                    f"privacy.delegates.{delegate}.profile: owner"
+                )
+        else:
+            typer.echo(f"{delegate}: " + ("no longer trusted to read as you" if changed else "wasn't trusted"))
+
+    @delegate_app.command("trust")
+    def cli_delegate_trust(
+        delegate: str = typer.Argument(..., help="The delegate id, as listed under privacy.delegates."),
+        repo: Path | None = typer.Option(None, "--repo", help="The vault (default: the configured one)."),
+    ) -> None:
+        """Let a delegate with profile: owner read as you (the owner only).
+
+        ``profile: owner`` in scout-config.yaml takes effect only with this grant, kept in the owner store where a
+        scheduled run can't write it. Its private notes and kept-home (local_only_add) paths become visible to
+        that agent from the next request; list paths it must never see under its ``never:`` globs.
+        """
+        _trust(delegate, repo, True)
+
+    @delegate_app.command("untrust")
+    def cli_delegate_untrust(
+        delegate: str = typer.Argument(..., help="The delegate id."),
+        repo: Path | None = typer.Option(None, "--repo", help="The vault (default: the configured one)."),
+    ) -> None:
+        """Withdraw the grant `delegate trust` gave: from the next request it reads as a plain delegate."""
+        _trust(delegate, repo, False)
 
     @delegate_app.command("unlink")
     def cli_delegate_unlink(

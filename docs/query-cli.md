@@ -81,9 +81,11 @@ This is the part that matters. Scout does not hand every agent the whole vault.
   delegate: normal notes, and private notes only if you wrote `include_private: true`.
 - **Any other agent** reads as `elsewhere`: what scout-ask sees from another repository. No private
   note, no local-only path, nothing a colleague shared with you, no phone inbox.
-- **Your own agent**, listed with `profile: owner`, reads as you: private notes, and the paths you
-  keep home with `local_only_add` (say, a `personal/` folder you keep off Agnes). Use it for an agent
-  that works for you alone, not one a teammate or a shared tool runs.
+- **Your own agent**, listed with `profile: owner` *and* trusted with `scoutctl delegate trust <agent>`,
+  reads as you: private notes, and the paths you keep home with `local_only_add` (say, a `personal/`
+  folder you keep off Agnes). Use it for an agent that works for you alone, not one a teammate or a
+  shared tool runs. Everything in `local_only_add` counts, trading or brokerage folders included:
+  list what this agent must never read under its `never:`.
 - **No agent** ever sees machine plumbing (`local_only.always`: `.env*`, `.scout-state/`, logs), a
   note holding someone else's shared content, or the phone inbox, whatever you list. Only an owner
   profile sees the rest of what's local-only.
@@ -101,10 +103,29 @@ privacy:
       never: ["trading/**"]   # still kept from this one
 ```
 
+`profile: owner` takes two steps, because a scheduled run can edit (and commit) `scout-config.yaml`.
+Write the profile in the config, then trust that agent once from your own terminal:
+
+```bash
+scoutctl delegate trust duet
+```
+
+The grant lives in your owner store (`~/.local/state/scout/`), which no run can write, and
+`scoutctl delegate trust` refuses inside a run. Until both are there the agent reads as a plain
+delegate, and `scoutctl query info --as duet` and `scoutctl mcp serve` say so: `profile: owner in
+config, but not trusted`. `scoutctl delegate untrust duet` takes it back from the next request.
+
+`never:` globs match whatever the case: `Trading/**` also hides `trading/`. A delegate id written
+twice under `privacy.delegates` is dropped, with a warning: the second entry would otherwise replace
+the first without a word. Neither the profiles nor the `never:` lists leave your computer: the
+`privacy-policy.json` that goes to Agnes leaves `delegates` out, and a delegate's mirror names only
+that delegate.
+
 A `profile` other than `owner` or `delegate`, or a `never:` that isn't a list of globs, is a config
 mistake: Scout warns, reads the profile as `delegate`, and hides everything from an agent whose
 `never:` it can't read. A delegate's mirror (`scoutctl delegate link`) takes an owner profile as
-`include_private` plus `ignore_sync_only` when both your live and committed config say so; a mirror
+`include_private` plus `ignore_sync_only` when both your live and committed config say so and you
+trusted it; a mirror
 sits on GitHub, so local-only paths still stay home, and the owner's agent reads them live through
 `scoutctl mcp serve`.
 

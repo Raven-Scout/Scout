@@ -33,7 +33,9 @@ keeps the files under those globs from that one delegate, whatever else it may s
 always-on agent, reading as them rather than as a narrower teammate: it sees private notes and
 the overlay's ``local_only_add`` paths too, never ``local_only.always`` (machine plumbing), the
 phone inbox, its ``never`` globs or the other notes no delegate sees (:func:`visible_to`); any
-other value is ``delegate``, with a warning. Labels don't
+other value is ``delegate``, with a warning. A run can write this file, so ``profile: owner`` counts
+only with the owner's grant in the owner store (:mod:`scout.kb.delegate_trust`, read by
+:func:`load_policy`); without it the delegate reads as a plain one. ``never`` globs match case-folded. Labels don't
 change: what a delegate sees is derived from the label's ``visibility`` and
 ``local_only`` (:func:`visible_to`). Delegate keys never sit inside the ``federation*`` keys, nor federation keys inside
 ``delegates``; policy-wide delegate switches are reserved for a sibling
@@ -98,7 +100,8 @@ Warning rule ids carried on a :class:`Policy` (from the overlay):
   non-empty glob strings (kept as an empty list, so nothing ships unscanned), a
   ``profile`` other than ``delegate`` or ``owner`` (kept as ``delegate``), and a
   ``never`` that isn't a list of non-empty glob strings (kept as ``**``, so that
-  delegate sees nothing).
+  delegate sees nothing), and a key written twice in the ``privacy:`` block (a
+  delegate id written twice under ``delegates`` is dropped: it sees nothing).
 - ``privacy-sync-only-invalid``: ``sync_only`` has the wrong shape or an entry
   that can't name a vault path. It is kept as an empty list, which uploads
   nothing, and ``scoutctl repo`` refuses until it is fixed.
@@ -114,6 +117,7 @@ from __future__ import annotations
 import dataclasses
 import os
 import re
+import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -257,11 +261,20 @@ class DelegateRule:
     ignore_sync_only: bool = False
     profile: DelegateProfile = "delegate"
     never: tuple[str, ...] = ()
+    # Whether the owner store holds the owner's grant for this delegate (scout.kb.delegate_trust). Set only by
+    # load_policy(vault); a policy built from text alone never trusts. Not part of to_json, so not of the hash.
+    trusted: bool = False
 
     @property
     def owner(self) -> bool:
-        """Whether this is the owner's own agent (``profile: owner``), reading as them."""
-        return self.profile == "owner"
+        """Whether this is the owner's own agent, reading as them: ``profile: owner`` in the config *and* the owner's
+        grant (``scoutctl delegate trust <id>``). A run can write the config, so the config alone grants nothing."""
+        return self.profile == "owner" and self.trusted
+
+    @property
+    def owner_untrusted(self) -> bool:
+        """``profile: owner`` in the config with no grant from the owner: it reads as a plain delegate."""
+        return self.profile == "owner" and not self.trusted
 
     @property
     def sees_private(self) -> bool:
@@ -361,10 +374,18 @@ class Policy:
                 d.id: {"include_private": d.include_private}
                 | ({"allow_unscanned": list(d.allow_unscanned)} if d.allow_unscanned else {})
                 | ({"ignore_sync_only": True} if d.ignore_sync_only else {})
-                | ({"profile": d.profile} if d.owner else {})
+                | ({"profile": d.profile} if d.profile != "delegate" else {})
                 | ({"never": list(d.never)} if d.never else {})
                 for d in self.delegates
             }
+        return out
+
+    def outbound_json(self) -> dict[str, Any]:
+        """:meth:`to_json` for a document that leaves this computer (``privacy-policy.json`` for Agnes or a
+        delegate's mirror): without ``delegates``, whose ``never`` globs, ``profile`` and ids say what the owner
+        keeps from whom. The hash (:func:`scout.kb.read.policy_hash`) still covers them."""
+        out = self.to_json()
+        out.pop("delegates", None)
         return out
 
 
@@ -714,7 +735,27 @@ def load_policy(vault: Path | None) -> Policy:
         text = config.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return dataclasses.replace(base, warnings=("privacy-overlay-unreadable",))
-    return policy_from_config_text(text)
+    return with_owner_grants(policy_from_config_text(text), vault)
+
+
+def with_owner_grants(policy: Policy, vault: Path) -> Policy:
+    """``policy`` with each ``profile: owner`` delegate marked trusted when the owner store holds the owner's grant
+    for it in ``vault`` (:mod:`scout.kb.delegate_trust`). Read on every call, so a revoke applies to the next one;
+    a store that can't be read trusts nobody."""
+    if not any(d.profile == "owner" for d in policy.delegates):
+        return policy
+    from scout.kb.delegate_trust import trusted_ids
+
+    try:
+        granted = trusted_ids(vault)
+    except Exception:  # noqa: BLE001 - any failure grants nothing
+        granted = frozenset()
+    return dataclasses.replace(
+        policy,
+        delegates=tuple(
+            dataclasses.replace(d, trusted=d.profile == "owner" and d.id in granted) for d in policy.delegates
+        ),
+    )
 
 
 def policy_from_config_text(text: str | None) -> Policy:
@@ -738,7 +779,51 @@ def policy_from_config_text(text: str | None) -> Policy:
         return _engine_default()
     if not isinstance(data, dict):
         return _unreadable_policy(None)
-    return policy_from_overlay(data.get("privacy"), literal_true=delegate_flags_on(text))
+    policy = policy_from_overlay(data.get("privacy"), literal_true=delegate_flags_on(text))
+    duplicated, any_duplicate = _privacy_duplicates(text)
+    if not any_duplicate:
+        return policy
+    # A key written twice loads as its last value, so `duet: {}` then `duet: {profile: owner}` would widen
+    # silently: warn, and a delegate id listed twice sees nothing.
+    warnings = (
+        policy.warnings
+        if "privacy-overlay-invalid" in policy.warnings
+        else (*policy.warnings, "privacy-overlay-invalid")
+    )
+    return dataclasses.replace(
+        policy, delegates=tuple(d for d in policy.delegates if d.id not in duplicated), warnings=warnings
+    )
+
+
+def _privacy_duplicates(text: str) -> tuple[frozenset[str], bool]:
+    """The delegate ids written more than once under ``privacy.delegates``, and whether any mapping in the
+    ``privacy:`` block (that one included) repeats a key. From the composed node tree; nothing when it doesn't
+    compose (loading failed first)."""
+    try:
+        root = yaml.compose(text, Loader=yaml.SafeLoader)
+    except yaml.YAMLError:
+        return frozenset(), False
+    privacy = _child(root, "privacy")
+
+    def repeats(node: Any) -> set[str]:
+        seen: set[str] = set()
+        twice: set[str] = set()
+        if isinstance(node, yaml.MappingNode):
+            for k, _ in node.value:
+                key = _key(k)  # a plain-string key, as loading keeps it: a !!null duet is no second duet
+                if key is None:
+                    continue
+                (twice if key in seen else seen).add(key)
+        return twice
+
+    def walk(node: Any) -> bool:
+        if isinstance(node, yaml.MappingNode):
+            return bool(repeats(node)) or any(walk(v) for _, v in node.value)
+        if isinstance(node, yaml.SequenceNode):
+            return any(walk(v) for v in node.value)
+        return False
+
+    return frozenset(repeats(_child(privacy, "delegates"))), walk(privacy) or "privacy" in repeats(root)
 
 
 def _unreadable_policy(text: str | None) -> Policy:
@@ -977,6 +1062,21 @@ def policy_from_overlay(
 
 def _any(globs: tuple[str, ...], rel: str) -> bool:
     return any(glob_match(g, rel) for g in globs)
+
+
+def _fold(text: str) -> str:
+    """``text`` as a case-insensitive disk compares a name (NFKC, full case folding, NFKC), as
+    :func:`scout.kb.raw_read.fold` does: ``Trading/`` and ``trading/`` are one folder on APFS."""
+    return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", text).casefold())
+
+
+def never_matches(rule: DelegateRule, rel: str) -> bool:
+    """Whether ``rel`` is under one of the delegate's ``never`` globs, compared case-folded. ``never`` only
+    narrows, so a fold that matches where the disk wouldn't only hides more."""
+    if not rule.never:
+        return False
+    folded = _fold(rel)
+    return any(glob_match(_fold(g), folded) or glob_match(g, rel) for g in rule.never)
 
 
 class _Unparseable(Exception):
@@ -1464,7 +1564,7 @@ def visible_to(label: Label, reader: str, policy: Policy | None = None) -> bool:
             label.visibility == "normal"
         )
     rule = policy.delegate(reader) if policy is not None else None
-    if rule is None or label.shared_source or _any(DELEGATE_NEVER, label.path) or _any(rule.never, label.path):
+    if rule is None or label.shared_source or _any(DELEGATE_NEVER, label.path) or never_matches(rule, label.path):
         return False
     if label.local_only and not (rule.owner and not _plumbing(policy, label.path)):
         return False

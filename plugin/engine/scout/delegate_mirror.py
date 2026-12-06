@@ -193,6 +193,7 @@ from scout.kb.privacy import (
     note_facts,
     overlay_for_mirror,
     policy_from_config_text,
+    policy_from_overlay,
     visible_to,
 )
 from scout.plural import agree, are, count, noun, were
@@ -893,7 +894,9 @@ def delegate_policy(vault: Path, head: str, delegate: str, blobs: BlobReader) ->
     # The owner's own agent (``profile: owner`` in both) sees private notes and past sync_only. Its mirror still
     # leaves every local-only path home (LocalOnlyRules): a mirror is a copy at rest on GitHub, and the
     # kept-home paths it may read are served live (``scoutctl mcp serve``), never pushed.
-    owner = live_rule.owner and committed_rule.owner
+    # The live rule is trusted only with the owner's grant (privacy.load_policy, scout.kb.delegate_trust); a
+    # committed text never is, so it need only say owner too.
+    owner = live_rule.owner and committed_rule.profile == "owner"
     include_private = owner or (live_rule.include_private and committed_rule.include_private)
     # A file ships unscanned only under a glob both configs list, written the same.
     unscanned = tuple(g for g in live_rule.allow_unscanned if g in committed_rule.allow_unscanned)
@@ -1194,6 +1197,26 @@ def mirror_config(
     return rendered.encode("utf-8")
 
 
+def _configless_mirror_policy(
+    entries: Sequence[TreeEntry], blobs: BlobReader, delegate: str, include_private: bool, mirrored: Sequence[str]
+) -> Policy:
+    """The clone's policy when the mirror carries no ``scout-config.yaml`` (the delegate may not see it): the
+    ``privacy`` block :func:`mirror_config` would write, from the same allowlist (:func:`overlay_for_mirror` and
+    this delegate's bare entry), never the live policy, whose ``delegates`` name what the owner keeps from whom."""
+    source: dict[str, Any] = {}
+    entry = next((e for e in entries if e.path == paths.VAULT_MARKER), None)
+    if entry is not None:
+        try:
+            data = load_yaml(blobs.read(entry.sha).decode("utf-8", "replace"))
+        except yaml.YAMLError:
+            data = None
+        raw = data.get("privacy") if isinstance(data, dict) else None
+        source = raw if isinstance(raw, dict) else {}
+    overlay = overlay_for_mirror(source, lambda g: any(glob_match(g, rel) for rel in mirrored))
+    overlay["delegates"] = {delegate: {"include_private": True} if include_private else {}}
+    return policy_from_overlay(overlay)
+
+
 # ----- building a mirror tree ----------------------------------------------------------------
 
 
@@ -1244,12 +1267,17 @@ class Plan:
 
 
 def policy_document(policy: Policy, labels: Sequence[Label]) -> bytes:
-    """``.scout-state/privacy-policy.json``: the clone's policy and each file's label under it."""
+    """``.scout-state/privacy-policy.json``: the clone's policy and each file's label under it.
+
+    Its ``delegates`` names this delegate alone, with ``include_private`` only, as the mirror's config does: never
+    a ``never`` glob or a ``profile``, which say what the owner keeps from whom."""
+    out_policy = policy.outbound_json()
+    out_policy["delegates"] = {d.id: {"include_private": d.include_private} for d in policy.delegates}
     doc = {
         "schema_version": SCHEMA_VERSION,
         "generator": "scoutctl delegate sync",
         "engine_version": scout.__version__,
-        "policy": policy.to_json(),
+        "policy": out_policy,
         "labels": [lb.to_json() for lb in sorted(labels, key=lambda lb: lb.path)],
     }
     return (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode("utf-8")
@@ -1778,8 +1806,8 @@ def plan(
             config_file = MirrorFile(config.path, config.mode, data, "")
             candidates.append((config_file, _classify(config.path, None, policy), None))
             out.mirror_policy = policy_from_config_text(data.decode("utf-8"))
-        else:
-            out.mirror_policy = policy
+        else:  # the mirror holds no config: still never the live policy (its delegates' never globs, profiles)
+            out.mirror_policy = _configless_mirror_policy(seen.entries, blobs, delegate, include_private, mirrored)
         final: list[tuple[MirrorFile, Label]] = []
         relabelled: set[str] = set()
         for f, label, text in candidates:  # the clone's own policy must label each file the same

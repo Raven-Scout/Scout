@@ -2351,8 +2351,15 @@ def test_check_tree_refuses_a_mirror_that_carries_a_now_left_out_office_file_or_
     dm.check_tree(vault, commit, "grok-personal", head)  # opted in: the check agrees
 
 
-def _owner_profile(vault: Path, live: bool = True, committed: bool = True, never: str = "") -> None:
-    """grok-personal as ``profile: owner`` (and ``never``) in the live and/or committed config, widget allowlist on."""
+def _owner_profile(
+    vault: Path, live: bool = True, committed: bool = True, never: str = "", trusted: bool = True
+) -> None:
+    """grok-personal as ``profile: owner`` (and ``never``) in the live and/or committed config, widget allowlist on,
+    and with the owner's grant in the owner store (``scoutctl delegate trust``) unless ``trusted`` is False."""
+    from scout.kb import delegate_trust
+
+    if trusted:
+        delegate_trust.grant(vault, "grok-personal", {})
     plain = (vault / "scout-config.yaml").read_text(encoding="utf-8") + WIDGET_ONLY
     owner = plain.replace("    grok-personal: {}\n", f"    grok-personal:\n      profile: owner\n{never}")
     _commit_files(vault, {"scout-config.yaml": (owner if committed else plain).encode()}, "grok-personal as owner")
@@ -2398,3 +2405,31 @@ def test_a_never_list_keeps_paths_out_of_the_owners_mirror(vault: Path, tmp_path
     files = _head_files(bare)
     assert "knowledge-base/topics/misc/plain.md" in files
     assert not [f for f in files if f.startswith("knowledge-base/people/")]
+
+
+def test_an_owner_profile_mirror_needs_the_owners_grant(vault: Path) -> None:
+    """The config alone grants nothing: a run can write it and commit it, so live and committed would agree."""
+    _widget_only(vault, None)
+    allowlisted = dm.preview(vault, "grok-personal").files
+    _owner_profile(vault, trusted=False)
+    assert dm.preview(vault, "grok-personal").files == allowlisted
+    from scout.kb import delegate_trust
+
+    delegate_trust.grant(vault, "grok-personal", {})
+    assert dm.preview(vault, "grok-personal").files > allowlisted
+    assert "knowledge-base/people/sam.md" in {f.path for f in _planned(vault)[0].files}
+    delegate_trust.revoke(vault, "grok-personal", {})
+    assert dm.preview(vault, "grok-personal").files == allowlisted
+
+
+@pytest.mark.parametrize("config_hidden", [False, True])
+def test_the_mirrors_policy_document_names_no_never_glob_or_profile(vault: Path, config_hidden: bool) -> None:
+    """Not with the config mirrored, and not when the delegate may not see the config (that plan once took the
+    live policy whole; ``link`` then refuses it, but ``preview`` and the check build it)."""
+    hidden = '"scout-config.yaml", ' if config_hidden else ""
+    _owner_profile(vault, never=f'      never: [{hidden}"knowledge-base/people/**"]\n')
+    the_plan = _planned(vault)[0]
+    assert ("scout-config.yaml" in {f.path for f in the_plan.files}) is not config_hidden
+    doc = the_plan.policy_document().decode()
+    assert json.loads(doc)["policy"]["delegates"] == {"grok-personal": {"include_private": True}}
+    assert "never" not in doc and "profile" not in doc and "knowledge-base/people/**" not in doc

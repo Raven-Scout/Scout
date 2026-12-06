@@ -465,7 +465,7 @@ GIT_CONFIG_FORM = "GIT_CONFIG_*"
 # What a run never does to the owner's agents' mirrors: link, unlink, deploy keys and re-trusting the link state
 # are the owner's, at the keyboard (#550; each command also refuses a scheduled run itself).
 DELEGATE_FORM = "scoutctl delegate"
-_DELEGATE_WRITES = {"link", "unlink", "key", "trust-state"}
+_DELEGATE_WRITES = {"link", "unlink", "key", "trust-state", "trust", "untrust"}  # trust: profile: owner's grant
 # And the agents' inboxes (#550 V4b): pulled, applied and reverted by the owner, or by the tick's own step.
 _INBOX_WRITES = {"pull", "apply", "revert", "sync", "review"}  # review: it prints agents' text (V4b2)
 # The Lab's owner verbs (review of #831): a run never acts as the owner. `lab comment` counts unless its author is
@@ -577,8 +577,8 @@ def _engine_owner(name: str, args: list[str]) -> bool:
 
 
 def _delegate_write(name: str, args: list[str]) -> bool:
-    """``scoutctl delegate link|unlink|key|trust-state`` or ``scoutctl inbox pull|apply|revert|sync|review``, by any
-    path to scoutctl or as ``python -m scout``."""
+    """``scoutctl delegate link|unlink|key|trust-state|trust|untrust`` or ``scoutctl inbox
+    pull|apply|revert|sync|review``, by any path to scoutctl or as ``python -m scout``."""
     rest = _scoutctl_args(name, args)
     if rest is None:
         return False
