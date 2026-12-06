@@ -9,13 +9,15 @@ question answer) both land. Transforms are the pure ``str -> str`` functions of
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import datetime as _dt
 import fcntl
+import os
 import re
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from scout import config, plural
 from scout.errors import LabError
@@ -23,6 +25,9 @@ from scout.lab import paths, writer
 from scout.lab.model import CLOSE_PREFIX, Thread, TimelineEntry
 from scout.lab.parser import fenced, parse_front_page, split_lines
 from scout.safe_write import atomic_write_text, open_lock
+
+if TYPE_CHECKING:
+    from scout.lab.migration import MigrationState
 
 LOCK_TIMEOUT_S = 30.0
 _POLL_S = 0.02
@@ -170,6 +175,45 @@ def front_mutate(vault: Path, slug: str, fn: Callable[[str], str]) -> None:
 # --- owner verbs -----------------------------------------------------------------------
 
 
+def refuse_in_a_run(what: str, env: Mapping[str, str] | None = None, vault: Path | None = None) -> None:
+    """Raise :class:`LabError` unless this process is shown to be the owner's (review of #831): a run never acts as
+    the owner. ``env`` defaults to this process's environment, ``vault`` to :func:`scout.paths.data_dir`.
+
+    The test is :func:`scout.sandbox.broker.scheduled_caller` (#837's, for the owner's engine commands), so not the
+    environment alone. Refused when:
+
+    - the environment says a scheduled run or another reader (``SCOUT_MODE`` set, or ``SCOUT_READER`` anything but
+      exactly ``owner``);
+    - this process runs in a sandbox (a scheduled run's write sandbox; ``sandbox_check``), whatever its environment;
+    - the process table can't be read (a sandboxed run can't start ``ps``), so a run can't be ruled out;
+    - a scheduled run's wrapper (``claude-with-retry``) or ``sandbox-exec`` is among its ancestors, for any vault, so
+      a run that scrubbed its environment (``os.environ.pop('SCOUT_MODE')`` in python, or a child started with
+      ``env={}``) is still refused;
+    - a scheduled run of ``vault`` is its ancestor or holds the vault's lock (:func:`scout.kb.live_run.commit_source`).
+
+    What gets past it: a process a run started that detached from the run's wrapper (``setsid``, ``nohup … &``, a
+    launchd job) and runs outside the run's sandbox. A run's sandbox doesn't let it start one that escapes the
+    sandbox, and with the kernel sandbox on, the owner's record (:mod:`scout.lab.vouch`) can't be written from a run
+    anyway; with the sandbox off (``SCOUT_RUN_SANDBOX=off``), this check and the hook's are all there is.
+
+    Around it: the run's PreToolUse hook denies any change to ``SCOUT_MODE``/``SCOUT_READER`` in a Bash command, and
+    denies the owner's ``scoutctl lab`` verbs by name (:data:`scout.kb.live_run.LAB_OWNER_FORM`). A line a run writes
+    into a thread file with its file tools gets past all of these; it has no row in the owner's record, so it reads
+    as unverified and isn't owner steering (:mod:`scout.lab.vouch`)."""
+    from scout.sandbox import broker
+
+    if vault is None:
+        from scout import paths as _paths
+
+        vault = _paths.data_dir()
+    why = broker.scheduled_caller(os.environ if env is None else env, vault)
+    if why:
+        raise LabError(
+            f"refused: {what} is the owner's, and {why}; a scheduled run never acts as the owner "
+            "(a run's comments are Scout's own: `--author scout`)"
+        )
+
+
 def owner_verb(
     vault: Path,
     slug: str,
@@ -177,9 +221,12 @@ def owner_verb(
     author: str,
     reason: str | None = None,
     now: _dt.datetime | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> Thread:
-    """Apply an owner status transition: front page and timeline change under one lock."""
+    """Apply an owner status transition: front page and timeline change under one lock. Refused unless the caller is
+    the owner (:func:`refuse_in_a_run`, with ``env``, default this process's)."""
     paths.check_slug(slug)
+    refuse_in_a_run(f"`lab {verb}`", env, vault)
     if verb not in OWNER_TRANSITIONS:
         raise LabError(f"unknown owner verb '{verb}'")
     allowed, target = OWNER_TRANSITIONS[verb]
@@ -220,14 +267,26 @@ def comment(
     author: str,
     body: str,
     now: _dt.datetime | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> None:
-    """Add an owner comment to ``thread``, a ``Q<n>`` or an ``E<n>``; allowed in every status but rejected."""
+    """Add a comment to ``thread``, a ``Q<n>`` or an ``E<n>``; allowed in every status but rejected.
+
+    Any author but ``scout`` is the owner's: refused in a scheduled run (:func:`refuse_in_a_run`), and vouched for in
+    the owner's record (:func:`scout.lab.vouch.record`) under the lab lock, after the page is checked and before it is
+    written, so it reads as verified; when the record can't be written, neither is the comment."""
     paths.check_slug(slug)
     when = stamp(vault, now)
+    if author != "scout":
+        refuse_in_a_run(f"a comment by {author!r}", env, vault)
 
     def fn(text: str) -> str:
         _check_commentable(guard_headings(slug, text))
-        return writer.add_comment(text, target, author, body, when)
+        out = writer.add_comment(text, target, author, body, when)
+        if author != "scout":
+            from scout.lab import vouch
+
+            vouch.record(vault, slug, target, author, when, body, env)
+        return out
 
     mutate(vault, paths.front_page(vault, slug), fn, slug=slug)
 
@@ -322,8 +381,18 @@ def question_drop(
     owner_comment: int | None = None,
     now: _dt.datetime | None = None,
 ) -> None:
+    """Drop an open question. One the owner commented on needs ``owner_comment`` naming one of those comments; a
+    comment the owner's record doesn't vouch for is plain text here (:mod:`scout.lab.vouch`): it neither needs naming
+    nor counts when named."""
+    from scout.lab import vouch
+
     day = stamp(vault, now)[:10]
-    _run_mutate(vault, slug, lambda text, _t: writer.drop_question(text, qid, reason, day, owner_comment))
+    vouches = vouch.load()
+    _run_mutate(
+        vault,
+        slug,
+        lambda text, _t: writer.drop_question(text, qid, reason, day, owner_comment, slug=slug, vouches=vouches),
+    )
 
 
 def understanding_set(vault: Path, slug: str, prose: str) -> None:
@@ -399,8 +468,15 @@ def propose(
     evidence: list[tuple[str, str]],
     visibility: str = "normal",
     now: _dt.datetime | None = None,
+    *,
+    migration: bool = False,
 ) -> Thread:
-    """Create a ``proposed`` thread: front page, timeline and index entry, or nothing at all."""
+    """Create a ``proposed`` thread: front page, timeline and index entry, or nothing at all.
+
+    With ``migration`` it is one of the migration's grouping batch: allowed only while the migration is
+    ``grouping-pending``, outside the ``max_open_proposals`` cap, at most ``MAX_MIGRATION_PROPOSALS`` in all
+    (counted in the marker), and ``private`` whenever an Evidence target names a private source.
+    """
     paths.check_slug(slug)
     when = stamp(vault, now)
     page = writer.new_front_page(slug, title, question, open_questions, evidence, when[:10], visibility)
@@ -409,15 +485,40 @@ def propose(
     timeline_text = writer.prepend_timeline(writer.new_timeline(slug, title, parsed.visibility), entry)
     limit = int(_lab_settings(vault).get("max_open_proposals", 5))
     folder = paths.thread_dir(vault, slug)
+    if migration:
+        from scout.lab import migration as lab_migration
+
+        _migration_batch_open(lab_migration.read_state(vault))  # fail fast; checked again under the lock
+        if parsed.visibility == "normal":
+            private = lab_migration.private_source_stems(vault)
+            if any(lab_migration.link_stem(target) in private for target, _why in evidence):
+                raise LabError("a proposal built from private material must be --visibility private")
 
     with lab_lock(vault):
         if folder.exists():
-            raise LabError(f"thread '{slug}' already exists")
-        open_proposals = sum(1 for t in _threads(vault) if t.status == "proposed")
-        if open_proposals >= limit:
-            raise LabError(f"{open_proposals} open proposals already (limit {limit}); the owner must decide some first")
-        folder.mkdir(parents=True)
+            if not _stranded_folder(vault, slug):
+                raise LabError(f"thread '{slug}' already exists")
+            _clear_stranded(vault, slug)
+        state = None
+        if migration:
+            from scout.lab import migration as lab_migration
+
+            state = _migration_batch_open(lab_migration.read_state(vault))
+            cap = lab_migration.MAX_MIGRATION_PROPOSALS
+            if slug not in state.proposals and len(state.proposals) >= cap:
+                raise LabError(f"the migration batch is full ({cap} proposals)")
+        else:
+            open_proposals = sum(1 for t in _threads(vault) if t.status == "proposed")
+            if open_proposals >= limit:
+                raise LabError(
+                    f"{open_proposals} open proposals already (limit {limit}); the owner must decide some first"
+                )
         try:
+            if state is not None and slug not in state.proposals:
+                # Counted before the thread is written: a run cut short in between can only under-fill the batch.
+                counted = dataclasses.replace(state, proposals=[*state.proposals, slug])
+                lab_migration._write_state_unlocked(vault, counted)
+            folder.mkdir(parents=True)
             _write_files(
                 [
                     (paths.timeline_path(vault, slug), timeline_text),
@@ -428,8 +529,69 @@ def propose(
         except BaseException:
             with contextlib.suppress(OSError):
                 folder.rmdir()
+            if state is not None:
+                with contextlib.suppress(OSError):
+                    lab_migration._write_state_unlocked(vault, state)
             raise
     return parsed
+
+
+def _stranded_leftovers(vault: Path, slug: str) -> list[Path] | None:
+    """The files a proposal killed mid-write left in the thread's folder, or None when it is not that.
+
+    ``propose`` writes the timeline, then the front page: a folder with no front page whose only files are the
+    timeline (not tracked by git: a tracked one is a thread's history) and the writer's own
+    ``.<name>.<hex>.tmp`` temp files (empty counts) is such a leftover. Anything else,
+    a front page above all, is a thread, or someone's files, and stays.
+    """
+    folder = paths.thread_dir(vault, slug)
+    if folder.is_symlink() or not folder.is_dir():
+        return None
+    leftovers: list[Path] = []
+    for entry in folder.iterdir():
+        is_temp = entry.name.startswith(".") and entry.name.endswith(".tmp")
+        if entry.is_symlink() or not entry.is_file() or entry == paths.front_page(vault, slug):
+            return None
+        if not (is_temp or entry == paths.timeline_path(vault, slug)):
+            return None
+        if not is_temp and _git_tracked(vault, entry):
+            return None  # committed history of a thread whose front page went missing: not ours to delete
+        leftovers.append(entry)
+    return leftovers
+
+
+def _git_tracked(vault: Path, path: Path) -> bool:
+    """``path`` is tracked by the vault's own git repository (False when the vault has none).
+
+    Fails closed: only git's own "not tracked" answer (exit 1) reads as untracked; any other failure (a lock, a
+    broken repository) counts as tracked, so the timeline is kept rather than deleted.
+    """
+    if not (vault / ".git").exists():
+        return False
+    from scout.kb.git_io import git_bytes
+
+    proc = git_bytes(vault, "ls-files", "--error-unmatch", "--", path.relative_to(vault).as_posix())
+    return proc.returncode != 1
+
+
+def _stranded_folder(vault: Path, slug: str) -> bool:
+    return _stranded_leftovers(vault, slug) is not None
+
+
+def _clear_stranded(vault: Path, slug: str) -> None:
+    """Remove a stranded proposal's leftovers and its folder (under the lab lock, after :func:`_stranded_folder`)."""
+    for entry in _stranded_leftovers(vault, slug) or []:
+        entry.unlink(missing_ok=True)
+    paths.thread_dir(vault, slug).rmdir()
+
+
+def _migration_batch_open(state: MigrationState | None) -> MigrationState:
+    """``state`` (a migration marker) when the grouping batch takes proposals; ``LabError`` otherwise."""
+    if state is None:
+        raise LabError("the lab migration has not started")
+    if state.state != "grouping-pending":
+        raise LabError("the lab migration is finished")
+    return state
 
 
 # --- lab.md ----------------------------------------------------------------------------
@@ -458,7 +620,8 @@ def _before_the_lab(existing: str) -> list[str]:
     return []
 
 
-def _render_index(vault: Path) -> str:
+def _render_index(vault: Path, before: list[str] | None = None) -> str:
+    """The index from the thread folders; ``before`` replaces the kept ``## Before the lab`` section when given."""
     threads = _threads(vault)
     out = ["# Lab", ""]
     hidden = sum(1 for t in threads if t.visibility == "private")
@@ -475,7 +638,7 @@ def _render_index(vault: Path) -> str:
         existing = ""
     if hidden:
         out.extend([f"_{plural.count(hidden, 'private thread')} not listed._", ""])
-    keep = _before_the_lab(existing)
+    keep = _before_the_lab(existing) if before is None else before
     if keep:
         out.extend(keep)
         out.append("")
@@ -490,3 +653,22 @@ def write_index(vault: Path) -> None:
     """Rewrite ``lab.md`` from the thread folders, keeping any ``## Before the lab`` section verbatim."""
     with lab_lock(vault):
         _write_files([(paths.index_path(vault), _index_step(vault))])
+
+
+def set_before_the_lab(vault: Path, body: str) -> None:
+    """Write or replace the ``## Before the lab`` section of ``lab.md`` with ``body``, then rebuild the index.
+
+    The only writer of that section; :func:`write_index` keeps it verbatim from then on. Creates
+    ``knowledge-base/lab/`` and ``lab.md`` when they are missing. A body holding a ``## `` heading of its own is
+    refused: the next index rebuild would cut the section there.
+    """
+    lines = split_lines(body)
+    while lines and not lines[-1].strip():  # as _before_the_lab reads it back, so a rebuild changes nothing
+        lines.pop()
+    in_fence = fenced(lines)
+    if any(not in_fence[i] and _H2.match(ln) for i, ln in enumerate(lines)):
+        raise LabError("the Before the lab text cannot hold a '## ' heading of its own")
+    section = [_BEFORE_HEADING, *lines]
+    with lab_lock(vault):
+        paths.lab_dir(vault).mkdir(parents=True, exist_ok=True)
+        _write_files([(paths.index_path(vault), lambda: _render_index(vault, before=section))])

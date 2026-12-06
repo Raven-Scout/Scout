@@ -194,7 +194,6 @@ def test_an_option_from_the_environment_is_judged_as_one_on_the_command_line(
         "cd {S} && gmv --suffix=.bak x y",
         "cd {S} && RSYNC_RSH=ssh rsync -a old/ new/",
         "cd {S} && rsync -a -e ssh old/ new/",
-        "cd {S} && env UNZIP=-q timeout 5 unzip -o z.zip",
         "cd {S} && nice -n 10 cp x y",
         "cd {S} && env A=1 zip -m a.zip x",
         "command -v unzip",

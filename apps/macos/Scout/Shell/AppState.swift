@@ -16,7 +16,7 @@ final class AppState: ObservableObject {
     /// cleared on the next successful fire (issue #45 — previously swallowed).
     @Published var fireNowError: String? = nil
 
-    /// A run another tab asked to open (the Research history pane).
+    /// A run a notification asked to open (`openRun(id:)`).
     /// ControlCenterView opens its detail and clears this. (#43)
     @Published var pendingRunToOpen: Run.ID? = nil
 
@@ -32,6 +32,10 @@ final class AppState: ObservableObject {
     /// `sessionIndexService.needsYouCount` alone, so the window does not
     /// re-render on every index refresh.
     @Published private(set) var sessionsNeedsYouCount: Int = 0
+    /// The Lab sidebar badge: proposals, close proposals and Scout replies
+    /// the owner hasn't seen (`LabListModel.badge`). Recomputed when the list
+    /// changes and when a thread is marked seen, never forwarded wholesale.
+    @Published private(set) var labBadge: Int = 0
 
     // Existing Control Center services
     /// The FSEvents source every document service watches through. Production
@@ -136,9 +140,17 @@ final class AppState: ObservableObject {
     /// the same store the rest of the app does, and tests can substitute one.
     private let defaults: UserDefaults
 
-    // Per-file Research tab
-    let researchDocumentService: PerFileDocumentService
-    let perFileWriterBox: PerFileItemWriterBox
+    // The Lab: Scout's research threads, read and written through `scoutctl lab`.
+    let labService: LabService
+    let labWriter: LabWriter
+    /// The newest Scout reply the owner has seen, per thread. Views mark a
+    /// thread seen through `markLabSeen`, which keeps the badge in step.
+    let labSeen: LabSeenStore
+    /// The `scoutctl` the engine-gated services run (the Lab, the Changes tab, Agent copies ▸ Review):
+    /// nil while setup gates the tabs or the engine is broken.
+    private let gatedEngine: @MainActor @Sendable () -> URL?
+    /// Whether the last engine state seen could run the Lab.
+    private var lastLabEngineReady: Bool
 
     // Knowledge Base (browse + edit ~/Scout/knowledge-base/)
     let knowledgeBaseService: KnowledgeBaseService
@@ -181,25 +193,27 @@ final class AppState: ObservableObject {
             initialState: configuration.initialEngineState
         )
 
-        // Asks the engine health for scoutctl each time, so it follows the engine that's found; none while setup gates the tabs.
-        let runProtection = RunProtectionService(
-            runner: runner,
-            environment: ["SCOUT_DATA_DIR": scoutDir.path],
-            scoutctl: { [weak engineHealth] in
-                guard let state = engineHealth?.state, !state.gatesTabs else { return nil }
-                if case .broken = state { return nil }
-                return state.scoutctl
-            }
+        // One engine gate for every service that follows the found engine and runs nothing while setup gates the
+        // tabs or the engine is broken: Run protection, Settings ▸ Agent copies and its Review (#550), the Changes
+        // tab and the Lab. It asks the engine health each time, so it follows the engine that's found.
+        let gatedEngine: @MainActor @Sendable () -> URL? = { [weak engineHealth] in engineHealth?.state.gatedScoutctl }
+        // The health state is as old as the last check, and an engine upgrade swaps the checkout or venv under
+        // it. These services launch through `gatedRunner`, which looks for the engine again under the same gate
+        // when the path they were handed can't be started, and retries only then (`EngineRelaunchingRunner`).
+        let gatedRunner = EngineRelaunchingRunner(
+            base: runner,
+            recovery: Self.engineRecovery(
+                layout: configuration.engineLayout, fallback: scoutctlResolved.executable, health: engineHealth)
         )
-        // Settings ▸ Agent copies (#550): the same engine, the same way.
-        let delegateStatus = DelegateStatusService(
-            runner: runner,
+        let runProtection = RunProtectionService(
+            runner: gatedRunner,
             environment: ["SCOUT_DATA_DIR": scoutDir.path],
-            scoutctl: { [weak engineHealth] in
-                guard let state = engineHealth?.state, !state.gatesTabs else { return nil }
-                if case .broken = state { return nil }
-                return state.scoutctl
-            }
+            scoutctl: gatedEngine
+        )
+        let delegateStatus = DelegateStatusService(
+            runner: gatedRunner,
+            environment: ["SCOUT_DATA_DIR": scoutDir.path],
+            scoutctl: gatedEngine
         )
 
         let runLedger = RunLedgerService(
@@ -318,21 +332,6 @@ final class AppState: ObservableObject {
         let writerBox = ActionItemsWriterBox(writer: writerActor, boardWriter: boardWriter)
         let envState = ActionItemsEnvironmentState()
 
-        // Per-file Research: resolve directory (override key or default
-        // relative path under scoutDir).
-        func perFileDir(_ config: PerFileTabConfig) -> URL {
-            let override = defaults
-                .string(forKey: config.pathOverrideKey)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if let override, !override.isEmpty {
-                return URL(fileURLWithPath: (override as NSString).expandingTildeInPath)
-            }
-            return scoutDir.appendingPathComponent(config.directoryDefaultRelative)
-        }
-        let researchDoc = PerFileDocumentService(directoryURL: perFileDir(.research), fileEvents: events)
-        let perFileWriter = PerFileItemWriter(scoutDirectory: scoutDir, gitService: appEditGit)
-        let perFileWriterBox = PerFileItemWriterBox(writer: perFileWriter)
-
         // Knowledge Base: tree service over `knowledge-base/` + whole-file writer.
         let kbService = KnowledgeBaseService(scoutDirectory: scoutDir, fileEvents: events)
         let kbWriter = KnowledgeBaseFileWriter(scoutDirectory: scoutDir, gitService: appEditGit)
@@ -342,6 +341,26 @@ final class AppState: ObservableObject {
             runner: runner,
             argumentsPrefix: scoutctlArgsPrefix,
             vault: kbService.scoutDirectory
+        )
+
+        // The Lab: read and written through `scoutctl lab`, through the same engine gate and relaunching runner as
+        // the Changes tab (`gatedEngine`, `gatedRunner`, above), so its page says the engine isn't ready instead of
+        // an error. Its writer commits through `appEditGit`, so an owner's lab verb counts as an app edit like every
+        // other writer's.
+        let labService = LabService(
+            scoutctl: gatedEngine,
+            argumentsPrefix: scoutctlArgsPrefix,
+            runner: gatedRunner,
+            vault: scoutDir,
+            fileEvents: events
+        )
+        let labWriter = LabWriter(
+            scoutctl: gatedEngine,
+            argumentsPrefix: scoutctlArgsPrefix,
+            vault: scoutDir,
+            runner: gatedRunner,
+            git: appEditGit,
+            authorName: { CommentAuthor.configuredName(defaults) }
         )
 
         self.fileEvents = events
@@ -363,8 +382,11 @@ final class AppState: ObservableObject {
         self.actionItemsDocumentService = docService
         self.actionItemsWriterBox = writerBox
         self.actionItemsEnvState = envState
-        self.researchDocumentService = researchDoc
-        self.perFileWriterBox = perFileWriterBox
+        self.labService = labService
+        self.labWriter = labWriter
+        self.labSeen = LabSeenStore(defaults: defaults)
+        self.gatedEngine = gatedEngine
+        self.lastLabEngineReady = gatedEngine() != nil
         self.knowledgeBaseService = kbService
         self.knowledgeBaseWriterBox = kbWriterBox
         self.knowledgeBasePrivacy = kbPrivacy
@@ -378,22 +400,16 @@ final class AppState: ObservableObject {
         self.engineHealth = engineHealth
         self.runProtection = runProtection
         self.delegateStatus = delegateStatus
-        // One engine gate for every service that follows the found engine and runs nothing while setup gates the
-        // tabs or the engine is broken: Settings ▸ Agent copies ▸ Review (#550 V4b3) and the Changes tab.
-        let gatedEngine: @MainActor () -> URL? = { [weak engineHealth] in
-            guard let state = engineHealth?.state, !state.gatesTabs else { return nil }
-            if case .broken = state { return nil }
-            return state.scoutctl
-        }
+        // Settings ▸ Agent copies ▸ Review (#550 V4b3) and the Changes tab: `gatedEngine` and `gatedRunner`, above.
         self.inboxReview = InboxReviewService(
-            runner: runner,
+            runner: gatedRunner,
             environment: ["SCOUT_DATA_DIR": scoutDir.path],
             scoutctl: gatedEngine
         )
         self.runLedgerService = runLedger
         let changesService = ChangesService(
             scoutctl: gatedEngine,
-            runner: runner,
+            runner: gatedRunner,
             environment: ["SCOUT_DATA_DIR": scoutDir.path],
             logsDirectory: scoutDir.appendingPathComponent(".scout-logs"),
             pendingDirectory: scoutDir.appendingPathComponent("governance-pending"),
@@ -401,7 +417,7 @@ final class AppState: ObservableObject {
         )
         self.changesService = changesService
         let changesDecisions = ChangesDecisions(
-            runner: runner,
+            runner: gatedRunner,
             environment: ["SCOUT_DATA_DIR": scoutDir.path],
             scoutctl: gatedEngine
         )
@@ -413,18 +429,11 @@ final class AppState: ObservableObject {
         self.resolveClaude = configuration.resolveClaude
         self.fileDownloader = configuration.fileDownloader
 
-        // Forward child-service changes so AppState.objectWillChange fires when
-        // research item counts update (drives sidebar badge reactivity).
-        // DispatchQueue.main avoids badge lag that can occur with RunLoop.main
-        // during modal run-loop tracking.
-        researchDoc.objectWillChange
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &cancellables)
-        // Same forwarding for the engine health service — drives the window
-        // gate and the Settings sidebar badge (spec §5) through AppState's
-        // own objectWillChange rather than requiring every observer to also
-        // hold an @ObservedObject on engineHealth directly.
+        // Forward the engine health service's changes through AppState's own
+        // objectWillChange — drives the window gate and the Settings sidebar
+        // badge (spec §5) without every observer also holding an
+        // @ObservedObject on engineHealth. DispatchQueue.main avoids badge lag
+        // that can occur with RunLoop.main during modal run-loop tracking.
         engineHealth.objectWillChange
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.objectWillChange.send() }
@@ -500,6 +509,12 @@ final class AppState: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] count in self?.sessionsNeedsYouCount = count }
             .store(in: &cancellables)
+        // The Lab badge, from the list the service just published (the value
+        // itself: `$list` fires before the property is set).
+        labService.$list
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] list in self?.updateLabBadge(list) }
+            .store(in: &cancellables)
         // Keep the menu-bar urgent badge live off the document the app has
         // already parsed (and re-parses on every write / watched change),
         // instead of relying solely on the panel's onAppear disk re-read —
@@ -539,6 +554,9 @@ final class AppState: ObservableObject {
         // Loads the last index from disk, then keeps it current: the sidebar
         // badge needs it before the Sessions page is ever opened.
         sessionIndex.start()
+        // The Lab badge needs the list before the Lab page is ever opened, and
+        // a research run's writes land while it is closed.
+        labService.start()
         displayProfile.startWatching()
         // A Done range the Topics board kept in UserDefaults moves into
         // scout-display.json once (UI audit #46).
@@ -582,8 +600,6 @@ final class AppState: ObservableObject {
                 self?.runNotificationsArmed = true
                 sched.start()
                 power.start()
-                // Load research so its badge is ready on launch.
-                researchDoc.load()
             }
             await self?.recomputeStatus()
             await self?.refreshUrgentActionCount()
@@ -661,6 +677,27 @@ final class AppState: ObservableObject {
         return layout.shimURL
     }
 
+    /// How a gated service finds the engine again after the scoutctl it was handed couldn't be started: a fresh
+    /// `EngineLocator.locate()` off the main actor, then `fallback` (the scoutctl every other service runs).
+    /// When what it ends on differs from what the health service holds, the health service re-checks, so
+    /// `gatedEngine` hands out the new path from then on, or nothing while the pointer stays broken (the
+    /// next call then says the engine isn't set up, without the wait, and Settings ▸ Engine offers Repair).
+    nonisolated static func engineRecovery(layout: EngineLayout, fallback: URL?, health: EngineHealthService,
+                                           pause: Duration = .milliseconds(500)) -> EngineRecovery {
+        let locator = EngineLocator(layout: layout)
+        return EngineRecovery(
+            locate: { await Task.detached { locator.locate() }.value },
+            fallback: fallback,
+            settled: { [weak health] state in
+                await MainActor.run {
+                    guard let health, health.state != state else { return }
+                    Task { await health.refresh() }
+                }
+            },
+            pause: pause
+        )
+    }
+
     /// Probes `scoutctl action-items --help` and publishes the result to the
     /// Action Items banner.
     func recheckActionItemsEnvironment() async {
@@ -681,6 +718,35 @@ final class AppState: ObservableObject {
         let becameUsable = lastGatesTabs && !gates
         lastGatesTabs = gates
         if becameUsable { Task { [weak self] in await self?.recheckActionItemsEnvironment() } }
+        syncLabEngine()
+    }
+
+    // MARK: - Lab
+
+    /// Follows the engine: the Lab asks `gatedEngine` for its scoutctl at
+    /// each call, so it comes and goes with the engine; a Lab that already
+    /// read "unavailable" (or failed) reads again once the engine is ready,
+    /// rather than waiting for a lab file to change. A Lab not read yet
+    /// (`.loading`) needs nothing: its first read sees the engine as it is then.
+    private func syncLabEngine() {
+        let ready = gatedEngine() != nil
+        let cameBack = ready && !lastLabEngineReady
+        lastLabEngineReady = ready
+        if cameBack && labService.availability != .loading {
+            Task { [weak self] in await self?.labService.refresh() }
+        }
+    }
+
+    /// Records that the owner has seen `slug`'s Scout replies up to `newest`,
+    /// and updates the badge. The only way a view marks a thread seen.
+    func markLabSeen(_ slug: String, newest: String?) {
+        labSeen.markSeen(slug, newest: newest)
+        updateLabBadge(labService.list)
+    }
+
+    private func updateLabBadge(_ list: LabListDocument?) {
+        let count = LabListModel.badge(list, seen: labSeen)
+        if count != labBadge { labBadge = count }
     }
 
     private func refreshEngineSwitchState() {
@@ -1046,12 +1112,6 @@ final class AppState: ObservableObject {
                 resolveClaude: { _ in nil }
             )
         }
-    }
-
-    /// Switch to Control Center and open `id`'s run detail. (#43)
-    func requestOpenRun(_ id: Run.ID) {
-        pendingRunToOpen = id
-        requestedSidebar = .controlCenter
     }
 
     /// Switch to the Knowledge Base and open the note `target` resolves to

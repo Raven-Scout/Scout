@@ -33,11 +33,35 @@ struct KBEditorView: View {
     /// header button that shows or hides it (nil: no button).
     var linksPanelShown: Bool = true
     var onToggleLinksPanel: (() -> Void)? = nil
+    /// Opens the Lab tab, from a Lab page's notice (nil: no button).
+    var onOpenLab: (() -> Void)? = nil
 
     @EnvironmentObject private var vaultUndo: VaultUndoController
     @Environment(\.undoManager) private var undoManager
 
-    private enum Mode: String { case read, rich, source }
+    enum Mode: String { case read, rich, source }
+
+    /// What the editor offers for a file: everything, or (a Lab page,
+    /// `KBLabPages`) reading only, with a notice where the edit controls
+    /// were. Pure, so tests pin it.
+    struct Access: Equatable {
+        /// Save, Rename, Delete, drafts, and edits in every mode.
+        let canEdit: Bool
+        /// The "Lab pages are changed from the Lab tab" notice.
+        let showsLabNotice: Bool
+        /// The modes offered; one means no mode switch.
+        let modes: [Mode]
+
+        /// `isLabPage`: `KnowledgeBaseService.isLabPage`, the writer's own test.
+        static func `for`(isLabPage: Bool, isMarkdown: Bool) -> Access {
+            if isLabPage {
+                // Rich and Source are editors; a Lab page is read rendered
+                // (other files as plain, read-only text).
+                return Access(canEdit: false, showsLabNotice: true, modes: isMarkdown ? [.read] : [.source])
+            }
+            return Access(canEdit: true, showsLabNotice: false, modes: isMarkdown ? [.read, .rich, .source] : [.source])
+        }
+    }
 
     @State private var draft: String = ""
     @State private var originalText: String = ""
@@ -164,6 +188,10 @@ struct KBEditorView: View {
                 baselineContents: baselineContents, baselineDate: baselineDate)
     }
     private var isMarkdown: Bool { node.ext == "md" }
+    /// The writer's own test (`KBLabPages`, through the service's cache), so
+    /// a note shown editable is one that saves: a symlink into the Lab reads
+    /// as a Lab page here too.
+    private var access: Access { .for(isLabPage: service.isLabPage(node.url), isMarkdown: isMarkdown) }
     /// Read mode's web page is on screen (the others are text views).
     private var showsReader: Bool { isMarkdown && !isUnreadable && mode == .read }
 
@@ -176,7 +204,9 @@ struct KBEditorView: View {
             VStack(spacing: 0) {
                 header
                 EditorialRule()
-                if externallyChanged {
+                if access.showsLabNotice {
+                    labPageHint
+                } else if externallyChanged {
                     changedOnDiskBanner
                 } else if Self.showsDraftBanner(restored: restoredDraft, isDirty: isDirty,
                                                 dismissed: draftBannerDismissed) {
@@ -205,7 +235,7 @@ struct KBEditorView: View {
         // this note (another note, a link, the overview, another page) keeps
         // unsaved edits; coming back restores them.
         .onChange(of: currentDraft) { _, new in
-            guard !isUnreadable else { return }
+            guard !isUnreadable, access.canEdit else { return }
             service.drafts.update(new, for: node.url)
         }
         // Service reparses on FSEvents; re-check whether our open file moved
@@ -336,7 +366,7 @@ struct KBEditorView: View {
 
     private func controls(compact: Bool) -> some View {
         HStack(spacing: 8) {
-            if isMarkdown {
+            if access.modes.count > 1 {
                 if compact {
                     Picker("View", selection: Binding(get: { mode }, set: { mode = $0 })) {
                         ForEach(Self.modeOptions, id: \.value) { Text($0.label).tag($0.value) }
@@ -364,13 +394,15 @@ struct KBEditorView: View {
             .help(isDirty ? "Reload from disk (asks before discarding your unsaved edits)" : "Reload from disk")
             .accessibilityLabel("Reload from disk")
 
-            Button(action: save) {
-                Label("Save", systemImage: "checkmark").lineLimit(1)
+            if access.canEdit {
+                Button(action: save) {
+                    Label("Save", systemImage: "checkmark").lineLimit(1)
+                }
+                .buttonStyle(.dsPrimary)
+                .fixedSize()
+                .disabled(!isDirty || isSaving || isUnreadable)
+                .keyboardShortcut("s", modifiers: .command)
             }
-            .buttonStyle(.dsPrimary)
-            .fixedSize()
-            .disabled(!isDirty || isSaving || isUnreadable)
-            .keyboardShortcut("s", modifiers: .command)
 
             if let onToggleLinksPanel {
                 Button(action: onToggleLinksPanel) {
@@ -384,17 +416,21 @@ struct KBEditorView: View {
             }
 
             Menu {
-                Button("Rename…") {
-                    renameText = node.displayName
-                    renameUpdatesLinks = true
-                    renameError = nil
-                    renameInbound = KBLinkRewrite.inboundNotes(to: node.relativePath, in: service.index)
-                    renameSelfLinks = KBLinkRewrite.selfLinks(of: node.relativePath, in: service.index)
-                    showRename = true
+                if access.canEdit {
+                    Button("Rename…") {
+                        renameText = node.displayName
+                        renameUpdatesLinks = true
+                        renameError = nil
+                        renameInbound = KBLinkRewrite.inboundNotes(to: node.relativePath, in: service.index)
+                        renameSelfLinks = KBLinkRewrite.selfLinks(of: node.relativePath, in: service.index)
+                        showRename = true
+                    }
                 }
                 Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([node.url]) }
-                Divider()
-                Button("Delete…", role: .destructive) { showDeleteConfirm = true }
+                if access.canEdit {
+                    Divider()
+                    Button("Delete…", role: .destructive) { showDeleteConfirm = true }
+                }
             } label: {
                 Image(systemName: "ellipsis.circle").font(DS.font(.headline)).foregroundStyle(DS.Ink.p3)
             }
@@ -465,6 +501,33 @@ struct KBEditorView: View {
             .padding(.horizontal, 20).padding(.vertical, 8)
     }
 
+    private var labPageHint: some View {
+        Self.labPageHint(openLab: onOpenLab)
+    }
+
+    /// A Lab page's read-only hint, in place of the edit controls: the
+    /// Board's quiet read-only bar (`BoardView.readOnlyBar`), not a banner,
+    /// since it's how the page always is rather than something that
+    /// happened. Static so the layout tests host what the reader shows.
+    static func labPageHint(openLab: (() -> Void)?) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "eye")
+                .foregroundStyle(DS.Ink.p4)
+                .accessibilityHidden(true)
+            Text(KBLabPages.notice)
+                .foregroundStyle(DS.Ink.p3)
+                .fixedSize(horizontal: false, vertical: true)
+            if let openLab {
+                Button("Open the Lab", action: openLab)
+                    .buttonStyle(.ds(.link, size: .small))
+            }
+            Spacer(minLength: 0)
+        }
+        .font(DS.font(.caption))
+        .padding(.horizontal, 20).padding(.vertical, 8)
+        .accessibilityElement(children: .contain)
+    }
+
     /// Whether the "Unsaved draft" banner shows. Pure, so tests pin it.
     static func showsDraftBanner(restored: Bool, isDirty: Bool, dismissed: Bool) -> Bool {
         restored && isDirty && !dismissed
@@ -509,7 +572,7 @@ struct KBEditorView: View {
         if isUnreadable {
             unreadableState
         } else if !isMarkdown {
-            KBSourceEditor(text: $draft, find: find)
+            KBSourceEditor(text: $draft, find: find, editable: access.canEdit)
         } else {
             switch mode {
             case .read:
@@ -518,11 +581,15 @@ struct KBEditorView: View {
                 // Select any text to leave Scout a comment about it; a
                 // comment inserts a marker and saves immediately.
                 KBReaderWebView(source: $draft, resolve: { [service] in service.resolveWikilink($0) },
-                                onRequestSave: { save() }, find: find)
-            case .rich:
+                                onRequestSave: { save() }, find: find, editable: access.canEdit)
+            case .rich where access.canEdit:
                 KBLiveEditor(text: $draft, find: find)
             case .source:
-                KBSourceEditor(text: $draft, find: find)
+                KBSourceEditor(text: $draft, find: find, editable: access.canEdit)
+            case .rich:
+                // Never offered read-only (`Access.modes`); read it rendered.
+                KBReaderWebView(source: $draft, resolve: { [service] in service.resolveWikilink($0) },
+                                find: find, editable: false)
             }
         }
     }
@@ -535,7 +602,7 @@ struct KBEditorView: View {
             diskText: service.readFile(node.url),
             fileExists: FileManager.default.fileExists(atPath: node.url.path),
             diskDate: GuardedFileWrite.fsModificationDate(node.url),
-            stashed: service.drafts.draft(for: node.url)))
+            stashed: access.canEdit ? service.drafts.draft(for: node.url) : nil))
     }
 
     /// A Reload button: reloads at once with nothing to lose, else asks.
@@ -556,7 +623,7 @@ struct KBEditorView: View {
 
     private func apply(_ result: LoadResult) {
         externallyChanged = false
-        if !isMarkdown { mode = .source }
+        if !access.modes.contains(mode), let only = access.modes.first { mode = only }
         switch result {
         case .unreadable:
             restoredDraft = false
@@ -632,7 +699,7 @@ struct KBEditorView: View {
     }
 
     private func save() {
-        guard isDirty, !isSaving, !isUnreadable else { return }
+        guard access.canEdit, isDirty, !isSaving, !isUnreadable else { return }
         performSave(baseline: baselineContents)
     }
 
@@ -641,7 +708,7 @@ struct KBEditorView: View {
     private func forceSave() {
         // A second click mid-save would re-baseline against the file this
         // save is writing and report a false change on disk.
-        guard !isSaving else { return }
+        guard access.canEdit, !isSaving else { return }
         performSave(baseline: service.readFile(node.url))
     }
 
@@ -732,6 +799,7 @@ struct KBEditorView: View {
     }
 
     private func performDelete() {
+        guard access.canEdit else { return }
         Task {
             do {
                 let change = try await writer.delete(fileURL: node.url, label: node.displayName)
@@ -747,7 +815,7 @@ struct KBEditorView: View {
     }
 
     private func performRename() {
-        guard !isRenaming, !renameText.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        guard access.canEdit, !isRenaming, !renameText.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         let newName = renameText
         let source = node.url
         let planned = try? KnowledgeBaseFileWriter.renameDestination(for: source, to: newName)
@@ -805,21 +873,32 @@ struct KBEditorView: View {
         let unsaved: Int
         /// Bare links left alone because more than one note has the old name.
         var ambiguous: Int = 0
+        /// Lab pages that link here, and their links: never updated (the
+        /// Knowledge Base doesn't change a Lab page, `KBLabPages`), so they
+        /// aren't in `links` or `notes`.
+        var lab: Int = 0
+        var labLinks: Int = 0
 
+        /// `labPaths`: which of `inbound` are Lab pages, by the editor's own
+        /// test (`KnowledgeBaseService.isLabPage`).
         static func make(inbound: [KBLinkRewrite.Inbound], selfLinks: Int = 0,
-                         unsavedPaths: Set<String>) -> RenameLinks {
-            let linking = inbound.filter { $0.links > 0 }
+                         unsavedPaths: Set<String>, labPaths: Set<String> = []) -> RenameLinks {
+            let all = inbound.filter { $0.links > 0 }
+            let lab = all.filter { labPaths.contains($0.path) }
+            let linking = all.filter { !labPaths.contains($0.path) }
             return RenameLinks(
                 links: linking.reduce(0) { $0 + $1.links } + selfLinks,
                 notes: linking.count + (selfLinks > 0 ? 1 : 0),
                 unsaved: linking.filter { unsavedPaths.contains($0.path) }.count,
-                ambiguous: inbound.reduce(0) { $0 + $1.ambiguous })
+                ambiguous: inbound.reduce(0) { $0 + $1.ambiguous },
+                lab: lab.count,
+                labLinks: lab.reduce(0) { $0 + $1.links })
         }
 
         private static func count(_ n: Int, _ noun: String) -> String { "\(n) \(noun)\(n == 1 ? "" : "s")" }
 
         /// Nothing to say about links at all.
-        var isEmpty: Bool { notes == 0 && ambiguous == 0 }
+        var isEmpty: Bool { notes == 0 && ambiguous == 0 && lab == 0 }
 
         /// The toggle: "Update 3 links in 2 notes".
         var toggleTitle: String { "Update \(Self.count(links, "link")) in \(Self.count(notes, "note"))" }
@@ -839,6 +918,17 @@ struct KBEditorView: View {
             return unsaved == 1
                 ? "1 note with unsaved edits won't be updated. Save it first to include it."
                 : "\(unsaved) notes with unsaved edits won't be updated. Save them first to include them."
+        }
+
+        /// Lab pages that link here keep the old name, whichever way the
+        /// toggle is: the Knowledge Base doesn't change Lab pages.
+        var labNote: String? {
+            guard lab > 0 else { return nil }
+            let pages = lab == 1 ? "1 Lab page" : "\(lab) Lab pages"
+            let them = labLinks == 1 ? "it" : "them"
+            return "\(Self.count(labLinks, "link")) in \(pages) won't be updated: the Knowledge Base doesn't change "
+                + "Lab pages, so \(labLinks == 1 ? "it stays" : "they stay") on the old name and stop\(labLinks == 1 ? "s" : "") working. "
+                + "Undo the rename to make \(them) work again."
         }
 
         /// Bare links to a name several notes share are left as they are.
@@ -878,6 +968,7 @@ struct KBEditorView: View {
                 let groups: [(KBRenameLinkReport.SkipReason, String)] = [
                     (.unsavedEdits, "unsaved edits"), (.changedMeanwhile, "changed while renaming"),
                     (.unreadable, "couldn't be read"), (.writeFailed, "couldn't be written"),
+                    (.labPage, "a Lab page"),
                 ]
                 let listed = groups.compactMap { reason, why -> String? in
                     let names = report.skipped.filter { $0.reason == reason }.map { KBNode.displayName(forPath: $0.path) }
@@ -886,8 +977,19 @@ struct KBEditorView: View {
                     return "\(shown) (\(why))"
                 }.joined(separator: "; ")
                 let n = report.skipped.count
-                parts.append("Not updated: \(listed). \(n == 1 ? "Its" : "Their") links still use the old name; "
-                             + "fix them by hand, or undo the rename.")
+                let lab = report.skipped.filter { $0.reason == .labPage }.count
+                // A Lab page can't be fixed from here: undo is the way back.
+                let fix: String
+                if lab == 0 {
+                    fix = "fix them by hand, or undo the rename."
+                } else if lab == n {
+                    fix = "undo the rename to make them work again. "
+                        + "The Knowledge Base doesn't change Lab pages."
+                } else {
+                    fix = "fix the notes that aren't Lab pages by hand, or undo the rename. "
+                        + "The Knowledge Base doesn't change Lab pages."
+                }
+                parts.append("Not updated: \(listed). \(n == 1 ? "Its" : "Their") links still use the old name; " + fix)
             }
             guard !parts.isEmpty else { return nil }
             let title = commitProblem != nil ? "Renamed, but not committed" : "Renamed, but some links still use the old name"
@@ -928,7 +1030,9 @@ struct KBEditorView: View {
         let unsaved = Set(renameInbound.map(\.path).filter {
             service.drafts.draft(for: service.scoutDirectory.appendingPathComponent($0))?.isDirty == true
         })
-        let links = RenameLinks.make(inbound: renameInbound, selfLinks: renameSelfLinks, unsavedPaths: unsaved)
+        let labPaths = Set(renameInbound.map(\.path).filter { service.isLabPage(relativePath: $0) })
+        let links = RenameLinks.make(inbound: renameInbound, selfLinks: renameSelfLinks, unsavedPaths: unsaved,
+                                     labPaths: labPaths)
         let nameProblem = Self.renameNameProblem(renameText, for: node.url)
         let newStem = (try? KnowledgeBaseFileWriter.renameDestination(for: node.url, to: renameText))
             .map { KnowledgeBaseFileWriter.noteStem($0.lastPathComponent) }
@@ -975,6 +1079,11 @@ struct KBEditorView: View {
                         Text(note).font(DS.font(.caption)).foregroundStyle(DS.Status.warn)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    // Shown whichever way the toggle is: Lab pages are never updated.
+                    if let note = links.labNote {
+                        Text(note).font(DS.font(.caption)).foregroundStyle(DS.Status.warn)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
             if let renameError {
@@ -1003,6 +1112,9 @@ struct KBEditorView: View {
 struct KBSourceEditor: NSViewRepresentable {
     @Binding var text: String
     var find: KBFindController? = nil
+    /// False shows the text read-only (a Lab page): selectable and
+    /// findable, never typed into.
+    var editable: Bool = true
 
     func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
 
@@ -1014,6 +1126,7 @@ struct KBSourceEditor: NSViewRepresentable {
         guard let tv = scroll.documentView as? NSTextView else { return scroll }
         tv.delegate = context.coordinator
         tv.isRichText = false
+        tv.isEditable = editable
         tv.allowsUndo = true
         tv.usesFindBar = true
         tv.isIncrementalSearchingEnabled = true
@@ -1034,6 +1147,7 @@ struct KBSourceEditor: NSViewRepresentable {
         context.coordinator.text = $text
         guard let tv = scroll.documentView as? NSTextView else { return }
         find?.textView = tv
+        if tv.isEditable != editable { tv.isEditable = editable }
         context.coordinator.applyStyle(to: tv)
         if tv.string != text {
             let sel = tv.selectedRange()

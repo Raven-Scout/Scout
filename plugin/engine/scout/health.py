@@ -132,6 +132,16 @@ FAILURE_LINE_RES: dict[str, tuple[re.Pattern[str], ...]] = {
             r"|Claude Code .{0,80}?sign-in token was still being refreshed)"
         ),
     ),
+    # Claude Code's managed-settings gate (run-outcome.sh's ORG_SETTINGS_RE). The line goes on to name the
+    # organization, so failure_line() quotes only what is matched here (_MATCH_ONLY_CLASSES).
+    "org_settings": (
+        re.compile(
+            _ERR + r"Claude Code (?:is still loading your organization.{1,3}s settings"
+            r"|couldn.{1,3}t load your organization.{1,3}s settings"
+            r"(?: \(timed out\)|: Anthropic (?:returned an error|asked it to retry shortly))"
+            r"|couldn.{1,3}t reach Anthropic to load your organization.{1,3}s settings)"
+        ),
+    ),
     "network": (
         re.compile(
             r"(?:API Error: .{0,80}?(?:" + _NET_CODES + r"|socket hang up|Connection error|" + _NET_STREAM + r")"
@@ -420,6 +430,10 @@ def _tail_text(path: Path, *, max_bytes: int = 65536) -> str:
     return data.decode("utf-8", errors="replace")
 
 
+# Classes whose line carries a name after the error itself (the organization's): only the match is quoted.
+_MATCH_ONLY_CLASSES = frozenset({"org_settings"})
+
+
 def failure_line(log: Path, failure_class: str) -> str | None:
     """The newest line in ``log``'s tail that names its ``failure_class`` error, or None.
 
@@ -436,6 +450,8 @@ def failure_line(log: Path, failure_class: str) -> str | None:
         # match(), not search(): the error shape must open the line (see FAILURE_LINE_RES).
         hit = next((ln for ln in reversed(lines) if pattern.match(ln)), None)
         if hit:
+            if failure_class in _MATCH_ONLY_CLASSES and (m := pattern.match(hit)):
+                hit = m.group(0)
             hit = _EMAIL_RE.sub("<email>", _home_relative(hit))
             return hit if len(hit) <= FAILURE_LINE_MAX else hit[: FAILURE_LINE_MAX - 1] + "…"
     return None
@@ -571,13 +587,38 @@ _AUTH_RACE_FIX = (
     "you usually have Claude Code open, or store a long-lived token for scheduled runs: scoutctl auth setup-token"
 )
 
+# Claude Code's managed-settings gate (failure_class org_settings): no session started, nothing was spent.
+_ORG_SETTINGS_FIX = (
+    "Claude Code hadn't finished loading your organization's managed settings when these runs started, and the "
+    "organization requires them before a session can start. No session ran and nothing was spent. It usually "
+    "clears in seconds, and the retry wrapper retries it after a short wait (SCOUT_RETRY_MAX attempts in all). "
+    "If it keeps happening, check that this computer can reach api.anthropic.com, then run "
+    "claude -p hello in Terminal: it prints the same message while the settings can't be loaded"
+)
+# `agent-runtime exec` stopped an attempt that started no session (failure_class start_timeout).
+_START_TIMEOUT_FIX = (
+    "Claude Code wrote no session transcript within the session-start wait (300 s of awake time by default), "
+    "so each attempt was stopped and retried. This stop is on because the runner's environment has "
+    "SCOUT_SESSION_START_ACTION=stop. Run claude -p hello in Terminal to see what it waits on (sign-in, your "
+    "organization's settings, the network), and read the newest run log. If the stopped runs were working, "
+    "remove that variable, or turn the watch off: budget.per_runtime.claude-code.session_start_seconds: off "
+    "in scout-config.yaml"
+)
+# Failure classes where no session started and nothing needs repair: a streak of only these stays yellow
+# until it has cost as many runs as a recurring failure does, and its fix says what happened.
+_SELF_CLEARING_FIX = {
+    "auth_race": _AUTH_RACE_FIX,
+    "org_settings": _ORG_SETTINGS_FIX,
+    "start_timeout": _START_TIMEOUT_FIX,
+}
+
 _RECURRING_FIX = {
     "budget": (
         "These runs reached the per-session cap (claude --max-budget-usd, set by connectors.inputs.max_budget "
         "in scout-config.yaml). Compare what the runs cost with that cap, then raise it or move those slots "
         "to a cheaper model (the slot's model: in .scout-state/schedule.yaml)."
     ),
-    "auth_race": _AUTH_RACE_FIX,
+    **_SELF_CLEARING_FIX,
 }
 
 
@@ -839,9 +880,10 @@ def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> li
             )
         else:
             log_hint = f": .scout-logs/{newest.log}" if newest.log else ""
-            # A streak of sign-in races only: nothing to repair, so it stays yellow until it has cost as many
-            # runs as a recurring failure does, and says what it is rather than sending anyone to the doctor.
-            races = all(r.failure_class == "auth_race" for r in failed)
+            # A streak of sign-in races, or of runs that never got a session (_SELF_CLEARING_FIX), only: nothing
+            # to repair, so it stays yellow until it has cost as many runs as a recurring failure does, and says
+            # what it is rather than sending anyone to the doctor.
+            races = all(r.failure_class in _SELF_CLEARING_FIX for r in failed)
             red_at = RECURRING_FAILURE_THRESHOLD if races else 2
             findings.append(
                 Finding(
@@ -851,7 +893,11 @@ def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> li
                     summary=(
                         f"{the_last(streak, 'scheduled run')} failed ({newest.failure_class})." + _window_text(newest)
                     ),
-                    fix=_AUTH_RACE_FIX if races else f"Run scoutctl bootstrap doctor and read the newest log{log_hint}",
+                    fix=(
+                        _SELF_CLEARING_FIX[newest.failure_class]
+                        if races
+                        else f"Run scoutctl bootstrap doctor and read the newest log{log_hint}"
+                    ),
                     source="ledger",
                     detail=detail,
                     log=log_path,
@@ -1392,7 +1438,7 @@ def lease_findings(rows: list[OutcomeRow], *, vault: Path, cutoff: datetime) -> 
 
 
 # A scheduled run's python (or other interpreter) program that edits a KB note: the read gate is to record it as
-# a `kb_read_gate.kb_edit` event (once per command, {"mode", "targets"}, no paths) and allow it while
+# a `kb_read_gate.kb_edit` event (once per command, {"mode", "targets", "non_kb_targets"}, no paths) and allow it while
 # DENY_INTERPRETER_KB_EDITS is off (follow-up to #824). `scoutctl kb edit` replaces it; this finding counts the
 # records per run, so the owner can see when runs have stopped and the switch can go on.
 KB_EDIT_EVENT = "kb_read_gate.kb_edit"

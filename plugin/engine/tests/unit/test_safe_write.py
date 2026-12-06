@@ -552,17 +552,24 @@ REVIEWED: dict[str, str] = {
     "scout/delegate_inbox_sync.py::_op_result::write_text": _TMP,  # a fresh TemporaryDirectory, 0700
     "scout/delegate_inbox_sync.py::_op_result::shutil.copyfile": _TMP,
     "scout/agent_runtimes/gate_probe.py::probe::open": _TMP,
+    "scout/agent_runtimes/hook_probe.py::fixture_vault::write_text": _TMP,  # only probe()'s TemporaryDirectory
+    "scout/agent_runtimes/hook_probe.py::write_home::write_text": _TMP,  # only probe()'s TemporaryDirectory
+    "scout/agent_runtimes/hook_probe.py::probe::open": _TMP,
     "scout/changes/actions.py::_merge_in::open": _TMP,
     "scout/changes/governance.py::_replayed::open": _TMP,
     "scout/kb/paths.py::_packaged_schema_path::write_bytes": _TMP,
     "scout/repo_sync.py::_merge3::write_bytes": _TMP,
     "scout/scripts/three_way_merge.py::three_way_merge::write_text": _TMP,
     "scout/sandbox/broker.py::_open_dir::os.open": "_DIR_FLAGS is O_RDONLY | O_DIRECTORY | O_NOFOLLOW",
+    "scout/lab/weights.py::_step::os.open": "_DIR_FLAGS: a read-only folder fd, O_DIRECTORY | O_NOFOLLOW",
+    "scout/lab/weights.py::_open_file::os.open": "_READ_FLAGS: read-only, O_NOFOLLOW, under a no-follow folder fd",
+    "scout/lab/weights.py::read_index::os.open": "_READ_FLAGS: read-only, O_NOFOLLOW, under a no-follow folder fd",
     # The broker's copy of a run's clone: each file into a fresh mkdtemp folder in the run brokers' folder, its
     # source opened O_NOFOLLOW (engine_push.copy_git_dir).
     "scout/sandbox/engine_push.py::copy_git_dir.copy_file::open": _TMP,
     "scout/sandbox/engine_push.py::copy_git_dir::write_text": _TMP,
     "scout/setup_wizard.py::TtyPrompter.open::os.open": "/dev/tty, the controlling terminal",
+    "scout/lab/vouch.py::load::os.open": "O_RDONLY | O_NOFOLLOW | O_NONBLOCK: a read, never a write",
     "scout/scripts/changelog.py::assemble_changelogs::write_text": _RELEASE,
     "scout/scripts/connectors_snapshot.py::write_snapshot::write_text": _RELEASE,
     "scout/scripts/privacy_snapshot.py::write_snapshot::write_text": _RELEASE,
@@ -910,3 +917,40 @@ def test_scout_config_writer_replaces_a_dangling_link_and_keeps_the_mode(tmp_pat
     config.chmod(0o640)
     privacy_migrate._atomic_write_bytes(config, b"privacy: {local_only_add: []}\n")
     assert stat.S_IMODE(config.stat().st_mode) == 0o640
+
+
+# --- nofollow_dir / open_append_at (round 3 of #831) ---------------------------------------------------------------
+
+
+def test_nofollow_dir_refuses_a_link_at_any_depth_and_makes_nothing_through_it(tmp_path: Path) -> None:
+    from scout.safe_write import UnsafeFileError, nofollow_dir
+
+    base, elsewhere = tmp_path / "home", tmp_path / "elsewhere"
+    (base / "a").mkdir(parents=True)
+    elsewhere.mkdir()
+    (base / "a" / "b").symlink_to(elsewhere, target_is_directory=True)
+    for create in (False, True):
+        with pytest.raises(UnsafeFileError) as err, nofollow_dir(base, ("a", "b", "c"), create=create):
+            pass
+        assert err.value.why == "a symlink" and err.value.filename == str(base / "a" / "b")
+    assert list(elsewhere.iterdir()) == []
+    (base / "a" / "f").write_text("x")
+    with pytest.raises(UnsafeFileError, match="isn't a folder"), nofollow_dir(base, ("a", "f")):
+        pass
+
+
+def test_nofollow_dir_makes_missing_folders_or_says_none(tmp_path: Path) -> None:
+    import stat as _stat
+
+    from scout.safe_write import nofollow_dir, open_append_at
+
+    base = tmp_path / "home"
+    with nofollow_dir(base, ("x", "y")) as fd:
+        assert fd is None
+    with nofollow_dir(base, ("x", "y"), create=True) as fd:
+        assert fd is not None
+        with open_append_at(fd, "log", mode=0o600) as fh:
+            fh.write("row\n")
+    log = base / "x" / "y" / "log"
+    assert log.read_text() == "row\n" and _stat.S_IMODE(log.stat().st_mode) == 0o600
+    assert _stat.S_IMODE((base / "x").stat().st_mode) == 0o700
