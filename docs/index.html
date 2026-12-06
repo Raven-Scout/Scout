@@ -37,6 +37,7 @@
   <div class="wrap">
     <a class="brand" href="./" aria-label="Scout home"><img src="assets/scout-icon.svg" alt="" width="28" height="28">Scout</a>
     <nav class="nav" aria-label="Sections">
+      <a href="#lab">The Lab</a>
       <a href="#vault">The vault</a>
       <a href="#how">How it works</a>
       <a href="#app">Mac app</a>
@@ -76,7 +77,7 @@
         <a class="hero-news" href="#agents"><b>Preview</b><span>Your vault, in an always-on agent: Claude Duet reads it over MCP</span><span aria-hidden="true">→</span></a>
         <p class="kicker">Scout · for Claude Code</p>
         <h1 id="hero-title">Your work, as files you own.</h1>
-        <p class="lede">Scout is a background agent for Claude Code. Through the day it reads your Slack, email, calendar, tickets and meeting notes, checks them against each other, and leaves you a short list of what needs you, with its sources. Everything it learns goes into plain Markdown in <code>~/Scout</code> on your Mac, one git commit per run.</p>
+        <p class="lede">Scout is a background agent for Claude Code. Through the day it reads your Slack, email, calendar, tickets and meeting notes, checks them against each other, and leaves you a short list of what needs you, with its sources. Everything it learns goes into plain Markdown in <code>~/Scout</code> on your Mac, one git commit per run. In the <a href="#lab">Lab</a>, it keeps a few research threads going for weeks, and you choose what it studies.</p>
         <div class="ctas">
           <a class="btn btn-primary" href="https://github.com/Raven-Scout/Scout/releases/latest/download/Scout.dmg">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>
@@ -86,7 +87,7 @@
         </div>
         <ul class="proof" aria-label="At a glance">
           <li><b>Free</b> and MIT licensed</li>
-          <li><b>No</b> Scout account, server or analytics</li>
+          <li><b>No</b> Scout account or server, and no analytics in the app</li>
           <li><b>Runs</b> on your own Claude Code sign-in</li>
         </ul>
         <p class="fineprint">No separate API key. Needs a paid Claude plan. The app needs macOS 15.7 or later.</p>
@@ -131,8 +132,48 @@
     </div>
   </section>
 
+  <!-- ============ THE LAB ============ -->
+  <section id="lab" class="section-alt" aria-labelledby="lab-title">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="kicker">New · The Lab</p>
+        <h2 id="lab-title">Research you steer.</h2>
+        <p>Scout's research is a few long-lived threads, each one a question it keeps working on across many runs. It proposes them, works only the ones you approve, and handles your comments first.</p>
+      </div>
+      <div class="feature">
+        <div>
+          <ul class="checks">
+            <li><b>You choose what it studies.</b> Scout proposes threads, a few at a time, and researches only the ones you approve. Pause, resume, close or reopen any of them.</li>
+            <li><b>Steer it with a comment.</b> Comment on a whole thread or on one open question. The next research run handles your comments first and replies to each one with what it did.</li>
+            <li><b>It shows its reasoning.</b> Each thread keeps its question, what Scout understands so far, its open and answered questions, the evidence and a timeline of every run.</li>
+            <li><b>Small experiments, only if you allow them.</b> They're off until you turn them on. Then Scout can plan a small one to settle a question and run it in a sandbox under a cost cap, hours after it says so, and you can veto it.</li>
+            <li><b>Plain files.</b> A thread is a folder of Markdown in your vault, and every run is a git commit.</li>
+          </ul>
+        </div>
+        <figure class="mock-fig">
+          <div class="demo lab" id="lab-demo" data-state="commented" role="group" aria-label="Demo: approve a research thread Scout proposed, then comment on one of its questions">
+            <div class="pr-head"><span class="mono">Lab · retrieval-at-scale</span><span class="pill ok" id="lab-pill" aria-live="polite">active</span></div>
+            <div class="xc-claim"><span class="cap">Question</span><b>Which retrieval approach holds up as my notes grow?</b></div>
+            <div class="lab-sec">
+              <span class="cap">Open questions</span>
+              <ol class="lab-qs">
+                <li><b>Q1</b><span>Does keyword search miss more as the notes grow?</span></li>
+                <li><b>Q2</b><span>Does following [[links]] find what keywords miss?</span>
+                  <div class="lab-c"><p><b>you:</b> Try it on my real notes, not a made-up set.</p><p><b>scout:</b> Will do. The next run checks both on questions from your own notes and reports back here.</p></div></li>
+                <li><b>Q3</b><span>Is a slower, better answer worth what it costs?</span></li>
+              </ol>
+            </div>
+            <p class="lab-ev"><span class="cap">Evidence</span> 3 notes already in your vault</p>
+            <div class="acts" id="lab-acts"></div>
+          </div>
+          <figcaption>Scroll and the proposed thread is approved and gets a comment, or do it yourself. The thread is invented.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
   <!-- ============ PROBLEM ============ -->
-  <section class="section-alt" aria-labelledby="problem-title">
+  <section aria-labelledby="problem-title">
     <div class="wrap">
       <div class="section-head">
         <p class="kicker">The problem</p>
@@ -245,26 +286,16 @@
           <h3>Catch-up scans</h3>
           <p>Look only at what changed since the last run, such as a new reply, a merged pull request or a moved meeting, and update the list.</p>
         </li>
-        <li class="slot" data-pos="58.33" data-time="14:00" data-name="Research" data-reads="the web, docs and your tools" data-writes="fuller, fresher notes" data-commit="research [14:00]: refreshed report-builder · 4 sources">
+        <li class="slot" data-pos="58.33" data-time="14:00" data-name="Research" data-reads="your comments, then the web, docs and your tools" data-writes="Lab threads moved forward" data-commit="research [14:00]: 1 comment answered · retrieval-at-scale Q1 answered">
           <span class="when">14:00 weekdays</span>
           <h3>Research</h3>
-          <p>Picks the part of your knowledge base that's thinnest or most out of date and fills it in from the web, docs and your tools. Scroll on and it works down the queue, or run it yourself.</p>
-          <div class="demo rq" id="rq">
-            <div class="rq-pin"><code>//==&lt;&lt; check the vendor's new pricing &gt;&gt;==//</code><span>your note, moved to the front</span></div>
-            <ol class="rq-list" id="rq-list" aria-live="polite">
-              <li><b>report-builder</b><span>12 days old</span></li>
-              <li><b>billing-revamp</b><span>9 days old</span></li>
-              <li><b>api-migration</b><span>7 days old</span></li>
-              <li><b>onboarding-flow</b><span>6 days old</span></li>
-              <li class="done"><b>data-pipeline</b><span>done ✓</span></li>
-            </ol>
-            <button class="mini act" type="button" id="rq-run">▸ Run next</button>
-          </div>
+          <p>Works the Lab: a few long-running research threads, each with a question, open questions and the evidence so far. Scout proposes threads and researches only the ones you approve, answers your comments on a thread or a single question, and, once you turn them on, runs small experiments in a sandbox.</p>
+          <p><a href="#lab">See a thread in the Lab ↑</a></p>
         </li>
-        <li class="slot" data-pos="77.08" data-time="18:30" data-name="Dreaming" data-reads="your 👍 and 👎, and its own mistakes" data-writes="better instructions for tomorrow" data-commit="dreaming [18:30]: logged pattern #12 · 1 fix · 1 proposal">
+        <li class="slot" data-pos="77.08" data-time="18:30" data-name="Dreaming" data-reads="your 👍 and 👎, and its own mistakes" data-writes="better instructions for tomorrow" data-commit="dreaming [18:30]: logged pattern #12 · 1 change to its instructions">
           <span class="when">18:30 · 22:00</span>
           <h3>Dreaming: it reviews its own day</h3>
-          <p>Reads your 👍 and 👎, logs its mistakes and fixes its own instructions. Small fixes apply directly. Bigger ones become proposals that apply after a few days unless you reject them.</p>
+          <p>Reads your 👍 and 👎, logs its mistakes and fixes its own instructions. Every change shows up in the app's Changes tab, where you can undo it. A change to what Scout may do on its own waits for your OK.</p>
         </li>
         <li class="slot" data-pos="91.67" data-time="22:00" data-name="Knowledge base tidy-up" data-reads="one overgrown project page" data-writes="a one-screen page + linked notes" data-commit="dreaming [22:00]: nightly KB pass · report-builder.md back to one screen">
           <span class="when">Nightly</span>
@@ -386,7 +417,7 @@ On track for the December beta.
       <div class="section-head">
         <p class="kicker">04 · It edits itself</p>
         <h2 id="self-title">It learns from its mistakes, in the open.</h2>
-        <p>Three habits that make tomorrow's Scout better than today's. Each card plays as you scroll to it, and every one also works by hand. The names and items in them are invented. It also asks you a short question now and then about facts no tool holds, and works through its own wishlist of improvements, one item an evening.</p>
+        <p>Three habits that make tomorrow's Scout better than today's. Each card plays as you scroll to it, and every one also works by hand. The names and items in them are invented. It also asks you a short question now and then about facts no tool holds.</p>
       </div>
       <div class="bento">
 
@@ -405,17 +436,21 @@ On track for the December beta.
 
         <article class="demo-card">
           <h3>It edits its own instructions, in the open</h3>
-          <p>Each evening it decides what to change about itself. Small fixes apply directly; bigger ones become proposals that apply after a few days unless you reject them. Every change is a git commit you can revert.</p>
-          <div class="demo prop" id="prop" data-state="pending">
-            <div class="pr-head"><span class="mono">proposal · match-names-to-notes</span><span class="pr-timer" id="pr-timer" aria-live="polite">applies in 3 days</span></div>
+          <p>Each evening it decides what to change about itself. The Changes tab shows every change, why it was made and whether it's helping, and undoes it if you ask. Changes to what Scout may do on its own wait for your OK, and one made without it is flagged. Every change is a git commit you can revert.</p>
+          <div class="demo chg" id="chg" data-gov="approved" data-state="kept" role="group" aria-label="Demo: a change that needs your OK, and a change Scout made to itself, with an undo">
+            <div class="chg-gov">
+              <div class="pr-head"><span class="cap">Needs your OK</span><span class="pill ok" id="chg-gov-pill" aria-live="polite">approved</span></div>
+              <p>Let evening runs archive finished action items without asking.</p>
+              <div class="acts" id="chg-gov-acts"></div>
+            </div>
+            <div class="pr-head"><span class="mono">change · match-names-to-notes</span><span class="pill ok" id="chg-pill" aria-live="polite">helped</span></div>
             <div class="pr-file"><span class="mono">SKILL.md</span><span class="diffstat" aria-label="2 lines added, 1 removed"><span class="a">+2</span> <span class="r">−1</span></span></div>
 <pre class="pr-diff"><span class="d">@@ people @@</span>
 <span class="r">- Take names from the meeting transcript.</span>
 <span class="a">+ Match every name against your people notes.</span>
 <span class="a">+ One source is never enough to merge two people.</span></pre>
-            <p class="pr-text">Match people against your notes, never a transcript alone. <span>→ edits its instructions</span></p>
-            <div class="acts" id="pr-acts"><button class="mini ok" type="button" data-act="approve">✓ Approve now</button><button class="mini" type="button" data-act="reject">✕ Reject</button></div>
-            <div class="commit-line" id="pr-commit"><b>dreaming [22:00]:</b> <span id="pr-commit-msg">applied proposal match-names-to-notes</span> · <em>git revert any time</em></div>
+            <p class="pr-text" id="chg-why"><b>Why:</b> you flagged three names taken from a transcript. <span>No repeat in the 9 runs since.</span></p>
+            <div class="acts" id="chg-acts"></div>
           </div>
         </article>
 
@@ -455,8 +490,8 @@ On track for the December beta.
             <div class="log" aria-label="Example commit log">
               <div><b>briefing [08:00]:</b> 6 items · 2 urgent · 1 contradiction held</div>
               <div><b>consolidation [13:00]:</b> reconciled 2 items · 1 done</div>
-              <div><b>research [14:00]:</b> refreshed report-builder · 4 sources</div>
-              <div><b>dreaming [22:00]:</b> applied proposal match-names-to-notes</div>
+              <div><b>research [14:00]:</b> 1 comment answered · retrieval-at-scale Q1 answered</div>
+              <div><b>dreaming [22:00]:</b> changed SKILL.md · match-names-to-notes</div>
             </div>
           </div>
           <figcaption>Example data: a year of runs at the default schedule, and one day's commits.</figcaption>
@@ -529,7 +564,7 @@ On track for the December beta.
           <figcaption>Illustration of Claude Duet answering from a Scout vault and proposing a change. Names are invented.</figcaption>
         </figure>
       </div>
-      <p class="note"><b>Preview.</b> This works today on the maintainer's own vault, with the server running on their Mac. The code is in review (<a href="https://github.com/Raven-Scout/Scout/pull/845">#845</a>, <a href="https://github.com/Raven-Scout/Scout/pull/853">#853</a>, <a href="https://github.com/Raven-Scout/Scout/pull/884">#884</a>, <a href="https://github.com/Raven-Scout/Scout/pull/885">#885</a>) and isn't in a release yet.</p>
+      <p class="note"><b>Preview.</b> This works today on the maintainer's own vault, with the server running on their Mac. The query CLI (<a href="https://github.com/Raven-Scout/Scout/pull/845">#845</a>) and the MCP server (<a href="https://github.com/Raven-Scout/Scout/pull/853">#853</a>) are merged into main; browsing and proposals (<a href="https://github.com/Raven-Scout/Scout/pull/884">#884</a>) and a fix for slow calls (<a href="https://github.com/Raven-Scout/Scout/pull/885">#885</a>) are in review. No release includes it yet.</p>
     </div>
   </section>
 
@@ -548,6 +583,7 @@ On track for the December beta.
             <li><b>Onboarding sets up everything.</b> It checks for Claude Code and opens Anthropic's installer if it's missing, installs and registers the Scout engine, asks for your name, email, tools and daily budget, creates your vault (<code>~/Scout</code> by default) and schedules the runs.</li>
             <li><b>Updates itself.</b> The app checks for signed updates once a day, and updating the app updates the engine it installed.</li>
             <li><b>Tells you when runs stop working.</b> An expired Claude sign-in, runs that keep failing, or a run type that has quietly stopped producing anything gets a desktop notification or a Telegram message with the fix, a reminder while it lasts, and a note when it recovers. At your plan's usage limit, runs pause until it resets instead of failing.</li>
+            <li><b>The Lab and the Changes tab.</b> Follow Scout's research threads, approve or reject the ones it proposes, and comment on a single open question. See every change Scout made to itself and whether it helped, and ask it to undo one.</li>
             <li><b>Your model and your budget.</b> Opus, Sonnet or Haiku for each scheduled run. A daily cap, a cap per run and a rolling five-hour limit skip runs before you hit your plan's ceiling, and Scout backs off after failures.</li>
           </ul>
         </div>
@@ -561,9 +597,8 @@ On track for the December beta.
                 <div class="s">Sessions</div>
                 <div class="s">Action Items</div>
                 <div class="s">Schedules</div>
-                <div class="s">Proposals <em>1</em></div>
-                <div class="s">Wishlist</div>
-                <div class="s">Research</div>
+                <div class="s">Changes <em>1</em></div>
+                <div class="s">Lab</div>
                 <div class="s">Knowledge Base</div>
                 <div class="g" style="margin-top:10px">App</div>
                 <div class="s">Settings</div>
@@ -591,8 +626,6 @@ On track for the December beta.
           <figcaption>Illustration of the Control Center with a sign-in reminder. Data is invented.</figcaption>
         </figure>
       </div>
-
-      </div>
     </div>
   </section>
 
@@ -606,7 +639,7 @@ On track for the December beta.
       </div>
       <div class="grid-2">
         <div class="layers">
-          <div class="layer"><span class="n">1</span><div><b>Local by default</b><span>Notes, logs and settings are files in <code>~/Scout</code> and its git history. There's no Scout account, no Scout server and no analytics.</span></div></div>
+          <div class="layer"><span class="n">1</span><div><b>Local by default</b><span>Notes, logs and settings are files in <code>~/Scout</code> and its git history. There's no Scout account and no Scout server, and the app and engine send no analytics.</span></div></div>
           <div class="layer"><span class="n">2</span><div><b>Your accounts, your tools</b><span>Runs use your own Claude Code sign-in and the tools you've connected. No separate API key, and no keys of yours ever pass through us.</span></div></div>
           <div class="layer"><span class="n">3</span><div><b>Private and local-only notes</b><span>Mark a note or folder private and it stays on surfaces only you see. Local-only folders never leave the Mac, whatever else you turn on.</span></div></div>
           <div class="layer"><span class="n">4</span><div><b>Checked on every commit</b><span>Before Scout saves anything, privacy checks look for private text in the wrong place. Scheduled runs get stricter rules than you do. They can't skip the checks, switch them off, or pass themselves off as you to get round them.</span></div></div>
@@ -686,8 +719,8 @@ On track for the December beta.
         <details>
           <summary>Does my data go to you?</summary>
           <div>
-            <p>No. There's nothing for it to go to: no Scout account, server or analytics. To do its work, Scout sends content from your tools to Claude under your own Claude account, and reads the tools you connect under your own sign-ins.</p>
-            <p>Two things go out over the network on top of that: the Mac app checks GitHub for updates once a day, and, only if you turn on team sharing, the folders you choose upload to the place you link. Details are in the <a href="privacy.html">privacy policy</a>.</p>
+            <p>No. There's nothing for it to go to: no Scout account or server, and the app and engine send no analytics. To do its work, Scout sends content from your tools to Claude under your own Claude account, and reads the tools you connect under your own sign-ins.</p>
+            <p>Two things go out over the network on top of that: the Mac app checks GitHub for updates once a day, and, only if you turn on team sharing, the folders you choose upload to the place you link. This website counts page views anonymously, without cookies. Details are in the <a href="privacy.html">privacy policy</a>.</p>
           </div>
         </details>
         <details>
@@ -735,18 +768,19 @@ On track for the December beta.
     <input id="cmdk-input" type="text" placeholder="Jump to…" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="cmdk-list" aria-autocomplete="list">
     <ul id="cmdk-list" role="listbox" aria-label="Sections">
       <li role="option" id="ck-0" data-href="#main">Top</li>
-      <li role="option" id="ck-1" data-href="#vault">What the vault is</li>
-      <li role="option" id="ck-2" data-href="#how">01 How it works: a day of runs</li>
-      <li role="option" id="ck-3" data-href="#files">02 Everything is a file</li>
-      <li role="option" id="ck-4" data-href="#sure">03 How sure it is</li>
-      <li role="option" id="ck-5" data-href="#self">04 It edits itself</li>
-      <li role="option" id="ck-6" data-href="#commits">05 Every run is a commit</li>
-      <li role="option" id="ck-7" data-href="#anywhere">06 Read it anywhere</li>
-      <li role="option" id="ck-12" data-href="#agents">07 One vault, across your agents</li>
-      <li role="option" id="ck-8" data-href="#app">The Mac app</li>
-      <li role="option" id="ck-9" data-href="#privacy">Privacy and trust</li>
-      <li role="option" id="ck-10" data-href="#install">Install</li>
-      <li role="option" id="ck-11" data-href="#faq-title">Questions</li>
+      <li role="option" id="ck-1" data-href="#lab">The Lab: research you steer</li>
+      <li role="option" id="ck-2" data-href="#vault">What the vault is</li>
+      <li role="option" id="ck-3" data-href="#how">01 How it works: a day of runs</li>
+      <li role="option" id="ck-4" data-href="#files">02 Everything is a file</li>
+      <li role="option" id="ck-5" data-href="#sure">03 How sure it is</li>
+      <li role="option" id="ck-6" data-href="#self">04 It edits itself</li>
+      <li role="option" id="ck-7" data-href="#commits">05 Every run is a commit</li>
+      <li role="option" id="ck-8" data-href="#anywhere">06 Read it anywhere</li>
+      <li role="option" id="ck-9" data-href="#agents">07 One vault, across your agents</li>
+      <li role="option" id="ck-10" data-href="#app">The Mac app</li>
+      <li role="option" id="ck-11" data-href="#privacy">Privacy and trust</li>
+      <li role="option" id="ck-12" data-href="#install">Install</li>
+      <li role="option" id="ck-13" data-href="#faq-title">Questions</li>
     </ul>
     <p class="cmdk-foot"><kbd>↑</kbd><kbd>↓</kbd> to move · <kbd>Enter</kbd> to jump · <kbd>Esc</kbd> to close</p>
   </div>
