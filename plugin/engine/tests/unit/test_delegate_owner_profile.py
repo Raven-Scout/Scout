@@ -4,8 +4,8 @@ A plain delegate is a narrower reader: it never sees a local-only path, and a pr
 ``include_private: true``. The owner's own agent reads as the owner instead: private notes and the
 paths the overlay keeps home (``local_only_add``, such as a ``personal/`` kept off Agnes) included,
 never machine plumbing (``local_only.always``), the phone inbox, a shared-in note, an agent's
-unpromoted text or its own ``never`` globs. Over the privacy fixture vault, where ``trading/**`` is
-the overlay's local-only path.
+unpromoted text or its own ``never`` globs. Over the privacy fixture vault, whose overlay keeps one folder home
+(``local_only_add``: ``KEPT_HOME``'s); the pure policy tests use a made-up ``finance/**``.
 
 ``profile: owner`` in the config is half of it: a scheduled run can write the config (and commit it), so
 the profile counts only with the owner's grant in the owner store (``scoutctl delegate trust <id>``,
@@ -42,21 +42,25 @@ runner = CliRunner()
 OWNER = "delegate:me"
 FENCED = "delegate:me-fenced"
 PLAIN = "delegate:duet"
-TRADING = "trading/positions.md"
+# The fixture vault's kept-home note (local_only_add, not private), and its folder.
+KEPT_HOME = next(p for p in CANARIES if p.endswith("/positions.md"))
+KEPT_DIR = KEPT_HOME.split("/")[0]
+FINANCE = "finance/ledger.md"  # a made-up kept-home note for the pure policy tests
 SAM = "knowledge-base/people/sam.md"
 PERMIT = "knowledge-base/personal/task-renew-permit.md"
 INBOX = ".scout-inbox/phone-notifications-2026-10-01.jsonl"
 
-DELEGATES_BLOCK = """\
+DELEGATE_LINES = """\
   delegates:
     me:
       profile: owner
     me-fenced:
       profile: owner
-      never: ["trading/**", "knowledge-base/personal/**"]
+      never: ["{kept}/**", "knowledge-base/personal/**"]
     duet:
       include_private: true
 """
+DELEGATES_BLOCK = DELEGATE_LINES.format(kept=KEPT_DIR)
 
 
 def _label(path: str, visibility: str = "normal", local_only: bool = False, **kw: Any) -> Label:
@@ -72,10 +76,10 @@ def _trusted(policy: Policy) -> Policy:
 
 UNTRUSTED = policy_from_overlay(
     {
-        "local_only_add": ["trading/**"],
+        "local_only_add": ["finance/**"],
         "delegates": {
             "me": {"profile": "owner"},
-            "me-fenced": {"profile": "owner", "never": ["trading/**"]},
+            "me-fenced": {"profile": "owner", "never": ["finance/**"]},
             "duet": {"include_private": True, "never": ["knowledge-base/health/**"]},
         },
     }
@@ -89,7 +93,7 @@ POLICY = _trusted(UNTRUSTED)
 def test_profile_and_never_parse() -> None:
     rules = {d.id: d for d in POLICY.delegates}
     assert rules["me"].owner and rules["me"].sees_private and not rules["me"].include_private
-    assert rules["me-fenced"].never == ("trading/**",)
+    assert rules["me-fenced"].never == ("finance/**",)
     assert not rules["duet"].owner and rules["duet"].sees_private
     assert rules["duet"].never == ("knowledge-base/health/**",)
     assert POLICY.warnings == ()
@@ -109,7 +113,7 @@ def test_a_quoted_owner_is_still_the_word() -> None:
     assert policy.delegates[0].profile == "owner" and policy.warnings == ()
 
 
-@pytest.mark.parametrize("value", ["trading/**", [""], [1], {"glob": "x"}])
+@pytest.mark.parametrize("value", ["finance/**", [""], [1], {"glob": "x"}])
 def test_a_bad_never_list_hides_everything_from_that_delegate(value: Any) -> None:
     policy = _trusted(policy_from_overlay({"delegates": {"me": {"profile": "owner", "never": value}}}))
     assert policy.delegates[0].never == ("**",)
@@ -121,7 +125,7 @@ def test_a_bad_never_list_hides_everything_from_that_delegate(value: Any) -> Non
 def test_the_policy_json_names_profile_and_never_only_when_set() -> None:
     delegates = POLICY.to_json()["delegates"]
     assert delegates["me"] == {"include_private": False, "profile": "owner"}
-    assert delegates["me-fenced"] == {"include_private": False, "profile": "owner", "never": ["trading/**"]}
+    assert delegates["me-fenced"] == {"include_private": False, "profile": "owner", "never": ["finance/**"]}
     assert delegates["duet"] == {"include_private": True, "never": ["knowledge-base/health/**"]}
     plain = policy_from_overlay({"delegates": {"grok": {}}}).to_json()["delegates"]
     assert plain == {"grok": {"include_private": False}}  # other vaults' policy hash stays as it was
@@ -148,16 +152,16 @@ def test_the_documents_that_leave_the_machine_name_no_delegate() -> None:
 
 
 def test_never_globs_match_case_folded() -> None:
-    """``Trading/**`` hides ``trading/x.md`` and the other way about: one folder on a case-insensitive disk."""
+    """``Finance/**`` hides ``finance/x.md`` and the other way about: one folder on a case-insensitive disk."""
     policy = _trusted(
         policy_from_overlay(
-            {"delegates": {"me": {"profile": "owner", "never": ["Trading/**", "knowledge-base/ＰＥＲＳＯＮＡＬ/**"]}}}
+            {"delegates": {"me": {"profile": "owner", "never": ["Finance/**", "knowledge-base/ＰＥＲＳＯＮＡＬ/**"]}}}
         )
     )
-    for path in ("trading/x.md", "Trading/x.md", "TRADING/x.md", "knowledge-base/personal/a.md"):
+    for path in ("finance/x.md", "Finance/x.md", "FINANCE/x.md", "knowledge-base/personal/a.md"):
         assert not visible_to(_label(path), OWNER, policy), path
-    lower = _trusted(policy_from_overlay({"delegates": {"me": {"profile": "owner", "never": ["trading/**"]}}}))
-    assert not visible_to(_label("TRADING/x.md"), OWNER, lower)
+    lower = _trusted(policy_from_overlay({"delegates": {"me": {"profile": "owner", "never": ["finance/**"]}}}))
+    assert not visible_to(_label("FINANCE/x.md"), OWNER, lower)
     assert visible_to(_label("other/x.md"), OWNER, lower)
 
 
@@ -171,6 +175,38 @@ def test_a_delegate_id_written_twice_is_dropped_with_a_warning() -> None:
     assert [d.id for d in other.delegates] == ["me"] and "privacy-overlay-invalid" in other.warnings
     clean = policy_from_config_text("privacy:\n  delegates:\n    duet: {}\n    me: {}\n")
     assert clean.warnings == ()
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        # a later never: [] would show what the first hid
+        "    duet:\n      never: [x/**]\n      never: []\n",
+        # a later profile: owner would widen a plain delegate
+        "    duet:\n      profile: delegate\n      profile: owner\n",
+        # and the same one level down, in a flow mapping
+        "    duet: {include_private: false, include_private: true}\n",
+    ],
+)
+def test_a_delegate_whose_entry_repeats_a_key_is_dropped(entry: str) -> None:
+    policy = policy_from_config_text("privacy:\n  delegates:\n" + entry + "    me: {}\n")
+    assert [d.id for d in policy.delegates] == ["me"]
+    assert "privacy-overlay-invalid" in policy.warnings
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # privacy: twice: the second block replaces the first whole
+        "privacy:\n  delegates:\n    me: {}\nprivacy:\n  delegates:\n    duet:\n      profile: owner\n",
+        # delegates: twice in one block
+        "privacy:\n  delegates:\n    me: {}\n  delegates:\n    duet:\n      profile: owner\n",
+    ],
+)
+def test_a_repeated_privacy_or_delegates_block_drops_every_delegate(text: str) -> None:
+    policy = policy_from_config_text(text)
+    assert policy.delegates == ()
+    assert "privacy-overlay-invalid" in policy.warnings
 
 
 def test_an_unreadable_config_lists_no_owner_agent() -> None:
@@ -187,8 +223,8 @@ def test_an_unreadable_config_lists_no_owner_agent() -> None:
     [
         (OWNER, _label("a.md"), True),
         (OWNER, _label(SAM, "private"), True),
-        (OWNER, _label(TRADING, local_only=True), True),  # the overlay's local_only_add
-        (OWNER, _label(TRADING, "private", local_only=True), True),
+        (OWNER, _label(FINANCE, local_only=True), True),  # the overlay's local_only_add
+        (OWNER, _label(FINANCE, "private", local_only=True), True),
         (OWNER, _label(".scout-state/link.json", local_only=True), False),  # plumbing
         (OWNER, _label(".env.local", local_only=True), False),
         (OWNER, _label(".claude/settings.json", local_only=True), False),
@@ -198,9 +234,9 @@ def test_an_unreadable_config_lists_no_owner_agent() -> None:
         (OWNER, _label("knowledge-base/from-agents/me/x.md", delegate_source=True), False),
         (OWNER, _label("a.md", delegate_scope=("duet",)), False),
         (OWNER, _label("a.md", delegate_scope=("me",)), True),
-        (FENCED, _label(TRADING, local_only=True), False),  # its own never list
+        (FENCED, _label(FINANCE, local_only=True), False),  # its own never list
         (FENCED, _label(SAM, "private"), True),
-        (PLAIN, _label(TRADING, local_only=True), False),
+        (PLAIN, _label(FINANCE, local_only=True), False),
         (PLAIN, _label("knowledge-base/health/a.md"), False),  # never works for a plain delegate too
         (PLAIN, _label(SAM, "private"), True),
     ],
@@ -249,22 +285,22 @@ def kb_json(vault: Path, *args: str, reader: str) -> Any:
 
 def test_the_owners_agent_reads_kept_home_and_private_notes(vault: Path) -> None:
     paths = {r["path"] for r in kb_json(vault, "files", reader=OWNER)}
-    assert {TRADING, SAM, PERMIT} <= paths
+    assert {KEPT_HOME, SAM, PERMIT} <= paths
     assert INBOX not in paths and not any(p.startswith(".scout-state/") for p in paths)
-    got = kb_json(vault, "read", TRADING, reader=OWNER)
-    assert got["label"]["local_only"] is True and CANARIES[TRADING] in got["content"]
+    got = kb_json(vault, "read", KEPT_HOME, reader=OWNER)
+    assert got["label"]["local_only"] is True and CANARIES[KEPT_HOME] in got["content"]
     hits = {m["path"] for m in kb_json(vault, "search", "CANARY-PRIV", reader=OWNER)}
-    assert {TRADING, SAM, PERMIT} <= hits and INBOX not in hits
+    assert {KEPT_HOME, SAM, PERMIT} <= hits and INBOX not in hits
     assert kb(vault, "read", ".scout-state/plumbing.md", reader=OWNER).exit_code == 3
     assert kb(vault, "read", INBOX, reader=OWNER).exit_code == 3
 
 
 def test_its_never_list_and_a_plain_delegate_keep_the_old_lines(vault: Path) -> None:
     fenced = {r["path"] for r in kb_json(vault, "files", reader=FENCED)}
-    assert SAM in fenced and TRADING not in fenced and PERMIT not in fenced
+    assert SAM in fenced and KEPT_HOME not in fenced and PERMIT not in fenced
     assert kb(vault, "read", PERMIT, reader=FENCED).exit_code == 3
     plain = {r["path"] for r in kb_json(vault, "files", reader=PLAIN)}
-    assert SAM in plain and PERMIT in plain and TRADING not in plain
+    assert SAM in plain and PERMIT in plain and KEPT_HOME not in plain
 
 
 def test_query_info_names_the_owners_agent(vault: Path) -> None:
@@ -284,10 +320,10 @@ def test_the_config_alone_grants_nothing(untrusted_vault: Path) -> None:
     """A run can write and commit scout-config.yaml: profile: owner without the grant reads as a plain delegate."""
     rule = load_policy(untrusted_vault).delegate(OWNER)
     assert rule is not None and not rule.owner and rule.owner_untrusted and not rule.sees_private
-    assert kb(untrusted_vault, "read", TRADING, reader=OWNER).exit_code == 3
+    assert kb(untrusted_vault, "read", KEPT_HOME, reader=OWNER).exit_code == 3
     assert kb(untrusted_vault, "read", SAM, reader=OWNER).exit_code == 3
     paths = {r["path"] for r in kb_json(untrusted_vault, "files", reader=OWNER)}
-    assert TRADING not in paths and SAM not in paths
+    assert KEPT_HOME not in paths and SAM not in paths
     out = runner.invoke(app, ["query", "info", "--as", "me", "--repo", str(untrusted_vault)], env={})
     view = json.loads(out.stdout)["results"]["view"]
     assert view["kind"] == "delegate" and "profile" not in view and not view["includes_private"]
@@ -300,10 +336,10 @@ def test_grant_and_config_give_owner_and_a_revoke_drops_it_on_the_next_call(untr
     trust = runner.invoke(app, ["delegate", "trust", "me", "--repo", str(untrusted_vault)], env={})
     assert trust.exit_code == 0, trust.output
     assert "trusted to read as you" in trust.stdout
-    assert kb(untrusted_vault, "read", TRADING, reader=OWNER).exit_code == 0
+    assert kb(untrusted_vault, "read", KEPT_HOME, reader=OWNER).exit_code == 0
     untrust = runner.invoke(app, ["delegate", "untrust", "me", "--repo", str(untrusted_vault)], env={})
     assert untrust.exit_code == 0, untrust.output
-    assert kb(untrusted_vault, "read", TRADING, reader=OWNER).exit_code == 3
+    assert kb(untrusted_vault, "read", KEPT_HOME, reader=OWNER).exit_code == 3
     assert not load_policy(untrusted_vault).delegate(OWNER).owner  # type: ignore[union-attr]
 
 

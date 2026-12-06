@@ -783,22 +783,30 @@ def policy_from_config_text(text: str | None) -> Policy:
     duplicated, any_duplicate = _privacy_duplicates(text)
     if not any_duplicate:
         return policy
-    # A key written twice loads as its last value, so `duet: {}` then `duet: {profile: owner}` would widen
-    # silently: warn, and a delegate id listed twice sees nothing.
+    # A key written twice loads as its last value, so `duet: {}` then `duet: {profile: owner}`, or `never: [x/**]`
+    # then `never: []` in one entry, would widen silently: warn, and a delegate the repeat touches sees nothing.
     warnings = (
         policy.warnings
         if "privacy-overlay-invalid" in policy.warnings
         else (*policy.warnings, "privacy-overlay-invalid")
     )
     return dataclasses.replace(
-        policy, delegates=tuple(d for d in policy.delegates if d.id not in duplicated), warnings=warnings
+        policy,
+        delegates=tuple(d for d in policy.delegates if duplicated is not ALL_DELEGATES and d.id not in duplicated),
+        warnings=warnings,
     )
 
 
+# What _privacy_duplicates returns when a repeat could replace every delegate (``privacy:`` or ``delegates:`` twice).
+ALL_DELEGATES: frozenset[str] = frozenset({"*"})
+
+
 def _privacy_duplicates(text: str) -> tuple[frozenset[str], bool]:
-    """The delegate ids written more than once under ``privacy.delegates``, and whether any mapping in the
-    ``privacy:`` block (that one included) repeats a key. From the composed node tree; nothing when it doesn't
-    compose (loading failed first)."""
+    """The delegates a repeated key touches, and whether any mapping in the ``privacy:`` block (or ``privacy:``
+    itself) repeats a key. A delegate is touched when its id is written twice under ``privacy.delegates`` or its own
+    entry repeats a key at any depth; every delegate (:data:`ALL_DELEGATES`) when ``privacy:`` or
+    ``privacy.delegates`` is written twice. From the composed node tree; nothing when it doesn't compose (loading
+    failed first)."""
     try:
         root = yaml.compose(text, Loader=yaml.SafeLoader)
     except yaml.YAMLError:
@@ -823,7 +831,14 @@ def _privacy_duplicates(text: str) -> tuple[frozenset[str], bool]:
             return any(walk(v) for v in node.value)
         return False
 
-    return frozenset(repeats(_child(privacy, "delegates"))), walk(privacy) or "privacy" in repeats(root)
+    any_repeat = walk(privacy) or "privacy" in repeats(root)
+    if "privacy" in repeats(root) or "delegates" in repeats(privacy):
+        return ALL_DELEGATES, True
+    delegates = _child(privacy, "delegates")
+    touched = repeats(delegates)
+    if isinstance(delegates, yaml.MappingNode):
+        touched |= {key for k, v in delegates.value if (key := _key(k)) is not None and walk(v)}
+    return frozenset(touched), any_repeat
 
 
 def _unreadable_policy(text: str | None) -> Policy:
@@ -1066,7 +1081,7 @@ def _any(globs: tuple[str, ...], rel: str) -> bool:
 
 def _fold(text: str) -> str:
     """``text`` as a case-insensitive disk compares a name (NFKC, full case folding, NFKC), as
-    :func:`scout.kb.raw_read.fold` does: ``Trading/`` and ``trading/`` are one folder on APFS."""
+    :func:`scout.kb.raw_read.fold` does: ``Finance/`` and ``finance/`` are one folder on APFS."""
     return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", text).casefold())
 
 

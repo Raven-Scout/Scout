@@ -37,8 +37,8 @@ A call reads as exactly what `scoutctl query --as <agent>` would show that agent
   sees private notes only with `include_private: true`.
 - An agent listed with `profile: owner` is your own always-on agent (a Claude Duet session, say),
   once you trust it from your own terminal with `scoutctl delegate trust <agent>`. It then reads what
-  you read, private notes and the paths `local_only_add` keeps home included (trading or brokerage
-  folders too, unless you list them under its `never:`), except machine plumbing
+  you read, private notes and the paths `local_only_add` keeps home included (finance or other
+  sensitive folders too, unless you list them under its `never:`), except machine plumbing
   (`local_only.always`), the phone inbox, notes holding someone else's shared content, and anything
   under its own `never:` globs. Without the grant it reads as a plain delegate, and the server's
   startup log says `profile: owner in config, but not trusted`. The grant is checked on every call,

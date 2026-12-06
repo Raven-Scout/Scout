@@ -2372,7 +2372,7 @@ def test_an_owner_profile_mirror_carries_private_notes_past_the_allowlist_but_ke
 ) -> None:
     """``profile: owner`` widens a mirror as include_private plus ignore_sync_only would, nothing more.
 
-    A mirror sits on GitHub, so local-only paths (trading here) and the phone inbox stay home even for
+    A mirror sits on GitHub, so local-only paths (the fixture's kept-home folder) and the phone inbox stay home even for
     the owner's own agent; it reads those live, through ``scoutctl mcp serve``.
     """
     _owner_profile(vault)
