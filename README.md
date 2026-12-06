@@ -48,7 +48,7 @@ instructions, with every such change listed in the app for you to check or undo.
 > [!TIP]
 > **Preview: one vault, across your agents and devices.** Claude Duet, an always-on agent on the web and your phone, now
 > reads your Scout vault and proposes changes to it over MCP, with its own privacy view. It works on the maintainer's
-> setup and is in review, not in a release yet. [See how it works](#one-vault-across-your-agents-and-devices).
+> setup and isn't in a release yet. [See how it works](#one-vault-across-your-agents-and-devices).
 
 ## The Lab: research you steer
 
@@ -259,11 +259,11 @@ yourself, added to Claude as a custom connector, with one token per agent. There
 
 > [!IMPORTANT]
 > **Status: working, not released.** This runs today on the maintainer's own vault, with Duet reading through a server
-> on their Mac. The code is in review: [#845](https://github.com/Raven-Scout/Scout/pull/845) (the query CLI),
-> [#853](https://github.com/Raven-Scout/Scout/pull/853) (the MCP server),
-> [#884](https://github.com/Raven-Scout/Scout/pull/884) (browsing and proposals) and
-> [#885](https://github.com/Raven-Scout/Scout/pull/885) (a fix for slow calls). No release includes it yet, and the
-> setup guide lands with those pull requests.
+> on their Mac. The query CLI ([#845](https://github.com/Raven-Scout/Scout/pull/845)) and the MCP server
+> ([#853](https://github.com/Raven-Scout/Scout/pull/853)) are merged into main; browsing and proposals
+> ([#884](https://github.com/Raven-Scout/Scout/pull/884)) and a fix for slow calls
+> ([#885](https://github.com/Raven-Scout/Scout/pull/885)) are in review. No release includes it yet, and the setup
+> guide lands with those last two pull requests.
 
 ## How it works
 
