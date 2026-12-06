@@ -151,7 +151,17 @@ def view_of(reader: str, vault: Path) -> dict[str, Any]:
     rule = load_policy(vault).delegate(reader)
     if rule is None:  # a pinned delegate the policy doesn't list sees nothing
         return {"kind": "none", "includes_private": False}
-    return {"kind": "delegate", "includes_private": rule.include_private}
+    view: dict[str, Any] = {"kind": "delegate", "includes_private": rule.sees_private}
+    if rule.owner:  # the owner's own agent: private notes and local_only_add paths too (privacy.visible_to)
+        view["profile"] = "owner"
+    elif rule.owner_untrusted:  # the config says owner, but the owner hasn't granted it: a plain delegate
+        view["warning"] = untrusted_warning(rule.id)
+    return view
+
+
+def untrusted_warning(delegate: str) -> str:
+    """What to tell the owner when the config gives ``delegate`` ``profile: owner`` but the owner store doesn't."""
+    return f"profile: owner in config, but not trusted: run `scoutctl delegate trust {delegate}`"
 
 
 def envelope(
