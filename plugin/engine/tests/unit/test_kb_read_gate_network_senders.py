@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from scout.hooks import kb_read_gate as gate
-from scout.kb.network_reads import fed_reads, network_reads, takes_stdin_commands
+from scout.kb.network_reads import fed_reads, http_server, network_reads, takes_stdin_commands
 from scout.kb.other_reads import COVERS, FILE, NAMES, SENDERS, other_reads
 from scout.kb.raw_read import raw_kb_read
 from tests.unit.test_hook_prefilter_differential import World, _judged
@@ -455,7 +455,6 @@ ALLOWED = [
     "gh pr create -t t -T docs/template.md",
     "sftp host:dir <<< 'put docs/a.md'",
     "python3 -m http.server -d ../site 8000",
-    "python3 -m venv ../venv",
     "nc -c example.com 80",  # macOS's `-c` takes no value
     "sftp -V",
     "sftp user@host:/remote/file ../",
@@ -494,6 +493,12 @@ ALLOWED = [
 def test_an_ordinary_request_or_a_labelled_read_piped_in_is_allowed(home: Path, command: str) -> None:
     assert _run(home, command) is None, command
     assert _unresolved(home) == [], command
+
+
+def test_a_module_that_serves_nothing_is_allowed(home: Path) -> None:
+    # Not a server: allowed, and recorded only as the module run with an operand the interpreter gate records.
+    assert _run(home, "python3 -m venv ../venv") is None
+    assert _unresolved(home) == [["program_path"]]
 
 
 # ----- what the command doesn't show ----------------------------------------------------------------------
@@ -755,4 +760,5 @@ def test_what_find_runs_and_python_serves() -> None:
     assert other_reads("find", [".", "-name", "x", "-exec", "cat", "{}", ";"]) is None
     assert other_reads("python3", ["-m", "http.server", "-b", "::", "-d", "site", "8000"]).reads == [("site", COVERS)]
     assert other_reads("pypy3.10", ["-m", "SimpleHTTPServer"]).reads == [(".", COVERS)]
-    assert other_reads("python3", ["-m", "venv", "x"]) is None and other_reads("python3", ["x.py", "-m"]) is None
+    assert http_server(["-m", "venv", "x"]) is None and http_server(["x.py", "-m"]) is None
+    assert all(how != COVERS for _w, how in other_reads("python3", ["-m", "venv", "x"]).reads)  # serves nothing

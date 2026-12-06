@@ -1,0 +1,164 @@
+# Asking Scout from a chat: `scoutctl mcp serve`
+
+`scoutctl query` works for an agent that can run a command on your computer. A Claude chat on the web
+or a phone, or any client that reaches tools only through a connector, can't. `scoutctl mcp serve` gives
+those clients the same four read-only verbs as a **remote MCP server**: you run it somewhere the internet
+can reach, and add its URL as a custom connector.
+
+| Tool | Arguments | What it returns |
+|---|---|---|
+| `info` | none | which view this connector gets (private notes or not) and how many notes it sees per folder |
+| `search` | `query`, `scope` (default `kb`), `limit` (1-50, default 10) | the best-matching notes, project, person and topic notes first, each with matching lines |
+| `get` | `ref` (name, alias, slug or path), `max_bytes` | one note: frontmatter, freshness and body |
+| `related` | `name`, `hops` (1-3) | entities linked by typed relationships |
+
+Each tool returns the same JSON envelope as `scoutctl query` ([query-cli.md](query-cli.md)), as text
+and as structured content. "Nothing found" is an ordinary answer; a bad argument or a refusal is a tool
+error. Nothing the server does writes the vault. It appends each call to the audit log
+(`.scout-logs/kb-reads.jsonl`), with the calling agent's id.
+
+## Who is asking: one token per agent
+
+Every client gets its own token, and the token decides who is asking. A client can't claim another
+name. Make one per client:
+
+```bash
+scoutctl mcp token duet
+```
+
+It prints the token, once (give it to the client), and a line such as `duet 3f9a…` (give that to the
+server). The server keeps only those hash lines, in a file passed with `--tokens` or in
+`SCOUT_MCP_TOKENS` (one line each, or comma-separated). An agent may have several tokens, so each
+client can be cut off on its own: delete its line and restart.
+
+A call reads as exactly what `scoutctl query --as <agent>` would show that agent:
+
+- An agent listed under `privacy.delegates` in `scout-config.yaml` reads as `delegate:<agent>`. It
+  sees private notes only with `include_private: true`.
+- An agent listed with `profile: owner` is your own always-on agent (a Claude Duet session, say),
+  once you trust it from your own terminal with `scoutctl delegate trust <agent>`. It then reads what
+  you read, private notes and the paths `local_only_add` keeps home included (finance or other
+  sensitive folders too, unless you list them under its `never:`), except machine plumbing
+  (`local_only.always`), the phone inbox, notes holding someone else's shared content, and anything
+  under its own `never:` globs. Without the grant it reads as a plain delegate, and the server's
+  startup log says `profile: owner in config, but not trusted`. The grant is checked on every call,
+  so `scoutctl delegate untrust <agent>` applies to the next one. See `docs/query-cli.md`.
+- Any other agent reads as `elsewhere`: no private, local-only or shared-in note.
+- The server's own `SCOUT_READER` caps every token. Serving a delegate mirror pins it to that
+  delegate, so only that delegate's tokens work there; the server says so at startup.
+
+At startup the server prints one line per agent with the view its tokens get. Read it before you
+connect anything.
+
+### Why tokens, not OAuth
+
+The server has one owner and a handful of clients, so a token per client is enough, and it can be
+revoked one client at a time. OAuth would add an authorization server, a sign-in page and token
+storage to a server whose only job is to read notes. A client sends its token as
+`Authorization: Bearer <token>`. A claude.ai custom connector can't set a header (it offers OAuth or
+nothing), so the server also takes the token as the last part of the URL:
+`https://<host>/mcp/<token>`. Treat that URL like a password. The server never writes the path to its
+log. OAuth can come later without changing the tools.
+
+## Where to run it
+
+The server needs the vault on the same machine, and a public HTTPS address. Two ways:
+
+### A. Hosted, serving a delegate mirror (always on)
+
+Scout already pushes each delegate's filtered copy of the vault to a private GitHub repository (the
+delegate mirror). A small host clones that mirror, pulls it every ten minutes, and serves it. Nothing
+leaves your computer that the mirror didn't already hold. The host does hold a copy of the mirror and a
+token that can read it.
+
+`plugin/engine/deploy/mcp/` has a `Dockerfile`, its `entrypoint.sh` and `fly.toml.example` for
+[Fly.io](https://fly.io). A shared-cpu-1x machine with 512 MB costs about $3-4 a month if kept
+running, and less if it stops when idle (the example's default; the first call after a stop waits a
+few seconds while it clones the mirror again).
+
+1. Make a GitHub fine-grained token that can only **read Contents** of the mirror repository.
+2. Make the connector's token: `scoutctl mcp token duet`.
+3. From `plugin/engine/deploy/mcp/`: copy `fly.toml.example` to `fly.toml`, set `app`, then
+
+   ```bash
+   fly launch --no-deploy --copy-config
+   fly secrets set SCOUT_MIRROR_REPO=<owner>/<mirror> SCOUT_MIRROR_TOKEN=<github token> \
+     SCOUT_MCP_TOKENS="duet <hash from step 2>"
+   fly deploy
+   ```
+
+   Until a release carries `scoutctl mcp`, uncomment `SCOUT_REF` in `fly.toml` to build from a branch
+   that has it.
+4. `fly logs` shows `duet reads as delegate:duet, private notes included`. Check
+   `https://<app>.fly.dev/healthz` answers `{"ok": true}`.
+
+Any host that runs a container works the same way: set the three environment variables and expose
+port 8080 behind HTTPS.
+
+### B. On your Mac, through Tailscale Funnel (nothing leaves the Mac)
+
+The server reads the full vault on your Mac, and [Tailscale Funnel](https://tailscale.com/kb/1223/funnel)
+gives it a public HTTPS address. Each token gets its own view. The connector works only while the Mac is
+awake and online.
+
+`plugin/engine/deploy/mcp/mac-setup.sh` does the setup. It installs the engine into its own venv under
+`~/.scout-mcp` (the `scoutctl` your scheduled runs use stays as it is), makes a token, and installs a
+launchd job (`com.raven-scout.mcp`) that runs the server on `127.0.0.1:8765` and restarts it if it stops.
+It needs [uv](https://docs.astral.sh/uv/).
+
+1. Run it (`duet` is the agent; set `SCOUT_REF` to a branch until a release carries `scoutctl mcp`):
+
+   ```bash
+   curl -fsSLo /tmp/scout-mcp-setup.sh \
+     https://raw.githubusercontent.com/Raven-Scout/Scout/stable/plugin/engine/deploy/mcp/mac-setup.sh
+   SCOUT_REF=stable sh /tmp/scout-mcp-setup.sh duet
+   ```
+
+   It prints what each token sees (check `duet reads as delegate:duet, private notes included`) and
+   the token, once.
+2. Install Tailscale from [tailscale.com/download](https://tailscale.com/download) and sign in. To use
+   its command line, turn it on in the app's settings, or use
+   `/Applications/Tailscale.app/Contents/MacOS/Tailscale` in place of `tailscale`.
+3. Publish the port. The first time, Tailscale prints a link to allow Funnel on your tailnet: open it,
+   allow it, and run the command again.
+
+   ```bash
+   tailscale funnel --bg 8765
+   tailscale funnel status
+   ```
+
+   `status` shows the address, `https://<mac-name>.<tailnet>.ts.net`. The connector URL is that plus
+   `/mcp/<token>`. Check `https://<mac-name>.<tailnet>.ts.net/healthz` answers `{"ok": true}`.
+
+Running it again updates the engine and keeps the token. Other tasks:
+
+- **Log:** `~/.scout-mcp/serve.log`.
+- **Stop it for now:** `launchctl bootout gui/$(id -u)/com.raven-scout.mcp`. Start it again by running
+  the script again.
+- **Remove it:** `sh /tmp/scout-mcp-setup.sh --uninstall`, then `tailscale funnel --https=443 off`.
+- **Revoke a token:** delete its line from `~/.scout-mcp/tokens`, then run the script again.
+
+## Add it to Claude
+
+1. In Claude, open **Settings > Connectors > Add custom connector**.
+2. Name it Scout. For the URL, paste `https://<host>/mcp/<token>`. Leave the OAuth fields empty.
+3. In a chat, turn the Scout connector on and ask something like "What does Scout say about
+   Senneca?"
+
+Claude Code and other clients that can send headers use the plain URL and the header:
+
+```bash
+claude mcp add --transport http scout https://<host>/mcp --header "Authorization: Bearer <token>"
+```
+
+## Details
+
+- Transport: streamable HTTP, stateless, JSON responses only. `POST /mcp` carries JSON-RPC; `GET` is
+  405 (no event stream). Protocol versions 2024-11-05 to 2025-11-25.
+- A request with a browser `Origin` header is refused unless that origin is allowed. `https://claude.ai`
+  and `https://claude.com` always are; add more with `--allow-origin`. A request without one, which is
+  what a connector's backend sends, is checked by token alone.
+- `GET /healthz` needs no token and says only `{"ok": true}`.
+- Calls run one at a time. Bodies over 1 MB are refused.
+- Revoke a client by deleting its line from the tokens and restarting (`fly secrets set` restarts on
+  Fly).

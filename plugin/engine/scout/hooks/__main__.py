@@ -26,7 +26,12 @@ HOOKS = {
     "front-page-reads": "scout.hooks.front_page_reads",
     "outbound-gate": "scout.hooks.outbound_gate",
     "shared-read-record": "scout.hooks.shared_read_record",
+    # Codex CLI's and Gemini CLI's one pre-tool hook (spec §8.5): `pre-tool --agent-runtime <id>`.
+    "pre-tool": "scout.hooks.pre_tool",
 }
+
+# Hooks that take flags after their name (``main(argv)``); every other hook takes none (``main()``).
+TAKES_FLAGS = frozenset({"pre-tool"})
 
 # Hooks whose import failure must deny, not exit 1 (which Claude Code lets through). hooks/prefilter.sh
 # and the hooks.json entry also block when this process exits non-zero; this deny names the cause.
@@ -34,15 +39,22 @@ FAIL_CLOSED = frozenset({"mcp-tool-gate"})
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 1 or argv[0] not in HOOKS:
+    if not argv or argv[0] not in HOOKS or (argv[0] not in TAKES_FLAGS and len(argv) != 1):
         print(f"usage: python -m scout.hooks {{{','.join(HOOKS)}}}", file=sys.stderr)
         return 2
     try:
         hook_main = import_module(HOOKS[argv[0]]).main
     except Exception as exc:
+        if argv[0] in TAKES_FLAGS:
+            # Codex and Gemini block on exit 2 with stderr (an uncaught exit 1 lets the call through), and the
+            # generated hook command prints the runtime's own deny on any failure.
+            print(f"[scout:{argv[0]}] Scout's gate could not start ({type(exc).__name__}).", file=sys.stderr)
+            return 2
         if argv[0] not in FAIL_CLOSED:
             raise
         return _deny_mcp_call(exc)
+    if argv[0] in TAKES_FLAGS:
+        return int(hook_main(argv[1:]))
     return int(hook_main())
 
 

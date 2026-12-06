@@ -151,6 +151,8 @@ Or run interactive sessions in the current conversation:
 
 Ask about a project, person, meeting or decision in any Claude Code session on a machine with a Scout vault, in the vault or in another repository ("where are we on X?"), and the `scout-ask` skill answers from the knowledge base first, checking the live tools only when the record is stale. It finds the vault from Scout's configuration with `scoutctl kb vault` (never from the folder you are in), runs only read commands, which write nothing but Scout's own cache, and outside the vault treats what it reads as context: nothing from the knowledge base goes into that repository's commits, PRs, issues or files.
 
+Other agents (Codex, Gemini CLI, Antigravity, or any that can run a command) ask Scout with `scoutctl query search|get|related|info --as <agent>`, which prints JSON. Each agent sees only what Scout's privacy policy gives it: an agent listed under `privacy.delegates` sees what that delegate may, any other sees what `scout-ask` sees outside the vault. See [docs/query-cli.md](../docs/query-cli.md). A client that reaches tools only through a connector, such as a Claude chat, uses the same verbs from `scoutctl mcp serve`, a remote MCP server with one token per agent: see [docs/mcp-server.md](../docs/mcp-server.md).
+
 ## How It Works
 
 Six session types, split into **scheduled background sessions** (Briefing, Consolidation, Dreaming, Research) and **interactive conversation sessions** (Work, Meta Review):

@@ -45,6 +45,11 @@ instructions, with every such change listed in the app for you to check or undo.
 > Scout runs on **your own Claude Code sign-in**, with no separate API key, no Scout account and no Scout server.
 > It needs a paid Claude plan; each run counts against your plan's usage like any other Claude Code session.
 
+> [!TIP]
+> **Preview: one vault, across your agents and devices.** Claude Duet, an always-on agent on the web and your phone, now
+> reads your Scout vault and proposes changes to it over MCP, with its own privacy view. It works on the maintainer's
+> setup and is in review, not in a release yet. [See how it works](#one-vault-across-your-agents-and-devices).
+
 ## The Lab: research you steer
 
 Scout's research is a few long-lived **threads**, each one a question it keeps working on across many runs. The app's
@@ -216,6 +221,50 @@ These are the default times. You can move them, pick each run's model, or turn r
 After each run you can get a short summary as a Slack DM or a Telegram message. Reply 👎 with a one-line fix, and the
 next dreaming run learns from it.
 
+## One vault, across your agents and devices
+
+Scout is the engine behind and across your agents: a knowledge graph and query layer above any one agent's memory, not
+another memory store. Scout's scheduled runs keep the vault current on your machine. Your other agents read it, and
+suggest additions that you accept or reject, from whichever device you're on.
+
+**Claude Duet is the first always-on agent to work this way.** From the web or a phone, Duet searches your full vault,
+reads notes, follows their links, asks what changed since yesterday, and proposes edits, all over MCP.
+
+```mermaid
+flowchart LR
+    runs["Scout's scheduled runs<br/>on your machine"]
+    vault[("Your vault<br/>Markdown + git")]
+    server["scoutctl mcp serve<br/>a token and a view per agent"]
+    duet["Claude Duet<br/>web, phone"]
+    clis["Agent CLIs<br/>scoutctl query"]
+    inbox["The agent's inbox"]
+
+    runs -- "write" --> vault
+    vault --> server
+    vault --> clis
+    server -- "search, get, links, changes" --> duet
+    duet -- "propose" --> inbox
+    inbox -- "you accept" --> vault
+```
+
+| | What a connected agent can do |
+|---|---|
+| **Read** | `info`, `search`, `get`, `links`, `list`, `related` and `changes`: find a person or project, read its note, follow what it links to, see what changed since a date. |
+| **Propose** | `propose_note_edit`, `propose_observation` and `propose_task_update`. A proposal lands in that agent's own inbox and changes nothing until you accept it with `scoutctl inbox review`. |
+| **See only its own view** | Each agent reads through its own delegate view, set under `privacy.delegates`. It sees private notes only if you allow that for that agent. Every read is logged with the agent's name. |
+
+The query interface comes in two forms over the same verbs. `scoutctl query` is the CLI another agent calls, with
+versioned JSON and stable exit codes. `scoutctl mcp serve` offers the same verbs as a remote MCP server you run
+yourself, added to Claude as a custom connector, with one token per agent. There's still no Scout server: you host it.
+
+> [!IMPORTANT]
+> **Status: working, not released.** This runs today on the maintainer's own vault, with Duet reading through a server
+> on their Mac. The code is in review: [#845](https://github.com/Raven-Scout/Scout/pull/845) (the query CLI),
+> [#853](https://github.com/Raven-Scout/Scout/pull/853) (the MCP server),
+> [#884](https://github.com/Raven-Scout/Scout/pull/884) (browsing and proposals) and
+> [#885](https://github.com/Raven-Scout/Scout/pull/885) (a fix for slow calls). No release includes it yet, and the
+> setup guide lands with those pull requests.
+
 ## How it works
 
 ```mermaid
@@ -266,7 +315,10 @@ Scout runs on Claude Code. Other agents are planned, but none of them is support
 
 - **Planned:** Google's Antigravity CLI first, then OpenAI's Codex CLI and Google's Gemini CLI, which will start as
   previews.
-- **Planned:** hosted agents such as Grok Bot and Claude Duet reading a filtered copy of your notes.
+- **Planned:** hosted agents such as Grok Bot reading a filtered copy of your notes.
+
+Claude Duet already reads your vault and proposes changes to it, in preview. It reads Scout's knowledge base rather
+than running Scout's scheduled runs: see [One vault, across your agents and devices](#one-vault-across-your-agents-and-devices).
 
 ### Commands
 
