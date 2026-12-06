@@ -8,8 +8,9 @@ struct ChangesSnapshot: Equatable {
     let digest: ChangesDigest
 }
 
-/// Reads the changes map through `scoutctl` (read-only): `changes --json`, `engagement --json` and
-/// `changes digest --json`. It re-reads on launch, when the change or engagement logs change, when a
+/// Reads the changes map through `scoutctl` (read-only): `changes snapshot --json`, the three documents from one
+/// engine process; an older engine without it answers `changes --json`, `engagement --json` and
+/// `changes digest --json` instead. It re-reads on launch, when the change or engagement logs change, when a
 /// governance-pending file changes (the "needs your OK" list moves with those files), and every few minutes.
 ///
 /// The app never writes engine state: owner decisions go through `ChangesDecisions`.
@@ -31,7 +32,10 @@ final class ChangesService: ObservableObject {
     /// review sheet hangs off it) and shows this as a banner. Nil once a refresh succeeds. Never content.
     @Published private(set) var refreshProblem: String?
 
-    /// The three reads, in the order `refresh` runs them.
+    /// The one read: all three documents from one engine process, the digest built from the other two
+    /// rather than read again.
+    nonisolated static let snapshotArguments = ["changes", "snapshot", "--json", "--since", "365d", "--limit", "5000"]
+    /// The three reads an engine without `changes snapshot` answers, run side by side.
     nonisolated static let changesArguments = ["changes", "--json", "--since", "365d", "--limit", "5000"]
     nonisolated static let engagementArguments = ["engagement", "--json", "--since", "365d"]
     nonisolated static let digestArguments = ["changes", "digest", "--json"]
@@ -76,6 +80,23 @@ final class ChangesService: ObservableObject {
         }
         if snapshot == nil { state = .loading }
         let runner = runner, environment = environment
+        let one: ProcessResult
+        do {
+            one = try await runner.run(executable: exe, arguments: Self.snapshotArguments,
+                                       environment: environment, workingDirectory: nil)
+        } catch {
+            guard mine == generation else { return }
+            lastChecked = clock.now()
+            settle(.failed(Self.launchWords(error)))
+            return
+        }
+        guard mine == generation else { return }
+        if !Self.lacksCommand(one) {
+            lastChecked = clock.now()
+            settle(Self.state(snapshot: one))
+            return
+        }
+        // An engine from before `changes snapshot`: its three reads.
         let results: [ProcessResult]
         do {
             async let changes = runner.run(executable: exe, arguments: Self.changesArguments,
@@ -88,7 +109,7 @@ final class ChangesService: ObservableObject {
         } catch {
             guard mine == generation else { return }
             lastChecked = clock.now()
-            settle(.failed("Couldn't run Scout's engine."))
+            settle(.failed(Self.launchWords(error)))
             return
         }
         guard mine == generation else { return }
@@ -128,6 +149,31 @@ final class ChangesService: ObservableObject {
         guard case .success(let c) = changesParsed, case .success(let e) = engagementParsed,
               case .success(let d) = digestParsed else { return .failed("The engine's reports couldn't be read.") }
         return .loaded(ChangesSnapshot(changes: c, engagement: e, digest: d))
+    }
+
+    /// Pure: what `changes snapshot --json` means. Its three parts are the three documents, each read exactly as
+    /// its own command's output is; a document that isn't one object with those parts couldn't be read.
+    nonisolated static func state(snapshot result: ProcessResult) -> State {
+        guard let object = try? JSONSerialization.jsonObject(with: result.stdout) as? [String: Any] else {
+            return .failed("The engine's changes report couldn't be read.")
+        }
+        if let version = object["schema_version"] as? Int, version > ChangesDocument.supportedSchemaVersion {
+            return .unsupported
+        }
+        func part(_ key: String) -> ProcessResult {
+            let data = object[key].flatMap { value -> Data? in
+                guard JSONSerialization.isValidJSONObject(value) else { return nil }
+                return try? JSONSerialization.data(withJSONObject: value)
+            } ?? Data()
+            return ProcessResult(exitCode: result.exitCode, stdout: data, stderr: Data())
+        }
+        return state(changes: part("changes"), engagement: part("engagement"), digest: part("digest"))
+    }
+
+    /// What the tab says when running scoutctl threw: the engine-is-updating words for an engine that couldn't be
+    /// started (the snapshot read and the older three reads alike), else the plain failure.
+    nonisolated static func launchWords(_ error: any Error) -> String {
+        error is EngineLaunchFailure ? EngineLaunchFailure.message : "Couldn't run Scout's engine."
     }
 
     /// Click's usage error for a subcommand this engine doesn't have.

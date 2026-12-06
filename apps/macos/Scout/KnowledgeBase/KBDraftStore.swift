@@ -44,9 +44,31 @@ final class KBDraftStore: ObservableObject {
 
     private static func key(_ url: URL) -> String { url.standardizedFileURL.path }
 
-    /// Record `draft` for `url`; a clean draft removes any entry.
+    /// The Scout folders whose Lab pages take no draft: each
+    /// `KnowledgeBaseService` registers its own (`protectLab(of:)`).
+    private var labVaults: [URL] = []
+
+    /// Keep no draft for the Lab pages of the vault at `scoutDirectory`.
+    func protectLab(of scoutDirectory: URL) {
+        let dir = scoutDirectory.standardizedFileURL
+        if !labVaults.contains(dir) { labVaults.append(dir) }
+    }
+
+    /// Whether `url` can hold a draft at all. A Lab page can't: the
+    /// Knowledge Base never edits one. The editor asks the same question
+    /// (`KBLabPages.contains(_:scoutDirectory:)`) and shows such a page
+    /// read-only, so no typed edit ever reaches this refusal.
+    func acceptsDrafts(for url: URL) -> Bool {
+        !labVaults.contains { KBLabPages.contains(url, scoutDirectory: $0) }
+    }
+
+    /// Record `draft` for `url`; a clean draft removes any entry. A Lab
+    /// page's draft is refused (`acceptsDrafts`). Checked when a file first
+    /// gains a draft, not on every keystroke into one.
     func update(_ draft: KBDraft, for url: URL) {
-        drafts[Self.key(url)] = draft.isDirty ? draft : nil
+        let key = Self.key(url)
+        if draft.isDirty && drafts[key] == nil && !acceptsDrafts(for: url) { return }
+        drafts[key] = draft.isDirty ? draft : nil
         syncPaths()
     }
 
@@ -61,7 +83,7 @@ final class KBDraftStore: ObservableObject {
     /// Carry a draft over a rename.
     func move(from old: URL, to new: URL) {
         guard let draft = drafts.removeValue(forKey: Self.key(old)) else { return }
-        drafts[Self.key(new)] = draft
+        if acceptsDrafts(for: new) { drafts[Self.key(new)] = draft }
         syncPaths()
     }
 

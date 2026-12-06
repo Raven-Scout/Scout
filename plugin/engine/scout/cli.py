@@ -658,6 +658,34 @@ def cli_engine_inspect(name: str = typer.Argument(..., help="The run's clone: ~/
     raise typer.Exit(result.exit)
 
 
+@engine_app.command("prune")
+def cli_engine_prune(
+    yes: bool = typer.Option(False, "--yes", help="Remove them; without it, only list them."),
+    days: int | None = typer.Option(
+        None, "--days", min=1, help="Prune a clone with nothing staged after this many days (default: config, 7)."
+    ),
+) -> None:
+    """Remove clones the run broker made in ~/.scout-worktrees once no run needs them (the owner's own command).
+
+    Only clones the broker's own log records, still the folder it made, and over a day old: when their branch was
+    promoted or discarded, or after --days with nothing staged. A branch waiting for review keeps its clone. Your own
+    clones and worktrees are never touched. Each run's broker does the same as it starts. Exits 0 done or nothing to
+    do; 3 listed, nothing removed; 1 the clones folder isn't one; 4 not the owner.
+    """
+    from scout.sandbox import engine_prune, engine_push
+
+    env = _engine_owner_only("prune the run broker's engine clones")
+    try:
+        engine_push.owner_probe(env)
+    except engine_push.Refusal as r:
+        typer.echo(f"engine prune not run: {r.reason}", err=True)
+        raise typer.Exit(r.exit_code) from None
+    result = engine_prune.prune(env, apply=yes, source="cli:engine_prune", stale_days=days)
+    for line in result.lines:
+        typer.echo(line, err=result.exit not in (0, engine_push.EXIT_ASK))
+    raise typer.Exit(result.exit)
+
+
 @engine_app.command("discard")
 def cli_engine_discard(name: str = typer.Argument(..., help="The staged branch's name (scout/<name>).")) -> None:
     """Drop a staged engine branch, its review record and its branch on the staging remote (the owner's own)."""
@@ -795,6 +823,47 @@ def cli_changes_digest(
         raise typer.Exit(code=2)
     doc = build_digest(vault, os.environ, now=_dt.now(UTC), tz=resolve_timezone(vault), owner_vault=owner)
     typer.echo(_json.dumps(doc) if json_out else render_text(doc))
+
+
+@changes_app.command("snapshot")
+def cli_changes_snapshot(
+    json_out: bool = typer.Option(True, "--json", help="Emit the versioned JSON document the app reads (the default)."),
+    since: str = typer.Option("365d", "--since", help="How far back for changes and engagement: 30d, 48h, ISO."),
+    limit: int = typer.Option(5000, "--limit", min=1, max=5000, help="At most this many changes, newest first."),
+) -> None:
+    """The three documents the app's Changes tab reads, built in one process: ``changes`` and ``engagement`` (as
+    ``changes --json`` and ``engagement --json`` give them) and the ``digest`` built from those two, not read again."""
+    del json_out  # JSON is the only output; the flag keeps the app's argument list the same as the other reads
+    import os
+
+    from scout.changes.digest import build_digest
+    from scout.changes.models import SCHEMA_VERSION
+    from scout.changes.report import changes_report, engagement_report
+    from scout.changes.vault import installed_vault
+    from scout.config import resolve_timezone
+
+    def build(vault: Path, now: datetime, cutoff: datetime) -> dict:
+        try:
+            owner = installed_vault(os.environ)
+        except ValueError as e:  # no home directory to find the installed vault from
+            typer.echo(f"scoutctl changes snapshot: {e}", err=True)
+            raise typer.Exit(code=2) from None
+        tz = resolve_timezone(vault)
+        changes = changes_report(vault, now=now, since=cutoff, env=os.environ, tz=tz, limit=limit, owner_vault=owner)
+        # Engagement is keyed to the installed vault, as `engagement --json` reads it (this one when there is none).
+        home = owner if owner.is_dir() else vault
+        engagement = engagement_report(home, os.environ, now=now, since=cutoff, tz=resolve_timezone(home))
+        digest = build_digest(
+            vault, os.environ, now=now, tz=tz, owner_vault=owner, changes=changes, engagement=engagement
+        )
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "changes": changes,
+            "engagement": engagement,
+            "digest": digest,
+        }
+
+    _changes_document("changes snapshot", since, build)
 
 
 @changes_app.command("diff")
@@ -1219,13 +1288,17 @@ def cli_changes_discard(
 def cli_changes_announced(
     change_ids: list[str] = typer.Argument(..., help="Change ids (chg-...) the wrap just announced."),
     blocked: bool = typer.Option(False, "--blocked", help="They were reported as blocked undos, not as suspects."),
+    bypassed: bool = typer.Option(
+        False, "--bypassed", help="They were reported as governance changes made without the owner's OK."
+    ),
 ) -> None:
-    """Record that these suspects (or, with --blocked, blocked undos) were reported, so no later run repeats them."""
+    """Record that these suspects (or, with --blocked, blocked undos; with --bypassed, governance bypasses) were
+    reported, so no later run repeats them."""
     from scout.changes.actions import mark_announced
 
     vault, _ = _run_vaults("announced")
     try:
-        mark_announced(vault, change_ids, blocked=blocked)
+        mark_announced(vault, change_ids, blocked=blocked, bypassed=bypassed)
     except (ValueError, OSError) as e:
         typer.echo(f"scoutctl changes announced: {e}", err=True)
         raise typer.Exit(2) from None
@@ -1409,6 +1482,16 @@ def hook_outbound_gate() -> None:
     from scout.hooks.outbound_gate import main as outbound_gate_main
 
     raise typer.Exit(outbound_gate_main())
+
+
+@hook_app.command("pre-tool")
+def hook_pre_tool(
+    agent_runtime: str = typer.Option(..., "--agent-runtime", help="The CLI calling: codex or gemini."),
+) -> None:
+    """Pre-tool hook for Codex CLI and Gemini CLI: Claude Code's gates on their payload, their reply out."""
+    from scout.hooks.pre_tool import main as pre_tool_main
+
+    raise typer.Exit(pre_tool_main(["--agent-runtime", agent_runtime]))
 
 
 @hook_app.command("kb-pre-filter")
@@ -2068,12 +2151,91 @@ def kb_files(
     _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_files(vault, who, glob or ()))
 
 
+@kb_app.command("usage")
+def kb_usage(
+    since: str = typer.Option("30d", "--since", help="How far back: <N>d (N >= 1) or an ISO date."),
+    page: str | None = typer.Option(None, "--page", help="Also list who read this page, and why."),
+    no_refresh: bool = typer.Option(False, "--no-refresh", help="Report from the ledger without refreshing it."),
+    backfill: bool = typer.Option(
+        False, "--backfill", help="First load the past year's transcripts into the ledger, whatever --since says."
+    ),
+    reader: str | None = _R,
+    as_json: bool = _J,
+    repo: Path | None = _REPO,
+) -> None:
+    """Which sessions read which KB pages, and why; flags work on a project without reading its page.
+
+    A read is opening the page's file or naming its path to kb read, kb entity or kb related; kb entity <Name>
+    and kb related <Name> by entity name aren't counted, so such a session can show as a miss. Private pages
+    print with a [private] prefix; --json gives every page its label. Refresh and --backfill write the ledger of
+    the Scout data directory only.
+    """
+    args = _kb_args("usage", dict(locals()))
+
+    def body(who: str, vault: Path) -> object:
+        from datetime import UTC, datetime
+
+        from scout import paths
+        from scout.kb.read import Output, UsageError
+        from scout.kb.usage import collect
+        from scout.kb.usage.cli_args import parse_since, vault_page
+        from scout.kb.usage.report import doc_labels, render_text, usage_report
+        from scout.sessions import index
+
+        if who not in ("owner", "autonomous"):
+            raise UsageError("kb usage is only for the owner's own sessions")
+        now = datetime.now(UTC)
+        start = parse_since(since, now)
+        rel = vault_page(vault, page) if page is not None else None
+        # Both write the ledger: only into the Scout data directory, never a folder --repo names.
+        own = paths.data_dir().resolve() == vault.resolve()
+        if not no_refresh:
+            if own:
+                try:
+                    index.run(use_gh=False, render=False)
+                except Exception as e:
+                    print(f"scout: kb usage: refresh failed: {type(e).__name__}", file=sys.stderr)
+            else:
+                print("scout: kb usage: refresh skipped: --repo is not the Scout data directory", file=sys.stderr)
+        note: list[str] = []
+        if backfill and not own:
+            print("scout: kb usage: backfill skipped: --repo is not the Scout data directory", file=sys.stderr)
+        elif backfill:
+            from scout.kb.usage.ledger import RETENTION
+
+            reach = now - RETENTION  # as far as the ledger keeps; --since only sets the report window
+            try:
+                result = collect.backfill(
+                    vault, index.default_options(vault).claude_home, since=reach, home=Path.home()
+                )
+                note.append(
+                    f"Backfilled since {reach.date()}: {result.files_read} transcripts, {result.rows} rows"
+                    + (f", {result.errors} errors" if result.errors else "")
+                )
+            except Exception as e:
+                print(f"scout: kb usage: backfill failed: {type(e).__name__}", file=sys.stderr)
+        doc = usage_report(vault, who, since=start, now=now, page=rel)
+        return Output(data=doc, lines=[*note, *render_text(doc)], labels=doc_labels(doc))
+
+    # pinned: a scheduled run reports on SCOUT_DATA_DIR's vault only, never one it names (#826's rule).
+    _kb_run(args, reader, repo, as_json, body, pinned=True)
+
+
 @kb_app.command("search")
 def kb_search(
-    pattern: str = typer.Argument(..., help="A regex (ripgrep syntax; Python's when rg is absent)."),
+    pattern: str = typer.Argument(
+        ..., help="A regex (ripgrep syntax; Python's when rg is absent), or full-text terms with --ranked."
+    ),
     glob: list[str] | None = typer.Option(None, "--glob", help="Vault-relative glob; repeat to OR them."),
     fixed: bool = typer.Option(False, "--fixed", help="Treat the pattern as a literal string."),
     ignore_case: bool = typer.Option(False, "-i", "--ignore-case", help="Case-insensitive."),
+    ranked: bool = typer.Option(
+        False, "--ranked", help="Full-text ranked search over KB notes via the active KBBackend."
+    ),
+    project: str | None = typer.Option(
+        None, "--project", help="With --ranked, scope results to notes linked to or about this project."
+    ),
+    limit: int | None = typer.Option(None, "--limit", help="With --ranked, max notes returned (default 10)."),
     max_matches: int | None = typer.Option(
         None, "--max-matches", help="Matching lines printed in all. Default 200; 0 = no limit."
     ),
@@ -2089,6 +2251,8 @@ def kb_search(
     reader: str | None = _R,
     as_json: bool = _J,
     repo: Path | None = _REPO,
+    kb_root: str | None = _KBR,
+    schema: str | None = _SCH,
 ) -> None:
     """Search the reader's visible files only. Each match carries its file's label. Exit 2 = bad pattern.
 
@@ -2101,9 +2265,38 @@ def kb_search(
     given = {k: v for k, v in given.items() if v is not None}
     if not params["everything"]:
         del params["everything"]
+    if not params["ranked"]:
+        del params["ranked"]
+    for opt_k in ("project", "limit", "kb_root", "schema"):
+        if params[opt_k] is None:
+            del params[opt_k]
     # a search at the default caps keeps the audit arguments it had before the caps existed
     args = _kb_args("search", params | given)
-    from scout.kb.read import Output, cmd_search
+    from scout.kb.read import Output, UsageError, cmd_ranked_search, cmd_search
+
+    if ranked:
+        if glob or fixed or ignore_case or everything or given:
+
+            def bad_opts(_who: str, _vault: Path) -> Output:
+                raise UsageError("--ranked cannot be combined with --glob, --fixed, -i, --all or --max-*")
+
+            _kb_run(args, reader, repo, as_json, bad_opts, kb_root)
+        _kb_run(
+            args,
+            reader,
+            repo,
+            as_json,
+            lambda who, vault: cmd_ranked_search(
+                vault, who, pattern, project, limit if limit is not None else 10, kb_root, schema
+            ),
+            kb_root,
+        )
+    if project is not None or limit is not None:
+
+        def need_ranked(_who: str, _vault: Path) -> Output:
+            raise UsageError("--project and --limit require --ranked")
+
+        _kb_run(args, reader, repo, as_json, need_ranked, kb_root)
 
     lifted = dict.fromkeys(("max_matches", "max_per_file"), 0) if everything or as_json else {}
     caps = lifted | ({"max_line": 0} if as_json else {}) | given
@@ -2380,6 +2573,106 @@ def kb_path(
     _kb_graph_cmd(args, reader, repo, kb_root, schema, as_json, run, ((src, "SOURCE"), (dst, "TARGET")))
 
 
+@kb_app.command("neighbors")
+def kb_neighbors(
+    name: str | None = typer.Argument(None, help="Seed entity name."),
+    name_opt: str | None = typer.Option(None, "--name", help="Seed entity name."),
+    depth: int = typer.Option(2, "--depth", help="Max hop depth (default 2)."),
+    rels: str | None = typer.Option(
+        None, "--rels", "--rel-types", help="Comma-separated relationship types to follow."
+    ),
+    node_types: str | None = typer.Option(None, "--node-types", help="Comma-separated target entity types to keep."),
+    limit: int | None = typer.Option(None, "--limit", help="Maximum neighbors to return."),
+    reader: str | None = _R,
+    as_json: bool = _J,
+    repo: Path | None = _REPO,
+    kb_root: str | None = _KBR,
+    schema: str | None = _SCH,
+) -> None:
+    """Multi-hop typed neighbourhood around an entity via the active KBBackend, labelled."""
+    args = _kb_args("neighbors", dict(locals()))
+    from scout.kb.read import cmd_neighbors
+
+    seed = name_opt or name
+
+    def body(who: str, vault: Path) -> object:
+        _need(seed, "NAME")
+        return cmd_neighbors(vault, who, str(seed), depth, rels, node_types, limit, kb_root, schema)
+
+    _kb_run(args, reader, repo, as_json, body, kb_root)
+
+
+@kb_app.command("paths")
+def kb_paths(
+    source: str | None = typer.Argument(None, help="Source entity."),
+    target: str | None = typer.Argument(None, help="Target entity."),
+    name_opt: str | None = typer.Option(None, "--name", help="Source entity."),
+    to: str | None = typer.Option(None, "--to", help="Target entity."),
+    hops: int = typer.Option(6, "--hops", help="Max hops (default 6)."),
+    rels: str | None = typer.Option(
+        None, "--rels", "--rel-types", help="Comma-separated relationship types to follow."
+    ),
+    k: int = typer.Option(1, "--k", help="Number of shortest paths to return (default 1)."),
+    reader: str | None = _R,
+    as_json: bool = _J,
+    repo: Path | None = _REPO,
+    kb_root: str | None = _KBR,
+    schema: str | None = _SCH,
+) -> None:
+    """Up to k shortest typed paths between two entities via the active KBBackend, labelled."""
+    args = _kb_args("paths", dict(locals()))
+    from scout.kb.read import cmd_paths
+
+    src, dst = name_opt or source, to or target
+
+    def body(who: str, vault: Path) -> object:
+        _need(src, "SOURCE")
+        _need(dst, "TARGET")
+        return cmd_paths(vault, who, str(src), str(dst), hops, rels, k, kb_root, schema)
+
+    _kb_run(args, reader, repo, as_json, body, kb_root)
+
+
+@kb_app.command("backlinks")
+def kb_backlinks(
+    path: str = typer.Argument(..., help="Target vault note path."),
+    reader: str | None = _R,
+    as_json: bool = _J,
+    repo: Path | None = _REPO,
+    kb_root: str | None = _KBR,
+    schema: str | None = _SCH,
+) -> None:
+    """Visible notes whose markdown body [[wikilinks]] to PATH, with section and line counts, labelled."""
+    args = _kb_args("backlinks", dict(locals()))
+    from scout.kb.read import cmd_backlinks
+
+    _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_backlinks(vault, who, path, kb_root, schema), kb_root)
+
+
+@kb_app.command("link-gaps")
+def kb_link_gaps(
+    scope: str | None = typer.Option(None, "--scope", help="Vault-relative path prefix or glob filter."),
+    limit: int = typer.Option(25, "--limit", help="Maximum gaps returned (default 25)."),
+    reader: str | None = _R,
+    as_json: bool = _J,
+    repo: Path | None = _REPO,
+    kb_root: str | None = _KBR,
+    schema: str | None = _SCH,
+) -> None:
+    """Entity pairs connected by body [[wikilinks]] but missing any typed frontmatter relationship, labelled."""
+    args = _kb_args("link-gaps", dict(locals()))
+    from scout.kb.read import cmd_link_gaps
+
+    _kb_run(
+        args,
+        reader,
+        repo,
+        as_json,
+        lambda who, vault: cmd_link_gaps(vault, who, scope, limit, kb_root, schema),
+        kb_root,
+    )
+
+
 @kb_app.command("entity")
 def kb_entity(
     name: str | None = typer.Argument(None, help="Entity name."),
@@ -2426,17 +2719,43 @@ def kb_name_lookup(
 
 @kb_app.command("export")
 def kb_export(
+    fmt: str = typer.Option(
+        "json",
+        "--format",
+        help="Export format: json (entity frontmatter + ontology edges) or jsonl (property graph with body wikilinks).",
+    ),
+    no_body: bool = typer.Option(False, "--no-body", help="With --format jsonl, omit note markdown bodies."),
+    body_scope: str = typer.Option(
+        "knowledge-base/",
+        "--body-scope",
+        help="With --format jsonl, include bodies only under this vault-relative prefix ('' = every visible note).",
+    ),
     reader: str | None = _R,
     as_json: bool = _J,
     repo: Path | None = _REPO,
     kb_root: str | None = _KBR,
     schema: str | None = _SCH,
 ) -> None:
-    """The whole graph as JSON, each entity with its _label (parser.py export)."""
-    args = _kb_args("export", dict(locals()))
+    """The whole graph as JSON, or as a canonical JSONL property graph (--format jsonl)."""
+    params = dict(locals())
+    if fmt == "json":
+        del params["fmt"]
+    if not no_body:
+        del params["no_body"]
+    if body_scope == "knowledge-base/":
+        del params["body_scope"]
+    args = _kb_args("export", params)
     from scout.kb.read import cmd_export
 
-    _kb_graph_cmd(args, reader, repo, kb_root, schema, as_json, lambda g, _v: cmd_export(g))
+    _kb_graph_cmd(
+        args,
+        reader,
+        repo,
+        kb_root,
+        schema,
+        as_json,
+        lambda g, vault: cmd_export(g, vault, fmt=fmt, include_body=not no_body, body_scope=body_scope),
+    )
 
 
 @kb_app.command("stats")
@@ -2588,6 +2907,288 @@ def kb_check_fact_check(
         )
     if not result.passed:
         raise typer.Exit(1)
+
+
+# ----- scoutctl query: the read interface other agents use (logic in scout/kb/agent_query.py) ----------
+
+query_app = typer.Typer(
+    help="Ask Scout from another agent (Codex, Gemini CLI, Antigravity, Claude Code...). JSON out; "
+    "name the agent with --as or SCOUT_AGENT. It sees what Scout's privacy policy lets that agent see."
+)
+app.add_typer(query_app, name="query")
+
+_AS = typer.Option(
+    None, "--as", help="The calling agent: claude-code, codex, gemini, antigravity, or any id. Default: $SCOUT_AGENT."
+)
+_TEXT = typer.Option(False, "--text", help="Print lines for a person instead of JSON.")
+_QREPO = typer.Option(None, "--repo", help="Vault (default: the configured vault, never the cwd's repository).")
+
+
+def _query_vault(repo: Path | None) -> Path | None:
+    """The vault a query reads: ``--repo``'s, else the configured one (``scoutctl kb vault``), never the cwd's."""
+    import os
+
+    from scout.kb.locate import locate_vault
+
+    if repo is not None:
+        return _kb_repo(repo)
+    try:
+        cwd: Path | None = Path.cwd()
+    except OSError:
+        cwd = None
+    return locate_vault(os.environ, cwd).vault
+
+
+def _query_run(
+    command: str,
+    agent: str | None,
+    repo: Path | None,
+    text: bool,
+    params: dict[str, object],
+    body: Callable[[Path, str, str], Any],
+    lines: Callable[[Any], list[str]],
+) -> None:
+    """Resolve the agent, its reader and the vault, run ``body(vault, reader, agent)``, audit, print the envelope."""
+    import json
+    import os
+
+    from scout.errors import KBError
+    from scout.kb import agent_query as aq
+    from scout.kb.read import Output, audit
+    from scout.kb.reader import resolve_reader
+
+    who: str | None = None
+    name: str | None = None
+    vault: Path | None = None
+    args = _kb_args(f"query-{command}", params)
+
+    def fail(err: aq.QueryError) -> NoReturn:
+        if vault is not None:  # a refused reader is logged as the ambient one
+            audit(
+                vault,
+                who or resolve_reader(None, os.environ),
+                f"query-{command}",
+                args,
+                Output(data=None, denied=1 if err.code == 3 else 0),
+                agent=name,
+            )
+        if text:
+            print(f"scoutctl query {command}: {err}", file=sys.stderr)
+        else:
+            print(json.dumps(aq.envelope(command, name, who, error=err), indent=2))
+        raise typer.Exit(err.code)
+
+    try:
+        name = aq.agent_id(agent, os.environ)
+        vault = _query_vault(repo)
+        if vault is None:
+            raise aq.QueryError("no_vault", "no Scout vault is configured on this machine", 1)
+        who = aq.reader_for(name, vault, os.environ)
+        result = body(vault, who, name)
+    except aq.QueryError as e:
+        fail(e)
+    except KBError as e:
+        fail(aq.QueryError("kb_error", str(e), 2))
+    audit(
+        vault, who, f"query-{command}", args, Output(data=None, labels=result.labels, denied=result.denied), agent=name
+    )
+    if text:
+        for line in lines(result):
+            print(line)
+    else:
+        print(json.dumps(aq.envelope(command, name, who, result), indent=2, default=str))
+    raise typer.Exit(result.code)
+
+
+def _private_mark(row: Mapping[str, Any]) -> str:
+    return "[private] " if row.get("private") else ""
+
+
+@query_app.command("info")
+def query_info(agent: str | None = _AS, text: bool = _TEXT, repo: Path | None = _QREPO) -> None:
+    """Who is asking, which view of the vault it gets, and how many notes it can see per folder."""
+    from scout.kb import agent_query as aq
+
+    def lines(r: Any) -> list[str]:
+        view = r.results["view"]
+        if view.get("profile") == "owner":
+            out = ["view: delegate, as the owner's own agent (includes private and kept-home notes)"]
+        else:
+            out = [f"view: {view['kind']}" + (" (includes private notes)" if view["includes_private"] else "")]
+        if view.get("warning"):
+            out.append(f"warning: {view['warning']}")
+        out += [f"  {folder}: {n}" for folder, n in r.results["notes_visible"].items()]
+        return out
+
+    _query_run("info", agent, repo, text, {}, lambda v, who, name: aq.info(v, who, name), lines)
+
+
+@query_app.command("search")
+def query_search(
+    words: str = typer.Argument(..., help="Plain words, not a regex: the notes holding the most of them rank first."),
+    scope: str = typer.Option(
+        "kb", "--in", help="kb (default), projects, people, topics, sources, meetings, action-items or all."
+    ),
+    limit: int = typer.Option(10, "--limit", help="Notes to return, 1-50."),
+    agent: str | None = _AS,
+    text: bool = _TEXT,
+    repo: Path | None = _QREPO,
+) -> None:
+    """The notes that best match some words, best first, each with its freshness and matching lines.
+
+    Exit 1 = nothing matched.
+    """
+    from scout.kb import agent_query as aq
+
+    def lines(r: Any) -> list[str]:
+        out = [f"{_private_mark(n)}{n['path']}  ({n['title']})" for n in r.results]
+        if r.extra.get("truncated"):
+            out.append(f"({r.extra['total_matching_notes'] - len(r.results)} more; raise --limit or narrow --in)")
+        return out or ["No notes matched."]
+
+    params = {"words": words, "scope": scope, "limit": limit}
+    _query_run("search", agent, repo, text, params, lambda v, who, _n: aq.search(v, who, words, scope, limit), lines)
+
+
+@query_app.command("get")
+def query_get(
+    ref: str = typer.Argument(..., help="A name, alias or slug (resolved), or a vault path."),
+    max_bytes: int = typer.Option(60_000, "--max-bytes", help="Cut the body here, in bytes."),
+    agent: str | None = _AS,
+    text: bool = _TEXT,
+    repo: Path | None = _QREPO,
+) -> None:
+    """One note: its frontmatter, freshness (last_updated, last_verified) and body.
+
+    Exit 1 = no note by that name; 3 = a path this agent can't see.
+    """
+    from scout.kb import agent_query as aq
+
+    def lines(r: Any) -> list[str]:
+        if r.results is None:
+            return [f"No note matches {ref!r}."]
+        n = r.results
+        fresh = n["freshness"]
+        head = [
+            f"{_private_mark(n)}{n['path']}",
+            f"last_updated: {fresh['last_updated']}  last_verified: {fresh['last_verified']}",
+            "",
+        ]
+        tail = ["", f"(cut at {max_bytes} bytes of {n['body_bytes']})"] if n["truncated"] else []
+        return head + n["body"].splitlines() + tail
+
+    params = {"ref": ref, "max_bytes": max_bytes}
+    _query_run("get", agent, repo, text, params, lambda v, who, _n: aq.get(v, who, ref, max_bytes), lines)
+
+
+@query_app.command("related")
+def query_related(
+    name: str = typer.Argument(..., help="An entity's name, alias or slug."),
+    hops: int = typer.Option(1, "--hops", help="Relationships to follow, 1-3."),
+    agent: str | None = _AS,
+    text: bool = _TEXT,
+    repo: Path | None = _QREPO,
+) -> None:
+    """The entities linked to one entity by typed relationships, nearest first. Exit 1 = no such entity."""
+    from scout.kb import agent_query as aq
+
+    def lines(r: Any) -> list[str]:
+        if not r.results:
+            return [f"Nothing related to {name!r}."]
+        return [f"  {_private_mark(row)}[{row['hops']}] {row['via']} → {row['entity']}" for row in r.results]
+
+    params = {"name": name, "hops": hops}
+    _query_run("related", agent, repo, text, params, lambda v, who, _n: aq.related(v, who, name, hops), lines)
+
+
+# ----- scoutctl mcp: the query verbs as a remote MCP server (logic in scout/mcp_server.py) ----------
+
+mcp_app = typer.Typer(
+    help="Serve Scout's query verbs (info, search, get, related) as a remote MCP server, for clients that "
+    "reach tools only through a connector (a Claude chat, a phone). Read-only; each token is one agent."
+)
+app.add_typer(mcp_app, name="mcp")
+
+
+@mcp_app.command("serve")
+def mcp_serve(
+    host: str = typer.Option("127.0.0.1", "--host", help="Address to listen on (0.0.0.0 in a container)."),
+    port: int = typer.Option(8765, "--port", help="Port to listen on."),
+    tokens: Path | None = typer.Option(
+        None, "--tokens", help="File of `<agent> <sha256>` lines. Default: $SCOUT_MCP_TOKENS."
+    ),
+    allow_origin: list[str] = typer.Option(
+        [], "--allow-origin", help="Another browser Origin to accept (claude.ai and claude.com always are)."
+    ),
+    repo: Path | None = _QREPO,
+) -> None:
+    """Serve MCP over streamable HTTP at /mcp until stopped. Exit 2 = no vault or no usable tokens.
+
+    A client authenticates with `Authorization: Bearer <token>`, or with the token as the URL's last part
+    (`https://<host>/mcp/<token>`) where it can't set a header, as a claude.ai custom connector can't.
+    Each call reads as the token's agent: what `scoutctl query --as <agent>` would show it.
+    """
+    import os
+
+    from scout import mcp_server as ms
+    from scout.kb import agent_query as aq
+
+    try:
+        store = ms.TokenStore.load(tokens, os.environ)
+    except ms.TokenError as e:
+        print(f"scoutctl mcp serve: {e}", file=sys.stderr)
+        raise typer.Exit(2) from e
+    vault = _query_vault(repo)
+    if vault is None:
+        print("scoutctl mcp serve: no Scout vault is configured on this machine (pass --repo)", file=sys.stderr)
+        raise typer.Exit(2)
+    for agent in store.agents:
+        try:
+            who = aq.reader_for(agent, vault, os.environ)
+            view = aq.view_of(who, vault)
+            seen = f"reads as {who}" + (", private notes included" if view["includes_private"] else "")
+            if view.get("profile") == "owner":
+                seen = f"reads as {who}, the owner's own agent: private and kept-home notes included"
+            if view["kind"] == "none":
+                seen += ": sees nothing (not under privacy.delegates)"
+            if view.get("warning"):
+                seen += f" (warning: {view['warning']})"
+        except aq.QueryError as e:
+            seen = f"refused: {e}"
+        print(f"scoutctl mcp serve: {agent} {seen}", file=sys.stderr)
+    server = ms.make_server(
+        ms.ScoutMCP(vault, store, os.environ, origins=[*ms.DEFAULT_ORIGINS, *allow_origin]), host, port
+    )
+    bound_host, bound_port = server.server_address[:2]
+    print(
+        f"scoutctl mcp serve: {vault} on http://{bound_host!s}:{bound_port}{ms.ENDPOINT}", file=sys.stderr, flush=True
+    )
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+@mcp_app.command("token")
+def mcp_token(agent: str = typer.Argument(..., help="The agent this token is for: duet, codex, claude-ai...")) -> None:
+    """Make a token for one agent. Prints the token (give it to the client) and the hash line the server keeps."""
+    from scout import mcp_server as ms
+    from scout.kb.reader import is_delegate_id
+
+    name = agent.strip().lower()
+    if not is_delegate_id(name):
+        print(
+            f"scoutctl mcp token: {agent!r} isn't an agent id: lower-case letters, digits and hyphens, at most 40",
+            file=sys.stderr,
+        )
+        raise typer.Exit(2)
+    token = ms.new_token()
+    print(f"Token for {name}. It is shown once: put it in the client, not in the server's files.")
+    print(f"  {token}")
+    print(f"The server's line for it (--tokens file or {ms.TOKENS_ENV}):")
+    print(f"  {name} {ms.token_hash(token)}")
 
 
 # Top-level command — `connector-health-report` is a script, not a hook
@@ -4191,7 +4792,10 @@ def _register_agent_runtime() -> None:
         The flag names are the retry wrapper's (it reads --name and rewrites --max-budget-usd).
         For claude-code the CLI's argv is the runners' launch line, word for word. With a run
         timeout (on by default only for runtimes that can't cap their own spend) this process
-        stays as the CLI's parent and stops it at the deadline (exit 124).
+        stays as the CLI's parent and stops it at the deadline (exit 124). It also stays, for a
+        runtime that can tell whether a session has started (Claude Code, once the vault has
+        transcripts), to stop an attempt that starts none within SCOUT_SESSION_START_TIMEOUT_S
+        (default 300 s of awake time; exit 75, which the retry wrapper retries).
         """
         import dataclasses as _dataclasses
 
@@ -7044,6 +7648,60 @@ def _register_delegate() -> None:
             _fail(e, as_json)
         _say_inbox(result, as_json)
 
+    def _trust(delegate: str, repo: Path | None, on: bool) -> None:
+        import os
+
+        from scout.kb import delegate_trust
+        from scout.kb.privacy import load_policy
+        from scout.kb.reader import is_delegate_id
+
+        verb = "trust" if on else "untrust"
+        if not is_delegate_id(delegate):
+            typer.echo(f"scoutctl delegate {verb}: {delegate!r} isn't a delegate id", err=True)
+            raise typer.Exit(2)
+        vault = _query_vault(repo)
+        if vault is None:
+            typer.echo(
+                f"scoutctl delegate {verb}: no Scout vault is configured on this machine (pass --repo)", err=True
+            )
+            raise typer.Exit(2)
+        try:
+            changed = (delegate_trust.grant if on else delegate_trust.revoke)(vault, delegate, os.environ)
+        except (PermissionError, OSError) as e:
+            typer.echo(f"scoutctl delegate {verb}: {e}", err=True)
+            raise typer.Exit(2) from None
+        rule = load_policy(vault).delegate(f"delegate:{delegate}")
+        if on:
+            typer.echo(f"{delegate}: trusted to read as you" + ("" if changed else " (already was)"))
+            if rule is None or rule.profile != "owner":
+                typer.echo(
+                    f"{delegate} reads as a plain delegate until scout-config.yaml gives it "
+                    f"privacy.delegates.{delegate}.profile: owner"
+                )
+        else:
+            typer.echo(f"{delegate}: " + ("no longer trusted to read as you" if changed else "wasn't trusted"))
+
+    @delegate_app.command("trust")
+    def cli_delegate_trust(
+        delegate: str = typer.Argument(..., help="The delegate id, as listed under privacy.delegates."),
+        repo: Path | None = typer.Option(None, "--repo", help="The vault (default: the configured one)."),
+    ) -> None:
+        """Let a delegate with profile: owner read as you (the owner only).
+
+        ``profile: owner`` in scout-config.yaml takes effect only with this grant, kept in the owner store where a
+        scheduled run can't write it. Its private notes and kept-home (local_only_add) paths become visible to
+        that agent from the next request; list paths it must never see under its ``never:`` globs.
+        """
+        _trust(delegate, repo, True)
+
+    @delegate_app.command("untrust")
+    def cli_delegate_untrust(
+        delegate: str = typer.Argument(..., help="The delegate id."),
+        repo: Path | None = typer.Option(None, "--repo", help="The vault (default: the configured one)."),
+    ) -> None:
+        """Withdraw the grant `delegate trust` gave: from the next request it reads as a plain delegate."""
+        _trust(delegate, repo, False)
+
     @delegate_app.command("unlink")
     def cli_delegate_unlink(
         delegate: str = typer.Argument(..., help="The delegate id."),
@@ -7576,6 +8234,10 @@ _DELEGATE_COMMANDS = frozenset(
                 "related",
                 "traverse",
                 "path",
+                "paths",
+                "neighbors",
+                "backlinks",
+                "link-gaps",
                 "name-lookup",
                 "delta",
                 "classify",
@@ -7589,6 +8251,9 @@ _DELEGATE_COMMANDS = frozenset(
         ("pre-session", "data"),
         ("bootstrap", "doctor"),
         ("manifest", "show"),
+        *(("query", name) for name in ("info", "search", "get", "related")),
+        ("mcp", "serve"),  # reads the vault; appends only to the audit log, like `query`
+        ("mcp", "token"),  # prints a new token, touches no file
         ("delegate", "init"),  # writes only the clone's .git/scout-delegate.env, never the tree
         ("inbox", "propose"),  # writes only the agent's inbox clone, never the vault or the mirror
     }

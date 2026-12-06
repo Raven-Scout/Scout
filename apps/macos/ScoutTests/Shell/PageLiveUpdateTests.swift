@@ -19,17 +19,20 @@ struct PageLiveUpdateTests {
 
     // MARK: - Shell (AppState's derived values)
 
-    @Test("the sidebar's Research badge follows the research queue")
-    func researchBadge() async throws {
+    @Test("the sidebar's Lab badge follows the lab list")
+    func labBadge() async throws {
         let vault = try LiveVault(); defer { vault.tearDown() }
         let tree = await LiveAccessibilityTree(vault.window(.controlCenter)); defer { tree.close() }
-        let row = SidebarItem.research.accessibilityIdentifier
-        let badge = SidebarItem.research.badgeDescription(1)
+        let row = SidebarItem.lab.accessibilityIdentifier
         let before = await tree.nodes { $0.element(row) != nil }
-        #expect(before.element(row)?.value.contains(badge) == false)
+        #expect(before.element(row) != nil)
 
-        try vault.writePerFileItem(.research, "2026-06-15-tracing-costs.md", status: "in-progress")
-        vault.state.researchDocumentService.load()
+        vault.script.lab = true
+        await vault.state.labService.refresh()
+        let count = LabListModel.badge(vault.state.labService.list, seen: vault.state.labSeen)
+        try #require(count > 0, "the lab fixture must hold something that needs you")
+        let badge = SidebarItem.lab.badgeDescription(count)
+        #expect(before.element(row)?.value.contains(badge) == false)
 
         let after = await tree.nodes { $0.element(row)?.value.contains(badge) == true }
         #expect(after.element(row)?.value.contains(badge) == true, "\(after.element(row).map(\.description) ?? "no row")")
@@ -304,13 +307,16 @@ private final class LiveScript: @unchecked Sendable {
     private var _usage: String?
     private var _slots = "[]"
     private var _changes = false
+    private var _lab = false
 
     var ledger: String? { get { lock.withLock { _ledger } } set { lock.withLock { _ledger = newValue } } }
     var usage: String? { get { lock.withLock { _usage } } set { lock.withLock { _usage = newValue } } }
     var slots: String { get { lock.withLock { _slots } } set { lock.withLock { _slots = newValue } } }
-    /// Whether `scoutctl changes`, `engagement` and `changes digest` answer
-    /// with the contract fixtures, or fail like an engine without them.
+    /// Whether `scoutctl changes snapshot` answers with the contract
+    /// fixtures, or fails like an engine without them.
     var changes: Bool { get { lock.withLock { _changes } } set { lock.withLock { _changes = newValue } } }
+    /// Whether `scoutctl lab list` answers with the contract fixture.
+    var lab: Bool { get { lock.withLock { _lab } } set { lock.withLock { _lab = newValue } } }
 
     static func answer(_ stdout: String?) throws -> ProcessResult {
         guard let stdout else {
@@ -346,16 +352,23 @@ private struct LiveVault {
         runner.on(command(["runs"])) { _, _, _ in try LiveScript.answer(script.ledger) }
         runner.on(command(["budget", "usage"])) { _, _, _ in try LiveScript.answer(script.usage) }
         runner.on(command(["schedule", "list"])) { _, _, _ in try LiveScript.answer(script.slots) }
-        // The Changes tab runs the found engine's own scoutctl (`/s` below),
-        // not the `false` stand-in, so these match on the arguments alone.
-        // `changes digest` before `changes`: the first matching rule answers.
-        for (prefix, fixture) in [(["changes", "digest"], "changes-digest"), (["changes"], "changes"),
-                                  (["engagement"], "engagement")] {
-            let body = try Self.fixture(fixture)
-            runner.on({ _, args in Array(args.prefix(prefix.count)) == prefix }) { _, _, _ in
-                try LiveScript.answer(script.changes ? body : nil)
+        // The Changes and Lab tabs run the found engine's own scoutctl (`/s`
+        // below, maybe after an interpreter prefix), not the `false` stand-in,
+        // so these match the command words anywhere in the arguments.
+        func words(_ seq: [String]) -> (URL, [String]) -> Bool {
+            { _, args in
+                guard args.count >= seq.count else { return false }
+                return (0...(args.count - seq.count)).contains { Array(args[$0..<$0 + seq.count]) == seq }
             }
         }
+        // The Changes tab's one read, `changes snapshot`: the three contract
+        // documents under one object, as the engine writes it.
+        let snapshot = LoadedChangesService.snapshotJSON(changes: try Self.fixture("changes"),
+                                                         engagement: try Self.fixture("engagement"),
+                                                         digest: try Self.fixture("changes-digest"))
+        runner.on(words(["changes", "snapshot"])) { _, _, _ in try LiveScript.answer(script.changes ? snapshot : nil) }
+        let labList = try Self.fixture("lab-list")
+        runner.on(words(["lab", "list"])) { _, _, _ in try LiveScript.answer(script.lab ? labList : nil) }
         var configuration = AppState.Configuration.testing(scoutDirectory: root, runner: runner)
         // An engine that backs the pages until a test's own check says otherwise.
         let install = EngineInstall(root: URL(fileURLWithPath: "/e"), scoutctl: URL(fileURLWithPath: "/s"),
@@ -383,13 +396,6 @@ private struct LiveVault {
             #"{"key":"\#(key)","type":"briefing","runner":"run-scout.sh","fires_at_local":"07:00","weekdays":["Mon","Tue","Wed","Thu","Fri"],"missed_window_hours":4,"on_miss":"fire","cooldown_minutes":60,"budget_usd":null,"tz":null,"runtime":"local"}"#
         }
         return "[" + rows.joined(separator: ",") + "]"
-    }
-
-    func writePerFileItem(_ config: PerFileTabConfig, _ name: String, status: String) throws {
-        let dir = root.appendingPathComponent(config.directoryDefaultRelative, isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try "---\ntitle: Batch the digest\nstatus: \(status)\n---\n\n# Batch the digest\n"
-            .write(to: dir.appendingPathComponent(name), atomically: true, encoding: .utf8)
     }
 
     func writeActionItems(tasks: [String]) throws {

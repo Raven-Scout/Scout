@@ -27,7 +27,7 @@ struct MainWindowView: View {
             SidebarView(selection: $selection,
                         sessionsBadge: appState.sessionsNeedsYouCount,
                         changesBadge: appState.changesNeedsYouCount,
-                        researchBadge: appState.researchActiveCount,
+                        labBadge: appState.labBadge,
                         settingsBadge: updates.availableCount,
                         settingsAttention: appState.engineNeedsAttention,
                         healthAttention: appState.runHealthNeedsAttention,
@@ -147,12 +147,13 @@ struct MainWindowView: View {
                 .environmentObject(appState.changesService)
                 .environmentObject(appState.changesDecisions)
                 .environment(\.openKBNote, StableAction { [appState] in appState.requestOpenKBNote($0) })
-        case .research:
-            PerFileListView(config: .research)
-                .environmentObject(appState.researchDocumentService)
-                .environmentObject(appState.perFileWriterBox)
+        case .lab:
+            LabListView()
+                .environmentObject(appState.labService)
+                .environment(\.openKBNote, StableAction { [appState] in appState.requestOpenKBNote($0) })
         case .knowledgeBase:
-            KnowledgeBaseView(pendingNote: $appState.pendingKBNote, privacy: appState.knowledgeBasePrivacy)
+            KnowledgeBaseView(pendingNote: $appState.pendingKBNote, privacy: appState.knowledgeBasePrivacy,
+                              openLab: { [appState] in appState.requestedSidebar = .lab })
                 .environmentObject(appState.knowledgeBaseService)
                 .environmentObject(appState.knowledgeBaseWriterBox)
         }
@@ -164,7 +165,7 @@ struct MainWindowView: View {
 /// `nonisolated`: a plain value the pure dimming rule (`SidebarView.isDimmed`)
 /// compares off the main actor.
 nonisolated enum SidebarItem: Hashable, CaseIterable {
-    case controlCenter, health, sessions, actionItems, schedules, changes, research, knowledgeBase
+    case controlCenter, health, sessions, actionItems, schedules, changes, lab, knowledgeBase
 
     /// Short label shown in the bottom status bar's "view" cell.
     var statusLabel: String {
@@ -175,7 +176,7 @@ nonisolated enum SidebarItem: Hashable, CaseIterable {
         case .actionItems:   return "actions"
         case .schedules:     return "schedules"
         case .changes:       return "changes"
-        case .research:      return "research"
+        case .lab:           return "lab"
         case .knowledgeBase: return "knowledge"
         }
     }

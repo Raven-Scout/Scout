@@ -9,11 +9,9 @@ import Foundation
 //    - A *whole-file* write (KB note save, create, schedule save) is refused
 //      when the file's bytes differ from what the page loaded: re-applying a
 //      full overwrite onto someone else's change would clobber it.
-//    - A *targeted* write (an action item addressed by its `[#TAG]`, one
-//      frontmatter field of a research item, a Topics entry) is
-//      re-applied onto the current file instead: scoutctl resolves the tag on
-//      the bytes it reads, and `GuardedFileWrite` re-reads and reapplies a field
-//      rewrite. Only a legacy action item with no tag is addressed by its text,
+//    - A *targeted* write (an action item addressed by its `[#TAG]`, a
+//      Topics entry) is re-applied onto the current file instead: scoutctl
+//      resolves the tag on the bytes it reads. Only a legacy action item with no tag is addressed by its text,
 //      so that one is refused when the day file changed since it was shown.
 // 2. **Atomic write.** Bytes go to a temporary file in the same directory and
 //    are renamed over the target, so a reader never sees half a file. The
@@ -254,6 +252,12 @@ nonisolated enum UndoUnavailable: Equatable, Sendable {
     /// The file changed by more than this write: someone else wrote it at
     /// the same moment, probably a Scout run.
     case mixedEdit
+    /// The write also changed a record outside the vault (a veto, a stop), which undo can't
+    /// take back.
+    case ownerRecord
+    /// A Lab comment: the engine records each owner comment so runs can tell it from a forged
+    /// one, and an undo that removed the line would leave that record vouching for a copy.
+    case labComment
 }
 
 nonisolated struct LineDelta: Equatable, Sendable {

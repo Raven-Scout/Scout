@@ -2,7 +2,11 @@
 
 Assembled deterministically from the two reports and the work queue; no model call, so it can't drift from the data.
 ``build_digest`` returns the v1 document the app's Changes tab and the weekly DM share; ``render_text`` is the plain
-text layout, at most 12 lines, with empty sections left out. Readers never raise."""
+text layout, at most 12 lines, with empty sections left out. Readers never raise.
+
+TODO(changes map step 4, the weekly digest DM): the digest quotes glosses (mistake-pattern and wishlist titles), so
+whatever sends it goes through ``scoutctl kb check-outbound`` first. tests/unit/test_digest_outbound_guard.py fails
+until a sender does."""
 
 from __future__ import annotations
 
@@ -59,6 +63,30 @@ def _wishlist(vault: Path) -> list[dict[str, str]]:
     return [{"slug": slug, "title": title} for _, _, slug, title in items[:MAX_ITEMS]]
 
 
+def _covers_days(engagement: Mapping | None, first: date, last: date) -> bool:
+    """Whether an engagement document holds every local day from ``first`` to ``last``."""
+    if not engagement:
+        return False
+    have = {d.get("date") for d in engagement.get("days", ()) if isinstance(d, Mapping)}
+    return all((first + timedelta(days=i)).isoformat() in have for i in range((last - first).days + 1))
+
+
+def _covers_since(changes: Mapping | None, need: datetime) -> bool:
+    """Whether a changes document holds every change since ``need``: its range starts no later, and when it was cut
+    at its limit, it still shows a change older than ``need`` (rows are newest first)."""
+    if not changes:
+        return False
+    try:
+        if datetime.fromisoformat(changes["since"]) > need:
+            return False
+        if changes.get("truncated"):
+            rows = changes["changes"]
+            return bool(rows) and datetime.fromisoformat(rows[-1]["ts"]) < need
+    except (KeyError, TypeError, ValueError):
+        return False
+    return True
+
+
 def build_digest(
     vault: Path,
     env: Mapping[str, str],
@@ -66,25 +94,28 @@ def build_digest(
     now: datetime,
     tz: ZoneInfo,
     owner_vault: Path | None = None,
+    changes: Mapping | None = None,
+    engagement: Mapping | None = None,
 ) -> dict:
     """The digest of the 7 local days ending today (``tz``) against the 7 before; see the module docstring.
 
     Each report is read once. Engagement covers 14 local days; changes reach back far enough to hold a test that was
-    reviewed in the last 7 days (the review window plus 7 days), so "what it learned" can see it."""
+    reviewed in the last 7 days (the review window plus 7 days), so "what it learned" can see it.
+
+    ``changes`` and ``engagement`` are those reports already built for ``now`` (``scoutctl changes snapshot`` builds
+    all three documents in one process): each is used when it covers the digest's range, rows outside the range are
+    left out, and the digest is the same as one built from its own reads. One that doesn't cover it is read again."""
     today = now.astimezone(tz).date()
     week_start = today - timedelta(days=WEEK - 1)
     review_days = read_settings(env).review_days
-    engagement = engagement_report(
-        vault, env, now=now, since=_local_start(today - timedelta(days=2 * WEEK - 1), tz), tz=tz
-    )
-    changes = changes_report(
-        vault,
-        now=now,
-        since=_local_start(today - timedelta(days=review_days + WEEK), tz),
-        env=env,
-        tz=tz,
-        owner_vault=owner_vault,
-    )
+    engagement_since = today - timedelta(days=2 * WEEK - 1)
+    if not _covers_days(engagement, engagement_since, today):
+        engagement = engagement_report(vault, env, now=now, since=_local_start(engagement_since, tz), tz=tz)
+    assert engagement is not None
+    changes_since = _local_start(today - timedelta(days=review_days + WEEK), tz)
+    if not _covers_since(changes, changes_since):
+        changes = changes_report(vault, now=now, since=changes_since, env=env, tz=tz, owner_vault=owner_vault)
+    assert changes is not None
 
     by_date = {d["date"]: d for d in engagement["days"]}
 
@@ -105,7 +136,8 @@ def build_digest(
         for i in range(WEEK)
     ]
 
-    rows = changes["changes"]
+    # A wider document holds older rows too; the digest reads its own range only.
+    rows = [c for c in changes["changes"] if datetime.fromisoformat(c["ts"]) >= changes_since]
     testing_rows = sorted(
         (c for c in rows if c["test"]["state"] == "testing"), key=lambda c: (c["test"]["review_on"], c["id"])
     )
@@ -161,6 +193,16 @@ def build_digest(
         ],
         "up_next": _wishlist(vault),
         "needs_ok": sum(1 for n in changes["needs_ok"] if n["state"] == "awaiting-ok"),
+        # Governance changes a run made this week without the owner's OK and that still stand (scout.changes
+        # .backstop; one a later commit undid is not counted, as the Changes tab leaves it out); null when git
+        # couldn't say.
+        "bypassed": None
+        if changes.get("governance_bypassed") is None
+        else sum(
+            1
+            for b in changes["governance_bypassed"]
+            if not b.get("undone") and datetime.fromisoformat(b["ts"]).astimezone(tz).date() >= week_start
+        ),
     }
 
 
@@ -217,6 +259,8 @@ def render_text(doc: dict) -> str:
     add("What it learned", [_learned_line(row) for row in sorted(doc["learned"], key=lambda r: not r["suspect"])])
     add("Up next", [f"  • {w['title']}" for w in doc["up_next"]])
     tail = [f"Needs your OK ({doc['needs_ok']}) — open the Changes tab"] if doc["needs_ok"] else []
+    if doc.get("bypassed"):
+        tail.append(f"Changed its own rules without your OK ({doc['bypassed']}) — open the Changes tab")
 
     budget = MAX_LINES - len(head) - len(tail)
     while sum(1 + len(lines) for _, lines in sections) > budget:

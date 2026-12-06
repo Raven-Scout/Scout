@@ -38,7 +38,7 @@ struct AppStateObservationTests {
         appState.runLedgerService.objectWillChange.send()
         appState.budgetSettingsService.objectWillChange.send()
         appState.changesService.objectWillChange.send()
-        appState.researchDocumentService.objectWillChange.send()
+        appState.labService.objectWillChange.send()
         appState.engineHealth.objectWillChange.send()
         appState.sessionLogService.objectWillChange.send()
         appState.scheduleService.objectWillChange.send()
@@ -81,26 +81,6 @@ struct AppStateObservationTests {
         let appState = AppState(configuration: configuration)
         #expect(appState.engineGatesTabs)
         #expect(appState.engineNeedsAttention)
-    }
-
-    /// The Research badge follows its document's items.
-    @Test func researchBadgeFollowsItsDocument() throws {
-        let tmp = tempDirectory()
-        defer { try? FileManager.default.removeItem(at: tmp) }
-        for (config, name, status) in [(PerFileTabConfig.research, "2026-06-15-batch-the-digest.md", "in-progress"),
-                                       (.research, "2026-06-14-old-idea.md", "done")] {
-            let dir = tmp.appendingPathComponent(config.directoryDefaultRelative, isDirectory: true)
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            try "---\ntitle: Item\nstatus: \(status)\n---\n\n# Item\n"
-                .write(to: dir.appendingPathComponent(name), atomically: true, encoding: .utf8)
-        }
-        let state = AppState(configuration: .testing(scoutDirectory: tmp))
-        #expect(state.researchActiveCount == 0)
-
-        state.researchDocumentService.load()
-
-        #expect(state.researchDocumentService.items.count == 2)
-        #expect(state.researchActiveCount == 1)
     }
 
     @Test func healthDotIsRedRunHealthOnly() {
