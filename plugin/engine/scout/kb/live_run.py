@@ -215,19 +215,42 @@ def _runs_script(command: str, script: str) -> bool:
 _CLAUDE_MARKERS: tuple[str, ...] = ("--name", "-p", "--max-budget-usd")
 
 
-def marker_sets() -> tuple[tuple[str, ...], ...]:
-    """Each registered agent runtime's run argv words (spec 2026-11-13 §8.5, Liveness); Claude Code's always."""
-    sets: list[tuple[str, ...]] = [_CLAUDE_MARKERS]
+# A runtime's markers: its argv words and, when it names one, the program argv[0] must be (ProcessMarkers).
+Markers = tuple[tuple[str, ...], str | None]
+
+
+def marker_sets() -> tuple[Markers, ...]:
+    """Each registered agent runtime's run markers (spec 2026-11-13 §8.5, Liveness); Claude Code's always."""
+    sets: list[Markers] = [(_CLAUDE_MARKERS, None)]
     try:
         from scout.agent_runtimes import registry
 
         for rid in registry.ids():
-            words = tuple(registry.get(rid).process_markers().argv_words)
-            if words and words not in sets:
-                sets.append(words)
+            m = registry.get(rid).process_markers()
+            entry: Markers = (tuple(m.argv_words), m.program)
+            if entry[0] and entry not in sets:
+                sets.append(entry)
     except Exception:  # noqa: BLE001 - a broken adapter must not blind liveness to Claude runs
         pass
     return tuple(sets)
+
+
+def _has_markers(command: str, words: tuple[str, ...], program: str | None) -> bool:
+    """Whether ``command`` (``ps``'s, its argv joined by spaces) carries ``words``.
+
+    Without a ``program``, each word anywhere in it (Claude's, Codex's and Gemini's sets, as before). With one,
+    argv[0]'s basename is ``program`` and each word is a whole token after it. ``ps`` loses argv's quoting, so an
+    absolute argv[0] may hold spaces: the first prefix of tokens whose basename is ``program`` is taken for it."""
+    if program is None:
+        return all(w in command for w in words)
+    tokens = command.split(" ")
+    for i in range(len(tokens)):
+        if i and not tokens[0].startswith("/"):
+            return False
+        if os.path.basename(" ".join(tokens[: i + 1])) == program:
+            rest = set(tokens[i + 1 :])
+            return all(w in rest for w in words)
+    return False
 
 
 def run_processes(vault: Path, table: Mapping[int, Proc], *, holder: int | None) -> set[int]:
@@ -244,7 +267,7 @@ def run_processes(vault: Path, table: Mapping[int, Proc], *, holder: int | None)
             out.add(p.pid)
         elif any(_runs_script(cmd, w) for w in wrappers):
             out.add(p.pid)
-        elif any(all(w in cmd for w in words) for words in markers) and any(r in cmd for r in roots):
+        elif any(_has_markers(cmd, words, program) for words, program in markers) and any(r in cmd for r in roots):
             out.add(p.pid)
     return out
 

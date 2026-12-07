@@ -4969,6 +4969,22 @@ def _register_agent_runtime() -> None:
                 raise typer.Exit(3) from e
             typer.echo(_json.dumps(list(argv)))
             return
+        if not _exec.is_anthropic(adapter):
+            # The runners ask `agent-runtime check` first; exec asks again, so no caller can skip the refusal rule
+            # (consent, tier, local-only, token ceiling) for a non-Anthropic runtime (review of #898).
+            from scout.agent_runtimes import check as _check
+
+            refusal = _check.check(
+                vault,
+                adapter,
+                reader=_os.environ.get("SCOUT_READER") or "autonomous",
+                mode=_os.environ.get("SCOUT_MODE") or req.mode or None,
+                interactive=False,
+                binary=req.binary,
+            )
+            if refusal is not None:
+                typer.echo(f"[scout:agent-runtime] {refusal.code}: {refusal.reason}", err=True)
+                raise typer.Exit(refusal.exit_code)
         timeout_s: int | None
         try:
             run_type = _os.environ.get("SCOUT_RUN_TYPE") or None

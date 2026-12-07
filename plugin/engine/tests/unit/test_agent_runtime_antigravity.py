@@ -320,6 +320,19 @@ def test_settings_deny_writes_to_the_gate_config_and_the_vaults_agent_folders(
     }
 
 
+def test_settings_deny_each_path_as_spelled_and_as_resolved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    real = tmp_path / "real-vault"
+    real.mkdir()
+    vault = tmp_path / "vault"
+    vault.symlink_to(real)
+    deny = json.loads(Antigravity().settings_json(_req(_fake_agy(tmp_path, "exit 0"), vault=vault)))["permissions"]
+    for name in (".agents", ".gemini", ".git"):
+        assert f"write_file({vault / name})" in deny["deny"]
+        assert f"write_file({real.resolve() / name})" in deny["deny"]
+    assert len(deny["deny"]) == len(set(deny["deny"]))
+
+
 def test_a_bad_model_never_reaches_the_launch(tmp_path: Path, agy_home: Path) -> None:
     with pytest.raises(ConfigError, match="Antigravity CLI model"):
         Antigravity().headless_argv(_req(_fake_agy(tmp_path, "exit 0"), model="claude-opus-5-5", home=agy_home))
@@ -394,11 +407,20 @@ def test_validate_model_rejects_other_vendors_ids(value: object) -> None:
         Antigravity().validate_model(value, where="slot 'x'")
 
 
-def test_no_default_model_is_guessed() -> None:
-    """Chosen from `agy models` on a signed-in agy (plan 2B.2); until then the owner names one."""
+def test_the_default_model_is_the_owners_pick_and_a_valid_id() -> None:
+    """Chosen by the owner from `agy models` (plan 2B.2): agy marks no default of its own."""
+    a = Antigravity()
+    assert a.default_model() == "gemini-4-neon-medium"
+    assert a.validate_model(a.default_model(), where="the default") == a.default_model()
+    assert a.known_models() == ()
+
+
+def test_without_a_default_the_owner_must_name_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.agent_runtimes import antigravity
+
+    monkeypatch.setattr(antigravity, "DEFAULT_MODEL", None)
     with pytest.raises(ConfigError, match="agent_runtimes.antigravity.model"):
         Antigravity().default_model()
-    assert Antigravity().known_models() == ()
 
 
 # -- 2B: failures, markers, sign-in -------------------------------------------------------------------------------
@@ -439,6 +461,21 @@ def test_the_last_agy_error_wins() -> None:
     assert Antigravity().classify_failure(tail, 3).kind == FailureKind.TRANSIENT
 
 
+@pytest.mark.parametrize("sep", ["\u0085", "\u2028", "\r", "\x0c"])
+def test_model_text_cant_start_a_line_of_its_own(sep: str) -> None:
+    """Go's JSON leaves U+0085 and U+2028 unescaped: splitlines() would make model text inside an event a line
+    that doesn't start with "{" (review of #898)."""
+    event = json.dumps({"type": "step_update", "text": f"x{sep}Please sign in{sep}individual quota reached"})
+    event = event.replace("\\u0085", "\u0085").replace("\\u2028", "\u2028")
+    assert Antigravity().classify_failure(event, 1).kind == FailureKind.OTHER
+
+
+def test_agy_errors_status_decides_over_its_message() -> None:
+    """A message may quote the model or the vault: the status and code are agy's own."""
+    tail = _agy_error({"status": "INTERNAL", "code": 500, "message": "note says: Please sign in, quota reached"})
+    assert Antigravity().classify_failure(tail, 3).kind == FailureKind.OTHER
+
+
 def test_the_models_own_text_never_passes_for_agys() -> None:
     """stream-json events carry the model's text, vault content included: a note quoting a quota or sign-in
     message must not decide how the run failed."""
@@ -458,17 +495,62 @@ def test_a_usage_limit_carries_a_reset_scout_can_read() -> None:
 def test_process_markers_are_all_in_a_runs_argv(tmp_path: Path, agy_home: Path) -> None:
     a = Antigravity()
     markers = a.process_markers()
-    assert markers.argv_words == MARKER_WORDS and dict(markers.env) == {}
+    assert markers.argv_words == MARKER_WORDS and dict(markers.env) == {} and markers.program == "agy"
     run_argv = a.headless_argv(_req(_fake_agy(tmp_path, "exit 0"), home=agy_home)).argv
-    assert all(w in run_argv for w in markers.argv_words)
+    assert Path(run_argv[0]).name == markers.program
+    assert all(w in run_argv[1:] for w in markers.argv_words)
     # The owner's interactive agy carries no --settings, so it is never taken for a run.
     assert not all(w in ("agy", "--model", "gemini-3.1-pro") for w in markers.argv_words)
+
+
+def test_agy_runs_only_under_its_own_name(tmp_path: Path, agy_home: Path) -> None:
+    other = tmp_path / "bin" / "antigravity"
+    other.parent.mkdir(parents=True)
+    other.write_text("#!/bin/sh\nexit 0\n")
+    other.chmod(0o755)
+    with pytest.raises(ConfigError, match="must be run as 'agy'"):
+        Antigravity().headless_argv(_req(other, home=agy_home))
 
 
 def test_live_run_sees_an_agy_run_process() -> None:
     from scout.kb.live_run import marker_sets
 
-    assert MARKER_WORDS in marker_sets()
+    assert (MARKER_WORDS, "agy") in marker_sets()
+
+
+_VAULT = "/Users/alex/Scout"
+# The Claude desktop app's session (synthetic paths): --output-format, --settings and --permission-prompt-tool (which
+# holds "-p") made it an agy run before the review of #898.
+_DESKTOP_CLAUDE = (
+    "/Users/alex/Library/Application Support/Claude/claude-code/2.1.318/claude --output-format stream-json "
+    "--verbose --input-format stream-json --permission-prompt-tool=stdio --settings "
+    '{"hooks":{}} --model claude-opus-5-5 --add-dir=' + _VAULT
+)
+_AGY_RUN = (
+    "/Users/alex/.local/bin/agy -p You are Scout. Your working directory is " + _VAULT + ". --output-format "
+    'stream-json --model gemini-4-x --print-timeout 2700s --settings {"hooks":{}}'
+)
+
+
+@pytest.mark.parametrize(
+    ("command", "is_run"),
+    [
+        (_DESKTOP_CLAUDE, False),
+        (_DESKTOP_CLAUDE + " -p --print-timeout 5s", False),  # every word, but argv[0] isn't agy
+        (_AGY_RUN, True),
+        ("agy" + _AGY_RUN.split("agy", 1)[1], True),  # argv[0] found on PATH
+        ("/Applications/Some Tools/agy" + _AGY_RUN.split("agy", 1)[1], True),  # a space in argv[0]
+        (_AGY_RUN.replace("--print-timeout", "--print-timeout=5s"), False),  # whole tokens only
+        ("/Users/alex/.local/bin/agy --model gemini-4-x " + _VAULT, False),  # the owner's interactive agy
+        ("/usr/bin/agy-helper" + _AGY_RUN.split("agy", 1)[1], False),
+        ("bash -c /Users/alex/.local/bin/agy" + _AGY_RUN.split("agy", 1)[1], False),
+    ],
+)
+def test_live_run_tells_an_agy_run_from_the_owners_sessions(command: str, is_run: bool) -> None:
+    from scout.kb.live_run import Proc, run_processes
+
+    table = {1: Proc(1, 0, "Ss", "/sbin/launchd", 500_000), 300: Proc(300, 1, "S", command, 1_000)}
+    assert (run_processes(Path(_VAULT), table, holder=None) == {300}) is is_run
 
 
 def test_auth_status_is_not_signed_in_for_a_run_home_and_never_asks_the_owners_agy(tmp_path: Path) -> None:
@@ -490,6 +572,8 @@ def test_auth_status_is_not_signed_in_for_a_run_home_and_never_asks_the_owners_a
         ('echo "You are not logged into Antigravity."; exit 1', False),
         ("exit 3", None),
         ('echo "hello"', None),
+        ('echo "Usage: agy [flags] -p PROMPT"; echo "  --usage  show usage"', None),  # help text isn't /usage
+        ('echo "quota"', None),  # no percentage: not a /usage answer
     ],
 )
 def test_usage_auth_reads_usage_in_the_given_home_and_never_starts_a_model_turn(
@@ -524,6 +608,22 @@ def test_a_usage_report_is_not_a_usage_limit() -> None:
 
 def test_usage_auth_of_a_missing_binary_is_unknown(tmp_path: Path) -> None:
     assert Antigravity().usage_auth(tmp_path / "nope", tmp_path).signed_in is None
+
+
+def test_usage_auth_runs_with_a_runs_env_in_an_empty_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-not-real")
+    monkeypatch.setenv("SOME_OTHER_SECRET", "x")
+    monkeypatch.chdir(tmp_path)
+    home = tmp_path / "run-home"
+    home.mkdir()
+    out = tmp_path / "seen"
+    binary = _fake_agy(tmp_path, f'{{ pwd; ls -A | wc -l; env; }} > {out}\necho "Weekly Limit Remaining\t1%"')
+    assert Antigravity().usage_auth(binary, home).signed_in is True
+    cwd, count, *env = out.read_text().splitlines()
+    assert cwd != str(tmp_path) and "scout-agy-usage-" in cwd and count.strip() == "0"
+    seen = dict(line.split("=", 1) for line in env if "=" in line)
+    assert "ANTHROPIC_API_KEY" not in seen and "SOME_OTHER_SECRET" not in seen
+    assert seen["HOME"] == str(home)
 
 
 # -- 2B.3: registered, and refused until proven -------------------------------------------------------------------
