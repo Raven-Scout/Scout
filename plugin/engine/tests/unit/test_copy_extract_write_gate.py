@@ -1222,6 +1222,16 @@ def test_a_ditto_target_too_big_to_look_through_for_links_is_refused(
         "ditto -x -k /tmp/b.zip {S} | {{ cat >/dev/null; tar -xf /tmp/links.tar -C {S}; }}",
         "ditto -x -k /tmp/b.zip {S} | ( cat >/dev/null; tar -xf /tmp/links.tar -C {S} )",
         "ditto -x -k /tmp/b.zip {S} | cat | tar -xf /tmp/links.tar -C {S}",
+        # re-review of #876: a pipeline nested in a later member, a compound command, a group piped onward
+        "ditto -x -k /tmp/b.zip {S} | {{ cat | cat; tar -xf /tmp/links.tar -C {S}; }}",
+        "ditto -x -k /tmp/b.zip {S} | ( cat | cat; tar -xf /tmp/links.tar -C {S} )",
+        "ditto -x -k /tmp/b.zip {S} | if true; then tar -xf /tmp/links.tar -C {S}; fi",
+        "(ditto -x -k /tmp/b.zip {S}) | tar -xf /tmp/links.tar -C {S}",
+        "{{ cat /tmp/f | cat; ditto -x -k /tmp/b.zip {S}; }} | tar -xf /tmp/links.tar -C {S}",
+        # a nested walk doesn't end the outer pipeline
+        "ditto -x -k /tmp/b.zip {S} | sh -c 'tar -xf /tmp/links.tar -C {S}'",
+        "ditto -x -k /tmp/b.zip {S} | echo $(tar -xf /tmp/links.tar -C {S})",
+        ": <(ditto -x -k /tmp/b.zip {S}); tar -xf /tmp/links.tar -C {S}",  # the substitution may still be running
     ],
 )
 def test_ditto_extracting_after_a_step_that_may_make_links_is_denied(vault: Path, scratch: Path, form: str) -> None:
@@ -1238,6 +1248,7 @@ def test_ditto_extracting_after_a_step_that_may_make_links_is_denied(vault: Path
         "ditto -x -k /tmp/b.zip {S}/out && mv {S}/out/x {S}/kept",
         "cd {S} && ditto -x -k /tmp/b.zip .",
         "ditto -x -k /tmp/b.zip {S}/out; ls {S}/out | sed -n 1,5p",  # a later pipeline runs after the extract
+        "ditto -x -k /tmp/b.zip {S}/out 2>&1 | tail -5; tar -xf /tmp/a.tar -C {S}/other",  # after its pipeline
         "[ -d {S}/out ] || mkdir {S}/out; ditto -x -k /tmp/b.zip {S}/out 2>&1 | tail -5",
         "tar -xf /tmp/a.tar -C {S}/a && ditto /tmp/src {S}/copy",  # ditto's copy doesn't follow links
         "tar -xf /tmp/a.tar -C {S}/a && ditto -c -k /tmp/src {S}/a.zip",
