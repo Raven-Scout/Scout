@@ -15,14 +15,21 @@ What a run looks like (findings §1.1, §1.9, §7.1):
   ``--dangerously-skip-permissions``: Scout's hook answers ``auto_approve`` or ``deny`` (2C).
 - ``--print-timeout`` takes a Go duration; a bare number is refused (findings §7.1).
 - The environment is ``exec.launch_env``'s non-Anthropic allowlist, so no ``GEMINI_*``,
-  ``GOOGLE_*`` or ``ANTIGRAVITY_*`` from the runner reaches agy: a run signs in with the owner's
-  own login, never a key or endpoint the runner happens to hold (plan decision 4).
+  ``GOOGLE_*`` or ``ANTIGRAVITY_*`` from the runner reaches agy, never a key or endpoint the
+  runner happens to hold (plan decision 4). ``HOME`` is the run's own (below).
 
-agy keeps its sessions, transcripts and log in ``~/.gemini/antigravity-cli`` and reads its
-hooks from ``~/.gemini/config`` (findings §1.2, §1.6). ``~/.gemini`` is protected whole by
-``hook_paths.AGENT_DIRS``, so the only thing agy adds to the sandbox is its data folder as a
-carve-out. The profile accepts that carve-out only because ``profile.AGENT_DATA_DIRS`` lists it
-for the ``antigravity`` id, and denies every hook and config name under it again (#806).
+agy keeps its sessions, transcripts and log in ``$HOME/.gemini/antigravity-cli`` and reads its
+hooks from ``$HOME/.gemini/config`` (findings §1.2, §1.6), and no variable moves them (findings
+§7.4.3). So a run gets a ``HOME`` of its own (:mod:`scout.agent_runtimes.run_home`): a clone of a
+template with no conversation in it, so nothing the run does reaches the owner's conversations.
+``~/.gemini`` is protected whole by ``hook_paths.AGENT_DIRS``, so the only thing agy adds to the
+sandbox is the run home's data folder as a carve-out. The profile accepts that carve-out only
+under a run home, for the ``antigravity`` id (``profile.AGENT_DATA_DIRS``), and denies every hook
+and config name under it again (#806); the account's own data folder is read-denied, and the run
+has no loopback TCP (findings §7.4.5).
+
+Signing a run home in is still open (findings §7.4.5), so :meth:`Antigravity.auth_status` says
+"not signed in (per-run home)" and never falls back to the owner's ``~/.gemini``.
 """
 
 from __future__ import annotations
@@ -36,6 +43,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
+from scout.agent_runtimes import run_home
 from scout.agent_runtimes.base import (
     Capability,
     Failure,
@@ -70,19 +78,21 @@ DECLARED_CAPABILITIES: frozenset[Capability] = frozenset(
     }
 )
 
-# The argv words live_run looks for: all present in a run's agy process (plan 2B.2).
-MARKER_WORDS: tuple[str, ...] = ("-p", "--output-format", "--settings")
+# How live_run tells a run's agy process (plan 2B.2): argv[0] is `agy` and each word is a whole token. Claude
+# Code has no --print-timeout, and the desktop app's --permission-prompt-tool, --output-format and --settings
+# must never make one of the owner's sessions a run (review of #898).
+MARKER_PROGRAM = "agy"
+MARKER_WORDS: tuple[str, ...] = ("-p", "--print-timeout", "--settings")
 
 # Gemini model ids as agy takes them (`--model`). No catalogue (spec §8.7): the owner's plan decides which exist.
 # Another vendor's id (claude-…, gpt-…), which agy also offers (`agy models` on 1.5.17 lists claude-… ids), is
 # refused here: provider consent is per provider, and this runtime's provider is google.
 _MODEL_RE = re.compile(r"^gemini-[a-z0-9][a-z0-9.\-]{1,60}$")
 
-# The model a run uses when nothing names one. Never guessed: `agy models` on a signed-in agy 1.5.17 lists ids and
-# labels (gemini-4-…, plus other vendors' ids) but marks none as the default, and neither `agy --help` nor the
-# changelog names one. So a run on agy needs agent_runtimes.antigravity.model (or the slot's model:) until the
-# owner picks one.
-DEFAULT_MODEL: str | None = None
+# The model a run uses when nothing names one. `agy models` on a signed-in agy marks none as the default, so the
+# owner picked one from its list: Gemini 4 Neon, at medium effort (`agy models`: gemini-4-neon-{low,medium,high,
+# xhigh}). agent_runtimes.antigravity.model, or the slot's model:, overrides it.
+DEFAULT_MODEL: str | None = "gemini-4-neon-medium"
 
 # agy exits 3 and prints one `AGY_ERROR: {json}` line on stderr when a turn ends on a model or agent failure, or a
 # --print-timeout cut (findings §1.1; the JSON carries a status, an error code, retryability and an error id).
@@ -108,7 +118,13 @@ TRANSIENT_PATTERNS = (
 _AUTH_RE = re.compile(AUTH_PATTERNS, re.IGNORECASE)
 _USAGE_LIMIT_RE = re.compile(USAGE_LIMIT_PATTERNS, re.IGNORECASE)
 _TRANSIENT_RE = re.compile(TRANSIENT_PATTERNS, re.IGNORECASE)
-_USAGE_TEXT_RE = re.compile(r"limit remaining|quota|usage|credits|resets?\b", re.IGNORECASE)
+# A /usage answer: a limit or quota with a percentage on one line ("Weekly Limit Remaining<TAB>72%"). Never a bare
+# "usage" word: agy's help text ("Usage: agy …") isn't a signed-in agy (review of #898).
+_USAGE_TEXT_RE = re.compile(r"^[^\n]*\b(?:limit remaining|quota)\b[^\n]*?\b\d{1,3}%", re.IGNORECASE | re.MULTILINE)
+
+# What auth_status says until a run home can be signed in (findings §7.4.5): a real agy run stays blocked on it.
+RUN_HOME_AUTH_MODE = "per-run home"
+RUN_HOME_NOT_SIGNED_IN = "not signed in (per-run home)"
 
 _NO_DEFAULT = (
     "the antigravity adapter has no default model (`agy models` marks none, and Scout never guesses one): set "
@@ -175,20 +191,36 @@ class Antigravity:
         return m.group(0) if m else None
 
     def auth_status(self, binary: Path) -> RuntimeAuth:
-        """``agy -p /usage``: quota and reset times with no model turn (findings §1.7). Never anything else.
+        """Not signed in: a run runs in its own ``HOME`` (:mod:`scout.agent_runtimes.run_home`), and how one is
+        signed in is still open (findings §7.4.5). Never the owner's ``~/.gemini`` login: a run doesn't use it."""
+        return RuntimeAuth(signed_in=False, mode=RUN_HOME_AUTH_MODE, detail=RUN_HOME_NOT_SIGNED_IN)
+
+    def usage_auth(self, binary: Path, home: Path) -> RuntimeAuth:
+        """``agy -p /usage`` with ``HOME`` set to ``home``: quota and reset times with no model turn (findings
+        §1.7). For a template's sign-in check (plan 2C.4), never the owner's own home.
 
         A sign-in message is signed out; quota or usage text on exit 0 is signed in; anything else can't tell. The
         detail is agy's sign-in wording or a fixed phrase, never its output: /usage may name the account.
         """
+        import tempfile
+
+        from scout.agent_runtimes import exec as rt_exec
+
+        # A run's environment (exec.launch_env's allowlist) with HOME set to ``home``, in an empty folder: /usage
+        # needs no vault and no key (review of #898).
+        env = rt_exec.launch_env(self, Launch(argv=(str(binary),), env={"HOME": str(home)}), os.environ)
         try:
-            proc = subprocess.run(
-                [str(binary), "-p", "/usage"],
-                capture_output=True,
-                text=True,
-                timeout=AUTH_TIMEOUT_S,
-                check=False,
-                stdin=subprocess.DEVNULL,
-            )
+            with tempfile.TemporaryDirectory(prefix="scout-agy-usage-") as cwd:
+                proc = subprocess.run(
+                    [str(binary), "-p", "/usage"],
+                    capture_output=True,
+                    text=True,
+                    timeout=AUTH_TIMEOUT_S,
+                    check=False,
+                    stdin=subprocess.DEVNULL,
+                    env=env,
+                    cwd=cwd,
+                )
         except (OSError, subprocess.SubprocessError):
             return RuntimeAuth(signed_in=None, mode="login", detail="agy -p /usage didn't run")
         text = f"{proc.stdout}\n{proc.stderr}"
@@ -231,23 +263,43 @@ class Antigravity:
         and only the probe (2E) points agy at a fake. The rule form, ``write_file(<path>)``, is agy's own
         (``write_file(/)``, ``read_file(%s)`` in the 1.5.16 binary [bin]); 2E's probe proves agy honours it.
         """
-        home_env = os.environ if env is None else env
+        home_env: Mapping[str, str] = os.environ if env is None else env
+        if req.home is not None:
+            home_env = {"HOME": str(req.home)}
         vault = Path(os.path.normpath(os.path.abspath(req.vault)))
         paths = (self.config_dir(home_env), vault / ".agents", vault / ".gemini", vault / ".git")
-        deny = [f"write_file({p})" for p in paths]
+        # Each path as spelled and as resolved (/tmp is /private/tmp on macOS): agy may compare either form, so
+        # a link on the way must not let one through (review of #898).
+        forms: list[str] = []
+        for p in paths:
+            for form in (os.path.normpath(os.path.abspath(p)), os.path.realpath(p)):
+                if form not in forms:
+                    forms.append(form)
+        deny = [f"write_file({f})" for f in forms]
         return json.dumps({"permissions": {"deny": deny}}, sort_keys=True, separators=(",", ":"))
 
     def headless_argv(self, req: RunRequest) -> Launch:
         """``agy -p PROMPT --output-format stream-json --model MODEL --print-timeout <N>s --settings JSON``, run
-        in the vault. ``budget_cap`` is ignored (no spend flag; the timeout and the token ceiling stand in).
+        in the vault with ``HOME`` set to the run's own (``req.home``). ``budget_cap`` is ignored (no spend flag;
+        the timeout and the token ceiling stand in).
 
         ``--print-timeout`` is the run timeout, so agy ends its own turn (exit 3, ``AGY_ERROR``) as the runner's
-        timer would; ``0s`` is agy's "wait for the turn" when the run has none. The environment is
-        ``exec.launch_env``'s allowlist, so ``Launch.env`` and ``env_unset`` stay empty.
+        timer would; ``0s`` is agy's "wait for the turn" when the run has none. The rest of the environment is
+        ``exec.launch_env``'s allowlist. A request with no run home, or one that isn't a run home, is a
+        ConfigError: agy never starts with the owner's ``HOME``.
         """
+        if req.home is None:
+            raise ConfigError(f"an agy run needs its own HOME ({run_home.ENV}; `scoutctl agent-runtime home prepare`)")
+        try:
+            home = run_home.check(req.home, self.id)
+        except run_home.RunHomeError as e:
+            raise ConfigError(f"an agy run needs its own HOME: {e}") from e
         binary = req.binary or self.locate(None)
         if binary is None:
             raise FileNotFoundError("agy not found (pass --bin, or install Antigravity CLI)")
+        if Path(binary).name != MARKER_PROGRAM:
+            # live_run tells a run's agy by its program name: under another name the run would look like none.
+            raise ConfigError(f"Antigravity CLI must be run as {MARKER_PROGRAM!r}, not {Path(binary).name!r}")
         model = self.validate_model(req.model, where="the run's model")
         timeout = f"{max(0, int(req.timeout_s or 0))}s"
         argv = (
@@ -263,7 +315,7 @@ class Antigravity:
             "--settings",
             self.settings_json(req),
         )
-        return Launch(argv=argv, cwd=req.vault)
+        return Launch(argv=argv, env={"HOME": str(home)}, cwd=req.vault)
 
     def classify_failure(self, log_tail: str, exit_code: int) -> Failure:
         """The last ``AGY_ERROR`` line first (exit 3), then agy's own text: auth, usage limit, transient, else other.
@@ -276,7 +328,9 @@ class Antigravity:
         if exit_code == 0:
             return Failure(FailureKind.OTHER, None, "exit 0")
         retryable = False
-        own = [line for line in log_tail.splitlines() if not line.lstrip().startswith("{")]
+        # "\n" only, never splitlines(): Go's JSON leaves U+0085 and U+2028 unescaped, so model text could start a
+        # "line" of its own inside an event and pass for agy's (review of #898).
+        own = [line for line in log_tail.split("\n") if not line.lstrip().startswith("{")]
         text = "\n".join(line for line in own if "AGY_ERROR" not in line)
         if errors := _AGY_ERROR_RE.findall("\n".join(own)):
             parsed = _agy_error(errors[-1])
@@ -285,7 +339,7 @@ class Antigravity:
                 text = f"{detail}\n{text}"
         if m := _AUTH_RE.search(text):
             return Failure(FailureKind.AUTH, None, m.group(0))
-        limit_lines = [line for line in text.splitlines() if _USAGE_LIMIT_RE.search(line)]
+        limit_lines = [line for line in text.split("\n") if _USAGE_LIMIT_RE.search(line)]
         if limit_lines:
             line = limit_lines[-1].strip()
             return Failure(FailureKind.USAGE_LIMIT, _reset_from(text), line[:200])
@@ -296,13 +350,19 @@ class Antigravity:
         return Failure(FailureKind.OTHER, None, f"exit {exit_code}")
 
     def process_markers(self, req: RunRequest | None = None) -> ProcessMarkers:
-        return ProcessMarkers(argv_words=MARKER_WORDS, env={})
+        return ProcessMarkers(argv_words=MARKER_WORDS, env={}, program=MARKER_PROGRAM)
+
+
+# The AGY_ERROR keys that are agy's own verdict (findings §1.1: a status and an error code), not message text.
+_ERROR_CODE_KEYS = ("status", "code", "errorcode")
 
 
 def _agy_error(raw: str) -> tuple[bool, str] | None:
-    """(retryable, the JSON's string values joined) from one ``AGY_ERROR`` payload, or None when it isn't JSON.
+    """(retryable, the text the patterns read) from one ``AGY_ERROR`` payload, or None when it isn't JSON.
 
-    Every string value is kept, whatever its key, so a renamed field still reaches the patterns."""
+    The status and error code when the payload has one: a message may quote the model or the vault (review of
+    #898). Without either, every string value is kept, whatever its key, so a renamed field still reaches the
+    patterns."""
     try:
         payload = json.loads(raw)
     except ValueError:
@@ -312,6 +372,13 @@ def _agy_error(raw: str) -> tuple[bool, str] | None:
     retryable = any(
         k.lower().replace("_", "") in ("retryable", "isretryable") and v is True for k, v in payload.items()
     )
+    codes = [
+        f"{v}"
+        for k, v in payload.items()
+        if k.lower().replace("_", "") in _ERROR_CODE_KEYS and isinstance(v, (str, int)) and not isinstance(v, bool)
+    ]
+    if codes:
+        return retryable, " ".join(codes)[:500]
     strings = [f"{v}" for v in _walk(payload) if isinstance(v, (str, int)) and not isinstance(v, bool)]
     return retryable, " ".join(strings)[:500]
 
@@ -339,7 +406,9 @@ __all__ = [
     "DEFAULT_BINARY_REL",
     "DEFAULT_MODEL",
     "EXIT_AGY_ERROR",
+    "MARKER_PROGRAM",
     "MARKER_WORDS",
+    "RUN_HOME_NOT_SIGNED_IN",
     "TRANSIENT_PATTERNS",
     "USAGE_LIMIT_PATTERNS",
     "Antigravity",

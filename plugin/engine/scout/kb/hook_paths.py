@@ -179,6 +179,11 @@ ANYWHERE = "a write the gate can't place"  # an option or variable it can't see 
 UNPACKED = "a write inside a folder this command unpacks an archive into"
 
 AGENT_DIRS = (".codex", ".gemini", ".agents", ".grok", ".cursor")
+# The agent CLIs' per-run homes and their templates (scout.agent_runtimes.run_home): only the runner, outside any
+# run, makes and removes them, and only install makes a template. An agy run writes only its own home's data folder,
+# a kernel carve-out for that run alone (scout.sandbox.profile).
+AGENT_HOMES_DIR = ".scout-agent-homes"
+AGENT_HOMES = "the agent CLIs' per-run homes"
 CLAUDE_SETTINGS_FILES = ("settings.json", "settings.local.json")
 VAULT_CLAUDE_DIRS = ("hooks", "commands", "agents")
 SHELL_STARTUP = (".zshenv", ".zshrc", ".zprofile", ".zlogin", ".bash_profile", ".bashrc", ".bash_login", ".profile")
@@ -632,6 +637,7 @@ def protected_specs(
         add(home / ".claude.json", AGENT_SETTINGS, tree=False)
         for name in AGENT_DIRS:
             add(home / name, AGENT_SETTINGS, tree=True)
+        add(home / AGENT_HOMES_DIR, AGENT_HOMES, tree=True)
     for root in engine_roots(env):
         # The owner's stores sit among the engine's roots but aren't the engine (review of #649, N2).
         owner = root.name in OWNER_STATE_NAMES and (root.parent.name == "scout" or root.name == KB_GATE_SCRIPTS_NAME)
@@ -1095,11 +1101,17 @@ def prefix_write_protected(prefix: str | Path, vault: Path | None, env: Mapping[
 # denied, by the shared prefix. For every runtime: a Claude run has none of them, so it costs it nothing.
 AGY_SERVER_ENV: tuple[str, ...] = ("ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN", "ANTIGRAVITY_AGENTAPI_EXE")
 AGY_SERVER_ENV_PREFIX = "ANTIGRAVITY_"
+# agy's client for the same server needs no variable in the command (findings §7.4.1): `agentapi new-conversation …`,
+# the data dir's bin/agentapi shim by its path, or `agy agentapi …`. Its name is denied too, in any case (§7.4.5). A
+# speed bump like the prefix: in an agy run the kernel refuses loopback TCP, so the server is unreachable anyway.
+AGY_SERVER_WORDS: tuple[str, ...] = ("agentapi",)
 
 
 def names_agy_server_env(command: str) -> bool:
-    """The command's text names an ``ANTIGRAVITY_*`` variable, in any case (``env | grep -i antigravity_`` too)."""
-    return AGY_SERVER_ENV_PREFIX.casefold() in command.casefold()
+    """The command's text names an ``ANTIGRAVITY_*`` variable or agy's ``agentapi`` client, in any case
+    (``env | grep -i antigravity_``, ``~/.gemini/antigravity-cli/bin/agentapi``, ``agy agentapi`` too)."""
+    folded = command.casefold()
+    return any(word.casefold() in folded for word in (AGY_SERVER_ENV_PREFIX, *AGY_SERVER_WORDS))
 
 
 # The two secrets a run reads itself (`scoutctl notify telegram`, and the run prompts' Telegram steps), unless its

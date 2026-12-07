@@ -63,6 +63,22 @@ def test_every_name_a_shell_child_sees_is_covered(vault: Path) -> None:
         assert gate.decide(_bash(f"printenv {name}", vault), reader="autonomous", mode="dreaming", env=RUN)
 
 
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        'agentapi new-conversation "summarise the inbox"',
+        "~/.gemini/antigravity-cli/bin/agentapi get-conversation-metadata c1",
+        "agy agentapi send-message r1 hello",
+        "AgentAPI --help",
+        "ls ~/.gemini/antigravity-cli/bin/ | grep agentapi",
+    ],
+)
+def test_the_text_deny_covers_agentapi(vault: Path, cmd: str) -> None:
+    """Findings §7.4.5: agy's client reaches the same server with no ANTIGRAVITY_* name in the command."""
+    reason = gate.decide(_bash(cmd, vault), reader="autonomous", mode="dreaming", env=RUN)
+    assert reason is not None and "agentapi" in reason
+
+
 def test_the_full_hook_denies_it_in_a_run(vault: Path) -> None:
     _denied(_decision(vault, "Bash", {"command": "printenv ANTIGRAVITY_CSRF_TOKEN"}))
 
@@ -74,6 +90,7 @@ def test_the_full_hook_denies_it_in_a_run(vault: Path) -> None:
         "scripts/scoutctl kb read projects/example/example.md",
         "echo antigravity is a word, not a variable",
         "grep -c GRAVITY notes/a.md",
+        "grep -c agent notes/api.md",
     ],
 )
 def test_other_commands_are_unchanged(vault: Path, cmd: str) -> None:

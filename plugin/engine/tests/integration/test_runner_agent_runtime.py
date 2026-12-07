@@ -92,7 +92,9 @@ def _outcomes(scout_dir: Path) -> list[dict[str, object]]:
 # -- stub scoutctl ------------------------------------------------------------------------------------------
 
 
-def _stub_scoutctl(tmp_path: Path, *, resolve: str | None = "claude-code", check_rc: int = 0) -> tuple[Path, Path]:
+def _stub_scoutctl(
+    tmp_path: Path, *, resolve: str | None = "claude-code", check_rc: int = 0, home: str = "exit 0"
+) -> tuple[Path, Path]:
     calls = tmp_path / "scoutctl.calls"
     script = tmp_path / "bin" / "scoutctl"
     script.parent.mkdir(parents=True, exist_ok=True)
@@ -101,6 +103,7 @@ def _stub_scoutctl(tmp_path: Path, *, resolve: str | None = "claude-code", check
         "#!/bin/bash\n"
         f'echo "$*" >> "{calls}"\n'
         f'if [ "$1 $2" = "agent-runtime resolve" ]; then {answer}; fi\n'
+        f'if [ "$1 $2 $3" = "agent-runtime home prepare" ]; then {home}; fi\n'
         f'if [ "$1 $2" = "agent-runtime check" ]; then echo "[scout:agent-runtime] stub"; exit {check_rc}; fi\n'
         'if [ "$1 $2" = "model resolve" ]; then echo sonnet; exit 0; fi\n'
         "exit 0\n",
@@ -119,6 +122,7 @@ def _stub_wrapper(scout_dir: Path) -> Path:
         f'printf \'%s\\n\' "$@" > "{argv_file}"\n'
         f'printf \'%s\\n\' "${{SCOUT_AGENT_BIN-<unset>}}" "${{SCOUT_AGENT_RUNTIME-<unset>}}" '
         f'"${{SCOUT_RUN_AWAKE_STARTED-<unset>}}" > "{argv_file}.env"\n'
+        f'printf \'%s\\n\' "${{SCOUT_AGENT_HOME-<unset>}}" > "{argv_file}.home"\n'
         "exit 0\n",
         encoding="utf-8",
     )
@@ -259,6 +263,47 @@ def test_an_engine_without_the_command_launches_claude_directly(tmp_path: Path, 
     argv = argv_file.read_text(encoding="utf-8").splitlines()
     assert argv[1:7] == ["/opt/claude/bin/claude", "--permission-mode", "auto", "--model", "sonnet", "--max-budget-usd"]
     assert "this engine has no agent-runtime command" in _log(scout_dir)
+
+
+@pytest.mark.parametrize(("name", "slot_key"), [*RUNNERS, ("run-respond.sh.tmpl", "respond")])
+def test_an_agy_run_gets_its_own_home_and_the_runner_removes_it(tmp_path: Path, name: str, slot_key: str) -> None:
+    """Findings §7.4.5: the runner makes the run's HOME before the profile, names it to the profile and to exec,
+    and removes it on exit. Claude runs never ask for one (test_runner_launches_through_exec)."""
+    home = "/accounts/alex/.scout-agent-homes/antigravity/runs/1-0123456789ab"
+    scout_dir, script, calls, argv_file = _setup(tmp_path, name, resolve="antigravity", home=f'echo "{home}"; exit 0')
+    env = _env(slot_key)
+    env.pop("SCOUT_RUN_SANDBOX")
+    result = subprocess.run([str(script)], env=env, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    log_calls = calls.read_text(encoding="utf-8")
+    prepare = log_calls.index("agent-runtime home prepare --runtime antigravity --owner-pid ")
+    profile = log_calls.index(f"sandbox profile --vault {scout_dir} --runtime antigravity --agent-home {home}\n")
+    assert prepare < profile
+    assert f"agent-runtime home remove --runtime antigravity {home}\n" in log_calls[profile:]
+
+
+@pytest.mark.parametrize(("name", "slot_key"), RUNNERS)
+def test_an_agy_run_whose_home_cant_be_made_is_skipped(tmp_path: Path, name: str, slot_key: str) -> None:
+    scout_dir, script, calls, argv_file = _setup(
+        tmp_path, name, resolve="antigravity", home='echo "[scout:agent-runtime] run_home_failed: x" >&2; exit 3'
+    )
+    result = subprocess.run([str(script)], env=_env(slot_key), capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert not argv_file.exists()
+    log_calls = calls.read_text(encoding="utf-8")
+    assert "sandbox profile" not in log_calls and "home remove" not in log_calls
+    assert "per-run HOME couldn't be made (exit 3" in _log(scout_dir)
+    assert _outcomes(scout_dir)[-1]["outcome"] == "skipped_runtime"
+
+
+def test_an_agy_runs_home_reaches_exec(tmp_path: Path) -> None:
+    home = "/accounts/alex/.scout-agent-homes/antigravity/runs/1-0123456789ab"
+    _scout_dir, script, _calls, argv_file = _setup(
+        tmp_path, "run-dreaming.sh.tmpl", resolve="antigravity", home=f'echo "{home}"; exit 0'
+    )
+    result = subprocess.run([str(script)], env=_env("dreaming-nightly"), capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert Path(f"{argv_file}.home").read_text(encoding="utf-8").splitlines() == [home]
 
 
 def test_another_runtime_whose_check_says_2_is_refused_not_launched_as_claude(tmp_path: Path) -> None:

@@ -216,6 +216,27 @@ Tests (one per rule, fixtures under `tests/fixtures/agy/`, scrubbed): `test_vali
 
 ---
 
+### The isolation PR (decision 11's design, findings §7.4.5), before 2C
+
+Stacked on 2B, ahead of 2C (2026-12-07). It builds what §7.4.5 recommends, as measured in round 2: variant a, b2, the
+account-home read deny and template pruning.
+
+- **Per-run `HOME`** (`scout/agent_runtimes/run_home.py`): `~/.scout-agent-homes/antigravity/template`, cloned with
+  `cp -c` into `…/runs/<runner pid>-<random>` by `scoutctl agent-runtime home prepare` (the runners, outside the
+  sandbox, before `sandbox profile`), pruned of `conversations/`, `brain/`, `conversation_summaries.db` and
+  `cache/last_conversations.json`, and removed by the lock's EXIT trap (`home remove`). The next prepare reaps a dead
+  runner's leftover. No template, or a failed clone, skips the run (`skipped_runtime`).
+- **Profile**: the data-folder carve-out applies under the run home only; built with any other `HOME` the profile
+  fails (`skipped_sandbox`). Reads of the account's `.gemini/antigravity-cli` and of other run homes are denied.
+  `(deny network-outbound (remote tcp "localhost:*"))` for the `antigravity` runtime only (b2). `~/.scout-agent-homes`
+  is a protected tree for every run, Claude's too, so no run can edit the template's hooks.
+- **Adapter**: `Launch.env` is `{"HOME": <run home>}`, and agy never launches without a checked run home;
+  `--settings` names the run home's config. `auth_status` says "not signed in (per-run home)" without starting agy;
+  `usage_auth(binary, home)` keeps the `/usage` reader for the template's sign-in check (2C.4).
+- **Text deny**: `agentapi` joins the `ANTIGRAVITY_` prefix (a gate change: the coordinator's 50-run replay).
+- **Still open**: how a run home is signed in (the real-run blocker); which links the template needs (git config,
+  `gh`, Scout's config), after a pass over the last 50 runs; making the template, which is 2C.4's `install`.
+
 ## PR 2C: Gate translation and the generated gate config
 
 ### Task 2C.1: The protocol members

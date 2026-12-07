@@ -158,8 +158,9 @@ def test_claude_markers_unchanged() -> None:
     from scout.agent_runtimes.claude_code import ClaudeCode
     from scout.kb.live_run import marker_sets
 
-    assert marker_sets()[0] == ("--name", "-p", "--max-budget-usd")
-    assert ClaudeCode().process_markers().argv_words == marker_sets()[0]
+    assert marker_sets()[0] == (("--name", "-p", "--max-budget-usd"), None)
+    m = ClaudeCode().process_markers()
+    assert (m.argv_words, m.program) == marker_sets()[0]
     # kb/hook.py's awk twin looks for the same three words.
     from scout.kb import hook
 

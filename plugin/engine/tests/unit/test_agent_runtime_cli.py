@@ -252,6 +252,33 @@ def test_run_with_timeout_passes_the_exit_code_and_shares_the_deadline(tmp_path:
     assert rt_exec.run_with_timeout(Launch(argv=(str(script),)), late, timeout_s=60, runtime_name="Q") == 124
 
 
+def _check_allows(monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.agent_runtimes import check as rt_check
+
+    monkeypatch.setattr(rt_check, "check", lambda *_a, **_k: None)
+
+
+def test_exec_refuses_a_non_anthropic_runtime_the_check_refuses(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The runners ask `agent-runtime check` first; exec asks again, so no caller skips it (review of #898)."""
+    from scout.agent_runtimes import check as rt_check
+
+    ran: list[object] = []
+    monkeypatch.setattr(rt_exec, "run_with_timeout", lambda *a, **k: ran.append(a) or 0)
+    calls = _capture_execve(monkeypatch)
+    seen: dict[str, object] = {}
+
+    def refuse(*_a: object, **k: object) -> rt_check.Refusal:
+        seen.update(k)
+        return rt_check.Refusal("provider_not_consented", "no consent here")
+
+    monkeypatch.setattr(rt_check, "check", refuse)
+    with registered(DummyRuntime("dummy", binary=Path("/bin/dummy"))):
+        code, out, _ = _cli(*_exec_args(runtime="dummy"))
+    assert code == rt_check.EXIT_REFUSE and calls == [] and ran == []
+    assert "provider_not_consented: no consent here" in out
+    assert seen["interactive"] is False and seen["reader"] == "autonomous"
+
+
 def test_a_runtime_without_a_cap_runs_under_the_timeout(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, object] = {}
 
@@ -260,6 +287,7 @@ def test_a_runtime_without_a_cap_runs_under_the_timeout(vault: Path, monkeypatch
         return 0
 
     monkeypatch.setattr(rt_exec, "run_with_timeout", fake_run)
+    _check_allows(monkeypatch)
     calls = _capture_execve(monkeypatch)
     with registered(DummyRuntime("dummy", binary=Path("/bin/dummy"))):
         code, _, _ = _cli(*_exec_args(runtime="dummy"))
@@ -439,6 +467,7 @@ def test_exec_reads_the_slot_kind_from_the_runners_run_type(vault: Path, monkeyp
         return 0
 
     monkeypatch.setattr(rt_exec, "run_with_timeout", fake_run)
+    _check_allows(monkeypatch)
     _capture_execve(monkeypatch)
     with registered(DummyRuntime("dummy", binary=Path("/bin/dummy"))):
         _cli(*_exec_args(runtime="dummy"), env={"SCOUT_MODE": "midday-x", "SCOUT_RUN_TYPE": "research"})
@@ -466,16 +495,43 @@ def _fake_agy_bin(tmp_path: Path) -> Path:
     return path
 
 
+def _agy_run_home(monkeypatch: pytest.MonkeyPatch) -> Path:
+    from scout.agent_runtimes import run_home
+    from scout.kb import hook_paths
+
+    monkeypatch.setattr(hook_paths, "_transient", lambda _d: False)
+    (run_home.template_dir("antigravity") / ".gemini").mkdir(parents=True)
+    return run_home.prepare("antigravity", owner_pid=os.getpid())
+
+
 def test_exec_print_argv_for_antigravity(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PATH", "/usr/bin:/bin")  # never the real agy
     agy = _fake_agy_bin(tmp_path)
     args = ["agent-runtime", "exec", "--runtime", "antigravity", "--bin", str(agy), "--model", "gemini-3.1-pro"]
-    code, out, _ = _cli(*args, "--name", "scout-dreaming-x", "-p", PROMPT, "--print-argv")
+    home = _agy_run_home(monkeypatch)
+    code, out, _ = _cli(
+        *args, "--name", "scout-dreaming-x", "-p", PROMPT, "--print-argv", env={"SCOUT_AGENT_HOME": str(home)}
+    )
     assert code == 0, out
     argv = json.loads(out)
     head = [str(agy), "-p", PROMPT, "--output-format", "stream-json", "--model", "gemini-3.1-pro"]
     assert argv[:9] == [*head, "--print-timeout", "0s"]
     assert argv[9] == "--settings" and json.loads(argv[10])["permissions"]["deny"]
+
+
+def test_exec_never_starts_agy_without_its_run_home(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Findings §7.4.5: no SCOUT_AGENT_HOME, or one that isn't a run home, and agy isn't started (exit 3). The
+    refusal check, which exec now runs too (review of #898), is let through here to reach the HOME rule."""
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    _check_allows(monkeypatch)
+    agy = _fake_agy_bin(tmp_path)
+    args = ["agent-runtime", "exec", "--runtime", "antigravity", "--bin", str(agy), "--model", "gemini-3.1-pro"]
+    for env in ({}, {"SCOUT_AGENT_HOME": os.environ["HOME"]}):
+        for extra in (["--print-argv"], []):
+            code, out, _ = _cli(*args, "--name", "n", "-p", PROMPT, *extra, env=env)
+            assert code == 3 and "its own HOME" in out, (env, extra, out)
 
 
 def test_exec_refuses_another_vendors_model_on_antigravity(
@@ -484,15 +540,21 @@ def test_exec_refuses_another_vendors_model_on_antigravity(
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
     agy = _fake_agy_bin(tmp_path)
     args = ["agent-runtime", "exec", "--runtime", "antigravity", "--bin", str(agy), "--model", "opus"]
-    code, _out, exc = _cli(*args, "--name", "n", "-p", PROMPT, "--print-argv")
-    assert code != 0 and exc is not None
+    home = _agy_run_home(monkeypatch)
+    code, out, exc = _cli(*args, "--name", "n", "-p", PROMPT, "--print-argv", env={"SCOUT_AGENT_HOME": str(home)})
+    assert code == 3 and exc is not None and "Antigravity CLI model" in out
 
 
-def test_list_shows_antigravity_without_guessing_a_default(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_list_shows_antigravity_and_its_default(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PATH", "/usr/bin:/bin")  # HOME is the test's, so no agy is found
     code, out, _ = _cli("agent-runtime", "list", "--json")
     assert code == 0, out
     rows = {r["id"]: r for r in json.loads(out)}
     assert set(rows) == {"antigravity", "claude-code"}
     agy = rows["antigravity"]
-    assert (agy["provider"], agy["binary"], agy["default_model"], agy["models"]) == ("google", None, None, [])
+    assert (agy["provider"], agy["binary"], agy["default_model"], agy["models"]) == (
+        "google",
+        None,
+        "gemini-4-neon-medium",
+        [],
+    )
