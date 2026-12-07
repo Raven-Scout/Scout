@@ -1,12 +1,14 @@
 #!/bin/bash
-# scout-lock.sh — the {{INSTANCE_NAME}} session lock, shared by run-scout.sh,
-# run-dreaming.sh, run-research.sh and run-respond.sh. Sourced, never executed: the functions
+# scout-lock.sh — the {{INSTANCE_NAME}} session lock, shared by scout/runners/run-scout.sh,
+# scout/runners/run-dreaming.sh, scout/runners/run-research.sh and scout/runners/run-respond.sh. Sourced, never executed: the functions
 # below run inside the runner's shell (set -euo pipefail).
 #
 # The runner sets, before sourcing:
 #   SCOUT_DIR  LOG_DIR  LOG_FILE  LOCK_FILE  MODE  RUN_START
 #   RUNNER_KIND   scout | dreaming | research | respond
 # and then calls, in order:
+#   scout_keep_awake            hold an idle-sleep assertion until this runner
+#                               exits (always 0)
 #   scout_lock_acquire          0 = the lock is ours (released on EXIT), with
 #                               the run marker beside it (#595);
 #                               1 = it stayed busy for the whole wait
@@ -33,6 +35,7 @@
 #                                   warn for scout (briefing and consolidation
 #                                   are different work).
 #   SCOUT_LEASE_RENEW_SECS=300      how often the keepalive renews the lease
+#   SCOUT_NO_CAFFEINATE=1           take no idle-sleep assertion (scout_keep_awake)
 
 # Keep only absolute PATH entries. The runner already did, before sourcing this; it is repeated
 # here for anything else that sources the file. The functions below call python3, date, ps and
@@ -134,9 +137,9 @@ SCOUT_LOCK_SESSION_PIDS=""
 # A deliberate skip still records how the run ended (#401). Without a row in
 # .scout-logs/run-outcomes.jsonl, `scoutctl health` reads the fired slot as
 # silent (slot.fired_silent) for a run that was skipped on purpose.
-# scripts/run-outcome.sh is an optional vault helper, as at the end of the run.
+# scout/scripts/run-outcome.sh is an optional vault helper, as at the end of the run.
 scout_record_skip() {
-    local outcome_sh="$SCOUT_DIR/scripts/run-outcome.sh"
+    local outcome_sh="$SCOUT_DIR/scout/scripts/run-outcome.sh"
     if [ -x "$outcome_sh" ]; then
         "$outcome_sh" record "$MODE" 0 "$RUN_START" "$LOG_FILE" "$1" >> "$LOG_FILE" 2>&1 || true
     fi
@@ -419,6 +422,31 @@ _scout_progress_stop() {
     kill "$SCOUT_PROGRESS_WATCH_PID" 2>/dev/null || true
     wait "$SCOUT_PROGRESS_WATCH_PID" 2>/dev/null || true
     SCOUT_PROGRESS_WATCH_PID=""
+}
+
+# The run's idle-sleep assertion, from before the lock wait to the runner's
+# exit. claude-with-retry.sh already holds one around each attempt (#210), but
+# everything before and after the session ran bare: the gate probe, the
+# pre-filter, the commit, the run ledger. A slot the scheduler fires in a
+# maintenance wake (macOS gives it about a minute) then lost the machine to
+# sleep in the middle of that work. Observed 2026-11-29: the Mac slept 8
+# minutes mid-probe, the probe timed out on wake, and the run was skipped as
+# "gates not loaded". The assertion waits on this runner's PID, so it ends
+# with the run however the run ends, a reap included. macOS: caffeinate (-i
+# idle, -m disk, -s system sleep on AC). Linux: systemd-inhibit around a GNU
+# `tail --pid`, when it can take the lock here. Neither: nothing. A closed lid
+# still sleeps the machine.
+scout_keep_awake() {
+    [ "${SCOUT_NO_CAFFEINATE:-0}" != "1" ] || return 0
+    if command -v caffeinate >/dev/null 2>&1; then
+        caffeinate -i -m -s -w "$$" </dev/null >/dev/null 2>&1 &
+    elif command -v systemd-inhibit >/dev/null 2>&1 \
+        && tail --pid="$$" -n 0 /dev/null >/dev/null 2>&1 \
+        && systemd-inhibit --what=idle:sleep --why="{{INSTANCE_NAME}} run" true >/dev/null 2>&1; then
+        systemd-inhibit --what=idle:sleep --why="{{INSTANCE_NAME}} run" \
+            tail --pid="$$" -f /dev/null </dev/null >/dev/null 2>&1 &
+    fi
+    return 0
 }
 
 _scout_tampered() {
