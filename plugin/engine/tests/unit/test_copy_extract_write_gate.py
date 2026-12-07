@@ -1206,10 +1206,28 @@ def test_a_ditto_target_too_big_to_look_through_for_links_is_refused(
         "ditto -x -k /tmp/links.zip {S} && ditto -x -k /tmp/b.zip {S}",
         "tar -xf /tmp/links.tar -C {S} | ditto -x -k /tmp/b.zip {S}",
         "tar -xf /tmp/links.tar -C {S} && sh -c 'ditto -x -k /tmp/b.zip {S}'",
+        # review of #876, F1: a listed name written with a folder is whatever file is there
+        "{S}/bin/cat && ditto -x -k /tmp/b.zip {S}",
+        "./echo; ditto -x -k /tmp/b.zip {S}",
+        "command {S}/bin/ls; ditto -x -k /tmp/b.zip {S}",
+        "{S}/bin/rm; ditto -x -k /tmp/b.zip {S}",
+        "{S}/bin/test && ditto -x -k /tmp/b.zip {S}",
+        "PATH={S}/bin:$PATH cat /tmp/f; ditto -x -k /tmp/b.zip {S}",
+        "export PATH={S}/bin:$PATH; cat /tmp/f; ditto -x -k /tmp/b.zip {S}",
+        # F2: grep (ugrep in a run) and sort can run another program
+        "grep --filter='*:{S}/bin/mk' x /tmp/f; ditto -x -k /tmp/b.zip {S}",
+        "sort --compress-program={S}/bin/mk -S 1 /tmp/f >/dev/null; ditto -x -k /tmp/b.zip {S}",
+        "grep x /tmp/f; ditto -x -k /tmp/b.zip {S}",
+        # F3: any segment of a group the extract is piped into runs beside it
+        "ditto -x -k /tmp/b.zip {S} | {{ cat >/dev/null; tar -xf /tmp/links.tar -C {S}; }}",
+        "ditto -x -k /tmp/b.zip {S} | ( cat >/dev/null; tar -xf /tmp/links.tar -C {S} )",
+        "ditto -x -k /tmp/b.zip {S} | cat | tar -xf /tmp/links.tar -C {S}",
     ],
 )
 def test_ditto_extracting_after_a_step_that_may_make_links_is_denied(vault: Path, scratch: Path, form: str) -> None:
-    assert hook_paths.LINKS_UNSEEN in _denied(_bash(vault, form.format(S=scratch)))
+    reason = _denied(_bash(vault, form.format(S=scratch)))
+    if "PATH=" not in form:  # a run that sets PATH is refused for that, before this rule is asked
+        assert hook_paths.LINKS_UNSEEN in reason
 
 
 @pytest.mark.parametrize(
@@ -1219,6 +1237,7 @@ def test_ditto_extracting_after_a_step_that_may_make_links_is_denied(vault: Path
         "ditto -x -k /tmp/b.zip {S}/out && cp -R {S}/out/x {S}/kept",  # extract, then copy out
         "ditto -x -k /tmp/b.zip {S}/out && mv {S}/out/x {S}/kept",
         "cd {S} && ditto -x -k /tmp/b.zip .",
+        "ditto -x -k /tmp/b.zip {S}/out; ls {S}/out | sed -n 1,5p",  # a later pipeline runs after the extract
         "[ -d {S}/out ] || mkdir {S}/out; ditto -x -k /tmp/b.zip {S}/out 2>&1 | tail -5",
         "tar -xf /tmp/a.tar -C {S}/a && ditto /tmp/src {S}/copy",  # ditto's copy doesn't follow links
         "tar -xf /tmp/a.tar -C {S}/a && ditto -c -k /tmp/src {S}/a.zip",

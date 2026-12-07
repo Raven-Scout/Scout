@@ -6164,26 +6164,37 @@ def _command_write_form(words: list[str], targets: list[str], cwd: str, *, guess
 
 # Commands that make no symlink and no folder with one in it: after only these, a `ditto -x` later in the same
 # command finds the links the gate saw. Every other command (an extract, a copy, ln, mv, an interpreter, a loop
-# whose body runs again, a program the gate doesn't know) may have made one.
+# whose body runs again, a program the gate doesn't know) may have made one. None of these runs another program:
+# grep (ugrep in a run, with --filter) and sort (--compress-program) do, so they aren't here (review of #876, F2).
 _MAKES_NO_LINK = {
     "cd", "pushd", "popd", "mkdir", "gmkdir", "echo", "printf", "test", "[", "[[", "]]", "true", "false", ":", "pwd",
-    "ls", "set", "export", "unset", "cat", "head", "tail", "grep", "wc", "sort", "tee", "tr", "cut", "sleep", "date",
+    "ls", "set", "export", "unset", "cat", "head", "tail", "wc", "tee", "tr", "cut", "sleep", "date",
     "rm", "rmdir", "touch", "fi", "then", "else", "}",
 }  # fmt: skip
 _LINK_FREE_KEYWORDS = {"{", "!", "if", "then", "elif", "else"}
+# A word that sets where the shell finds a command (`PATH=S/bin cat`, `export PATH=…`, zsh's `path=(…)`, `fpath`).
+_SETS_PATH = re.compile(r"path\+?=", re.IGNORECASE)
 
 
 def _makes_no_link(words: list[str]) -> bool:
-    """Whether the segment ``words`` runs only a command of :data:`_MAKES_NO_LINK` (or none: an assignment)."""
-    while words and (_ASSIGN.match(words[0]) or words[0] in _LINK_FREE_KEYWORDS or _program(words[0]) in _PREFIX):
+    """Whether the segment ``words`` runs only a command of :data:`_MAKES_NO_LINK` (or none: an assignment). The
+    command is counted by its bare name only: one written with a folder (``S/bin/cat``, ``./echo``, ``command
+    S/bin/ls``) is whatever file is there, and so is a bare one after a word that sets PATH (review of #876, F1)."""
+    if any(_SETS_PATH.search(w) for w in words):
+        return False
+    while words and (
+        _ASSIGN.match(words[0]) or words[0] in _LINK_FREE_KEYWORDS or ("/" not in words[0] and words[0] in _PREFIX)
+    ):
         words = words[1:]
-    return not words or _program(words[0]) in _MAKES_NO_LINK
+    return not words or words[0] in _MAKES_NO_LINK
 
 
-def _links_race(words: list[str], op: str) -> str | None:
-    """LINKS_UNSEEN for a segment a `ditto -x` earlier in the command is piped into, unless it makes no link:
-    the two run at once, so it may make the link the extract follows (`ditto -x b.zip S | tar -xf l.tar -C S`)."""
-    if op in ("|", "|&") and _STATE["ditto_followed"] and not _makes_no_link(words):
+def _links_race(words: list[str], piped: bool) -> str | None:
+    """LINKS_UNSEEN for a segment of a pipeline a `ditto -x` earlier in that pipeline feeds, unless it makes no
+    link: the two run at once, so it may make the link the extract follows (`ditto -x b.zip S | tar -xf l.tar -C
+    S`). ``piped``: the segment is in a later member of a pipeline, anywhere in it (`ditto -x b.zip S | { cat; tar
+    -xf l.tar -C S; }`: review of #876, F3)."""
+    if piped and _STATE["ditto_followed"] and not _makes_no_link(words):
         from scout.kb.hook_paths import LINKS_UNSEEN
 
         return LINKS_UNSEEN
@@ -8465,6 +8476,8 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
         elif op in (";", "\n", "&&", "||") and piped_at is not None:
             if paren_depth <= piped_at[0] and brace_depth <= piped_at[1]:
                 piped_at = None  # the pipeline ended: what follows runs after it
+        if piped_at is None:
+            _STATE["ditto_followed"] = False  # a `ditto -x` races only the rest of its own pipeline (_links_race)
         next_op = segments[k + 1][1] if k + 1 < len(segments) else ""
         inside = next((span for span in function_bodies if here < span[1] and position > span[0]), None)
         if inside != in_body:
@@ -8590,7 +8603,7 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
                 if found is not None:
                     break
         if found is None:
-            found = _links_race(words, op)
+            found = _links_race(words, piped_at is not None)
         if not _makes_no_link(words):
             _STATE["link_maker_ran"] = True
         _after_segment(words)
