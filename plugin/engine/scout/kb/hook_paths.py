@@ -36,9 +36,16 @@ Protected (each with the form name a deny and the audit row use):
 - ``startup files``: the shell's login and rc files and ``~/Library/LaunchAgents``;
 - ``ssh config``: ``~/.ssh`` (its config and keys decide what ``git push`` over ssh runs after a run; the OS
   sandbox lets ssh itself add to ``known_hosts``);
-- ``Scout's secrets``: ``~/.scout-secrets`` and ``$SCOUT_SECRETS_DIR`` (also read-gated in runs: Read, Grep, Glob,
-  and a Bash command that spells a secret's path, except :data:`TELEGRAM_SECRETS` when the run has no send-only
-  broker);
+- ``Scout's secrets``: ``~/.scout-secrets``, ``$SCOUT_SECRETS_DIR`` and the owner's Hugging Face login files
+  (:func:`hf_token_files`; the Lab's weights fetch reads them outside every run). Also read-gated in runs: Read, Grep,
+  Glob, and a Bash command that spells a secret's path, except :data:`TELEGRAM_SECRETS` when the run has no send-only
+  broker;
+- ``the Lab's weights cache``: ``~/Library/Caches/Scout/lab-weights`` (:data:`LAB_WEIGHTS_REL`, under each of
+  :func:`homes`), all of it, and the ``Scout`` folder holding it (that one name only, not what else is in it). The
+  supervisor fetches model weights into it outside every sandbox, as the owner (:mod:`scout.lab.weights`): a run that
+  could plant a link there, or one at a missing ``Scout`` folder, could aim that write anywhere the owner can write,
+  and one that could edit its ``index.json`` could swap the weights an approved revision is recorded with. Reading it
+  stays allowed (an experiment's own sandbox allows back only the revisions it names);
 - ``Scout's delegate state``: the vault's ``.scout-state/delegate-mirrors.json``, ``.scout-state/delegate-scan/`` and
   the folder ``.scout-state/delegate-inbox/`` (what each inbox pull took and what ``inbox revert`` restores, its
   temporary files, its lock and each pull's throwaway repository).
@@ -59,7 +66,9 @@ whether removing or moving a path (``rm -rf .claude``) takes a protected file wi
 
 from __future__ import annotations
 
+import itertools
 import json
+import operator
 import os
 import re
 import shutil
@@ -71,6 +80,7 @@ import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 GIT_HOOKS = ".git/hooks"
 GIT_CONFIG_FILE = ".git/config"
@@ -81,6 +91,13 @@ ENGINE = "Scout's engine"
 OWNER_STATE = "the owner's Scout settings"
 RUNNER_SCRIPTS = "Scout's runner scripts"
 STARTUP = "startup files"
+# The vault copies of the scripts the plugin installs (its templates/ .py files) and bootstrap's record of what it
+# last rendered (.scout-state/last-rendered/): what kb-read-gate trusts a script of Scout's own by
+# (scout.kb.trusted_scripts), so a run that could write both could make its own script trusted.
+INSTALLED_SCRIPTS = "Scout's installed scripts"
+# Python's user site-packages: a usercustomize.py or .pth file there runs in every `python3` a run starts, before
+# any program the gate judges.
+PYTHON_STARTUP = "Python's startup code"
 HARD_LINK = "a hard-linked file"
 # The owner's switch for the scheduled runs' OS write sandbox, in ~/.local/state/scout/ (scout.sandbox.switch).
 SANDBOX_SWITCH_NAME = "run-sandbox.json"
@@ -101,6 +118,21 @@ REVIEWED_WARNINGS_NAME = "scout-reviewed-warnings.json"
 # owner's reliance on its own work. Also a protected token, so the name is one no vault folder would carry: a
 # generic `change-map` denied a run's own `knowledge-base/change-map/` notes.
 CHANGES_OWNER_NAME = "scout-change-ledger-owner"
+# Which scripts each recent run has had recorded by kb-read-gate (scout.hooks.kb_read_gate._first_in_run), as hashes:
+# a run that could write it could silence the record of a script it planted. Also a protected token.
+KB_GATE_SCRIPTS_NAME = "scout-kb-read-gate-scripts.json"
+
+
+def kb_gate_scripts_path(env: Mapping[str, str]) -> Path:
+    """Where kb-read-gate keeps KB_GATE_SCRIPTS_NAME: in ``$SCOUT_STATE_DIR`` when the hook's environment sets it to
+    an absolute folder (a test or a replay keeps it out of the owner's real store), else in the owner's
+    ``$HOME/.local/state/scout/``. Protected either way (engine_roots)."""
+    given = env.get("SCOUT_STATE_DIR")
+    if given and os.path.isabs(given):
+        return Path(given) / KB_GATE_SCRIPTS_NAME
+    return Path(env.get("HOME") or Path.home()) / ".local" / "state" / "scout" / KB_GATE_SCRIPTS_NAME
+
+
 # Every owner-only file and folder in ~/.local/state/scout/ (see engine_roots), protected under each of homes().
 OWNER_STATE_NAMES: tuple[str, ...] = (
     SANDBOX_SWITCH_NAME,
@@ -109,11 +141,17 @@ OWNER_STATE_NAMES: tuple[str, ...] = (
     RUN_BROKERS_NAME,
     REVIEWED_WARNINGS_NAME,
     CHANGES_OWNER_NAME,
+    KB_GATE_SCRIPTS_NAME,
 )
 # Where an owner store goes when the account database has no home for this user: a root-owned folder no run can
 # create files in, so writes fail and reads find nothing. Never a path taken from the environment.
 NO_ACCOUNT_HOME = Path("/var/empty")
 SECRETS = "Scout's secrets"
+# The Lab's model-weights cache (scout.lab.weights.cache_root), relative to a home: written only by the detached
+# experiments' supervisor, unsandboxed, as the owner. Here so both sandboxes and the weights module share one path.
+LAB_WEIGHTS = "the Lab's weights cache"
+LAB_WEIGHTS_NAME = "lab-weights"
+LAB_WEIGHTS_REL: tuple[str, ...] = ("Library", "Caches", "Scout", LAB_WEIGHTS_NAME)
 SCHEDULE = "Scout's schedule"
 PROGRAMS = "programs the runners run"
 SSH_CONFIG = "ssh config"
@@ -133,6 +171,10 @@ TITLE_REWRITES = "Scout's title-rewrite records"
 TOO_MANY = "too many paths to check"
 UNRESOLVED = "a path the gate can't resolve"
 INLINE_WRITE = "an inline program that writes next to a protected name"
+ANYWHERE = "a write the gate can't place"  # an option or variable it can't see decides where the file goes
+# A write below a folder the same command unpacked an archive into (or copied from another host, or copied from a
+# folder too big to look through): what landed there, links included, can't be checked first (review of #856).
+UNPACKED = "a write inside a folder this command unpacks an archive into"
 
 AGENT_DIRS = (".codex", ".gemini", ".agents", ".grok", ".cursor")
 CLAUDE_SETTINGS_FILES = ("settings.json", "settings.local.json")
@@ -285,10 +327,64 @@ def _pointer_venv(pointer: Path) -> Path | None:
     return venv if (venv / "pyvenv.cfg").is_file() else None
 
 
+# The test suite's stand-in for the account's home (tests/conftest.py), inherited by the processes a test starts so
+# none of them reaches the developer's real owner stores. Honoured only in a process shown to be the owner's, by its
+# environment and by its process tree, as the owner's writes are gated (account_home, _owner_process).
+ACCOUNT_HOME_OVERRIDE = "SCOUT_TEST_ACCOUNT_HOME"
+
+# _owner_process's process-tree answer, for the pid that asked (a fork asks again): (pid, owner).
+_OWNER_TREE: tuple[int, bool] | None = None
+
+
+def _owner_process(env: Mapping[str, str]) -> bool:
+    """Whether this process is shown to be the owner's: ``env`` doesn't say a scheduled run
+    (:func:`scout.kb.reader.is_scheduled`), and neither does the process itself
+    (:func:`scout.sandbox.broker.run_process_reason`: a sandbox, a run's wrapper among its ancestors, or a process
+    table that can't be read). Fails closed: a probe that can't run answers no.
+
+    The process-tree answer is cached per pid: it costs a ``ps``, and :func:`account_home` is called often. Caching
+    it is sound because a process can enter a sandbox but never leave one, and its ancestors can be lost (reparented)
+    but never gained; a fork has a new pid and asks again. The environment is read on every call."""
+    global _OWNER_TREE
+    from scout.kb.reader import is_scheduled
+
+    if is_scheduled(env):
+        return False
+    pid = os.getpid()
+    cached = _OWNER_TREE
+    if cached is not None and cached[0] == pid:
+        return cached[1]
+    try:
+        from scout.sandbox.broker import run_process_reason
+
+        owner = run_process_reason() is None
+    except Exception:  # noqa: BLE001 - any failure of the probe: not shown to be the owner's
+        owner = False
+    _OWNER_TREE = (pid, owner)
+    return owner
+
+
 def account_home() -> Path:
     """This user's home from the account database (``pwd``), never ``$HOME``; :data:`NO_ACCOUNT_HOME` when it has
-    none. What the changes map's owner store is found under (scout.changes.store), and what ssh reads ``~/.ssh``
-    from whatever ``HOME`` says."""
+    none. What the owner stores are found under (scout.changes.store, scout.lab.vouch), and what ssh reads ``~/.ssh``
+    from whatever ``HOME`` says.
+
+    One exception, for the test suite: :data:`ACCOUNT_HOME_OVERRIDE` (an absolute path) in this process's
+    environment, in a process shown to be the owner's (:func:`_owner_process`). Not the environment alone: a run
+    could start a child with ``SCOUT_MODE`` unset and the override pointing at a folder of its own, and that child's
+    readers (:func:`scout.lab.vouch.load`) would trust a record the run wrote. So the override is also ignored in a
+    sandboxed process, under a scheduled run's wrapper, or when the process table can't be read, as the owner's
+    writes are refused there (:func:`scout.sandbox.broker.scheduled_caller`). What gets past it is what gets past
+    that: a process a run started that detached from the run's wrapper and runs outside its sandbox. An owner
+    process can set the override, but the owner can write the owner stores anyway."""
+    override = os.environ.get(ACCOUNT_HOME_OVERRIDE)
+    if override and override.startswith("/") and _owner_process(os.environ):
+        return Path(override)
+    return account_home_from_pwd()
+
+
+def account_home_from_pwd() -> Path:
+    """:func:`account_home` from the account database alone, with no override."""
     try:
         import pwd
 
@@ -357,6 +453,7 @@ def engine_roots(env: Mapping[str, str]) -> list[Path]:
         # warnings, and the changes map's owner rows and run-commit ledger (a run could vouch for its own commits).
         for name in OWNER_STATE_NAMES:
             roots.append(state / name)
+    roots.append(kb_gate_scripts_path(env))  # in $SCOUT_STATE_DIR when that's set
     return roots
 
 
@@ -367,7 +464,7 @@ HOOK_ROOTS_BUDGET_S = 4.0
 
 _ENV_KEYS = (
     "HOME", "GIT_CONFIG_GLOBAL", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_PLUGIN_ROOT", "SCOUT_SECRETS_DIR",
-    "GIT_CONFIG_SYSTEM", "PATH", "SCOUT_CLAUDE_BIN",
+    "GIT_CONFIG_SYSTEM", "PATH", "SCOUT_CLAUDE_BIN", "SCOUT_STATE_DIR", "XDG_CACHE_HOME", "HF_HOME", "HF_TOKEN_PATH",
 )  # fmt: skip
 _ROOTS_CACHE: dict[tuple[str, ...], list[Root]] = {}
 
@@ -408,6 +505,63 @@ def secrets_dirs(env: Mapping[str, str]) -> list[Path]:
     return dirs
 
 
+# Plugin-installed files the vault is meant to grow (scout.scripts.bootstrap._CAT_MERGE_FILES): never protected. Not
+# trusted once a run changes one either (scout.kb.trusted_scripts: it then matches neither the template nor bootstrap's
+# protected record of what it rendered).
+VAULT_DEVELOPED = frozenset({"knowledge-base/ontology/parser.py"})
+
+
+def installed_scripts() -> list[str]:
+    """The vault paths of the scripts the plugin installs and runs may not change: each ``.py`` under its
+    ``templates/`` folder, but those the vault grows (:data:`VAULT_DEVELOPED`)."""
+    import scout
+
+    templates = Path(scout.__file__).resolve().parent.parents[1] / "templates"
+    try:
+        found = (p.relative_to(templates).as_posix() for p in templates.rglob("*.py") if p.is_file())
+        return sorted(rel for rel in found if rel not in VAULT_DEVELOPED)
+    except OSError:
+        return []
+
+
+# The owner's Hugging Face login, which the Lab's weights fetch reads outside every run (scout.lab.weights.read_token)
+# and the owner's own `hf` CLI uses: `token` and `stored_tokens` (every saved login) in its home folder.
+HF_TOKEN_NAMES = ("token", "stored_tokens")
+
+
+def hf_token_files(env: Mapping[str, str]) -> list[Path]:
+    """The owner's Hugging Face login files: ``token`` and ``stored_tokens`` in ``~/.cache/huggingface`` under each
+    of :func:`homes`, in ``$XDG_CACHE_HOME/huggingface`` and ``$HF_HOME`` when set (huggingface_hub's own lookup;
+    :func:`scout.lab.weights.read_token` reads ``$HF_HOME/token`` or ``~/.cache/huggingface/token``), and
+    ``$HF_TOKEN_PATH`` when set. Scout's secrets to a run: never read, never written."""
+    folders = [home / ".cache" / "huggingface" for home in homes(env)]
+    if env.get("XDG_CACHE_HOME"):
+        folders.append(Path(env["XDG_CACHE_HOME"]) / "huggingface")
+    if env.get("HF_HOME"):
+        folders.append(Path(env["HF_HOME"]))
+    out = [folder / name for folder in folders for name in HF_TOKEN_NAMES]
+    if env.get("HF_TOKEN_PATH"):
+        out.append(Path(env["HF_TOKEN_PATH"]))
+    return [p for i, p in enumerate(out) if p not in out[:i]]
+
+
+def owner_state_folders(env: Mapping[str, str]) -> list[Path]:
+    """``~/.local``, ``~/.local/state`` and ``~/.local/state/scout`` under each of :func:`homes`: the folders every
+    owner store sits under (:data:`OWNER_STATE_NAMES`, ``engine.json``). Each is protected as its own name only, so
+    a run can't make a missing one a link to a folder of its own (or a folder it then fills) that an owner store's
+    next write would follow; what else sits in them stays a run's to write (round 3 of #831)."""
+    out: list[Path] = []
+    for home in homes(env):
+        out += [home / ".local", home / ".local" / "state", home / ".local" / "state" / "scout"]
+    return out
+
+
+def lab_weights_dirs(env: Mapping[str, str]) -> list[Path]:
+    """The Lab's weights cache (:data:`LAB_WEIGHTS_REL`) under each of :func:`homes`: ``$HOME``'s is the one the
+    supervisor writes (scout.lab.weights.cache_root), the account's in case a run starts with another HOME."""
+    return [home.joinpath(*LAB_WEIGHTS_REL) for home in homes(env)]
+
+
 def protected_specs(
     vault: Path | None, env: Mapping[str, str] | None = None, *, deadline: float | None = None
 ) -> list[Spec]:
@@ -441,6 +595,8 @@ def protected_specs(
             add(vault / name, AGENT_SETTINGS, tree=True)
         for rel in RUNNER_FILES:
             add(vault / rel, RUNNER_SCRIPTS, tree=False)
+        for rel in installed_scripts():
+            add(vault / rel, INSTALLED_SCRIPTS, tree=False)
         # Which delegates exist and what their mirrors may hold (#550): a run that wrote these could widen a
         # delegate's view of the vault.
         add(vault / ".scout-state" / "delegate-mirrors.json", DELEGATE_STATE, tree=False)
@@ -451,6 +607,8 @@ def protected_specs(
         add(vault.joinpath(*AGENT_NOTES_DIR), AGENT_NOTES, tree=True)
         # Which rewrites keep an item's stale clock (#708): only the owner's `action-items retitle` writes them.
         add(vault / ".scout-state" / "title-rewrites.jsonl", TITLE_REWRITES, tree=False)
+        # What bootstrap last rendered of each managed file: what a vault copy of Scout's scripts is trusted by.
+        add(vault / ".scout-state" / "last-rendered", INSTALLED_SCRIPTS, tree=True)
         engine = _precommit_engine(vault, hooks)
         if engine is not None:
             add(engine, ENGINE, tree=True)
@@ -474,14 +632,26 @@ def protected_specs(
             add(home / name, AGENT_SETTINGS, tree=True)
     for root in engine_roots(env):
         # The owner's stores sit among the engine's roots but aren't the engine (review of #649, N2).
-        label = OWNER_STATE if root.parent.name == "scout" and root.name in OWNER_STATE_NAMES else ENGINE
+        owner = root.name in OWNER_STATE_NAMES and (root.parent.name == "scout" or root.name == KB_GATE_SCRIPTS_NAME)
+        label = OWNER_STATE if owner else ENGINE
         add(root, label, tree=root.is_dir() or root.suffix == "")
+    for folder in owner_state_folders(env):
+        add(folder, OWNER_STATE, tree=False)
     for home in user_homes:
         for name in SHELL_STARTUP:
             add(home / name, STARTUP, tree=False)
         add(home / "Library" / "LaunchAgents", STARTUP, tree=True)
+        add(home / "Library" / "Python", PYTHON_STARTUP, tree=True)  # macOS: ~/Library/Python/X.Y/lib/python/…
+        add(home / ".local" / "lib", PYTHON_STARTUP, tree=True)  # elsewhere: ~/.local/lib/pythonX.Y/site-packages
     for secrets in secrets_dirs(env):
         add(secrets, SECRETS, tree=True)
+    for token in hf_token_files(env):
+        add(token, SECRETS, tree=False)
+    for cache in lab_weights_dirs(env):
+        # The cache, all of it; and its parent's own name, so a run can't make a missing ~/Library/Caches/Scout a link
+        # the supervisor's mkdir would follow (the parent's other entries stay a run's to write).
+        add(cache, LAB_WEIGHTS, tree=True)
+        add(cache.parent, LAB_WEIGHTS, tree=False)
     for ssh in ssh_dirs(env):
         add(ssh, SSH_CONFIG, tree=True)
     if vault is not None:
@@ -562,8 +732,9 @@ def git_config_files(
 
 def runner_programs(env: Mapping[str, str], home: Path) -> list[str]:
     """Trees the runners and the gate probe run programs from, outside the sandbox, that the user can write: the
-    claude install the runner's claude resolves to (with its side-by-side versions), ``~/.local/bin``, and a
-    user-writable Homebrew prefix's bin/sbin/etc/lib (its python site-packages included)/opt/Cellar. Review of #642.
+    claude install the runner's claude resolves to (with its side-by-side versions), ``~/.local/bin``, and each
+    user-writable Homebrew bin/sbin/etc/lib (its python site-packages included)/opt/Cellar, in a prefix the user
+    can write or not (:data:`BREW_PREFIXES`). Review of #642.
     The PATH folders themselves are :func:`path_dirs`."""
     out: list[str] = []
 
@@ -583,12 +754,21 @@ def runner_programs(env: Mapping[str, str], home: Path) -> list[str]:
         holder = os.path.dirname(real)
         # ~/.local/share/claude/versions/<v>: the native installer keeps every version side by side.
         keep(os.path.dirname(holder) if os.path.basename(holder) == "versions" else holder)
-    for prefix in ("/opt/homebrew", "/usr/local", "/home/linuxbrew/.linuxbrew"):
-        if os.path.isdir(prefix) and os.access(prefix, os.W_OK):
-            for sub in ("bin", "sbin", "etc", "lib", "opt", "Cellar", "Caskroom", "Library"):
-                if os.path.isdir(os.path.join(prefix, sub)):
-                    keep(os.path.join(prefix, sub))
+    for prefix in BREW_PREFIXES:
+        if not os.path.isdir(prefix):
+            continue
+        whole = os.access(prefix, os.W_OK)
+        for sub in ("bin", "sbin", "etc", "lib", "opt", "Cellar", "Caskroom", "Library"):
+            folder = os.path.join(prefix, sub)
+            # Each folder the user can write, even under a prefix it can't: an old Intel Homebrew leaves
+            # /usr/local root's and chowns /usr/local/bin, where the vault's pre-commit hook finds tr and git.
+            if os.path.isdir(folder) and (whole or os.access(folder, os.W_OK)):
+                keep(folder)
     return out
+
+
+# Where Homebrew installs (Apple silicon, Intel, Linux): the hooks and runners resolve tools from its bin and sbin.
+BREW_PREFIXES: tuple[str, ...] = ("/opt/homebrew", "/usr/local", "/home/linuxbrew/.linuxbrew")
 
 
 def path_dirs(env: Mapping[str, str]) -> list[str]:
@@ -633,6 +813,24 @@ def _match(keys: set[str], roots: list[Root]) -> str | None:
     return best.form
 
 
+def _engine_git_write(target: str | Path, env: Mapping[str, str]) -> str | None:
+    """:data:`GIT_DIR` for a write inside a ``.git`` folder below ~/.scout-worktrees (the engine-change flow's
+    clones), by the resolved and the written path, letter case ignored: a run's own writes there could plant hooks,
+    alternates, refs or config the gate's checks of the clone would then miss (review of #817, round 7)."""
+    keys = {canon(target, env), spelled(target, env)}
+    for home in homes(env):
+        for root in {canon(home / ".scout-worktrees", env), spelled(home / ".scout-worktrees", env)}:
+            for key in keys:
+                if not _under(key, root):
+                    continue
+                rest = key[len(root) :].strip("/")
+                # The folder of clones itself, or a whole clone (a `cp -R`, `mv` or `rm -r` of one swaps in a
+                # repository the clone checks never saw: review of #817, round 8); else anything in a `.git`.
+                if "/" not in rest or ".git" in rest.split("/"):
+                    return GIT_DIR
+    return None
+
+
 def protected_write(
     target: str | Path, vault: Path | None, env: Mapping[str, str] | None = None, *, file_tool: bool = False
 ) -> str | None:
@@ -642,6 +840,8 @@ def protected_write(
     """
     env = os.environ if env is None else env
     found = _match({canon(target, env), spelled(target, env)}, protected_roots(vault, env))
+    if found is None:
+        found = _engine_git_write(target, env)
     if found is None and file_tool:
         try:
             st = os.stat(_expand(target, env))
@@ -665,6 +865,175 @@ def removes_protected(target: str | Path, vault: Path | None, env: Mapping[str, 
     return None
 
 
+def removes_git_dir(target: str | Path, env: Mapping[str, str] | None = None) -> str | None:
+    """The form when removing ``target`` takes any repository's git dir, or its hooks or config, with it: judged as a
+    shell ``rm`` is (scout.kb.live_run's ``_HOOK_FILE``), so git's other files (``index.lock``, ``objects/``,
+    ``logs/``) stay its own housekeeping, and removing a whole repository (the folder holding ``.git``) is allowed."""
+    env = os.environ if env is None else env
+    for key in dict.fromkeys([canon(target, env), spelled(target, env)]):
+        folded = [p.casefold() for p in key.split("/")]
+        if ".git" not in folded:
+            continue
+        rest = [p for p in folded[folded.index(".git") + 1 :] if p]
+        if not rest:
+            return GIT_DIR
+        if rest[0] == "hooks":
+            return GIT_HOOKS
+        if rest in (["config"], ["config.worktree"]):
+            return GIT_CONFIG_FILE
+    return None
+
+
+# How many entries of a folder an extract goes into are looked at for a repository (tree_write_protected): past
+# this the folder is refused as too many to check.
+MAX_TREE_ENTRIES = 4096
+
+
+def _git_component(key: str) -> str | None:
+    """The form of a canonical path inside some ``.git`` folder (any repository's: a worktree clone's, the
+    engine checkout's), else None."""
+    parts = key.split("/")
+    if ".git" not in parts:
+        return None
+    return _git_form("/".join(parts[parts.index(".git") + 1 :]))
+
+
+def tree_write_protected(target: str | Path, vault: Path | None, env: Mapping[str, str] | None = None) -> str | None:
+    """The form name when writing anywhere below the folder ``target`` (an extract into it, ditto's merge, a copy
+    of a folder's contents) could change which checks run: :func:`removes_protected`'s answer, or a repository's
+    git dir. Any repository's, not only the vault's: the folder is inside a ``.git``, holds one, or has a direct
+    child that holds one (``~/.scout-worktrees``' clones, the engine checkout). A folder with more than
+    :data:`MAX_TREE_ENTRIES` entries is :data:`TOO_MANY`. The disk is looked at through the folder's resolved and
+    its normalised path, never its spelling: ``R/n/..`` is ``R`` though ``n`` is made only by the same command
+    (review of #842, B3). A repository deeper down (``X/a/b/.git``) is not looked for: a known gap, left so an
+    extract into a big folder isn't refused for the walk it would take."""
+    env = os.environ if env is None else env
+    found = removes_protected(target, vault, env)
+    if found is not None:
+        return found
+    for key in (canon(target, env), spelled(target, env)):
+        found = _git_component(key)
+        if found is not None:
+            return found
+    expanded = _expand(target, env)
+    for folder in dict.fromkeys([os.path.realpath(expanded), os.path.normpath(os.path.abspath(expanded))]):
+        found = _holds_a_repository(folder)
+        if found is not None:
+            return found
+    return None
+
+
+def _holds_a_repository(folder: str) -> str | None:
+    """:data:`GIT_DIR` when ``folder`` or a direct child of it holds a ``.git``, :data:`TOO_MANY` past
+    :data:`MAX_TREE_ENTRIES` entries, else None (a folder not made yet holds nothing)."""
+    if os.path.lexists(os.path.join(folder, ".git")):
+        return GIT_DIR
+    try:
+        with os.scandir(folder) as entries:
+            for n, entry in enumerate(entries):
+                if n >= MAX_TREE_ENTRIES:
+                    return TOO_MANY
+                if os.path.lexists(os.path.join(entry.path, ".git")):
+                    return GIT_DIR
+    except OSError:
+        pass  # not a folder yet: the extract makes it, and only what is above it was there to judge
+    return None
+
+
+# How many paths below a find's starting point the gate looks at (find_matches), and for how long, before it judges
+# the starting point as a whole instead (a hook that times out allows the call).
+MAX_FIND_ENTRIES = 20000
+FIND_BUDGET_S = 0.75
+# The names inside a repository's git dir that change what git runs or reads (its hooks, config, refs, objects…),
+# and git's hook names: with the protected paths' own names, what a find's -name must be able to match for a write
+# or removal of what it finds to reach one, when the gate can't walk what it finds.
+GIT_NAMES = (
+    ".git", "config", "config.worktree", "HEAD", "hooks", "index", "packed-refs", "info", "objects", "refs",
+    "logs", "modules", "worktrees", "description", "FETCH_HEAD", "ORIG_HEAD", "MERGE_HEAD", "COMMIT_EDITMSG",
+    "attributes", "exclude", "alternates", "commondir", "gitdir", "shallow", "sparse-checkout", "applypatch-msg",
+    "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit", "prepare-commit-msg", "commit-msg",
+    "post-commit", "pre-rebase", "post-checkout", "post-merge", "pre-push", "pre-receive", "update",
+    "proc-receive", "post-receive", "post-update", "reference-transaction", "push-to-checkout", "pre-auto-gc",
+    "post-rewrite", "sendemail-validate", "fsmonitor-watchman", "post-index-change", "p4-changelist",
+    "p4-prepare-changelist", "p4-post-changelist", "p4-pre-submit",
+)  # fmt: skip
+# What a removal's names must be able to reach for it to take a git dir, its hooks or its config (removes_git_dir),
+# when the gate can't walk what it finds: those, and git's hook names.
+GIT_REMOVAL_NAMES = (".git", "hooks", "config", "config.worktree", *GIT_NAMES[GIT_NAMES.index("applypatch-msg") :])
+
+
+def find_matches(root: str, spec: Any, shown: str) -> list[tuple[str, str]] | None:
+    """The paths ``find`` matches below ``root`` (its starting point, resolved; ``shown`` as find prints it, which
+    its ``-path`` tests see), each with the path as printed, as find would walk it: to ``spec.maxdepth``, from
+    ``spec.mindepth``, into linked folders only with ``spec.follow``, each name fitting every ``-name``/``-iname``
+    pattern and each printed path every ``-path``/``-ipath`` one (scout.kb.live_run.FindSpec). None past
+    :data:`MAX_FIND_ENTRIES` paths or :data:`FIND_BUDGET_S`: the caller judges the starting point as a whole
+    instead. A starting point that isn't there matches nothing."""
+    import fnmatch
+
+    deadline = time.monotonic() + FIND_BUDGET_S
+
+    def fits(path: str, printed: str, depth: int) -> bool:
+        if depth < spec.mindepth:
+            return False
+        name = os.path.basename(path.rstrip("/")) or path
+        return (
+            all(fnmatch.fnmatchcase(name, p) for p in spec.names)
+            and all(fnmatch.fnmatchcase(name.lower(), p.lower()) for p in spec.inames)
+            and all(fnmatch.fnmatchcase(printed, p) for p in spec.paths)
+            and all(fnmatch.fnmatchcase(printed.lower(), p.lower()) for p in spec.ipaths)
+        )
+
+    if not os.path.lexists(root):
+        return []
+    out: list[tuple[str, str]] = []
+    stack = [(root, shown.rstrip("/") or shown, 0)]
+    seen = 0
+    while stack:
+        path, printed, depth = stack.pop()
+        seen += 1
+        if seen > MAX_FIND_ENTRIES or time.monotonic() > deadline:
+            return None
+        if fits(path, printed, depth):
+            out.append((path, printed))
+        if spec.maxdepth is not None and depth >= spec.maxdepth:
+            continue
+        if not os.path.isdir(path) or (depth > 0 and not spec.follow and os.path.islink(path)):
+            continue
+        try:
+            with os.scandir(path) as entries:
+                stack += [(e.path, f"{printed}/{e.name}", depth + 1) for e in entries]
+        except OSError:
+            continue
+    return out
+
+
+def prefix_write_protected(prefix: str | Path, vault: Path | None, env: Mapping[str, str] | None = None) -> str | None:
+    """The form name when a program writes files named ``prefix`` plus a suffix (split's ``PREFIXaa``, csplit's
+    ``PREFIX00``): the prefix's own place (:func:`protected_write`), a place inside any repository's ``.git``
+    (``~/code/r/.git/hooks/pre-commi``), a name that can complete ``.git`` (``.gi``), or a protected path in that
+    folder whose name starts with it (``~/.zshr`` makes ``~/.zshrc`` with ``-a1``). A suffix has no ``/`` in it."""
+    env = os.environ if env is None else env
+    found = protected_write(prefix, vault, env)
+    if found is not None:
+        return found
+    keys = {canon(prefix, env), spelled(prefix, env)}
+    for key in keys:
+        found = _git_component(key)
+        if found is not None:
+            return found
+    name = os.path.basename(str(prefix))
+    if name and ".git".startswith(_norm(name)):
+        return GIT_DIR  # `.gi` and a `t` suffix make a .git file: a pointer to another git dir
+    if str(prefix).endswith("/"):
+        keys = {k.rstrip("/") + "/" for k in keys}  # `split x dir/`: names in dir
+    for root in protected_roots(vault, env):
+        for key in keys:
+            if root.key.startswith(key) and "/" not in root.key[len(key) :]:
+                return root.form
+    return None
+
+
 # agy's local server (runtime-agnostic Phase 2A, spec §8.5): every shell child of an agy session gets the server's
 # address, its CSRF token and the agentapi shim, plus seven more ANTIGRAVITY_* names (findings §1.8, §7.2). Until a
 # reviewed PR shows that server can't start tool calls around the hooks, a run's command that names any of them is
@@ -685,7 +1054,8 @@ BROKER_ENV = "SCOUT_RUN_BROKER"
 
 
 def _secret_roots(env: Mapping[str, str]) -> set[str]:
-    return {key for d in secrets_dirs(env) for key in (canon(d, env), spelled(d, env))}
+    """Scout's secrets folders and the owner's Hugging Face login files (:func:`hf_token_files`), both spellings."""
+    return {key for d in [*secrets_dirs(env), *hf_token_files(env)] for key in (canon(d, env), spelled(d, env))}
 
 
 def secret_read(target: str | Path, env: Mapping[str, str] | None = None) -> str | None:
@@ -703,6 +1073,475 @@ def secret_read(target: str | Path, env: Mapping[str, str] | None = None) -> str
             if _under(key, root) and key[len(root) :].lstrip("/") not in readable:
                 return SECRETS
     return None
+
+
+# A run's glob, one component at a time, as the gate reads it. `*`, `?` and `[…]` are wildcards. A `(`, `|` or `)`
+# that reaches here was quoted or escaped: live_run writes each bare zsh group as a brace list (`_zsh_groups`), which
+# the secret check expands first, so here each is the character itself. extendedglob's `^`, `~`, `#` and `<…>` are
+# syntax only when the command may change the shell's glob options (:func:`glob_options`); the gate doesn't model
+# them, so a component with one may be any name.
+_MAYBE_GLOB = re.compile(r"[*?\[^~#<{]")
+_EXTENDED = "^~#<{"  # `{` too: a brace list the gate couldn't expand (BRACE_CCL's `{a-z}`)
+# POSIX classes in a bracket. Any other class matches any one character (a superset of it).
+_CLASSES = {
+    "upper": "A-Z", "lower": "a-z", "alpha": "A-Za-z", "digit": "0-9", "alnum": "A-Za-z0-9", "word": "A-Za-z0-9_",
+    "xdigit": "0-9A-Fa-f", "space": " \t\n\r\f\v", "blank": " \t",
+}  # fmt: skip
+# The longest a pattern match may take before the check stops and counts it a secret read: the hook itself times out
+# at 15 s, and a hook that times out allows the call (review of #861, B1). Counted in the hook thread's CPU time
+# (time.thread_time), not the wall clock: the match does no I/O, so only its own work can run long, and a busy machine
+# that pauses the hook for a second mustn't turn a search of ~/repo into a secret read (#830's macOS CI).
+SECRET_GLOB_BUDGET_S = 1.0
+
+_Token = tuple[str, "str | re.Pattern[str] | None"]
+
+
+def _bracket(part: str, at: int) -> tuple[re.Pattern[str] | None, int] | None:
+    """The one-character class zsh reads in ``part`` from the ``[`` at ``at`` and the index after it, or None when
+    it never closes (the ``[`` is itself). Its pattern is None when it may be any one character."""
+    j = at + 1
+    negate = j < len(part) and part[j] in "^!"
+    j += negate
+    body: list[str] = []
+    if j < len(part) and part[j] == "]":
+        body.append("\\]")
+        j += 1
+    unknown = False
+    while j < len(part) and part[j] != "]":
+        if part.startswith("[:", j):
+            k = part.find(":]", j + 2)
+            if k < 0:
+                return None
+            name = part[j + 2 : k]
+            unknown = unknown or name not in _CLASSES
+            body.append(re.escape(_CLASSES.get(name, "")).replace("\\-", "-"))
+            j = k + 2
+            continue
+        if part[j] == "\\" and j + 1 < len(part):
+            j += 1
+        body.append("-" if part[j] == "-" and part[j - 1] != "\\" else re.escape(part[j]))
+        j += 1
+    if j >= len(part):
+        # `[!]` or `[^]` that never closes: bash reads it as itself, zsh as any one character, so it is the second
+        # (review of #861, round 2).
+        return (None, at + 3) if negate and part[at + 2 : at + 3] == "]" else None
+    if unknown and not negate:
+        return None, j + 1
+    try:
+        return re.compile("[" + ("^" if negate else "") + "".join(body) + "]", re.IGNORECASE), j + 1
+    except re.error:
+        return None, j + 1
+
+
+def _glob_tokens(part: str, extended: bool) -> list[_Token] | None:
+    """``part`` as tokens: ``("lit", c)``, ``("star", None)``, ``("one", None)`` or ``("set", class)``; None for
+    syntax the gate doesn't model (``extended``: extendedglob's), which may be any name."""
+    out: list[_Token] = []
+    i, n = 0, len(part)
+    while i < n:
+        c = part[i]
+        if c == "\\" and i + 1 < n:
+            out.append(("lit", part[i + 1]))
+            i += 2
+            continue
+        if c == "[":
+            found = _bracket(part, i)
+            if found is not None:
+                out.append(("set", found[0]))
+                i = found[1]
+                continue
+            out.append(("lit", c))
+        elif c == "*":
+            if not out or out[-1][0] != "star":
+                out.append(("star", None))
+        elif c == "?":
+            out.append(("one", None))
+        elif extended and c in _EXTENDED:
+            return None
+        else:
+            out.append(("lit", c))
+        i += 1
+    return out
+
+
+def _fits(tokens: list[_Token], name: str) -> bool:
+    """Whether ``tokens`` match all of ``name``: one pass per token over the name, so no pattern backtracks."""
+    reach = [True] + [False] * len(name)  # reach[j]: the tokens so far can match name[:j]
+    for kind, value in tokens:
+        if kind == "star":
+            reach = list(itertools.accumulate(reach, operator.or_))
+        else:
+            nxt = [False]
+            for j, ch in enumerate(name):
+                if not reach[j]:
+                    nxt.append(False)
+                elif kind == "lit":
+                    nxt.append(ch == value)
+                elif kind == "one" or value is None:
+                    nxt.append(True)
+                else:
+                    assert isinstance(value, re.Pattern)
+                    nxt.append(value.fullmatch(ch) is not None)
+            reach = nxt
+        if not any(reach):
+            return False
+    return reach[-1]
+
+
+def _literal(tokens: list[_Token] | None) -> str | None:
+    """The one name ``tokens`` match, when they are all literal characters."""
+    if tokens is None or any(kind != "lit" for kind, _v in tokens):
+        return None
+    return "".join(str(value) for _k, value in tokens)
+
+
+class _OverBudget(Exception):
+    pass
+
+
+def secret_glob(
+    pattern: str, env: Mapping[str, str] | None = None, *, options: bool = False, covers: bool = False
+) -> str | None:
+    """:data:`SECRETS` when the shell glob ``pattern`` (absolute, ``~`` expanded; a backslash keeps the next
+    character literal) could name one of Scout's secrets, matched as a pattern against every secrets path rather than
+    against the disk, else None. The disk misses a secret that isn't there yet (``~/.scout-secr*/new-key``), and
+    Python's glob reads ``[^x]`` as ``^`` or ``x`` where the shell reads "not x" (security re-check of #831).
+
+    Each component is matched as zsh would: ``*``, ``?``, brackets with ``^``/``!`` and POSIX classes, case ignored
+    (as the disk does), with no backtracking; ``**`` is any run of folders. A wildcard doesn't match a name's leading
+    ``.`` (the shell's default) unless ``options``: the command may change the shell's glob options
+    (:func:`glob_options`), and then extendedglob's ``^``, ``~``, ``#`` and ``<…>`` may be any name too. The pattern
+    is matched as spelled and with the folders before its first wildcard resolved, so a link on the way counts. A
+    pattern that names a secrets folder, or anything below it, is a secret read, as its literal spelling is
+    (:func:`secret_read`); only the Telegram two, spelled whole below the folder, are a run's to read. A match that
+    takes longer than :data:`SECRET_GLOB_BUDGET_S` counts as a secret read. With ``covers`` (the read takes in every
+    file below what the pattern names: ``grep -r``, the Grep tool), a pattern that names a folder above one counts too
+    (:func:`holds_secrets`)."""
+    env = os.environ if env is None else env
+    if not _MAYBE_GLOB.search(pattern):
+        return None
+    readable = () if env.get(BROKER_ENV) else TELEGRAM_SECRETS
+    spelled_ = os.path.normpath(_expand(pattern, env))
+    parts = spelled_.split("/")
+
+    def tokens(part: str) -> list[_Token] | None:
+        return _glob_tokens(part, options)
+
+    def wild(part: str) -> bool:
+        return _literal(tokens(part)) is None
+
+    first = next((i for i, p in enumerate(parts) if wild(p)), None)
+    if first is None:  # no wildcard left (`x*/..` is gone): the literal spelling is what's left to judge
+        return SECRETS if covers and holds_secrets(spelled_, env) else None
+    resolved = "/".join([os.path.realpath("/".join(parts[:first]) or "/").rstrip("/"), *parts[first:]])
+    roots = [r.split("/") for r in _secret_roots(env)]
+    deadline = time.thread_time() + SECRET_GLOB_BUDGET_S
+
+    def matches(toks: list[_Token] | None, name: str) -> bool:
+        if time.thread_time() > deadline:
+            raise _OverBudget
+        if toks is None:
+            return True  # syntax the gate doesn't model: any name, a leading `.` too
+        if name.startswith(".") and not options and toks[:1] != [("lit", ".")]:
+            return False
+        return _fits(toks, name)
+
+    def reaches(p: list[str], r: list[str]) -> bool:
+        toks = [tokens(part) for part in p]
+        memo: dict[tuple[int, int], bool] = {}
+
+        def walk(i: int, j: int) -> bool:
+            """Whether ``p[i:]`` could name ``r[j:]``'s last entry or something below it."""
+            if (i, j) in memo:
+                return memo[i, j]
+            if j == len(r):  # the secrets path itself, or below it
+                found = not (i == len(p) - 1 and _literal(toks[i]) in readable)
+            elif i == len(p):
+                found = covers  # stops above it: names a folder holding the secrets, which only a recursive read reads
+            elif p[i] in ("**", "***"):  # any run of folders, dot folders only with the options
+                found, k = False, j
+                while not found:
+                    found = walk(i + 1, k)
+                    if found or k == len(r) or (r[k].startswith(".") and not options):
+                        break
+                    k += 1
+            else:
+                found = matches(toks[i], r[j]) and walk(i + 1, j + 1)
+            memo[i, j] = found
+            return found
+
+        return walk(0, 0)
+
+    try:
+        for form in dict.fromkeys([spelled_, resolved]):
+            p = _norm(form).split("/")
+            if any(reaches(p, r) for r in roots):
+                return SECRETS
+    except _OverBudget:
+        return SECRETS  # fail closed: a hook that times out allows the call
+    return None
+
+
+def secret_pattern(
+    pattern: str, env: Mapping[str, str] | None = None, *, options: bool = False, covers: bool = False
+) -> str | None:
+    """:data:`SECRETS` when ``pattern`` (absolute, ``~`` expanded or not; a glob or a plain path, a backslash keeping
+    the next character literal) can name one of Scout's secrets: :func:`secret_read` for a plain path, and with
+    ``covers`` :func:`holds_secrets` too; :func:`secret_glob` for a glob."""
+    env = os.environ if env is None else env
+    if pattern.startswith("~"):
+        pattern = _expand(pattern, env)  # a leading `~` is no wildcard
+    if _literal(_glob_tokens(pattern, options)) is None:
+        return secret_glob(pattern, env, options=options, covers=covers)
+    path = re.sub(r"\\(.)", r"\1", pattern)
+    if secret_read(path, env) is not None or (covers and holds_secrets(path, env)):
+        return SECRETS
+    return None
+
+
+_GLOB_SPECIAL = re.compile(r"([*?\[\]()|^#~<>{}\\])")
+
+
+def glob_escape(path: str) -> str:
+    """``path`` with each character :func:`secret_glob` reads as pattern syntax backslash-escaped: a folder
+    named ``a[1]`` names itself."""
+    return _GLOB_SPECIAL.sub(r"\\\1", path)
+
+
+# A command that may change the shell's glob options, read fail-closed (review of #861, B2 and round 2). It counts
+# when, in any of its simple commands:
+# - the command word isn't a literal name (`$c -4`, `${c}t`, `"${a[@]}"`): it may be any builtin;
+# - it is `emulate`, `eval`, `source`, `.`, `alias` or `autoload`, whose effect the gate can't read;
+# - `setopt`, `unsetopt`, `shopt` or `set` names any option but those that leave dot matching and pattern syntax
+#   alone (:data:`_SAFE_OPTIONS`), or an argument that isn't a literal flag or name (`set $x`, `setopt $o`);
+# - it starts a shell that reads its commands from stdin or a script (`… | zsh`, `zsh <<< …`, `zsh file`), a shell
+#   with any flag but `-c` and the usual ones, or any ksh, which has extended patterns on;
+# - it sets a variable that changes options or what a starting shell reads (`options`, `GLOBIGNORE`, `BASHOPTS`,
+#   `SHELLOPTS`, `BASH_ENV`, `ENV`, `ZDOTDIR`, `fpath`), or the command names `.zshenv`;
+# - it is a program the gate doesn't know and a word of it names a glob option, however it is quoted or spelled
+#   (`glob''dots`, `GLOBIGN\ORE`, `glob_dots`), or its quoted text, read as shell text, counts.
+# A parameter expansion that assigns (`${options[globdots]::=on}`, `${(P)n::=on}`) runs in the outer shell whatever
+# the program, so it counts anywhere outside single quotes. A known plain program's arguments (git, grep, echo…)
+# are text, but a command substitution in them is still read.
+_OPTION_COMMANDS = {"emulate", "eval", "source", ".", "alias", "autoload"}
+_OPTION_BUILTINS = {"setopt", "unsetopt", "shopt", "set"}
+_OPTION_TEXT = re.compile(
+    r"(?<![\w.-])(?:setopt|unsetopt|emulate|shopt)(?![\w.-])|globdots|dotglob|globignore|bashopts|shellopts|kshglob|extglob|extendedglob|bareglobqual|globstar|nocaseglob"
+    r"|caseglob|braceccl|options\s*(?:\[|\+?=)"
+)
+# A variable that changes the options or what a starting shell reads, or that defines a function or an alias
+# (`functions[f]='set -4'` makes `f` run it), by its name with `_` taken out and case ignored.
+_OPTION_NAMES = (
+    r"(?:options|globignore|bashopts|shellopts|bashenv|env|zdotdir|fpath|modulepath"
+    r"|functions|disfunctions|aliases|disaliases|galiases|saliases)(?:\[[^\]]*\])?"
+)
+# A word assigning one (`fpath+=`, `options[x]=`, `functions[f]=`).
+_OPTION_VARIABLE = re.compile(_OPTION_NAMES + r"\+?=")
+# A word naming one, for a builtin that assigns the variable it names (`read BASH_ENV`, `printf -v ENV …`).
+_OPTION_NAME = re.compile(_OPTION_NAMES)
+_ASSIGNERS = {"read", "vared", "getopts", "mapfile", "readarray", "print", "printf", "for", "select"}
+_ASSIGNERS |= {"typeset", "declare", "local", "export", "integer", "float", "readonly"}
+# Options that change neither which names a wildcard matches nor the pattern syntax, by their names with `_` taken
+# out and case ignored; each may also be spelt with `no` before it. Any other name counts, known or not.
+_SAFE_OPTIONS = {
+    "nullglob", "nomatch", "cshnullglob", "failglob", "glob", "markdirs", "numericglobsort", "errexit", "errreturn",
+    "unset", "xtrace", "verbose", "pipefail", "clobber", "interactivecomments", "localoptions", "localtraps",
+    "printexitvalue", "checkwinsize", "histappend",
+}  # fmt: skip
+_SHELLS = {"zsh", "bash", "sh", "dash", "ash", "yash", "busybox"}
+_KSH = re.compile(r"(?:[mo]?|pd|lo)ksh\d*")
+_SET_FLAGS = set("euxvk")  # errexit, nounset, xtrace, verbose, and keyword (bash) or interactive comments (zsh)
+_SHELL_FLAGS = set("ceuxv")
+# Programs that never run their arguments as shell text in this shell, so an option's name in them is text.
+_PLAIN_PROGRAMS = {
+    "echo", "print", "printf", "git", "gh", "grep", "egrep", "fgrep", "rg", "ag", "curl", "wget", "cat", "head",
+    "tail", "wc", "sort", "uniq", "cut", "tr", "ls", "jq", "diff", "touch", "mkdir", "cp", "mv", "rm", "ln", "test",
+    "[", "[[", "true", "false", ":",
+}  # fmt: skip
+_NOT_LITERAL = re.compile(r"[$`*?\[\]{}()<>\0]")
+# A glob qualifier with `D` (GLOB_DOTS for that glob: `*(D)`, `*(#qND)`) glued to a word, outside quotes. The run's
+# shell has BARE_GLOB_QUAL off, but a command may turn it on.
+_QUALIFIER = re.compile(r"(?<=[^\s\0;&|(])\([^()\s\0]*D[^()\s\0]*\)")
+# Words before a command's own: precommand modifiers and reserved words (`if setopt x; then …`, `! setopt x`).
+_PREFIXES = {"builtin", "command", "noglob", "exec", "nocorrect", "-", "if", "then", "else", "elif", "do", "while"}
+_PREFIXES |= {"until", "!", "time", "coproc", "nohup", "sudo", "env"}
+# A backtick substitution in the command word, after any assignments and precommand modifiers.
+_BACKTICK_COMMAND = re.compile(
+    r"(?:^|[;&|\n(){}])\s*(?:(?:[A-Za-z_]\w*=\S*|-\S*|" + "|".join(map(re.escape, sorted(_PREFIXES))) + r")\s+)*`"
+)
+
+
+def _plain(text: str) -> str:
+    return re.sub(r"[\\'\"_]", "", text).casefold()
+
+
+def _safe_option(name: str) -> bool:
+    return name in _SAFE_OPTIONS or (name[:2] == "no" and name[2:] in _SAFE_OPTIONS)
+
+
+def _closing(text: str, at: int, opening: str, closing: str) -> int:
+    """The index after the bracket that closes the one at ``at``, or the end of ``text`` when none does."""
+    depth = 0
+    for i in range(at, len(text)):
+        depth += (text[i] == opening) - (text[i] == closing)
+        if depth == 0:
+            return i + 1
+    return len(text)
+
+
+def _assigning_expansion(command: str, quoted: list[tuple[int, int]]) -> bool:
+    """Whether a parameter expansion outside single quotes assigns or names an option (``${options[x]::=on}``)."""
+    text = list(command)
+    for a, b in quoted:
+        if command[a] == "'":
+            text[a:b] = " " * (b - a)
+    flat = "".join(text)
+    for m in re.finditer(r"\$\{", flat):
+        body = flat[m.end() : _closing(flat, m.start() + 1, "{", "}") - 1]
+        if "=" in body or _OPTION_TEXT.search(_plain(body)):
+            return True
+    return False
+
+
+def _substitutions(command: str, quoted: list[tuple[int, int]]) -> list[str]:
+    """The command substitutions (``$(…)`` and backquotes) inside the double-quoted strings among ``quoted``."""
+    out: list[str] = []
+    for a, b in quoted:
+        if command[a] != '"':
+            continue
+        text = command[a + 1 : b - 1]
+        for m in re.finditer(r"\$\(", text):
+            out.append(text[m.end() : _closing(text, m.start() + 1, "(", ")") - 1])
+        out += re.findall(r"`([^`]*)`", text)
+    return out
+
+
+def glob_options(command: str) -> bool:
+    """Whether ``command`` may change the shell's glob options (see :func:`secret_glob`). The run's shell has none
+    of them on: no GLOB_DOTS, EXTENDED_GLOB, KSH_GLOB or BARE_GLOB_QUAL."""
+    from scout.kb.live_run import _mask_quoted, _quoted_spans
+
+    masked = _mask_quoted(command)
+    quoted = _quoted_spans(command)
+    if _QUALIFIER.search(masked) or "zshenv" in _plain(command) or _assigning_expansion(command, quoted):
+        return True
+    if _BACKTICK_COMMAND.search(masked):
+        return True  # `` `echo set` -4 ``: the segments below split at the backtick, so its output is the command word
+    for seg in re.finditer(r"[^;&|\n(){}`]+", masked):
+        spans = [(seg.start() + m.start(), seg.start() + m.end()) for m in re.finditer(r"\S+", seg[0])]
+        words = [_plain(command[a:b]) for a, b in spans]
+        inside = [(a, b) for a, b in quoted if seg.start() <= a < seg.end()]
+        while words and (words[0] in _PREFIXES or "=" in words[0]):
+            if _OPTION_VARIABLE.match(words[0]) or _OPTION_TEXT.search(words[0]):
+                return True  # `GLOBIGNORE=… cmd`, `BASH_ENV=~/e bash -c …`, `options[globdots]=on`
+            words, spans = words[1:], spans[1:]  # a precommand modifier or an assignment before the command
+        if words and words[0] not in ("[", "[[") and _expands(command, *spans[0], inside):
+            return True  # the command word is an expansion: it may be `set` or `setopt`
+        if not words or (words[0] in _PLAIN_PROGRAMS and not _assigns_text(words)):
+            if any(glob_options(part) for part in _substitutions(command, inside)):
+                return True
+            continue
+        if words[0] in _OPTION_COMMANDS:
+            return True
+        if words[0] in _OPTION_BUILTINS:
+            if _option_builtin(words):
+                return True
+            continue
+        if any(_OPTION_VARIABLE.match(w) for w in words) or _shell_flags(words):
+            return True
+        if words[0] in _ASSIGNERS and any(_OPTION_NAME.fullmatch(w) for w in _assigned(words)):
+            return True
+        # A word that is one quoted string is read below as shell text of its own (`bash -c '…'`, `trap '…' x`).
+        text = " ".join(w for w, span in zip(words, spans, strict=True) if span not in inside)
+        if _OPTION_TEXT.search(text):
+            return True
+        if any(glob_options(command[a : b - 1].lstrip("$")[1:]) for a, b in inside):
+            return True
+    return False
+
+
+def _expands(command: str, start: int, end: int, quoted: list[tuple[int, int]]) -> bool:
+    """Whether the word ``command[start:end]`` holds an expansion or a pattern. Quoted text is literal
+    (``print('(Done)')`` read as shell text names a program), but ``$`` and a backtick inside double quotes still
+    expand (``"${a[@]}"``)."""
+    parts, at = [], start
+    for a, b in sorted(span for span in quoted if start <= span[0] < end):
+        parts.append(command[at:a])  # a `$'…'` keeps its `$`: it is literal, but rare enough to read fail-closed
+        if command[a] == '"':
+            parts.append("".join(ch for ch in command[a:b] if ch in "$`"))
+        at = max(at, b)
+    parts.append(command[at:end])
+    return bool(_NOT_LITERAL.search("".join(parts)))
+
+
+def _assigned(words: list[str]) -> list[str]:
+    """The words an assigning builtin may name a variable with: for ``print`` and ``printf``, the one after ``-v``."""
+    if words[0] not in ("print", "printf"):
+        return words[1:]
+    return [b for a, b in zip(words[1:], words[2:], strict=False) if re.fullmatch(r"-\w*v", a)]
+
+
+def _assigns_text(words: list[str]) -> bool:
+    """``print -v name`` and ``printf -v name`` assign their text to a parameter."""
+    return words[0] in ("print", "printf") and any(re.fullmatch(r"-\w*v\w*", w) for w in words[1:])
+
+
+def _option_builtin(words: list[str]) -> bool:
+    """Whether an option builtin's arguments may turn on an option that changes dot matching or the pattern syntax.
+    A bare ``setopt``, ``shopt`` or ``set -o`` only lists them."""
+    command, args = words[0], words[1:]
+    if command == "set":
+        return _set_options(args)
+    if command == "shopt":
+        return any(not _safe_option(a) for a in args if not re.fullmatch(r"-[supqo]+", a))
+    return any(not _safe_option(a) for a in args)  # setopt, unsetopt: a flag (`-m`) or an expansion is no name
+
+
+def _set_options(args: list[str]) -> bool:
+    rest = iter(args)
+    for arg in rest:
+        if _NOT_LITERAL.search(arg):
+            return True  # `set $x`, `set -$o`, `set "$@"`: may be any flag
+        if arg in ("--", "-") or arg[:1] not in "-+":
+            return False  # the rest are positional parameters
+        letters = set(arg[1:])
+        if "o" in letters:
+            name = next(rest, None)
+            if name is not None and not _safe_option(name):
+                return True
+            letters.discard("o")
+        if not letters <= _SET_FLAGS:
+            return True
+    return False
+
+
+def _shell_flags(words: list[str]) -> bool:
+    """Another shell started with any flag but ``-c`` (which takes the command) and the usual ones, or any ksh, or,
+    as the command itself, one that reads its commands from stdin or a script file."""
+    for i, word in enumerate(words):
+        name = word.rsplit("/", 1)[-1]
+        if _KSH.fullmatch(name):
+            return True
+        if name not in _SHELLS:
+            continue
+        rest = iter(words[i + 1 :])
+        command = False
+        for arg in rest:
+            if arg[:1] not in "-+" or arg in ("-", "--"):
+                break
+            if arg[:2] == "--" or arg[0] == "+":
+                return True  # a long option (`--rcfile`, `--globdots`) or an option turned off
+            letters = set(arg[1:])
+            if "o" in letters:
+                if not _safe_option(next(rest, "")):
+                    return True
+                letters.discard("o")
+            if letters - _SHELL_FLAGS:
+                return True
+            command = command or "c" in letters
+        if i == 0 and not command:
+            return True  # `… | zsh`, `zsh <<< …`, `bash script`: commands the gate doesn't see
+    return False
 
 
 def _agent_text_roots(vault: Path, env: Mapping[str, str]) -> set[str]:
@@ -754,6 +1593,9 @@ PROTECTED_TOKENS: tuple[str, ...] = (
     RUN_BROKERS_NAME,
     REVIEWED_WARNINGS_NAME,
     CHANGES_OWNER_NAME,
+    KB_GATE_SCRIPTS_NAME,
+    "last-rendered",
+    LAB_WEIGHTS_NAME,
     "hooks.json",
     "pyvenv.cfg",
     ".scout-secrets",

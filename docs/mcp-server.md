@@ -58,6 +58,14 @@ A call reads as exactly what `scoutctl query --as <agent>` would show that agent
 
 - An agent listed under `privacy.delegates` in `scout-config.yaml` reads as `delegate:<agent>`. It
   sees private notes only with `include_private: true`.
+- An agent listed with `profile: owner` is your own always-on agent (a Claude Duet session, say),
+  once you trust it from your own terminal with `scoutctl delegate trust <agent>`. It then reads what
+  you read, private notes and the paths `local_only_add` keeps home included (finance or other
+  sensitive folders too, unless you list them under its `never:`), except machine plumbing
+  (`local_only.always`), the phone inbox, notes holding someone else's shared content, and anything
+  under its own `never:` globs. Without the grant it reads as a plain delegate, and the server's
+  startup log says `profile: owner in config, but not trusted`. The grant is checked on every call,
+  so `scoutctl delegate untrust <agent>` applies to the next one. See `docs/query-cli.md`.
 - Any other agent reads as `elsewhere`: no private, local-only or shared-in note.
 - The server's own `SCOUT_READER` caps every token. Serving a delegate mirror pins it to that
   delegate, so only that delegate's tokens work there; the server says so at startup.

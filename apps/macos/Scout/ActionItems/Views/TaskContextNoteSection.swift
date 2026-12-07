@@ -13,8 +13,7 @@ struct TaskContextNoteSection: View {
     private let noteURL: URL?
 
     @State private var isExpanded = false
-    /// The note split into blocks once, when it's read — not on every redraw
-    /// (as `PerFileItem.bodyBlocks` does for cards).
+    /// The note split into blocks once, when it's read — not on every redraw.
     @State private var blocks: [MarkdownBodyBlock]?
 
     init(tag: String?, scoutDirectory: URL) {
