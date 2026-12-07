@@ -89,8 +89,15 @@ struct RunDetailView: View {
             .font(DS.font(.caption2))
             .foregroundStyle(.secondary)
             if let problem = Problem(run: run) {
-                ProblemView(problem: problem)
-                    .padding(.top, 4)
+                if ClaudeSignIn.isSignInFailure(run.failureClass) {
+                    // The run couldn't sign in to Claude: say so, and offer the fix (#894).
+                    ProblemView(problem: ClaudeSignIn.cannotSignInProblem(details: problem.details),
+                                actions: [ProblemAction(ClaudeSignIn.buttonTitle) { state.requestClaudeSignIn() }])
+                        .padding(.top, 4)
+                } else {
+                    ProblemView(problem: problem)
+                        .padding(.top, 4)
+                }
             }
             if run.changedProtectedFile {
                 ProtectedFileBlock(restored: run.protection?.integrity == "restored", commits: restoreCommits,

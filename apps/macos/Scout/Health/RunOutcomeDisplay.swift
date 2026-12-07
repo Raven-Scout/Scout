@@ -57,7 +57,7 @@ nonisolated enum RunOutcomeDisplay {
     }
 
     /// The one-line reason a failed run failed, from its run-ledger failure
-    /// class ("Claude login was busy"); nil for a run that didn't fail, or
+    /// class ("Couldn't sign in to Claude"); nil for a run that didn't fail, or
     /// failed before the ledger could say why.
     static func failureReason(_ run: Run) -> String? {
         failureClass(run).map { DisplayName.failureClass($0).title }
@@ -240,7 +240,14 @@ nonisolated enum RunOutcomeDisplay {
     /// for `bannerGrace`; while only graced reds make health red, there is
     /// no banner. The Health page and its sidebar dot don't wait.
     static func bannerProblem(_ health: RunHealth?, firstSeen: [String: Date] = [:],
-                              now: Date = Date()) -> Problem? {
+                              now: Date = Date(), runs: [RunLedgerEntry] = []) -> Problem? {
+        banner(health, firstSeen: firstSeen, now: now, runs: runs)?.problem
+    }
+
+    /// `bannerProblem`, and whether "Sign in with Claude" fixes it (#894): the worst finding is the
+    /// sign-in's own, or `runs.failing` after runs that couldn't sign in (`runs`, the ledger rows).
+    static func banner(_ health: RunHealth?, firstSeen: [String: Date] = [:], now: Date = Date(),
+                       runs: [RunLedgerEntry] = []) -> (problem: Problem, offersSignIn: Bool)? {
         guard let health, health.severity == .red else { return nil }
         let actionable = health.findings.filter { Group(severity: $0.severity) != .note }
         func held(_ f: RunHealth.Finding) -> Bool {
@@ -254,16 +261,27 @@ nonisolated enum RunOutcomeDisplay {
                 ?? (anyHeld ? nil : shown.first)
         else {
             if anyHeld { return nil }
-            return Problem(severity: .error, title: overall(.red),
-                           fix: "Open the Health page to see what went wrong.")
+            return (Problem(severity: .error, title: overall(.red),
+                            fix: "Open the Health page to see what went wrong."), false)
         }
-        var problem = plainProblem(worst, now: now)
+        let signIn = ClaudeSignIn.isSignInFinding(worst, runs: runs)
+        var problem = signIn ? signInProblem(worst) : plainProblem(worst, now: now)
         problem.severity = .error
         let more = shown.count - 1
         if more > 0 {
             problem.impact = more == 1 ? "1 more problem is on the Health page."
                                        : "\(more) more problems are on the Health page."
         }
+        return (problem, signIn)
+    }
+
+    /// A finding "Sign in with Claude" fixes, in the words every surface uses (#894). The engine's
+    /// sentence, its fix and the run's own error line stay under Details.
+    static func signInProblem(_ finding: RunHealth.Finding) -> Problem {
+        let details = [finding.summary, finding.fix.isEmpty ? nil : "Engine fix: \(finding.fix)", finding.detail]
+            .compactMap { $0 }.joined(separator: "\n")
+        var problem = ClaudeSignIn.cannotSignInProblem(details: details, renew: finding.id == "auth.token_expiring")
+        problem.resolveSubject = .finding(finding.id)
         return problem
     }
 
