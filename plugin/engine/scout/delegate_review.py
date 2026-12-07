@@ -483,9 +483,8 @@ def _edited(text: str, edits: Sequence[Mapping[str, str]], rel: str) -> str:
     spans: list[tuple[int, int, str]] = []
     for n, edit in enumerate(edits, 1):
         old = edit["old"]
-        if text.count(old) != 1:
-            found = text.count(old)
-            raise _refuse(f"edit {n}'s old text is in the note {found} times, and must be there exactly once", rel)
+        if text.count(old) != 1:  # no count: the full note may hold it on lines the delegate wasn't shown
+            raise _refuse(f"edit {n}'s old text doesn't appear exactly once in the note", rel)
         at = text.index(old)
         if at < start:
             raise _refuse(f"edit {n} would change the note's frontmatter", rel)

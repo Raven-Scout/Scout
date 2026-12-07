@@ -40,6 +40,16 @@ comes back to the agent as an error at once. Your review checks it again, agains
 mirror showed: an edit to text the mirror hasn't synced yet waits for the next sync. Only the agent the
 token belongs to can propose, and only into its own inbox.
 
+The `old` text is matched against the note as the agent is shown it: lines that name a note it can't
+see are left out, and text that is only on those lines is refused. A delegate added to
+`scout-config.yaml` but not yet committed gets "this note can't be shown to you as it is committed"
+on every note edit: commit the config first.
+
+The push runs after the proposal is committed, without holding up other calls, and has about a
+minute. When it can't finish (the inbox is unreachable, or the push ran out of time) the result says
+`pushed: false` with a note: the proposal stays committed in the clone and goes out with the agent's
+next proposal, or you can push the clone by hand.
+
 ## Who is asking: one token per agent
 
 Every client gets its own token, and the token decides who is asking. A client can't claim another

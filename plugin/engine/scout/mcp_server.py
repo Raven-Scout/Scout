@@ -484,11 +484,25 @@ def _check_note_edit(vault: Path, agent: str, reader: str, body: Mapping[str, An
     if shown is None:
         raise aq.QueryError("edit_doesnt_apply", "this note can't be shown to you as it is committed; read it again", 2)
     for n, edit in enumerate(edits, 1):
-        if edit["old"] not in shown:
+        seen = shown.count(edit["old"])
+        if seen == 0:
             raise aq.QueryError(
                 "edit_doesnt_apply",
                 f"edit {n}'s old text isn't in the part of the note you may edit (lines that name notes you can't "
                 "see are left out); copy text from other lines",
+                2,
+            )
+        if seen > 1:
+            raise aq.QueryError(
+                "edit_doesnt_apply",
+                f"edit {n}'s old text is in the note {seen} times as you're shown it, and must be there exactly "
+                "once; copy more of the line around it",
+                2,
+            )
+        if text.count(edit["old"]) != 1:  # also on a line it wasn't shown: say so without a count
+            raise aq.QueryError(
+                "edit_doesnt_apply",
+                f"edit {n}'s old text doesn't appear exactly once in the note; copy more of the line around it",
                 2,
             )
     try:

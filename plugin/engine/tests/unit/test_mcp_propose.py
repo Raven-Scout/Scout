@@ -280,6 +280,58 @@ def test_an_edit_on_a_line_naming_a_hidden_note_is_refused(vault: Path, inbox: P
     assert shown["isError"] is False, shown  # duet sees Sam: the same edit is fine
 
 
+def test_an_edit_refusal_counts_only_what_the_agent_was_shown(vault: Path, inbox: Path, tmp_path: Path) -> None:
+    """ "example-org" is in Priya's note twice, once on a line naming Sam: gemini is shown it once, so a count of
+    two would tell it the hidden line holds it."""
+    c = tmp_path / "gemini-clone"
+    _run("git", "-C", str(inbox.parent), "clone", "-q", str(inbox), str(c))
+    srv = ms.ScoutMCP(vault, ms.TokenStore.parse(TOKEN_LINES, "t"), {}, inboxes={"gemini": c})
+    out = tool(srv, "propose_note_edit", "gemini", path=PRIYA, edits=[{"old": "example-org", "new": "acme"}])
+    error = out["structuredContent"]["error"]
+    assert out["isError"] is True and error["kind"] == "edit_doesnt_apply", out
+    assert "doesn't appear exactly once" in error["message"]
+    assert "times" not in error["message"] and "2" not in error["message"]  # no count of the hidden copies
+    many = tool(srv, "propose_note_edit", "gemini", path=PRIYA, edits=[{"old": "e", "new": "x"}])
+    assert "as you're shown it" in many["structuredContent"]["error"]["message"]  # a count of what it was shown
+
+
+def test_a_slow_fetch_stops_before_the_rebase(
+    server: ms.ScoutMCP, clone: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fetch that eats the push's time leaves no rebase to be killed half way (and no index.lock behind)."""
+    import time
+
+    assert tool(server, "propose_observation", text="first")["structuredContent"]["results"]["pushed"] is True
+    real = di._agent_git
+    steps: list[str] = []
+
+    def slow(clone_: Path, *args: str, **kwargs: Any) -> Any:
+        steps.append(args[0])
+        if args[0] == "fetch":
+            time.sleep(0.3)
+        return real(clone_, *args, **kwargs)
+
+    monkeypatch.setattr(di, "_agent_git", slow)
+    server.push_within = 2.0  # under MIN_REBASE_S once the fetch is done
+    out = tool(server, "propose_observation", text="second")["structuredContent"]["results"]
+    assert out["pushed"] is False and "in time" in out["notes"][0] and "next proposal" in out["notes"][0]
+    assert "fetch" in steps and "rebase" not in steps  # stopped before the rebase: nothing to kill or undo
+    assert not (clone / ".git" / "index.lock").exists()
+    server.push_within = 60.0
+    monkeypatch.setattr(di, "_agent_git", real)
+    third = tool(server, "propose_observation", text="third")["structuredContent"]["results"]
+    assert third["pushed"] is True  # the next proposal carries the one left behind
+    assert _run("git", "-C", str(clone), "status", "-sb").startswith("## main...origin/main")
+
+
+def test_a_left_index_lock_is_reported_not_retried(server: ms.ScoutMCP, clone: Path) -> None:
+    assert tool(server, "propose_observation", text="first")["structuredContent"]["results"]["pushed"] is True
+    _run("git", "-C", str(clone), "commit", "-q", "--allow-empty", "--no-verify", "-m", "a proposal left behind")
+    (clone / ".git" / "index.lock").write_text("")
+    pushed, notes = di.push_clone(clone, "duet", within=5.0)
+    assert pushed is False and any("index.lock" in n and "owner removes it" in n for n in notes)
+
+
 def test_two_agents_cant_share_one_clone(vault: Path, clone: Path) -> None:
     store = ms.TokenStore.parse(TOKEN_LINES, "t")
     with pytest.raises(ms.TokenError, match="already proposes from"):

@@ -1574,43 +1574,73 @@ def inbox_clone(given: Path | None, env: Mapping[str, str]) -> Path:
     return clone
 
 
+REBASE_BUDGET_S = 60.0  # a rebase, and undoing one, each get this long whatever the push's deadline has left
+MIN_REBASE_S = 10.0  # with less left than this, a push doesn't start a rebase: it stops, and the next push carries it
+
+
 def push_clone(clone: Path, delegate: str, *, within: float | None = None) -> tuple[bool, list[str]]:
     """Push the clone's proposals to its inbox: fetch, rebase on the inbox's main, push, twice at most.
     ``(pushed, notes)``; it never raises for the network.
 
-    ``within`` bounds the whole push in seconds (default: each git call gets the mirror's long timeout). A
-    push cut off, or a rebase that can't apply, leaves the proposals committed in the clone with any rebase
-    undone, for the next push to carry.
+    ``within`` bounds the network steps in seconds (default: each git call gets the mirror's long timeout). A
+    rebase is never started with less than :data:`MIN_REBASE_S` left, and it (and undoing it) gets its own
+    :data:`REBASE_BUDGET_S`, so a slow fetch can't get it killed half way. A push cut off, or a rebase that can't
+    apply, leaves the proposals committed in the clone with any rebase undone, for the next push to carry.
     """
     deadline = None if within is None else time.monotonic() + within
 
-    def run(*args: str) -> subprocess.CompletedProcess[str]:
-        left = None if deadline is None else deadline - time.monotonic()
-        if left is not None and left <= 0:
-            raise subprocess.TimeoutExpired(["git", *args], 0)
-        return _agent_git(clone, *args, delegate=delegate, check=False, timeout=left)
+    def left() -> float | None:
+        return None if deadline is None else deadline - time.monotonic()
 
-    later = "the proposal is committed in the clone, push it later (git push)"
+    def run(*args: str, budget: float | None = None) -> subprocess.CompletedProcess[str]:
+        timeout = left() if budget is None else budget
+        if timeout is not None and timeout <= 0:
+            raise subprocess.TimeoutExpired(["git", *args], 0)
+        return _agent_git(clone, *args, delegate=delegate, check=False, timeout=timeout)
+
+    later = (
+        "the proposal is committed in the inbox clone and goes out with this agent's next proposal "
+        "(or the owner can push the clone by hand)"
+    )
+    locked = _lock_notes(clone)
+    if locked:  # every git step would fail on it: say so once, rather than try and fail again
+        return False, [f"couldn't push; {later}", *locked]
     try:
         for _attempt in (1, 2):
             if run("fetch", "-q", "origin").returncode == 0 and (
                 run("rev-parse", "-q", "--verify", "origin/main").returncode == 0
             ):
-                if run("rebase", "-q", "origin/main").returncode != 0:
+                remaining = left()
+                if remaining is not None and remaining < MIN_REBASE_S:
+                    return False, [f"couldn't push in time; {later}"]
+                if run("rebase", "-q", "origin/main", budget=REBASE_BUDGET_S).returncode != 0:
                     _abort_rebase(clone, delegate)
-                    return False, [f"couldn't rebase on the inbox's main; {later}"]
+                    return False, [f"couldn't rebase on the inbox's main; {later}", *_lock_notes(clone)]
             if run("push", "-q", "origin", "HEAD:refs/heads/main").returncode == 0:
                 return True, []
     except (subprocess.TimeoutExpired, OSError):
         _abort_rebase(clone, delegate)
-        return False, [f"couldn't push in time; {later}"]
+        return False, [f"couldn't push in time; {later}", *_lock_notes(clone)]
     return False, [f"couldn't push; {later}"]
+
+
+def _lock_notes(clone: Path) -> list[str]:
+    """A note when git's index lock is left in the clone (a git step killed part way): until it's removed every
+    proposal fails, and only someone who can see no git is running there should remove it."""
+    git_dir = clone / ".git"
+    lock = git_dir / "index.lock" if git_dir.is_dir() else None
+    if lock is None or not lock.exists():
+        return []
+    return [
+        f"the inbox clone is locked: {lock} was left by a git step that was cut off. Proposals will fail until "
+        "the owner removes it (once no git is running in the clone)"
+    ]
 
 
 def _abort_rebase(clone: Path, delegate: str) -> None:
     """Undo a rebase left half done (a no-op when none is), so the clone's proposals stay as committed."""
     with contextlib.suppress(subprocess.TimeoutExpired, OSError):
-        _agent_git(clone, "rebase", "--abort", delegate=delegate, check=False, timeout=60)
+        _agent_git(clone, "rebase", "--abort", delegate=delegate, check=False, timeout=REBASE_BUDGET_S)
 
 
 def propose(
