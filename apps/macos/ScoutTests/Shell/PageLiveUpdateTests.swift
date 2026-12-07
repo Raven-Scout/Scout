@@ -13,6 +13,11 @@ import Testing
 /// a fresh render can't catch. So each test keeps the real window hosted
 /// (`MainWindowView` wires every page the way the app does), changes the data
 /// the page reads through its real service, and reads the page again.
+///
+/// CI runs this suite in its own step (`app-ci.yml`), not beside the rest:
+/// hosting full main windows is heavy main-thread work, and the window-focus
+/// suites that settle for a few hundred ms missed beside it on the hosted
+/// runner.
 @MainActor
 @Suite("Pages follow their own data live", .serialized)
 struct PageLiveUpdateTests {

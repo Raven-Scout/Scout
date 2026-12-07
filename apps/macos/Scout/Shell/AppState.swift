@@ -33,7 +33,8 @@ final class AppState: ObservableObject {
     /// re-render on every index refresh.
     @Published private(set) var sessionsNeedsYouCount: Int = 0
     /// The few child-service values the shell itself shows: the Changes
-    /// badge, the Settings and Health dots, and the window gate.
+    /// badge, the Settings and Health dots, and the window gate (with
+    /// `sessionsNeedsYouCount` above and `labBadge` below, the other badges).
     /// Each is derived from its service's published values and set only when
     /// it changes. `AppState` re-publishes nothing else of its services: a
     /// view that reads one wraps that part in `Observing`, so a usage refresh
@@ -451,8 +452,10 @@ final class AppState: ObservableObject {
         // change. Nothing else of these services reaches AppState's
         // objectWillChange: the views that show a service observe it
         // themselves (`Observing`), so its refreshes redraw only them.
-        // Synchronous, like `@ObservedObject`: no main-queue hop for a badge
-        // to lag behind (the services publish on the main actor).
+        // These four are synchronous, like `@ObservedObject`: no main-queue
+        // hop for a badge to lag behind (the services publish on the main
+        // actor). The sessions and Lab badges below keep their own
+        // `receive(on: DispatchQueue.main)`.
         engineHealth.$state
             .map(\.gatesTabs)
             .removeDuplicates()
