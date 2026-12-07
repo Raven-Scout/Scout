@@ -108,6 +108,16 @@ def build_request(
     )
 
 
+def is_claude_binary(path: Path) -> bool:
+    """Whether ``path`` names the claude CLI: ``…/claude`` or a ``claude-…`` stand-in (the eval harness's
+    ``claude-shim``), or one of its installed versions (``…/claude/versions/<version>``, where the native
+    installer's ``~/.local/bin/claude`` points). Never another runtime's CLI (``agy``, ``codex``, ``gemini``)."""
+    p = Path(path)
+    if p.name == "claude" or p.name.startswith("claude-"):
+        return True
+    return p.parent.name == "versions" and p.parent.parent.name == "claude"
+
+
 def is_anthropic(runtime: AgentRuntime) -> bool:
     """Whether the runtime is Anthropic's, by its registered id (``registry.ANTHROPIC_RUNTIMES``), never by the
     adapter's own ``provider`` (review of #806: an adapter saying "anthropic" mustn't keep the Claude token)."""
@@ -440,6 +450,7 @@ __all__ = [
     "spent_s",
     "exec_launch",
     "is_anthropic",
+    "is_claude_binary",
     "launch_env",
     "run",
     "run_with_timeout",

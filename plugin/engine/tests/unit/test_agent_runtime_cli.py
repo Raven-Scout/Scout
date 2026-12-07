@@ -16,6 +16,7 @@ from typer.testing import CliRunner
 
 from scout.agent_runtimes import exec as rt_exec
 from scout.agent_runtimes.base import TIER_F_REQUIRES, Launch
+from scout.errors import ConfigError
 from tests._agent_runtimes import DummyRuntime, registered
 
 ENGINE = Path(__file__).resolve().parents[2]
@@ -146,7 +147,7 @@ def test_exec_unknown_runtime_never_falls_back(vault: Path, monkeypatch: pytest.
 
 def test_exec_missing_binary_is_127(vault: Path) -> None:
     args = _exec_args()
-    args[args.index("--bin") + 1] = str(vault / "no-such-claude")
+    args[args.index("--bin") + 1] = str(vault / "no-such-dir" / "claude")
     code, out, _ = _cli(*args)
     assert code == 127 and "can't start Claude Code" in out
 
@@ -250,6 +251,48 @@ def test_run_with_timeout_passes_the_exit_code_and_shares_the_deadline(tmp_path:
     # A retry after the run's deadline doesn't start at all.
     late = {**os.environ, "SCOUT_RUN_STARTED": str(int(time.time()) - 3600)}
     assert rt_exec.run_with_timeout(Launch(argv=(str(script),)), late, timeout_s=60, runtime_name="Q") == 124
+
+
+@pytest.mark.parametrize(
+    "bin_path",
+    ["/Users/alex/.local/bin/agy", "/opt/tools/codex", "/usr/bin/python3", "/x/versions/2.1.318", "/x/claudette"],
+)
+def test_exec_claude_code_starts_only_the_claude_cli(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, bin_path: str
+) -> None:
+    """Claude's launch keeps the runner's whole environment and skips the refusal check: never another CLI."""
+    calls = _capture_execve(monkeypatch)
+    args = _exec_args()
+    args[args.index("--bin") + 1] = bin_path
+    for extra in ([], ["--print-argv"]):
+        code, out, _ = _cli(*args, *extra)
+        assert code == 3 and "isn't the claude CLI" in out and calls == []
+
+
+@pytest.mark.parametrize(
+    "bin_path",
+    ["/opt/claude/bin/claude", "/Users/alex/.local/share/claude/versions/2.1.318", "claude", "/eval/shim/claude-shim"],
+)
+def test_exec_claude_code_takes_claude_or_one_of_its_versions(bin_path: str) -> None:
+    assert rt_exec.is_claude_binary(Path(bin_path))
+
+
+def test_an_adapters_refused_launch_is_a_refusal_not_a_traceback(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """headless_argv's ConfigError (here: agy under another name) exits 3 with the reason, run or --print-argv."""
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    _check_allows(monkeypatch)
+    other = tmp_path / "bin" / "antigravity"
+    other.parent.mkdir(parents=True)
+    other.write_text("#!/bin/sh\nexit 0\n")
+    other.chmod(0o755)
+    calls = _capture_execve(monkeypatch)
+    args = ["agent-runtime", "exec", "--runtime", "antigravity", "--bin", str(other), "--model", "gemini-3.1-pro"]
+    for extra in ([], ["--print-argv"]):
+        code, out, exc = _cli(*args, "--name", "n", "-p", PROMPT, *extra)
+        assert code == 3 and "must be run as 'agy'" in out and calls == [], out
+        assert not isinstance(exc, ConfigError)
 
 
 def _check_allows(monkeypatch: pytest.MonkeyPatch) -> None:

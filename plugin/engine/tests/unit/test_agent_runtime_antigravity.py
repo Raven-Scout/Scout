@@ -439,7 +439,10 @@ _AGY_RUN = (
         (_DESKTOP_CLAUDE + " -p --print-timeout 5s", False),  # every word, but argv[0] isn't agy
         (_AGY_RUN, True),
         ("agy" + _AGY_RUN.split("agy", 1)[1], True),  # argv[0] found on PATH
-        ("/Applications/Some Tools/agy" + _AGY_RUN.split("agy", 1)[1], True),  # a space in argv[0]
+        ("/Applications/Some Tools/agy" + _AGY_RUN.split("agy", 1)[1], False),  # a spaced path that isn't a file
+        ("/usr/bin/python3 /Users/alex/.local/bin/agy" + _AGY_RUN.split("agy", 1)[1], False),  # an interpreter's arg
+        ("/bin/sh -c /Users/alex/.local/bin/agy" + _AGY_RUN.split("agy", 1)[1], False),  # a shell's -c
+        ("/usr/bin/env agy" + _AGY_RUN.split("agy", 1)[1], False),
         (_AGY_RUN.replace("--print-timeout", "--print-timeout=5s"), False),  # whole tokens only
         ("/Users/alex/.local/bin/agy --model gemini-4-x " + _VAULT, False),  # the owner's interactive agy
         ("/usr/bin/agy-helper" + _AGY_RUN.split("agy", 1)[1], False),
@@ -451,6 +454,20 @@ def test_live_run_tells_an_agy_run_from_the_owners_sessions(command: str, is_run
 
     table = {1: Proc(1, 0, "Ss", "/sbin/launchd", 500_000), 300: Proc(300, 1, "S", command, 1_000)}
     assert (run_processes(Path(_VAULT), table, holder=None) == {300}) is is_run
+
+
+def test_live_run_takes_a_spaced_argv0_only_when_it_is_the_file_here(tmp_path: Path) -> None:
+    """``ps`` drops argv's quoting: ``/Apps/Some Tools/agy`` is one argv[0] only when that file exists."""
+    from scout.kb.live_run import Proc, run_processes
+
+    agy = tmp_path / "Some Tools" / "agy"
+    agy.parent.mkdir()
+    agy.write_text("")
+    command = str(agy) + _AGY_RUN.split("agy", 1)[1]
+    table = {1: Proc(1, 0, "Ss", "/sbin/launchd", 500_000), 300: Proc(300, 1, "S", command, 1_000)}
+    assert run_processes(Path(_VAULT), table, holder=None) == {300}
+    agy.unlink()
+    assert run_processes(Path(_VAULT), table, holder=None) == set()
 
 
 @pytest.mark.parametrize(
