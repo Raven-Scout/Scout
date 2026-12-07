@@ -198,6 +198,13 @@ Tests (one per rule, fixtures under `tests/fixtures/agy/`, scrubbed): `test_vali
 
 **2B done when:** golden argv pinned, `check` refuses agy with each code in turn, and `scoutctl agent-runtime exec --runtime antigravity --print-argv …` prints the golden argv.
 
+**Where 2B departs from the text above (the code moved, or 2A found something):**
+- `--print-timeout` is `<N>s`, not a bare number: agy takes a Go duration and refuses `120` with exit 2 (findings §7.1). No timeout is `0s`.
+- `--settings` denies with agy's own rule form, `write_file(<absolute path>)`, a prefix (`write_file(/)` and `read_file(%s)` in the 1.5.16 binary), not a `/**` glob. 2E's probe proves agy honours it.
+- `classify_failure` reads only agy's own lines (not the stream-json events, which carry the model's text) and the last `AGY_ERROR` payload. A retryable `AGY_ERROR` with no quota or sign-in wording is `TRANSIENT`. Its quota and sign-in wording comes from the 1.5.16 binary's strings and findings §1.7. The real `/usage` and quota-hit text from 2A.4 is still pending, and becomes its fixture.
+- `default_model()` raises `ConfigError` ("set `agent_runtimes.antigravity.model`") until `agy models` on a signed-in agy gives the id. `agent-runtime list` shows `default_model: null` for it. `known_models()` stays empty until that output is seen, so its parser isn't guessed either. **Open before merge:** the id, with Jordan's OK to run `agy models` (asked through the coordinator).
+- `agent-runtime list` doesn't show `signed_in` or `tier` yet. `auth_status` runs `agy -p /usage`, which shouldn't run on every `list`; 2J adds it behind a flag for the app.
+
 ---
 
 ## PR 2C: Gate translation and the generated gate config

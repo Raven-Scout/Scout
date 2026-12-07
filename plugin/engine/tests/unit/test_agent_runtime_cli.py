@@ -306,11 +306,13 @@ def test_check_exit_codes(vault: Path) -> None:
     assert code == 3 and "check_failed" in out
 
 
-def test_list_and_show(vault: Path) -> None:
+def test_list_and_show(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PATH", f"{Path(sys.executable).parent}:/usr/bin:/bin")  # never the real agy
     code, out, _ = _cli("agent-runtime", "list", "--json")
-    rows = json.loads(out)
-    assert code == 0 and [r["id"] for r in rows] == ["claude-code"]
-    assert rows[0]["provider"] == "anthropic" and rows[0]["consented"] is True
+    rows = {r["id"]: r for r in json.loads(out)}
+    assert code == 0 and sorted(rows) == ["antigravity", "claude-code"]
+    assert rows["claude-code"]["provider"] == "anthropic" and rows["claude-code"]["consented"] is True
+    assert rows["antigravity"]["consented"] is False
     code, out, _ = _cli("agent-runtime", "show", "--json")
     payload = json.loads(out)
     assert code == 0
@@ -451,3 +453,46 @@ def test_exec_logs_config_values_the_limits_ignored(vault: Path, monkeypatch: py
     _, out, exc = _cli(*_exec_args())
     assert isinstance(exc, Execd)
     assert "=== run limits: scout-config.yaml budget.per_runtime.claude-code ignored: run_timeout_minutes: 5" in out
+
+
+# -- antigravity (runtime-agnostic plan 2B) ---------------------------------------------------------------------
+
+
+def _fake_agy_bin(tmp_path: Path) -> Path:
+    path = tmp_path / "agy-bin" / "agy"
+    path.parent.mkdir(parents=True)
+    path.write_text('#!/bin/sh\necho "agy 1.5.17"\n')
+    path.chmod(0o755)
+    return path
+
+
+def test_exec_print_argv_for_antigravity(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")  # never the real agy
+    agy = _fake_agy_bin(tmp_path)
+    args = ["agent-runtime", "exec", "--runtime", "antigravity", "--bin", str(agy), "--model", "gemini-3.1-pro"]
+    code, out, _ = _cli(*args, "--name", "scout-dreaming-x", "-p", PROMPT, "--print-argv")
+    assert code == 0, out
+    argv = json.loads(out)
+    head = [str(agy), "-p", PROMPT, "--output-format", "stream-json", "--model", "gemini-3.1-pro"]
+    assert argv[:9] == [*head, "--print-timeout", "0s"]
+    assert argv[9] == "--settings" and json.loads(argv[10])["permissions"]["deny"]
+
+
+def test_exec_refuses_another_vendors_model_on_antigravity(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    agy = _fake_agy_bin(tmp_path)
+    args = ["agent-runtime", "exec", "--runtime", "antigravity", "--bin", str(agy), "--model", "opus"]
+    code, _out, exc = _cli(*args, "--name", "n", "-p", PROMPT, "--print-argv")
+    assert code != 0 and exc is not None
+
+
+def test_list_shows_antigravity_without_guessing_a_default(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")  # HOME is the test's, so no agy is found
+    code, out, _ = _cli("agent-runtime", "list", "--json")
+    assert code == 0, out
+    rows = {r["id"]: r for r in json.loads(out)}
+    assert set(rows) == {"antigravity", "claude-code"}
+    agy = rows["antigravity"]
+    assert (agy["provider"], agy["binary"], agy["default_model"], agy["models"]) == ("google", None, None, [])

@@ -4686,6 +4686,10 @@ def _register_agent_runtime() -> None:
                 consented = consent.is_consented(vault, adapter.provider)
             except Exception:  # noqa: BLE001 - shown as unknown, never as consented
                 consented = None
+            try:
+                default_model: str | None = adapter.default_model()
+            except ConfigError:  # a runtime whose default isn't chosen yet: shown as none, never guessed
+                default_model = None
             rows.append(
                 {
                     "id": rid,
@@ -4694,7 +4698,7 @@ def _register_agent_runtime() -> None:
                     "binary": str(binary) if binary else None,
                     "version": adapter.version(binary) if binary else None,
                     "consented": consented,
-                    "default_model": adapter.default_model(),
+                    "default_model": default_model,
                     "models": list(adapter.known_models()),
                 }
             )

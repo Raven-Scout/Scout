@@ -1,9 +1,22 @@
 """The ``antigravity`` adapter: Google's Antigravity CLI (``agy``), Tier L at best (Phase 2).
 
 Spec ``docs/superpowers/specs/2026-11-13-runtime-agnostic-design.md`` §8, with the Phase 0
-findings (``2026-11-16-runtime-agnostic-phase0-findings.md`` §1). This is PR 2A's skeleton:
-where agy lives, its version, and what it adds to the run sandbox. It isn't registered
-(``registry._FACTORIES``) until 2B gives it a launch line, so no run can choose it yet.
+findings (``2026-11-16-runtime-agnostic-phase0-findings.md`` §1). PR 2A gave it where agy
+lives, its version and what it adds to the run sandbox; PR 2B gives it a launch line, its
+models, how it fails and how ``live_run`` tells its process, and registers it. Registering it
+lets no run choose it yet: ``check`` refuses it (``tier_too_low``) until the free probe (2E)
+proves its hooks, and a real run also waits for the owner's OK of the 7.2 isolation design
+(plan decision 11).
+
+What a run looks like (findings §1.1, §1.9, §7.1):
+
+- ``agy -p PROMPT --output-format stream-json --model MODEL --print-timeout <N>s --settings JSON``,
+  in the vault. Never ``--sandbox`` (it can't nest in Scout's, findings §1.5) and never
+  ``--dangerously-skip-permissions``: Scout's hook answers ``auto_approve`` or ``deny`` (2C).
+- ``--print-timeout`` takes a Go duration; a bare number is refused (findings §7.1).
+- The environment is ``exec.launch_env``'s non-Anthropic allowlist, so no ``GEMINI_*``,
+  ``GOOGLE_*`` or ``ANTIGRAVITY_*`` from the runner reaches agy: a run signs in with the owner's
+  own login, never a key or endpoint the runner happens to hold (plan decision 4).
 
 agy keeps its sessions, transcripts and log in ``~/.gemini/antigravity-cli`` and reads its
 hooks from ``~/.gemini/config`` (findings §1.2, §1.6). ``~/.gemini`` is protected whole by
@@ -14,22 +27,26 @@ for the ``antigravity`` id, and denies every hook and config name under it again
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import subprocess
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 
 from scout.agent_runtimes.base import (
     Capability,
     Failure,
+    FailureKind,
     Launch,
     ProcessMarkers,
     RunRequest,
     RuntimeAuth,
     SandboxPaths,
 )
+from scout.errors import ConfigError
 
 # Relative to $HOME. DATA_DIR_REL must stay exactly profile.AGENT_DATA_DIRS["antigravity"]; a test pins it.
 DATA_DIR_REL = ".gemini/antigravity-cli"
@@ -37,6 +54,7 @@ CONFIG_DIR_REL = ".gemini/config"
 # Where agy's installer puts it, and where its self-updater replaces it (findings §0.6).
 DEFAULT_BINARY_REL = ".local/bin/agy"
 VERSION_TIMEOUT_S = 15.0
+AUTH_TIMEOUT_S = 20.0
 _VERSION_RE = re.compile(r"\d+\.\d+\.\d+")
 
 # What agy does whatever its hooks do (findings §1.1, §1.9, §0.1). No budget_cap: agy has no spend flag, so its
@@ -52,7 +70,47 @@ DECLARED_CAPABILITIES: frozenset[Capability] = frozenset(
     }
 )
 
-_NOT_YET = "the antigravity adapter can't launch a run until Phase 2B"
+# The argv words live_run looks for: all present in a run's agy process (plan 2B.2).
+MARKER_WORDS: tuple[str, ...] = ("-p", "--output-format", "--settings")
+
+# Gemini model ids as agy takes them (`--model`). No catalogue (spec §8.7): the owner's plan decides which exist.
+# Another vendor's id (claude-…, gpt-…), which agy may also offer, is refused here: provider consent is per
+# provider, and this runtime's provider is google.
+_MODEL_RE = re.compile(r"^gemini-[a-z0-9][a-z0-9.\-]{1,60}$")
+
+# The model a run uses when nothing names one. Chosen from what `agy models` lists on a signed-in agy (plan 2B.2),
+# never guessed: until it is, a run on agy needs agent_runtimes.antigravity.model (or the slot's model:).
+DEFAULT_MODEL: str | None = None
+
+# agy exits 3 and prints one `AGY_ERROR: {json}` line on stderr when a turn ends on a model or agent failure, or a
+# --print-timeout cut (findings §1.1; the JSON carries a status, an error code, retryability and an error id).
+EXIT_AGY_ERROR = 3
+_AGY_ERROR_RE = re.compile(r"^.*?AGY_ERROR:\s*(\{.*\})\s*$", re.MULTILINE)
+
+# agy's own wording, from the 1.5.16 binary's strings [bin] and findings §1.7 ("Please sign in", [run]). The /usage
+# text and a real quota hit are still [pending] (findings §7.3): when the owner's launchd spike (2A.4) records them they
+# become fixtures, and these patterns follow them.
+AUTH_PATTERNS = (
+    r"Please sign in|not logged into Antigravity|You are currently not signed in|User is not logged in|"
+    r"Sign in again|UNAUTHENTICATED"
+)
+USAGE_LIMIT_PATTERNS = (
+    r"individual quota reached|quota (?:reached|exceeded|exhausted)|RESOURCE_EXHAUSTED|weekly quota|spend.?cap|"
+    r"prepaid.?balance"
+)
+TRANSIENT_PATTERNS = (
+    r"UNAVAILABLE|DEADLINE_EXCEEDED|transport error|connection (?:reset|refused)|i/o timeout|no such host|"
+    r"503 Service Unavailable|502 Bad Gateway|please try again in a minute"
+)
+_AUTH_RE = re.compile(AUTH_PATTERNS, re.IGNORECASE)
+_USAGE_LIMIT_RE = re.compile(USAGE_LIMIT_PATTERNS, re.IGNORECASE)
+_TRANSIENT_RE = re.compile(TRANSIENT_PATTERNS, re.IGNORECASE)
+_USAGE_TEXT_RE = re.compile(r"quota|usage|credits|resets?\b", re.IGNORECASE)
+
+_NO_DEFAULT = (
+    "the antigravity adapter has no default model yet (it is chosen from `agy models` on a signed-in agy, never "
+    "guessed): set agent_runtimes.antigravity.model in scout-config.yaml, or the slot's model:"
+)
 
 
 def _home(env: Mapping[str, str]) -> Path:
@@ -114,40 +172,172 @@ class Antigravity:
         return m.group(0) if m else None
 
     def auth_status(self, binary: Path) -> RuntimeAuth:
-        """Unknown without starting agy: its OAuth token is in the Keychain (findings §1.7). 2B reads ``/usage``."""
-        return RuntimeAuth(signed_in=None, mode="login", detail="Google sign-in (not checked before Phase 2B)")
+        """``agy -p /usage``: quota and reset times with no model turn (findings §1.7). Never anything else.
+
+        A sign-in message is signed out; quota or usage text on exit 0 is signed in; anything else can't tell. The
+        detail is agy's sign-in wording or a fixed phrase, never its output: /usage may name the account.
+        """
+        try:
+            proc = subprocess.run(
+                [str(binary), "-p", "/usage"],
+                capture_output=True,
+                text=True,
+                timeout=AUTH_TIMEOUT_S,
+                check=False,
+                stdin=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return RuntimeAuth(signed_in=None, mode="login", detail="agy -p /usage didn't run")
+        text = f"{proc.stdout}\n{proc.stderr}"
+        if m := _AUTH_RE.search(text):
+            return RuntimeAuth(signed_in=False, mode="login", detail=f"{m.group(0)} (run agy and sign in)")
+        if proc.returncode == 0 and _USAGE_TEXT_RE.search(text):
+            return RuntimeAuth(signed_in=True, mode="login", detail="Google sign-in (agy /usage answered)")
+        return RuntimeAuth(signed_in=None, mode="login", detail=f"agy -p /usage exited {proc.returncode}")
 
     def capabilities(self, vault: Path, binary: Path, version: str | None) -> frozenset[Capability]:
         """The declared set until the free probe (2E) can prove the hook capabilities for a version."""
         return DECLARED_CAPABILITIES
 
-    # -- models (2B fixes these from `agy models`) --------------------------------
+    # -- models -------------------------------------------------------------------
 
     def validate_model(self, value: object, *, where: str) -> str:
-        raise NotImplementedError(_NOT_YET)
+        """A ``gemini-…`` id, lower-cased; anything else is a ConfigError naming *where* and the value."""
+        if isinstance(value, str):
+            normalised = value.strip().lower()
+            if _MODEL_RE.match(normalised):
+                return normalised
+        raise ConfigError(f"{where}: model {value!r} isn't an Antigravity CLI model (a gemini-… id)")
 
     def default_model(self) -> str:
-        raise NotImplementedError(_NOT_YET)
+        if DEFAULT_MODEL is None:
+            raise ConfigError(_NO_DEFAULT)
+        return DEFAULT_MODEL
 
     def known_models(self) -> tuple[str, ...]:
+        """None listed yet: reading `agy models` waits for its output on a signed-in agy (plan 2B.2)."""
         return ()
 
-    # -- a run (2B) ---------------------------------------------------------------
+    # -- a run --------------------------------------------------------------------
+
+    def settings_json(self, req: RunRequest, env: Mapping[str, str] | None = None) -> str:
+        """The run's ``--settings``: agy's own permission engine denies writes to its gate config and the vault's
+        agent and git folders, a second layer under Scout's hook and the sandbox (findings §1.9).
+
+        Compact, keys sorted, so the argv is stable. It never sets ``modelProvider``: a run uses the owner's login,
+        and only the probe (2E) points agy at a fake. The rule form, ``write_file(<path>)``, is agy's own
+        (``write_file(/)``, ``read_file(%s)`` in the 1.5.16 binary [bin]); 2E's probe proves agy honours it.
+        """
+        home_env = os.environ if env is None else env
+        vault = Path(os.path.normpath(os.path.abspath(req.vault)))
+        paths = (self.config_dir(home_env), vault / ".agents", vault / ".gemini", vault / ".git")
+        deny = [f"write_file({p})" for p in paths]
+        return json.dumps({"permissions": {"deny": deny}}, sort_keys=True, separators=(",", ":"))
 
     def headless_argv(self, req: RunRequest) -> Launch:
-        raise NotImplementedError(_NOT_YET)
+        """``agy -p PROMPT --output-format stream-json --model MODEL --print-timeout <N>s --settings JSON``, run
+        in the vault. ``budget_cap`` is ignored (no spend flag; the timeout and the token ceiling stand in).
+
+        ``--print-timeout`` is the run timeout, so agy ends its own turn (exit 3, ``AGY_ERROR``) as the runner's
+        timer would; ``0s`` is agy's "wait for the turn" when the run has none. The environment is
+        ``exec.launch_env``'s allowlist, so ``Launch.env`` and ``env_unset`` stay empty.
+        """
+        binary = req.binary or self.locate(None)
+        if binary is None:
+            raise FileNotFoundError("agy not found (pass --bin, or install Antigravity CLI)")
+        model = self.validate_model(req.model, where="the run's model")
+        timeout = f"{max(0, int(req.timeout_s or 0))}s"
+        argv = (
+            str(binary),
+            "-p",
+            req.prompt,
+            "--output-format",
+            "stream-json",
+            "--model",
+            model,
+            "--print-timeout",
+            timeout,
+            "--settings",
+            self.settings_json(req),
+        )
+        return Launch(argv=argv, cwd=req.vault)
 
     def classify_failure(self, log_tail: str, exit_code: int) -> Failure:
-        raise NotImplementedError(_NOT_YET)
+        """The last ``AGY_ERROR`` line first (exit 3), then agy's own text: auth, usage limit, transient, else other.
+
+        Only agy's own lines are read: the stream-json events (lines that start with ``{``) carry the model's text,
+        vault content included, which must never pass for a quota or sign-in message. A retryable ``AGY_ERROR`` that
+        names neither is transient. A usage limit carries the reset time when the text names one Scout's parser
+        reads; agy's quota wording is still [pending] (findings §7.3).
+        """
+        if exit_code == 0:
+            return Failure(FailureKind.OTHER, None, "exit 0")
+        retryable = False
+        own = [line for line in log_tail.splitlines() if not line.lstrip().startswith("{")]
+        text = "\n".join(line for line in own if "AGY_ERROR" not in line)
+        if errors := _AGY_ERROR_RE.findall("\n".join(own)):
+            parsed = _agy_error(errors[-1])
+            if parsed is not None:
+                retryable, detail = parsed
+                text = f"{detail}\n{text}"
+        if m := _AUTH_RE.search(text):
+            return Failure(FailureKind.AUTH, None, m.group(0))
+        limit_lines = [line for line in text.splitlines() if _USAGE_LIMIT_RE.search(line)]
+        if limit_lines:
+            line = limit_lines[-1].strip()
+            return Failure(FailureKind.USAGE_LIMIT, _reset_from(text), line[:200])
+        if m := _TRANSIENT_RE.search(text):
+            return Failure(FailureKind.TRANSIENT, None, m.group(0))
+        if retryable:
+            return Failure(FailureKind.TRANSIENT, None, "AGY_ERROR (retryable)")
+        return Failure(FailureKind.OTHER, None, f"exit {exit_code}")
 
     def process_markers(self, req: RunRequest | None = None) -> ProcessMarkers:
-        raise NotImplementedError(_NOT_YET)
+        return ProcessMarkers(argv_words=MARKER_WORDS, env={})
+
+
+def _agy_error(raw: str) -> tuple[bool, str] | None:
+    """(retryable, the JSON's string values joined) from one ``AGY_ERROR`` payload, or None when it isn't JSON.
+
+    Every string value is kept, whatever its key, so a renamed field still reaches the patterns."""
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    retryable = any(
+        k.lower().replace("_", "") in ("retryable", "isretryable") and v is True for k, v in payload.items()
+    )
+    strings = [f"{v}" for v in _walk(payload) if isinstance(v, (str, int)) and not isinstance(v, bool)]
+    return retryable, " ".join(strings)[:500]
+
+
+def _walk(value: object) -> list[object]:
+    if isinstance(value, dict):
+        return [x for v in value.values() for x in _walk(v)]
+    if isinstance(value, list):
+        return [x for v in value for x in _walk(v)]
+    return [value]
+
+
+def _reset_from(text: str) -> datetime | None:
+    """A reset time in a form Scout's Claude parser reads ("… limit … resets 3:15pm"), else None."""
+    from scout.scripts.rate_limit_reset import find_reset
+
+    return find_reset(text, now=datetime.now(UTC).astimezone())
 
 
 __all__ = [
+    "AUTH_PATTERNS",
     "CONFIG_DIR_REL",
     "DATA_DIR_REL",
     "DECLARED_CAPABILITIES",
     "DEFAULT_BINARY_REL",
+    "DEFAULT_MODEL",
+    "EXIT_AGY_ERROR",
+    "MARKER_WORDS",
+    "TRANSIENT_PATTERNS",
+    "USAGE_LIMIT_PATTERNS",
     "Antigravity",
 ]

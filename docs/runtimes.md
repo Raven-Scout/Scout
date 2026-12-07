@@ -11,6 +11,7 @@ One row per runtime. A cell holds a result and a date, a version, or "not yet".
 | Runtime | CLI version tested | Tier | Gate probe | Conformance suite | `kb-gate` | Privacy scenario | Needs | Shipped in |
 |---|---|---|---|---|---|---|---|---|
 | Claude Code (`claude-code`) | 2.1.318 | F | passed, 2026-11-16 | not yet built | not yet run through the new path | not yet | paid Claude plan | v0.18.15 |
+| Antigravity CLI (`antigravity`) | not yet | not yet (L at best) | not yet | not yet | not yet | not yet | Google AI Pro login | not yet |
 
 ## The columns
 
