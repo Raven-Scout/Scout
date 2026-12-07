@@ -135,6 +135,29 @@ def track_r_allowed_tools(vault: Path) -> list[str]:
     return tools
 
 
+RELATE_MISSING = "requires the optional 'relate' extra"
+
+
+def relate_pythonpath(extra_pythonpath: str | None) -> str:
+    """``extra_pythonpath`` plus the site-packages holding ``relate``, for graph-arm sessions.
+
+    A session's ``scripts/scoutctl`` runs the installed engine, whose interpreter may not have the
+    ``relate`` extra: without this every graph verb fails and the arm silently becomes files-only.
+    """
+    import importlib.util
+
+    with _with_extra_sys_path(extra_pythonpath):
+        spec = importlib.util.find_spec("relate")
+    if spec is None or not spec.origin:
+        raise ValueError(
+            "graph arms need the 'relate' package: run the harness from an interpreter with "
+            "scout-engine[relate] installed, or pass --extra-pythonpath"
+        )
+    site = str(Path(spec.origin).resolve().parent.parent)
+    parts = [p for p in (extra_pythonpath or "").split(os.pathsep) if p]
+    return os.pathsep.join(parts if site in parts else [*parts, site])
+
+
 @contextlib.contextmanager
 def _with_extra_sys_path(extra_pythonpath: str | None) -> Iterator[None]:
     if not extra_pythonpath:
@@ -611,6 +634,9 @@ def run_eval_session(
         aborted = {"reason": metrics.result_subtype, "budget_usd": budget}
     if aborted is None and metrics is not None and metrics.api_error is not None:
         aborted = {"reason": "api_error", "detail": metrics.api_error[:200], "api_retries": metrics.api_retries}
+    if aborted is None and arm.backend_kind == "relate" and any(RELATE_MISSING in ln for ln in stream_lines):
+        # The arm's graph verbs never ran: scoring it would credit a files-only session to the graph.
+        aborted = {"reason": "relate_missing", "detail": "the session's engine could not import relate"}
 
     answer = ""
     for line in reversed(stream_lines):
@@ -707,6 +733,8 @@ def run_track_r(
 
     need_relate = any(a.backend_kind == "relate" for a in arm_specs)
     need_arm_c = any(a.precompute_graph_context for a in arm_specs)
+    if need_relate:
+        extra_pythonpath = relate_pythonpath(extra_pythonpath)
     worktrees: dict[tuple[str, tuple[str, ...]], _PreparedWorktree] = {}
     rows_by_arm: dict[str, list[dict[str, Any]]] = {a.id: [] for a in arm_specs}
     dolphin_results: list[dict[str, Any]] = []

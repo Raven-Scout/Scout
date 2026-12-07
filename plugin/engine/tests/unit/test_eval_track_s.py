@@ -644,6 +644,21 @@ def test_scoring_forgives_format_and_unverifiable_links(tmp_path: Path) -> None:
 # ----- fixes after the first full run -------------------------------------------------
 
 
+def test_graph_sessions_get_the_relate_site_packages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib.util
+
+    from tests.eval.harness.track_r_runner import relate_pythonpath
+
+    site = tmp_path / "site-packages"
+    (site / "relate").mkdir(parents=True)
+    (site / "relate" / "__init__.py").write_text("", encoding="utf-8")
+    monkeypatch.delitem(__import__("sys").modules, "relate", raising=False)
+    assert str(site.resolve()) in relate_pythonpath(str(site)).split(os.pathsep)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda _name: None)
+    with pytest.raises(ValueError, match="relate"):
+        relate_pythonpath(None)
+
+
 def test_names_match_with_or_without_accents() -> None:
     ent = SetItem("s-e", "touched_both", "q", "abc", ("Martin Vasko", "Ondrej Hlavacek"), "entity")
     s = score_set_answer(ent, "Items:\n- Martin Vaško\n- [[ondřej-hlaváček]]\n")

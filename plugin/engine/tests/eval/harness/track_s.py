@@ -1249,6 +1249,7 @@ def run_track_s(
         _cleanup_worktree,
         _prepare_worktree,
         _with_extra_sys_path,
+        relate_pythonpath,
         run_eval_session,
     )
 
@@ -1290,6 +1291,8 @@ def run_track_s(
     )
     need_relate = not rescore_only and any(a.backend_kind == "relate" for a in arm_specs)
     need_arm_c = not rescore_only and any(a.precompute_graph_context for a in arm_specs)
+    if need_relate:
+        extra_pythonpath = relate_pythonpath(extra_pythonpath)
     rows: dict[str, list[dict[str, Any]]] = {a.id: [] for a in arm_specs}
     worktrees: dict[tuple[str, tuple[str, ...], str], Any] = {}
 
@@ -1376,10 +1379,10 @@ def run_track_s(
                         if aborted is None and not ans.strip():
                             # A session that crashed or printed nothing is not a zero-recall answer.
                             aborted = {"reason": "empty answer"}
-                        if is_usage_limit(aborted):
+                        if is_usage_limit(aborted) or (aborted or {}).get("reason") == "relate_missing":
                             # Every later session would fail the same way; stop and leave the rest for --resume.
                             stopped = {
-                                "reason": "usage_limit",
+                                "reason": "usage_limit" if is_usage_limit(aborted) else "relate_missing",
                                 "detail": (aborted or {}).get("detail"),
                                 "at": sdir.name,
                             }
