@@ -24,7 +24,7 @@ struct KBOverviewView: View {
         ("projects",        VaultLayout.defaultProjectsIndex,      "Projects", "folder"),
         ("issues",          "knowledge-base/issues.md",            "Issues",   "exclamationmark.triangle"),
         ("channels",        "knowledge-base/channels.md",          "Channels", "number"),
-        ("research-queue",  "knowledge-base/research-queue.md",    "Research", "magnifyingglass"),
+        ("lab",             "knowledge-base/lab/lab.md",           "Lab",      "flask"),
         ("review-queue",    "knowledge-base/review-queue.md",      "Review",   "checkmark.circle"),
         ("schema",          "knowledge-base/ontology/schema.yaml", "Ontology", "square.grid.3x3"),
     ]

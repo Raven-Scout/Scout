@@ -708,3 +708,110 @@ runtime_id="antigravity")`. Its only carve-out under `~/.gemini` is `~/.gemini/a
   - whether agy was signed in;
   - any Keychain prompt;
   - the exact `/usage` text, scrubbed, which becomes 2B's `classify_failure` fixture.
+
+## 8. Codex and Gemini CLI groundwork (2026-11-28, codex 0.172.0, gemini 0.71.1)
+
+The no-model groundwork for Phases 3 and 4, brought forward so both CLIs land sooner. It mirrors agy's 2A plus
+the parts of 2B that need no model: `scout/agent_runtimes/codex.py` and `gemini.py`, **unregistered**, with their
+tests. No model call was made. Checked on Linux against the npm packages, with no login, unless marked.
+
+### 8.1 Codex CLI 0.172.0
+
+- **The run argv [run]:** `codex exec --json --skip-git-repo-check --ignore-user-config
+  --dangerously-bypass-hook-trust --sandbox danger-full-access -c approval_policy="never" --color never
+  --model M --cd VAULT -- PROMPT`. Every flag parses on 0.172.0 (a made-up flag exits 2; this line doesn't).
+  - There is no prompt flag: `-p` is `--profile`. The prompt goes last, after `--`, so a prompt that starts
+    with `-` stays a prompt.
+  - `--ignore-user-config` keeps the owner's `config.toml` out (MCP servers, `notify`, a
+    `shell_environment_policy` that would drop `SCOUT_*`). `hooks.json` still loads (§2.1).
+- **Sign-in [run]:** `codex login status` needs no model turn. Signed out it exits 1 with `Not logged in`;
+  signed in it exits 0 with `Logged in using ChatGPT` or `… an API key …` **[src]**. The adapter's
+  `auth_status` reads exactly that.
+- **`codex exec` with no login doesn't exit promptly [run]**. A run without a login rides the timeout, so
+  `check` must refuse it from `auth_status` first.
+- **Failure text [src, from the binary's strings]:** usage limit (`You've hit your usage limit… Try again at
+  <time>.`, `Usage limit reached`, `out of credits`), auth (`Please log out and sign in again`, `access token
+  could not be refreshed`), transient (`stream disconnected before completion`, `exceeded retry limit`).
+  `classify_failure` reads the `Try again at` time through the same parser as Claude's `resets`.
+- **The environment:** a run gets only `NON_ANTHROPIC_ENV_ALLOW`, so no `OPENAI_API_KEY`, `CODEX_HOME` or
+  `CODEX_*` from the runner reaches codex. It signs in from the owner's `~/.codex`. The binary bundles a
+  `.env` loader; it is believed to read only `$CODEX_HOME/.env`, which is inside the protected `~/.codex`
+  **[unconfirmed]**.
+- **Sandbox:** `~/.codex` stays protected whole and nothing is carved out. Codex keeps `auth.json`, its state
+  databases, `config.toml` and `hooks.json` side by side at the top of `~/.codex`, so which paths a run must
+  write is a macOS spike (§8.3), and until then a sandboxed codex run fails closed.
+
+### 8.2 Gemini CLI 0.71.1
+
+- **The run argv [run]:** `gemini --prompt=PROMPT --output-format stream-json --approval-mode yolo
+  --skip-trust --sandbox=false --model=MODEL`, in the vault. The `=` form keeps a prompt that starts with
+  `-` a prompt. Models: the aliases `auto`, `pro`, `flash`, `flash-lite`, or a `gemini-…` id.
+- **Exit codes [src]:** 41 auth, 42 bad input, 44 sandbox, 52 config, 53 turn limit, 54 tool, 55 untrusted
+  folder. With no auth it exits 41, `Please set an Auth method…` **[run]**.
+- **No sign-in check without starting it.** There is no status command, and the key may sit in a `.env`, so
+  `auth_status` says "unknown".
+- **Security: Gemini CLI loads `.env` files the run could write [run].** It reads a `.env` from its working
+  directory (the vault) and from every folder above it, then `~/.gemini/.env` and `~/.env`. A `.env` there
+  can set `GOOGLE_GEMINI_BASE_URL` and a key: a fake server received gemini's request when the vault's `.env`
+  pointed at it. That would send the next run's prompts, vault content included, elsewhere.
+  - Variables already in the environment win, but the run's allowlist strips every `GEMINI_*`/`GOOGLE_*`, so
+    nothing pins them.
+  - `--ignore-env` is not a real flag (yargs rejects it). A system-settings `advanced.ignoreLocalEnv` didn't
+    stop the vault's `.env` loading.
+  - **Mitigation in this change:** `Gemini.sandbox_paths` protects every one of those `.env` files, for gemini
+    runs only. Claude Code's profile is unchanged. The read gate's side lands with the gate translation.
+- **It writes on start [run]:** `~/.gemini/history/`, `tmp/` and `projects.json`. `~/.gemini` is protected
+  whole, so a sandboxed gemini run fails closed until the macOS spike says what to carve out.
+- **Credentials:** a run's environment carries no `GEMINI_API_KEY`, so a run signs in from `~/.gemini/.env`
+  or `~/.gemini/settings.json` (Vertex or Code Assist), both inside the protected `~/.gemini`.
+
+### 8.3 Still open before either is registered
+
+1. **macOS sandbox spike** for each: which of `~/.codex` and `~/.gemini` a run must write (state DBs,
+   sessions, history, tmp), and an `AGENT_DATA_DIRS` / `AGENT_DATA_REDENY` row for each, as agy got in 2A.
+2. ~~**Gate translation** (`hook_in`/`hook_out`) and the managed hook block~~: done, §8.4. Installing the
+   block into the owner's home (`agent-runtime install --check`, plan 2C.4) is still open.
+3. ~~**The fake-endpoint probe** for each~~: done, §8.4. Wiring it into `check` and `doctor` comes with
+   registration.
+4. **A default model** each, chosen from a signed-in CLI, never guessed.
+5. **Registration** in `registry._FACTORIES`, after 1 to 4, and a row in `docs/runtimes.md` once the probe
+   passes. Both ship as preview until someone with the plans passes the live gate.
+6. **Interactive use** (spec §8.10) reaches Scout through stable `scoutctl` commands first; an MCP server
+   config for each agent (codex `mcp_servers`, gemini `mcpServers`) follows once Scout's MCP server exists.
+
+### 8.4 The gate translation and the fake-model probe (2026-11-28, codex 0.172.0, gemini 0.71.1)
+
+Items 2 and 3 of §8.3. Still unregistered; no model call was made.
+
+- **One entry:** `scoutctl hook pre-tool --agent-runtime codex|gemini` (`scout/hooks/pre_tool.py`, through the
+  thin `python -m scout.hooks` entry, never typer). The flag is the only signal of the runtime. Each runtime's
+  translator (`codex_gate.py`, `gemini_gate.py`) turns its payload into Claude-shaped calls, and Claude's own
+  gates judge them in `hooks.json`'s order: mcp-tool-gate, outbound-gate, then the kb read/write gate. The
+  decision functions are unchanged.
+- **Classing is an allowlist.** In a scheduled run, a tool the translator doesn't know, or one that starts
+  another agent (codex `multi_agent_v1`, gemini `invoke_agent`), is denied. That includes codex `write_stdin`
+  and gemini's todo, tracker and ask-user tools, so a run that needs one fails loudly rather than unchecked.
+- **Tier L:** neither CLI has a hook that labels a read after the fact, so a run's direct read of a KB note
+  (codex `view_image`, gemini `read_file`) is denied and pointed at `scoutctl kb read`. Shell reads were
+  already denied by the read gate.
+- **Codex `apply_patch`:** every `Add/Update/Delete File` and `Move to` path becomes a Write or Edit, so the
+  protected-path and KB write rules apply per file. A patch that names no file is denied.
+- **Gemini's `.env` files (§8.2):** in a run, a read, write, edit, glob or grep that reaches one of the `.env`
+  files gemini loads is denied, and so is a shell command that spells `.env`. The shell check is best-effort
+  on spelled paths; the sandbox row (§8.3 item 1) is the backstop.
+- **Fail closed:** both CLIs let a call through on exit 1 or 127, a timeout, or a reply they can't parse.
+  So the generated hook command is `scoutctl … || printf '<the runtime's deny>'`, every internal error
+  denies, and a 20 s watchdog denies before the configs' 30 s timeout.
+- **The generated config:** codex `~/.codex/hooks.json` (`PreToolUse`, no matcher, 30 s); gemini
+  `~/.gemini/settings.json` `hooks.BeforeTool` (matcher `*`, 30 000 ms). A deny is codex's
+  `hookSpecificOutput.permissionDecision: "deny"`, gemini's `{"decision": "deny"}`; an allow is nothing for
+  codex and `{}` for gemini, so each CLI's own policy still decides.
+- **The probe [run]:** `python -m scout.agent_runtimes.hook_probe codex|gemini` starts the CLI with the
+  adapter's own run argv, in a throwaway home holding only the generated config, against a scripted fake on
+  127.0.0.1 (`fake_models.py`: OpenAI's Responses API for codex through a `model_providers` entry, Gemini's
+  API through `GOOGLE_GEMINI_BASE_URL`, a dummy key). The fake asks for one shell read of a canary KB note.
+  Both CLIs passed: the read came back as Scout's deny. With the hook block removed from the same config,
+  both failed: the canary came back. So the probe catches a CLI that skips the config.
+- **Still open:** the probe proves the CLI version honours a config of this shape, not that the owner's
+  installed config is intact (2C.4's `install --check`). And it exercises the shell tool only; each tool name
+  a real model is offered belongs to the conformance suite.

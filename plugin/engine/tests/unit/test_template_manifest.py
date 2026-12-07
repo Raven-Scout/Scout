@@ -15,7 +15,6 @@ import pytest
 from scout import layout
 from scout.scripts import bootstrap
 from scout.scripts.bootstrap import BootstrapConfig, install
-from scout.scripts.migrate_perfile import RUN_LOG_HEADER
 
 PLUGIN = Path(__file__).parent.parent.parent.parent
 ENGINE_SRC = PLUGIN / "engine" / "scout"
@@ -92,7 +91,6 @@ def _config(vault: Path) -> BootstrapConfig:
         "knowledge-base/work/projects/projects.md",
         "knowledge-base/work/topics/topics.md",
         "knowledge-base/work/sources/sources.md",
-        "knowledge-base/research-queue.md",
         "knowledge-base/meetings.md",
     ],
 )
@@ -113,13 +111,15 @@ def test_install_seeds_people_with_the_users_row(tmp_path):
     assert "| Test User | (you) | U0123456789 | test@example.com |" in people
 
 
-def test_research_queue_seed_is_the_migrated_run_log():
-    """migrate_perfile treats any other shape as a legacy queue to split up."""
-    text = (PLUGIN / "templates/knowledge-base/research-queue.md.tmpl").read_text(encoding="utf-8")
-    assert text.startswith(RUN_LOG_HEADER)
+def test_install_seeds_no_research_queue(tmp_path):
+    """The Lab replaced the research queue (Lab plan 4): a new vault gets neither its run log nor its folder."""
+    vault = tmp_path / "Scout"
+    install(_config(vault))
+    assert not (vault / "knowledge-base/research-queue.md").exists()
+    assert not (vault / "knowledge-base/research-queue").exists()
 
 
-@pytest.mark.parametrize("vault_rel", [layout.record_path("wishlist_dir"), "knowledge-base/research-queue"])
+@pytest.mark.parametrize("vault_rel", [layout.record_path("wishlist_dir")])
 def test_install_creates_the_per_file_item_dirs(tmp_path, vault_rel):
     vault = tmp_path / "Scout"
     install(_config(vault))

@@ -107,6 +107,30 @@ def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter, config: p
             terminalreporter.line(f"RERUN {line}")
 
 
+# ---- nothing left in the shared /tmp -------------------------------------------
+#
+# The run sandbox's kernel tests once staged their attacks in /tmp/scout-sbx-*-$$
+# and never removed them. A leftover /tmp/<x>/.git makes the scheduled-run write
+# gate see /tmp as a parent of repositories, so every later run command that
+# extracts or deletes in /tmp is denied on that machine. Stage in tmp_path, or a
+# mkdtemp the test removes. Only names that appeared during this session count:
+# leftovers from before stay someone else's to clear.
+_SHARED_TMP = Path("/private/tmp") if Path("/private/tmp").is_dir() else Path("/tmp")
+_LEAK_PATTERNS = ("scout-sbx-*",)
+
+
+def _shared_tmp_entries() -> set[str]:
+    return {p.name for pattern in _LEAK_PATTERNS for p in _SHARED_TMP.glob(pattern)}
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _no_leftovers_in_shared_tmp() -> Iterator[None]:
+    before = _shared_tmp_entries()
+    yield
+    new = sorted(_shared_tmp_entries() - before)
+    assert not new, f"tests left these in {_SHARED_TMP} (stage in tmp_path and remove them): {new}"
+
+
 @pytest.fixture(autouse=True)
 def _hermetic_env(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
     """Isolate every test from the developer's live vault.
@@ -139,17 +163,52 @@ def _hermetic_env(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.
 
 
 @pytest.fixture(autouse=True)
-def _owner_store_follows_home(monkeypatch: pytest.MonkeyPatch) -> Callable[[], Path]:
-    """The changes map's owner store lives under the account's home from the account database, never ``$HOME``
-    (a run sets its own environment), and the run sandbox protects every per-user path under both
-    (hook_paths.homes). Tests keep the account's home at the per-test HOME, read when it is used, so a test that
-    re-points HOME moves the store with it and no protected list names the real home. Returns the real lookup
-    (hook_paths.account_home) for the tests that exercise it."""
+def _owner_store_follows_home(monkeypatch: pytest.MonkeyPatch, _hermetic_env: None) -> Callable[[], Path]:
+    """The owner stores (the changes map's, the Lab's comment record) live under the account's home from the
+    account database, never ``$HOME`` (a run sets its own environment), and the run sandbox protects every per-user
+    path under both (hook_paths.homes). Tests keep the account's home at the per-test HOME, read when it is used, so
+    a test that re-points HOME moves the stores with it and no protected list names the real home. The same folder
+    goes in the environment (hook_paths.ACCOUNT_HOME_OVERRIDE), so a process a test starts (a spawned worker, a
+    ``scoutctl`` child) inherits it and never reaches the real stores either. Returns the real lookup
+    (hook_paths.account_home_from_pwd) for the tests that exercise it."""
     from scout.kb import hook_paths
 
-    real = hook_paths.account_home
+    monkeypatch.setenv(hook_paths.ACCOUNT_HOME_OVERRIDE, os.environ["HOME"])
     monkeypatch.setattr(hook_paths, "account_home", lambda: Path(os.environ["HOME"]))
-    return real
+    return hook_paths.account_home_from_pwd
+
+
+# The developer's real owner stores that only the owner's own acts write (never a scheduled run, never Scout's
+# background jobs): no test may change them. The rest of run-brokers/ (runs/, telegram-sent.jsonl) is left out on
+# purpose: a live Scout on the same Mac writes it while the suite runs.
+_GUARDED_OWNER_FILES = ("lab-owner-acts.jsonl", "lab-vetoes.jsonl")
+
+
+def _owner_files_state(folder: Path) -> dict[str, tuple[int, int, int] | None]:
+    out: dict[str, tuple[int, int, int] | None] = {}
+    for name in _GUARDED_OWNER_FILES:
+        try:
+            st = os.lstat(folder / name)
+        except OSError:
+            out[name] = None
+            continue
+        out[name] = (st.st_size, st.st_mtime_ns, st.st_ino)
+    return out
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _real_owner_stores_untouched() -> Iterator[None]:
+    """Fail the session when a test (or a process one started) changed the real account's Lab owner stores, as
+    test_lab_ops's spawned writers once did (review of #831): those rows would vouch for test comments."""
+    from scout.kb import hook_paths
+
+    real = hook_paths.account_home_from_pwd()
+    folder = real / ".local" / "state" / "scout" / hook_paths.RUN_BROKERS_NAME
+    before = _owner_files_state(folder)
+    yield
+    after = _owner_files_state(folder)
+    changed = [name for name in _GUARDED_OWNER_FILES if before[name] != after[name]]
+    assert not changed, f"the test session changed the real owner store(s) {changed} in {folder}"
 
 
 # ---- protected roots: the machine's git config, asked once per process ---------
@@ -530,3 +589,15 @@ def kb_repo(tmp_path: Path) -> KbRepo:
     shutil.copytree(_kb_repo_template(), repo.root, symlinks=True)
     repo.git("update-index", "-q", "--refresh")
     return repo
+
+
+@pytest.fixture(autouse=True)
+def _plenty_of_free_disk(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The lab and broker tests don't depend on this machine's free disk: the owner's default floor is 15 GB, so a
+    nearly full test machine would fail runs that have nothing to do with the floor. The floor tests set their own
+    ``free_bytes`` over this one."""
+    name = request.module.__name__
+    if "lab" in name or "broker" in name:
+        from scout.lab import runner
+
+        monkeypatch.setattr(runner, "free_bytes", lambda _vault: 1 << 50)

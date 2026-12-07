@@ -89,11 +89,11 @@ fi
 PROMPT="You are {{INSTANCE_NAME}} running in RESEARCH mode — the knowledge expansion session. Your working directory is {{SCOUT_DIR}}.
 
 Step 1: Read {{SCOUT_DIR}}/scout/brain/RESEARCH.md in full.
-Step 2: Execute Phase 1 (Select Research Targets) — check the \`research-queue/\` folder first, then score entities.
-Step 3: Execute Phase 2 (Deep Research) — web search, docs, APIs for each target.
-Step 4: Execute Phase 3 (Knowledge Integration) — update entity files, extend ontology.
-Step 5: Commit results to git.
-Step 6: Send the wrap notification summarizing what was researched and key findings, through the channel and recipient that each of scout/brain/RESEARCH.md's notification steps names, sending every one it has (in a stock install, Step 4d: Slack Notification and, when Telegram is set up, Step 4d: Telegram Notification as well), or scout/brain/SKILL.md's notification section when scout/brain/RESEARCH.md has none. Do not assume Slack. If neither file has one, send nothing and say so in your final message.
+Step 2: Execute Phase 1 (The Lab), which chooses this run's work. Its Lab migration check comes first: on 'grouping pending' this is the grouping run, which does only the grouping and then goes to Step 5 (skip Steps 3 and 4). Otherwise: owner comments first, then due and detached experiments (PHASE 2E: Experiments), then threads and proposals.
+Step 3: Execute Phase 2 (Deep Research) on the chosen threads' open questions.
+Step 4: Execute Phase 3 (Knowledge Integration): topic notes, then Step 3d, updating each thread worked.
+Step 5: Commit results to git (Phase 4).
+Step 6: Send the wrap notification summarizing what was researched and key findings (or, after a grouping run, the proposals it made), through the channel and recipient that each of scout/brain/RESEARCH.md's notification steps names, sending every one it has (in a stock install, Step 4d: Slack Notification and, when Telegram is set up, Step 4d: Telegram Notification as well), or scout/brain/SKILL.md's notification section when scout/brain/RESEARCH.md has none. Do not assume Slack. If neither file has one, send nothing and say so in your final message.
 
 Important:
 - A denied tool call denies that call only, never Bash or the run. If its message says what to do instead, do that and never get the same thing another way; otherwise redo a shell command as plain single commands, with no command substitution, variables or loops and only paths inside {{SCOUT_DIR}}, or with Read/Edit, and carry on.
@@ -131,6 +131,36 @@ fi
 # every CLAUDE_* variable, so the probe must see the session's, and the agent-runtime
 # check after it reads that same cache.
 export CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1
+
+# git reads its global config from ~/.gitconfig and ~/.config/git/config wherever HOME points, so a session
+# command that pointed HOME elsewhere could hand git a config that turns the commit hook off. GIT_CONFIG_GLOBAL
+# pins this account's own ~/.gitconfig for the whole run, the file git reads anyway, so nothing else changes.
+# Left unpinned, and the reason recorded in the run log and run-outcomes.jsonl (git_config_pin), when
+# GIT_CONFIG_GLOBAL is already set (preset), when the account has an XDG git config too (xdg: git reads both,
+# and one pin can't), when ~/.gitconfig includes another file, whose own `~` paths follow HOME even when
+# pinned (include), when HOME isn't the account's home (home), or when that can't be told (unknown).
+SCOUT_GIT_CONFIG_PIN=pinned
+_scout_user=$(id -un 2>/dev/null || true)
+_scout_account_home=
+case "$_scout_user" in
+    "" | [-+]* | *[!A-Za-z0-9._-]*) ;;
+    *) eval "_scout_account_home=~$_scout_user" ;;
+esac
+if [ -n "${GIT_CONFIG_GLOBAL+set}" ]; then
+    SCOUT_GIT_CONFIG_PIN=preset
+elif [ "${_scout_account_home#/}" = "$_scout_account_home" ]; then
+    SCOUT_GIT_CONFIG_PIN=unknown
+elif [ "${HOME:-}" != "$_scout_account_home" ]; then
+    SCOUT_GIT_CONFIG_PIN=home
+elif [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/git/config" ] || [ -e "$HOME/.config/git/config" ]; then
+    SCOUT_GIT_CONFIG_PIN=xdg
+elif [ -f "$HOME/.gitconfig" ] && grep -Eiq '^[[:space:]]*\[[[:space:]]*include' "$HOME/.gitconfig"; then
+    SCOUT_GIT_CONFIG_PIN=include
+else
+    export GIT_CONFIG_GLOBAL="$HOME/.gitconfig"
+fi
+export SCOUT_GIT_CONFIG_PIN
+echo "=== git config: $SCOUT_GIT_CONFIG_PIN ===" >> "$LOG_FILE"
 
 # The agent CLI for this run (spec 2026-11-13 §8.2): SCOUT_AGENT_RUNTIME, else the slot's
 # `agent_runtime:` in .scout-state/schedule.yaml, else scout-config's agent_runtimes.default,

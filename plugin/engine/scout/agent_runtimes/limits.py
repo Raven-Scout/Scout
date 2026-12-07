@@ -23,6 +23,14 @@ Three layers, per runtime, each a value or ``off`` (``auto`` for the ceiling, me
            <runtime id>:
              run_timeout_minutes: 30     # applies only below the limit above
              max_tokens_per_day: 2000000 # likewise; `auto` applies where it is lower
+             session_start_seconds: 600  # the session-start watch's wait; `off` turns the watch off
+
+   ``session_start_seconds`` is for the session-start watch of ``agent-runtime exec``
+   (``scout.agent_runtimes.exec``), which today only records: each attempt's log gets
+   ``=== Scout session start: … within N s`` or ``=== Scout session start watch: … would have stopped this
+   attempt``, and the run's ledger row ``session_start_s`` / ``session_start_late``. ``off`` (or ``0`` /
+   ``none``) turns it off, as ``SCOUT_SESSION_START_TIMEOUT_S=off`` does in the runner's environment; a
+   number may only lengthen the default 300 seconds. It isn't a limit in this module's sense.
 
    A value that would loosen a limit, turn one on, or go below its floor, or isn't a whole number (``0.5``,
    ``"5m"``, ``"²"``), is ignored, and says so in
@@ -202,6 +210,30 @@ def _positive_int(value: Any) -> int | None:
             n = int(text)
             return n if n > 0 else None
     return None
+
+
+SESSION_START_KEY = "session_start_seconds"
+SESSION_START_DEFAULT_S = 300
+
+
+def session_start_config(value: Any) -> tuple[Literal["off"] | int | None, str | None]:
+    """scout-config.yaml's ``session_start_seconds`` for the session-start watch of ``agent-runtime exec``:
+    ``("off", None)`` for anything ``_off`` takes (``off``, ``0``, ``none``, false), ``(seconds, None)`` for a
+    whole number at or above the default, else ``(None, note)`` (the default applies; *note* says why) or
+    ``(None, None)`` when unset. A run can write this file, so it may only lengthen the wait (review of #875)."""
+    if value is None:
+        return None, None
+    if _off(value):
+        return "off", None
+    n = _positive_int(value)
+    if n is None:
+        return None, f"{SESSION_START_KEY}: {_shown(value, quote=True)} (not a whole number of seconds or off)"
+    if n < SESSION_START_DEFAULT_S:
+        return None, (
+            f"{SESSION_START_KEY}: {n} (shorter than the default {SESSION_START_DEFAULT_S}; "
+            "scout-config.yaml can only lengthen the wait)"
+        )
+    return n, None
 
 
 def _auto(value: Any) -> bool:
@@ -450,6 +482,10 @@ def _limits_for(
             ceiling, c_src = wanted, "config"
         elif wanted > ceiling:
             ignored.append(f"max_tokens_per_day: {_shown(raw)} (looser than {ceiling:,})")
+    # The session-start watch's wait isn't a limit here, but a bad value is reported with the rest.
+    _start, note = session_start_config(config.get(SESSION_START_KEY))
+    if note:
+        ignored.append(note)
     return RuntimeLimits(adapter.id, timeout_s, t_src, ceiling, c_src, tuple(ignored))
 
 

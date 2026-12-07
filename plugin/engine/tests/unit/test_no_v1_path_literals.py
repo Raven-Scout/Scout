@@ -31,10 +31,12 @@ WHOLE_FILES = {
 ALLOWED: dict[tuple[str, str], str] = {
     ("agent_runtimes/gate_probe.py", "hooks"): "the plugin's own hooks/hooks.json, not the vault's",
     ("changes/scan.py", "docs/wishlist/"): "matches commits from before the move too, next to the v2 prefix",
+    ("kb/git_read.py", "hooks"): "a git repository's own hooks directory, not the vault's",
     ("kb/hook_paths.py", "hooks"): "a git hooks directory",
     ("kb/hook_paths.py", "scripts/*"): "V1_RUNNER_FILES: the v1 names, listed next to the v2 ones",
     ("kb/hook_paths.py", "hooks/kb-pre-filter.sh"): "V1_RUNNER_FILES: the v1 name, listed next to the v2 one",
     ("kb/lossless.py", "knowledge-base/projects/**/archive/**"): "the v1 glob, next to the per-space one",
+    ("sandbox/engine_push.py", "hooks"): "an engine clone's .git/hooks, not the vault's",
     ("scripts/bootstrap.py", "docs/kb-page-standard.md"): "_CAT_MERGE_FILES_V1: an older engine's sidecar path",
     ("scripts/self_update_run.py", "scripts"): "the plugin's own scripts/install-venv.sh, not the vault's",
 }
