@@ -466,16 +466,41 @@ def _fake_agy_bin(tmp_path: Path) -> Path:
     return path
 
 
+def _agy_run_home(monkeypatch: pytest.MonkeyPatch) -> Path:
+    from scout.agent_runtimes import run_home
+    from scout.kb import hook_paths
+
+    monkeypatch.setattr(hook_paths, "_transient", lambda _d: False)
+    (run_home.template_dir("antigravity") / ".gemini").mkdir(parents=True)
+    return run_home.prepare("antigravity", owner_pid=os.getpid())
+
+
 def test_exec_print_argv_for_antigravity(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PATH", "/usr/bin:/bin")  # never the real agy
     agy = _fake_agy_bin(tmp_path)
     args = ["agent-runtime", "exec", "--runtime", "antigravity", "--bin", str(agy), "--model", "gemini-3.1-pro"]
-    code, out, _ = _cli(*args, "--name", "scout-dreaming-x", "-p", PROMPT, "--print-argv")
+    home = _agy_run_home(monkeypatch)
+    code, out, _ = _cli(
+        *args, "--name", "scout-dreaming-x", "-p", PROMPT, "--print-argv", env={"SCOUT_AGENT_HOME": str(home)}
+    )
     assert code == 0, out
     argv = json.loads(out)
     head = [str(agy), "-p", PROMPT, "--output-format", "stream-json", "--model", "gemini-3.1-pro"]
     assert argv[:9] == [*head, "--print-timeout", "0s"]
     assert argv[9] == "--settings" and json.loads(argv[10])["permissions"]["deny"]
+
+
+def test_exec_never_starts_agy_without_its_run_home(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Findings §7.4.5: no SCOUT_AGENT_HOME, or one that isn't a run home, and agy isn't started (exit 3)."""
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    agy = _fake_agy_bin(tmp_path)
+    args = ["agent-runtime", "exec", "--runtime", "antigravity", "--bin", str(agy), "--model", "gemini-3.1-pro"]
+    for env in ({}, {"SCOUT_AGENT_HOME": os.environ["HOME"]}):
+        for extra in (["--print-argv"], []):
+            code, out, _ = _cli(*args, "--name", "n", "-p", PROMPT, *extra, env=env)
+            assert code == 3 and "its own HOME" in out, (env, extra, out)
 
 
 def test_exec_refuses_another_vendors_model_on_antigravity(
@@ -484,8 +509,9 @@ def test_exec_refuses_another_vendors_model_on_antigravity(
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
     agy = _fake_agy_bin(tmp_path)
     args = ["agent-runtime", "exec", "--runtime", "antigravity", "--bin", str(agy), "--model", "opus"]
-    code, _out, exc = _cli(*args, "--name", "n", "-p", PROMPT, "--print-argv")
-    assert code != 0 and exc is not None
+    home = _agy_run_home(monkeypatch)
+    code, out, exc = _cli(*args, "--name", "n", "-p", PROMPT, "--print-argv", env={"SCOUT_AGENT_HOME": str(home)})
+    assert code == 3 and exc is not None and "Antigravity CLI model" in out
 
 
 def test_list_shows_antigravity_without_guessing_a_default(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:

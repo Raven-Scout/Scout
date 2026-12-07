@@ -127,6 +127,9 @@ class RunRequest:
     reader: str
     binary: Path | None = None  # the CLI the runner names; None: the adapter's locate()
     timeout_s: int | None = None
+    # The run's own HOME (scout.agent_runtimes.run_home; the runner's SCOUT_AGENT_HOME), for a runtime that keeps its
+    # sessions under $HOME. None for every other runtime; an adapter that needs one refuses to launch without it.
+    home: Path | None = None
 
 
 # Environment variables that carry an Anthropic credential or Claude Code's own settings, such as the

@@ -185,8 +185,9 @@ def _deny_home() -> str:
 
 def _deny_agy_server() -> str:
     return (
-        f"{MARK} A scheduled run doesn't use the ANTIGRAVITY_* variables (the agent CLI's local server address, "
-        "token and helpers): that server isn't proven to go through Scout's checks. Use the session's own tools."
+        f"{MARK} A scheduled run doesn't use the ANTIGRAVITY_* variables or agentapi (the agent CLI's local server "
+        "address, token and client): that server isn't proven to go through Scout's checks. Use the session's own "
+        "tools."
     )
 
 

@@ -55,7 +55,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
-from scout.agent_runtimes import awake, limits, registry
+from scout.agent_runtimes import awake, limits, registry, run_home
 from scout.agent_runtimes.base import ANTHROPIC_ENV, NON_ANTHROPIC_ENV_ALLOW, AgentRuntime, Launch, RunRequest
 
 TIMEOUT_EXIT = 124
@@ -105,6 +105,7 @@ def build_request(
         reader=env.get("SCOUT_READER", ""),
         binary=binary,
         timeout_s=timeout_s,
+        home=Path(env[run_home.ENV]) if env.get(run_home.ENV) else None,
     )
 
 

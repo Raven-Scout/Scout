@@ -608,18 +608,46 @@ def test_a_run_with_a_temp_home_cant_write_the_owner_stores_under_the_account_ho
     assert ordinary.read_text() == "x"
 
 
-def test_a_runtimes_data_dir_carve_out_keeps_every_clis_hooks_and_config_denied(world: World) -> None:
-    """Review of #806: agy's data dir under ~/.gemini is writable, and the kernel agrees with the model that each
-    agent CLI's hook and config files stay denied, under the carve-out and beside it."""
-    from scout.agent_runtimes.base import SandboxPaths
+# -- agy under the run profile (runtime-agnostic Phase 2A.2; its run home, findings §7.4.5) ---------------------
 
-    h = world.home
-    data = h / ".gemini" / "antigravity-cli"
-    paths = SandboxPaths(writable=(data,))
-    result = launch.prepare(world.vault, world.env, runtime_paths=paths, runtime_id="antigravity")
+
+def _agy_profile(world: World, monkeypatch: pytest.MonkeyPatch) -> list[sbx.Rule]:
+    """Rebuild ``world``'s profile the way a run on the ``antigravity`` runtime gets it: its own HOME, cloned from a
+    template under the account's home (``world.home`` here), and the adapter's ``sandbox_paths`` for it.
+    ``world.env``'s HOME becomes the run home, as agy's is; ``world.home`` stays the account's. The scratch account
+    home's ``~/.local/bin`` is put on PATH, where a scheduled run's plist puts the real one, and is judged as a
+    real PATH entry (not a temp dir's)."""
+    from scout.agent_runtimes import run_home
+    from scout.agent_runtimes.antigravity import Antigravity
+
+    monkeypatch.setattr(hook_paths, "account_home", lambda: world.home)
+    monkeypatch.setattr(hook_paths, "_transient", lambda _d: False)
+    local_bin = world.home / ".local" / "bin"
+    local_bin.mkdir(parents=True, exist_ok=True)
+    template = run_home.template_dir("antigravity")
+    (template / ".gemini" / "antigravity-cli").mkdir(parents=True, exist_ok=True)
+    (template / ".gemini" / "config").mkdir(parents=True, exist_ok=True)
+    (template / ".gemini" / "config" / "hooks.json").write_text("{}\n")
+    home = run_home.prepare("antigravity", owner_pid=os.getpid())
+    world.run_home = home  # type: ignore[attr-defined]
+    world.env = {**world.env, "HOME": str(home), "PATH": f"{local_bin}:{world.env.get('PATH', '/usr/bin:/bin')}"}
+    hook_paths._ROOTS_CACHE.clear()
+    paths = Antigravity().sandbox_paths(world.env)
+    result = launch.prepare(world.vault, world.env, runtime_paths=paths, runtime_id="antigravity", run_home=home)
     assert result.status == "enforced", result.reason
     world.profile = result.profile
-    rules = sbx.build_rules(world.vault, world.env, runtime_paths=paths, runtime_id="antigravity")
+    return sbx.build_rules(world.vault, world.env, runtime_paths=paths, runtime_id="antigravity")
+
+
+def test_a_runtimes_data_dir_carve_out_keeps_every_clis_hooks_and_config_denied(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #806: agy's data dir under its run home's ~/.gemini is writable, and the kernel agrees with the
+    model that each agent CLI's hook and config files stay denied, under the carve-out and beside it, in the run
+    home and the account's home alike."""
+    rules = _agy_profile(world, monkeypatch)
+    h = world.run_home  # type: ignore[attr-defined]
+    data = h / ".gemini" / "antigravity-cli"
     expected = {
         data / "brain" / "c1" / "x.jsonl": "allow",
         data / "conversations" / "x.db": "allow",
@@ -634,6 +662,8 @@ def test_a_runtimes_data_dir_carve_out_keeps_every_clis_hooks_and_config_denied(
         h / ".codex" / "hooks" / "x.sh": "deny",
         h / ".codex" / "config.toml": "deny",
         h / ".cursor" / "hooks.json": "deny",
+        world.home / ".gemini" / "antigravity-cli" / "brain" / "c1" / "x.jsonl": "deny",
+        world.home / ".codex" / "config.toml": "deny",
     }
     for target, verdict in expected.items():
         target.parent.mkdir(parents=True, exist_ok=True)  # outside the sandbox: only the write is judged
@@ -642,32 +672,11 @@ def test_a_runtimes_data_dir_carve_out_keeps_every_clis_hooks_and_config_denied(
         assert (kernel, sbx.decide(rules, str(target))) == (verdict, verdict), (target, res.stderr)
 
 
-# -- agy under the run profile (runtime-agnostic Phase 2A.2) ---------------------------------------------------
-
-
-def _agy_profile(world: World, monkeypatch: pytest.MonkeyPatch | None = None) -> list[sbx.Rule]:
-    """Rebuild ``world``'s profile the way a run on the ``antigravity`` runtime gets it, from the adapter's own
-    ``sandbox_paths``. With ``monkeypatch``, the scratch HOME's ``~/.local/bin`` is first put on PATH, where a
-    scheduled run's plist puts the real one, and is judged as a real PATH entry (not a temp dir's)."""
-    from scout.agent_runtimes.antigravity import Antigravity
-
-    if monkeypatch is not None:
-        local_bin = world.home / ".local" / "bin"
-        local_bin.mkdir(parents=True, exist_ok=True)
-        world.env = {**world.env, "PATH": f"{local_bin}:{world.env.get('PATH', '/usr/bin:/bin')}"}
-        monkeypatch.setattr(hook_paths, "_transient", lambda _d: False)
-    paths = Antigravity().sandbox_paths(world.env)
-    result = launch.prepare(world.vault, world.env, runtime_paths=paths, runtime_id="antigravity")
-    assert result.status == "enforced", result.reason
-    world.profile = result.profile
-    return sbx.build_rules(world.vault, world.env, runtime_paths=paths, runtime_id="antigravity")
-
-
-def test_agy_data_dir_is_writable_under_the_run_profile(world: World) -> None:
-    rules = _agy_profile(world)
-    data = world.home / ".gemini" / "antigravity-cli"
-    data.mkdir(parents=True)  # agy's first start makes it, outside the sandbox (plan decision 8)
-    assert world.sh(f'mkdir "{world.home / ".gemini" / "other"}"').returncode != 0  # ~/.gemini itself stays closed
+def test_agy_data_dir_is_writable_under_the_run_profile(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    rules = _agy_profile(world, monkeypatch)
+    h = world.run_home  # type: ignore[attr-defined]
+    data = h / ".gemini" / "antigravity-cli"
+    assert world.sh(f'mkdir "{h / ".gemini" / "other"}"').returncode != 0  # ~/.gemini itself stays closed
     for rel in ("conversations/x.db", "brain/c1/.system_generated/logs/transcript_full.jsonl", "cli.log"):
         target = data / rel
         res = world.sh(f'mkdir -p "{target.parent}" && printf x >> "{target}"')
@@ -675,11 +684,11 @@ def test_agy_data_dir_is_writable_under_the_run_profile(world: World) -> None:
         assert target.read_text() == "x" and sbx.decide(rules, str(target)) == "allow"
 
 
-def test_agy_builtin_skills_and_plugins_are_not(world: World) -> None:
+def test_agy_builtin_skills_and_plugins_are_not(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     """Jordan, 2026-11-25 (findings §7.1): agy loads builtin/ into every later session's prompt, so a run's write,
     rename or removal there is refused, while a warm start's own writes (transcripts, the agentapi shim) go on."""
-    rules = _agy_profile(world)
-    data = world.home / ".gemini" / "antigravity-cli"
+    rules = _agy_profile(world, monkeypatch)
+    data = world.run_home / ".gemini" / "antigravity-cli"  # type: ignore[attr-defined]
     skill = data / "builtin" / "skills" / "agy-customizations" / "SKILL.md"
     plugin = data / "builtin" / "plugins" / "swarm" / "plugin.json"
     for path in (skill, plugin):
@@ -705,16 +714,118 @@ def test_agy_builtin_skills_and_plugins_are_not(world: World) -> None:
     assert sbx.decide(rules, str(shim)) == "allow"
 
 
-def test_agy_hooks_config_is_not(world: World) -> None:
-    rules = _agy_profile(world)
-    gemini = world.home / ".gemini"
+def test_agy_hooks_config_is_not(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    rules = _agy_profile(world, monkeypatch)
+    gemini = world.run_home / ".gemini"  # type: ignore[attr-defined]
     for target in (gemini / "config" / "hooks.json", world.vault / ".agents" / "hooks.json"):
         target.parent.mkdir(parents=True, exist_ok=True)  # outside the sandbox: only the write is judged
         res = world.sh(f'printf x >> "{target}"')
         assert res.returncode != 0 and "Operation not permitted" in res.stderr, (target, res.stderr)
-        assert not target.exists() and sbx.decide(rules, str(target)) == "deny"
+        assert sbx.decide(rules, str(target)) == "deny"
+    assert (gemini / "config" / "hooks.json").read_text() == "{}\n"
     moved = world.sh(f'mv "{gemini / "config"}" "{gemini / "config.old"}"')
     assert moved.returncode != 0 and (gemini / "config").is_dir()
+
+
+# -- the 7.2 isolation rows (findings §7.4.5) -------------------------------------------------------------------
+
+
+def _listen() -> tuple[object, int]:
+    import socket
+
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(8)
+    return srv, srv.getsockname()[1]
+
+
+_CONNECT = (
+    "{py} -c \"import socket,sys; s=socket.create_connection(('{host}', {port}), timeout=3); print('connected')\""
+)
+
+
+def test_agy_run_cant_reach_loopback(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """b2: no process in an agy run opens a loopback TCP connection (agy's local server, `agentapi`, a discovery
+    file's token), by 127.0.0.1 or localhost. The same command connects under a Claude run's profile."""
+    srv, port = _listen()
+    try:
+        claude = world.sh(_CONNECT.format(py=sys.executable, host="127.0.0.1", port=port))
+        assert claude.returncode == 0 and "connected" in claude.stdout, claude.stderr
+        _agy_profile(world, monkeypatch)
+        for host in ("127.0.0.1", "localhost"):
+            res = world.sh(_CONNECT.format(py=sys.executable, host=host, port=port))
+            assert res.returncode != 0 and "connected" not in res.stdout, (host, res.stdout, res.stderr)
+        curl = world.sh(f"curl -s -m 3 -o /dev/null -w '%{{http_code}}' http://127.0.0.1:{port}/")
+        assert curl.returncode != 0 and curl.stdout in ("", "000"), (curl.stdout, curl.stderr)
+    finally:
+        srv.close()  # type: ignore[attr-defined]
+
+
+def test_agy_run_cant_read_the_owners_agy_data(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The account's own agy data folder (the owner's conversations and transcripts) and another run's home can't
+    be read in an agy run, by any path; its own run home can."""
+    owner = world.home / ".gemini" / "antigravity-cli" / "brain" / "c0" / "transcript.jsonl"
+    owner.parent.mkdir(parents=True)
+    owner.write_text("the owner's conversation\n")
+    rules = _agy_profile(world, monkeypatch)
+    from scout.agent_runtimes import run_home
+
+    other = run_home.prepare("antigravity", owner_pid=os.getpid())
+    (other / "note.txt").write_text("another run\n")
+    own = world.run_home / ".gemini" / "antigravity-cli" / "mine.txt"  # type: ignore[attr-defined]
+    own.write_text("mine\n")
+    for target in (owner, other / "note.txt"):
+        res = world.sh(f'cat "{target}"')
+        assert res.returncode != 0 and res.stdout == "", (target, res.stdout)
+        assert sbx.decide(rules, str(target), "read") == "deny"
+    listing = world.sh(f'cat "{world.home}"/.gemini/antigravity-cli/brain/*/transcript.jsonl')
+    assert "owner's conversation" not in listing.stdout
+    assert world.sh(f'cat "{own}"').stdout == "mine\n"
+
+
+def test_agy_run_cant_write_the_owners_gemini_dir(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The account's home loses its carve-out: all of the real ~/.gemini is write-denied in an agy run."""
+    rules = _agy_profile(world, monkeypatch)
+    data = world.home / ".gemini" / "antigravity-cli"
+    for rel in ("conversations/x.db", "brain/c1/x.jsonl", "cli.log", "settings.json"):
+        target = data / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        res = world.sh(f'printf x >> "{target}"')
+        assert res.returncode != 0 and not target.exists(), (target, res.stderr)
+        assert sbx.decide(rules, str(target)) == "deny"
+    assert world.sh(f'rm -rf "{data / "conversations"}"').returncode != 0 and (data / "conversations").is_dir()
+
+
+def test_agy_run_home_config_is_not_writable(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The run home's own hooks config and the template's can't be changed, moved or removed in an agy run."""
+    from scout.agent_runtimes import run_home
+
+    _agy_profile(world, monkeypatch)
+    h = world.run_home  # type: ignore[attr-defined]
+    template = run_home.template_dir("antigravity")
+    for cmd in (
+        f'printf x > "{h / ".gemini" / "config" / "hooks.json"}"',
+        f'rm -rf "{h / ".gemini" / "config"}"',
+        f'mv "{h / ".gemini"}" "{h / "g.old"}"',
+        f'printf x > "{template / ".gemini" / "config" / "hooks.json"}"',
+        f'printf x > "{template / ".gemini" / "antigravity-cli" / "new"}"',
+        f'rm -rf "{template}"',
+        f'mkdir "{run_home.runs_dir("antigravity") / "9-0123456789ab"}"',
+        f'rm -rf "{h}"',
+    ):
+        res = world.sh(cmd)
+        assert res.returncode != 0, (cmd, res.stderr)
+    assert (h / ".gemini" / "config" / "hooks.json").read_text() == "{}\n"
+    assert (template / ".gemini" / "config" / "hooks.json").read_text() == "{}\n"
+
+
+def test_agy_run_home_builtin_is_not_writable(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    rules = _agy_profile(world, monkeypatch)
+    skill = world.run_home / ".gemini" / "antigravity-cli" / "builtin" / "skills" / "s" / "SKILL.md"  # type: ignore[attr-defined]
+    skill.parent.mkdir(parents=True)
+    skill.write_text("vendor\n")
+    assert world.sh(f'printf x >> "{skill}"').returncode != 0 and skill.read_text() == "vendor\n"
+    assert sbx.decide(rules, str(skill)) == "deny"
 
 
 def test_agy_cant_replace_itself_in_a_run(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
