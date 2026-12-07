@@ -112,11 +112,35 @@ jobs:
             -scheme Scout \
             -destination 'platform=macOS' \
             -only-testing:ScoutTests \
+            -skip-testing:ScoutTests/PageLiveUpdateTests \
             -resultBundlePath TestResults.xcresult \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             | tee xcodebuild.log
+
+      # The live page suite keeps whole main windows hosted and reads their
+      # accessibility trees, which is heavy main-thread work. Run beside the
+      # window-focus suites (FocusContainerWindowTests and the other
+      # KeyWindowGate users), whose checks settle for a few hundred ms, it
+      # made them miss on the hosted runner (#805), so it runs on its own,
+      # after them, even when they failed. Its own result bundle: coverage
+      # comes from the step above.
+      - name: Run the live page suite
+        if: ${{ !cancelled() }}
+        working-directory: apps/macos
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project Scout.xcodeproj \
+            -scheme Scout \
+            -destination 'platform=macOS' \
+            -only-testing:ScoutTests/PageLiveUpdateTests \
+            -resultBundlePath TestResults-live.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            | tee xcodebuild-live.log
 
       # Fails the job if Scout.app line coverage drops below the floor in
       # scripts/coverage-floor.txt. Runs when tests failed too, so a PR that
@@ -139,6 +163,8 @@ jobs:
           path: |
             apps/macos/TestResults.xcresult
             apps/macos/xcodebuild.log
+            apps/macos/TestResults-live.xcresult
+            apps/macos/xcodebuild-live.log
           if-no-files-found: ignore
 
   # Early warning for the next Xcode (#337). Not in app-ci's `needs`, so it
@@ -202,6 +228,7 @@ jobs:
             -scheme Scout \
             -destination 'platform=macOS' \
             -only-testing:ScoutTests \
+            -skip-testing:ScoutTests/PageLiveUpdateTests \
             -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
             -disableAutomaticPackageResolution \
             -skipPackageUpdates \
@@ -211,6 +238,26 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             | tee xcodebuild-xcode27.log
 
+      # On its own, as in the test job above.
+      - name: Run the live page suite
+        if: ${{ !cancelled() }}
+        working-directory: apps/macos
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project Scout.xcodeproj \
+            -scheme Scout \
+            -destination 'platform=macOS' \
+            -only-testing:ScoutTests/PageLiveUpdateTests \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
+            -disableAutomaticPackageResolution \
+            -skipPackageUpdates \
+            -resultBundlePath TestResults-xcode27-live.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            | tee xcodebuild-xcode27-live.log
+
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -219,6 +266,8 @@ jobs:
           path: |
             apps/macos/TestResults-xcode27.xcresult
             apps/macos/xcodebuild-xcode27.log
+            apps/macos/TestResults-xcode27-live.xcresult
+            apps/macos/xcodebuild-xcode27-live.log
           if-no-files-found: ignore
 
   app-ci:
