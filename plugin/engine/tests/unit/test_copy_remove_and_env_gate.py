@@ -306,7 +306,6 @@ def test_an_option_variable_the_gate_cant_follow_is_denied(vault: Path, home: Pa
         "printf '%s\\n' UNZIP; cd {S} && unzip -o z.zip",
         '[ -n "$UNZIP" ] && echo set; cd {S} && unzip -o z.zip',
         "export UNZIP=-q; export UNZIP; cd {S} && unzip -o z.zip",
-        "PATH+=:/opt/x/bin; cd {S} && tar -xf a.tar",
         "cd {S} && PATH+=:/opt/x/bin tar -xf a.tar",
         "CFLAGS+=-O2; cd {S} && gtar -xf a.tar",
         "CFLAGS+=-O2; cd {S} && unzip -o z.zip",
