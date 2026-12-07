@@ -1274,15 +1274,30 @@ def run_track_s(
         run_dir = results_resolved / f"track-s-{time.strftime('%Y%m%d-%H%M%S')}"
         run_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     stopped: dict[str, Any] | None = None
-    need_relate = any(a.backend_kind == "relate" for a in arm_specs)
-    need_arm_c = any(a.precompute_graph_context for a in arm_specs)
+    # Re-scoring needs only the snapshots of items with a finished sample, and no graph or Arm C context.
+    skip = (
+        {
+            idx
+            for idx, item in enumerate(items, start=1)
+            if not any(
+                _finished_sample(run_dir / "samples" / f"{idx:03d}-{item.id}-arm-{a.id}-r{rep}")
+                for a in arm_specs
+                for rep in range(1, reps + 1)
+            )
+        }
+        if rescore_only
+        else set()
+    )
+    need_relate = not rescore_only and any(a.backend_kind == "relate" for a in arm_specs)
+    need_arm_c = not rescore_only and any(a.precompute_graph_context for a in arm_specs)
     rows: dict[str, list[dict[str, Any]]] = {a.id: [] for a in arm_specs}
     worktrees: dict[tuple[str, tuple[str, ...], str], Any] = {}
 
     with _with_extra_sys_path(extra_pythonpath):
         try:
-            for wt_idx, key in enumerate(dict.fromkeys(_worktree_key(it) for it in items)):
-                first = next(it for it in items if _worktree_key(it) == key)
+            wanted = [it for idx, it in enumerate(items, start=1) if idx not in skip]
+            for wt_idx, key in enumerate(dict.fromkeys(_worktree_key(it) for it in wanted)):
+                first = next(it for it in wanted if _worktree_key(it) == key)
                 edits = first.mask_edits
 
                 def _mutate(root: Path, edits: Sequence[MaskEdit] = edits) -> None:
@@ -1302,6 +1317,8 @@ def run_track_s(
             for idx, item in enumerate(items, start=1):
                 if stopped is not None:
                     break
+                if idx in skip:
+                    continue
                 prep = worktrees[_worktree_key(item)]
                 if need_arm_c and item.context_hint:
                     # Arm C's graph_context ranked for this item, standing in for a per-meeting precompute.
