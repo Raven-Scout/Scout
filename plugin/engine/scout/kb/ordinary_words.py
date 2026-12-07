@@ -32,7 +32,7 @@ ORDINARY_WORDS: frozenset[str] = frozenset(
     proposals prototype quarterly questions readme reading recipes recruiting reference references
     release releases renovation repairs report reporting reports research resource resources retro
     retrospective revenue review reviews roadmap runbook salary sales sandbox scan scans schedule
-    school scratch security settings setup shopping someday status strategy summaries summary
+    school scratch security settings setup shopping someday source sources status strategy summaries summary
     support task tasks tax taxes team teams template templates temp test tests timeline today todo todos
     tooling tools topics travel trips tutorial update updates uploads vacation values vendor vendors
     vision waiting week weekly wishlist work workflow year yearly

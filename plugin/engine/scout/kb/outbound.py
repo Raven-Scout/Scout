@@ -106,6 +106,7 @@ from scout.kb.shared_reads import (
     load_ledger,
     source_note_records,
 )
+from scout.layout import SPACE_INDEXES, SPACE_PATHS
 
 MIN_TERM_CHARS = 4
 # Which terms also match with their accents ignored (``Rene`` for ``René`` and back). The more terms,
@@ -166,12 +167,14 @@ class PrivateNote:
     # tests/unit/test_kb_outbound_prefixes.py fails on any other way of setting them.
     prefixes: tuple[str, ...] | None = None
     bare_prefixes: tuple[str, ...] | None = None
+    # A path link names the note only with this many segments or more (a layout index note, :func:`_index_depth`).
+    link_min_parts: int = 1
 
     def linked_by(self, target: str) -> bool:
         """``target`` (already case-folded, heading, display and ``.md`` stripped) names this note."""
         if target in self.link_keys:
             return True
-        if "/" in target:
+        if "/" in target and target.count("/") + 1 >= self.link_min_parts:
             return self.link_path == target or self.link_path.endswith("/" + target)
         return False
 
@@ -334,6 +337,25 @@ def _strip_md(name: str) -> str:
     return name[:-3] if name.lower().endswith(".md") else name
 
 
+_KIND_FOLDERS = frozenset(SPACE_PATHS) - {"root"}
+
+
+def _index_depth(rel: str) -> int:
+    """How many trailing path segments name ``rel``, when it is one of the layout's index notes; else 0.
+
+    ``knowledge-base/<space>/projects/projects.md`` (v2) and ``knowledge-base/projects/projects.md`` (v1), and
+    likewise ``topics`` and ``sources`` (:data:`~scout.layout.SPACE_INDEXES`). Every space has them, so a private
+    space's copies share their name and their ``projects/projects`` tail with every other space's: only a path
+    from the space down (v1: from ``knowledge-base`` down) names the private one.
+    """
+    parts = rel.split("/")
+    if parts[0] != "knowledge-base" or len(parts) not in (3, 4):
+        return 0
+    if SPACE_INDEXES.get(parts[-2]) != parts[-1] or (len(parts) == 4 and parts[1] in _KIND_FOLDERS):
+        return 0
+    return 3
+
+
 def _note(vault: Path, rel: str) -> PrivateNote:
     return note_from_text(rel, read_head(vault / rel)[0])
 
@@ -348,19 +370,22 @@ def note_from_text(rel: str, text: str | None) -> PrivateNote:
     name = rel.rsplit("/", 1)[-1]
     slug = _strip_md(name) if name.lower().endswith(".md") else Path(name).stem
     data = _frontmatter(text) if name.lower().endswith(".md") else {}
-    proper = _names_a_proper_noun(rel, data)
+    index = _index_depth(rel)
+    proper = _names_a_proper_noun(rel, data) and not index
     names = [slug]
-    named = [slug] if proper or not _ordinary(slug) else []
+    named = [slug] if proper or not (index or _ordinary(slug)) else []
     for key in ("name", "aliases", "title"):
         for n in _strings(data.get(key)):
             names.append(n)
-            if key == "aliases" or proper or not _ordinary(n):
+            if key == "aliases" or proper or not ((index and key != "aliases") or _ordinary(n)):
                 named.append(n)
-    if _ordinary(slug) and not proper:
+    if index or (_ordinary(slug) and not proper):
         parts = (rel[: len(rel) - len(name)] + slug).split("/")
-        named += ["/".join(parts[i:]) for i in range(len(parts) - 1)] if len(parts) > 1 else [name]
+        tails = ["/".join(parts[i:]) for i in range(len(parts) - 1)] if len(parts) > 1 else [name]
+        named += [t for t in tails if t.count("/") + 1 >= index]
     terms = tuple(dict.fromkeys(n for n in named if len(n) >= MIN_TERM_CHARS))
-    keys = {_norm(n) for n in names} | {_norm(name), _norm(_strip_md(name))}
+    # An index note's own names are the layout's: a wikilink names it by its path only (``link_min_parts``).
+    keys = set() if index else {_norm(n) for n in names} | {_norm(name), _norm(_strip_md(name))}
     return PrivateNote(
         path=rel,
         slug=slug,
@@ -371,6 +396,7 @@ def note_from_text(rel: str, text: str | None) -> PrivateNote:
         bare_pattern=_bare_regex(terms),
         prefixes=_term_prefixes(terms),
         bare_prefixes=_bare_prefixes(terms),
+        link_min_parts=max(index, 1),
     )
 
 
