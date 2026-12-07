@@ -502,6 +502,51 @@ def test_meeting_prep_reads_older_action_items_prep_notes(tmp_path: Path) -> Non
     assert {it.project for it in only_legacy} == {"billing-review"}
 
 
+def test_meeting_prep_items_from_source_notes(tmp_path: Path) -> None:
+    """Vaults without meetings/ record a meeting afterwards as a ``kind: meeting`` source note."""
+    vault, _first, head = _make_vault(tmp_path)
+    _write(
+        vault,
+        "knowledge-base/sources/2026-10/2026-10-09-billing-review.md",
+        '---\nkind: meeting\ndate: 2026-10-09\nparticipants: ["[[people/priya-shah]]", "[[people/sam-lee]]"]\n---\n'
+        "# Billing Review (Fri Oct 9, 2026)\nProject: [[projects/billing/billing]]. Gateway limits came up "
+        "([[gateway]]), and [[alex-chen]] owns the fix. Old ticket [[AI-1234]], later note [[brand-new]].\n",
+    )
+    _write(vault, "knowledge-base/notes/brand-new.md", "# New\n")
+    _write(
+        vault,
+        "knowledge-base/sources/2026-10/2026-10-09-billing-thread.md",
+        "---\nkind: thread\n---\n# Thread\n[[gateway]] [[alex-chen]] [[widgets]]\n",
+    )
+    _git(vault, "add", ".")
+    _git(vault, "commit", "-q", "-m", "review", date="2026-10-09T18:00:00+00:00")
+    items = {it.id: it for it in build_meeting_prep_items(vault)}
+    assert "s-prep-src-billing-thread-2026-10-09" not in items  # not a meeting
+    it = items["s-prep-src-billing-review-2026-10-09"]
+    assert it.source_kind == "source_note"
+    assert it.as_of_sha == head  # the vault as it stood before Oct 9
+    assert set(it.gold) == {
+        "knowledge-base/people/priya-shah.md",
+        "knowledge-base/people/sam-lee.md",
+        "knowledge-base/projects/billing/billing.md",
+        "knowledge-base/projects/gateway/gateway.md",
+        "knowledge-base/people/alex-chen.md",
+    }  # the issue ID and the note created later are not gold
+    # Participants and the home project (first project page) are obvious; gateway and Alex came up.
+    assert set(it.trivial) == {
+        "knowledge-base/people/priya-shah.md",
+        "knowledge-base/people/sam-lee.md",
+        "knowledge-base/projects/billing/billing.md",
+    }
+    assert it.project == "billing"
+    assert 'meeting "Billing Review"' in it.question and "Attendees: Priya Shah, Sam Lee" in it.question
+    assert it.exclude_paths == ("knowledge-base/sources/2026-10/2026-10-09-billing-review.md",)
+    assert not it.validate()
+    # Two non-trivial notes are below a minimum of three, and the builder can be switched off.
+    assert it.id not in {i.id for i in build_meeting_prep_items(vault, min_gold=3)}
+    assert it.id not in {i.id for i in build_meeting_prep_items(vault, source_notes=False)}
+
+
 def test_people_questions_leave_out_hub_people(tmp_path: Path) -> None:
     from tests.eval.harness.track_s import find_hubs
 

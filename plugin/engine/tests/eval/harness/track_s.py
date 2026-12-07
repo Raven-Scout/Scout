@@ -380,7 +380,141 @@ def _hindsight_links(text: str) -> tuple[list[str], str]:
     return [m.group(1) for m in _WIKILINK_RE.finditer(text)], "prep_links"
 
 
+# Meeting source notes: ``sources/YYYY-MM/YYYY-MM-DD-<slug>.md`` with ``kind: meeting``, written after the meeting.
+_SOURCE_NOTE_RE = re.compile(r"^knowledge-base/sources/\d{4}-\d{2}/(\d{4}-\d{2}-\d{2})-([^/]+)\.md$")
+_KIND_MEETING_RE = re.compile(r"^kind:\s*['\"]?meeting['\"]?\s*$", re.MULTILINE)
+_PARTICIPANTS_RE = re.compile(r"^(?:participants|attendees):\s*(.+)$", re.MULTILINE)
+_FRONT_PAGE_RE = re.compile(r"^knowledge-base/projects/([^/]+)/\1\.md$")
+_HOME_PROJECT_RE = re.compile(r"^(?:project|parent):\s*['\"]?\[\[([^\]|#]+)", re.MULTILINE)
+
+
+def _display_name(target: str) -> str:
+    """``people/andrew-dodson`` -> ``Andrew Dodson``."""
+    return " ".join(w[:1].upper() + w[1:] for w in norm_name(target).split())
+
+
+def _source_meeting_item(vault: Path, head: str, rel: str, day_s: str, slug: str, *, min_gold: int) -> SetItem | None:
+    """A hindsight item from a ``kind: meeting`` source note, asked of the vault as it stood before the meeting day.
+
+    Gold is every note the source note links that already existed then. Its participants (named in the
+    question) and its home project are trivial; the rest is what the meeting actually touched.
+    """
+    text = file_at(vault, head, rel)
+    fm = _FRONTMATTER_RE.match(text)
+    if not fm or not _KIND_MEETING_RE.search(fm.group(1)):
+        return None
+    as_of = sha_before(vault, dt.date.fromisoformat(day_s), head)
+    if as_of is None:
+        return None
+    files_then = kb_files_at(vault, as_of)
+    stems = _stem_index(files_then)
+    part_m = _PARTICIPANTS_RE.search(fm.group(1))
+    part_raw = part_m.group(1) if part_m else ""
+    part_links = [m.group(1) for m in _WIKILINK_RE.finditer(part_raw)]
+    if part_links:
+        attendees = ", ".join(_display_name(t) for t in part_links)
+    else:
+        attendees = part_raw.strip().strip("[]").replace('"', "").strip() or "not listed"
+    participants = {p for t in part_links if (p := resolve_link(t, files_then, stems))}
+    gold: list[str] = []
+    for m in _WIKILINK_RE.finditer(text):
+        path = resolve_link(m.group(1), files_then, stems)
+        if path and path != rel and path not in gold:
+            gold.append(path)
+    # The meeting's home project: a frontmatter project/parent link, else the first project front page it links.
+    home_m = _HOME_PROJECT_RE.search(fm.group(1))
+    home = resolve_link(home_m.group(1), files_then, stems) if home_m else None
+    if home is None:
+        home = next((p for p in gold if _FRONT_PAGE_RE.match(p)), None)
+    trivial = {p for p in gold if p in participants or p == home}
+    if len(set(gold) - trivial) < min_gold:
+        return None
+    name_m = _H1_RE.search(text)
+    name = re.sub(r"\s*\([^)]*\)\s*$", "", name_m.group(1)).strip() if name_m else ""
+    name = name or slug.replace("-", " ")
+    home_fp = _FRONT_PAGE_RE.match(home) if home else None
+    return SetItem(
+        id=f"s-prep-src-{norm_name(slug).replace(' ', '-')}-{day_s}",
+        family="meeting_prep",
+        question=(
+            f'Scout is preparing the {day_s} session of the meeting "{name}". Attendees: {attendees}. '
+            "Using the vault as it stands now, list the notes this prep should draw on: the projects, people, "
+            "decisions and open threads most likely to come up. List up to 15 notes, most important first."
+        ),
+        as_of_sha=as_of,
+        gold=tuple(gold),
+        gold_kind="path",
+        trivial=tuple(p for p in gold if p in trivial),
+        oracle_paths=tuple(gold),
+        context_hint=f"{name} {attendees}",
+        project=home_fp.group(1) if home_fp else slug,
+        exclude_paths=(rel,),
+        source_kind="source_note",
+    )
+
+
+def build_source_meeting_items(
+    vault: Path,
+    *,
+    ref: str = "HEAD",
+    since: dt.date | None = None,
+    until: dt.date | None = None,
+    max_items: int = 40,
+    min_gold: int = 2,
+) -> list[SetItem]:
+    """F1 items from ``kind: meeting`` source notes, newest first, for vaults that keep meetings that way."""
+    head = resolve_sha(vault, ref)
+    found = [(m.group(1), m.group(2), p) for p in kb_files_at(vault, head) if (m := _SOURCE_NOTE_RE.match(p))]
+    items: list[SetItem] = []
+    for day_s, slug, rel in sorted(found, reverse=True):
+        day = dt.date.fromisoformat(day_s)
+        if (since and day < since) or (until and day > until):
+            continue
+        item = _source_meeting_item(vault, head, rel, day_s, slug, min_gold=min_gold)
+        if item is not None:
+            items.append(item)
+            if len(items) >= max_items:
+                break
+    return items
+
+
+def _item_day(item: SetItem) -> str:
+    days = _DATE_RE.findall(item.id)
+    return days[-1] if days else ""
+
+
 def build_meeting_prep_items(
+    vault: Path,
+    *,
+    ref: str = "HEAD",
+    since: dt.date | None = None,
+    until: dt.date | None = None,
+    max_items: int = 40,
+    min_gold: int = 2,
+    prep_globs: Sequence[str] = DEFAULT_PREP_GLOBS,
+    allow_prep_links: bool = True,
+    source_notes: bool = True,
+) -> list[SetItem]:
+    """Prep-note items (below) plus, with ``source_notes``, ``kind: meeting`` source-note items, newest first."""
+    items = _build_prep_note_items(
+        vault,
+        ref=ref,
+        since=since,
+        until=until,
+        max_items=max_items,
+        min_gold=min_gold,
+        prep_globs=prep_globs,
+        allow_prep_links=allow_prep_links,
+    )
+    if source_notes:
+        items += build_source_meeting_items(
+            vault, ref=ref, since=since, until=until, max_items=max_items, min_gold=min_gold
+        )
+    items.sort(key=_item_day, reverse=True)
+    return items[:max_items]
+
+
+def _build_prep_note_items(
     vault: Path,
     *,
     ref: str = "HEAD",

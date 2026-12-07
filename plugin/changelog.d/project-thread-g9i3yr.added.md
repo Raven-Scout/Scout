@@ -13,6 +13,10 @@
     people on most projects (`--hub-share`, `--exclude-person`) and say so; masks skip links the reader can't
     follow, issue keys and placeholders; and link precision leaves out listed links the note names but
     doesn't link, since those may be real missing links.
+  - Vaults that record meetings afterwards as `kind: meeting` notes in `knowledge-base/sources/` also get
+    hindsight prep items: gold is every note the meeting note links that existed before the meeting day, the
+    participants and home project count as trivial, and the items are reported as `source_note`
+    (`--no-source-notes` skips them).
 - **Three more eval arms**: R (`files-ranked`, files plus ranked search only), BF (`relate-verbs-forced`, the
   graph verbs with an instruction to start from them) and O (`files-oracle`, the gold notes named up front, a
   retrieval ceiling). Arm B's overlay now names the graph verb for each step (meeting prep, decision

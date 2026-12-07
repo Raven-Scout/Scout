@@ -512,6 +512,7 @@ def _cmd_track_s_build(args: argparse.Namespace) -> int:
                 max_items=args.max_items,
                 prep_globs=tuple(args.prep_glob) if args.prep_glob else DEFAULT_PREP_GLOBS,
                 allow_prep_links=not args.hindsight_only,
+                source_notes=not args.no_source_notes,
             )
         if "mask" in families:
             items += build_link_recovery_items(
@@ -942,6 +943,11 @@ def main(argv: list[str] | None = None) -> int:
         "--hindsight-only",
         action="store_true",
         help="meeting prep: drop prep notes with no post-meeting section instead of using their own links as gold",
+    )
+    ts.add_argument(
+        "--no-source-notes",
+        action="store_true",
+        help="meeting prep: skip items built from kind: meeting notes in knowledge-base/sources/",
     )
     ts.add_argument("--max-gold", type=int, default=12, help="computed questions: drop items with a larger answer")
     ts.add_argument(
