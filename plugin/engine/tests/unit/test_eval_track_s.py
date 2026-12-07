@@ -639,3 +639,63 @@ def test_scoring_forgives_format_and_unverifiable_links(tmp_path: Path) -> None:
     # Already linked, never mentioned, and a missing note are all wrong: 1 hit of 4 judged.
     assert s["precision"] == 0.25 and s["precision_raw"] == 0.2
     assert s["leaked_paths"] == []
+
+
+# ----- fixes after the first full run -------------------------------------------------
+
+
+def test_names_match_with_or_without_accents() -> None:
+    ent = SetItem("s-e", "touched_both", "q", "abc", ("Martin Vasko", "Ondrej Hlavacek"), "entity")
+    s = score_set_answer(ent, "Items:\n- Martin Vaško\n- [[ondřej-hlaváček]]\n")
+    assert s["recall"] == 1.0 and s["extra"] == []
+    assert norm_name("people/Tomáš Fejfar.md") == "tomas fejfar"
+
+
+def test_usage_limit_stops_the_run_and_resume_finishes_it(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    vault, _first, _head = _make_vault(tmp_path)
+    items_file = tmp_path / "private-eval" / "track-s.jsonl"
+    build = ["track-s-build", "--vault", str(vault), "--out", str(items_file)]
+    assert eval_main(build + ["--family", "meeting-prep", "--family", "mask", "--fraction", "1.0"]) == 0
+    capsys.readouterr()
+    limited = tmp_path / "limited"
+    limited.touch()
+    calls = tmp_path / "calls.log"
+    fake = tmp_path / "fake-track-s-claude"
+    # While `limited` exists, link-recovery sessions fail with the account's usage limit.
+    fake.write_text(
+        FAKE_TRACK_S_CLAUDE.replace(
+            'task = re.search(r"Task \\(([^)]+)\\)", prompt).group(1)\n',
+            'task = re.search(r"Task \\(([^)]+)\\)", prompt).group(1)\n'
+            f"open({str(calls)!r}, 'a').write('call\\n')\n"
+            f"if os.path.exists({str(limited)!r}) and 'Task (s-links' in prompt:\n"
+            "    print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': True,\n"
+            "                      'result': \"You've hit your 5-hour limit\"}), flush=True)\n"
+            "    sys.exit(1)\n",
+        ),
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    results = tmp_path / "private-eval" / "runs"
+    argv = ["track-s-run", "--items", str(items_file), "--vault", str(vault), "--arms", "a"]
+    argv += ["--family", "meeting_prep", "--family", "link_recovery", "--limit", "3"]
+    argv += ["--results", str(results), "--yes", "--claude", str(fake)]
+
+    assert eval_main(argv) == 3
+    assert "STOPPED" in capsys.readouterr().out
+    (report_path,) = results.glob("track-s-*/track-s-report.json")
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["stopped"]["reason"] == "usage_limit"
+    assert [r["family"] for r in report["items_by_arm"]["a"]] == ["meeting_prep"]  # no aborted rows recorded
+    first_calls = calls.read_text().count("call")
+    assert first_calls == 2  # stopped at the first limited session instead of running out the queue
+    assert eval_main(argv + ["--resume", report["run_dir"], "--rescore-only"]) == 0
+    assert calls.read_text().count("call") == first_calls  # re-scoring starts no sessions
+
+    limited.unlink()
+    assert eval_main(argv + ["--resume", report["run_dir"]]) == 0
+    capsys.readouterr()
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["stopped"] is None
+    rows = report["items_by_arm"]["a"]
+    assert len(rows) == 3 and all(r["aborted"] is None for r in rows)
+    assert calls.read_text().count("call") == first_calls + 2  # the finished prep session was not re-run

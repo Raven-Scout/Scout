@@ -576,16 +576,23 @@ def _cmd_track_s_run(args: argparse.Namespace) -> int:
         print("eval: no claude on PATH (or pass --claude PATH)", file=sys.stderr)
         return 2
     model = "opus" if args.opus else DEFAULT_MODEL
+    if args.rescore_only and not args.resume:
+        print("eval: --rescore-only needs --resume RUN_DIR", file=sys.stderr)
+        return 2
     sessions = len(preview) * len(arm_specs) * args.reps
-    if sessions > MAX_WITHOUT_MANY and not args.many:
+    if sessions > MAX_WITHOUT_MANY and not args.many and not args.rescore_only:
         print(f"eval: {sessions} sessions is more than {MAX_WITHOUT_MANY}; pass --many", file=sys.stderr)
         return 2
     arm_desc = ", ".join(f"{a.id} ({a.slug})" for a in arm_specs)
-    print(
-        f"Will start {sessions} read-only Track S sessions ({len(preview)} items × [{arm_desc}] × "
-        f"{args.reps} reps, interleaved) on {model} via your Claude login."
-    )
-    if not args.yes:
+    if args.rescore_only:
+        print(f"Re-scoring the finished samples in {args.resume}; no sessions will start.")
+    else:
+        print(
+            f"Will start up to {sessions} read-only Track S sessions ({len(preview)} items × [{arm_desc}] × "
+            f"{args.reps} reps, interleaved) on {model} via your Claude login."
+            + (f" Resuming {args.resume}: finished samples are re-scored, not re-run." if args.resume else "")
+        )
+    if not args.yes and not args.rescore_only:
         input("Press Enter to start, Ctrl-C to cancel: ")
     try:
         report = run_track_s(
@@ -602,12 +609,14 @@ def _cmd_track_s_run(args: argparse.Namespace) -> int:
             limit=args.limit,
             reps=args.reps,
             extra_pythonpath=args.extra_pythonpath,
+            resume_dir=Path(args.resume) if args.resume else None,
+            rescore_only=args.rescore_only,
         )
     except (LoginRequired, PermissionError, RuntimeError, ScoutError, ValueError) as exc:
         print(f"eval: {exc}", file=sys.stderr)
         return 2
     print("\n" + format_track_s_summary(report))
-    return 0
+    return 3 if report.get("stopped") else 0
 
 
 def _cmd_compare(args: argparse.Namespace) -> int:
@@ -985,6 +994,13 @@ def main(argv: list[str] | None = None) -> int:
     ts_run.add_argument("--many", action="store_true", help="allow more than 10 sessions")
     ts_run.add_argument("--yes", action="store_true", help="don't wait for Enter after printing the plan")
     ts_run.add_argument("--extra-pythonpath", help="extra PYTHONPATH (e.g. relate-db site-packages)")
+    ts_run.add_argument(
+        "--resume",
+        help="continue this earlier run directory (same --items and filters): re-score finished samples, run the rest",
+    )
+    ts_run.add_argument(
+        "--rescore-only", action="store_true", help="with --resume: re-score finished samples, start no sessions"
+    )
     ts_run.add_argument("--claude", help=argparse.SUPPRESS)
     ts_run.set_defaults(func=_cmd_track_s_run)
     args = parser.parse_args(argv)

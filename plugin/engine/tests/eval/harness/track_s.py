@@ -31,11 +31,13 @@ import json
 import os
 import random
 import re
+import shutil
 import statistics
 import subprocess
 import tarfile
 import tempfile
 import time
+import unicodedata
 from collections import deque
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -275,7 +277,12 @@ def norm_name(text: str) -> str:
     if t.lower().endswith(".md"):
         t = t[:-3]
     t = re.sub(r"[-_\s]+", " ", t).strip().lower()
-    return t
+    return fold_accents(t)
+
+
+def fold_accents(text: str) -> str:
+    """Drop diacritics (``Vaško`` -> ``Vasko``): file names are ASCII, display names often aren't."""
+    return "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch))
 
 
 def _stem_index(paths: Iterable[str]) -> dict[str, list[str]]:
@@ -1146,7 +1153,7 @@ def _pair_extra_verdict(line: str, vault_root: Path) -> str:
     target = norm_name(lp[1])
     if not target or target in {norm_name(m.group(1)) for m in _WIKILINK_RE.finditer(text)}:
         return "wrong"
-    flat = re.sub(r"[-_\s]+", " ", text.lower())
+    flat = fold_accents(re.sub(r"[-_\s]+", " ", text.lower()))
     return "unverifiable" if target in flat else "wrong"
 
 
@@ -1223,8 +1230,18 @@ def run_track_s(
     reps: int = 1,
     extra_pythonpath: str | None = None,
     progress: bool = True,
+    resume_dir: Path | None = None,
+    rescore_only: bool = False,
 ) -> dict[str, Any]:
-    """Run Track S items across ``arm_specs``, interleaved per item, and write an owner-only report."""
+    """Run Track S items across ``arm_specs``, interleaved per item, and write an owner-only report.
+
+    Stops at the first session the account's usage limit refuses (``report["stopped"]``). ``resume_dir``
+    continues an earlier run directory: finished samples are kept and re-scored with the current scorer,
+    and only the rest are run (none with ``rescore_only``). Pass the same items file and filters so sample
+    indices line up.
+    """
+    if rescore_only and resume_dir is None:
+        raise ValueError("rescore_only needs resume_dir")
     from scout.kb.read import visibility_map
 
     from .track_r_runner import (
@@ -1249,8 +1266,14 @@ def run_track_s(
     if not items:
         raise ValueError("no Track S items matched the requested filters")
 
-    run_dir = results_resolved / f"track-s-{time.strftime('%Y%m%d-%H%M%S')}"
-    run_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if resume_dir is not None:
+        run_dir = resume_dir.expanduser().resolve()
+        if run_dir.parent != results_resolved or not (run_dir / "samples").is_dir():
+            raise ValueError(f"{run_dir} is not a Track S run directory under {results_resolved}")
+    else:
+        run_dir = results_resolved / f"track-s-{time.strftime('%Y%m%d-%H%M%S')}"
+        run_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    stopped: dict[str, Any] | None = None
     need_relate = any(a.backend_kind == "relate" for a in arm_specs)
     need_arm_c = any(a.precompute_graph_context for a in arm_specs)
     rows: dict[str, list[dict[str, Any]]] = {a.id: [] for a in arm_specs}
@@ -1277,6 +1300,8 @@ def run_track_s(
                 )
 
             for idx, item in enumerate(items, start=1):
+                if stopped is not None:
+                    break
                 prep = worktrees[_worktree_key(item)]
                 if need_arm_c and item.context_hint:
                     # Arm C's graph_context ranked for this item, standing in for a per-meeting precompute.
@@ -1291,11 +1316,33 @@ def run_track_s(
                 visible = visibility_map(prep.path, reader, ["knowledge-base/**"], who="track-s-runner")
                 for rep in range(1, reps + 1):
                     for arm in arm_specs:
+                        if stopped is not None:
+                            break
+                        sdir = run_dir / "samples" / f"{idx:03d}-{item.id}-arm-{arm.id}-r{rep}"
+                        done = _finished_sample(sdir) if resume_dir is not None else None
+                        if done is not None:
+                            # Resume: keep the finished session, re-score its answer with the current scorer.
+                            old, ans = done
+                            rec = {
+                                **old,
+                                **score_set_answer(item, ans, visible=visible, vault_root=prep.path),
+                                "blinded_answer": strip_backend_revealing_text(ans),
+                            }
+                            safe_write.atomic_write_text(
+                                sdir / "item-result.json",
+                                json.dumps(rec, indent=2, ensure_ascii=False) + "\n",
+                                mode=0o600,
+                            )
+                            rows[arm.id].append(rec)
+                            continue
+                        if rescore_only:
+                            continue
+                        if sdir.exists():
+                            shutil.rmtree(sdir)  # an aborted try from an earlier run of this directory
                         if progress:
                             print(
                                 f"… [{idx}/{len(items)}] {item.id} ({item.family}) arm-{arm.id} rep {rep}", flush=True
                             )
-                        sdir = run_dir / "samples" / f"{idx:03d}-{item.id}-arm-{arm.id}-r{rep}"
                         ans, _lines, metrics, aborted = run_eval_session(
                             f"track-s-{item.id}-{arm.id}-r{rep}",
                             build_track_s_prompt(item, arm),
@@ -1312,6 +1359,14 @@ def run_track_s(
                         if aborted is None and not ans.strip():
                             # A session that crashed or printed nothing is not a zero-recall answer.
                             aborted = {"reason": "empty answer"}
+                        if is_usage_limit(aborted):
+                            # Every later session would fail the same way; stop and leave the rest for --resume.
+                            stopped = {
+                                "reason": "usage_limit",
+                                "detail": (aborted or {}).get("detail"),
+                                "at": sdir.name,
+                            }
+                            break
                         calls = metrics.calls if metrics is not None else ()
                         grade = (
                             score_set_answer(item, ans, visible=visible, vault_root=prep.path)
@@ -1355,10 +1410,40 @@ def run_track_s(
     report = summarize_track_s(rows, arm_specs)
     report["generated_at"] = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     report["run_dir"] = str(run_dir)
+    report["stopped"] = stopped
     safe_write.atomic_write_text(
         run_dir / TRACK_S_REPORT_NAME, json.dumps(report, indent=2, ensure_ascii=False) + "\n", mode=0o600
     )
     return report
+
+
+_USAGE_LIMIT_RE = re.compile(r"hit your .{0,40}limit|usage limit|rate limit", re.IGNORECASE)
+
+
+def is_usage_limit(aborted: Mapping[str, Any] | None) -> bool:
+    """An abort from the Claude account's usage limit, which every following session would hit too."""
+    return bool(
+        aborted and aborted.get("reason") == "api_error" and _USAGE_LIMIT_RE.search(str(aborted.get("detail") or ""))
+    )
+
+
+def _finished_sample(sdir: Path) -> tuple[dict[str, Any], str] | None:
+    """A sample from an earlier run of this directory that finished: its record and the raw final answer."""
+    res = sdir / "item-result.json"
+    stream = sdir / "stream.jsonl"
+    if not res.is_file() or not stream.is_file():
+        return None
+    rec = json.loads(res.read_text(encoding="utf-8"))
+    if rec.get("aborted") is not None:
+        return None
+    for line in reversed(stream.read_text(encoding="utf-8").splitlines()):
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(ev, dict) and ev.get("type") == "result":
+            return rec, str(ev.get("result") or "")
+    return None
 
 
 def _mean(xs: Sequence[float]) -> float | None:
@@ -1458,6 +1543,11 @@ def summarize_track_s(rows: Mapping[str, Sequence[Mapping[str, Any]]], arm_specs
 
 def format_track_s_summary(report: Mapping[str, Any]) -> str:
     lines = ["Track S summary"]
+    if report.get("stopped"):
+        s = report["stopped"]
+        lines.append(
+            f"  STOPPED at {s['at']}: {s['reason']} ({s.get('detail')}); continue with --resume {report['run_dir']}"
+        )
     for a in report["arms"].values():
         lines.append(
             f"  arm-{a['arm']} ({a['slug']}): recall={a['recall']} precision={a['precision']} "

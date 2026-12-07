@@ -17,6 +17,10 @@
     hindsight prep items: gold is every note the meeting note links that existed before the meeting day, the
     participants and home project count as trivial, and the items are reported as `source_note`
     (`--no-source-notes` skips them).
+  - A run stops at the first session the Claude account's usage limit refuses, rather than marking the
+    rest of the queue aborted, and exits 3. `--resume RUN_DIR` continues it: finished samples are kept and
+    re-scored with the current scorer, and the rest are run. `--rescore-only` re-scores without starting any
+    sessions. Names now match with or without accents (`Vaško` matches `Vasko`).
 - **Three more eval arms**: R (`files-ranked`, files plus ranked search only), BF (`relate-verbs-forced`, the
   graph verbs with an instruction to start from them) and O (`files-oracle`, the gold notes named up front, a
   retrieval ceiling). Arm B's overlay now names the graph verb for each step (meeting prep, decision
