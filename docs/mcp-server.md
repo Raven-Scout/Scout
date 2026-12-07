@@ -2,8 +2,9 @@
 
 `scoutctl query` works for an agent that can run a command on your computer. A Claude chat on the web
 or a phone, or any client that reaches tools only through a connector, can't. `scoutctl mcp serve` gives
-those clients the same four read-only verbs as a **remote MCP server**: you run it somewhere the internet
-can reach, and add its URL as a custom connector.
+those clients the same read-only verbs as a **remote MCP server**: you run it somewhere the internet
+can reach, and add its URL as a custom connector. A delegate's agent can also propose changes, which you
+review (see [Proposing changes](#proposing-changes)).
 
 | Tool | Arguments | What it returns |
 |---|---|---|
@@ -11,11 +12,43 @@ can reach, and add its URL as a custom connector.
 | `search` | `query`, `scope` (default `kb`), `limit` (1-50, default 10) | the best-matching notes, project, person and topic notes first, each with matching lines |
 | `get` | `ref` (name, alias, slug or path), `max_bytes` | one note: frontmatter, freshness and body |
 | `related` | `name`, `hops` (1-3) | entities linked by typed relationships |
+| `changes` | `since` (8h, 2d, 1w, a date such as 2026-12-01, or a commit's full 40-character sha; default 2d), `limit` (1-200) | the commits since then that touch a note it sees, newest first, each with its date and notes. At most 2000 commits are walked (`capped` says so); a subject that names a note it can't see reads "(subject withheld)" |
+| `list` | `folder` (default `knowledge-base`; `''` is the top), `limit` (1-500) | a folder's notes (title, type, status, freshness) and its subfolders with note counts |
+| `links` | `ref`, `limit` (1-200) | a note's `[[wikilinks]]`: the notes it links to, and the notes that link to it with the lines that do |
 
 Each tool returns the same JSON envelope as `scoutctl query` ([query-cli.md](query-cli.md)), as text
 and as structured content. "Nothing found" is an ordinary answer; a bad argument or a refusal is a tool
 error. Nothing the server does writes the vault. It appends each call to the audit log
 (`.scout-logs/kb-reads.jsonl`), with the calling agent's id.
+
+## Proposing changes
+
+An agent never writes the vault from here. A delegate's agent (listed under `privacy.delegates`) that
+has an inbox clone on the server (`--inbox <agent>=<clone>`, or `SCOUT_MCP_INBOXES`) also gets three
+tools. Each writes one proposal into that clone and pushes it to the delegate's inbox, exactly as
+`scoutctl inbox propose` would; you take them with `scoutctl inbox pull` and decide with
+`scoutctl inbox review`. Nothing is applied until you accept it.
+
+| Tool | Arguments | What it proposes |
+|---|---|---|
+| `propose_note_edit` | `path`, `edits` (1-10 `{old, new}`), `reason` | exact replacements in one note's body; each `old` must be in the note once, as `get` shows it |
+| `propose_observation` | `text`, `about`, `source` | a fact or correction in words, filed as the agent's note once you accept it |
+| `propose_task_update` | `op` (mark-done, snooze, add-comment, set-estimate, set-block, clear-block), `tag`, `date`, and the op's own arguments | a change to one action item, by its `[#TAG]` in one day's file |
+
+The server checks a note edit against the note before it proposes it, so an edit that couldn't apply
+comes back to the agent as an error at once. Your review checks it again, against what the delegate's
+mirror showed: an edit to text the mirror hasn't synced yet waits for the next sync. Only the agent the
+token belongs to can propose, and only into its own inbox.
+
+The `old` text is matched against the note as the agent is shown it: lines that name a note it can't
+see are left out, and text that is only on those lines is refused. A delegate added to
+`scout-config.yaml` but not yet committed gets "this note can't be shown to you as it is committed"
+on every note edit: commit the config first.
+
+The push runs after the proposal is committed, without holding up other calls, and has about a
+minute. When it can't finish (the inbox is unreachable, or the push ran out of time) the result says
+`pushed: false` with a note: the proposal stays committed in the clone and goes out with the agent's
+next proposal, or you can push the clone by hand.
 
 ## Who is asking: one token per agent
 
@@ -106,7 +139,16 @@ awake and online.
 launchd job (`com.raven-scout.mcp`) that runs the server on `127.0.0.1:8765` and restarts it if it stops.
 It needs [uv](https://docs.astral.sh/uv/).
 
-1. Run it (`duet` is the agent; set `SCOUT_REF` to a branch until a release carries `scoutctl mcp`):
+1. Run it (`duet` is the agent; set `SCOUT_REF` to a branch until a release carries `scoutctl mcp`).
+   To let the agent propose changes, link its inbox and make its key first, with the `scoutctl` your
+   scheduled runs use, and add `SCOUT_MCP_INBOX=<owner>/<repo>` to the command below:
+
+   ```bash
+   scoutctl delegate inbox duet --create-repo <owner>/<repo>   # once: a private repo for its proposals
+   scoutctl delegate key duet --inbox                          # the key that pushes to it
+   ```
+
+   Then:
 
    ```bash
    curl -fsSLo /tmp/scout-mcp-setup.sh \
@@ -130,7 +172,10 @@ It needs [uv](https://docs.astral.sh/uv/).
    `status` shows the address, `https://<mac-name>.<tailnet>.ts.net`. The connector URL is that plus
    `/mcp/<token>`. Check `https://<mac-name>.<tailnet>.ts.net/healthz` answers `{"ok": true}`.
 
-Running it again updates the engine and keeps the token. Other tasks:
+Running it again updates the engine and keeps the token and the inbox clone. Other tasks:
+
+- **Proposals:** `~/.scout-mcp/venv/bin/scoutctl inbox pull`, then `inbox review`. That engine knows
+  every kind of proposal the server makes, even before your scheduled runs' engine is updated.
 
 - **Log:** `~/.scout-mcp/serve.log`.
 - **Stop it for now:** `launchctl bootout gui/$(id -u)/com.raven-scout.mcp`. Start it again by running

@@ -7,7 +7,7 @@ asks a question and gets one JSON document back.
 
 It is the command-line half of Scout's query interface. For a client that can't run a command, such as a Claude chat, `scoutctl mcp serve` offers the same verbs as a remote MCP server: see [mcp-server.md](mcp-server.md).
 
-## The four verbs
+## The verbs
 
 Every call names the agent that is asking, with `--as <agent>` or `SCOUT_AGENT`.
 
@@ -16,6 +16,9 @@ scoutctl query info    --as codex                       # who you are, your view
 scoutctl query search  "pricing rollout" --as codex     # notes that best match some words, best first
 scoutctl query get     "Widget" --as codex              # one note by name, alias, slug or vault path
 scoutctl query related "Priya" --hops 2 --as codex      # entities linked by typed relationships
+scoutctl query changes --since 2026-12-01 --as codex    # what changed since then, newest first
+scoutctl query list    knowledge-base/projects --as codex   # a folder's notes and subfolders
+scoutctl query links   "Widget" --as codex              # what a note links to, and what links to it
 ```
 
 | Verb | Options | Exit 1 means |
@@ -24,6 +27,9 @@ scoutctl query related "Priya" --hops 2 --as codex      # entities linked by typ
 | `search <words>` | `--in kb\|projects\|people\|topics\|sources\|meetings\|action-items\|all` (default `kb`), `--limit 1-50` (default 10) | no note matched |
 | `get <name or path>` | `--max-bytes N` (default 60000) | no note by that name |
 | `related <name>` | `--hops 1-3` (default 1) | no such entity |
+| `changes` | `--since` a duration (8h, 2d, 1w), a date (2026-12-01) or a commit's full 40-character sha HEAD has (default 2d; no other revision names), `--limit 1-200` (default 30) | nothing changed that it sees |
+| `list [folder]` | `--limit 1-500` (default 100); the folder defaults to `knowledge-base` | nothing it sees there |
+| `links <name or path>` | `--limit 1-200` (default 50) | no note by that name |
 
 All verbs take `--text` (lines for a person instead of JSON) and `--repo <vault>`. Without `--repo`
 the vault comes from Scout's configuration, the same way `scoutctl kb vault` finds it: never from the

@@ -220,7 +220,7 @@ def test_initialize_negotiates_the_version_and_offers_tools(server: ms.ScoutMCP)
     assert newer["protocolVersion"] == ms.PROTOCOL_VERSIONS[0]
 
 
-def test_tools_list_offers_the_four_read_only_verbs(server: ms.ScoutMCP) -> None:
+def test_tools_list_offers_the_read_only_verbs(server: ms.ScoutMCP) -> None:
     tools = rpc(server, "tools/list").body["result"]["tools"]
     assert [t["name"] for t in tools] == list(aq.VERBS)
     for t in tools:
@@ -283,6 +283,66 @@ def test_search_get_and_related_answer_like_the_cli(server: ms.ScoutMCP) -> None
     assert priya["path"] == PRIYA and priya["truncated"] is True
     near = tool(server, "related", "stranger", name="priya", hops=1)["structuredContent"]
     assert near["entity"] == {"name": "priya", "path": PRIYA}
+
+
+def test_changes_list_and_links_answer_like_the_cli(server: ms.ScoutMCP) -> None:
+    changed = tool(server, "changes", "gemini", since="1w")["structuredContent"]
+    assert changed["ok"] is True and all(n["path"] != SAM for c in changed["results"] for n in c["notes"])
+    people = tool(server, "list", "duet", folder="knowledge-base/people")["structuredContent"]["results"]
+    assert [n["path"] for n in people["notes"]] == [PRIYA, SAM]
+    hidden = tool(server, "list", "gemini", folder="knowledge-base/people")["structuredContent"]["results"]
+    assert [n["path"] for n in hidden["notes"]] == [PRIYA]
+    links = tool(server, "links", "gemini", ref="priya")["structuredContent"]["results"]
+    assert links["links_to"] == [] and links["unresolved"] == ["sam"]
+    for agent in ("gemini", "stranger"):
+        for verb, args in (("changes", {"since": "1w"}), ("list", {"folder": ""}), ("links", {"ref": "widget"})):
+            no_canaries(json.dumps(tool(server, verb, agent, **args)))
+
+
+def test_changes_stops_at_its_limit(server: ms.ScoutMCP, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.kb import delta as delta_mod
+
+    seen: list[str] = []
+    real = delta_mod.commit_changes
+    monkeypatch.setattr(delta_mod, "commit_changes", lambda root, c: seen.append(c.sha) or real(root, c))
+    out = tool(server, "changes", "duet", since="1w", limit=1)["structuredContent"]
+    assert len(out["results"]) == 1 and out["truncated"] is True
+    assert len(seen) == 2  # the one it shows and the one that says there are more: not the whole week
+
+
+def test_a_call_behind_a_stuck_one_is_told_busy_not_left_hanging(server: ms.ScoutMCP) -> None:
+    server.busy_wait = 0.05
+    with server._lock:  # an earlier call still running
+        result = tool(server, "info", "duet")
+    assert result["isError"] is True
+    assert result["structuredContent"]["error"]["kind"] == "busy"
+    assert tool(server, "info", "duet")["isError"] is False  # once it's done, calls answer again
+
+
+def test_changes_since_cant_search_commit_messages(server: ms.ScoutMCP) -> None:
+    """``HEAD^{/private}`` finds the fixture's "private only" commit; ``HEAD^{/NOPE}`` finds nothing. An agent
+    is told the same for both, so it can't learn the subjects of commits it can't see one guess at a time."""
+    errors = []
+    for since in ("HEAD^{/private}", "HEAD^{/NOPE}", ":/private", "HEAD~1"):
+        out = tool(server, "changes", "duet", since=since)
+        assert out["isError"] is True and out["structuredContent"]["error"]["kind"] == "bad_since", out
+        errors.append(out["structuredContent"]["error"]["message"].replace(repr(since), "<since>"))
+    assert len(set(errors)) == 1
+
+
+def test_changes_says_when_the_window_was_capped(server: ms.ScoutMCP, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(aq, "MAX_EXAMINED", 1)
+    out = tool(server, "changes", "duet", since="1w", limit=50)["structuredContent"]
+    assert out["truncated"] is True and "newest 1 commits" in out["capped"]
+    monkeypatch.setattr(aq, "MAX_EXAMINED", 50)
+    whole = tool(server, "changes", "duet", since="1w", limit=50)["structuredContent"]
+    assert whole["truncated"] is False and "capped" not in whole
+
+
+@pytest.mark.parametrize("folder", ["knowledge-base/peopl?", "knowledge-base/[p]eople", "knowledge-base/*"])
+def test_list_refuses_a_folder_with_glob_characters(server: ms.ScoutMCP, folder: str) -> None:
+    out = tool(server, "list", "gemini", folder=folder)
+    assert out["isError"] is True and out["structuredContent"]["error"]["kind"] == "bad_folder", out
 
 
 def test_nothing_found_is_an_answer_not_an_error(server: ms.ScoutMCP) -> None:
