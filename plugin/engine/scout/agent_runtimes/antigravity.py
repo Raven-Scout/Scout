@@ -74,12 +74,14 @@ DECLARED_CAPABILITIES: frozenset[Capability] = frozenset(
 MARKER_WORDS: tuple[str, ...] = ("-p", "--output-format", "--settings")
 
 # Gemini model ids as agy takes them (`--model`). No catalogue (spec §8.7): the owner's plan decides which exist.
-# Another vendor's id (claude-…, gpt-…), which agy may also offer, is refused here: provider consent is per
-# provider, and this runtime's provider is google.
+# Another vendor's id (claude-…, gpt-…), which agy also offers (`agy models` on 1.5.17 lists claude-… ids), is
+# refused here: provider consent is per provider, and this runtime's provider is google.
 _MODEL_RE = re.compile(r"^gemini-[a-z0-9][a-z0-9.\-]{1,60}$")
 
-# The model a run uses when nothing names one. Chosen from what `agy models` lists on a signed-in agy (plan 2B.2),
-# never guessed: until it is, a run on agy needs agent_runtimes.antigravity.model (or the slot's model:).
+# The model a run uses when nothing names one. Never guessed: `agy models` on a signed-in agy 1.5.17 lists ids and
+# labels (gemini-4-…, plus other vendors' ids) but marks none as the default, and neither `agy --help` nor the
+# changelog names one. So a run on agy needs agent_runtimes.antigravity.model (or the slot's model:) until the
+# owner picks one.
 DEFAULT_MODEL: str | None = None
 
 # agy exits 3 and prints one `AGY_ERROR: {json}` line on stderr when a turn ends on a model or agent failure, or a
@@ -87,9 +89,10 @@ DEFAULT_MODEL: str | None = None
 EXIT_AGY_ERROR = 3
 _AGY_ERROR_RE = re.compile(r"^.*?AGY_ERROR:\s*(\{.*\})\s*$", re.MULTILINE)
 
-# agy's own wording, from the 1.5.16 binary's strings [bin] and findings §1.7 ("Please sign in", [run]). The /usage
-# text and a real quota hit are still [pending] (findings §7.3): when the owner's launchd spike (2A.4) records them they
-# become fixtures, and these patterns follow them.
+# agy's own wording, from the 1.5.16 binary's strings [bin] and findings §1.7 ("Please sign in", [run]). /usage on a
+# signed-in agy 1.5.17 prints one tab-separated line per limit: model family, "Weekly Limit Remaining" or "Five Hour
+# Limit Remaining", a percentage and an ISO reset time (tests/fixtures/agy/usage.txt, scrubbed). A real quota hit
+# is still [pending] (findings §7.3): when one is recorded it becomes a fixture, and USAGE_LIMIT_PATTERNS follow it.
 AUTH_PATTERNS = (
     r"Please sign in|not logged into Antigravity|You are currently not signed in|User is not logged in|"
     r"Sign in again|UNAUTHENTICATED"
@@ -105,11 +108,11 @@ TRANSIENT_PATTERNS = (
 _AUTH_RE = re.compile(AUTH_PATTERNS, re.IGNORECASE)
 _USAGE_LIMIT_RE = re.compile(USAGE_LIMIT_PATTERNS, re.IGNORECASE)
 _TRANSIENT_RE = re.compile(TRANSIENT_PATTERNS, re.IGNORECASE)
-_USAGE_TEXT_RE = re.compile(r"quota|usage|credits|resets?\b", re.IGNORECASE)
+_USAGE_TEXT_RE = re.compile(r"limit remaining|quota|usage|credits|resets?\b", re.IGNORECASE)
 
 _NO_DEFAULT = (
-    "the antigravity adapter has no default model yet (it is chosen from `agy models` on a signed-in agy, never "
-    "guessed): set agent_runtimes.antigravity.model in scout-config.yaml, or the slot's model:"
+    "the antigravity adapter has no default model (`agy models` marks none, and Scout never guesses one): set "
+    "agent_runtimes.antigravity.model in scout-config.yaml to an id `agy models` lists, or the slot's model:"
 )
 
 
@@ -215,7 +218,7 @@ class Antigravity:
         return DEFAULT_MODEL
 
     def known_models(self) -> tuple[str, ...]:
-        """None listed yet: reading `agy models` waits for its output on a signed-in agy (plan 2B.2)."""
+        """None: `agy models` lists what the owner's plan offers, which changes without a new agy (spec §8.7)."""
         return ()
 
     # -- a run --------------------------------------------------------------------

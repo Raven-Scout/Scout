@@ -392,6 +392,24 @@ def test_auth_status_reads_usage_and_never_starts_a_model_turn(
     assert "40%" not in auth.detail  # agy's own output never goes into the detail
 
 
+USAGE_FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "agy" / "usage.txt"
+
+
+def test_auth_status_reads_agys_real_usage_report_as_signed_in(tmp_path: Path) -> None:
+    """The scrubbed /usage output of a signed-in agy 1.5.17: limits remaining, no 'quota' or 'usage' word."""
+    binary = _fake_agy(tmp_path, f"cat {USAGE_FIXTURE}")
+    auth = Antigravity().auth_status(binary)
+    assert auth.signed_in is True
+    assert "%" not in auth.detail and "Limit" not in auth.detail  # agy's output never goes into the detail
+
+
+def test_a_usage_report_is_not_a_usage_limit() -> None:
+    """Limits remaining are a report, not a failure: only a hit limit's own wording may say USAGE_LIMIT."""
+    report = USAGE_FIXTURE.read_text()
+    assert Antigravity().classify_failure(report, 1).kind is FailureKind.OTHER
+    assert Antigravity().classify_failure(report, 0).kind is FailureKind.OTHER
+
+
 def test_auth_status_of_a_missing_binary_is_unknown(tmp_path: Path) -> None:
     assert Antigravity().auth_status(tmp_path / "nope").signed_in is None
 

@@ -202,7 +202,16 @@ Tests (one per rule, fixtures under `tests/fixtures/agy/`, scrubbed): `test_vali
 - `--print-timeout` is `<N>s`, not a bare number: agy takes a Go duration and refuses `120` with exit 2 (findings §7.1). No timeout is `0s`.
 - `--settings` denies with agy's own rule form, `write_file(<absolute path>)`, a prefix (`write_file(/)` and `read_file(%s)` in the 1.5.16 binary), not a `/**` glob. 2E's probe proves agy honours it.
 - `classify_failure` reads only agy's own lines (not the stream-json events, which carry the model's text) and the last `AGY_ERROR` payload. A retryable `AGY_ERROR` with no quota or sign-in wording is `TRANSIENT`. Its quota and sign-in wording comes from the 1.5.16 binary's strings and findings §1.7. The real `/usage` and quota-hit text from 2A.4 is still pending, and becomes its fixture.
-- `default_model()` raises `ConfigError` ("set `agent_runtimes.antigravity.model`") until `agy models` on a signed-in agy gives the id. `agent-runtime list` shows `default_model: null` for it. `known_models()` stays empty until that output is seen, so its parser isn't guessed either. **Open before merge:** the id, with Jordan's OK to run `agy models` (asked through the coordinator).
+- `default_model()` raises `ConfigError` ("set `agent_runtimes.antigravity.model`") until `agy models` on a signed-in agy gives the id. `agent-runtime list` shows `default_model: null` for it. `known_models()` stays empty. **Seen (2026-12-07, agy 1.5.17, once with Jordan's OK):**
+  - `agy models` lists `<id>\t<label>` lines: `gemini-4-…` ids at several effort levels, orchestrator ids, and
+    other vendors' `claude-…` ids. It marks **none** as the default, and neither `--help` nor the changelog names
+    one.
+  - So `default_model()` keeps raising: the owner names the model in config. The pick this line had in mind (the
+    cheapest model that passes 2E's probe) waits for 2E.
+  - `known_models()` stays empty, because the list follows the owner's plan, not agy's version.
+  - The `claude-…` ids stay refused, because provider consent is per provider.
+  - `/usage` prints tab-separated `<family>\t<Weekly|Five Hour> Limit Remaining\t<N>%\t<reset>` lines.
+    `auth_status` reads them as signed in, and the scrubbed copy is `tests/fixtures/agy/usage.txt`.
 - `agent-runtime list` doesn't show `signed_in` or `tier` yet. `auth_status` runs `agy -p /usage`, which shouldn't run on every `list`; 2J adds it behind a flag for the app.
 
 ---
