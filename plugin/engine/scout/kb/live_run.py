@@ -51,7 +51,7 @@ import subprocess
 import sys
 import time
 import unicodedata
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -720,8 +720,11 @@ def _record_listed_reads(words: list[str], fed: str | None) -> None:
         _STATE["capped"] = _STATE["capped"] or len(names) > MAX_CHECKED_PATHS
     else:
         return
+    from scout.kb.other_reads import ENV_NAMES
+
     for name in raw_read._read_names(words[0], words[1:]):
-        _set_var(name, values)
+        # an option variable holds the whole line, not one of its words: a value the gate can't read (#872)
+        _set_var(name, [SUBST] if name in ENV_NAMES else values)
 
 
 # A `date` format whose output has no `/` and no space: digits, the literal characters given, `%z`'s sign.
@@ -1817,7 +1820,63 @@ def _set_var(name: str, values: list[str]) -> None:
         _STATE["vars"][name] = values
 
 
-def _record_vars(words: list[str]) -> None:
+# `${NAME:=word}`, `${NAME=word}`, zsh's `${NAME::=word}`: an expansion that also sets NAME.
+_SETS_IN_EXPANSION = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*):{0,2}=")
+# `$NAME`, `${NAME}`: an expansion that only reads NAME.
+_READS_NAME = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*")
+_NAME_IN_WORD = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _unfollowed_env_names(words: list[str]) -> set[str]:
+    """The option variables (scout.kb.other_reads.ENV_NAMES) ``words`` set in a way the gate doesn't follow:
+    ``UNZIP+=…`` (appended to whatever it held), ``UNZIP[0]=…``, ``: ${UNZIP:=…}``. Each then holds a value the
+    gate can't read, which fails closed (review of #872, F1)."""
+    from scout.kb.other_reads import ENV_NAMES
+
+    names: set[str] = set()
+    for word in words:
+        m = _ASSIGN_ANY.match(word)
+        if m is not None and (m[2] or m[3] == "+="):
+            names.add(m[1])
+        names.update(_SETS_IN_EXPANSION.findall(word))
+    return names & ENV_NAMES
+
+
+def _named_env_names(words: list[str]) -> set[str]:
+    """The option variables a segment names anywhere but in a plain ``NAME=value``: the shell has more ways to
+    set one than the gate follows (``IFS= read -r UNZIP``, ``printf -vUNZIP``, ``print -v UNZIP``, ``typeset -T
+    UNZIP unz``, ``zstyle -s :x y UNZIP``), so each such name holds a value the gate can't read. Not a name that
+    is only read (``$UNZIP``), ``export``'s and ``unset``'s operand, or a word ``echo`` and ``printf`` print
+    (review of #872, round 2)."""
+    from scout.kb.other_reads import ENV_NAMES
+
+    rest = list(words)
+    while rest and (rest[0] in _KEYWORDS or _ASSIGN_ANY.match(rest[0])):
+        rest = rest[1:]
+    command = rest[0] if rest else ""
+    if command in ("echo", "printf") and not any(w.startswith("-v") for w in rest[1:]):
+        return set()
+    names: set[str] = set()
+    for word in rest:
+        if _ASSIGN.match(word) or (command in ("export", "unset") and word in ENV_NAMES):
+            continue
+        bare = _READS_NAME.sub("", word)
+        names.update(_NAME_IN_WORD.findall(bare))
+        if bare.startswith("-"):  # an option with its name attached (`printf -vUNZIP`)
+            names.update(name for name in ENV_NAMES if bare.endswith(name))
+    return names & ENV_NAMES
+
+
+def _record_vars(words: list[str], redirected: Sequence[str] = ()) -> None:
+    """Remember what this segment sets (:func:`_record_plain_vars`), then the option variables it sets in a way
+    the gate doesn't follow, or only names, as unknown. ``redirected`` holds its redirects' targets and
+    here-strings, where an expansion sets one too (``> "${UNZIP:=…}"``)."""
+    _record_plain_vars(words)
+    for name in _unfollowed_env_names([*words, *redirected]) | _named_env_names(words):
+        _set_var(name, [SUBST])
+
+
+def _record_plain_vars(words: list[str]) -> None:
     """Remember what this segment sets: ``VAR=…`` alone, ``export``/``local``/… ``VAR=…``, a ``for`` loop's words;
     ``read``, ``mapfile`` and ``printf -v`` set a value nobody can know."""
     while words and words[0] in _KEYWORDS:
@@ -5344,6 +5403,23 @@ def _edited_files(args: list[str], script_flags: str) -> list[str]:
     return files
 
 
+def _program_env(words: list[str]) -> dict[str, list[str]]:
+    """The variables a copy or extract program takes options from (scout.kb.other_reads.ENV_NAMES: UNZIP,
+    TAR_OPTIONS, RSYNC_PARTIAL_DIR, …) that this call set, each with every value it may hold: on the command
+    itself (``UNZIP='-d ~' unzip``, ``env UNZIP=… unzip``) or earlier (``export UNZIP=…; unzip``). One set earlier
+    counts whether or not it was exported: the gate doesn't follow which names are."""
+    from scout.kb import raw_read
+    from scout.kb.other_reads import ENV_NAMES
+
+    env = {name: list(values) for name in ENV_NAMES if (values := _STATE["vars"].get(name))}
+    for name, value in raw_read._strip(words).assignments:
+        if name in ENV_NAMES:
+            env[name] = _substitute(value)
+    for name in _unfollowed_env_names(words):  # `UNZIP+=… unzip`, `unzip ${UNZIP:=…}`: a value it can't read
+        env[name] = [SUBST]
+    return env
+
+
 # ln's and mv's options (GNU and BSD) that take a value, and ln's long names, for other_reads._getopt.
 _LN_VALUES = {"-t", "--target-directory", "-S", "--suffix"}
 _LN_LONGS = frozenset({
@@ -5950,8 +6026,10 @@ def _hook_write_form(
     is what ``xargs`` gives its command). ``guess``: the program is one an unknown command word may be
     (_unknown_reader_escape), so an option it doesn't have doesn't fail closed."""
     found = _command_write_form([], targets, cwd) if targets else None
+    # The option variables the call set (UNZIP, TAR_OPTIONS, …) reach each command it runs, past any runner.
+    env = _program_env(words) if found is None else {}
     for command, files, folder in [] if found else _run_commands(words, cwd, fed):
-        found = _command_write_form(command, files, folder, guess=guess)
+        found = _command_write_form(command, files, folder, guess=guess, env=env)
         if found is not None:
             break
     return found
@@ -5999,12 +6077,19 @@ def _unseen_sources(name: str, args: list[str]) -> list[str]:
     return [_BELOW if UNSEEN_INPUT in a and k in plain and k != dest else a for k, a in enumerate(args)]
 
 
-def _command_write_form(words: list[str], targets: list[str], cwd: str, *, guess: bool = False) -> str | None:
+def _command_write_form(
+    words: list[str],
+    targets: list[str],
+    cwd: str,
+    *,
+    guess: bool = False,
+    env: dict[str, list[str]] | None = None,
+) -> str | None:
     """Whether the command ``words`` (its program first), run in ``cwd``, or a write of ``targets`` writes what
     decides which checks run. A copy or extract program writes where :func:`scout.kb.other_reads.copy_writes`
     says: files; folders it may write anywhere below (an extract's, ditto's target), judged as :data:`TREE` (one
     that is, holds or is inside a protected path or a repository's git dir is a protected write); and split's
-    prefixes, as :data:`PREFIX`."""
+    prefixes, as :data:`PREFIX`. ``env``: the option variables its call set (:func:`_program_env`)."""
     from scout.kb import hook_paths
     from scout.kb.other_reads import EVERYWHERE, backup_writes, copy_writes, ssh_writes
 
@@ -6030,13 +6115,16 @@ def _command_write_form(words: list[str], targets: list[str], cwd: str, *, guess
             removed += sources
             written += [f"{source.rstrip('/')}/{_BELOW}" for source in sources]  # judged as a folder written below
         args = _unseen_sources(name, args)
-        copied = copy_writes(name, args, guess=guess)
+        copied = copy_writes(name, args, guess=guess, env=env)
         if copied is not None:
             written += copied.files
             copied_files += copied.files
             trees += copied.trees
             follows += copied.follows
             prefixes += copied.stems
+            # zip -m, rsync --remove-source-files, 7z -sdel, tar --remove-files: its sources go, as rm's do.
+            removed += copied.removed
+            copied_files += copied.removed
         # cp, install and rsync write where copy_writes says, read with their own options (`--exclude .git` names
         # no source: review of #842, round 5).
         if name == "mv":
@@ -8553,7 +8641,7 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
         # A segment that doesn't parse is the gate's misreading (a real unclosed quote is a syntax error, and nothing
         # runs): it fails closed only where it may hide a read (a reading command or an input redirect).
         _STATE["unparsed"] = unparsed or (_STATE["unparsed"] and _reads_something(words, reads))
-        _record_vars(words)
+        _record_vars(words, [*targets, *reads, *strings])
         # The same words, with what their quotes keep literal marked so (see _SHIELD): a quoted regex
         # (`grep -o "a/(b|c)[^/]*/…"`) is no glob for the read checks, and a quoted `rea?` no glob as a program.
         literal_words, literal_reads = words, reads
