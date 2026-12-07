@@ -928,7 +928,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     ts.add_argument("--ref", default="HEAD", help="vault ref to build from (default HEAD)")
     ts.add_argument("--since", help="meeting prep: only meetings on or after YYYY-MM-DD")
-    ts.add_argument("--max-items", type=int, default=20, help="meeting prep and each computed family: item cap")
+    ts.add_argument(
+        "--max-items",
+        type=int,
+        default=20,
+        help="item cap for prep notes, meeting source notes and each computed family",
+    )
     ts.add_argument("--fraction", type=float, default=0.07, help="mask: share of maskable links to hide")
     ts.add_argument("--max-edits", type=int, default=120, help="mask: cap on masked links")
     ts.add_argument("--seed", type=int, default=20261128, help="seed for masking and sampling")

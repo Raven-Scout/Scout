@@ -495,7 +495,11 @@ def build_meeting_prep_items(
     allow_prep_links: bool = True,
     source_notes: bool = True,
 ) -> list[SetItem]:
-    """Prep-note items (below) plus, with ``source_notes``, ``kind: meeting`` source-note items, newest first."""
+    """Prep-note items (below) plus, with ``source_notes``, ``kind: meeting`` source-note items, newest first.
+
+    Each kind is capped at ``max_items`` on its own: prep notes are usually the newer of the two, and one
+    shared cap would crowd out the source-note items, whose gold is the stronger hindsight kind.
+    """
     items = _build_prep_note_items(
         vault,
         ref=ref,
@@ -511,7 +515,7 @@ def build_meeting_prep_items(
             vault, ref=ref, since=since, until=until, max_items=max_items, min_gold=min_gold
         )
     items.sort(key=_item_day, reverse=True)
-    return items[:max_items]
+    return items
 
 
 def _build_prep_note_items(
