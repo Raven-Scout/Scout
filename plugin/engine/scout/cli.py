@@ -4961,13 +4961,20 @@ def _register_agent_runtime() -> None:
             binary=Path(binary) if binary else None,
             env=_os.environ,
         )
+        if _exec.is_anthropic(adapter) and req.binary is not None and not _exec.is_claude_binary(req.binary):
+            # Claude's launch keeps the runner's whole environment and skips the refusal check: only Claude's own
+            # binary may have it, never another CLI passed as --bin (review of #898).
+            typer.echo(
+                f"[scout:agent-runtime] can't start {adapter.display_name}: --bin {req.binary} isn't the claude CLI",
+                err=True,
+            )
+            raise typer.Exit(3)
         if print_argv:
             try:
-                argv = adapter.headless_argv(req).argv
+                typer.echo(_json.dumps(list(adapter.headless_argv(req).argv)))
             except ConfigError as e:
                 typer.echo(f"[scout:agent-runtime] can't start {adapter.display_name}: {e}", err=True)
                 raise typer.Exit(3) from e
-            typer.echo(_json.dumps(list(argv)))
             return
         if not _exec.is_anthropic(adapter):
             # The runners ask `agent-runtime check` first; exec asks again, so no caller can skip the refusal rule
@@ -4978,7 +4985,7 @@ def _register_agent_runtime() -> None:
                 vault,
                 adapter,
                 reader=_os.environ.get("SCOUT_READER") or "autonomous",
-                mode=_os.environ.get("SCOUT_MODE") or req.mode or None,
+                mode=req.mode or None,  # build_request took it from SCOUT_MODE
                 interactive=False,
                 binary=req.binary,
             )
@@ -5010,7 +5017,9 @@ def _register_agent_runtime() -> None:
         except PermissionError as e:
             typer.echo(f"[scout:agent-runtime] can't start {adapter.display_name}: {e}", err=True)
             raise typer.Exit(126) from e
-        except ConfigError as e:  # a model it doesn't take, or no run home for a runtime that needs one
+        except ConfigError as e:
+            # The adapter refused the launch (a bad model, a renamed binary, no run home for a runtime that needs
+            # one): a refusal, never a traceback.
             typer.echo(f"[scout:agent-runtime] can't start {adapter.display_name}: {e}", err=True)
             raise typer.Exit(3) from e
         raise typer.Exit(int(code) if isinstance(code, int) else 0)

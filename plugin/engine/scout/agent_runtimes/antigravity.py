@@ -330,12 +330,15 @@ class Antigravity:
         vault content included, which must never pass for a quota or sign-in message. A retryable ``AGY_ERROR`` that
         names neither is transient. A usage limit carries the reset time when the text names one Scout's parser
         reads; agy's quota wording is still [pending] (findings §7.3).
+
+        TODO(2F, where the runner wires this in): feed it whole lines, never a tail cut by bytes. A cut mid-event
+        leaves a line that doesn't start with ``{``, and the model's text in it would be read as agy's.
         """
         if exit_code == 0:
             return Failure(FailureKind.OTHER, None, "exit 0")
         retryable = False
-        # "\n" only, never splitlines(): Go's JSON leaves U+0085 and U+2028 unescaped, so model text could start a
-        # "line" of its own inside an event and pass for agy's (review of #898).
+        # "\n" only, never splitlines(): Go's JSON escapes U+2028 and U+2029 (and every control
+        # character) but leaves U+0085 raw, which splitlines() would split an event on (review of #898).
         own = [line for line in log_tail.split("\n") if not line.lstrip().startswith("{")]
         text = "\n".join(line for line in own if "AGY_ERROR" not in line)
         if errors := _AGY_ERROR_RE.findall("\n".join(own)):

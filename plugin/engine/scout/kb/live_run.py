@@ -240,14 +240,17 @@ def _has_markers(command: str, words: tuple[str, ...], program: str | None) -> b
 
     Without a ``program``, each word anywhere in it (Claude's, Codex's and Gemini's sets, as before). With one,
     argv[0]'s basename is ``program`` and each word is a whole token after it. ``ps`` loses argv's quoting, so an
-    absolute argv[0] may hold spaces: the first prefix of tokens whose basename is ``program`` is taken for it."""
+    absolute argv[0] may hold spaces: a prefix of tokens is taken for it only while no token starts a flag
+    (``-``) or another path (``/``), and only when that spaced path is a file here. So an interpreter or a shell
+    running ``…/agy`` as its argument is never the run's agy (review of #898)."""
     if program is None:
         return all(w in command for w in words)
     tokens = command.split(" ")
-    for i in range(len(tokens)):
-        if i and not tokens[0].startswith("/"):
+    for i, token in enumerate(tokens):
+        if i and (not tokens[0].startswith("/") or token.startswith(("-", "/"))):
             return False
-        if os.path.basename(" ".join(tokens[: i + 1])) == program:
+        argv0 = " ".join(tokens[: i + 1])
+        if os.path.basename(argv0) == program and (i == 0 or os.path.isfile(argv0)):
             rest = set(tokens[i + 1 :])
             return all(w in rest for w in words)
     return False
