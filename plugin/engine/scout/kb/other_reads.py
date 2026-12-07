@@ -33,6 +33,7 @@ import json
 import posixpath
 import re
 import shlex
+import string
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
@@ -1787,6 +1788,9 @@ class CopyWrites:
     # Names it writes files that start with (split's PREFIX makes PREFIXaa, PREFIXab…): a protected name it could
     # complete in that folder is a protected write. "x" in the folder it runs in, by default.
     stems: list[str] = field(default_factory=list)
+    # The trees whose folder links the program writes through (``ditto -x`` with ``S/d -> ~/.claude`` in place
+    # writes ``~/.claude/x`` for a member ``d/x``: review of #842, F7): judged by what those links resolve to.
+    follows: list[str] = field(default_factory=list)
 
 
 # What an extract that may write any path at all stands for (tar -P, bsdcpio --insecure, unzip -:, 7z -spf).
@@ -2005,14 +2009,16 @@ def _tar_writes(args: list[str]) -> CopyWrites:
 
 def _ditto_writes(args: list[str]) -> CopyWrites:
     """ditto SRC… DST copies each source's contents into DST, and ``-x`` extracts there: below DST. ``-c`` writes
-    the archive DST."""
+    the archive DST. An extract follows the folder links already in DST (checked on macOS: a member ``d/x`` whose
+    archive has no entry for ``d`` itself is written through ``DST/d -> elsewhere``, and through a chain of links);
+    a copy stops at one ("Not a directory"), and neither writes through a link to a file."""
     opts, plain = _getopt(args, _DITTO_VALUES, _LONGS["ditto"])
     if len(plain) < 2 or plain[-1] == "-":
         return CopyWrites()
     boms = _values(opts, "--outBom", "--keepBinariesList")  # files it writes
     if _has(opts, "-c") and not _has(opts, "-x"):
         return CopyWrites(files=[*plain[-1:], *boms])
-    return CopyWrites(files=boms, trees=plain[-1:])
+    return CopyWrites(files=boms, trees=plain[-1:], follows=plain[-1:] if _has(opts, "-x") else [])
 
 
 def _pax_writes(args: list[str]) -> CopyWrites:
@@ -2073,23 +2079,48 @@ def _unzip_writes(args: list[str]) -> CopyWrites:
     return CopyWrites(trees=[*trees, EVERYWHERE] if ":" in letters else trees)
 
 
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
+def _7z_words(args: list[str]) -> tuple[list[str], list[str]]:
+    """``(switches, operands)`` as 7-Zip's CommandLineParser splits them: a word that starts with ``-`` is a
+    switch until a ``--``, after which every word is an operand (``7z x a.7z -- -so`` extracts the member named
+    ``-so``). A switch's value is glued to it (``-oDIR``); the next word is never one."""
+    flags: list[str] = []
+    plain: list[str] = []
+    ended = False
+    for a in args:
+        if ended or not a.startswith("-"):
+            plain.append(a)
+        elif a == "--":
+            ended = True
+        else:
+            flags.append(a)
+    return flags, plain
+
+
+def _7z_switch(flag: str, name: str) -> bool:
+    """Whether ``flag`` is the switch ``name``, as 7-Zip matches it: by its start, ASCII letter case ignored
+    (IsString1PrefixedByString2_NoCase_Ascii, so ``-O``, ``-SPF`` and ``-So`` are ``-o``, ``-spf`` and ``-so``:
+    review of #842, F8). No other switch starts with ``o``, ``w`` or ``spf``."""
+    return flag.translate(_ASCII_LOWER).startswith(name)
+
+
 def _7z_writes(args: list[str]) -> CopyWrites:
     """7z x|e extracts below ``-oDIR`` (else where it runs), unless ``-so`` prints it; a|u|d|rn write the archive
-    (its working folder ``-wDIR`` too). ``-spf`` keeps absolute paths. After ``--`` every word is a name, so
-    ``-- -oDIR`` names no folder (review of #842, round 6)."""
-    ended = args.index("--") if "--" in args else len(args)
-    flags = [a for a in args[:ended] if a.startswith("-")]
-    plain = [a for a in args[:ended] if not a.startswith("-")] + args[ended + 1 :]
-    command = plain[0].lower() if plain else ""
+    (its working folder ``-wDIR`` too). ``-spf`` keeps absolute paths. Switches and commands in any letter case.
+    After ``--`` every word is a name, so ``-- -oDIR`` names no folder (review of #842, round 6)."""
+    flags, plain = _7z_words(args)
+    command = plain[0].translate(_ASCII_LOWER) if plain else ""
     if command in ("x", "e"):
-        if "-so" in flags:
+        if any(f.translate(_ASCII_LOWER) == "-so" for f in flags):
             return CopyWrites()
-        trees = [f[2:] for f in flags if f.startswith("-o") and len(f) > 2] or ["."]
-        if any(f.startswith("-spf") for f in flags):
+        trees = [f[2:] for f in flags if _7z_switch(f, "-o") and len(f) > 2] or ["."]
+        if any(_7z_switch(f, "-spf") for f in flags):
             trees.append(EVERYWHERE)
         return CopyWrites(trees=trees)
     if command in ("a", "u", "d", "rn"):
-        return CopyWrites(files=plain[1:2], trees=[f[2:] for f in flags if f.startswith("-w") and len(f) > 2])
+        return CopyWrites(files=plain[1:2], trees=[f[2:] for f in flags if _7z_switch(f, "-w") and len(f) > 2])
     return CopyWrites()
 
 
@@ -2249,7 +2280,9 @@ def _unknown_option(kind: str, args: list[str]) -> bool:
         )
     if kind == "7z":
         switches = args[: args.index("--")] if "--" in args else args
-        return any(not a.casefold().startswith(_7Z_SWITCHES) for a in switches if a.startswith("-") and len(a) > 1)
+        return any(
+            not a.translate(_ASCII_LOWER).startswith(_7Z_SWITCHES) for a in switches if a.startswith("-") and len(a) > 1
+        )
     if kind == "zip":
         for option, _given in _zip_parse(args)[0]:
             if option.startswith("--"):

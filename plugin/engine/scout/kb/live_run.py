@@ -1598,10 +1598,12 @@ def _git_escape(args: list[str]) -> str | None:
 
 # How _PROTECT is asked about a path: False, a write of that path; True, its removal (or a move away from it);
 # TREE, a folder written anywhere below (an extract's, ditto's target); PREFIX, a name the program writes files
-# that start with (split's ``x`` makes ``xaa``, ``xab``…). TREE and PREFIX are truthy: a caller that knows only
-# writes and removals takes them as the stricter one.
+# that start with (split's ``x`` makes ``xaa``, ``xab``…); FOLLOWS, a TREE whose folder links the program writes
+# through (``ditto -x``). All three are truthy: a caller that knows only writes and removals takes them as the
+# stricter one.
 TREE = "tree"
 PREFIX = "prefix"
+FOLLOWS = "follows"
 
 
 @dataclass(frozen=True)
@@ -1671,6 +1673,7 @@ MAX_LITERAL_READS = 4096
 MAX_DEPTH = 6
 _STATE: dict[str, Any] = {
     "checked": 0, "secrets": 0, "reads": 0, "literal": 0, "vars": {}, "bodies": [], "unparsed": False, "capped": False,
+    "link_maker_ran": False, "ditto_followed": 0, "pipe_since_ditto": False, "walks_open": 0,
     "parsing": False, "fs_changed": "", "links": [], "expanded": set(), "lists": [], "git_env": False, "made": [],
     "gone": [], "makes": None, "mktemp_nonce": "", "mktemps": set(), "mktemp_calls": 0, "command": "",
     "glob_options": None, "home": None, "engine_clones": [], "texts": [],
@@ -6011,6 +6014,7 @@ def _command_write_form(words: list[str], targets: list[str], cwd: str, *, guess
     inside_only: list[str] = []  # ln -n's place inside a real folder
     stored: list[str] = []  # a symlink's target operands: judged as spelled only
     trees: list[str] = []
+    follows: list[str] = []
     prefixes: list[str] = []
     copied_files: list[str] = []
     if words:
@@ -6031,6 +6035,7 @@ def _command_write_form(words: list[str], targets: list[str], cwd: str, *, guess
             written += copied.files
             copied_files += copied.files
             trees += copied.trees
+            follows += copied.follows
             prefixes += copied.stems
         # cp, install and rsync write where copy_writes says, read with their own options (`--exclude .git` names
         # no source: review of #842, round 5).
@@ -6084,6 +6089,18 @@ def _command_write_form(words: list[str], targets: list[str], cwd: str, *, guess
                 if flag in ("-o", "--output", "-O", "--output-document"):
                     written.append(value)
         written += ssh_writes(name, args)  # ssh's -E log, its -o UserKnownHostsFile
+    if follows:
+        # `ditto -x` writes through the folder links in its target. The gate reads the links there now
+        # (FOLLOWS), so one a step before it in this command may make is one it can't see: denied, whatever
+        # folder that step names (`tar -xf links.tar -C S && ditto -x -k b.zip S`: review of #842, F7).
+        if _STATE["link_maker_ran"]:
+            from scout.kb.hook_paths import LINKS_UNSEEN
+
+            return LINKS_UNSEEN
+        if not guess:
+            # 1: seen in the command's own walk; 2: inside a nested one (`$( )`, `sh -c`, `<( )`), which may still be
+            # running when what follows it starts.
+            _STATE["ditto_followed"] = max(_STATE["ditto_followed"], 2 if _STATE["walks_open"] > 1 else 1)
     # A path that crosses a link this command makes, copies or moves is judged where the link points too, placed from
     # the session's folder (round-2 security review of #842: `ln -s repo s && tar -C s`; review of #856). A removal,
     # or the link ln replaces, names the link itself: a link it names exactly isn't followed (`rm s`).
@@ -6109,11 +6126,16 @@ def _command_write_form(words: list[str], targets: list[str], cwd: str, *, guess
             return hook_paths.ANYWHERE
         # A removed path, or a folder written below, is checked once, the stricter way.
         gone = list(dict.fromkeys(removed))
-        below = list(dict.fromkeys(t for t in trees if t not in gone))
-        written_only = list(dict.fromkeys(p for p in written if p not in gone and p not in below and p not in linked))
+        trees_gone = [t for t in trees if t not in gone]
+        below = list(dict.fromkeys(t for t in trees_gone if t not in follows))
+        link_trees = list(dict.fromkeys(t for t in trees_gone if t in follows))  # ditto -x: its links are followed
+        written_only = list(
+            dict.fromkeys(p for p in written if p not in gone and p not in trees_gone and p not in linked)
+        )
         kinds: tuple[tuple[list[str], WriteKind, str], ...] = (
             (written_only, False, cwd), (linked, False, cwd), (inside_only, False, cwd), (gone, True, cwd),
-            (below, TREE, cwd), (prefixes, PREFIX, cwd), (through[False], False, ""), (through["ln"], False, ""),
+            (below, TREE, cwd), (link_trees, FOLLOWS, cwd), (prefixes, PREFIX, cwd),
+            (through[False], False, ""), (through["ln"], False, ""),
             (through[True], True, ""), (through[TREE], TREE, ""), (through[PREFIX], PREFIX, ""),
         )  # fmt: skip
         for paths, write_kind, at in kinds:
@@ -6140,6 +6162,98 @@ def _command_write_form(words: list[str], targets: list[str], cwd: str, *, guess
         if _USER_GIT_CONFIG_FILE.search(path):
             return "git config"  # scout.kb.hook_paths.USER_GIT_CONFIG
     return None
+
+
+# Commands that make no symlink and no folder with one in it: after only these, a `ditto -x` later in the same
+# command finds the links the gate saw. Every other command (an extract, a copy, ln, mv, an interpreter, a loop
+# whose body runs again, a program the gate doesn't know) may have made one. None of these runs another program:
+# grep (ugrep in a run, with --filter) and sort (--compress-program) do, so they aren't here (review of #876, F2).
+_MAKES_NO_LINK = {
+    "cd", "pushd", "popd", "mkdir", "gmkdir", "echo", "printf", "test", "[", "[[", "]]", "true", "false", ":", "pwd",
+    "ls", "set", "export", "unset", "cat", "head", "tail", "wc", "tee", "tr", "cut", "sleep", "date",
+    "rm", "rmdir", "touch", "fi", "then", "else", "}",
+}  # fmt: skip
+_LINK_FREE_KEYWORDS = {"{", "!", "if", "then", "elif", "else"}
+# A word that sets where the shell finds a command (`PATH=S/bin cat`, `export PATH=…`, zsh's `path=(…)`, `fpath`).
+_SETS_PATH = re.compile(r"path\+?=", re.IGNORECASE)
+
+
+def _makes_no_link(words: list[str]) -> bool:
+    """Whether the segment ``words`` runs only a command of :data:`_MAKES_NO_LINK` (or none: an assignment). The
+    command is counted by its bare name only: one written with a folder (``S/bin/cat``, ``./echo``, ``command
+    S/bin/ls``) is whatever file is there, and so is a bare one after a word that sets PATH (review of #876, F1)."""
+    if any(_SETS_PATH.search(w) for w in words):
+        return False
+    while words and (
+        _ASSIGN.match(words[0]) or words[0] in _LINK_FREE_KEYWORDS or ("/" not in words[0] and words[0] in _PREFIX)
+    ):
+        words = words[1:]
+    return not words or words[0] in _MAKES_NO_LINK
+
+
+# Text in which a `;` may not end what a `ditto -x` before it started: a compound command (its `;` sits inside
+# it at no paren or brace depth: `ditto … | if true; then tar …; fi`), or a function or alias, whose body runs
+# where it is called. Read on the raw text, quoted words too: a match only keeps the rule on.
+# Or a `{` that isn't a parameter's (`${x}`): a group the walk's brace count may not have seen (re-review of #876).
+_NO_SEQUENCE_POINT = re.compile(
+    r"\b(?:if|case|for|foreach|while|until|repeat|select|trap|function|coproc|alias|always)\b|\(\)|(?<!\$)\{"
+)
+# zsh's reserved words that go before a command and leave what follows one, a `{ … }` group or an `if` included.
+# Not `command`, `builtin`, `noglob`, `exec` or `-`: after those a `{`, `if` or `fi` is a program's name
+# (`command {; echo after` runs echo), so counting it as an opener or closer misplaces what follows (re-review of
+# #876: a refused `cd x &&` never released, a `mkdir` in a branch that may not run taken as made).
+_PRECOMMAND_WORDS = {"time", "nocorrect"}
+
+
+def _links_may_race() -> bool:
+    """Whether a `ditto -x` judged earlier in the command may still be running when the next segment starts: one
+    seen inside a nested walk (`: <(ditto -x b.zip S); tar …`), or one in the command's own walk with a pipe since
+    (`ditto -x b.zip S | { cat | cat; tar -xf l.tar -C S; }`, `(ditto -x b.zip S) | tar …`), or asked from a nested
+    walk (`ditto -x b.zip S | echo $(tar …)`). Asked before the segment is judged, so a `ditto -x` doesn't race
+    itself (re-review of #876)."""
+    seen = _STATE["ditto_followed"]
+    return seen == 2 or (seen == 1 and (_STATE["pipe_since_ditto"] or _STATE["walks_open"] > 1))
+
+
+def _links_passed(op: str, command: str, paren_depth: int, brace_depth: int) -> None:
+    """Note the operator ``op`` before a segment, for :func:`_links_may_race`: a pipe after a `ditto -x`, or the
+    one place the extract is surely over: a `;`, newline, `&&` or `||` of the command's own walk, at no paren or
+    brace depth, in a text with no compound command, function or alias (:data:`_NO_SEQUENCE_POINT`). Anywhere
+    else the flag stays, so the rule fails closed (`ditto -x … out; ls out | sed -n 1,5p` passes; the same inside
+    an `if` is refused)."""
+    if not _STATE["ditto_followed"]:
+        return
+    if op in ("|", "|&"):
+        _STATE["pipe_since_ditto"] = True
+    elif (
+        op in (";", "\n", "&&", "||")
+        and _STATE["ditto_followed"] == 1
+        and _STATE["walks_open"] == 1
+        and paren_depth == 0
+        and brace_depth == 0
+        and not _NO_SEQUENCE_POINT.search(command)
+    ):
+        _STATE.update(ditto_followed=0, pipe_since_ditto=False)
+
+
+def _links_race(words: list[str], may_race: bool) -> str | None:
+    """LINKS_UNSEEN for a segment that may run beside a `ditto -x` earlier in the command (``may_race``:
+    :func:`_links_may_race`, asked before the segment was judged), unless it makes no link: it may make the link
+    the extract follows (`ditto -x b.zip S | tar -xf l.tar -C S`)."""
+    if may_race and not _makes_no_link(words):
+        from scout.kb.hook_paths import LINKS_UNSEEN
+
+        return LINKS_UNSEEN
+    return None
+
+
+def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = False) -> str | None:
+    """:func:`_run_escape_walk`, counted: a walk knows whether it is the command's own or one nested in it."""
+    _STATE["walks_open"] += 1
+    try:
+        return _run_escape_walk(command, depth, split=split, arith=arith)
+    finally:
+        _STATE["walks_open"] -= 1
 
 
 def expansion_escape(command: str) -> str | None:
@@ -8123,6 +8237,10 @@ def run_escape(
             session_cwd=session_cwd,
             run_path=run_path or "",
             engine_clones=[],
+            link_maker_ran=False,
+            ditto_followed=0,
+            pipe_since_ditto=False,
+            walks_open=0,
         )
         _STATE.update(
             words={},
@@ -8150,6 +8268,7 @@ def run_escape(
             if joined != command:
                 _STATE.update(planted=[], planted_next={}, planted_moved={})  # each walk finds its own, in order
                 _STATE.update(made=[], gone=[], mktemps=set(), mktemp_calls=0)
+                _STATE.update(link_maker_ran=False, ditto_followed=0, pipe_since_ditto=False)
                 found = _run_escape(joined, depth)
             if found is None and (_STATE["made_links"] or _STATE["opaque_trees"]):
                 # A link made later in the command may be written through earlier: a loop's next pass (`for …; do
@@ -8174,6 +8293,8 @@ def run_escape(
                 )
                 # The folders it made unknown (_plants) too: in order, but in one that runs again, from the start.
                 _STATE.update(planted=list(_STATE["planted"]) if repeats else [], planted_next={}, planted_moved={})
+                if not repeats:  # ditto -x's own rule (_links_race) starts over too, unless a step may run again
+                    _STATE.update(link_maker_ran=False, ditto_followed=0, pipe_since_ditto=False)
                 found = _run_escape(command, depth)
         # Fail closed where the walk had to guess: an unclosed quote or a zsh group it can't rewrite (a run's
         # read), or a variable with more values than are checked (a read or a write).
@@ -8328,7 +8449,7 @@ def _merge(results: list[str | None], detach: bool = False) -> str | None:
     return form or ("detach" if detach or "detach" in results else None)
 
 
-def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = False) -> str | None:
+def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: bool = False) -> str | None:
     _STATE["texts"].append(command)  # each command the walk reads, nested ones too (_scanned_texts)
     if depth > MAX_DEPTH:
         from scout.kb.hook_paths import TOO_MANY
@@ -8412,6 +8533,8 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
         elif op in (";", "\n", "&&", "||") and piped_at is not None:
             if paren_depth <= piped_at[0] and brace_depth <= piped_at[1]:
                 piped_at = None  # the pipeline ended: what follows runs after it
+        _links_passed(op, command, paren_depth, brace_depth)
+        may_race = _links_may_race()
         next_op = segments[k + 1][1] if k + 1 < len(segments) else ""
         inside = next((span for span in function_bodies if here < span[1] and position > span[0]), None)
         if inside != in_body:
@@ -8474,7 +8597,13 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
             variants = [(w, literal_words if lit is word_literals else lit) for w, lit in variants]
         array = bool(words) and next_op == "(" and words[-1].endswith("=")  # `c=(read HOME)`
         paren_depth += (op == "(") - (op == ")")
-        leading = list(itertools.takewhile(lambda w: w in _COMPOUND_WORDS, segment.split()))
+        # A reserved word before a group is still that group (`time { …; }`, `nocorrect { …; }`: re-review of
+        # #876): without it the `;` inside reads as the pipeline's end.
+        leading = [
+            w
+            for w in itertools.takewhile(lambda w: w in _COMPOUND_WORDS or w in _PRECOMMAND_WORDS, segment.split())
+            if w not in _PRECOMMAND_WORDS
+        ]
         compound = max(0, compound + sum(w in _OPENERS for w in leading) - sum(w in _CLOSERS for w in leading))
         brace_depth = max(0, brace_depth + leading.count("{") - leading.count("}"))
         if op in (";", "\n", "||", "&"):
@@ -8536,6 +8665,10 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
                         break
                 if found is not None:
                     break
+        if found is None:
+            found = _links_race(words, may_race)
+        if not _makes_no_link(words):
+            _STATE["link_maker_ran"] = True
         _after_segment(words)
         if _KB_READ is not None:
             _planted_done(depth)
