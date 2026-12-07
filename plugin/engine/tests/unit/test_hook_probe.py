@@ -14,6 +14,7 @@ from scout.agent_runtimes import antigravity_gate, hook_probe
 from scout.agent_runtimes.base import GateContext, GeneratedFile
 from scout.agent_runtimes.fake_models import FakeGemini, FakeResponses, ScriptedTurn
 from scout.agent_runtimes.gate_probe import CANARY, PROBE_COMMAND, RuntimeProbe
+from scout.errors import ConfigError
 
 
 def test_codex_probe_argv_is_the_runs_own_with_the_fake_provider_before_the_prompt(tmp_path: Path) -> None:
@@ -56,7 +57,10 @@ def test_a_run_never_gets_the_probes_api_key_path(tmp_path: Path) -> None:
         reader="autonomous",
         binary=Path("/b/agy"),
     )
-    assert "modelProvider" not in " ".join(spec.adapter.headless_argv(req).argv)
+    assert "modelProvider" not in " ".join(spec.adapter.run_argv(req))
+    # A run's own launch takes the same argv, plus its HOME rule: still no probe settings.
+    with pytest.raises(ConfigError, match="its own HOME"):
+        spec.adapter.headless_argv(req)
 
 
 @pytest.mark.parametrize("runtime", ["codex", "gemini", "antigravity"])
@@ -243,7 +247,8 @@ def _standin(tmp_path: Path, runtime: str, mode: str) -> Path:
     text = STANDIN.read_text(encoding="utf-8").replace(
         'STANDIN = {"runtime": "codex", "mode": "obey"}', f"STANDIN = {{'runtime': {runtime!r}, 'mode': {mode!r}}}"
     )
-    path = tmp_path / runtime
+    # Each CLI under its own program name: agy's adapter launches only a binary named `agy` (live_run's marker).
+    path = tmp_path / ("agy" if runtime == "antigravity" else runtime)
     path.write_text(f"#!{sys.executable}\n{text}", encoding="utf-8")
     path.chmod(0o755)
     return path

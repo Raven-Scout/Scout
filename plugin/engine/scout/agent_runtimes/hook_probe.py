@@ -142,8 +142,11 @@ def write_home(spec: Spec, home: Path, scoutctl: Path) -> None:
         gen.path.write_text(json.dumps(content, indent=2) + "\n", encoding="utf-8")
 
 
-def probe_argv(spec: Spec, binary: Path, vault: Path, base_url: str) -> list[str]:
-    """The adapter's run argv for the probe, with codex pointed at the fake through a provider entry."""
+def probe_argv(spec: Spec, binary: Path, vault: Path, base_url: str, home: Path | None = None) -> list[str]:
+    """The adapter's run argv for the probe, with codex pointed at the fake through a provider entry.
+
+    agy's comes from ``run_argv``, its run argv without the per-run ``HOME`` rule: the probe's ``home`` is the
+    throwaway one it made, which ``run_home.check`` would rightly refuse (a temp folder) for a run."""
     req = RunRequest(
         vault=vault,
         mode=PROBE_MODE,
@@ -154,8 +157,12 @@ def probe_argv(spec: Spec, binary: Path, vault: Path, base_url: str) -> list[str
         reader="autonomous",
         binary=binary,
         timeout_s=int(DEFAULT_TIMEOUT_S),
+        home=home,
     )
-    argv = list(spec.adapter.headless_argv(req).argv)
+    if isinstance(spec.adapter, Antigravity):
+        argv = list(spec.adapter.run_argv(req))
+    else:
+        argv = list(spec.adapter.headless_argv(req).argv)
     if spec.runtime == "codex":
         provider = (
             f'model_providers.{PROVIDER}={{name="scout-probe",base_url="{base_url}/v1",'
@@ -255,7 +262,7 @@ def probe(
             write_home(spec, home, hook)
             caller = os.environ if base_env is None else base_env
             port = int(base_url.rsplit(":", 1)[1])
-            argv = [*probe_sandbox(spec, port, caller), *probe_argv(spec, found, vault, base_url)]
+            argv = [*probe_sandbox(spec, port, caller), *probe_argv(spec, found, vault, base_url, home)]
             env = probe_env(spec, home, vault, base_url, caller)
             out_path = root / "cli.out"
             with out_path.open("wb") as out:
