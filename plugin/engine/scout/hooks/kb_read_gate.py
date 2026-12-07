@@ -739,8 +739,8 @@ def _decide_bash(
         run_escape,
     )
 
-    if hook_paths.names_agy_server_env(command):
-        return _deny_agy_server()  # before the path checks (runtime-agnostic Phase 2A.3)
+    if hook_paths.names_agy_server_env(command) and hook_paths.agy_server_deny_applies(env):
+        return _deny_agy_server()  # before the path checks (runtime-agnostic Phase 2A.3); not in a Claude run
 
     def text_of(raw: str) -> str | None:
         """A word with the environment's variables put in; None when the shell fills in part of it the gate

@@ -291,6 +291,13 @@ if [ "$SCOUT_SANDBOX_STATUS" = failed ]; then
     scout_record_skip skipped_sandbox
     exit 0
 fi
+# Another runtime's isolation (no reads of the owner's agy data or other runs' homes, no loopback) lives only in
+# the profile, so it runs sandboxed or not at all, whatever the switch says (#900 review, N3).
+if [ "$SCOUT_SANDBOX_STATUS" != enforced ] && [ "$SCOUT_AGENT_RUNTIME" != claude-code ]; then
+    echo "=== Write sandbox: $SCOUT_SANDBOX_STATUS — the $SCOUT_AGENT_RUNTIME runtime runs only sandboxed; skipping this run ===" >> "$LOG_FILE"
+    scout_record_skip skipped_sandbox
+    exit 0
+fi
 echo "=== write sandbox: $SCOUT_SANDBOX_STATUS ===" >> "$LOG_FILE"
 
 # Exported as SCOUT_MODE so the plugin's Stop hooks (session-tool-log,

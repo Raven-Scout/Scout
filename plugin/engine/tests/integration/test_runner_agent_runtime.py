@@ -93,7 +93,12 @@ def _outcomes(scout_dir: Path) -> list[dict[str, object]]:
 
 
 def _stub_scoutctl(
-    tmp_path: Path, *, resolve: str | None = "claude-code", check_rc: int = 0, home: str = "exit 0"
+    tmp_path: Path,
+    *,
+    resolve: str | None = "claude-code",
+    check_rc: int = 0,
+    home: str = "exit 0",
+    sandbox: str = "exit 0",
 ) -> tuple[Path, Path]:
     calls = tmp_path / "scoutctl.calls"
     script = tmp_path / "bin" / "scoutctl"
@@ -106,11 +111,22 @@ def _stub_scoutctl(
         f'if [ "$1 $2 $3" = "agent-runtime home prepare" ]; then {home}; fi\n'
         f'if [ "$1 $2" = "agent-runtime check" ]; then echo "[scout:agent-runtime] stub"; exit {check_rc}; fi\n'
         'if [ "$1 $2" = "model resolve" ]; then echo sonnet; exit 0; fi\n'
+        f'if [ "$1 $2" = "sandbox profile" ]; then {sandbox}; fi\n'
         "exit 0\n",
         encoding="utf-8",
     )
     script.chmod(0o755)
     return script, calls
+
+
+# An enforced write sandbox: another runtime runs only under one (#900 review, N3).
+ENFORCED = "printf '(version 1)\\n(allow default)\\n'; exit 0"
+
+
+def _sandboxed_env(slot_key: str) -> dict[str, str]:
+    env = _env(slot_key)
+    env.pop("SCOUT_RUN_SANDBOX")
+    return env
 
 
 def _stub_wrapper(scout_dir: Path) -> Path:
@@ -299,16 +315,22 @@ def test_an_agy_run_whose_home_cant_be_made_is_skipped(tmp_path: Path, name: str
 def test_an_agy_runs_home_reaches_exec(tmp_path: Path) -> None:
     home = "/accounts/alex/.scout-agent-homes/antigravity/runs/1-0123456789ab"
     _scout_dir, script, _calls, argv_file = _setup(
-        tmp_path, "run-dreaming.sh.tmpl", resolve="antigravity", home=f'echo "{home}"; exit 0'
+        tmp_path, "run-dreaming.sh.tmpl", resolve="antigravity", home=f'echo "{home}"; exit 0', sandbox=ENFORCED
     )
-    result = subprocess.run([str(script)], env=_env("dreaming-nightly"), capture_output=True, text=True, timeout=60)
+    result = subprocess.run(
+        [str(script)], env=_sandboxed_env("dreaming-nightly"), capture_output=True, text=True, timeout=60
+    )
     assert result.returncode == 0, result.stderr
     assert Path(f"{argv_file}.home").read_text(encoding="utf-8").splitlines() == [home]
 
 
 def test_another_runtime_whose_check_says_2_is_refused_not_launched_as_claude(tmp_path: Path) -> None:
-    scout_dir, script, _calls, argv_file = _setup(tmp_path, "run-dreaming.sh.tmpl", resolve="antigravity", check_rc=2)
-    result = subprocess.run([str(script)], env=_env("dreaming-nightly"), capture_output=True, text=True, timeout=60)
+    scout_dir, script, _calls, argv_file = _setup(
+        tmp_path, "run-dreaming.sh.tmpl", resolve="antigravity", check_rc=2, sandbox=ENFORCED
+    )
+    result = subprocess.run(
+        [str(script)], env=_sandboxed_env("dreaming-nightly"), capture_output=True, text=True, timeout=60
+    )
     assert result.returncode == 0, result.stderr
     assert not argv_file.exists()
     assert _outcomes(scout_dir)[-1]["outcome"] == "skipped_runtime"

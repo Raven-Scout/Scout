@@ -99,3 +99,19 @@ def test_other_commands_are_unchanged(vault: Path, cmd: str) -> None:
 
 def test_the_owners_own_session_is_never_gated(vault: Path) -> None:
     assert _decision(vault, "Bash", {"command": "printenv ANTIGRAVITY_CSRF_TOKEN"}, env={}) is None
+
+
+@pytest.mark.parametrize(
+    "cmd", ['agentapi new-conversation "x"', "printenv ANTIGRAVITY_CSRF_TOKEN", "grep -rn agentapi notes/"]
+)
+def test_only_a_run_off_anthropics_runtimes_is_judged_for_it(vault: Path, cmd: str) -> None:
+    """#900 review, N2: `agentapi` is a plain substring, so a Claude run's command isn't judged for agy's server.
+    An agy run is, and so is a run whose runtime is unset or unknown (fail closed)."""
+    claude = {**RUN, "SCOUT_AGENT_RUNTIME": "claude-code"}
+    assert gate.decide(_bash(cmd, vault), reader="autonomous", mode="dreaming", env=claude) is None
+    for runtime in ("antigravity", "", "Claude-Code", "some-new-runtime"):
+        env = {**RUN, "SCOUT_AGENT_RUNTIME": runtime}
+        reason = gate.decide(_bash(cmd, vault), reader="autonomous", mode="dreaming", env=env)
+        assert reason is not None and "ANTIGRAVITY_" in reason, (runtime, reason)
+    assert hook_paths.agy_server_deny_applies(RUN)
+    assert not hook_paths.agy_server_deny_applies({"SCOUT_AGENT_RUNTIME": "claude-code"})

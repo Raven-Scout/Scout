@@ -165,7 +165,8 @@ def test_a_run_cant_read_the_owners_agy_data_or_another_runs_home(
     assert sbx.decide(rules, str(other / ".gemini/antigravity-cli/brain/c2/t.jsonl"), "read") == "deny"
     assert sbx.decide(rules, str(home / ".gemini/antigravity-cli/brain/c1/t.jsonl"), "read") == "allow"
     assert sbx.decide(rules, str(home / ".scout-secrets" / "linear-api-key"), "read") == "deny"
-    assert sbx.decide(rules, str(account / ".gemini" / "settings.json"), "read") == "allow"  # only the data dir
+    for rel in ("settings.json", "GEMINI.md", "antigravity/conversations/c0.pb"):  # all of it (#900 review, N1)
+        assert sbx.decide(rules, str(account / ".gemini" / rel), "read") == "deny", rel
     assert sbx.decide(rules, str(account / ".gemini" / "antigravity-cli" / "x"), "write") == "deny"
     assert sbx.decide(rules, str(run_home.template_dir("antigravity") / ".gemini/config/hooks.json")) == "deny"
     assert sbx.decide(rules, str(run_home.template_dir("antigravity") / ".gemini/antigravity-cli/x")) == "deny"
@@ -180,10 +181,10 @@ def test_an_agy_profile_has_no_loopback_tcp_and_a_claude_one_is_as_before(
     _h, vault, env = run_world
     agy = sbx.build_profile(vault, env, runtime_paths=Antigravity().sandbox_paths(env), runtime_id="antigravity")
     assert agy.rstrip("\n").endswith(sbx.NO_LOOPBACK)
-    assert '(remote tcp "localhost:*")' in agy
+    assert '(remote tcp4 "localhost:*")' in agy and '(remote tcp6 "*:*")' in agy  # #900 review, B1
     _h2, _v, owner_env = world
     claude = sbx.build_profile(vault, owner_env)
-    assert sbx.NO_LOOPBACK not in claude and '"localhost:*"' not in claude
+    assert sbx.NO_LOOPBACK not in claude and '"localhost:*"' not in claude and "tcp6" not in claude
     assert str(run_home.runs_dir("antigravity")) not in claude
     assert sbx.run_home_read_rules("claude-code", owner_env) == []
     # Every run, Claude's too, can't write the per-run homes or their template (a Claude run could rewrite the
