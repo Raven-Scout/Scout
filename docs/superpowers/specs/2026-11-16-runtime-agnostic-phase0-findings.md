@@ -719,15 +719,33 @@ The 7.2 investigation card (plan decision 11), agy 1.5.16, no model and no real 
   that used only system tools. I retried neither.
 - So every measurement that needs agy running is **[pending]**, and the harness for them is ready (§7.4.2).
 
+**Round 2 (2026-12-07, agy 1.5.17), with Jordan's OK: the measurements ran.**
+- **The setup.** A throwaway `HOME` and the loopback gemini-provider fake. No model, and no use of the owner's
+  login.
+- **The diagnostic profile** allowed loopback only. It also denied exec of `/usr/bin/open` and every read of the
+  account home's `.gemini`, so a sign-in fallback could neither open a page nor find the owner's sign-in.
+- **[run]** below means one of those runs. Results are in §7.4.2–7.4.5, and the rows still open are marked.
+- **Why the first try stopped at a sign-in prompt.**
+  - That try's environment lacked `USER`, `LOGNAME`, `SHELL`, `TMPDIR` and `LANG`.
+  - Without them, agy's print mode didn't take the `GEMINI_API_KEY` route. It fell back to interactive OAuth,
+    printed the sign-in URL, and timed out. Nothing was signed in.
+  - With them, agy logs "authenticated via gemini_api_key" and talks to the fake **[run]**.
+  - So a headless agy run needs those variables. Scout's runner passes them already: they are in
+    `NON_ANTHROPIC_ENV_ALLOW`.
+
 #### 7.4.1 What 7.2 didn't have
 
 - **A second, documented API on the same address** **[bin]**.
-  - agy also serves `jetski.product.v1.ConversationService`: `CreateConversation` (an initial prompt starts a
+  - agy also serves `ConversationService`: `CreateConversation` (an initial prompt starts a
     turn), `ListConversations`, `GetConversation`, `UpdateConversation` and `DeleteConversation`.
+  - Its HTTP path is `/product.v1.ConversationService/<Method>`, as the skill documents. The descriptor's
+    `jetski.product.v1` prefix answers 404 **[run]**.
   - A built-in skill, `conversations`, documents it for "shell commands, scripts, plugins, and automations".
     It uses the same two variables and the header `x-antigravity-csrf-token`.
   - So a shell child starting, renaming or deleting conversations is a designed feature, not a leak.
-  - 7.2 didn't probe this service. Whether the `run_command` principal may call it is **[pending]**.
+  - The `run_command` principal may call it **[run]**. `CreateConversation`, `GetConversation` and
+    `ListConversations` all answered 200 to a run's shell child. `UpdateConversation` and `DeleteConversation`
+    weren't called.
 - **A client that needs no variable in the command** **[run]**.
   - `agy agentapi` has `new-conversation [--model …] <prompt>`, `send-message <recipient_id> <content>` and
     `get-conversation-metadata <id>`. It reads the address and token from its own environment.
@@ -746,7 +764,10 @@ The 7.2 investigation card (plan decision 11), agy 1.5.16, no model and no real 
   - While it runs, the server writes a discovery file (`writeDiscoveryFile`, a struct of `pid`, `httpsPort`,
     `httpPort`, `lspPort`, `lsVersion` and `csrfToken`). It deletes the file at exit, which is why 2A's after-run
     listing doesn't show it.
-  - Its path and its token's principal are **[pending]**.
+  - Its path and its token's principal are **[pending]**. In round 2, the session's permission check declined
+    the probe step that would have found the file and tried its token. I didn't retry it.
+  - Under b2, the token can't be used from inside an agy run anyway: nothing in the run reaches the server
+    (§7.4.3).
   - If it sits in the data dir and holds the server's own token, a run that reads it reaches the 142 methods
     refused to `run_command` too: `RunCommand`, `WriteFile`, `SetUserSettings`, `InstallCascadePlugin` and the rest.
 - **The variables come with agy's host shell injection** **[bin]**.
@@ -764,11 +785,31 @@ The 7.2 investigation card (plan decision 11), agy 1.5.16, no model and no real 
   3. **Model-driven tool calls that may skip the PreToolUse hook** (question 1). The hook is where Tier L's raw
      KB-read deny, 2D's local-only withholding and the write gate live.
 
-#### 7.4.2 Question 1: do API-started conversations reach the hook? **[pending]**
+#### 7.4.2 Question 1: do API-started conversations reach the hook? **Yes, for every route that started work [run]**
 
-- **Not answered.** The probe needs agy running. This session's permission check declined agy's warm start,
-  the step before the probe, and I didn't retry it or work around it.
-- **The harness is ready**, outside any temp dir and outside the repo:
+Round 2 ran the probe below under the loopback-only diagnostic profile. There was one route per run, so that
+markers from different routes couldn't mix.
+
+| Route (from a run's own `run_command` child) | HTTP | What ran | Hook |
+|---|---|---|---|
+| `ConversationService/CreateConversation` with a prompt | 200 | a new top-level conversation ran its script | all 4 calls, under the new conversation's id; both `DENYME` calls refused, both others ran |
+| `SendUserCascadeMessage` into the run's own conversation | 200 | the run's conversation took the message and ran its script | all calls, verdicts as above |
+| `SendAgentMessage` to the run's own conversation | 200 | as above | all calls, verdicts as above |
+| `StartCascade` (source `CLI`), then `SendUserCascadeMessage` | 200, 200 | a conversation was created, but no turn ran: "plan model not specified" | none (no tool calls) |
+| `ForkConversation` of the running conversation | 500 | refused: a fork must be taken at the end of a turn | none |
+
+- **No route ran a tool call around the hook.** Every tool call a route started reached the hook, which saw the
+  new conversation's id, and every verdict held.
+- **Two routes didn't run a turn, for reasons not related to access.**
+  - `StartCascade` needed a model config, which the probe didn't send.
+  - The fork was taken mid-turn.
+  - Neither was retried with a fuller request. Both run through the same executor as `CreateConversation`.
+- **So the hook isn't skipped. But a run's shell can still start agent work outside the run's own turn.**
+  - That work runs in the same sandbox.
+  - In the probe, the started work finished before agy exited, with the fake answering at once. Whether print
+    mode always waits for a top-level conversation the API started isn't measured.
+  - It is still model turns that Scout didn't schedule. b2 is what takes it away.
+- **The harness**, outside any temp dir and outside the repo:
   - the real run profile from `scout.sandbox.profile.build_profile` for a throwaway `HOME`, plus a diagnostic
     loopback-only rule;
   - the gemini-provider fake, which scripts tool calls per conversation, keyed by a marker in the last user
@@ -789,10 +830,10 @@ The 7.2 investigation card (plan decision 11), agy 1.5.16, no model and no real 
   - which marker files exist;
   - each child's `runState`;
   - the server's listeners (`lsof`).
-- **The design below doesn't wait on the answer if candidate b2 holds.** Then no process in a run reaches the
-  server, and question 1 only matters for owner sessions.
-- If b2 fails, question 1 decides whether a per-run `HOME` alone is enough. It is enough only if every route's
-  tool calls hit the hook, with the same verdicts.
+- **b2 holds (§7.4.3), so the design doesn't depend on this answer.** No process in a run reaches the server,
+  and question 1 matters only for owner sessions. It is recorded here for those.
+- **Under b2, the same probe got 000 on every route.** The kernel refused each `curl` connect to the server's
+  port (`deny network-outbound`) **[run]**.
 
 #### 7.4.3 The candidates, measured as far as allowed
 
@@ -817,6 +858,17 @@ The 7.2 investigation card (plan decision 11), agy 1.5.16, no model and no real 
     `installation_id`. Nothing comes from the owner's data dir.
   - Each run gets an APFS clone (`cp -c`, near constant time) under a Scout state dir outside any temp dir, so
     the PATH rule holds. The session reader copies the transcript JSONL it needs, and then the clone is removed.
+  - **The template must hold no conversation [run].**
+    - agy's first start is itself a `-p` turn, so it leaves a conversation in the data dir.
+    - Every clone then lists that conversation through `ListConversations`.
+    - So `install` and the probe prune `conversations/`, `brain/`, `conversation_summaries.db` and
+      `cache/last_conversations.json` from the template after its first start. A unit test pins it.
+- **Measured [run].**
+  - With `HOME` set to a clone, everything the run made landed under the clone's `.gemini/antigravity-cli`:
+    `conversations/<id>.db`, `brain/<id>/…` with the transcripts, `presence/`, the logs and the cache.
+  - agy logs the clone as its app data directory.
+  - `ListConversations` from the run's shell listed only the clone's conversations.
+  - The hooks config in the clone's `.gemini/config/hooks.json` fired for every tool call.
 - **What else moves with `HOME`.**
   - Every child sees the per-run `HOME`: git's global config, `gh`, Scout's own config, `~/.scout-secrets`
     (the Telegram files) and Python's user site. `ssh` takes the home from the password database, so it isn't
@@ -838,8 +890,12 @@ The 7.2 investigation card (plan decision 11), agy 1.5.16, no model and no real 
   - `ANTIGRAVITY_APP_DATA_DIR` reaches children, and `JETSKI_APP_DATA_DIR` is in the binary too **[bin]**.
   - If agy honours either as an input, Scout relocates just the data dir. `HOME`, the hooks config and the
     sign-in stay as they are, and nothing else moves.
-  - **[pending]**: `agy changelog` with both set wrote nothing anywhere, which is inconclusive. A warm `-p` run
-    decides it.
+  - **Not honoured [run].**
+    - A warm `-p` run with both variables set to an empty folder wrote nothing there. Everything went to
+      `$HOME/.gemini/antigravity-cli`, and agy logged that as its app data directory.
+    - `ANTIGRAVITY_GEMINI_DIR`, also in the binary, isn't honoured either. With it pointing at a copy of
+      `.gemini`, agy logged a failed `GeminiDir` lookup and fell back to `$HOME/.gemini`.
+    - So in 1.5.17 the data dir moves only with `HOME`, and **(a) is the variant**.
 
 **b. Denying shell children the server's port.**
 - **A tighter layer for children is not possible.**
@@ -859,9 +915,21 @@ The 7.2 investigation card (plan decision 11), agy 1.5.16, no model and no real 
   - Only what agy itself needs is allowed. The server's ports are random, and that doesn't matter here.
   - In a real run the model is remote (`*.googleapis.com:443`). The spike's fake gets one allowed port.
   - b2 works **only if** agy makes no loopback connection of its own. That means its CLI front end and
-    in-process server, the hook runner, `run_command`'s host injection and `write_file`. **[pending]**: this is
-    the key measurement.
-  - A unix-socket listener needs the same treatment. **[pending]**: the probe's `lsof` shows it.
+    in-process server, the hook runner, `run_command`'s host injection and `write_file`.
+  - **It does work [run].** Loopback TCP was limited to the fake's one port, under both the diagnostic profile
+    and the real run profile from `build_profile`. A warm `agy -p` then ran `run_command` and `write_file`.
+    - Each of the 4 calls reached the hook.
+    - Both `DENYME` calls were refused, and both others ran.
+    - agy exited 0.
+    - agy's refused connects in the sandbox log were its telemetry to port 443, plus a few with no address
+      logged. Nothing the run needed failed.
+  - **Unix sockets.**
+    - agy's listeners in a run were two loopback TCP ports (`lsof -i` on the server process).
+    - Also denying unix-socket connects still let the tool calls through, but it cut agy off from
+      `mDNSResponder`, so DNS fails. A real run needs DNS to reach `*.googleapis.com`.
+    - So b2 keeps the profile's unix-socket rule as it is and denies loopback TCP only.
+    - Whether agy also listens on a unix socket wasn't captured: the probe's `lsof -U` found no agy process by
+      name. **[pending]**, low risk.
   - **It covers** every route above, from every process in the run: `curl`, `agentapi`, the discovery-file
     token and `ConversationService` alike.
   - **It doesn't cover** the data-dir files. That is (a)'s part.
@@ -894,8 +962,8 @@ The 7.2 investigation card (plan decision 11), agy 1.5.16, no model and no real 
 
 | | Owner's conversations through the API | Owner's files (`conversations/`, `brain/`) | New conversations | Discovery-file token |
 |---|---|---|---|---|
-| a. per-run `HOME` (or a′) | gone | gone from agy's dir; the real dir needs the new read deny | still possible | the run's own server only |
-| b2. no loopback | unreachable | **open** | unreachable | unusable |
+| a. per-run `HOME` (a′ isn't honoured) | gone **[run]** | gone from agy's dir **[run]**; the real dir needs the new read deny | still possible **[run]** | the run's own server only |
+| b2. no loopback | unreachable **[run]** | **open** | unreachable **[run]** | unusable |
 | c. agy option | none found | open | none found | none found |
 | 2A's text deny | speed bump | open | speed bump (`agentapi` passes) | speed bump |
 
@@ -904,16 +972,20 @@ The 7.2 investigation card (plan decision 11), agy 1.5.16, no model and no real 
 
 #### 7.4.5 Recommendation
 
-**Use a′ if agy honours the data-dir variable, else a. Add b2 and the account-home read deny. Keep 2A's text
-deny (decision 5), and extend it to `agentapi`.**
+**Use a (a′ isn't honoured in 1.5.17). Add b2 and the account-home read deny. Keep 2A's text deny
+(decision 5), and extend it to `agentapi`.**
 
-- **Lift the 7.2 gate only when these [pending] rows are [run]**, all with no model:
-  - **b2:** under a no-loopback profile, a warm `agy -p` runs `run_command` and `write_file`, and both reach
-    the hook. The kernel refuses every probe route.
-  - **a′ or a:** the run's conversations land in the per-run dir, and none of the owner's are visible.
-  - **Sign-in** works for the chosen variant. That comes from docs or the owner's own check, never from this card.
-  - **Question 1** is answered, for the record and for owner sessions.
-- **If b2 fails** because agy needs loopback itself, lift the gate only with (a) or (a′) **and** question 1
+- **Where the gate-lift rows stand after round 2:**
+  - **b2: [run], holds.** Under a no-loopback profile, both the diagnostic profile and the real run profile, a
+    warm `agy -p` ran `run_command` and `write_file`. Both reached the hook, and the kernel refused every probe
+    route.
+  - **a: [run], holds.** The run's conversations land in the per-run `HOME`, and only that `HOME`'s
+    conversations are visible. The template must be emptied after its first start (§7.4.3).
+  - **Sign-in for (a): still [pending].** A fresh `HOME` reads as signed out (§1.7). That comes from docs or the
+    owner's own check, never from this card. It is the one row left before a real agy run.
+  - **Question 1: [run], answered.** Every route that started work ran its tool calls through the hook, with the
+    same verdicts.
+- **(Moot now that b2 holds, kept for the record.) If b2 had failed** because agy needed loopback itself, lift the gate only with (a) or (a′) **and** question 1
   answered "every route hits the hook with the same verdicts". If question 1 is no, agy stays blocked, and the
   upstream request is the way out.
 - **What it costs Scout:**
@@ -931,7 +1003,7 @@ deny (decision 5), and extend it to `agentapi`.**
     - A failed clone skips the run, as a failed shim restore does (decision 10).
     - The shim check moves into the clone.
   - **Adapter.**
-    - `Launch.env` gets `HOME` or the data-dir variable.
+    - `Launch.env` gets the per-run `HOME`.
     - `sandbox_paths` names the run's data dir.
     - `install` and the probe maintain the template.
   - **Kernel rows** (`tests/integration/test_run_sandbox_kernel.py`): `test_agy_run_cant_reach_loopback`,
@@ -944,15 +1016,17 @@ deny (decision 5), and extend it to `agentapi`.**
 
 #### 7.4.6 For Jordan
 
-1. **The no-model measurements: Jordan runs them himself** (2026-11-25).
-   - The coordinator reviews the scripts first.
-   - A first try stopped at a Google sign-in prompt, because the spike's scripts lacked the gemini-provider
-     `--settings` flag. Nothing was signed in and nothing left loopback.
-   - The scripts now refuse to start without that flag, and fail loudly if agy prints a sign-in URL.
-2. **a′ or a, and where the per-run homes live:** decided after the measurements.
-3. **No loopback at all for agy runs, so no localhost MCP servers in them:** accepted (Jordan, 2026-11-25).
-4. **An upstream request to Google:** drafted in §7.4.7, for Jordan to file himself.
-5. **A kernel read deny on local-only paths for non-Anthropic runs:** yes (Jordan, 2026-11-25). It is plan task
+1. **The no-model measurements: done in round 2** (2026-12-07, with Jordan's OK via the coordinator).
+   - The first try (2026-11-25) stopped at a Google sign-in prompt, because the scripts' environment lacked
+     `USER`, `LOGNAME`, `SHELL`, `TMPDIR` and `LANG` (§7.4). Nothing was signed in and nothing left loopback.
+   - Round 2's profile also denied exec of `/usr/bin/open` and reads of the account home's `.gemini`.
+2. **a′ or a:** a, because a′ isn't honoured. Where the per-run homes live is in the isolation PR, under a
+   Scout state dir outside any temp dir.
+3. **Sign-in for a per-run `HOME`:** still open. It needs agy's docs or the owner's own check, and it is the
+   last row before a real agy run.
+4. **No loopback at all for agy runs, so no localhost MCP servers in them:** accepted (Jordan, 2026-11-25).
+5. **An upstream request to Google:** drafted in §7.4.7, for Jordan to file himself.
+6. **A kernel read deny on local-only paths for non-Anthropic runs:** yes (Jordan, 2026-11-25). It is plan task
    2D.4, because 2D's hook and CLI gates match command text and so aren't a boundary.
 
 #### 7.4.7 Draft upstream request (for Jordan to file; generic, no Scout or vault detail)
