@@ -56,7 +56,7 @@ def _fake_claude(scout_dir: Path, *, first_attempt_output: str, first_attempt_ex
     times the wrapper invoked it.
     """
     counter = scout_dir / "attempts.count"
-    bin_path = scout_dir / "fake-claude.sh"
+    bin_path = scout_dir / "claude-fake.sh"
     bin_path.write_text(
         "#!/bin/bash\n"
         f'COUNTER="{counter}"\n'
@@ -247,7 +247,7 @@ def test_a_sign_in_race_that_persists_is_bounded(tmp_path: Path) -> None:
     scout_dir.mkdir()
     script = _render(TEMPLATE, scout_dir)
     counter = scout_dir / "attempts.count"
-    fake = scout_dir / "fake-claude.sh"
+    fake = scout_dir / "claude-fake.sh"
     fake.write_text(
         "#!/bin/bash\n"
         f'n=$(cat "{counter}" 2>/dev/null || echo 0); echo $((n + 1)) > "{counter}"\n'
@@ -353,7 +353,7 @@ def test_settings_that_never_load_are_bounded_by_the_retry_budget(tmp_path: Path
     scout_dir.mkdir()
     script = _render(TEMPLATE, scout_dir)
     counter = scout_dir / "attempts.count"
-    fake = scout_dir / "fake-claude.sh"
+    fake = scout_dir / "claude-fake.sh"
     fake.write_text(
         "#!/bin/bash\n"
         f'n=$(cat "{counter}" 2>/dev/null || echo 0); echo $((n + 1)) > "{counter}"\n'
@@ -416,7 +416,7 @@ def _hanging_vault(tmp_path: Path, *, hang_attempts: int, hang_s: int) -> tuple[
     os.utime(old, (1_700_000_000, 1_700_000_000))
     os.utime(projects, (1_700_000_000, 1_700_000_000))
     counter = scout_dir / "attempts.count"
-    fake = scout_dir / "fake-claude.sh"
+    fake = scout_dir / "claude-fake.sh"
     fake.write_text(
         "#!/bin/bash\n"
         f'n=$(cat "{counter}" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "{counter}"\n'
