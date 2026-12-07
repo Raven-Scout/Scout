@@ -78,11 +78,56 @@ def runs_dir(runtime_id: str, base: Path | None = None) -> Path:
     return root(runtime_id, base) / RUNS
 
 
+def _make_private(path: Path, runtime_id: str, base: Path | None = None) -> None:
+    """Make ``path`` and every missing folder between the account home and it, each mode 0700 as it is made (#900
+    review, N4: a run home holds the account's agy sign-in once it has one). Folders already there are kept as
+    they are."""
+    home = root(runtime_id, base).parent.parent
+    missing: list[Path] = []
+    here = path
+    while here != home and not here.exists() and not here.is_symlink():
+        missing.append(here)
+        here = here.parent
+    try:
+        for folder in reversed(missing):
+            folder.mkdir(mode=0o700)
+            folder.chmod(0o700)  # whatever the umask
+    except OSError as e:
+        raise RunHomeError(f"couldn't make {path}: {e}") from e
+
+
+def make_template(runtime_id: str, base: Path | None = None) -> Path:
+    """An empty template folder for ``runtime_id``, made private (:func:`_make_private`); install fills it."""
+    template = template_dir(runtime_id, base)
+    _make_private(template, runtime_id, base)
+    if template.is_symlink() or not template.is_dir():
+        raise RunHomeError(f"{template} isn't a folder")
+    return template
+
+
+def _inside(home: Path, rel: str) -> Path:
+    """``home / rel`` when no folder between ``home`` and it is a link and its parent resolves under ``home``; else
+    :class:`RunHomeError`. A linked ``.gemini`` or ``cache/`` would have prune remove what it points at (#900
+    review, S1), so a template or clone shaped like that is refused, not pruned."""
+    path = home / rel
+    real_home = os.path.realpath(home)
+    parent = home
+    for part in Path(rel).parent.parts:
+        parent = parent / part
+        if parent.is_symlink():
+            raise RunHomeError(f"{parent} is a link: refusing to prune through it")
+    real_parent = os.path.realpath(path.parent)
+    if os.path.commonpath([real_home, real_parent]) != real_home:
+        raise RunHomeError(f"{path.parent} resolves outside {home}: refusing to prune through it")
+    return path
+
+
 def prune(home: Path, runtime_id: str) -> list[str]:
-    """Remove :data:`PRUNE`'s entries from ``home`` (a template or a clone); the ones that were there, relative."""
+    """Remove :data:`PRUNE`'s entries from ``home`` (a template or a clone); the ones that were there, relative.
+    :class:`RunHomeError` when a folder on the way to one is a link (:func:`_inside`), before removing anything."""
+    paths = [(rel, _inside(home, rel)) for rel in PRUNE.get(runtime_id, ())]
     removed: list[str] = []
-    for rel in PRUNE.get(runtime_id, ()):
-        path = home / rel
+    for rel, path in paths:
         if path.is_symlink() or path.is_file():
             path.unlink()
         elif path.is_dir():
@@ -177,8 +222,8 @@ def prepare(runtime_id: str, *, owner_pid: int | None = None, base: Path | None 
     runs = runs_dir(runtime_id, base)
     if _transient(runs):
         raise RunHomeError(f"{runs} is in a temp folder")
-    runs.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if runs.is_symlink():
+    _make_private(runs, runtime_id, base)
+    if runs.is_symlink() or not runs.is_dir():
         raise RunHomeError(f"{runs} is a link")
     reap(runtime_id, base)
     pid = owner_pid if owner_pid is not None else os.getppid()
@@ -211,6 +256,7 @@ __all__ = [
     "RunHomeError",
     "check",
     "from_env",
+    "make_template",
     "prepare",
     "prune",
     "reap",

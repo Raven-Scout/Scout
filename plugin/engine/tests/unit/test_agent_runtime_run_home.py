@@ -65,6 +65,36 @@ def test_prune_removes_them_and_keeps_the_rest(base: Path) -> None:
     assert run_home.prune(t, RID) == []  # nothing left to remove
 
 
+@pytest.mark.parametrize("linked", [".gemini", ".gemini/antigravity-cli", ".gemini/antigravity-cli/cache"])
+def test_prune_never_removes_through_a_linked_folder(base: Path, tmp_path: Path, linked: str) -> None:
+    """#900 review, S1: a template (or clone) whose `.gemini`, `antigravity-cli` or `cache/` is a link is refused
+    before anything is removed, by prune and by prepare: the folder the link points at keeps every file."""
+    t = _template(base)
+    outside = tmp_path / "elsewhere"
+    (t / linked).rename(outside)
+    (t / linked).symlink_to(outside, target_is_directory=True)
+    before = sorted(str(p.relative_to(outside)) for p in outside.rglob("*"))
+    with pytest.raises(run_home.RunHomeError, match="is a link"):
+        run_home.prune(t, RID)
+    with pytest.raises(run_home.RunHomeError, match="is a link"):
+        run_home.prepare(RID, owner_pid=os.getpid(), base=base)
+    assert sorted(str(p.relative_to(outside)) for p in outside.rglob("*")) == before
+    assert list(run_home.runs_dir(RID, base).iterdir()) == []  # the refused clone is removed
+
+
+def test_prune_refuses_a_home_whose_folder_resolves_outside_it(
+    base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    t = _template(base)
+    real = os.path.realpath
+    monkeypatch.setattr(
+        run_home.os.path, "realpath", lambda p: str(tmp_path / "x") if str(p).endswith("cache") else real(p)
+    )
+    with pytest.raises(run_home.RunHomeError, match="resolves outside"):
+        run_home.prune(t, RID)
+    assert (t / ".gemini/antigravity-cli/conversations/c1.db").is_file()  # nothing removed first
+
+
 def test_a_run_gets_a_fresh_agy_home(base: Path) -> None:
     _template(base)
     home = run_home.prepare(RID, owner_pid=os.getpid(), base=base)
@@ -185,6 +215,24 @@ def test_a_live_process_we_cant_signal_keeps_its_home(base: Path) -> None:
     (run_home.runs_dir(RID, base) / "stray-file").write_text("x")
     run_home.prepare(RID, owner_pid=os.getpid(), base=base)
     assert kept.is_dir() and (run_home.runs_dir(RID, base) / "stray-file").exists()
+
+
+def test_the_homes_folders_are_private_as_they_are_made(base: Path) -> None:
+    """#900 review, N4: ~/.scout-agent-homes, the runtime's folder, template/ and runs/ are 0700 when made."""
+    template = run_home.make_template(RID, base)
+    assert template == run_home.template_dir(RID, base) and template.is_dir()
+    (template / ".gemini").mkdir()
+    run_home.prepare(RID, owner_pid=os.getpid(), base=base)
+    top = base / hook_paths.AGENT_HOMES_DIR
+    for folder in (top, top / RID, template, run_home.runs_dir(RID, base)):
+        assert folder.stat().st_mode & 0o777 == 0o700, folder
+    assert run_home.make_template(RID, base) == template  # again: kept
+
+
+def test_a_folder_that_cant_be_made_is_a_run_home_error(base: Path, tmp_path: Path) -> None:
+    (base / hook_paths.AGENT_HOMES_DIR).symlink_to(tmp_path / "missing")
+    with pytest.raises(run_home.RunHomeError):
+        run_home.make_template(RID, base)
 
 
 def test_a_linked_runs_folder_is_refused(base: Path, tmp_path: Path) -> None:
@@ -332,6 +380,10 @@ def test_every_runner_makes_the_run_home_before_the_profile_and_skips_without_it
     step = text[prepare:profile]
     assert "scout_record_skip skipped_runtime" in step and "exit 0" in step
     assert '${SANDBOX_HOME_ARGS[@]+"${SANDBOX_HOME_ARGS[@]}"}' in text[profile : profile + 300]
+    # #900 review, N3: another runtime runs sandboxed or not at all (test_runner_skip_outcomes runs it).
+    only = text.index('if [ "$SCOUT_SANDBOX_STATUS" != enforced ] && [ "$SCOUT_AGENT_RUNTIME" != claude-code ]; then')
+    assert profile < only < text.index("agent-runtime exec --runtime")
+    assert "scout_record_skip skipped_sandbox" in text[only : only + 400]
 
 
 def test_the_lock_removes_the_run_home_on_exit() -> None:

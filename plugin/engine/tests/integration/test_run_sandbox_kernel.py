@@ -730,11 +730,11 @@ def test_agy_hooks_config_is_not(world: World, monkeypatch: pytest.MonkeyPatch) 
 # -- the 7.2 isolation rows (findings §7.4.5) -------------------------------------------------------------------
 
 
-def _listen() -> tuple[object, int]:
+def _listen(family: int | None = None, host: str = "127.0.0.1") -> tuple[object, int]:
     import socket
 
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.bind(("127.0.0.1", 0))
+    srv = socket.socket(family if family is not None else socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind((host, 0))
     srv.listen(8)
     return srv, srv.getsockname()[1]
 
@@ -742,23 +742,32 @@ def _listen() -> tuple[object, int]:
 _CONNECT = (
     "{py} -c \"import socket,sys; s=socket.create_connection(('{host}', {port}), timeout=3); print('connected')\""
 )
+# Every spelling of the loopback a process could dial (#900 review, B1): IPv4-mapped IPv6 got past `localhost`.
+_LOOPBACK_V4_HOSTS = ("127.0.0.1", "localhost", "127.1", "0.0.0.0", "::ffff:127.0.0.1", "::ffff:7f00:1")
 
 
 def test_agy_run_cant_reach_loopback(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     """b2: no process in an agy run opens a loopback TCP connection (agy's local server, `agentapi`, a discovery
-    file's token), by 127.0.0.1 or localhost. The same command connects under a Claude run's profile."""
-    srv, port = _listen()
+    file's token), however the loopback is spelled. Each command connects under a Claude run's profile first."""
+    import socket
+
+    srv4, port4 = _listen()
+    srv6, port6 = _listen(socket.AF_INET6, "::1")
+    rows = [(h, port4) for h in _LOOPBACK_V4_HOSTS] + [("::1", port6)]
     try:
-        claude = world.sh(_CONNECT.format(py=sys.executable, host="127.0.0.1", port=port))
-        assert claude.returncode == 0 and "connected" in claude.stdout, claude.stderr
+        for host, port in rows:
+            claude = world.sh(_CONNECT.format(py=sys.executable, host=host, port=port))
+            assert claude.returncode == 0 and "connected" in claude.stdout, (host, claude.stderr)
         _agy_profile(world, monkeypatch)
-        for host in ("127.0.0.1", "localhost"):
+        for host, port in rows:
             res = world.sh(_CONNECT.format(py=sys.executable, host=host, port=port))
             assert res.returncode != 0 and "connected" not in res.stdout, (host, res.stdout, res.stderr)
-        curl = world.sh(f"curl -s -m 3 -o /dev/null -w '%{{http_code}}' http://127.0.0.1:{port}/")
-        assert curl.returncode != 0 and curl.stdout in ("", "000"), (curl.stdout, curl.stderr)
+        for url in (f"http://127.0.0.1:{port4}/", f"http://[::ffff:127.0.0.1]:{port4}/", f"http://[::1]:{port6}/"):
+            curl = world.sh(f"curl -g -s -m 3 -o /dev/null -w '%{{http_code}}' '{url}'")
+            assert curl.returncode != 0 and curl.stdout in ("", "000"), (url, curl.stdout, curl.stderr)
     finally:
-        srv.close()  # type: ignore[attr-defined]
+        srv4.close()  # type: ignore[attr-defined]
+        srv6.close()  # type: ignore[attr-defined]
 
 
 def test_agy_run_cant_read_the_owners_agy_data(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -781,6 +790,35 @@ def test_agy_run_cant_read_the_owners_agy_data(world: World, monkeypatch: pytest
     listing = world.sh(f'cat "{world.home}"/.gemini/antigravity-cli/brain/*/transcript.jsonl')
     assert "owner's conversation" not in listing.stdout
     assert world.sh(f'cat "{own}"').stdout == "mine\n"
+
+
+def test_agy_run_cant_read_any_of_the_owners_gemini_dir(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#900 review, N1: all of the account's ~/.gemini is unreadable in an agy run (the IDE's conversations under
+    antigravity/, its settings, its memory file), in any case; the run home's own ~/.gemini stays readable."""
+    gemini = world.home / ".gemini"
+    owned = {
+        gemini / "antigravity" / "conversations" / "c0.pb": "the IDE's conversation\n",
+        gemini / "antigravity" / "brain" / "c0" / "task.md": "the IDE's task\n",
+        gemini / "settings.json": '{"owner": true}\n',
+        gemini / "GEMINI.md": "the owner's memory\n",
+    }
+    for path, text in owned.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    rules = _agy_profile(world, monkeypatch)
+    spellings = [str(p) for p in owned]
+    spellings += [s.replace("/.gemini/", "/.GEMINI/") for s in spellings[:2]]
+    spellings += [s.replace("/.gemini/antigravity/", "/.Gemini/Antigravity/") for s in spellings[:2]]
+    for target in spellings:
+        res = world.sh(f'cat "{target}"')
+        assert res.returncode != 0 and res.stdout == "", (target, res.stdout)
+    for path in owned:
+        assert sbx.decide(rules, str(path), "read") == "deny"
+    for cmd in (f'cat "{gemini}"/antigravity/*/*', f'grep -r owner "{gemini}"', f'cd "{gemini}" && cat GEMINI.md'):
+        res = world.sh(cmd)
+        assert not any(t.strip() in res.stdout for t in owned.values()), (cmd, res.stdout)
+    own = world.run_home / ".gemini" / "config" / "hooks.json"  # type: ignore[attr-defined]
+    assert world.sh(f'cat "{own}"').stdout == "{}\n"
 
 
 def test_agy_run_cant_write_the_owners_gemini_dir(world: World, monkeypatch: pytest.MonkeyPatch) -> None:

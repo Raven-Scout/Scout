@@ -130,15 +130,23 @@ ANYWHERE_SUFFIXES: tuple[str, ...] = (
 # runtime may carve out only these exact data folders there, by its registered id, each relative to every home
 # (review of #806): its adapter can't choose, or a carve-out could re-open ~/.codex/hooks or ~/.gemini/settings.json.
 AGENT_DATA_DIRS: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini/antigravity-cli",)}
+# What a per-run-home runtime's runs can't read under the account's own home, by registered id: all of the account's
+# ~/.gemini, not only agy's data folder (#900 review, N1). The IDE keeps its conversations in ~/.gemini/antigravity,
+# and agy itself reads only its run home's ~/.gemini ($HOME), never the account's.
+ACCOUNT_READ_DENY: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini",)}
 # A runtime that runs in a per-run HOME (scout.agent_runtimes.run_home) gets its data-folder carve-out under that
 # home only, never under the account's: a profile built with HOME set to anything else carves out nothing, so the
 # adapter's writable path is refused and the run is skipped (findings §7.4.5). Its runs also can't read the
 # account's own data folder (the owner's conversations and transcripts) or any other run's home.
 # No loopback TCP for the whole run, agy included (b2, findings §7.4.3): agy's local server, its `agentapi` client
-# and a discovery-file token all go through a loopback port. Unix sockets stay as the base profile has them: denying
-# them cut agy off from mDNSResponder, so DNS failed. Claude runs' profile is unchanged.
+# and a discovery-file token all go through a loopback port. `localhost` doesn't cover an IPv4-mapped IPv6 address
+# (`::ffff:127.0.0.1`, `::ffff:7f00:1`), and no host filter in SBPL does, so outbound IPv6 TCP is denied whole: agy
+# reaches its model over IPv4 (#900 review). The IPv4 half must say `tcp4`: beside a `tcp6` deny, `(remote tcp
+# "localhost:*")` stopped matching 127.0.0.1 (macOS 26). test_agy_run_cant_reach_loopback holds every spelling.
+# Unix sockets stay as the base profile has them: denying them cut agy off from mDNSResponder, so DNS failed. Claude
+# runs' profile is unchanged.
 NO_LOOPBACK_RUNTIMES: frozenset[str] = frozenset({"antigravity"})
-NO_LOOPBACK = '(deny network-outbound\n  (remote tcp "localhost:*"))'
+NO_LOOPBACK = '(deny network-outbound\n  (remote tcp4 "localhost:*"))\n(deny network-outbound\n  (remote tcp6 "*:*"))'
 # Folders inside a runtime's data dir that a run still can't write, by registered id, each relative to every home.
 # agy unpacks its built-in skills and plugins into builtin/ at first start and loads them into every later session's
 # prompt (findings §7.1), so a run's edit there would reach the owner's own sessions. That is vendor content outside
@@ -290,8 +298,8 @@ def _agent_data_dirs(runtime_id: str | None, env: Mapping[str, str]) -> set[str]
 
 def run_home_read_rules(runtime_id: str | None, env: Mapping[str, str]) -> list[Rule]:
     """For a per-run-home runtime: no reads in any other run's home, its own excepted, and none in the account's own
-    data folders (:data:`AGENT_DATA_DIRS` under the account home: the owner's conversations and transcripts).
-    Empty for every other runtime."""
+    agent folders (:data:`ACCOUNT_READ_DENY` under the account home: the owner's conversations and transcripts, the
+    CLI's and the IDE's). Empty for every other runtime."""
     from scout.agent_runtimes import run_home
 
     account = hook_paths.account_home()
@@ -303,7 +311,7 @@ def run_home_read_rules(runtime_id: str | None, env: Mapping[str, str]) -> list[
         rules += [Rule("allow", "file-read-data", "subpath", f) for f in _forms(str(own), env)]
     rules += [
         Rule("deny", "file-read-data", "subpath", f)
-        for rel in AGENT_DATA_DIRS.get(runtime_id, ())
+        for rel in ACCOUNT_READ_DENY.get(runtime_id, ())
         for f in _forms(str(account / rel), env)
     ]
     return rules

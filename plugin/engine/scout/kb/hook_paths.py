@@ -1098,13 +1098,23 @@ def prefix_write_protected(prefix: str | Path, vault: Path | None, env: Mapping[
 # agy's local server (runtime-agnostic Phase 2A, spec §8.5): every shell child of an agy session gets the server's
 # address, its CSRF token and the agentapi shim, plus seven more ANTIGRAVITY_* names (findings §1.8, §7.2). Until a
 # reviewed PR shows that server can't start tool calls around the hooks, a run's command that names any of them is
-# denied, by the shared prefix. For every runtime: a Claude run has none of them, so it costs it nothing.
+# denied, by the shared prefix. Only in a run that isn't on an Anthropic runtime (:func:`agy_server_deny_applies`):
+# `agentapi` is a plain substring, so a Claude run's command could name it for another reason (#900 review, N2).
 AGY_SERVER_ENV: tuple[str, ...] = ("ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN", "ANTIGRAVITY_AGENTAPI_EXE")
 AGY_SERVER_ENV_PREFIX = "ANTIGRAVITY_"
 # agy's client for the same server needs no variable in the command (findings §7.4.1): `agentapi new-conversation …`,
 # the data dir's bin/agentapi shim by its path, or `agy agentapi …`. Its name is denied too, in any case (§7.4.5). A
 # speed bump like the prefix: in an agy run the kernel refuses loopback TCP, so the server is unreachable anyway.
 AGY_SERVER_WORDS: tuple[str, ...] = ("agentapi",)
+
+
+def agy_server_deny_applies(env: Mapping[str, str]) -> bool:
+    """Whether :func:`names_agy_server_env` is judged in this run: every run except one whose runtime is Anthropic's
+    (``SCOUT_AGENT_RUNTIME``, as the runner exports it, read from the hook's own environment: a command can't set
+    it). Unset or unknown is judged, so an agy run whose variable went missing is denied as before."""
+    from scout.agent_runtimes.registry import ANTHROPIC_RUNTIMES, ENV_VAR
+
+    return env.get(ENV_VAR, "") not in ANTHROPIC_RUNTIMES
 
 
 def names_agy_server_env(command: str) -> bool:
