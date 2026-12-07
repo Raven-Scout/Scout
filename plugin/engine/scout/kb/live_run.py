@@ -1814,7 +1814,34 @@ def _set_var(name: str, values: list[str]) -> None:
         _STATE["vars"][name] = values
 
 
+# `${NAME:=word}`, `${NAME=word}`: an expansion that also sets NAME.
+_SETS_IN_EXPANSION = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*):?=")
+
+
+def _unfollowed_env_names(words: list[str]) -> set[str]:
+    """The option variables (scout.kb.other_reads.ENV_NAMES) ``words`` set in a way the gate doesn't follow:
+    ``UNZIP+=…`` (appended to whatever it held), ``UNZIP[0]=…``, ``: ${UNZIP:=…}``. Each then holds a value the
+    gate can't read, which fails closed (review of #872, F1)."""
+    from scout.kb.other_reads import ENV_NAMES
+
+    names: set[str] = set()
+    for word in words:
+        m = _ASSIGN_ANY.match(word)
+        if m is not None and (m[2] or m[3] == "+="):
+            names.add(m[1])
+        names.update(_SETS_IN_EXPANSION.findall(word))
+    return names & ENV_NAMES
+
+
 def _record_vars(words: list[str]) -> None:
+    """Remember what this segment sets (:func:`_record_plain_vars`), then the option variables it sets in a way
+    the gate doesn't follow, as unknown."""
+    _record_plain_vars(words)
+    for name in _unfollowed_env_names(words):
+        _set_var(name, [SUBST])
+
+
+def _record_plain_vars(words: list[str]) -> None:
     """Remember what this segment sets: ``VAR=…`` alone, ``export``/``local``/… ``VAR=…``, a ``for`` loop's words;
     ``read``, ``mapfile`` and ``printf -v`` set a value nobody can know."""
     while words and words[0] in _KEYWORDS:
@@ -5353,6 +5380,8 @@ def _program_env(words: list[str]) -> dict[str, list[str]]:
     for name, value in raw_read._strip(words).assignments:
         if name in ENV_NAMES:
             env[name] = _substitute(value)
+    for name in _unfollowed_env_names(words):  # `UNZIP+=… unzip`, `unzip ${UNZIP:=…}`: a value it can't read
+        env[name] = [SUBST]
     return env
 
 

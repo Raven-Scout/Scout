@@ -370,7 +370,7 @@ def _tar(args: list[str]) -> OtherReads:
     for flag, value in events:
         if flag in _TAR_DIRECTORY and value is not None:
             base = value if value.startswith(("/", "~")) else posixpath.join(base, value)
-        elif flag is None and value is not None:
+        elif (flag is None or flag == "--add-file") and value is not None:  # GNU's --add-file=X is the operand X
             sources.append(posixpath.join(base, value) if base and not value.startswith(("/", "~", "@")) else value)
     creates = _has(opts, "-c", "-r", "-u", "--create", "--append", "--update")
     archive = _values(opts, "-f", "--file")
@@ -1955,8 +1955,13 @@ def _copy_writes(kind: str, args: list[str], env: Env) -> CopyWrites:
         out.files += _values(opts, "--log-file")
         for batch in _values(opts, "--write-batch", "--only-write-batch"):
             out.files += [batch, f"{batch}.sh"]  # the batch and the script that replays it
-        out.trees += [*_values(opts, "--backup-dir", "--partial-dir"), *env.get(ENV_PARTIAL_DIR, [])]
+        partial = list(env.get(ENV_PARTIAL_DIR, []))  # as --partial-dir is, when the environment names it
+        if any(_unread(d) for d in partial):
+            out.trees.append(EVERYWHERE)  # a value the gate can't read (appended to, set by a command)
+        out.trees += [*_values(opts, "--backup-dir", "--partial-dir"), *partial]
         out.files += map(_temp_file, _values(opts, "-T", "--temp-dir"))
+    else:
+        partial = []
     target = _values(opts, "-t", "--target-directory")
     if target:
         dests, sources = target, plain
@@ -1975,7 +1980,7 @@ def _copy_writes(kind: str, args: list[str], env: Env) -> CopyWrites:
     whole = kind in ("cp", "install") and _has(opts, "-T", "--no-target-directory")  # the target is the copy
     suffixes, from_env = _backups(kind, opts)
     # A relative --backup-dir or --partial-dir is below the destination folder, not where rsync runs.
-    below = [d for d in _values(opts, "--backup-dir", "--partial-dir") if not d.startswith(("/", "~"))]
+    below = [d for d in [*_values(opts, "--backup-dir", "--partial-dir"), *partial] if not d.startswith(("/", "~"))]
     for dest in dests:
         out.files.append(dest)
         if kind == "rsync":  # (and beside a file destination: `--backup-dir=.claude x ~/f` writes ~/.claude/f)

@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from scout.kb import live_run
-from scout.kb.other_reads import EVERYWHERE, copy_writes
+from scout.kb.other_reads import EVERYWHERE, copy_writes, other_reads
 from tests.unit.test_copy_extract_write_gate import (  # noqa: F401  (fixtures)
     _bash,
     _denied,
@@ -61,6 +61,8 @@ from tests.unit.test_copy_extract_write_gate import (  # noqa: F401  (fixtures)
         "gtar -cf {S}/a.tar --remove-f {home}/.zshrc",
         "gtar -rf {S}/a.tar --remove-files scripts/scoutctl",
         "gtar -cf {S}/a.tar --remove-files -T {S}/list",
+        "gtar -cf {S}/a.tar --remove-files --add-file=.git/config",  # GNU's --add-file names an operand (F2)
+        "gtar -cf {S}/a.tar --remove-files --add-file .git/config",
         "env rm -r .git/hooks",  # a program that runs the next one hides neither it nor its operands
         "timeout 5 zip -rm {S}/a.zip .git/hooks",
         "env A=1 nice -n 10 cp {S}/x {home}/.zshrc",
@@ -135,6 +137,19 @@ def test_without_a_gate_a_removed_git_folder_is_still_named() -> None:
         'cd {S} && env UNZIP="-d {home}" unzip -o z.zip',
         "cd {S} && env -u A UNZIP=-d{home} timeout 5 unzip -o z.zip",
         "cd {S} && UNZIP=-d{home} nice -n 10 unzip -o z.zip",
+        # appended to, or set inside an expansion: a value the gate doesn't follow (review of #872, F1)
+        'export UNZIP=-q; UNZIP+=" -d {home}"; cd {S} && unzip -o z.zip',
+        'export UNZIP=-q; UNZIP+=" -d {V}/.git/hooks"; cd {S} && unzip -o z.zip',
+        "cd {S} && UNZIP+=-d{home} unzip z.zip",
+        "export UNZIP+=-d{home}; cd {S} && unzip z.zip",
+        'export TAR_OPTIONS=-v; TAR_OPTIONS+=" -C ~"; cd {S} && gtar -xf a.tar',
+        'export TAR_OPTIONS=-v; TAR_OPTIONS+=" --remove-files"; cd {S} && gtar -cf a.tar {V}/.git/config',
+        'export ZIPOPT=-q; ZIPOPT+=" -m"; cd {S} && zip a.zip {V}/.git/config',
+        "export RSYNC_PARTIAL_DIR=p; RSYNC_PARTIAL_DIR+=/../../.git/hooks; cd {S} && rsync --partial x y",
+        ": ${{UNZIP:=-d{home}}}; export UNZIP; cd {S} && unzip z.zip",
+        ": ${{UNZIP=-d{home}}}; export UNZIP; cd {S} && unzip z.zip",
+        # a relative RSYNC_PARTIAL_DIR is below the destination, as --partial-dir is (F3)
+        "cd {S} && RSYNC_PARTIAL_DIR=../scripts rsync -a --partial x {V}/notes/",
         "cd {S} && UNZIP=-: unzip z.zip",
         "cd {S} && UNZIP=-d{home}/.claude unzip z.zip",
         'cd {S} && UNZIP="-d {V}/.git/hooks" unzip z.zip',
@@ -229,3 +244,18 @@ def test_copy_writes_reads_the_environment(
     found = copy_writes(name, args, env=env)
     assert found is not None
     assert (found.trees, found.files) == (trees, files)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [["-cf", "/tmp/a.tar", "--add-file=notes/a.md"], ["-cf", "/tmp/a.tar", "--add-file", "notes/a.md"]],
+)
+def test_tars_add_file_is_an_operand_it_reads(args: list[str]) -> None:
+    """GNU tar's ``--add-file=X`` archives X as an operand does: a source the read gate judges too (F2)."""
+    found = other_reads("gtar", args)
+    assert found is not None
+    assert "notes/a.md" in [word for word, _how in found.reads]
+
+
+def test_an_appended_variable_that_is_no_option_variable_changes_nothing(vault: Path, scratch: Path) -> None:
+    assert _bash(vault, f'X=-q; X+=" -d /"; cd {scratch} && unzip -o z.zip') is None
