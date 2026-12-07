@@ -7,9 +7,11 @@ are filled in per test.
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shlex
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -162,6 +164,80 @@ def test_the_args_the_translation_reads_are_the_ones_agy_declares() -> None:
     assert "Cwd" not in tools["run_command"]["args"]  # so a shell call runs in the payload's cwd
 
 
+def test_the_known_args_are_exactly_what_agy_declares() -> None:
+    """Review of #899, B1: the set a call's arguments must fit is agy's declaration, no more and no less."""
+    tools = {t["name"]: set(t["args"]) for t in json.loads((FIXTURES / "declared-tools.json").read_text())["tools"]}
+    assert set(gate.KNOWN_ARGS) == set(gate.TOOL_CLASSES)
+    assert {name: set(args) for name, args in gate.KNOWN_ARGS.items()} == {n: tools[n] for n in gate.TOOL_CLASSES}
+
+
+# Each classed tool with an argument agy 1.5.17 doesn't declare: a folder, a second path, a nested list of edits, a
+# case variant. Each would go unjudged if the translation dropped it.
+EXTRA_ARGS: list[tuple[str, dict[str, Any]]] = [
+    ("run_command", {"CommandLine": "cat note.md", "Cwd": "{vault}/knowledge-base/projects"}),
+    ("run_command", {"CommandLine": "ls", "Env": {"HOME": "/"}}),
+    ("read_file", {"Path": "{vault}/scout-config.yaml", "AbsolutePath": "{vault}/knowledge-base/projects/a.md"}),
+    ("read_file", {"Path": "{vault}/scout-config.yaml", "path": "{vault}/knowledge-base/projects/a.md"}),
+    ("write_file", {"Path": "{vault}/inbox/x.md", "Content": "x", "Paths": ["{vault}/.git/hooks/pre-commit"]}),
+    (
+        "edit_file",
+        {
+            "Path": "{vault}/inbox/x.md",
+            "Target": "a",
+            "Replacement": "b",
+            "Edits": [{"Path": "{vault}/knowledge-base/projects/a.md", "Target": "x", "Replacement": "y"}],
+        },
+    ),
+    ("search_web", {"query": "q", "fetch": "https://example.com/"}),
+]
+
+
+@pytest.mark.parametrize(("name", "args"), EXTRA_ARGS, ids=[f"{n}-{sorted(a)[-1]}" for n, a in EXTRA_ARGS])
+def test_a_call_with_an_argument_agy_doesnt_declare_is_unknown(
+    name: str, args: dict[str, Any], vault: Path, tmp_path: Path
+) -> None:
+    """Review of #899, B1: denied in a run whatever its known arguments say; the owner's own session still allows."""
+    raw = json.dumps(_fill(json.loads(_raw(name, args, cwd=str(vault))), vault, tmp_path)).encode()
+    gp = gate.to_gate_payload(raw)
+    extra = sorted(set(args) - gate.KNOWN_ARGS[name])
+    assert gp.tool_kind == "unknown" and gp.tool_name == f"{name} (with {', '.join(extra)})"
+    reason = pre_tool.decide("antigravity", gate, raw, _env(vault, tmp_path, run=True))
+    assert reason is not None and "isn't one Scout's gates know" in reason and extra[0] in reason
+    assert pre_tool.decide("antigravity", gate, raw, _env(vault, tmp_path, run=False)) is None
+
+
+@pytest.mark.parametrize("name", AGENT_TOOLS)
+def test_an_agent_tool_with_any_argument_stays_an_agent_call(name: str, vault: Path, tmp_path: Path) -> None:
+    """Denied in a run whatever it's given ("starts another agent"); its args go to the gates whole."""
+    raw = _raw(name, {"Prompt": "p", "Cwd": "/", "Made_up": 1}, cwd=str(vault))
+    assert gate.to_gate_payload(raw).tool_kind == "agent"
+    reason = pre_tool.decide("antigravity", gate, raw, _env(vault, tmp_path, run=True))
+    assert reason is not None and "starts another agent" in reason
+
+
+def test_a_call_with_every_declared_argument_is_still_classed() -> None:
+    full = {
+        "run_command": {
+            "CommandLine": "ls",
+            "IsDaemon": False,
+            "NotificationTimeoutSeconds": 5,
+            "WaitMsBeforeAsync": 0,
+            "toolSummary": "list",
+        },
+        "read_file": {"Path": "a.md", "StartLine": 1, "EndLine": 2, "ByteOffset": 0},
+        "write_file": {"Path": "a.md", "Content": "x", "Append": False, "Overwrite": True, "ArtifactMetadata": {}},
+        "edit_file": {"Path": "a.md", "Target": "a", "Replacement": "b", "ArtifactMetadata": {}},
+        "search_web": {"query": "q", "domain": "example.com"},
+    }
+    for name, args in full.items():
+        assert gate.to_gate_payload(_raw(name, args)).tool_kind == gate.TOOL_CLASSES[name][0], name
+
+
+def test_a_long_list_of_extra_arguments_is_shortened_in_the_reason() -> None:
+    gp = gate.to_gate_payload(_raw("read_file", {"Path": "a.md", **{f"X{i}" * 30: 1 for i in range(5)}}))
+    assert gp.tool_kind == "unknown" and gp.tool_name.endswith(", …)") and len(gp.tool_name) < 160
+
+
 @pytest.mark.parametrize("name", [*UNCLASSED, "call_mcp_tool", "browser_click", "made_up"])
 def test_an_unclassed_tool_is_denied_in_a_run(name: str, vault: Path, tmp_path: Path) -> None:
     raw = _raw(name, {}, cwd=str(vault))
@@ -237,10 +313,43 @@ def test_a_call_with_no_args_is_still_judged() -> None:
 
 
 def test_a_relative_path_is_made_absolute_against_the_payloads_cwd() -> None:
-    gp = gate.to_gate_payload(_raw("write_file", {"Path": "n.md", "Content": 3}))
+    gp = gate.to_gate_payload(_raw("write_file", {"Path": "n.md", "Content": "x"}))
+    assert _calls(gp) == [("Write", {"file_path": "/v/n.md", "content": "x"})]
+    gp = gate.to_gate_payload(_raw("edit_file", {"Path": "~/n.md", "Target": "a", "Replacement": ""}))
+    assert _calls(gp) == [("Edit", {"file_path": "~/n.md", "old_string": "a", "new_string": "", "replace_all": True})]
+    gp = gate.to_gate_payload(_raw("write_file", {"Path": "n.md"}))  # no Content: an empty file
     assert _calls(gp) == [("Write", {"file_path": "/v/n.md", "content": ""})]
-    gp = gate.to_gate_payload(_raw("edit_file", {"Path": "~/n.md", "Target": None, "Replacement": 1}))
-    assert _calls(gp) == [("Edit", {"file_path": "~/n.md", "old_string": "", "new_string": "", "replace_all": True})]
+
+
+@pytest.mark.parametrize(
+    ("name", "args"),
+    [
+        ("write_file", {"Path": "n.md", "Content": 3}),
+        ("write_file", {"Path": "n.md", "Content": ["a"]}),
+        ("edit_file", {"Path": "n.md", "Target": None, "Replacement": "b"}),
+        ("edit_file", {"Path": "n.md", "Target": "a", "Replacement": 1}),
+        ("search_web", {"query": {"q": "x"}}),
+    ],
+)
+def test_a_text_argument_that_isnt_text_fails_closed(
+    name: str,
+    args: dict[str, Any],
+    vault: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    """Review of #899, N2: never judged as an empty string, which the gates might pass. The entry denies."""
+    with pytest.raises(ValueError, match="isn't text"):
+        gate.to_gate_payload(_raw(name, args))
+    raw = _raw(name, {**args, "Path": str(vault / "n.md")} if "Path" in args else args, cwd=str(vault))
+    for run in (True, False):
+        with monkeypatch.context() as m:
+            m.setattr(os, "environ", _env(vault, tmp_path, run=run))
+            m.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(raw)))
+            assert pre_tool.main(["--agent-runtime", "antigravity"]) == 0
+        out = json.loads(capfd.readouterr().out)
+        assert out["decision"] == "deny" and "couldn't check this call" in out["reason"], (run, out)
 
 
 # -- the reply ----------------------------------------------------------------------------------------------------

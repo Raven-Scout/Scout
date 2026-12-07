@@ -18,9 +18,11 @@ The tool names and their arguments are the declarations agy 1.5 offers a model o
 (recorded with the fake model, ``tests/fixtures/agy/declared-tools.json``).
 
 The reply (findings §1.2, §1.4): ``{"decision": "deny", "reason": …}`` blocks, and the reason reaches the model.
-agy blocks on every failure but one: empty output with exit 0 lets the call through. So every reply prints a
-decision. An allow in a scheduled run is ``auto_approve`` (the call runs: Scout's gates have judged it); an allow
-in the owner's own session is ``allow``, which leaves the call to agy's own permission rules.
+agy blocks on every failure. Empty output with exit 0, like ``allow``, defers to agy's own permission rules:
+under a run's flags they hold the call (the live hook probe shows it), and only under
+``--dangerously-skip-permissions`` would empty output let it through. So every reply prints a decision, and an
+allow in a scheduled run is ``auto_approve`` (the call runs: Scout's gates have judged it); an allow in the
+owner's own session is ``allow``, which leaves the call to agy's own permission rules.
 
 Stdlib only: ``python -m scout.hooks pre-tool --agent-runtime antigravity`` imports this on every tool call.
 """
@@ -55,6 +57,29 @@ TOOL_CLASSES: Mapping[str, tuple[ToolKind, str]] = {
     "manage_subagents": ("agent", "Agent"),
     "run_workflow": ("agent", "Agent"),
     "swarm": ("agent", "Agent"),
+}
+# Every argument agy 1.5 declares for each classed tool (tests/fixtures/agy/declared-tools.json; a test pins this
+# equal). The translation reads only some of them, so a call with any other argument is ``unknown`` (denied in a
+# run): an argument an agy upgrade adds (a ``Cwd``, a second path, a list of edits) would otherwise go unjudged
+# while the call was auto-approved (review of #899). Names match exactly, case included.
+KNOWN_ARGS: Mapping[str, frozenset[str]] = {
+    "run_command": frozenset(
+        {"CommandLine", "IsDaemon", "NotificationTimeoutSeconds", "WaitMsBeforeAsync", "toolSummary"}
+    ),
+    "read_file": frozenset({"Path", "StartLine", "EndLine", "ByteOffset"}),
+    # ArtifactMetadata describes the same Path (agy refuses it for a path outside its artifact folder, the run
+    # home's ~/.gemini/antigravity-cli/brain/<conversation>/). A run can't write there anyway: the write gate
+    # protects all of ~/.gemini, so agy artifacts stay out of runs on purpose (plan 2E.2, review of #899 N3).
+    "write_file": frozenset({"Path", "Content", "Append", "Overwrite", "ArtifactMetadata"}),
+    "edit_file": frozenset({"Path", "Target", "Replacement", "ArtifactMetadata"}),
+    "search_web": frozenset({"query", "domain"}),
+    "invoke_subagent": frozenset({"Model", "Prompt", "Role", "TypeName", "Workspace"}),
+    "define_subagent": frozenset(
+        {"Description", "EnableMCPTools", "EnableSubagentTools", "EnableWriteTools", "Name", "SystemPrompt"}
+    ),
+    "manage_subagents": frozenset({"Action", "ConversationIds"}),
+    "run_workflow": frozenset({"Args", "Cwd", "Description", "Script", "ScriptPath", "WaitMsBeforeAsync"}),
+    "swarm": frozenset({"action", "all", "brief", "fork", "model", "n", "name", "tasks", "title", "workspace"}),
 }
 
 
@@ -106,25 +131,35 @@ def to_gate_payload(raw: bytes) -> GatePayload:
     def path() -> str:
         return gate_io.absolute(gate_io.text(args.get("Path"), "Path"), cwd)
 
+    def string(key: str) -> str:
+        """A text argument, possibly empty; anything but a string is a ValueError (the entry denies)."""
+        value = args.get(key, "")
+        if not isinstance(value, str):
+            raise ValueError(f"{name}'s {key} isn't text")
+        return value
+
     kind, claude_name = TOOL_CLASSES.get(name, ("unknown", name))
+    # Not for agent tools: every one is denied in a run whatever it's given, and its args go to the gates whole.
+    extra = sorted(set(args) - KNOWN_ARGS[name]) if kind not in ("agent", "unknown") else []
+    if extra:
+        shown = ", ".join(e[:40] for e in extra[:3]) + (", …" if len(extra) > 3 else "")
+        return gate_io.gate_payload("unknown", f"{name} (with {shown})", [call(name, args)], cwd)
     if name == "run_command":
         calls = [call("Bash", {"command": gate_io.command_text(args.get("CommandLine"))})]
     elif name == "read_file":
         calls = [call("Read", {"file_path": path()})]
     elif name == "write_file":
-        content = args.get("Content", "")
-        calls = [call("Write", {"file_path": path(), "content": content if isinstance(content, str) else ""})]
+        calls = [call("Write", {"file_path": path(), "content": string("Content")})]
     elif name == "edit_file":
-        target, replacement = args.get("Target", ""), args.get("Replacement", "")
         edit = {
             "file_path": path(),
-            "old_string": target if isinstance(target, str) else "",
-            "new_string": replacement if isinstance(replacement, str) else "",
+            "old_string": string("Target"),
+            "new_string": string("Replacement"),
             "replace_all": True,
         }
         calls = [call("Edit", edit)]
     elif name == "search_web":
-        calls = [call("WebSearch", {"query": args.get("query", "")})]
+        calls = [call("WebSearch", {"query": string("query")})]
     else:
         calls = [call(claude_name, args)]
     return gate_io.gate_payload(kind, name, calls, cwd)
@@ -138,7 +173,7 @@ def deny_json(reason: str) -> str:
 
 
 def reply(deny_reason: str | None, *, scheduled: bool) -> HookReply:
-    """Always one decision, exit 0: empty output is the one reply agy lets through unjudged (findings §1.4)."""
+    """Always one decision, exit 0: empty output defers to agy's own rules, which never run Scout's (findings §1.4)."""
     if deny_reason is not None:
         return HookReply(deny_json(deny_reason) + "\n", 0)
     return HookReply(json.dumps({"decision": "auto_approve" if scheduled else "allow"}) + "\n", 0)

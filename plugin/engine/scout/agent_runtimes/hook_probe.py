@@ -3,7 +3,7 @@ plan 2C, 2E).
 
 The Claude Code gate probe (:mod:`scout.agent_runtimes.gate_probe`) for the other CLIs. Codex and Gemini fail open
 (findings §2.1, §2.2): a hook config the CLI skips, a matcher that misses, or a reply it can't read lets every
-call through. agy blocks on most failures but lets a call through on empty output (findings §1.4), and none of
+call through. agy blocks on failures, and empty output defers to its own rules (findings §1.4), but none of
 them can report a hook config it never loaded. So before either may run on a vault, this probe starts
 the CLI with the adapter's own run argv against a scripted fake model on 127.0.0.1
 (:mod:`scout.agent_runtimes.fake_models`; no model, no spend, a dummy key) in a throwaway home and fixture vault:
