@@ -480,7 +480,13 @@ def protected_roots(vault: Path | None, env: Mapping[str, str] | None = None) ->
     # roots.
     key = (str(vault), str(account_home()), *(env.get(k, "") for k in _ENV_KEYS))
     if key not in _ROOTS_CACHE:
-        _ROOTS_CACHE[key] = _build_roots(vault, env, deadline=time.monotonic() + HOOK_ROOTS_BUDGET_S)
+        started = time.monotonic()
+        _ROOTS_CACHE[key] = _build_roots(vault, env, deadline=started + HOOK_ROOTS_BUDGET_S)
+        # Building them (git, resolving each root) is the gate's set-up, not the command's: on a loaded machine it
+        # took the run walk's whole deadline (review of #840, rounds 2 and 3), so the walk's deadline moves on.
+        from scout.kb import live_run
+
+        live_run.extend_deadline(time.monotonic() - started)
     return _ROOTS_CACHE[key]
 
 

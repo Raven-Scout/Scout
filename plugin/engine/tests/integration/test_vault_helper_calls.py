@@ -152,16 +152,21 @@ def test_runner_records_the_outcome_and_rolls_up_connector_health(
     assert lines[1].startswith(f"{vault} gates probe --cached --vault {vault} --claude-bin ")
     assert "--runtime" not in lines[1]  # claude-code's probe is the call it always was
     assert lines[2].startswith(f"{vault} agent-runtime check --slot {slot} --runtime claude-code --bin ")
-    assert lines[3:8] == [
+    # The dreaming runner runs the vault's preflight after the snapshot (review of #840): `session dreaming-preflight`.
+    preflight = [f"{vault} session dreaming-preflight --vault {vault} --timeout 300"] if "dreaming" in template else []
+    end = 8 + len(preflight)
+    assert lines[3:end] == [
         f"{vault} model resolve --slot {slot}",
         f"{vault} sandbox snapshot --vault {vault}",
+        *preflight,
         f"{vault} sandbox verify --vault {vault} --label {slot}",
         f"{vault} changes scan",
         f"{vault} connector-health-report",
     ]
     run_type = {"dreaming-nightly": "dreaming", "research": "research"}.get(slot, slot)
-    assert len(lines) == 9 and lines[8].startswith(f"{vault} budget record-run {run_type} --name scout-{slot}-")
-    assert lines[8].endswith(f"--cap 25 --exit-code {exit_code}")
+    assert len(lines) == end + 1
+    assert lines[end].startswith(f"{vault} budget record-run {run_type} --name scout-{slot}-")
+    assert lines[end].endswith(f"--cap 25 --exit-code {exit_code}")
     assert "connector-health: 2 sessions in window" in _runner_log(vault)
 
 

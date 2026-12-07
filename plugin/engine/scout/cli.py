@@ -3497,6 +3497,26 @@ def session_list_cmd(
     )
 
 
+@session_app.command("dreaming-preflight")
+def session_dreaming_preflight_cmd(
+    vault: str | None = typer.Option(None, "--vault", help="The run's vault (default: SCOUT_DATA_DIR / cwd)."),
+    timeout: float = typer.Option(300.0, "--timeout", help="Seconds before the preflight's process group is killed."),
+) -> None:
+    """Run the vault's scripts/dreaming-preflight.sh for the dreaming runner, if it's the owner's version.
+
+    Writes .scout-cache/dreaming-preflight.out (output and exit status, or why it was skipped). Exit 0 ran ok,
+    1 failed or timed out, 2 skipped, 3 refused (.scout-cache or the out file isn't a plain folder/file). The
+    runner never lets the status stop a run.
+    """
+    import os
+
+    from scout import dreaming_preflight, paths
+
+    status, line = dreaming_preflight.run(paths.data_dir(vault), os.environ, timeout=timeout)
+    typer.echo(f"[scout:dreaming-preflight] {line}", err=True)
+    raise typer.Exit(status)
+
+
 @session_app.command("cc-cache")
 def session_cc_cache_cmd(
     hours: int = typer.Option(24, "--hours", "-h", help="Activity window for the digest (default 24h)."),

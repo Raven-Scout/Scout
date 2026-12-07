@@ -13,6 +13,7 @@ it.
 from __future__ import annotations
 
 import fnmatch
+import functools
 import os
 import posixpath
 import re
@@ -1618,7 +1619,21 @@ def _git(args: list[str]) -> tuple[str | None, list[str], list[str]]:
     return None, [], chdirs
 
 
+# Options that make git print file names or counts, never a file's text (review of #840, round 3: the gate's git
+# rules never count these, and a script's `git show --numstat "$h"` isn't a read of the KB).
+_GIT_NAMES_ONLY = ("--numstat", "--stat", "--shortstat", "--name-only", "--name-status", "--dirstat", "--summary")
+
+
+def _git_names_only(sub: str | None, args: list[str]) -> bool:
+    """Whether a git command prints only names or counts: `git show --numstat`, `git log --name-only` (no patch)."""
+    if sub not in ("show", "log", "whatchanged") or not any(a.split("=", 1)[0] in _GIT_NAMES_ONLY for a in args):
+        return False
+    return not any(a in ("-p", "-u", "--patch", "--patch-with-stat", "--patch-with-raw") for a in args)
+
+
 def _git_reads(sub: str | None, args: list[str]) -> bool:
+    if _git_names_only(sub, args):
+        return False
     if sub in _GIT_READS:
         return True
     return sub == "log" and any(a in ("-p", "-u", "--patch") or a.startswith("--patch") for a in args)
@@ -1864,14 +1879,18 @@ def _judge(command: str, in_kb: bool, cwd: str | None, vault: str | None, env: M
                 elif name == "git":
                     sub, sub_args, _chdirs = _git(args)
                     names_kb = _names_kb(rest) or _uses(rest, tainted)
-                    if names_kb and (_GIT_READ.search(rest) or _GIT_READ.search(_unquoted(rest))):
-                        return True
+                    if names_kb and not _git_names_only(sub, sub_args):
+                        if _GIT_READ.search(rest) or _GIT_READ.search(_unquoted(rest)):
+                            return True
                     if names_kb and _git_reads(sub, sub_args):
                         return True
             upstream_kb = upstream_kb or bool(_KB_SOURCE.search(piece))
     return False
 
 
+# Pure (its tables are fixed at import), and called for every word of every segment a script's calls are walked
+# through: cached, so a long script stays under the gate's deadline (review of #840 after main's merge).
+@functools.lru_cache(maxsize=8192)
 def _command_name(word: str) -> str:
     """A command word's program: quotes and backslashes a shell removes (`bash -c 'cat …'`, `\rg`, `NO''HUP`,
     `gr''ep`, `"gr"ep`, `g\rep`) gone, its folder (`/usr/bin/grep`) dropped, its letters folded to lower case
