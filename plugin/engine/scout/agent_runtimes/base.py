@@ -200,10 +200,15 @@ class Failure:
 
 @dataclass(frozen=True)
 class ProcessMarkers:
-    """How ``live_run`` tells this runtime's run process: argv words that are all present, plus env to set."""
+    """How ``live_run`` tells this runtime's run process: argv words that are all present, plus env to set.
+
+    With ``program`` set, argv[0]'s basename must be it and each word must be a whole argv token, not a substring
+    of one: the Claude desktop app's ``--permission-prompt-tool`` must never count as ``-p``.
+    """
 
     argv_words: tuple[str, ...]
     env: Mapping[str, str]
+    program: str | None = None
 
 
 CostSource = Literal["reported", "priced", "unpriced"]

@@ -70,19 +70,21 @@ DECLARED_CAPABILITIES: frozenset[Capability] = frozenset(
     }
 )
 
-# The argv words live_run looks for: all present in a run's agy process (plan 2B.2).
-MARKER_WORDS: tuple[str, ...] = ("-p", "--output-format", "--settings")
+# How live_run tells a run's agy process (plan 2B.2): argv[0] is `agy` and each word is a whole token. Claude
+# Code has no --print-timeout, and the desktop app's --permission-prompt-tool, --output-format and --settings
+# must never make one of the owner's sessions a run (review of #898).
+MARKER_PROGRAM = "agy"
+MARKER_WORDS: tuple[str, ...] = ("-p", "--print-timeout", "--settings")
 
 # Gemini model ids as agy takes them (`--model`). No catalogue (spec §8.7): the owner's plan decides which exist.
 # Another vendor's id (claude-…, gpt-…), which agy also offers (`agy models` on 1.5.17 lists claude-… ids), is
 # refused here: provider consent is per provider, and this runtime's provider is google.
 _MODEL_RE = re.compile(r"^gemini-[a-z0-9][a-z0-9.\-]{1,60}$")
 
-# The model a run uses when nothing names one. Never guessed: `agy models` on a signed-in agy 1.5.17 lists ids and
-# labels (gemini-4-…, plus other vendors' ids) but marks none as the default, and neither `agy --help` nor the
-# changelog names one. So a run on agy needs agent_runtimes.antigravity.model (or the slot's model:) until the
-# owner picks one.
-DEFAULT_MODEL: str | None = None
+# The model a run uses when nothing names one. `agy models` on a signed-in agy marks none as the default, so the
+# owner picked one from its list: Gemini 4 Neon, at medium effort (`agy models`: gemini-4-neon-{low,medium,high,
+# xhigh}). agent_runtimes.antigravity.model, or the slot's model:, overrides it.
+DEFAULT_MODEL: str | None = "gemini-4-neon-medium"
 
 # agy exits 3 and prints one `AGY_ERROR: {json}` line on stderr when a turn ends on a model or agent failure, or a
 # --print-timeout cut (findings §1.1; the JSON carries a status, an error code, retryability and an error id).
@@ -108,7 +110,9 @@ TRANSIENT_PATTERNS = (
 _AUTH_RE = re.compile(AUTH_PATTERNS, re.IGNORECASE)
 _USAGE_LIMIT_RE = re.compile(USAGE_LIMIT_PATTERNS, re.IGNORECASE)
 _TRANSIENT_RE = re.compile(TRANSIENT_PATTERNS, re.IGNORECASE)
-_USAGE_TEXT_RE = re.compile(r"limit remaining|quota|usage|credits|resets?\b", re.IGNORECASE)
+# A /usage answer: a limit or quota with a percentage on one line ("Weekly Limit Remaining<TAB>72%"). Never a bare
+# "usage" word: agy's help text ("Usage: agy …") isn't a signed-in agy (review of #898).
+_USAGE_TEXT_RE = re.compile(r"^[^\n]*\b(?:limit remaining|quota)\b[^\n]*?\b\d{1,3}%", re.IGNORECASE | re.MULTILINE)
 
 _NO_DEFAULT = (
     "the antigravity adapter has no default model (`agy models` marks none, and Scout never guesses one): set "
@@ -180,15 +184,24 @@ class Antigravity:
         A sign-in message is signed out; quota or usage text on exit 0 is signed in; anything else can't tell. The
         detail is agy's sign-in wording or a fixed phrase, never its output: /usage may name the account.
         """
+        import tempfile
+
+        from scout.agent_runtimes import exec as rt_exec
+
+        # A run's environment (exec.launch_env's allowlist), in an empty folder: /usage needs no vault and no key.
+        env = rt_exec.launch_env(self, Launch(argv=(str(binary),)), os.environ)
         try:
-            proc = subprocess.run(
-                [str(binary), "-p", "/usage"],
-                capture_output=True,
-                text=True,
-                timeout=AUTH_TIMEOUT_S,
-                check=False,
-                stdin=subprocess.DEVNULL,
-            )
+            with tempfile.TemporaryDirectory(prefix="scout-agy-usage-") as cwd:
+                proc = subprocess.run(
+                    [str(binary), "-p", "/usage"],
+                    capture_output=True,
+                    text=True,
+                    timeout=AUTH_TIMEOUT_S,
+                    check=False,
+                    stdin=subprocess.DEVNULL,
+                    env=env,
+                    cwd=cwd,
+                )
         except (OSError, subprocess.SubprocessError):
             return RuntimeAuth(signed_in=None, mode="login", detail="agy -p /usage didn't run")
         text = f"{proc.stdout}\n{proc.stderr}"
@@ -234,7 +247,14 @@ class Antigravity:
         home_env = os.environ if env is None else env
         vault = Path(os.path.normpath(os.path.abspath(req.vault)))
         paths = (self.config_dir(home_env), vault / ".agents", vault / ".gemini", vault / ".git")
-        deny = [f"write_file({p})" for p in paths]
+        # Each path as spelled and as resolved (/tmp is /private/tmp on macOS): agy may compare either form, so
+        # a link on the way must not let one through (review of #898).
+        forms: list[str] = []
+        for p in paths:
+            for form in (os.path.normpath(os.path.abspath(p)), os.path.realpath(p)):
+                if form not in forms:
+                    forms.append(form)
+        deny = [f"write_file({f})" for f in forms]
         return json.dumps({"permissions": {"deny": deny}}, sort_keys=True, separators=(",", ":"))
 
     def headless_argv(self, req: RunRequest) -> Launch:
@@ -248,6 +268,9 @@ class Antigravity:
         binary = req.binary or self.locate(None)
         if binary is None:
             raise FileNotFoundError("agy not found (pass --bin, or install Antigravity CLI)")
+        if Path(binary).name != MARKER_PROGRAM:
+            # live_run tells a run's agy by its program name: under another name the run would look like none.
+            raise ConfigError(f"Antigravity CLI must be run as {MARKER_PROGRAM!r}, not {Path(binary).name!r}")
         model = self.validate_model(req.model, where="the run's model")
         timeout = f"{max(0, int(req.timeout_s or 0))}s"
         argv = (
@@ -276,7 +299,9 @@ class Antigravity:
         if exit_code == 0:
             return Failure(FailureKind.OTHER, None, "exit 0")
         retryable = False
-        own = [line for line in log_tail.splitlines() if not line.lstrip().startswith("{")]
+        # "\n" only, never splitlines(): Go's JSON leaves U+0085 and U+2028 unescaped, so model text could start a
+        # "line" of its own inside an event and pass for agy's (review of #898).
+        own = [line for line in log_tail.split("\n") if not line.lstrip().startswith("{")]
         text = "\n".join(line for line in own if "AGY_ERROR" not in line)
         if errors := _AGY_ERROR_RE.findall("\n".join(own)):
             parsed = _agy_error(errors[-1])
@@ -285,7 +310,7 @@ class Antigravity:
                 text = f"{detail}\n{text}"
         if m := _AUTH_RE.search(text):
             return Failure(FailureKind.AUTH, None, m.group(0))
-        limit_lines = [line for line in text.splitlines() if _USAGE_LIMIT_RE.search(line)]
+        limit_lines = [line for line in text.split("\n") if _USAGE_LIMIT_RE.search(line)]
         if limit_lines:
             line = limit_lines[-1].strip()
             return Failure(FailureKind.USAGE_LIMIT, _reset_from(text), line[:200])
@@ -296,13 +321,19 @@ class Antigravity:
         return Failure(FailureKind.OTHER, None, f"exit {exit_code}")
 
     def process_markers(self, req: RunRequest | None = None) -> ProcessMarkers:
-        return ProcessMarkers(argv_words=MARKER_WORDS, env={})
+        return ProcessMarkers(argv_words=MARKER_WORDS, env={}, program=MARKER_PROGRAM)
+
+
+# The AGY_ERROR keys that are agy's own verdict (findings §1.1: a status and an error code), not message text.
+_ERROR_CODE_KEYS = ("status", "code", "errorcode")
 
 
 def _agy_error(raw: str) -> tuple[bool, str] | None:
-    """(retryable, the JSON's string values joined) from one ``AGY_ERROR`` payload, or None when it isn't JSON.
+    """(retryable, the text the patterns read) from one ``AGY_ERROR`` payload, or None when it isn't JSON.
 
-    Every string value is kept, whatever its key, so a renamed field still reaches the patterns."""
+    The status and error code when the payload has one: a message may quote the model or the vault (review of
+    #898). Without either, every string value is kept, whatever its key, so a renamed field still reaches the
+    patterns."""
     try:
         payload = json.loads(raw)
     except ValueError:
@@ -312,6 +343,13 @@ def _agy_error(raw: str) -> tuple[bool, str] | None:
     retryable = any(
         k.lower().replace("_", "") in ("retryable", "isretryable") and v is True for k, v in payload.items()
     )
+    codes = [
+        f"{v}"
+        for k, v in payload.items()
+        if k.lower().replace("_", "") in _ERROR_CODE_KEYS and isinstance(v, (str, int)) and not isinstance(v, bool)
+    ]
+    if codes:
+        return retryable, " ".join(codes)[:500]
     strings = [f"{v}" for v in _walk(payload) if isinstance(v, (str, int)) and not isinstance(v, bool)]
     return retryable, " ".join(strings)[:500]
 
@@ -339,6 +377,7 @@ __all__ = [
     "DEFAULT_BINARY_REL",
     "DEFAULT_MODEL",
     "EXIT_AGY_ERROR",
+    "MARKER_PROGRAM",
     "MARKER_WORDS",
     "TRANSIENT_PATTERNS",
     "USAGE_LIMIT_PATTERNS",
