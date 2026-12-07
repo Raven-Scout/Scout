@@ -55,6 +55,8 @@ def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     v = build_privacy_vault(tmp_path)
     config = v / "scout-config.yaml"
     config.write_text(config.read_text(encoding="utf-8") + DELEGATES_BLOCK, encoding="utf-8")
+    # Committed, as a real vault's is: what a delegate was shown is read under the committed config too.
+    _run("git", "-C", str(v), "-c", "commit.gpgsign=false", "commit", "-qam", "list the delegates", "--no-verify")
     links = {
         d: dm.DelegateLink(id=d, remote=str(tmp_path / f"{d}-mirror.git"), linked_at="2026-11-19T00:00:00Z",
                            account_unshared=True)
@@ -212,7 +214,76 @@ def test_a_proposal_that_cant_be_pushed_stays_committed(server: ms.ScoutMCP, inb
     _run("git", "-C", str(clone), "remote", "set-url", "origin", str(inbox.parent / "gone.git"))
     out = tool(server, "propose_observation", text="A deadline moved")
     assert out["isError"] is False
-    assert out["structuredContent"]["results"]["pushed"] is False and out["structuredContent"]["results"]["notes"]
+    assert out["structuredContent"]["results"]["pushed"] is False
+    assert "couldn't push" in out["structuredContent"]["results"]["notes"][0]
+    assert _run("git", "-C", str(clone), "rev-list", "--count", "HEAD") == "1"  # committed in the clone, unpushed
+
+
+def test_a_push_out_of_time_leaves_the_proposal_committed(server: ms.ScoutMCP, clone: Path) -> None:
+    server.push_within = 0.0
+    out = tool(server, "propose_observation", text="A deadline moved")
+    assert out["isError"] is False
+    results = out["structuredContent"]["results"]
+    assert results["pushed"] is False and "in time" in results["notes"][0]
+    assert not (clone / ".git" / "rebase-merge").exists() and not (clone / ".git" / "rebase-apply").exists()
+
+
+def test_a_slow_push_doesnt_hold_up_other_calls(server: ms.ScoutMCP, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The push runs outside the server's lock: a read waits for no inbox."""
+    import threading
+
+    pushing, release = threading.Event(), threading.Event()
+
+    def slow_push(clone: Path, delegate: str, *, within: float | None = None) -> tuple[bool, list[str]]:
+        pushing.set()
+        release.wait(10)
+        return True, []
+
+    monkeypatch.setattr(di, "push_clone", slow_push)
+    server.busy_wait = 0.5
+    results: list[dict[str, Any]] = []
+    worker = threading.Thread(target=lambda: results.append(tool(server, "propose_observation", text="x")))
+    worker.start()
+    try:
+        assert pushing.wait(10)
+        assert tool(server, "info", "gemini")["isError"] is False  # answered while duet's push is under way
+        again = tool(server, "propose_observation", text="y")  # duet's own clone is still busy
+        assert again["isError"] is True and again["structuredContent"]["error"]["kind"] == "busy"
+    finally:
+        release.set()
+        worker.join(10)
+    assert results and results[0]["isError"] is False and results[0]["structuredContent"]["results"]["pushed"]
+
+
+def test_a_clone_that_cant_be_written_is_a_tool_error(server: ms.ScoutMCP, monkeypatch: pytest.MonkeyPatch) -> None:
+    def full_disk(*_: Any, **__: Any) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(di, "propose", full_disk)
+    out = tool(server, "propose_observation", text="A deadline moved")
+    assert out["isError"] is True and out["structuredContent"]["error"]["kind"] == "inbox_unwritable", out
+
+
+def test_an_edit_on_a_line_naming_a_hidden_note_is_refused(vault: Path, inbox: Path, tmp_path: Path) -> None:
+    """gemini can't see Sam, so Priya's lines that name him aren't in the part of her note it was shown: an
+    edit to one would be a guess at text it never read, and would tell it that text is there."""
+    c = tmp_path / "gemini-clone"
+    _run("git", "clone", "-q", str(inbox), str(c))
+    srv = ms.ScoutMCP(vault, ms.TokenStore.parse(TOKEN_LINES, "t"), {}, inboxes={"gemini": c})
+    edits = [{"old": "Engineer at example-org, works with", "new": "Lead at example-org, works with"}]
+    out = tool(srv, "propose_note_edit", "gemini", path=PRIYA, edits=edits)
+    assert out["isError"] is True and out["structuredContent"]["error"]["kind"] == "edit_doesnt_apply", out
+    assert "sam" not in json.dumps(out["structuredContent"]["error"]).lower()
+    assert _main_files(inbox) == set()
+    duet = ms.ScoutMCP(vault, ms.TokenStore.parse(TOKEN_LINES, "t"), {}, inboxes={"duet": c})
+    shown = tool(duet, "propose_note_edit", path=PRIYA, edits=edits)
+    assert shown["isError"] is False, shown  # duet sees Sam: the same edit is fine
+
+
+def test_two_agents_cant_share_one_clone(vault: Path, clone: Path) -> None:
+    store = ms.TokenStore.parse(TOKEN_LINES, "t")
+    with pytest.raises(ms.TokenError, match="already proposes from"):
+        ms.inbox_clones([f"duet={clone}", f"gemini={clone}"], {}, store, vault)
 
 
 # ----- configuration -----------------------------------------------------------------------------

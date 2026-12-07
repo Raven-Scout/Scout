@@ -75,6 +75,9 @@ SNIPPET_WIDTH = 240
 DEFAULT_MAX_BYTES = 60_000
 MAX_HOPS = 3
 MAX_CHANGES = 200
+# The most commits one `changes` call walks, whatever ``since`` says: commits that touch no note the reader
+# sees don't count toward ``limit``, so without a cap a wide window could run on for minutes.
+MAX_EXAMINED = 2000
 MAX_LIST = 500
 MAX_LINKS = 200
 _FRESHNESS_KEYS = ("last_updated", "last_verified", "verified_against")
@@ -477,7 +480,8 @@ def related(vault: Path, reader: str, name: str, hops: int) -> QueryResult:
 def changes(vault: Path, reader: str, since: str, limit: int) -> QueryResult:
     """The vault's commits since ``since`` (a duration such as 2d, a date such as 2026-12-01, or a
     commit) that touch a note this reader sees, newest first: each with its date, subject and the
-    visible notes it changed. No diffs: ``get`` a note to read it as it is now."""
+    visible notes it changed. No diffs: ``get`` a note to read it as it is now. At most
+    :data:`MAX_EXAMINED` commits are walked; ``capped`` says when the window held more."""
     from scout.kb.delta import iter_delta
     from scout.kb.read import UsageError
 
@@ -485,9 +489,11 @@ def changes(vault: Path, reader: str, since: str, limit: int) -> QueryResult:
         raise QueryError("bad_limit", f"--limit takes 1 to {MAX_CHANGES}", 2)
     since = since.strip()
     if not since:
-        raise QueryError("bad_since", "say since when: a duration (8h, 2d, 1w), a date (2026-12-01) or a commit", 2)
+        raise QueryError(
+            "bad_since", "say since when: a duration (8h, 2d, 1w), a date (2026-12-01) or a full commit sha", 2
+        )
     try:
-        commits = iter_delta(vault, reader, since, with_diff=False)
+        commits = iter_delta(vault, reader, since, with_diff=False, max_commits=MAX_EXAMINED)
     except UsageError as e:
         raise QueryError("bad_since", str(e), 2) from e
     # Lazily: only the commits up to the limit (and one more, to say there are more) are labelled;
@@ -495,12 +501,16 @@ def changes(vault: Path, reader: str, since: str, limit: int) -> QueryResult:
     try:
         rows, labels, more = _change_rows(commits, limit)
     finally:
-        close = getattr(commits, "close", None)
-        if close is not None:
-            close()
+        commits.close()
+    capped = commits.capped and not more  # stopped by the cap, not by the limit: older commits weren't walked
+    extra: dict[str, Any] = {"since": since, "limit": limit, "truncated": more or capped}
+    if capped:
+        extra["capped"] = (
+            f"only the newest {MAX_EXAMINED} commits since {since} were looked at; ask for a shorter window"
+        )
     return QueryResult(
         results=rows,
-        extra={"since": since, "limit": limit, "truncated": more},
+        extra=extra,
         labels=list(labels.values()),
         code=0 if rows else 1,
     )
@@ -538,7 +548,8 @@ def _change_rows(commits: Any, limit: int) -> tuple[list[dict[str, Any]], dict[s
 def _folder(raw: str) -> str:
     folder = raw.strip().strip("/")
     parts = folder.split("/") if folder else []
-    if any(p in ("", ".", "..") or p.startswith(".") for p in parts) or "\\" in folder or "*" in folder:
+    # A folder name, never a pattern: the walk takes globs, so a `?` or `[...]` would match folders not named.
+    if any(p in ("", ".", "..") or p.startswith(".") for p in parts) or any(c in folder for c in "\\*?[]"):
         raise QueryError("bad_folder", f"{raw!r} isn't a vault folder (e.g. knowledge-base/projects)", 2)
     return folder
 

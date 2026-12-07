@@ -501,6 +501,25 @@ def _edited(text: str, edits: Sequence[Mapping[str, str]], rel: str) -> str:
     return "".join([*out, text[here:]])
 
 
+def apply_note_edits(text: str, edits: Sequence[Mapping[str, str]], rel: str) -> str:
+    """``text`` with the edits made, as accepting a note edit makes them: each ``old`` exactly once, in the body,
+    none overlapping. ``RepoSyncError`` (``proposal_refused``-style) when one can't be made."""
+    return _edited(text, edits, rel)
+
+
+def shown_to(vault: Path, delegate: str, rel: str) -> str | None:
+    """The note ``rel`` as ``delegate`` is shown it now: HEAD's text without the lines that name a note it can't
+    see (what accepting an edit checks ``old`` against). None when it isn't visible to it or can't be made clean."""
+    scanner, visible = da._Seen(vault, delegate)._load()
+    if rel not in visible:
+        return None
+    shown = git(vault, "show", f"HEAD:{rel}", check=False)
+    if shown.returncode != 0:
+        return None
+    redacted = dm.redact_lines(shown.stdout, scanner, markdown=True, rel=rel)
+    return None if redacted is None else redacted[0]
+
+
 def _accept_note_edit(
     vault: Path,
     proposal: dp.Proposal,

@@ -12,7 +12,7 @@ review (see [Proposing changes](#proposing-changes)).
 | `search` | `query`, `scope` (default `kb`), `limit` (1-50, default 10) | the best-matching notes, project, person and topic notes first, each with matching lines |
 | `get` | `ref` (name, alias, slug or path), `max_bytes` | one note: frontmatter, freshness and body |
 | `related` | `name`, `hops` (1-3) | entities linked by typed relationships |
-| `changes` | `since` (8h, 2d, 1w, a date such as 2026-12-01, or a commit; default 2d), `limit` (1-200) | the commits since then that touch a note it sees, newest first, each with its date and notes |
+| `changes` | `since` (8h, 2d, 1w, a date such as 2026-12-01, or a commit's full 40-character sha; default 2d), `limit` (1-200) | the commits since then that touch a note it sees, newest first, each with its date and notes. At most 2000 commits are walked (`capped` says so); a subject that names a note it can't see reads "(subject withheld)" |
 | `list` | `folder` (default `knowledge-base`; `''` is the top), `limit` (1-500) | a folder's notes (title, type, status, freshness) and its subfolders with note counts |
 | `links` | `ref`, `limit` (1-200) | a note's `[[wikilinks]]`: the notes it links to, and the notes that link to it with the lines that do |
 

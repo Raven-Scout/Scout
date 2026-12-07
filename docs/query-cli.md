@@ -27,7 +27,7 @@ scoutctl query links   "Widget" --as codex              # what a note links to, 
 | `search <words>` | `--in kb\|projects\|people\|topics\|sources\|meetings\|action-items\|all` (default `kb`), `--limit 1-50` (default 10) | no note matched |
 | `get <name or path>` | `--max-bytes N` (default 60000) | no note by that name |
 | `related <name>` | `--hops 1-3` (default 1) | no such entity |
-| `changes` | `--since` a duration (8h, 2d, 1w), a date (2026-12-01) or a commit (default 2d), `--limit 1-200` (default 30) | nothing changed that it sees |
+| `changes` | `--since` a duration (8h, 2d, 1w), a date (2026-12-01) or a commit's full 40-character sha HEAD has (default 2d; no other revision names), `--limit 1-200` (default 30) | nothing changed that it sees |
 | `list [folder]` | `--limit 1-500` (default 100); the folder defaults to `knowledge-base` | nothing it sees there |
 | `links <name or path>` | `--limit 1-200` (default 50) | no note by that name |
 

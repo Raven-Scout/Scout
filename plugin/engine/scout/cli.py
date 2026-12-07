@@ -3105,7 +3105,9 @@ def query_related(
 
 @query_app.command("changes")
 def query_changes(
-    since: str = typer.Option("2d", "--since", help="A duration (8h, 2d, 1w), a date (2026-12-01) or a commit."),
+    since: str = typer.Option(
+        "2d", "--since", help="A duration (8h, 2d, 1w), a date (2026-12-01) or a commit's full 40-character sha."
+    ),
     limit: int = typer.Option(30, "--limit", help="Commits to return, 1-200."),
     agent: str | None = _AS,
     text: bool = _TEXT,

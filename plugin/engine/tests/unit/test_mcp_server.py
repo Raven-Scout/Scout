@@ -319,6 +319,32 @@ def test_a_call_behind_a_stuck_one_is_told_busy_not_left_hanging(server: ms.Scou
     assert tool(server, "info", "duet")["isError"] is False  # once it's done, calls answer again
 
 
+def test_changes_since_cant_search_commit_messages(server: ms.ScoutMCP) -> None:
+    """``HEAD^{/private}`` finds the fixture's "private only" commit; ``HEAD^{/NOPE}`` finds nothing. An agent
+    is told the same for both, so it can't learn the subjects of commits it can't see one guess at a time."""
+    errors = []
+    for since in ("HEAD^{/private}", "HEAD^{/NOPE}", ":/private", "HEAD~1"):
+        out = tool(server, "changes", "duet", since=since)
+        assert out["isError"] is True and out["structuredContent"]["error"]["kind"] == "bad_since", out
+        errors.append(out["structuredContent"]["error"]["message"].replace(repr(since), "<since>"))
+    assert len(set(errors)) == 1
+
+
+def test_changes_says_when_the_window_was_capped(server: ms.ScoutMCP, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(aq, "MAX_EXAMINED", 1)
+    out = tool(server, "changes", "duet", since="1w", limit=50)["structuredContent"]
+    assert out["truncated"] is True and "newest 1 commits" in out["capped"]
+    monkeypatch.setattr(aq, "MAX_EXAMINED", 50)
+    whole = tool(server, "changes", "duet", since="1w", limit=50)["structuredContent"]
+    assert whole["truncated"] is False and "capped" not in whole
+
+
+@pytest.mark.parametrize("folder", ["knowledge-base/peopl?", "knowledge-base/[p]eople", "knowledge-base/*"])
+def test_list_refuses_a_folder_with_glob_characters(server: ms.ScoutMCP, folder: str) -> None:
+    out = tool(server, "list", "gemini", folder=folder)
+    assert out["isError"] is True and out["structuredContent"]["error"]["kind"] == "bad_folder", out
+
+
 def test_nothing_found_is_an_answer_not_an_error(server: ms.ScoutMCP) -> None:
     out = tool(server, "search", query="zeppelin")
     assert out["isError"] is False and out["structuredContent"]["ok"] is False

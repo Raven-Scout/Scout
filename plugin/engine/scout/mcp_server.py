@@ -33,6 +33,7 @@ import hashlib
 import hmac
 import json
 import secrets
+import subprocess
 import sys
 import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -57,6 +58,9 @@ MAX_BODY = 1 << 20
 # HTTP client that gives up doesn't stop the call it sent: without a limit, one
 # slow call (or a client retrying it) left every later call hanging with no answer.
 BUSY_WAIT_S = 45.0
+# How long a proposal's push to its inbox may take in all. It runs outside the lock, so other calls answer
+# meanwhile; a proposal that doesn't get out in time stays committed in the clone for the next push.
+PUSH_WITHIN_S = 60.0
 # Browser origins allowed to call (a request with no Origin header, as a connector's backend sends, always is).
 DEFAULT_ORIGINS = ("https://claude.ai", "https://claude.com")
 
@@ -185,6 +189,9 @@ def inbox_clones(given: Iterable[str], env: Mapping[str, str], tokens: TokenStor
             out[agent] = inbox_clone(Path(folder.strip()), {"SCOUT_DATA_DIR": str(vault)})
         except RepoSyncError as e:
             raise TokenError(f"--inbox {agent}: {str(e.message).removeprefix('refused: ')}") from e
+        shared = [a for a, c in out.items() if a != agent and c.resolve() == out[agent].resolve()]
+        if shared:  # one agent's proposals would be pushed, and could be rebased, by the other's calls
+            raise TokenError(f"--inbox {agent}: {shared[0]} already proposes from {folder.strip()}; give each its own")
     return out
 
 
@@ -270,7 +277,7 @@ TOOLS: tuple[dict[str, Any], ...] = (
                 "since": {
                     "type": "string",
                     "default": "2d",
-                    "description": "A duration (8h, 2d, 1w), a date (2026-12-01) or a commit.",
+                    "description": "A duration (8h, 2d, 1w), a date (2026-12-01) or a commit's full 40-character sha.",
                 },
                 "limit": {"type": "integer", "minimum": 1, "maximum": aq.MAX_CHANGES, "default": 30},
             },
@@ -460,10 +467,12 @@ def _proposal(name: str, args: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
     return "action_item_op", body
 
 
-def _check_note_edit(vault: Path, reader: str, body: Mapping[str, Any]) -> None:
-    """Refuse a note edit the owner couldn't accept as it stands: a note this reader can't see, or an ``old``
-    that isn't in its body exactly once. (The owner's review checks again, against what the mirror showed.)"""
-    from scout.delegate_review import _edited
+def _check_note_edit(vault: Path, agent: str, reader: str, body: Mapping[str, Any]) -> None:
+    """Refuse a note edit the owner couldn't accept as it stands: a note this reader can't see, an ``old`` that
+    isn't in the note as the agent is shown it (lines naming notes it can't see are left out, as the owner's
+    review leaves them out), or one that isn't in its body exactly once. The review checks again, against what
+    the mirror showed."""
+    from scout.delegate_review import apply_note_edits, shown_to
     from scout.repo_sync import RepoSyncError
 
     rel = body["path"]
@@ -471,8 +480,19 @@ def _check_note_edit(vault: Path, reader: str, body: Mapping[str, Any]) -> None:
     if not all(isinstance(e, dict) and isinstance(e.get("old"), str) and isinstance(e.get("new"), str) for e in edits):
         raise aq.QueryError("bad_arguments", "each edit is an object with `old` and `new` strings", 2)
     _label, text = aq._read_text(vault, reader, rel)
+    shown = shown_to(vault, agent, rel)
+    if shown is None:
+        raise aq.QueryError("edit_doesnt_apply", "this note can't be shown to you as it is committed; read it again", 2)
+    for n, edit in enumerate(edits, 1):
+        if edit["old"] not in shown:
+            raise aq.QueryError(
+                "edit_doesnt_apply",
+                f"edit {n}'s old text isn't in the part of the note you may edit (lines that name notes you can't "
+                "see are left out); copy text from other lines",
+                2,
+            )
     try:
-        _edited(text, edits, rel)
+        apply_note_edits(text, edits, rel)
     except RepoSyncError as e:
         message = str(e.message).removeprefix("refused: ").replace("; nothing was written", "")
         raise aq.QueryError("edit_doesnt_apply", f"{message}; read the note with `get` and copy its text", 2) from e
@@ -524,6 +544,10 @@ class ScoutMCP:
         # One call at a time: the reads share caches and the audit log is appended line by line.
         self._lock = threading.Lock()
         self.busy_wait = BUSY_WAIT_S
+        self.push_within = PUSH_WITHIN_S
+        # One writer per inbox clone: a push rebases the clone, so the next proposal waits for it (only that
+        # agent's proposals wait; the reads take the main lock alone). Taken before the main lock, always.
+        self._clone_locks = {a: threading.Lock() for a in self.inboxes}
 
     # -- HTTP -----------------------------------------------------------------------
 
@@ -685,50 +709,60 @@ class ScoutMCP:
         policy doesn't list, or a server pinned to another reader, is refused (3). Audited like a read.
         """
         from scout import delegate_proposals as dp
-        from scout.delegate_inbox import propose
+        from scout.delegate_inbox import propose, push_clone
         from scout.kb.read import Output, audit
         from scout.kb.reader import resolve_reader
         from scout.repo_sync import RepoSyncError
 
         command = f"mcp-{name}"
         who: str | None = None
-        with self._turn():
-            try:
-                kind, body = _proposal(name, args)
-                who = aq.reader_for(agent, self.vault, self.env)
-                if who != f"delegate:{agent}" or aq.view_of(who, self.vault)["kind"] != "delegate":
-                    raise aq.QueryError(
-                        "not_a_delegate", f"{agent} proposes only as a delegate listed under privacy.delegates", 3
-                    )
-                try:  # the proposal's own shape first: a bad path is a bad call, not a note it can't see
-                    dp.make(agent, kind, dict(body))
-                except dp.ProposalError as e:
-                    raise aq.QueryError(f"proposal_{e.code}", str(e), 2) from e
-                if kind == "note_edit":
-                    _check_note_edit(self.vault, who, body)
-                env = {**self.env, "SCOUT_READER": who, "SCOUT_DATA_DIR": str(self.vault)}
+        clone_lock = self._clone_locks.get(agent)
+        if clone_lock is not None and not clone_lock.acquire(timeout=self.busy_wait):
+            raise _Busy
+        try:
+            with self._turn():
                 try:
-                    out = propose(kind, body, inbox=self.inboxes[agent], push=True, env=env)
-                except RepoSyncError as e:
-                    code = 2 if e.code.startswith("proposal_") or e.code == "bad_arguments" else 3
-                    raise aq.QueryError(e.code, str(e.message).removeprefix("refused: "), code) from e
-            except aq.QueryError as err:
-                audit(
-                    self.vault,
-                    who or resolve_reader(None, self.env),
-                    command,
-                    [command, f"kind={args.get('op') or name}"],
-                    Output(data=None, denied=1 if err.code == 3 else 0),
-                    agent=agent,
-                )
-                return aq.envelope(name, agent, who, error=err), err.code
-            audit(self.vault, who, command, [command, f"id={out.id}"], Output(data=None), agent=agent)
+                    kind, body = _proposal(name, args)
+                    who = aq.reader_for(agent, self.vault, self.env)
+                    if who != f"delegate:{agent}" or aq.view_of(who, self.vault)["kind"] != "delegate":
+                        raise aq.QueryError(
+                            "not_a_delegate", f"{agent} proposes only as a delegate listed under privacy.delegates", 3
+                        )
+                    try:  # the proposal's own shape first: a bad path is a bad call, not a note it can't see
+                        dp.make(agent, kind, dict(body))
+                    except dp.ProposalError as e:
+                        raise aq.QueryError(f"proposal_{e.code}", str(e), 2) from e
+                    if kind == "note_edit":
+                        _check_note_edit(self.vault, agent, who, body)
+                    env = {**self.env, "SCOUT_READER": who, "SCOUT_DATA_DIR": str(self.vault)}
+                    try:  # written and committed in the clone here; pushed below, outside the lock
+                        out = propose(kind, body, inbox=self.inboxes[agent], push=False, env=env)
+                    except RepoSyncError as e:
+                        code = 2 if e.code.startswith("proposal_") or e.code == "bad_arguments" else 3
+                        raise aq.QueryError(e.code, str(e.message).removeprefix("refused: "), code) from e
+                    except (OSError, subprocess.TimeoutExpired) as e:
+                        raise aq.QueryError("inbox_unwritable", f"the inbox clone couldn't be written: {e}", 3) from e
+                except aq.QueryError as err:
+                    audit(
+                        self.vault,
+                        who or resolve_reader(None, self.env),
+                        command,
+                        [command, f"kind={args.get('op') or name}"],
+                        Output(data=None, denied=1 if err.code == 3 else 0),
+                        agent=agent,
+                    )
+                    return aq.envelope(name, agent, who, error=err), err.code
+                audit(self.vault, who, command, [command, f"id={out.id}"], Output(data=None), agent=agent)
+            pushed, notes = push_clone(self.inboxes[agent], agent, within=self.push_within)
+        finally:
+            if clone_lock is not None:
+                clone_lock.release()
         result = aq.QueryResult(
             results={
                 "id": out.id,
                 "kind": kind,
-                "pushed": out.pushed,
-                "notes": out.notes,
+                "pushed": pushed,
+                "notes": notes,
                 "next": "The owner reviews it in Scout; nothing changes until they accept it.",
             }
         )

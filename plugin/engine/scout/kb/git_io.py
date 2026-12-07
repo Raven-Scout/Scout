@@ -383,13 +383,17 @@ def resolve_commit(repo: Path, rev: str) -> str | None:
     return sha if proc.returncode == 0 and sha else None
 
 
-def log_commits(repo: Path, *, since_sha: str | None = None, since_date: str | None = None) -> list[LogCommit]:
+def log_commits(
+    repo: Path, *, since_sha: str | None = None, since_date: str | None = None, max_count: int | None = None
+) -> list[LogCommit]:
     """Commits reachable from HEAD, newest first: those after ``since_sha``
-    (``since_sha..HEAD``), or those since ``since_date`` (``git log --since``).
-    Empty when HEAD doesn't exist."""
+    (``since_sha..HEAD``), or those since ``since_date`` (``git log --since``),
+    at most ``max_count`` of them when given. Empty when HEAD doesn't exist."""
     if not _has_head(repo):
         return []
     args = ["log", "-z", "--format=%H%x1f%P%x1f%an%x1f%cI%x1f%s"]
+    if max_count is not None:
+        args.append(f"--max-count={max_count}")
     if since_date is not None:
         args += [f"--since={since_date}", "HEAD"]
     else:

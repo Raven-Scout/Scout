@@ -24,6 +24,8 @@ domain="gui/$(id -u)"
 port="${SCOUT_MCP_PORT:-8765}"
 ref="${SCOUT_REF:-stable}"
 launchctl="${LAUNCHCTL:-launchctl}"
+# A value written into the launchd plist, escaped for XML (a path may hold & or <).
+xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 
 if [ "${1:-}" = "--uninstall" ]; then
   "$launchctl" bootout "$domain/$label" 2>/dev/null || true
@@ -59,7 +61,12 @@ inbox_repo="${SCOUT_MCP_INBOX:-}"
 if [ -n "$inbox_repo" ]; then
   key=""
   for k in "$HOME/.scout-secrets/delegate-mirrors/"*-"$agent".inbox; do
-    [ -f "$k" ] && [ -f "$k.known_hosts" ] && key="$k"
+    [ -f "$k" ] && [ -f "$k.known_hosts" ] || continue
+    if [ -n "$key" ]; then  # one per vault: two means two vaults linked this agent, and which is meant is unclear
+      echo "Two inbox keys for $agent on this Mac: $key and $k. Remove the one no vault uses, then run this again." >&2
+      exit 1
+    fi
+    key="$k"
   done
   if [ -z "$key" ]; then
     echo "No inbox key for $agent on this Mac yet. With the scoutctl your scheduled runs use, run:" >&2
@@ -68,6 +75,10 @@ if [ -n "$inbox_repo" ]; then
     echo "then run this again with SCOUT_MCP_INBOX=$inbox_repo." >&2
     exit 1
   fi
+  case "$key$dir" in *"'"*)  # they are quoted with ' below
+    echo "A path here holds a ' ($key, $dir); move it, then run this again." >&2
+    exit 1 ;;
+  esac
   ssh_cmd="ssh -i '$key' -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='$key.known_hosts'"
   clone="$dir/inbox-$agent"
   if [ ! -d "$clone/.git" ]; then
@@ -76,17 +87,17 @@ if [ -n "$inbox_repo" ]; then
   fi
   git -C "$clone" config core.sshCommand "$ssh_cmd"
   inbox_args="    <string>--inbox</string>
-    <string>$agent=$clone</string>"
+    <string>$agent=$(xml "$clone")</string>"
 elif [ -d "$dir/inbox-$agent/.git" ]; then
   # set up before: keep proposing from it
   inbox_args="    <string>--inbox</string>
-    <string>$agent=$dir/inbox-$agent</string>"
+    <string>$agent=$(xml "$dir/inbox-$agent")</string>"
 fi
 
 repo_args=""
 if [ -n "${SCOUT_MCP_VAULT:-}" ]; then
   repo_args="    <string>--repo</string>
-    <string>$SCOUT_MCP_VAULT</string>"
+    <string>$(xml "$SCOUT_MCP_VAULT")</string>"
 fi
 cat >"$plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -97,11 +108,11 @@ cat >"$plist" <<EOF
   <string>$label</string>
   <key>ProgramArguments</key>
   <array>
-    <string>$scoutctl</string>
+    <string>$(xml "$scoutctl")</string>
     <string>mcp</string>
     <string>serve</string>
     <string>--tokens</string>
-    <string>$dir/tokens</string>
+    <string>$(xml "$dir/tokens")</string>
     <string>--port</string>
     <string>$port</string>
 $repo_args
@@ -110,7 +121,7 @@ $inbox_args
   <key>EnvironmentVariables</key>
   <dict>
     <key>HOME</key>
-    <string>$HOME</string>
+    <string>$(xml "$HOME")</string>
     <key>PATH</key>
     <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>
@@ -121,9 +132,9 @@ $inbox_args
   <key>ThrottleInterval</key>
   <integer>30</integer>
   <key>StandardOutPath</key>
-  <string>$dir/serve.log</string>
+  <string>$(xml "$dir/serve.log")</string>
   <key>StandardErrorPath</key>
-  <string>$dir/serve.log</string>
+  <string>$(xml "$dir/serve.log")</string>
 </dict>
 </plist>
 EOF

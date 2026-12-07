@@ -242,3 +242,68 @@ def test_cli_delta_agent(vault: Path) -> None:
 def test_cli_delta_bad_since(vault: Path) -> None:
     result = kb(vault, "delta", "--since", "no-such-rev")
     assert result.exit_code == 2
+
+
+# ----- a reader who isn't the owner: no revision searches, no subjects that name hidden notes -----
+
+
+def test_a_non_owner_since_cant_search_commit_messages(tmp_path: Path) -> None:
+    """``HEAD^{/text}`` resolves only when some commit's message holds ``text``: answering it would tell a
+    reader the subjects of commits it can't see. Every revision but a full ancestor sha is refused alike."""
+    v = build_privacy_vault(tmp_path)
+    with (v / SAM).open("a", encoding="utf-8") as fh:
+        fh.write("\nOffer accepted.\n")
+    _commit(v, "offer letter for ZORBLAX")
+    with (v / PRIYA).open("a", encoding="utf-8") as fh:
+        fh.write("\nA visible change.\n")
+    _commit(v, "a visible change")
+    head = git(v, "rev-parse", "HEAD").strip()
+    for since in ("HEAD^{/ZORBLAX}", "HEAD^{/NOPE}", ":/ZORBLAX", ":/NOPE", "@{1}", "main", "HEAD~1", "HEAD",
+                  head[:12], "0" * 40, head.upper()):  # fmt: skip
+        with pytest.raises(UsageError) as found:
+            delta(v, "elsewhere", since, with_diff=False)
+        assert "ZORBLAX" not in str(found.value) or "ZORBLAX" in since
+    unreachable = git(v, "commit-tree", "HEAD^{tree}", "-m", "off to the side").strip()
+    with pytest.raises(UsageError):
+        delta(v, "elsewhere", unreachable, with_diff=False)
+    parent = git(v, "rev-parse", "HEAD~1").strip()
+    assert [c.subject for c in delta(v, "elsewhere", parent, with_diff=False)] == ["a visible change"]
+    assert [c.subject for c in delta(v, "owner", "HEAD~2", with_diff=False)] == [
+        "a visible change",
+        "offer letter for ZORBLAX",
+    ]
+
+
+def test_a_subject_naming_a_hidden_note_is_withheld_from_a_non_owner(tmp_path: Path) -> None:
+    v = build_privacy_vault(tmp_path)
+    with (v / PRIYA).open("a", encoding="utf-8") as fh:
+        fh.write("\nMet about the reorg.\n")
+    _commit(v, f"priya: met about {SAM[:-3]}'s offer")
+    with (v / PRIYA).open("a", encoding="utf-8") as fh:
+        fh.write("\nShipped the widget.\n")
+    _commit(v, "priya shipped the widget")
+    owner = delta(v, "owner", "HEAD~2", with_diff=False)
+    assert [c.subject for c in owner] == ["priya shipped the widget", f"priya: met about {SAM[:-3]}'s offer"]
+    subjects = [c.subject for c in delta(v, "elsewhere", "1d", with_diff=False)]
+    assert subjects[:2] == ["priya shipped the widget", delta_mod.WITHHELD_SUBJECT]
+    assert all("sam" not in s for s in subjects)
+
+
+def test_a_broken_hidden_name_scanner_withholds_every_subject(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*_: object) -> None:
+        raise RuntimeError("no scanner")
+
+    monkeypatch.setattr(delta_mod, "_hidden_scanner", boom)
+    other = delta(vault, "elsewhere", "1d", with_diff=False)
+    assert other and {c.subject for c in other} == {delta_mod.WITHHELD_SUBJECT}
+    assert {c.subject for c in delta(vault, "owner", "1d", with_diff=False)} != {delta_mod.WITHHELD_SUBJECT}
+
+
+def test_iter_delta_caps_the_commits_it_walks(vault: Path) -> None:
+    walk = delta_mod.iter_delta(vault, "owner", "1d", with_diff=False, max_commits=2)
+    try:
+        assert walk.capped and len(list(walk)) == 2
+    finally:
+        walk.close()
+    whole = delta_mod.iter_delta(vault, "owner", "1d", with_diff=False, max_commits=50)
+    assert not whole.capped and len(list(whole)) == len(COMMITS) + 1

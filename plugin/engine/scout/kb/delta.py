@@ -74,6 +74,8 @@ from scout.kb.read import FROM_AGENT_NOTICE, Output, UsageError, _mark, all_labe
 _DURATION = re.compile(r"^(\d{1,6})([hdw])$")
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?\Z")
 _UNITS = {"h": "hours", "d": "days", "w": "weeks"}
+_FULL_SHA = re.compile(r"^[0-9a-f]{40}\Z")
+SINCE_FORMS = "a duration such as 8h, 2d or 1w, a date such as 2026-12-01, or a commit's full 40-character sha"
 
 
 @dataclass(frozen=True)
@@ -116,21 +118,41 @@ def _as_date(since: str) -> str | None:
     return since if len(since) > 10 else f"{since} 00:00"
 
 
-def _log(root: Path, since: str) -> list[LogCommit]:
+def _log(root: Path, since: str, *, strict: bool, max_count: int | None = None) -> list[LogCommit]:
+    """The commits since ``since``, newest first (at most ``max_count``).
+
+    ``strict`` (any reader but the owner's full ones) takes only a duration, a date, or a full sha that is
+    an ancestor of HEAD. Any other revision is refused alike, found or not: git's revision syntax can search
+    commit messages (``HEAD^{/text}``, ``:/text``), so whether it resolves would tell a reader about the
+    subjects of commits it can't see, one guess at a time.
+    """
     if not _is_repo(root):
         raise UsageError(f"not a git repository: {root}")
     m = _DURATION.match(since)
     if m:
-        return log_commits(root, since_date=f"{int(m.group(1))} {_UNITS[m.group(2)]} ago")
+        return log_commits(root, since_date=f"{int(m.group(1))} {_UNITS[m.group(2)]} ago", max_count=max_count)
     when = _as_date(since)
     if when is not None:
-        return log_commits(root, since_date=when)
-    sha = git_resolve_commit(root, since)
+        return log_commits(root, since_date=when, max_count=max_count)
+    sha = _ancestor_sha(root, since) if strict else git_resolve_commit(root, since)
     if sha is None:
+        if strict:
+            raise UsageError(f"--since must be {SINCE_FORMS} (one HEAD has): {since!r}")
         raise UsageError(
             f"--since must be a commit, a duration such as 8h, 2d or 1w, or a date such as 2026-12-01: {since!r}"
         )
-    return log_commits(root, since_sha=sha)
+    return log_commits(root, since_sha=sha, max_count=max_count)
+
+
+def _ancestor_sha(root: Path, since: str) -> str | None:
+    """``since`` when it is a full commit sha HEAD has, else None: never a name, a suffix or a search."""
+    if not _FULL_SHA.match(since):
+        return None
+    if git_bytes(root, "cat-file", "-e", f"{since}^{{commit}}").returncode != 0:
+        return None
+    if git_bytes(root, "merge-base", "--is-ancestor", since, "HEAD").returncode != 0:
+        return None
+    return since
 
 
 class _Labeller:
@@ -193,20 +215,45 @@ def delta(vault: Path, reader: str, since: str, with_diff: bool) -> list[Commit]
     return list(iter_delta(vault, reader, since, with_diff))
 
 
-def iter_delta(vault: Path, reader: str, since: str, with_diff: bool) -> Iterator[Commit]:
+class DeltaWalk:
+    """:func:`iter_delta`'s commits, one at a time. ``capped`` is True when there were more commits since
+    ``since`` than ``max_commits``: the oldest of them are not walked."""
+
+    def __init__(self, commits: Iterator[Commit], capped: bool) -> None:
+        self._commits = commits
+        self.capped = capped
+
+    def __iter__(self) -> Iterator[Commit]:
+        return self._commits
+
+    def __next__(self) -> Commit:
+        return next(self._commits)
+
+    def close(self) -> None:
+        close = getattr(self._commits, "close", None)
+        if close is not None:
+            close()
+
+
+def iter_delta(vault: Path, reader: str, since: str, with_diff: bool, *, max_commits: int | None = None) -> DeltaWalk:
     """:func:`delta`, one commit at a time, newest first: a caller that wants only the first few
-    stops there, and the older commits are never labelled.
+    stops there, and the older commits are never labelled. ``max_commits`` caps how many commits are
+    walked at all (``DeltaWalk.capped`` says when it cut some off).
 
     ``UsageError`` is raised here, before the first commit, as :func:`delta` raises it. Close the
-    iterator (or run it out) to stop its git process.
+    walk (or run it out) to stop its git process.
     """
     if not reads_any(reader):
-        return iter(())
+        return DeltaWalk(iter(()), False)
     root = vault.resolve()
-    commits = _log(root, since)
+    full = reader in FULL_READERS
+    commits = _log(root, since, strict=not full, max_count=None if max_commits is None else max_commits + 1)
+    capped = max_commits is not None and len(commits) > max_commits
+    if capped:
+        commits = commits[:max_commits]
     if not commits:
-        return iter(())
-    return _labelled(root, reader, commits, with_diff)
+        return DeltaWalk(iter(()), capped)
+    return DeltaWalk(_labelled(root, reader, commits, with_diff), capped)
 
 
 def _labelled(root: Path, reader: str, commits: list[LogCommit], with_diff: bool) -> Iterator[Commit]:
@@ -214,6 +261,7 @@ def _labelled(root: Path, reader: str, commits: list[LogCommit], with_diff: bool
     shallow = shallow_boundaries(root)
     with BlobHeads(root) as heads:
         labeller = _Labeller(root, load_policy(root), heads)
+        subjects = _SubjectCheck(root, reader, labeller)
         for commit in commits:
             if commit.parent is None and commit.sha in shallow:
                 parent = recorded_parent(root, commit.sha)
@@ -228,11 +276,62 @@ def _labelled(root: Path, reader: str, commits: list[LogCommit], with_diff: bool
             paths = [(p, label) for p, label in touched if visible_to(label, reader, labeller.policy)]
             if not paths:
                 continue
-            subject = commit.subject if len(paths) == len(touched) else WITHHELD_SUBJECT
+            shown = len(paths) == len(touched) and subjects.may_show(commit.subject)
+            subject = commit.subject if shown else WITHHELD_SUBJECT
             diff = commit_diff(root, commit, [p for p, _ in paths]) if with_diff else None
             yield Commit(
                 sha=commit.sha, subject=subject, author=commit.author, paths=paths, diff=diff, date=commit.date
             )
+
+
+class _SubjectCheck:
+    """Whether a commit subject may be shown to ``reader``: always for a full reader; for any other, only
+    when it names no note the reader can't see (the mirror's hidden-name scanner). A commit that touched
+    only visible notes can still be about a hidden one ("met Sam about the offer"). Built on first use."""
+
+    def __init__(self, root: Path, reader: str, labeller: _Labeller) -> None:
+        self.root = root
+        self.reader = reader
+        self.labeller = labeller
+        self.full = reader in FULL_READERS
+        self._scanner: Any = None
+        self._broken = False
+
+    def may_show(self, subject: str) -> bool:
+        if self.full:
+            return True
+        if self._scanner is None and not self._broken:
+            try:
+                self._scanner = _hidden_scanner(self.root, self.reader, self.labeller)
+            except Exception:  # noqa: BLE001 - fail closed: no scanner, no subjects
+                self._broken = True
+        if self._broken:
+            return False
+        return not self._scanner.lines(subject)
+
+
+def _hidden_scanner(root: Path, reader: str, labeller: _Labeller) -> Any:
+    """The delegate mirror's scanner over every file ``reader`` can't see now, read from the working tree."""
+    from scout import delegate_mirror as dm
+    from scout.kb.outbound import note_from_text, terms_of, with_shared
+
+    hidden = sorted(rel for rel, label in labeller.now.items() if not visible_to(label, reader, labeller.policy))
+    notes = []
+    links = set()
+    for rel in hidden:
+        path = root / rel
+        if path.is_symlink():
+            links.add(rel)
+            continue
+        if not rel.lower().endswith(".md"):
+            continue
+        try:
+            with path.open("rb") as fh:
+                head = fh.read(HEAD_BYTES)
+        except OSError:
+            continue
+        notes.append(note_from_text(rel, decode_head(head)))
+    return dm.Scanner(with_shared(terms_of(notes), root), hidden, links=links)
 
 
 def cmd_delta(vault: Path, reader: str, since: str, with_diff: bool) -> Output:
