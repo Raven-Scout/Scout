@@ -6198,8 +6198,11 @@ def _makes_no_link(words: list[str]) -> bool:
 _NO_SEQUENCE_POINT = re.compile(
     r"\b(?:if|case|for|foreach|while|until|repeat|select|trap|function|coproc|alias|always)\b|\(\)|(?<!\$)\{"
 )
-# Words zsh reads before a command that leave what follows a command, a `{ … }` group included.
-_PRECOMMAND_WORDS = {"time", "nocorrect", "noglob", "builtin", "command", "exec", "-"}
+# zsh's reserved words that go before a command and leave what follows one, a `{ … }` group or an `if` included.
+# Not `command`, `builtin`, `noglob`, `exec` or `-`: after those a `{`, `if` or `fi` is a program's name
+# (`command {; echo after` runs echo), so counting it as an opener or closer misplaces what follows (re-review of
+# #876: a refused `cd x &&` never released, a `mkdir` in a branch that may not run taken as made).
+_PRECOMMAND_WORDS = {"time", "nocorrect"}
 
 
 def _links_may_race() -> bool:
@@ -8594,7 +8597,7 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
             variants = [(w, literal_words if lit is word_literals else lit) for w, lit in variants]
         array = bool(words) and next_op == "(" and words[-1].endswith("=")  # `c=(read HOME)`
         paren_depth += (op == "(") - (op == ")")
-        # A precommand word before a group is still that group (`time { …; }`, `nocorrect { …; }`: re-review of
+        # A reserved word before a group is still that group (`time { …; }`, `nocorrect { …; }`: re-review of
         # #876): without it the `;` inside reads as the pipeline's end.
         leading = [
             w
