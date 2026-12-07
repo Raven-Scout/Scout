@@ -6194,9 +6194,12 @@ def _makes_no_link(words: list[str]) -> bool:
 # Text in which a `;` may not end what a `ditto -x` before it started: a compound command (its `;` sits inside
 # it at no paren or brace depth: `ditto … | if true; then tar …; fi`), or a function or alias, whose body runs
 # where it is called. Read on the raw text, quoted words too: a match only keeps the rule on.
+# Or a `{` that isn't a parameter's (`${x}`): a group the walk's brace count may not have seen (re-review of #876).
 _NO_SEQUENCE_POINT = re.compile(
-    r"\b(?:if|case|for|foreach|while|until|repeat|select|trap|function|coproc|alias|always)\b|\(\)"
+    r"\b(?:if|case|for|foreach|while|until|repeat|select|trap|function|coproc|alias|always)\b|\(\)|(?<!\$)\{"
 )
+# Words zsh reads before a command that leave what follows a command, a `{ … }` group included.
+_PRECOMMAND_WORDS = {"time", "nocorrect", "noglob", "builtin", "command", "exec", "-"}
 
 
 def _links_may_race() -> bool:
@@ -8591,7 +8594,13 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
             variants = [(w, literal_words if lit is word_literals else lit) for w, lit in variants]
         array = bool(words) and next_op == "(" and words[-1].endswith("=")  # `c=(read HOME)`
         paren_depth += (op == "(") - (op == ")")
-        leading = list(itertools.takewhile(lambda w: w in _COMPOUND_WORDS, segment.split()))
+        # A precommand word before a group is still that group (`time { …; }`, `nocorrect { …; }`: re-review of
+        # #876): without it the `;` inside reads as the pipeline's end.
+        leading = [
+            w
+            for w in itertools.takewhile(lambda w: w in _COMPOUND_WORDS or w in _PRECOMMAND_WORDS, segment.split())
+            if w not in _PRECOMMAND_WORDS
+        ]
         compound = max(0, compound + sum(w in _OPENERS for w in leading) - sum(w in _CLOSERS for w in leading))
         brace_depth = max(0, brace_depth + leading.count("{") - leading.count("}"))
         if op in (";", "\n", "||", "&"):

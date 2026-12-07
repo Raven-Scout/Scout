@@ -1232,6 +1232,15 @@ def test_a_ditto_target_too_big_to_look_through_for_links_is_refused(
         "ditto -x -k /tmp/b.zip {S} | sh -c 'tar -xf /tmp/links.tar -C {S}'",
         "ditto -x -k /tmp/b.zip {S} | echo $(tar -xf /tmp/links.tar -C {S})",
         ": <(ditto -x -k /tmp/b.zip {S}); tar -xf /tmp/links.tar -C {S}",  # the substitution may still be running
+        # a group after a precommand word is still a group: its `;` doesn't end the pipeline
+        "time {{ cat /tmp/f | cat; ditto -x -k /tmp/b.zip {S}; }} | tar -xf /tmp/links.tar -C {S}",
+        "time {{ true; ditto -x -k /tmp/b.zip {S}; }} | tar -xf /tmp/links.tar -C {S}",
+        "nocorrect {{ cat /tmp/f | cat; ditto -x -k /tmp/b.zip {S}; }} | tar -xf /tmp/links.tar -C {S}",
+        "time {{ cat /tmp/f | cat; ditto -x -k /tmp/b.zip {S}; }} | sh -c 'tar -xf /tmp/links.tar -C {S}'",
+        "ditto -x -k /tmp/b.zip {S} | time {{ cat; tar -xf /tmp/links.tar -C {S}; }}",
+        "ditto -x -k /tmp/b.zip {S} | time {{ cat && tar -xf /tmp/links.tar -C {S}; }}",
+        "ditto -x -k /tmp/b.zip {S} | time {{ cat\ntar -xf /tmp/links.tar -C {S}; }}",
+        "ditto -x -k /tmp/b.zip {S} | nocorrect {{ cat; tar -xf /tmp/links.tar -C {S}; }}",
     ],
 )
 def test_ditto_extracting_after_a_step_that_may_make_links_is_denied(vault: Path, scratch: Path, form: str) -> None:
