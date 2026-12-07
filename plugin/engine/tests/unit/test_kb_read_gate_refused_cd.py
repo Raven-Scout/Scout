@@ -150,6 +150,19 @@ def _run(home: Path, command: str, *, cwd: Path | None = None):
         "cd ~/elsewhere; OLDPWD=~/Vault/docs/kbl; cd -; cat top.md",
         "cd ~/elsewhere; export OLDPWD=~/Vault/docs/kbl; cd -; cat top.md",
         "cd ~/elsewhere; cd ~/Vault/docs/kbl; OLDPWD=; cd - 2>/dev/null; cat top.md",
+        # after `command`, `builtin`, `noglob` or `-`, a `{`, `if` or `fi` is a program's name, not a group's or a
+        # compound command's: the `&&` list ends at the `;` as before (re-review of #876)
+        "cd docs/kbl; cd /nonexistent && command {; cat top.md",
+        "cd docs/kbl; cd /nonexistent && builtin {; cat top.md",
+        "cd docs/kbl; cd /nonexistent && noglob {; cat top.md",
+        "cd docs/kbl; cd /nonexistent && command if; cat top.md",
+        "cd docs/kbl; cd /nonexistent && command while; cat top.md",
+        "cd docs/kbl; cd /nonexistent && command {\ncat top.md",
+        # nor does one close the branch a `mkdir` sits in, which may not run
+        "cd docs/kbl; if false; then command fi; mkdir -p ~/elsewhere/out; fi; cd ~/elsewhere/out; cat top.md",
+        "cd docs/kbl; while false; do command done; mkdir -p ~/elsewhere/out; done; cd ~/elsewhere/out; cat top.md",
+        "cd docs/kbl; for i in; do builtin done; mkdir -p ~/elsewhere/out; done; cd ~/elsewhere/out; cat top.md",
+        "cd docs/kbl; if false; then - fi; mkdir -p ~/elsewhere/out; fi; cd ~/elsewhere/out; cat top.md",
     ],
 )
 def test_a_read_after_a_refused_cd_is_judged_from_where_the_shell_stayed(home: Path, command: str) -> None:
@@ -208,6 +221,8 @@ def test_a_write_after_a_refused_cd_is_judged_from_where_the_shell_stayed(home: 
         # a folder the gate can't place, from outside the KB: judged from both
         'cd "$(git -C ~/elsewhere rev-parse --show-toplevel)"; ls scripts',
         'cd "$SOMEWHERE"; ls',
+        # `time` is a reserved word: its group is one, and all of it is guarded by the `cd` that didn't work
+        "cd docs/kbl; cd /nonexistent && time { true; cat top.md; }",
     ],
 )
 def test_a_cd_that_lands_or_guards_what_follows_is_judged_as_before(home: Path, command: str) -> None:

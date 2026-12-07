@@ -170,6 +170,8 @@ AGENT_NOTES_DIR = ("knowledge-base", "from-agents")
 TITLE_REWRITES = "Scout's title-rewrite records"
 TOO_MANY = "too many paths to check"
 UNRESOLVED = "a path the gate can't resolve"
+# `ditto -x` after a step of the same command that may have made a folder link in its target (follows_links_protected).
+LINKS_UNSEEN = "an extract that follows folder links an earlier step may have made"
 INLINE_WRITE = "an inline program that writes next to a protected name"
 ANYWHERE = "a write the gate can't place"  # an option or variable it can't see decides where the file goes
 # A write below a folder the same command unpacked an archive into (or copied from another host, or copied from a
@@ -937,6 +939,59 @@ def _holds_a_repository(folder: str) -> str | None:
                     return GIT_DIR
     except OSError:
         pass  # not a folder yet: the extract makes it, and only what is above it was there to judge
+    return None
+
+
+# How many folder links below a `ditto -x` target are judged (each is looked through as an extract's folder is):
+# past this the target is refused as too many to check.
+MAX_TREE_LINKS = 64
+
+
+def follows_links_protected(target: str | Path, vault: Path | None, env: Mapping[str, str] | None = None) -> str | None:
+    """The form name when an extract into ``target`` that follows the folder links already below it (``ditto -x``)
+    could change which checks run: :func:`tree_write_protected`'s answer for the folder, or for a folder a symlink
+    anywhere below it resolves to (``S/d -> ~/.claude``: an archive member ``d/settings.json`` is written through
+    the link, review of #842, F7). Links are followed on, since ditto follows a chain of them, each folder looked
+    at once. A link to a file is replaced and one that points at nothing is refused, so neither counts. More than
+    :data:`MAX_TREE_ENTRIES` entries, or :data:`MAX_TREE_LINKS` folder links, is :data:`TOO_MANY`: fail closed."""
+    env = os.environ if env is None else env
+    found = tree_write_protected(target, vault, env)
+    if found is not None:
+        return found
+    queue = [os.path.realpath(_expand(target, env))]
+    seen: set[str] = set()
+    entries_seen = links = 0
+    while queue:
+        folder = queue.pop()
+        if folder in seen:
+            continue
+        seen.add(folder)
+        try:
+            entries = os.scandir(folder)
+        except OSError:
+            continue  # not a folder (yet): nothing below it to follow
+        with entries:
+            for entry in entries:
+                entries_seen += 1
+                if entries_seen > MAX_TREE_ENTRIES:
+                    return TOO_MANY
+                try:
+                    if not entry.is_symlink():
+                        if entry.is_dir(follow_symlinks=False):
+                            queue.append(entry.path)
+                        continue
+                    if not os.path.isdir(entry.path):
+                        continue
+                except OSError:
+                    return TOO_MANY  # an entry that can't be read can't be judged
+                links += 1
+                if links > MAX_TREE_LINKS:
+                    return TOO_MANY
+                resolved = os.path.realpath(entry.path)
+                found = tree_write_protected(resolved, vault, env)
+                if found is not None:
+                    return found
+                queue.append(resolved)
     return None
 
 

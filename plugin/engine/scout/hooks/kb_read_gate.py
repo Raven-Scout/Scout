@@ -73,6 +73,7 @@ from scout.kb.live_run import (
     _PARAM,
     _SUBST_NAME,
     _VAR,
+    FOLLOWS,
     MATCH,
     MATCH_FOLDER,
     MATCH_NAME,
@@ -292,6 +293,15 @@ def _deny_too_many(form: str) -> str:
     return (
         f"{MARK} This shell command names more files than Scout's gate checks in one call ({form}). Split it into "
         "smaller commands."
+    )
+
+
+def _deny_links_unseen(form: str) -> str:
+    return (
+        f"{MARK} In a scheduled run, `ditto -x` runs as a command of its own ({form}): it writes through the folder "
+        "symlinks already in its target, and Scout's gate can't see the ones an earlier step of the same command "
+        "may make. Run the earlier steps first and `ditto -x` in a separate command, or extract with `unzip` or "
+        "`tar`, which don't follow them."
     )
 
 
@@ -545,6 +555,7 @@ def _deny_skip_form(form: str) -> str:
     by_form = {
         hp.TOO_MANY: _deny_too_many,
         hp.UNRESOLVED: _deny_unresolved,
+        hp.LINKS_UNSEEN: _deny_links_unseen,
         hp.INLINE_WRITE: _deny_inline_write,
         hp.ANYWHERE: _deny_anywhere,
         hp.SECRETS: _deny_secrets,
@@ -938,9 +949,11 @@ def _decide_bash(
         # removal is also judged as taking any repository's git dir, hooks or config (not only the vault's): by
         # each path a glob matches and as normalised (`rm -rf R/.git/`, `R/.git//hooks`, `R/.g*`, `R/.git/hook?`:
         # review of #855, round 3).
-        check = {TREE: hook_paths.tree_write_protected, PREFIX: hook_paths.prefix_write_protected}.get(
-            str(removes), removal_of if removes else hook_paths.protected_write
-        )
+        check = {
+            TREE: hook_paths.tree_write_protected,
+            FOLLOWS: hook_paths.follows_links_protected,
+            PREFIX: hook_paths.prefix_write_protected,
+        }.get(str(removes), removal_of if removes else hook_paths.protected_write)
         # A glob writes (or removes) whatever it matches: judge each match, and the literal spelling.
         targets = _glob_targets(target)
         if targets is None:

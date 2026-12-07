@@ -49,6 +49,9 @@ from tests.unit.test_copy_extract_write_gate import (  # noqa: F401  (fixtures)
         "7z a -sdel {S}/a.7z .git/hooks",
         "7z a {S}/a.7z .git/hooks -sdel",
         "7z a -SDEL {S}/a.7z {home}/.zshrc",
+        "7z a -SDEL {S}/a.7z .git/config",  # 7-Zip takes a switch in any letter case
+        "7z a -sDel {S}/a.7z .git/config",
+        "7z A -Sdel {S}/a.7z .git/hooks",
         "7z u -sdel {S}/a.7z {home}/.claude/settings.json",
         "7z a -sdel {S}/a.7z",  # no names: everything in the folder it runs in
         "7z a -sdel {S}/a.7z @{S}/list",

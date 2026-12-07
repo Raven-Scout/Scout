@@ -617,6 +617,7 @@
     function hide() { pal.hidden = true; if (lastFocus && lastFocus.focus) lastFocus.focus(); }
     function go(l) {
       var h = l.getAttribute('data-href'); pal.hidden = true;
+      if (h.charAt(0) !== '#') { location.href = h; return; }
       var t = d.querySelector(h);
       if (t) {
         t.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });

@@ -1273,7 +1273,7 @@ def _archive_reads(name: str, args: list[str]) -> list[str | None]:
             out.append(tar.archive if tar.found and tar.archive != "-" else _STDIN)
         return out
     if name in ("7z", "7za", "7zz", "7zr"):
-        if not plain or plain[0] not in ("x", "e", "l", "t", "h"):
+        if not plain or plain[0].lower() not in ("x", "e", "l", "t", "h"):  # 7z lower-cases its command
             return []
         archives: list[str | None] = [p for p in plain[1:] if not p.startswith("-")]
         return archives[:1] or [_STDIN]
@@ -1348,7 +1348,7 @@ def _archive_inputs(name: str, args: list[str]) -> tuple[list[str], bool]:
                 out.append(w)
         return out, "-@" in flags or any(re.fullmatch(r"-[A-Za-z]*@[A-Za-z]*", f) for f in flags)
     if name in ("7z", "7za", "7zz", "7zr"):
-        if not plain or plain[0] not in ("a", "u"):
+        if not plain or plain[0].lower() not in ("a", "u"):
             return [], False
         return [p for p in plain[2:] if not p.startswith("@")] + [_UNSEEN for p in plain[2:] if p.startswith("@")], \
             False  # fmt: skip
