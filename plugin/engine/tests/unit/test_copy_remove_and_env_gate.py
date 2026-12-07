@@ -259,3 +259,57 @@ def test_tars_add_file_is_an_operand_it_reads(args: list[str]) -> None:
 
 def test_an_appended_variable_that_is_no_option_variable_changes_nothing(vault: Path, scratch: Path) -> None:
     assert _bash(vault, f'X=-q; X+=" -d /"; cd {scratch} && unzip -o z.zip') is None
+
+
+# ----- round 2: an option variable set in a way the gate doesn't follow --------------------------------------
+
+
+@pytest.mark.parametrize(
+    "setter",
+    [
+        'IFS= read -r UNZIP <<< "-d {home}"',  # an assignment ahead of the setter
+        'IFS= read -r TAR_OPTIONS <<< "-C {home}"',
+        'IFS= read -r RSYNC_PARTIAL_DIR <<< "{V}/.git/hooks"',
+        "printf -vUNZIP '%s' \"-d {home}\"",  # -v with its name attached
+        'echo "-d {home}" | read UNZIP',  # zsh runs a pipeline's last command in the shell itself
+        ": ${{UNZIP::=-d{home}}}",  # zsh's unconditional form
+        'print -v UNZIP -- "-d {home}"',
+        "typeset -T UNZIP unz; unz=(-d{home})",
+        'zstyle :x y "-d {home}"; zstyle -s :x y UNZIP',
+        'echo hi > "${{UNZIP:=-d{home}}}"',  # set in a redirect's target
+        'cat <<< "${{UNZIP::=-d{home}}}"',
+    ],
+)
+def test_an_option_variable_the_gate_cant_follow_is_denied(vault: Path, home: Path, scratch: Path, setter: str) -> None:
+    (scratch / "x").write_text("x\n")
+    made = setter.format(home=home, V=vault)
+    if "TAR_OPTIONS" in setter:
+        call = "gtar -xf a.tar"
+    elif "RSYNC" in setter:
+        call = "rsync --partial x y"
+    else:
+        call = "unzip -o z.zip"
+    name = next(n for n in ("UNZIP", "TAR_OPTIONS", "RSYNC_PARTIAL_DIR") if n in setter)
+    _denied(_bash(vault, f"{made}; export {name}; cd {scratch} && {call}"))
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "export UNZIP; cd {S} && unzip -o z.zip",
+        "unset UNZIP; cd {S} && unzip -o z.zip",
+        "echo $UNZIP; cd {S} && unzip -o z.zip",
+        'echo "$UNZIP ${{UNZIP}}"; cd {S} && unzip -o z.zip',
+        "printf '%s\\n' UNZIP; cd {S} && unzip -o z.zip",
+        '[ -n "$UNZIP" ] && echo set; cd {S} && unzip -o z.zip',
+        "export UNZIP=-q; export UNZIP; cd {S} && unzip -o z.zip",
+        "PATH+=:/opt/x/bin; cd {S} && gtar -xf a.tar",
+        "cd {S} && PATH+=:/opt/x/bin gtar -xf a.tar",
+        "CFLAGS+=-O2; cd {S} && gtar -xf a.tar",
+        "CFLAGS+=-O2; cd {S} && unzip -o z.zip",
+        "IFS= read -r line < x; cd {S} && unzip -o z.zip",
+    ],
+)
+def test_naming_an_option_variable_without_setting_it_passes(vault: Path, scratch: Path, form: str) -> None:
+    (scratch / "x").write_text("x\n")
+    assert _bash(vault, form.format(S=scratch)) is None

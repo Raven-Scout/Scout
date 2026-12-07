@@ -51,7 +51,7 @@ import subprocess
 import sys
 import time
 import unicodedata
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -720,8 +720,11 @@ def _record_listed_reads(words: list[str], fed: str | None) -> None:
         _STATE["capped"] = _STATE["capped"] or len(names) > MAX_CHECKED_PATHS
     else:
         return
+    from scout.kb.other_reads import ENV_NAMES
+
     for name in raw_read._read_names(words[0], words[1:]):
-        _set_var(name, values)
+        # an option variable holds the whole line, not one of its words: a value the gate can't read (#872)
+        _set_var(name, [SUBST] if name in ENV_NAMES else values)
 
 
 # A `date` format whose output has no `/` and no space: digits, the literal characters given, `%z`'s sign.
@@ -1814,8 +1817,11 @@ def _set_var(name: str, values: list[str]) -> None:
         _STATE["vars"][name] = values
 
 
-# `${NAME:=word}`, `${NAME=word}`: an expansion that also sets NAME.
-_SETS_IN_EXPANSION = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*):?=")
+# `${NAME:=word}`, `${NAME=word}`, zsh's `${NAME::=word}`: an expansion that also sets NAME.
+_SETS_IN_EXPANSION = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*):{0,2}=")
+# `$NAME`, `${NAME}`: an expansion that only reads NAME.
+_READS_NAME = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*")
+_NAME_IN_WORD = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*")
 
 
 def _unfollowed_env_names(words: list[str]) -> set[str]:
@@ -1833,11 +1839,37 @@ def _unfollowed_env_names(words: list[str]) -> set[str]:
     return names & ENV_NAMES
 
 
-def _record_vars(words: list[str]) -> None:
+def _named_env_names(words: list[str]) -> set[str]:
+    """The option variables a segment names anywhere but in a plain ``NAME=value``: the shell has more ways to
+    set one than the gate follows (``IFS= read -r UNZIP``, ``printf -vUNZIP``, ``print -v UNZIP``, ``typeset -T
+    UNZIP unz``, ``zstyle -s :x y UNZIP``), so each such name holds a value the gate can't read. Not a name that
+    is only read (``$UNZIP``), ``export``'s and ``unset``'s operand, or a word ``echo`` and ``printf`` print
+    (review of #872, round 2)."""
+    from scout.kb.other_reads import ENV_NAMES
+
+    rest = list(words)
+    while rest and (rest[0] in _KEYWORDS or _ASSIGN_ANY.match(rest[0])):
+        rest = rest[1:]
+    command = rest[0] if rest else ""
+    if command in ("echo", "printf") and not any(w.startswith("-v") for w in rest[1:]):
+        return set()
+    names: set[str] = set()
+    for word in rest:
+        if _ASSIGN.match(word) or (command in ("export", "unset") and word in ENV_NAMES):
+            continue
+        bare = _READS_NAME.sub("", word)
+        names.update(_NAME_IN_WORD.findall(bare))
+        if bare.startswith("-"):  # an option with its name attached (`printf -vUNZIP`)
+            names.update(name for name in ENV_NAMES if bare.endswith(name))
+    return names & ENV_NAMES
+
+
+def _record_vars(words: list[str], redirected: Sequence[str] = ()) -> None:
     """Remember what this segment sets (:func:`_record_plain_vars`), then the option variables it sets in a way
-    the gate doesn't follow, as unknown."""
+    the gate doesn't follow, or only names, as unknown. ``redirected`` holds its redirects' targets and
+    here-strings, where an expansion sets one too (``> "${UNZIP:=…}"``)."""
     _record_plain_vars(words)
-    for name in _unfollowed_env_names(words):
+    for name in _unfollowed_env_names([*words, *redirected]) | _named_env_names(words):
         _set_var(name, [SUBST])
 
 
@@ -8486,7 +8518,7 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
         # A segment that doesn't parse is the gate's misreading (a real unclosed quote is a syntax error, and nothing
         # runs): it fails closed only where it may hide a read (a reading command or an input redirect).
         _STATE["unparsed"] = unparsed or (_STATE["unparsed"] and _reads_something(words, reads))
-        _record_vars(words)
+        _record_vars(words, [*targets, *reads, *strings])
         # The same words, with what their quotes keep literal marked so (see _SHIELD): a quoted regex
         # (`grep -o "a/(b|c)[^/]*/…"`) is no glob for the read checks, and a quoted `rea?` no glob as a program.
         literal_words, literal_reads = words, reads

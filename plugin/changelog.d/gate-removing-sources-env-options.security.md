@@ -9,7 +9,8 @@
   (same files). `UNZIP="-d $HOME" unzip -o z.zip`, run from another folder, extracted over the startup files,
   on the command itself or after an `export`. `UNZIP` and `UNZIPOPT` (unzip), `ZIPOPT` and `ZIP` (zip) and
   `TAR_OPTIONS` (GNU tar) are now read as the program reads them, and a value the gate can't read (quoted,
-  set by a command, appended to with `+=`, or set inside `${UNZIP:=…}`) is denied. `RSYNC_PARTIAL_DIR` is judged
+  set by a command, appended to with `+=`, set inside `${UNZIP:=…}` or `${UNZIP::=…}`, or named by any command
+  but `export`, `unset`, `echo` and `printf`, as `read`, `printf -v`, `typeset -T` and `zstyle -s` do) is denied. `RSYNC_PARTIAL_DIR` is judged
   as `--partial-dir` is: a folder rsync writes below, under the destination when relative. A variable set
   on `env`, or ahead of `timeout`, `nice` and the other programs that run the next one, counts as one set on the
   command.
