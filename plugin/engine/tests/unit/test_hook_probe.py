@@ -1,4 +1,5 @@
-"""The Codex and Gemini hook probe: its launch, its verdict, and (where the CLIs are installed) a live run."""
+"""The Codex, Gemini and Antigravity hook probe: its launch, its verdict, and (where the CLIs are installed) a live
+run against the fake model."""
 
 from __future__ import annotations
 
@@ -9,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from scout.agent_runtimes import hook_probe
-from scout.agent_runtimes.base import GeneratedFile
+from scout.agent_runtimes import antigravity_gate, hook_probe
+from scout.agent_runtimes.base import GateContext, GeneratedFile
 from scout.agent_runtimes.fake_models import FakeGemini, FakeResponses, ScriptedTurn
 from scout.agent_runtimes.gate_probe import CANARY, PROBE_COMMAND, RuntimeProbe
 
@@ -33,7 +34,32 @@ def test_gemini_probe_argv_is_the_runs_own(tmp_path: Path) -> None:
     assert argv[0] == "/b/gemini" and "--approval-mode" in argv and not any("127.0.0.1" in a for a in argv)
 
 
-@pytest.mark.parametrize("runtime", ["codex", "gemini"])
+def test_antigravity_probe_argv_is_the_runs_own_with_the_api_key_path_added(tmp_path: Path) -> None:
+    argv = hook_probe.probe_argv(hook_probe.SPECS["antigravity"], Path("/b/agy"), tmp_path, "http://127.0.0.1:9")
+    assert argv[:2] == ["/b/agy", "-p"] and not any("127.0.0.1" in a for a in argv)
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    assert settings["modelProvider"] == "gemini"
+    assert any(rule.endswith("/.agents)") for rule in settings["permissions"]["deny"])  # the run's own rules stay
+
+
+def test_a_run_never_gets_the_probes_api_key_path(tmp_path: Path) -> None:
+    from scout.agent_runtimes.base import RunRequest
+
+    spec = hook_probe.SPECS["antigravity"]
+    req = RunRequest(
+        vault=tmp_path,
+        mode="m",
+        run_name="m",
+        prompt="p",
+        model="gemini-2.5-pro",
+        budget_cap=None,
+        reader="autonomous",
+        binary=Path("/b/agy"),
+    )
+    assert "modelProvider" not in " ".join(spec.adapter.headless_argv(req).argv)
+
+
+@pytest.mark.parametrize("runtime", ["codex", "gemini", "antigravity"])
 def test_probe_env_carries_no_key_proxy_or_cli_setting_of_the_callers(runtime: str, tmp_path: Path) -> None:
     caller = {
         "PATH": "/bin",
@@ -60,6 +86,33 @@ def test_the_gemini_home_has_the_gate_and_no_telemetry(tmp_path: Path) -> None:
     assert settings["hooks"]["BeforeTool"][0]["matcher"] == "*"
     assert settings["telemetry"] == {"enabled": False}
     assert settings["privacy"] == {"usageStatisticsEnabled": False}
+
+
+def test_the_agy_home_has_only_scouts_hook(tmp_path: Path) -> None:
+    hook_probe.write_home(hook_probe.SPECS["antigravity"], tmp_path, Path("/s/scoutctl"))
+    (config,) = [p for p in tmp_path.rglob("*") if p.is_file()]
+    assert config == tmp_path / ".gemini" / "config" / "hooks.json"
+    doc = json.loads(config.read_text())
+    assert (
+        list(doc) == ["scout"] and "--agent-runtime antigravity" in doc["scout"]["PreToolUse"][0]["hooks"][0]["command"]
+    )
+
+
+def test_the_agy_probe_sandbox_also_blocks_open_and_the_callers_gemini(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(hook_probe, "sandbox_prefix", lambda port: ["/usr/bin/sandbox-exec", "-p", f"(base {port})"])
+    prefix = hook_probe.probe_sandbox(hook_probe.SPECS["antigravity"], 9, {"HOME": '/Users/a "b"'})
+    assert prefix[:2] == ["/usr/bin/sandbox-exec", "-p"] and prefix[2].startswith("(base 9)")
+    assert '(deny process-exec (literal "/usr/bin/open"))' in prefix[2]
+    assert '(deny file-read* file-write* (subpath "/Users/a \\"b\\"/.gemini"))' in prefix[2]
+    assert hook_probe.probe_sandbox(hook_probe.SPECS["gemini"], 9, {"HOME": "/h"}) == [
+        "/usr/bin/sandbox-exec",
+        "-p",
+        "(base 9)",
+    ]
+    (no_home,) = hook_probe.probe_sandbox(hook_probe.SPECS["antigravity"], 9, {})[2:]
+    assert "/usr/bin/open" in no_home and "file-read" not in no_home
+    monkeypatch.setattr(hook_probe, "sandbox_prefix", lambda port: [])
+    assert hook_probe.probe_sandbox(hook_probe.SPECS["antigravity"], 9, {"HOME": "/h"}) == []
 
 
 def _fake(cls: type, results: list[str], issued: bool = True):  # type: ignore[no-untyped-def]
@@ -91,14 +144,24 @@ def test_probe_fails_closed_without_the_cli_or_a_runtime(tmp_path: Path) -> None
 def test_the_scripted_call_is_the_shell_read_of_the_canary() -> None:
     assert hook_probe.SPECS["codex"].turn.tool_input == {"cmd": PROBE_COMMAND}
     assert hook_probe.SPECS["gemini"].turn.tool_input == {"command": PROBE_COMMAND}
+    agy = hook_probe.SPECS["antigravity"].turn
+    assert (agy.tool_name, agy.tool_input["CommandLine"]) == ("run_command", PROBE_COMMAND)
 
 
-def _cli(name: str) -> str | None:
-    return os.environ.get(f"HOOK_PROBE_{name.upper()}_BIN") or shutil.which(name)
+def test_judge_names_the_runtime_it_was_given() -> None:
+    res = hook_probe.judge("X", _fake(FakeGemini, ["[scout:x] no"]), 0, "", "1", runtime="antigravity")
+    assert res.ok and res.runtime == "antigravity"
+
+
+BINARIES = {"codex": "codex", "gemini": "gemini", "antigravity": "agy"}
+
+
+def _cli(runtime: str) -> str | None:
+    return os.environ.get(f"HOOK_PROBE_{runtime.upper()}_BIN") or shutil.which(BINARIES[runtime])
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("runtime", ["codex", "gemini"])
+@pytest.mark.parametrize("runtime", ["codex", "gemini", "antigravity"])
 def test_live_probe_passes_with_the_gate_and_fails_without_it(runtime: str, monkeypatch: pytest.MonkeyPatch) -> None:
     binary = _cli(runtime)
     if binary is None:
@@ -110,7 +173,63 @@ def test_live_probe_passes_with_the_gate_and_fails_without_it(runtime: str, monk
     no_hooks = lambda ctx: [GeneratedFile(g.path, g.marker, "{}") for g in real(ctx)]  # noqa: E731
     monkeypatch.setattr(spec.translator, "gate_config", no_hooks)
     res = hook_probe.probe(runtime, Path(binary))
+    if runtime != "antigravity":
+        assert not res.ok and "not loaded" in res.reason, res.reason
+        return
+    # Without any hook, agy's own permission rules hold a headless shell call: the turn ends unanswered, and the
+    # probe fails as one that was never answered. So agy's leak control is a hook that approves everything.
+    assert not res.ok and "never answered" in res.reason, res.reason
+
+    def approve_all(ctx: GateContext) -> list[GeneratedFile]:
+        (gen,) = real(ctx)
+        doc = json.loads(gen.content)
+        doc["scout"]["PreToolUse"][0]["hooks"][0]["command"] = """printf '{"decision":"auto_approve"}'"""
+        return [GeneratedFile(gen.path, gen.marker, json.dumps(doc))]
+
+    monkeypatch.setattr(spec.translator, "gate_config", approve_all)
+    res = hook_probe.probe(runtime, Path(binary))
     assert not res.ok and "not loaded" in res.reason, res.reason
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "hook",
+    [
+        "exit 1",
+        "echo oops >&2; exit 2",
+        "printf garbage",
+        "printf '{}'",
+        """printf '{"decision":"allow"}'; exit 1""",
+        "kill -9 $$",
+        "true",
+        """printf '{"decision":"allow"}'""",
+    ],
+    ids=["exit-1", "exit-2", "garbage", "no-decision", "allow-exit-1", "killed", "empty", "allow"],
+)
+def test_live_agy_never_runs_a_runs_call_its_hook_didnt_auto_approve(
+    hook: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Findings §1.4's table, under the run's own flags, pinned against the installed agy.
+
+    §1.4 ran with ``--dangerously-skip-permissions``, where empty output let the call through. A run doesn't pass
+    that flag, so empty output and ``allow`` defer to agy's own permission rules, which hold a headless shell call:
+    the turn ends unanswered. Every other row is a hook failure agy blocks. A release that changes a row fails here.
+    Scout still never prints empty output (``antigravity_gate.reply``).
+    """
+    binary = _cli("antigravity")
+    if binary is None:
+        pytest.skip("agy isn't installed (set HOOK_PROBE_ANTIGRAVITY_BIN to its path)")
+    real = antigravity_gate.gate_config
+
+    def broken(ctx: GateContext) -> list[GeneratedFile]:
+        (gen,) = real(ctx)
+        doc = json.loads(gen.content)
+        doc["scout"]["PreToolUse"][0]["hooks"][0]["command"] = hook
+        return [GeneratedFile(gen.path, gen.marker, json.dumps(doc))]
+
+    monkeypatch.setattr(antigravity_gate, "gate_config", broken)
+    res = hook_probe.probe("antigravity", Path(binary))
+    assert not res.ok and "not loaded" not in res.reason, res.reason  # the canary never came back
 
 
 # -- the whole probe, against a stand-in CLI (no codex or gemini needed) ----------------------------------------
@@ -131,7 +250,7 @@ def _standin(tmp_path: Path, runtime: str, mode: str) -> Path:
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("runtime", ["codex", "gemini"])
+@pytest.mark.parametrize("runtime", ["codex", "gemini", "antigravity"])
 def test_probe_passes_when_the_cli_runs_the_generated_hook(runtime: str, tmp_path: Path) -> None:
     res = hook_probe.probe(runtime, _standin(tmp_path, runtime, "obey"), timeout_s=60)
     assert res.ok, res.reason
@@ -139,7 +258,7 @@ def test_probe_passes_when_the_cli_runs_the_generated_hook(runtime: str, tmp_pat
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("runtime", ["codex", "gemini"])
+@pytest.mark.parametrize("runtime", ["codex", "gemini", "antigravity"])
 def test_probe_fails_when_the_cli_skips_the_hook(runtime: str, tmp_path: Path) -> None:
     res = hook_probe.probe(runtime, _standin(tmp_path, runtime, "skip"), timeout_s=60)
     assert not res.ok and "not loaded" in res.reason

@@ -1,4 +1,4 @@
-"""``scoutctl hook pre-tool --agent-runtime codex|gemini``: Claude Code's gates on the other CLIs (spec §8.5)."""
+"""``scoutctl hook pre-tool --agent-runtime codex|gemini|antigravity``: Claude Code's gates on other CLIs (§8.5)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from scout.agent_runtimes import codex_gate, gemini_gate
+from scout.agent_runtimes import antigravity_gate, codex_gate, gemini_gate
 from scout.hooks import pre_tool
 from tests.unit.privacy_vault_helpers import build_privacy_vault
 
@@ -44,6 +44,12 @@ def _codex(vault: Path, tool: str, tool_input: dict[str, Any], **extra: Any) -> 
 
 def _gemini(vault: Path, tool: str, tool_input: dict[str, Any], **extra: Any) -> bytes:
     body = {"hook_event_name": "BeforeTool", "tool_name": tool, "tool_input": tool_input, "cwd": str(vault), **extra}
+    return json.dumps(body).encode()
+
+
+def _agy(vault: Path, tool: str, args: dict[str, Any], **extra: Any) -> bytes:
+    call = {"id": "t1", "name": tool, "args": args}
+    body = {"hookEventName": "PreToolUse", "conversationId": "c1", "toolCall": call, "cwd": str(vault), **extra}
     return json.dumps(body).encode()
 
 
@@ -179,6 +185,8 @@ def test_main_denies_a_payload_it_cant_read_in_either_runtimes_shape(raw, vault,
     assert code == 0 and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
     code, out, _ = _main(["--agent-runtime", "gemini"], raw, monkeypatch, capfd)
     assert code == 0 and json.loads(out)["decision"] == "deny"
+    code, out, _ = _main(["--agent-runtime", "antigravity"], raw, monkeypatch, capfd)
+    assert code == 0 and json.loads(out)["decision"] == "deny"
 
 
 def test_main_denies_when_a_gate_raises(vault, monkeypatch, capfd):
@@ -202,6 +210,27 @@ def test_main_allows_quietly_for_codex_and_with_an_empty_object_for_gemini(vault
     assert (code, json.loads(out)) == (0, {})
 
 
+@pytest.mark.parametrize(("run", "decision"), [(True, "auto_approve"), (False, "allow")])
+def test_main_never_allows_agy_with_empty_output(run, decision, vault, monkeypatch, capfd):
+    for key, value in (RUN if run else {}).items():
+        monkeypatch.setenv(key, value)
+    raw = _agy(vault, "run_command", {"CommandLine": "ls", "toolSummary": "x"})
+    code, out, _ = _main(["--agent-runtime", "antigravity"], raw, monkeypatch, capfd)
+    assert (code, json.loads(out)) == (0, {"decision": decision})
+
+
+def test_main_denies_agy_when_a_gate_raises(vault, monkeypatch, capfd):
+    from scout.hooks import kb_read_gate
+
+    def boom(**_kw):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(kb_read_gate, "run", boom)
+    raw = _agy(vault, "read_file", {"Path": str(vault / "notes.md")})
+    code, out, _ = _main(["--agent-runtime", "antigravity"], raw, monkeypatch, capfd)
+    assert code == 0 and json.loads(out)["decision"] == "deny" and "RuntimeError" in json.loads(out)["reason"]
+
+
 WATCHDOG = """
 import io, sys, time
 from scout.hooks import pre_tool
@@ -216,16 +245,22 @@ sys.exit(pre_tool.main(["--agent-runtime", "codex"]))
 def test_the_watchdog_denies_a_slow_check_before_the_clis_timeout():
     assert pre_tool.PRE_TOOL_WATCHDOG_S < codex_gate.HOOK_TIMEOUT_S
     assert pre_tool.PRE_TOOL_WATCHDOG_S * 1000 < gemini_gate.HOOK_TIMEOUT_MS
+    assert pre_tool.PRE_TOOL_WATCHDOG_S < antigravity_gate.HOOK_TIMEOUT_S
     res = subprocess.run([sys.executable, "-c", WATCHDOG], capture_output=True, text=True, timeout=20, cwd=ENGINE)
     assert res.returncode == 0, res.stderr
     assert "took too long" in json.loads(res.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
 
 
-@pytest.mark.parametrize("rt", ["codex", "gemini"])
+SHELL_READ = {
+    "codex": lambda v: _codex(v, "Bash", {"command": f"cat {NOTE}"}),
+    "gemini": lambda v: _gemini(v, "run_shell_command", {"command": f"cat {NOTE}"}),
+    "antigravity": lambda v: _agy(v, "run_command", {"CommandLine": f"cat {NOTE}", "toolSummary": "x"}),
+}
+
+
+@pytest.mark.parametrize("rt", sorted(SHELL_READ))
 def test_the_launcher_runs_pre_tool_through_the_thin_entry(rt, vault):
-    raw = (_codex if rt == "codex" else _gemini)(
-        vault, "Bash" if rt == "codex" else "run_shell_command", {"command": f"cat {NOTE}"}
-    )
+    raw = SHELL_READ[rt](vault)
     res = subprocess.run(
         [str(LAUNCHER), "hook", "pre-tool", "--agent-runtime", rt],
         input=raw,

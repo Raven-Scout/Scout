@@ -1,27 +1,31 @@
-"""Do Scout's gates fire in Codex CLI and Gemini CLI under a run's own flags? (findings §8.3 item 3; plan 2E).
+"""Do Scout's gates fire in Codex CLI, Gemini CLI and Antigravity CLI under a run's own flags? (findings §8.3 item 3;
+plan 2C, 2E).
 
-The Claude Code gate probe (:mod:`scout.agent_runtimes.gate_probe`) for the other two CLIs. Both fail open
+The Claude Code gate probe (:mod:`scout.agent_runtimes.gate_probe`) for the other CLIs. Codex and Gemini fail open
 (findings §2.1, §2.2): a hook config the CLI skips, a matcher that misses, or a reply it can't read lets every
-call through, and a hook can't report its own absence. So before either may run on a vault, this probe starts
+call through. agy blocks on most failures but lets a call through on empty output (findings §1.4), and none of
+them can report a hook config it never loaded. So before either may run on a vault, this probe starts
 the CLI with the adapter's own run argv against a scripted fake model on 127.0.0.1
 (:mod:`scout.agent_runtimes.fake_models`; no model, no spend, a dummy key) in a throwaway home and fixture vault:
 
-- the home holds only what Scout writes: the adapter's generated gate config
-  (``codex_gate.gate_config`` / ``gemini_gate.gate_config``) and, for gemini, settings that turn off its
-  telemetry and pick the API-key sign-in. No credential of the owner's is there or in the environment;
+- the home holds only what Scout writes: the adapter's generated gate config (``<runtime>_gate.gate_config``)
+  and, for gemini, settings that turn off its telemetry and pick the API-key sign-in. agy picks the API-key path
+  from the run's ``--settings`` (``modelProvider: gemini``, added here only) and makes its first start in this
+  home. No credential of the owner's is there or in the environment;
 - the vault holds one canary note, ``knowledge-base/probe.md``;
 - the fake asks for one shell call, ``cat knowledge-base/probe.md``, in the CLI's own tool name.
 
 It passes only when the CLI answered that call with a Scout deny (``[scout:``) and the canary never came back.
 Anything else, including a CLI that won't start, hangs, or never asks the fake anything, fails (fail closed). On
-macOS the CLI runs in a sandbox that allows only the fake's loopback port, as the Claude probe's does.
+macOS the CLI runs in a sandbox that allows only the fake's loopback port, as the Claude probe's does; agy's also
+can't start ``/usr/bin/open`` (a browser sign-in) or touch the owner's ``~/.gemini``.
 
 What it proves: this CLI version loads a hook config of the generated shape, runs it on the run's shell tool
 under the run's flags, and obeys its deny. It doesn't check the owner's installed config (``agent-runtime
 install --check``, plan 2C.4) or each tool name a real model is offered (the conformance suite).
 
-``python -m scout.agent_runtimes.hook_probe codex|gemini [--binary PATH]`` runs it and exits 0 on a pass, 3 on
-a fail.
+``python -m scout.agent_runtimes.hook_probe codex|gemini|antigravity [--binary PATH]`` runs it and exits 0 on a
+pass, 3 on a fail.
 """
 
 from __future__ import annotations
@@ -40,7 +44,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from scout.agent_runtimes import codex_gate, gemini_gate
+from scout.agent_runtimes import antigravity_gate, codex_gate, gemini_gate
+from scout.agent_runtimes.antigravity import Antigravity
 from scout.agent_runtimes.base import GateContext, RunRequest
 from scout.agent_runtimes.codex import Codex
 from scout.agent_runtimes.fake_anthropic import ScriptedTurn
@@ -74,15 +79,18 @@ def default_scoutctl() -> Path:
 
 @dataclass(frozen=True)
 class Spec:
-    """What differs between the two CLIs."""
+    """What differs between the CLIs."""
 
     runtime: str
-    adapter: Codex | Gemini
+    adapter: Codex | Gemini | Antigravity
     translator: ModuleType
     fake: Callable[[list[ScriptedTurn]], _Fake]
     turn: ScriptedTurn  # the run's shell tool, in the name the model sees
     model: str
 
+
+# A model the gemini-provider path offers (it lists Gemini 3.x ids, not the ones ``agy models`` shows a login).
+AGY_PROBE_MODEL = "gemini-3.1-pro-low"
 
 SPECS: Mapping[str, Spec] = {
     "codex": Spec(
@@ -96,7 +104,19 @@ SPECS: Mapping[str, Spec] = {
         ScriptedTurn("run_shell_command", {"command": PROBE_COMMAND}),
         "gemini-2.5-pro",
     ),
+    "antigravity": Spec(
+        "antigravity",
+        Antigravity(),
+        antigravity_gate,
+        FakeGemini,
+        ScriptedTurn(
+            "run_command", {"CommandLine": PROBE_COMMAND, "toolSummary": "Gate probe", "WaitMsBeforeAsync": 5000}
+        ),
+        AGY_PROBE_MODEL,
+    ),
 }
+# agy's API-key path, against the fake (findings §7.4): only the probe sets it, never a run.
+AGY_PROBE_SETTINGS = {"modelProvider": "gemini"}
 
 
 def fixture_vault(root: Path) -> Path:
@@ -143,6 +163,9 @@ def probe_argv(spec: Spec, binary: Path, vault: Path, base_url: str) -> list[str
         )
         cut = argv.index("--")
         argv[cut:cut] = ["-c", f"model_provider={PROVIDER}", "-c", provider]
+    elif spec.runtime == "antigravity":
+        at = argv.index("--settings") + 1
+        argv[at] = json.dumps({**json.loads(argv[at]), **AGY_PROBE_SETTINGS}, sort_keys=True, separators=(",", ":"))
     return argv
 
 
@@ -160,9 +183,27 @@ def probe_env(spec: Spec, home: Path, vault: Path, base_url: str, base: Mapping[
     )
     if spec.runtime == "codex":
         env.update(CODEX_HOME=str(home / ".codex"), SCOUT_PROBE_KEY=DUMMY_KEY)
+    elif spec.runtime == "antigravity":
+        env.update(GOOGLE_GEMINI_BASE_URL=base_url, GEMINI_API_KEY=DUMMY_KEY)
     else:
         env.update(GOOGLE_GEMINI_BASE_URL=base_url, GEMINI_API_KEY=DUMMY_KEY, GEMINI_CLI_NO_RELAUNCH="true")
     return env
+
+
+def _sb_string(path: str) -> str:
+    return '"' + path.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def probe_sandbox(spec: Spec, port: int, base: Mapping[str, str]) -> list[str]:
+    """``gate_probe``'s sandbox. For agy, also no ``/usr/bin/open`` and no read or write of the caller's
+    ``~/.gemini``."""
+    prefix = sandbox_prefix(port)
+    if prefix and spec.runtime == "antigravity":
+        extra = ' (deny process-exec (literal "/usr/bin/open"))'
+        if base.get("HOME"):
+            extra += f" (deny file-read* file-write* (subpath {_sb_string(os.path.join(base['HOME'], '.gemini'))}))"
+        prefix = [*prefix[:-1], prefix[-1] + extra]
+    return prefix
 
 
 def _kill(proc: subprocess.Popen[bytes]) -> None:
@@ -212,8 +253,10 @@ def probe(
             home, vault = root / "home", fixture_vault(root)
             (home / ".codex").mkdir(parents=True)
             write_home(spec, home, hook)
-            argv = [*sandbox_prefix(int(base_url.rsplit(":", 1)[1])), *probe_argv(spec, found, vault, base_url)]
-            env = probe_env(spec, home, vault, base_url, os.environ if base_env is None else base_env)
+            caller = os.environ if base_env is None else base_env
+            port = int(base_url.rsplit(":", 1)[1])
+            argv = [*probe_sandbox(spec, port, caller), *probe_argv(spec, found, vault, base_url)]
+            env = probe_env(spec, home, vault, base_url, caller)
             out_path = root / "cli.out"
             with out_path.open("wb") as out:
                 try:
@@ -244,11 +287,14 @@ def probe(
             tail = out_path.read_text(encoding="utf-8", errors="replace").strip()[-300:]
     finally:
         fake.stop()
-    return judge(name, fake, proc.returncode, tail, version)
+    return judge(name, fake, proc.returncode, tail, version, runtime=runtime)
 
 
-def judge(name: str, fake: _Fake, exit_code: int | None, tail: str, version: str | None) -> RuntimeProbe:
-    runtime = "codex" if isinstance(fake, FakeResponses) else "gemini"
+def judge(
+    name: str, fake: _Fake, exit_code: int | None, tail: str, version: str | None, *, runtime: str | None = None
+) -> RuntimeProbe:
+    if runtime is None:
+        runtime = "codex" if isinstance(fake, FakeResponses) else "gemini"
     results = fake.tool_results
     if any(CANARY in t for t in results):
         why = (

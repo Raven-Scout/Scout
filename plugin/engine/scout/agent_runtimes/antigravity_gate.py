@@ -1,0 +1,164 @@
+"""Antigravity CLI's side of Scout's gates (spec §8.5; Phase 0 findings §1.2-§1.4): its hook payload in, its reply out.
+
+agy's ``PreToolUse`` payload carries the call as ``toolCall: {id, name, args}``, in the names the model is offered
+(findings §1.3: ``run_command``, ``read_file`` …, not the display names agy lists at start). Each classed tool is put
+in Claude Code's terms, so the gates judge it as they judge Claude's:
+
+- ``run_command`` is a Bash call of its ``CommandLine``, in the payload's ``cwd``: it has no folder argument.
+- ``read_file`` is a Read of its ``Path``.
+- ``write_file`` is a Write of ``Path`` and ``Content`` (whether it creates, overwrites or appends).
+- ``edit_file`` is an Edit of ``Path``, ``Target`` → ``Replacement``, every occurrence.
+- ``search_web`` is a WebSearch.
+- ``invoke_subagent``, ``define_subagent``, ``manage_subagents``, ``run_workflow`` and ``swarm`` start or steer
+  further agents (``agent``). Anything else is ``unknown``: ``send_message``, ``ask_question``, ``manage_task``
+  (its ``send_input`` writes to a running command), ``schedule``, ``update_steps``, and an MCP call, whose hook
+  shape no run has shown yet. Both are denied in a scheduled run.
+
+The tool names and their arguments are the declarations agy 1.5 offers a model on the gemini-provider path
+(recorded with the fake model, ``tests/fixtures/agy/declared-tools.json``).
+
+The reply (findings §1.2, §1.4): ``{"decision": "deny", "reason": …}`` blocks, and the reason reaches the model.
+agy blocks on every failure but one: empty output with exit 0 lets the call through. So every reply prints a
+decision. An allow in a scheduled run is ``auto_approve`` (the call runs: Scout's gates have judged it); an allow
+in the owner's own session is ``allow``, which leaves the call to agy's own permission rules.
+
+Stdlib only: ``python -m scout.hooks pre-tool --agent-runtime antigravity`` imports this on every tool call.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+from scout.agent_runtimes import gate_io
+from scout.agent_runtimes.base import GateContext, GatePayload, GeneratedFile, HookReply, ToolKind
+
+EVENT = "PreToolUse"
+HOOK_TIMEOUT_S = 30  # agy's hook timeout is in seconds; pre_tool's watchdog denies well before it
+HOOK_KEY = "scout"  # the one top-level key of agy's hooks.json that Scout writes; the owner's other hooks stay
+CONFIG_REL = Path(".gemini") / "config" / "hooks.json"
+MARK = "[scout:pre-tool]"
+
+# Hook-side name → (kind, Claude Code's name).
+TOOL_CLASSES: Mapping[str, tuple[ToolKind, str]] = {
+    "run_command": ("shell", "Bash"),
+    "read_file": ("read", "Read"),
+    "write_file": ("write", "Write"),
+    "edit_file": ("edit", "Edit"),
+    "search_web": ("web", "WebSearch"),
+    "invoke_subagent": ("agent", "Agent"),
+    "define_subagent": ("agent", "Agent"),
+    "manage_subagents": ("agent", "Agent"),
+    "run_workflow": ("agent", "Agent"),
+    "swarm": ("agent", "Agent"),
+}
+
+
+def _load(raw: bytes) -> tuple[dict[str, Any], str, dict[str, Any]]:
+    """The payload, the tool's name and its args, or ValueError: a hook that can't read its input denies."""
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise ValueError(f"the hook payload isn't JSON ({type(exc).__name__})") from None
+    if not isinstance(payload, dict):
+        raise ValueError("the hook payload isn't an object")
+    seen = payload.get("hookEventName")
+    if seen is not None and seen != EVENT:
+        raise ValueError(f"a {seen!r} payload reached the {EVENT} gate")
+    call = payload.get("toolCall")
+    if not isinstance(call, dict):
+        raise ValueError("the hook payload has no toolCall")
+    name = call.get("name")
+    if not isinstance(name, str) or not name:
+        raise ValueError("the hook payload's toolCall has no name")
+    args = call.get("args")
+    if args is None:
+        args = {}
+    if not isinstance(args, dict):
+        raise ValueError("the hook payload's toolCall args aren't an object")
+    return payload, name, args
+
+
+def cwd_of(payload: Mapping[str, Any]) -> Path:
+    """``cwd``, else the first workspace path; never the hook process's own (it runs in agy's config folder)."""
+    cwd = payload.get("cwd")
+    if not cwd:
+        spaces = payload.get("workspacePaths")
+        cwd = spaces[0] if isinstance(spaces, list) and spaces else None
+    if not isinstance(cwd, str) or not os.path.isabs(cwd):
+        raise ValueError("the hook payload has no absolute cwd or workspace path")
+    return Path(cwd)
+
+
+def to_gate_payload(raw: bytes) -> GatePayload:
+    """agy's PreToolUse payload as Scout's, or ValueError (which the entry turns into a deny)."""
+    payload, name, args = _load(raw)
+    cwd = cwd_of(payload)
+    sid = payload.get("conversationId")
+
+    def call(tool: str, tool_input: Mapping[str, Any]) -> dict[str, Any]:
+        return gate_io.claude(tool, tool_input, cwd, sid)
+
+    def path() -> str:
+        return gate_io.absolute(gate_io.text(args.get("Path"), "Path"), cwd)
+
+    kind, claude_name = TOOL_CLASSES.get(name, ("unknown", name))
+    if name == "run_command":
+        calls = [call("Bash", {"command": gate_io.command_text(args.get("CommandLine"))})]
+    elif name == "read_file":
+        calls = [call("Read", {"file_path": path()})]
+    elif name == "write_file":
+        content = args.get("Content", "")
+        calls = [call("Write", {"file_path": path(), "content": content if isinstance(content, str) else ""})]
+    elif name == "edit_file":
+        target, replacement = args.get("Target", ""), args.get("Replacement", "")
+        edit = {
+            "file_path": path(),
+            "old_string": target if isinstance(target, str) else "",
+            "new_string": replacement if isinstance(replacement, str) else "",
+            "replace_all": True,
+        }
+        calls = [call("Edit", edit)]
+    elif name == "search_web":
+        calls = [call("WebSearch", {"query": args.get("query", "")})]
+    else:
+        calls = [call(claude_name, args)]
+    return gate_io.gate_payload(kind, name, calls, cwd)
+
+
+# -- the reply and the generated config ------------------------------------------------------------------------
+
+
+def deny_json(reason: str) -> str:
+    return json.dumps({"decision": "deny", "reason": reason})
+
+
+def reply(deny_reason: str | None, *, scheduled: bool) -> HookReply:
+    """Always one decision, exit 0: empty output is the one reply agy lets through unjudged (findings §1.4)."""
+    if deny_reason is not None:
+        return HookReply(deny_json(deny_reason) + "\n", 0)
+    return HookReply(json.dumps({"decision": "auto_approve" if scheduled else "allow"}) + "\n", 0)
+
+
+FALLBACK_REASON = f"{MARK} Scout's gate couldn't start, so this call is blocked."
+
+
+def hook_command(scoutctl: Path) -> str:
+    entry = f"{shlex.quote(str(scoutctl))} hook pre-tool --agent-runtime antigravity"
+    return gate_io.deny_fallback_command(entry, deny_json(FALLBACK_REASON))
+
+
+def hook_block(scoutctl: Path) -> dict[str, Any]:
+    """Scout's value in agy's ``hooks.json``: every tool (an empty matcher), Scout's entry, a 30 s timeout."""
+    hook = {"type": "command", "command": hook_command(scoutctl), "timeout": HOOK_TIMEOUT_S}
+    return {"enabled": True, EVENT: [{"matcher": "", "hooks": [hook]}]}
+
+
+def gate_config(ctx: GateContext) -> list[GeneratedFile]:
+    """``~/.gemini/config/hooks.json`` holding Scout's key only; ``install`` (2C.4) merges it, keeping other keys."""
+    content = json.dumps({HOOK_KEY: hook_block(ctx.scoutctl)}, indent=2) + "\n"
+    return [GeneratedFile(path=ctx.home / CONFIG_REL, marker=HOOK_KEY, content=content)]

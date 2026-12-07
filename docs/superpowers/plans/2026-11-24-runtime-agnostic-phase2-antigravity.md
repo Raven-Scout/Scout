@@ -310,6 +310,14 @@ Tests: `test_install_writes_only_its_own_key`, `test_install_is_idempotent`, `te
 
 **2C done when:** the translation table test is green for every fixture, the generated config is drift-tested, and `hooks.json` is byte-identical.
 
+**Seen while building 2C (2026-12-07, agy 1.5.17 and 1.5.25, fake model only).** 2C.1 and 2C.3 had landed with Codex and Gemini (#838); this PR adds agy's translator (2C.2) and its probe. 2C.4 (`install`) is the next stacked PR.
+- **The hook-side tools are the 15 a model is offered** on the gemini-provider path, recorded from the fake's request (`tests/fixtures/agy/declared-tools.json`, names and argument names only): `read_file`, `run_command`, `write_file`, `edit_file`, `search_web`, the five agent tools, and `send_message`, `ask_question`, `manage_task`, `schedule`, `update_steps`.
+  - `edit_file` is `Path`, `Target`, `Replacement` (every occurrence). `run_command` has no folder argument, so it runs in the payload's `cwd`.
+  - Left unclassed, so denied in a run: `manage_task` (its `send_input` writes to a running command), `send_message`, `ask_question`, `schedule`, `update_steps` (only a checklist, but a run doesn't need it), and MCP calls (no run has shown their hook shape).
+- **The probe's model.** On the gemini-provider path agy refuses `gemini-2.5-pro` and offers Gemini 3.x ids. The probe uses `gemini-3.1-pro-low` (`hook_probe.AGY_PROBE_MODEL`). A real run's model is still the owner's choice from `agy models`.
+- **Under a run's own flags, a hook that doesn't approve never lets a call run [run].** §1.4's table ran with `--dangerously-skip-permissions`, where empty output let a call through. A run doesn't pass that flag. Then empty output, `{"decision":"allow"}` and no hook at all defer to agy's own permission rules, which hold a headless `run_command`: the turn ends unanswered, exit 0. Every hook failure still blocks. So `auto_approve` is what makes a run's call run, and agy's permission rules are a second layer under Scout's hook. `test_live_agy_never_runs_a_runs_call_its_hook_didnt_auto_approve` pins each row against the installed agy.
+- **Writes to agy's gate config are already denied** by the existing write gate (`.gemini` and `.agents` are protected roots): a run's `write_file` to `~/.gemini/config/hooks.json` or `<vault>/.agents/hooks.json`, and `rm` of the former. `test_a_run_cant_write_agys_gate_config` is in this PR.
+
 ---
 
 ## PR 2D: Privacy: local-only paths are withheld from non-Anthropic runs (spec §8.4)
