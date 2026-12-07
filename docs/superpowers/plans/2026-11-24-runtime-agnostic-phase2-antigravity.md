@@ -319,7 +319,7 @@ Tests: `test_install_writes_only_its_own_key`, `test_install_is_idempotent`, `te
 ### Task 2D.4: The kernel withholds local-only paths from non-Anthropic runs (Jordan, 2026-11-25; findings §7.4.6)
 
 - **Why.** 2D.1 and 2D.2 are hook and CLI gates. They judge a shell command by its text, so a script, a built path or a second conversation can get around them (findings §7.4.1). The boundary is the kernel, as it already is for `~/.scout-secrets`.
-- **What.** When the run's provider isn't `anthropic`, `scout.sandbox.profile` adds `file-read-data` denies for every local-only path. The list is built at launch, outside the sandbox, from `scout.kb.privacy.classify` over the vault.
+- **What.** When the run's runtime isn't an Anthropic one (`registry.ANTHROPIC_RUNTIMES`, by its registered id, as `exec.is_anthropic` does; never the adapter's own `provider`), `scout.sandbox.profile` adds `file-read-data` denies for every local-only path. The list is built at launch, outside the sandbox, from `scout.kb.privacy.classify` over the vault.
   - Folder-level classes become `subpath` rules, and single notes become `literal` rules.
   - An unknown runtime id counts as non-Anthropic, as in 2D.1.
 - **`scoutctl kb` inside the run** can then fail to read a local-only note. A read it can't do counts as withheld (fail closed), never as an error that prints a path's contents.
@@ -434,9 +434,9 @@ Every box below that runs a real model waits for the 7.2 gate (decision 11), and
     - Building and testing against the fake endpoint goes on. The text-matching deny from 2A stays on either way.
     - The design must assume a run can reach the server's port. The run profile allows loopback TCP, so a command that prints the environment once and then calls the server with the literal token gets past the text match.
     - It must also cover agy's data-dir transcripts. A run can read and write `~/.gemini/antigravity-cli/{conversations,brain}/`, which in the owner's `HOME` hold the owner's interactive conversations and earlier runs (findings §7.2). That is the same exposure as the server's trajectory reads, without the server. A per-run `HOME` would cover it.
-    - **Proposed design: findings §7.4**, awaiting Jordan's OK. It uses a per-run data dir or `HOME`, takes loopback TCP away from agy runs, and adds a kernel read deny on the account home's agy data. Its no-model measurements are still [pending].
+    - **Design: findings §7.4**, measured in round 2 (§7.4.5). It uses a per-run `HOME` (agy ignores the data-dir variables, so a′ is out), takes loopback TCP away from agy runs, and adds a kernel read deny on the account home's agy data. The isolation PR, before 2C, builds it.
     - **Decided (Jordan, 2026-11-25):**
       - agy runs get no loopback TCP, so no localhost MCP servers;
       - the kernel withholds local-only paths from non-Anthropic runs (2D.4);
       - Jordan files the upstream request himself (findings §7.4.7);
-      - the choice between a per-run data dir and a per-run `HOME`, and where they live, waits for the measurements.
+      - a per-run `HOME`, not a per-run data dir: round 2 found agy moves its data dir only with `HOME` (findings §7.4.5). The homes live under the account home's `~/.scout-agent-homes`.

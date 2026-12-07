@@ -717,7 +717,8 @@ The 7.2 investigation card (plan decision 11), agy 1.5.16, no model and no real 
   in a throwaway `HOME` under a loopback-only diagnostic profile.
 - The session's permission check declined agy's warm first start against the fake, and an SBPL behaviour test
   that used only system tools. I retried neither.
-- So every measurement that needs agy running is **[pending]**, and the harness for them is ready (§7.4.2).
+- So in round 1, every measurement that needs agy running was **[pending]**, and the harness for them was ready
+  (§7.4.2). Round 2 ran them (§7.4.5).
 
 **Round 2 (2026-12-07, agy 1.5.17), with Jordan's OK: the measurements ran.**
 - **The setup.** A throwaway `HOME` and the loopback gemini-provider fake. No model, and no use of the owner's
@@ -807,7 +808,7 @@ markers from different routes couldn't mix.
 - **So the hook isn't skipped. But a run's shell can still start agent work outside the run's own turn.**
   - That work runs in the same sandbox.
   - In the probe, the started work finished before agy exited, with the fake answering at once. Whether print
-    mode always waits for a top-level conversation the API started isn't measured.
+    mode always waits for a top-level conversation the API started isn't measured **[pending]**.
   - It is still model turns that Scout didn't schedule. b2 is what takes it away.
 - **The harness**, outside any temp dir and outside the repo:
   - the real run profile from `scout.sandbox.profile.build_profile` for a throwaway `HOME`, plus a diagnostic
@@ -875,7 +876,7 @@ markers from different routes couldn't mix.
     affected.
   - Symlinks in the template keep these working. The kernel judges the resolved path, so a protected target
     stays protected.
-  - The exact list needs a pass over the last 50 scheduled runs.
+  - The exact list needs a pass over the last 50 scheduled runs **[pending]**.
   - `hook_paths.homes(env)` already handles a `HOME` that isn't the account home.
 - **Sign-in: [pending]**, by the card's rule.
   - agy keeps the token in the macOS Keychain through go-keyring, with a file fallback **[bin, cl]**.
@@ -948,7 +949,7 @@ markers from different routes couldn't mix.
   - They arrive with the host shell injection (§7.4.1), and the injection file is agy's.
   - Whether `run_command` survives without them is **[pending]**.
   - On macOS a same-user process can, as a rule, read another process's environment (`KERN_PROCARGS2`) unless
-    the sandbox denies `process-info*`. That wasn't measured here.
+    the sandbox denies `process-info*`. That wasn't measured here **[pending]**.
   - The discovery file and the injection file are on disk too.
 - **It costs nothing, and it gives Scout nothing to rely on.** It is worth an upstream request: an option not to
   give `run_command` children server credentials, or a principal that refuses the conversation methods.
@@ -967,7 +968,8 @@ markers from different routes couldn't mix.
 | c. agy option | none found | open | none found | none found |
 | 2A's text deny | speed bump | open | speed bump (`agentapi` passes) | speed bump |
 
-- Only a (or a′), with the account-home read deny, keeps a run out of other conversations' files.
+- Only a, with the account-home read deny, keeps a run out of other conversations' files (a′ isn't honoured,
+  §7.4.5).
 - Only b2 keeps a run from starting conversations without depending on question 1.
 
 #### 7.4.5 Recommendation
