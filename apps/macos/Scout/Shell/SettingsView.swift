@@ -40,7 +40,6 @@ struct SettingsView: View {
     @AppStorage("claudeCLIPath")       private var claudeCLIPath: String = ""
     @AppStorage("cliTerminal")         private var cliTerminal: String = CLITerminal.auto.rawValue
     @AppStorage("customLaunchCommand") private var customLaunchCommand: String = ""
-    @AppStorage("researchQueuePath") private var researchQueuePath: String = ""
     @State private var detectedClaudePath: String?
     /// Settings ▸ Engine's Set up / Repair sheet. It shows `AppState`'s one
     /// onboarding flow, so it closes by itself when that flow finishes.
@@ -199,14 +198,14 @@ struct SettingsView: View {
                 onSetUp: {
                     if appState.beginOnboarding() != nil { showingSetup = true }
                 })
-            if !appState.engineHealth.state.gatesTabs {
+            if !appState.engineGatesTabs {
                 RunProtectionSection(service: appState.runProtection, vault: appState.scoutDirectory)
             }
         }
         .id(SettingsAnchor.engine)
 
         // Labels itself, and shows only once the engine reports an agent copy (#550).
-        if !appState.engineHealth.state.gatesTabs {
+        if !appState.engineGatesTabs {
             AgentCopiesSection(service: appState.delegateStatus, review: appState.inboxReview)
         }
     }
@@ -286,13 +285,6 @@ struct SettingsView: View {
                 }
             }
         }
-
-        section(label: "Folders") {
-            SettingsCard {
-                folderField("Research queue folder", path: $researchQueuePath,
-                            defaultRelative: PerFileTabConfig.research.directoryDefaultRelative, reads: "Research")
-            }
-        }
     }
 
     @ViewBuilder private var updatesTab: some View {
@@ -306,20 +298,6 @@ struct SettingsView: View {
                     aboutKV("Bundle",  value: bundleId)
                 }
             }
-        }
-    }
-
-    /// A folder that defaults to `defaultRelative` inside the Scout folder,
-    /// shown as `<Scout folder>/…` since the Scout folder itself can move.
-    private func folderField(_ label: String, path: Binding<String>, defaultRelative: String, reads page: String) -> some View {
-        let defaultLabel = "<Scout folder>/\(defaultRelative)"
-        return SettingsField(
-            label: label,
-            help: "The folder the \(page) page reads. Use Default reads `\(defaultLabel)`. Takes effect after restarting Scout."
-        ) {
-            SettingsPathPicker(path: path, defaultLabel: defaultLabel, kind: .folder,
-                               panelMessage: "Choose the \(label.lowercased())",
-                               defaultURL: appState.scoutDirectory.appendingPathComponent(defaultRelative))
         }
     }
 

@@ -1,1 +1,1 @@
-Add a Field notes section to the site (`docs/writing/`), linked from the home page, and publish in it a long-form analysis of how Scout's agent-written knowledge graph grew, rebuilt day by day from its git history, with a graded verdict on the agents' work and the replay and analysis scripts beside it.
+- Publish a long-form analysis of how Scout's agent-written knowledge graph grew, rebuilt day by day from its git history, in Field notes at `docs/writing/knowledge-graph-dynamics.html`, with a graded verdict on the agents' work and the replay and analysis scripts beside it.

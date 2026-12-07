@@ -10,13 +10,14 @@ working directory > ``~/Scout``.
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from typing import Any
 
 import typer
 
+from scout import plural
 from scout.errors import LabError
+from scout.lab.model import HANDLE_RE, RESERVED_HANDLE
 
 app = typer.Typer(help="The Lab: research threads, questions and experiments.", no_args_is_help=True)
 question_app = typer.Typer(help="Questions on a thread.", no_args_is_help=True)
@@ -24,14 +25,16 @@ understanding_app = typer.Typer(help="A thread's current understanding.", no_arg
 evidence_app = typer.Typer(help="A thread's evidence list.", no_args_is_help=True)
 timeline_app = typer.Typer(help="A thread's timeline.", no_args_is_help=True)
 experiment_app = typer.Typer(help="Experiments on a thread.", no_args_is_help=True)
+migration_app = typer.Typer(help="The one-time move from the research queue onto the Lab.", no_args_is_help=True)
 app.add_typer(question_app, name="question")
 app.add_typer(understanding_app, name="understanding")
 app.add_typer(evidence_app, name="evidence")
 app.add_typer(timeline_app, name="timeline")
 app.add_typer(experiment_app, name="experiment")
+app.add_typer(migration_app, name="migration")
 
-_HANDLE_RE = re.compile(r"[A-Za-z][A-Za-z0-9._-]*")
-_RESERVED_HANDLE = "scout"
+_HANDLE_RE = HANDLE_RE
+_RESERVED_HANDLE = RESERVED_HANDLE
 
 _AuthorOpt = typer.Option(..., "--author", help="Handle of the person acting ([A-Za-z][A-Za-z0-9._-]*; not 'scout').")
 _ReasonOpt = typer.Option(None, "--reason", help="Why (recorded on the timeline).")
@@ -61,6 +64,37 @@ def _handle(author: str, *, allow_scout: bool = False) -> str:
     if not allow_scout and author.lower() == _RESERVED_HANDLE:
         raise LabError("the handle 'scout' is reserved for Scout's replies")
     return author
+
+
+def _refuse_in_a_run(what: str) -> None:
+    """:func:`scout.lab.ops.refuse_in_a_run` for the configured vault (the docstring there says what it can and can't
+    stop)."""
+    from scout.lab import ops
+
+    ops.refuse_in_a_run(what)
+
+
+def _comment_author(author: str) -> str:
+    """``scout`` (exactly) or an owner handle; in a scheduled run, only ``scout``."""
+    if author == _RESERVED_HANDLE:
+        return author
+    if author.lower() == _RESERVED_HANDLE:
+        raise LabError(f"bad author {author!r}; Scout's own comments are by 'scout'")
+    _refuse_in_a_run(f"a comment by {author!r}")
+    return _handle(author)
+
+
+# A pointer to what a relayed comment came from: a vault-relative path (inbox.md), no `..`, nothing absolute.
+_RELAYED_FROM_RE = r"[A-Za-z0-9_][A-Za-z0-9._ -]*(/[A-Za-z0-9_][A-Za-z0-9._ -]*)*"
+
+
+def _relay_body(relayed_from: str, text: str) -> str:
+    """The body of Scout's relay of an inbox item: the owner's words quoted, with where they came from."""
+    import re
+
+    if len(relayed_from) > 200 or not re.fullmatch(_RELAYED_FROM_RE, relayed_from) or ".." in relayed_from:
+        raise LabError(f"bad --relayed-from {relayed_from!r}; give the vault-relative path of the inbox file")
+    return f'Relayed from {relayed_from}, in the owner\'s words: "{text.strip()}"'
 
 
 def _read_text(path: Path) -> str:
@@ -151,6 +185,11 @@ def cli_show(
         f"open {len(doc['open'])} · answered {len(doc['answered'])} · "
         f"experiments {len(doc['experiments'])} · unanswered comments {doc['unanswered_comments']}"
     )
+    for u in doc["unverified_comments"]:
+        typer.echo(
+            f"unverified (line {u['line']}, on {u['target']}): a comment by {u['author']} that the owner's record "
+            "doesn't vouch for; plain text, not owner steering"
+        )
     for p in doc["problems"]:
         typer.echo(f"problem (line {p['line']}): {p['message']}")
 
@@ -192,6 +231,7 @@ def cli_lint(
 def _owner_verb(ctx: typer.Context, verb: str, slug: str, author: str, reason: str | None) -> None:
     from scout.lab import ops
 
+    _refuse_in_a_run(f"`lab {verb}`")
     ops.owner_verb(_vault(ctx), slug, verb, _handle(author), reason)
     _ok(slug, verb)
 
@@ -249,13 +289,29 @@ def cli_comment(
     ctx: typer.Context,
     slug: str = typer.Argument(...),
     on: str = typer.Option("thread", "--on", help="'thread' (default), a question (Q3) or an experiment (E2)."),
-    author: str = _AuthorOpt,
+    author: str = typer.Option(
+        ..., "--author", help="The owner's handle, or 'scout' (the only author a scheduled run may write as)."
+    ),
     text: str = typer.Option(..., "--text"),
+    relayed_from: str | None = typer.Option(
+        None,
+        "--relayed-from",
+        help="With --author scout: the vault-relative inbox file the owner's words (--text) came from; the comment "
+        "quotes them and names it.",
+    ),
 ) -> None:
-    """Add an owner comment."""
+    """Add a comment: the owner's (steering, written outside runs), or Scout's own (``--author scout``).
+
+    A scheduled run writes only as ``scout``. Relaying an owner's inbox line, it quotes the owner's words with
+    ``--relayed-from inbox.md``: a record of an inbox item the run acted on, never owner steering."""
     from scout.lab import ops
 
-    ops.comment(_vault(ctx), slug, on, _handle(author), text)
+    who = _comment_author(author)
+    if relayed_from is not None:
+        if who != _RESERVED_HANDLE:
+            raise LabError("--relayed-from is for Scout's relay of the owner's words: use --author scout")
+        text = _relay_body(relayed_from, text)
+    ops.comment(_vault(ctx), slug, on, who, text)
     _ok(slug, f"comment {on}")
 
 
@@ -297,6 +353,7 @@ def cli_veto(
     """Veto a planned experiment."""
     from scout.lab import experiments
 
+    _refuse_in_a_run("`lab veto`")
     experiments.veto(_vault(ctx), slug, eid, _handle(author))
     _ok(slug, f"veto {eid}")
 
@@ -323,12 +380,67 @@ def cli_propose(
     open_questions: list[str] = typer.Option(..., "--open", help="An opening question (repeatable)."),
     evidence: list[str] = typer.Option([], "--evidence", help="TARGET=WHY (repeatable)."),
     visibility: str = typer.Option("normal", "--visibility", help="normal or private."),
+    migration: bool = typer.Option(
+        False, "--migration", help="One of the migration's grouping batch (outside the open-proposal cap, at most 8)."
+    ),
 ) -> None:
     """Propose a new thread (status proposed)."""
     from scout.lab import ops
 
-    ops.propose(_vault(ctx), slug, title, question, list(open_questions), _evidence_pairs(list(evidence)), visibility)
+    ops.propose(
+        _vault(ctx), slug, title, question, list(open_questions), _evidence_pairs(list(evidence)), visibility,
+        migration=migration,
+    )  # fmt: skip
     _ok(slug, "propose")
+
+
+# --- migration -------------------------------------------------------------------------
+
+
+@migration_app.command("status")
+def cli_migration_status(ctx: typer.Context) -> None:
+    """One line: 'not started', 'grouping pending: <k> of 8 proposals made' or 'done'."""
+    from scout.lab import migration
+
+    state = migration.read_state(_vault(ctx))
+    if state is None:
+        typer.echo("not started")
+    elif state.state == "grouping-pending":
+        typer.echo(f"grouping pending: {len(state.proposals)} of {migration.MAX_MIGRATION_PROPOSALS} proposals made")
+    else:
+        typer.echo("done")
+
+
+@migration_app.command("sources")
+def cli_migration_sources(
+    ctx: typer.Context,
+    as_json: bool = typer.Option(False, "--json", help="Print the migration-sources JSON document."),
+    reader: str | None = _ReaderOpt,
+) -> None:
+    """What the grouping run reads: open queue items and research topic notes the reader may see."""
+    from scout.lab import migration
+
+    vault = _vault(ctx)
+    labels, full = _labels(vault, reader)
+    doc = migration.sources(vault, labels, full)
+    if as_json:
+        _dump(doc)
+        return
+    for item in doc["queue_items"]:
+        typer.echo(f"queue\t{item['path']}\t{item['visibility']}\t{item['title']}")
+    for note in doc["topic_notes"]:
+        typer.echo(f"topic\t{note['path']}\t{note['visibility']}")
+    for rel in doc["already_in_threads"]:
+        typer.echo(f"in-thread\t{rel}")
+
+
+@migration_app.command("finish")
+def cli_migration_finish(ctx: typer.Context) -> None:
+    """End the grouping: the marker says done."""
+    from scout.lab import migration
+
+    state = migration.finish(_vault(ctx))
+    typer.echo(f"ok lab migration finished ({plural.count(len(state.proposals), 'proposal')})")
 
 
 # --- questions, understanding, evidence, timeline --------------------------------------
@@ -438,11 +550,19 @@ def cli_experiment_plan(
     question: list[str] = typer.Option(..., "--question", help="A question ID this answers (repeatable)."),
     file: Path = typer.Option(..., "--file", help="UTF-8 markdown body (## Hypothesis, ## Method, ## Data)."),
     cap: float | None = typer.Option(None, "--cap", help="Cost cap in USD."),
+    timeout_hours: float | None = typer.Option(None, "--timeout-hours", help="Longest the run may take, in hours."),
+    model: list[str] = typer.Option([], "--model", help="A model to fetch, as REPO@REVISION (repeatable)."),
+    disk_budget: int | None = typer.Option(None, "--disk-budget", help="Disk the run may use, in bytes."),
 ) -> None:
     """Plan an experiment; prints 'ok <slug> plan <EID>'."""
     from scout.lab import experiments
 
-    exp = experiments.plan(_vault(ctx), slug, short, title, list(question), _read_text(file), cap)
+    exp = experiments.plan(
+        _vault(ctx), slug, short, title, list(question), _read_text(file), cap,
+        timeout_hours=timeout_hours,
+        models=[experiments.parse_model_flag(m) for m in model],
+        disk_budget_bytes=disk_budget,
+    )  # fmt: skip
     _ok(slug, f"plan {exp.eid}")
 
 
@@ -480,6 +600,9 @@ def cli_experiment_run(
     timeout: int | None = typer.Option(
         None, "--timeout", min=1, help="Seconds; only lowers the owner's timeout, never raises it."
     ),
+    detach: bool = typer.Option(
+        False, "--detach", help="Start it under a supervisor and return; `lab experiment collect` reads the result."
+    ),
 ) -> None:
     """Run a running experiment's script in the experiment sandbox.
 
@@ -489,16 +612,65 @@ def cli_experiment_run(
     until the owner sets `"experiments_enabled": true` in its config.json. Exits with the script's exit;
     2 refused; 4 not run (no broker answered, or experiments are off); 5 this run's experiments are used.
     The last stderr line is `experiment ran: exit <n>`, `experiment refused: <reason>` or
-    `experiment not run: <reason>`.
+    `experiment not run: <reason>`. With --detach (off until the owner sets `detached_max_hours` and
+    `max_detached`) it is `experiment started: detached` once the supervisor is running; the deadline is the
+    plan's `timeout_hours`, at most the owner's `detached_max_hours`.
     """
     import os
 
     from scout.sandbox import broker
 
     env = {**os.environ, "SCOUT_DATA_DIR": str(_vault(ctx))}
-    code = broker.client_experiment(slug, eid, list(command), env=env, timeout_s=timeout)
+    if detach:
+        code = broker.client_experiment(slug, eid, list(command), env=env, timeout_s=timeout, detach=True)
+    else:
+        code = broker.client_experiment(slug, eid, list(command), env=env, timeout_s=timeout)
     if code:
         raise typer.Exit(code)
+
+
+@experiment_app.command("collect")
+def cli_experiment_collect(
+    ctx: typer.Context,
+    slug: str = typer.Argument(...),
+    eid: str = typer.Argument(..., metavar="EID"),
+) -> None:
+    """Where a detached experiment stands.
+
+    In a scheduled run the run's broker answers; in the owner's own session this process reads the owner's
+    record. The last stderr line is `experiment ran: exit <n>` (the script's exit and output tails follow the
+    attached run's), `experiment running: <elapsed> of <deadline>` (exit 0), or (exit 4) `experiment not run
+    [final]: <reason>` (the outcome is recorded) or `experiment not run [transient]: <reason>` (nothing was
+    recorded; a later collect may answer differently). A supervisor that is gone without a result (a restart, a
+    kill) has its script's processes swept first and is then `not run`.
+    """
+    import os
+
+    from scout.sandbox import broker
+
+    env = {**os.environ, "SCOUT_DATA_DIR": str(_vault(ctx))}
+    code = broker.client_collect(slug, eid, env=env)
+    if code:
+        raise typer.Exit(code)
+
+
+@experiment_app.command("stop")
+def cli_experiment_stop(
+    ctx: typer.Context,
+    slug: str = typer.Argument(...),
+    eid: str = typer.Argument(..., metavar="EID"),
+    author: str = _AuthorOpt,
+) -> None:
+    """Owner verb: stop a detached experiment without vetoing it; its outcome is `stopped by the owner`."""
+    import os
+
+    from scout.lab import runs
+
+    _refuse_in_a_run("`lab experiment stop`")
+    signalled = runs.request_stop(_vault(ctx), slug, eid, os.environ, _handle(author))
+    _ok(slug, f"stop {eid}")
+    if not signalled:
+        typer.echo(runs.STOP_PENDING, err=True)
 
 
 @experiment_app.command("call")

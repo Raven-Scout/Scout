@@ -27,7 +27,15 @@ sees nothing. ``allow_unscanned: [<glob>…]`` names files its mirror may carry
 although they can't be scanned (an archive, an old binary Office file;
 :mod:`scout.delegate_mirror`). ``ignore_sync_only: true``, written exactly so like
 ``include_private``, lets that one delegate's mirror past ``sync_only`` (the upload
-allowlist for Agnes); local-only paths stay home all the same. Labels don't
+allowlist for Agnes); local-only paths stay home all the same. ``never: [<glob>…]``
+keeps the files under those globs from that one delegate, whatever else it may see
+(a bad list hides everything from it). ``profile: owner`` says the delegate is the owner's own
+always-on agent, reading as them rather than as a narrower teammate: it sees private notes and
+the overlay's ``local_only_add`` paths too, never ``local_only.always`` (machine plumbing), the
+phone inbox, its ``never`` globs or the other notes no delegate sees (:func:`visible_to`); any
+other value is ``delegate``, with a warning. A run can write this file, so ``profile: owner`` counts
+only with the owner's grant in the owner store (:mod:`scout.kb.delegate_trust`, read by
+:func:`load_policy`); without it the delegate reads as a plain one. ``never`` globs match case-folded. Labels don't
 change: what a delegate sees is derived from the label's ``visibility`` and
 ``local_only`` (:func:`visible_to`). Delegate keys never sit inside the ``federation*`` keys, nor federation keys inside
 ``delegates``; policy-wide delegate switches are reserved for a sibling
@@ -88,8 +96,12 @@ Warning rule ids carried on a :class:`Policy` (from the overlay):
 - ``privacy-overlay-invalid`` also covers ``delegates``: a non-mapping block,
   an id that isn't ``[a-z0-9][a-z0-9-]{0,39}``, an entry that isn't a mapping
   (each dropped), an ``include_private`` that isn't written ``true`` or
-  ``false`` (kept as false), and an ``allow_unscanned`` that isn't a list of
-  non-empty glob strings (kept as an empty list, so nothing ships unscanned).
+  ``false`` (kept as false), an ``allow_unscanned`` that isn't a list of
+  non-empty glob strings (kept as an empty list, so nothing ships unscanned), a
+  ``profile`` other than ``delegate`` or ``owner`` (kept as ``delegate``), and a
+  ``never`` that isn't a list of non-empty glob strings (kept as ``**``, so that
+  delegate sees nothing), and a key written twice in the ``privacy:`` block (a
+  delegate id written twice under ``delegates`` is dropped: it sees nothing).
 - ``privacy-sync-only-invalid``: ``sync_only`` has the wrong shape or an entry
   that can't name a vault path. It is kept as an empty list, which uploads
   nothing, and ``scoutctl repo`` refuses until it is fixed.
@@ -105,6 +117,7 @@ from __future__ import annotations
 import dataclasses
 import os
 import re
+import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -156,6 +169,11 @@ SharedEdits = Literal["checked", "refuse"]
 SHARED_EDITS: tuple[SharedEdits, ...] = ("checked", "refuse")
 CEILING_LEVELS: tuple[CeilingLevel, ...] = ("none", "people", "org")  # narrowest first
 FederationSource = Literal["frontmatter", "default", "ceiling", "disabled"]
+# What a delegate is (#550): a narrower reader (``delegate``), or the owner's own always-on agent (``owner``).
+DelegateProfile = Literal["delegate", "owner"]
+DELEGATE_PROFILES: tuple[DelegateProfile, ...] = ("delegate", "owner")
+# What a delegate whose ``never`` list can't be read is kept from: everything (fail closed).
+NEVER_ALL = ("**",)
 FEDERATION_SOURCES: tuple[FederationSource, ...] = ("frontmatter", "default", "ceiling", "disabled")
 
 FULL_READERS = frozenset({"owner", "autonomous"})
@@ -233,13 +251,35 @@ class DelegateRule:
     """One ``delegates`` entry: the agent ``delegate:<id>``, whether it sees private notes, the globs of
     files its mirror may carry unscanned (``allow_unscanned``; :mod:`scout.delegate_mirror`), and whether its
     mirror ignores ``sync_only`` (``ignore_sync_only``: the allowlist is for uploads to Agnes, and the owner
-    may want one agent of their own to see past it). Labels never depend on ``allow_unscanned`` or
-    ``ignore_sync_only``."""
+    may want one agent of their own to see past it). ``profile``: ``delegate`` (the default, a narrower
+    reader) or ``owner`` (the owner's own agent: :func:`visible_to`). ``never``: globs this delegate never
+    sees. Labels never depend on any of these."""
 
     id: str
     include_private: bool = False
     allow_unscanned: tuple[str, ...] = ()
     ignore_sync_only: bool = False
+    profile: DelegateProfile = "delegate"
+    never: tuple[str, ...] = ()
+    # Whether the owner store holds the owner's grant for this delegate (scout.kb.delegate_trust). Set only by
+    # load_policy(vault); a policy built from text alone never trusts. Not part of to_json, so not of the hash.
+    trusted: bool = False
+
+    @property
+    def owner(self) -> bool:
+        """Whether this is the owner's own agent, reading as them: ``profile: owner`` in the config *and* the owner's
+        grant (``scoutctl delegate trust <id>``). A run can write the config, so the config alone grants nothing."""
+        return self.profile == "owner" and self.trusted
+
+    @property
+    def owner_untrusted(self) -> bool:
+        """``profile: owner`` in the config with no grant from the owner: it reads as a plain delegate."""
+        return self.profile == "owner" and not self.trusted
+
+    @property
+    def sees_private(self) -> bool:
+        """Whether it sees private notes: with ``include_private: true``, or as the owner's own agent."""
+        return self.include_private or self.owner
 
 
 @dataclass(frozen=True)
@@ -334,8 +374,18 @@ class Policy:
                 d.id: {"include_private": d.include_private}
                 | ({"allow_unscanned": list(d.allow_unscanned)} if d.allow_unscanned else {})
                 | ({"ignore_sync_only": True} if d.ignore_sync_only else {})
+                | ({"profile": d.profile} if d.profile != "delegate" else {})
+                | ({"never": list(d.never)} if d.never else {})
                 for d in self.delegates
             }
+        return out
+
+    def outbound_json(self) -> dict[str, Any]:
+        """:meth:`to_json` for a document that leaves this computer (``privacy-policy.json`` for Agnes or a
+        delegate's mirror): without ``delegates``, whose ``never`` globs, ``profile`` and ids say what the owner
+        keeps from whom. The hash (:func:`scout.kb.read.policy_hash`) still covers them."""
+        out = self.to_json()
+        out.pop("delegates", None)
         return out
 
 
@@ -590,7 +640,21 @@ def _delegate_rules(
         unscanned = (entry or {}).get("allow_unscanned", [])
         if not isinstance(unscanned, list) or not all(isinstance(g, str) and g.strip() for g in unscanned):
             bad, unscanned = True, []
-        rules.append(DelegateRule(id=key, allow_unscanned=tuple(dict.fromkeys(unscanned)), **flags))
+        profile = (entry or {}).get("profile", "delegate")
+        if profile not in DELEGATE_PROFILES:  # widens, so only the exact word counts: anything else is narrower
+            bad, profile = True, "delegate"
+        never = (entry or {}).get("never", [])
+        if not isinstance(never, list) or not all(isinstance(g, str) and g.strip() for g in never):
+            bad, never = True, list(NEVER_ALL)  # dropping a bad list would show what it hid: hide everything
+        rules.append(
+            DelegateRule(
+                id=key,
+                allow_unscanned=tuple(dict.fromkeys(unscanned)),
+                profile=profile,
+                never=tuple(dict.fromkeys(never)),
+                **flags,
+            )
+        )
     return tuple(rules), bad
 
 
@@ -671,7 +735,27 @@ def load_policy(vault: Path | None) -> Policy:
         text = config.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return dataclasses.replace(base, warnings=("privacy-overlay-unreadable",))
-    return policy_from_config_text(text)
+    return with_owner_grants(policy_from_config_text(text), vault)
+
+
+def with_owner_grants(policy: Policy, vault: Path) -> Policy:
+    """``policy`` with each ``profile: owner`` delegate marked trusted when the owner store holds the owner's grant
+    for it in ``vault`` (:mod:`scout.kb.delegate_trust`). Read on every call, so a revoke applies to the next one;
+    a store that can't be read trusts nobody."""
+    if not any(d.profile == "owner" for d in policy.delegates):
+        return policy
+    from scout.kb.delegate_trust import trusted_ids
+
+    try:
+        granted = trusted_ids(vault)
+    except Exception:  # noqa: BLE001 - any failure grants nothing
+        granted = frozenset()
+    return dataclasses.replace(
+        policy,
+        delegates=tuple(
+            dataclasses.replace(d, trusted=d.profile == "owner" and d.id in granted) for d in policy.delegates
+        ),
+    )
 
 
 def policy_from_config_text(text: str | None) -> Policy:
@@ -695,7 +779,66 @@ def policy_from_config_text(text: str | None) -> Policy:
         return _engine_default()
     if not isinstance(data, dict):
         return _unreadable_policy(None)
-    return policy_from_overlay(data.get("privacy"), literal_true=delegate_flags_on(text))
+    policy = policy_from_overlay(data.get("privacy"), literal_true=delegate_flags_on(text))
+    duplicated, any_duplicate = _privacy_duplicates(text)
+    if not any_duplicate:
+        return policy
+    # A key written twice loads as its last value, so `duet: {}` then `duet: {profile: owner}`, or `never: [x/**]`
+    # then `never: []` in one entry, would widen silently: warn, and a delegate the repeat touches sees nothing.
+    warnings = (
+        policy.warnings
+        if "privacy-overlay-invalid" in policy.warnings
+        else (*policy.warnings, "privacy-overlay-invalid")
+    )
+    return dataclasses.replace(
+        policy,
+        delegates=tuple(d for d in policy.delegates if duplicated is not ALL_DELEGATES and d.id not in duplicated),
+        warnings=warnings,
+    )
+
+
+# What _privacy_duplicates returns when a repeat could replace every delegate (``privacy:`` or ``delegates:`` twice).
+ALL_DELEGATES: frozenset[str] = frozenset({"*"})
+
+
+def _privacy_duplicates(text: str) -> tuple[frozenset[str], bool]:
+    """The delegates a repeated key touches, and whether any mapping in the ``privacy:`` block (or ``privacy:``
+    itself) repeats a key. A delegate is touched when its id is written twice under ``privacy.delegates`` or its own
+    entry repeats a key at any depth; every delegate (:data:`ALL_DELEGATES`) when ``privacy:`` or
+    ``privacy.delegates`` is written twice. From the composed node tree; nothing when it doesn't compose (loading
+    failed first)."""
+    try:
+        root = yaml.compose(text, Loader=yaml.SafeLoader)
+    except yaml.YAMLError:
+        return frozenset(), False
+    privacy = _child(root, "privacy")
+
+    def repeats(node: Any) -> set[str]:
+        seen: set[str] = set()
+        twice: set[str] = set()
+        if isinstance(node, yaml.MappingNode):
+            for k, _ in node.value:
+                key = _key(k)  # a plain-string key, as loading keeps it: a !!null duet is no second duet
+                if key is None:
+                    continue
+                (twice if key in seen else seen).add(key)
+        return twice
+
+    def walk(node: Any) -> bool:
+        if isinstance(node, yaml.MappingNode):
+            return bool(repeats(node)) or any(walk(v) for _, v in node.value)
+        if isinstance(node, yaml.SequenceNode):
+            return any(walk(v) for v in node.value)
+        return False
+
+    any_repeat = walk(privacy) or "privacy" in repeats(root)
+    if "privacy" in repeats(root) or "delegates" in repeats(privacy):
+        return ALL_DELEGATES, True
+    delegates = _child(privacy, "delegates")
+    touched = repeats(delegates)
+    if isinstance(delegates, yaml.MappingNode):
+        touched |= {key for k, v in delegates.value if (key := _key(k)) is not None and walk(v)}
+    return frozenset(touched), any_repeat
 
 
 def _unreadable_policy(text: str | None) -> Policy:
@@ -934,6 +1077,21 @@ def policy_from_overlay(
 
 def _any(globs: tuple[str, ...], rel: str) -> bool:
     return any(glob_match(g, rel) for g in globs)
+
+
+def _fold(text: str) -> str:
+    """``text`` as a case-insensitive disk compares a name (NFKC, full case folding, NFKC), as
+    :func:`scout.kb.raw_read.fold` does: ``Finance/`` and ``finance/`` are one folder on APFS."""
+    return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", text).casefold())
+
+
+def never_matches(rule: DelegateRule, rel: str) -> bool:
+    """Whether ``rel`` is under one of the delegate's ``never`` globs, compared case-folded. ``never`` only
+    narrows, so a fold that matches where the disk wouldn't only hides more."""
+    if not rule.never:
+        return False
+    folded = _fold(rel)
+    return any(glob_match(_fold(g), folded) or glob_match(g, rel) for g in rule.never)
 
 
 class _Unparseable(Exception):
@@ -1404,6 +1562,13 @@ def visible_to(label: Label, reader: str, policy: Policy | None = None) -> bool:
     An agent's accepted text not yet promoted (``Label.delegate_source``) is
     seen by no delegate, its author included, and not elsewhere (#550 V4b2). A
     note with a ``delegate_scope`` is seen only by the delegates it names.
+
+    A delegate never sees a file under one of its own ``never`` globs. One with
+    ``profile: owner`` (the owner's own always-on agent) also sees private notes
+    and the local-only paths the owner's overlay adds (``local_only_add``, such
+    as a ``personal/`` kept off Agnes), but never machine plumbing
+    (``local_only.always``), the phone inbox, a shared-in note or an agent's
+    unpromoted text: everything the owner sees, less those.
     """
     if reader in FULL_READERS:
         return True
@@ -1414,11 +1579,21 @@ def visible_to(label: Label, reader: str, policy: Policy | None = None) -> bool:
             label.visibility == "normal"
         )
     rule = policy.delegate(reader) if policy is not None else None
-    if rule is None or label.local_only or label.shared_source or _any(DELEGATE_NEVER, label.path):
+    if rule is None or label.shared_source or _any(DELEGATE_NEVER, label.path) or never_matches(rule, label.path):
+        return False
+    if label.local_only and not (rule.owner and not _plumbing(policy, label.path)):
         return False
     if label.delegate_scope is not None and delegate_id(reader) not in label.delegate_scope:
         return False
-    return label.visibility == "normal" or rule.include_private
+    return label.visibility == "normal" or rule.sees_private
+
+
+def _plumbing(policy: Policy | None, rel: str) -> bool:
+    """Whether ``rel`` is machine plumbing (``local_only.always``, less its ``sync_allow`` carve-outs), which
+    even the owner's own agent never sees; a path the owner's overlay keeps home (``local_only_add``) isn't."""
+    if policy is None:
+        return True
+    return _any(policy.local_only_always, rel) and not _any(policy.sync_allow, rel)
 
 
 def surface_class(policy: Policy, surface: str) -> SurfaceClass:
