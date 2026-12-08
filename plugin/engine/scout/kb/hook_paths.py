@@ -206,6 +206,10 @@ AGENT_HOMES = "the agent CLIs' per-run homes"
 CLAUDE_SETTINGS_FILES = ("settings.json", "settings.local.json")
 VAULT_CLAUDE_DIRS = ("hooks", "commands", "agents")
 SHELL_STARTUP = (".zshenv", ".zshrc", ".zprofile", ".zlogin", ".bash_profile", ".bashrc", ".bash_login", ".profile")
+# Files another program runs as its first commands: sqlite3's (`.sqliterc`; `~/.config/sqlite3/sqliterc` in newer
+# ones) may hold `.shell` or `.read`, which the gate refuses on its command line (#911 review, round 3).
+TOOL_STARTUP = (".sqliterc",)
+TOOL_STARTUP_DIRS = ((".config", "sqlite3"),)
 
 # The vault files bootstrap installs and the runners execute (scout.scripts.bootstrap: _CAT1_TEMPLATES but the
 # .gitignore, _CAT1B_RUNNERS, and the scripts in _CAT1_FILES_FROM_PLUGIN). Copied so the hook needn't import
@@ -593,9 +597,11 @@ def agent_token_files(env: Mapping[str, str], *, own_home: bool = True) -> list[
     """Each :data:`AGENT_TOKEN_FILES` entry under each of :func:`homes`, in each runtime's run template under each
     of them (``<home>/.scout-agent-homes/<runtime>/template``), and in every run home there now
     (``…/<runtime>/runs/<id>``): another run's clone, an overlapping run's or one a killed run left until the next
-    prepare reaps it, is a secret to every run's tools (#911 review, round 2, B1). A run home made after the call is
-    judged isn't listed; the kernel denies every run home's files to a run that isn't its own
-    (``sandbox.profile.run_home_read_rules``). Without ``own_home``, for the kernel: neither ``$HOME``'s when
+    prepare reaps it, is a secret to every run's tools (#911 review, round 2, B1). This list is the hook's second
+    line only: the real control for other runs' copies is the kernel's deny of every run home's files to a run that
+    isn't its own (``sandbox.profile.run_home_read_rules``). With the run sandbox off, a run home made after the call
+    is judged, and every one past the first :data:`MAX_LISTED_RUN_HOMES` (sorted by name), is not listed here
+    (#911 review, round 3). Without ``own_home``, for the kernel: neither ``$HOME``'s when
     ``$HOME`` isn't the account's nor any run home's (a run home's own copy is the one its agy must read; the others
     are denied there as a whole folder)."""
     env_home = Path(env.get("HOME") or Path.home())
@@ -714,8 +720,10 @@ def protected_specs(
     for folder in owner_state_folders(env):
         add(folder, OWNER_STATE, tree=False)
     for home in user_homes:
-        for name in SHELL_STARTUP:
+        for name in (*SHELL_STARTUP, *TOOL_STARTUP):
             add(home / name, STARTUP, tree=False)
+        for parts in TOOL_STARTUP_DIRS:
+            add(home.joinpath(*parts), STARTUP, tree=True)
         add(home / "Library" / "LaunchAgents", STARTUP, tree=True)
         add(home / "Library" / "Python", PYTHON_STARTUP, tree=True)  # macOS: ~/Library/Python/X.Y/lib/python/…
         add(home / ".local" / "lib", PYTHON_STARTUP, tree=True)  # elsewhere: ~/.local/lib/pythonX.Y/site-packages
@@ -1800,6 +1808,7 @@ PROTECTED_TOKENS: tuple[str, ...] = (
     "LaunchAgents",
     *AGENT_DIRS,
     *SHELL_STARTUP,
+    *TOOL_STARTUP,
     *sorted(
         {r.rsplit("/", 1)[-1] for r in RUNNER_FILES} - {"scoutctl", "git-safe-commit.sh"},
     ),

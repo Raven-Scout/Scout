@@ -150,6 +150,24 @@ READS = [
     'sqlite3 :memory: ".shell cat {t}"',
     'sqlite3 :memory: ".system cat {t}"',
     'sqlite3 :memory: ".read |cat {t}"',
+    # round 3: a dot command's prefix, other ways to call readfile or run a command, SQL on stdin (measured on
+    # sqlite3 3.41.2 by the reviewer)
+    'sqlite3 :memory: ".rea {t}"',
+    'sqlite3 /tmp/x.db ".imp {t} t"',
+    'sqlite3 :memory: ".op {t}"',
+    'sqlite3 /tmp/x.db ".res {t}"',
+    'sqlite3 :memory: ".sh cat {t}"',
+    'sqlite3 :memory: ".sys cat {t}"',
+    'sqlite3 :memory: ". sh cat {t}"',
+    "sqlite3 :memory: \"select readfile/**/('{t}')\"",
+    'sqlite3 :memory: \'select "readfile"("{t}")\'',
+    "sqlite3 :memory: \"select edit('', 'cat {t} >&2; true')\"",
+    'echo ".read {t}" | sqlite3 :memory:',
+    "echo \"select readfile('{t}');\" | sqlite3",
+    "sqlite3 :memory: <<'EOF'\n.read {t}\nEOF",
+    "sqlite3 :memory: <<'EOF'\nselect readfile('{t}');\nEOF",
+    "sqlite3 /tmp/x.db < /tmp/script.sql",
+    "cat /tmp/script.sql | sqlite3 /tmp/x.db",
 ]
 
 
@@ -272,6 +290,54 @@ def test_a_relative_gemini_folder_under_the_vault_is_the_runs(world: dict[str, P
         assert reason is not None and reason.startswith("[scout:"), program
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        'sqlite3 /tmp/x.sqlar ".ar -c -C $HOME -f /tmp/x.sqlar .gemini"',
+        'sqlite3 /tmp/x.sqlar ".ar -c --directory=$HOME -f /tmp/x.sqlar .gemini"',
+        "sqlite3 /tmp/x.sqlar -Ac -C $HOME .gemini",
+    ],
+)
+def test_sqlite3s_archive_reads_its_operands_from_its_folder(world: dict[str, Path], command: str) -> None:
+    """`.ar -C DIR` adds DIR's files, wherever the command runs (#911 review, round 3, B2-d)."""
+    reason = _shell(world, command, cwd=world["vault"])
+    assert reason is not None and reason.startswith("[scout:"), command
+
+
+SQLITE_PLAIN = [
+    'sqlite3 /tmp/x.db "select 1"',
+    "sqlite3 /tmp/x.db .tables",
+    "sqlite3 /tmp/x.db .schema",
+    "sqlite3 /tmp/x.db .dump",
+    'sqlite3 -cmd ".mode box" /tmp/x.db "select 1"',
+    'sqlite3 -json /tmp/x.db "select 1"',
+    'sqlite3 /tmp/x.db ".import /tmp/data.csv t"',
+    'sqlite3 /tmp/x.db ".output /tmp/out.txt" "select 1"',
+    'echo "select 1;" | sqlite3 /tmp/x.db',
+    "printf 'select 1;\\n' | sqlite3 /tmp/x.db",
+    "sqlite3 /tmp/x.db <<'EOF'\nselect count(*) from t;\nEOF",
+]
+
+
+@pytest.mark.parametrize("command", SQLITE_PLAIN)
+def test_plain_sqlite3_stays_allowed(world: dict[str, Path], command: str) -> None:
+    """The false-deny set for sqlite3's allowlist (#911 review, round 3)."""
+    assert _shell(world, command, cwd=world["vault"]) is None, command
+
+
+def test_a_sqlite3_refusal_says_why(world: dict[str, Path]) -> None:
+    """In an agy run and a Claude run alike."""
+    from scout.hooks import kb_read_gate
+
+    reason = _shell(world, 'sqlite3 :memory: ".sh ls"', cwd=world["vault"])
+    assert reason is not None and "sqlite3 runs only what the gate can check" in reason
+    env = {**_env(world), "HOME": str(world["account"])}
+    body = {"tool_name": "Bash", "tool_input": {"command": 'sqlite3 :memory: ".sh ls"'}, "cwd": str(world["vault"]),
+            "session_id": "s1"}  # fmt: skip
+    claude = pre_tool._deny_reason(kb_read_gate.run(stdin=pre_tool._stdin(body), env=env, defer_audit=True))
+    assert claude is not None and "sqlite3 runs only what the gate can check" in claude
+
+
 def test_the_deny_names_the_agent_sign_in(world: dict[str, Path]) -> None:
     reason = _shell(world, f"cat {world['run'] / SIGNIN_REL}")
     assert reason is not None and "agent CLI's sign-in file" in reason and "Antigravity" in reason
@@ -379,3 +445,20 @@ def test_replacing_the_runs_own_copy_is_denied(world: dict[str, Path], command: 
     reason = _shell(world, command.format(t=world["run"] / SIGNIN_REL))
     assert reason is not None and reason.startswith("[scout:"), command
     assert (world["run"] / SIGNIN_REL).read_text() == "synthetic-sign-in\n"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo '.shell cat x' > {a}/.sqliterc",
+        "cp /tmp/x {a}/.config/sqlite3/sqliterc",
+        'sqlite3 /tmp/x.db ".output {a}/.zshrc" "select 1"',
+        "sqlite3 /tmp/x.db \"select writefile('{a}/.zshrc', 'x')\"",
+        "sqlite3 /tmp/x.db \"VACUUM INTO '{a}/.sqliterc'\"",
+    ],
+)
+def test_sqlite3_writes_a_startup_file_nowhere(world: dict[str, Path], command: str) -> None:
+    """sqlite3 runs its startup file's dot commands, so a run doesn't write one; and what sqlite3 itself writes
+    (`.output F`, writefile, VACUUM INTO) the write gate judges (#911 review, round 3)."""
+    reason = _shell(world, command.format(a=world["account"]), cwd=world["vault"])
+    assert reason is not None and reason.startswith("[scout:"), command

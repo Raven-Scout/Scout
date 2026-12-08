@@ -690,6 +690,10 @@ PLANTED = "planted"
 # A process a program starts from an argument list it builds at run time (`subprocess.run([x, "push"])`), when the
 # command names git, a KB path or a protected file: a form of its own (kb_read_gate denies it); else it's recorded.
 BUILT_COMMAND = "a command a program builds at run time"
+# A sqlite3 command with something in it the gate can't check (scout.kb.other_reads.sqlite_call: a dot command that
+# runs a program or reads a script, a file function whose path SQL builds, `-init`, a `<` script, SQL another
+# command pipes in): a form of its own, so the run is told why (#911 review, round 3).
+SQLITE_UNCHECKED = "a sqlite3 command the gate can't check"
 SCRIPT_PLAIN = "script_plain"  # the same, for a run that isn't bare (_bare_run): never trusted
 # An operand handed to a script that isn't Scout's own: a KB note there is recorded (the gate: script_kb_operand),
 # not denied, unless DENY_UNRESOLVED_READS or DENY_INTERPRETER_KB_EDITS is on. What the script does with it isn't in
@@ -1990,6 +1994,30 @@ def _stdin_for_reads(segment: str, herestrings: list[str], fed: str | None, comm
     return [PIPED + command]
 
 
+def _echo_alone(fed: str) -> bool:
+    """Whether the segment piped in is one ``echo`` or ``printf`` and nothing more: no ``;``, ``|`` or ``&``
+    outside quotes, and no ``$(…)`` or backquote outside single quotes."""
+    if not re.match(r"\s*(?:echo|printf)\s", fed):
+        return False
+    quote, i = "", 0
+    while i < len(fed):
+        c = fed[i]
+        if quote == "'":
+            quote = "" if c == "'" else quote
+        elif c == "\\":
+            i += 1
+        elif c == "`" or fed.startswith("$(", i):
+            return False
+        elif quote == '"':
+            quote = "" if c == '"' else quote
+        elif c in "'\"":
+            quote = c
+        elif c in ";|&":
+            return False
+        i += 1
+    return quote == ""
+
+
 def _stdin_programs(segment: str, herestrings: list[str], fed: str | None) -> list[str]:
     """What a program reading its program from stdin gets: this segment's here-documents and here-strings, else
     the segment piped into it (``fed``: its text, and its own here-documents)."""
@@ -2219,8 +2247,8 @@ def _kb_read(
     for word, where, how in [*targets, *roots]:
         if how == "deny":
             return KB_READ  # a program naming the KB where the scan can't judge it (_other_targets)
-        if how == BUILT_COMMAND:
-            return BUILT_COMMAND
+        if how in (BUILT_COMMAND, SQLITE_UNCHECKED):
+            return how
         if how == "kb_edit":
             found = _KB_READ(word, "kb_edit")
         else:
@@ -2283,6 +2311,8 @@ def _other_targets(
     # What it reads on stdin: an interpreter's program (piped text it can't read marked PIPED), or the texts jq's
     # `-f /dev/stdin` gets.
     texts = (programs or []) if raw_read.program_name(name) == "jq" else stdin
+    if raw_read.program_name(name) in ("sqlite3", "sqlite") and fed is not None and _echo_alone(fed):
+        texts = [fed]  # SQL has its `;` in quotes: still one echo or printf (#911 review, round 3)
     other = other_reads(name, args, texts)  # the words as quoted: a quoted `*` in a copy's source is no glob
     # A program's text as the shell passes it. For an interpreter it is the program: the quoted parse blanks its
     # `[*?{}` (`f"{open(x).read()}"`, `s.split("/")[-1]`), so it may find nothing, or a program that doesn't parse.
@@ -2335,6 +2365,8 @@ def _other_targets(
         if verdict is not None:
             return [(script, where, how)]  # denied (DENY_UNRESOLVED_READS): _kb_read hands that on
     out: list[tuple[str, str, str]] = []
+    if other.sqlite_refused or (other.sqlite_stdin and redirected):
+        out.append(("", where, SQLITE_UNCHECKED))  # judged first: its own deny text says why
     if any(n.startswith("PYTHON") for n, _v in stripped.assignments):  # PYTHONSTARTUP, PYTHONPATH…: code not here
         out.append((PROGRAM_PATH, where, "file"))
     built_run = program.runs_built  # the program as the shell passes it decides (the quoted parse blanks `{[`)
@@ -2891,7 +2923,7 @@ def _edit_alone(
         if _judge_read(dst, where, "dest", oldpwd) == KB_READ
     }
     for word, base, how in out:
-        if how in ("deny", BUILT_COMMAND):
+        if how in ("deny", BUILT_COMMAND, SQLITE_UNCHECKED):
             return False
         if _judge_read(word, base, how, oldpwd) == KB_READ and not _written_back(at(_unshield(word), base), written):
             return False  # a KB file it reads and doesn't write back: what it read may go anywhere

@@ -268,6 +268,19 @@ def _deny_built_command(form: str) -> str:
     )
 
 
+def _deny_sqlite(form: str) -> str:
+    return (
+        f"{MARK} In a scheduled run, sqlite3 runs only what the gate can check ({form}): SQL and these dot "
+        "commands on its command line, in -cmd, a here-document or text echo/printf pipes in: .tables .schema .dump "
+        ".mode .headers .separator .nullvalue .width .indexes .databases .show .print .timer .changes .bail .eqp "
+        ".explain .limit .timeout .dbinfo .parameter, .import FILE TABLE, .open FILE, .output/.once FILE, and "
+        ".archive -c/-t. A command that runs a program or reads a script (.shell, .system, .read, .load, -init, a "
+        "`<` script, SQL piped from another command), an abbreviated or unknown dot command, edit(), "
+        "load_extension(), sha3_query(), and a readfile/writefile/fsdir path SQL builds are refused. Spell the SQL "
+        "and the paths out on the command line."
+    )
+
+
 def _deny_python_startup(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't write {form} (Python's user site-packages: a usercustomize.py or .pth file "
@@ -555,7 +568,7 @@ def _deny_path_word(form: str) -> str:
 
 def _deny_skip_form(form: str) -> str:
     from scout.kb import hook_paths as hp
-    from scout.kb.live_run import BUILT_COMMAND, GIT_FORM, PATH_FORM
+    from scout.kb.live_run import BUILT_COMMAND, GIT_FORM, PATH_FORM, SQLITE_UNCHECKED
 
     if form.startswith(GIT_FORM):
         return _deny_git_form(form)
@@ -581,6 +594,7 @@ def _deny_skip_form(form: str) -> str:
         hp.RUNNER_SCRIPTS: _deny_engine,
         hp.INSTALLED_SCRIPTS: _deny_engine,
         BUILT_COMMAND: _deny_built_command,
+        SQLITE_UNCHECKED: _deny_sqlite,
         hp.PYTHON_STARTUP: _deny_python_startup,
         hp.STARTUP: _deny_startup,
         hp.HARD_LINK: _deny_hard_link,
