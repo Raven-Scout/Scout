@@ -17,6 +17,7 @@ assembly, file writes, and reporting.
 from __future__ import annotations
 
 import difflib
+import re
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,7 +27,16 @@ import yaml
 from scout.custom_connectors import CustomConnector
 from scout.plural import noun
 from scout.scripts.custom_assembly import render_custom_sections
-from scout.scripts.phase_assembly import parse_phase_file, render_template, select_sections
+from scout.scripts.phase_assembly import (
+    BACKPORT_MARKER_PATTERN,
+    backport_marker,
+    parse_phase_file,
+    render_template,
+    select_sections,
+)
+
+# A marker line sitting directly above a section body (blank lines between allowed).
+_MARKER_ABOVE_RE = re.compile(f"^{BACKPORT_MARKER_PATTERN}\\n\\s*\\Z", re.MULTILINE)
 
 # Assembly source dirs + consumed-modes per brain file — mirrors
 # bootstrap._assemble so back-port selection matches what assembly produced.
@@ -111,7 +121,7 @@ class RenderedSection:
 class HunkResult:
     """Outcome of trying to back-port one hunk."""
 
-    status: str  # "applied" | "needs-review" | "unmapped"
+    status: str  # "applied" | "already" | "needs-review" | "unmapped"
     added: list[str]
     phase_file: Path | None = None
     section_name: str | None = None
@@ -215,6 +225,24 @@ def apply_to_phase_text(file_text: str, old_body: str, new_body: str) -> str:
     return file_text.replace(old_body, new_body, 1)
 
 
+def mark_backported(file_text: str, body: str, date: str) -> str:
+    """Put ``<!-- backported {date} -->`` on the line above a section's ``body`` in a phase file's text.
+
+    A marker already there is replaced, not stacked, and keeps the later of the
+    two dates: it says when the section last took a back-port. The parser drops
+    the line (``phase_assembly``), so it never reaches an assembled brain file.
+    Raises ``ValueError`` if ``body`` isn't present verbatim.
+    """
+    start = file_text.find(body)
+    if start < 0:
+        raise ValueError("section body not found verbatim in phase file — refusing to mark it")
+    head = file_text[:start]
+    if m := _MARKER_ABOVE_RE.search(head):
+        date = max(date, m.group(1))
+        head = head[: m.start()]
+    return f"{head}{backport_marker(date)}\n{file_text[start:]}"
+
+
 def diff_hunks(snapshot: str, live: str) -> list[Hunk]:
     """Return the added/changed line blocks in ``live`` relative to ``snapshot``.
 
@@ -255,15 +283,22 @@ def insert_after_anchor(raw_body: str, rendered_body: str, anchor: str, new_line
     return "\n".join(raw_lines[: idx + 1] + new_lines + raw_lines[idx + 1 :])
 
 
+def _follows(lines: list[str], anchor: str, added: list[str]) -> bool:
+    """Whether ``added`` comes right after some line equal to ``anchor`` in ``lines``."""
+    return any(ln == anchor and lines[i + 1 : i + 1 + len(added)] == added for i, ln in enumerate(lines))
+
+
 def plan_backport(snapshot: str, live: str, sections: list[RenderedSection], vars_: dict[str, str]) -> list[HunkResult]:
     """Map each divergence hunk to a phase section and classify its outcome.
 
     Status:
       - ``applied``      — pure insertion, mapped to one section, no risky vars, round-trip ✓
+      - ``already``      — the section already renders the lines after the anchor (an earlier back-port)
       - ``needs-review`` — modified line (diff 'replace'), ambiguous anchor, risky var present, or round-trip miss
       - ``unmapped``     — anchor in no phase section (vault-only drift)
     """
     results: list[HunkResult] = []
+    snapshot_lines = snapshot.splitlines()
     for hunk in diff_hunks(snapshot, live):
         if not hunk.anchor:
             results.append(HunkResult("needs-review", hunk.added, reason="no anchor (insertion at section start)"))
@@ -314,6 +349,24 @@ def plan_backport(snapshot: str, live: str, sections: list[RenderedSection], var
                     section_name=sec.section_name,
                     anchor=hunk.anchor,
                     reason="modified line (diff 'replace') — edit the fragment manually so old text isn't left behind",
+                )
+            )
+            continue
+
+        if _follows(sec.rendered_body.splitlines(), hunk.anchor, hunk.added) and not _follows(
+            snapshot_lines, hunk.anchor, hunk.added
+        ):
+            # The fragment already renders these lines where the vault has them and the
+            # snapshot doesn't: an earlier --apply wrote them and /scout-update hasn't
+            # refreshed the snapshot yet. Writing them again would duplicate them.
+            results.append(
+                HunkResult(
+                    "already",
+                    hunk.added,
+                    phase_file=sec.phase_file,
+                    section_name=sec.section_name,
+                    anchor=hunk.anchor,
+                    reason="already in phases/ (the snapshot catches up at the next /scout-update)",
                 )
             )
             continue
@@ -380,10 +433,13 @@ def combine_applied(per_kind: list[list[HunkResult]]) -> list[HunkResult]:
     return out
 
 
-def bundle_files(applied: list[HunkResult], sections: list[RenderedSection]) -> dict[Path, tuple[str, str]]:
+def bundle_files(
+    applied: list[HunkResult], sections: list[RenderedSection], *, date: str | None = None
+) -> dict[Path, tuple[str, str]]:
     """The back-port bundle: each phase file the ``applied`` hunks edit → ``(current text, text to write)``.
 
-    Exactly what ``--apply`` writes. Reads each phase file once.
+    Exactly what ``--apply`` writes. Reads each phase file once. With ``date``,
+    each edited section gets its ``<!-- backported {date} -->`` line (``mark_backported``).
     """
     sec_by_key = {(s.phase_file, s.section_name): s for s in sections}
     by_file: dict[Path, dict[str, list[HunkResult]]] = {}
@@ -397,7 +453,10 @@ def bundle_files(applied: list[HunkResult], sections: list[RenderedSection]) -> 
         for section_name, rs in by_section.items():
             sec = sec_by_key[(pf, section_name)]
             edits = [(r.anchor, r.retemplatized) for r in rs if r.anchor is not None and r.retemplatized is not None]
-            text = apply_to_phase_text(text, sec.raw_body, apply_section_edits(sec.raw_body, sec.rendered_body, edits))
+            new_body = apply_section_edits(sec.raw_body, sec.rendered_body, edits)
+            text = apply_to_phase_text(text, sec.raw_body, new_body)
+            if date is not None:
+                text = mark_backported(text, new_body, date)
         bundle[pf] = (old, text)
     return bundle
 

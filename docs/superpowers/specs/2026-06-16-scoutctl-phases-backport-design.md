@@ -44,6 +44,7 @@ scoutctl phases backport [--kind SKILL|DREAMING|RESEARCH|all] [--apply] [--date 
 - `--apply`: writes the round-trip-verified edits into `phases/` with a `<!-- backported {date} -->` marker line, then re-prints the report. The operator commits + opens the PR.
 - `--kind all` (default) processes all three brain files.
 - `--date` overrides the marker date (default: today); `--vault` overrides the vault path (default: resolved like the rest of bootstrap).
+- The marker is the first line of the section body (#170). One per section: a later back-port replaces it, keeping the later date. `parse_phase_file` drops it, so assembled brain files, their size pins and `bootstrap drift` never see it. A hunk the fragment already renders after its anchor (an earlier `--apply`, before `/scout-update` refreshed the snapshot) is reported `already` and not written again.
 
 ## Architecture
 

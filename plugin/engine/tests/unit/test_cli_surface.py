@@ -1376,6 +1376,75 @@ def test_phases_backport_apply_with_no_applied_hunks_writes_nothing(
     assert "→ wrote" not in result.stdout
 
 
+@pytest.mark.parametrize("bad", ["2026-13-01", "2026-02-30", "20261208", "2026-1-8", "yesterday", " 2026-12-08"])
+def test_phases_backport_rejects_a_date_that_is_not_yyyy_mm_dd(vault: Path, bad: str) -> None:
+    _one_owed_skill_hunk(vault)
+    result = runner.invoke(cli.app, ["phases", "backport", "--kind", "SKILL", "--date", bad])
+    assert result.exit_code == 2, result.output
+    assert f"--date must be a calendar date as YYYY-MM-DD, got {bad!r}" in result.output
+
+
+def _backport_clone(vault: Path, tmp_path: Path) -> tuple[Path, Path]:
+    """A vault owing one SKILL edit, and a separate plugin clone whose one fragment it maps to."""
+    _write_vault_config(vault)
+    clone = tmp_path / "clone" / "plugin"
+    fragment = clone / "phases" / "core" / "kb.md"
+    fragment.parent.mkdir(parents=True)
+    fragment.write_text(
+        "---\nphase: core\nname: KB\nslot: s\nmode: [briefing]\nrequires: null\n---\n"
+        "### Step\n\nScan the inbox.\nScore files.\n",
+        encoding="utf-8",
+    )
+    snap_dir = vault / ".scout-state" / "last-assembled"
+    snap_dir.mkdir(parents=True)
+    snapshot = "# SKILL\n\n### Step\n\nScan the inbox.\nScore files.\n"
+    (snap_dir / "SKILL.md").write_text(snapshot, encoding="utf-8")
+    (vault / "SKILL.md").write_text(snapshot.replace("inbox.\n", "inbox.\nSkip the archive.\n"), encoding="utf-8")
+    return clone, fragment
+
+
+def test_phases_backport_apply_marks_the_section_with_the_date(vault: Path, tmp_path: Path) -> None:
+    clone, fragment = _backport_clone(vault, tmp_path)
+    args = ["phases", "backport", "--kind", "SKILL", "--apply", "--plugin-root", str(clone)]
+
+    result = runner.invoke(cli.app, [*args, "--date", "2026-12-01"])
+    assert result.exit_code == 0, result.output
+    assert f"→ wrote {fragment} (marked <!-- backported 2026-12-01 -->)" in result.stdout
+    written = fragment.read_text(encoding="utf-8")
+    assert written.endswith(
+        "---\n<!-- backported 2026-12-01 -->\n### Step\n\nScan the inbox.\nSkip the archive.\nScore files.\n"
+    )
+
+    # Re-run before /scout-update refreshed the snapshot: nothing new to write, no second marker or line.
+    again = runner.invoke(cli.app, [*args, "--date", "2026-12-08"])
+    assert again.exit_code == 0, again.output
+    assert "(1 hunk: 0 applied · 0 needs-review · 0 unmapped · 1 already in phases)" in again.stdout
+    assert f"= already in   {fragment}  «KB»" in again.stdout
+    assert "→ wrote" not in again.stdout
+    assert fragment.read_text(encoding="utf-8") == written
+
+
+def test_phases_backport_date_defaults_to_today(vault: Path, tmp_path: Path) -> None:
+    import datetime as _dt
+
+    clone, fragment = _backport_clone(vault, tmp_path)
+    today = _dt.date.today().isoformat()
+    result = runner.invoke(cli.app, ["phases", "backport", "--kind", "SKILL", "--apply", "--plugin-root", str(clone)])
+    assert result.exit_code == 0, result.output
+    assert f"<!-- backported {today} -->\n### Step" in fragment.read_text(encoding="utf-8")
+
+
+def test_phases_backport_dry_run_writes_no_marker(vault: Path, tmp_path: Path) -> None:
+    clone, fragment = _backport_clone(vault, tmp_path)
+    before = fragment.read_text(encoding="utf-8")
+    result = runner.invoke(
+        cli.app, ["phases", "backport", "--kind", "SKILL", "--plugin-root", str(clone), "--date", "2026-12-01"]
+    )
+    assert result.exit_code == 0, result.output
+    assert "✓ applied" in result.stdout and "dry-run" in result.stdout
+    assert fragment.read_text(encoding="utf-8") == before
+
+
 # ---------------------------------------------------------------------------
 # self-update check / tui
 # ---------------------------------------------------------------------------

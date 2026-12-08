@@ -11,13 +11,17 @@ from pathlib import Path
 
 import pytest
 
+from scout.scripts.phase_assembly import backport_marker
 from scout.scripts.phase_backport import (
+    HunkResult,
     RenderedSection,
     apply_section_edits,
     apply_to_phase_text,
     build_rendered_sections,
+    bundle_files,
     diff_hunks,
     insert_after_anchor,
+    mark_backported,
     plan_backport,
     retemplatize,
 )
@@ -326,3 +330,130 @@ def test_end_to_end_backport_roundtrip(tmp_path):
     # re-assembling now reproduces the hand-edited vault file
     reassembled = "\n\n".join(s.rendered_body for s in build_rendered_sections(phases, "SKILL", VARS, set()))
     assert reassembled == live
+
+
+# ---------- the `<!-- backported {date} -->` provenance marker (#170) ----------
+
+KB_FM = "phase: core\nname: KB\nslot: s\nmode: [briefing]\nrequires: null"
+KB_BODY = "### Step\n\nScan under {{SCOUT_DIR}}.\nScore files."
+SCAN = "Scan under /home/alex/vault."
+
+
+def _assembled(phases: Path) -> str:
+    return "\n\n".join(s.rendered_body for s in build_rendered_sections(phases, "SKILL", VARS, set()))
+
+
+def _backport(phases: Path, snapshot: str, live: str, date: str) -> list[HunkResult]:
+    """What `--apply --date` does: plan, bundle with the marker, write."""
+    secs = build_rendered_sections(phases, "SKILL", VARS, set())
+    results = plan_backport(snapshot, live, secs, VARS)
+    for pf, (_old, new) in bundle_files([r for r in results if r.status == "applied"], secs, date=date).items():
+        pf.write_text(new, encoding="utf-8")
+    return results
+
+
+def test_backport_marker_line():
+    assert backport_marker("2026-12-08") == "<!-- backported 2026-12-08 -->"
+
+
+def test_mark_backported_puts_the_marker_on_the_line_above_the_body():
+    text = f"---\n{KB_FM}\n---\n{KB_BODY}\n"
+    marked = mark_backported(text, KB_BODY, "2026-12-08")
+    assert marked == f"---\n{KB_FM}\n---\n<!-- backported 2026-12-08 -->\n{KB_BODY}\n"
+
+
+def test_mark_backported_replaces_an_earlier_marker_instead_of_stacking():
+    text = f"---\n{KB_FM}\n---\n<!-- backported 2026-06-01 -->\n\n{KB_BODY}\n"
+    out = mark_backported(text, KB_BODY, "2026-12-08")
+    assert out == f"---\n{KB_FM}\n---\n<!-- backported 2026-12-08 -->\n{KB_BODY}\n"
+    assert mark_backported(out, KB_BODY, "2026-12-08") == out  # idempotent
+
+
+def test_mark_backported_keeps_a_later_marker():
+    """The marker says when the section last took a back-port: an older --date never moves it back."""
+    text = f"---\n{KB_FM}\n---\n<!-- backported 2026-12-08 -->\n{KB_BODY}\n"
+    assert mark_backported(text, KB_BODY, "2026-01-01") == text
+
+
+def test_mark_backported_marks_only_its_own_section():
+    text = f"---\n{KB_FM}\n---\n<!-- backported 2026-06-01 -->\nOther body.\n---\n{KB_FM}\n---\n{KB_BODY}\n"
+    out = mark_backported(text, KB_BODY, "2026-12-08")
+    assert out.count("<!-- backported 2026-06-01 -->") == 1  # the other section's marker stays
+    assert f"---\n<!-- backported 2026-12-08 -->\n{KB_BODY}\n" in out
+
+
+def test_mark_backported_raises_when_the_body_is_absent():
+    with pytest.raises(ValueError):
+        mark_backported("---\nx\n---\nbody\n", "not present", "2026-12-08")
+
+
+def test_bundle_files_without_a_date_writes_no_marker(tmp_path):
+    phases = tmp_path / "phases"
+    _write_phase(phases, "core/kb.md", KB_FM, KB_BODY)
+    snapshot = _assembled(phases)
+    live = snapshot.replace(SCAN, f"{SCAN}\nNew guard rule.")
+    secs = build_rendered_sections(phases, "SKILL", VARS, set())
+    applied = [r for r in plan_backport(snapshot, live, secs, VARS) if r.status == "applied"]
+    ((_pf, (_old, new)),) = bundle_files(applied, secs).items()
+    assert "backported" not in new
+
+
+def test_apply_marks_each_retemplatized_section_and_reassembles_to_the_vault(tmp_path):
+    phases = tmp_path / "phases"
+    pf = _write_phase(phases, "core/kb.md", KB_FM, KB_BODY)
+    untouched = _write_phase(phases, "core/other.md", KB_FM.replace("KB", "Other"), "Other body.")
+    snapshot = _assembled(phases)
+    live = snapshot.replace(SCAN, f"{SCAN}\nNew guard rule.")
+
+    _backport(phases, snapshot, live, "2026-12-01")
+
+    assert pf.read_text(encoding="utf-8") == (
+        f"---\n{KB_FM}\n---\n<!-- backported 2026-12-01 -->\n"
+        "### Step\n\nScan under {{SCOUT_DIR}}.\nNew guard rule.\nScore files.\n"
+    )
+    assert "backported" not in untouched.read_text(encoding="utf-8")
+    # The marker is provenance for the fragment's readers: assembly drops it, so the
+    # re-assembled brain file is the vault's, byte for byte.
+    assert _assembled(phases) == live
+
+
+def test_re_running_apply_stacks_neither_lines_nor_markers(tmp_path):
+    phases = tmp_path / "phases"
+    pf = _write_phase(phases, "core/kb.md", KB_FM, KB_BODY)
+    snapshot = _assembled(phases)
+    live = snapshot.replace(SCAN, f"{SCAN}\nNew guard rule.")
+    _backport(phases, snapshot, live, "2026-12-01")
+    once = pf.read_text(encoding="utf-8")
+
+    # Same vault, same snapshot (no /scout-update in between): the edit is already in phases/.
+    results = _backport(phases, snapshot, live, "2026-12-08")
+    assert [r.status for r in results] == ["already"]
+    assert results[0].section_name == "KB"
+    assert pf.read_text(encoding="utf-8") == once
+    assert _assembled(phases) == live
+
+
+def test_a_later_backport_replaces_the_marker_date(tmp_path):
+    phases = tmp_path / "phases"
+    pf = _write_phase(phases, "core/kb.md", KB_FM, KB_BODY)
+    snapshot = _assembled(phases)
+    live = snapshot.replace(SCAN, f"{SCAN}\nNew guard rule.")
+    _backport(phases, snapshot, live, "2026-12-01")
+
+    # After /scout-update the snapshot carries the first edit; the vault grows a second one.
+    live2 = live.replace("Score files.", "Score files.\nThen a second rule.")
+    _backport(phases, live, live2, "2026-12-08")
+
+    text = pf.read_text(encoding="utf-8")
+    assert text.count("<!-- backported") == 1
+    assert "<!-- backported 2026-12-08 -->" in text
+    assert _assembled(phases) == live2
+
+
+def test_plan_backport_still_applies_a_line_duplicated_in_the_vault():
+    """The re-run guard looks at what the snapshot already had after the anchor: a vault that
+    repeats a line the fragment already has is a new edit, not one already back-ported."""
+    raw = "### Step\nRepeat me.\nEnd."
+    live = raw.replace("Repeat me.", "Repeat me.\nRepeat me.")
+    results = plan_backport(raw, live, [_section(raw)], VARS)
+    assert [r.status for r in results] == ["applied"]
