@@ -1119,6 +1119,35 @@ GH_SETTINGS_WRITES = [
     "GH_CONFIG_DIR=/tmp/scratch-gh sudo gh alias set co 'pr checkout'",  # sudo resets the environment
     "env GH_CONFIG_DIR=/tmp/scratch-gh GH_CONFIG_DIR= gh alias set co 'pr checkout'",
     "env GH_CONFIG_DIR=~/scratch-gh gh alias set co 'pr checkout'",  # zsh hands gh the `~` itself
+    # review of #910 (B1): the GH_CONFIG_DIR gh runs with is the last one along the whole wrapper chain
+    "env GH_CONFIG_DIR={own} timeout 5 env GH_CONFIG_DIR=$HOME/.config/gh gh alias set co x",
+    "env GH_CONFIG_DIR={own} timeout 5 env GH_CONFIG_DIR= gh alias set co x",
+    "GH_CONFIG_DIR={own} stdbuf -oL env -u GH_CONFIG_DIR gh alias set co x",
+    "GH_CONFIG_DIR={own} caffeinate -i env -u GH_CONFIG_DIR gh config set editor vim",
+    "env GH_CONFIG_DIR={own} stdbuf -oL env --unset=GH_CONFIG_DIR gh alias set co x",
+    "env GH_CONFIG_DIR={own} timeout 5 env -i gh alias set co x",
+    # (B2) a brace list or a glob in the group or its subcommand
+    "gh {alias,} set co x",
+    "gh {auth,} logout",
+    "gh {ext,} install example-org/gh-tool",
+    "gh {config,} set editor vim",
+    "gh alias {set,} co x",
+    "gh al?as set co x",
+    "gh conf[i]g set editor vim",
+    "gh alias s* co x",
+    # (B3) a folder gh takes as text: a quoted or escaped `$`, a `..` part
+    "GH_CONFIG_DIR='$HOME'/../../.config/gh gh alias set co x",
+    "GH_CONFIG_DIR=\\$HOME/../../.config/gh gh alias set co x",
+    "GH_CONFIG_DIR={own}/../.. gh alias set co x",
+    # (B4) a quoted `|` or `;` before the group
+    "gh --clobber 'a|b' alias import x.yml",
+    "gh --clobber 'x;y' alias import x.yml",
+    "gh --hostname 'a|b' auth setup-git --force",
+    # (S1) env's split string in every spelling: its words are the command, so GH_CONFIG_DIR is env's no more
+    "genv --sp='gh config set editor' GH_CONFIG_DIR={own}",
+    "env --split='gh alias set co' x",
+    "env --s 'gh alias set co x'",
+    "env -vS 'gh alias set co x'",
     # ...and never the sign-ins (the keychain, git's global config) or the extensions (their own folder)
     "GH_CONFIG_DIR=/tmp/scratch-gh gh auth login --with-token < token.txt",
     "GH_CONFIG_DIR=/tmp/scratch-gh gh auth setup-git",
@@ -1128,10 +1157,13 @@ GH_SETTINGS_WRITES = [
 
 @pytest.mark.parametrize("command", GH_SETTINGS_WRITES)
 def test_a_run_cant_change_the_github_clis_settings_by_command(
-    vault: Path, home: Path, monkeypatch: pytest.MonkeyPatch, command: str
+    vault: Path, home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
     for var in ("GH_CONFIG_DIR", "XDG_DATA_HOME", "SUB", "VERB", "SOMEWHERE"):
         monkeypatch.delenv(var, raising=False)
+    own = tmp_path / "scratch" / "gh"  # a folder the run may point gh at (see the next test): only what follows counts
+    own.mkdir(parents=True)
+    command = command.replace("{own}", str(own))
     reason = _denied(_bash(vault, command))
     assert "GitHub CLI" in reason, command
     assert "owner's next `gh`" in reason and "run notes" in reason, command
@@ -1177,7 +1209,17 @@ def test_the_github_clis_reads_and_other_calls_pass(
     assert _bash(vault, command) is None, command
 
 
-@pytest.mark.parametrize("prefix", ["GH_CONFIG_DIR={dir}", "env GH_CONFIG_DIR={dir}"])
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "GH_CONFIG_DIR={dir}",
+        "env GH_CONFIG_DIR={dir}",
+        # the controls for the chain cases above: the same chains without the inner override pass
+        "env GH_CONFIG_DIR={dir} timeout 5",
+        "env GH_CONFIG_DIR={dir} stdbuf -oL env FOO=1",
+        "env GH_CONFIG_DIR={dir} timeout 5 env GH_CONFIG_DIR={dir}",
+    ],
+)
 @pytest.mark.parametrize("call", ["gh alias set co 'pr checkout'", "gh config set editor vim"])
 def test_a_run_may_point_gh_at_a_folder_of_its_own(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prefix: str, call: str

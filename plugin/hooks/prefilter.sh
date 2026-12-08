@@ -304,8 +304,9 @@ case_pattern() {
     alt "$word"'g?diff[^;&|]* (-[A-Za-z]*r|--recursive)'
     # -- A gh call that may change the GitHub CLI's own settings (`gh alias set`, `gh config set`, `gh auth
     #    login`, `gh extension install`): they spell no path, so only Python's command rules see them. Any
-    #    case (GH runs gh), and once quotes and backslashes are gone (`g''h alias`, `gh 'alias' set`).
-    alt "$word"'gh[^A-Za-z0-9_.-][^;&|]*(alias|config|auth|ext)'
+    #    case (GH runs gh), and once quotes and backslashes are gone (`g''h alias`, `gh 'alias' set`). `.*`,
+    #    not `[^;&|]*`: a quoted `|` or `;` may sit between (`gh --clobber 'a|b' alias import`).
+    alt "$word"'gh[^A-Za-z0-9_.-].*(alias|config|auth|ext)'
     # -- Any byte outside printable ASCII, or a JSON \u escape. The disk folds case the Unicode way, and grep
     #    cannot: ﬁnd (the ﬁ ligature), xargſ and ſh (long s) and ßh run find, xargs, sh and ssh. Python folds them.
     alt '[^ -~]'

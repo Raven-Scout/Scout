@@ -157,7 +157,7 @@ CASE_RULES = (
     _W + r"(pax|zip|cpio|ditto|scp|gzip|zstd|lz4)([^A-Za-z0-9_.-]|$)",
     _W + r"g?diff[^;&|]* (-[A-Za-z]*r|--recursive)",
     # a gh call that may change the GitHub CLI's own settings: its writers spell no path (GH_FORMS)
-    _W + r"gh[^A-Za-z0-9_.-][^;&|]*(alias|config|auth|ext)",
+    _W + r"gh[^A-Za-z0-9_.-].*(alias|config|auth|ext)",
     # Anything outside printable ASCII, or a JSON \u escape: the disk folds case the Unicode way (ﬁnd, xargſ, ßh).
     r"[^ -~]",
     r"\\u[0-9A-Fa-f]{4}",
@@ -1654,6 +1654,12 @@ GH_FORMS = (
     "g\\h auth login",
     "true\ngh auth switch",
     "gh pr list; gh alias set co x",
+    # review of #910: a quoted `|` or `;` before the group, and a brace or glob in it
+    "gh --clobber 'a|b' alias import x.yml",
+    "gh --clobber 'x;y' alias import x.yml",
+    "gh --hostname 'a|b' auth setup-git --force",
+    "gh {alias,} set co x",
+    "gh {ext,} install example-org/gh-tool",
 )
 # gh's other calls, and words that only hold the letters, stay in the shell.
 GH_NEIGHBOURS = (
@@ -1664,7 +1670,6 @@ GH_NEIGHBOURS = (
     "echo ghost config",
     "echo hello; echo config",
     "gh pr list | sort",
-    "gh pr list; echo auth",
 )
 # A word in another letter case that names no program the pattern knows, or only as part of a word.
 CASE_NEIGHBOURS = ("cat Find.md", "echo Hello", "ls Notes", "cat Rgb.txt", "wc -l Notes.md", "Make all")
