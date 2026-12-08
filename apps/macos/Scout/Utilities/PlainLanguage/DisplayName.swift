@@ -294,14 +294,15 @@ nonisolated enum DisplayName {
     }
 
     private static let failureClasses: [String: PlainExplanation] = [
+        // Both are fixed by "Sign in with Claude" (#894), which the run's row and the banner offer.
         "oauthexpired": PlainExplanation(
-            title: "Signed out of Claude",
-            why: "Scheduled runs can't start until Claude Code is signed in again.",
-            fix: "Open Claude Code in a terminal and sign in."),
+            title: "Couldn't sign in to Claude",
+            why: "Scheduled runs can't sign in to Claude: the sign-in they use has expired or was signed out.",
+            fix: "Choose Sign in with Claude so scheduled runs keep a sign-in of their own."),
         "authrace": PlainExplanation(
-            title: "Claude login was busy",
-            why: "Another Claude Code window was refreshing your login when the run started. Your login is fine.",
-            fix: "Nothing to do: Scout tries again a minute later, and at the next scheduled time."),
+            title: "Couldn't sign in to Claude",
+            why: "Scheduled runs can't sign in to Claude: your Claude login needed renewing, and a run that starts on its own can't renew it.",
+            fix: "Choose Sign in with Claude so scheduled runs keep a sign-in of their own. Until then, Scout tries again at the next scheduled time."),
         "network": PlainExplanation(
             title: "Network problem",
             why: "The run couldn't reach Claude or a connected service.",

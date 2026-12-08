@@ -144,7 +144,7 @@ final class NotificationService: @unchecked Sendable {
     }
 
     /// One line on why, then where to look. A failure's reason is its
-    /// run-ledger failure class ("Claude login was busy"), never a line
+    /// run-ledger failure class ("Couldn't sign in to Claude"), never a line
     /// quoted from the log, which can hold the session's own output.
     nonisolated static func body(for run: Run) -> String {
         if let reason = run.status.skipReason { return "\(reason). Click to see the run." }

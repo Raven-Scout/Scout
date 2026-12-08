@@ -26,16 +26,16 @@ struct MainWindowView: View {
         NavigationSplitView {
             SidebarView(selection: $selection,
                         sessionsBadge: appState.sessionsNeedsYouCount,
-                        changesBadge: ChangesView.needsYouCount(appState.changesService.state),
+                        changesBadge: appState.changesNeedsYouCount,
                         labBadge: appState.labBadge,
                         settingsBadge: updates.availableCount,
-                        settingsAttention: appState.engineHealth.needsAttention,
-                        healthAttention: appState.runLedgerService.needsAttention,
-                        tabsGated: appState.engineHealth.state.gatesTabs)
+                        settingsAttention: appState.engineNeedsAttention,
+                        healthAttention: appState.runHealthNeedsAttention,
+                        tabsGated: appState.engineGatesTabs)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 240)
         } detail: {
             Group {
-                if Self.showsOnboarding(state: appState.engineHealth.state,
+                if Self.showsOnboarding(gatesTabs: appState.engineGatesTabs,
                                         onboardingActive: appState.onboarding != nil) {
                     if let onboarding = appState.onboarding {
                         // Identity per flow, so a new flow's `.task` runs `start()`.
@@ -69,6 +69,11 @@ struct MainWindowView: View {
                     retry: { Task { await appState.runEngineUpgrade() } },
                     dismiss: { appState.dismissEngineUpgrade() })
             }
+            // "Sign in with Claude" from the health banner, the Health page or a failed run (#894).
+            .sheet(isPresented: $appState.showsClaudeSignIn) {
+                ClaudeSignInSheet(service: appState.claudeSignIn, close: { appState.showsClaudeSignIn = false })
+            }
+            .environment(\.signInToClaude, StableAction { [appState] (_: Void) in appState.requestClaudeSignIn() })
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             StatusBarView(viewLabel: selection.statusLabel)
@@ -106,7 +111,13 @@ struct MainWindowView: View {
     /// sheet. Static + pure so it can be unit-tested over every `EngineState`
     /// without a view.
     nonisolated static func showsOnboarding(state: EngineState, onboardingActive: Bool) -> Bool {
-        state.gatesTabs || onboardingActive
+        showsOnboarding(gatesTabs: state.gatesTabs, onboardingActive: onboardingActive)
+    }
+
+    /// The same decision from `AppState.engineGatesTabs`, which the window
+    /// observes instead of every engine health change.
+    nonisolated static func showsOnboarding(gatesTabs: Bool, onboardingActive: Bool) -> Bool {
+        gatesTabs || onboardingActive
     }
 
     @ViewBuilder

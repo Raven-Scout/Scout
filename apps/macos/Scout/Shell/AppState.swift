@@ -23,6 +23,9 @@ final class AppState: ObservableObject {
     /// A sidebar tab another view asked to switch to. MainWindowView applies
     /// it to its selection and clears it. (#43)
     @Published var requestedSidebar: SidebarItem? = nil
+    /// The "Sign in with Claude" sheet over the main window (#894): the health banner, the Health page and a
+    /// failed run open it through `requestClaudeSignIn()`.
+    @Published var showsClaudeSignIn = false
     /// A KB note another tab asked the Knowledge Base to open, by wikilink
     /// target; the KB clears it once handled (Raven-Scout/Scout#295).
     @Published var pendingKBNote: String? = nil
@@ -32,6 +35,24 @@ final class AppState: ObservableObject {
     /// `sessionIndexService.needsYouCount` alone, so the window does not
     /// re-render on every index refresh.
     @Published private(set) var sessionsNeedsYouCount: Int = 0
+    /// The few child-service values the shell itself shows: the Changes
+    /// badge, the Settings and Health dots, and the window gate (with
+    /// `sessionsNeedsYouCount` above and `labBadge` below, the other badges).
+    /// Each is derived from its service's published values and set only when
+    /// it changes. `AppState` re-publishes nothing else of its services: a
+    /// view that reads one wraps that part in `Observing`, so a usage refresh
+    /// or a ledger re-read redraws the cards that show it, not every view
+    /// holding `AppState` and every scene `ScoutApp.body` builds.
+    /// `ChangesView.needsYouCount(changesService.state)`: the Changes row's
+    /// badge, from a loaded snapshot only.
+    @Published private(set) var changesNeedsYouCount: Int = 0
+    /// `engineHealth.state.gatesTabs`: the window shows onboarding, and
+    /// Settings ▸ Engine leaves off the sections an engine must back.
+    @Published private(set) var engineGatesTabs: Bool = false
+    /// `engineHealth.needsAttention`: the Settings row's dot.
+    @Published private(set) var engineNeedsAttention: Bool = false
+    /// `runLedgerService.needsAttention`: the Health row's dot.
+    @Published private(set) var runHealthNeedsAttention: Bool = false
     /// The Lab sidebar badge: proposals, close proposals and Scout replies
     /// the owner hasn't seen (`LabListModel.badge`). Recomputed when the list
     /// changes and when a thread is marked seen, never forwarded wholesale.
@@ -81,6 +102,8 @@ final class AppState: ObservableObject {
     /// Settings ▸ Agent copies (#550): `scoutctl delegate status --json`, and the CLI's own
     /// Preview and Sync now for a delegate mirror. Nothing else about delegates runs from the app.
     let delegateStatus: DelegateStatusService
+    /// "Sign in with Claude" for scheduled runs (#894): `scoutctl auth … --json`, nothing else.
+    let claudeSignIn: ClaudeSignInService
     let inboxReview: InboxReviewService
     /// The run ledger (`scoutctl runs --json`): the Health page, and the
     /// Control Center's run statuses for runs the ledger records.
@@ -214,6 +237,17 @@ final class AppState: ObservableObject {
             runner: gatedRunner,
             environment: ["SCOUT_DATA_DIR": scoutDir.path],
             scoutctl: gatedEngine
+        )
+        let resolveClaudePath = configuration.resolveClaude
+        let claudeSignIn = ClaudeSignInService(
+            runner: gatedRunner,
+            environment: ["SCOUT_DATA_DIR": scoutDir.path],
+            scoutctl: gatedEngine,
+            claudePath: { [defaults] in
+                // Settings ▸ Advanced's Claude program first, found off the main actor like the installer's.
+                let override = defaults.string(forKey: "claudeCLIPath") ?? ""
+                return await Task.detached { resolveClaudePath(override) }.value
+            }
         )
 
         let runLedger = RunLedgerService(
@@ -400,6 +434,7 @@ final class AppState: ObservableObject {
         self.engineHealth = engineHealth
         self.runProtection = runProtection
         self.delegateStatus = delegateStatus
+        self.claudeSignIn = claudeSignIn
         // Settings ▸ Agent copies ▸ Review (#550 V4b3) and the Changes tab: `gatedEngine` and `gatedRunner`, above.
         self.inboxReview = InboxReviewService(
             runner: gatedRunner,
@@ -429,34 +464,35 @@ final class AppState: ObservableObject {
         self.resolveClaude = configuration.resolveClaude
         self.fileDownloader = configuration.fileDownloader
 
-        // Forward the engine health service's changes through AppState's own
-        // objectWillChange — drives the window gate and the Settings sidebar
-        // badge (spec §5) without every observer also holding an
-        // @ObservedObject on engineHealth. DispatchQueue.main avoids badge lag
-        // that can occur with RunLoop.main during modal run-loop tracking.
-        engineHealth.objectWillChange
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.objectWillChange.send() }
+        // The shell's own badges, dots and gate, derived from each service's
+        // published values (which carry the new value) and set only when they
+        // change. Nothing else of these services reaches AppState's
+        // objectWillChange: the views that show a service observe it
+        // themselves (`Observing`), so its refreshes redraw only them.
+        // These four are synchronous, like `@ObservedObject`: no main-queue
+        // hop for a badge to lag behind (the services publish on the main
+        // actor). The sessions and Lab badges below keep their own
+        // `receive(on: DispatchQueue.main)`.
+        engineHealth.$state
+            .map(\.gatesTabs)
+            .removeDuplicates()
+            .sink { [weak self] gates in self?.engineGatesTabs = gates }
             .store(in: &cancellables)
-        // The status bar's cost cell and the usage card read the usage
-        // summary through AppState.
-        usage.objectWillChange
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.objectWillChange.send() }
+        engineHealth.$state.combineLatest(engineHealth.$doctor, engineHealth.$lastError)
+            .map { EngineHealthService.attentionNeeded(state: $0, doctor: $1, lastError: $2) }
+            .removeDuplicates()
+            .sink { [weak self] attention in self?.engineNeedsAttention = attention }
             .store(in: &cancellables)
-        // The onboarding gate, the unfinished-switch flag and the Action
-        // Items check follow the engine state. Every refresh publishes (no
-        // de-duplication): the switch flag reads the disk, which can change
-        // while the state value doesn't.
-        // The Health row's attention dot follows run health.
-        runLedger.objectWillChange
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.objectWillChange.send() }
+        runLedger.$state
+            .map { RunLedgerService.attentionNeeded($0) }
+            .removeDuplicates()
+            .sink { [weak self] attention in self?.runHealthNeedsAttention = attention }
             .store(in: &cancellables)
         // The Changes row's badge counts what a loaded snapshot says needs you.
-        changesService.objectWillChange
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.objectWillChange.send() }
+        changesService.$state
+            .map { ChangesView.needsYouCount($0) }
+            .removeDuplicates()
+            .sink { [weak self] count in self?.changesNeedsYouCount = count }
             .store(in: &cancellables)
         // Runs the ledger records take its status (a safety skip is a skip,
         // not a run that hung); the rest keep their log-derived status.
@@ -477,6 +513,10 @@ final class AppState: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak logs] keys in logs?.applyScheduleKeys(keys) }
             .store(in: &cancellables)
+        // The onboarding gate, the unfinished-switch flag and the Action
+        // Items check follow the engine state. Every refresh publishes (no
+        // de-duplication): the switch flag reads the disk, which can change
+        // while the state value doesn't.
         engineHealth.$state
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.engineStateDidChange() }
@@ -497,12 +537,6 @@ final class AppState: ObservableObject {
         engineHealth.objectWillChange
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.recomputeStatus() }
-            .store(in: &cancellables)
-        // The Control Center's Today column shows the real daily budget.
-        budgetSettings.$settings
-            .removeDuplicates()
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
         sessionIndex.$needsYouCount
             .removeDuplicates()
@@ -1426,6 +1460,11 @@ final class AppState: ObservableObject {
                                       doctorError: engineHealth.lastError,
                                       latestRun: sessionLogService.runs.first)
         if next != status { status = next }
+    }
+
+    /// Open the "Sign in with Claude" sheet, which starts a new sign-in (#894).
+    func requestClaudeSignIn() {
+        showsClaudeSignIn = true
     }
 
     /// Open a run in the Control Center, from a notification click: front

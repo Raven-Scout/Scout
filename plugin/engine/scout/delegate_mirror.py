@@ -13,8 +13,11 @@ when :func:`scout.kb.privacy.visible_to` shows it to this delegate (the V1
 rules: never a local-only path, the phone inbox, a #553 provenance note or a
 note whose frontmatter can't be read; a private note only with
 ``include_private``), and only when it isn't a secret carrier or outside
-``privacy.sync_only`` (unless the delegate is set to ``ignore_sync_only: true``,
-in both the live and the committed config). Then every kept file is checked against the files this
+``privacy.sync_only`` (unless the delegate is set to ``ignore_sync_only: true``
+or ``profile: owner``, in both the live and the committed config). A delegate's
+``never`` globs keep their files out like any hidden file. ``profile: owner``
+never brings a local-only path into a mirror: the owner's own agent reads those
+only live, from ``scoutctl mcp serve`` on the laptop. Then every kept file is checked against the files this
 delegate can't see (:class:`Scanner`): ``kb check-outbound``'s matchers
 (:mod:`scout.kb.outbound`: names, aliases and titles, wikilinks, the citing
 form of a shared note, quotes of notes shared with the owner), plus a hidden
@@ -190,6 +193,7 @@ from scout.kb.privacy import (
     note_facts,
     overlay_for_mirror,
     policy_from_config_text,
+    policy_from_overlay,
     visible_to,
 )
 from scout.plural import agree, are, count, noun, were
@@ -863,7 +867,9 @@ def delegate_policy(vault: Path, head: str, delegate: str, blobs: BlobReader) ->
     when both say ``include_private: true`` (written exactly so), and takes a
     file unscanned only under an ``allow_unscanned`` glob both list, and sees
     past ``privacy.sync_only`` only when both say ``ignore_sync_only: true``.
-    Its ``delegates`` names this delegate alone.
+    ``profile: owner`` in both counts as both of those. A file under either one's
+    ``never`` globs stays out. Its ``delegates`` names this delegate alone, as a
+    plain delegate: local-only paths stay home whatever the profile.
     """
     reader = f"delegate:{delegate}"
     live = load_policy(vault)
@@ -883,15 +889,26 @@ def delegate_policy(vault: Path, head: str, delegate: str, blobs: BlobReader) ->
             f"refused: {delegate} isn't listed under privacy.delegates in scout-config.yaml "
             "(both the file and its committed version must list it)",
         )
-    include_private = all(r.include_private for r in rules if r is not None)
     live_rule, committed_rule = rules
     assert live_rule is not None and committed_rule is not None
+    # The owner's own agent (``profile: owner`` in both) sees private notes and past sync_only. Its mirror still
+    # leaves every local-only path home (LocalOnlyRules): a mirror is a copy at rest on GitHub, and the
+    # kept-home paths it may read are served live (``scoutctl mcp serve``), never pushed.
+    # The live rule is trusted only with the owner's grant (privacy.load_policy, scout.kb.delegate_trust); a
+    # committed text never is, so it need only say owner too.
+    owner = live_rule.owner and committed_rule.profile == "owner"
+    include_private = owner or (live_rule.include_private and committed_rule.include_private)
     # A file ships unscanned only under a glob both configs list, written the same.
     unscanned = tuple(g for g in live_rule.allow_unscanned if g in committed_rule.allow_unscanned)
-    ignore_sync_only = live_rule.ignore_sync_only and committed_rule.ignore_sync_only
+    ignore_sync_only = owner or (live_rule.ignore_sync_only and committed_rule.ignore_sync_only)
+    never = tuple(dict.fromkeys((*live_rule.never, *committed_rule.never)))  # either one's list keeps a file out
     base = live if live == committed else _stricter_policy(live, committed)
     rule = DelegateRule(
-        id=delegate, include_private=include_private, allow_unscanned=unscanned, ignore_sync_only=ignore_sync_only
+        id=delegate,
+        include_private=include_private,
+        allow_unscanned=unscanned,
+        ignore_sync_only=ignore_sync_only,
+        never=never,
     )
     policy = dataclasses.replace(base, delegates=(rule,))
     return policy, [live, committed]
@@ -1180,6 +1197,26 @@ def mirror_config(
     return rendered.encode("utf-8")
 
 
+def _configless_mirror_policy(
+    entries: Sequence[TreeEntry], blobs: BlobReader, delegate: str, include_private: bool, mirrored: Sequence[str]
+) -> Policy:
+    """The clone's policy when the mirror carries no ``scout-config.yaml`` (the delegate may not see it): the
+    ``privacy`` block :func:`mirror_config` would write, from the same allowlist (:func:`overlay_for_mirror` and
+    this delegate's bare entry), never the live policy, whose ``delegates`` name what the owner keeps from whom."""
+    source: dict[str, Any] = {}
+    entry = next((e for e in entries if e.path == paths.VAULT_MARKER), None)
+    if entry is not None:
+        try:
+            data = load_yaml(blobs.read(entry.sha).decode("utf-8", "replace"))
+        except yaml.YAMLError:
+            data = None
+        raw = data.get("privacy") if isinstance(data, dict) else None
+        source = raw if isinstance(raw, dict) else {}
+    overlay = overlay_for_mirror(source, lambda g: any(glob_match(g, rel) for rel in mirrored))
+    overlay["delegates"] = {delegate: {"include_private": True} if include_private else {}}
+    return policy_from_overlay(overlay)
+
+
 # ----- building a mirror tree ----------------------------------------------------------------
 
 
@@ -1230,12 +1267,17 @@ class Plan:
 
 
 def policy_document(policy: Policy, labels: Sequence[Label]) -> bytes:
-    """``.scout-state/privacy-policy.json``: the clone's policy and each file's label under it."""
+    """``.scout-state/privacy-policy.json``: the clone's policy and each file's label under it.
+
+    Its ``delegates`` names this delegate alone, with ``include_private`` only, as the mirror's config does: never
+    a ``never`` glob or a ``profile``, which say what the owner keeps from whom."""
+    out_policy = policy.outbound_json()
+    out_policy["delegates"] = {d.id: {"include_private": d.include_private} for d in policy.delegates}
     doc = {
         "schema_version": SCHEMA_VERSION,
         "generator": "scoutctl delegate sync",
         "engine_version": scout.__version__,
-        "policy": policy.to_json(),
+        "policy": out_policy,
         "labels": [lb.to_json() for lb in sorted(labels, key=lambda lb: lb.path)],
     }
     return (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode("utf-8")
@@ -1764,8 +1806,8 @@ def plan(
             config_file = MirrorFile(config.path, config.mode, data, "")
             candidates.append((config_file, _classify(config.path, None, policy), None))
             out.mirror_policy = policy_from_config_text(data.decode("utf-8"))
-        else:
-            out.mirror_policy = policy
+        else:  # the mirror holds no config: still never the live policy (its delegates' never globs, profiles)
+            out.mirror_policy = _configless_mirror_policy(seen.entries, blobs, delegate, include_private, mirrored)
         final: list[tuple[MirrorFile, Label]] = []
         relabelled: set[str] = set()
         for f, label, text in candidates:  # the clone's own policy must label each file the same
@@ -1934,7 +1976,8 @@ resolves names.
 - `scoutctl kb search "<words>"`, `scoutctl kb read <path>` and `scoutctl kb related <path>`
   find and read notes and what they link to.
 - `scoutctl kb query`, `scoutctl kb entity` and `scoutctl kb traverse` walk the graph.
-- `scoutctl kb delta --since <date>` lists what changed.
+- `scoutctl kb delta --since 2d` lists what changed (a duration such as 8h, 2d or 1w, a date
+  such as 2026-12-01, or a commit).
 - `scoutctl pre-session data` gives today's dates, recent changes and open tasks.
 
 Add `--help` to any of them for their options.
@@ -1943,8 +1986,10 @@ Add `--help` to any of them for their options.
 
 - Don't edit, commit or push in this clone: each sync replaces it.
 - Every `scoutctl` command that writes the vault refuses here (exit 3).
-- To suggest a change, such as a new fact or a finished task, tell the owner in your
-  reply. (Scout's inbox for an agent's proposals comes later.)
+- To suggest a change, propose it: `scoutctl inbox propose observation`, `action` (a task)
+  or `note-edit` (exact replacements in a note), with `--push`, from your inbox clone
+  (`scoutctl delegate init --inbox <clone>`). The owner reviews each one. If you have no
+  inbox clone, tell the owner in your reply.
 
 ## Brain files
 

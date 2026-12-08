@@ -198,14 +198,19 @@ struct SettingsView: View {
                 onSetUp: {
                     if appState.beginOnboarding() != nil { showingSetup = true }
                 })
-            if !appState.engineHealth.state.gatesTabs {
+            if !appState.engineGatesTabs {
                 RunProtectionSection(service: appState.runProtection, vault: appState.scoutDirectory)
             }
         }
         .id(SettingsAnchor.engine)
 
+        // How scheduled runs sign in to Claude, and "Sign in with Claude" (#894). Labels itself.
+        if !appState.engineGatesTabs {
+            ClaudeSignInSection(service: appState.claudeSignIn)
+        }
+
         // Labels itself, and shows only once the engine reports an agent copy (#550).
-        if !appState.engineHealth.state.gatesTabs {
+        if !appState.engineGatesTabs {
             AgentCopiesSection(service: appState.delegateStatus, review: appState.inboxReview)
         }
     }

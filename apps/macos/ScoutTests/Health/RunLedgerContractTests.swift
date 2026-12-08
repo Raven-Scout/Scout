@@ -52,7 +52,7 @@ struct RunLedgerContractTests {
         #expect(limited.resetsAt == RunLedgerTime.parse("2026-11-16T15:00:00Z"))
 
         let race = try #require(ledger.runs.first { $0.failureClass == "auth_race" })
-        #expect(race.problem?.title == "Claude login was busy")
+        #expect(race.problem?.title == "Couldn't sign in to Claude")
         #expect(race.problem?.severity == .warning)
 
         let restored = try #require(ledger.runs.first { $0.integrity == "restored" })

@@ -1438,7 +1438,7 @@ def lease_findings(rows: list[OutcomeRow], *, vault: Path, cutoff: datetime) -> 
 
 
 # A scheduled run's python (or other interpreter) program that edits a KB note: the read gate is to record it as
-# a `kb_read_gate.kb_edit` event (once per command, {"mode", "targets"}, no paths) and allow it while
+# a `kb_read_gate.kb_edit` event (once per command, {"mode", "targets", "non_kb_targets"}, no paths) and allow it while
 # DENY_INTERPRETER_KB_EDITS is off (follow-up to #824). `scoutctl kb edit` replaces it; this finding counts the
 # records per run, so the owner can see when runs have stopped and the switch can go on.
 KB_EDIT_EVENT = "kb_read_gate.kb_edit"
@@ -1974,6 +1974,59 @@ def delegate_findings(
                     source="state",
                 )
             )
+    return found
+
+
+def runtime_auth_findings(vault: Path) -> list[Finding]:
+    """Red while slots resolve to a runtime whose runs start in a HOME of their own (``run_home``) and that home
+    isn't signed in (plan 2C.4, A3): each of their runs is refused (``signed_out``). From the schedule and the
+    sign-in the doctor or ``agent-runtime install --check`` last recorded (``auth_cache.cached``): health starts
+    nothing, and says nothing while there is no fresh record. Never a token or an account name. Claude Code's
+    sign-in is :func:`token_findings`'s. Unreadable runtime settings are ``agent_runtime.fallback``'s and the
+    doctor's, so they are nothing here."""
+    from scout.agent_runtimes import auth_cache, registry, run_home
+    from scout.agent_runtimes.resolve import default_runtime, slot_runtimes
+
+    try:
+        fallback = default_runtime(vault).runtime
+        used: dict[str, list[str]] = {}
+        for key, rid in sorted(slot_runtimes(vault).items()):
+            used.setdefault(rid or fallback, []).append(key)
+    except Exception:  # noqa: BLE001 - run health never breaks on a setting it can't read
+        return []
+    found: list[Finding] = []
+    for rid, slots in sorted(used.items()):
+        if not run_home.uses_run_home(rid):
+            continue
+        try:
+            adapter = registry.get(rid)
+            if adapter.locate(None) is None:
+                continue  # not installed: the runs are refused, agent_runtime.refused says so
+            auth = auth_cache.cached(rid)
+        except Exception:  # noqa: BLE001
+            continue
+        if auth is None or auth.signed_in is not False:
+            continue
+        name = adapter.display_name
+        which = f"slot {slots[0]}" if len(slots) == 1 else f"slots {', '.join(slots)}"
+        found.append(
+            Finding(
+                id="agent_runtime.signed_out",
+                severity="red",
+                since=None,
+                summary=(
+                    f"{name} isn't signed in for scheduled runs, so the runs of {which} on it are refused. Each run "
+                    f"starts in a HOME of its own, cloned from Scout's {name} template; signing in to your own {name} "
+                    "doesn't reach it."
+                ),
+                fix=(
+                    f"Scout can't sign that home in yet. Until it can, set {which} back to claude-code "
+                    "(`agent_runtime:` in .scout-state/schedule.yaml, or agent_runtimes.default in "
+                    "scout-config.yaml)."
+                ),
+                source="config",
+            )
+        )
     return found
 
 
@@ -2703,7 +2756,7 @@ def evaluate(vault: Path, *, now: datetime | None = None, home: Path | None = No
     )
     updates = update_findings(vault, read_updates(vault), now=now)
     engine = engine_findings(home=home)
-    config = config_findings(vault)
+    config = config_findings(vault) + runtime_auth_findings(vault)
     delegates = delegate_findings(vault) + delegate_inbox_findings(vault)
     edits = kb_edit_findings(rows, vault=vault, now=now)
     pushes = engine_push_findings(home=home, now=now) + engine_clone_findings(home=home, now=now)

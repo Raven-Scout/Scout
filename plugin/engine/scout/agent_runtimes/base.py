@@ -18,7 +18,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Literal, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 
 class Capability(enum.StrEnum):
@@ -127,6 +127,9 @@ class RunRequest:
     reader: str
     binary: Path | None = None  # the CLI the runner names; None: the adapter's locate()
     timeout_s: int | None = None
+    # The run's own HOME (scout.agent_runtimes.run_home; the runner's SCOUT_AGENT_HOME), for a runtime that keeps its
+    # sessions under $HOME. None for every other runtime; an adapter that needs one refuses to launch without it.
+    home: Path | None = None
 
 
 # Environment variables that carry an Anthropic credential or Claude Code's own settings, such as the
@@ -200,10 +203,15 @@ class Failure:
 
 @dataclass(frozen=True)
 class ProcessMarkers:
-    """How ``live_run`` tells this runtime's run process: argv words that are all present, plus env to set."""
+    """How ``live_run`` tells this runtime's run process: argv words that are all present, plus env to set.
+
+    With ``program`` set, argv[0]'s basename must be it and each word must be a whole argv token, not a substring
+    of one: the Claude desktop app's ``--permission-prompt-tool`` must never count as ``-p``.
+    """
 
     argv_words: tuple[str, ...]
     env: Mapping[str, str]
+    program: str | None = None
 
 
 CostSource = Literal["reported", "priced", "unpriced"]
@@ -225,6 +233,54 @@ class RuntimeAuth:
     signed_in: bool | None  # None: can't tell without starting a session
     mode: str  # e.g. "token" / "login" for Claude Code
     detail: str
+
+
+# -- gates on another runtime (spec §8.5; plan 2026-11-24 task 2C.1) -------------------------------------------
+
+# What a tool call is, as Scout's gates judge it. A tool the runtime's translator doesn't class is "unknown";
+# one that starts further agents is "agent". Both are denied in a scheduled run.
+ToolKind = Literal["shell", "read", "search", "glob", "list", "write", "edit", "web", "mcp", "agent", "unknown"]
+
+
+@dataclass(frozen=True)
+class GatePayload:
+    """One runtime's pre-tool hook payload, put the way Claude Code's gates read it.
+
+    ``claude_payload`` is what ``decide()`` judges: ``{"tool_name", "tool_input", "cwd", "session_id"}`` in Claude
+    Code's names. ``extra_payloads`` holds more of them when one call is several in Claude's terms (a patch that
+    touches three files is three Edits): every one must pass.
+    """
+
+    tool_kind: ToolKind
+    tool_name: str  # the runtime's own name, for messages and audit
+    claude_payload: Mapping[str, Any]
+    cwd: Path
+    extra_payloads: tuple[Mapping[str, Any], ...] = ()
+
+    @property
+    def claude_payloads(self) -> tuple[Mapping[str, Any], ...]:
+        return (self.claude_payload, *self.extra_payloads)
+
+
+@dataclass(frozen=True)
+class HookReply:
+    """What the hook process prints and exits with, in the runtime's own terms."""
+
+    stdout: str
+    exit_code: int
+
+
+@dataclass(frozen=True)
+class GateContext:
+    scoutctl: Path  # the engine's launcher, as the hook command calls it
+    home: Path
+
+
+@dataclass(frozen=True)
+class GeneratedFile:
+    path: Path
+    marker: str  # the managed block's tag
+    content: str  # the block's body
 
 
 @runtime_checkable
@@ -273,12 +329,17 @@ __all__ = [
     "CostSource",
     "Failure",
     "FailureKind",
+    "GateContext",
+    "GatePayload",
+    "GeneratedFile",
+    "HookReply",
     "Launch",
     "ProcessMarkers",
     "RunRequest",
     "RuntimeAuth",
     "SandboxPaths",
     "Tier",
+    "ToolKind",
     "Usage",
     "caps_own_spend",
     "tier_for",

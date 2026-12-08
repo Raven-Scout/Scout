@@ -55,7 +55,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
-from scout.agent_runtimes import awake, limits, registry
+from scout.agent_runtimes import awake, limits, registry, run_home
 from scout.agent_runtimes.base import ANTHROPIC_ENV, NON_ANTHROPIC_ENV_ALLOW, AgentRuntime, Launch, RunRequest
 
 TIMEOUT_EXIT = 124
@@ -105,7 +105,18 @@ def build_request(
         reader=env.get("SCOUT_READER", ""),
         binary=binary,
         timeout_s=timeout_s,
+        home=Path(env[run_home.ENV]) if env.get(run_home.ENV) else None,
     )
+
+
+def is_claude_binary(path: Path) -> bool:
+    """Whether ``path`` names the claude CLI: ``…/claude`` or a ``claude-…`` stand-in (the eval harness's
+    ``claude-shim``), or one of its installed versions (``…/claude/versions/<version>``, where the native
+    installer's ``~/.local/bin/claude`` points). Never another runtime's CLI (``agy``, ``codex``, ``gemini``)."""
+    p = Path(path)
+    if p.name == "claude" or p.name.startswith("claude-"):
+        return True
+    return p.parent.name == "versions" and p.parent.parent.name == "claude"
 
 
 def is_anthropic(runtime: AgentRuntime) -> bool:
@@ -440,6 +451,7 @@ __all__ = [
     "spent_s",
     "exec_launch",
     "is_anthropic",
+    "is_claude_binary",
     "launch_env",
     "run",
     "run_with_timeout",

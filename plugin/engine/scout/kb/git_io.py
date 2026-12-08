@@ -371,6 +371,7 @@ class LogCommit:
     parent: str | None  # the first parent; None for a root commit
     author: str
     subject: str
+    date: str = ""  # the committer date, ISO 8601 with its offset
 
 
 def resolve_commit(repo: Path, rev: str) -> str | None:
@@ -382,13 +383,17 @@ def resolve_commit(repo: Path, rev: str) -> str | None:
     return sha if proc.returncode == 0 and sha else None
 
 
-def log_commits(repo: Path, *, since_sha: str | None = None, since_date: str | None = None) -> list[LogCommit]:
+def log_commits(
+    repo: Path, *, since_sha: str | None = None, since_date: str | None = None, max_count: int | None = None
+) -> list[LogCommit]:
     """Commits reachable from HEAD, newest first: those after ``since_sha``
-    (``since_sha..HEAD``), or those since ``since_date`` (``git log --since``).
-    Empty when HEAD doesn't exist."""
+    (``since_sha..HEAD``), or those since ``since_date`` (``git log --since``),
+    at most ``max_count`` of them when given. Empty when HEAD doesn't exist."""
     if not _has_head(repo):
         return []
-    args = ["log", "-z", "--format=%H%x1f%P%x1f%an%x1f%s"]
+    args = ["log", "-z", "--format=%H%x1f%P%x1f%an%x1f%cI%x1f%s"]
+    if max_count is not None:
+        args.append(f"--max-count={max_count}")
     if since_date is not None:
         args += [f"--since={since_date}", "HEAD"]
     else:
@@ -399,9 +404,9 @@ def log_commits(repo: Path, *, since_sha: str | None = None, since_date: str | N
         record = record.lstrip("\n")
         if not record:
             continue
-        sha, parents, author, subject = [*record.split("\x1f", 3), "", "", ""][:4]
+        sha, parents, author, date, subject = [*record.split("\x1f", 4), "", "", "", ""][:5]
         first = parents.split()[0] if parents.split() else None
-        commits.append(LogCommit(sha=sha, parent=first, author=author, subject=subject))
+        commits.append(LogCommit(sha=sha, parent=first, author=author, subject=subject, date=date))
     return commits
 
 
@@ -493,6 +498,97 @@ def blob_head(repo: Path, rev: str, rel: str, limit: int) -> bytes | None:
         proc.kill()
         proc.wait()
     return data
+
+
+class BlobHeads:
+    """:func:`blob_head` over one ``git cat-file --batch`` process, for a caller that reads many.
+
+    ``blob_head`` starts two git processes per read; ``kb delta`` reads a head for
+    every note each commit touched, and over a busy two days that was hundreds of
+    processes and most of a minute (the MCP ``changes`` verb timed out on it).
+    Same answers: None when the path isn't there, ``BlobUnreadable`` when it is
+    there but isn't a readable blob. A path git's batch input can't carry (a
+    newline) falls back to :func:`blob_head`. Close it, or use it as a context manager.
+    """
+
+    def __init__(self, repo: Path) -> None:
+        self.repo = repo
+        self._proc: subprocess.Popen[bytes] | None = None
+
+    def __enter__(self) -> BlobHeads:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def _start(self) -> subprocess.Popen[bytes]:
+        if self._proc is None:
+            self._proc = subprocess.Popen(
+                ["git", "-c", "core.quotepath=false", "cat-file", "--batch"],
+                cwd=self.repo,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+        return self._proc
+
+    def head(self, rev: str, rel: str, limit: int) -> bytes | None:
+        if "\n" in rel or "\r" in rel:
+            return blob_head(self.repo, rev, rel, limit)
+        try:
+            proc = self._start()
+        except OSError as e:
+            raise BlobUnreadable(rel) from e
+        assert proc.stdin is not None and proc.stdout is not None
+        try:
+            proc.stdin.write(f"{rev}:./{rel}\n".encode())
+            proc.stdin.flush()
+            header = proc.stdout.readline()
+        except OSError as e:
+            self._fail()
+            raise BlobUnreadable(rel) from e
+        fields = header.split()
+        if len(fields) == 2 and fields[1] in (b"missing", b"ambiguous"):
+            return None
+        if len(fields) != 3 or not fields[2].isdigit():  # the process died or answered something else
+            self._fail()
+            raise BlobUnreadable(rel)
+        size = int(fields[2])
+        data = proc.stdout.read(min(size, limit))
+        rest = size - len(data)
+        while rest > 0:  # the head is all we need, but the batch stream must be drained to stay in step
+            chunk = proc.stdout.read(min(rest, 1 << 16))
+            if not chunk:
+                break
+            rest -= len(chunk)
+        if rest or proc.stdout.read(1) != b"\n":
+            self._fail()
+            raise BlobUnreadable(rel)
+        if fields[1] != b"blob":  # a tree or a submodule commit at that path: there, but not a file
+            raise BlobUnreadable(rel)
+        return data
+
+    def _fail(self) -> None:
+        """Drop a process that is out of step; the next read starts a fresh one."""
+        proc, self._proc = self._proc, None
+        if proc is not None:
+            proc.kill()
+            proc.wait()
+
+    def close(self) -> None:
+        proc, self._proc = self._proc, None
+        if proc is None:
+            return
+        assert proc.stdin is not None
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
 
 
 def shallow_boundaries(repo: Path) -> frozenset[str]:

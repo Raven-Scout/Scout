@@ -1,0 +1,30 @@
+# Copy to fly.toml, set `app` to a name of your own, then `fly deploy` from this folder.
+# Secrets (never here): fly secrets set SCOUT_MIRROR_REPO=... SCOUT_MIRROR_TOKEN=... SCOUT_MCP_TOKENS="..."
+app = "scout-mcp-CHANGEME"
+primary_region = "ewr"
+
+[build]
+  dockerfile = "Dockerfile"
+  # Until a release carries `scoutctl mcp`, build from the branch that does:
+  # [build.args]
+  #   SCOUT_REF = "main"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # Stopped when idle, started by the next request (a few seconds' delay on the first call).
+  # Set min_machines_running = 1 to keep it warm, at about $3-4 a month for this size.
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/healthz"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "30s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
