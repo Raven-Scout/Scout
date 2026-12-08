@@ -75,10 +75,11 @@ def run_dict(row: OutcomeRow) -> dict:
         "denied_actions": row.denied_actions,
         "model": row.model,
         # How the run signed in to Claude (login | token | environment), why it isn't the login when the runner
-        # says, and how many claude.ai connector tools it was offered; null for rows from older runners.
+        # says, and how many claude.ai connector tools and servers it was offered; null for rows from older runners.
         "sign_in": row.sign_in,
         "sign_in_reason": row.sign_in_reason,
         "claude_ai_tools": row.claude_ai_tools,
+        "claude_ai_servers": row.claude_ai_servers,
         "log": _match(log, _LOG_RE),
         "commits_in_window": row.commits_in_window,
         "newest_commit": _match(row.newest_commit, _COMMIT_RE),

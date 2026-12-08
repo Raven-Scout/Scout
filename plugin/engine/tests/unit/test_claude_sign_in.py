@@ -901,6 +901,7 @@ def test_read_call_output_tolerates_odd_rows() -> None:
             json.dumps({"type": "assistant", "message": "not a dict"}),
             json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": ""}, "x"]}}),
             json.dumps({"type": "result", "is_error": False, "result": 3}),
+            json.dumps({"type": "user", "message": {"content": "a row of another kind says nothing"}}),
             "plain text line",
             "",
         ]
@@ -1149,3 +1150,11 @@ def test_tracebacks_never_show_local_variables() -> None:
 def test_cli_status_json_is_versioned(home: Path) -> None:
     doc = json.loads(runner.invoke(app, ["auth", "status", "--json"]).output)
     assert doc["schema_version"] == claude_auth.STATUS_SCHEMA_VERSION and doc["mode"] == "login"
+
+
+def test_only_the_token_check_caps_mcp_server_start() -> None:
+    """The token check runs without --strict-mcp-config, so a server an administrator manages could start in it."""
+    from scout import claude_sign_in
+
+    assert claude_sign_in._check_env("t", config_dir="/c")["MCP_TIMEOUT"] == claude_sign_in.VERIFY_MCP_TIMEOUT_MS
+    assert claude_sign_in._check_env(None).get("MCP_TIMEOUT") == os.environ.get("MCP_TIMEOUT")

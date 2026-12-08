@@ -221,7 +221,7 @@ nonisolated enum ClaudeSignIn {
     static let buttonTitle = "Sign in with Claude"
     static let signOutTitle = "Use my Claude login instead"
     /// Said before a switch to the long-lived sign-in, and while runs use it.
-    static let connectorsWarning = "Scheduled runs that use this sign-in get none of your claude.ai connectors (Granola, Slack, Gmail…): Claude Code loads those only for your Claude login. MCP servers you added yourself still work."
+    static let connectorsWarning = "Scheduled runs that use this sign-in get none of your claude.ai connectors (Granola, Slack, Gmail…): Claude Code loads those only for your Claude login. Connections you set up yourself in Claude Code still work."
 
     /// The sign-in problem the banner, the Health page and a run show, with the engine's words in Details.
     static func cannotSignInProblem(details: String?, renew: Bool = false) -> Problem {

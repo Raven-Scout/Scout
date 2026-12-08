@@ -16,20 +16,25 @@ the MCP servers still connecting, needing auth or failed (``pendingMcpServers``,
 vault on 2026-12-08: every scheduled run before the switch to a token was offered ~335 such tools;
 every run after it, none.
 
-``record`` keeps the latest run's count in ``.scout-logs/claude-ai-offer.json``, never the names. A
-transcript without such an attachment (an older CLI, tool search turned off) is "not measured", never
-zero. The runner's ``run-outcome.sh`` copies the count into the run's ledger row as
-``claude_ai_tools``, beside ``sign_in`` (how the run signed in). ``connector_loss`` reads the newest
-such row: one cause, so ``scoutctl health`` raises one finding and the connector report holds back
-the per-connector alerts.
+The hook counts while it replays the transcript's tool calls (one read), and ``record`` keeps the
+count in ``.scout-logs/claude-ai-offer.json`` under the run's log name (``SCOUT_RUN_LOG``, which
+``claude-with-retry.sh`` sets), so two runs at once never trade counts. Never the names. A
+transcript without such an attachment (an older CLI, tool search turned off) is "not measured",
+never zero. The runner's ``run-outcome.sh`` copies its own run's entry into the ledger row as
+``claude_ai_tools`` and ``claude_ai_servers``, beside ``sign_in`` (how the run signed in).
+``connector_loss`` reads the newest such row: one cause, so ``scoutctl health`` raises one finding
+and the connector report holds back the per-connector alerts. It needs evidence the user has
+claude.ai connectors at all (an earlier run offered some, or calls to one in the connector-call
+log), so a user without any is never told to fix them.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -40,13 +45,20 @@ if TYPE_CHECKING:
 
 OFFER_FILENAME = "claude-ai-offer.json"  # in .scout-logs/
 SCHEMA_VERSION = 1
+# The runs the file keeps (newest first): enough for the runs that can overlap one another.
+KEEP_RUNS = 16
+# The run's log name, from the retry wrapper; the same name the runner passes run-outcome.sh.
+RUN_LOG_ENV = "SCOUT_RUN_LOG"
 TOOL_PREFIX = "mcp__claude_ai_"
 SERVER_PREFIX = "claude.ai "
 # Connector roster keys of claude.ai connectors (``connector_log.classify`` of their tools).
 CONNECTOR_KEY_PREFIX = "mcp:claude_ai_"
+# How old the newest run may be and still speak for runs (a later one may not record its sign-in).
+LOSS_MAX_AGE = timedelta(days=7)
 _DELTA = "deferred_tools_delta"
 _SERVER_LISTS = ("pendingMcpServers", "needsAuthMcpServers", "failedMcpServers")
 _TOOL_LISTS = ("addedNames", "readdedNames")
+_RUN_LOG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.log")
 
 
 @dataclass(frozen=True)
@@ -59,6 +71,7 @@ class Offer:
     measured: bool
     tools: int  # distinct mcp__claude_ai_* tools
     servers: int  # distinct "claude.ai <Name>" servers still connecting, needing auth or failed
+    run_log: str | None = None  # the run's log name, when the wrapper said
 
     @property
     def none_offered(self) -> bool:
@@ -66,7 +79,6 @@ class Offer:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "schema_version": SCHEMA_VERSION,
             "session_id": self.session_id,
             "mode": self.mode,
             "at": claude_auth.iso_z(self.at),
@@ -81,71 +93,101 @@ def _strings(value: Any) -> Iterator[str]:
         yield from (v for v in value if isinstance(v, str))
 
 
-def measure(rows: Iterable[dict[str, Any]]) -> tuple[bool, int, int]:
-    """``(measured, claude.ai tools, claude.ai servers)`` over a transcript's rows."""
-    measured = False
-    tools: set[str] = set()
-    servers: set[str] = set()
-    for row in rows:
+class Counter:
+    """Counts the claude.ai tools and servers in transcript rows as another pass reads them."""
+
+    def __init__(self) -> None:
+        self.measured = False
+        self._tools: set[str] = set()
+        self._servers: set[str] = set()
+
+    def see(self, row: dict[str, Any]) -> None:
         att = row.get("attachment")
         if not isinstance(att, dict) or att.get("type") != _DELTA:
-            continue
-        measured = True
+            return
+        self.measured = True
         for key in _TOOL_LISTS:
-            tools.update(t for t in _strings(att.get(key)) if t.startswith(TOOL_PREFIX))
+            self._tools.update(t for t in _strings(att.get(key)) if t.startswith(TOOL_PREFIX))
         for key in _SERVER_LISTS:
-            servers.update(s for s in _strings(att.get(key)) if s.startswith(SERVER_PREFIX))
-    return measured, len(tools), len(servers)
+            self._servers.update(s for s in _strings(att.get(key)) if s.startswith(SERVER_PREFIX))
+
+    def watch(self, rows: Iterable[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+        """``rows`` unchanged, each counted on the way through."""
+        for row in rows:
+            self.see(row)
+            yield row
+
+    def result(self) -> tuple[bool, int, int]:
+        """``(measured, claude.ai tools, claude.ai servers)``."""
+        return self.measured, len(self._tools), len(self._servers)
 
 
-def delta_rows(transcript: Path) -> Iterator[dict[str, Any]]:
-    """The transcript's ``deferred_tools_delta`` rows; other lines are skipped unparsed."""
-    try:
-        with transcript.open("r", encoding="utf-8", errors="replace") as f:
-            for line in f:
-                if _DELTA not in line:
-                    continue
-                try:
-                    row = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(row, dict):
-                    yield row
-    except OSError:
-        return
+def measure(rows: Iterable[dict[str, Any]]) -> tuple[bool, int, int]:
+    """``(measured, claude.ai tools, claude.ai servers)`` over a transcript's rows."""
+    counter = Counter()
+    for _ in counter.watch(rows):
+        pass
+    return counter.result()
 
 
 def offer_path(vault: Path) -> Path:
     return vault / ".scout-logs" / OFFER_FILENAME
 
 
-def record(vault: Path, transcript: Path, *, session_id: str, mode: str, now: datetime | None = None) -> Offer | None:
-    """Measure ``transcript`` and keep it as the latest run's offer. None when it couldn't be written."""
+def _runs(vault: Path) -> dict[str, Any]:
+    try:
+        raw = json.loads(offer_path(vault).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    runs = raw.get("runs") if isinstance(raw, dict) and raw.get("schema_version") == SCHEMA_VERSION else None
+    return runs if isinstance(runs, dict) else {}
+
+
+def record(
+    vault: Path,
+    counted: Counter,
+    *,
+    session_id: str,
+    mode: str,
+    run_log: str | None,
+    now: datetime | None = None,
+) -> Offer:
+    """The run's offer, kept under ``run_log`` (the newest ``KEEP_RUNS`` runs) when that names a run log.
+
+    Without a run log (an older wrapper, a run started by hand) nothing can find it, so nothing is
+    written; a write that fails is skipped the same way. Hooks never fail the run.
+    """
     from scout import safe_write
 
-    measured, tools, servers = measure(delta_rows(transcript))
-    offer = Offer(session_id, mode, now or datetime.now(UTC), measured, tools, servers)
+    measured, tools, servers = counted.result()
+    name = run_log if run_log and _RUN_LOG_RE.fullmatch(run_log) else None
+    offer = Offer(session_id, mode, now or datetime.now(UTC), measured, tools, servers, name)
+    if name is None:
+        return offer
+    runs = {k: v for k, v in _runs(vault).items() if k != name and isinstance(v, dict)}
+    newest = sorted(runs.items(), key=lambda kv: str(kv[1].get("at", "")), reverse=True)[: KEEP_RUNS - 1]
+    doc = {"schema_version": SCHEMA_VERSION, "runs": {name: offer.to_dict(), **dict(newest)}}
     path = offer_path(vault)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        safe_write.atomic_write_text(path, json.dumps(offer.to_dict(), sort_keys=True) + "\n")
+        safe_write.atomic_write_text(path, json.dumps(doc, sort_keys=True) + "\n")
     except (OSError, safe_write.UnsafeFileError):
-        return None
+        pass
     return offer
 
 
-def read(vault: Path) -> Offer | None:
-    """The latest run's offer, or None when there is none or it can't be read."""
+def read(vault: Path, run_log: str) -> Offer | None:
+    """The offer kept for ``run_log``, or None when there is none or it can't be read."""
+    raw = _runs(vault).get(run_log)
     try:
-        raw = json.loads(offer_path(vault).read_text(encoding="utf-8"))
-        if not isinstance(raw, dict) or raw.get("schema_version") != SCHEMA_VERSION:
+        if not isinstance(raw, dict):
             return None
         at = datetime.fromisoformat(str(raw["at"]).replace("Z", "+00:00"))
         tools, servers, measured = raw["claude_ai_tools"], raw["claude_ai_servers"], raw["measured"]
         if not (isinstance(tools, int) and isinstance(servers, int) and isinstance(measured, bool)):
             return None
-        return Offer(str(raw["session_id"]), str(raw["mode"]), at, measured, tools, servers)
-    except (OSError, ValueError, KeyError, TypeError):
+        return Offer(str(raw["session_id"]), str(raw["mode"]), at, measured, tools, servers, run_log)
+    except (ValueError, KeyError, TypeError):
         return None
 
 
@@ -165,17 +207,54 @@ class ConnectorLoss:
     row: OutcomeRow
 
 
-def connector_loss(rows: Sequence[OutcomeRow]) -> ConnectorLoss | None:
+def _offered(row: OutcomeRow) -> int:
+    return (row.claude_ai_tools or 0) + (row.claude_ai_servers or 0)
+
+
+def _called_one(vault: Path, *, now: datetime) -> bool:
+    """A claude.ai connector was called in the connector-call log's 30 days (it keeps no more)."""
+    from scout import connector_calls
+
+    log_dir = vault / ".scout-logs"
+    for back in range(connector_calls.RETAIN_DAYS + 1):
+        path = connector_calls.day_path(log_dir, (now - timedelta(days=back)).date().isoformat())
+        try:
+            with path.open("r", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if CONNECTOR_KEY_PREFIX not in line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(row, dict) and str(row.get("connector", "")).startswith(CONNECTOR_KEY_PREFIX):
+                        return True
+        except OSError:
+            continue
+    return False
+
+
+def has_claude_ai_connectors(rows: Sequence[OutcomeRow], *, vault: Path, now: datetime) -> bool:
+    """Evidence the user has claude.ai connectors: a run was offered some, or one was called lately."""
+    return any(_offered(r) > 0 for r in rows) or _called_one(vault, now=now)
+
+
+def connector_loss(rows: Sequence[OutcomeRow], *, vault: Path, now: datetime) -> ConnectorLoss | None:
     """Read from the newest completed run (ok or failed) whose row records its sign-in.
 
-    A login run counts only when it was measured at 0: an unmeasured one says nothing. A token run
-    counts unless it was measured with some, which would mean the CLI changed and the token works.
+    Only a run of the last ``LOSS_MAX_AGE`` speaks. A login run counts only when it was measured
+    with none: an unmeasured one says nothing. A token run counts unless it was measured with some,
+    which would mean the CLI changed and the token works. Either needs evidence the user has
+    claude.ai connectors at all (``has_claude_ai_connectors``): a fresh install, or a user who never
+    added one, is offered none and has nothing to fix.
     """
     newest = next((r for r in reversed(rows) if r.outcome in ("ok", "failed") and r.sign_in), None)
-    if newest is None:
+    if newest is None or now - newest.finished_at > LOSS_MAX_AGE:
         return None
-    if newest.sign_in == "login" and newest.claude_ai_tools == 0:
-        return ConnectorLoss(UNAVAILABLE, newest)
-    if newest.sign_in in ("token", "environment") and not newest.claude_ai_tools:
-        return ConnectorLoss(OFF_BY_TOKEN, newest)
-    return None
+    if newest.sign_in == "login" and newest.claude_ai_tools is not None and _offered(newest) == 0:
+        kind = UNAVAILABLE
+    elif newest.sign_in in ("token", "environment") and _offered(newest) == 0:
+        kind = OFF_BY_TOKEN
+    else:
+        return None
+    return ConnectorLoss(kind, newest) if has_claude_ai_connectors(rows, vault=vault, now=now) else None

@@ -187,17 +187,23 @@ def _this_run_files(vault: Path, *, sign_in: dict | None, offer: dict | None) ->
         (logs / "claude-ai-offer.json").write_text(json.dumps(offer), encoding="utf-8")
 
 
-def _offer(tools: object, *, at: str | None = None, measured: object = True) -> dict:
+RUN_LOG = "scout-2026-01-05_08-00.log"  # _log's default name: the run being recorded
+
+
+def _offer(
+    tools: object, *, at: str | None = None, measured: object = True, servers: object = 0, run_log: str = RUN_LOG
+) -> dict:
+    """The Stop hook's file with one run's entry, kept under that run's log name."""
     stamp = at or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    return {
-        "schema_version": 1,
+    entry = {
         "session_id": "s",
         "mode": "m",
         "at": stamp,
         "measured": measured,
         "claude_ai_tools": tools,
-        "claude_ai_servers": 0,
+        "claude_ai_servers": servers,
     }
+    return {"schema_version": 1, "runs": {run_log: entry}}
 
 
 @pytest.mark.parametrize(
@@ -212,19 +218,19 @@ def test_the_row_records_how_the_run_signed_in_and_its_claude_ai_tools(
     _this_run_files(vault, sign_in={"at": now, "source": source, "token_unreadable": False}, offer=_offer(0))
     _record(outcome, "morning-briefing", 0, _log(vault, ""))
     (row,) = _ledger(vault)
-    assert (row["sign_in"], row["claude_ai_tools"]) == (sign_in, 0)
+    assert (row["sign_in"], row["claude_ai_tools"], row["claude_ai_servers"]) == (sign_in, 0, 0)
     assert "sign_in_reason" not in row
 
 
 def test_the_row_records_the_wrappers_reason_when_it_names_one(vault: Path, outcome: Path) -> None:
     now = int(time.time())
     good = {"at": now, "source": "keychain", "login_fallback_reason": "login_expired"}
-    _this_run_files(vault, sign_in=good, offer=_offer(335))
+    _this_run_files(vault, sign_in=good, offer=_offer(335, servers=4))
     _record(outcome, "morning-briefing", 0, _log(vault, ""))
     _this_run_files(vault, sign_in={**good, "login_fallback_reason": "Not A Code"}, offer=None)
     _record(outcome, "morning-briefing", 0, _log(vault, ""))
     first, second = _ledger(vault)
-    assert (first["sign_in_reason"], first["claude_ai_tools"]) == ("login_expired", 335)
+    assert (first["sign_in_reason"], first["claude_ai_tools"], first["claude_ai_servers"]) == ("login_expired", 335, 4)
     assert second["sign_in"] == "token" and "sign_in_reason" not in second
 
 
@@ -237,6 +243,10 @@ def test_the_row_records_the_wrappers_reason_when_it_names_one(vault: Path, outc
         ({"at": True, "source": "carrier-pigeon"}, _offer(0, measured=False)),  # odd source, unmeasured
         ({"source": "keychain"}, _offer(-1)),
         ([], _offer(0, at="not a time")),
+        (None, _offer(0, run_log="respond-2026-01-05_08-01.log")),  # another run's count: never this run's
+        (None, _offer(0, servers="2")),
+        (None, {"schema_version": 1, "runs": ["not", "a", "map"]}),
+        (None, {"schema_version": 2, "runs": {}}),
     ],
 )
 def test_sign_in_and_tools_are_left_out_unless_this_run_wrote_them(
@@ -249,7 +259,7 @@ def test_sign_in_and_tools_are_left_out_unless_this_run_wrote_them(
         (logs / "claude-ai-offer.json").write_text(json.dumps(offer), encoding="utf-8")
     _record(outcome, "morning-briefing", 0, _log(vault, ""))
     (row,) = _ledger(vault)
-    assert not {"sign_in", "sign_in_reason", "claude_ai_tools"} & set(row)
+    assert not {"sign_in", "sign_in_reason", "claude_ai_tools", "claude_ai_servers"} & set(row)
 
 
 def test_the_row_records_awake_length_and_agent_runtime(vault: Path, outcome: Path) -> None:

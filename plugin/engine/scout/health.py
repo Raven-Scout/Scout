@@ -220,10 +220,12 @@ class OutcomeRow:
     trigger: str | None = None
     # How the run signed in to Claude: login | token (a stored long-lived token) | environment (the user's
     # CLAUDE_CODE_OAUTH_TOKEN); why it isn't the login, when the wrapper says (spec 2026-12-08 §6.1); and how many
-    # claude.ai connector tools it was offered (counted from its transcript). None for rows from older runners.
+    # claude.ai connector tools it was offered, and claude.ai servers still connecting or needing auth (counted
+    # from its transcript). None for rows from older runners.
     sign_in: str | None = None
     sign_in_reason: str | None = None
     claude_ai_tools: int | None = None
+    claude_ai_servers: int | None = None
 
 
 @dataclass(frozen=True)
@@ -365,6 +367,7 @@ def _parse_row(obj: object) -> OutcomeRow | None:
         sign_in=obj["sign_in"] if obj.get("sign_in") in _SIGN_INS else None,
         sign_in_reason=_opt_token(obj.get("sign_in_reason"), _FAILURE_CLASS_RE),
         claude_ai_tools=_opt_nonneg(obj.get("claude_ai_tools")),
+        claude_ai_servers=_opt_nonneg(obj.get("claude_ai_servers")),
     )
 
 
@@ -2659,8 +2662,11 @@ _LOGIN_FIX = "Sign in to Claude again: claude auth login"
 def _login_ends_at(home: Path | None) -> datetime | None:
     """When the Claude login's sign-in ends, from the owner's login record (never the CLI). None without one.
 
-    The record and its reader belong to the re-login work (``claude_auth.read_login_record``); until that
-    lands there is no record, and nothing here warns.
+    The record and its reader belong to the re-login work (``claude_auth.read_login_record(home=None) ->
+    LoginRecord | None``, spec 2026-12-08 sign-in-again §4.3); until that lands there is no reader, and
+    nothing here warns. The seam is by name, so a different name, signature or ``method`` value would
+    also stay silent: ``test_the_login_record_seam_matches_the_reader`` writes a record the reader's way
+    and fails once the reader exists and disagrees.
     """
     from scout import claude_auth
 
@@ -2694,7 +2700,7 @@ def connector_findings(
     zone = tz or resolve_timezone(vault)
     ends = _login_ends_at(home)
     on = f" (your sign-in ends on {_day(ends, zone)})" if ends else ""
-    loss = claude_ai_offer.connector_loss(rows)
+    loss = claude_ai_offer.connector_loss(rows, vault=vault, now=now)
     found: list[Finding] = []
     if loss is not None and loss.kind == claude_ai_offer.UNAVAILABLE:
         found.append(

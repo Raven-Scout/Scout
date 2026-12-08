@@ -121,6 +121,7 @@ RUNS: list[tuple[float, int, str, str, dict]] = [
             # Signed in with the stored token: none of the claude.ai connectors (spec 2026-12-08 §7).
             "sign_in": "token",
             "claude_ai_tools": 0,
+            "claude_ai_servers": 0,
             **PROTECTED,
         },
     ),
@@ -139,6 +140,7 @@ RUNS: list[tuple[float, int, str, str, dict]] = [
             "sandbox_source": "switch",
             "sign_in": "login",
             "claude_ai_tools": 335,
+            "claude_ai_servers": 2,
         },
     ),
     (3.5, 0, "morning-briefing", "scout", {"outcome": "skipped_gates", "failure_class": "gates_unsafe_endpoint"}),
@@ -231,7 +233,8 @@ def test_the_fixture_covers_every_outcome_the_app_names(tmp_path, monkeypatch):
     assert {r["integrity"] for r in runs} >= {"clean", "restored", None}
     assert any(r["resets_at"] for r in runs) and any(r["awake_s"] for r in runs)
     # How each run signed in and how many claude.ai connector tools it got; null for older runners.
-    assert {(r["sign_in"], r["claude_ai_tools"]) for r in runs} == {("login", 335), ("token", 0), (None, None)}
+    signed = {(r["sign_in"], r["claude_ai_tools"], r["claude_ai_servers"]) for r in runs}
+    assert signed == {("login", 335, 2), ("token", 0, 0), (None, None, None)}
     assert all(r["sign_in_reason"] is None for r in runs)
     finished = [r["finished_at"] for r in runs]
     assert finished == sorted(finished, reverse=True)

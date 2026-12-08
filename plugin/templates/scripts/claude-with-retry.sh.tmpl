@@ -84,6 +84,9 @@ if [ "$#" -lt 2 ]; then
 fi
 
 LOG_FILE="$1"; shift
+# The run's log name, for the session-tool-log Stop hook: it keeps the claude.ai connectors the run was
+# offered under it, and run-outcome.sh (given the same log) copies that run's count into its ledger row.
+export SCOUT_RUN_LOG="${LOG_FILE##*/}"
 CLAUDE_BIN="$1"; shift
 AGENT_BIN="${SCOUT_AGENT_BIN:-$CLAUDE_BIN}"; unset SCOUT_AGENT_BIN
 

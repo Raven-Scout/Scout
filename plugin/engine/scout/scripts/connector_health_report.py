@@ -918,7 +918,7 @@ def _run(*, data_dir: Path | None, now: datetime | None, cleanup: bool) -> Event
     alerts = critical_alerts + warning_alerts
     # One cause, one message (spec 2026-12-08 §7): a run offered no claude.ai connector would otherwise
     # raise one alert per claude.ai connector and send the user to reconnect connectors that are fine.
-    loss = claude_ai_offer.connector_loss(read_outcomes(target_data))
+    loss = claude_ai_offer.connector_loss(read_outcomes(target_data), vault=target_data, now=n)
     alerts = hold_back_claude_ai(alerts, loss)
 
     # Render connector-health.md.

@@ -274,6 +274,10 @@ def _clean_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if not _rerouting(k)}
 
 
+# How long any MCP server may take to start inside the token check (ms; Claude Code's MCP_TIMEOUT).
+VERIFY_MCP_TIMEOUT_MS = "5000"
+
+
 def _check_env(token: str | None, *, config_dir: str | None = None) -> dict[str, str]:
     """The environment for the check: the token (when given) and nothing that reroutes or replaces it.
 
@@ -287,16 +291,22 @@ def _check_env(token: str | None, *, config_dir: str | None = None) -> dict[str,
         env[claude_auth.ENV_VAR] = token
     if config_dir:
         env["CLAUDE_CONFIG_DIR"] = config_dir
+    if token:
+        # The token check runs without --strict-mcp-config (``verify_argv``), so an MCP server an
+        # administrator manages for the whole Mac could start in it: give each one 5 s, not the
+        # check's whole 120 s.
+        env["MCP_TIMEOUT"] = VERIFY_MCP_TIMEOUT_MS
     return env
 
 
 def verify_argv(claude_bin: str, *, count_connectors: bool = False) -> list[str]:
     """The check's command line. ``stream-json`` so its ``init`` message says what it was offered.
 
-    ``count_connectors`` leaves out ``--strict-mcp-config``, which also hides claude.ai connectors
-    (measured 2026-12-08: a subscription login under it lists none of its 53). Only for the token
-    check: its config folder and cwd are empty, so no MCP server of the user's can start, and
-    claude.ai connectors are all it could be offered.
+    ``count_connectors`` leaves out ``--strict-mcp-config``: it also hides claude.ai connectors
+    (measured 2026-12-08: a subscription login under it lists none of its 53), and no flag keeps
+    the one without the other. Only for the token check: its config folder and cwd are empty, so
+    no MCP server of the user's can start; one an administrator manages for the whole Mac still
+    could, and ``_check_env`` caps its start at ``VERIFY_MCP_TIMEOUT_MS``.
     """
     return [
         claude_bin,

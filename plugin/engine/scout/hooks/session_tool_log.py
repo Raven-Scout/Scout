@@ -381,13 +381,21 @@ def run(*, stdin: IO[str] | None = None) -> Event | None:
     session_id = str(payload.get("session_id") or transcript_path.stem)
     log_dir = ctx.vault / ".scout-logs"
 
-    records = extract_tool_calls(_iter_rows(transcript_path))
+    # Which claude.ai connectors the run was offered, counted in the same pass over its transcript:
+    # the runner copies it into the run's ledger row, where `scoutctl health` and the connector report
+    # tell "runs get no claude.ai connectors" from outages.
+    offered = claude_ai_offer.Counter()
+    records = extract_tool_calls(offered.watch(_iter_rows(transcript_path)))
     for sub_path in subagent_transcripts(transcript_path):
         records.extend(extract_tool_calls(_iter_rows(sub_path)))
     count = write_records(records, mode=mode, session_id=session_id, log_dir=log_dir)
-    # Which claude.ai connectors the run was offered, from the same transcript: the connector
-    # report and `scoutctl health` read it to tell "runs get no claude.ai connectors" from outages.
-    offer = claude_ai_offer.record(ctx.vault, transcript_path, session_id=session_id, mode=mode)
+    offer = claude_ai_offer.record(
+        ctx.vault,
+        offered,
+        session_id=session_id,
+        mode=mode,
+        run_log=os.environ.get(claude_ai_offer.RUN_LOG_ENV),
+    )
 
     return Event(
         id=new_ulid(),
@@ -399,7 +407,7 @@ def run(*, stdin: IO[str] | None = None) -> Event | None:
             "mode": mode,
             "transcript_path": str(transcript_path),
             "calls_written": count,
-            **({"claude_ai_offer": offer.to_dict()} if offer is not None else {}),
+            "claude_ai_offer": offer.to_dict(),
         },
     )
 
