@@ -238,6 +238,88 @@ def test_a_long_list_of_extra_arguments_is_shortened_in_the_reason() -> None:
     assert gp.tool_kind == "unknown" and gp.tool_name.endswith(", …)") and len(gp.tool_name) < 160
 
 
+@pytest.mark.parametrize("name", ["a\nb", "a\x00b", "a\x1bb", "a\u2028b", "a\ud800b", "a\u202eb"])
+def test_an_extra_arguments_name_reaches_the_reason_printable_only(name: str, vault: Path, tmp_path: Path) -> None:
+    """Review of #899 nit 3: the model chooses the name; only its printable characters are shown."""
+    raw = json.dumps({"cwd": str(vault), "toolCall": {"name": "read_file", "args": {"Path": "a.md", name: 1}}}).encode()
+    gp = gate.to_gate_payload(raw)
+    assert gp.tool_kind == "unknown" and gp.tool_name == "read_file (with ab)"
+    reason = pre_tool.decide("antigravity", gate, raw, _env(vault, tmp_path, run=True))
+    assert reason is not None and all(c.isprintable() for c in reason)
+    only_unprintable = gate.to_gate_payload(_raw("read_file", {"Path": "a.md", "\n\x00": 1}))
+    assert only_unprintable.tool_name == "read_file (with ?)"
+
+
+RUN_ONLY: list[tuple[str, dict[str, Any], str]] = [
+    ("write_file", {"Path": "{vault}/knowledge-base/n.md", "Content": "x", "ArtifactMetadata": {}}, "ArtifactMetadata"),
+    (
+        "write_file",
+        {"Path": "{home}/a.md", "Content": "x", "ArtifactMetadata": {"Path": "{vault}/knowledge-base/n.md"}},
+        "ArtifactMetadata",
+    ),
+    ("write_file", {"Path": "{home}/a.md", "Content": "x", "ArtifactMetadata": None}, "ArtifactMetadata"),
+    (
+        "edit_file",
+        {"Path": "{home}/a.md", "Target": "a", "Replacement": "b", "ArtifactMetadata": {}},
+        "ArtifactMetadata",
+    ),
+    ("run_command", {"CommandLine": "sleep 600", "IsDaemon": True}, "IsDaemon"),
+    ("run_command", {"CommandLine": "sleep 600", "IsDaemon": "true"}, "IsDaemon"),
+    ("run_command", {"CommandLine": "sleep 600", "IsDaemon": 1}, "IsDaemon"),
+]
+
+
+@pytest.mark.parametrize(
+    ("name", "args", "arg"), RUN_ONLY, ids=[f"{n}-{a}-{i}" for i, (n, _, a) in enumerate(RUN_ONLY)]
+)
+def test_a_run_cant_use_an_argument_kept_for_the_owner(
+    name: str, args: dict[str, Any], arg: str, vault: Path, tmp_path: Path
+) -> None:
+    """Review of #899 B2/B3: no artifacts in a run, whatever ArtifactMetadata holds; no daemons (the detach rule).
+
+    The call is still classed, so the owner's own session judges it with the gates as before.
+    """
+    home = tmp_path / "home"
+    raw = json.dumps(_fill(json.loads(_raw(name, args, cwd=str(vault))), vault, home)).encode()
+    gp = gate.to_gate_payload(raw)
+    assert gp.tool_kind == gate.TOOL_CLASSES[name][0] and gp.run_only == (arg,)
+    reason = pre_tool.decide("antigravity", gate, raw, _env(vault, home, run=True))
+    assert reason is not None and f"with {arg}" in reason and "Antigravity CLI" in reason
+    owner = pre_tool.decide("antigravity", gate, raw, _env(vault, home, run=False))
+    assert owner is None or "with " + arg not in owner
+
+
+@pytest.mark.parametrize("daemon", [False, None])
+def test_a_foreground_command_says_so_and_still_runs(daemon: bool | None, vault: Path, tmp_path: Path) -> None:
+    raw = _raw("run_command", {"CommandLine": "ls", "IsDaemon": daemon}, cwd=str(vault))
+    assert gate.to_gate_payload(raw).run_only == ()
+    assert pre_tool.decide("antigravity", gate, raw, _env(vault, tmp_path, run=True)) is None
+
+
+def test_the_run_only_arguments_are_declared_ones() -> None:
+    """A run-only argument agy didn't declare would be ``unknown`` before this rule saw it."""
+    for name, keys in gate.RUN_ONLY_DENY.items():
+        assert keys <= gate.KNOWN_ARGS[name], name
+
+
+def test_a_vault_write_with_artifact_metadata_still_meets_the_write_gate_for_the_owner(
+    vault: Path, tmp_path: Path
+) -> None:
+    """The owner's session isn't denied for ArtifactMetadata, and the call is judged exactly as without it."""
+    path = str(vault / "knowledge-base" / "n.md")
+    env = _env(vault, tmp_path, run=False)
+    plain = _raw("write_file", {"Path": path, "Content": "x"}, cwd=str(vault))
+    with_meta = _raw("write_file", {"Path": path, "Content": "x", "ArtifactMetadata": {"Path": path}}, cwd=str(vault))
+    assert pre_tool.decide("antigravity", gate, with_meta, env) == pre_tool.decide("antigravity", gate, plain, env)
+
+
+@pytest.mark.parametrize("command", [["ls", "-la"], [], 3, None, ""])
+def test_a_command_line_that_isnt_a_string_fails_closed(command: Any) -> None:
+    """Review of #899 nit 4: agy declares CommandLine a string, so argv words are refused, never joined."""
+    with pytest.raises(ValueError, match="no command"):
+        gate.to_gate_payload(_raw("run_command", {"CommandLine": command}))
+
+
 @pytest.mark.parametrize("name", [*UNCLASSED, "call_mcp_tool", "browser_click", "made_up"])
 def test_an_unclassed_tool_is_denied_in_a_run(name: str, vault: Path, tmp_path: Path) -> None:
     raw = _raw(name, {}, cwd=str(vault))

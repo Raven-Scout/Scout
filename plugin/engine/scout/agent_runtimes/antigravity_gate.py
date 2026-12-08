@@ -4,7 +4,8 @@ agy's ``PreToolUse`` payload carries the call as ``toolCall: {id, name, args}``,
 (findings §1.3: ``run_command``, ``read_file`` …, not the display names agy lists at start). Each classed tool is put
 in Claude Code's terms, so the gates judge it as they judge Claude's:
 
-- ``run_command`` is a Bash call of its ``CommandLine``, in the payload's ``cwd``: it has no folder argument.
+- ``run_command`` is a Bash call of its ``CommandLine`` (a string; agy declares no argv form), in the payload's
+  ``cwd``: it has no folder argument.
 - ``read_file`` is a Read of its ``Path``.
 - ``write_file`` is a Write of ``Path`` and ``Content`` (whether it creates, overwrites or appends).
 - ``edit_file`` is an Edit of ``Path``, ``Target`` → ``Replacement``, every occurrence.
@@ -33,6 +34,7 @@ import json
 import os
 import shlex
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -81,6 +83,27 @@ KNOWN_ARGS: Mapping[str, frozenset[str]] = {
     "run_workflow": frozenset({"Args", "Cwd", "Description", "Script", "ScriptPath", "WaitMsBeforeAsync"}),
     "swarm": frozenset({"action", "all", "brief", "fork", "model", "n", "name", "tasks", "title", "workspace"}),
 }
+# Declared arguments a scheduled run may not use (the owner's session may; review of #899):
+# - ``ArtifactMetadata``: runs never make agy artifacts (plan 2E.2), and nothing judges what the object holds.
+# - ``IsDaemon`` set: a daemon outlives the call, so it would get round the rule that a run's commands stay in the
+#   foreground (``sleep 600 &`` is denied; ``IsDaemon: true`` would not be). ``false`` is the foreground default.
+RUN_ONLY_DENY: Mapping[str, frozenset[str]] = {
+    "write_file": frozenset({"ArtifactMetadata"}),
+    "edit_file": frozenset({"ArtifactMetadata"}),
+    "run_command": frozenset({"IsDaemon"}),
+}
+
+
+@dataclass(frozen=True)
+class AgyGatePayload(GatePayload):
+    """A :class:`GatePayload` that also names the declared arguments :data:`RUN_ONLY_DENY` keeps out of runs."""
+
+    run_only: tuple[str, ...] = ()
+
+
+def _printable(name: str) -> str:
+    """An argument name as a deny reason shows it: printable characters only, at most 40 (the model chose it)."""
+    return "".join(c for c in name if c.isprintable())[:40] or "?"
 
 
 def _load(raw: bytes) -> tuple[dict[str, Any], str, dict[str, Any]]:
@@ -142,10 +165,12 @@ def to_gate_payload(raw: bytes) -> GatePayload:
     # Not for agent tools: every one is denied in a run whatever it's given, and its args go to the gates whole.
     extra = sorted(set(args) - KNOWN_ARGS[name]) if kind not in ("agent", "unknown") else []
     if extra:
-        shown = ", ".join(e[:40] for e in extra[:3]) + (", …" if len(extra) > 3 else "")
+        shown = ", ".join(_printable(e) for e in extra[:3]) + (", …" if len(extra) > 3 else "")
         return gate_io.gate_payload("unknown", f"{name} (with {shown})", [call(name, args)], cwd)
+    run_only = tuple(sorted(k for k in RUN_ONLY_DENY.get(name, ()) if k in args and _used(k, args[k])))
     if name == "run_command":
-        calls = [call("Bash", {"command": gate_io.command_text(args.get("CommandLine"))})]
+        # Not gate_io.command_text: that also takes argv words, which agy never sends (a join could misquote them).
+        calls = [call("Bash", {"command": gate_io.text(args.get("CommandLine"), "command")})]
     elif name == "read_file":
         calls = [call("Read", {"file_path": path()})]
     elif name == "write_file":
@@ -162,7 +187,26 @@ def to_gate_payload(raw: bytes) -> GatePayload:
         calls = [call("WebSearch", {"query": string("query")})]
     else:
         calls = [call(claude_name, args)]
-    return gate_io.gate_payload(kind, name, calls, cwd)
+    gp = gate_io.gate_payload(kind, name, calls, cwd)
+    return AgyGatePayload(gp.tool_kind, gp.tool_name, gp.claude_payload, gp.cwd, gp.extra_payloads, run_only)
+
+
+def _used(key: str, value: object) -> bool:
+    """Whether a :data:`RUN_ONLY_DENY` argument asks for what it names: ``IsDaemon`` only when not false or null."""
+    if key == "IsDaemon":
+        return value is not None and value is not False
+    return True
+
+
+def extra_deny(gp: GatePayload, *, scheduled: bool, env: Mapping[str, str]) -> str | None:
+    """A run's call carrying an argument of :data:`RUN_ONLY_DENY`: the deny reason, else None."""
+    del env
+    if not scheduled or not isinstance(gp, AgyGatePayload) or not gp.run_only:
+        return None
+    return (
+        f"{MARK} A scheduled run on Antigravity CLI can't call {gp.tool_name} with {', '.join(gp.run_only)}: "
+        "a run's commands stay in the foreground, and it makes no artifacts. Call it without that argument."
+    )
 
 
 # -- the reply and the generated config ------------------------------------------------------------------------
