@@ -273,11 +273,13 @@ def _deny_sqlite(form: str) -> str:
         f"{MARK} In a scheduled run, sqlite3 runs only what the gate can check ({form}): SQL and these dot "
         "commands on its command line, in -cmd, a here-document or text echo/printf pipes in: .tables .schema .dump "
         ".mode .headers .separator .nullvalue .width .indexes .databases .show .print .timer .changes .bail .eqp "
-        ".explain .limit .timeout .dbinfo .parameter, .import FILE TABLE, .open FILE, .output/.once FILE, and "
-        ".archive -c/-t. A command that runs a program or reads a script (.shell, .system, .read, .load, -init, a "
-        "`<` script, SQL piped from another command), an abbreviated or unknown dot command, edit(), "
-        "load_extension(), sha3_query(), and a readfile/writefile/fsdir path SQL builds are refused. Spell the SQL "
-        "and the paths out on the command line."
+        ".explain .limit .timeout .dbinfo .parameter init/list/clear/unset, .import FILE TABLE, .open FILE, "
+        ".output/.once FILE, and .archive -c/-t. A command that runs a program or reads a script (.shell, .system, "
+        ".read, .load, -init, a `<` script, SQL piped from another command), an abbreviated or unknown dot command, "
+        ".parameter set, edit(), load_extension(), sha3_query(), fsdir or zipfile as a table, a readfile/writefile/"
+        "fsdir path SQL builds, and text on stdin with a $, a backquote, an escape other than \\n or a printf "
+        "format are refused. Spell the SQL and the paths out on the command line. The database it opens is a "
+        "write the write gate judges, unless you pass -readonly."
     )
 
 

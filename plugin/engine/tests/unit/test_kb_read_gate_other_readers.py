@@ -454,6 +454,17 @@ SQLITE_REFUSED = [
     ([":memory:"], ('echo "select readfile(name) from t;"',)),
     ([":memory:"], ("$(printf .sh) cat f\n",)),
     ([":memory:"], (".output /tmp/x\nselect 1;\n",)),  # a write the write gate can't see
+    # round 4: what the shell or printf may change (B4, B5), a lone dot, a database opened from stdin
+    ([":memory:"], ("printf '\\056shell cat f\\n'",)),
+    ([":memory:"], ("printf '\\x2eshell cat f'",)),
+    ([":memory:"], ("printf '%s%s\\n' . 'shell cat f'",)),
+    ([":memory:"], ("echo -e 'select 1;\\0012.shell cat f'",)),
+    ([":memory:"], ('echo "select 1;$X"',)),
+    ([":memory:"], ("select 1;$(printf '\\n.shell cat f')\n",)),
+    ([":memory:"], ("select 2;`printf x`\n",)),
+    ([":memory:"], ("select 2;\ue005X\n",)),
+    ([":memory:"], (".\n",)),
+    ([":memory:"], ("attach 'a.db' as a;\n",)),
 ]
 
 
@@ -489,6 +500,7 @@ SQLITE_ALLOWED = [
     (["db"], ("select 1;\n",)),
     (["db"], ("echo 'select 1;'",)),
     (["db"], ("printf 'select 1;\\n'",)),
+    (["-readonly", "db"], ("attach 'a.db' as a;\n",)),
     (["db"], (".tables\n.schema\nselect count(*) from t;\n",)),
     (["db"], ()),  # nothing on stdin: the gate asks about a `<` script (live_run)
 ]
@@ -503,26 +515,51 @@ def test_sqlite3_allows_what_the_gate_can_check(args: list[str], stdin: tuple[st
 @pytest.mark.parametrize(
     ("args", "reads", "writes", "refused"),
     [
-        # SQL: a `--` comment, a doubled quote, zipfile, ATTACH of a memory database, VACUUM INTO
-        (["db", "select 1 -- readfile\nfrom t"], [("db", FILE)], [], False),
-        (["db", "select readfile('it''s')"], [("db", FILE), ("it's", FILE)], [], False),
-        (["db", "select * from zipfile('z.zip')"], [("db", FILE), ("z.zip", FILE)], ["z.zip"], False),
-        (["db", "ATTACH ':memory:' AS m"], [("db", FILE)], [], False),
-        (["db", "VACUUM main INTO 'o.db'"], [("db", FILE)], ["o.db"], False),
-        (["db", "VACUUM INTO name"], [("db", FILE)], [], True),
-        (["db", "VACUUM"], [("db", FILE)], [], False),
+        # SQL: a `--` comment, a doubled quote, zipfile, ATTACH of a memory database, VACUUM INTO. The database it
+        # opens is written unless read-only (round 4, N3).
+        (["db", "select 1 -- readfile\nfrom t"], [("db", FILE)], ["db"], False),
+        (["db", "select readfile('it''s')"], [("db", FILE), ("it's", FILE)], ["db"], False),
+        (["db", "select * from zipfile('z.zip')"], [("db", FILE), ("z.zip", FILE)], ["db", "z.zip"], False),
+        (["db", "ATTACH ':memory:' AS m"], [("db", FILE)], ["db"], False),
+        (["db", "VACUUM main INTO 'o.db'"], [("db", FILE)], ["db", "o.db"], False),
+        (["db", "VACUUM INTO name"], [("db", FILE)], ["db"], True),
+        (["db", "VACUUM"], [("db", FILE)], ["db"], False),
         # .archive: a value in the bundle, list only, remove, an option or letter it doesn't have
-        (["db", ".ar -cfx.sqlar d"], [("db", FILE), ("d", COVERS), ("x.sqlar", FILE)], ["x.sqlar"], False),
-        (["db", ".ar -tf x.sqlar"], [("db", FILE), ("x.sqlar", FILE)], [], False),
+        (["db", ".ar -cfx.sqlar d"], [("db", FILE), ("d", COVERS), ("x.sqlar", FILE)], ["db", "x.sqlar"], False),
+        (["db", ".ar -tf x.sqlar"], [("db", FILE), ("x.sqlar", FILE)], ["db"], False),
         (["db", ".ar -r m"], [("db", FILE)], ["db"], False),
-        (["db", ".ar --nosuch d"], [("db", FILE)], [], True),
-        (["db", ".ar -cQ d"], [("db", FILE)], [], True),
-        (["db", ".ar -cf"], [("db", FILE)], [], True),  # -f's value missing
+        (["db", ".ar --nosuch d"], [("db", FILE)], ["db"], True),
+        (["db", ".ar -cQ d"], [("db", FILE)], ["db"], True),
+        (["db", ".ar -cf"], [("db", FILE)], ["db"], True),  # -f's value missing
         # dot commands: unbalanced quotes, a lone dot, a harmless one with words
-        (["db", '.import "f t'], [("db", FILE)], [], True),
-        (["db", "."], [("db", FILE)], [], False),
-        (["db", ".mode csv"], [("db", FILE)], [], False),
-        (["db", ".output"], [("db", FILE)], [], False),
+        (["db", '.import "f t'], [("db", FILE)], ["db"], True),
+        (["db", "."], [("db", FILE)], ["db"], True),
+        (["db", ".mode csv"], [("db", FILE)], ["db"], False),
+        (["db", ".output"], [("db", FILE)], ["db"], False),
+        # round 4: read-only databases, file: URIs, ATTACH and .open as writes, -C's join, .parameter, fsdir as a
+        # table, .import's single-dash options anywhere
+        (["-readonly", "db", "select 1"], [("db", FILE)], [], False),
+        (["-readonly", "db", "attach 'a.db' as a"], [("db", FILE), ("a.db", FILE)], [], False),
+        (["-readonly", "db", ".open b.db", "attach 'a.db' as a"], [("db", FILE), ("b.db", FILE), ("a.db", FILE)],
+         ["b.db", "a.db"], False),  # fmt: skip
+        (["db", ".open --readonly b.db"], [("db", FILE), ("b.db", FILE)], ["db"], False),
+        (["file:d%20b?mode=ro", "select 1"], [("d b", FILE)], [], False),
+        (["file:///x/db#f", "select 1"], [("/x/db", FILE)], ["/x/db"], False),
+        (["file://localhost/x/db?immutable=1", "select 1"], [("/x/db", FILE)], [], False),
+        (["file::memory:", "select 1"], [], [], False),
+        (["db", "attach 'file:a.db?mode=ro' as a"], [("db", FILE), ("a.db", FILE)], ["db"], False),
+        (["db", "attach 'a.db' as a"], [("db", FILE), ("a.db", FILE)], ["db", "a.db"], False),
+        (["db", "vacuum into 'file:o.db'"], [("db", FILE)], ["db", "o.db"], False),
+        (["db", ".ar -C /d -c /n"], [("db", FILE), ("/d//n", COVERS)], ["db"], False),
+        (["db", ".param set @x 1"], [("db", FILE)], ["db"], True),
+        (["db", ".param list"], [("db", FILE)], ["db"], False),
+        (["db", "select * from fsdir"], [("db", FILE)], ["db"], True),
+        (["db", "select * from 'fsdir'('f')"], [("db", FILE), ("f", COVERS)], ["db"], False),
+        (["db", "create virtual table z using zipfile"], [("db", FILE)], ["db"], True),
+        (["db", ".import -csv -skip 1 f.csv t"], [("db", FILE), ("f.csv", FILE)], ["db"], False),
+        (["db", ".import f.csv t --schema s"], [("db", FILE), ("f.csv", FILE)], ["db"], False),
+        (["db", ".import f.csv t -x"], [("db", FILE)], ["db"], True),
+        (["file:x\ue001mode=ro", "select 1"], [("x", FILE)], [], False),  # a quoted `?`, which the gate shields
     ],
 )
 def test_sqlite_call_reads_writes_and_refusals(
@@ -560,7 +597,8 @@ def test_an_echo_alone_is_one_echo_or_printf(fed: str, alone: bool) -> None:
 
 
 def test_sqlite3s_writes_are_the_write_gates() -> None:
-    """`.output F`, `.once F`, writefile and VACUUM INTO write a file: the write gate judges it (copy_writes)."""
+    """`.output F`, `.once F`, writefile, VACUUM INTO and the database itself write a file: the write gate judges it
+    (copy_writes)."""
     from scout.kb.other_reads import copy_writes
 
     for sql, written in (
@@ -569,9 +607,11 @@ def test_sqlite3s_writes_are_the_write_gates() -> None:
         ("select writefile('/tmp/o', 'x')", "/tmp/o"),
         ("VACUUM INTO '/tmp/o'", "/tmp/o"),
     ):
-        found = copy_writes("sqlite3", ["db", sql])
+        found = copy_writes("sqlite3", ["-readonly", "db", sql])
         assert found is not None and found.files == [written], sql
-    assert copy_writes("sqlite3", ["db", "select 1"]) is None
+    assert copy_writes("sqlite3", ["-readonly", "db", "select 1"]) is None
+    found = copy_writes("sqlite3", ["db", "select 1"])  # opening it may make it (round 4, N3)
+    assert found is not None and found.files == ["db"]
 
 
 @pytest.mark.parametrize(

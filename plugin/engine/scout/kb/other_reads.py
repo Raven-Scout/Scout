@@ -34,6 +34,7 @@ import posixpath
 import re
 import shlex
 import string
+import urllib.parse
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
@@ -1588,16 +1589,19 @@ _SQLITE_HARMLESS = frozenset({"tables", "schema", "fullschema", "dump", "mode", 
                               "dbinfo", "binary", "parameter", "lint", "scanstats", "vfsinfo", "vfslist",
                               "vfsname"})  # fmt: skip
 _SQLITE_FILES = frozenset({"import", "open", "once", "output", "archive", "ar"})
-# A dot command's own options: those that take a value, and the rest it knows. Another is refused.
+# A dot command's own options, with one dash (shell.c takes `-csv` and `--csv` alike, anywhere among the words):
+# those that take a value, and the rest it knows. Another is refused.
 _SQLITE_DOT_OPTIONS = {
-    "import": ({"--skip", "--schema", "--colsep", "--rowsep"}, {"--ascii", "--csv", "-v"}),
+    "import": ({"-skip", "-schema", "-colsep", "-rowsep"}, {"-ascii", "-csv", "-v"}),
     "open": (
-        {"--maxsize"},
-        {"--append", "--deserialize", "--hexdb", "--new", "--nofollow", "--readonly", "--zip", "--ifexists"},
+        {"-maxsize"},
+        {"-append", "-deserialize", "-hexdb", "-new", "-nofollow", "-readonly", "-zip", "-ifexists"},
     ),  # fmt: skip
-    "once": (set(), {"--bom", "--plain"}),
-    "output": (set(), {"--bom", "--plain"}),
+    "once": (set(), {"-bom", "-plain"}),
+    "output": (set(), {"-bom", "-plain"}),
 }
+# `.parameter`'s subcommands that only name parameters. `.parameter set NAME VALUE` runs VALUE as SQL: refused.
+_SQLITE_PARAMETER = frozenset({"init", "list", "clear", "unset"})
 # `.archive`'s options in shell.c's order (a long one is matched by its prefix, the first that fits), each with its
 # letter and whether it takes a value.
 _SQLITE_AR = (("create", "c", False), ("extract", "x", False), ("insert", "i", False), ("list", "t", False),
@@ -1608,8 +1612,12 @@ _SQLITE_AR = (("create", "c", False), ("extract", "x", False), ("insert", "i", F
 # zipfile, sha3_query; SQLite's load_extension and fts3_tokenizer).
 _SQLITE_READ_FUNCS = {"readfile": FILE, "fsdir": COVERS, "zipfile": FILE}
 _SQLITE_REFUSED_FUNCS = frozenset({"edit", "load_extension", "fts3_tokenizer", "sha3_query", "eval"})
-# A line the shell fills in (`$X`, `${X}`, `$(…)`, a backquote): it may make a dot command the gate can't see.
-_SQLITE_EXPANDS = re.compile(r"\s*[$`]")
+# The table-valued ones: named anywhere but as `name('literal')` (`from fsdir where path='F'`), refused.
+_SQLITE_TABLES = frozenset({"fsdir", "zipfile"})
+# Text on stdin the shell may change before sqlite3 reads it (#911 review, round 4: B4, B5): an expansion anywhere
+# (`$X`, `$(…)`, a backquote, shielded or not), or an escape echo or printf turns into other characters (`\056` is
+# `.`). A `\n` is split at, so it stays.
+_SQLITE_FILLED = re.compile("[$`\ue005\ue006]|\\\\(?!n)")
 # A newline as echo -e and printf write one, besides a real one.
 _SQLITE_NEWLINE = re.compile(r"\n|\\n|\\0?12|\\x0[aA]|\\r")
 
@@ -1622,6 +1630,7 @@ class SqliteCall:
     writes: list[str] = field(default_factory=list)  # files it writes: .output/.once, writefile, VACUUM INTO, …
     refused: bool = False  # something the gate can't check (see _deny text: kb_read_gate._deny_sqlite)
     stdin: bool = False  # it runs what its stdin holds (no SQL operand, not archive mode)
+    readonly: bool = False  # -readonly: the databases it opens aren't written
     text: str = ""  # all its SQL and dot commands, for the KB-name check
 
 
@@ -1708,10 +1717,38 @@ def _sqlite_tokens(sql: str) -> list[tuple[str, str]]:
     return out
 
 
+def _sqlite_uri(name: str) -> tuple[str, bool]:
+    """A database name as sqlite opens it: a ``file:`` URI's path, percent-decoded, its query and fragment dropped
+    (``file:F?mode=ro``, ``file:///F``, ``file://localhost/F``), and whether it asks for read-only; any other name
+    as it is (#911 review, round 4, N2)."""
+    if not name.lower().startswith("file:"):
+        return name, False
+    raw, plain = name[5:], name[5:].translate(_JQ_UNSHIELD)  # the gate's quoted parse shields a quoted `?`
+    cut = min((i for i in (plain.find("?"), plain.find("#")) if i >= 0), default=len(plain))
+    path, query = raw[:cut], plain[cut + 1 :].partition("#")[0] if plain[cut : cut + 1] == "?" else ""
+    if plain.startswith("//"):
+        slash = plain.find("/", 2)
+        path = path[slash:] if 0 <= slash < cut else ""
+    readonly = any(part.lower() in ("mode=ro", "immutable=1") for part in query.split("&"))
+    return urllib.parse.unquote(path), readonly
+
+
+def _sqlite_database(name: str, out: SqliteCall, *, readonly: bool) -> None:
+    """A database sqlite3 opens (its own, ATTACH's, ``.open``'s): read, and written unless it opens read-only, as
+    opening one makes it (#911 review, round 4, N3: `sqlite3 ~/.zshenv "create table t(a)"`)."""
+    path, ro = _sqlite_uri(name)
+    if path in ("", ":memory:"):
+        return
+    out.reads.append((path, FILE))
+    if not (readonly or ro):
+        out.writes.append(path)
+
+
 def _sqlite_sql(sql: str, out: SqliteCall) -> None:
     """The files SQL reads and writes: ``readfile``, ``fsdir``, ``zipfile`` and ``writefile`` with a path given as
     a string (whatever comments or quotes name the function: ``"readfile"/**/('F')``), ``ATTACH 'F'`` and
-    ``VACUUM INTO 'F'``. A path SQL builds, and ``edit()``, ``load_extension()``, ``fts3_tokenizer()``,
+    ``VACUUM INTO 'F'`` (ATTACH's database is written too, unless read-only). ``fsdir``/``zipfile`` named any other
+    way than that call (a table, ``USING``), a path SQL builds, and ``edit()``, ``load_extension()``, ``fts3_tokenizer()``,
     ``sha3_query()`` (SQL in a string) or ``eval()``, are refused."""
     tokens = _sqlite_tokens(sql)
 
@@ -1725,11 +1762,15 @@ def _sqlite_sql(sql: str, out: SqliteCall) -> None:
         return value if kind in ("str", "qid") and ends else None
 
     for k, (kind, value) in enumerate(tokens):
-        if kind not in ("id", "qid"):
-            continue
         word = value.lower()
+        called = at(k + 1) == ("op", "(") and at(k - 1)[1].lower() not in ("into", "table", "references")
+        if word in _SQLITE_TABLES and kind != "op" and not called:
+            out.refused = True  # `from fsdir where path='F'`, `using zipfile`: the path is a constraint (round 4, B2)
+            continue
+        if kind not in ("id", "qid") and word not in _SQLITE_TABLES:
+            continue
         first = k == 0 or at(k - 1) == ("op", ";")
-        if at(k + 1) == ("op", "(") and at(k - 1)[1].lower() not in ("into", "table", "references"):
+        if called:
             if word in _SQLITE_REFUSED_FUNCS:
                 out.refused = True
             elif word in _SQLITE_READ_FUNCS or word == "writefile":
@@ -1749,8 +1790,8 @@ def _sqlite_sql(sql: str, out: SqliteCall) -> None:
             found = path(j)
             if found is None:
                 out.refused = True
-            elif found not in ("", ":memory:"):
-                out.reads.append((found, FILE))
+            else:
+                _sqlite_database(found, out, readonly=out.readonly)
         elif first and word == "vacuum":
             j = k + 1
             while at(j)[0] == "id" and at(j)[1].lower() != "into":
@@ -1760,7 +1801,7 @@ def _sqlite_sql(sql: str, out: SqliteCall) -> None:
                 if found is None:
                     out.refused = True
                 else:
-                    out.writes.append(found)
+                    out.writes.append(_sqlite_uri(found)[0])
 
 
 def _sqlite_archive(words: list[str], db: str | None, out: SqliteCall) -> None:
@@ -1805,7 +1846,8 @@ def _sqlite_archive(words: list[str], db: str | None, out: SqliteCall) -> None:
     base = (values.get("C") or [""])[-1]
     archives = [*values.get("f", []), *values.get("a", [])] or ([db] if db else [])
     if any(letter in letters for letter in "cui"):
-        out.reads += [(posixpath.join(base, o) if base else o, COVERS) for o in operands or ["."]]
+        # shell.c reads DIR + "/" + NAME (fsdir's base), so `-C D /x` is D//x, not /x (round 4, B3).
+        out.reads += [(f"{base}/{o}" if base else o, COVERS) for o in operands or ["."]]
         out.writes += archives
     if "r" in letters:
         out.writes += archives
@@ -1821,6 +1863,7 @@ def _sqlite_dot(line: str, out: SqliteCall, db: str | None) -> None:
         out.refused = True
         return
     if not words:
+        out.refused = True  # a lone `.`
         return
     word = words[0].lower()
     named = [d for d in _SQLITE_DOTS if d.startswith(word)]
@@ -1832,24 +1875,39 @@ def _sqlite_dot(line: str, out: SqliteCall, db: str | None) -> None:
         if command in ("archive", "ar"):
             _sqlite_archive(rest, db, out)
             continue
+        if command == "parameter" and rest and rest[0] not in _SQLITE_PARAMETER:
+            out.refused = True
+            return
         if command not in _SQLITE_DOT_OPTIONS:
             continue
         takes, known = _SQLITE_DOT_OPTIONS[command]
+        targets: list[str] = []
+        flags: set[str] = set()
         i = 0
-        while i < len(rest) and rest[i].startswith("-") and rest[i] != "-":
-            if rest[i] not in takes and rest[i] not in known:
+        while i < len(rest):
+            word = rest[i]
+            i += 1
+            if not word.startswith("-") or word == "-":
+                targets.append(word)
+                continue
+            option = word[1:] if word.startswith("--") else word
+            if option not in takes and option not in known:
                 out.refused = True  # `.once -e`, `.once -x`: an editor or a spreadsheet; any option it doesn't know
                 return
-            i += 2 if rest[i] in takes else 1
-        target = rest[i] if i < len(rest) else None
-        if target is None:
-            continue
-        if target.startswith("|"):
-            out.refused = True  # `.import |cmd`, `.output |cmd`: a shell command
-        elif command in ("once", "output"):
-            out.writes.append(target)
-        else:
-            out.reads.append((target, FILE))
+            flags.add(option)
+            i += option in takes
+        if command == "import":
+            targets = targets[:1]  # then the table
+        for target in targets:
+            if target.startswith("|"):
+                out.refused = True  # `.import |cmd`, `.output |cmd`: a shell command
+            elif command in ("once", "output"):
+                out.writes.append(target)
+            elif command == "import":
+                out.reads.append((target, FILE))
+            else:  # `.open`: the connection is this one now, read-only only if `.open` says so
+                out.readonly = "-readonly" in flags
+                _sqlite_database(target, out, readonly=out.readonly)
 
 
 def _sqlite_operand(text: str, out: SqliteCall, db: str | None) -> None:
@@ -1866,14 +1924,12 @@ def _sqlite_operand(text: str, out: SqliteCall, db: str | None) -> None:
 
 def _sqlite_text(text: str, out: SqliteCall, db: str | None, *, fed: bool = False) -> None:
     """What sqlite3 reads on stdin (a here-document, a here-string, what echo or printf pipes in): each line that
-    starts with ``.`` is a dot command, the rest SQL. A line that starts with something the shell fills in may be
-    a dot command too: refused."""
+    starts with ``.`` is a dot command, the rest SQL. Text the shell or printf may change is refused before this
+    (:data:`_SQLITE_FILLED`, :func:`sqlite_call`)."""
     sql: list[str] = []
     for line in _sqlite_lines(text, fed):
         if re.match(r"\s*\.", line):
             _sqlite_dot(line.lstrip()[1:], out, db)
-        elif _SQLITE_EXPANDS.match(line):
-            out.refused = True
         else:
             sql.append(line)
     _sqlite_sql("\n".join(sql), out)
@@ -1886,12 +1942,17 @@ def sqlite_call(args: list[str], stdin: Sequence[str] | None = ()) -> SqliteCall
     Its database; ``-A``'s archive command; each SQL operand, or with none, what it reads on stdin (``stdin``: the
     here-documents, here-strings or echoed text the shell hands it; text from another command, marked
     :data:`scout.kb.program_reads.PIPED`, is unseen and refused); ``-cmd``'s values; ``-init`` (a script the gate
-    can't read: refused). ``stdin`` None: the command line alone (:func:`copy_writes`)."""
+    can't read: refused). Round 4: a database it opens is written unless ``-readonly`` (or a ``mode=ro`` URI), and
+    stdin text with an expansion or an escape anywhere, or a printf format, is refused. ``stdin`` None: the command
+    line alone (:func:`copy_writes`)."""
     from scout.kb.program_reads import PIPED
 
     opts, plain, archive = _sqlite_options(args)
     db = plain[0] if plain else None
-    out = SqliteCall(reads=[(d, FILE) for d in plain[:1] if d not in ("", ":memory:")])
+    out = SqliteCall()
+    out.readonly = any(name == "-readonly" for name, _ in opts)
+    if db is not None:
+        _sqlite_database(db, out, readonly=out.readonly)
     if _values(opts, "-init"):
         out.refused = True
     for command in _values(opts, "-cmd"):
@@ -1905,9 +1966,11 @@ def sqlite_call(args: list[str], stdin: Sequence[str] | None = ()) -> SqliteCall
         return out
     out.stdin = True
     seen = SqliteCall()
+    seen.readonly = out.readonly
     for text in stdin:
-        if text.startswith(PIPED):
-            out.refused = True
+        printf = re.match(r"\s*printf\s", text) is not None
+        if text.startswith(PIPED) or _SQLITE_FILLED.search(text) or (printf and "%" in text):
+            out.refused = True  # unseen, or text the shell or printf may change (`%s%s` of `.` and `shell …`)
             continue
         _sqlite_text(text, seen, db, fed=re.match(r"\s*(?:echo|printf)\s", text) is not None)
     # A write in what stdin holds is nowhere the write gate looks (it reads the command line).
@@ -1931,8 +1994,8 @@ def _sqlite(args: list[str], stdin: Sequence[str]) -> OtherReads:
 
 
 def _sqlite_writes(args: list[str]) -> CopyWrites | None:
-    """Where sqlite3's command line writes (:func:`sqlite_call`): ``.output F``/``.once F``, ``writefile('F', …)``,
-    ``VACUUM INTO 'F'``, an archive it makes."""
+    """Where sqlite3's command line writes (:func:`sqlite_call`): its database and ATTACH's (unless read-only),
+    ``.output F``/``.once F``, ``writefile('F', …)``, ``VACUUM INTO 'F'``, an archive it makes."""
     writes = sqlite_call(args, None).writes
     return CopyWrites(files=list(writes)) if writes else None
 

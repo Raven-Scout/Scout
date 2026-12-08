@@ -304,6 +304,44 @@ def test_sqlite3s_archive_reads_its_operands_from_its_folder(world: dict[str, Pa
     assert reason is not None and reason.startswith("[scout:"), command
 
 
+# #911 review, round 4: each measured on real sqlite3 by the reviewer. {t} the run's sign-in, {d} its folder, {n} its
+# name, {h} the run's home.
+SQLITE_ROUND_4 = [
+    # B1: `.parameter set` runs its value as SQL
+    "sqlite3 :memory: \".param set @x readfile('{t}')\" \"select @x\"",
+    "sqlite3 -cmd \".param set @x readfile('{t}')\" :memory: \"select @x\"",
+    "sqlite3 :memory: <<'EOF'\n.param set @x readfile('{t}')\nselect @x;\nEOF",
+    # B2: fsdir as a table
+    "sqlite3 :memory: \"select data from fsdir where path='{t}'\"",
+    "sqlite3 :memory: \"select name, data from fsdir where path='{d}'\"",
+    # B3: -C DIR with an absolute operand is DIR//NAME
+    "sqlite3 /tmp/a.db -A -C {d} -c /{n}",
+    "sqlite3 /tmp/a.db \".ar -C {d} -c /{n}\"",
+    # B4: text echo or printf turns into a dot command
+    r"printf '\056shell cat {t}\n' | sqlite3 :memory:",
+    r"printf '\x2eshell cat {t}\n' | sqlite3 :memory:",
+    r"printf '%s%s\n' . 'shell cat {t}' | sqlite3 :memory:",
+    r"echo -e 'select 1;\0012.shell cat {t}' | sqlite3 :memory:",
+    # B5: an expansion inside a here-document or here-string line
+    "sqlite3 :memory: <<EOF\nselect 1;$(printf '\\n.shell cat {t}')\nEOF",
+    "X=$'\\n.shell cat {t}'; sqlite3 :memory: <<< \"select 2;$X\"",
+    # N2: a file: URI
+    "sqlite3 \"file:{t}?mode=ro\" .dump",
+    "sqlite3 :memory: \"attach 'file:{t}?mode=ro' as f; select * from f.sqlite_master\"",
+    # N3: opening a database makes it
+    "sqlite3 {h}/.zshenv \"create table t(a)\"",
+    "sqlite3 :memory: \"attach '{h}/.zshenv' as z; create table z.t(a)\"",
+]
+
+
+@pytest.mark.parametrize("command", SQLITE_ROUND_4)
+def test_sqlite3_round_4_bypasses_are_denied(world: dict[str, Path], command: str) -> None:
+    sign_in = world["run"] / SIGNIN_REL
+    filled = command.format(t=sign_in, d=sign_in.parent, n=sign_in.name, h=world["run"])
+    reason = _shell(world, filled, cwd=world["vault"])
+    assert reason is not None and reason.startswith("[scout:"), command
+
+
 SQLITE_PLAIN = [
     'sqlite3 /tmp/x.db "select 1"',
     "sqlite3 /tmp/x.db .tables",
@@ -316,6 +354,13 @@ SQLITE_PLAIN = [
     'echo "select 1;" | sqlite3 /tmp/x.db',
     "printf 'select 1;\\n' | sqlite3 /tmp/x.db",
     "sqlite3 /tmp/x.db <<'EOF'\nselect count(*) from t;\nEOF",
+    # round 4: single-dash .import options, anywhere (N1); read-only and URI databases; .parameter's listing
+    'sqlite3 /tmp/x.db ".import -csv /tmp/data.csv t"',
+    'sqlite3 /tmp/x.db ".import /tmp/data.csv t --csv"',
+    'sqlite3 -readonly /tmp/x.db "select 1"',
+    'sqlite3 "file:/tmp/x.db?mode=ro" "select 1"',
+    'sqlite3 /tmp/x.db ".param list"',
+    "sqlite3 /tmp/x.db <<'EOF'\n.headers on\nselect 1;\nEOF",
 ]
 
 
