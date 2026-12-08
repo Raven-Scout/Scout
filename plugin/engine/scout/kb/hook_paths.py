@@ -36,6 +36,11 @@ Protected (each with the form name a deny and the audit row use):
 - ``startup files``: the shell's login and rc files and ``~/Library/LaunchAgents``;
 - ``ssh config``: ``~/.ssh`` (its config and keys decide what ``git push`` over ssh runs after a run; the OS
   sandbox lets ssh itself add to ``known_hosts``);
+- ``GitHub CLI config``: ``~/.config/gh``, ``$XDG_CONFIG_HOME/gh`` and ``$GH_CONFIG_DIR`` (:func:`gh_config_dirs`): its
+  ``config.yml`` holds the owner's aliases (``gh alias set --shell`` runs a shell command) and ``hosts.yml`` which
+  account each ``gh`` call acts as, so a run that wrote them would choose what the owner's next ``gh`` runs. Reading
+  stays allowed (every ``gh`` call reads ``hosts.yml``), and ``gh`` writes nothing there in read-only use (its
+  ``device-id`` and update checks go to ``$XDG_STATE_HOME/gh``);
 - ``Scout's secrets``: ``~/.scout-secrets``, ``$SCOUT_SECRETS_DIR`` and the owner's Hugging Face login files
   (:func:`hf_token_files`; the Lab's weights fetch reads them outside every run). Also read-gated in runs: Read, Grep,
   Glob, and a Bash command that spells a secret's path, except :data:`TELEGRAM_SECRETS` when the run has no send-only
@@ -155,6 +160,7 @@ LAB_WEIGHTS_REL: tuple[str, ...] = ("Library", "Caches", "Scout", LAB_WEIGHTS_NA
 SCHEDULE = "Scout's schedule"
 PROGRAMS = "programs the runners run"
 SSH_CONFIG = "ssh config"
+GH_CONFIG = "GitHub CLI config"
 DELEGATE_STATE = "Scout's delegate state"
 # The owner's Telegram messages as the listener logged them: only trusted, unsandboxed code writes them. The name
 # is hard-coded (importing scout.telegram_inbound.ledger would make an import cycle); a test keeps the two equal.
@@ -472,6 +478,7 @@ HOOK_ROOTS_BUDGET_S = 4.0
 _ENV_KEYS = (
     "HOME", "GIT_CONFIG_GLOBAL", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_PLUGIN_ROOT", "SCOUT_SECRETS_DIR",
     "GIT_CONFIG_SYSTEM", "PATH", "SCOUT_CLAUDE_BIN", "SCOUT_STATE_DIR", "XDG_CACHE_HOME", "HF_HOME", "HF_TOKEN_PATH",
+    "GH_CONFIG_DIR",
 )  # fmt: skip
 _ROOTS_CACHE: dict[tuple[str, ...], list[Root]] = {}
 
@@ -662,6 +669,8 @@ def protected_specs(
         add(cache.parent, LAB_WEIGHTS, tree=False)
     for ssh in ssh_dirs(env):
         add(ssh, SSH_CONFIG, tree=True)
+    for gh in gh_config_dirs(env):
+        add(gh, GH_CONFIG, tree=True)
     if vault is not None:
         # The tick starts each slot's runner, and the trigger engine each trigger's, outside any run (#642 review).
         for name in SCHEDULE_FILES:
@@ -700,6 +709,18 @@ def ssh_dir(env: Mapping[str, str]) -> Path:
 def ssh_dirs(env: Mapping[str, str]) -> list[Path]:
     """``~/.ssh`` under each of :func:`homes`: OpenSSH reads the account's whatever ``HOME`` says."""
     return [home / ".ssh" for home in homes(env)]
+
+
+def gh_config_dirs(env: Mapping[str, str]) -> list[Path]:
+    """Every folder the GitHub CLI may read its config (aliases, ``hosts.yml``) from: ``$GH_CONFIG_DIR`` when set,
+    ``$XDG_CONFIG_HOME/gh`` when that is set, and ``~/.config/gh`` under each of :func:`homes`. ``gh`` takes the first
+    of these that is set; all are listed, since the owner's own shell may set a variable the run's doesn't."""
+    out: list[Path] = []
+    for var, rel in (("GH_CONFIG_DIR", ""), ("XDG_CONFIG_HOME", "gh")):
+        if env.get(var):
+            out.append(Path(env[var]) / rel if rel else Path(env[var]))
+    out.extend(home / ".config" / "gh" for home in homes(env))
+    return out
 
 
 def git_config_files(

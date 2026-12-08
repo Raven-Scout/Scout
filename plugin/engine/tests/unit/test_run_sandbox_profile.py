@@ -208,7 +208,7 @@ def test_run_work_in_the_vault_is_allowed(world, rel: str) -> None:
         ".claude/todos/t.json",
         ".claude/shell-snapshots/s",
         ".claude/session-env/e",
-        ".config/gh/hosts.yml",
+        ".local/state/gh/device-id",  # gh's own state (update checks): its config folder is protected
         ".local/state/scout/self-update.json",
     ],
 )
@@ -308,6 +308,50 @@ def test_ssh_is_denied_except_known_hosts(world) -> None:
         assert sbx.decide(rules, str(ssh / rel)) == "deny", rel
     for rel in sbx.SSH_WRITABLE:
         assert sbx.decide(rules, str(ssh / rel)) == "allow", rel
+
+
+def test_the_github_cli_config_is_denied_to_writes_but_stays_readable(world) -> None:
+    """`gh alias set --shell x '…'` (or an edited config.yml / hosts.yml) would run on the owner's next `gh`. Every
+    `gh` call reads hosts.yml, so reads stay allowed."""
+    home, vault, env = world
+    env.pop("GH_CONFIG_DIR", None)
+    gh = home / ".config" / "gh"
+    assert hook_paths.protected_write(gh / "config.yml", vault, env) == hook_paths.GH_CONFIG
+    rules = _rules(vault, env)
+    for rel in ("config.yml", "hosts.yml", "new-file", "sub/dir/x"):
+        assert sbx.decide(rules, str(gh / rel)) == "deny", rel
+        assert sbx.decide(rules, str(gh / rel), "read") == "allow", rel
+    assert sbx.decide(rules, str(gh), "unlink") == "deny"
+    # Only gh's own folder: the rest of ~/.config, and gh's state folder (device-id, update checks), stay writable.
+    assert sbx.decide(rules, str(home / ".config" / "other-tool" / "x")) == "allow"
+    assert sbx.decide(rules, str(home / ".local" / "state" / "gh" / "device-id")) == "allow"
+
+
+def test_gh_config_dir_and_xdg_config_home_are_protected_resolved_and_as_spelled(world, tmp_path: Path) -> None:
+    home, vault, env = world
+    real = tmp_path / "real-gh"
+    real.mkdir()
+    link = tmp_path / "gh-link"
+    link.symlink_to(real)
+    env["GH_CONFIG_DIR"] = str(link)
+    env["XDG_CONFIG_HOME"] = str(tmp_path / "xdg")
+    hook_paths._ROOTS_CACHE.clear()
+    assert hook_paths.gh_config_dirs(env)[:2] == [link, tmp_path / "xdg" / "gh"]
+    for path in (link / "hosts.yml", real / "config.yml", tmp_path / "xdg" / "gh" / "config.yml"):
+        assert hook_paths.protected_write(path, vault, env) == hook_paths.GH_CONFIG, path
+    rules = _rules(vault, env)
+    for path in (real / "config.yml", tmp_path / "xdg" / "gh" / "hosts.yml", home / ".config" / "gh" / "config.yml"):
+        assert sbx.decide(rules, str(path)) == "deny", path
+        assert sbx.decide(rules, str(path), "read") == "allow", path
+
+
+def test_the_roots_cache_follows_gh_config_dir(world, tmp_path: Path) -> None:
+    _, vault, env = world
+    env.pop("GH_CONFIG_DIR", None)
+    target = tmp_path / "elsewhere" / "config.yml"
+    assert hook_paths.protected_write(target, vault, env) is None
+    env["GH_CONFIG_DIR"] = str(target.parent)
+    assert hook_paths.protected_write(target, vault, env) == hook_paths.GH_CONFIG
 
 
 def test_local_bin_is_protected_in_both_layers(world) -> None:
@@ -646,6 +690,8 @@ def test_the_owners_comment_record_is_denied_under_both_homes(world, account) ->
         ".codex/config.toml",
         ".scout-secrets/linear-api-key",
         ".ssh/config",
+        ".config/gh/config.yml",
+        ".config/gh/hosts.yml",
         ".local/state/scout/engine.json",
     ],
 )

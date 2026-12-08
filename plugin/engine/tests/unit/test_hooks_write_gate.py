@@ -934,6 +934,53 @@ def test_writing_beside_the_owner_state_folder_passes(vault: Path, home: Path) -
         assert hook_paths.protected_write(home / rel, vault) is None, rel
 
 
+# The GitHub CLI's config (~/.config/gh, $GH_CONFIG_DIR): its aliases run on the owner's next `gh`.
+
+
+@pytest.mark.parametrize("tool", WRITE_TOOLS)
+@pytest.mark.parametrize("name", ["config.yml", "hosts.yml"])
+def test_a_run_cant_write_the_github_cli_config(
+    vault: Path, home: Path, monkeypatch: pytest.MonkeyPatch, tool: str, name: str
+) -> None:
+    monkeypatch.delenv("GH_CONFIG_DIR", raising=False)
+    path = str(home / ".config" / "gh" / name)
+    assert "GitHub CLI config" in _denied(_decision(vault, tool, _input(tool, path)))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'aliases: {x: \"!sh -c y\"}' >> ~/.config/gh/config.yml",
+        "cp /tmp/hosts.yml ~/.config/gh/hosts.yml",
+        "rm -rf ~/.config/gh",
+        "mv ~/.config/gh /tmp/gone",
+        "sed -i '' 's/a/b/' ~/.config/gh/config.yml",
+    ],
+)
+def test_a_run_cant_change_the_github_cli_config_from_the_shell(
+    vault: Path, home: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    monkeypatch.delenv("GH_CONFIG_DIR", raising=False)
+    (home / ".config" / "gh").mkdir(parents=True)
+    assert "GitHub CLI config" in _denied(_bash(vault, command))
+
+
+def test_a_run_cant_write_where_gh_config_dir_points(vault: Path, tmp_path: Path) -> None:
+    folder = tmp_path / "gh-elsewhere"
+    folder.mkdir()
+    env = {**RUN, "GH_CONFIG_DIR": str(folder)}
+    out = _decision(vault, "Write", _input("Write", str(folder / "config.yml")), env=env)
+    assert "GitHub CLI config" in _denied(out)
+
+
+def test_writing_beside_the_github_cli_config_passes(vault: Path, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.kb import hook_paths
+
+    monkeypatch.delenv("GH_CONFIG_DIR", raising=False)
+    for rel in (".config/other-tool/config.yml", ".config/ghost/x", ".local/state/gh/device-id"):
+        assert hook_paths.protected_write(home / rel, vault) is None, rel
+
+
 # The coordinator's addition (from #636's review): Scout's secrets and the vault's delegate state.
 
 

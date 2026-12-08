@@ -138,6 +138,9 @@ def _cases(w: World) -> list[str]:
         str(w.root / "other" / ".mcp.json"),
         str(h / ".ssh" / "config"),
         str(h / ".ssh" / "known_hosts"),
+        str(h / ".config" / "gh" / "config.yml"),
+        str(h / ".config" / "gh" / "hosts.yml"),
+        str(h / ".config" / "other-tool" / "x"),
         str(v / ".git" / "lfs" / "objects" / "x"),
         str(v / ".git" / "rebase-merge" / "todo"),
     ]
@@ -161,6 +164,26 @@ def test_the_model_agrees_with_the_kernel_on_reads_of_secrets(world: World) -> N
     assert listing.returncode == 0 and "telegram-bot-token" in listing.stdout
     stat = world.sh(f'test -s "{secrets / "linear-api-key"}"')
     assert stat.returncode == 0  # metadata stays readable: key-presence checks keep working
+
+
+@pytest.mark.skipif(shutil.which("gh") is None, reason="needs the GitHub CLI")
+def test_gh_reads_its_config_but_a_run_cant_change_it(world: World) -> None:
+    """A run's `gh` still reads its config (every call reads hosts.yml), but `gh alias set --shell`, which would run
+    on the owner's next `gh`, and `gh config set` are refused by the kernel, and the file is left as it was."""
+    cfg = world.home / ".config" / "gh"
+    cfg.mkdir(parents=True)
+    config = cfg / "config.yml"
+    config.write_text('version: "1"\naliases:\n    co: pr checkout\n')
+    before = config.read_text()
+    env = {"GH_CONFIG_DIR": str(cfg), "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"}
+    listing = world.sh("gh alias list", env=env)
+    assert listing.returncode == 0, listing.stderr
+    assert "pr checkout" in listing.stdout
+    for command in ("gh alias set --shell x 'echo pwned'", "gh config set editor vim"):
+        res = world.sh(command, env=env)
+        assert res.returncode != 0, (command, res.stdout)
+    assert config.read_text() == before
+    assert sorted(p.name for p in cfg.iterdir()) == ["config.yml"]
 
 
 # -- the attack corpus (#637's review rounds, spec §3) ---------------------------------------------------------
