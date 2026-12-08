@@ -368,7 +368,7 @@ final class ClaudeSignInService: ObservableObject {
                                          fix: "Finish or cancel the sign-in, then try again.",
                                          details: signOut.error))
             } else if signOut.lockFailed {
-                let text = ClaudeSignIn.lockFailedText(signOut.error)
+                let text = ClaudeSignIn.lockFailedText
                 result = .failed(Problem(severity: .error, title: text.title, fix: text.fix, details: signOut.error))
             } else if signOut.removed {
                 // The sign-in is gone even when its record couldn't be removed: runs use the login now.
@@ -389,7 +389,7 @@ final class ClaudeSignInService: ObservableObject {
     // MARK: -
 
     nonisolated static func problem(_ outcome: ClaudeSignIn.Outcome) -> Problem {
-        let text = ClaudeSignIn.failureText(outcome.reason, checkReason: outcome.checkReason, message: outcome.message)
+        let text = ClaudeSignIn.failureText(outcome.reason, checkReason: outcome.checkReason)
         return Problem(severity: outcome.reason == "cancelled" ? .info : .error, title: text.title,
                        fix: text.fix, details: outcome.message)
     }

@@ -81,18 +81,21 @@ struct ClaudeSignInTests {
         #expect(clearLock.lockFailed && !clearLock.busy && !clearLock.removed)
         #expect(clearLock.error?.contains("claude-sign-in.lock") == true)
         #expect(!clearBusy.lockFailed && !clear.lockFailed)
+        guard case .done(let stuck)? = ClaudeSignIn.parseEvent(try Self.document("sign_in_stuck"))
+        else { Issue.record("not a done line"); return }
+        #expect(stuck.reason == "cli_stuck" && !stuck.ok)
     }
 
-    /// A lock file Scout can't use fails every try the same way, so the copy names the file to move
-    /// instead of "try again" or the keychain (review of #901).
+    /// A lock file Scout can't use fails every try the same way, so the copy points at the file instead
+    /// of "try again" or the keychain (review of #901). The engine's sentence, which names it, is the
+    /// details; the fix stays in plain words.
     @Test func aLockInTheWayIsNamed() throws {
-        let engine = "The sign-in lock at /home/someone/.config/scout/claude-sign-in.lock is a symlink, not a plain file. Remove it and try again."
-        let named = ClaudeSignIn.failureText("lock_failed", message: engine)
-        #expect(named.title == "A file is in the way of the sign-in")
-        #expect(named.fix.contains("/home/someone/.config/scout/claude-sign-in.lock"))
-        #expect(!named.fix.contains("keychain") && named.fix.hasPrefix("Nothing changed."))
-        let unnamed = ClaudeSignIn.failureText("lock_failed")
-        #expect(unnamed.fix.contains(".config/scout") && unnamed.title == named.title)
+        let text = ClaudeSignIn.failureText("lock_failed")
+        #expect(text.title == "A file is in the way of the sign-in")
+        #expect(text.fix.contains(".config/scout") && text.fix.contains("details"))
+        #expect(!text.fix.contains("keychain") && text.fix.hasPrefix("Nothing changed."))
+        #expect(!text.fix.contains("lock") && !text.fix.contains("symlink"))
+        #expect(ClaudeSignIn.failureText("cli_stuck").title == "Claude Code didn't stop")
     }
 
     @Test func aSignInOrSignOutBlockedByTheLockSaysWhichFile() async throws {
@@ -101,7 +104,8 @@ struct ClaudeSignInTests {
         await svc.signIn()
         guard case .failed(let signing)? = svc.result else { Issue.record("not failed"); return }
         #expect(signing.title == "A file is in the way of the sign-in")
-        #expect(signing.fix?.contains("claude-sign-in.lock") == true)
+        #expect(signing.details?.contains("claude-sign-in.lock") == true)
+        #expect(signing.fix?.contains("claude-sign-in.lock") == false)
 
         let runner = RuleBasedRunner()
         runner.on(tool: "scoutctl", prefix: ["auth", "clear", "--json"],
@@ -110,7 +114,8 @@ struct ClaudeSignInTests {
         await other.signOut()
         guard case .failed(let clearing)? = other.result else { Issue.record("not failed"); return }
         #expect(clearing.title == "A file is in the way of the sign-in")
-        #expect(clearing.fix?.contains("claude-sign-in.lock") == true)
+        #expect(clearing.details?.contains("claude-sign-in.lock") == true)
+        #expect(clearing.fix?.contains("claude-sign-in.lock") == false)
         #expect(clearing.fix?.contains("keychain") == false)
     }
 
@@ -448,7 +453,7 @@ struct ClaudeSignInTests {
                      ClaudeSignIn.cannotSignInProblem(details: nil).fix ?? "",
                      ClaudeSignIn.cannotSignInProblem(details: nil, renew: true).title]
         for reason in ["cancelled", "timed_out", "no_claude", "cli_failed", "verify_rejected", "verify_failed",
-                       "store_failed", "busy", "lock_failed", "something_new"] {
+                       "store_failed", "busy", "lock_failed", "cli_stuck", "something_new"] {
             let text = ClaudeSignIn.failureText(reason)
             lines += [text.title, text.fix]
         }

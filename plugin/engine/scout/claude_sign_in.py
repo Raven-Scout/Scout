@@ -21,10 +21,12 @@ never passed on. Versioned by ``SCHEMA_VERSION``: the app reads these as JSON li
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import re
 import select
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -235,8 +237,10 @@ def _clean_env() -> dict[str, str]:
 def _check_env(token: str | None, *, config_dir: str | None = None) -> dict[str, str]:
     """The environment for the check: the token (when given) and nothing that reroutes or replaces it.
 
-    ``config_dir`` becomes CLAUDE_CONFIG_DIR, so a stored login, a saved API key or a gateway in the
-    usual config (each of which outranks the token in the environment) can't stand in for the token.
+    ``config_dir`` becomes CLAUDE_CONFIG_DIR. Claude Code ranks cloud providers, API keys and an
+    apiKeyHelper above CLAUDE_CODE_OAUTH_TOKEN (which in turn outranks the subscription login), so an
+    API key or apiKeyHelper saved in the usual config could answer in the token's place; an empty
+    folder of its own has none, and the check writes nothing to the usual one.
     """
     env = _clean_env()
     if token:
@@ -276,8 +280,8 @@ def verify_token(
 
     It runs in an empty temporary folder with no MCP servers, tools or user settings, so it
     tests the sign-in and nothing else. With a token it also gets an empty config folder of its
-    own (removed afterwards): nothing saved in the usual one can answer in the token's place, and
-    the check writes nothing there. Managed settings, which only an administrator can install,
+    own (removed afterwards): no API key or apiKeyHelper saved in the usual one can answer in the
+    token's place, and the check writes nothing there. Managed settings, which only an administrator can install,
     still apply. Its output is read for the outcome and never passed on unredacted.
     """
     from scout.health import CLI_AUTH_FAILURE_ERE
@@ -345,7 +349,7 @@ class SignInResult:
     token: declined in the browser, or an error) | no_token (it finished but Scout couldn't read the
     token) | verify_rejected | verify_failed (the check couldn't run: network, timeout; ``verify``
     says which) | store_failed | busy (another sign-in or ``auth clear`` holds the lock) | lock_failed
-    (the lock file is a link or can't be made).
+    (the lock file is a link or can't be made) | cli_stuck (the CLI couldn't be stopped and reaped).
     """
 
     ok: bool
@@ -387,9 +391,33 @@ class _CancelGate:
     """Whether a stop signal still cancels the sign-in (see ``cancel_on_signals``)."""
 
     deferred: bool = False
+    # While ``holding``, a stop signal is only noted (``held``) and cancels when the hold ends.
+    holding: bool = False
+    held: bool = False
 
 
 _GATE = _CancelGate()
+
+
+@contextlib.contextmanager
+def _cancel_held() -> Iterator[None]:
+    """A stop signal that arrives in this block cancels at its end instead of inside it.
+
+    For starting the CLI: a Cancel raised between the fork and Scout taking charge of the new
+    process would leave ``claude setup-token`` running with nobody to stop it.
+    """
+    _GATE.holding = True
+    try:
+        yield
+    except BaseException:
+        _GATE.held = False  # the block failed, and that is what gets reported: no stale Cancel later
+        raise
+    finally:
+        _GATE.holding = False
+    if _GATE.held and not _GATE.deferred:
+        _GATE.held = False
+        _GATE.deferred = True
+        raise Cancelled
 
 
 def defer_cancel() -> None:
@@ -429,6 +457,9 @@ class _ExitWatch:
     def __init__(self, pid: int) -> None:
         self.pid = pid
         self._gone = False
+        # Something else reaped the CLI (SIGCHLD set to SIG_IGN, or another waiter): its pid, and so
+        # its group id, may already belong to another process, so the group is never signalled.
+        self.reaped_elsewhere = False
         self._kq: Any = None
         # The kqueue lines run on the macOS test leg; coverage is measured on Linux, which has waitid.
         if sys.platform == "darwin":  # pragma: no cover - macOS
@@ -436,28 +467,45 @@ class _ExitWatch:
             note = select.kevent(pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD, fflags=select.KQ_NOTE_EXIT)
             try:
                 kq.control([note], 0)
-            except OSError:  # ESRCH: it has already exited (and, being ours and unreaped, is a zombie)
+            except OSError:  # ESRCH: it has already exited
                 kq.close()
                 self._gone = True
+                self.reaped_elsewhere = not _still_a_zombie(pid)
             else:
                 self._kq = kq
 
     def exited(self) -> bool:
         if not self._gone:
             if sys.platform == "darwin":  # pragma: no cover - macOS
-                if self._kq is not None:
-                    self._gone = bool(self._kq.control(None, 1, 0))
+                if self._kq is not None and self._kq.control(None, 1, 0):
+                    self._gone = True
+                    self.reaped_elsewhere = not _still_a_zombie(self.pid)
             else:
                 try:
                     self._gone = os.waitid(os.P_PID, self.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
                 except ChildProcessError:
-                    self._gone = True
+                    self._gone = self.reaped_elsewhere = True
         return self._gone
 
     def close(self) -> None:
         if self._kq is not None:  # pragma: no cover - macOS
             self._kq.close()
             self._kq = None
+
+
+def _still_a_zombie(pid: int) -> bool:  # pragma: no cover - macOS
+    """After its exit, whether our unreaped child still holds ``pid`` (signal 0 reaches a zombie).
+
+    False means someone else reaped it. A pid already reused by then reads as True: macOS offers
+    no way to look without reaping, and that window is the time between two system calls.
+    """
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:  # EPERM: someone else's process now has it
+        return False
+    return True
 
 
 def _kill_group(pid: int, sig: int) -> None:
@@ -479,11 +527,16 @@ def _end(proc: subprocess.Popen[bytes], watch: _ExitWatch) -> int | None:
         end = time.monotonic() + 3
         while not watch.exited() and time.monotonic() < end:
             time.sleep(0.05)
-    _kill_group(proc.pid, signal.SIGKILL)
+    if not watch.reaped_elsewhere:
+        _kill_group(proc.pid, signal.SIGKILL)
     try:
         return proc.wait(timeout=3)
     except subprocess.TimeoutExpired:
         return None
+
+
+class CliStuck(Exception):
+    """``claude setup-token`` was told to stop and couldn't be reaped within a few seconds."""
 
 
 def run_setup_token_on_pty(
@@ -512,34 +565,35 @@ def run_setup_token_on_pty(
     import pty
 
     master, slave = pty.openpty()
-    _set_winsize(slave)
+    proc: subprocess.Popen[bytes] | None = None
+    exited: _ExitWatch | None = None
     try:
-        proc = subprocess.Popen(
-            [claude_bin, "setup-token"],
-            stdin=slave,
-            stdout=slave,
-            stderr=slave,
-            env=_pty_env(),
-            start_new_session=True,
-            close_fds=True,
-        )
-    except OSError:
-        os.close(master)
-        os.close(slave)
-        raise
-    exited = _ExitWatch(proc.pid)
-    screen = _Screen()
-    deadline = clock() + timeout
-    last_drawn = clock()
-    code_buf = b""
-    try:
+        _set_winsize(slave)
+        with _cancel_held():  # a Cancel now waits until the CLI is one this function will stop
+            proc = subprocess.Popen(
+                [claude_bin, "setup-token"],
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
+                env=_pty_env(),
+                start_new_session=True,
+                close_fds=True,
+            )
+            exited = _ExitWatch(proc.pid)
+        screen = _Screen()
+        deadline = clock() + timeout
+        last_drawn = clock()
+        code_buf = b""
         on_event(SignInEvent("waiting_for_browser"))
         while True:
             if clock() > deadline:
+                # Reported as timed_out even if the CLI then can't be reaped (_end gives None): the time
+                # limit is what ended it. A Cancel likewise stays "cancelled" (the except below).
                 _end(proc, exited)
                 return None, screen.raw
             if clock() - last_drawn >= _SETTLED_SECONDS and _settled(screen):
-                _end(proc, exited)  # it printed its token and then sat there: done
+                # It printed its token and then sat there: done, whatever stopping it made it exit with.
+                _ended(_end(proc, exited))
                 return 0, screen.raw
             watch = [master] + ([code_fd] if code_fd is not None else [])
             # select retries on EINTR by itself (PEP 475); a signal that should stop the sign-in
@@ -572,15 +626,31 @@ def run_setup_token_on_pty(
             if exited.exited():
                 # What it drew just before exiting; a child it left writing can't hold this open.
                 _drain(master, screen, on_event, until=min(clock() + _DRAIN_SECONDS, deadline), clock=clock)
-                return _end(proc, exited), screen.raw
+                return _ended(_end(proc, exited)), screen.raw
+    except CliStuck:  # _end already ran and couldn't reap it: a second try would only wait again
+        raise
     except BaseException:
-        _end(proc, exited)
+        if proc is not None and exited is not None:
+            _end(proc, exited)
+        elif proc is not None:  # started, but the exit watch couldn't be set up (EMFILE, ENOMEM)
+            # Not reaped yet, so its group id is still its own.
+            _kill_group(proc.pid, signal.SIGKILL)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=3)
         raise
     finally:
-        exited.close()
+        if exited is not None:
+            exited.close()
         for fd in (master, slave):
             with contextlib.suppress(OSError):
                 os.close(fd)
+
+
+def _ended(code: int | None) -> int:
+    """The exit code ``_end`` reaped, or CliStuck when it couldn't reap the CLI."""
+    if code is None:
+        raise CliStuck
+    return code
 
 
 def _settled(screen: _Screen) -> bool:
@@ -676,6 +746,8 @@ def _sign_in(
         code, raw = setup(claude_bin, on_event=on_event, code_fd=code_fd, timeout=timeout)
     except OSError as e:
         return done(False, "no_claude", f"Couldn't start {claude_bin}: {e.strerror or e}")
+    except CliStuck:
+        return done(False, "cli_stuck", "claude setup-token didn't stop when Scout ended it; nothing changed.")
     if code is None:
         return done(False, "timed_out", f"The sign-in didn't finish within {int(timeout // 60)} minutes.")
     token = find_token(raw)
@@ -740,9 +812,14 @@ def cancel_on_signals() -> Iterator[None]:
     one) signals are ignored, so the store and the done line are always written whole.
     """
     _GATE.deferred = False
+    _GATE.holding = False
+    _GATE.held = False
 
     def handler(_signum: int, _frame: object) -> None:
         if _GATE.deferred:
+            return
+        if _GATE.holding:
+            _GATE.held = True
             return
         _GATE.deferred = True
         raise Cancelled
@@ -754,6 +831,8 @@ def cancel_on_signals() -> Iterator[None]:
         for s, h in previous.items():
             signal.signal(s, h)
         _GATE.deferred = False
+        _GATE.holding = False
+        _GATE.held = False
 
 
 @dataclass(frozen=True)
@@ -781,10 +860,7 @@ def sign_in_lock(path: Path) -> Iterator[LockRefusal | None]:
         yield unsafe_lock_refusal(path, e.why)
         return
     except OSError as e:
-        yield LockRefusal(
-            "lock_failed",
-            f"Couldn't use the sign-in lock at {path}: {e.strerror or e}. Move what's in the way, then try again.",
-        )
+        yield LockRefusal("lock_failed", _lock_error_message(path, e))
         return
     with fh:
         try:
@@ -793,6 +869,39 @@ def sign_in_lock(path: Path) -> Iterator[LockRefusal | None]:
             yield LockRefusal("busy", BUSY_MESSAGE)
             return
         yield None
+
+
+def _lock_error_message(path: Path, e: OSError) -> str:
+    """Why the lock at ``path`` couldn't be made or opened, and what to do, by the error."""
+    what = e.strerror or str(e)
+    if e.errno in (errno.EACCES, errno.EPERM):  # permissions, a locked file or a privacy setting
+        return f"Scout wasn't allowed to make the sign-in lock at {path}: {what}."
+    if e.errno == errno.EROFS:
+        return f"Scout can't write to the disk for the sign-in lock at {path}: {what}."
+    if e.errno in (errno.ENOSPC, errno.EDQUOT):
+        return f"The disk for the sign-in lock at {path} is full ({what}). Free some space, then try again."
+    if e.errno in (errno.EEXIST, errno.ENOTDIR, errno.EISDIR):
+        return (
+            f"Something at {_in_the_way(path)} is in the way of the sign-in lock at {path} ({what}). "
+            "Move it, then try again."
+        )
+    return f"Couldn't use the sign-in lock at {path}: {what}. Try again."
+
+
+def _in_the_way(path: Path) -> Path:
+    """What blocks the lock: the nearest existing name above it that isn't a folder (a file where
+    one should be), else the lock's own name (a folder there, for EISDIR)."""
+    for above in (path.parent, *path.parent.parents):
+        try:
+            mode = above.stat().st_mode  # a link to a folder is a folder, as mkdir sees it
+        except FileNotFoundError:
+            if above.is_symlink():  # a link to nothing
+                return above
+            continue  # not there yet: look further up
+        except OSError:  # pragma: no cover - a folder above that can't be looked at
+            continue
+        return path if stat.S_ISDIR(mode) else above
+    return path  # pragma: no cover - the root folder is always there
 
 
 def unsafe_lock_refusal(path: Path, why: str) -> LockRefusal:
