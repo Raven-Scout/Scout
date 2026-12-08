@@ -32,6 +32,11 @@ struct ScoutApp: App {
         // A clicked run notification opens that run (card C3).
         AppDelegate.openRun = { [weak state] id in state?.openRun(id: id) }
         AppDelegate.retrySlot = { [weak state] slot in state?.retryFromNotification(slotKey: slot) }
+        // A clicked "Claude sign-in ends" notice opens the "Sign in to Claude again" sheet.
+        AppDelegate.signInToClaude = { [weak state] in
+            NSApp.activate()
+            state?.requestClaudeSignIn(.login)
+        }
         // A clicked "Scout X is ready" brings up Sparkle's alert for it.
         AppDelegate.showAppUpdate = { [weak updates] in
             NSApp.activate()

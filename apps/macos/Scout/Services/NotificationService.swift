@@ -19,12 +19,15 @@ final class NotificationService: @unchecked Sendable {
     static let runCategory = "scout.run"
     nonisolated static let retryActionID = "scout.run.retry"
 
-    /// Registers the two run categories. Call once at launch.
+    /// Registers the two run categories and the Claude login notice's. Call once at launch.
     static func registerCategories(on center: UNUserNotificationCenter = .current()) {
         let retry = UNNotificationAction(identifier: retryActionID, title: "Run again", options: [])
+        let signIn = UNNotificationAction(identifier: ClaudeLoginNotifier.actionID, title: "Sign in again",
+                                          options: [.foreground])
         center.setNotificationCategories([
             UNNotificationCategory(identifier: retryableRunCategory, actions: [retry], intentIdentifiers: []),
             UNNotificationCategory(identifier: runCategory, actions: [], intentIdentifiers: []),
+            UNNotificationCategory(identifier: ClaudeLoginNotifier.category, actions: [signIn], intentIdentifiers: []),
         ])
     }
 

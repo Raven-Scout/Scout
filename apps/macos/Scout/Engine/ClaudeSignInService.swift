@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 
@@ -110,11 +111,12 @@ nonisolated final class SystemLineProcess: LineProcess, @unchecked Sendable {
     }
 }
 
-/// "Sign in with Claude" for scheduled runs (#894): the Settings card, the setup step, and the
+/// Signing scheduled runs in to Claude (#894): the Settings cards, the setup step, and the
 /// recovery buttons on the health banner, the Health page and a failed run all drive this one service.
 ///
-/// It runs only `scoutctl auth status | sign-in | verify | clear --json`. The engine runs
-/// `claude setup-token` on a terminal of its own, checks the new sign-in with one short Claude call,
+/// It runs only `scoutctl auth status | sign-in | login | verify | clear --json`. "Sign in to Claude
+/// again" (`login`) has the engine run `claude auth login` on a terminal of its own and read the login
+/// back; the fallback sign-in (`sign-in`) has it run `claude setup-token` on a terminal of its own, checks the new sign-in with one short Claude call,
 /// and stores it in the keychain item scheduled runs read. The secret never reaches the app: nothing
 /// here reads the keychain, and no line the engine prints carries it.
 ///
@@ -124,7 +126,7 @@ nonisolated final class SystemLineProcess: LineProcess, @unchecked Sendable {
 final class ClaudeSignInService: ObservableObject {
     /// The `scoutctl auth` subcommands the app may run, and no others.
     nonisolated enum Command: String, Sendable, CaseIterable {
-        case status, signIn = "sign-in", verify, clear
+        case status, signIn = "sign-in", login, verify, clear
 
         var arguments: [String] { ["auth", rawValue, "--json"] }
     }
@@ -146,7 +148,10 @@ final class ClaudeSignInService: ObservableObject {
 
     /// The end of the last sign-in, check or sign-out, for the card's result line.
     nonisolated enum Result: Equatable, Sendable {
+        /// The fallback sign-in was stored.
         case signedIn
+        /// "Sign in to Claude again" finished: the login as the engine read it back.
+        case signedInAgain(ClaudeSignIn.Outcome)
         case checked
         case signedOut
         case failed(Problem)
@@ -161,6 +166,8 @@ final class ClaudeSignInService: ObservableObject {
     @Published private(set) var signInPage: URL?
     /// The page may show a code to type in.
     @Published private(set) var asksForCode = false
+    /// Which sign-in runs now, or ran last: each panel shows only its own progress and result.
+    @Published private(set) var flow: ClaudeSignIn.Flow?
 
     var isBusy: Bool { phase != .idle && phase != .reading }
     var isSigningIn: Bool { if case .signingIn = phase { return true }; return false }
@@ -174,6 +181,8 @@ final class ClaudeSignInService: ObservableObject {
     private let claudePath: @MainActor () async -> String?
     private var running: (any LineProcess)?
     private var stopRequest: StopRequest?
+    private var loginWatch: Task<Void, Never>?
+    private var wakeObserver: NSObjectProtocol?
 
     init(runner: any ProcessRunner, launcher: any LineProcessLaunching = SystemLineProcessLauncher(),
          environment: [String: String], scoutctl: @escaping @MainActor () -> URL?,
@@ -206,6 +215,23 @@ final class ClaudeSignInService: ObservableObject {
         }
     }
 
+    /// Keep the status (and with it the login's end date) current: now, every `every`, and on wake
+    /// (spec §6.1). A read that fails keeps the last status. Once; later calls do nothing.
+    func startLoginWatch(every interval: Duration = .seconds(6 * 3600)) {
+        guard loginWatch == nil else { return }
+        loginWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.refresh()
+                try? await Task.sleep(for: interval)
+            }
+        }
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in await self?.refresh() }
+        }
+    }
+
     /// Forget the last result, so a new request starts clean instead of showing an old "Signed in".
     /// Does nothing while something is running.
     func clearResult() {
@@ -214,13 +240,15 @@ final class ClaudeSignInService: ObservableObject {
     }
 
     /// The whole sign-in: the engine opens the browser, and once the user approves, checks and stores the
-    /// new sign-in. Returns when it has finished, failed or been cancelled.
+    /// new sign-in (`.token`), or reads the renewed login back (`.login`). Returns when it has finished,
+    /// failed or been cancelled.
     ///
     /// When the calling task is cancelled (the sheet closed), the engine is told to stop and this keeps
     /// reading until it says how it ended: a stop that came after the check passed still stores the new
     /// sign-in, and the result says so.
-    func signIn() async {
+    func signIn(_ flow: ClaudeSignIn.Flow = .token) async {
         guard !isBusy else { return }
+        self.flow = flow
         guard let exe = scoutctl() else {
             result = .failed(Problem(severity: .error, title: "Scout's engine isn't set up yet",
                                      fix: "Finish setting up Scout, then try again."))
@@ -239,12 +267,13 @@ final class ClaudeSignInService: ObservableObject {
             phase = .idle
             asksForCode = false
         }
-        var args = Command.signIn.arguments
+        let command: Command = flow == .login ? .login : .signIn
+        var args = command.arguments
         if let claude = await claudePath(), !claude.isEmpty { args += ["--claude-bin", claude] }
         if stop.value || Task.isCancelled {
-            result = .failed(Self.problem(ClaudeSignIn.Outcome(ok: false, reason: "cancelled",
-                                                               message: "Stopped before the sign-in began.",
-                                                               status: nil)))
+            result = .failed(problem(ClaudeSignIn.Outcome(ok: false, reason: "cancelled",
+                                                          message: "Stopped before the sign-in began.",
+                                                          status: nil), flow: flow))
             return
         }
         let process: any LineProcess
@@ -257,7 +286,9 @@ final class ClaudeSignInService: ObservableObject {
             return
         }
         running = process
-        let reading = Task { @MainActor [weak self] in await self?.read(process, stop: stop) ?? false }
+        let reading = Task { @MainActor [weak self] in
+            await self?.read(process, stop: stop, command: command) ?? false
+        }
         let stoppedWithoutAWord = await withTaskCancellationHandler {
             await reading.value
         } onCancel: {
@@ -273,7 +304,8 @@ final class ClaudeSignInService: ObservableObject {
 
     /// Reads the engine's lines into the published state; true when a stop the app asked for ended it
     /// without a result line.
-    private func read(_ process: any LineProcess, stop: StopRequest) async -> Bool {
+    private func read(_ process: any LineProcess, stop: StopRequest, command: Command) async -> Bool {
+        let flow: ClaudeSignIn.Flow = command == .login ? .login : .token
         var outcome: ClaudeSignIn.Outcome?
         for await line in process.lines {
             guard let event = ClaudeSignIn.parseEvent(Data(line.utf8)) else { continue }
@@ -292,19 +324,23 @@ final class ClaudeSignInService: ObservableObject {
         let code = await process.exitCode()
         if let outcome {
             if let s = outcome.status { status = s }
-            result = outcome.ok ? .signedIn : .failed(Self.problem(outcome))
+            if outcome.ok {
+                result = flow == .login ? .signedInAgain(outcome) : .signedIn
+            } else {
+                result = .failed(problem(outcome, flow: flow))
+            }
             return false
         }
         if stop.value {
-            result = .failed(Self.problem(ClaudeSignIn.Outcome(ok: false, reason: "cancelled",
-                                                               message: "Stopped by Scout (exit \(code)).",
-                                                               status: nil)))
+            result = .failed(problem(ClaudeSignIn.Outcome(ok: false, reason: "cancelled",
+                                                          message: "Stopped by Scout (exit \(code)).",
+                                                          status: nil), flow: flow))
             return true
         }
         result = .failed(Problem(severity: .error, title: "Sign-in didn't finish",
                                  impact: "Scout's engine stopped without saying how the sign-in went.",
                                  fix: "Update Scout's engine in Settings ▸ Engine, then try again.",
-                                 details: "scoutctl auth sign-in exited \(code)"))
+                                 details: "scoutctl auth \(command.rawValue) exited \(code)"))
         return false
     }
 
@@ -394,13 +430,29 @@ final class ClaudeSignInService: ObservableObject {
                        fix: text.fix, details: outcome.message)
     }
 
+    /// A failed "Sign in to Claude again". Details carry the engine's sentence and, when doing it by hand
+    /// could help, the Terminal command: the only place the app names Terminal for the login.
+    nonisolated static func loginProblem(_ outcome: ClaudeSignIn.Outcome) -> Problem {
+        let text = ClaudeSignIn.loginFailureText(outcome)
+        var details = outcome.message
+        if ClaudeSignIn.loginTerminalReasons.contains(outcome.reason) {
+            details += (details.isEmpty ? "" : "\n") + ClaudeSignIn.loginTerminalHint
+        }
+        return Problem(severity: outcome.reason == "cancelled" ? .info : .error, title: text.title,
+                       fix: text.fix, details: details.isEmpty ? nil : details)
+    }
+
+    private func problem(_ outcome: ClaudeSignIn.Outcome, flow: ClaudeSignIn.Flow) -> Problem {
+        flow == .login ? Self.loginProblem(outcome) : Self.problem(outcome)
+    }
+
     nonisolated static func problem(_ check: ClaudeSignIn.Check) -> Problem {
         let title: String
         let fix: String
         switch check.reason {
         case "rejected":
             title = "Claude didn't accept the sign-in scheduled runs use"
-            fix = "Choose \(ClaudeSignIn.buttonTitle) to sign in again."
+            fix = "Choose \(ClaudeSignIn.fallbackButtonTitle) to sign in again."
         case "network", "timed_out":
             title = "Scout couldn't reach Claude"
             fix = "Check your internet connection, then try again."

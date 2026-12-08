@@ -1,73 +1,46 @@
 import SwiftUI
 
-/// Opens the "Sign in with Claude" sheet from anywhere in the main window: the health banner, the
-/// Health page, a failed run. nil where there is nothing to open it with (previews, tests).
+/// Opens a sign-in sheet from anywhere in the main window: the health banner, the Health page, a failed
+/// run. The flow says which: "Sign in to Claude again" (`.login`) or the fallback sign-in (`.token`).
+/// nil where there is nothing to open it with (previews, tests).
 private struct SignInToClaudeKey: EnvironmentKey {
-    static let defaultValue: StableAction<Void>? = nil
+    static let defaultValue: StableAction<ClaudeSignIn.Flow>? = nil
+}
+
+/// How scheduled runs sign in now (`auth status`'s mode), so a finding's button picks the right flow.
+private struct ClaudeSignInModeKey: EnvironmentKey {
+    static let defaultValue: ClaudeSignIn.Status.Mode? = nil
 }
 
 extension EnvironmentValues {
-    var signInToClaude: StableAction<Void>? {
+    var signInToClaude: StableAction<ClaudeSignIn.Flow>? {
         get { self[SignInToClaudeKey.self] }
         set { self[SignInToClaudeKey.self] = newValue }
     }
+
+    var claudeSignInMode: ClaudeSignIn.Status.Mode? {
+        get { self[ClaudeSignInModeKey.self] }
+        set { self[ClaudeSignInModeKey.self] = newValue }
+    }
 }
 
-/// The "Claude sign-in for scheduled runs" row, its progress and its result (#894). Settings ▸ Engine,
-/// the setup flow's last step and the sign-in sheet all show this one view over `ClaudeSignInService`.
-struct ClaudeSignInPanel: View {
+/// A sign-in under way: the step, Cancel, the page link and the code field. Both flows show it.
+struct ClaudeSignInProgress: View {
     @ObservedObject var service: ClaudeSignInService
     @State private var code = ""
-    @State private var confirmingSignOut = false
     @Environment(\.openURL) private var openURL
-
-    static let title = "Claude sign-in for scheduled runs"
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            SettingsRow(title: Self.title, help: service.readError ?? ClaudeSignIn.explanation(service.status)) {
-                HStack(spacing: 10) {
-                    if let status = service.status {
-                        DSPill(ClaudeSignIn.summary(status), tone: Self.tone(status),
-                               symbol: status.usesOwnSignIn && !status.expiring ? "checkmark" : nil)
-                    }
-                    if !service.isSigningIn {
-                        Button(signInLabel) { Task { await service.signIn() } }
-                            .buttonStyle(.ds(primarySignIn ? .primary : .secondary, size: .small))
-                            .disabled(service.isBusy)
-                            .accessibilityHint("Opens your browser to approve. Scheduled runs then keep their own sign-in for a year.")
-                    }
-                }
-            }
-            if service.isSigningIn { progress }
-            if let result = service.result { resultRow(result) }
-            if service.status?.usesOwnSignIn == true && !service.isSigningIn { ownSignInActions }
-        }
-        .task { if service.status == nil && service.phase == .idle { await service.refresh() } }
-        .confirmationDialog("Use your Claude login for scheduled runs?", isPresented: $confirmingSignOut) {
-            Button(ClaudeSignIn.signOutTitle) { Task { await service.signOut() } }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Scout removes the sign-in scheduled runs keep. Your Claude login expires, and runs stop when it does until you sign in again.")
-        }
-    }
-
-    private var primarySignIn: Bool { service.status?.usesOwnSignIn != true || service.needsRenewal }
-
-    private var signInLabel: String {
-        if service.needsRenewal { return "Renew sign-in" }
-        return service.status?.usesOwnSignIn == true ? "Sign in again" : ClaudeSignIn.buttonTitle
-    }
 
     private var stepText: String {
         switch service.phase {
-        case .signingIn(.verifying): return "Checking the new sign-in with one short Claude question…"
+        case .signingIn(.verifying):
+            return service.flow == .login ? "Checking the sign-in…"
+                : "Checking the new sign-in with one short Claude question…"
         case .signingIn(.waitingForBrowser): return "Approve Scout in your browser. This window updates when you're done."
         default: return "Opening your browser…"
         }
     }
 
-    private var progress: some View {
+    var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 ProgressView().controlSize(.small)
@@ -76,7 +49,7 @@ struct ClaudeSignInPanel: View {
                 Spacer(minLength: 8)
                 Button("Cancel") { service.cancel() }
                     .buttonStyle(.ds(.secondary, size: .small))
-                    .accessibilityHint("Stops the sign-in. Nothing changes.")
+                    .accessibilityHint("Stops the sign-in.")
             }
             if service.phase != .signingIn(.verifying) {
                 if let page = service.signInPage {
@@ -103,26 +76,143 @@ struct ClaudeSignInPanel: View {
         service.submitCode(code)
         code = ""
     }
+}
 
-    @ViewBuilder
-    private func resultRow(_ result: ClaudeSignInService.Result) -> some View {
+/// How the last sign-in, check or sign-out ended: a tick and a line, or the problem.
+struct ClaudeSignInResultRow: View {
+    let result: ClaudeSignInService.Result
+
+    var body: some View {
         switch result {
-        case .signedIn, .checked, .signedOut:
-            HStack(spacing: 8) {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(DS.Status.ok).accessibilityHidden(true)
-                Text(Self.successText(result)).font(DS.font(.label)).foregroundStyle(DS.Ink.p2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.vertical, 12)
         case .failed(let problem):
             ProblemView(problem: problem, style: .inline)
                 .padding(.vertical, 8)
+        default:
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(DS.Status.ok).accessibilityHidden(true)
+                Text(ClaudeSignInPanel.successText(result)).font(DS.font(.label)).foregroundStyle(DS.Ink.p2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 12)
         }
+    }
+}
+
+/// "Your Claude login": when it ends, and "Sign in to Claude again". Settings leads with it; the
+/// main window's sheet shows it for a login finding.
+struct ClaudeLoginPanel: View {
+    @ObservedObject var service: ClaudeSignInService
+    /// The sheet has its own "Open browser" button.
+    var showsButton = true
+
+    static let title = "Your Claude login"
+
+    private var mine: Bool { service.flow == .login }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SettingsRow(title: Self.title, help: service.readError ?? Self.help(service.status)) {
+                HStack(spacing: 10) {
+                    if service.status != nil || service.readError == nil {
+                        DSPill(ClaudeSignIn.loginSummary(service.status?.login), tone: Self.tone(service.status?.login))
+                    }
+                    if showsButton && !(service.isSigningIn && mine) {
+                        Button(ClaudeSignIn.loginButtonTitle) { Task { await service.signIn(.login) } }
+                            .buttonStyle(.ds(Self.urgent(service.status?.login) ? .primary : .secondary, size: .small))
+                            .disabled(service.isBusy)
+                            .accessibilityHint("Opens your browser to sign in to Claude again.")
+                    }
+                }
+            }
+            if service.isSigningIn && mine { ClaudeSignInProgress(service: service) }
+            if mine, let result = service.result { ClaudeSignInResultRow(result: result) }
+        }
+        .task { if service.status == nil && service.phase == .idle { await service.refresh() } }
+    }
+
+    /// The line under the title.
+    static func help(_ status: ClaudeSignIn.Status?) -> String {
+        if status?.mode == .token {
+            return "Scheduled runs use the fallback sign-in below, so they don't get your claude.ai connectors."
+        }
+        guard let login = status?.login, login.isKnown else {
+            return "Scout couldn't check your Claude login. Scheduled runs use it to reach Claude and your claude.ai connectors."
+        }
+        guard login.isClaudeLogin else {
+            return "You're signed out of Claude, so scheduled runs can't start. Sign in again in your browser."
+        }
+        let who = login.email.map { " Signed in as \($0)." } ?? ""
+        return "Scheduled runs use your Claude login, with your claude.ai connectors. It ends every few weeks: sign in again before it does.\(who)"
+    }
+
+    /// The login ends within 5 days, has ended, or is signed out.
+    static func urgent(_ login: ClaudeSignIn.Login?) -> Bool {
+        guard let login, login.isKnown else { return false }
+        guard login.isClaudeLogin else { return true }
+        return (login.daysLeft ?? Int.max) <= 5
+    }
+
+    static func tone(_ login: ClaudeSignIn.Login?) -> DS.PillTone {
+        guard let login, login.isKnown else { return .warn }
+        guard login.isClaudeLogin else { return .err }
+        if let days = login.daysLeft, days < 0 { return .err }
+        return urgent(login) ? .warn : .ok
+    }
+}
+
+/// The fallback sign-in row, its progress and its result (#894): a long-lived sign-in scheduled runs
+/// keep, without claude.ai connectors. Settings, the setup flow's last step and the fallback sheet
+/// all show this one view over `ClaudeSignInService`.
+struct ClaudeSignInPanel: View {
+    @ObservedObject var service: ClaudeSignInService
+    @State private var confirmingSignOut = false
+
+    static let title = "Fallback sign-in for scheduled runs"
+
+    /// A login sign-in shows its progress and result in its own panel.
+    private var mine: Bool { service.flow != .login }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SettingsRow(title: Self.title, help: service.readError ?? ClaudeSignIn.explanation(service.status)) {
+                HStack(spacing: 10) {
+                    if let status = service.status {
+                        DSPill(ClaudeSignIn.summary(status), tone: Self.tone(status),
+                               symbol: status.usesOwnSignIn && !status.expiring ? "checkmark" : nil)
+                    }
+                    if !(service.isSigningIn && mine) {
+                        Button(signInLabel) { Task { await service.signIn(.token) } }
+                            .buttonStyle(.ds(primarySignIn ? .primary : .secondary, size: .small))
+                            .disabled(service.isBusy)
+                            .accessibilityHint("Opens your browser to approve. Scheduled runs then keep their own sign-in for a year, without claude.ai connectors.")
+                    }
+                }
+            }
+            if service.isSigningIn && mine { ClaudeSignInProgress(service: service) }
+            if mine, let result = service.result { ClaudeSignInResultRow(result: result) }
+            if service.status?.usesOwnSignIn == true && !service.isSigningIn { ownSignInActions }
+        }
+        .task { if service.status == nil && service.phase == .idle { await service.refresh() } }
+        .confirmationDialog("Use your Claude login for scheduled runs?", isPresented: $confirmingSignOut) {
+            Button(ClaudeSignIn.signOutTitle) { Task { await service.signOut() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Scout removes the sign-in scheduled runs keep. Your Claude login expires, and runs stop when it does until you sign in again.")
+        }
+    }
+
+    /// The fallback is never the first choice: primary only when the one runs use needs renewing.
+    private var primarySignIn: Bool { service.needsRenewal }
+
+    private var signInLabel: String {
+        if service.needsRenewal { return "Renew sign-in" }
+        return service.status?.usesOwnSignIn == true ? "Sign in again" : ClaudeSignIn.fallbackButtonTitle
     }
 
     static func successText(_ result: ClaudeSignInService.Result) -> String {
         switch result {
         case .signedIn: return "Signed in. Claude answered a test question, so the next scheduled run can start."
+        case .signedInAgain(let outcome): return ClaudeSignIn.loginSuccessText(outcome)
         case .checked: return "Scheduled runs can sign in: Claude answered a test question."
         case .signedOut: return "Scheduled runs use your Claude login again."
         case .failed: return ""
@@ -150,60 +240,104 @@ struct ClaudeSignInPanel: View {
     }
 }
 
-/// Settings ▸ Engine's card for the panel.
+/// Settings ▸ Engine's cards: the Claude login first, then the fallback sign-in.
 struct ClaudeSignInSection: View {
     @ObservedObject var service: ClaudeSignInService
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("CLAUDE SIGN-IN")
-                .font(DS.font(.caption2, weight: .medium))
-                .tracking(0.08 * 10)
-                .foregroundStyle(DS.Ink.p4)
-                .padding(.horizontal, 4)
+            caption("CLAUDE SIGN-IN")
+            SettingsCard { ClaudeLoginPanel(service: service) }
+                .padding(.bottom, 14)
+            caption("FALLBACK SIGN-IN (NO CONNECTORS)")
             SettingsCard { ClaudeSignInPanel(service: service) }
         }
         .padding(.bottom, 22)
     }
+
+    private func caption(_ text: String) -> some View {
+        Text(text)
+            .font(DS.font(.caption2, weight: .medium))
+            .tracking(0.08 * 10)
+            .foregroundStyle(DS.Ink.p4)
+            .padding(.horizontal, 4)
+    }
 }
 
-/// The sheet the main window's "Sign in with Claude" buttons open: the panel, started at once.
+/// The sheet the main window's sign-in buttons open. The fallback sheet starts at once; the login
+/// sheet first says which account and date, and opens the browser on "Open browser" (spec §6.3).
 struct ClaudeSignInSheet: View {
     @ObservedObject var service: ClaudeSignInService
+    var flow: ClaudeSignIn.Flow = .token
     let close: () -> Void
+
+    private var succeeded: Bool {
+        switch service.result {
+        case .signedIn, .signedInAgain: return true
+        default: return false
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(ClaudeSignIn.buttonTitle).dsFont(.title, .serif, weight: .medium).foregroundStyle(DS.Ink.p1)
+            Text(ClaudeSignIn.buttonTitle(flow)).dsFont(.title, .serif, weight: .medium).foregroundStyle(DS.Ink.p1)
                 .accessibilityAddTraits(.isHeader)
-            Text("Scheduled runs sign in to Claude on their own while you're away. Approve Scout once in your browser and they keep a sign-in of their own for a year. Nothing to copy or paste.")
+            Text(flow == .login ? Self.loginIntro(service.status?.login)
+                 : "Scheduled runs keep a sign-in of their own for a year. They don't get your claude.ai connectors with it. Approve Scout once in your browser; nothing to copy or paste.")
                 .font(DS.font(.label)).foregroundStyle(DS.Ink.p2)
                 .fixedSize(horizontal: false, vertical: true)
-            SettingsCard { ClaudeSignInPanel(service: service) }
+            SettingsCard {
+                if flow == .login {
+                    ClaudeLoginPanel(service: service, showsButton: false)
+                } else {
+                    ClaudeSignInPanel(service: service)
+                }
+            }
             HStack {
                 Spacer()
-                Button(service.result == .signedIn ? "Done" : "Close") {
+                Button(succeeded ? "Done" : (service.isSigningIn ? "Cancel" : "Close")) {
                     if service.isSigningIn { service.cancel() }
                     close()
                 }
-                .buttonStyle(service.result == .signedIn ? .dsPrimary : .dsSecondary)
+                .buttonStyle(succeeded ? .dsPrimary : .dsSecondary)
                 .keyboardShortcut(.cancelAction)
+                if flow == .login && !succeeded && !service.isSigningIn {
+                    Button("Open browser") { Task { await service.signIn(.login) } }
+                        .buttonStyle(.dsPrimary)
+                        .disabled(service.isBusy)
+                        .keyboardShortcut(.defaultAction)
+                }
             }
         }
         .padding(24)
         .frame(width: 560)
         .background(DS.Paper.base)
         .task {
-            // Every request starts a sign-in: the buttons that open this sheet mean runs can't sign in.
-            // A sign-in already running (from Settings) keeps going, and the panel shows it.
+            // Every request starts clean. The fallback starts at once: the buttons that open it mean runs
+            // can't sign in. A sign-in already running (from Settings) keeps going, and the panel shows it.
             service.clearResult()
             await service.refresh()
-            await service.signIn()
+            if flow == .token { await service.signIn(.token) }
         }
+    }
+
+    /// "Scout's scheduled runs use your Claude login, which ends Dec 12. Your browser will open to sign
+    /// in as alex@example.com."
+    static func loginIntro(_ login: ClaudeSignIn.Login?, now: Date = Date()) -> String {
+        var first = "Scout's scheduled runs use your Claude login"
+        if let login, login.isClaudeLogin, let ends = login.endsAt {
+            first += ends < now ? ", which ended \(ClaudeSignIn.shortDate(ends))." : ", which ends \(ClaudeSignIn.shortDate(ends))."
+        } else if let login, login.isKnown, !login.isClaudeLogin {
+            first += ", and you're signed out."
+        } else {
+            first += "."
+        }
+        let who = login?.email.map { "Your browser will open to sign in as \($0)." } ?? "Your browser will open to sign in."
+        return "\(first) \(who)"
     }
 }
 
-/// A reminder across the Control Center while the sign-in scheduled runs keep is in its last 30 days,
+/// A reminder across the Control Center while the fallback sign-in scheduled runs keep is in its last 30 days,
 /// or past them, with the same button (#894). Hidden otherwise, and for the rest of the session once dismissed.
 struct ClaudeSignInRenewalBanner: View {
     @ObservedObject var service: ClaudeSignInService
@@ -216,7 +350,7 @@ struct ClaudeSignInRenewalBanner: View {
         Group {
             if !dismissed, service.needsRenewal, let status = service.status {
                 ProblemView(problem: Self.problem(status),
-                            actions: [ProblemAction(ClaudeSignIn.buttonTitle, perform: signIn)],
+                            actions: [ProblemAction(ClaudeSignIn.fallbackButtonTitle, perform: signIn)],
                             style: .banner,
                             onDismiss: { dismissed = true })
                     .accessibilityIdentifier(Self.accessibilityIdentifier)

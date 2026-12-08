@@ -1,0 +1,3 @@
+- **Sign in to Claude again.** When the Claude login scheduled runs use ends, or is about to, the health banner, the Health page and a failed run offer "Sign in to Claude again": the app opens your browser, waits for the approval and says when the login now ends. No Terminal, `claude` or `/login`.
+- **A notification five days before the Claude login ends**, at most once a day, with a "Sign in again" button that opens the sign-in. It follows the "notify on failure" setting and never names the account.
+- **Settings shows your Claude login first**: when it ends, or that you're signed out, with "Sign in to Claude again".

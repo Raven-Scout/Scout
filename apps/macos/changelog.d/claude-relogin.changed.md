@@ -1,0 +1,2 @@
+- **The long-lived sign-in is now the fallback.** Its button reads "Set up the fallback sign-in", and Settings and the setup flow's last step file it under "Fallback sign-in (no connectors)", since scheduled runs that use it get no claude.ai connectors.
+- **Runs that failed because a login couldn't be refreshed no longer offer a sign-in.** Signing in again doesn't fix that failure, and the fallback would cost every run its connectors; the run's row says a fix is coming in an update.

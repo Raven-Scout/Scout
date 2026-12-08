@@ -269,9 +269,13 @@ struct OnboardingView: View {
             if model.prerequisites?.auth != .signedIn {
                 Text("Sign in to Claude Code before the first scheduled run.").font(DS.font(.caption)).foregroundStyle(DS.Status.warn)
             }
-            // Scheduled runs need a sign-in that lasts while you're away (#894).
+            // Scheduled runs use your Claude login. The long-lived sign-in is only a fallback: runs get no
+            // claude.ai connectors with it (#894, spec §6.5).
             VStack(alignment: .leading, spacing: 8) {
-                Text("Keep scheduled runs signed in").font(DS.font(.body, weight: .semibold)).foregroundStyle(DS.Ink.p1)
+                Text("Fallback sign-in (no connectors)").font(DS.font(.body, weight: .semibold)).foregroundStyle(DS.Ink.p1)
+                Text("Scheduled runs use your Claude login. Set up the fallback only if you can't keep that login signed in.")
+                    .font(DS.font(.caption)).foregroundStyle(DS.Ink.p3)
+                    .fixedSize(horizontal: false, vertical: true)
                 SettingsCard { ClaudeSignInPanel(service: model.claudeSignIn) }
             }
             .padding(.top, 8)

@@ -11,6 +11,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// Brings up Sparkle's alert for the update a clicked "Scout X is ready"
     /// notification announced; `ScoutApp` points it at `UpdateService`.
     @MainActor static var showAppUpdate: (() -> Void)?
+    /// Opens the "Sign in to Claude again" sheet from the "Claude sign-in ends" notice; `ScoutApp` points
+    /// it at `AppState.requestClaudeSignIn(.login)`.
+    @MainActor static var signInToClaude: (() -> Void)?
 
     func applicationDidFinishLaunching(_: Notification) {
         UNUserNotificationCenter.current().delegate = self
@@ -87,6 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         case .showAppUpdate: Self.showAppUpdate?()
         case .openRun(let id): Self.openRun?(id)
         case .retrySlot(let slot): Self.retrySlot?(slot)
+        case .signInToClaude: Self.signInToClaude?()
         case .nothing: break
         }
         completionHandler()
@@ -99,6 +103,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         case showAppUpdate
         case openRun(Run.ID)
         case retrySlot(String)
+        /// The "Claude sign-in ends" notice: open the "Sign in to Claude again" sheet.
+        case signInToClaude
         case nothing
     }
 
@@ -107,10 +113,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         switch actionIdentifier {
         case UNNotificationDefaultActionIdentifier:
             if AppUpdateNotifier.isAppUpdate(userInfo) { return .showAppUpdate }
+            if ClaudeLoginNotifier.isLoginNotice(userInfo) { return .signInToClaude }
             if let id = NotificationService.runID(from: userInfo) { return .openRun(id) }
             return .nothing
         case NotificationService.retryActionID:
             return NotificationService.slotKey(from: userInfo).map { .retrySlot($0) } ?? .nothing
+        case ClaudeLoginNotifier.actionID:
+            return .signInToClaude
         default:
             return .nothing
         }

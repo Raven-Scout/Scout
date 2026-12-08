@@ -244,10 +244,12 @@ nonisolated enum RunOutcomeDisplay {
         banner(health, firstSeen: firstSeen, now: now, runs: runs)?.problem
     }
 
-    /// `bannerProblem`, and whether "Sign in with Claude" fixes it (#894): the worst finding is the
+    /// `bannerProblem`, and which sign-in fixes it (`ClaudeSignIn.signInFlow`): the worst finding is the
     /// sign-in's own, or `runs.failing` after runs that couldn't sign in (`runs`, the ledger rows).
+    /// `mode` is how scheduled runs sign in now (`auth status`), nil when unknown.
     static func banner(_ health: RunHealth?, firstSeen: [String: Date] = [:], now: Date = Date(),
-                       runs: [RunLedgerEntry] = []) -> (problem: Problem, offersSignIn: Bool)? {
+                       runs: [RunLedgerEntry] = [], mode: ClaudeSignIn.Status.Mode? = nil)
+        -> (problem: Problem, signIn: ClaudeSignIn.Flow?)? {
         guard let health, health.severity == .red else { return nil }
         let actionable = health.findings.filter { Group(severity: $0.severity) != .note }
         func held(_ f: RunHealth.Finding) -> Bool {
@@ -262,10 +264,10 @@ nonisolated enum RunOutcomeDisplay {
         else {
             if anyHeld { return nil }
             return (Problem(severity: .error, title: overall(.red),
-                            fix: "Open the Health page to see what went wrong."), false)
+                            fix: "Open the Health page to see what went wrong."), nil)
         }
-        let signIn = ClaudeSignIn.isSignInFinding(worst, runs: runs)
-        var problem = signIn ? signInProblem(worst) : plainProblem(worst, now: now)
+        let signIn = ClaudeSignIn.signInFlow(for: worst, runs: runs, mode: mode)
+        var problem = signIn.map { signInProblem(worst, flow: $0) } ?? plainProblem(worst, now: now)
         problem.severity = .error
         let more = shown.count - 1
         if more > 0 {
@@ -275,12 +277,23 @@ nonisolated enum RunOutcomeDisplay {
         return (problem, signIn)
     }
 
-    /// A finding "Sign in with Claude" fixes, in the words every surface uses (#894). The engine's
-    /// sentence, its fix and the run's own error line stay under Details.
-    static func signInProblem(_ finding: RunHealth.Finding) -> Problem {
+    /// A finding a sign-in fixes, in the words every surface uses (#894). The engine's sentence, its
+    /// fix and the run's own error line stay under Details. A login finding the engine words for
+    /// itself (the connector findings) keeps its own words: only the button changes.
+    static func signInProblem(_ finding: RunHealth.Finding, flow: ClaudeSignIn.Flow) -> Problem {
         let details = [finding.summary, finding.fix.isEmpty ? nil : "Engine fix: \(finding.fix)", finding.detail]
             .compactMap { $0 }.joined(separator: "\n")
-        var problem = ClaudeSignIn.cannotSignInProblem(details: details, renew: finding.id == "auth.token_expiring")
+        var problem: Problem
+        switch (flow, finding.id) {
+        case (.login, "auth.login_ending"):
+            problem = ClaudeSignIn.loginProblem(details: details, ending: finding.severity != "red")
+        case (.login, "auth.expired"), (.login, "runs.failing"):
+            problem = ClaudeSignIn.loginProblem(details: details)
+        case (.login, _):
+            return Problem(finding: finding)
+        default:
+            problem = ClaudeSignIn.cannotSignInProblem(details: details, renew: finding.id == "auth.token_expiring")
+        }
         problem.resolveSubject = .finding(finding.id)
         return problem
     }
