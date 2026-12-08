@@ -13,6 +13,13 @@ replies and unanswered comments counted on its line. ``lab show`` counts them in
 ``lab.md`` counts private threads; it is 0 for a full reader. An experiment with no note is kept, with
 ``frontmatter`` null.
 
+**Study notes follow the same rule.** A study note under ``knowledge-base/projects/*/research/`` (a finished study in
+the feed, a running study or pre-registration in ``in_progress``) is left out for a reader whose map doesn't label it
+``normal``, and so is the experiment note behind a feed item. ``lab show`` counts what it left out in
+``private_results`` (0 for a full reader), and the "where it stands" count (``standing.results_since``) runs over
+the items that reader can see, so it never gives away a private result. ``lab list``'s ``latest`` is the first
+visible feed item, and its ``in_progress`` counts the visible running lines.
+
 ``lab list`` gives each thread ``checkpoint_bytes``: the bytes under the ``checkpoints/`` folders of the experiments
 the reader may see (those folders are never committed). A left-out experiment's checkpoints don't count.
 
@@ -40,13 +47,13 @@ from __future__ import annotations
 import datetime as _dt
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
 from scout import config
 from scout.errors import LabError
-from scout.lab import experiments, ops, paths, vouch
+from scout.lab import experiments, feed, ops, paths, studies, vouch
 from scout.lab.model import (
     CLOSE_PREFIX,
     THREAD_STATUSES,
@@ -56,8 +63,10 @@ from scout.lab.model import (
     Problem,
     Question,
     Thread,
+    TimelineEntry,
 )
 from scout.lab.parser import load_thread, parse_experiment, parse_timeline
+from scout.lab.studies import StudyNote
 
 SCHEMA_VERSION = 1
 TIMELINE_LIMIT = 50
@@ -254,10 +263,35 @@ def _checkpoint_bytes(vault: Path, thread: Thread, hidden: set[str]) -> int:
     return total
 
 
+def _visible(labels: Mapping[str, str] | None, full: bool) -> Callable[[str], bool]:
+    """Whether the reader may see a note: always for a full reader, else only when ``labels`` says ``normal``."""
+    if full:
+        return lambda rel: True
+    seen = labels or {}
+    return lambda rel: seen.get(rel) == "normal"
+
+
+def _timeline_entries(vault: Path, slug: str) -> list[TimelineEntry]:
+    try:
+        return parse_timeline(paths.timeline_path(vault, slug).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return []
+
+
 def _summary(
-    vault: Path, thread: Thread, now: _dt.datetime, hidden: set[str], env: Mapping[str, str] | None = None
+    vault: Path,
+    thread: Thread,
+    now: _dt.datetime,
+    hidden: set[str],
+    env: Mapping[str, str] | None = None,
+    *,
+    notes: list[StudyNote],
+    visible: Callable[[str], bool],
 ) -> dict[str, Any]:
     questions = _questions(thread)
+    built = feed.build(vault, thread, _timeline_entries(vault, thread.slug), notes, visible)
+    where = feed.standing(thread, built.items)
+    latest = built.items[0] if built.items else None
     last_run = thread.frontmatter.get("last_run")
     ids: dict[str, Any] = dict(_experiment_ids(vault, thread, now, hidden))
     ids["running_detail"] = _running_detail(vault, thread.slug, ids["running"], now, os.environ if env is None else env)
@@ -282,6 +316,20 @@ def _summary(
         "last_run": None if last_run is None else _json(last_run),
         "problems": len(thread.problems),
         "checkpoint_bytes": _checkpoint_bytes(vault, thread, hidden),
+        "latest": (
+            None
+            if latest is None
+            else {
+                "kind": latest.kind,
+                "id": latest.id,
+                "headline": latest.headline,
+                "verdict": latest.verdict,
+                "date": latest.date,
+            }
+        ),
+        "in_progress": len(built.in_progress),
+        "standing_as_of": None if where is None else where["as_of"],
+        "results_since_standing": None if where is None else where["results_since"],
     }
 
 
@@ -304,6 +352,10 @@ def _broken_summary(vault: Path, thread: Thread, exc: Exception, hidden: set[str
         "last_run": None,
         "problems": len(thread.problems) + 1,
         "checkpoint_bytes": _checkpoint_bytes(vault, thread, hidden),
+        "latest": None,
+        "in_progress": 0,
+        "standing_as_of": None,
+        "results_since_standing": None,
         "error": f"cannot summarize this thread: {exc.__class__.__name__}: {exc}"[:300],
     }
 
@@ -330,6 +382,8 @@ def lab_list(
     moment = _moment(vault, now)
     seen = labels or {}
     vouches = vouch.load()
+    notes = studies.scan(vault)  # one scan of the research folders per call
+    visible = _visible(labels, full)
     rows: list[tuple[Thread, dict[str, Any]]] = []
     for thread in ops._threads(vault):
         rel = _rel(vault, paths.front_page(vault, thread.slug))
@@ -337,7 +391,8 @@ def lab_list(
             continue
         vouch.annotate(thread, vouches)
         try:
-            row = _summary(vault, thread, moment, _hidden_experiments(vault, thread, labels, full), env)
+            hidden = _hidden_experiments(vault, thread, labels, full)
+            row = _summary(vault, thread, moment, hidden, env, notes=notes, visible=visible)
         except Exception as exc:  # noqa: BLE001 - one malformed thread must not empty the whole list
             # A failed summary can't say which experiments the reader may see: a partial reader sees none of them.
             row = _broken_summary(vault, thread, exc, set() if full else {e.eid for e in thread.experiments})
@@ -445,11 +500,8 @@ def lab_thread(
     paths.check_slug(slug)
     thread = vouch.annotate(load_thread(vault, slug))
     hidden = _hidden_experiments(vault, thread, labels, full)
-    timeline_file = paths.timeline_path(vault, slug)
-    try:
-        entries = parse_timeline(timeline_file.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError):
-        entries = []
+    entries = _timeline_entries(vault, slug)
+    built = feed.build(vault, thread, entries, studies.scan(vault), _visible(labels, full))
     return {
         "schema_version": SCHEMA_VERSION,
         "slug": thread.slug,
@@ -460,6 +512,10 @@ def lab_thread(
         "frontmatter": _json(thread.frontmatter),
         "question": thread.question,
         "understanding": thread.understanding,
+        "standing": feed.standing(thread, built.items),
+        "feed": [item.as_json() for item in built.items[: feed.FEED_LIMIT]],
+        "in_progress": [item.as_json() for item in built.in_progress],
+        "private_results": built.private,
         "open": [_question(q) for q in thread.open],
         "answered": [_question(q) for q in thread.answered],
         "experiments": [_experiment(vault, slug, e) for e in thread.experiments if e.eid not in hidden],

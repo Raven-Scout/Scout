@@ -41,6 +41,82 @@ def _thread(doc: dict) -> dict:
     return doc["threads"][0]
 
 
+NOW = BEFORE
+STUDY_NOTES = tuple(
+    f"knowledge-base/projects/drift-studies/research/{name}.md"
+    for name in ("drift-T1-length-rule", "drift-T2-cited-hash", "drift-T3-prereg")
+)
+STUDY_SEEN = (*SEEN, *STUDY_NOTES)
+
+
+@pytest.fixture
+def vault(tmp_path: Path) -> Path:
+    """The fixture thread plus its study notes (T1-T3 visible, T4 private, one topic note ignored)."""
+    root = _vault(tmp_path)
+    shutil.copytree(FIXTURES.parent / "lab-projects", root / "knowledge-base" / "projects")
+    return root
+
+
+def test_show_carries_feed_and_standing(vault: Path) -> None:
+    doc = summary.lab_thread(vault, "summary-drift", now=NOW)
+    assert doc["standing"]["as_of"] == "2026-11-21T09:00" and doc["standing"]["results_since"] == 3
+    assert doc["feed"][0]["id"] == "T4"  # a full reader sees T4 (2026-11-22)
+    assert {r["id"] for r in doc["in_progress"]} == {"T2", "T3"} and doc["private_results"] == 0
+
+
+def test_partial_reader_never_sees_a_private_study(vault: Path) -> None:
+    labels = {rel: "normal" for rel in STUDY_SEEN}
+    doc = summary.lab_thread(vault, "summary-drift", labels=labels, full=False, now=NOW)
+    text = json.dumps(doc) + json.dumps(summary.lab_list(vault, labels, full=False, now=NOW))
+    assert "T4" not in text and "drift-T4" not in text and doc["private_results"] == 1
+    assert doc["standing"]["results_since"] == 2  # counted over what this reader can see
+
+
+def test_list_row_latest(vault: Path) -> None:
+    [row] = summary.lab_list(vault, None, full=True, now=NOW)["threads"]
+    assert row["latest"]["id"] == "T4" and row["in_progress"] == 2
+    assert set(row["latest"]) == {"kind", "id", "headline", "verdict", "date"}
+    assert row["standing_as_of"] == "2026-11-21T09:00" and row["results_since_standing"] == 3
+
+
+def test_list_scans_research_folders_once(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    shutil.copytree(FIXTURES / "summary-drift", paths.thread_dir(vault, "second"))
+    (paths.thread_dir(vault, "second") / "summary-drift.md").rename(paths.front_page(vault, "second"))
+    (paths.thread_dir(vault, "second") / "summary-drift-timeline.md").rename(paths.timeline_path(vault, "second"))
+    calls: list[Path] = []
+    real = summary.studies.scan
+
+    def counting(v: Path) -> list:
+        calls.append(v)
+        return real(v)
+
+    monkeypatch.setattr(summary.studies, "scan", counting)
+    assert len(summary.lab_list(vault, None, full=True, now=NOW)["threads"]) == 2
+    assert len(calls) == 1
+
+
+def test_feed_is_capped_at_50(vault: Path) -> None:
+    research = vault / "knowledge-base" / "projects" / "drift-studies" / "research"
+    for n in range(60):
+        day = f"2026-10-{n % 28 + 1:02d}"
+        head = f"type: lab-experiment\nthread: summary-drift\nid: B{n}\nstatus: done\ncompleted: {day}"
+        (research / f"bulk-{n}.md").write_text(f"---\n{head}\n---\n# Bulk {n}\n\nDone.\n", encoding="utf-8")
+    assert len(summary.lab_thread(vault, "summary-drift", now=NOW)["feed"]) == 50
+
+
+def test_broken_row_has_the_new_keys(vault: Path) -> None:
+    thread = summary.load_thread(vault, "summary-drift")
+    row = summary._broken_summary(vault, thread, ValueError("x"), set())
+    assert row["latest"] is None and row["in_progress"] == 0
+    assert row["standing_as_of"] is None and row["results_since_standing"] is None
+
+
+def test_visible_reads_the_label_map() -> None:
+    assert summary._visible(None, True)("anything")
+    seen = summary._visible({"a.md": "normal", "b.md": "private"}, False)
+    assert seen("a.md") and not seen("b.md") and not seen("c.md")
+
+
 def test_list_counts_fixture(tmp_path: Path) -> None:
     vault = _vault(tmp_path)
     doc = summary.lab_list(vault, SEEN, full=False, now=BEFORE)
