@@ -8,7 +8,6 @@ index and both caches are written atomically.
 from __future__ import annotations
 
 import json
-import re
 import sys
 from collections import Counter
 from collections.abc import Callable
@@ -38,17 +37,17 @@ from scout.sessions.settings import AgentSessionsSettings, load_settings
 from scout.sessions.stats import BuildStats
 from scout.sessions.transcript import (
     TRANSCRIPT_CACHE_FILENAME,
+    CachedTranscript,
+    TranscriptHead,
     load_transcript_cache,
+    read_transcript_head,
+    transcript_head,
     transcript_info,
     write_transcript_cache,
 )
 
 INDEX_FILENAME = "sessions-index.json"
 LEGACY_CACHE_FILENAME = "cc-sessions.cache.json"  # pre-plan-1 cache; deleted on first run
-_CUSTOM_TITLE_HEAD_LINES = 5
-# How far into a transcript to look for the record whose `cwd` the project dir encodes.
-# Claude Code writes `cwd` on nearly every row; the matching one is rarely past line 60.
-_CWD_HEAD_LINES = 200
 
 
 @dataclass
@@ -134,56 +133,14 @@ def _session_from_record(
     )
 
 
-def _custom_title(path: Path) -> str | None:
-    """Scout's ``claude -p`` runs write a ``custom-title`` row first; read only the head."""
+def _head(path: Path, cache: dict[str, CachedTranscript], stats: BuildStats) -> TranscriptHead:
+    """A CLI-only transcript's recorded cwd and custom title (#212), kept in the transcript
+    cache (#368). Step 3 looks the transcript up again, and serves it unchanged."""
     try:
-        with path.open("r", encoding="utf-8", errors="replace") as f:
-            for i, line in enumerate(f):
-                if i >= _CUSTOM_TITLE_HEAD_LINES:
-                    break
-                if '"custom-title"' not in line:
-                    continue
-                try:
-                    obj = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                title = obj.get("customTitle") if isinstance(obj, dict) else None
-                if isinstance(title, str) and title:
-                    return title
-    except OSError:
-        return None
-    return None
-
-
-def _recorded_cwd(path: Path) -> str | None:
-    """The directory a transcript's own records name (#212): the first ``cwd`` whose encoding
-    is the transcript's project-dir name, else the first ``cwd`` at all, else None.
-
-    The rows carry the real path; the dir name is a lossy encoding of it. A session that
-    moved into a worktree records more than one, and only the launch directory encodes to
-    the dir name. Reads only the head.
-    """
-    first: str | None = None
-    try:
-        with path.open("r", encoding="utf-8", errors="replace") as f:
-            for i, line in enumerate(f):
-                if i >= _CWD_HEAD_LINES:
-                    break
-                if '"cwd"' not in line:
-                    continue
-                try:
-                    obj = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                cwd = obj.get("cwd") if isinstance(obj, dict) else None
-                if not isinstance(cwd, str) or not cwd:
-                    continue
-                if _encode_dirname(cwd) == path.parent.name:
-                    return cwd
-                first = first or cwd
-    except OSError:
-        return None
-    return first
+        return transcript_head(path, cache=cache, stats=stats)
+    except Exception:  # step 3's lookup fails the same way and records the error (spec §4.12)
+        stats.cli_only_heads_read += 1
+        return read_transcript_head(path)
 
 
 def _latest(*isos: str | None) -> str | None:
@@ -192,23 +149,19 @@ def _latest(*isos: str | None) -> str | None:
     return max(dated)[1] if dated else None
 
 
-def _encode_dirname(path: str) -> str:
-    """Claude Code's project-dir encoding: every non-alphanumeric character (``/``, ``.``,
-    ``_``, space, …) becomes ``-``. Lossy, so it is only ever compared, never decoded."""
-    return re.sub(r"[^A-Za-z0-9]", "-", path)
-
-
-def _cli_only_session(uuid: str, path: Path, known_dirs: dict[str, str]) -> AgentSession:
+def _cli_only_session(
+    uuid: str, path: Path, known_dirs: dict[str, str], *, cache: dict[str, CachedTranscript], stats: BuildStats
+) -> AgentSession:
     # The records' own cwd, then an exact match against directories we know (the vault,
     # every desktop cwd): hyphens, dots and underscores in real folder names round-trip
     # only this way. The lossy decode is the last resort (#212).
-    recorded = _recorded_cwd(path)
+    head = _head(path, cache, stats)
+    recorded, title = head.recorded_cwd, head.custom_title
     name = path.parent.name
-    if recorded is not None and _encode_dirname(recorded) == name:
+    if recorded is not None and cli_home.encode_dirname(recorded) == name:
         cwd = recorded
     else:
         cwd = known_dirs.get(name) or recorded or cli_home.project_path_from_dirname(name)
-    title = _custom_title(path)
     return AgentSession(
         id=f"cli:{uuid}",
         cli_session_id=uuid,
@@ -302,11 +255,11 @@ def build_index(opts: BuildOptions, *, stats: BuildStats | None = None) -> Index
             no_transcript.add(sess.id)
 
     # 2. CLI-only sessions (transcript, no desktop record) within the transcript window.
-    known_dirs = {_encode_dirname(str(opts.data_dir)): str(opts.data_dir)}
+    known_dirs = {cli_home.encode_dirname(str(opts.data_dir)): str(opts.data_dir)}
     for rec in records:
         for p in (rec.cwd, rec.origin_cwd):
             if p:
-                known_dirs.setdefault(_encode_dirname(p), p)
+                known_dirs.setdefault(cli_home.encode_dirname(p), p)
     cli_only_ids: set[str] = set()
     for uuid, path in tpaths.items():
         if uuid in by_cli:
@@ -315,7 +268,7 @@ def build_index(opts: BuildOptions, *, stats: BuildStats | None = None) -> Index
             st = path.stat()
             if opts.now - datetime.fromtimestamp(st.st_mtime_ns / 1e9, tz=UTC) > window:
                 continue
-            sess = _cli_only_session(uuid, path, known_dirs)
+            sess = _cli_only_session(uuid, path, known_dirs, cache=tcache, stats=stats)
         except Exception as exc:  # spec §4.12: one bad transcript never aborts the build
             errors.append(SourceError(source="transcript", message=f"{path.name}: {exc}"))
             continue
