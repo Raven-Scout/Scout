@@ -152,6 +152,13 @@ MORE_FORMS = [
     "cd action-items; sdiff con*/x.md ../docs/a.md",
     "cd action-items; zless con*/x.md",
     "cd action-items; pandoc -t plain con*/x.md",
+    # macOS's archivers (#911 review, B1): every file below the folder goes into the archive or image
+    "aa archive -d knowledge-base -o out.aar",
+    "aa archive -o out.aar -d .",
+    "cd action-items; aa archive -d context -o ../out.aar",
+    "hdiutil create -srcfolder knowledge-base out.dmg",
+    "hdiutil create out.dmg -srcfolder .",
+    "hdiutil makehybrid -o out.iso knowledge-base",
 ]
 
 
@@ -223,6 +230,8 @@ ALLOWED = [
     "dd if=docs/a.md of=/dev/null",
     "gzip -c docs/a.md",
     "join docs/a.md docs/d.md",
+    "aa archive -d docs -o out.aar",
+    "hdiutil create -srcfolder docs out.dmg",
     "source scripts/a.md",
     "scripts/scoutctl kb read projects/a/a.md",
     # a copy inside the KB writes there, and reads nothing out of it (the write gates judge the write)
@@ -360,6 +369,13 @@ def test_a_quoted_heredoc_body_runs_nothing(home: Path) -> None:
         (["gzip", "-r", "d"], [("d", COVERS)], [], []),
         (["diff", "-x", "*.o", "-r", "a", "b"], [("a", COVERS), ("b", COVERS)], [], []),
         (["dd", "if=f", "of=g", "bs=1"], [("f", FILE)], [], []),
+        (["aa", "archive", "-d", "d", "-o", "x.aar"], [("d", COVERS)], [], []),
+        (["aa", "archive", "-o", "x.aar"], [(".", COVERS)], [], []),
+        (["aa", "append", "-d", "d", "-i", "f", "-o", "x.aar"], [("d", COVERS), ("f", FILE)], [], []),
+        (["aa", "extract", "-i", "x.aar", "-d", "out"], [("x.aar", FILE)], [], []),
+        (["hdiutil", "create", "-srcfolder", "d", "x.dmg"], [("d", COVERS)], [], []),
+        (["hdiutil", "makehybrid", "-o", "x.iso", "d"], [("d", COVERS)], [], []),
+        (["hdiutil", "makehybrid", "-iso", "-o", "x.iso", "-hfs", "d"], [("d", COVERS)], [], []),
         (["sed", "-n", "/x/{r f1\n}", "g"], [], ["f1"], []),
         (["sed", "-e", "s|a|b|g", "-e", "2r f2", "g"], [], ["f2"], []),
         (["sed", "y/ab/cd/;3r f3", "g"], [], ["f3"], []),
@@ -377,7 +393,17 @@ def test_other_reads_finds_what_a_command_reads(
 
 @pytest.mark.parametrize(
     "words",
-    [["diff", "a", "b"], ["dd", "of=x"], ["cat", "x"], ["perl", "-v"], ["sed", "--help"], ["source"]],
+    [
+        ["diff", "a", "b"],
+        ["dd", "of=x"],
+        ["cat", "x"],
+        ["perl", "-v"],
+        ["sed", "--help"],
+        ["source"],
+        ["aa"],
+        ["hdiutil", "attach", "x.dmg"],
+        ["hdiutil", "info"],
+    ],
 )
 def test_other_reads_finds_nothing_more_for_these(words: list[str]) -> None:
     assert other_reads(words[0], words[1:]) is None

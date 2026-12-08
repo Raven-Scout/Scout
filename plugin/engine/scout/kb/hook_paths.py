@@ -575,10 +575,11 @@ def hf_token_files(env: Mapping[str, str]) -> list[Path]:
 
 # An agent CLI's sign-in, kept as a file in its home, by runtime (plan 2C.5): agy's refresh token, cloud-platform
 # scope, written by `scoutctl agent-runtime signin` into the run template and carried into each run's clone. One of
-# Scout's secrets to the hook layer everywhere (:func:`secret_read`): a run's tool calls never read it, and never
-# write it (AGENT_HOMES already denies that). The kernel denies reads of every copy but the run home's own: agy itself
-# must read that one, and writes it when it refreshes, and the kernel can't tell agy from its shell children. So a
-# determined run can still reach it: the owner's decision (plan 2C.5) accepts that residual, and the doctor says so.
+# Scout's secrets to the hook layer everywhere (:func:`secret_read`): the gate refuses the usual ways a run's tools
+# could read, copy or write it (AGENT_HOMES denies the writes). The kernel denies reads and writes of every copy but
+# the run home's own: agy itself must read that one, and writes it when it refreshes, and the kernel can't tell agy
+# from its shell children. So a determined run can still read or overwrite its own clone's copy through what the gate
+# doesn't model: the owner's decision (plan 2C.5) accepts that residual, and the doctor says so.
 AGENT_TOKEN_FILES: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini/antigravity-cli/antigravity-oauth-token",)}
 
 

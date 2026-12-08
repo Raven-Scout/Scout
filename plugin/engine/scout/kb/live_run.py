@@ -1766,10 +1766,12 @@ _INVOKED = {"scoutctl", "git-safe-commit.sh"}
 # 'a' + 'b', 'a' 'b' -> 'ab': a protected name split across literals is still that name.
 _ADJACENT_LITERALS = re.compile(r"""(['"])\s*\+?\s*(['"])""")
 # And the owner's Hugging Face login (scout.kb.hook_paths.hf_token_files) and an agent CLI's sign-in file
-# (hook_paths.AGENT_TOKEN_FILES, plan 2C.5), as an inline program would spell them.
+# (hook_paths.AGENT_TOKEN_FILES, plan 2C.5), as an inline program would spell them, and the folders that hold
+# that file: a program can glob or list its way to it without its name (#911 review, S1). `.gemini` counts as
+# a folder name only (`~/.gemini`, `'.gemini'`), not the model's name in prose.
 _SECRET_WORDS = re.compile(
     r"\.scout-secrets|SCOUT_SECRETS_DIR|huggingface[/\\]+(?:token|stored_tokens)\b|HF_TOKEN_PATH"
-    r"|antigravity-oauth-token",
+    r"|antigravity-oauth-token|antigravity-cli|(?<![\w.-])\.gemini(?![\w.-])",
     re.IGNORECASE,
 )
 _TELEGRAM_AFTER = re.compile(r"""^[\s'"/,)+]*(?:telegram-bot-token|telegram-chat-id)\b""")
@@ -3202,6 +3204,12 @@ def _judge_read(word: str, where: str, how: str, oldpwd: str | None = None, *, w
                     return found
             if how in _SECRET_COVERS and _SECRET is not None:
                 found = _SECRET(path, True)  # `grep -r x ~`: a folder that holds the secrets
+                if found is not None:
+                    return found
+            elif how == "file" and _SECRET is not None:
+                # A file a reader's model finds inside a word (`curl -F f=@F`, `dd if=F`, sqlite3's
+                # `readfile('F')`): _secret_read only sees whole words (#911 review, B1).
+                found = _SECRET(path, False)
                 if found is not None:
                     return found
     return None

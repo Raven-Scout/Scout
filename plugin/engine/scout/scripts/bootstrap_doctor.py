@@ -651,9 +651,9 @@ def _check_runtime_auth(*, runtime: str, slots: list[str]) -> tuple[list[str], l
 # Plan 2C.5 (the owner's decision): the residual risk of a sign-in each run's HOME carries, said where the owner
 # looks. Never the account or the token.
 _RUN_HOME_TOKEN_RISK = (
-    "{name}'s runs each carry your sign-in, a file in the run's own HOME that {name} itself must read. Scout's gate "
-    "stops a run's tools from reading, copying or replacing it, and the sandbox keeps runs from the template's copy, "
-    "but a run's own CLI holds it: that is the risk you accepted for {name} runs"
+    "Each {name} run gets its own copy of your {name} sign-in, because {name} needs it to work. Scout blocks the "
+    "usual ways a run could read or copy that file, but a run that sets out to can still get at its own copy. That "
+    "is the risk you accepted for {name} runs"
 )
 
 

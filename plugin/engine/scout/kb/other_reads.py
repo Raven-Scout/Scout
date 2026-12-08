@@ -1588,6 +1588,35 @@ def _sqlite(args: list[str]) -> OtherReads:
     return out
 
 
+# ----- aa, hdiutil ---------------------------------------------------------------------------------------------
+
+
+def _aa(args: list[str]) -> OtherReads | None:
+    """macOS's Apple Archive tool: ``aa archive -d DIR`` (and ``append``) reads every file below DIR, ``-i FILE``
+    one file, and ``-subdir``/``-include-path`` only narrow what it takes from DIR. ``extract``/``list`` read
+    the archive (``-i``) only. Without ``-d`` it archives the folder it runs in (#911 review)."""
+    if not args or args[0] not in ("archive", "append"):
+        return OtherReads(reads=[(v, FILE) for v in _aa_values(args, "-i")]) if args else None
+    folders = _aa_values(args, "-d")
+    return OtherReads(reads=[(f, COVERS) for f in folders or ["."]] + [(v, FILE) for v in _aa_values(args, "-i")])
+
+
+def _aa_values(args: list[str], option: str) -> list[str]:
+    return [args[i + 1] for i, a in enumerate(args[:-1]) if a == option]
+
+
+def _hdiutil(args: list[str]) -> OtherReads | None:
+    """``hdiutil create -srcfolder DIR`` (also ``makehybrid``) puts every file below DIR into the image it
+    writes; ``-srcdevice`` reads a device the gate can't judge (#911 review)."""
+    if not args or args[0] not in ("create", "makehybrid"):
+        return None
+    out = OtherReads(reads=[(v, COVERS) for v in _aa_values(args, "-srcfolder")])
+    if args[0] == "makehybrid" and len(args) > 1 and not args[-1].startswith("-") and args[-2] != "-o":
+        out.reads.append((args[-1], COVERS))  # makehybrid [options] -o IMAGE SOURCE: the folder comes last
+    out.built = "-srcdevice" in args
+    return out
+
+
 # ----- jq ---------------------------------------------------------------------------------------------------
 
 _JQ_STRING = r'"(?:[^"\\\n]|\\.)*"'
@@ -2440,7 +2469,7 @@ _COPIES = {name for name, p in COPY_PROGRAMS.items() if p.kind in ("cp", "instal
 _TARS = {name for name, p in COPY_PROGRAMS.items() if p.kind == "tar"}
 NAMES = ({name for name, p in COPY_PROGRAMS.items() if p.sources} | _COMPRESSORS
          | {"diff", "gdiff", "dd", "gdd", "source", ".", "sed", "gsed", "awk", "gawk", "mawk", "nawk", "perl",
-            "look", "unzip", "jq"})  # fmt: skip
+            "look", "unzip", "jq", "aa", "hdiutil"})  # fmt: skip
 # Programs that send a file over the network (scout.kb.network_reads judges them; scp and rsync are copies).
 SENDERS = frozenset({"curl", "curlie", "wget", "wget2", "http", "https", "xh", "xhs", "sftp", "socat", "ncat", "nc",
                      "netcat", "gh"})  # fmt: skip
@@ -2514,6 +2543,10 @@ def _other_reads(name: str, args: list[str], stdin: Sequence[str] = ()) -> Other
         return _split(name.removeprefix("g"), args)
     if name in ("diff", "gdiff"):
         return _diff(args)
+    if name == "aa":
+        return _aa(args)
+    if name == "hdiutil":
+        return _hdiutil(args)
     if name in ("dd", "gdd"):
         files = [a[3:] for a in args if a.startswith("if=") and a[3:] not in ("", "-", "/dev/stdin")]
         return OtherReads(reads=[(f, FILE) for f in files]) if files else None

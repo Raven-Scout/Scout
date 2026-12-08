@@ -4996,7 +4996,8 @@ def _register_agent_runtime() -> None:
         """
         from scout.agent_runtimes import install as _install
 
-        _engine_owner_only("sign a runtime in")
+        # The owner's environment as the owner check sees it, HOME the account's (#911 review, N2).
+        owner_env = _engine_owner_only("sign a runtime in")
         rid = runtime.strip().lower()
         adapter = _adapter(rid)
         hint = Path(_os.path.abspath(Path(binary).expanduser())) if binary else None
@@ -5007,7 +5008,7 @@ def _register_agent_runtime() -> None:
             raise typer.Exit(2)
         typer.echo(f"{rid}: starting {adapter.display_name} with its run template as HOME; sign in, then quit it")
         try:
-            report = _install.signin(rid, binary=found)
+            report = _install.signin(rid, binary=found, env=owner_env)
         except _install.InstallError as e:
             typer.echo(f"[scout:agent-runtime] signin_failed: {e}", err=True)
             raise typer.Exit(3) from e

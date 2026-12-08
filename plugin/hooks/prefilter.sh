@@ -252,9 +252,10 @@ bash_pattern() {
     alt '\\\\\\n'
 
     # -- A recursive copy, archive or compare from a folder that holds the KB, spelling no path that names
-    #    it: `diff -rN . e`, `pax -w .`, `zip -qr - .`, `ditto . x`, `gzip -rc .`. (cp, rsync, tar, find,
+    #    it: `diff -rN . e`, `pax -w .`, `zip -qr - .`, `ditto . x`, `gzip -rc .`, macOS's `aa archive -d .`
+    #    and `hdiutil create -srcfolder .`. (cp, rsync, tar, find,
     #    sed, perl and dd are matched above; any other reader needs a KB name, a glob, a `$` or a cd.)
-    alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4)([^A-Za-z0-9_.-]|$)'
+    alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|aa|hdiutil)([^A-Za-z0-9_.-]|$)'
     alt "$word"'g?diff[^;&|]* (-[A-Za-z]*r|--recursive)'
 
     # -- Where the shell looks for a program: PATH, zsh's `path`, and the table `hash`, `rehash` or
@@ -300,7 +301,7 @@ case_pattern() {
     # -- A link maker the write rule doesn't name (link, GNU's gln and kin): a link into the KB is a later read.
     alt "$word"'(link|g(mv|cp|ln|link|install))([^A-Za-z0-9_./-]|$)'
     alt "$word_or_path"'(gstdbuf|xcrun|arch|caffeinate)([^A-Za-z0-9_./-]|$)'
-    alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4)([^A-Za-z0-9_.-]|$)'
+    alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|aa|hdiutil)([^A-Za-z0-9_.-]|$)'
     alt "$word"'g?diff[^;&|]* (-[A-Za-z]*r|--recursive)'
     # -- Any byte outside printable ASCII, or a JSON \u escape. The disk folds case the Unicode way, and grep
     #    cannot: ﬁnd (the ﬁ ligature), xargſ and ſh (long s) and ßh run find, xargs, sh and ssh. Python folds them.

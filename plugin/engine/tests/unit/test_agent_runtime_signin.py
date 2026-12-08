@@ -156,6 +156,70 @@ def test_install_and_its_check_keep_the_sign_in(base: Path, signed_in: list[Any]
     assert (template / SIGNIN_REL).read_text() == "synthetic-sign-in\n"
 
 
+def test_signin_makes_the_sign_in_readable_by_the_owner_only(base: Path, signed_in: list[Any]) -> None:
+    """agy may write it wider than 600 (the stand-in does): Scout keeps the owner's file private (#911 review, N1)."""
+    template = _template(base)
+    report = install.signin(RID, binary=AGY, base=base, interactive=Agy(), tty=True)
+    path = template / SIGNIN_REL
+    assert path.stat().st_mode & 0o777 == 0o600 and not path.is_symlink()
+    assert any(line.startswith(f"made {SIGNIN_REL} readable by you only (mode 600") for line in report.changed)
+    assert report.drift == []
+
+
+def test_check_reports_a_sign_in_wider_than_600_and_install_tightens_it(base: Path, signed_in: list[Any]) -> None:
+    template = _template(base)
+    install.signin(RID, binary=AGY, base=base, interactive=Agy(), tty=True)
+    path = template / SIGNIN_REL
+    path.chmod(0o644)
+    scoutctl = Path("/opt/scout/bin/scoutctl")
+    [line] = install.install(RID, binary=None, check=True, base=base, scoutctl=scoutctl).drift
+    assert f"{SIGNIN_REL} has mode 644, not 600" in line
+    assert path.stat().st_mode & 0o777 == 0o644  # --check writes nothing
+    report = install.install(RID, binary=AGY, base=base, runner=_first_start, scoutctl=scoutctl)
+    assert path.stat().st_mode & 0o777 == 0o600 and f"made {SIGNIN_REL} readable by you only" in report.changed[0]
+    assert path.read_text() == "synthetic-sign-in\n"
+
+
+@pytest.mark.parametrize("shape", ["link", "folder"])
+def test_a_sign_in_that_isnt_a_plain_file_is_refused_everywhere(base: Path, signed_in: list[Any], shape: str) -> None:
+    template = _template(base)
+    path = template / SIGNIN_REL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    outside = base / "elsewhere"
+    outside.write_text("synthetic\n")
+    outside.chmod(0o644)
+    if shape == "link":
+        path.symlink_to(outside)
+    else:
+        path.mkdir()
+    what = "is a link" if shape == "link" else "isn't a plain file"
+    scoutctl = Path("/opt/scout/bin/scoutctl")
+    drift = install.install(RID, binary=None, check=True, base=base, scoutctl=scoutctl).drift
+    assert any(f"sign-in {SIGNIN_REL} {what}" in line and "sign in again" in line for line in drift)
+    with pytest.raises(install.InstallError, match=what):
+        install.install(RID, binary=AGY, base=base, runner=_first_start, scoutctl=scoutctl)
+    agy = Agy()
+    with pytest.raises(install.InstallError, match=what):
+        install.signin(RID, binary=AGY, base=base, interactive=agy, tty=True)
+    assert agy.calls == []  # agy never wrote a sign-in through it
+    # Nothing went through a link: not agy's sign-in, not install's chmod.
+    assert outside.read_text() == "synthetic\n" and outside.stat().st_mode & 0o777 == 0o644
+
+
+def test_a_sign_in_of_another_users_is_refused(
+    base: Path, signed_in: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    template = _template(base)
+    install.signin(RID, binary=AGY, base=base, interactive=Agy(), tty=True)
+    monkeypatch.setattr(install, "_owner_uid", lambda: os.getuid() + 1)
+    scoutctl = Path("/opt/scout/bin/scoutctl")
+    drift = install.install(RID, binary=None, check=True, base=base, scoutctl=scoutctl).drift
+    assert any(f"sign-in {SIGNIN_REL} belongs to another user" in line for line in drift)
+    with pytest.raises(install.InstallError, match="belongs to another user"):
+        install.signin(RID, binary=AGY, base=base, interactive=Agy(), tty=True)
+    assert (template / SIGNIN_REL).exists()  # never removed for the owner
+
+
 def test_a_clone_carries_the_sign_in_but_not_the_updaters_files(base: Path, signed_in: list[Any]) -> None:
     """The updater writes update_status.json and update.lock even with auto-update off: pruned from each clone,
     left in the template (install reports it there)."""
@@ -202,11 +266,17 @@ def _fake_agy(tmp_path: Path) -> Path:
 
 
 def test_the_cli_signs_in_and_prints_the_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.sandbox import broker
+
     agy = _fake_agy(tmp_path)
     seen: list[Any] = []
+    envs: list[dict[str, str]] = []
+    owner = {"HOME": str(tmp_path / "account"), "PATH": "/usr/bin:/bin", "SYNTHETIC_OWNER_ENV": "1"}
+    monkeypatch.setattr(broker, "owner_env", lambda _environ: dict(owner))
 
-    def signin(rid: str, *, binary: Path) -> install.InstallReport:
+    def signin(rid: str, *, binary: Path, env: dict[str, str]) -> install.InstallReport:
         seen.append((rid, binary))
+        envs.append(env)
         report = install.InstallReport(rid, tmp_path / "t")
         report.changed.append(f"removed {HISTORY}")
         report.notes.append("a clone of the template is signed in (signed in (per-run home))")
@@ -217,6 +287,7 @@ def test_the_cli_signs_in_and_prints_the_report(tmp_path: Path, monkeypatch: pyt
     code, out, _err = _cli(tmp_path, RID, "--bin", str(agy))
     assert code == 0, out
     assert seen == [(RID, agy)]
+    assert envs == [owner]  # the environment the owner check judged, not this process's (#911 review, N2)
     assert out.splitlines()[1:] == [
         f"{RID}: removed {HISTORY}",
         "note: a clone of the template is signed in (signed in (per-run home))",
@@ -226,7 +297,7 @@ def test_the_cli_signs_in_and_prints_the_report(tmp_path: Path, monkeypatch: pyt
 def test_the_cli_exits_1_while_a_clone_still_isnt_signed_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     agy = _fake_agy(tmp_path)
 
-    def signin(rid: str, *, binary: Path) -> install.InstallReport:
+    def signin(rid: str, *, binary: Path, env: dict[str, str]) -> install.InstallReport:
         report = install.InstallReport(rid, tmp_path / "t")
         report.signed_in = False
         return report

@@ -232,7 +232,10 @@ def test_a_signed_in_run_home_runtime_states_the_residual_risk(tmp_path: Path, m
     warnings, notes = doc._check_runtime_auth(runtime="antigravity", slots=["research"])
     assert warnings == [] and len(notes) == 2
     assert notes[0] == "Antigravity CLI signs in by per-run home (signed in (per-run home))"
-    assert "carry your sign-in" in notes[1] and "the risk you accepted" in notes[1]
+    assert "own copy of your Antigravity CLI sign-in" in notes[1] and "the risk you accepted" in notes[1]
+    # Plain language, and no claim that the file can't be reached (#911 review, S2).
+    assert "can still get at its own copy" in notes[1]
+    assert not any(word in notes[1] for word in ("HOME", "gate", "sandbox", "any path", "by any"))
 
 
 def test_runtime_auth_without_a_binary_says_nothing(dummy: DummyRuntime) -> None:

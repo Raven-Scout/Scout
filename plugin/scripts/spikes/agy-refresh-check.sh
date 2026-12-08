@@ -9,7 +9,8 @@
 #      (FORCE=1 runs it anyway, which proves nothing about the refresh);
 #   2. twice: makes a run home the way a run does (`scoutctl agent-runtime home prepare`), runs `agy -p /usage` in it
 #      (a quota read, no model turn) with a run's environment, says signed in / signed out / can't tell and whether
-#      agy rewrote the clone's sign-in file (a refresh), then removes the clone;
+#      agy rewrote the clone's sign-in file (a refresh) and which files the call added or changed (paths only: a
+#      credential besides the sign-in file would show here), then removes the clone;
 #   3. says whether the template's sign-in file changed (it must not: a run never writes the template);
 #   4. runs `scoutctl agent-runtime install antigravity --check`, which records the answer for health and the
 #      runners' check.
@@ -86,6 +87,7 @@ for n in 1 2; do
     exit 2
   }
   cloned=$(mtime "$clone/$signin_rel")
+  marker=$(mktemp)
   sleep 1
   verdict=$(usage_in "$clone")
   if [ -f "$clone/$signin_rel" ] && [ "$(mtime "$clone/$signin_rel")" != "$cloned" ]; then
@@ -94,6 +96,10 @@ for n in 1 2; do
     rewrote="the clone's sign-in file is unchanged"
   fi
   echo "clone $n: $verdict; $rewrote"
+  # Files the agy call added or changed in the clone, as paths (never contents), logs left out.
+  changed=$(cd "$clone" && find . -type f -newer "$marker" ! -path '*/log/*' ! -name '*.log' 2>/dev/null | sort)
+  echo "clone $n: files the call added or changed: ${changed:-(none)}" | tr '\n' ' '; echo
+  rm -f "$marker"
   "$scoutctl" agent-runtime home remove "$clone" --runtime antigravity || echo "clone $n: remove failed: $clone" >&2
 done
 
