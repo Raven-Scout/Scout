@@ -48,7 +48,7 @@ struct ClaudeSignInPanel: View {
             Button(ClaudeSignIn.signOutTitle) { Task { await service.signOut() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Scout removes the sign-in scheduled runs keep. Your Claude login expires, and runs stop when it does until you sign in again.")
+            Text("Scout removes the sign-in scheduled runs keep, so they get your claude.ai connectors again. Your Claude login expires, and runs stop when it does until you sign in again.")
         }
     }
 
@@ -110,7 +110,7 @@ struct ClaudeSignInPanel: View {
         case .signedIn, .checked, .signedOut:
             HStack(spacing: 8) {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(DS.Status.ok).accessibilityHidden(true)
-                Text(Self.successText(result)).font(DS.font(.label)).foregroundStyle(DS.Ink.p2)
+                Text(Self.successText(result, connectors: service.connectors)).font(DS.font(.label)).foregroundStyle(DS.Ink.p2)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.vertical, 12)
@@ -120,10 +120,11 @@ struct ClaudeSignInPanel: View {
         }
     }
 
-    static func successText(_ result: ClaudeSignInService.Result) -> String {
+    static func successText(_ result: ClaudeSignInService.Result, connectors: ClaudeSignIn.Connectors? = nil) -> String {
+        let none = connectors?.loaded == false ? " It gets none of your claude.ai connectors (Granola, Slack, Gmail…)." : ""
         switch result {
-        case .signedIn: return "Signed in. Claude answered a test question, so the next scheduled run can start."
-        case .checked: return "Scheduled runs can sign in: Claude answered a test question."
+        case .signedIn: return "Signed in. Claude answered a test question, so the next scheduled run can start.\(none)"
+        case .checked: return "Scheduled runs can sign in: Claude answered a test question.\(none)"
         case .signedOut: return "Scheduled runs use your Claude login again."
         case .failed: return ""
         }
@@ -179,6 +180,7 @@ struct ClaudeSignInSheet: View {
             Text("Scheduled runs sign in to Claude on their own while you're away. Approve Scout once in your browser and they keep a sign-in of their own for a year. Nothing to copy or paste.")
                 .font(DS.font(.label)).foregroundStyle(DS.Ink.p2)
                 .fixedSize(horizontal: false, vertical: true)
+            ConnectorsWarning()
             SettingsCard { ClaudeSignInPanel(service: service) }
             HStack {
                 Spacer()
@@ -200,6 +202,20 @@ struct ClaudeSignInSheet: View {
             await service.refresh()
             await service.signIn()
         }
+    }
+}
+
+/// Before the browser step: a run on the long-lived sign-in loses the user's claude.ai connectors.
+struct ConnectorsWarning: View {
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(DS.Status.warn).accessibilityHidden(true)
+            Text(ClaudeSignIn.connectorsWarning)
+                .font(DS.font(.label)).foregroundStyle(DS.Ink.p2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Warning: \(ClaudeSignIn.connectorsWarning)")
     }
 }
 

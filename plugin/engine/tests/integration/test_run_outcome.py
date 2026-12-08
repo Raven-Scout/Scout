@@ -179,6 +179,79 @@ def test_the_row_records_the_model_the_runner_used(vault: Path, outcome: Path) -
     assert row["model"] == "sonnet"
 
 
+def _this_run_files(vault: Path, *, sign_in: dict | None, offer: dict | None) -> None:
+    logs = vault / ".scout-logs"
+    if sign_in is not None:
+        (logs / ".claude-sign-in.json").write_text(json.dumps(sign_in), encoding="utf-8")
+    if offer is not None:
+        (logs / "claude-ai-offer.json").write_text(json.dumps(offer), encoding="utf-8")
+
+
+def _offer(tools: object, *, at: str | None = None, measured: object = True) -> dict:
+    stamp = at or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    return {
+        "schema_version": 1,
+        "session_id": "s",
+        "mode": "m",
+        "at": stamp,
+        "measured": measured,
+        "claude_ai_tools": tools,
+        "claude_ai_servers": 0,
+    }
+
+
+@pytest.mark.parametrize(
+    ("source", "sign_in"),
+    [("keychain", "token"), ("file", "token"), ("environment", "environment"), ("login", "login")],
+)
+def test_the_row_records_how_the_run_signed_in_and_its_claude_ai_tools(
+    vault: Path, outcome: Path, source: str, sign_in: str
+) -> None:
+    """Spec 2026-12-08 §7: the wrapper's sign-in and the Stop hook's count, written this run, reach the row."""
+    now = int(time.time())
+    _this_run_files(vault, sign_in={"at": now, "source": source, "token_unreadable": False}, offer=_offer(0))
+    _record(outcome, "morning-briefing", 0, _log(vault, ""))
+    (row,) = _ledger(vault)
+    assert (row["sign_in"], row["claude_ai_tools"]) == (sign_in, 0)
+    assert "sign_in_reason" not in row
+
+
+def test_the_row_records_the_wrappers_reason_when_it_names_one(vault: Path, outcome: Path) -> None:
+    now = int(time.time())
+    good = {"at": now, "source": "keychain", "login_fallback_reason": "login_expired"}
+    _this_run_files(vault, sign_in=good, offer=_offer(335))
+    _record(outcome, "morning-briefing", 0, _log(vault, ""))
+    _this_run_files(vault, sign_in={**good, "login_fallback_reason": "Not A Code"}, offer=None)
+    _record(outcome, "morning-briefing", 0, _log(vault, ""))
+    first, second = _ledger(vault)
+    assert (first["sign_in_reason"], first["claude_ai_tools"]) == ("login_expired", 335)
+    assert second["sign_in"] == "token" and "sign_in_reason" not in second
+
+
+@pytest.mark.parametrize(
+    ("sign_in", "offer"),
+    [
+        (None, None),  # neither file
+        ({"at": 1_000_000_000, "source": "keychain"}, _offer(0, at="2001-09-09T01:46:40Z")),  # an earlier run's
+        ({"at": "now", "source": "keychain"}, _offer("0")),  # not numbers
+        ({"at": True, "source": "carrier-pigeon"}, _offer(0, measured=False)),  # odd source, unmeasured
+        ({"source": "keychain"}, _offer(-1)),
+        ([], _offer(0, at="not a time")),
+    ],
+)
+def test_sign_in_and_tools_are_left_out_unless_this_run_wrote_them(
+    vault: Path, outcome: Path, sign_in: object, offer: dict | None
+) -> None:
+    logs = vault / ".scout-logs"
+    if sign_in is not None:
+        (logs / ".claude-sign-in.json").write_text(json.dumps(sign_in), encoding="utf-8")
+    if offer is not None:
+        (logs / "claude-ai-offer.json").write_text(json.dumps(offer), encoding="utf-8")
+    _record(outcome, "morning-briefing", 0, _log(vault, ""))
+    (row,) = _ledger(vault)
+    assert not {"sign_in", "sign_in_reason", "claude_ai_tools"} & set(row)
+
+
 def test_the_row_records_awake_length_and_agent_runtime(vault: Path, outcome: Path) -> None:
     """Spec 2026-11-13 §8.2, §8.6: the runner's awake length and runtime reach the row; junk never does."""
     _record(

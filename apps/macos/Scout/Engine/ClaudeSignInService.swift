@@ -155,6 +155,8 @@ final class ClaudeSignInService: ObservableObject {
     @Published private(set) var status: ClaudeSignIn.Status?
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var result: Result?
+    /// What the last successful sign-in or check counted of the user's claude.ai connectors; nil when it didn't count.
+    @Published private(set) var connectors: ClaudeSignIn.Connectors?
     /// Why the status couldn't be read, in plain words; the card still offers the button.
     @Published private(set) var readError: String?
     /// The sign-in page, once the engine has seen it: a fallback for a browser that didn't open.
@@ -292,6 +294,7 @@ final class ClaudeSignInService: ObservableObject {
         let code = await process.exitCode()
         if let outcome {
             if let s = outcome.status { status = s }
+            connectors = outcome.ok ? outcome.connectors : nil
             result = outcome.ok ? .signedIn : .failed(Self.problem(outcome))
             return false
         }
@@ -341,6 +344,7 @@ final class ClaudeSignInService: ObservableObject {
                 return
             }
             if let s = check.status { status = s }
+            connectors = check.ok ? check.connectors : nil
             result = check.ok ? .checked : .failed(Self.problem(check))
         } catch {
             result = .failed(Problem(severity: .error, title: "Scout couldn't check the sign-in",

@@ -46,12 +46,26 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 class _Flow:
-    def __init__(self, *, claude_exit: int = 0, pasted: str | BaseException = FAKE, interactive: bool = True):
+    def __init__(
+        self,
+        *,
+        claude_exit: int = 0,
+        pasted: str | BaseException = FAKE,
+        interactive: bool = True,
+        answer: bool | None = None,
+    ):
         self.ran: list[list[str]] = []
         self.said: list[str] = []
+        self.asked: list[str] = []
         self.claude_exit = claude_exit
         self.pasted = pasted
         self.interactive = interactive
+        self.answer = answer
+
+    def confirm(self, question: str) -> bool:
+        self.asked.append(question)
+        assert self.answer is not None
+        return self.answer
 
     def run(self, argv: list[str]) -> int:
         self.ran.append(argv)
@@ -71,6 +85,7 @@ class _Flow:
             run=self.run,
             read_secret=self.read_secret,
             say=self.said.append,
+            confirm=None if self.answer is None else self.confirm,
             now=NOW,
         )
 
@@ -85,6 +100,26 @@ def test_setup_token_runs_claude_then_stores_the_pasted_token(home: Path) -> Non
     out = "\n".join(flow.said)
     assert FAKE not in out
     assert "2027-10-12" in out and "scoutctl auth clear" in out
+
+
+def test_setup_token_warns_that_runs_lose_claude_ai_connectors_before_claude_runs(home: Path) -> None:
+    flow = _Flow(answer=True)
+    assert flow(claude_auth.default_store()) == 0
+    warning = flow.said.index(claude_auth.CONNECTORS_WARNING)
+    assert "claude.ai connectors" in claude_auth.CONNECTORS_WARNING
+    assert flow.asked and flow.ran == [["/opt/fake/claude", "setup-token"]]
+    assert warning < flow.said.index("Paste the token it printed (input hidden): ")
+    assert claude_auth.CONNECTORS_NOTE in flow.said  # said again once it's stored
+
+
+def test_setup_token_declined_after_the_warning_changes_nothing(home: Path) -> None:
+    store = claude_auth.default_store()
+    claude_auth.save_token(store, "sk-ant-oat01-FAKE-OLD-TOKEN-000000000", now=NOW)
+    flow = _Flow(answer=False)
+    assert flow(store) == 1
+    assert flow.ran == []
+    assert store.read() == "sk-ant-oat01-FAKE-OLD-TOKEN-000000000"
+    assert any("Nothing changed" in s for s in flow.said)
 
 
 def test_setup_token_without_a_terminal_refuses_and_points_at_stdin(home: Path) -> None:
@@ -152,6 +187,7 @@ def test_cli_setup_token_stdin_stores_without_running_claude(home: Path, monkeyp
     assert _token_path(home).read_text(encoding="utf-8").strip() == FAKE
     assert FAKE not in result.output
     assert "long-lived token" in result.output
+    assert claude_auth.CONNECTORS_NOTE in result.output
 
 
 def test_cli_setup_token_stdin_rejects_garbage(home: Path) -> None:
@@ -165,10 +201,25 @@ def test_cli_setup_token_interactive_uses_the_resolved_claude(home: Path, monkey
     monkeypatch.setattr(claude_auth, "_run_inherited", lambda argv: calls.append(argv) or 0)
     monkeypatch.setattr(claude_auth, "_read_secret", lambda prompt: FAKE)
     monkeypatch.setattr(claude_auth, "_has_terminal", lambda: True)
-    result = runner.invoke(app, ["auth", "setup-token", "--claude-bin", "/opt/fake/claude"])
+    result = runner.invoke(app, ["auth", "setup-token", "--claude-bin", "/opt/fake/claude"], input="y\n")
     assert result.exit_code == 0, result.output
     assert calls == [["/opt/fake/claude", "setup-token"]]
     assert _token_path(home).exists()
+    assert claude_auth.CONNECTORS_WARNING in result.output
+
+
+@pytest.mark.parametrize(("args", "answer", "runs"), [([], "n\n", False), (["--yes"], "", True)])
+def test_cli_setup_token_asks_before_switching(
+    home: Path, monkeypatch: pytest.MonkeyPatch, args: list[str], answer: str, runs: bool
+) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(claude_auth, "_run_inherited", lambda argv: calls.append(argv) or 0)
+    monkeypatch.setattr(claude_auth, "_read_secret", lambda prompt: FAKE)
+    monkeypatch.setattr(claude_auth, "_has_terminal", lambda: True)
+    result = runner.invoke(app, ["auth", "setup-token", "--claude-bin", "/opt/fake/claude", *args], input=answer)
+    assert claude_auth.CONNECTORS_WARNING in result.output
+    assert bool(calls) is runs and _token_path(home).exists() is runs
+    assert result.exit_code == (0 if runs else 1), result.output
 
 
 def test_cli_setup_token_without_terminal(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -193,6 +244,12 @@ def test_cli_status_json_never_contains_the_token(home: Path) -> None:
     assert data["location"] == str(_token_path(home))
     assert data["days_left"] == 363
     assert FAKE not in result.output
+
+
+def test_cli_status_text_says_token_runs_get_no_claude_ai_connectors(home: Path) -> None:
+    assert "claude.ai connectors" not in runner.invoke(app, ["auth", "status"]).output
+    claude_auth.save_token(claude_auth.default_store(), FAKE, now=datetime.now(UTC))
+    assert claude_auth.CONNECTORS_NOTE in runner.invoke(app, ["auth", "status"]).output
 
 
 def test_cli_status_text_lists_problems_and_expiry(home: Path) -> None:

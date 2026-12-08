@@ -74,6 +74,11 @@ def run_dict(row: OutcomeRow) -> dict:
         # Tool calls the runtime denied in the run (plan 2F.1); null when none, and for Claude Code.
         "denied_actions": row.denied_actions,
         "model": row.model,
+        # How the run signed in to Claude (login | token | environment), why it isn't the login when the runner
+        # says, and how many claude.ai connector tools it was offered; null for rows from older runners.
+        "sign_in": row.sign_in,
+        "sign_in_reason": row.sign_in_reason,
+        "claude_ai_tools": row.claude_ai_tools,
         "log": _match(log, _LOG_RE),
         "commits_in_window": row.commits_in_window,
         "newest_commit": _match(row.newest_commit, _COMMIT_RE),

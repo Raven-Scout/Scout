@@ -27,6 +27,14 @@ nonisolated enum ClaudeSignIn {
         var isExpired: Bool { (daysLeft ?? 0) < 0 && mode == .token && expiresAt != nil }
     }
 
+    /// How many of the user's claude.ai connectors the checked sign-in loaded (`claude_ai_connectors`). Claude Code
+    /// loads them only for a Claude login, never for a long-lived token, so runs that use the token get none.
+    struct Connectors: Equatable, Sendable {
+        let loaded: Bool
+        let servers: Int
+        let tools: Int
+    }
+
     /// One line of `scoutctl auth sign-in --json`.
     enum Event: Equatable, Sendable {
         case started
@@ -51,6 +59,8 @@ nonisolated enum ClaudeSignIn {
         /// The check's own reason when it ran (`verify.reason`: ok | rejected | network | timed_out |
         /// no_claude | failed), so a failed check isn't always blamed on the connection.
         var checkReason: String? = nil
+        /// What the check counted; nil when it didn't count (an older engine, a failed check).
+        var connectors: Connectors? = nil
     }
 
     /// `scoutctl auth verify --json`.
@@ -60,6 +70,7 @@ nonisolated enum ClaudeSignIn {
         let reason: String
         let message: String
         let status: Status?
+        var connectors: Connectors? = nil
     }
 
     /// `scoutctl auth clear --json`.
@@ -85,8 +96,15 @@ nonisolated enum ClaudeSignIn {
         let problems: [String]?
     }
 
+    private struct WireConnectors: Decodable {
+        let loaded: Bool
+        let servers: Int
+        let tools: Int
+    }
+
     private struct WireVerify: Decodable {
         let reason: String?
+        let claude_ai_connectors: WireConnectors?
     }
 
     private struct WireLine: Decodable {
@@ -102,6 +120,11 @@ nonisolated enum ClaudeSignIn {
         let removed: Bool?
         let error: String?
         let status: WireStatus?
+        let claude_ai_connectors: WireConnectors?
+    }
+
+    private static func connectors(_ w: WireConnectors?) -> Connectors? {
+        w.map { Connectors(loaded: $0.loaded, servers: $0.servers, tools: $0.tools) }
     }
 
     private static func status(_ w: WireStatus?) -> Status? {
@@ -135,14 +158,15 @@ nonisolated enum ClaudeSignIn {
         case "done":
             guard let ok = w.ok else { return nil }
             return .done(Outcome(ok: ok, reason: w.reason ?? "failed", message: w.message ?? "", status: status(w.status),
-                                 checkReason: w.verify?.reason))
+                                 checkReason: w.verify?.reason, connectors: connectors(w.verify?.claude_ai_connectors)))
         default: return nil
         }
     }
 
     static func parseCheck(_ data: Data) -> Check? {
         guard let w = line(data), let ok = w.ok else { return nil }
-        return Check(ok: ok, reason: w.reason ?? "failed", message: w.message ?? "", status: status(w.status))
+        return Check(ok: ok, reason: w.reason ?? "failed", message: w.message ?? "", status: status(w.status),
+                     connectors: connectors(w.claude_ai_connectors))
     }
 
     static func parseSignOut(_ data: Data) -> SignOut? {
@@ -196,6 +220,8 @@ nonisolated enum ClaudeSignIn {
     static let cannotSignInTitle = "Scheduled runs can't sign in to Claude"
     static let buttonTitle = "Sign in with Claude"
     static let signOutTitle = "Use my Claude login instead"
+    /// Said before a switch to the long-lived sign-in, and while runs use it.
+    static let connectorsWarning = "Scheduled runs that use this sign-in get none of your claude.ai connectors (Granola, Slack, Gmail…): Claude Code loads those only for your Claude login. MCP servers you added yourself still work."
 
     /// The sign-in problem the banner, the Health page and a run show, with the engine's words in Details.
     static func cannotSignInProblem(details: String?, renew: Bool = false) -> Problem {
@@ -269,8 +295,8 @@ nonisolated enum ClaudeSignIn {
         if status.usesOwnSignIn {
             let created = status.createdAt.map { " Set up on \($0.formatted(date: .abbreviated, time: .omitted))." } ?? ""
             let renew = status.expiring ? " It expires soon: sign in again to renew it." : ""
-            return "Scheduled runs use their own Claude sign-in, kept in your Mac's keychain.\(created)\(renew)"
+            return "Scheduled runs use their own Claude sign-in, kept in your Mac's keychain, which gets none of your claude.ai connectors.\(created)\(renew)"
         }
-        return "Scheduled runs use your Claude login, which expires, and a run that starts on its own can't renew it. Sign in once and scheduled runs keep their own sign-in for a year."
+        return "Scheduled runs use your Claude login, which expires, and a run that starts on its own can't renew it. Sign in once and scheduled runs keep their own sign-in for a year, but that sign-in gets none of your claude.ai connectors (Granola, Slack, Gmail…)."
     }
 }

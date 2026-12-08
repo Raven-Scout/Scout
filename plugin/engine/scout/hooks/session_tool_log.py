@@ -37,6 +37,11 @@ Two things the first version missed, both measured in a live vault on
   PostToolUse hook writes the same ``id``, so a vault that still wires it is no
   longer counted twice either. The same check covers a transcript that repeats
   a ``tool_use`` block (one measured transcript held 101 blocks for 56 calls).
+
+It also records how many claude.ai connectors the run was offered
+(``scout.claude_ai_offer``), which the runner copies into the run's ledger row: a
+run that signs in with a long-lived token is offered none, and health and the
+connector report must not read that as outages.
 """
 
 from __future__ import annotations
@@ -50,7 +55,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import IO, Any
 
-from scout import connector_calls
+from scout import claude_ai_offer, connector_calls
 from scout.config import today as config_today
 from scout.events import Event, now_iso
 from scout.hooks import run_context
@@ -380,6 +385,9 @@ def run(*, stdin: IO[str] | None = None) -> Event | None:
     for sub_path in subagent_transcripts(transcript_path):
         records.extend(extract_tool_calls(_iter_rows(sub_path)))
     count = write_records(records, mode=mode, session_id=session_id, log_dir=log_dir)
+    # Which claude.ai connectors the run was offered, from the same transcript: the connector
+    # report and `scoutctl health` read it to tell "runs get no claude.ai connectors" from outages.
+    offer = claude_ai_offer.record(ctx.vault, transcript_path, session_id=session_id, mode=mode)
 
     return Event(
         id=new_ulid(),
@@ -391,6 +399,7 @@ def run(*, stdin: IO[str] | None = None) -> Event | None:
             "mode": mode,
             "transcript_path": str(transcript_path),
             "calls_written": count,
+            **({"claude_ai_offer": offer.to_dict()} if offer is not None else {}),
         },
     )
 

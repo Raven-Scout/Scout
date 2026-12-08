@@ -218,6 +218,12 @@ class OutcomeRow:
     # (schedule | heartbeat | manual | event: a connector-event trigger).
     runner: str | None = None
     trigger: str | None = None
+    # How the run signed in to Claude: login | token (a stored long-lived token) | environment (the user's
+    # CLAUDE_CODE_OAUTH_TOKEN); why it isn't the login, when the wrapper says (spec 2026-12-08 §6.1); and how many
+    # claude.ai connector tools it was offered (counted from its transcript). None for rows from older runners.
+    sign_in: str | None = None
+    sign_in_reason: str | None = None
+    claude_ai_tools: int | None = None
 
 
 @dataclass(frozen=True)
@@ -356,6 +362,9 @@ def _parse_row(obj: object) -> OutcomeRow | None:
         model=_opt_token(obj.get("model"), _MODEL_RE),
         runner=obj["runner"] if obj.get("runner") in _RUNNERS else None,
         trigger=obj["trigger"] if obj.get("trigger") in _TRIGGERS else None,
+        sign_in=obj["sign_in"] if obj.get("sign_in") in _SIGN_INS else None,
+        sign_in_reason=_opt_token(obj.get("sign_in_reason"), _FAILURE_CLASS_RE),
+        claude_ai_tools=_opt_nonneg(obj.get("claude_ai_tools")),
     )
 
 
@@ -365,6 +374,7 @@ _RUNTIME_FALLBACKS = ("resolve_failed",)
 _MODEL_RE = re.compile(r"[a-z0-9][a-z0-9.\-]{0,80}")
 _RUNNERS = frozenset({"scout", "dreaming", "research", "respond"})
 _TRIGGERS = frozenset({"schedule", "heartbeat", "manual", "event"})
+_SIGN_INS = frozenset({"login", "token", "environment"})
 # A failure class is a snake_case code; a run log is a bare file name under .scout-logs/; a commit is hex.
 _FAILURE_CLASS_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _LOG_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.log")
@@ -2631,6 +2641,110 @@ def update_findings(vault: Path, rows: list[UpdateOutcome], *, now: datetime) ->
 _TOKEN_FIX = "Open Terminal and run: scoutctl auth setup-token"
 
 
+# How the per-connector alerts' one cause is fixed (spec 2026-12-08 §7). Before runs choose their sign-in
+# (``scoutctl auth prepare-run``, P1), a stored token outranks the login, so signing in alone doesn't move runs.
+_CONNECTORS_TOKEN_FIX = "Sign in to Claude again so runs get your connectors{ends}."
+_CONNECTORS_TOKEN_FIX_PRE_P1 = (
+    _CONNECTORS_TOKEN_FIX + " Runs keep using the stored token until you remove it with scoutctl auth clear; "
+    "after that they have no fallback if the sign-in lapses."
+)
+_CONNECTORS_ENV_FIX = "Remove CLAUDE_CODE_OAUTH_TOKEN from the scheduler's environment so runs use your Claude login"
+_CONNECTORS_UNAVAILABLE_FIX = (
+    "Check your connectors at claude.ai (Settings > Connectors), then sign in to Claude again: claude auth login"
+)
+LOGIN_ENDING_AHEAD = timedelta(days=5)
+_LOGIN_FIX = "Sign in to Claude again: claude auth login"
+
+
+def _login_ends_at(home: Path | None) -> datetime | None:
+    """When the Claude login's sign-in ends, from the owner's login record (never the CLI). None without one.
+
+    The record and its reader belong to the re-login work (``claude_auth.read_login_record``); until that
+    lands there is no record, and nothing here warns.
+    """
+    from scout import claude_auth
+
+    reader = getattr(claude_auth, "read_login_record", None)
+    if reader is None:
+        return None
+    try:
+        record = reader(home=home)
+    except Exception:  # noqa: BLE001 - another card's reader: a failure is "no record", never a crash in health
+        return None
+    ends = getattr(record, "ends_at", None) if getattr(record, "method", None) == "claude.ai" else None
+    return ends if isinstance(ends, datetime) and ends.tzinfo is not None else None
+
+
+def _day(dt: datetime, zone: tzinfo) -> str:
+    return f"{dt.astimezone(zone):%Y-%m-%d}"
+
+
+def connector_findings(
+    rows: list[OutcomeRow], *, vault: Path, home: Path | None, now: datetime, tz: tzinfo | None = None
+) -> list[Finding]:
+    """``connectors.unavailable``, ``connectors.off_by_token`` and ``auth.login_ending`` (spec 2026-12-08 §7).
+
+    One finding for a run that got no claude.ai connector, from what its ledger row measured
+    (``scout.claude_ai_offer.connector_loss``); the connector report holds back the per-connector alerts
+    while either holds. ``auth.login_ending`` warns before the Claude login's sign-in ends, unless runs
+    are on the token, whose finding names the date already.
+    """
+    from scout import claude_ai_offer
+
+    zone = tz or resolve_timezone(vault)
+    ends = _login_ends_at(home)
+    on = f" (your sign-in ends on {_day(ends, zone)})" if ends else ""
+    loss = claude_ai_offer.connector_loss(rows)
+    found: list[Finding] = []
+    if loss is not None and loss.kind == claude_ai_offer.UNAVAILABLE:
+        found.append(
+            Finding(
+                id=claude_ai_offer.UNAVAILABLE,
+                severity="red",
+                since=loss.row.finished_at,
+                summary=(
+                    f"The last {loss.row.slot} run signed in with your Claude login but was offered none of your "
+                    "claude.ai connectors (Granola, Slack, Gmail…)."
+                ),
+                fix=_CONNECTORS_UNAVAILABLE_FIX,
+                source="ledger",
+            )
+        )
+    elif loss is not None:
+        env = loss.row.sign_in == "environment"
+        prepared = loss.row.sign_in_reason is not None  # only `auth prepare-run` (P1) names a reason
+        fix = _CONNECTORS_TOKEN_FIX if prepared else _CONNECTORS_TOKEN_FIX_PRE_P1
+        found.append(
+            Finding(
+                id=claude_ai_offer.OFF_BY_TOKEN,
+                severity="yellow",
+                since=loss.row.finished_at,
+                summary=(
+                    "Scheduled runs sign in with a long-lived token"
+                    + (" (CLAUDE_CODE_OAUTH_TOKEN in their environment)" if env else "")
+                    + ", so they get none of your claude.ai connectors (Granola, Slack, Gmail…)."
+                ),
+                fix=_CONNECTORS_ENV_FIX if env else fix.format(ends=on),
+                source="ledger",
+            )
+        )
+    if ends is not None and (loss is None or loss.kind != claude_ai_offer.OFF_BY_TOKEN):
+        today, last = now.astimezone(zone).date(), ends.astimezone(zone).date()
+        if today >= last or ends - now <= LOGIN_ENDING_AHEAD:
+            verb = "ended" if ends <= now else "ends"
+            found.append(
+                Finding(
+                    id="auth.login_ending",
+                    severity="red" if today >= last else "yellow",
+                    since=None,
+                    summary=f"Your Claude sign-in for runs {verb} on {_day(ends, zone)}.",
+                    fix=_LOGIN_FIX,
+                    source="token",
+                )
+            )
+    return found
+
+
 def token_findings(found: list[Finding], *, vault: Path, home: Path | None, now: datetime) -> list[Finding]:
     """Adjust for a stored long-lived token (#267, run-health P6).
 
@@ -2790,6 +2904,7 @@ def evaluate(vault: Path, *, now: datetime | None = None, home: Path | None = No
     now = now or datetime.now(UTC)
     rows = with_log_reset(read_outcomes(vault), vault)
     found = token_findings(ledger_findings(rows, vault=vault, now=now), vault=vault, home=home, now=now)
+    found += connector_findings(rows, vault=vault, home=home, now=now)
     found += progress_findings(vault, now=now)
     loaded = _load_schedule(vault)
     fires = read_last_fires(vault)
