@@ -13,11 +13,12 @@ carve-out under one of Scout's protected roots). The whole folder is a protected
 layers (:data:`scout.kb.hook_paths.AGENT_HOMES_DIR`): a Claude run can't edit the template's hooks either. An agy
 run writes only its own clone's data folder (:mod:`scout.sandbox.profile`).
 
-The template is to be made by ``agent-runtime install`` and the per-version probe (plan 2C.4/2E, not wired yet:
-until then :func:`prepare` finds none and the run is skipped), which prune it
-(:func:`prune`) after agy's first start, itself a ``-p`` turn that leaves a conversation behind. Each clone is
-pruned again, in case a template wasn't. Signing a per-run home in is still open (findings §7.4.5): until it is,
-the adapter's ``auth_status`` says so, and a real agy run stays blocked.
+The template is made by ``scoutctl agent-runtime install`` (plan 2C.4, :mod:`scout.agent_runtimes.install`; with
+no template :func:`prepare` finds none and the run is skipped), which prunes it (:func:`prune`) after agy's first
+start. Each clone is pruned again, in case a template wasn't, and refused if it holds what no run home may
+(:data:`FORBIDDEN`). Signing a per-run home in is still open (findings §7.4.5): until it is, the doctor and
+``install --check`` record it as signed out (:mod:`scout.agent_runtimes.auth_cache`), and the runners' check refuses
+each agy run (``signed_out``).
 """
 
 from __future__ import annotations
@@ -40,14 +41,37 @@ CLONE_TIMEOUT_S = 60.0
 
 # What a template must not hold, by runtime, relative to the home: every conversation and what lists them. agy's
 # first start is a `-p` turn, so without this every clone's ListConversations shows that turn (findings §7.4.3).
+# Also what the first start leaves that a run has no use for (2C.4 spike, agy 1.5.25): its logs and crash logs, the
+# summary database's journal files, and `implicit/` (written on a start that waits on a sign-in). The template is
+# made by the owner's agy, so a clone shouldn't start with its log either.
 PRUNE: Mapping[str, tuple[str, ...]] = {
     "antigravity": (
         ".gemini/antigravity-cli/conversations",
         ".gemini/antigravity-cli/brain",
         ".gemini/antigravity-cli/conversation_summaries.db",
+        ".gemini/antigravity-cli/conversation_summaries.db-shm",
+        ".gemini/antigravity-cli/conversation_summaries.db-wal",
         ".gemini/antigravity-cli/cache/last_conversations.json",
+        ".gemini/antigravity-cli/implicit",
+        ".gemini/antigravity-cli/log",
+        ".gemini/antigravity-cli/cli.log",
+        ".gemini/antigravity-cli/crashes",
     ),
 }
+# What a template may never hold, by runtime: install, `install --check` and prepare refuse it. agy rewrites
+# `bin/agentapi` (`exec <agy> agentapi "$@"`) before a shell call, so a template with it would hand every clone a shim
+# a run could have planted. A first start doesn't write it (2C.4 spike, agy 1.5.25), and each run's clone is thrown
+# away after it, so refusing it here replaces recording and restoring the shim (Jordan, 2026-12-08; supersedes the
+# 2026-11-25 record-and-restore decision). A folder, a file or a link all count.
+FORBIDDEN: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini/antigravity-cli/bin",)}
+# The owner's own config files a runtime's runs may see through its environment, by registered id (2C.4, B1/B2).
+# HOME is the run's own, so without these git and gh would find no config. Never links in the template: the run
+# profile judges the real paths. Only these: the last 50 scheduled runs used git locally (identity only) and gh for
+# reads, and nothing of ssh, npm or uv (coordinator's replay corpus, 2026-12-07). Jordan chose the same GitHub
+# access as Claude runs (2026-12-08).
+ACCOUNT_CONFIG: Mapping[str, tuple[str, ...]] = {"antigravity": ("git", "gh")}
+_GIT_CONFIGS = (".gitconfig", ".config/git/config")
+_GH_CONFIG_DIR = ".config/gh"
 # A run home's name: the runner's pid (so a dead runner's leftover can be told) and a random part.
 _NAME_RE = re.compile(r"^([1-9][0-9]{0,9})-[0-9a-f]{12}$")
 
@@ -119,7 +143,7 @@ def _make_private(path: Path, runtime_id: str, base: Path | None = None) -> None
 def make_template(runtime_id: str, base: Path | None = None) -> Path:
     """An empty template folder for ``runtime_id``, made private (:func:`_make_private`).
 
-    For ``agent-runtime install`` (plan 2C.4), which fills it outside any run; nothing calls it yet but tests."""
+    For ``agent-runtime install`` (plan 2C.4, :mod:`scout.agent_runtimes.install`), which fills it outside any run."""
     template = template_dir(runtime_id, base)
     _make_private(template, runtime_id, base)
     if template.is_symlink() or not template.is_dir():
@@ -137,7 +161,7 @@ def _inside(home: Path, rel: str) -> Path:
     for part in Path(rel).parent.parts:
         parent = parent / part
         if parent.is_symlink():
-            raise RunHomeError(f"{parent} is a link: refusing to prune through it")
+            raise RunHomeError(f"{parent} is a link: refusing to prune or write through it")
     real_parent = os.path.realpath(path.parent)
     if os.path.commonpath([real_home, real_parent]) != real_home:
         raise RunHomeError(f"{path.parent} resolves outside {home}: refusing to prune through it")
@@ -158,6 +182,11 @@ def prune(home: Path, runtime_id: str) -> list[str]:
             continue
         removed.append(rel)
     return removed
+
+
+def forbidden(home: Path, runtime_id: str) -> list[str]:
+    """Each :data:`FORBIDDEN` entry ``home`` holds (a folder, a file or a link, even a dangling one), relative."""
+    return [rel for rel in FORBIDDEN.get(runtime_id, ()) if (home / rel).exists() or (home / rel).is_symlink()]
 
 
 def _transient(path: Path) -> bool:
@@ -241,6 +270,11 @@ def prepare(runtime_id: str, *, owner_pid: int | None = None, base: Path | None 
         raise RunHomeError(
             f"no {runtime_id} template home at {template} (made by `scoutctl agent-runtime install`, outside any run)"
         )
+    if held := forbidden(template, runtime_id):
+        raise RunHomeError(
+            f"the {runtime_id} template holds {held[0]}, which no run home may start with "
+            f"(remove it, then scoutctl agent-runtime install {runtime_id} --check)"
+        )
     runs = runs_dir(runtime_id, base)
     if _transient(runs):
         raise RunHomeError(f"{runs} is in a temp folder")
@@ -252,6 +286,20 @@ def prepare(runtime_id: str, *, owner_pid: int | None = None, base: Path | None 
     dest = runs / f"{pid}-{secrets.token_hex(6)}"
     try:
         _clone(template, dest)
+        # Again in the clone: the template may have gained one since the check above (#904 review).
+        if held := forbidden(dest, runtime_id):
+            raise RunHomeError(
+                f"the {runtime_id} template holds {held[0]}, which no run home may start with "
+                f"(remove it, then scoutctl agent-runtime install {runtime_id} --check)"
+            )
+        # `cp -R` copies a link as a link: a linked .gemini/config would have agy (a run, or the doctor's sign-in
+        # check, which runs unsandboxed) write outside the clone. prune's own check covers only its entries'
+        # folders (#904 re-review, S1).
+        if links := _clone_links(runtime_id, dest):
+            raise RunHomeError(
+                f"the {runtime_id} template has a link agy would write through ({links[0]}): "
+                f"scoutctl agent-runtime install {runtime_id} --check"
+            )
         prune(dest, runtime_id)
         return check(dest, runtime_id, base)
     except BaseException:
@@ -259,9 +307,34 @@ def prepare(runtime_id: str, *, owner_pid: int | None = None, base: Path | None 
         raise
 
 
+def _clone_links(runtime_id: str, home: Path) -> list[str]:
+    from scout.agent_runtimes import install
+
+    return install.links(runtime_id, home)
+
+
 def remove(path: Path | str, runtime_id: str, base: Path | None = None) -> None:
     """Remove one run home, after :func:`check` says it is one."""
     shutil.rmtree(check(path, runtime_id, base))
+
+
+def account_config_env(runtime_id: str, base: Path | None = None) -> dict[str, str]:
+    """The variables that point a run's git and gh at the owner's own config (:data:`ACCOUNT_CONFIG`): for git,
+    ``GIT_CONFIG_GLOBAL`` (``~/.gitconfig``, else ``~/.config/git/config``); for gh, ``GH_CONFIG_DIR``
+    (``~/.config/gh``). Each only when it is there, under the account home, never ``$HOME``. ``{}`` for a runtime
+    with none, and for an account with no home."""
+    home = base if base is not None else hook_paths.account_home()
+    if home == hook_paths.NO_ACCOUNT_HOME:
+        return {}
+    env: dict[str, str] = {}
+    for name in ACCOUNT_CONFIG.get(runtime_id, ()):
+        if name == "git":
+            found = next((home / rel for rel in _GIT_CONFIGS if (home / rel).is_file()), None)
+            if found is not None:
+                env["GIT_CONFIG_GLOBAL"] = str(found)
+        elif name == "gh" and (home / _GH_CONFIG_DIR).is_dir():
+            env["GH_CONFIG_DIR"] = str(home / _GH_CONFIG_DIR)
+    return env
 
 
 def from_env(runtime_id: str, env: Mapping[str, str], base: Path | None = None) -> Path:
@@ -273,8 +346,12 @@ def from_env(runtime_id: str, env: Mapping[str, str], base: Path | None = None) 
 
 
 __all__ = [
+    "ACCOUNT_CONFIG",
     "ENV",
+    "FORBIDDEN",
     "PRUNE",
+    "account_config_env",
+    "forbidden",
     "RunHomeError",
     "check",
     "from_env",

@@ -30,7 +30,17 @@ def _template(base: Path) -> Path:
         (data / rel).write_text("x\n")
     (t / ".gemini" / "config").mkdir(parents=True)
     (t / ".gemini" / "config" / "hooks.json").write_text("{}\n")
-    for rel in ("conversations/c1.db", "brain/c1/transcript.jsonl", "conversation_summaries.db"):
+    for rel in (
+        "conversations/c1.db",
+        "brain/c1/transcript.jsonl",
+        "conversation_summaries.db",
+        "conversation_summaries.db-shm",
+        "conversation_summaries.db-wal",
+        "implicit/i1.pb",
+        "log/cli-1.log",
+        "cli.log",
+        "crashes/c1.txt",
+    ):
         (data / rel).parent.mkdir(parents=True, exist_ok=True)
         (data / rel).write_text("first start\n")
     (data / "cache" / "last_conversations.json").write_text("[]\n")
@@ -51,7 +61,13 @@ def test_the_template_prune_list_is_every_conversation_store() -> None:
         ".gemini/antigravity-cli/conversations",
         ".gemini/antigravity-cli/brain",
         ".gemini/antigravity-cli/conversation_summaries.db",
+        ".gemini/antigravity-cli/conversation_summaries.db-shm",
+        ".gemini/antigravity-cli/conversation_summaries.db-wal",
         ".gemini/antigravity-cli/cache/last_conversations.json",
+        ".gemini/antigravity-cli/implicit",
+        ".gemini/antigravity-cli/log",
+        ".gemini/antigravity-cli/cli.log",
+        ".gemini/antigravity-cli/crashes",
     )
     assert run_home.uses_run_home(RID) and not run_home.uses_run_home("claude-code")
 

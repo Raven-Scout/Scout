@@ -145,6 +145,7 @@ _FAILURE_CLASSES = frozenset(
         "failed",
         "version_unverified",
         "tier_too_low",
+        "signed_out",
         "restrict_tools_unenforceable",
         "provider_not_consented",
         "local_only_unenforced",

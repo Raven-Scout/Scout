@@ -30,7 +30,8 @@ Protected (each with the form name a deny and the audit row use):
   plugin the vault's pre-commit hook calls;
 - ``the owner's Scout settings``: the owner-only stores in ``~/.local/state/scout/``
   (:data:`OWNER_STATE_NAMES`: the sandbox switch, provider consent, run limits, the run
-  brokers' folder, the reviewed doctor warnings and the changes map's owner rows);
+  brokers' folder, the reviewed doctor warnings, the changes map's owner rows and the
+  agent runtimes' sign-in record);
 - ``Scout's runner scripts``: the vault files bootstrap installs and runs (``run-*.sh``,
   ``scripts/claude-with-retry.sh``, ``scripts/scoutctl`` …; :data:`RUNNER_FILES`);
 - ``startup files``: the shell's login and rc files and ``~/Library/LaunchAgents``;
@@ -121,6 +122,10 @@ CHANGES_OWNER_NAME = "scout-change-ledger-owner"
 # Which scripts each recent run has had recorded by kb-read-gate (scout.hooks.kb_read_gate._first_in_run), as hashes:
 # a run that could write it could silence the record of a script it planted. Also a protected token.
 KB_GATE_SCRIPTS_NAME = "scout-kb-read-gate-scripts.json"
+# A per-run-home runtime's sign-in, as the doctor or `agent-runtime install --check` last found it
+# (scout.agent_runtimes.auth_cache): the runners' check refuses a run it says is signed out, so a run that could write
+# it could refuse the next runs or hide a signed-out template from health. Also a protected token.
+AGENT_AUTH_NAME = "scout-agent-auth.json"
 
 
 def kb_gate_scripts_path(env: Mapping[str, str]) -> Path:
@@ -142,6 +147,7 @@ OWNER_STATE_NAMES: tuple[str, ...] = (
     REVIEWED_WARNINGS_NAME,
     CHANGES_OWNER_NAME,
     KB_GATE_SCRIPTS_NAME,
+    AGENT_AUTH_NAME,
 )
 # Where an owner store goes when the account database has no home for this user: a root-owned folder no run can
 # create files in, so writes fail and reads find nothing. Never a path taken from the environment.
@@ -457,7 +463,8 @@ def engine_roots(env: Mapping[str, str]) -> list[Path]:
         # The owner's stores (OWNER_STATE_NAMES): the sandbox switch (a run that could write it could turn the
         # sandbox off for the next run), provider consent, run limits, the run brokers' limits, counts and the
         # Lab's vetoes (a run could lift its own send limit or un-veto its experiment), the reviewed doctor
-        # warnings, and the changes map's owner rows and run-commit ledger (a run could vouch for its own commits).
+        # warnings, the changes map's owner rows and run-commit ledger (a run could vouch for its own commits), and
+        # the agent runtimes' sign-in record (a run could block the next runs, or hide a signed-out template).
         for name in OWNER_STATE_NAMES:
             roots.append(state / name)
     roots.append(kb_gate_scripts_path(env))  # in $SCOUT_STATE_DIR when that's set
@@ -1671,6 +1678,7 @@ PROTECTED_TOKENS: tuple[str, ...] = (
     REVIEWED_WARNINGS_NAME,
     CHANGES_OWNER_NAME,
     KB_GATE_SCRIPTS_NAME,
+    AGENT_AUTH_NAME,
     "last-rendered",
     LAB_WEIGHTS_NAME,
     "hooks.json",

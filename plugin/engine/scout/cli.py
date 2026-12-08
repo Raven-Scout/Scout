@@ -4925,6 +4925,63 @@ def _register_agent_runtime() -> None:
             typer.echo(f"[scout:agent-runtime] run_home_failed: {e}", err=True)
             raise typer.Exit(3) from e
 
+    @agent_runtime_app.command("install")
+    def cli_agent_runtime_install(
+        runtime: str = typer.Argument(..., help="The runtime id (antigravity)."),
+        check: bool = typer.Option(False, "--check", help="Write nothing; list how the template differs (exit 1)."),
+        binary: str = typer.Option("", "--bin", help="The CLI for the first start (default: the adapter finds it)."),
+        as_json: bool = typer.Option(False, "--json", help="Print the report as JSON."),
+    ) -> None:
+        """Make the per-run HOME template for RUNTIME (agy): its first start, outside the sandbox, then Scout's hooks.
+
+        Every scheduled run's HOME is cloned from it. The owner only, never a run (exit 4). Writes only under
+        ~/.scout-agent-homes/RUNTIME/template, never the owner's own ~/.gemini. --check writes nothing in the
+        template and exits 1 when it isn't as Scout writes it: a run refuses to start on that too. With the CLI
+        installed, --check also checks whether a clone of the template is signed in and records the answer, which
+        health and the runners' check read. Hook files in the vault that an agent CLI would load are reported as
+        warnings: Scout writes none there.
+        """
+        from scout.agent_runtimes import install as _install
+
+        # The same owner check as the engine broker's commands: a scheduled run is refused however its
+        # environment looks (#904 review).
+        _engine_owner_only("install a runtime")
+        rid = runtime.strip().lower()
+        adapter = _adapter(rid)
+        from scout import paths as _paths
+
+        hint = Path(_os.path.abspath(Path(binary).expanduser())) if binary else None
+        found = adapter.locate(hint)
+        if hint is not None and found != hint:
+            typer.echo(f"error: --bin {binary} isn't an executable file", err=True)
+            raise typer.Exit(2)
+        data_dir = _paths.data_dir()
+        vault = data_dir if data_dir.is_dir() else None
+        try:
+            report = _install.install(rid, binary=found, check=check, vault=vault, refresh_auth=check)
+        except _install.InstallError as e:
+            typer.echo(f"[scout:agent-runtime] install_failed: {e}", err=True)
+            raise typer.Exit(3) from e
+        if as_json:
+            typer.echo(_json.dumps(report.to_dict(), sort_keys=True))
+        else:
+            for line in report.changed:
+                typer.echo(f"{rid}: {line}")
+            for line in report.drift:
+                typer.echo(f"drift: {line}")
+            for line in report.notes:
+                typer.echo(f"note: {line}")
+            for rel in report.foreign:
+                typer.echo(
+                    f"warning: {rel} in the vault is a hook file Scout didn't write; an agent CLI may load it", err=True
+                )
+            if not check and not report.changed:
+                typer.echo(f"{rid}: the template is already as Scout writes it")
+            elif check and not report.drift:
+                typer.echo(f"{rid}: the template is as Scout writes it")
+        if check and report.drift:
+            raise typer.Exit(1)
+
     @agent_runtime_app.command("exec")
     def cli_agent_runtime_exec(
         runtime: str = typer.Option(..., "--runtime", help="The runtime id (the runners pass $SCOUT_AGENT_RUNTIME)."),

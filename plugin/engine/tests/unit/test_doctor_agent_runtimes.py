@@ -240,3 +240,34 @@ def test_an_empty_schedule_checks_the_default_runtime(vault: Path, tmp_path: Pat
         report = _doctor(vault, tmp_path / "home")
     dummy = [e for e in report.errors if "Dummy CLI" in e]
     assert len(dummy) == 1 and "slots (none)" in dummy[0] and "`scoutctl agent-runtime show`" in dummy[0]
+
+
+def test_the_doctor_reports_agys_run_template(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Plan 2C.4: a template that isn't as `install` writes it refuses every run on it, so the doctor says so."""
+    from scout.agent_runtimes import install, run_home
+    from scout.kb import hook_paths
+
+    monkeypatch.setattr(hook_paths, "_transient", lambda _d: False)
+    [w] = doc._check_runtime_install(runtime="antigravity", slots=["research"])
+    assert w.startswith("Antigravity CLI's run template isn't as Scout writes it (there is no template at ")
+    assert w.endswith("slot 'research' on it are refused. Fix: scoutctl agent-runtime install antigravity")
+    template = run_home.make_template("antigravity")
+    for rel in install.FIRST_START_FILES["antigravity"]:
+        (template / rel).parent.mkdir(parents=True, exist_ok=True)
+        (template / rel).write_text("{}\n")
+    install.install("antigravity", binary=None)
+    assert doc._check_runtime_install(runtime="antigravity", slots=["research"]) == []
+    assert doc._check_runtime_install(runtime="claude-code", slots=["research"]) == []
+
+
+def test_a_crashing_template_check_does_not_break_the_doctor(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(**_k: object) -> list[str]:
+        raise RuntimeError("kaboom")
+
+    monkeypatch.setattr(doc, "_check_runtime_install", boom)
+    with registered(DummyRuntime("dummy", binary=tmp_path / "dummy-cli")):
+        _schedule(vault, ("other", "dummy"))
+        report = _doctor(vault, tmp_path / "home")
+    assert any("could not check dummy's run template: kaboom" in n for n in report.notes)
