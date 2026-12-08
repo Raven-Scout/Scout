@@ -286,7 +286,11 @@ def test_golden_argv(tmp_path: Path, agy_home: Path) -> None:
         settings,
     )
     assert launch_.cwd == Path("/v/vault")
-    assert dict(launch_.env) == {"HOME": str(agy_home)} and launch_.env_unset == () and launch_.stdin is None
+    # The run's own HOME, agy's updater off, and no XDG_* pointing past that HOME (#904 review).
+    assert dict(launch_.env) == {"HOME": str(agy_home), "AGY_CLI_DISABLE_AUTO_UPDATE": "1"}
+    assert launch_.env_unset == ("XDG_*",) and launch_.stdin is None
+    full = rt_exec.launch_env(Antigravity(), launch_, {"PATH": "/bin", "XDG_CONFIG_HOME": "/o/.config"})
+    assert "XDG_CONFIG_HOME" not in full and full["AGY_CLI_DISABLE_AUTO_UPDATE"] == "1"
     assert "4.00" not in launch_.argv  # no spend flag: the cap is ignored
 
 
@@ -396,7 +400,12 @@ def test_the_runners_keys_never_reach_agy(tmp_path: Path, agy_home: Path) -> Non
         "GH_TOKEN": "g",
     }
     env = rt_exec.launch_env(a, a.headless_argv(_req(_fake_agy(tmp_path, "exit 0"), home=agy_home)), base)
-    assert env == {"PATH": "/usr/bin", "HOME": str(agy_home), "SCOUT_MODE": "dreaming"}  # its own HOME, never /h
+    assert env == {  # its own HOME, never /h
+        "PATH": "/usr/bin",
+        "HOME": str(agy_home),
+        "SCOUT_MODE": "dreaming",
+        "AGY_CLI_DISABLE_AUTO_UPDATE": "1",
+    }
 
 
 # -- 2B: models ---------------------------------------------------------------------------------------------------
@@ -623,28 +632,60 @@ def test_auth_status_of_a_template_it_cant_clone_cant_tell(tmp_path: Path, monke
     assert not log.exists()
 
 
-def test_a_run_that_meets_a_sign_in_prompt_is_stopped_by_its_timeout(tmp_path: Path, agy_home: Path) -> None:
-    """2C.4: signed out, agy -p prints the OAuth URL and waits. A run never hangs on it: its run timeout, on by
-    default for agy (no spend flag), stops it with exit 124."""
+@pytest.mark.parametrize("slot", ["dreaming", "research", "briefing"])
+def test_a_run_that_meets_a_sign_in_prompt_is_stopped_by_its_timeout(
+    tmp_path: Path, agy_home: Path, monkeypatch: pytest.MonkeyPatch, slot: str
+) -> None:
+    """2C.4: signed out, agy -p prints the OAuth URL and waits. A run never hangs on it: agy's default run timeout
+    (limits_for, on by default since agy has no spend flag), through exec.run as `agent-runtime exec` calls it,
+    stops it with exit 124. Only the clock is fast: the awake clock moves 10 minutes a poll."""
     from scout.agent_runtimes import limits
 
     vault = tmp_path / "Scout"
     (vault / ".scout-state").mkdir(parents=True)
-    assert limits.limits_for(vault, Antigravity(), "dreaming").run_timeout_s is not None
-    binary = _fake_agy(tmp_path, 'echo "Please sign in: https://accounts.example/o/oauth2/auth?state=x"\nexec sleep 30')
-    launch_ = Antigravity().headless_argv(_req(binary, home=agy_home, vault=vault))
-    ticks = iter(range(1000, 10**6, 30))
+    timeout_s = limits.limits_for(vault, Antigravity(), slot).run_timeout_s
+    assert timeout_s is not None and timeout_s >= 600
+    binary = _fake_agy(tmp_path, 'echo "Please sign in: https://accounts.example/o/oauth2/auth?state=x"\nexec sleep 60')
+    real = rt_exec.run_with_timeout
+    seen: dict[str, object] = {}
+    ticks = iter(range(1000, 10**9, 600))
+
+    def fast_clock(launch_: object, env: dict[str, str], **kw: object) -> int:
+        seen.update(kw)
+        return real(launch_, env, awake_now=lambda: ("awake", next(ticks)), poll_s=0.05, grace_s=0.5, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(rt_exec, "run_with_timeout", fast_clock)
+    req = _req(binary, home=agy_home, vault=vault, mode=slot, timeout_s=timeout_s)
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(agy_home), "SCOUT_RUN_AWAKE_STARTED": "awake 1000"}
     t0 = time.monotonic()
-    code = rt_exec.run_with_timeout(
-        launch_,
-        {"PATH": "/usr/bin:/bin", "HOME": str(agy_home), "SCOUT_RUN_AWAKE_STARTED": "awake 1000"},
-        timeout_s=60,
-        runtime_name="Antigravity CLI",
-        awake_now=lambda: ("awake", next(ticks)),
-        poll_s=0.05,
-        grace_s=0.5,
+    assert rt_exec.run(Antigravity(), req, env=env) == rt_exec.TIMEOUT_EXIT
+    assert seen["timeout_s"] == timeout_s and time.monotonic() - t0 < 30
+
+
+def test_models_auth_doesnt_wait_on_what_agy_leaves_holding_its_output(tmp_path: Path) -> None:
+    """An agy that answers and exits 0, leaving a child that holds its stdout, is read as signed in at once, and
+    the child goes with it: the check reads until agy exits, not until EOF, and kills agy's process group."""
+    pid_file = tmp_path / "child.pid"
+    binary = _fake_agy(
+        tmp_path,
+        f"sh -c 'echo $$ > {pid_file}; exec sleep 60' &\n"
+        f"while [ ! -s {pid_file} ]; do sleep 0.01; done\necho gemini-3.1-pro\nexit 0",
     )
-    assert code == rt_exec.TIMEOUT_EXIT and time.monotonic() - t0 < 15
+    home = tmp_path / "home"
+    home.mkdir()
+    t0 = time.monotonic()
+    auth = Antigravity().models_auth(binary, home)
+    assert auth.signed_in is True and time.monotonic() - t0 < 10
+    child = int(pid_file.read_text())
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("agy's child outlived the check")
 
 
 def test_live_run_takes_a_spaced_argv0_only_when_it_is_the_file_here(tmp_path: Path) -> None:
@@ -717,7 +758,7 @@ def test_usage_auth_runs_with_a_runs_env_in_an_empty_folder(tmp_path: Path, monk
     binary = _fake_agy(tmp_path, f'{{ pwd; ls -A | wc -l; env; }} > {out}\necho "Weekly Limit Remaining\t1%"')
     assert Antigravity().usage_auth(binary, home).signed_in is True
     cwd, count, *env = out.read_text().splitlines()
-    assert cwd != str(tmp_path) and "scout-agy-usage-" in cwd and count.strip() == "0"
+    assert cwd != str(tmp_path) and "scout-agy-" in cwd and count.strip() == "0"
     seen = dict(line.split("=", 1) for line in env if "=" in line)
     assert "ANTHROPIC_API_KEY" not in seen and "SOME_OTHER_SECRET" not in seen
     assert seen["HOME"] == str(home)

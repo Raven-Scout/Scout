@@ -13,11 +13,12 @@ carve-out under one of Scout's protected roots). The whole folder is a protected
 layers (:data:`scout.kb.hook_paths.AGENT_HOMES_DIR`): a Claude run can't edit the template's hooks either. An agy
 run writes only its own clone's data folder (:mod:`scout.sandbox.profile`).
 
-The template is to be made by ``agent-runtime install`` and the per-version probe (plan 2C.4/2E, not wired yet:
-until then :func:`prepare` finds none and the run is skipped), which prune it
-(:func:`prune`) after agy's first start, itself a ``-p`` turn that leaves a conversation behind. Each clone is
-pruned again, in case a template wasn't. Signing a per-run home in is still open (findings §7.4.5): until it is,
-the adapter's ``auth_status`` says so, and a real agy run stays blocked.
+The template is made by ``scoutctl agent-runtime install`` (plan 2C.4, :mod:`scout.agent_runtimes.install`; with
+no template :func:`prepare` finds none and the run is skipped), which prunes it (:func:`prune`) after agy's first
+start. Each clone is pruned again, in case a template wasn't, and refused if it holds what no run home may
+(:data:`FORBIDDEN`). Signing a per-run home in is still open (findings §7.4.5): until it is, the doctor and
+``install --check`` record it as signed out (:mod:`scout.agent_runtimes.auth_cache`), and the runners' check refuses
+each agy run (``signed_out``).
 """
 
 from __future__ import annotations
@@ -160,7 +161,7 @@ def _inside(home: Path, rel: str) -> Path:
     for part in Path(rel).parent.parts:
         parent = parent / part
         if parent.is_symlink():
-            raise RunHomeError(f"{parent} is a link: refusing to prune through it")
+            raise RunHomeError(f"{parent} is a link: refusing to prune or write through it")
     real_parent = os.path.realpath(path.parent)
     if os.path.commonpath([real_home, real_parent]) != real_home:
         raise RunHomeError(f"{path.parent} resolves outside {home}: refusing to prune through it")
@@ -285,6 +286,12 @@ def prepare(runtime_id: str, *, owner_pid: int | None = None, base: Path | None 
     dest = runs / f"{pid}-{secrets.token_hex(6)}"
     try:
         _clone(template, dest)
+        # Again in the clone: the template may have gained one since the check above (#904 review).
+        if held := forbidden(dest, runtime_id):
+            raise RunHomeError(
+                f"the {runtime_id} template holds {held[0]}, which no run home may start with "
+                f"(remove it, then scoutctl agent-runtime install {runtime_id} --check)"
+            )
         prune(dest, runtime_id)
         return check(dest, runtime_id, base)
     except BaseException:

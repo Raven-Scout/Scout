@@ -6,6 +6,10 @@
   runs start in a clone of its template, the template's hooks aren't the ones this engine writes (rule 4b).
 - ``tier_too_low``: a run on the canonical vault needs Tier F or L (rule 1). Tier S
   isn't built (Q10) and Tier D is delegate-mirror-only (rule 2), so both are refused.
+- ``signed_out``: a non-Anthropic runtime whose runs start in a clone of its template, and the sign-in the doctor
+  or ``agent-runtime install --check`` last recorded for that template says it is signed out (rule 4c,
+  :mod:`scout.agent_runtimes.auth_cache`). It only reads the record: no record, or a stale one, isn't a refusal,
+  and a run that meets a sign-in prompt anyway is ended by its run timeout.
 - ``restrict_tools_unenforceable``: the vault's custom connectors use ``restrict_tools``
   and the runtime has neither ``pre_tool_block`` nor ``mcp_tool_allowlist`` (rule 1).
 - ``provider_not_consented``: the runtime's provider isn't one the owner consented
@@ -28,7 +32,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from scout.agent_runtimes import consent, install, limits, run_home
+from scout.agent_runtimes import auth_cache, consent, install, limits, run_home
 from scout.agent_runtimes.base import AgentRuntime, Capability, Tier, tier_for
 
 EXIT_ALLOW = 0
@@ -38,6 +42,7 @@ EXIT_BUDGET = 4  # the runner records skipped_budget
 REFUSAL_CODES = (
     "version_unverified",
     "tier_too_low",
+    "signed_out",
     "restrict_tools_unenforceable",
     "provider_not_consented",
     "local_only_unenforced",
@@ -126,6 +131,23 @@ def evaluate(
                 "version_unverified",
                 f"Scout's hooks for {runtime.display_name} aren't installed as Scout wrote them ({drift[0]}); "
                 f"run scoutctl agent-runtime install {runtime.id}",
+            )
+
+        # Rule 4c (#904 review): the template's recorded sign-in. Only the record: this check runs before every run
+        # and starts nothing (the doctor and `install --check` refresh it).
+        if (
+            runtime.provider != consent.ALWAYS
+            and run_home.uses_run_home(runtime.id)
+            and (auth := auth_cache.cached(runtime.id)) is not None
+            and auth.signed_in is False
+        ):
+            return _report(
+                runtime,
+                found,
+                version,
+                tier,
+                "signed_out",
+                f"{runtime.display_name} isn't signed in for scheduled runs ({auth.detail}); see scoutctl doctor",
             )
 
         if not caps & {Capability.PRE_TOOL_BLOCK, Capability.MCP_TOOL_ALLOWLIST} and _uses_restrict_tools(vault):

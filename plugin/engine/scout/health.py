@@ -1979,11 +1979,12 @@ def delegate_findings(
 
 def runtime_auth_findings(vault: Path) -> list[Finding]:
     """Red while slots resolve to a runtime whose runs start in a HOME of their own (``run_home``) and that home
-    isn't signed in (plan 2C.4, A3): each of their runs fails. From the schedule and the adapter's own
-    ``auth_status``, which starts nothing; never a token or an account name. Claude Code's sign-in is
-    :func:`token_findings`'s. Unreadable runtime settings are ``agent_runtime.fallback``'s and the doctor's, so
-    they are nothing here."""
-    from scout.agent_runtimes import registry, run_home
+    isn't signed in (plan 2C.4, A3): each of their runs is refused (``signed_out``). From the schedule and the
+    sign-in the doctor or ``agent-runtime install --check`` last recorded (``auth_cache.cached``): health starts
+    nothing, and says nothing while there is no fresh record. Never a token or an account name. Claude Code's
+    sign-in is :func:`token_findings`'s. Unreadable runtime settings are ``agent_runtime.fallback``'s and the
+    doctor's, so they are nothing here."""
+    from scout.agent_runtimes import auth_cache, registry, run_home
     from scout.agent_runtimes.resolve import default_runtime, slot_runtimes
 
     try:
@@ -1999,13 +2000,12 @@ def runtime_auth_findings(vault: Path) -> list[Finding]:
             continue
         try:
             adapter = registry.get(rid)
-            binary = adapter.locate(None)
-            if binary is None:
+            if adapter.locate(None) is None:
                 continue  # not installed: the runs are refused, agent_runtime.refused says so
-            auth = adapter.auth_status(binary)
+            auth = auth_cache.cached(rid)
         except Exception:  # noqa: BLE001
             continue
-        if auth.signed_in is not False:
+        if auth is None or auth.signed_in is not False:
             continue
         name = adapter.display_name
         which = f"slot {slots[0]}" if len(slots) == 1 else f"slots {', '.join(slots)}"
@@ -2015,8 +2015,8 @@ def runtime_auth_findings(vault: Path) -> list[Finding]:
                 severity="red",
                 since=None,
                 summary=(
-                    f"{name} isn't signed in for scheduled runs, so the runs of {which} on it fail. Each run starts "
-                    f"in a HOME of its own, cloned from Scout's {name} template; signing in to your own {name} "
+                    f"{name} isn't signed in for scheduled runs, so the runs of {which} on it are refused. Each run "
+                    f"starts in a HOME of its own, cloned from Scout's {name} template; signing in to your own {name} "
                     "doesn't reach it."
                 ),
                 fix=(

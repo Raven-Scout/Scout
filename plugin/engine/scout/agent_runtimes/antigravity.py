@@ -28,8 +28,11 @@ under a run home, for the ``antigravity`` id (``profile.AGENT_DATA_DIRS``), and 
 and config name under it again (#806); the account's own data folder is read-denied, and the run
 has no loopback TCP (findings §7.4.5).
 
-Signing a run home in is still open (findings §7.4.5), so :meth:`Antigravity.auth_status` says
-"not signed in (per-run home)" and never falls back to the owner's ``~/.gemini``.
+Signing a run home in is still open (findings §7.4.5). :meth:`Antigravity.auth_status` asks ``agy models`` in a
+clone of the template and never falls back to the owner's ``~/.gemini``. The doctor and ``agent-runtime install
+--check`` record its answer (:mod:`scout.agent_runtimes.auth_cache`), and the runners' check refuses a run the record
+says is signed out (``signed_out``). A run that meets a sign-in prompt anyway is ended by its run timeout, which is on
+by default for agy.
 """
 
 from __future__ import annotations
@@ -43,7 +46,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
-from scout.agent_runtimes import run_home
+from scout.agent_runtimes import oneshot, run_home
 from scout.agent_runtimes.base import (
     Capability,
     Failure,
@@ -125,10 +128,17 @@ _TRANSIENT_RE = re.compile(TRANSIENT_PATTERNS, re.IGNORECASE)
 # "usage" word: agy's help text ("Usage: agy …") isn't a signed-in agy (review of #898).
 _USAGE_TEXT_RE = re.compile(r"^[^\n]*\b(?:limit remaining|quota)\b[^\n]*?\b\d{1,3}%", re.IGNORECASE | re.MULTILINE)
 
-# What auth_status says of a run home (findings §7.4.5): a real agy run stays blocked until one is signed in.
+# What auth_status says of a run home (findings §7.4.5). The runners' check refuses a run while the recorded
+# answer is signed out (check.py, ``signed_out``).
 RUN_HOME_AUTH_MODE = "per-run home"
 RUN_HOME_NOT_SIGNED_IN = "not signed in (per-run home)"
 RUN_HOME_NO_TEMPLATE = "no run template yet (scoutctl agent-runtime install antigravity)"
+# agy updates itself unless this is set (its updater, 2C.4 spike): never in a run, a first start or a sign-in check,
+# so a run's agy is the version the owner installed and checked. The owner updates agy, outside any run.
+NO_AUTO_UPDATE_ENV: Mapping[str, str] = {"AGY_CLI_DISABLE_AUTO_UPDATE": "1"}
+# XDG_* would point agy (and git, gh) at the owner's own config folders past the home it is given. git and gh find
+# the owner's config through account_config_env instead (2C.4, B2).
+HOME_ENV_UNSET: tuple[str, ...] = ("XDG_*",)
 
 _NO_DEFAULT = (
     "the antigravity adapter has no default model (`agy models` marks none, and Scout never guesses one): set "
@@ -198,7 +208,9 @@ class Antigravity:
         """Whether a run's ``HOME`` is signed in, as a run would find it: :meth:`models_auth` in a throwaway clone
         of the template (:mod:`scout.agent_runtimes.run_home`), removed after. Never the owner's ``~/.gemini``
         login, which a run doesn't use, and never a probe in the template itself (it would leave a log there).
-        No template is signed out; one that can't be cloned can't tell."""
+        No template is signed out; one that can't be cloned can't tell. It starts agy, so only the doctor and
+        ``install --check`` call it for every answer: health and the runners' check read the recorded one
+        (:mod:`scout.agent_runtimes.auth_cache`)."""
         template = run_home.template_dir(self.id)
         if template.is_symlink() or not template.is_dir():
             return RuntimeAuth(signed_in=False, mode=RUN_HOME_AUTH_MODE, detail=RUN_HOME_NO_TEMPLATE)
@@ -221,33 +233,38 @@ class Antigravity:
         """``agy models`` with ``HOME`` set to ``home``, a run's environment and an empty folder, for at most
         :data:`MODELS_AUTH_TIMEOUT_S`: a sign-in message is signed out, exit 0 is signed in, anything else (a
         timeout too) can't tell. No model turn, and never ``agy -p``, which signed out waits on a sign-in. The
-        detail is a fixed phrase, never agy's output."""
-        import tempfile
+        detail is a fixed phrase, never agy's output. agy runs in a process group of its own, killed when agy
+        exits or times out (:func:`oneshot.run_group`): a child it leaves holding its output can't stall the check.
+        """
+        try:
+            res = self.run_oneshot((str(binary), "models"), home, MODELS_AUTH_TIMEOUT_S)
+        except OSError:
+            return RuntimeAuth(signed_in=None, mode="login", detail="agy models didn't run")
+        if res.returncode is None:
+            return RuntimeAuth(signed_in=None, mode="login", detail="agy models didn't answer in time")
+        if _AUTH_RE.search(res.output):
+            return RuntimeAuth(signed_in=False, mode="login", detail="agy models asked for a sign-in")
+        if res.returncode == 0:
+            return RuntimeAuth(signed_in=True, mode="login", detail="Google sign-in (agy models answered)")
+        return RuntimeAuth(signed_in=None, mode="login", detail=f"agy models exited {res.returncode}")
 
+    def oneshot_env(self, home: Path, base: Mapping[str, str] | None = None) -> dict[str, str]:
+        """A one-off agy's environment with ``HOME`` set to ``home`` (a template or a run home): a run's
+        (``exec.launch_env``'s allowlist: no key, no endpoint), with the updater off and no ``XDG_*``."""
         from scout.agent_runtimes import exec as rt_exec
 
-        env = rt_exec.launch_env(self, Launch(argv=(str(binary),), env={"HOME": str(home)}), os.environ)
-        try:
-            with tempfile.TemporaryDirectory(prefix="scout-agy-models-") as cwd:
-                proc = subprocess.run(
-                    [str(binary), "models"],
-                    capture_output=True,
-                    text=True,
-                    timeout=MODELS_AUTH_TIMEOUT_S,
-                    check=False,
-                    stdin=subprocess.DEVNULL,
-                    env=env,
-                    cwd=cwd,
-                )
-        except subprocess.TimeoutExpired:
-            return RuntimeAuth(signed_in=None, mode="login", detail="agy models didn't answer in time")
-        except (OSError, subprocess.SubprocessError):
-            return RuntimeAuth(signed_in=None, mode="login", detail="agy models didn't run")
-        if _AUTH_RE.search(f"{proc.stdout}\n{proc.stderr}"):
-            return RuntimeAuth(signed_in=False, mode="login", detail="agy models asked for a sign-in")
-        if proc.returncode == 0:
-            return RuntimeAuth(signed_in=True, mode="login", detail="Google sign-in (agy models answered)")
-        return RuntimeAuth(signed_in=None, mode="login", detail=f"agy models exited {proc.returncode}")
+        launch = Launch(argv=("agy",), env={"HOME": str(home), **NO_AUTO_UPDATE_ENV}, env_unset=HOME_ENV_UNSET)
+        return rt_exec.launch_env(self, launch, os.environ if base is None else base)
+
+    def run_oneshot(
+        self, argv: tuple[str, ...], home: Path, timeout_s: float, base: Mapping[str, str] | None = None
+    ) -> oneshot.Result:
+        """``argv`` in :meth:`oneshot_env`, in an empty folder, its process group killed after
+        (:func:`oneshot.run_group`). :class:`OSError` when it can't start."""
+        import tempfile
+
+        with tempfile.TemporaryDirectory(prefix="scout-agy-") as cwd:
+            return oneshot.run_group(argv, env=self.oneshot_env(home, base), cwd=cwd, timeout_s=timeout_s)
 
     def usage_auth(self, binary: Path, home: Path) -> RuntimeAuth:
         """``agy -p /usage`` with ``HOME`` set to ``home``: quota and reset times with no model turn (findings
@@ -256,33 +273,19 @@ class Antigravity:
         A sign-in message is signed out; quota or usage text on exit 0 is signed in; anything else can't tell. The
         detail is agy's sign-in wording or a fixed phrase, never its output: /usage may name the account.
         """
-        import tempfile
-
-        from scout.agent_runtimes import exec as rt_exec
-
-        # A run's environment (exec.launch_env's allowlist) with HOME set to ``home``, in an empty folder: /usage
-        # needs no vault and no key (review of #898).
-        env = rt_exec.launch_env(self, Launch(argv=(str(binary),), env={"HOME": str(home)}), os.environ)
+        # A run's environment with HOME set to ``home``, in an empty folder: /usage needs no vault and no key
+        # (review of #898).
         try:
-            with tempfile.TemporaryDirectory(prefix="scout-agy-usage-") as cwd:
-                proc = subprocess.run(
-                    [str(binary), "-p", "/usage"],
-                    capture_output=True,
-                    text=True,
-                    timeout=AUTH_TIMEOUT_S,
-                    check=False,
-                    stdin=subprocess.DEVNULL,
-                    env=env,
-                    cwd=cwd,
-                )
-        except (OSError, subprocess.SubprocessError):
+            res = self.run_oneshot((str(binary), "-p", "/usage"), home, AUTH_TIMEOUT_S)
+        except OSError:
             return RuntimeAuth(signed_in=None, mode="login", detail="agy -p /usage didn't run")
-        text = f"{proc.stdout}\n{proc.stderr}"
-        if m := _AUTH_RE.search(text):
+        if res.returncode is None:
+            return RuntimeAuth(signed_in=None, mode="login", detail="agy -p /usage didn't answer in time")
+        if m := _AUTH_RE.search(res.output):
             return RuntimeAuth(signed_in=False, mode="login", detail=f"{m.group(0)} (run agy and sign in)")
-        if proc.returncode == 0 and _USAGE_TEXT_RE.search(text):
+        if res.returncode == 0 and _USAGE_TEXT_RE.search(res.output):
             return RuntimeAuth(signed_in=True, mode="login", detail="Google sign-in (agy /usage answered)")
-        return RuntimeAuth(signed_in=None, mode="login", detail=f"agy -p /usage exited {proc.returncode}")
+        return RuntimeAuth(signed_in=None, mode="login", detail=f"agy -p /usage exited {res.returncode}")
 
     def capabilities(self, vault: Path, binary: Path, version: str | None) -> frozenset[Capability]:
         """The declared set until the free probe (2E) can prove the hook capabilities for a version."""
@@ -349,8 +352,8 @@ class Antigravity:
         except run_home.RunHomeError as e:
             raise ConfigError(f"an agy run needs its own HOME: {e}") from e
         # git and gh find the owner's own config through these, never through links in the run home (2C.4, B2).
-        env = {"HOME": str(home), **run_home.account_config_env(self.id)}
-        return Launch(argv=self.run_argv(req), env=env, cwd=req.vault)
+        env = {"HOME": str(home), **run_home.account_config_env(self.id), **NO_AUTO_UPDATE_ENV}
+        return Launch(argv=self.run_argv(req), env=env, cwd=req.vault, env_unset=HOME_ENV_UNSET)
 
     def run_argv(self, req: RunRequest) -> tuple[str, ...]:
         """The run's argv (see :meth:`headless_argv`) without its ``HOME`` rule. Only for the free gate probe

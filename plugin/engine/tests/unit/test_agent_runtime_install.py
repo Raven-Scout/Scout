@@ -1,14 +1,13 @@
 """``scoutctl agent-runtime install antigravity [--check]`` (plan 2C.4): agy's run-home template, made by the owner.
 
 The account's home is the per-test HOME (conftest), so every template here is under the test's own folder; the
-first start goes through an injected runner or a shell stand-in for agy, never the real CLI.
+first start goes through an injected runner or a shell stand-in for agy, never the real CLI (PATH holds none).
 """
 
 from __future__ import annotations
 
 import json
 import os
-import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -17,7 +16,7 @@ import pytest
 from typer.testing import CliRunner
 
 from scout import health
-from scout.agent_runtimes import antigravity_gate, install, run_home
+from scout.agent_runtimes import antigravity_gate, auth_cache, install, oneshot, run_home
 from scout.agent_runtimes import check as rt_check
 from scout.agent_runtimes.antigravity import Antigravity
 from scout.agent_runtimes.base import TIER_F_REQUIRES, Capability
@@ -28,6 +27,12 @@ from tests._agent_runtimes import DummyRuntime, registered
 RID = "antigravity"
 SCOUTCTL = Path("/opt/scout/engine/bin/scoutctl")
 HOOKS = ".gemini/config/hooks.json"
+
+
+@pytest.fixture(autouse=True)
+def _no_real_agy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The owner's own agy may be on the developer's PATH: no test here may find it."""
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
 
 
 @pytest.fixture
@@ -52,20 +57,21 @@ def _first_start(home: Path, *, leftovers: bool = True) -> None:
 
 
 class Recorder:
-    """A stand-in for subprocess.run: records the call, then does what agy's first start would."""
+    """A stand-in for oneshot.run_group: records the call, then does what agy's first start would."""
 
-    def __init__(self, *, writes: bool = True, raises: Exception | None = None) -> None:
+    def __init__(self, *, writes: bool = True, raises: Exception | None = None, returncode: int | None = 1) -> None:
         self.calls: list[tuple[list[str], dict[str, Any]]] = []
         self.writes = writes
         self.raises = raises
+        self.returncode = returncode
 
-    def __call__(self, argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+    def __call__(self, argv: list[str], **kw: Any) -> oneshot.Result:
         self.calls.append((argv, kw))
         if self.raises is not None:
             raise self.raises
         if self.writes:
             _first_start(Path(kw["env"]["HOME"]))
-        return subprocess.CompletedProcess(argv, 1, "", "not signed in\n")
+        return oneshot.Result(self.returncode, "not signed in\n")
 
 
 def _install(base: Path, **kw: Any) -> install.InstallReport:
@@ -84,7 +90,8 @@ def _hooks(base: Path) -> dict[str, Any]:
 
 def test_install_runs_the_first_start_prunes_and_writes_the_hooks(base: Path) -> None:
     runner = Recorder()
-    report = _install(base, runner=runner, env={"PATH": "/usr/bin:/bin", "GEMINI_API_KEY": "k", "HOME": "/h"})
+    env = {"PATH": "/usr/bin:/bin", "GEMINI_API_KEY": "k", "HOME": "/h", "XDG_CONFIG_HOME": "/h/.config"}
+    report = _install(base, runner=runner, env=env)
     template = run_home.template_dir(RID, base)
     assert report.template == template and report.drift == [] and report.foreign == []
     assert report.changed == [
@@ -96,8 +103,9 @@ def test_install_runs_the_first_start_prunes_and_writes_the_hooks(base: Path) ->
     [(argv, kw)] = runner.calls
     assert argv == ["/usr/local/bin/agy", "models"]  # no model turn, no sign-in wait
     assert kw["env"]["HOME"] == str(template) and "GEMINI_API_KEY" not in kw["env"]  # a run's environment
+    assert kw["env"]["AGY_CLI_DISABLE_AUTO_UPDATE"] == "1" and "XDG_CONFIG_HOME" not in kw["env"]
     assert kw["cwd"] != str(template) and not Path(kw["cwd"]).exists()  # an empty folder, gone after
-    assert kw["stdin"] == subprocess.DEVNULL and kw["timeout"] == install.FIRST_START_TIMEOUT_S
+    assert kw["timeout_s"] == install.FIRST_START_TIMEOUT_S
     assert _hooks(base) == {"scout": antigravity_gate.hook_block(SCOUTCTL)}
     assert (template / HOOKS).stat().st_mode & 0o777 == 0o600
     assert template.stat().st_mode & 0o777 == 0o700
@@ -138,7 +146,12 @@ def test_a_first_start_that_writes_nothing_fails(base: Path) -> None:
 
 def test_a_first_start_that_cant_run_fails(base: Path) -> None:
     with pytest.raises(install.InstallError, match="first start in the template failed"):
-        _install(base, runner=Recorder(raises=subprocess.TimeoutExpired(["agy"], 60)))
+        _install(base, runner=Recorder(raises=PermissionError("not executable")))
+
+
+def test_a_first_start_that_was_stopped_says_so(base: Path) -> None:
+    with pytest.raises(install.InstallError, match=r"didn't write .gemini/config/.migrated, and was stopped after 60s"):
+        _install(base, runner=Recorder(writes=False, returncode=None))
 
 
 def test_no_cli_no_first_start(base: Path) -> None:
@@ -199,7 +212,38 @@ def test_install_refuses_a_linked_config_folder(base: Path, tmp_path: Path) -> N
     with pytest.raises(install.InstallError, match="is a link"):
         _install(base, runner=Recorder(raises=AssertionError("the files are there through the link")))
     assert not (outside / "hooks.json").exists()
-    assert install.gate_drift(RID, scoutctl=SCOUTCTL, base=base)[0].endswith("is a link: refusing to prune through it")
+    want = "is a link: refusing to prune or write through it"
+    assert install.gate_drift(RID, scoutctl=SCOUTCTL, base=base)[0].endswith(want)
+
+
+@pytest.mark.parametrize("rel", [".gemini", ".gemini/config", ".gemini/antigravity-cli"])
+def test_the_first_start_never_writes_through_a_linked_folder(base: Path, tmp_path: Path, rel: str) -> None:
+    """A template whose .gemini (or a folder in it) is a link: agy would write its first start through it, into
+    the link's target. Refused before agy starts, and nothing is written there (#904 review)."""
+    template = run_home.make_template(RID, base)
+    target = tmp_path / "target"
+    target.mkdir()
+    (template / rel).parent.mkdir(parents=True, exist_ok=True)
+    (template / rel).symlink_to(target)
+    with pytest.raises(install.InstallError, match=f"{rel} is a link: refusing to prune or write through it"):
+        _install(base, runner=Recorder(raises=AssertionError("agy must not start")))
+    assert list(target.iterdir()) == []
+    drift = install.install(RID, binary=None, check=True, scoutctl=SCOUTCTL, base=base).drift
+    assert any(d.endswith(f"{rel} is a link: refusing to prune or write through it") for d in drift)
+
+
+def test_a_linked_first_start_file_is_refused(base: Path, tmp_path: Path) -> None:
+    template = run_home.make_template(RID, base)
+    _first_start(template, leftovers=False)
+    target = tmp_path / "config.json"
+    target.write_text("{}\n")
+    (template / ".gemini" / "config" / "config.json").unlink()
+    (template / ".gemini" / "config" / "config.json").symlink_to(target)
+    with pytest.raises(install.InstallError, match="config.json is a link"):
+        _install(base, runner=Recorder(raises=AssertionError("agy must not start")))
+    assert target.read_text() == "{}\n"
+    drift = install.install(RID, binary=None, check=True, scoutctl=SCOUTCTL, base=base).drift
+    assert f"{template / '.gemini/config/config.json'} is a link" in drift
 
 
 def test_a_linked_template_is_refused(base: Path, tmp_path: Path) -> None:
@@ -355,11 +399,17 @@ def test_the_cli_warns_about_vault_hook_files(tmp_path: Path, owner_home: Path) 
     assert "warning: .codex/hooks.json in the vault is a hook file Scout didn't write" in err
 
 
-def test_a_scheduled_run_cant_install(tmp_path: Path, owner_home: Path) -> None:
+def test_a_scheduled_run_cant_install(tmp_path: Path, owner_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.sandbox import broker
+
     agy = _fake_agy(tmp_path)
     for env in ({"SCOUT_MODE": "dreaming"}, {"SCOUT_READER": "autonomous"}):
         code, _out, err = _cli(tmp_path, RID, "--bin", str(agy), **env)
-        assert code == 2 and err.startswith("refused: ")
+        assert code == 4 and err.startswith("refused: ")
+    # Not the environment alone: the engine broker's owner check (a run's sandbox, its wrapper among the ancestors).
+    monkeypatch.setattr(broker, "scheduled_caller", lambda env, vault: "this command runs inside a scheduled run")
+    code, _out, err = _cli(tmp_path, RID, "--bin", str(agy))
+    assert code == 4 and err.startswith("refused: this command runs inside a scheduled run")
     assert not run_home.root(RID).exists()
 
 
@@ -367,6 +417,29 @@ def test_the_cli_refuses_a_bin_that_isnt_one(tmp_path: Path, owner_home: Path) -
     code, _out, err = _cli(tmp_path, RID, "--bin", str(tmp_path / "nope"))
     assert code == 2 and "isn't an executable file" in err
     assert _cli(tmp_path, "grok")[0] == 2  # not a runtime this engine knows
+
+
+def test_the_cli_takes_a_relative_bin(tmp_path: Path, owner_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_agy(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    code, out, _err = _cli(tmp_path, RID, "--bin", "bin/agy")
+    assert code == 0, out
+    assert out.startswith(f"{RID}: ran the CLI's first start in the template")
+
+
+def test_the_cli_check_records_the_template_sign_in(tmp_path: Path, owner_home: Path) -> None:
+    """--check with the CLI asks a clone of the template, and records the answer for health and the runners."""
+    agy = _fake_agy(tmp_path)
+    assert _cli(tmp_path, RID, "--bin", str(agy))[0] == 0
+    assert auth_cache.cached(RID) is None  # install itself records nothing
+    code, out, _err = _cli(tmp_path, RID, "--check", "--bin", str(agy))
+    assert code == 0, out
+    assert "note: couldn't tell whether a clone of the template is signed in (agy models exited 1)" in out
+    agy.write_text('#!/bin/sh\necho "Please sign in to use Antigravity." >&2\nexit 1\n')
+    code, out, _err = _cli(tmp_path, RID, "--check", "--json", "--bin", str(agy))
+    assert code == 0 and json.loads(out)["signed_in"] is False
+    cached = auth_cache.cached(RID)
+    assert cached is not None and cached.signed_in is False
 
 
 def test_the_cli_says_when_install_fails(tmp_path: Path, owner_home: Path) -> None:
@@ -412,6 +485,7 @@ def test_an_agy_run_gets_the_owners_git_and_gh(owner_home: Path) -> None:
         "HOME": str(home),
         "GIT_CONFIG_GLOBAL": str(owner_home / ".gitconfig"),
         "GH_CONFIG_DIR": str(owner_home / ".config" / "gh"),
+        "AGY_CLI_DISABLE_AUTO_UPDATE": "1",
     }
 
 
@@ -464,7 +538,7 @@ def test_health_is_quiet_on_settings_it_cant_read(tmp_path: Path) -> None:
     assert health.runtime_auth_findings(_health_vault(tmp_path, "grok")) == []  # the doctor's to report
 
 
-def test_health_reads_the_template_sign_in_through_agy_models(
+def test_health_reads_the_recorded_sign_in_and_starts_nothing(
     owner_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     template = run_home.make_template(RID)
@@ -475,11 +549,16 @@ def test_health_reads_the_template_sign_in_through_agy_models(
     vault = _health_vault(owner_home, RID)
     agy.write_text('#!/bin/sh\necho "Please sign in to use Antigravity." >&2\nexit 1\n')
     agy.chmod(0o755)
+    assert health.runtime_auth_findings(vault) == []  # nothing recorded yet: health never asks agy itself
+    auth_cache.status(Antigravity(), agy, refresh=True)  # what the doctor does
     assert [f.id for f in health.runtime_auth_findings(vault)] == ["agent_runtime.signed_out"]
     agy.write_text('#!/bin/sh\necho "gemini-3.1-pro"\n')
+    real = Antigravity.auth_status
+    monkeypatch.setattr(Antigravity, "auth_status", lambda self, binary: pytest.fail("health started agy"))
+    assert [f.id for f in health.runtime_auth_findings(vault)] == ["agent_runtime.signed_out"]  # the record
+    monkeypatch.setattr(Antigravity, "auth_status", real)
+    auth_cache.status(Antigravity(), agy, refresh=True)
     assert health.runtime_auth_findings(vault) == []  # signed in
-    agy.write_text("#!/bin/sh\nexit 3\n")
-    assert health.runtime_auth_findings(vault) == []  # can't tell: not a finding
 
 
 # -- Q1: no bin/ in a template (supersedes recording and restoring bin/agentapi) ----------------------------------
@@ -517,6 +596,30 @@ def test_a_template_with_bin_is_refused_at_check_install_and_prepare(base: Path,
     assert path.exists() or path.is_symlink()  # never removed for the owner
 
 
+def test_prepare_checks_the_clone_for_bin_too(base: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """bin/ that turns up between prepare's check of the template and the clone is refused in the clone, and the
+    clone is removed (#904 review)."""
+    _install(base, runner=Recorder())
+    real = run_home._clone
+
+    def clone_then_bin(src: Path, dest: Path) -> None:
+        real(src, dest)
+        (dest / run_home.FORBIDDEN[RID][0]).mkdir()
+
+    monkeypatch.setattr(run_home, "_clone", clone_then_bin)
+    with pytest.raises(run_home.RunHomeError, match="holds .gemini/antigravity-cli/bin"):
+        run_home.prepare(RID, owner_pid=os.getpid(), base=base)
+    assert list(run_home.runs_dir(RID, base).iterdir()) == []
+
+
+def test_hooks_already_in_place_are_made_private_again(base: Path) -> None:
+    _install(base, runner=Recorder())
+    path = run_home.template_dir(RID, base) / HOOKS
+    path.chmod(0o644)
+    assert _install(base, runner=Recorder(raises=AssertionError("no first start"))).changed == []
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
 def test_a_dangling_bin_link_counts(base: Path, tmp_path: Path) -> None:
     template = run_home.make_template(RID, base)
     (template / ".gemini" / "antigravity-cli").mkdir(parents=True)
@@ -526,10 +629,10 @@ def test_a_dangling_bin_link_counts(base: Path, tmp_path: Path) -> None:
 
 
 def test_install_notes_the_updater(base: Path) -> None:
-    def first_start_with_updater(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+    def first_start_with_updater(argv: list[str], **kw: Any) -> oneshot.Result:
         _first_start(Path(kw["env"]["HOME"]))
         (Path(kw["env"]["HOME"]) / install.UPDATER[RID]).mkdir(parents=True)
-        return subprocess.CompletedProcess(argv, 1, "", "")
+        return oneshot.Result(1, "")
 
     report = _install(base, runner=first_start_with_updater)
     assert report.notes == [

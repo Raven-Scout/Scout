@@ -4932,33 +4932,31 @@ def _register_agent_runtime() -> None:
     ) -> None:
         """Make the per-run HOME template for RUNTIME (agy): its first start, outside the sandbox, then Scout's hooks.
 
-        Every scheduled run's HOME is cloned from it. The owner only, never a run (exit 2). Writes only under
-        ~/.scout-agent-homes/RUNTIME/template, never the owner's own ~/.gemini. --check writes nothing and exits 1
-        when the template isn't as Scout writes it: a run refuses to start on that too. Hook files in the vault
-        that an agent CLI would load are reported as warnings: Scout writes none there.
+        Every scheduled run's HOME is cloned from it. The owner only, never a run (exit 4). Writes only under
+        ~/.scout-agent-homes/RUNTIME/template, never the owner's own ~/.gemini. --check writes nothing in the
+        template and exits 1 when it isn't as Scout writes it: a run refuses to start on that too. With the CLI
+        installed, --check also checks whether a clone of the template is signed in and records the answer, which
+        health and the runners' check read. Hook files in the vault that an agent CLI would load are reported as
+        warnings: Scout writes none there.
         """
         from scout.agent_runtimes import install as _install
-        from scout.scripts.privacy_migrate import headless_reason
 
-        why = headless_reason(_os.environ)
-        if why:
-            typer.echo(f"refused: {why}. Only the owner may install a runtime; nothing was changed.", err=True)
-            raise typer.Exit(2)
+        # The same owner check as the engine broker's commands: a scheduled run is refused however its
+        # environment looks (#904 review).
+        _engine_owner_only("install a runtime")
         rid = runtime.strip().lower()
         adapter = _adapter(rid)
         from scout import paths as _paths
 
-        found: Path | None = None
-        if not check:
-            hint = Path(binary).expanduser() if binary else None
-            found = adapter.locate(hint)
-            if hint is not None and found != hint:
-                typer.echo(f"error: --bin {binary} isn't an executable file", err=True)
-                raise typer.Exit(2)
+        hint = Path(_os.path.abspath(Path(binary).expanduser())) if binary else None
+        found = adapter.locate(hint)
+        if hint is not None and found != hint:
+            typer.echo(f"error: --bin {binary} isn't an executable file", err=True)
+            raise typer.Exit(2)
         data_dir = _paths.data_dir()
         vault = data_dir if data_dir.is_dir() else None
         try:
-            report = _install.install(rid, binary=found, check=check, vault=vault)
+            report = _install.install(rid, binary=found, check=check, vault=vault, refresh_auth=check)
         except _install.InstallError as e:
             typer.echo(f"[scout:agent-runtime] install_failed: {e}", err=True)
             raise typer.Exit(3) from e

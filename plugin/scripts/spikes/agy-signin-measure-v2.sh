@@ -63,8 +63,9 @@ keychain_services() {
 }
 
 list_files() {
-  (cd "$1" && find . \( -type f -o -type l \) -print0 | xargs -0 stat -f '%N%t%z B%tmode %Lp' 2>/dev/null) \
-    | sed 's|^\./||' | grep -v '/builtin/' | sort
+  (cd "$1" && find . \( -type f -o -type l \) -print0 | while IFS= read -r -d '' f; do
+    stat -c $'%n\t%s B\tmode %a' "$f" 2>/dev/null || stat -f '%N%t%z B%tmode %Lp' "$f" 2>/dev/null
+  done) | sed 's|^\./||' | grep -v '/builtin/' | sort
 }
 
 # What `security` finds as the default keychain with HOME=$1 (a path, or its error), with the home shown as ~.

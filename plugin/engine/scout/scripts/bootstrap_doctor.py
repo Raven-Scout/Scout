@@ -621,14 +621,16 @@ def _check_runtime_auth(*, runtime: str, slots: list[str]) -> tuple[list[str], l
     binary = adapter.locate(None)
     if binary is None:
         return [], []  # _check_runtime_bin reported it
-    auth = adapter.auth_status(binary)
-    from scout.agent_runtimes import run_home
+    from scout.agent_runtimes import auth_cache, run_home
+
+    # The doctor checks for real and records the answer, which health and the runners' check read (#904 review).
+    auth = auth_cache.status(adapter, binary, refresh=True)
 
     if auth.signed_in is False and run_home.uses_run_home(runtime):
         # Each run gets its own HOME (findings §7.4.5): signing in to the owner's own CLI doesn't reach a run.
         return [
             f"{name} runs each scheduled run in a HOME of its own, and how that home signs in isn't built yet; "
-            f"the runs of {noun(len(slots), 'slot')} {_slot_list(slots)} on it fail until it is. Signing in to "
+            f"the runs of {noun(len(slots), 'slot')} {_slot_list(slots)} on it are refused until it is. Signing in to "
             f"your own {name} doesn't change that."
         ], []
     if auth.signed_in is False:
