@@ -434,7 +434,9 @@ STANDING_MAX_CHARS = 800
 def set_standing(text: str, prose: str) -> str:
     """Replace the body of ``## Where it stands``, or insert the section just before ``## Current understanding``.
 
-    At most :data:`STANDING_MAX_LINES` non-empty lines and :data:`STANDING_MAX_CHARS` characters."""
+    At most :data:`STANDING_MAX_LINES` non-empty lines and :data:`STANDING_MAX_CHARS` characters, counted after
+    ``\\r\\n`` and a lone ``\\r`` become ``\\n``."""
+    prose = prose.replace("\r\n", "\n").replace("\r", "\n")
     new = _prose(prose, "where it stands")
     body = [ln for ln in new if ln.strip()]
     if len(body) > STANDING_MAX_LINES:

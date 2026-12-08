@@ -377,6 +377,16 @@ def test_set_standing_refuses_six_lines_and_too_many_characters() -> None:
         set_standing(before, "  ")
 
 
+def test_set_standing_counts_crlf_prose_as_its_visible_text() -> None:
+    lines = ["x" * 159] * 4 + ["x" * 160]  # 796 characters + 4 line breaks = 800
+    assert len("\n".join(lines)) == 800
+    for sep in ("\r\n", "\r"):
+        out = set_standing(_front(), sep.join(lines))  # the carriage returns do not count toward 800
+        assert _parse(out).standing == "\n".join(lines) and "\r" not in out
+    with pytest.raises(LabError, match=r"has 6 lines; the limit is 5"):
+        set_standing(_front(), "\r".join(["a"] * 6))  # a lone CR is a line break too
+
+
 def test_set_standing_keeps_crlf_pages_crlf() -> None:
     out = set_standing(_front().replace("\n", "\r\n"), "One.\nTwo.")
     assert "\r\n" in out and "\n" not in out.replace("\r\n", "")

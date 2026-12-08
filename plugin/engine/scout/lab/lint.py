@@ -425,7 +425,9 @@ def _stale_standing(vault: Path, thread: Thread, notes: list[Any]) -> list[Findi
     if where is None:
         if not items:
             return []
-        return [_warn(rel, f"thread has {_results(len(items))} but no 'Where it stands'")]
+        return [
+            _warn(rel, f"thread has {_results(len(items))} but no 'Where it stands'; write one with lab standing set")
+        ]
     if where["results_since"] > 0:
         return [
             _warn(

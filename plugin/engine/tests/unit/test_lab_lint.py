@@ -551,13 +551,27 @@ def _only_answered_question(vault: Path) -> None:
 
 def test_missing_standing_with_results(studies_vault: Path) -> None:
     _drop_standing(studies_vault)  # T1, T4, the research run, Q1 and E1
-    assert _messages(studies_vault) == {FRONT: ["thread has 5 results but no 'Where it stands'"]}
+    assert _messages(studies_vault) == {
+        FRONT: ["thread has 5 results but no 'Where it stands'; write one with lab standing set"]
+    }
+
+
+def test_an_empty_standing_section_with_results_reads_as_missing(studies_vault: Path) -> None:
+    front = studies_vault / FRONT
+    text = front.read_text()
+    start, end = text.index("## Where it stands"), text.index("## Current understanding")
+    front.write_text(text[:start] + "## Where it stands\n\n" + text[end:])
+    assert _messages(studies_vault) == {
+        FRONT: ["thread has 5 results but no 'Where it stands'; write one with lab standing set"]
+    }
 
 
 def test_missing_standing_singular(vault: Path) -> None:
     _drop_standing(vault)
     _only_answered_question(vault)
-    assert _messages(vault) == {FRONT: ["thread has 1 result but no 'Where it stands'"]}
+    assert _messages(vault) == {
+        FRONT: ["thread has 1 result but no 'Where it stands'; write one with lab standing set"]
+    }
 
 
 def test_thread_with_no_results_needs_no_standing(vault: Path) -> None:
