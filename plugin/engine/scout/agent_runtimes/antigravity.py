@@ -294,6 +294,12 @@ class Antigravity:
             home = run_home.check(req.home, self.id)
         except run_home.RunHomeError as e:
             raise ConfigError(f"an agy run needs its own HOME: {e}") from e
+        return Launch(argv=self.run_argv(req), env={"HOME": str(home)}, cwd=req.vault)
+
+    def run_argv(self, req: RunRequest) -> tuple[str, ...]:
+        """The run's argv (see :meth:`headless_argv`) without its ``HOME`` rule. Only for the free gate probe
+        (``hook_probe``), which runs agy against a fake model in a throwaway home of its own, sandboxed away from
+        the owner's ``~/.gemini``: a run always goes through :meth:`headless_argv`."""
         binary = req.binary or self.locate(None)
         if binary is None:
             raise FileNotFoundError("agy not found (pass --bin, or install Antigravity CLI)")
@@ -315,7 +321,7 @@ class Antigravity:
             "--settings",
             self.settings_json(req),
         )
-        return Launch(argv=argv, env={"HOME": str(home)}, cwd=req.vault)
+        return argv
 
     def classify_failure(self, log_tail: str, exit_code: int) -> Failure:
         """The last ``AGY_ERROR`` line first (exit 3), then agy's own text: auth, usage limit, transient, else other.

@@ -331,6 +331,14 @@ Tests: `test_install_writes_only_its_own_key`, `test_install_is_idempotent`, `te
 
 **2C done when:** the translation table test is green for every fixture, the generated config is drift-tested, and `hooks.json` is byte-identical.
 
+**Seen while building 2C (2026-12-07, agy 1.5.17 and 1.5.25, fake model only).** 2C.1 and 2C.3 had landed with Codex and Gemini (#838); this PR adds agy's translator (2C.2) and its probe. 2C.4 (`install`) is the next stacked PR.
+- **The hook-side tools are the 15 a model is offered** on the gemini-provider path, recorded from the fake's request (`tests/fixtures/agy/declared-tools.json`, names and argument names only): `read_file`, `run_command`, `write_file`, `edit_file`, `search_web`, the five agent tools, and `send_message`, `ask_question`, `manage_task`, `schedule`, `update_steps`.
+  - `edit_file` is `Path`, `Target`, `Replacement` (every occurrence). `run_command` has no folder argument, so it runs in the payload's `cwd`.
+  - Left unclassed, so denied in a run: `manage_task` (its `send_input` writes to a running command), `send_message`, `ask_question`, `schedule`, `update_steps` (only a checklist, but a run doesn't need it), and MCP calls (no run has shown their hook shape).
+- **The probe's model.** On the gemini-provider path agy refuses `gemini-2.5-pro` and offers Gemini 3.x ids. The probe uses `gemini-3.1-pro-low` (`hook_probe.AGY_PROBE_MODEL`). A real run's model is still the owner's choice from `agy models`.
+- **Under a run's own flags, a hook that doesn't approve never lets a call run [run].** §1.4's table ran with `--dangerously-skip-permissions`, where empty output let a call through. A run doesn't pass that flag. Then empty output, `{"decision":"allow"}` and no hook at all defer to agy's own permission rules, which hold a headless `run_command`: the turn ends unanswered, exit 0. Every hook failure still blocks. So `auto_approve` is what makes a run's call run, and agy's permission rules are a second layer under Scout's hook. `test_live_agy_never_runs_a_runs_call_its_hook_didnt_auto_approve` pins each row against the installed agy.
+- **Writes to agy's gate config are already denied** by the existing write gate (`.gemini` and `.agents` are protected roots): a run's `write_file` to `~/.gemini/config/hooks.json` or `<vault>/.agents/hooks.json`, and `rm` of the former. `test_a_run_cant_write_agys_gate_config` is in this PR.
+
 ---
 
 ## PR 2D: Privacy: local-only paths are withheld from non-Anthropic runs (spec §8.4)
@@ -385,6 +393,8 @@ Tests: `test_install_writes_only_its_own_key`, `test_install_is_idempotent`, `te
 - Failure-mode rows (findings §1.4) are re-measured with a test hook and recorded as pinned facts. A change in either direction fails the probe and names the row.
 - The cache is `.scout-state/agent-runtime-probes.json`, keyed by runtime, version, hook code hash and gate config hash. `Antigravity.capabilities()` returns `DECLARED | proven` from the cache entry for this version, else `DECLARED` (so `check` refuses an unproven version).
 - `check` runs the probe itself, for free, when the installed version has no cache entry (spec §8.3 rule 4).
+- The probe compares the tool declarations agy sends the fake (names and arguments) with `tests/fixtures/agy/declared-tools.json`, which `antigravity_gate.KNOWN_ARGS` is pinned to. Any difference fails the probe and names the tool, so an agy upgrade that adds an argument is caught before a run as well as by the gate, which classes such a call `unknown` (review of #899).
+- agy's artifacts: `write_file`/`edit_file` with `ArtifactMetadata` write under the run home's `~/.gemini/antigravity-cli/brain/<conversation>/`. Scout's write gate denies every write tool under `~/.gemini` (a protected agent folder in the hook layer, whatever the kernel's data-dir carve-out allows), so a run can't make an artifact. That is not a hole and is kept: a run's output belongs in the vault. The probe pins it as a row (an artifact write is denied with Scout's mark), so a change shows (review of #899, N3).
 - The probe runs agy's first start for a new version outside the sandbox, so a migration never happens inside a run. It also records `bin/agentapi`'s checksum for the runner's verify-and-restore (2C.4, Jordan 2026-11-25).
 - Tests (stub agy that replays recorded stream-json and hook calls): `test_a_new_agy_version_reprobes`, `test_the_probe_fails_on_a_canary_leak`, `test_a_changed_failure_mode_row_fails_the_probe`, `test_capabilities_follow_the_cache`. A real-agy run is a CI job only where agy installs without a login (decide in this task, from 2A's notes).
 
@@ -431,6 +441,7 @@ Tests: `test_install_writes_only_its_own_key`, `test_install_is_idempotent`, `te
 
 - Generator `python -m scout.scripts.runtime_skills` writes `plugin/runtimes/antigravity/skills/<name>/SKILL.md` for `scout-ask`, `scout-work`, `scout-status`, `scout-briefing`, `scout-consolidation`, `scout-dream` and `scout-research`, mapping `$ARGUMENTS` and replacing `${CLAUDE_PLUGIN_ROOT}` with `scoutctl` on PATH. `tests/unit/test_runtime_skills_drift.py` fails on drift.
 - `agent-runtime install antigravity` links `~/.agents/skills/scout-*` → the engine checkout's tree through the engine pointer, and writes the managed `AGENTS.md` pointer into the vault (keep/merge/park rules apply).
+- The managed `AGENTS.md` pointer tells agy to keep plans and notes in the vault, not as agy artifacts: a scheduled run's artifact writes are denied (2E.2's artifact row).
 - `scout-ask` and `scout-work` call `scoutctl agent-runtime check --interactive` first. agy isn't an `interactive_host`, so the check runs in full there.
 - Watch the `SKILL.md` token pin (`memory: action-items-size-budget-status`): the generated copies don't count toward it, but the sources do.
 

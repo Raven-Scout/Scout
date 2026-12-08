@@ -200,6 +200,21 @@ def test_runtime_auth(
     assert (notes if kind == "warning" else warnings) == []
 
 
+def test_a_run_home_runtime_isnt_told_to_sign_in_its_own_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """agy runs in a HOME of its own (findings §7.4.5): signing in to the owner's agy doesn't reach a run."""
+    from scout.agent_runtimes.antigravity import Antigravity
+
+    agy = tmp_path / "bin" / "agy"
+    agy.parent.mkdir()
+    agy.write_text("#!/bin/sh\nexit 0\n")
+    agy.chmod(0o755)
+    monkeypatch.setattr(Antigravity, "locate", lambda self, _hint: agy)
+    warnings, notes = doc._check_runtime_auth(runtime="antigravity", slots=["research"])
+    assert notes == [] and len(warnings) == 1
+    assert "a HOME of its own" in warnings[0] and "doesn't change that" in warnings[0]
+    assert "Sign in to" not in warnings[0]
+
+
 def test_runtime_auth_without_a_binary_says_nothing(dummy: DummyRuntime) -> None:
     """The binary check already reported a missing CLI."""
     assert doc._check_runtime_auth(runtime="dummy", slots=["other"]) == ([], [])
