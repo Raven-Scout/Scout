@@ -53,6 +53,8 @@ The thread list row shows the newest result instead of only a run count:
 4. `lab show --json` and `lab list --json` carry it all, so any reader gets the same answer.
 5. `lab lint` names the gaps that make the feed wrong: a study linked to no thread, a done study with no date,
    a "where it stands" older than the newest result.
+6. Someone opening the Lab for the first time learns what it is and how to steer it, without leaving the tab
+   (§8).
 
 ## Non-goals
 
@@ -237,6 +239,53 @@ After the engine ships, a vault session:
    text.
 3. Writes a first "where it stands" for every active thread.
 
+### 8. First-visit walkthrough (app)
+
+_Added at the owner's request, 2026-12-07._ Today the Lab tab says only "No research threads yet…" in the list and
+"Choose a thread to read it." in the right pane. Nothing says what a thread or a proposal is, or that commenting
+is how the owner steers.
+
+**Form: a stepped panel in the right pane.** The owner chose this over a coach-mark tour that points at live UI (it
+needs a thread open and breaks when the layout moves) and over a single explainer card (reads as a note, not a
+walkthrough).
+
+```
+HOW THE LAB WORKS                                    2 of 5
+[ small drawing of the part this step is about ]
+Scout proposes, you approve
+Research runs suggest new threads under Needs you. Nothing is
+researched until you approve it; reject what you don't want.
+                       ● ● ○ ○ ○        [Back]  [Next]
+                                     Don't show again
+```
+
+**When it shows.** In the right pane, whenever no thread is selected and either the owner hasn't dismissed it or
+the Lab has no threads yet. Choosing a thread replaces it, as today, and doesn't count as dismissing. "Done" on
+the last step and "Don't show again" dismiss it for good (a `UserDefaults` flag). Once dismissed, the empty right
+pane shows today's "Choose a thread to read it." with a "How the Lab works" link under it, and the list header
+gains the same link; both bring the panel back from step 1.
+
+**The five steps** (copy may be tightened, not changed in substance):
+
+1. **What the Lab is.** Scout keeps a research thread for each question worth working on: the question, what it
+   believes so far, its open questions and its evidence. It works on them in its research runs.
+2. **Scout proposes, you approve.** Research runs suggest new threads under *Needs you*. Nothing is researched
+   until you approve it; reject what you don't want, and close a thread when it's done.
+3. **Read a thread in a minute.** *Where it stands* says what the thread believes now and how old that is.
+   *Latest results* lists what finished and what's running, newest first (§6).
+4. **Steer with comments.** Comment on a thread, a question or an experiment. Scout answers it in its next research
+   run, before other work. 💬 marks a new reply.
+5. **Experiments.** Worded from `lab list`'s `switches.experiments` (already in the JSON): when on, Scout may run
+   small scripts to test a question, and ⚗ marks a thread with one planned or running; when off, Scout only
+   reads and writes, and the step says experiments are off until the owner turns them on in Scout's run-broker
+   config.
+
+**Engine.** None beyond decoding `switches`, which `lab list` already sends. Explaining the app's own screen is
+the app's job; the engine stays the source of every fact the panel states.
+
+**Accessibility.** Back and Next work from the keyboard; VoiceOver reads "Step 2 of 5" and the step's title; the
+step change respects Reduce Motion.
+
 ## Constraints
 
 - No new dependencies. Python stdlib plus what `scout.lab` already uses. No git calls in the read path.
@@ -249,4 +298,6 @@ After the engine ships, a vault session:
 - Module boundaries inside `scout.lab` (one `feed.py` is the suggestion), and whether `summary.py` calls it.
 - Exact Markdown-to-text stripping for headlines, within §1's rules.
 - SwiftUI layout details, row styling and the running marker's look.
+- The walkthrough's step drawings: small static sketches built from the app's own design-system pieces, no
+  screenshots.
 - Test layout, following the existing `tests/lab/` structure.

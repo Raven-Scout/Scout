@@ -2,12 +2,12 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Every Lab thread's page opens with a dated "where it stands" and a feed of its latest results, built by the engine from files sessions already write, and the thread list shows each thread's newest result.
+**Goal:** Every Lab thread's page opens with a dated "where it stands" and a feed of its latest results, built by the engine from files sessions already write, and the thread list shows each thread's newest result. A first visit to the Lab tab walks the owner through what the Lab is and how to steer it.
 
 **Architecture:**
 - **Engine first.** A new `scout.lab.studies` scans the study notes under `knowledge-base/projects/*/research/`. A new `scout.lab.feed` merges them with the thread's Lab experiments, answered questions and timeline into a dated feed plus a "running now" list. `summary.py` adds both to `lab show --json` and `lab list --json`.
-- **The app only draws.** It decodes the new keys and puts two sections at the top of the thread page and one line in the list row. No feed assembly, headline extraction or result counting in Swift; it only formats dates for display.
-- **Two releases.** Part 1 (Tasks 1–8) teaches the parser the optional `## Where it stands` heading and ships everything that reads. Part 2 (Tasks 9–10) adds the `lab standing set` writer and the research-run step. Part 2 merges only after a release containing Part 1 is installed in the vault and in every other engine copy on the machine (spec §3, Rollout).
+- **The app only draws.** It decodes the new keys and puts two sections at the top of the thread page and one line in the list row. The walkthrough is app copy; its one live fact (whether experiments are on) comes from `lab list`'s existing `switches`. No feed assembly, headline extraction or result counting in Swift; it only formats dates for display.
+- **Two releases.** Part 1 (Tasks 1–9) teaches the parser the optional `## Where it stands` heading and ships everything that reads. Part 2 (Tasks 10–11) adds the `lab standing set` writer and the research-run step. Part 2 merges only after a release containing Part 1 is installed in the vault and in every other engine copy on the machine (spec §3, Rollout).
 
 **Tech Stack:** Python 3.12, typer, PyYAML and pytest for the engine; markdown phase files with content tests; SwiftUI and Swift Testing for the app.
 
@@ -414,13 +414,47 @@ struct LabLatest: Decodable, Equatable, Sendable { var kind, id, headline: Strin
 - [ ] **Step 5: Changelog fragment** `apps/macos/changelog.d/lab-latest-results.added.md`: one bullet — each Lab thread opens with where it stands and its latest results, and the list shows each thread's newest result.
 - [ ] **Step 6: Commit** — `feat(app): the Lab list shows each thread's newest result`
 
+### Task 9: First-visit walkthrough (spec §8)
+
+**Files:**
+- Modify: `apps/macos/Scout/Lab/Models/LabDocuments.swift` (decode `switches`), `apps/macos/Scout/Lab/Models/LabListModel.swift` (walkthrough model), `apps/macos/Scout/Lab/Views/LabListView.swift` (right pane, list header)
+- Test: `apps/macos/ScoutTests/Lab/LabListModelTests.swift`, `apps/macos/ScoutTests/Lab/LabListViewTests.swift`, `apps/macos/ScoutTests/Lab/LabContractTests.swift`
+- Modify: `apps/macos/changelog.d/lab-latest-results.added.md` (one more bullet)
+
+**Interfaces:**
+- Produces:
+
+```swift
+struct LabSwitches: Decodable, Equatable, Sendable { var experiments, detached, weights, gpu: Bool }
+// LabListDocument gains `switches: LabSwitches?` (decodeIfPresent; nil from an engine that doesn't send it)
+
+nonisolated enum LabWalkthroughPart { case thread, proposals, page, comments, experiments }  // which sketch a step draws
+nonisolated struct LabWalkthroughStep: Equatable { let title: String; let body: String; let part: LabWalkthroughPart }
+nonisolated enum LabWalkthrough {
+    static let dismissedKey = "lab.walkthroughDismissed"
+    static func steps(experimentsOn: Bool?) -> [LabWalkthroughStep]       // always 5, spec §8's order
+    static func showsPanel(selection: String?, dismissed: Bool, threadCount: Int) -> Bool
+        // selection == nil && (!dismissed || threadCount == 0)
+    static func position(_ index: Int, of count: Int) -> String           // "2 of 5"
+}
+// LabListCopy gains: howItWorks = "How the Lab works", dontShowAgain = "Don't show again", back = "Back", next = "Next", done = "Done"
+```
+
+- Step copy is spec §8's five steps, as written there. Step 5 has three wordings: `experimentsOn == true` (Scout may run small scripts; ⚗ marks a thread with one planned or running), `false` (experiments are off; Scout only reads and writes until the owner turns them on in Scout's run-broker config), `nil` (the `false` wording, since an engine that doesn't report switches doesn't run experiments from the app's point of view).
+- View: the right pane shows the panel when `showsPanel` is true, else today's "Choose a thread to read it." with a `howItWorks` link under it. The list header gains the same link. The link clears the selection, sets the step to 0 and shows the panel even when dismissed (a `@State` override that lasts until a thread is chosen or the panel is closed). "Done" (last step) and "Don't show again" set `@AppStorage(LabWalkthrough.dismissedKey)` to true. Each step draws a small static sketch of its `part` from DS pieces; page dots, Back (hidden on step 1) and Next/Done; step changes go through `withMotion` (Reduce Motion). VoiceOver: the panel's label is `"\(position) · \(title)"`.
+
+- [ ] **Step 1: Write the failing tests:** `steps(experimentsOn:)` returns 5 steps with titles `What the Lab is`, `Scout proposes, you approve`, `Read a thread in a minute`, `Steer with comments`, `Experiments`, and step 5's body differs between `true` and `false` and equals `false`'s for `nil`; `showsPanel` truth table (selected thread → false; not dismissed → true; dismissed with 0 threads → true; dismissed with threads → false); `position(1, of: 5) == "2 of 5"`; the list fixture decodes `switches` to the values its JSON holds (read them from the fixture; don't assume), and a list document without `switches` decodes `nil`.
+- [ ] **Step 2–4: Run** `-only-testing:ScoutTests/LabListModelTests`, `-only-testing:ScoutTests/LabListViewTests` and `-only-testing:ScoutTests/LabContractTests` (under the build lock): FAIL, implement, PASS.
+- [ ] **Step 5: Changelog bullet** in `apps/macos/changelog.d/lab-latest-results.added.md`: the Lab tab explains itself on a first visit, in five short steps you can bring back with "How the Lab works".
+- [ ] **Step 6: Commit** — `feat(app): a first-visit walkthrough explains the Lab`
+
 ---
 
 ## Part 2 — the writer (a later release)
 
-Cut `feat/lab-standing-set` from Part 1's tip before Task 9.
+Cut `feat/lab-standing-set` from Part 1's tip before Task 10.
 
-### Task 9: `scoutctl lab standing set`
+### Task 10: `scoutctl lab standing set`
 
 **Files:**
 - Modify: `plugin/engine/scout/lab/writer.py` (`set_standing`, `set_frontmatter_list`)
@@ -440,7 +474,7 @@ Cut `feat/lab-standing-set` from Part 1's tip before Task 9.
 - [ ] **Step 2–4: Run** `.venv/bin/python -m pytest tests/unit/test_lab_writer.py tests/unit/test_lab_ops.py tests/unit/test_lab_cli.py -v`: FAIL, implement, PASS; gates clean.
 - [ ] **Step 5: Commit** — `feat(lab): lab standing set writes a thread's where-it-stands`
 
-### Task 10: Research runs keep "where it stands" current
+### Task 11: Research runs keep "where it stands" current
 
 **Files:**
 - Modify: `plugin/phases/research/knowledge-integration.md` (Step 3d)
