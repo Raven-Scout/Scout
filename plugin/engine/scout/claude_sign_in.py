@@ -404,7 +404,7 @@ def _cancel_held() -> Iterator[None]:
     """A stop signal that arrives in this block cancels at its end instead of inside it.
 
     For starting the CLI: a Cancel raised between the fork and Scout taking charge of the new
-    process would leave ``claude setup-token`` running with nobody to stop it.
+    process would leave the CLI (``claude setup-token``, ``claude auth login``) running with nobody to stop it.
     """
     _GATE.holding = True
     try:
@@ -536,7 +536,8 @@ def _end(proc: subprocess.Popen[bytes], watch: _ExitWatch) -> int | None:
 
 
 class CliStuck(Exception):
-    """``claude setup-token`` was told to stop and couldn't be reaped within a few seconds."""
+    """The CLI (``claude setup-token``, ``claude auth login``) was told to stop and couldn't be reaped within a few
+    seconds."""
 
 
 def run_setup_token_on_pty(
@@ -547,15 +548,41 @@ def run_setup_token_on_pty(
     timeout: float = SIGN_IN_TIMEOUT_SECONDS,
     clock: Callable[[], float] = time.monotonic,
 ) -> tuple[int | None, str]:
-    """Run ``claude setup-token`` on a new pseudo-terminal until it exits.
+    """Run ``claude setup-token`` on a new pseudo-terminal until it exits (:func:`run_cli_on_pty`).
+
+    Settled once it has printed its success line and a whole token: the token is complete, and
+    the check decides whether it works.
+    """
+    return run_cli_on_pty(
+        [claude_bin, "setup-token"],
+        on_event=on_event,
+        settled=_token_settled,
+        code_fd=code_fd,
+        timeout=timeout,
+        clock=clock,
+    )
+
+
+def run_cli_on_pty(
+    argv: list[str],
+    *,
+    on_event: Callable[[SignInEvent], None],
+    settled: Callable[[str], bool],
+    reply: tuple[str, bytes] | None = None,
+    code_fd: int | None = None,
+    timeout: float = SIGN_IN_TIMEOUT_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
+) -> tuple[int | None, str]:
+    """Run a browser sign-in CLI (``argv``) on a new pseudo-terminal until it exits.
 
     Returns ``(exit code, everything it drew)``; the exit code is None when it was stopped on
-    the time limit. A CLI that has printed its success line and a whole token and then drawn
-    nothing for ``_SETTLED_SECONDS`` is stopped and counted as done (0): the token is complete,
-    and the check decides whether it works. Lines read from ``code_fd`` (a code the sign-in page
-    showed) are typed into the CLI. Raises OSError when the CLI can't start, Cancelled when a
-    signal arrives. Nothing the CLI started outlives the run: its process group is killed at the
-    end, however the run ends.
+    the time limit. A CLI whose screen is ``settled`` (its success is on screen, all Scout needs)
+    and that then draws nothing for ``_SETTLED_SECONDS`` is stopped and counted as done (0).
+    ``reply = (marker, data)``: the first time ``marker`` shows on the screen, ``data`` is typed
+    into the CLI once (``claude auth login`` waits for Enter after its success line). Lines read
+    from ``code_fd`` (a code the sign-in page showed) are typed into the CLI. Raises OSError when
+    the CLI can't start, Cancelled when a signal arrives. Nothing the CLI started outlives the run:
+    its process group is killed at the end, however the run ends.
 
     This process keeps its own handle on the terminal's CLI side until the CLI has exited: macOS
     throws away output not yet read once the last handle on that side closes, and the CLI prints
@@ -571,7 +598,7 @@ def run_setup_token_on_pty(
         _set_winsize(slave)
         with _cancel_held():  # a Cancel now waits until the CLI is one this function will stop
             proc = subprocess.Popen(
-                [claude_bin, "setup-token"],
+                argv,
                 stdin=slave,
                 stdout=slave,
                 stderr=slave,
@@ -584,6 +611,7 @@ def run_setup_token_on_pty(
         deadline = clock() + timeout
         last_drawn = clock()
         code_buf = b""
+        replied = reply is None
         on_event(SignInEvent("waiting_for_browser"))
         while True:
             if clock() > deadline:
@@ -591,8 +619,8 @@ def run_setup_token_on_pty(
                 # limit is what ended it. A Cancel likewise stays "cancelled" (the except below).
                 _end(proc, exited)
                 return None, screen.raw
-            if clock() - last_drawn >= _SETTLED_SECONDS and _settled(screen):
-                # It printed its token and then sat there: done, whatever stopping it made it exit with.
+            if clock() - last_drawn >= _SETTLED_SECONDS and settled(screen.raw):
+                # It said it succeeded and then sat there: done, whatever stopping it made it exit with.
                 _ended(_end(proc, exited))
                 return 0, screen.raw
             watch = [master] + ([code_fd] if code_fd is not None else [])
@@ -612,6 +640,10 @@ def run_setup_token_on_pty(
                     last_drawn = clock()
                 screen.raw += chunk.decode("utf-8", errors="replace")
                 _report(screen, on_event)
+                if not replied and reply is not None and reply[0] in strip_ansi(screen.raw[-20000:]):
+                    replied = True
+                    with contextlib.suppress(OSError):  # it already exited: the exit check below sees it
+                        os.write(master, reply[1])
             if code_fd is not None and code_fd in ready:
                 data = os.read(code_fd, 4096)
                 if not data:
@@ -653,9 +685,9 @@ def _ended(code: int | None) -> int:
     return code
 
 
-def _settled(screen: _Screen) -> bool:
-    """The CLI has said it made the token and Scout can read all of it."""
-    return _SUCCESS_LINE in strip_ansi(screen.raw[-20000:]) and find_token(screen.raw) is not None
+def _token_settled(raw: str) -> bool:
+    """``claude setup-token`` has said it made the token and Scout can read all of it."""
+    return _SUCCESS_LINE in strip_ansi(raw[-20000:]) and find_token(raw) is not None
 
 
 def _drain(

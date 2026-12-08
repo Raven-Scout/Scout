@@ -5936,14 +5936,23 @@ def _register_auth() -> None:
         raise typer.Exit(code=code)
 
     @auth_app.command("status")
-    def cli_auth_status(json_out: bool = typer.Option(False, "--json", help="Emit JSON.")) -> None:
-        """Which sign-in scheduled runs use and, for a token, when it expires. Exits 1 on a problem."""
+    def cli_auth_status(
+        json_out: bool = typer.Option(False, "--json", help="Emit JSON."),
+        claude_bin: str = typer.Option("", "--claude-bin", help="The claude CLI. Default: auto-detect."),
+    ) -> None:
+        """Which sign-in scheduled runs use, when the token expires and when the Claude login ends. Exits 1 on a
+        problem with the token."""
+        import dataclasses as _dc
         import json as _json
         import os as _os
 
         from scout import claude_auth as _ca
+        from scout import claude_login as _cl
+        from scout import claude_sign_in as _si
 
-        st = _ca.status()
+        login = _cl.read_login_state(_si.claude_bin_or_default(claude_bin))
+        _ca.record_login_state(login, source="auth-status")
+        st = _dc.replace(_ca.status(), login=login)
         if json_out:
             typer.echo(_json.dumps(st.to_dict()))
         else:
@@ -6065,6 +6074,72 @@ def _register_auth() -> None:
                 typer.echo(result.message)
                 if result.ok:
                     typer.echo(result.status.describe())
+        raise typer.Exit(code=0 if result.ok else 2 if result.reason == "no_claude" else 1)
+
+    @auth_app.command("login")
+    def cli_auth_login(
+        json_out: bool = typer.Option(False, "--json", help="Emit progress and the result as JSON lines."),
+        claude_bin: str = typer.Option("", "--claude-bin", help="The claude CLI. Default: auto-detect."),
+    ) -> None:
+        """Sign in to Claude again: renew the interactive login scheduled runs use, in your browser.
+
+        Runs `claude auth login` on a terminal Scout owns, so it opens your browser, then reads the
+        login back to confirm it. The stored long-lived token, if any, is left alone. If the sign-in
+        page shows a code, type it on stdin. Exit: 0 signed in, 1 not (see the reason), 2 couldn't start.
+        """
+        import json as _json
+        import sys as _sys
+
+        from scout import claude_auth as _ca
+        from scout import claude_login as _cl
+        from scout import claude_sign_in as _si
+
+        try:
+            interactive = _sys.stdin.isatty()
+        except (OSError, ValueError):
+            interactive = False
+        if not json_out and not interactive:
+            typer.echo("scoutctl auth login needs a terminal or --json (the Scout app uses --json).")
+            raise typer.Exit(code=2)
+
+        def emit(payload: dict) -> None:
+            if json_out:
+                typer.echo(_json.dumps(payload))
+            _sys.stdout.flush()
+
+        def on_event(ev: _si.SignInEvent) -> None:
+            if json_out:
+                emit(ev.to_dict())
+            elif ev.kind == "waiting_for_browser" and ev.url:
+                typer.echo(f"If your browser didn't open, sign in here: {ev.url}")
+            elif ev.kind == "code_prompt":
+                typer.echo("If the page shows a code, type it here and press Return.")
+            elif ev.kind == "verifying":
+                typer.echo("Checking the Claude login…")
+
+        code_fd: int | None = None
+        if not interactive:  # the app types a code the sign-in page showed on stdin
+            try:
+                code_fd = _sys.stdin.fileno()
+            except (OSError, ValueError):
+                code_fd = None
+        store = _ca.default_store()
+        # The same lock as `auth sign-in` and `auth clear`: one sign-in at a time.
+        with _si.sign_in_lock(_si.lock_path(store)) as refusal, _si.no_core_dumps(), _si.cancel_on_signals():
+            try:
+                if refusal is not None:
+                    result = _cl.refused_login(store, refusal)
+                else:
+                    result = _cl.log_in(
+                        store, claude_bin=_si.claude_bin_or_default(claude_bin), on_event=on_event, code_fd=code_fd
+                    )
+            except _si.Cancelled:  # stopped before the sign-in began: nothing ran
+                result = _cl.LoginResult(False, "cancelled", "The sign-in was cancelled.", None, _ca.status(store))
+            # Still inside cancel_on_signals: a stop signal now is ignored, so the done line is whole.
+            if json_out:
+                emit(result.to_dict())
+            else:
+                typer.echo(result.message)
         raise typer.Exit(code=0 if result.ok else 2 if result.reason == "no_claude" else 1)
 
     @auth_app.command("verify")
