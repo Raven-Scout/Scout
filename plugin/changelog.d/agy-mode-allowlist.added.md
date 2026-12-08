@@ -1,3 +1,0 @@
-- A scheduled run on a runtime other than Claude Code is refused unless it is a research run (`mode_needs_connectors`). Briefing, consolidation and dreaming runs read your claude.ai connectors (Gmail, Calendar, Slack, Linear), and only Claude Code has those. A run whose kind can't be told is refused too, and `scoutctl doctor` names each slot that will be skipped.
-- A research run with no tool for its wrap notification's channel skips that notification, says so in its final message, and still succeeds.
-- Antigravity runs follow your `$XDG_CONFIG_HOME` to find your git and gh config, as git and gh do. One that is outside your home folder is ignored.

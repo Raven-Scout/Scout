@@ -1,1 +1,0 @@
-- **Sign in with Claude** for scheduled runs, in Settings ▸ Engine and the last setup step: one button opens your browser and, once you approve, gives scheduled runs a sign-in of their own that lasts a year. Scout checks it before saying it worked, reminds you about 30 days before it expires, and "Use my Claude login instead" switches back. No Terminal and nothing to copy (#894).
