@@ -1748,8 +1748,8 @@ def _sqlite_sql(sql: str, out: SqliteCall) -> None:
     """The files SQL reads and writes: ``readfile``, ``fsdir``, ``zipfile`` and ``writefile`` with a path given as
     a string (whatever comments or quotes name the function: ``"readfile"/**/('F')``), ``ATTACH 'F'`` and
     ``VACUUM INTO 'F'`` (ATTACH's database is written too, unless read-only). ``fsdir``/``zipfile`` named any other
-    way than that call (a table, ``USING``), a path SQL builds, and ``edit()``, ``load_extension()``, ``fts3_tokenizer()``,
-    ``sha3_query()`` (SQL in a string) or ``eval()``, are refused."""
+    way than that call (a table, ``USING``), a path SQL builds, and ``edit()``, ``load_extension()``,
+    ``fts3_tokenizer()``, ``sha3_query()`` (SQL in a string) or ``eval()``, are refused."""
     tokens = _sqlite_tokens(sql)
 
     def at(k: int) -> tuple[str, str]:

@@ -540,8 +540,12 @@ def test_sqlite3_allows_what_the_gate_can_check(args: list[str], stdin: tuple[st
         # table, .import's single-dash options anywhere
         (["-readonly", "db", "select 1"], [("db", FILE)], [], False),
         (["-readonly", "db", "attach 'a.db' as a"], [("db", FILE), ("a.db", FILE)], [], False),
-        (["-readonly", "db", ".open b.db", "attach 'a.db' as a"], [("db", FILE), ("b.db", FILE), ("a.db", FILE)],
-         ["b.db", "a.db"], False),  # fmt: skip
+        (
+            ["-readonly", "db", ".open b.db", "attach 'a.db' as a"],
+            [("db", FILE), ("b.db", FILE), ("a.db", FILE)],
+            ["b.db", "a.db"],
+            False,
+        ),  # fmt: skip
         (["db", ".open --readonly b.db"], [("db", FILE), ("b.db", FILE)], ["db"], False),
         (["file:d%20b?mode=ro", "select 1"], [("d b", FILE)], [], False),
         (["file:///x/db#f", "select 1"], [("/x/db", FILE)], ["/x/db"], False),
