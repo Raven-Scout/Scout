@@ -136,6 +136,56 @@ def test_signin_says_when_agy_cant_start(base: Path) -> None:
         install.signin(RID, binary=AGY, base=base, interactive=missing, tty=True)
 
 
+def test_signin_refuses_a_template_with_a_link_where_agy_writes(base: Path, tmp_path: Path) -> None:
+    template = _template(base)
+    (tmp_path / "elsewhere").mkdir()
+    (template / ".local" / "share").rmdir()
+    (template / ".local" / "share").symlink_to(tmp_path / "elsewhere")
+    agy = Agy()
+    with pytest.raises(install.InstallError, match="won't start the CLI in a template shaped like that"):
+        install.signin(RID, binary=AGY, base=base, interactive=agy, tty=True)
+    assert agy.calls == []
+
+
+def test_signin_says_when_it_cant_prune_the_session(base: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _template(base)
+
+    def prune(_home: Path, _rid: str) -> list[str]:
+        raise run_home.RunHomeError("synthetic prune failure")
+
+    monkeypatch.setattr(run_home, "prune", prune)
+    with pytest.raises(install.InstallError, match="synthetic prune failure"):
+        install.signin(RID, binary=AGY, base=base, interactive=Agy(), tty=True)
+
+
+def test_install_says_when_it_cant_make_the_xdg_folders(base: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def make(_home: Path) -> list[str]:
+        raise run_home.RunHomeError("synthetic xdg failure")
+
+    monkeypatch.setattr(run_home, "make_xdg_folders", make)
+    with pytest.raises(install.InstallError, match="synthetic xdg failure"):
+        _template(base)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_a_sign_in_the_owner_cant_open_is_a_problem(base: Path, signed_in: list[Any]) -> None:
+    template = _template(base)
+    install.signin(RID, binary=AGY, base=base, interactive=Agy(), tty=True)
+    (template / SIGNIN_REL).chmod(0)
+    try:
+        _changed, problems = install.sign_in_file_problems(RID, template)
+    finally:
+        (template / SIGNIN_REL).chmod(0o600)
+    assert problems and f"sign-in {SIGNIN_REL} can't be read" in problems[0]
+
+
+def test_the_interactive_cli_is_its_exit_code(tmp_path: Path) -> None:
+    import sys
+
+    argv = [sys.executable, "-c", "raise SystemExit(3)"]
+    assert install._interactive(argv, env=dict(os.environ), cwd=str(tmp_path)) == 3
+
+
 def test_a_keychain_fallback_left_in_the_template_is_drift(base: Path, signed_in: list[Any]) -> None:
     """agy's Keychain fallback writes outside its own folder (2C.4 v2 spike): reported, never kept quietly."""
     template = _template(base)

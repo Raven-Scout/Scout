@@ -500,6 +500,65 @@ def test_sqlite3_allows_what_the_gate_can_check(args: list[str], stdin: tuple[st
     assert found is not None and not found.sqlite_refused, (args, stdin)
 
 
+@pytest.mark.parametrize(
+    ("args", "reads", "writes", "refused"),
+    [
+        # SQL: a `--` comment, a doubled quote, zipfile, ATTACH of a memory database, VACUUM INTO
+        (["db", "select 1 -- readfile\nfrom t"], [("db", FILE)], [], False),
+        (["db", "select readfile('it''s')"], [("db", FILE), ("it's", FILE)], [], False),
+        (["db", "select * from zipfile('z.zip')"], [("db", FILE), ("z.zip", FILE)], ["z.zip"], False),
+        (["db", "ATTACH ':memory:' AS m"], [("db", FILE)], [], False),
+        (["db", "VACUUM main INTO 'o.db'"], [("db", FILE)], ["o.db"], False),
+        (["db", "VACUUM INTO name"], [("db", FILE)], [], True),
+        (["db", "VACUUM"], [("db", FILE)], [], False),
+        # .archive: a value in the bundle, list only, remove, an option or letter it doesn't have
+        (["db", ".ar -cfx.sqlar d"], [("db", FILE), ("d", COVERS), ("x.sqlar", FILE)], ["x.sqlar"], False),
+        (["db", ".ar -tf x.sqlar"], [("db", FILE), ("x.sqlar", FILE)], [], False),
+        (["db", ".ar -r m"], [("db", FILE)], ["db"], False),
+        (["db", ".ar --nosuch d"], [("db", FILE)], [], True),
+        (["db", ".ar -cQ d"], [("db", FILE)], [], True),
+        (["db", ".ar -cf"], [("db", FILE)], [], True),  # -f's value missing
+        # dot commands: unbalanced quotes, a lone dot, a harmless one with words
+        (["db", '.import "f t'], [("db", FILE)], [], True),
+        (["db", "."], [("db", FILE)], [], False),
+        (["db", ".mode csv"], [("db", FILE)], [], False),
+        (["db", ".output"], [("db", FILE)], [], False),
+    ],
+)
+def test_sqlite_call_reads_writes_and_refusals(
+    args: list[str], reads: list[tuple[str, str]], writes: list[str], refused: bool
+) -> None:
+    from scout.kb.other_reads import sqlite_call
+
+    call = sqlite_call(args, ())
+    assert (list(dict.fromkeys(call.reads)), list(dict.fromkeys(call.writes)), call.refused) == (reads, writes, refused)
+
+
+def test_sqlite3_reads_an_echo_it_cant_split_word_by_word() -> None:
+    found = other_reads("sqlite3", ["db"], ["echo 'select 1; .sh cat f"])  # an unbalanced quote
+    assert found is not None and found.sqlite_refused
+
+
+@pytest.mark.parametrize(
+    ("fed", "alone"),
+    [
+        ('echo "select 1; select 2"', True),
+        ("printf 'a|b&c'", True),
+        ('echo "a\\"b"', True),
+        ("echo a; cat f", False),
+        ("echo a | tee f", False),
+        ('echo "$(cat f)"', False),
+        ("echo `cat f`", False),
+        ("echo 'unbalanced", False),
+        ("cat f", False),
+    ],
+)
+def test_an_echo_alone_is_one_echo_or_printf(fed: str, alone: bool) -> None:
+    from scout.kb.live_run import _echo_alone
+
+    assert _echo_alone(fed) is alone
+
+
 def test_sqlite3s_writes_are_the_write_gates() -> None:
     """`.output F`, `.once F`, writefile and VACUUM INTO write a file: the write gate judges it (copy_writes)."""
     from scout.kb.other_reads import copy_writes
