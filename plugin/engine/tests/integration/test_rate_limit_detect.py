@@ -164,3 +164,53 @@ def test_the_row_is_written_without_scoutctl(vault: Path) -> None:
     assert result.returncode == 0, result.stderr
     (row,) = _tracker(vault)
     assert "resets_at" not in row
+
+
+# ---------- a runtime that isn't Claude Code (plan 2F.2) ----------
+
+AGY_QUOTA = 'AGY_ERROR: {"status":"RESOURCE_EXHAUSTED","message":"individual quota reached"}\n'
+
+
+def _agy_env(vault: Path, **extra: str) -> dict[str, str]:
+    return {**os.environ, "SCOUT_AGENT_RUNTIME": "antigravity", "SCOUT_DATA_DIR": str(vault), **extra}
+
+
+def test_an_agy_quota_is_detected_by_its_adapter_and_names_the_runtime(vault: Path) -> None:
+    _real_scoutctl(vault)
+    detect = _install(vault, "rate-limit-detect.sh")
+    log = _log(vault, "=== Scout run starting ===\n" + AGY_QUOTA)
+
+    result = subprocess.run(
+        [str(detect), str(log), "--write-tracker"], env=_agy_env(vault), capture_output=True, text=True, check=False
+    )
+
+    assert result.returncode == 0, result.stderr
+    (row,) = _tracker(vault)
+    assert row["type"] == "rate_limit" and row["agent_runtime"] == "antigravity" and row["provider"] == "google"
+
+
+@pytest.mark.parametrize("log_text", RATE_LIMITED)
+def test_claudes_patterns_never_read_an_agy_log(vault: Path, log_text: str) -> None:
+    """In an agy run's log those words are the model's text in the event stream, or nobody's: not agy's quota."""
+    _real_scoutctl(vault)
+    detect = _install(vault, "rate-limit-detect.sh")
+    event = json.dumps({"type": "step_update", "step_type": "agent_response", "text": log_text})
+
+    result = subprocess.run(
+        [str(detect), str(_log(vault, event + "\n")), "--write-tracker"], env=_agy_env(vault), check=False
+    )
+
+    assert result.returncode == 1
+    assert not (vault / ".scout-logs" / "usage-tracker.jsonl").exists()
+
+
+def test_an_agy_run_without_an_engine_detects_nothing(vault: Path) -> None:
+    detect = _install(vault, "rate-limit-detect.sh")
+    log = _log(vault, AGY_QUOTA + "You've hit your session limit · resets 3pm\n")
+
+    result = subprocess.run(
+        [str(detect), str(log), "--write-tracker"], env=_agy_env(vault, PATH="/usr/bin:/bin"), check=False
+    )
+
+    assert result.returncode == 1
+    assert not (vault / ".scout-logs" / "usage-tracker.jsonl").exists()

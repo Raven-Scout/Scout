@@ -209,6 +209,9 @@ class OutcomeRow:
     agent_runtime: str | None = None
     # Why the run is on claude-code instead of the runtime it was set to: "resolve_failed"; None when it isn't.
     agent_runtime_fallback: str | None = None
+    # Tool calls the runtime denied in this run (its events file, plan 2F.1): Scout's pre-tool gate and the runtime's
+    # own permission engine together. None when there were none, and for Claude Code, which keeps no events file.
+    denied_actions: int | None = None
     # The model the runner passed to the agent (scoutctl model resolve).
     model: str | None = None
     # Which runner wrote the row (scout | dreaming | research) and what started it
@@ -349,6 +352,7 @@ def _parse_row(obj: object) -> OutcomeRow | None:
         agent_runtime_fallback=obj["agent_runtime_fallback"]
         if obj.get("agent_runtime_fallback") in _RUNTIME_FALLBACKS
         else None,
+        denied_actions=_opt_nonneg(obj.get("denied_actions")) or None,
         model=_opt_token(obj.get("model"), _MODEL_RE),
         runner=obj["runner"] if obj.get("runner") in _RUNNERS else None,
         trigger=obj["trigger"] if obj.get("trigger") in _TRIGGERS else None,
@@ -1038,8 +1042,48 @@ def gates_findings(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
 
 def runtime_findings(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
     """Runs skipped because their agent runtime was refused (spec 2026-11-13 §8.3 rule 5: agent_runtime.refused),
-    and slots whose newest run fell back to claude-code (agent_runtime.fallback)."""
-    return [*_refused_runtime(rows, vault=vault), *_fallback_runtime(rows, vault=vault)]
+    slots whose newest run fell back to claude-code (agent_runtime.fallback), and slots whose newest run had tool
+    calls denied (agent_runtime.denied_calls)."""
+    return [
+        *_refused_runtime(rows, vault=vault),
+        *_fallback_runtime(rows, vault=vault),
+        *_denied_calls(rows, vault=vault),
+    ]
+
+
+def _denied_calls(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
+    """Slots whose newest run had tool calls denied (plan 2F.1). A run going on after a denial is how the gates are
+    meant to work, so this is yellow: it says a phase may have missed something, not that anything leaked. Only
+    rows that name a runtime count, as for the fallback."""
+    newest: dict[str, OutcomeRow] = {}
+    for r in rows:
+        if r.agent_runtime is not None:
+            newest[r.slot] = r
+    denied = sorted((r for r in newest.values() if r.denied_actions), key=lambda r: r.finished_at)
+    if not denied:
+        return []
+    total = sum(r.denied_actions or 0 for r in denied)
+    slots = ", ".join(sorted({r.slot for r in denied}))
+    which = f"Slot {slots}'s last run" if len(denied) == 1 else f"The last run of slots {slots}"
+    log = _run_log(vault, denied[-1])
+    return [
+        Finding(
+            id="agent_runtime.denied_calls",
+            severity="yellow",
+            since=denied[0].finished_at,
+            summary=(
+                f"{which} had {count(total, 'tool call')} denied, by Scout's privacy gate or the agent runtime's "
+                "own permissions. The run carried on without them, so it may have missed something."
+            ),
+            fix=(
+                "Look in the run's log for the denied calls. If a phase keeps needing something the gate refuses, "
+                "run `scoutctl agent-runtime check --slot <slot>`; if the denials kept private files private, "
+                "there is nothing to do."
+            ),
+            source="ledger",
+            log=str(log) if log else None,
+        )
+    ]
 
 
 def _fallback_runtime(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:

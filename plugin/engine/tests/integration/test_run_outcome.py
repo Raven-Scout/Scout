@@ -862,3 +862,67 @@ def test_a_row_names_its_runner_kind_when_the_runner_says(
     _record(outcome, "manual", 0, _log(vault, ""), **env)
 
     assert _ledger(vault)[-1].get("runner") == expected
+
+
+# ---------- denied calls from an agy run's events (plan 2F.1) ----------
+
+# Answers `agent-runtime events` with the summary it was given; records every call.
+SCOUTCTL_EVENTS_STUB = """#!/usr/bin/env python3
+import json, sys
+with open({calls!r}, "a") as fh:
+    fh.write(json.dumps(sys.argv[1:]) + "\\n")
+if sys.argv[1:3] == ["agent-runtime", "events"]:
+    print({summary!r})
+"""
+
+
+def _events_outcome(vault: Path, calls: Path, summary: str) -> Path:
+    stub = _script(vault / "bin" / "scoutctl", SCOUTCTL_EVENTS_STUB.format(calls=str(calls), summary=summary))
+    return _install(vault, scoutctl=stub)
+
+
+AGY_RUN = {"SCOUT_AGENT_RUNTIME": "antigravity", "SCOUT_RUN_NAME": "scout-evening-20261208-1800"}
+
+
+def test_an_agy_runs_denied_calls_reach_the_row(vault: Path, calls: Path) -> None:
+    outcome = _events_outcome(vault, calls, json.dumps({"denied": 2, "tokens": 100}))
+
+    result = _record(outcome, "evening-consolidation", 0, _log(vault, ""), **AGY_RUN)
+
+    assert result.returncode == 0, result.stderr
+    (row,) = _ledger(vault)
+    assert row["denied_actions"] == 2 and row["agent_runtime"] == "antigravity"
+    assert ["agent-runtime", "events", "--runtime", "antigravity", "--name", AGY_RUN["SCOUT_RUN_NAME"], "--json"] in (
+        _notices(calls)
+    )
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        pytest.param(json.dumps({"denied": 0}), id="none-denied"),
+        pytest.param(json.dumps({"denied": "2"}), id="not-a-number"),
+        pytest.param(json.dumps({"denied": True}), id="a-bool"),
+        pytest.param("no events file", id="not-json"),
+        pytest.param("", id="empty"),
+    ],
+)
+def test_no_count_leaves_the_key_out(vault: Path, calls: Path, summary: str) -> None:
+    outcome = _events_outcome(vault, calls, summary)
+    _record(outcome, "evening-consolidation", 0, _log(vault, ""), **AGY_RUN)
+    assert "denied_actions" not in _ledger(vault)[-1]
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        pytest.param({"SCOUT_AGENT_RUNTIME": "claude-code", "SCOUT_RUN_NAME": "x"}, id="claude-code"),
+        pytest.param({"SCOUT_AGENT_RUNTIME": "antigravity"}, id="no-run-name"),
+        pytest.param({"SCOUT_RUN_NAME": "x"}, id="no-runtime"),
+    ],
+)
+def test_events_are_read_only_for_a_named_run_on_another_runtime(vault: Path, calls: Path, env: dict) -> None:
+    outcome = _events_outcome(vault, calls, json.dumps({"denied": 2}))
+    _record(outcome, "evening-consolidation", 0, _log(vault, ""), **env)
+    assert "denied_actions" not in _ledger(vault)[-1]
+    assert not any(argv[:2] == ["agent-runtime", "events"] for argv in _notices(calls))

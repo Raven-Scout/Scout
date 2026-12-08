@@ -463,6 +463,15 @@ Tests: `test_install_writes_only_its_own_key`, `test_install_is_idempotent`, `te
 
 - `classify_failure`'s `usage_limit(resets_at)` feeds the existing back-off keyed by runtime (`budget_check.py`), so an agy quota hit doesn't pause Claude slots. Test: `test_a_google_quota_hit_pauses_only_agy_slots`.
 
+**Built in 2F (2026-12-08, synthetic stream-json and fake CLIs only; no real agy turn).**
+
+- `base.RunEvent` also has an `unparsed` type, so a line that isn't the runtime's event is counted, not dropped. Usage events carry the parts agy reports (input, output, cache read) and whether they are the run's final usage. Claude Code, Codex and Gemini return no events. `tests/fixtures/agy/stream-json-run.jsonl` is synthetic, from the findings' event shapes.
+- The tee is in `scoutctl agent-runtime exec`, not the runner: for a runtime that isn't Anthropic's, exec stays the CLI's parent (even with no run timeout) and copies its stdout line by line to fd 1 (the run log, as before) and to `.scout-logs/<run name>.events.jsonl` (`scout/agent_runtimes/run_events.py`; opened `O_APPEND|O_NOFOLLOW`, 0600). A failed write stops only that copy: the pipe is always drained. Retries append to the same file (one run name), and the summary splits attempts on `init`: a finished attempt counts its final usage, a killed one the sum of its steps.
+- `budget record-run` for such a runtime writes `cost_kind: unpriced`, `budget_spent: 0`, `tokens` (and its parts) and `attempts`. With no events file, no usage, or stray lines, it also writes an `agent_runtime.unparsed` event (reason `no_events_file`, `no_usage` or `unparsed_lines`).
+- `denied` is the pre-tool gate's refusals (a tool step whose error says the pre-tool hook denied it) plus `len(result.denied_actions)`. `scoutctl agent-runtime events --runtime R --name N [--json]` prints the summary. `run-outcome.sh` calls it when the runner passes `SCOUT_RUN_NAME` and the runtime isn't Claude Code, and writes `denied_actions` when it is above 0. The ledger contract (`scoutctl runs --json`) gains `denied_actions` (null when none). Run health's `agent_runtime.denied_calls` is yellow, for each slot's newest run that names a runtime.
+- 2F.2: `scoutctl agent-runtime classify --runtime R LOG [--write-tracker]` runs the adapter's `classify_failure` on the log's whole last lines (never a line cut mid-way). `rate-limit-detect.sh` uses it for any runtime that isn't Claude Code, and never Claude's patterns there; with no engine it detects nothing. Its `rate_limit` row carries `agent_runtime` and `provider`. `budget_check.decide(runtime=)` counts only that runtime's `rate_limit` rows and failed runs (a row without `agent_runtime` is Claude Code's); the window's cost stays everyone's. The runners pass the slot as `SCOUT_BUDGET_SLOT` (an env var, so an older engine ignores it), and `budget check` resolves the slot's runtime.
+- Left for later: pruning old `*.events.jsonl` (run logs aren't pruned either), and `run-outcome.sh`'s own failure class for an agy run (still Claude's patterns; health only).
+
 ---
 
 ## PR 2G: Neutral connector keys (contract change, ONE commit; spec §8.8)

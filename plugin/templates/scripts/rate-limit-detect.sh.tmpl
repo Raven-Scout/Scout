@@ -19,6 +19,23 @@ if [ -z "$LOG_FILE" ] || [ ! -f "$LOG_FILE" ]; then
     exit 2
 fi
 
+# A runtime that isn't Claude Code (the runner's SCOUT_AGENT_RUNTIME) is classified by its own adapter
+# (`scoutctl agent-runtime classify`, plan 2F.2): the patterns below would read its model's text in the event
+# stream as a quota message. Its row carries the runtime, so the budget check backs off only that runtime's
+# slots. With no engine there is no detection, rather than Claude's patterns guessing.
+AGENT_RUNTIME="${SCOUT_AGENT_RUNTIME:-}"
+if [ -n "$AGENT_RUNTIME" ] && [ "$AGENT_RUNTIME" != "claude-code" ]; then
+    SCOUTCTL="{{SCOUTCTL_BIN}}"
+    [ -x "$SCOUTCTL" ] || SCOUTCTL="$(command -v scoutctl 2>/dev/null || true)"
+    [ -n "$SCOUTCTL" ] || exit 1
+    CLASSIFY_ARGS=(agent-runtime classify --runtime "$AGENT_RUNTIME")
+    [ "$WRITE_TRACKER" = "--write-tracker" ] && CLASSIFY_ARGS+=(--write-tracker)
+    if "$SCOUTCTL" "${CLASSIFY_ARGS[@]}" "$LOG_FILE" >/dev/null 2>&1; then
+        exit 0
+    fi
+    exit 1
+fi
+
 # Patterns that indicate rate limiting or capacity issues
 PATTERNS=(
     'rate.?limit'

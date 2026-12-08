@@ -110,3 +110,49 @@ def test_the_protection_card_leaves_the_fallback_to_the_health_panel(tmp_path: P
     v = tmp_path / "Scout"
     rows = [health._parse_row(_row(NOW - timedelta(hours=1), extra=_FELL))]
     assert [r for r in rows if r] and not run_protection.ledger_problems(v, [r for r in rows if r], now=NOW)
+
+
+# -- agent_runtime.denied_calls (plan 2F.1) ------------------------------------------------------------------------
+
+_AGY: dict[str, object] = {"agent_runtime": "antigravity"}
+
+
+def _denied_finding(tmp_path: Path, rows: list[dict[str, object]]) -> health.Finding | None:
+    v = tmp_path / "Scout"
+    (v / ".scout-logs").mkdir(parents=True)
+    (v / ".scout-logs" / "run-outcomes.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    return {f.id: f for f in health.evaluate(v, now=NOW).findings}.get("agent_runtime.denied_calls")
+
+
+def test_a_run_with_denied_calls_is_yellow(tmp_path: Path) -> None:
+    rows = [_row(NOW - timedelta(hours=1), extra={**_AGY, "denied_actions": 2})]
+    found = _denied_finding(tmp_path, rows)
+    assert found is not None and found.severity == "yellow"
+    assert found.summary.startswith("Slot dreaming-nightly's last run had 2 tool calls denied")
+    assert found.fix and found.source == "ledger"
+
+
+def test_only_each_slots_newest_run_counts(tmp_path: Path) -> None:
+    rows = [
+        _row(NOW - timedelta(hours=3), slot="night", extra={**_AGY, "denied_actions": 1}),
+        _row(NOW - timedelta(hours=2), slot="noon", extra={**_AGY, "denied_actions": 4}),
+        _row(NOW - timedelta(hours=1), slot="night", extra=_AGY),
+    ]
+    found = _denied_finding(tmp_path, rows)
+    assert found is not None
+    assert found.summary.startswith("Slot noon's last run had 4 tool calls denied")
+
+
+def test_no_denied_calls_no_finding(tmp_path: Path) -> None:
+    rows = [
+        _row(NOW - timedelta(hours=2), extra={**_AGY, "denied_actions": 0}),
+        _row(NOW - timedelta(hours=1), slot="other", extra={**_AGY, "denied_actions": "three"}),
+    ]
+    assert _denied_finding(tmp_path, rows) is None
+
+
+def test_the_ledger_row_carries_denied_actions(tmp_path: Path) -> None:
+    row = health._parse_row(_row(NOW - timedelta(hours=1), extra={**_AGY, "denied_actions": 5}))
+    assert row is not None and row.denied_actions == 5
+    bare = health._parse_row(_row(NOW - timedelta(hours=1), extra={**_AGY, "denied_actions": 0}))
+    assert bare is not None and bare.denied_actions is None

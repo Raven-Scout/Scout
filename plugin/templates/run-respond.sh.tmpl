@@ -177,7 +177,9 @@ fi
 # Budget check — skip if we're over the spending threshold
 BUDGET_CHECK="$SCOUT_DIR/scripts/budget-check.sh"
 if [ -x "$BUDGET_CHECK" ]; then
-    if ! "$BUDGET_CHECK" --verbose >> "$LOG_FILE" 2>&1; then
+    # SCOUT_BUDGET_SLOT: the back-offs read this slot's runtime's rows only (plan 2F.2), so a quota one
+    # provider hit doesn't pause another's slots. An env var, not a flag, so an older engine just ignores it.
+    if ! SCOUT_BUDGET_SLOT="$MODE" "$BUDGET_CHECK" --verbose >> "$LOG_FILE" 2>&1; then
         echo "=== Budget check: skipping this run ===" >> "$LOG_FILE"
         scout_record_skip skipped_budget
         exit 0
@@ -487,6 +489,8 @@ fi
 # (and with it the failure alerting) leaves a trace.
 OUTCOME="$SCOUT_DIR/scripts/run-outcome.sh"
 if [ -x "$OUTCOME" ]; then
+    # SCOUT_RUN_NAME: the run's events file, for a runtime that keeps one (its denied calls, plan 2F.1).
+    export SCOUT_RUN_NAME="$RUN_NAME"
     "$OUTCOME" record "$MODE" "$EXIT_CODE" "$START_TIME" "$LOG_FILE" >> "$LOG_FILE" 2>&1 || true
 fi
 

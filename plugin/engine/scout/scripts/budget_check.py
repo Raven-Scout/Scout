@@ -326,11 +326,22 @@ def window_cost(tracker_path: Path, config: BudgetConfig, *, now: datetime | Non
     return window_cost_of_rows(rows)
 
 
+# A row without ``agent_runtime`` is Claude Code's: every row written before the key existed (run_cost.runtime_keys).
+DEFAULT_RUNTIME = "claude-code"
+
+
+def row_runtime(row: dict) -> str:
+    """The agent runtime a tracker row is about: its ``agent_runtime``, else Claude Code."""
+    runtime = row.get("agent_runtime")
+    return runtime if isinstance(runtime, str) and runtime else DEFAULT_RUNTIME
+
+
 def decide(
     tracker_path: Path,
     config: BudgetConfig,
     *,
     now: datetime | None = None,
+    runtime: str | None = None,
 ) -> BudgetDecision:
     """Return the budget decision for *now* given the tracker history.
 
@@ -340,6 +351,10 @@ def decide(
     the failure-backoff window (×2). A rate_limit event that carries
     ``resets_at`` (the reset time Claude Code named) backs off until then
     instead of for the window.
+
+    With ``runtime`` (the run's agent runtime, plan 2F.2) the back-offs read only that runtime's rows, so one
+    provider's quota or failure never pauses another's slots; the window's cost is everyone's. Without it, every
+    row counts, as before.
     """
     if not tracker_path.exists():
         return BudgetDecision(EXIT_PROCEED, "no tracker — first run")
@@ -358,8 +373,9 @@ def decide(
         ts = row_ts(row)
         if ts is None:
             continue
+        mine = runtime is None or row_runtime(row) == runtime
 
-        if row.get("type") == "rate_limit":
+        if mine and row.get("type") == "rate_limit":
             # A usage limit that named its reset (#407) is waited out exactly:
             # a session limit can outlast the window below by hours, or lift
             # minutes after the run.
@@ -377,6 +393,8 @@ def decide(
             continue
 
         in_window.append((ts, row))
+        if not mine:
+            continue
         try:
             last_exit = int(row.get("exit_code", 0))
         except (TypeError, ValueError):
@@ -387,7 +405,8 @@ def decide(
 
     if limit_lifts_at is not None:
         lifts = limit_lifts_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-        return BudgetDecision(EXIT_BACKOFF, f"Claude usage limit — backing off until {lifts}")
+        who = "Claude" if runtime in (None, DEFAULT_RUNTIME) else runtime
+        return BudgetDecision(EXIT_BACKOFF, f"{who} usage limit — backing off until {lifts}")
 
     if saw_recent_rate_limit:
         return BudgetDecision(
@@ -415,18 +434,34 @@ def decide(
     )
 
 
-def run(*, verbose: bool = False, data_dir: Path | None = None) -> int:
+def slot_runtime(data_dir: Path, slot: str) -> str:
+    """The runtime the slot's run will use (``resolve_runtime``), Claude Code when that can't be resolved: the
+    runner falls back to it then too."""
+    from scout.agent_runtimes.resolve import resolve_runtime
+    from scout.errors import ConfigError
+
+    try:
+        return resolve_runtime(data_dir, slot).runtime
+    except (ConfigError, ValueError, OSError):
+        return DEFAULT_RUNTIME
+
+
+def run(*, verbose: bool = False, data_dir: Path | None = None, slot: str | None = None) -> int:
     """Execute the check and return the appropriate exit code.
 
     ``data_dir`` is exposed so tests can target a tmp vault without setting
-    the environment variable. Production callers leave it None.
+    the environment variable. Production callers leave it None. With ``slot``
+    the back-offs are that slot's runtime's only (:func:`decide`).
     """
     target = data_dir or paths.data_dir()
     tracker_path = paths.logs_dir(target) / "usage-tracker.jsonl"
     config_path = paths.config_path(target)
     config, source = load_config_with_source(config_path)
-    decision = decide(tracker_path, config)
+    runtime = slot_runtime(target, slot) if slot else None
+    decision = decide(tracker_path, config, runtime=runtime)
     if verbose:
+        if runtime is not None:
+            print(f"[budget-check] runtime: {runtime} (slot {slot}); back-offs count its rows only")
         # Say WHICH file supplied the numbers — the silent-defaults fallback
         # is what kept #202 invisible for months.
         state = "" if config_path.exists() else " (missing — using engine defaults)"
@@ -454,6 +489,7 @@ __all__ = [
     "CONFIG_BOUNDS",
     "DEFAULT_DAILY_BUDGET_USD",
     "DEFAULT_FAILURE_BACKOFF_MIN",
+    "DEFAULT_RUNTIME",
     "DEFAULT_SKIP_THRESHOLD_PCT",
     "DEFAULT_WINDOW_HOURS",
     "EXIT_BACKOFF",
@@ -468,6 +504,8 @@ __all__ = [
     "iter_tracker_rows",
     "load_config",
     "load_config_with_source",
+    "row_runtime",
     "run",
+    "slot_runtime",
     "window_cost",
 ]
