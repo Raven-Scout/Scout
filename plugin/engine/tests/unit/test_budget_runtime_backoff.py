@@ -88,6 +88,14 @@ def test_the_runners_slot_picks_the_runtime_whose_back_offs_count(vault: Path) -
     assert budget_check.run(data_dir=vault, slot="evening") == EXIT_PROCEED
 
 
+def test_without_a_slot_the_reason_names_the_limits_own_runtime(vault: Path) -> None:
+    """Every row counts without a slot, so an agy limit pauses the check, and says whose it is (#909 review)."""
+    tracker = _tracker(vault, _google_limit(NOW + timedelta(hours=3)))
+    decision = decide(tracker, CONFIG, now=NOW)
+    assert decision.exit_code == EXIT_BACKOFF
+    assert decision.reason == "antigravity usage limit — backing off until 2026-12-08T15:00:00Z"
+
+
 def test_a_quota_hit_without_a_reset_time_backs_off_only_its_runtime(vault: Path) -> None:
     tracker = _tracker(vault, _google_limit())
     assert decide(tracker, CONFIG, now=NOW, runtime="antigravity").exit_code == EXIT_BACKOFF
@@ -149,8 +157,9 @@ def test_the_window_cost_is_everyones(vault: Path) -> None:
 
 
 def test_without_a_runtime_every_row_counts_as_before(vault: Path) -> None:
-    tracker = _tracker(vault, _google_limit(NOW + timedelta(hours=3)))
-    decision = decide(tracker, CONFIG, now=NOW)
+    """A limit row without a runtime is Claude Code's, and the reason says so, as before 2F."""
+    row = {"ts": _ts(NOW - timedelta(minutes=5)), "type": "rate_limit", "resets_at": _ts(NOW + timedelta(hours=3))}
+    decision = decide(_tracker(vault, row), CONFIG, now=NOW)
     assert decision.exit_code == EXIT_BACKOFF and decision.reason.startswith("Claude usage limit")
 
 

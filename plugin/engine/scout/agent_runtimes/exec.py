@@ -474,7 +474,8 @@ def run(
     env: Mapping[str, str] | None = None,
     execute: bool = True,
 ) -> Sequence[str] | int:
-    """Exec the run (no run timeout and no session-start wait), or run it under them and return its exit code.
+    """Exec the run (no run timeout, no session-start wait and no events file to keep), or run it as the CLI's
+    parent and return its exit code.
 
     ``execute=False`` returns the argv instead (``--print-argv``, tests).
     """
@@ -489,7 +490,8 @@ def run(
     probe = start_probe(runtime, req.vault) if start_s is not None else None
     # A runtime that isn't Claude Code has no Stop hook to count its usage: its stream of events is kept instead
     # (plan 2F.1), so this process stays the CLI's parent to copy it.
-    keeps = runtime.keeps_events and not is_anthropic(runtime)
+    # getattr: an adapter written before 2F has no keeps_events, and keeps none (#909 review).
+    keeps = bool(getattr(runtime, "keeps_events", False)) and not is_anthropic(runtime)
     events_to = run_events.events_path(req.vault, req.run_name) if keeps else None
     if probe is None:
         if req.timeout_s is None and events_to is None:

@@ -395,8 +395,9 @@ export SCOUT_RUN_AWAKE_STARTED
 # and gives a retry only what this run has left of its cap (#561).
 EXIT_CODE=0
 if [ "$AGENT_EXEC" -eq 1 ]; then
-    # Through `scoutctl agent-runtime exec`, which replaces itself with the runtime's CLI, inside the
-    # same sandbox. For claude-code that CLI is claude with the else branch's argv, word for word
+    # Through `scoutctl agent-runtime exec`, inside the same sandbox. It replaces itself with the
+    # runtime's CLI, unless the run has a timeout or the runtime keeps an events file (agy): then it
+    # stays the CLI's parent, waits on it and passes its exit code back (plan 2F.1). For claude-code that CLI is claude with the else branch's argv, word for word
     # (tests/unit/test_agent_runtime_cli.py). SCOUT_AGENT_BIN is only for the wrapper's messages.
     cd "$SCOUT_DIR" && SCOUTCTL_BIN="$SCOUTCTL_BIN" SCOUT_SANDBOX_PROFILE="$SCOUT_SANDBOX_PROFILE" SCOUT_RUN_TYPE=dreaming SCOUT_RUN_STARTED="$START_TIME" SCOUT_AGENT_BIN="$CLAUDE_BIN" \
         "$SCOUT_DIR/scripts/claude-with-retry.sh" \
@@ -466,7 +467,7 @@ if [ $EXIT_CODE -ne 0 ]; then
     echo "{{INSTANCE_NAME}} Dreaming run FAILED with exit code $EXIT_CODE at $(date)" >> "$LOG_DIR/failures.log"
     RATE_DETECT="$SCOUT_DIR/scripts/rate-limit-detect.sh"
     if [ -x "$RATE_DETECT" ]; then
-        if "$RATE_DETECT" "$LOG_FILE" --write-tracker 2>/dev/null; then
+        if "$RATE_DETECT" "$LOG_FILE" --write-tracker --exit-code "$EXIT_CODE" 2>/dev/null; then
             echo "Rate limit detected — logged to usage tracker" >> "$LOG_FILE"
         fi
     fi

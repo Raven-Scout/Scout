@@ -129,7 +129,8 @@ def test_a_run_with_denied_calls_is_yellow(tmp_path: Path) -> None:
     found = _denied_finding(tmp_path, rows)
     assert found is not None and found.severity == "yellow"
     assert found.summary.startswith("Slot dreaming-nightly's last run had 2 tool calls denied")
-    assert found.fix and found.source == "ledger"
+    assert found.source == "ledger" and "`scoutctl agent-runtime check --slot dreaming-nightly`" in (found.fix or "")
+    assert "<slot>" not in (found.fix or "")
 
 
 def test_only_each_slots_newest_run_counts(tmp_path: Path) -> None:

@@ -27,7 +27,7 @@
       },
       {
         "detail": null,
-        "fix": "Look in the run's log for the denied calls. If a phase keeps needing something the gate refuses, run `scoutctl agent-runtime check --slot <slot>`; if the denials kept private files private, there is nothing to do.",
+        "fix": "Look in the run's log for the denied calls. If a phase keeps needing something the gate refuses, run `scoutctl agent-runtime check --slot evening-consolidation`; if the denials kept private files private, there is nothing to do.",
         "id": "agent_runtime.denied_calls",
         "log": ".scout-logs/scout-2026-11-13_17-57.log",
         "severity": "yellow",

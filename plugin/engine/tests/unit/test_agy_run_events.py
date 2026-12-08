@@ -498,3 +498,56 @@ def test_a_cli_that_cant_start_closes_the_events_file(vault: Path, tmp_path: Pat
             events_to=events,
         )
     assert len(os.listdir("/dev/fd")) == before
+
+
+# --- each denial once (#909 review S2) ---------------------------------------------------------------------------
+
+_HOOK_ERROR = "tool call denied by pre-tool hook: [scout:kb-read-gate] people notes are not read by this phase"
+
+
+def _denied_step(index: int, name: str = "read_file") -> str:
+    info = {"name": name, "parameters": {"Path": "/vault/people/someone.md"}, "error": _HOOK_ERROR}
+    return json.dumps(
+        {"type": "step_update", "step_type": "tool", "step_index": index, "tool_name": name, "tool_info": info}
+    )
+
+
+def _result(*actions: dict) -> str:
+    return json.dumps({"type": "result", "status": "success", "denied_actions": list(actions)})
+
+
+def test_a_hook_denial_in_both_the_step_and_the_result_counts_once() -> None:
+    by_index = [json.dumps({"type": "init"}), _denied_step(3), _result({"step_index": 3, "tool_name": "read_file"})]
+    assert run_events.summarize(_agy(), by_index).denied == 1
+    by_reason = [
+        json.dumps({"type": "init"}),
+        _denied_step(3),
+        _result({"tool_name": "read_file", "reason": _HOOK_ERROR}),
+    ]
+    assert run_events.summarize(_agy(), by_reason).denied == 1
+
+
+def test_a_re_emitted_step_counts_once() -> None:
+    lines = [json.dumps({"type": "init"}), _denied_step(3), _denied_step(3), _result()]
+    summary = run_events.summarize(_agy(), lines)
+    assert summary.tool_calls == 1 and summary.denied == 1
+
+
+def test_the_runtimes_own_refusals_still_count_beside_the_hooks() -> None:
+    lines = [
+        json.dumps({"type": "init"}),
+        _denied_step(3),
+        _result(
+            {"tool_name": "read_file", "reason": _HOOK_ERROR},
+            {"tool_name": "run_command", "reason": "permission denied"},
+            {"step_index": 9, "tool_name": "read_file"},
+        ),
+    ]
+    assert run_events.summarize(_agy(), lines).denied == 3  # the hook's once, plus the two agy refused itself
+
+
+def test_a_retry_starts_its_own_count() -> None:
+    """A step index of an earlier attempt isn't the retry's: both attempts' denials count."""
+    lines = [json.dumps({"type": "init"}), _denied_step(3), json.dumps({"type": "init"}), _denied_step(3), _result()]
+    summary = run_events.summarize(_agy(), lines)
+    assert summary.attempts == 2 and summary.denied == 2 and summary.tool_calls == 2

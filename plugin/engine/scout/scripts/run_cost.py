@@ -422,7 +422,7 @@ def _events_runtime() -> AgentRuntime | None:
         runtime = registry.get(runtime_id)
     except KeyError:
         return None
-    return runtime if runtime.keeps_events else None
+    return runtime if getattr(runtime, "keeps_events", False) else None
 
 
 def _utc(when: datetime) -> str:

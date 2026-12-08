@@ -367,6 +367,7 @@ def decide(
     last_ts: datetime | None = None
     saw_recent_rate_limit = False
     limit_lifts_at: datetime | None = None
+    limit_runtime = DEFAULT_RUNTIME  # whose limit it is, for the message (#909 review)
     in_window: list[tuple[datetime, dict]] = []
 
     for row in iter_tracker_rows(tracker_path):
@@ -385,6 +386,7 @@ def decide(
                     resets_at = resets_at.replace(tzinfo=UTC)
                 if resets_at > now and (limit_lifts_at is None or resets_at > limit_lifts_at):
                     limit_lifts_at = resets_at
+                    limit_runtime = row_runtime(row)
             # Otherwise the gate uses the wider 2× backoff window from bash:86-103.
             elif ts >= rate_limit_cutoff:
                 saw_recent_rate_limit = True
@@ -405,7 +407,7 @@ def decide(
 
     if limit_lifts_at is not None:
         lifts = limit_lifts_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-        who = "Claude" if runtime in (None, DEFAULT_RUNTIME) else runtime
+        who = "Claude" if limit_runtime == DEFAULT_RUNTIME else limit_runtime
         return BudgetDecision(EXIT_BACKOFF, f"{who} usage limit — backing off until {lifts}")
 
     if saw_recent_rate_limit:

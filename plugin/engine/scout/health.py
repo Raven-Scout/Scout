@@ -1066,6 +1066,7 @@ def _denied_calls(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
     slots = ", ".join(sorted({r.slot for r in denied}))
     which = f"Slot {slots}'s last run" if len(denied) == 1 else f"The last run of slots {slots}"
     log = _run_log(vault, denied[-1])
+    check = " or ".join(f"`scoutctl agent-runtime check --slot {slot}`" for slot in sorted({r.slot for r in denied}))
     return [
         Finding(
             id="agent_runtime.denied_calls",
@@ -1077,8 +1078,7 @@ def _denied_calls(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
             ),
             fix=(
                 "Look in the run's log for the denied calls. If a phase keeps needing something the gate refuses, "
-                "run `scoutctl agent-runtime check --slot <slot>`; if the denials kept private files private, "
-                "there is nothing to do."
+                f"run {check}; if the denials kept private files private, there is nothing to do."
             ),
             source="ledger",
             log=str(log) if log else None,

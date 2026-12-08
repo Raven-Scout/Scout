@@ -214,3 +214,37 @@ def test_an_agy_run_without_an_engine_detects_nothing(vault: Path) -> None:
 
     assert result.returncode == 1
     assert not (vault / ".scout-logs" / "usage-tracker.jsonl").exists()
+
+
+def _recording_scoutctl(tmp_path: Path) -> tuple[Path, Path]:
+    """A scoutctl elsewhere than the template's path, that records its arguments and finds no limit."""
+    calls = tmp_path / "calls.txt"
+    stub = tmp_path / "other-bin" / "scoutctl"
+    stub.parent.mkdir()
+    stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{calls}"\nexit 1\n', encoding="utf-8")
+    stub.chmod(0o755)
+    return stub, calls
+
+
+@pytest.mark.parametrize(
+    ("args", "passed"),
+    [
+        (["--write-tracker", "--exit-code", "7"], "--exit-code 7 --write-tracker"),
+        (["--exit-code", "7", "--write-tracker"], "--exit-code 7 --write-tracker"),
+        (["--write-tracker", "--exit-code"], "--exit-code 1 --write-tracker"),  # no value: the default, no crash
+        (["--exit-code", "x7"], "--exit-code 1"),  # not a number: the default
+    ],
+)
+def test_an_agy_run_passes_its_exit_code_to_the_scoutctl_it_names(
+    vault: Path, tmp_path: Path, args: list[str], passed: str
+) -> None:
+    """#909 review: SCOUTCTL_BIN (as run-outcome.sh reads it) wins over the template's path, and the run's exit
+    code reaches the adapter's classify_failure."""
+    stub, calls = _recording_scoutctl(tmp_path)
+    detect = _install(vault, "rate-limit-detect.sh")
+    log = _log(vault, AGY_QUOTA)
+
+    result = subprocess.run([str(detect), str(log), *args], env=_agy_env(vault, SCOUTCTL_BIN=str(stub)), check=False)
+
+    assert result.returncode == 1
+    assert calls.read_text().splitlines() == [f"agent-runtime classify --runtime antigravity {passed} {log}"]
