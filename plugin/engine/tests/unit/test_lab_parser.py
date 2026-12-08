@@ -48,6 +48,28 @@ def test_unanswered_owner_comments() -> None:
     assert got[0][1].text == "and report how many false alarms it raises"
 
 
+def test_where_it_stands_is_optional() -> None:
+    t = parse_front_page("summary-drift", _front())
+    assert t.standing is None
+    assert t.problems == []
+
+
+def test_where_it_stands_is_read() -> None:
+    text = _front().replace(
+        "## Current understanding", "## Where it stands\nLine one.\nLine two.\n\n## Current understanding", 1
+    )
+    t = parse_front_page("summary-drift", text)
+    assert t.standing == "Line one.\nLine two."
+    assert t.problems == []
+
+
+def test_where_it_stands_present_but_empty_is_an_empty_string() -> None:
+    text = _front().replace("## Current understanding", "## Where it stands\n\n## Current understanding", 1)
+    t = parse_front_page("summary-drift", text)
+    assert t.standing == ""
+    assert t.problems == []
+
+
 def test_question_text_may_contain_middle_dot() -> None:
     text = _front().replace(
         "## Open questions\n",
