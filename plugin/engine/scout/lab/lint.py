@@ -403,6 +403,10 @@ def _warn(rel: str, message: str, line: int | None = None) -> Finding:
     return Finding(rel, STUDY_CHECK, False, message, line)
 
 
+def _results(n: int) -> str:
+    return f"{n} result" if n == 1 else f"{n} results"
+
+
 def _thread_line(vault: Path, rel: str) -> int:
     """1-based line of the ``thread:`` key in the note's frontmatter; 1 when it is absent or unreadable."""
     try:
@@ -411,13 +415,35 @@ def _thread_line(vault: Path, rel: str) -> int:
         return 1
 
 
+def _stale_standing(vault: Path, thread: Thread, notes: list[Any]) -> list[Finding]:
+    from scout.lab import feed
+    from scout.lab.summary import _timeline_entries
+
+    rel = paths.front_page(vault, thread.slug).relative_to(vault).as_posix()
+    items = feed.build(vault, thread, _timeline_entries(vault, thread.slug), notes, lambda _rel: True).items
+    where = feed.standing(thread, items)
+    if where is None:
+        if not items:
+            return []
+        return [_warn(rel, f"thread has {_results(len(items))} but no 'Where it stands'")]
+    if where["results_since"] > 0:
+        return [
+            _warn(
+                rel,
+                f"'Where it stands' is older than {_results(where['results_since'])}; rewrite it with lab standing set",
+            )
+        ]
+    return []
+
+
 def study_findings(vault: Path, now: _dt.datetime) -> list[Finding]:
-    """Warnings about the study notes under ``knowledge-base/projects/*/research/``, read as a full reader. Every
-    finding is a warning (never blocking)."""
+    """Warnings about the study notes under ``knowledge-base/projects/*/research/`` and each active thread's
+    "Where it stands", read as a full reader. Every finding is a warning (never blocking)."""
     from scout.lab import ops, studies
 
     notes = studies.scan(vault)
-    slugs = {t.slug for t in ops._threads(vault)}
+    threads = ops._threads(vault)
+    slugs = {t.slug for t in threads}
     out: list[Finding] = []
     seen: dict[tuple[str, str, str], str] = {}
     started = {(n.thread, n.sid) for n in notes if n.type == studies.STUDY_TYPE and n.status in ("done", "running")}
@@ -448,6 +474,9 @@ def study_findings(vault: Path, now: _dt.datetime) -> list[Finding]:
             days = (now.date() - _dt.date.fromisoformat(n.since[:10])).days
             if days > PREREG_STALE_DAYS:
                 out.append(_warn(n.rel, f"registered {days} days ago, no result: finished, abandoned, or still going?"))
+    for thread in threads:
+        if thread.status == "active":
+            out += _stale_standing(vault, thread, notes)
     return out
 
 
