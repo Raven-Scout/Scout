@@ -46,6 +46,14 @@ struct LabContractTests {
         #expect(row.error == nil)
         #expect(row.scoutReplies.count == 2)
         #expect(row.scoutReplies.first == LabReplyRef(target: "Q3", stamp: "2026-11-21 01:11"))
+
+        // The list is a partial reader: its latest is the research run, not a private study.
+        #expect(row.latest == LabLatest(kind: "run", id: "2026-11-21T01:11",
+                                        headline: "the length rule disagrees with a manual check on most rewrites; the section-hash check is untested.",
+                                        verdict: nil, date: "2026-11-21T01:11"))
+        #expect(row.inProgress == 2)
+        #expect(row.standingAsOf == "2026-11-21T09:00")
+        #expect(row.resultsSinceStanding == 1)  // T1; the 01:11 run came before the 09:00 stamp
     }
 
     @Test func detachedFixtureDecodesRunningDetail() throws {
@@ -104,12 +112,82 @@ struct LabContractTests {
 
         #expect(thread.evidence.count == 2)
         #expect(thread.evidence[0] == LabEvidence(target: "summary-drift-notes",
-                                                  why: "why changed length is a weak staleness signal", line: 36))
+                                                  why: "why changed length is a weak staleness signal", line: 42))
         #expect(thread.timeline.count == 2)
         #expect(thread.timeline[0].tag == "research run")
         #expect(thread.timeline[0].stamp == "2026-11-21 01:11")
         #expect(thread.timeline[0].bullets.count == 5)
         #expect(thread.problems.isEmpty)
+
+        let standing = try #require(thread.standing)
+        #expect(standing.asOf == "2026-11-21T09:00")
+        #expect(standing.resultsSince == 2)  // T4 and T1; the 01:11 run came before the stamp
+        #expect(standing.text.hasPrefix("Changed length alone is a weak staleness signal."))
+        #expect(thread.feed.first?.id == "T4")
+        #expect(thread.feed.first?.key == "study:T4")
+        #expect(thread.feed.first?.verdict == "PASS")
+        #expect(thread.feed.map(\.kind) == ["study", "run", "study", "experiment", "question"])
+        #expect(thread.feed[1].ref == nil)
+        #expect(thread.inProgress.map(\.id) == ["T2", "T3"])
+        #expect(thread.inProgress[0].since == "2026-11-21")
+        #expect(thread.privateResults == 0)
+    }
+
+    /// The new keys came without a schema bump: documents from an older engine decode
+    /// with empty defaults.
+    @Test func aDocumentFromAnOlderEngineDecodesWithDefaults() throws {
+        let listData = try Self.editedList { doc in
+            var threads = doc["threads"] as! [[String: Any]]
+            for key in ["latest", "in_progress", "standing_as_of", "results_since_standing"] {
+                threads[0].removeValue(forKey: key)
+            }
+            doc["threads"] = threads
+        }
+        let row = try #require(LabDecode.list(listData).threads.first)
+        #expect(row.latest == nil)
+        #expect(row.inProgress == 0)
+        #expect(row.standingAsOf == nil)
+        #expect(row.resultsSinceStanding == nil)
+        #expect(row.slug == "summary-drift")
+
+        var thread = try #require(JSONSerialization.jsonObject(with: Self.fixture("lab-thread")) as? [String: Any])
+        for key in ["standing", "feed", "in_progress", "private_results"] {
+            thread.removeValue(forKey: key)
+        }
+        let doc = try LabDecode.thread(JSONSerialization.data(withJSONObject: thread))
+        #expect(doc.standing == nil)
+        #expect(doc.feed == [])
+        #expect(doc.inProgress == [])
+        #expect(doc.privateResults == 0)
+        #expect(doc.slug == "summary-drift")
+    }
+
+    /// `switches` is what the walkthrough's Experiments step is worded from. The expected
+    /// values are read from the fixture's own JSON, never assumed.
+    @Test func listFixtureDecodesSwitches() throws {
+        let raw = try #require(JSONSerialization.jsonObject(with: Self.fixture("lab-list")) as? [String: Any])
+        let json = try #require(raw["switches"] as? [String: Any])
+        let switches = try #require(LabDecode.list(Self.fixture("lab-list")).switches)
+        #expect(switches.experiments == (try #require(json["experiments"] as? Bool)))
+        #expect(switches.detached == (try #require(json["detached"] as? Bool)))
+        #expect(switches.weights == (try #require(json["weights"] as? Bool)))
+        #expect(switches.gpu == (try #require(json["gpu"] as? Bool)))
+    }
+
+    /// An engine that doesn't send `switches` still decodes, with no switches.
+    @Test func aListWithoutSwitchesDecodesNil() throws {
+        let data = try Self.editedList { $0.removeValue(forKey: "switches") }
+        let list = try LabDecode.list(data)
+        #expect(list.switches == nil)
+        #expect(list.threads.first?.slug == "summary-drift")
+    }
+
+    /// A malformed `switches` block reads as no switches; it never fails the whole list.
+    @Test func aListWithMalformedSwitchesDecodesNil() throws {
+        let data = try Self.editedList { $0["switches"] = ["experiments": "yes"] }
+        let list = try LabDecode.list(data)
+        #expect(list.switches == nil)
+        #expect(list.threads.first?.slug == "summary-drift")
     }
 
     @Test func unknownSchemaIsRefused() throws {

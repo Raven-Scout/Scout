@@ -344,6 +344,15 @@ def test_step_3d_updates_the_thread_after_the_topic_notes() -> None:
     assert "otherwise, its insights line in the wrap" in step_3c
 
 
+def test_step_3d_tells_a_run_to_read_the_study_lint() -> None:
+    step = _flat(INTEGRATION).split("## Step 3d: Update the thread", 1)[1]
+    assert (
+        "`scripts/scoutctl lab lint`: fix the `lab-studies` warnings for the threads you worked, such as a study "
+        "note whose `thread:` names no thread or a done study with no date." in step
+    )
+    assert step.index("lab timeline add") < step.index("scripts/scoutctl lab lint")
+
+
 def test_commit_names_threads_and_lists_lab_files() -> None:
     commit = _section(COMMIT, "## Step 4a: Commit")
     step_4a = commit.split("## Step 4a", 1)[1].split("## Step 4b", 1)[0]

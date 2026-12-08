@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,13 @@ THREAD_DIR = FIXTURES / "summary-drift"
 
 def _front() -> str:
     return (THREAD_DIR / "summary-drift.md").read_text(encoding="utf-8")
+
+
+def _front_without_standing() -> str:
+    """The fixture front page with its '## Where it stands' section taken out, so a test can put its own in."""
+    text, n = re.subn(r"## Where it stands\n.*?(?=^## )", "", _front(), count=1, flags=re.DOTALL | re.MULTILINE)
+    assert n == 1 and "## Where it stands" not in text
+    return text
 
 
 def test_parses_fixture_thread() -> None:
@@ -46,6 +54,39 @@ def test_unanswered_owner_comments() -> None:
     got = t.unanswered_owner_comments()
     assert got == [("Q3", t.open[0].comments[1])]
     assert got[0][1].text == "and report how many false alarms it raises"
+
+
+def test_where_it_stands_is_optional() -> None:
+    t = parse_front_page("summary-drift", _front_without_standing())
+    assert t.standing is None
+    assert t.problems == []
+
+
+def test_where_it_stands_is_read() -> None:
+    text = _front_without_standing().replace(
+        "## Current understanding", "## Where it stands\nLine one.\nLine two.\n\n## Current understanding", 1
+    )
+    t = parse_front_page("summary-drift", text)
+    assert t.standing == "Line one.\nLine two."
+    assert t.problems == []
+
+
+def test_the_fixture_where_it_stands_is_read() -> None:
+    t = parse_front_page("summary-drift", _front())
+    assert (
+        t.standing
+        == "Changed length alone is a weak staleness signal.\nHashing the cited sections is the next thing to try."
+    )
+    assert t.problems == []
+
+
+def test_where_it_stands_present_but_empty_is_an_empty_string() -> None:
+    text = _front_without_standing().replace(
+        "## Current understanding", "## Where it stands\n\n## Current understanding", 1
+    )
+    t = parse_front_page("summary-drift", text)
+    assert t.standing == ""
+    assert t.problems == []
 
 
 def test_question_text_may_contain_middle_dot() -> None:

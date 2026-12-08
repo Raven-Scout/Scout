@@ -11,6 +11,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// Brings up Sparkle's alert for the update a clicked "Scout X is ready"
     /// notification announced; `ScoutApp` points it at `UpdateService`.
     @MainActor static var showAppUpdate: (() -> Void)?
+    /// Fronts the main window, creating it if it was never opened or was
+    /// closed; `ScoutApp` points it at `AppState.showMainWindow()`.
+    @MainActor static var showMainWindow: (() -> Void)?
+    /// Whether the main window is on screen now. A seam for tests; the app
+    /// asks AppKit.
+    @MainActor static var isMainWindowVisible: () -> Bool = {
+        NSApp.windows.contains { AppState.isMainWindow($0) && $0.isVisible && !$0.isMiniaturized }
+    }
+
+    /// A Dock-icon click, or a second launch of the running app. "Start in
+    /// menu bar" launches the main `Window` scene `.suppressed`, and SwiftUI
+    /// never creates a suppressed scene's window on reopen, so the click
+    /// showed nothing and the Dock was a dead end. Open it here whenever the
+    /// main window isn't on screen. AppKit's `hasVisibleWindows` is no guide:
+    /// the menu-bar panel counts as a visible window.
+    func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool {
+        guard !Self.isMainWindowVisible() else { return true }
+        Self.showMainWindow?()
+        return false
+    }
 
     func applicationDidFinishLaunching(_: Notification) {
         UNUserNotificationCenter.current().delegate = self
@@ -20,7 +40,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         ) { _, _ in }
         // "Start in menu bar" is handled by the main Window scene's
         // .defaultLaunchBehavior(.suppressed) in ScoutApp — no window is
-        // created, so there is nothing to hide here.
+        // created, so there is nothing to hide here. A Dock click opens it:
+        // see `applicationShouldHandleReopen`.
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool {

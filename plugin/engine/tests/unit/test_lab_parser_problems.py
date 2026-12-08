@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
 
+from scout.errors import LabError
+from scout.lab.ops import guard_headings
 from scout.lab.parser import parse_experiment, parse_front_page
 
 THREAD = Path(__file__).parent.parent / "fixtures" / "lab" / "summary-drift"
@@ -41,6 +44,18 @@ def test_headings_out_of_order() -> None:
     evidence, comments = rest.split("## Comments\n", 1)
     swapped = head + "## Comments\n" + comments.rstrip("\n") + "\n\n## Evidence\n" + evidence
     assert any("headings are out of order" in m for m in _messages(swapped))
+
+
+def test_where_it_stands_out_of_order_is_a_heading_problem() -> None:
+    """Take the fixture's own section out, then put the heading back after '## Current understanding'."""
+    without, n = re.subn(r"## Where it stands\n.*?(?=^## )", "", FRONT, count=1, flags=re.DOTALL | re.MULTILINE)
+    assert n == 1 and "## Where it stands" not in without
+    assert not any("out of order" in m for m in _messages(without))
+    text = without.replace("## Open questions", "## Where it stands\nLine one.\n\n## Open questions", 1)
+    assert text.index("## Current understanding") < text.index("## Where it stands")
+    assert any("out of order" in m for m in _messages(text))
+    with pytest.raises(LabError):
+        guard_headings("summary-drift", text)
 
 
 def test_frontmatter_that_isnt_a_mapping() -> None:

@@ -84,11 +84,22 @@ nonisolated extension SidebarItem {
 /// panel already uses.
 struct GoCommands: Commands {
     let appState: AppState
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
+        // Menus are built at launch, before any window or the menu-bar panel
+        // appears, so this is the one place an `openWindow` exists when
+        // "Start in menu bar" suppressed the main window. Hand it over for
+        // a Dock-icon click (`AppDelegate.applicationShouldHandleReopen`).
+        let _ = adoptOpener()
         CommandMenu("Go") {
             GoMenuItems(appState: appState)
         }
+    }
+
+    private func adoptOpener() {
+        guard appState.openMainWindow == nil else { return }
+        appState.openMainWindow = { [openWindow] in openWindow(id: "main") }
     }
 }
 

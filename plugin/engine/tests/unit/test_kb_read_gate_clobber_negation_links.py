@@ -20,6 +20,8 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -34,18 +36,26 @@ PREFILTER = Path(__file__).resolve().parents[3] / "hooks" / "prefilter.sh"
 
 
 @pytest.fixture
-def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    v = tmp_path / "home" / "Vault"
-    for rel, text in {
-        "knowledge-base/top.md": f"TODO {MARK}\n",
-        "action-items/context/c.md": f"TODO {MARK}\n",
-        "docs/d.md": "TODO docs-line\n",
-        "scout-config.yaml": "user: {}\n",
-    }.items():
-        (v / rel).parent.mkdir(parents=True, exist_ok=True)
-        (v / rel).write_text(text)
-    monkeypatch.setenv("SCOUT_DATA_DIR", str(v))
-    return v.resolve()
+def vault(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    # A folder of its own, not under tmp_path: the `..` cases look at the links in every folder above the vault,
+    # and pytest leaves a `<test name>current` link per test name in the xdist worker's folder above tmp_path,
+    # thousands by the end of a full run, which sends those cases to Python past the filter's bound
+    # (LINK_SCAN_MAX) whether or not the shell would have found the link.
+    root = Path(tempfile.mkdtemp(prefix="scout-links-")).resolve()
+    try:
+        v = root / "home" / "Vault"
+        for rel, text in {
+            "knowledge-base/top.md": f"TODO {MARK}\n",
+            "action-items/context/c.md": f"TODO {MARK}\n",
+            "docs/d.md": "TODO docs-line\n",
+            "scout-config.yaml": "user: {}\n",
+        }.items():
+            (v / rel).parent.mkdir(parents=True, exist_ok=True)
+            (v / rel).write_text(text)
+        monkeypatch.setenv("SCOUT_DATA_DIR", str(v))
+        yield v
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def _gate(vault: Path, command: str):
@@ -346,6 +356,37 @@ def test_going_up_through_a_folder_that_is_a_link_reaches_python(vault: Path, tm
 def test_a_folder_without_links_changes_nothing(vault: Path) -> None:
     assert not _reaches_python("cat kk/top.md", vault)  # no such link: the read fails in the shell
     assert not _reaches_python("cat docs/d.md", vault)
+
+
+# The shell looks at no more than LINK_SCAN_MAX links. bash 3.2 copies the list of names whole for each link it
+# adds, so the cost grew with the square of their number: 4000 links took 3 s, and a folder with more would take
+# the filter past the hook's timeout, which allows the call. Past the bound Python judges it instead.
+LINK_SCAN_MAX = 128
+CROWD = 8000  # about 12 s before the bound, past _reaches_python's 10 s timeout
+
+
+def _crowd(folder: Path, n: int) -> None:
+    for i in range(n):
+        (folder / f"crowd_{i}_current").symlink_to("docs")
+
+
+def test_a_crowd_of_links_above_sends_a_command_that_goes_up_to_python(vault: Path) -> None:
+    _crowd(vault.parent.parent, CROWD)  # the folder above home/
+    assert _reaches_python("cat ../docs/d.md", vault / "docs")
+    assert not _reaches_python("cat docs/d.md", vault)  # without `..` only the run's own folder is looked at
+
+
+def test_a_crowd_of_links_in_the_runs_folder_sends_every_command_to_python(vault: Path) -> None:
+    _crowd(vault, CROWD)
+    assert _reaches_python("cat docs/d.md", vault)
+
+
+def test_the_shell_follows_links_up_to_the_bound_and_python_past_it(linked: Path) -> None:
+    _crowd(linked, LINK_SCAN_MAX - 3)  # with kk, note and dd: the bound exactly
+    assert not _reaches_python("cat docs/d.md", linked)
+    assert _reaches_python("cat kk/top.md", linked)
+    (linked / "one_more").symlink_to("docs")
+    assert _reaches_python("cat docs/d.md", linked)
 
 
 @pytest.mark.parametrize("name", ["k~k", "k#k", "k;k", "kß", "k\rk"])

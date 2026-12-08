@@ -30,3 +30,4 @@ After the topic notes, per thread worked:
 - `lab question answer <slug> <QID> --note "…"`, or `drop` (Step 1b's rule) or `add`, as the questions moved.
 - `lab evidence add <slug> --target <note> --why "…"` for each topic note used.
 - One `lab timeline add <slug> --tag "research run" --did "…" --found "…" --questions "…" [--steers "…"]` per thread worked. Each field is a sentence a cold reader understands, never a commit subject or a file list; `--steers`: the owner comments handled.
+- `scripts/scoutctl lab lint`: fix the `lab-studies` warnings for the threads you worked, such as a study note whose `thread:` names no thread or a done study with no date.
