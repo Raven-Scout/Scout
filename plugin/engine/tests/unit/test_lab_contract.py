@@ -24,6 +24,10 @@ SEEN = (
     "knowledge-base/lab/summary-drift/summary-drift.md",
     "knowledge-base/lab/summary-drift/experiments/summary-drift-E1-baseline.md",
     "knowledge-base/lab/summary-drift/experiments/summary-drift-E2-section-hash.md",
+    # The visible study notes (never T4, which is private, nor the topic note).
+    "knowledge-base/projects/drift-studies/research/drift-T1-length-rule.md",
+    "knowledge-base/projects/drift-studies/research/drift-T2-cited-hash.md",
+    "knowledge-base/projects/drift-studies/research/drift-T3-prereg.md",
 )
 
 
@@ -33,6 +37,7 @@ def _vault(root: Path) -> Path:
     from scout.lab import vouch
 
     shutil.copytree(FIXTURES / "lab" / "summary-drift", paths.thread_dir(root, "summary-drift"))
+    shutil.copytree(FIXTURES / "lab-projects", root / "knowledge-base" / "projects")
     thread = parser.load_thread(root, "summary-drift")
     [q3] = [q for q in thread.open if q.qid == "Q3"]
     for c in q3.comments:
@@ -153,7 +158,7 @@ def test_contract_marks_each_comment_verified_or_not(tmp_path: Path) -> None:
     assert [c["verified"] for c in q3["comments"]] == [True, True]
     assert [r["verified"] for r in q3["comments"][0]["replies"]] == [None]
     assert [c["verified"] for c in doc["comments"]] == [False]
-    assert doc["unverified_comments"] == [{"target": "thread", "author": "alex", "stamp": None, "line": 40}]
+    assert doc["unverified_comments"] == [{"target": "thread", "author": "alex", "stamp": None, "line": 46}]
     assert doc["unanswered_comments"] == 1
     listed = json.loads(CANONICAL_LIST.read_text(encoding="utf-8"))
     assert listed["threads"][0]["unverified_comments"] == 1 and listed["needs_you"]["unverified_comments"] == 1

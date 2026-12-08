@@ -56,6 +56,7 @@ EXPERIMENT_STATUSES = ("planned", "running", "done", "abandoned", "vetoed")
 TIMELINE_TAGS = ("research run", "experiment", "owner", "proposal")
 FRONT_HEADINGS = (
     "Question",
+    "Where it stands",
     "Current understanding",
     "Open questions",
     "Answered questions",
@@ -63,6 +64,7 @@ FRONT_HEADINGS = (
     "Evidence",
     "Comments",
 )
+OPTIONAL_FRONT_HEADINGS = ("Where it stands",)  # may be absent from a front page; the order check still covers it
 
 SLUG_RE = r"^[a-z0-9][a-z0-9-]{0,63}\Z"
 QID_RE = r"Q[1-9]\d{0,3}"
@@ -151,6 +153,8 @@ class Thread:
     # (:func:`scout.kb.privacy.own_visibility`: ``Private`` or ``secret`` is private, and so is frontmatter that
     # doesn't parse). The parser sets it; a Thread built any other way is private until it says otherwise.
     visibility: str = "private"
+    # The prose of the optional ``## Where it stands`` section: None when the heading is absent, "" when empty.
+    standing: str | None = None
 
     @property
     def status(self) -> str:

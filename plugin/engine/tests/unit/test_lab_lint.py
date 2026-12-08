@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime as dt
 import io
 import shutil
 from pathlib import Path
@@ -12,7 +13,7 @@ from scout.kb import lint_config
 from scout.kb.lint import enforced, lint_staged, run_hook
 from scout.kb.lint_config import load_lint_config
 from scout.lab import writer
-from scout.lab.lint import lab_findings
+from scout.lab.lint import PREREG_STALE_DAYS, STUDY_CHECK, lab_findings, study_findings
 
 FIXTURES = Path(__file__).parent.parent / "fixtures" / "lab"
 LAB = "knowledge-base/lab"
@@ -446,3 +447,111 @@ def test_lint_flags_bad_ml_fields(vault: Path, extra: str, field: str) -> None:
     text = _text(vault, E2).replace("visibility: normal\n", f"visibility: normal\n{extra}", 1)
     found = _lint(vault, E2, text)
     assert len(found) == 1 and field in found[0].message and found[0].blocking
+
+
+# --- study-note warnings (lab-studies) ----------------------------------------------------
+
+PROJECTS = FIXTURES.parent / "lab-projects"
+RESEARCH = "knowledge-base/projects/drift-studies/research"
+T1 = f"{RESEARCH}/drift-T1-length-rule.md"
+T3 = f"{RESEARCH}/drift-T3-prereg.md"
+NOW = dt.datetime(2026, 11, 21, 12, 0, tzinfo=dt.UTC)
+
+
+@pytest.fixture
+def studies_vault(vault: Path) -> Path:
+    shutil.copytree(PROJECTS, vault / "knowledge-base" / "projects")
+    return vault
+
+
+def _messages(vault: Path, now: dt.datetime = NOW) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for f in study_findings(vault, now):
+        assert f.check == STUDY_CHECK == "lab-studies" and f.blocking is False
+        out.setdefault(f.path, []).append(f.message)
+    return out
+
+
+def test_clean_studies_have_no_findings(studies_vault: Path) -> None:
+    assert study_findings(studies_vault, NOW) == []
+
+
+def test_vault_without_projects_has_no_study_findings(vault: Path) -> None:
+    assert not (vault / "knowledge-base" / "projects").exists()
+    assert study_findings(vault, NOW) == []
+    assert study_findings(vault / "empty", NOW) == []
+
+
+def test_note_naming_a_missing_thread_is_unlinked(studies_vault: Path) -> None:
+    note = studies_vault / T1
+    note.write_text(note.read_text().replace("thread: summary-drift", "thread: nowhere"))
+    [f] = study_findings(studies_vault, NOW)
+    assert f.path == T1 and f.line == 3
+    assert f.message == (
+        "study note links to thread 'nowhere', which is not a Lab thread; set thread: to the Lab slug it belongs to"
+    )
+
+
+def test_note_with_no_thread_names_none(studies_vault: Path) -> None:
+    note = studies_vault / T1
+    note.write_text(note.read_text().replace("thread: summary-drift\n", ""))
+    [f] = study_findings(studies_vault, NOW)
+    assert f.path == T1 and f.line == 1
+    assert f.message == "study note names no thread; set thread: to the Lab slug it belongs to"
+
+
+def test_done_study_without_a_date_is_undated(studies_vault: Path) -> None:
+    note = studies_vault / T1
+    note.write_text(note.read_text().replace("completed: 2026-11-21\n", ""))
+    assert _messages(studies_vault) == {T1: ["done study has none of completed, date or as_of; it shows as undated"]}
+
+
+def test_done_study_with_an_invalid_date_says_so(studies_vault: Path) -> None:
+    note = studies_vault / T1
+    note.write_text(note.read_text().replace("completed: 2026-11-21\n", "completed: 2026-13-45\n"))
+    expected = "done study's completed: 2026-13-45 is not a valid date; it shows as undated"
+    assert _messages(studies_vault) == {T1: [expected]}
+
+
+def test_study_findings_say_nothing_about_where_it_stands(studies_vault: Path) -> None:
+    """Part 1 lints study notes only; the 'Where it stands' warnings come with `lab standing set` (Part 2)."""
+    assert study_findings(studies_vault, NOW) == []  # the fixture's standing predates three results
+    front = studies_vault / FRONT
+    text = front.read_text()
+    start, end = text.index("## Where it stands"), text.index("## Current understanding")
+    front.write_text(text[:start] + text[end:])
+    assert study_findings(studies_vault, NOW) == []  # results, and no 'Where it stands' at all
+
+
+def test_duplicate_id_message_lands_on_the_second_note(studies_vault: Path) -> None:
+    twin = studies_vault / RESEARCH / "drift-T1-zzz.md"
+    twin.write_text((studies_vault / T1).read_text())
+    assert _messages(studies_vault) == {
+        f"{RESEARCH}/drift-T1-zzz.md": [
+            f"lab-experiment notes {T1} and {RESEARCH}/drift-T1-zzz.md share id T1 in thread summary-drift"
+        ]
+    }
+
+
+def test_a_prereg_and_a_study_may_share_an_id_type_apart(studies_vault: Path) -> None:
+    note = studies_vault / T3
+    note.write_text(note.read_text().replace("id: T3", "id: T1"))
+    assert study_findings(studies_vault, NOW) == []
+
+
+def test_old_prereg_asks_what_became_of_it(studies_vault: Path) -> None:
+    assert PREREG_STALE_DAYS == 14
+    later = NOW + dt.timedelta(days=PREREG_STALE_DAYS + 1)
+    assert _messages(studies_vault, later) == {
+        T3: ["registered 15 days ago, no result: finished, abandoned, or still going?"]
+    }
+
+
+def test_prereg_at_the_limit_is_not_stale(studies_vault: Path) -> None:
+    assert study_findings(studies_vault, NOW + dt.timedelta(days=PREREG_STALE_DAYS)) == []
+
+
+def test_old_prereg_whose_study_exists_is_not_stale(studies_vault: Path) -> None:
+    note = studies_vault / T3
+    note.write_text(note.read_text().replace("id: T3", "id: T2"))  # T2 is a running study (ruling R4)
+    assert study_findings(studies_vault, NOW + dt.timedelta(days=60)) == []

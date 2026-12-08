@@ -1,0 +1,2 @@
+- Each Lab thread now opens with where it stands and its latest results, and the Lab list shows each thread's newest result.
+- The Lab tab explains itself on a first visit, in five short steps you can bring back with "How the Lab works".
