@@ -27,8 +27,8 @@ If research reveals something {{USER_NAME}} should act on, note it in the wrap (
 After the topic notes, per thread worked:
 
 - `scripts/scoutctl lab understanding set <slug> --file <tmp>`: the whole Current understanding, rewritten, under 2 KB.
-- `scripts/scoutctl lab standing set <slug> --file <tmp>`: when this run landed a result or changed the understanding, rewrite Where it stands: three to five plain lines on what the thread now believes, for a reader with a minute (at most 800 characters).
 - `lab question answer <slug> <QID> --note "…"`, or `drop` (Step 1b's rule) or `add`, as the questions moved.
 - `lab evidence add <slug> --target <note> --why "…"` for each topic note used.
 - One `lab timeline add <slug> --tag "research run" --did "…" --found "…" --questions "…" [--steers "…"]` per thread worked. Each field is a sentence a cold reader understands, never a commit subject or a file list; `--steers`: the owner comments handled.
+- `scripts/scoutctl lab standing set <slug> --file <tmp>`: last, after `timeline add`, for every thread this run worked: rewrite Where it stands: three to five plain lines on what the thread now believes, for a reader with a minute (at most 800 characters).
 - `scripts/scoutctl lab lint`: fix the `lab-studies` warnings for the threads you worked, such as a study note whose `thread:` names no thread or a done study with no date.

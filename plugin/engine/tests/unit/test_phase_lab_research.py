@@ -345,21 +345,20 @@ def test_step_3d_updates_the_thread_after_the_topic_notes() -> None:
     assert "otherwise, its insights line in the wrap" in step_3c
 
 
-def test_step_3d_rewrites_where_it_stands_right_after_the_understanding() -> None:
-    """Task 11: a run that landed a result or changed the understanding rewrites the thread's where-it-stands,
-    as the bullet right after the `understanding set` bullet."""
-    bullets = [
-        line
-        for line in _text(INTEGRATION).split("## Step 3d: Update the thread", 1)[1].splitlines()
-        if line.startswith("- ")
-    ]
-    understanding = next(i for i, bullet in enumerate(bullets) if "lab understanding set" in bullet)
-    standing = bullets[understanding + 1]
-    assert "`scripts/scoutctl lab standing set <slug> --file <tmp>`" in standing
-    assert "landed a result or changed the understanding" in standing
-    assert "Where it stands" in standing and "three to five plain lines" in standing
-    assert "at most 800 characters" in standing
-    assert "lab question answer" in bullets[understanding + 2]
+def test_step_3d_rewrites_where_it_stands_last_after_the_timeline_entry() -> None:
+    """A run's own timeline entry and answered questions are feed items dated after the stamp, so the run rewrites
+    where-it-stands last: after the `timeline add` bullet, before `lab lint` (2026-12-08 final review)."""
+    step = _text(INTEGRATION).split("## Step 3d: Update the thread", 1)[1].split("\n## ", 1)[0]
+    bullets = [line for line in step.splitlines() if line.startswith("- ")]
+    standing = next(i for i, bullet in enumerate(bullets) if "lab standing set" in bullet)
+    timeline = next(i for i, bullet in enumerate(bullets) if "lab timeline add" in bullet)
+    lint = next(i for i, bullet in enumerate(bullets) if "scoutctl lab lint" in bullet)
+    assert timeline < standing < lint
+    text = bullets[standing]
+    assert "`scripts/scoutctl lab standing set <slug> --file <tmp>`" in text
+    assert "last, after `timeline add`, for every thread this run worked" in text
+    assert "Where it stands" in text and "three to five plain lines" in text
+    assert "at most 800 characters" in text
 
 
 def test_step_3d_tells_a_run_to_read_the_study_lint() -> None:
