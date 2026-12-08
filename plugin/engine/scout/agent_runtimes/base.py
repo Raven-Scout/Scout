@@ -14,7 +14,7 @@ observes, rather than guessed here.
 from __future__ import annotations
 
 import enum
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -226,6 +226,40 @@ class Usage:
     model: str | None
 
 
+# What a headless run's output says, in Scout's terms (plan 2F.1): a closed set every runtime's parser maps onto.
+# ``unparsed`` is a line the parser couldn't read (spec §9, ``agent_runtime.unparsed``): counted, never fatal.
+RunEventType = Literal["init", "tool_call", "tool_result", "message", "usage", "final", "unparsed"]
+
+
+@dataclass(frozen=True)
+class RunEvent:
+    """One event of a headless run (:meth:`AgentRuntime.parse_events`). Each type sets only its own fields:
+
+    - ``init``: a session (an attempt) started.
+    - ``tool_call``: ``name`` (the runtime's own), ``tool_kind`` (:data:`ToolKind`) and ``input``.
+    - ``tool_result``: ``ok``, and ``denied`` when a pre-tool hook (Scout's gate) refused the call.
+    - ``message``: the model said something (no text kept).
+    - ``usage``: ``tokens`` (everything the model processed, as the runtime counts it) and ``model``; with
+      ``final_usage``, the attempt's own total, which stands in for the per-step ones before it.
+    - ``final``: ``ok``, ``reason`` (the runtime's status word) and ``denied`` (calls its permission engine refused).
+    - ``unparsed``: a line that wasn't one of the runtime's events.
+    """
+
+    type: RunEventType
+    name: str | None = None
+    tool_kind: ToolKind | None = None
+    input: Mapping[str, Any] | None = None
+    ok: bool | None = None
+    denied: int = 0
+    tokens: int | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cache_read_tokens: int | None = None
+    model: str | None = None
+    final_usage: bool = False
+    reason: str | None = None
+
+
 @dataclass(frozen=True)
 class RuntimeAuth:
     """Whether the runtime can sign in for a scheduled run. Never carries a credential."""
@@ -296,6 +330,9 @@ class AgentRuntime(Protocol):
     # The skills' preamble runs inside this CLI's own interactive session, whose hooks are its own (G4),
     # so ``check`` has nothing to add for an interactive check.
     interactive_host: bool
+    # Its stdout is a stream of events that ``parse_events`` reads (plan 2F.1), so ``exec`` keeps a copy of it
+    # and ``budget record-run`` measures the run from that copy rather than from a transcript.
+    keeps_events: bool
 
     def locate(self, hint: Path | None) -> Path | None: ...
     def version(self, binary: Path) -> str | None: ...
@@ -310,6 +347,9 @@ class AgentRuntime(Protocol):
     def headless_argv(self, req: RunRequest) -> Launch: ...
     def classify_failure(self, log_tail: str, exit_code: int) -> Failure: ...
     def process_markers(self, req: RunRequest | None = None) -> ProcessMarkers: ...
+    # The run's stdout, line by line, as :class:`RunEvent` (plan 2F.1). A runtime whose accounting is elsewhere
+    # (Claude Code's Stop hook and transcripts) yields nothing.
+    def parse_events(self, lines: Iterable[str]) -> Iterator[RunEvent]: ...
 
 
 def caps_own_spend(runtime: AgentRuntime) -> bool:
@@ -335,6 +375,8 @@ __all__ = [
     "HookReply",
     "Launch",
     "ProcessMarkers",
+    "RunEvent",
+    "RunEventType",
     "RunRequest",
     "RuntimeAuth",
     "SandboxPaths",

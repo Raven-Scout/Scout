@@ -328,7 +328,9 @@ def test_exec_refuses_a_non_anthropic_runtime_the_check_refuses(vault: Path, mon
 def test_a_runtime_without_a_cap_runs_under_the_timeout(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, object] = {}
 
-    def fake_run(launch: Launch, env: dict[str, str], *, timeout_s: int, runtime_name: str) -> int:
+    def fake_run(
+        launch: Launch, env: dict[str, str], *, timeout_s: int, runtime_name: str, events_to: Path | None = None
+    ) -> int:
         seen.update(timeout_s=timeout_s, argv=launch.argv, mark=env.get("DUMMY_MARK"))
         return 0
 
@@ -511,7 +513,9 @@ def test_set_limit_is_the_owners_alone(vault: Path) -> None:
 def test_exec_reads_the_slot_kind_from_the_runners_run_type(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, object] = {}
 
-    def fake_run(launch: Launch, env: dict[str, str], *, timeout_s: int, runtime_name: str) -> int:
+    def fake_run(
+        launch: Launch, env: dict[str, str], *, timeout_s: int, runtime_name: str, events_to: Path | None = None
+    ) -> int:
         seen["timeout_s"] = timeout_s
         return 0
 

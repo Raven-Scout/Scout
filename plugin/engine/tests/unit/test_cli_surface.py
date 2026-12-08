@@ -78,18 +78,24 @@ def test_hook_kb_pre_filter_forwards_session_type(monkeypatch: pytest.MonkeyPatc
 
 
 def test_budget_check_forwards_verbose_and_exit_code(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: list[bool] = []
+    seen: list[tuple[bool, str | None]] = []
 
-    def fake_run(*, verbose: bool) -> int:
-        seen.append(verbose)
+    def fake_run(*, verbose: bool, slot: str | None = None) -> int:
+        seen.append((verbose, slot))
         return 2  # documented "backoff"
 
     monkeypatch.setattr("scout.scripts.budget_check.run", fake_run)
+    monkeypatch.delenv("SCOUT_BUDGET_SLOT", raising=False)
 
     assert runner.invoke(cli.app, ["budget", "check"]).exit_code == 2
-    assert seen[-1] is False
+    assert seen[-1] == (False, None)
     runner.invoke(cli.app, ["budget", "check", "--verbose"])
-    assert seen[-1] is True
+    assert seen[-1] == (True, None)
+    # The runners name their slot, so a back-off counts only that slot's runtime (plan 2F.2).
+    runner.invoke(cli.app, ["budget", "check", "--slot", "evening"])
+    assert seen[-1] == (False, "evening")
+    runner.invoke(cli.app, ["budget", "check"], env={"SCOUT_BUDGET_SLOT": "agy-evening"})
+    assert seen[-1] == (False, "agy-evening")
 
 
 def test_session_cc_cache_forwards_all_options(monkeypatch: pytest.MonkeyPatch) -> None:
