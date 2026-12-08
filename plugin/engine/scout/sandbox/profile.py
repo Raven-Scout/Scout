@@ -143,8 +143,10 @@ ACCOUNT_READ_DENY: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini",)}
 # (`::ffff:127.0.0.1`, `::ffff:7f00:1`), and no host filter in SBPL does, so outbound IPv6 TCP is denied whole: agy
 # reaches its model over IPv4 (#900 review). The IPv4 half must say `tcp4`: beside a `tcp6` deny, `(remote tcp
 # "localhost:*")` stopped matching 127.0.0.1 (macOS 26). test_agy_run_cant_reach_loopback holds every spelling.
-# Unix sockets stay as the base profile has them: denying them cut agy off from mDNSResponder, so DNS failed. Claude
-# runs' profile is unchanged.
+# Unix sockets stay as the base profile has them: denying them cut agy off from mDNSResponder, so DNS failed. UDP to
+# loopback stays open too: agy's local server, its client and the token exchange are TCP only. With IPv6 TCP denied
+# whole, an IPv6-only network (NAT64 included) can't reach agy's model. Claude runs' profile is
+# unchanged.
 NO_LOOPBACK_RUNTIMES: frozenset[str] = frozenset({"antigravity"})
 NO_LOOPBACK = '(deny network-outbound\n  (remote tcp4 "localhost:*"))\n(deny network-outbound\n  (remote tcp6 "*:*"))'
 # Folders inside a runtime's data dir that a run still can't write, by registered id, each relative to every home.

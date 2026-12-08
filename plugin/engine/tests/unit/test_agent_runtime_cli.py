@@ -54,6 +54,8 @@ def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("SCOUT_DATA_DIR", str(v))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("SCOUT_AGENT_RUNTIME", raising=False)
+    # As the runners leave it: exec starts another vendor's CLI only inside the write sandbox (#900 follow-up).
+    monkeypatch.setenv("SCOUT_SANDBOX_STATUS", "enforced")
     return v
 
 
@@ -576,6 +578,28 @@ def test_exec_never_starts_agy_without_its_run_home(
         for extra in (["--print-argv"], []):
             code, out, _ = _cli(*args, "--name", "n", "-p", PROMPT, *extra, env=env)
             assert code == 3 and "its own HOME" in out, (env, extra, out)
+
+
+@pytest.mark.parametrize("status", [None, "off", "unavailable", "failed", "conflict", "Enforced"])
+def test_exec_never_starts_another_vendors_cli_outside_the_sandbox(
+    status: str | None, vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#900 follow-up, nit 5: the runners skip such a run (skipped_sandbox); exec refuses too, before any other
+    rule, so no caller starts agy unsandboxed. --print-argv starts nothing, so it still prints."""
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    _check_allows(monkeypatch)
+    agy = _fake_agy_bin(tmp_path)
+    home = _agy_run_home(monkeypatch)
+    env = {"SCOUT_AGENT_HOME": str(home)}
+    if status is None:
+        monkeypatch.delenv("SCOUT_SANDBOX_STATUS", raising=False)
+    else:
+        env["SCOUT_SANDBOX_STATUS"] = status
+    args = ["agent-runtime", "exec", "--runtime", "antigravity", "--bin", str(agy), "--model", "gemini-3.1-pro"]
+    code, out, _ = _cli(*args, "--name", "n", "-p", PROMPT, env=env)
+    assert code == 3 and "sandbox_not_enforced" in out, out
+    code, out, _ = _cli(*args, "--name", "n", "-p", PROMPT, "--print-argv", env=env)
+    assert code == 0 and json.loads(out)[0] == str(agy), out
 
 
 def test_exec_refuses_another_vendors_model_on_antigravity(
