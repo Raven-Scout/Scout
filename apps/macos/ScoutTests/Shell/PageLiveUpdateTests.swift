@@ -163,7 +163,7 @@ struct PageLiveUpdateTests {
         #expect(before.shows(quiet))
         #expect(before.shows(noCost))
 
-        try vault.writeRunLog(finishedSecondsAgo: 60)
+        try vault.writeTodayRunLog()
         _ = try await vault.state.sessionLogService.loadInitial()
         vault.script.usage = try LiveVault.usageForToday()
         await vault.state.scoutUsageService.refresh()
@@ -185,7 +185,7 @@ struct PageLiveUpdateTests {
         let before = await tree.nodes { $0.shows(SessionsListView.emptyText) }
         #expect(before.shows(SessionsListView.emptyText))
 
-        try vault.writeRunLog(finishedSecondsAgo: 60)
+        try vault.writeTodayRunLog()
         let runs = try await vault.state.sessionLogService.loadInitial()
         let run = try #require(runs.first, "the run log must parse")
         // The row's own text: the list shows the start in full, the Now strip only relative.
@@ -408,11 +408,17 @@ private struct LiveVault {
         try body.write(to: state.actionItemsDocumentService.url(for: Date()), atomically: true, encoding: .utf8)
     }
 
-    /// A finished run whose log the session-log parser reads, ending
-    /// `finishedSecondsAgo` before now (the same shape as `SmokeVault`'s).
-    func writeRunLog(finishedSecondsAgo: TimeInterval) throws {
-        let finished = Date().addingTimeInterval(-finishedSecondsAgo)
-        let started = max(Calendar.current.startOfDay(for: finished), finished.addingTimeInterval(-60))
+    /// A finished run of up to a minute whose log the session-log parser reads
+    /// (the same shape as `SmokeVault`'s), held inside the host's today at any
+    /// hour: it ends five minutes into the day, or now while the day is younger
+    /// than that, and never starts before midnight. "A minute before now" fell
+    /// on yesterday in the first minute of every day, and the Today tile
+    /// rightly counted no run (CI at 00:00:10Z).
+    func writeTodayRunLog() throws {
+        let now = Date()
+        let midnight = Calendar.current.startOfDay(for: now)
+        let finished = min(midnight.addingTimeInterval(5 * 60), now)
+        let started = max(midnight, finished.addingTimeInterval(-60))
         let stamp = DateFormatter()
         stamp.locale = Locale(identifier: "en_US_POSIX")
         stamp.dateFormat = "EEE MMM d HH:mm:ss zzz yyyy"
