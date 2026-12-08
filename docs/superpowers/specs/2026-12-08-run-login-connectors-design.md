@@ -284,11 +284,16 @@ is used:
   engine writer writes it, called by `scoutctl auth status` and by `prepare-run`. Health never runs
   the CLI itself.
 
-**Ownership split (agreed 2026-12-08).** The "sign back in to Claude" work ships ahead of P1 and owns
-`scoutctl auth login`, the `login` block in `auth status --json`, the login record and its writer,
-`auth.login_ending`, and the app wiring in §8. This spec's P1 owns `prepare-run`, the wrapper
-decision, the `auth runs` switch and organization pin, the ledger fields, the `connectors.*`
-findings, the refresh (R1–R3) and Phase 0.
+**Who builds what (agreed through the coordinator, 2026-12-08).** Three pieces of work, so nothing is
+built twice:
+
+| Work | Builds | Ships |
+|---|---|---|
+| "Name the token-drops-connectors cause" | §7: the ledger's `sign_in` / `claude_ai_tools` fields, `connectors.unavailable`, `connectors.off_by_token`, suppressing the per-connector alerts, and `auth.login_ending` (reading the login record below) | Ahead of Phase 0 |
+| "Sign back in to Claude" | `scoutctl auth login` (`claude_login.py`), the `login` block in `auth status --json`, the login record `~/.local/state/scout/claude-login.json` and its one writer (`claude_auth.record_login_state`), and the app wiring in §8 | Ahead of Phase 0 |
+| This spec's P1 | `prepare-run`, the wrapper decision (§6.4), the `auth runs` switch and organization pin (§6.5), the refresh R1–R3 (§6.2–6.3), Phase 0 (§9). `prepare-run` calls the same record writer with `source: "prepare-run"` | After Phase 0 |
+
+This spec keeps the text of §7 and §8. Changes to them go through it.
 - These are run-health findings, so `scoutctl health`, the app's banner and the notifier pick them up
   through the existing paths. The run-ledger and doctor fixtures are regenerated, never hand-edited.
 
@@ -356,13 +361,14 @@ P1's sign-in decision is planned after the amendment.
 ## 10. Phases
 
 1. **P0** measurement (§9). Gate: the owner reads the amendment.
-2. **P1 engine:** `scoutctl auth prepare-run`, the wrapper change (§6.4), the owner switch (§6.5),
-   the ledger fields, the three findings (§7), and R1 or R2 per Phase 0. Tests: decision table
+2. **P1 engine:** `scoutctl auth prepare-run`, the wrapper change (§6.4), the owner switch and
+   organization pin (§6.5), `auth.account_changed`, and R1 or R2 per Phase 0. §7's other fields and
+   findings ship earlier, from another piece of work (table in §7). Tests: decision table
    (every reason), fallback when `prepare-run` is missing, the token never reaching argv or logs,
    the sandbox carve-out's `decide` model and kernel test if R2. Changelog fragment
    (`plugin/changelog.d/<slug>.fixed.md` and `.added.md`).
-3. **P2 app:** the Settings rows, "Sign in to Claude again", the banner wiring, and the contract
-   fixture with its app copy and pins in one commit.
+3. **P2 app:** the "Runs sign in with" row and `prepare-run`'s contract fixture, with its app copy
+   and pins in one commit. "Sign in to Claude again" and the banner wiring ship earlier (§7 table).
 4. **P3 rollout:** the release switches installs on upgrade (§6.5). The maintainer's live setup is
    upgraded by the coordinator only, at a time of its choosing, and watched for a week:
    `connectors.unavailable` silent, no sign-in failure costing a run.
