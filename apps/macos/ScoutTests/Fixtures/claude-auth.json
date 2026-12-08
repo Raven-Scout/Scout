@@ -8,6 +8,7 @@
       "expires_at": null,
       "expiring": false,
       "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "login": null,
       "mode": "login",
       "problems": [],
       "schema_version": 1,
@@ -25,6 +26,7 @@
       "expires_at": "2027-12-07T09:00:00Z",
       "expiring": false,
       "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "login": null,
       "mode": "token",
       "problems": [],
       "schema_version": 1,
@@ -42,11 +44,292 @@
       "expires_at": "2027-12-07T09:00:00Z",
       "expiring": false,
       "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "login": null,
       "mode": "token",
       "problems": [],
       "schema_version": 1,
       "store": "keychain"
     }
+  },
+  "login_account_changed": {
+    "account_changed": true,
+    "event": "done",
+    "login": {
+      "checked_at": "2026-12-07T09:00:00Z",
+      "days_left": 33,
+      "email": "alex@example.com",
+      "ends_at": "2027-01-09T09:00:00Z",
+      "logged_in": true,
+      "method": "claude.ai",
+      "problem": null
+    },
+    "message": "Signed in to Claude again; the login now ends about 2027-01-09.",
+    "ok": true,
+    "reason": "ok",
+    "runs_org_differs": null,
+    "schema_version": 1,
+    "status": {
+      "created_at": null,
+      "days_left": null,
+      "expires_at": null,
+      "expiring": false,
+      "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "login": {
+        "checked_at": "2026-12-07T09:00:00Z",
+        "days_left": 33,
+        "email": "alex@example.com",
+        "ends_at": "2027-01-09T09:00:00Z",
+        "logged_in": true,
+        "method": "claude.ai",
+        "problem": null
+      },
+      "mode": "login",
+      "problems": [],
+      "schema_version": 1,
+      "store": "keychain"
+    },
+    "token_stored": false
+  },
+  "login_busy": {
+    "account_changed": false,
+    "event": "done",
+    "login": null,
+    "message": "Another sign-in is already under way; nothing changed.",
+    "ok": false,
+    "reason": "busy",
+    "runs_org_differs": null,
+    "schema_version": 1,
+    "status": {
+      "created_at": null,
+      "days_left": null,
+      "expires_at": null,
+      "expiring": false,
+      "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "login": null,
+      "mode": "login",
+      "problems": [],
+      "schema_version": 1,
+      "store": "keychain"
+    },
+    "token_stored": false
+  },
+  "login_cancelled": {
+    "account_changed": false,
+    "event": "done",
+    "login": {
+      "checked_at": "2026-12-07T09:00:00Z",
+      "days_left": 5,
+      "email": "alex@example.com",
+      "ends_at": "2026-12-12T09:00:00Z",
+      "logged_in": true,
+      "method": "claude.ai",
+      "problem": null
+    },
+    "message": "The sign-in was cancelled.",
+    "ok": false,
+    "reason": "cancelled",
+    "runs_org_differs": null,
+    "schema_version": 1,
+    "status": {
+      "created_at": null,
+      "days_left": null,
+      "expires_at": null,
+      "expiring": false,
+      "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "login": {
+        "checked_at": "2026-12-07T09:00:00Z",
+        "days_left": 5,
+        "email": "alex@example.com",
+        "ends_at": "2026-12-12T09:00:00Z",
+        "logged_in": true,
+        "method": "claude.ai",
+        "problem": null
+      },
+      "mode": "login",
+      "problems": [],
+      "schema_version": 1,
+      "store": "keychain"
+    },
+    "token_stored": false
+  },
+  "login_cli_failed": {
+    "account_changed": false,
+    "event": "done",
+    "login": {
+      "checked_at": "2026-12-07T09:00:00Z",
+      "days_left": null,
+      "email": null,
+      "ends_at": null,
+      "logged_in": false,
+      "method": "none",
+      "problem": null
+    },
+    "message": "claude auth login exited 1: OAuth error: access denied by the user",
+    "ok": false,
+    "reason": "cli_failed",
+    "runs_org_differs": null,
+    "schema_version": 1,
+    "status": {
+      "created_at": null,
+      "days_left": null,
+      "expires_at": null,
+      "expiring": false,
+      "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "login": {
+        "checked_at": "2026-12-07T09:00:00Z",
+        "days_left": null,
+        "email": null,
+        "ends_at": null,
+        "logged_in": false,
+        "method": "none",
+        "problem": null
+      },
+      "mode": "login",
+      "problems": [],
+      "schema_version": 1,
+      "store": "keychain"
+    },
+    "token_stored": false
+  },
+  "login_events": [
+    {
+      "event": "started",
+      "schema_version": 1
+    },
+    {
+      "event": "waiting_for_browser",
+      "schema_version": 1
+    },
+    {
+      "event": "waiting_for_browser",
+      "schema_version": 1,
+      "url": "https://claude.ai/oauth/authorize?code=true&client_id=fake-client&state=fake-state"
+    },
+    {
+      "event": "code_prompt",
+      "schema_version": 1
+    },
+    {
+      "event": "verifying",
+      "schema_version": 1
+    }
+  ],
+  "login_not_signed_in": {
+    "account_changed": false,
+    "event": "done",
+    "login": {
+      "checked_at": "2026-12-07T09:00:00Z",
+      "days_left": null,
+      "email": null,
+      "ends_at": null,
+      "logged_in": false,
+      "method": "none",
+      "problem": null
+    },
+    "message": "The sign-in finished, but Claude has no claude.ai login now.",
+    "ok": false,
+    "reason": "not_signed_in",
+    "runs_org_differs": null,
+    "schema_version": 1,
+    "status": {
+      "created_at": null,
+      "days_left": null,
+      "expires_at": null,
+      "expiring": false,
+      "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "login": {
+        "checked_at": "2026-12-07T09:00:00Z",
+        "days_left": null,
+        "email": null,
+        "ends_at": null,
+        "logged_in": false,
+        "method": "none",
+        "problem": null
+      },
+      "mode": "login",
+      "problems": [],
+      "schema_version": 1,
+      "store": "keychain"
+    },
+    "token_stored": false
+  },
+  "login_ok": {
+    "account_changed": false,
+    "event": "done",
+    "login": {
+      "checked_at": "2026-12-07T09:00:00Z",
+      "days_left": 33,
+      "email": "alex@example.com",
+      "ends_at": "2027-01-09T09:00:00Z",
+      "logged_in": true,
+      "method": "claude.ai",
+      "problem": null
+    },
+    "message": "Signed in to Claude again; the login now ends about 2027-01-09.",
+    "ok": true,
+    "reason": "ok",
+    "runs_org_differs": null,
+    "schema_version": 1,
+    "status": {
+      "created_at": null,
+      "days_left": null,
+      "expires_at": null,
+      "expiring": false,
+      "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "login": {
+        "checked_at": "2026-12-07T09:00:00Z",
+        "days_left": 33,
+        "email": "alex@example.com",
+        "ends_at": "2027-01-09T09:00:00Z",
+        "logged_in": true,
+        "method": "claude.ai",
+        "problem": null
+      },
+      "mode": "login",
+      "problems": [],
+      "schema_version": 1,
+      "store": "keychain"
+    },
+    "token_stored": false
+  },
+  "login_token_stored": {
+    "account_changed": false,
+    "event": "done",
+    "login": {
+      "checked_at": "2026-12-07T09:00:00Z",
+      "days_left": 33,
+      "email": "alex@example.com",
+      "ends_at": "2027-01-09T09:00:00Z",
+      "logged_in": true,
+      "method": "claude.ai",
+      "problem": null
+    },
+    "message": "Signed in to Claude again; the login now ends about 2027-01-09.",
+    "ok": true,
+    "reason": "ok",
+    "runs_org_differs": null,
+    "schema_version": 1,
+    "status": {
+      "created_at": "2026-11-27T09:00:00Z",
+      "days_left": 355,
+      "expires_at": "2027-11-27T09:00:00Z",
+      "expiring": false,
+      "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "login": {
+        "checked_at": "2026-12-07T09:00:00Z",
+        "days_left": 33,
+        "email": "alex@example.com",
+        "ends_at": "2027-01-09T09:00:00Z",
+        "logged_in": true,
+        "method": "claude.ai",
+        "problem": null
+      },
+      "mode": "token",
+      "problems": [],
+      "schema_version": 1,
+      "store": "keychain"
+    },
+    "token_stored": true
   },
   "sign_in_busy": {
     "event": "done",
@@ -60,6 +343,7 @@
       "expires_at": "2027-12-07T09:00:00Z",
       "expiring": false,
       "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "login": null,
       "mode": "token",
       "problems": [],
       "schema_version": 1,
@@ -78,6 +362,7 @@
       "expires_at": "2027-12-07T09:00:00Z",
       "expiring": false,
       "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "login": null,
       "mode": "token",
       "problems": [],
       "schema_version": 1,
@@ -119,6 +404,7 @@
       "expires_at": "2027-12-07T09:00:00Z",
       "expiring": false,
       "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "login": null,
       "mode": "token",
       "problems": [],
       "schema_version": 1,
@@ -137,6 +423,7 @@
       "expires_at": "2027-12-07T09:00:00Z",
       "expiring": false,
       "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "login": null,
       "mode": "token",
       "problems": [],
       "schema_version": 1,
@@ -160,6 +447,7 @@
       "expires_at": "2027-12-07T09:00:00Z",
       "expiring": false,
       "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "login": null,
       "mode": "token",
       "problems": [],
       "schema_version": 1,
@@ -183,6 +471,7 @@
       "expires_at": "2027-12-07T09:00:00Z",
       "expiring": false,
       "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "login": null,
       "mode": "token",
       "problems": [],
       "schema_version": 1,
@@ -206,6 +495,7 @@
       "expires_at": "2027-12-07T09:00:00Z",
       "expiring": false,
       "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "login": null,
       "mode": "token",
       "problems": [],
       "schema_version": 1,
@@ -218,6 +508,7 @@
     "expires_at": "2026-12-27T09:00:00Z",
     "expiring": true,
     "location": "the macOS Keychain (item scout-claude-oauth-token)",
+    "login": null,
     "mode": "token",
     "problems": [],
     "schema_version": 1,
@@ -229,6 +520,7 @@
     "expires_at": null,
     "expiring": false,
     "location": "the macOS Keychain (item scout-claude-oauth-token)",
+    "login": null,
     "mode": "login",
     "problems": [],
     "schema_version": 1,
@@ -240,6 +532,47 @@
     "expires_at": null,
     "expiring": false,
     "location": "the macOS Keychain (item scout-claude-oauth-token)",
+    "login": null,
+    "mode": "login",
+    "problems": [],
+    "schema_version": 1,
+    "store": "keychain"
+  },
+  "status_login_unknown": {
+    "created_at": null,
+    "days_left": null,
+    "expires_at": null,
+    "expiring": false,
+    "location": "the macOS Keychain (item scout-claude-oauth-token)",
+    "login": {
+      "checked_at": "2026-12-07T09:00:00Z",
+      "days_left": null,
+      "email": null,
+      "ends_at": null,
+      "logged_in": false,
+      "method": "unknown",
+      "problem": "status_timeout"
+    },
+    "mode": "login",
+    "problems": [],
+    "schema_version": 1,
+    "store": "keychain"
+  },
+  "status_signed_out": {
+    "created_at": null,
+    "days_left": null,
+    "expires_at": null,
+    "expiring": false,
+    "location": "the macOS Keychain (item scout-claude-oauth-token)",
+    "login": {
+      "checked_at": "2026-12-07T09:00:00Z",
+      "days_left": null,
+      "email": null,
+      "ends_at": null,
+      "logged_in": false,
+      "method": "none",
+      "problem": null
+    },
     "mode": "login",
     "problems": [],
     "schema_version": 1,
@@ -251,7 +584,28 @@
     "expires_at": "2027-11-27T09:00:00Z",
     "expiring": false,
     "location": "the macOS Keychain (item scout-claude-oauth-token)",
+    "login": null,
     "mode": "token",
+    "problems": [],
+    "schema_version": 1,
+    "store": "keychain"
+  },
+  "status_with_login": {
+    "created_at": null,
+    "days_left": null,
+    "expires_at": null,
+    "expiring": false,
+    "location": "the macOS Keychain (item scout-claude-oauth-token)",
+    "login": {
+      "checked_at": "2026-12-07T09:00:00Z",
+      "days_left": 5,
+      "email": "alex@example.com",
+      "ends_at": "2026-12-12T09:00:00Z",
+      "logged_in": true,
+      "method": "claude.ai",
+      "problem": null
+    },
+    "mode": "login",
     "problems": [],
     "schema_version": 1,
     "store": "keychain"
@@ -268,6 +622,7 @@
       "expires_at": "2027-12-07T09:00:00Z",
       "expiring": false,
       "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "login": null,
       "mode": "token",
       "problems": [],
       "schema_version": 1,
@@ -286,6 +641,7 @@
       "expires_at": "2027-12-07T09:00:00Z",
       "expiring": false,
       "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "login": null,
       "mode": "token",
       "problems": [],
       "schema_version": 1,

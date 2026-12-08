@@ -1,4 +1,4 @@
-"""`scoutctl auth status | sign-in | verify | clear --json` are a contract with the Mac app (#894).
+"""`scoutctl auth status | sign-in | login | verify | clear --json` are a contract with the Mac app (#894).
 
 The app's "Claude sign-in for scheduled runs" card, its setup step and the recovery buttons read
 them. ``tests/fixtures/contract/claude-auth.json`` is the canonical copy: one example of each
@@ -9,18 +9,20 @@ over the app copy and update the pins in ``apps/macos/ScoutTests/Engine/ClaudeSi
 
 The store is the Keychain backend behind the conftest's fake ``security`` (its location text is
 the same on every machine), for the account ``alex``. No document carries a token: the builder
-uses an obviously fake one and the test checks it never appears. A new field or state goes into
-the builder, never the JSON.
+uses an obviously fake one and the test checks it never appears. The Claude login (``login``, from
+``claude auth status``) is a fixed made-up one, and no document may carry its organization id. A new
+field or state goes into the builder, never the JSON.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from scout import claude_auth
+from scout import claude_auth, claude_login
 from scout import claude_sign_in as si
 
 # Read at import: tests/conftest.py scrubs SCOUT_* from the environment before each test runs.
@@ -30,6 +32,16 @@ CANONICAL = Path(__file__).resolve().parents[1] / "fixtures" / "contract" / "cla
 NOW = datetime(2026, 12, 7, 9, 0, tzinfo=UTC)
 FAKE = "sk-ant-oat01-FAKE-TEST-TOKEN-0000000000000000"
 URL = "https://claude.ai/oauth/authorize?code=true&client_id=fake-client&state=fake-state"
+LOGIN_ENDS = datetime(2026, 12, 12, 9, 0, tzinfo=UTC)
+RENEWED_ENDS = datetime(2027, 1, 9, 9, 0, tzinfo=UTC)
+
+
+def _login(ends: datetime | None = LOGIN_ENDS, org: str | None = "org-fake-a") -> claude_auth.LoginState:
+    return claude_auth.LoginState(NOW, "claude.ai", True, ends, "alex@example.com", None, org_id=org)
+
+
+SIGNED_OUT = claude_auth.LoginState(NOW, "none", False, None, None, None)
+UNKNOWN = claude_auth.LoginState(NOW, "unknown", False, None, None, "status_timeout")
 
 
 def _store(tmp_path: Path) -> claude_auth.KeychainTokenStore:
@@ -103,7 +115,59 @@ def build(tmp_path: Path) -> dict:
     removed = claude_auth.clear_token(store)
     docs["clear"] = si.clear_document(removed, claude_auth.status(store, now=NOW))
     docs["status_login_after_clear"] = claude_auth.status(store, now=NOW).to_dict()
+    _login_docs(tmp_path, store, docs)
     return docs
+
+
+def _login_docs(tmp_path: Path, store: claude_auth.KeychainTokenStore, docs: dict) -> None:
+    """``auth status --json`` with the login block, and ``auth login --json``'s lines."""
+
+    def status_with(login: claude_auth.LoginState) -> dict:
+        return dataclasses.replace(claude_auth.status(store, now=NOW), login=login).to_dict()
+
+    docs["status_with_login"] = status_with(_login())
+    docs["status_login_unknown"] = status_with(UNKNOWN)
+    docs["status_signed_out"] = status_with(SIGNED_OUT)
+
+    def log_in(
+        *states: claude_auth.LoginState, code: int | BaseException | None = 0, raw: str = "Login successful.", **kw
+    ) -> dict:
+        queue = list(states)
+
+        def pty(_argv: list[str], *, on_event, **_k) -> tuple[int | None, str]:
+            if isinstance(code, BaseException):
+                raise code
+            on_event(si.SignInEvent("waiting_for_browser"))
+            on_event(si.SignInEvent("waiting_for_browser", url=URL))
+            on_event(si.SignInEvent("code_prompt"))
+            return code, raw
+
+        return claude_login.log_in(
+            store,
+            claude_bin="claude",
+            on_event=kw.pop("on_event", lambda _e: None),
+            run_pty=pty,
+            read_state=lambda *_a, **_k: queue.pop(0),
+            now=NOW,
+            home=tmp_path / "home",
+            **kw,
+        ).to_dict(NOW)
+
+    events: list[si.SignInEvent] = []
+    docs["login_ok"] = log_in(_login(), _login(RENEWED_ENDS), on_event=events.append)
+    docs["login_events"] = [e.to_dict() for e in events]
+    docs["login_account_changed"] = log_in(_login(), _login(RENEWED_ENDS, org="org-fake-b"))
+    claude_auth.save_token(store, FAKE, now=NOW - timedelta(days=10))
+    docs["login_token_stored"] = log_in(_login(), _login(RENEWED_ENDS))
+    claude_auth.clear_token(store)
+    docs["login_cancelled"] = log_in(_login(), _login(), code=si.Cancelled())
+    docs["login_cli_failed"] = log_in(
+        _login(), SIGNED_OUT, code=1, raw="\x1b[31mOAuth error: access denied by the user\x1b[39m\r\n"
+    )
+    docs["login_not_signed_in"] = log_in(_login(), SIGNED_OUT)
+    docs["login_busy"] = claude_login.refused_login(store, si.LockRefusal("busy", si.BUSY_MESSAGE), now=NOW).to_dict(
+        NOW
+    )
 
 
 def render(docs: dict) -> str:
@@ -162,3 +226,25 @@ def test_the_shapes_the_app_relies_on(tmp_path: Path) -> None:
     assert docs["clear_lock_failed"]["lock_failed"] is True and docs["clear_lock_failed"]["removed"] is False
     assert si.LOCK_FILENAME in docs["clear_lock_failed"]["error"]
     assert docs["clear"]["removed"] is True and docs["clear"]["status"]["mode"] == "login"
+    assert docs["status_login"]["login"] is None  # only `auth status` reads the login
+    assert docs["status_with_login"]["login"]["days_left"] == 5
+    assert docs["status_with_login"]["login"]["email"] == "alex@example.com"
+    assert docs["status_login_unknown"]["login"]["method"] == "unknown"
+    assert docs["status_signed_out"]["login"]["logged_in"] is False
+    assert [e["event"] for e in docs["login_events"]] == [
+        "started",
+        "waiting_for_browser",
+        "waiting_for_browser",
+        "code_prompt",
+        "verifying",
+    ]
+    assert docs["login_ok"]["ok"] is True and docs["login_ok"]["login"]["ends_at"] == "2027-01-09T09:00:00Z"
+    assert docs["login_ok"]["token_stored"] is False and docs["login_ok"]["runs_org_differs"] is None
+    assert docs["login_account_changed"]["account_changed"] is True
+    assert docs["login_token_stored"]["token_stored"] is True and docs["login_token_stored"]["ok"] is True
+    assert docs["login_cancelled"]["reason"] == "cancelled" and docs["login_cancelled"]["login"] is not None
+    assert docs["login_cli_failed"]["reason"] == "cli_failed"
+    assert docs["login_cli_failed"]["login"]["logged_in"] is False
+    assert docs["login_not_signed_in"]["reason"] == "not_signed_in"
+    assert docs["login_busy"]["reason"] == "busy" and docs["login_busy"]["login"] is None
+    assert "org-fake" not in render(docs)
