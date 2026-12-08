@@ -185,8 +185,9 @@ def _deny_home() -> str:
 
 def _deny_agy_server() -> str:
     return (
-        f"{MARK} A scheduled run doesn't use the ANTIGRAVITY_* variables (the agent CLI's local server address, "
-        "token and helpers): that server isn't proven to go through Scout's checks. Use the session's own tools."
+        f"{MARK} A scheduled run doesn't use the ANTIGRAVITY_* variables or agentapi (the agent CLI's local server "
+        "address, token and client): that server isn't proven to go through Scout's checks. Use the session's own "
+        "tools."
     )
 
 
@@ -738,8 +739,8 @@ def _decide_bash(
         run_escape,
     )
 
-    if hook_paths.names_agy_server_env(command):
-        return _deny_agy_server()  # before the path checks (runtime-agnostic Phase 2A.3)
+    if hook_paths.names_agy_server_env(command) and hook_paths.agy_server_deny_applies(env):
+        return _deny_agy_server()  # before the path checks (runtime-agnostic Phase 2A.3); not in a Claude run
 
     def text_of(raw: str) -> str | None:
         """A word with the environment's variables put in; None when the shell fills in part of it the gate

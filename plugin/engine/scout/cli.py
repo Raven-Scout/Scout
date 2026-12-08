@@ -219,29 +219,39 @@ def cli_sandbox_profile(
     runtime: str = typer.Option(
         "claude-code", "--runtime", help="The run's agent runtime, whose adapter may add protected and writable paths."
     ),
+    agent_home: str = typer.Option(
+        "", "--agent-home", help="The run's own HOME (`agent-runtime home prepare`), for a runtime that needs one."
+    ),
 ) -> None:
     """Print the sandbox-exec profile for a scheduled run of this vault; the exit code is the status.
 
     0 enforced (profile on stdout), 3 failed (a sandbox is expected here but couldn't be built or self-tested:
-    the runners skip the run; an unknown --runtime is failed too), 6 unavailable on this platform, 7 turned off
-    (`scoutctl sandbox off`), 8 Claude Code's own Bash sandbox is on (they can't nest). The runners run the
-    session sandboxed only on 0, go ahead as today on 6/7/8, and skip on anything else. The reason goes to
-    stderr as `[scout:sandbox] <status>: …`.
+    the runners skip the run; an unknown --runtime is failed too, as is a runtime that runs in a per-run HOME
+    without a valid --agent-home), 6 unavailable on this platform, 7 turned off (`scoutctl sandbox off`), 8 Claude
+    Code's own Bash sandbox is on (they can't nest). The runners run the session sandboxed only on 0, go ahead as
+    today on 6/7/8, and skip on anything else. The reason goes to stderr as `[scout:sandbox] <status>: …`.
     """
     import os
 
     from scout import paths
-    from scout.agent_runtimes import registry
+    from scout.agent_runtimes import registry, run_home
     from scout.sandbox import launch
 
     runtime_id = runtime.strip().lower()
+    home: Path | None = None
     try:
         adapter = registry.get(runtime_id)
-        runtime_paths = adapter.sandbox_paths(os.environ)
+        env: dict[str, str] = dict(os.environ)
+        if run_home.uses_run_home(runtime_id):
+            home = run_home.check(agent_home, runtime_id)
+            env["HOME"] = str(home)
+        elif agent_home:
+            raise run_home.RunHomeError(f"the {runtime_id!r} runtime doesn't run in a per-run home")
+        runtime_paths = adapter.sandbox_paths(env)
     except Exception as e:  # noqa: BLE001 - no adapter, no profile: the run is skipped, never run unprotected
         typer.echo(f"[scout:sandbox] failed: the {runtime!r} runtime's sandbox paths: {e}", err=True)
         raise typer.Exit(launch.Prepared("failed", "").exit_code) from e
-    result = launch.prepare(paths.data_dir(vault), runtime_paths=runtime_paths, runtime_id=runtime_id)
+    result = launch.prepare(paths.data_dir(vault), runtime_paths=runtime_paths, runtime_id=runtime_id, run_home=home)
     if result.profile:
         typer.echo(result.profile, nl=False)
     typer.echo(f"[scout:sandbox] {result.status}: {result.reason}", err=True)
@@ -4872,6 +4882,47 @@ def _register_agent_runtime() -> None:
         if not as_json:
             typer.echo(f"ok: {report.runtime} {report.version or ''} (Tier {report.tier or '-'})".rstrip())
 
+    home_app = typer.Typer(help="A runtime's per-run HOME (agy keeps its sessions under $HOME).")
+    agent_runtime_app.add_typer(home_app, name="home")
+
+    @home_app.command("prepare")
+    def cli_agent_runtime_home_prepare(
+        runtime: str = typer.Option(..., "--runtime", help="The run's runtime id."),
+        owner_pid: int | None = typer.Option(
+            None, "--owner-pid", help="The runner's pid (default: this one's parent)."
+        ),
+    ) -> None:
+        """Print a fresh per-run HOME for this runtime, cloned from its template; nothing for a runtime that has none.
+
+        Exit 3 when it can't be made (no template, a failed clone): the runners skip the run (skipped_runtime), never
+        start it with the owner's HOME. Run by the runner outside the sandbox, before `sandbox profile`.
+        """
+        from scout.agent_runtimes import run_home
+
+        rid = runtime.strip().lower()
+        if not run_home.uses_run_home(rid):
+            return
+        try:
+            home = run_home.prepare(rid, owner_pid=owner_pid)
+        except (run_home.RunHomeError, OSError) as e:
+            typer.echo(f"[scout:agent-runtime] run_home_failed: {e}", err=True)
+            raise typer.Exit(3) from e
+        typer.echo(str(home))
+
+    @home_app.command("remove")
+    def cli_agent_runtime_home_remove(
+        path: str = typer.Argument(..., help="The run home `home prepare` printed."),
+        runtime: str = typer.Option(..., "--runtime", help="The run's runtime id."),
+    ) -> None:
+        """Remove a per-run HOME `home prepare` made (the runner's EXIT trap). Exit 3 on anything that isn't one."""
+        from scout.agent_runtimes import run_home
+
+        try:
+            run_home.remove(path, runtime.strip().lower())
+        except (run_home.RunHomeError, OSError) as e:
+            typer.echo(f"[scout:agent-runtime] run_home_failed: {e}", err=True)
+            raise typer.Exit(3) from e
+
     @agent_runtime_app.command("exec")
     def cli_agent_runtime_exec(
         runtime: str = typer.Option(..., "--runtime", help="The runtime id (the runners pass $SCOUT_AGENT_RUNTIME)."),
@@ -4967,7 +5018,8 @@ def _register_agent_runtime() -> None:
             typer.echo(f"[scout:agent-runtime] can't start {adapter.display_name}: {e}", err=True)
             raise typer.Exit(126) from e
         except ConfigError as e:
-            # The adapter refused the launch (a bad model, a renamed binary): a refusal, never a traceback.
+            # The adapter refused the launch (a bad model, a renamed binary, no run home for a runtime that needs
+            # one): a refusal, never a traceback.
             typer.echo(f"[scout:agent-runtime] can't start {adapter.display_name}: {e}", err=True)
             raise typer.Exit(3) from e
         raise typer.Exit(int(code) if isinstance(code, int) else 0)

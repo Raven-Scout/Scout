@@ -15,14 +15,21 @@ What a run looks like (findings §1.1, §1.9, §7.1):
   ``--dangerously-skip-permissions``: Scout's hook answers ``auto_approve`` or ``deny`` (2C).
 - ``--print-timeout`` takes a Go duration; a bare number is refused (findings §7.1).
 - The environment is ``exec.launch_env``'s non-Anthropic allowlist, so no ``GEMINI_*``,
-  ``GOOGLE_*`` or ``ANTIGRAVITY_*`` from the runner reaches agy: a run signs in with the owner's
-  own login, never a key or endpoint the runner happens to hold (plan decision 4).
+  ``GOOGLE_*`` or ``ANTIGRAVITY_*`` from the runner reaches agy, never a key or endpoint the
+  runner happens to hold (plan decision 4). ``HOME`` is the run's own (below).
 
-agy keeps its sessions, transcripts and log in ``~/.gemini/antigravity-cli`` and reads its
-hooks from ``~/.gemini/config`` (findings §1.2, §1.6). ``~/.gemini`` is protected whole by
-``hook_paths.AGENT_DIRS``, so the only thing agy adds to the sandbox is its data folder as a
-carve-out. The profile accepts that carve-out only because ``profile.AGENT_DATA_DIRS`` lists it
-for the ``antigravity`` id, and denies every hook and config name under it again (#806).
+agy keeps its sessions, transcripts and log in ``$HOME/.gemini/antigravity-cli`` and reads its
+hooks from ``$HOME/.gemini/config`` (findings §1.2, §1.6), and no variable moves them (findings
+§7.4.3). So a run gets a ``HOME`` of its own (:mod:`scout.agent_runtimes.run_home`): a clone of a
+template with no conversation in it, so nothing the run does reaches the owner's conversations.
+``~/.gemini`` is protected whole by ``hook_paths.AGENT_DIRS``, so the only thing agy adds to the
+sandbox is the run home's data folder as a carve-out. The profile accepts that carve-out only
+under a run home, for the ``antigravity`` id (``profile.AGENT_DATA_DIRS``), and denies every hook
+and config name under it again (#806); the account's own data folder is read-denied, and the run
+has no loopback TCP (findings §7.4.5).
+
+Signing a run home in is still open (findings §7.4.5), so :meth:`Antigravity.auth_status` says
+"not signed in (per-run home)" and never falls back to the owner's ``~/.gemini``.
 """
 
 from __future__ import annotations
@@ -36,6 +43,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
+from scout.agent_runtimes import run_home
 from scout.agent_runtimes.base import (
     Capability,
     Failure,
@@ -114,6 +122,10 @@ _TRANSIENT_RE = re.compile(TRANSIENT_PATTERNS, re.IGNORECASE)
 # "usage" word: agy's help text ("Usage: agy …") isn't a signed-in agy (review of #898).
 _USAGE_TEXT_RE = re.compile(r"^[^\n]*\b(?:limit remaining|quota)\b[^\n]*?\b\d{1,3}%", re.IGNORECASE | re.MULTILINE)
 
+# What auth_status says until a run home can be signed in (findings §7.4.5): a real agy run stays blocked on it.
+RUN_HOME_AUTH_MODE = "per-run home"
+RUN_HOME_NOT_SIGNED_IN = "not signed in (per-run home)"
+
 _NO_DEFAULT = (
     "the antigravity adapter has no default model (`agy models` marks none, and Scout never guesses one): set "
     "agent_runtimes.antigravity.model in scout-config.yaml to an id `agy models` lists, or the slot's model:"
@@ -179,7 +191,13 @@ class Antigravity:
         return m.group(0) if m else None
 
     def auth_status(self, binary: Path) -> RuntimeAuth:
-        """``agy -p /usage``: quota and reset times with no model turn (findings §1.7). Never anything else.
+        """Not signed in: a run runs in its own ``HOME`` (:mod:`scout.agent_runtimes.run_home`), and how one is
+        signed in is still open (findings §7.4.5). Never the owner's ``~/.gemini`` login: a run doesn't use it."""
+        return RuntimeAuth(signed_in=False, mode=RUN_HOME_AUTH_MODE, detail=RUN_HOME_NOT_SIGNED_IN)
+
+    def usage_auth(self, binary: Path, home: Path) -> RuntimeAuth:
+        """``agy -p /usage`` with ``HOME`` set to ``home``: quota and reset times with no model turn (findings
+        §1.7). For a template's sign-in check (plan 2C.4), never the owner's own home.
 
         A sign-in message is signed out; quota or usage text on exit 0 is signed in; anything else can't tell. The
         detail is agy's sign-in wording or a fixed phrase, never its output: /usage may name the account.
@@ -188,8 +206,9 @@ class Antigravity:
 
         from scout.agent_runtimes import exec as rt_exec
 
-        # A run's environment (exec.launch_env's allowlist), in an empty folder: /usage needs no vault and no key.
-        env = rt_exec.launch_env(self, Launch(argv=(str(binary),)), os.environ)
+        # A run's environment (exec.launch_env's allowlist) with HOME set to ``home``, in an empty folder: /usage
+        # needs no vault and no key (review of #898).
+        env = rt_exec.launch_env(self, Launch(argv=(str(binary),), env={"HOME": str(home)}), os.environ)
         try:
             with tempfile.TemporaryDirectory(prefix="scout-agy-usage-") as cwd:
                 proc = subprocess.run(
@@ -244,7 +263,9 @@ class Antigravity:
         and only the probe (2E) points agy at a fake. The rule form, ``write_file(<path>)``, is agy's own
         (``write_file(/)``, ``read_file(%s)`` in the 1.5.16 binary [bin]); 2E's probe proves agy honours it.
         """
-        home_env = os.environ if env is None else env
+        home_env: Mapping[str, str] = os.environ if env is None else env
+        if req.home is not None:
+            home_env = {"HOME": str(req.home)}
         vault = Path(os.path.normpath(os.path.abspath(req.vault)))
         paths = (self.config_dir(home_env), vault / ".agents", vault / ".gemini", vault / ".git")
         # Each path as spelled and as resolved (/tmp is /private/tmp on macOS): agy may compare either form, so
@@ -259,12 +280,20 @@ class Antigravity:
 
     def headless_argv(self, req: RunRequest) -> Launch:
         """``agy -p PROMPT --output-format stream-json --model MODEL --print-timeout <N>s --settings JSON``, run
-        in the vault. ``budget_cap`` is ignored (no spend flag; the timeout and the token ceiling stand in).
+        in the vault with ``HOME`` set to the run's own (``req.home``). ``budget_cap`` is ignored (no spend flag;
+        the timeout and the token ceiling stand in).
 
         ``--print-timeout`` is the run timeout, so agy ends its own turn (exit 3, ``AGY_ERROR``) as the runner's
-        timer would; ``0s`` is agy's "wait for the turn" when the run has none. The environment is
-        ``exec.launch_env``'s allowlist, so ``Launch.env`` and ``env_unset`` stay empty.
+        timer would; ``0s`` is agy's "wait for the turn" when the run has none. The rest of the environment is
+        ``exec.launch_env``'s allowlist. A request with no run home, or one that isn't a run home, is a
+        ConfigError: agy never starts with the owner's ``HOME``.
         """
+        if req.home is None:
+            raise ConfigError(f"an agy run needs its own HOME ({run_home.ENV}; `scoutctl agent-runtime home prepare`)")
+        try:
+            home = run_home.check(req.home, self.id)
+        except run_home.RunHomeError as e:
+            raise ConfigError(f"an agy run needs its own HOME: {e}") from e
         binary = req.binary or self.locate(None)
         if binary is None:
             raise FileNotFoundError("agy not found (pass --bin, or install Antigravity CLI)")
@@ -286,7 +315,7 @@ class Antigravity:
             "--settings",
             self.settings_json(req),
         )
-        return Launch(argv=argv, cwd=req.vault)
+        return Launch(argv=argv, env={"HOME": str(home)}, cwd=req.vault)
 
     def classify_failure(self, log_tail: str, exit_code: int) -> Failure:
         """The last ``AGY_ERROR`` line first (exit 3), then agy's own text: auth, usage limit, transient, else other.
@@ -382,6 +411,7 @@ __all__ = [
     "EXIT_AGY_ERROR",
     "MARKER_PROGRAM",
     "MARKER_WORDS",
+    "RUN_HOME_NOT_SIGNED_IN",
     "TRANSIENT_PATTERNS",
     "USAGE_LIMIT_PATTERNS",
     "Antigravity",

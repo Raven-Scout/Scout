@@ -241,6 +241,27 @@ elif [ "$GATE_RC" -ne 0 ]; then
     exit 0
 fi
 
+# A runtime that keeps its sessions under $HOME (antigravity) runs in a HOME of its own
+# (scout/agent_runtimes/run_home.py; findings §7.4.5): a clone of a template that holds
+# none of the owner's conversations, made here outside the sandbox and removed by the
+# lock's EXIT trap. A clone that fails skips the run; it never starts with this HOME.
+# claude-code has none, and this step doesn't run for it.
+SANDBOX_HOME_ARGS=()
+if [ "$SCOUT_AGENT_RUNTIME" != claude-code ]; then
+    HOME_RC=0
+    SCOUT_AGENT_HOME="$("$SCOUTCTL_BIN" agent-runtime home prepare --runtime "$SCOUT_AGENT_RUNTIME" --owner-pid "$$" 2>>"$LOG_FILE")" || HOME_RC=$?
+    if [ "$HOME_RC" -ne 0 ]; then
+        SCOUT_AGENT_HOME=""
+        echo "=== agent runtime $SCOUT_AGENT_RUNTIME: its per-run HOME couldn't be made (exit $HOME_RC; see above) — skipping this run ===" >> "$LOG_FILE"
+        scout_record_skip skipped_runtime
+        exit 0
+    fi
+    if [ -n "$SCOUT_AGENT_HOME" ]; then
+        export SCOUT_AGENT_HOME
+        SANDBOX_HOME_ARGS=(--agent-home "$SCOUT_AGENT_HOME")
+    fi
+fi
+
 # Write sandbox (Phase 1c, spec 2026-11-15): the session, and every process it
 # starts, runs under a sandbox-exec profile that denies writes to what decides
 # whether Scout's gates run (the vault's git hooks and config, agent settings,
@@ -263,7 +284,7 @@ if [ "$SANDBOX_RC" -ne 7 ] && [ -x "$SCOUTCTL_BIN" ]; then
     SANDBOX_RC=0
     # SCOUT_CLAUDE_BIN: the claude this runner starts, whose install the profile protects even when it isn't on
     # the scheduler's PATH (nvm, npm-global, connectors.inputs.claude_bin).
-    SCOUT_SANDBOX_PROFILE="$(SCOUT_CLAUDE_BIN="$CLAUDE_BIN" "$SCOUTCTL_BIN" sandbox profile --vault "$SCOUT_DIR" ${RUNTIME_ARGS[@]+"${RUNTIME_ARGS[@]}"} 2>>"$LOG_FILE")" || SANDBOX_RC=$?
+    SCOUT_SANDBOX_PROFILE="$(SCOUT_CLAUDE_BIN="$CLAUDE_BIN" "$SCOUTCTL_BIN" sandbox profile --vault "$SCOUT_DIR" ${RUNTIME_ARGS[@]+"${RUNTIME_ARGS[@]}"} ${SANDBOX_HOME_ARGS[@]+"${SANDBOX_HOME_ARGS[@]}"} 2>>"$LOG_FILE")" || SANDBOX_RC=$?
 fi
 case "$SANDBOX_RC" in
     0) SCOUT_SANDBOX_STATUS=enforced ;;
@@ -286,6 +307,13 @@ fi
 export SCOUT_SANDBOX_STATUS SCOUT_SANDBOX_SOURCE
 if [ "$SCOUT_SANDBOX_STATUS" = failed ]; then
     echo "=== Write sandbox: couldn't be set up here (exit $SANDBOX_RC; see scoutctl sandbox status) — skipping this run ===" >> "$LOG_FILE"
+    scout_record_skip skipped_sandbox
+    exit 0
+fi
+# Another runtime's isolation (no reads of the owner's agy data or other runs' homes, no loopback) lives only in
+# the profile, so it runs sandboxed or not at all, whatever the switch says (#900 review, N3).
+if [ "$SCOUT_SANDBOX_STATUS" != enforced ] && [ "$SCOUT_AGENT_RUNTIME" != claude-code ]; then
+    echo "=== Write sandbox: $SCOUT_SANDBOX_STATUS — the $SCOUT_AGENT_RUNTIME runtime runs only sandboxed; skipping this run ===" >> "$LOG_FILE"
     scout_record_skip skipped_sandbox
     exit 0
 fi

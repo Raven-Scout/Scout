@@ -568,6 +568,9 @@ REVIEWED: dict[str, str] = {
     # source opened O_NOFOLLOW (engine_push.copy_git_dir).
     "scout/sandbox/engine_push.py::copy_git_dir.copy_file::open": _TMP,
     "scout/sandbox/engine_push.py::copy_git_dir::write_text": _TMP,
+    # An agy run's HOME (off macOS, where it isn't `cp -c`): a new folder named <pid>-<12 random hex> in the 0700
+    # runs folder, a protected tree no run can write; copytree refuses an existing dest and copies links as links.
+    "scout/agent_runtimes/run_home.py::_clone::shutil.copytree": "a new, unguessable run home in the 0700 runs folder",
     "scout/setup_wizard.py::TtyPrompter.open::os.open": "/dev/tty, the controlling terminal",
     "scout/lab/vouch.py::load::os.open": "O_RDONLY | O_NOFOLLOW | O_NONBLOCK: a read, never a write",
     "scout/scripts/changelog.py::assemble_changelogs::write_text": _RELEASE,
