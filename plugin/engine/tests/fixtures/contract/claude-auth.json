@@ -1,0 +1,277 @@
+{
+  "clear": {
+    "removed": true,
+    "schema_version": 1,
+    "status": {
+      "created_at": null,
+      "days_left": null,
+      "expires_at": null,
+      "expiring": false,
+      "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "mode": "login",
+      "problems": [],
+      "schema_version": 1,
+      "store": "keychain"
+    }
+  },
+  "clear_busy": {
+    "busy": true,
+    "error": "A sign-in is under way; nothing removed. Try again when it has finished.",
+    "removed": false,
+    "schema_version": 1,
+    "status": {
+      "created_at": "2026-12-07T09:00:00Z",
+      "days_left": 365,
+      "expires_at": "2027-12-07T09:00:00Z",
+      "expiring": false,
+      "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "mode": "token",
+      "problems": [],
+      "schema_version": 1,
+      "store": "keychain"
+    }
+  },
+  "clear_lock_failed": {
+    "error": "The sign-in lock at /home/someone/.config/scout/claude-sign-in.lock is a symlink, not a plain file. Remove it and try again.",
+    "lock_failed": true,
+    "removed": false,
+    "schema_version": 1,
+    "status": {
+      "created_at": "2026-12-07T09:00:00Z",
+      "days_left": 365,
+      "expires_at": "2027-12-07T09:00:00Z",
+      "expiring": false,
+      "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "mode": "token",
+      "problems": [],
+      "schema_version": 1,
+      "store": "keychain"
+    }
+  },
+  "sign_in_busy": {
+    "event": "done",
+    "message": "Another sign-in is already under way; nothing changed.",
+    "ok": false,
+    "reason": "busy",
+    "schema_version": 1,
+    "status": {
+      "created_at": "2026-12-07T09:00:00Z",
+      "days_left": 365,
+      "expires_at": "2027-12-07T09:00:00Z",
+      "expiring": false,
+      "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "mode": "token",
+      "problems": [],
+      "schema_version": 1,
+      "store": "keychain"
+    }
+  },
+  "sign_in_cancelled": {
+    "event": "done",
+    "message": "The sign-in was cancelled; nothing changed.",
+    "ok": false,
+    "reason": "cancelled",
+    "schema_version": 1,
+    "status": {
+      "created_at": "2026-12-07T09:00:00Z",
+      "days_left": 365,
+      "expires_at": "2027-12-07T09:00:00Z",
+      "expiring": false,
+      "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "mode": "token",
+      "problems": [],
+      "schema_version": 1,
+      "store": "keychain"
+    }
+  },
+  "sign_in_events": [
+    {
+      "event": "started",
+      "schema_version": 1
+    },
+    {
+      "event": "waiting_for_browser",
+      "schema_version": 1
+    },
+    {
+      "event": "waiting_for_browser",
+      "schema_version": 1,
+      "url": "https://claude.ai/oauth/authorize?code=true&client_id=fake-client&state=fake-state"
+    },
+    {
+      "event": "code_prompt",
+      "schema_version": 1
+    },
+    {
+      "event": "verifying",
+      "schema_version": 1
+    }
+  ],
+  "sign_in_lock_failed": {
+    "event": "done",
+    "message": "The sign-in lock at /home/someone/.config/scout/claude-sign-in.lock is a symlink, not a plain file. Remove it and try again.",
+    "ok": false,
+    "reason": "lock_failed",
+    "schema_version": 1,
+    "status": {
+      "created_at": "2026-12-07T09:00:00Z",
+      "days_left": 365,
+      "expires_at": "2027-12-07T09:00:00Z",
+      "expiring": false,
+      "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "mode": "token",
+      "problems": [],
+      "schema_version": 1,
+      "store": "keychain"
+    }
+  },
+  "sign_in_offline": {
+    "event": "done",
+    "message": "The new sign-in didn't pass its check: Error: connect ECONNREFUSED 127.0.0.1:443",
+    "ok": false,
+    "reason": "verify_failed",
+    "schema_version": 1,
+    "status": {
+      "created_at": "2026-12-07T09:00:00Z",
+      "days_left": 365,
+      "expires_at": "2027-12-07T09:00:00Z",
+      "expiring": false,
+      "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "mode": "token",
+      "problems": [],
+      "schema_version": 1,
+      "store": "keychain"
+    },
+    "verify": {
+      "message": "Error: connect ECONNREFUSED 127.0.0.1:443",
+      "ok": false,
+      "reason": "network"
+    }
+  },
+  "sign_in_ok": {
+    "event": "done",
+    "message": "Scheduled runs now sign in with a long-lived token.",
+    "ok": true,
+    "reason": "ok",
+    "schema_version": 1,
+    "status": {
+      "created_at": "2026-12-07T09:00:00Z",
+      "days_left": 365,
+      "expires_at": "2027-12-07T09:00:00Z",
+      "expiring": false,
+      "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "mode": "token",
+      "problems": [],
+      "schema_version": 1,
+      "store": "keychain"
+    },
+    "verify": {
+      "message": "Claude answered a test question with this sign-in.",
+      "ok": true,
+      "reason": "ok"
+    }
+  },
+  "sign_in_rejected": {
+    "event": "done",
+    "message": "The new sign-in didn't pass its check: Invalid authentication credentials",
+    "ok": false,
+    "reason": "verify_rejected",
+    "schema_version": 1,
+    "status": {
+      "created_at": "2026-12-07T09:00:00Z",
+      "days_left": 365,
+      "expires_at": "2027-12-07T09:00:00Z",
+      "expiring": false,
+      "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "mode": "token",
+      "problems": [],
+      "schema_version": 1,
+      "store": "keychain"
+    },
+    "verify": {
+      "message": "Invalid authentication credentials",
+      "ok": false,
+      "reason": "rejected"
+    }
+  },
+  "status_expiring": {
+    "created_at": "2025-12-27T09:00:00Z",
+    "days_left": 20,
+    "expires_at": "2026-12-27T09:00:00Z",
+    "expiring": true,
+    "location": "the macOS Keychain (item scout-claude-oauth-token)",
+    "mode": "token",
+    "problems": [],
+    "schema_version": 1,
+    "store": "keychain"
+  },
+  "status_login": {
+    "created_at": null,
+    "days_left": null,
+    "expires_at": null,
+    "expiring": false,
+    "location": "the macOS Keychain (item scout-claude-oauth-token)",
+    "mode": "login",
+    "problems": [],
+    "schema_version": 1,
+    "store": "keychain"
+  },
+  "status_login_after_clear": {
+    "created_at": null,
+    "days_left": null,
+    "expires_at": null,
+    "expiring": false,
+    "location": "the macOS Keychain (item scout-claude-oauth-token)",
+    "mode": "login",
+    "problems": [],
+    "schema_version": 1,
+    "store": "keychain"
+  },
+  "status_token": {
+    "created_at": "2026-11-27T09:00:00Z",
+    "days_left": 355,
+    "expires_at": "2027-11-27T09:00:00Z",
+    "expiring": false,
+    "location": "the macOS Keychain (item scout-claude-oauth-token)",
+    "mode": "token",
+    "problems": [],
+    "schema_version": 1,
+    "store": "keychain"
+  },
+  "verify_ok": {
+    "message": "Claude answered a test question with this sign-in.",
+    "mode": "token",
+    "ok": true,
+    "reason": "ok",
+    "schema_version": 1,
+    "status": {
+      "created_at": "2026-12-07T09:00:00Z",
+      "days_left": 365,
+      "expires_at": "2027-12-07T09:00:00Z",
+      "expiring": false,
+      "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "mode": "token",
+      "problems": [],
+      "schema_version": 1,
+      "store": "keychain"
+    }
+  },
+  "verify_rejected": {
+    "message": "Invalid authentication credentials",
+    "mode": "token",
+    "ok": false,
+    "reason": "rejected",
+    "schema_version": 1,
+    "status": {
+      "created_at": "2026-12-07T09:00:00Z",
+      "days_left": 365,
+      "expires_at": "2027-12-07T09:00:00Z",
+      "expiring": false,
+      "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "mode": "token",
+      "problems": [],
+      "schema_version": 1,
+      "store": "keychain"
+    }
+  }
+}

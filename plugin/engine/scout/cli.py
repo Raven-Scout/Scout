@@ -60,6 +60,8 @@ app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
     rich_markup_mode=None,  # avoid importing rich at startup
+    # A traceback never prints local variables: some commands hold a token (auth sign-in).
+    pretty_exceptions_show_locals=False,
     cls=_ScoutGroup,
 )
 
@@ -5765,21 +5767,27 @@ def _register_auth() -> None:
         import sys as _sys
 
         from scout import claude_auth as _ca
+        from scout import claude_sign_in as _si
 
         store = _ca.default_store()
-        if from_stdin:
-            code = _ca.store_pasted(store, _sys.stdin.read(), say=typer.echo)
-        else:
-            from scout.scripts.bootstrap import resolve_claude_bin
+        # The same lock as `auth sign-in` and `auth clear`, so the last store can't silently win.
+        with _si.sign_in_lock(_si.lock_path(store)) as refusal:
+            if refusal is not None:
+                typer.echo(refusal.message)
+                raise typer.Exit(code=2)
+            if from_stdin:
+                code = _ca.store_pasted(store, _sys.stdin.read(), say=typer.echo)
+            else:
+                from scout.scripts.bootstrap import resolve_claude_bin
 
-            code = _ca.setup_token(
-                store,
-                claude_bin=resolve_claude_bin(claude_bin),
-                interactive=_ca._has_terminal(),
-                run=_ca._run_inherited,
-                read_secret=_ca._read_secret,
-                say=typer.echo,
-            )
+                code = _ca.setup_token(
+                    store,
+                    claude_bin=resolve_claude_bin(claude_bin),
+                    interactive=_ca._has_terminal(),
+                    run=_ca._run_inherited,
+                    read_secret=_ca._read_secret,
+                    say=typer.echo,
+                )
         raise typer.Exit(code=code)
 
     @auth_app.command("status")
@@ -5808,20 +5816,144 @@ def _register_auth() -> None:
         raise typer.Exit(code=1 if st.problems or st.expiring else 0)
 
     @auth_app.command("clear")
-    def cli_auth_clear() -> None:
+    def cli_auth_clear(json_out: bool = typer.Option(False, "--json", help="Emit JSON.")) -> None:
         """Remove the stored token; scheduled runs go back to your interactive Claude login."""
+        import json as _json
+
         from scout import claude_auth as _ca
+        from scout import claude_sign_in as _si
 
         store = _ca.default_store()
-        try:
-            removed = _ca.clear_token(store)
-        except OSError as e:
-            typer.echo(f"Nothing removed: {e}")
-            raise typer.Exit(code=2) from None
-        if removed:
+        with _si.sign_in_lock(_si.lock_path(store)) as refusal:
+            if refusal is not None:
+                busy = refusal.reason == "busy"
+                message = _si.CLEAR_BUSY_MESSAGE if busy else refusal.message
+                if json_out:
+                    doc = _si.clear_document(False, _ca.status(store), error=message, busy=busy, lock_failed=not busy)
+                    typer.echo(_json.dumps(doc))
+                else:
+                    typer.echo(message)
+                raise typer.Exit(code=2)
+            try:
+                removed = store.delete()
+            except OSError as e:
+                if json_out:
+                    typer.echo(_json.dumps(_si.clear_document(False, _ca.status(store), error=str(e))))
+                else:
+                    typer.echo(f"Nothing removed: {e}")
+                raise typer.Exit(code=2) from None
+            # The token is gone, so scheduled runs use the login whatever happens to its record next.
+            leftover: str | None = None
+            try:
+                store.meta_path.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                leftover = f"The token was removed, but its record at {store.meta_path} couldn't be: {e.strerror or e}"
+        if json_out:
+            typer.echo(_json.dumps(_si.clear_document(removed, _ca.status(store), error=leftover)))
+        elif leftover:
+            typer.echo(leftover)
+        elif removed:
             typer.echo(f"Removed the token at {store.location}. Scheduled runs use your interactive Claude login.")
         else:
             typer.echo("No stored token; scheduled runs already use your interactive Claude login.")
+
+    @auth_app.command("sign-in")
+    def cli_auth_sign_in(
+        json_out: bool = typer.Option(False, "--json", help="Emit progress and the result as JSON lines."),
+        claude_bin: str = typer.Option("", "--claude-bin", help="The claude CLI. Default: auto-detect."),
+    ) -> None:
+        """Sign scheduled runs in to Claude in one step, with no token to copy (#894).
+
+        Runs `claude setup-token` on a terminal Scout owns, so it opens your browser; reads the
+        token it makes; checks it with one headless call; and only then stores it, so a failed
+        attempt changes nothing. If the sign-in page shows a code, type it on stdin. The token is
+        never printed. Exit: 0 signed in, 1 not signed in (see the reason), 2 couldn't start.
+        """
+        import json as _json
+        import sys as _sys
+
+        from scout import claude_auth as _ca
+        from scout import claude_sign_in as _si
+
+        def emit(payload: dict) -> None:
+            if json_out:
+                typer.echo(_json.dumps(payload))
+            _sys.stdout.flush()
+
+        def on_event(ev: _si.SignInEvent) -> None:
+            if json_out:
+                emit(ev.to_dict())
+            elif ev.kind == "waiting_for_browser" and ev.url:
+                typer.echo(f"If your browser didn't open, sign in here: {ev.url}")
+            elif ev.kind == "code_prompt":
+                typer.echo("If the page shows a code, type it here and press Return.")
+            elif ev.kind == "verifying":
+                typer.echo("Checking the new sign-in with one short Claude call…")
+
+        code_fd: int | None = None
+        try:
+            if not _sys.stdin.isatty():
+                code_fd = _sys.stdin.fileno()
+        except (OSError, ValueError):
+            code_fd = None
+        store = _ca.default_store()
+        # The lock keeps a second sign-in (the app has two places that start one) or an `auth clear`
+        # from racing this one: without it the last store would win.
+        with _si.sign_in_lock(_si.lock_path(store)) as refusal, _si.no_core_dumps(), _si.cancel_on_signals():
+            try:
+                if refusal is not None:
+                    result = _si.refused_result(store, refusal)
+                else:
+                    result = _si.sign_in(
+                        store, claude_bin=_si.claude_bin_or_default(claude_bin), on_event=on_event, code_fd=code_fd
+                    )
+            except _si.Cancelled:  # stopped before the sign-in began: nothing was touched
+                result = _si.SignInResult(
+                    False, "cancelled", "The sign-in was cancelled; nothing changed.", _ca.status(store)
+                )
+            # Still inside cancel_on_signals: a stop signal now is ignored, so the done line is whole.
+            if json_out:
+                emit(result.to_dict())
+            else:
+                typer.echo(result.message)
+                if result.ok:
+                    typer.echo(result.status.describe())
+        raise typer.Exit(code=0 if result.ok else 2 if result.reason == "no_claude" else 1)
+
+    @auth_app.command("verify")
+    def cli_auth_verify(
+        json_out: bool = typer.Option(False, "--json", help="Emit JSON."),
+        claude_bin: str = typer.Option("", "--claude-bin", help="The claude CLI. Default: auto-detect."),
+    ) -> None:
+        """Make one headless Claude call the way scheduled runs sign in. Exits 1 when it fails.
+
+        With a stored token the call uses it; without one it uses your interactive Claude login.
+        """
+        import json as _json
+
+        from scout import claude_auth as _ca
+        from scout import claude_sign_in as _si
+
+        store = _ca.default_store()
+        st = _ca.status(store)
+        token: str | None = None
+        result: _si.VerifyResult | None = None
+        if st.mode == "token":
+            try:
+                token = store.read()
+            except OSError as e:
+                result = _si.VerifyResult(False, "failed", f"Couldn't read the stored token: {e.strerror or e}")
+            if token is None and result is None:
+                result = _si.VerifyResult(False, "failed", "The stored token is empty.")
+        if result is None:
+            result = _si.verify_token(token, claude_bin=_si.claude_bin_or_default(claude_bin))
+        if json_out:
+            typer.echo(_json.dumps(_si.verify_document(st, result)))
+        else:
+            typer.echo(("OK: " if result.ok else "Failed: ") + result.message)
+        raise typer.Exit(code=0 if result.ok else 1)
 
 
 _register_auth()

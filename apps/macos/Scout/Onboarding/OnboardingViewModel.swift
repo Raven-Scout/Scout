@@ -134,6 +134,12 @@ final class OnboardingViewModel: ObservableObject {
 
     var claudePath: URL? { if case .installed(let p, _)? = prerequisites?.claude { return p }; return nil }
 
+    /// "Sign in with Claude" for scheduled runs on the Ready step (#894), through the engine this flow set up.
+    private(set) lazy var claudeSignIn = ClaudeSignInService(
+        runner: runner, environment: [:],
+        scoutctl: { [weak self] in self?.engineScoutctl },
+        claudePath: { [weak self] in self?.claudePath?.path })
+
     /// The engine this onboarding drives: an external engine's own scoutctl,
     /// else the managed venv for the bundled version, else whatever the
     /// located install names.

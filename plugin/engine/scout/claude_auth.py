@@ -47,6 +47,8 @@ TOKEN_LIFETIME = timedelta(days=365)
 # Inside this window doctor and run health warn (yellow) that the token is about to lapse.
 EXPIRY_WARNING = timedelta(days=30)
 SETUP_COMMAND = "scoutctl auth setup-token"
+# `scoutctl auth status --json` and the `status` inside `auth sign-in` / `verify` / `clear --json` (#894).
+STATUS_SCHEMA_VERSION = 1
 KEYCHAIN_SERVICE = "scout-claude-oauth-token"
 # `security` exits 44 (errSecItemNotFound) when there is no such item.
 _SECURITY_NOT_FOUND = 44
@@ -305,7 +307,9 @@ class AuthStatus:
         )
 
     def to_dict(self) -> dict:
+        """``scoutctl auth status --json``, which the Mac app reads (versioned since #894)."""
         return {
+            "schema_version": STATUS_SCHEMA_VERSION,
             "mode": self.mode,
             "store": self.store,
             "location": self.location,

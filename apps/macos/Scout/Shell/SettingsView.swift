@@ -204,6 +204,11 @@ struct SettingsView: View {
         }
         .id(SettingsAnchor.engine)
 
+        // How scheduled runs sign in to Claude, and "Sign in with Claude" (#894). Labels itself.
+        if !appState.engineGatesTabs {
+            ClaudeSignInSection(service: appState.claudeSignIn)
+        }
+
         // Labels itself, and shows only once the engine reports an agent copy (#550).
         if !appState.engineGatesTabs {
             AgentCopiesSection(service: appState.delegateStatus, review: appState.inboxReview)

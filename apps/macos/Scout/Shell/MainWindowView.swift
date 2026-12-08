@@ -69,6 +69,11 @@ struct MainWindowView: View {
                     retry: { Task { await appState.runEngineUpgrade() } },
                     dismiss: { appState.dismissEngineUpgrade() })
             }
+            // "Sign in with Claude" from the health banner, the Health page or a failed run (#894).
+            .sheet(isPresented: $appState.showsClaudeSignIn) {
+                ClaudeSignInSheet(service: appState.claudeSignIn, close: { appState.showsClaudeSignIn = false })
+            }
+            .environment(\.signInToClaude, StableAction { [appState] (_: Void) in appState.requestClaudeSignIn() })
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             StatusBarView(viewLabel: selection.statusLabel)

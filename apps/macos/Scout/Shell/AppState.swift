@@ -23,6 +23,9 @@ final class AppState: ObservableObject {
     /// A sidebar tab another view asked to switch to. MainWindowView applies
     /// it to its selection and clears it. (#43)
     @Published var requestedSidebar: SidebarItem? = nil
+    /// The "Sign in with Claude" sheet over the main window (#894): the health banner, the Health page and a
+    /// failed run open it through `requestClaudeSignIn()`.
+    @Published var showsClaudeSignIn = false
     /// A KB note another tab asked the Knowledge Base to open, by wikilink
     /// target; the KB clears it once handled (Raven-Scout/Scout#295).
     @Published var pendingKBNote: String? = nil
@@ -99,6 +102,8 @@ final class AppState: ObservableObject {
     /// Settings ▸ Agent copies (#550): `scoutctl delegate status --json`, and the CLI's own
     /// Preview and Sync now for a delegate mirror. Nothing else about delegates runs from the app.
     let delegateStatus: DelegateStatusService
+    /// "Sign in with Claude" for scheduled runs (#894): `scoutctl auth … --json`, nothing else.
+    let claudeSignIn: ClaudeSignInService
     let inboxReview: InboxReviewService
     /// The run ledger (`scoutctl runs --json`): the Health page, and the
     /// Control Center's run statuses for runs the ledger records.
@@ -232,6 +237,17 @@ final class AppState: ObservableObject {
             runner: gatedRunner,
             environment: ["SCOUT_DATA_DIR": scoutDir.path],
             scoutctl: gatedEngine
+        )
+        let resolveClaudePath = configuration.resolveClaude
+        let claudeSignIn = ClaudeSignInService(
+            runner: gatedRunner,
+            environment: ["SCOUT_DATA_DIR": scoutDir.path],
+            scoutctl: gatedEngine,
+            claudePath: { [defaults] in
+                // Settings ▸ Advanced's Claude program first, found off the main actor like the installer's.
+                let override = defaults.string(forKey: "claudeCLIPath") ?? ""
+                return await Task.detached { resolveClaudePath(override) }.value
+            }
         )
 
         let runLedger = RunLedgerService(
@@ -418,6 +434,7 @@ final class AppState: ObservableObject {
         self.engineHealth = engineHealth
         self.runProtection = runProtection
         self.delegateStatus = delegateStatus
+        self.claudeSignIn = claudeSignIn
         // Settings ▸ Agent copies ▸ Review (#550 V4b3) and the Changes tab: `gatedEngine` and `gatedRunner`, above.
         self.inboxReview = InboxReviewService(
             runner: gatedRunner,
@@ -1443,6 +1460,11 @@ final class AppState: ObservableObject {
                                       doctorError: engineHealth.lastError,
                                       latestRun: sessionLogService.runs.first)
         if next != status { status = next }
+    }
+
+    /// Open the "Sign in with Claude" sheet, which starts a new sign-in (#894).
+    func requestClaudeSignIn() {
+        showsClaudeSignIn = true
     }
 
     /// Open a run in the Control Center, from a notification click: front
