@@ -376,6 +376,18 @@ def test_a_quoted_heredoc_body_runs_nothing(home: Path) -> None:
         (["hdiutil", "create", "-srcfolder", "d", "x.dmg"], [("d", COVERS)], [], []),
         (["hdiutil", "makehybrid", "-o", "x.iso", "d"], [("d", COVERS)], [], []),
         (["hdiutil", "makehybrid", "-iso", "-o", "x.iso", "-hfs", "d"], [("d", COVERS)], [], []),
+        # #911 review, round 2: hdiutil in any letter case and its operands, aa -D and manifest, sqlite3's syntax
+        (["hdiutil", "create", "-SrcDir", "d", "x.dmg"], [("d", COVERS)], [], []),
+        (["hdiutil", "MakeHybrid", "d", "-o", "x.iso"], [("d", COVERS)], [], []),
+        (["aa", "archive", "-D", "d", "-o", "x.aar"], [("d", COVERS)], [], []),
+        (["aa", "manifest", "-d", "d", "-o", "x.manifest"], [("d", COVERS)], [], []),
+        (["sqlite3", "-cmd", ".read f", ":memory:"], [], ["f"], []),
+        (["sqlite3", "--cmd", ".read f", "db"], [("db", FILE)], ["f"], []),
+        (["sqlite3", "db", ".import --csv --skip 1 f t"], [("db", FILE)], ["f"], []),
+        (["sqlite3", "db", 'select readfile("f")'], [("db", FILE)], ["f"], []),
+        (["sqlite3", "db", ".restore main f"], [("db", FILE)], ["f"], []),
+        (["sqlite3", "x.sqlar", "-Ac", "d"], [("x.sqlar", FILE), ("d", COVERS)], [], []),
+        (["sqlite3", "db", ".archive -cf x.sqlar d"], [("db", FILE), ("d", COVERS)], [], []),
         (["sed", "-n", "/x/{r f1\n}", "g"], [], ["f1"], []),
         (["sed", "-e", "s|a|b|g", "-e", "2r f2", "g"], [], ["f2"], []),
         (["sed", "y/ab/cd/;3r f3", "g"], [], ["f3"], []),
@@ -389,6 +401,16 @@ def test_other_reads_finds_what_a_command_reads(
     found = other_reads(words[0], words[1:])
     assert found is not None
     assert (found.reads, found.literal, found.dests) == (reads, literal, dests)
+
+
+def test_sqlite3s_shell_commands_and_built_readfile_are_its_programs_and_unaccounted() -> None:
+    """#911 review, round 2: `.shell`/`.system`/`.read |cmd` run a command; a readfile path the SQL builds may be
+    any file, so the gate denies it."""
+    for sql, program in ((".shell cat f", "cat f"), (".system cat f", "cat f"), (".read |cat f", "cat f")):
+        found = other_reads("sqlite3", [":memory:", sql])
+        assert found is not None and found.programs == [program], sql
+    built = other_reads("sqlite3", [":memory:", "select readfile('a' || 'b')"])
+    assert built is not None and built.built and built.unaccounted
 
 
 @pytest.mark.parametrize(

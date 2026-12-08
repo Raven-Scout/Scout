@@ -1563,26 +1563,115 @@ def _interpreter(name: str, args: list[str], stdin: Sequence[str]) -> OtherReads
 
 
 _SQLITE_VALUES = {"-cmd", "-init", "-separator", "-newline", "-nullvalue", "-vfs", "-mmap", "-pagecache",
-                  "-heap", "-lookaside", "-maxsize"}  # fmt: skip
+                  "-heap", "-lookaside", "-maxsize", "-escape"}  # fmt: skip
+# `readfile(` and what follows: one SQL string ('…', or "…" which sqlite reads as a string where no column has
+# that name), else a path built from SQL.
+_SQLITE_READFILE = re.compile(r"\breadfile\s*\(", re.I)
+_SQLITE_STRING = re.compile(r"""\s*(?:'((?:[^']|'')*)'|"((?:[^"]|"")*)")\s*\)""")
+_SQLITE_DOT = re.compile(r"^\s*\.([A-Za-z]+)[ \t]*(.*)$", re.M)
+# A dot command's own options that take a value (`.import --skip 1 --schema s F T`).
+_SQLITE_DOT_VALUES = {"--skip", "--schema", "--colsep", "--rowsep"}
+# `.archive`'s options that put files in: --create, --update, --insert, or a bundle holding c, u or i (`-cf`).
+_SQLITE_ADDS = re.compile(r"--(?:create|update|insert)|-[A-Za-z]*[cui][A-Za-z]*")
+
+
+def _sqlite_options(args: list[str]) -> tuple[list[tuple[str, str | None]], list[str], bool]:
+    """sqlite3's command line: one-dash and two-dash long options (``-cmd X``, ``--cmd X``), never bundled
+    letters (``-cmd`` isn't ``-c -m -d``: #911 review, round 2), the operands, and whether ``-A`` (archive mode)
+    makes every operand after the database a file or folder to put in it."""
+    opts: list[tuple[str, str | None]] = []
+    plain: list[str] = []
+    archive = False
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "-" or not a.startswith("-"):
+            plain.append(a)
+            continue
+        name = "-" + a.lstrip("-")
+        if name.startswith("-A"):
+            archive = True
+        elif name in _SQLITE_VALUES and i < len(args):
+            opts.append((name, args[i]))
+            i += 1
+        else:
+            opts.append((name, None))
+    return opts, plain, archive
+
+
+def _sqlite_words(text: str) -> list[str]:
+    try:
+        return shlex.split(text)
+    except ValueError:
+        return text.split()
+
+
+def _sqlite_dot(command: str, rest: str, out: OtherReads) -> None:
+    """One dot command's files: ``.read F`` and ``.load F`` (the first word), ``.import [opts] F T``, ``.open
+    [opts] F`` (the first word not an option), ``.restore [DB] F`` (the last), ``.archive -c|--create … F…``
+    (each file or folder it adds). A word starting ``|`` runs a shell command, as ``.shell``/``.system`` do."""
+    command = command.lower()
+    if command in ("shell", "system"):
+        out.programs.append(rest)
+        return
+    words = _sqlite_words(rest)
+    if not words:
+        return
+    if command in ("read", "import") and words[0].startswith("|"):
+        out.programs.append(" ".join(words)[1:])
+        return
+    files: list[str] = []
+    if command in ("read", "load"):
+        files = words[:1]
+    elif command in ("import", "open"):
+        i = 0
+        while i < len(words) and words[i].startswith("-"):
+            i += 2 if words[i] in _SQLITE_DOT_VALUES else 1
+        files = words[i : i + 1]
+    elif command == "restore":
+        files = words[-1:]
+    elif command in ("archive", "ar") and any(_SQLITE_ADDS.fullmatch(w) for w in words):
+
+        def takes(word: str) -> bool:  # `-f F`, `--file F`, `-C DIR`, and a bundle ending in one (`-cf F`)
+            return word in ("--file", "--directory") or re.fullmatch(r"-[A-Za-z]*[fC]", word) is not None
+
+        plain = [w for j, w in enumerate(words) if not w.startswith("-") and (j == 0 or not takes(words[j - 1]))]
+        out.reads += [(w, COVERS) for w in plain]
+        return
+    out.literal += files
 
 
 def _sqlite(args: list[str]) -> OtherReads:
-    """sqlite3 DB [SQL…]: the database it opens, the files its SQL reads (``readfile('…')``, ``.read F``,
-    ``.import F T``, ``.open F``, ``-init F``), and any other KB name in its SQL, which the gate denies."""
-    opts, plain = _getopt(args, _SQLITE_VALUES)
+    """sqlite3 DB [SQL…]: the database it opens, the files its SQL reads (``readfile('…')`` or ``readfile("…")``,
+    ``.read F``, ``.import F T``, ``.open F``, ``.restore F``, ``.archive -c F``, ``-init F``, ``-A`` archive mode),
+    the shell commands it runs (``.shell``, ``.system``, ``.read |cmd``), and any other KB name in its SQL, which the
+    gate denies. A ``readfile`` whose path the SQL builds is denied too (``unaccounted``): it may be any file
+    (#911 review, round 2)."""
+    opts, plain, archive = _sqlite_options(args)
     out = OtherReads(reads=[(d, FILE) for d in plain[:1] if d not in ("", ":memory:")])
     out.reads += [(f, FILE) for f in _values(opts, "-init")]
-    sql = "\n".join([*plain[1:], *_values(opts, "-cmd")])
-    for m in re.finditer(r"\breadfile\s*\(\s*(?:'((?:[^']|'')*)'\s*\)|)", sql, re.I):
-        if m[1] is None:
-            out.built = True
+    if archive:
+        out.reads += [(f, COVERS) for f in plain[1:]]
+        sql = "\n".join(_values(opts, "-cmd"))
+    else:
+        sql = "\n".join([*plain[1:], *_values(opts, "-cmd")])
+    built = False
+    for m in _SQLITE_READFILE.finditer(sql):
+        lit = _SQLITE_STRING.match(sql, m.end())
+        if lit is None:
+            built = True
+        elif lit[1] is not None:
+            out.literal.append(lit[1].replace("''", "'"))
         else:
-            out.literal.append(m[1].replace("''", "'"))
-    for m in re.finditer(r"^\s*\.(?:read|import|open|restore|load)\s+(\S+)", sql, re.M | re.I):
-        out.literal.append(m[1].strip("'\""))
+            out.literal.append(lit[2].replace('""', '"'))
+    for m in _SQLITE_DOT.finditer(sql):
+        _sqlite_dot(m[1], m[2], out)
     named = " ".join([*out.literal, *(w for w, _ in out.reads)])
-    out.unaccounted = bool(re.search(r"knowledge[-_]base|action-items/context", sql)) and not re.search(
-        r"knowledge[-_]base|action-items/context", named
+    out.built = built
+    out.unaccounted = built or (
+        bool(re.search(r"knowledge[-_]base|action-items/context", sql))
+        and not re.search(r"knowledge[-_]base|action-items/context", named)
     )
     out.writes += [f for f in (m[1] for m in re.finditer(r"\bwritefile\s*\(\s*'([^']*)'", sql, re.I))]
     return out
@@ -1591,29 +1680,41 @@ def _sqlite(args: list[str]) -> OtherReads:
 # ----- aa, hdiutil ---------------------------------------------------------------------------------------------
 
 
+_AA_READS = ("archive", "append", "manifest")
+
+
 def _aa(args: list[str]) -> OtherReads | None:
-    """macOS's Apple Archive tool: ``aa archive -d DIR`` (and ``append``) reads every file below DIR, ``-i FILE``
-    one file, and ``-subdir``/``-include-path`` only narrow what it takes from DIR. ``extract``/``list`` read
-    the archive (``-i``) only. Without ``-d`` it archives the folder it runs in (#911 review)."""
-    if not args or args[0] not in ("archive", "append"):
-        return OtherReads(reads=[(v, FILE) for v in _aa_values(args, "-i")]) if args else None
-    folders = _aa_values(args, "-d")
-    return OtherReads(reads=[(f, COVERS) for f in folders or ["."]] + [(v, FILE) for v in _aa_values(args, "-i")])
+    """macOS's Apple Archive tool: ``aa archive|append|manifest -d DIR`` (or ``-D DIR``, the folder and subfolder in
+    one) reads every file below it (``-subdir`` only narrows ``-d``, so all of ``-d`` is judged), ``-i FILE`` one
+    file, and without ``-d``/``-D`` the folder it runs in. ``extract``/``list`` read the archive (``-i``) only. Its
+    verbs and options are case-sensitive (#911 review, round 2: measured)."""
+    if not args:
+        return None
+    reads = [(v, FILE) for v in _aa_values(args, "-i")]
+    if args[0] in _AA_READS:
+        folders = [*_aa_values(args, "-d"), *_aa_values(args, "-D")]
+        reads = [(f, COVERS) for f in folders or ["."]] + reads
+    return OtherReads(reads=reads)
 
 
-def _aa_values(args: list[str], option: str) -> list[str]:
-    return [args[i + 1] for i, a in enumerate(args[:-1]) if a == option]
+def _aa_values(args: list[str], option: str, *, fold: bool = False) -> list[str]:
+    return [args[i + 1] for i, a in enumerate(args[:-1]) if (a.lower() if fold else a) == option]
 
 
 def _hdiutil(args: list[str]) -> OtherReads | None:
-    """``hdiutil create -srcfolder DIR`` (also ``makehybrid``) puts every file below DIR into the image it
-    writes; ``-srcdevice`` reads a device the gate can't judge (#911 review)."""
-    if not args or args[0] not in ("create", "makehybrid"):
+    """``hdiutil create -srcfolder DIR`` (``-srcdir`` the same) puts every file below DIR into the image it writes;
+    ``makehybrid`` puts in its source operand, so every word that isn't an option or ``-o``'s value counts (a volume
+    name read as a path is only a name). hdiutil reads its verbs and options in any letter case (#911 review,
+    round 2: measured). ``-srcdevice`` reads a device the gate can't judge."""
+    if not args or args[0].lower() not in ("create", "makehybrid"):
         return None
-    out = OtherReads(reads=[(v, COVERS) for v in _aa_values(args, "-srcfolder")])
-    if args[0] == "makehybrid" and len(args) > 1 and not args[-1].startswith("-") and args[-2] != "-o":
-        out.reads.append((args[-1], COVERS))  # makehybrid [options] -o IMAGE SOURCE: the folder comes last
-    out.built = "-srcdevice" in args
+    rest = args[1:]
+    out = OtherReads(reads=[(v, COVERS) for o in ("-srcfolder", "-srcdir") for v in _aa_values(rest, o, fold=True)])
+    if args[0].lower() == "makehybrid":
+        out.reads += [
+            (a, COVERS) for i, a in enumerate(rest) if not a.startswith("-") and (i == 0 or rest[i - 1].lower() != "-o")
+        ]
+    out.built = any(a.lower() == "-srcdevice" for a in rest)
     return out
 
 

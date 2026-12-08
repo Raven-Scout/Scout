@@ -173,7 +173,7 @@ def test_check_reports_a_sign_in_wider_than_600_and_install_tightens_it(base: Pa
     path.chmod(0o644)
     scoutctl = Path("/opt/scout/bin/scoutctl")
     [line] = install.install(RID, binary=None, check=True, base=base, scoutctl=scoutctl).drift
-    assert f"{SIGNIN_REL} has mode 644, not 600" in line
+    assert f"{SIGNIN_REL} is readable by others (mode 644)" in line
     assert path.stat().st_mode & 0o777 == 0o644  # --check writes nothing
     report = install.install(RID, binary=AGY, base=base, runner=_first_start, scoutctl=scoutctl)
     assert path.stat().st_mode & 0o777 == 0o600 and f"made {SIGNIN_REL} readable by you only" in report.changed[0]
@@ -204,6 +204,41 @@ def test_a_sign_in_that_isnt_a_plain_file_is_refused_everywhere(base: Path, sign
     assert agy.calls == []  # agy never wrote a sign-in through it
     # Nothing went through a link: not agy's sign-in, not install's chmod.
     assert outside.read_text() == "synthetic\n" and outside.stat().st_mode & 0o777 == 0o644
+
+
+def test_a_sign_in_readable_by_the_owner_only_is_left_as_it_is(base: Path, signed_in: list[Any]) -> None:
+    """400 is as private as 600: install takes off group and other bits only (#911 review, round 2)."""
+    template = _template(base)
+    install.signin(RID, binary=AGY, base=base, interactive=Agy(), tty=True)
+    path = template / SIGNIN_REL
+    path.chmod(0o440)
+    scoutctl = Path("/opt/scout/bin/scoutctl")
+    report = install.install(RID, binary=AGY, base=base, runner=_first_start, scoutctl=scoutctl)
+    assert path.stat().st_mode & 0o777 == 0o400 and f"made {SIGNIN_REL} readable by you only (mode 400, was 440)" in (
+        report.changed
+    )
+    assert install.install(RID, binary=None, check=True, base=base, scoutctl=scoutctl).drift == []
+    assert path.stat().st_mode & 0o777 == 0o400
+
+
+def test_a_hard_linked_sign_in_is_refused_and_never_changed(base: Path, signed_in: list[Any]) -> None:
+    """A second name for the file (a hard link from outside the template): install's chmod, and agy's next write,
+    would reach it (#911 review, round 2)."""
+    template = _template(base)
+    install.signin(RID, binary=AGY, base=base, interactive=Agy(), tty=True)
+    path = template / SIGNIN_REL
+    path.chmod(0o644)
+    outside = base / "elsewhere"
+    os.link(path, outside)
+    scoutctl = Path("/opt/scout/bin/scoutctl")
+    drift = install.install(RID, binary=None, check=True, base=base, scoutctl=scoutctl).drift
+    assert any(f"sign-in {SIGNIN_REL} has another name (a hard link)" in line for line in drift)
+    with pytest.raises(install.InstallError, match="hard link"):
+        install.install(RID, binary=AGY, base=base, runner=_first_start, scoutctl=scoutctl)
+    agy = Agy()
+    with pytest.raises(install.InstallError, match="hard link"):
+        install.signin(RID, binary=AGY, base=base, interactive=agy, tty=True)
+    assert agy.calls == [] and outside.stat().st_mode & 0o777 == 0o644
 
 
 def test_a_sign_in_of_another_users_is_refused(

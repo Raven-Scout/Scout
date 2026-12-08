@@ -466,10 +466,11 @@ def _owner_uid() -> int:
 
 def sign_in_file_problems(runtime_id: str, template: Path, *, tighten: bool = False) -> tuple[list[str], list[str]]:
     """The template's sign-in file (``hook_paths.AGENT_TOKEN_FILES``), if it has one, must be a plain file of the
-    owner's that only the owner can read (#911 review, N1): a link would send agy's sign-in, and every clone's
-    copy, somewhere else. Looked at through a descriptor opened without following a link, so what is checked is
-    what is changed. ``tighten``: a mode wider than 600 is made 600 (the owner's own file, which Scout keeps), and
-    reported as changed; else it is a problem. Returns (changed, problems)."""
+    owner's, with no other name (a hard link: a change to it, or install's chmod, would reach a file outside the
+    template), that no one else can read (#911 review, N1 and round 2): a link would send agy's sign-in, and every
+    clone's copy, somewhere else. Looked at through a descriptor opened without following a link, so what is
+    checked is what is changed. ``tighten``: group and other bits are taken off (the owner's own bits are kept: 400
+    stays 400), and that is reported as changed; else they are a problem. Returns (changed, problems)."""
     from scout.kb import hook_paths
 
     changed: list[str] = []
@@ -493,13 +494,15 @@ def sign_in_file_problems(runtime_id: str, template: Path, *, tighten: bool = Fa
                 problems.append(f"the template's sign-in {rel} isn't a plain file: {again}")
             elif st.st_uid != _owner_uid():
                 problems.append(f"the template's sign-in {rel} belongs to another user: {again}")
-            elif mode != 0o600 and tighten:
-                os.fchmod(fd, 0o600)
-                changed.append(f"made {rel} readable by you only (mode 600, was {mode:o})")
-            elif mode != 0o600:
+            elif st.st_nlink > 1:
+                problems.append(f"the template's sign-in {rel} has another name (a hard link): {again}")
+            elif mode & 0o077 and tighten:
+                os.fchmod(fd, mode & 0o700)
+                changed.append(f"made {rel} readable by you only (mode {mode & 0o700:o}, was {mode:o})")
+            elif mode & 0o077:
                 problems.append(
-                    f"the template's sign-in {rel} has mode {mode:o}, not 600: re-run scoutctl agent-runtime "
-                    f"install {runtime_id}, which makes it readable by you only"
+                    f"the template's sign-in {rel} is readable by others (mode {mode:o}): re-run scoutctl "
+                    f"agent-runtime install {runtime_id}, which makes it readable by you only"
                 )
         finally:
             os.close(fd)

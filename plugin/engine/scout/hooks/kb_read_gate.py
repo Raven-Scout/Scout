@@ -446,7 +446,8 @@ def _deny_anywhere(form: str) -> str:
 
 def _deny_secrets(form: str) -> str:
     return (
-        f"{MARK} A scheduled run doesn't read or change {form} (~/.scout-secrets, the owner's Hugging Face login): "
+        f"{MARK} A scheduled run doesn't read or change {form} (~/.scout-secrets, the owner's Hugging Face login, "
+        "an agent CLI's sign-in file such as the Antigravity CLI's in ~/.gemini/antigravity-cli, in any copy): "
         "API keys and tokens. The "
         "scoutctl commands that need a key read it themselves; Telegram's token and chat id are the exception. A "
         "search, archive or recursive read of a folder that holds them (~, /) reads them too: search a narrower "

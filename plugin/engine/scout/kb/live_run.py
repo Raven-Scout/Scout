@@ -1766,12 +1766,21 @@ _INVOKED = {"scoutctl", "git-safe-commit.sh"}
 # 'a' + 'b', 'a' 'b' -> 'ab': a protected name split across literals is still that name.
 _ADJACENT_LITERALS = re.compile(r"""(['"])\s*\+?\s*(['"])""")
 # And the owner's Hugging Face login (scout.kb.hook_paths.hf_token_files) and an agent CLI's sign-in file
-# (hook_paths.AGENT_TOKEN_FILES, plan 2C.5), as an inline program would spell them, and the folders that hold
-# that file: a program can glob or list its way to it without its name (#911 review, S1). `.gemini` counts as
-# a folder name only (`~/.gemini`, `'.gemini'`), not the model's name in prose.
+# (hook_paths.AGENT_TOKEN_FILES, plan 2C.5), as an inline program would spell them, and the folder that holds
+# that file: a program can glob or list its way to it without its name (#911 review, S1). `antigravity-cli` as a
+# whole word only (not `antigravity-client`: round 2).
 _SECRET_WORDS = re.compile(
     r"\.scout-secrets|SCOUT_SECRETS_DIR|huggingface[/\\]+(?:token|stored_tokens)\b|HF_TOKEN_PATH"
-    r"|antigravity-oauth-token|antigravity-cli|(?<![\w.-])\.gemini(?![\w.-])",
+    r"|antigravity-oauth-token|(?<![\w-])antigravity-cli(?![\w-])",
+    re.IGNORECASE,
+)
+# And `.gemini`, the folder above it, as a folder name (`~/.gemini`, `'.gemini'`; not the model's name in prose
+# or `x.gemini`), in a program that names a home folder too, or run from a folder whose `.gemini` holds a secret
+# (a run home): a relative `.gemini/…` under the vault, or a URL's path, isn't the sign-in's folder (#911 review,
+# round 2).
+_GEMINI_FOLDER = re.compile(r"(?<![\w.-])\.gemini(?![\w.-])", re.IGNORECASE)
+_HOME_REFERENCE = re.compile(
+    r"~|\bHOME\b|home(?:dir)?\s*\(|expanduser|getpwuid|pw_dir|USERPROFILE|/Users/|/home/|/var/root\b",
     re.IGNORECASE,
 )
 _TELEGRAM_AFTER = re.compile(r"""^[\s'"/,)+]*(?:telegram-bot-token|telegram-chat-id)\b""")
@@ -2042,6 +2051,10 @@ def _program_escape(program: str, cwd: str, depth: int = 0) -> str | None:
         for m in _SECRET_WORDS.finditer(joined):
             if not _TELEGRAM_AFTER.match(joined[m.end() : m.end() + 64]):
                 return hook_paths.SECRETS
+        if _GEMINI_FOLDER.search(joined) and (
+            _HOME_REFERENCE.search(joined) or _SECRET(cwd + ".gemini", True) is not None  # from a home: relative
+        ):
+            return hook_paths.SECRETS
     if not _program_writes(joined):
         return None
     if _RUNS_SHELL.search(joined):

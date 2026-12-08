@@ -299,15 +299,22 @@ def _agent_data_dirs(runtime_id: str | None, env: Mapping[str, str]) -> set[str]
 
 
 def run_home_read_rules(runtime_id: str | None, env: Mapping[str, str]) -> list[Rule]:
-    """For a per-run-home runtime: no reads in any other run's home, its own excepted, and none in the account's own
-    agent folders (:data:`ACCOUNT_READ_DENY` under the account home: the owner's conversations and transcripts, the
-    CLI's and the IDE's). Empty for every other runtime."""
+    """No reads in any per-run-home runtime's run homes (each holds a clone of that CLI's sign-in: #911 review, round
+    2, B1), for every run. For a per-run-home runtime: its own home excepted, and none in the account's own agent
+    folders (:data:`ACCOUNT_READ_DENY` under the account home: the owner's conversations and transcripts, the CLI's
+    and the IDE's)."""
     from scout.agent_runtimes import run_home
 
     account = hook_paths.account_home()
-    if not runtime_id or not run_home.uses_run_home(runtime_id) or account == hook_paths.NO_ACCOUNT_HOME:
+    if account == hook_paths.NO_ACCOUNT_HOME:
         return []  # with no account home there is no run home either, so the carve-out check refuses the profile
-    rules = [Rule("deny", "file-read-data", "subpath", f) for f in _forms(str(run_home.runs_dir(runtime_id)), env)]
+    every = [rt for rt in run_home.PRUNE if rt != runtime_id]
+    rules = [
+        Rule("deny", "file-read-data", "subpath", f) for rt in every for f in _forms(str(run_home.runs_dir(rt)), env)
+    ]
+    if not runtime_id or not run_home.uses_run_home(runtime_id):
+        return rules
+    rules += [Rule("deny", "file-read-data", "subpath", f) for f in _forms(str(run_home.runs_dir(runtime_id)), env)]
     own = _run_home(runtime_id, env)
     if own is not None:
         rules += [Rule("allow", "file-read-data", "subpath", f) for f in _forms(str(own), env)]

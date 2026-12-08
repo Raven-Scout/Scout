@@ -575,19 +575,29 @@ def hf_token_files(env: Mapping[str, str]) -> list[Path]:
 
 # An agent CLI's sign-in, kept as a file in its home, by runtime (plan 2C.5): agy's refresh token, cloud-platform
 # scope, written by `scoutctl agent-runtime signin` into the run template and carried into each run's clone. One of
-# Scout's secrets to the hook layer everywhere (:func:`secret_read`): the gate refuses the usual ways a run's tools
-# could read, copy or write it (AGENT_HOMES denies the writes). The kernel denies reads and writes of every copy but
-# the run home's own: agy itself must read that one, and writes it when it refreshes, and the kernel can't tell agy
-# from its shell children. So a determined run can still read or overwrite its own clone's copy through what the gate
-# doesn't model: the owner's decision (plan 2C.5) accepts that residual, and the doctor says so.
+# Scout's secrets to the hook layer everywhere (:func:`secret_read`), in every run, every copy of it (the account's,
+# the template's, each run home's): the gate refuses the usual ways a run's tools could read, copy or write it
+# (AGENT_HOMES denies the writes). The kernel denies reads and writes of every copy but the run home's own (other
+# run homes as a whole, to every run): agy itself must read that one, and writes it when it refreshes, and the
+# kernel can't tell agy from its shell children. So a determined run can still read or overwrite its own clone's
+# copy through what the gate doesn't model: the owner's decision (plan 2C.5) accepts that residual, and the doctor
+# says so.
 AGENT_TOKEN_FILES: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini/antigravity-cli/antigravity-oauth-token",)}
 
 
+# How many run homes of one runtime the hook lists (:func:`agent_token_files`): far more than run at once.
+MAX_LISTED_RUN_HOMES = 64
+
+
 def agent_token_files(env: Mapping[str, str], *, own_home: bool = True) -> list[Path]:
-    """Each :data:`AGENT_TOKEN_FILES` entry under each of :func:`homes` and in each runtime's run template under each
-    of them (``<home>/.scout-agent-homes/<runtime>/template``). Without ``own_home``, not ``$HOME``'s when ``$HOME``
-    isn't the account's: the files a run's own agy never reads, which the kernel denies (a run home's own copy is
-    the one it must read)."""
+    """Each :data:`AGENT_TOKEN_FILES` entry under each of :func:`homes`, in each runtime's run template under each
+    of them (``<home>/.scout-agent-homes/<runtime>/template``), and in every run home there now
+    (``…/<runtime>/runs/<id>``): another run's clone, an overlapping run's or one a killed run left until the next
+    prepare reaps it, is a secret to every run's tools (#911 review, round 2, B1). A run home made after the call is
+    judged isn't listed; the kernel denies every run home's files to a run that isn't its own
+    (``sandbox.profile.run_home_read_rules``). Without ``own_home``, for the kernel: neither ``$HOME``'s when
+    ``$HOME`` isn't the account's nor any run home's (a run home's own copy is the one its agy must read; the others
+    are denied there as a whole folder)."""
     env_home = Path(env.get("HOME") or Path.home())
     every = homes(env)
     folders = [home for home in every if own_home or home != env_home or len(every) == 1]
@@ -596,8 +606,18 @@ def agent_token_files(env: Mapping[str, str], *, own_home: bool = True) -> list[
         # The template is under the account's home (run_home.root); named under each home, as every per-user path
         # is, so a $HOME spelled another way than the account's adds no rule of its own.
         bases = [*folders, *(home / AGENT_HOMES_DIR / runtime_id / "template" for home in every)]
+        if own_home:
+            bases += [run for home in every for run in _run_homes(home / AGENT_HOMES_DIR / runtime_id / "runs")]
         out += [base / rel for base in bases for rel in rels]
     return [p for i, p in enumerate(out) if p not in out[:i]]
+
+
+def _run_homes(runs: Path) -> list[Path]:
+    try:
+        names = sorted(os.listdir(runs))
+    except OSError:
+        return []  # none yet, or not this account's to list
+    return [runs / name for name in names[:MAX_LISTED_RUN_HOMES]]
 
 
 def owner_state_folders(env: Mapping[str, str]) -> list[Path]:
