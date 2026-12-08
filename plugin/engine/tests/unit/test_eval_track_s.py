@@ -714,3 +714,45 @@ def test_usage_limit_stops_the_run_and_resume_finishes_it(tmp_path: Path, capsys
     rows = report["items_by_arm"]["a"]
     assert len(rows) == 3 and all(r["aborted"] is None for r in rows)
     assert calls.read_text().count("call") == first_calls + 2  # the finished prep session was not re-run
+
+
+def test_arm_c_fallback_stops_the_run_before_any_session(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.eval.harness import track_r_runner
+
+    vault, _first, _head = _make_vault(tmp_path)
+    items_file = tmp_path / "private-eval" / "track-s.jsonl"
+    build = ["track-s-build", "--vault", str(vault), "--out", str(items_file)]
+    assert eval_main(build + ["--family", "meeting-prep", "--fraction", "1.0"]) == 0
+    capsys.readouterr()
+    snapshot_wide: list[bool] = []
+
+    def fake_contexts(_wt: Path, *, need_relate: bool, need_arm_c: bool, **_kw: object) -> tuple[str, str]:
+        if need_relate:
+            snapshot_wide.append(need_arm_c)
+            return "{}\n", "{}\n"
+        raise track_r_runner.ArmCDegraded("arm C graph context fell back to 'files' (ProgrammingError)")
+
+    monkeypatch.setattr(track_r_runner, "_build_offline_session_contexts", fake_contexts)
+    calls = tmp_path / "calls.log"
+    fake = tmp_path / "fake-track-s-claude"
+    fake.write_text(
+        FAKE_TRACK_S_CLAUDE.replace(
+            'task = re.search(r"Task \\(([^)]+)\\)", prompt).group(1)\n',
+            f"task = re.search(r\"Task \\(([^)]+)\\)\", prompt).group(1)\nopen({str(calls)!r}, 'a').write('call\\n')\n",
+        ),
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    results = tmp_path / "private-eval" / "runs"
+    argv = ["track-s-run", "--items", str(items_file), "--vault", str(vault), "--arms", "a,c"]
+    argv += ["--family", "meeting_prep", "--results", str(results), "--yes", "--claude", str(fake)]
+
+    assert eval_main(argv) == 3
+    assert "STOPPED" in capsys.readouterr().out
+    (report_path,) = results.glob("track-s-*/track-s-report.json")
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["stopped"]["reason"] == "arm_c_degraded"
+    assert not calls.exists()  # no session ran on a context that would not test the graph
+    assert snapshot_wide == [False]  # every meeting item has a hint, so no snapshot-wide arm C context

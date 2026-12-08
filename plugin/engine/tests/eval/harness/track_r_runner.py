@@ -365,6 +365,10 @@ def _install_worktree_scoutctl(wt: Path) -> None:
     wrapper.chmod(0o755)
 
 
+class ArmCDegraded(RuntimeError):
+    """Arm C's precomputed graph context came from the files fallback, so the arm would not test the graph."""
+
+
 def _build_offline_session_contexts(
     wt: Path,
     *,
@@ -399,16 +403,21 @@ def _build_offline_session_contexts(
 
     from scout.kb.backend import open_backend
 
-    rel_backend = open_backend(wt, reader, kind="relate", graph=graph)
-    g_ctx = session_context_kb.graph_context(
-        wt,
-        labels,
-        full=full,
-        reader=reader,
-        query_hint=(query_hint or items_txt)[:400],
-        backend=rel_backend,
-        graph=graph,
-    )
+    # One open connection for the whole precompute: reopening the snapshot per query costs ~0.4 s x ~160 queries.
+    with open_backend(wt, reader, kind="relate", graph=graph) as rel_backend:
+        g_ctx = session_context_kb.graph_context(
+            wt,
+            labels,
+            full=full,
+            reader=reader,
+            query_hint=(query_hint or items_txt)[:400],
+            backend=rel_backend,
+            graph=graph,
+        )
+    if g_ctx.get("degraded_from") or g_ctx.get("backend") not in (None, "relate"):
+        raise ArmCDegraded(
+            f"arm C graph context fell back to {g_ctx.get('backend')!r} ({g_ctx.get('fallback_reason') or 'no reason'})"
+        )
     arm_c_payload = session_context_kb.fit_budget({**common, "graph_context": g_ctx})
     arm_c_json = json.dumps(arm_c_payload, indent=2, ensure_ascii=False) + "\n"
     return base_json, arm_c_json

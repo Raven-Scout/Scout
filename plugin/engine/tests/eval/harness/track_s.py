@@ -1245,6 +1245,7 @@ def run_track_s(
     from scout.kb.read import visibility_map
 
     from .track_r_runner import (
+        ArmCDegraded,
         _build_offline_session_contexts,
         _cleanup_worktree,
         _prepare_worktree,
@@ -1313,7 +1314,8 @@ def run_track_s(
                     exclude_paths=key[1],
                     reader=reader,
                     need_relate=need_relate,
-                    need_arm_c=need_arm_c,
+                    # Hinted items rebuild arm C's context per item below; a snapshot-wide one would go unused.
+                    need_arm_c=need_arm_c and any(not it.context_hint for it in wanted if _worktree_key(it) == key),
                     mutate=_mutate if edits else None,
                 )
 
@@ -1323,16 +1325,31 @@ def run_track_s(
                 if idx in skip:
                     continue
                 prep = worktrees[_worktree_key(item)]
-                if need_arm_c and item.context_hint:
-                    # Arm C's graph_context ranked for this item, standing in for a per-meeting precompute.
-                    _, prep.arm_c_session_ctx = _build_offline_session_contexts(
-                        prep.path,
-                        reader=reader,
-                        need_relate=False,
-                        need_arm_c=True,
-                        as_of_sha=item.as_of_sha,
-                        query_hint=item.context_hint,
+                arm_c_pending = any(
+                    a.precompute_graph_context
+                    and (
+                        resume_dir is None
+                        or any(
+                            _finished_sample(run_dir / "samples" / f"{idx:03d}-{item.id}-arm-{a.id}-r{rep}") is None
+                            for rep in range(1, reps + 1)
+                        )
                     )
+                    for a in arm_specs
+                )
+                if need_arm_c and item.context_hint and arm_c_pending:
+                    # Arm C's graph_context ranked for this item, standing in for a per-meeting precompute.
+                    try:
+                        _, prep.arm_c_session_ctx = _build_offline_session_contexts(
+                            prep.path,
+                            reader=reader,
+                            need_relate=False,
+                            need_arm_c=True,
+                            as_of_sha=item.as_of_sha,
+                            query_hint=item.context_hint,
+                        )
+                    except ArmCDegraded as exc:
+                        stopped = {"reason": "arm_c_degraded", "detail": str(exc), "at": f"{idx:03d}-{item.id}"}
+                        break
                 visible = visibility_map(prep.path, reader, ["knowledge-base/**"], who="track-s-runner")
                 for rep in range(1, reps + 1):
                     for arm in arm_specs:
