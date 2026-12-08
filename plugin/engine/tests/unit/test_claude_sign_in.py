@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import signal
+import subprocess
 import sys
 import textwrap
 from datetime import UTC, datetime
@@ -136,7 +137,7 @@ def test_find_token_takes_the_last_redraw() -> None:
 
 
 def test_find_token_falls_back_to_the_line_after_the_header() -> None:
-    novel = "xq-new-shape-FAKE-TOKEN-333333333333333333"
+    novel = "xq-new-shape-FAKE-TOKEN-" + "3" * 70
     assert si.find_token(f"Your OAuth token (valid for 1 year):\r\n\r\n{novel}\r\nStore this token securely.") == novel
 
 
@@ -152,6 +153,58 @@ def test_find_sign_in_url_only_trusts_claude_hosts() -> None:
     assert si.find_sign_in_url(f"\x1b]8;;{URL}\x07{URL}\x1b]8;;\x07") == URL
     assert si.find_sign_in_url("https://evil.example/oauth/authorize?x=1") is None
     assert si.find_sign_in_url("https://claude.ai/settings") is None
+
+
+# Addresses whose text ends in a trusted host but whose real host is someone else's (review of #901).
+LOOKALIKE_URLS = [
+    "https://evil.example#.claude.ai/oauth/authorize",
+    "https://evil.example?.claude.ai/oauth/authorize",
+    "https://evil.example\\.claude.ai/oauth/authorize",
+    "https://evil.example%2f.claude.ai/oauth/authorize",
+    "https://claude.ai@evil.example/oauth/authorize",
+    "https://claude.ai.evil.example/oauth/authorize",
+    "http://claude.ai/oauth/authorize",
+]
+
+
+@pytest.mark.parametrize("url", LOOKALIKE_URLS)
+def test_lookalike_sign_in_addresses_are_refused(url: str) -> None:
+    assert not si.is_sign_in_url(url)
+    assert si.find_sign_in_url(f"Browser didn't open? Use the URL below to sign in\r\n{url}\r\n") is None
+
+
+def test_an_address_that_doesnt_parse_is_refused() -> None:
+    assert not si.is_sign_in_url("https://[claude.ai/oauth")
+
+
+def test_real_sign_in_hosts_pass() -> None:
+    for url in (URL, "https://console.anthropic.com/oauth/authorize?x=1", "https://claude.com:443/oauth/x"):
+        assert si.is_sign_in_url(url), url
+
+
+def test_find_token_refuses_a_token_cut_by_a_wrap() -> None:
+    long = "sk-ant-oat01-FAKE-" + "7" * 60
+    raw = f"Your OAuth token (valid for 1 year):\r\n{long[:40]}\r\n{long[40:]}\r\nStore this token securely."
+    assert si.find_token(raw) is None
+    assert si.find_token(f"{long[:40]}\r\n{long[40:]}\r\n") is None
+
+
+def test_find_token_keeps_a_redraw_from_gluing_text_on() -> None:
+    raw = f"Your OAuth token (valid for 1 year):\r\n\x1b[33m{FAKE}\x1b[39m\x1b[2K\x1b[1AStore this token securely."
+    assert si.find_token(raw) == FAKE
+    glued_without_break = f"Your OAuth token (valid for 1 year):\r\n{FAKE}\x1b[2K\x1b[1AStore\r\n"
+    assert si.find_token(glued_without_break) == FAKE
+
+
+def test_find_token_fallback_needs_a_token_shape() -> None:
+    for text in ("CLAUDE_CODE_OAUTH_TOKEN", "export CLAUDE_CODE_OAUTH_TOKEN=", "short-but-tokenish-123"):
+        assert si.find_token(f"Your OAuth token (valid for 1 year):\r\n{text}\r\n") is None, text
+
+
+def test_find_token_without_a_header_refuses_two_different_tokens() -> None:
+    other = "sk-ant-oat01-FAKE-OTHER-TOKEN-4444444444444444"
+    assert si.find_token(f"{FAKE}\r\nsomething\r\n{other}\r\n") is None
+    assert si.find_token(f"{FAKE}\r\nredrawn\r\n{FAKE}\r\n") == FAKE
 
 
 def test_redact_removes_tokens_and_named_secrets() -> None:
@@ -258,8 +311,17 @@ def test_a_cli_that_lingers_after_closing_its_terminal_is_stopped(
     assert si.find_token(raw) == FAKE
 
 
+def test_a_cancel_while_the_cli_runs_stops_it(claude: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "hang")
+
+    def on_event(ev: si.SignInEvent) -> None:
+        raise si.Cancelled
+
+    with pytest.raises(si.Cancelled):
+        si.run_setup_token_on_pty(str(claude), on_event=on_event)
+
+
 def test_stop_kills_a_cli_that_ignores_sigterm() -> None:
-    import subprocess
 
     done = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
     done.wait()
@@ -313,6 +375,69 @@ def test_a_cancel_during_the_check_changes_nothing(home: Path) -> None:
     assert result.reason == "cancelled" and store.read() is None
 
 
+def test_a_stop_signal_during_the_store_doesnt_undo_or_misreport_it(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_save = claude_auth.save_token
+
+    def save_then_signal(store: claude_auth.TokenStore, token: str, **kw: object) -> None:
+        os.kill(os.getpid(), signal.SIGTERM)  # the app closed the sheet just as the check passed
+        real_save(store, token, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(claude_auth, "save_token", save_then_signal)
+    store = _store(home)
+    with si.cancel_on_signals():
+        result = si.sign_in(
+            store,
+            claude_bin="claude",
+            on_event=lambda _e: None,
+            setup=lambda *_a, **_k: (0, f"Your OAuth token (valid for 1 year):\r\n{FAKE}\r\n"),
+            verify=lambda *_a, **_k: si.VerifyResult(True, "ok", "fine"),
+            now=NOW,
+        )
+    assert result.ok and result.reason == "ok"
+    assert store.read() == FAKE
+
+
+def test_a_second_stop_signal_still_gets_a_done_result(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real_status = claude_auth.status
+
+    def status_then_signal(*a: object, **kw: object) -> claude_auth.AuthStatus:
+        os.kill(os.getpid(), signal.SIGTERM)  # a second Cancel while the result is being built
+        return real_status(*a, **kw)  # type: ignore[arg-type]
+
+    def setup(*_a: object, **_k: object) -> tuple[int, str]:
+        os.kill(os.getpid(), signal.SIGTERM)
+        raise AssertionError("the signal should have cancelled")
+
+    monkeypatch.setattr(claude_auth, "status", status_then_signal)
+    store = _store(home)
+    claude_auth.save_token(store, OLD, now=NOW)
+    with si.cancel_on_signals():
+        result = si.sign_in(store, claude_bin="claude", on_event=lambda _e: None, setup=setup, now=NOW)
+        json.dumps(result.to_dict())  # the done line, still inside the handler's reach
+    assert result.reason == "cancelled" and store.read() == OLD
+
+
+def test_the_sign_in_lock_admits_one_holder(tmp_path: Path) -> None:
+    path = tmp_path / "cfg" / si.LOCK_FILENAME
+    with si.sign_in_lock(path) as first:
+        assert first
+        with si.sign_in_lock(path) as second:
+            assert not second
+    with si.sign_in_lock(path) as again:
+        assert again
+
+
+def test_no_core_dumps_while_signing_in() -> None:
+    import resource
+
+    before = resource.getrlimit(resource.RLIMIT_CORE)
+    with si.no_core_dumps():
+        assert resource.getrlimit(resource.RLIMIT_CORE)[0] == 0
+    assert resource.getrlimit(resource.RLIMIT_CORE) == before
+
+
 def test_a_refused_store_is_reported(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def refuse(*_a, **_k):
         raise OSError("refused")
@@ -363,10 +488,52 @@ def test_verify_token_argv_has_no_tools_servers_or_saved_session() -> None:
         assert flag in argv
     assert argv[argv.index("--tools") + 1] == ""
     assert "--bare" not in argv  # --bare never reads an OAuth sign-in
+    assert argv[argv.index("--model") + 1] == "haiku"
+
+
+REROUTING_ENV = {
+    "CLAUDE_CODE_USE_BEDROCK": "1",
+    "CLAUDE_CODE_USE_VERTEX": "1",
+    "CLAUDE_CODE_USE_FOUNDRY": "1",
+    "CLAUDE_CODE_SKIP_BEDROCK_AUTH": "1",
+    "ANTHROPIC_BASE_URL": "https://proxy.invalid",
+    "ANTHROPIC_BEDROCK_BASE_URL": "https://proxy.invalid",
+    "ANTHROPIC_CUSTOM_HEADERS": "X-Fake: 1",
+    "ANTHROPIC_API_KEY": "fake-api-key-not-real",
+    "ANTHROPIC_AUTH_TOKEN": "fake-auth-token-not-real",
+    "AWS_BEARER_TOKEN_BEDROCK": "fake-bedrock-not-real",
+    "CLOUD_ML_REGION": "us-east5",
+    "HTTPS_PROXY": "http://proxy.invalid:8080",
+    "https_proxy": "http://proxy.invalid:8080",
+    "ALL_PROXY": "socks5://proxy.invalid:1080",
+    "NODE_OPTIONS": "--require /nonexistent/fake.js",
+    "NODE_EXTRA_CA_CERTS": "/nonexistent/fake-ca.pem",
+    "CLAUDE_CODE_CLIENT_CERT": "/nonexistent/fake-cert.pem",
+    "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR": "9",
+}
+
+
+def test_the_check_and_the_sign_in_drop_every_rerouting_variable(monkeypatch: pytest.MonkeyPatch) -> None:
+    for k, v in REROUTING_ENV.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv(claude_auth.ENV_VAR, OLD)
+    monkeypatch.setenv("SCOUT_FAKE_KEEP", "kept")
+    seen: dict[str, str] = {}
+
+    def run(argv: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
+        seen.update(kw["env"])  # type: ignore[arg-type]
+        return subprocess.CompletedProcess(argv, 0, "OK", "")
+
+    assert si.verify_token(FAKE, claude_bin="claude", run=run).ok
+    assert seen[claude_auth.ENV_VAR] == FAKE
+    assert seen["SCOUT_FAKE_KEEP"] == "kept" and "PATH" in seen
+    for env in (seen, si._pty_env()):
+        leaked = sorted(k for k in REROUTING_ENV if k in env)
+        assert leaked == [], leaked
+    assert claude_auth.ENV_VAR not in si._pty_env()
 
 
 def test_verify_token_timeout_and_missing_cli(tmp_path: Path) -> None:
-    import subprocess
 
     def slow(*_a, **_k):
         raise subprocess.TimeoutExpired("claude", 1)
@@ -427,12 +594,48 @@ def test_cli_clear_json_reports_a_refused_removal(home: Path, monkeypatch: pytes
     def refuse(_store: claude_auth.TokenStore) -> bool:
         raise OSError("the keychain is locked")
 
-    monkeypatch.setattr(claude_auth, "clear_token", refuse)
+    monkeypatch.setattr(claude_auth.FileTokenStore, "delete", refuse)
     result = runner.invoke(app, ["auth", "clear", "--json"])
     assert result.exit_code == 2
     doc = json.loads(result.output)
     assert doc["removed"] is False and doc["error"] == "the keychain is locked"
     assert doc["schema_version"] == si.SCHEMA_VERSION
+
+
+def test_cli_sign_in_and_clear_wait_for_a_sign_in_under_way(home: Path, claude: Path) -> None:
+    store = _store(home)
+    claude_auth.save_token(store, OLD, now=NOW)
+    with si.sign_in_lock(si.lock_path(claude_auth.default_store())) as held:
+        assert held
+        signing = runner.invoke(app, ["auth", "sign-in", "--json", "--claude-bin", str(claude)], input="")
+        assert signing.exit_code == 1
+        assert json.loads(signing.output.strip().splitlines()[-1])["reason"] == "busy"
+        clearing = runner.invoke(app, ["auth", "clear", "--json"])
+        assert clearing.exit_code == 2
+        doc = json.loads(clearing.output)
+        assert doc["busy"] is True and doc["removed"] is False
+    assert store.read() == OLD
+
+
+def test_cli_clear_json_reports_a_record_it_couldnt_remove(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    claude_auth.save_token(_store(home), FAKE, now=NOW)
+    real_unlink = Path.unlink
+
+    def unlink(self: Path, *a: object, **kw: object) -> None:
+        if self.name == claude_auth.META_FILENAME:
+            raise PermissionError(13, "Permission denied")
+        real_unlink(self, *a, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    result = runner.invoke(app, ["auth", "clear", "--json"])
+    assert result.exit_code == 0
+    doc = json.loads(result.output)
+    assert doc["removed"] is True and doc["status"]["mode"] == "login"
+    assert "token was removed" in doc["error"]
+
+
+def test_tracebacks_never_show_local_variables() -> None:
+    assert app.pretty_exceptions_show_locals is False
 
 
 def test_cli_status_json_is_versioned(home: Path) -> None:

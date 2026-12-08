@@ -194,8 +194,11 @@ struct ClaudeSignInSheet: View {
         .frame(width: 560)
         .background(DS.Paper.base)
         .task {
+            // Every request starts a sign-in: the buttons that open this sheet mean runs can't sign in.
+            // A sign-in already running (from Settings) keeps going, and the panel shows it.
+            service.clearResult()
             await service.refresh()
-            if service.result != .signedIn { await service.signIn() }
+            await service.signIn()
         }
     }
 }

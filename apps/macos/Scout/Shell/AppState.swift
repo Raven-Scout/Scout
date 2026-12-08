@@ -1462,13 +1462,13 @@ final class AppState: ObservableObject {
         if next != status { status = next }
     }
 
-    /// Open a run in the Control Center, from a notification click: front
-    /// the main window and let `ControlCenterView` open the run's detail.
-    /// Open the "Sign in with Claude" sheet, which starts the sign-in (#894).
+    /// Open the "Sign in with Claude" sheet, which starts a new sign-in (#894).
     func requestClaudeSignIn() {
         showsClaudeSignIn = true
     }
 
+    /// Open a run in the Control Center, from a notification click: front
+    /// the main window and let `ControlCenterView` open the run's detail.
     func openRun(id: Run.ID) {
         requestedSidebar = .controlCenter
         pendingRunToOpen = id

@@ -79,6 +79,14 @@ def build(tmp_path: Path) -> dict:
     docs["sign_in_cancelled"] = si.sign_in(
         store, claude_bin="claude", on_event=lambda _e: None, setup=cancelled, now=NOW
     ).to_dict()
+    offline = si.VerifyResult(False, "network", "Error: connect ECONNREFUSED 127.0.0.1:443")
+    docs["sign_in_offline"] = si.sign_in(
+        store, claude_bin="claude", on_event=lambda _e: None, setup=setup, verify=lambda *_a, **_k: offline, now=NOW
+    ).to_dict()
+    docs["sign_in_busy"] = si.busy_result(store, now=NOW).to_dict()
+    docs["clear_busy"] = si.clear_document(
+        False, claude_auth.status(store, now=NOW), error=si.CLEAR_BUSY_MESSAGE, busy=True
+    )
     removed = claude_auth.clear_token(store)
     docs["clear"] = si.clear_document(removed, claude_auth.status(store, now=NOW))
     docs["status_login_after_clear"] = claude_auth.status(store, now=NOW).to_dict()
@@ -129,4 +137,10 @@ def test_the_shapes_the_app_relies_on(tmp_path: Path) -> None:
     assert docs["sign_in_rejected"]["reason"] == "verify_rejected"
     assert docs["sign_in_rejected"]["status"]["mode"] == "token"  # the earlier token stays
     assert docs["sign_in_cancelled"]["reason"] == "cancelled"
+    assert (
+        docs["sign_in_offline"]["reason"] == "verify_failed"
+        and docs["sign_in_offline"]["verify"]["reason"] == "network"
+    )
+    assert docs["sign_in_busy"]["reason"] == "busy" and docs["sign_in_busy"]["ok"] is False
+    assert docs["clear_busy"]["busy"] is True and docs["clear_busy"]["removed"] is False
     assert docs["clear"]["removed"] is True and docs["clear"]["status"]["mode"] == "login"

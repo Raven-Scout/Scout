@@ -28,6 +28,7 @@ import signal
 import subprocess
 import tempfile
 import time
+import urllib.parse
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -42,6 +43,8 @@ SIGN_IN_TIMEOUT_SECONDS = 15 * 60
 # The headless check: one short answer, no tools, no MCP servers, nothing saved.
 VERIFY_TIMEOUT_SECONDS = 120
 VERIFY_PROMPT = "Reply with the single word OK."
+# The cheapest model every Claude plan has: the check is about the sign-in, not the answer.
+VERIFY_MODEL = "haiku"
 # Wide enough that neither the token nor the sign-in address wraps.
 _PTY_COLUMNS = 2000
 _PTY_ROWS = 50
@@ -58,6 +61,15 @@ _SUCCESS_LINE = "Long-lived authentication token created"
 _CODE_PROMPT = "Paste code here"
 _URL_RE = re.compile(r"https://[^\s\"'<>]+")
 _SIGN_IN_HOSTS = ("claude.ai", "claude.com", "anthropic.com")
+_HOSTNAME_RE = re.compile(r"[a-z0-9.-]+")
+# Cursor moves and erases (CUU..CHA, CUP, ED, EL, HVP): Ink redraws with them, so text drawn after one
+# starts a new piece of the screen. Treated as line breaks before the other escapes are dropped.
+_CURSOR_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[A-HJKf]")
+_TOKEN_CHARS = re.compile(r"[A-Za-z0-9_-]+")
+# A lone word ("Store", from a redraw) rather than the random rest of a wrapped token.
+_PLAIN_WORD = re.compile(r"[A-Za-z]{4,}")
+# A token of a shape this module doesn't know yet must at least be this long (today's are ~108).
+_MIN_NOVEL_TOKEN = 80
 # Terminal queries Ink may send while it starts; a real terminal answers them.
 _QUERIES: dict[bytes, bytes] = {
     b"\x1b[6n": b"\x1b[1;1R",  # cursor position
@@ -72,25 +84,38 @@ def strip_ansi(text: str) -> str:
 
 
 def screen_lines(raw: str) -> list[str]:
-    """The CLI's output as plain lines: escapes removed, carriage returns treated as line ends."""
-    return [ln.strip() for ln in re.split(r"\r\n|\r|\n", strip_ansi(raw))]
+    """The CLI's output as plain lines: cursor moves and carriage returns end a line, escapes go."""
+    return [ln.strip() for ln in re.split(r"\r\n|\r|\n", strip_ansi(_CURSOR_ESCAPE.sub("\n", raw)))]
+
+
+def _token_line(lines: list[str], i: int, *, novel: bool) -> str | None:
+    """``lines[i]`` when it is a whole token, alone on its line and not cut off by a wrap; else None."""
+    line = lines[i]
+    if not _TOKEN_RE.fullmatch(line):
+        if not novel or len(line) < _MIN_NOVEL_TOKEN or not _TOKEN_CHARS.fullmatch(line):
+            return None
+    following = next((ln for ln in lines[i + 1 :] if ln), "")
+    if _TOKEN_CHARS.fullmatch(following) and not _PLAIN_WORD.fullmatch(following):
+        return None  # the next line could be the rest of a wrapped token: ambiguous
+    return line
 
 
 def find_token(raw: str) -> str | None:
-    """The token on the success screen, or None. Ink may redraw a screen, so the last one wins."""
+    """The token on the success screen, or None when there is none or it's ambiguous.
+
+    The token is the first non-empty line under the last "Your OAuth token" header (Ink may redraw
+    a screen), and must be the whole line: ``sk-ant-`` shaped, or, for a shape this module doesn't
+    know yet, at least ``_MIN_NOVEL_TOKEN`` token characters. Without a header, a whole-line
+    ``sk-ant-`` token counts only if every one on the screen is the same. A wrong pick would still
+    fail the check before anything is stored; None makes the failure say what happened.
+    """
     lines = screen_lines(raw)
-    found = [m.group(0) for ln in lines for m in _TOKEN_RE.finditer(ln)]
-    if found:
-        return found[-1]
-    # A token shape this module doesn't know yet: the first token-like line after the header.
-    for i in range(len(lines) - 1, -1, -1):
-        if lines[i].startswith(_TOKEN_HEADER):
-            for candidate in lines[i + 1 : i + 4]:
-                try:
-                    return claude_auth.normalize_token(candidate)
-                except ValueError:
-                    continue
-    return None
+    headers = [i for i, ln in enumerate(lines) if ln.startswith(_TOKEN_HEADER)]
+    if headers:
+        after = next((j for j in range(headers[-1] + 1, len(lines)) if lines[j]), None)
+        return _token_line(lines, after, novel=True) if after is not None else None
+    found = {t for i in range(len(lines)) if (t := _token_line(lines, i, novel=False))}
+    return found.pop() if len(found) == 1 else None
 
 
 def find_sign_in_url(raw: str) -> str | None:
@@ -98,10 +123,21 @@ def find_sign_in_url(raw: str) -> str | None:
     for line in reversed(screen_lines(raw)):
         for m in _URL_RE.finditer(line):
             url = m.group(0).rstrip(").,")
-            host = url.split("/", 3)[2].split(":")[0] if url.count("/") >= 2 else ""
-            if any(host == h or host.endswith("." + h) for h in _SIGN_IN_HOSTS) and "oauth" in url.lower():
+            if is_sign_in_url(url) and "oauth" in url.lower():
                 return url
     return None
+
+
+def is_sign_in_url(url: str) -> bool:
+    """True for an https address on claude.ai, claude.com or anthropic.com (or a subdomain)."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname or ""
+    except ValueError:
+        return False
+    if parts.scheme != "https" or not _HOSTNAME_RE.fullmatch(host):
+        return False
+    return any(host == h or host.endswith("." + h) for h in _SIGN_IN_HOSTS)
 
 
 def redact(text: str, *secrets: str | None) -> str:
@@ -142,17 +178,50 @@ class VerifyResult:
         return {"ok": self.ok, "reason": self.reason, "message": self.message}
 
 
+# Variables that change which credential Claude Code uses or where its requests go. With any of them
+# set, the check could pass without the new token (an API key, Bedrock, Vertex, Foundry) or send the
+# token somewhere other than Anthropic (a base URL, a proxy, extra trusted CAs, injected Node code).
+# Prefixes catch the ones Claude Code adds later in the same families.
+_REROUTE_PREFIXES = (
+    "ANTHROPIC_",  # API key, auth token, base URLs (incl. Bedrock/Vertex/Foundry), custom headers, model
+    "CLAUDE_CODE_USE_",  # CLAUDE_CODE_USE_BEDROCK / _VERTEX / _FOUNDRY
+    "CLAUDE_CODE_SKIP_",  # CLAUDE_CODE_SKIP_BEDROCK_AUTH / _VERTEX_AUTH / _FOUNDRY_AUTH
+    "CLAUDE_CODE_OAUTH_",  # the token itself and its file-descriptor variant
+    "CLAUDE_CODE_CLIENT_",  # mTLS client certificate and key
+    "AWS_",  # Bedrock credentials and AWS_BEARER_TOKEN_BEDROCK
+    "CLOUD_ML_",  # Vertex region
+    "VERTEX_REGION_",
+    "NODE_",  # NODE_OPTIONS (--require), NODE_EXTRA_CA_CERTS, NODE_TLS_REJECT_UNAUTHORIZED
+)
+_REROUTE_VARS = frozenset(
+    {
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "CLAUDE_CODE_API_KEY_HELPER_TTL_MS",
+        "DISABLE_TELEMETRY_PROXY",
+    }
+)
+
+
+def _rerouting(name: str) -> bool:
+    upper = name.upper()  # proxies are honoured in either case (https_proxy)
+    return upper in _REROUTE_VARS or upper.startswith(_REROUTE_PREFIXES)
+
+
+def _clean_env() -> dict[str, str]:
+    """This process's environment without any credential, provider, base-URL or proxy variable."""
+    return {k: v for k, v in os.environ.items() if not _rerouting(k)}
+
+
 def _check_env(token: str | None) -> dict[str, str]:
-    """The environment for the check: the token (when given) and no other Anthropic credential."""
-    env = {k: v for k, v in os.environ.items() if k not in _CREDENTIAL_VARS}
+    """The environment for the check: the token (when given) and nothing that reroutes or replaces it."""
+    env = _clean_env()
     if token:
         env[claude_auth.ENV_VAR] = token
     return env
-
-
-_CREDENTIAL_VARS = frozenset(
-    {claude_auth.ENV_VAR, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"}
-)
 
 
 def verify_argv(claude_bin: str) -> list[str]:
@@ -169,6 +238,8 @@ def verify_argv(claude_bin: str) -> list[str]:
         "project",
         "--no-session-persistence",
         "--disable-slash-commands",
+        "--model",
+        VERIFY_MODEL,
     ]
 
 
@@ -241,7 +312,8 @@ class SignInResult:
 
     ``reason`` when not ok: no_claude | cancelled | timed_out | cli_failed (the CLI stopped without a
     token: declined in the browser, or an error) | no_token (it finished but Scout couldn't read the
-    token) | verify_rejected | verify_failed (the check couldn't run: network, timeout) | store_failed.
+    token) | verify_rejected | verify_failed (the check couldn't run: network, timeout; ``verify``
+    says which) | store_failed | busy (another sign-in or ``auth clear`` holds the lock).
     """
 
     ok: bool
@@ -278,8 +350,28 @@ class Cancelled(Exception):
     """The caller stopped the sign-in (``scoutctl auth sign-in`` got SIGTERM or SIGINT)."""
 
 
+@dataclass
+class _CancelGate:
+    """Whether a stop signal still cancels the sign-in (see ``cancel_on_signals``)."""
+
+    deferred: bool = False
+    pending: bool = False
+
+
+_GATE = _CancelGate()
+
+
+def defer_cancel() -> None:
+    """From here on a stop signal no longer cancels: the sign-in finishes and says how it ended.
+
+    Called once the check has passed (the store must not be cut off and then reported as "nothing
+    changed") and before any result is built (so a second signal can't lose the done line).
+    """
+    _GATE.deferred = True
+
+
 def _pty_env() -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if k not in _CREDENTIAL_VARS}
+    env = _clean_env()
     env["TERM"] = "xterm-256color"
     env["COLUMNS"] = str(_PTY_COLUMNS)
     env["LINES"] = str(_PTY_ROWS)
@@ -426,6 +518,7 @@ def sign_in(
     """
 
     def done(ok: bool, reason: str, message: str, verified: VerifyResult | None = None) -> SignInResult:
+        defer_cancel()
         return SignInResult(ok, reason, message, claude_auth.status(store, now=now), verified)
 
     try:
@@ -474,6 +567,7 @@ def _sign_in(
     if not checked.ok:
         reason = "verify_rejected" if checked.reason == "rejected" else "verify_failed"
         return done(False, reason, f"The new sign-in didn't pass its check: {checked.message}", checked)
+    defer_cancel()
     try:
         claude_auth.save_token(store, token, now=now)
     except OSError as e:
@@ -481,14 +575,28 @@ def _sign_in(
     return done(True, "ok", "Scheduled runs now sign in with a long-lived token.", checked)
 
 
+BUSY_MESSAGE = "Another sign-in is already under way; nothing changed."
+CLEAR_BUSY_MESSAGE = "A sign-in is under way; nothing removed. Try again when it has finished."
+
+
+def busy_result(store: claude_auth.TokenStore, *, now: datetime | None = None) -> SignInResult:
+    """What ``scoutctl auth sign-in`` says when another sign-in (or ``auth clear``) holds the lock."""
+    defer_cancel()
+    return SignInResult(False, "busy", BUSY_MESSAGE, claude_auth.status(store, now=now))
+
+
 def verify_document(status: claude_auth.AuthStatus, result: VerifyResult) -> dict:
     """``scoutctl auth verify --json``."""
     return {"schema_version": SCHEMA_VERSION, "mode": status.mode} | result.to_dict() | {"status": status.to_dict()}
 
 
-def clear_document(removed: bool, status: claude_auth.AuthStatus, *, error: str | None = None) -> dict:
-    """``scoutctl auth clear --json``."""
+def clear_document(
+    removed: bool, status: claude_auth.AuthStatus, *, error: str | None = None, busy: bool = False
+) -> dict:
+    """``scoutctl auth clear --json``. ``busy``: a sign-in is under way, so nothing was touched."""
     doc: dict = {"schema_version": SCHEMA_VERSION, "removed": removed}
+    if busy:
+        doc["busy"] = True
     if error is not None:
         doc["error"] = error
     return doc | {"status": status.to_dict()}
@@ -496,9 +604,19 @@ def clear_document(removed: bool, status: claude_auth.AuthStatus, *, error: str 
 
 @contextlib.contextmanager
 def cancel_on_signals() -> Iterator[None]:
-    """Turn SIGTERM / SIGINT / SIGHUP into Cancelled, so the CLI is stopped before Scout exits."""
+    """Turn SIGTERM / SIGINT / SIGHUP into Cancelled, so the CLI is stopped before Scout exits.
+
+    Only the first signal cancels, and only until ``defer_cancel``: after that (or after the first
+    one) signals are noted and ignored, so the store and the done line are always written whole.
+    """
+    _GATE.deferred = False
+    _GATE.pending = False
 
     def handler(_signum: int, _frame: object) -> None:
+        if _GATE.deferred:
+            _GATE.pending = True
+            return
+        _GATE.deferred = True
         raise Cancelled
 
     previous = {s: signal.signal(s, handler) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
@@ -507,6 +625,53 @@ def cancel_on_signals() -> Iterator[None]:
     finally:
         for s, h in previous.items():
             signal.signal(s, h)
+        _GATE.deferred = False
+
+
+@contextlib.contextmanager
+def sign_in_lock(path: Path) -> Iterator[bool]:
+    """An exclusive lock for changing the stored sign-in: True when held, False when another
+    ``scoutctl auth sign-in`` (or ``clear``) has it. Released when the block ends or the process dies.
+    """
+    import fcntl
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        yield True
+    finally:
+        os.close(fd)
+
+
+LOCK_FILENAME = "claude-sign-in.lock"
+
+
+def lock_path(store: claude_auth.TokenStore) -> Path:
+    """Beside the token's record, so the sign-in and ``auth clear`` agree on it."""
+    return store.meta_path.parent / LOCK_FILENAME
+
+
+@contextlib.contextmanager
+def no_core_dumps() -> Iterator[None]:
+    """No core file while the token is in this process's memory (or its children's)."""
+    import resource
+
+    try:
+        previous = resource.getrlimit(resource.RLIMIT_CORE)
+        resource.setrlimit(resource.RLIMIT_CORE, (0, previous[1]))
+    except (OSError, ValueError):
+        yield
+        return
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError, ValueError):
+            resource.setrlimit(resource.RLIMIT_CORE, previous)
 
 
 def claude_bin_or_default(explicit: str = "", *, home: Path | None = None) -> str:

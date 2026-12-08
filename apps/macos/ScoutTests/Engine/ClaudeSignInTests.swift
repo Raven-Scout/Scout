@@ -62,7 +62,26 @@ struct ClaudeSignInTests {
         let refused = try #require(ClaudeSignIn.parseCheck(try Self.document("verify_rejected")))
         #expect(!refused.ok && refused.reason == "rejected")
         let clear = try #require(ClaudeSignIn.parseSignOut(try Self.document("clear")))
-        #expect(clear.removed && clear.error == nil && clear.status?.mode == .login)
+        #expect(clear.removed && clear.error == nil && clear.status?.mode == .login && !clear.busy)
+        let clearBusy = try #require(ClaudeSignIn.parseSignOut(try Self.document("clear_busy")))
+        #expect(clearBusy.busy && !clearBusy.removed)
+
+        guard case .done(let offline)? = ClaudeSignIn.parseEvent(try Self.document("sign_in_offline")),
+              case .done(let busy)? = ClaudeSignIn.parseEvent(try Self.document("sign_in_busy"))
+        else { Issue.record("not done lines"); return }
+        #expect(offline.reason == "verify_failed" && offline.checkReason == "network")
+        #expect(r.checkReason == "rejected")
+        #expect(busy.reason == "busy" && !busy.ok)
+    }
+
+    @Test func aFailedCheckSaysWhyItFailed() {
+        let offline = ClaudeSignIn.failureText("verify_failed", checkReason: "network")
+        #expect(offline.fix.contains("internet connection"))
+        let other = ClaudeSignIn.failureText("verify_failed", checkReason: "failed")
+        #expect(!other.fix.contains("internet"))
+        #expect(!ClaudeSignIn.failureText("verify_failed").fix.contains("internet"))
+        #expect(ClaudeSignIn.failureText("verify_failed", checkReason: "no_claude").title == "Scout couldn't find Claude Code")
+        #expect(ClaudeSignIn.failureText("busy").title == "Another sign-in is already under way")
     }
 
     @Test func refusesANewerSchemaAndOtherDocuments() {
@@ -80,6 +99,24 @@ struct ClaudeSignInTests {
         #expect(ClaudeSignIn.signInPage("https://claude.ai.evil.example/oauth") == nil)
         #expect(ClaudeSignIn.signInPage("http://claude.ai/oauth") == nil)
         #expect(ClaudeSignIn.signInPage("file:///etc/passwd") == nil)
+    }
+
+    /// Addresses whose text ends in a trusted name but whose host is someone else's (review of #901);
+    /// the engine's `is_sign_in_url` refuses the same list (`LOOKALIKE_URLS` in test_claude_sign_in.py).
+    @Test(arguments: [
+        #"https://evil.example#.claude.ai/oauth/authorize"#,
+        #"https://evil.example?.claude.ai/oauth/authorize"#,
+        #"https://evil.example\.claude.ai/oauth/authorize"#,
+        #"https://evil.example%2f.claude.ai/oauth/authorize"#,
+        #"https://claude.ai@evil.example/oauth/authorize"#,
+        #"https://claude.ai.evil.example/oauth/authorize"#,
+        #"http://claude.ai/oauth/authorize"#,
+    ])
+    func lookalikeSignInPagesAreRefused(_ raw: String) {
+        #expect(ClaudeSignIn.signInPage(raw) == nil, "\(raw)")
+        let line = try? JSONSerialization.data(withJSONObject: ["schema_version": 1, "event": "waiting_for_browser",
+                                                                 "url": raw] as [String: Any])
+        #expect(ClaudeSignIn.parseEvent(line ?? Data()) == .waitingForBrowser(url: nil), "\(raw)")
     }
 
     @Test func theFixtureCarriesNoSecret() throws {
@@ -224,6 +261,62 @@ struct ClaudeSignInTests {
         #expect(launcher.launched?.arguments == ["auth", "sign-in", "--json"])
     }
 
+    /// Closing the sheet cancels the task that started the sign-in. The engine is told to stop, and its
+    /// last line still decides: a stop after the check passed stored the new sign-in.
+    @Test func closingTheSheetStopsTheEngineAndReportsWhatItSaid() async throws {
+        let ok = String(decoding: try Self.document("sign_in_ok"), as: UTF8.self)
+        let launcher = ScriptedLauncher(lines: [], holdOpen: true, onTerminate: [ok])
+        let svc = service(RuleBasedRunner(), launcher: launcher)
+        let task = Task { await svc.signIn() }
+        while launcher.process == nil { await Task.yield() }
+        task.cancel()
+        await task.value
+        #expect(launcher.process?.terminated == true)
+        #expect(svc.result == .signedIn && svc.status?.usesOwnSignIn == true)
+        #expect(svc.phase == .idle)
+    }
+
+    @Test func aStopTheEngineDidntAnswerReadsAsCancelled() async throws {
+        let runner = RuleBasedRunner()
+        runner.on(tool: "scoutctl", prefix: ["auth", "status", "--json"],
+                  stdout: String(decoding: try Self.document("status_login"), as: UTF8.self))
+        let launcher = ScriptedLauncher(lines: [], holdOpen: true, onTerminate: [])
+        let svc = service(runner, launcher: launcher)
+        let task = Task { await svc.signIn() }
+        while launcher.process == nil { await Task.yield() }
+        task.cancel()
+        await task.value
+        guard case .failed(let problem)? = svc.result else { Issue.record("no result"); return }
+        #expect(problem.title == "Sign-in cancelled" && problem.severity == .info)
+        #expect(!problem.title.contains("didn't finish"))
+        #expect(runner.calls(to: "scoutctl") == [["auth", "status", "--json"]])  // re-read what is stored
+        #expect(svc.status?.mode == .login && svc.phase == .idle)
+    }
+
+    @Test func aNewRequestStartsClean() async throws {
+        let svc = service(RuleBasedRunner(), launcher: ScriptedLauncher(lines: try Self.eventLines()))
+        await svc.signIn()
+        #expect(svc.result == .signedIn)
+        svc.clearResult()
+        #expect(svc.result == nil)
+    }
+
+    @Test func signOutWhileASignInRunsOrWithALeftoverRecord() async throws {
+        let runner = RuleBasedRunner()
+        runner.on(tool: "scoutctl", prefix: ["auth", "clear", "--json"],
+                  stdout: String(decoding: try Self.document("clear_busy"), as: UTF8.self), exit: 2)
+        let svc = service(runner)
+        await svc.signOut()
+        guard case .failed(let problem)? = svc.result else { Issue.record("not failed"); return }
+        #expect(problem.title == "A sign-in is under way")
+
+        let leftover = RuleBasedRunner()
+        leftover.on(tool: "scoutctl", prefix: ["auth", "clear", "--json"], stdout: #"{"schema_version":1,"removed":true,"error":"The token was removed, but its record couldn't be.","status":{"schema_version":1,"mode":"login","store":"keychain","location":"x","created_at":null,"expires_at":null,"days_left":null,"expiring":false,"problems":[]}}"#)
+        let other = service(leftover)
+        await other.signOut()
+        #expect(other.result == .signedOut)
+    }
+
     @Test func checkAndSignOutRunOnlyTheirCommands() async throws {
         let runner = RuleBasedRunner()
         runner.on(tool: "scoutctl", prefix: ["auth", "verify", "--json"],
@@ -284,7 +377,7 @@ struct ClaudeSignInTests {
                      ClaudeSignIn.cannotSignInProblem(details: nil).fix ?? "",
                      ClaudeSignIn.cannotSignInProblem(details: nil, renew: true).title]
         for reason in ["cancelled", "timed_out", "no_claude", "cli_failed", "verify_rejected", "verify_failed",
-                       "store_failed", "something_new"] {
+                       "store_failed", "busy", "something_new"] {
             let text = ClaudeSignIn.failureText(reason)
             lines += [text.title, text.fix]
         }
@@ -304,16 +397,18 @@ final class ScriptedLauncher: LineProcessLaunching {
     let lines: [String]
     let exit: Int32
     let holdOpen: Bool
+    let onTerminate: [String]?
     private(set) var launched: (arguments: [String], environment: [String: String])?
     private(set) var process: ScriptedLineProcess?
 
-    nonisolated init(lines: [String], exit: Int32 = 0, holdOpen: Bool = false) {
-        self.lines = lines; self.exit = exit; self.holdOpen = holdOpen
+    /// `onTerminate`: what the engine prints when stopped; nil means its usual "cancelled" line.
+    nonisolated init(lines: [String], exit: Int32 = 0, holdOpen: Bool = false, onTerminate: [String]? = nil) {
+        self.lines = lines; self.exit = exit; self.holdOpen = holdOpen; self.onTerminate = onTerminate
     }
 
     func launch(executable: URL, arguments: [String], environment: [String: String]) throws -> any LineProcess {
         launched = (arguments, environment)
-        let p = ScriptedLineProcess(lines: lines, exit: exit, holdOpen: holdOpen)
+        let p = ScriptedLineProcess(lines: lines, exit: exit, holdOpen: holdOpen, onTerminate: onTerminate)
         process = p
         return p
     }
@@ -323,6 +418,7 @@ nonisolated final class ScriptedLineProcess: LineProcess, @unchecked Sendable {
     let lines: AsyncStream<String>
     private let continuation: AsyncStream<String>.Continuation
     private let exit: Int32
+    private let onTerminate: [String]
     private let lock = NSLock()
     private var _sent: [String] = []
     private var _terminated = false
@@ -330,21 +426,23 @@ nonisolated final class ScriptedLineProcess: LineProcess, @unchecked Sendable {
     var sent: [String] { lock.withLock { _sent } }
     var terminated: Bool { lock.withLock { _terminated } }
 
-    init(lines: [String], exit: Int32, holdOpen: Bool) {
+    init(lines: [String], exit: Int32, holdOpen: Bool, onTerminate: [String]? = nil) {
         var c: AsyncStream<String>.Continuation!
         self.lines = AsyncStream { c = $0 }
         continuation = c
         self.exit = exit
+        self.onTerminate = onTerminate ?? [Self.cancelledLine]
         for line in lines { continuation.yield(line) }
         if !holdOpen { continuation.finish() }
     }
 
     func send(_ line: String) { lock.withLock { _sent.append(line) } }
 
+    static let cancelledLine = #"{"schema_version":1,"event":"done","ok":false,"reason":"cancelled","message":"The sign-in was cancelled; nothing changed."}"#
+
     func terminate() {
         lock.withLock { _terminated = true }
-        // What the engine prints when it is stopped.
-        continuation.yield(#"{"schema_version":1,"event":"done","ok":false,"reason":"cancelled","message":"The sign-in was cancelled; nothing changed."}"#)
+        for line in onTerminate { continuation.yield(line) }
         continuation.finish()
     }
 

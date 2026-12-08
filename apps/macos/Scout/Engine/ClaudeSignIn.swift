@@ -48,6 +48,9 @@ nonisolated enum ClaudeSignIn {
         /// The engine's own sentence, for Details only.
         let message: String
         let status: Status?
+        /// The check's own reason when it ran (`verify.reason`: ok | rejected | network | timed_out |
+        /// no_claude | failed), so a failed check isn't always blamed on the connection.
+        var checkReason: String? = nil
     }
 
     /// `scoutctl auth verify --json`.
@@ -64,6 +67,8 @@ nonisolated enum ClaudeSignIn {
         let removed: Bool
         let error: String?
         let status: Status?
+        /// A sign-in was under way, so nothing was touched.
+        var busy = false
     }
 
     // MARK: Parsing
@@ -78,8 +83,14 @@ nonisolated enum ClaudeSignIn {
         let problems: [String]?
     }
 
+    private struct WireVerify: Decodable {
+        let reason: String?
+    }
+
     private struct WireLine: Decodable {
         let schema_version: Int
+        let verify: WireVerify?
+        let busy: Bool?
         let event: String?
         let url: String?
         let ok: Bool?
@@ -120,7 +131,8 @@ nonisolated enum ClaudeSignIn {
         case "verifying": return .verifying
         case "done":
             guard let ok = w.ok else { return nil }
-            return .done(Outcome(ok: ok, reason: w.reason ?? "failed", message: w.message ?? "", status: status(w.status)))
+            return .done(Outcome(ok: ok, reason: w.reason ?? "failed", message: w.message ?? "", status: status(w.status),
+                                 checkReason: w.verify?.reason))
         default: return nil
         }
     }
@@ -132,15 +144,23 @@ nonisolated enum ClaudeSignIn {
 
     static func parseSignOut(_ data: Data) -> SignOut? {
         guard let w = line(data), let removed = w.removed else { return nil }
-        return SignOut(removed: removed, error: w.error, status: status(w.status))
+        return SignOut(removed: removed, error: w.error, status: status(w.status), busy: w.busy ?? false)
     }
 
     /// The sign-in page, only when it is Claude's own (https, a claude.ai / claude.com / anthropic.com host).
+    /// The host must be plain letters, digits, dots and hyphens: an address whose text merely ends in a
+    /// trusted name (`evil.example\\.claude.ai`, `evil.example%2f.claude.ai`) is refused, whatever the
+    /// URL parser makes of it. The engine applies the same rule (`claude_sign_in.is_sign_in_url`).
     static func signInPage(_ raw: String) -> URL? {
-        guard let url = URL(string: raw), url.scheme == "https", let host = url.host?.lowercased() else { return nil }
+        guard let url = URL(string: raw), url.scheme?.lowercased() == "https", url.user == nil,
+              let host = url.host(percentEncoded: true)?.lowercased(), !host.isEmpty,
+              host.unicodeScalars.allSatisfy({ hostCharacters.contains($0) })
+        else { return nil }
         let trusted = ["claude.ai", "claude.com", "anthropic.com"]
         return trusted.contains { host == $0 || host.hasSuffix("." + $0) } ? url : nil
     }
+
+    private static let hostCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789.-")
 
     // MARK: Which failures this fixes
 
@@ -188,9 +208,15 @@ nonisolated enum ClaudeSignIn {
                        details: details)
     }
 
-    /// A failed sign-in, in plain words, by the engine's reason.
-    static func failureText(_ reason: String) -> (title: String, fix: String) {
+    /// A failed sign-in, in plain words, by the engine's reason (and, for a failed check, the check's).
+    static func failureText(_ reason: String, checkReason: String? = nil) -> (title: String, fix: String) {
         switch reason {
+        case "busy":
+            return ("Another sign-in is already under way", "Finish or cancel the sign-in that's running, then try again.")
+        case "verify_failed" where checkReason == "network" || checkReason == "timed_out":
+            return ("Scout couldn't reach Claude to check the new sign-in", "Nothing changed. Check your internet connection, then try again.")
+        case "verify_failed" where checkReason == "no_claude":
+            return ("Scout couldn't find Claude Code", "Nothing changed. Check the Claude program in Settings ▸ Advanced, then try again.")
         case "cancelled":
             return ("Sign-in cancelled", "Nothing changed. Choose \(buttonTitle) to try again.")
         case "timed_out":
@@ -202,7 +228,7 @@ nonisolated enum ClaudeSignIn {
         case "verify_rejected":
             return ("Claude didn't accept the new sign-in", "Nothing changed. Check that you signed in with the account that has your Claude plan, then try again.")
         case "verify_failed":
-            return ("Scout couldn't check the new sign-in", "Nothing changed. Check your internet connection, then try again.")
+            return ("Scout couldn't check the new sign-in", "Nothing changed. Try again; if it keeps happening, copy the details for support.")
         case "store_failed":
             return ("Scout couldn't save the sign-in", "Nothing changed. Make sure your Mac's keychain is unlocked, then try again.")
         default:

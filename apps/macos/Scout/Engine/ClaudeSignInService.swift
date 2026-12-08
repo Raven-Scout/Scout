@@ -173,6 +173,7 @@ final class ClaudeSignInService: ObservableObject {
     private let scoutctl: @MainActor () -> URL?
     private let claudePath: @MainActor () async -> String?
     private var running: (any LineProcess)?
+    private var stopRequest: StopRequest?
 
     init(runner: any ProcessRunner, launcher: any LineProcessLaunching = SystemLineProcessLauncher(),
          environment: [String: String], scoutctl: @escaping @MainActor () -> URL?,
@@ -205,8 +206,19 @@ final class ClaudeSignInService: ObservableObject {
         }
     }
 
+    /// Forget the last result, so a new request starts clean instead of showing an old "Signed in".
+    /// Does nothing while something is running.
+    func clearResult() {
+        guard !isBusy else { return }
+        result = nil
+    }
+
     /// The whole sign-in: the engine opens the browser, and once the user approves, checks and stores the
     /// new sign-in. Returns when it has finished, failed or been cancelled.
+    ///
+    /// When the calling task is cancelled (the sheet closed), the engine is told to stop and this keeps
+    /// reading until it says how it ended: a stop that came after the check passed still stores the new
+    /// sign-in, and the result says so.
     func signIn() async {
         guard !isBusy else { return }
         guard let exe = scoutctl() else {
@@ -220,6 +232,7 @@ final class ClaudeSignInService: ObservableObject {
         asksForCode = false
         defer {
             running = nil
+            stopRequest = nil
             phase = .idle
             asksForCode = false
         }
@@ -235,6 +248,25 @@ final class ClaudeSignInService: ObservableObject {
             return
         }
         running = process
+        let stop = StopRequest()
+        stopRequest = stop
+        let reading = Task { @MainActor [weak self] in await self?.read(process, stop: stop) ?? false }
+        let stoppedWithoutAWord = await withTaskCancellationHandler {
+            await reading.value
+        } onCancel: {
+            stop.set()
+            process.terminate()
+        }
+        if stoppedWithoutAWord {
+            // The engine ended without its last line: say what we know, then read what is stored.
+            phase = .idle
+            await refresh()
+        }
+    }
+
+    /// Reads the engine's lines into the published state; true when a stop the app asked for ended it
+    /// without a result line.
+    private func read(_ process: any LineProcess, stop: StopRequest) async -> Bool {
         var outcome: ClaudeSignIn.Outcome?
         for await line in process.lines {
             guard let event = ClaudeSignIn.parseEvent(Data(line.utf8)) else { continue }
@@ -254,12 +286,19 @@ final class ClaudeSignInService: ObservableObject {
         if let outcome {
             if let s = outcome.status { status = s }
             result = outcome.ok ? .signedIn : .failed(Self.problem(outcome))
-        } else {
-            result = .failed(Problem(severity: .error, title: "Sign-in didn't finish",
-                                     impact: "Scout's engine stopped without saying how the sign-in went.",
-                                     fix: "Update Scout's engine in Settings ▸ Engine, then try again.",
-                                     details: "scoutctl auth sign-in exited \(code)"))
+            return false
         }
+        if stop.value {
+            result = .failed(Self.problem(ClaudeSignIn.Outcome(ok: false, reason: "cancelled",
+                                                               message: "Stopped by Scout (exit \(code)).",
+                                                               status: nil)))
+            return true
+        }
+        result = .failed(Problem(severity: .error, title: "Sign-in didn't finish",
+                                 impact: "Scout's engine stopped without saying how the sign-in went.",
+                                 fix: "Update Scout's engine in Settings ▸ Engine, then try again.",
+                                 details: "scoutctl auth sign-in exited \(code)"))
+        return false
     }
 
     /// Type the code the sign-in page shows. It goes to the engine, which hands it to Claude Code; the
@@ -273,6 +312,7 @@ final class ClaudeSignInService: ObservableObject {
 
     /// Stop a sign-in under way. Nothing changes: the engine stores only a sign-in that passed its check.
     func cancel() {
+        stopRequest?.set()
         running?.terminate()
     }
 
@@ -315,7 +355,14 @@ final class ClaudeSignInService: ObservableObject {
                 return
             }
             if let s = signOut.status { status = s }
-            if let error = signOut.error {
+            if signOut.busy {
+                result = .failed(Problem(severity: .warning, title: "A sign-in is under way",
+                                         fix: "Finish or cancel the sign-in, then try again.",
+                                         details: signOut.error))
+            } else if signOut.removed {
+                // The sign-in is gone even when its record couldn't be removed: runs use the login now.
+                result = .signedOut
+            } else if let error = signOut.error {
                 result = .failed(Problem(severity: .error, title: "Scout couldn't remove the sign-in",
                                          fix: "Make sure your Mac's keychain is unlocked, then try again.",
                                          details: error))
@@ -331,7 +378,7 @@ final class ClaudeSignInService: ObservableObject {
     // MARK: -
 
     nonisolated static func problem(_ outcome: ClaudeSignIn.Outcome) -> Problem {
-        let text = ClaudeSignIn.failureText(outcome.reason)
+        let text = ClaudeSignIn.failureText(outcome.reason, checkReason: outcome.checkReason)
         return Problem(severity: outcome.reason == "cancelled" ? .info : .error, title: text.title,
                        fix: text.fix, details: outcome.message)
     }
@@ -361,4 +408,14 @@ final class ClaudeSignInService: ObservableObject {
         }
         return "Couldn't read how scheduled runs sign in: \(RunProtectionService.firstLine(result.stderr))"
     }
+}
+
+/// Whether the app asked the running sign-in to stop: set from the Cancel button or from the task
+/// cancellation handler, which runs off the main actor.
+nonisolated final class StopRequest: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stopped = false
+
+    var value: Bool { lock.withLock { stopped } }
+    func set() { lock.withLock { stopped = true } }
 }

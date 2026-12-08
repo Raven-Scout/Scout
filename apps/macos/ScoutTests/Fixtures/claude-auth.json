@@ -14,6 +14,41 @@
       "store": "keychain"
     }
   },
+  "clear_busy": {
+    "busy": true,
+    "error": "A sign-in is under way; nothing removed. Try again when it has finished.",
+    "removed": false,
+    "schema_version": 1,
+    "status": {
+      "created_at": "2026-12-07T09:00:00Z",
+      "days_left": 365,
+      "expires_at": "2027-12-07T09:00:00Z",
+      "expiring": false,
+      "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "mode": "token",
+      "problems": [],
+      "schema_version": 1,
+      "store": "keychain"
+    }
+  },
+  "sign_in_busy": {
+    "event": "done",
+    "message": "Another sign-in is already under way; nothing changed.",
+    "ok": false,
+    "reason": "busy",
+    "schema_version": 1,
+    "status": {
+      "created_at": "2026-12-07T09:00:00Z",
+      "days_left": 365,
+      "expires_at": "2027-12-07T09:00:00Z",
+      "expiring": false,
+      "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "mode": "token",
+      "problems": [],
+      "schema_version": 1,
+      "store": "keychain"
+    }
+  },
   "sign_in_cancelled": {
     "event": "done",
     "message": "The sign-in was cancelled; nothing changed.",
@@ -55,6 +90,29 @@
       "schema_version": 1
     }
   ],
+  "sign_in_offline": {
+    "event": "done",
+    "message": "The new sign-in didn't pass its check: Error: connect ECONNREFUSED 127.0.0.1:443",
+    "ok": false,
+    "reason": "verify_failed",
+    "schema_version": 1,
+    "status": {
+      "created_at": "2026-12-07T09:00:00Z",
+      "days_left": 365,
+      "expires_at": "2027-12-07T09:00:00Z",
+      "expiring": false,
+      "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "mode": "token",
+      "problems": [],
+      "schema_version": 1,
+      "store": "keychain"
+    },
+    "verify": {
+      "message": "Error: connect ECONNREFUSED 127.0.0.1:443",
+      "ok": false,
+      "reason": "network"
+    }
+  },
   "sign_in_ok": {
     "event": "done",
     "message": "Scheduled runs now sign in with a long-lived token.",
