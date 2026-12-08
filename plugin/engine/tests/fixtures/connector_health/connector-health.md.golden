@@ -61,5 +61,6 @@ If a Linear workspace switch happened, the OAuth scope may need re-grant.
 - **Pattern #48:** if a connector has never logged a successful call across the entire window, the alert is suppressed (it's unwired, not broken: run `/scout-connect` to wire it up).
 - **Pattern #54:** if a connector was healthy in any mode within the last 4h and the current run had 0 error calls, the CRITICAL is suppressed (alive but unused this mode).
 - **Warning:** any connector with ≥3 calls this run and >50% errors.
+- **No claude.ai connectors:** while the newest run was offered none (a long-lived token never gets them, counted from its transcript), the claude.ai connectors raise no alerts of their own: `scoutctl health` raises one finding for the cause.
 
 Alerts are written to `.scout-logs/connector-alerts.log` and surfaced as a macOS notification. Raw call records live in `.scout-logs/connector-calls-*.jsonl` for 30 days.

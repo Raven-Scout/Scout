@@ -5907,8 +5907,15 @@ def _register_auth() -> None:
             False, "--stdin", help="Read a token made elsewhere from stdin instead of running `claude setup-token`."
         ),
         claude_bin: str = typer.Option("", "--claude-bin", help="The claude CLI. Default: auto-detect."),
+        yes: bool = typer.Option(
+            False, "--yes", "-y", help="Don't ask before switching (runs then lose the claude.ai connectors)."
+        ),
     ) -> None:
-        """Create a long-lived token with `claude setup-token` and store it for scheduled runs."""
+        """Create a long-lived token with `claude setup-token` and store it for scheduled runs.
+
+        Runs that sign in with it get none of your claude.ai connectors (Granola, Slack, Gmail…):
+        Claude Code loads those only for your interactive login. It asks before switching.
+        """
         import sys as _sys
 
         from scout import claude_auth as _ca
@@ -5932,6 +5939,7 @@ def _register_auth() -> None:
                     run=_ca._run_inherited,
                     read_secret=_ca._read_secret,
                     say=typer.echo,
+                    confirm=None if yes else (lambda q: typer.confirm(q, default=False)),
                 )
         raise typer.Exit(code=code)
 
@@ -5948,6 +5956,8 @@ def _register_auth() -> None:
             typer.echo(_json.dumps(st.to_dict()))
         else:
             typer.echo(st.describe())
+            if st.mode == "token":
+                typer.echo(f"note: {_ca.CONNECTORS_NOTE}")
             expiry = st.expiry_text()
             if st.expiring and expiry:
                 typer.echo(f"The token {expiry}; renew it: {_ca.SETUP_COMMAND}")
@@ -6037,6 +6047,8 @@ def _register_auth() -> None:
             elif ev.kind == "verifying":
                 typer.echo("Checking the new sign-in with one short Claude call…")
 
+        if not json_out:  # the app shows the same warning in its sheet before it starts this
+            typer.echo(_ca.CONNECTORS_WARNING)
         code_fd: int | None = None
         try:
             if not _sys.stdin.isatty():
@@ -6065,6 +6077,8 @@ def _register_auth() -> None:
                 typer.echo(result.message)
                 if result.ok:
                     typer.echo(result.status.describe())
+                    if result.verify is not None and result.verify.connectors is not None:
+                        typer.echo(result.verify.connectors.describe())
         raise typer.Exit(code=0 if result.ok else 2 if result.reason == "no_claude" else 1)
 
     @auth_app.command("verify")
@@ -6075,6 +6089,8 @@ def _register_auth() -> None:
         """Make one headless Claude call the way scheduled runs sign in. Exits 1 when it fails.
 
         With a stored token the call uses it; without one it uses your interactive Claude login.
+        For a token it also says whether that sign-in loads your claude.ai connectors (it doesn't:
+        Claude Code loads them only for the login), counted from the same call.
         """
         import json as _json
 
@@ -6098,6 +6114,12 @@ def _register_auth() -> None:
             typer.echo(_json.dumps(_si.verify_document(st, result)))
         else:
             typer.echo(("OK: " if result.ok else "Failed: ") + result.message)
+            if result.connectors is not None:
+                typer.echo(result.connectors.describe())
+            elif result.ok and st.mode == "login":
+                typer.echo(
+                    "claude.ai connectors: not counted (the check of your Claude login runs with no MCP servers)."
+                )
         raise typer.Exit(code=0 if result.ok else 1)
 
 
