@@ -35,6 +35,18 @@ The token was adopted because the interactive login failed runs. On the same vau
 `auth_race` and 2 `oauth_expired` in the seven days before the switch, against almost none before
 that.
 
+### 1.1 Where things stand, and the deadline
+
+- **The maintainer's live setup is back on the login as of 2026-12-08.** The stored token was
+  cleared that day with the maintainer's OK, so runs get connectors again, but with no fallback.
+  The `auth_race` risk of §2.2 is live again: any run that needs to refresh the login inside the
+  sandbox can fail until A lands.
+- **Deadline for Phase 1: 2026-12-30.** On that date the live login's `loginExpiresAt` (read
+  2026-12-08 with `claude auth status --json`) ends it. With no token stored, every run then fails
+  `oauth_expired` until someone signs in again in the browser. A's `prepare-run`, the token
+  fallback and `auth.login_ending` must be live before then. Failing that, the owner signs in again
+  ahead of the date, or stores a token as a stopgap (and loses connectors).
+
 ## 2. What we know
 
 ### 2.1 Documented (Claude Code docs, read 2026-12-08)
