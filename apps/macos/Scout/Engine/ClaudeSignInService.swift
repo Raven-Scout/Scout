@@ -215,6 +215,14 @@ final class ClaudeSignInService: ObservableObject {
         }
     }
 
+    /// Take a new status. `sign-in`, `verify` and `clear` documents carry no login block (only `status`
+    /// and `login` read it): keep the last one read rather than show "couldn't check".
+    private func adopt(_ new: ClaudeSignIn.Status) {
+        var new = new
+        if new.login == nil, let known = status?.login { new.login = known }
+        status = new
+    }
+
     /// Keep the status (and with it the login's end date) current: now, every `every`, and on wake
     /// (spec §6.1). A read that fails keeps the last status. Once; later calls do nothing.
     func startLoginWatch(every interval: Duration = .seconds(6 * 3600)) {
@@ -323,7 +331,7 @@ final class ClaudeSignInService: ObservableObject {
         }
         let code = await process.exitCode()
         if let outcome {
-            if let s = outcome.status { status = s }
+            if let s = outcome.status { adopt(s) }
             if outcome.ok {
                 result = flow == .login ? .signedInAgain(outcome) : .signedIn
             } else {
@@ -360,9 +368,10 @@ final class ClaudeSignInService: ObservableObject {
         running?.terminate()
     }
 
-    /// One short Claude call the way scheduled runs sign in now.
+    /// One short Claude call the way scheduled runs sign in now. Its result belongs to the fallback card.
     func check() async {
         guard !isBusy, let exe = scoutctl() else { return }
+        flow = .token
         phase = .checking
         defer { phase = .idle }
         result = nil
@@ -376,7 +385,7 @@ final class ClaudeSignInService: ObservableObject {
                                          details: Self.unreadable(out)))
                 return
             }
-            if let s = check.status { status = s }
+            if let s = check.status { adopt(s) }
             result = check.ok ? .checked : .failed(Self.problem(check))
         } catch {
             result = .failed(Problem(severity: .error, title: "Scout couldn't check the sign-in",
@@ -387,6 +396,7 @@ final class ClaudeSignInService: ObservableObject {
     /// "Use my Claude login instead": remove the stored sign-in (`scoutctl auth clear`).
     func signOut() async {
         guard !isBusy, let exe = scoutctl() else { return }
+        flow = .token
         phase = .signingOut
         defer { phase = .idle }
         result = nil
@@ -398,7 +408,7 @@ final class ClaudeSignInService: ObservableObject {
                                          details: Self.unreadable(out)))
                 return
             }
-            if let s = signOut.status { status = s }
+            if let s = signOut.status { adopt(s) }
             if signOut.busy {
                 result = .failed(Problem(severity: .warning, title: "A sign-in is under way",
                                          fix: "Finish or cancel the sign-in, then try again.",

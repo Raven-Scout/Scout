@@ -335,6 +335,25 @@ struct ClaudeSignInTests {
         #expect(RunOutcomeDisplay.banner(raced, runs: [entry("oauth_expired", at: 1)])?.signIn == .login)
     }
 
+    /// Review of this PR: an auth_race streak used to fall back to the engine's own fix ("store a long-lived
+    /// token … scoutctl auth setup-token"), which is the advice §6.2 dropped. The words now say signing in
+    /// again doesn't fix it; the engine's sentence stays under Details.
+    @Test func anAuthRaceStreakSaysSigningInDoesntFixIt() throws {
+        let streak = RunHealth.Finding(id: "runs.failing", severity: "red", since: nil, summary: "3 runs failed.",
+                                       fix: "or store a long-lived token for scheduled runs: scoutctl auth setup-token",
+                                       source: "ledger", detail: nil)
+        let banner = try #require(RunOutcomeDisplay.banner(redHealth([streak]), runs: [entry("auth_race", at: 1)]))
+        #expect(banner.signIn == nil)
+        #expect(banner.problem.title == "Scheduled runs can't sign in to Claude")
+        let fix = banner.problem.fix ?? ""
+        #expect(fix.contains("doesn't fix this one"))
+        for word in ["token", "scoutctl", "Sign in to Claude again"] { #expect(!fix.contains(word), "\(word)") }
+        #expect(banner.problem.details?.contains("scoutctl auth setup-token") == true)
+        let row = try #require(RunOutcomeDisplay.raceProblem(streak, runs: [entry("auth_race", at: 1)]))
+        #expect(row.fix == banner.problem.fix)
+        #expect(RunOutcomeDisplay.raceProblem(streak, runs: [entry("timeout", at: 1)]) == nil)
+    }
+
     @Test func aRunThatCouldntSignInSaysSoInItsRow() {
         let expired = Problem(failureClass: "oauth_expired")
         #expect(expired.impact?.hasPrefix("Scheduled runs can't sign in to Claude") == true)
@@ -437,6 +456,45 @@ struct ClaudeSignInTests {
         let token = service(RuleBasedRunner(), launcher: ScriptedLauncher(lines: try Self.eventLines()))
         await token.signIn(.token)
         #expect(token.result == .signedIn && token.flow == .token)
+    }
+
+    /// Review of this PR: `verify`, `clear` and the fallback's documents carry no login block, and the
+    /// login card must not flip to "Couldn't check" after them; and their results belong to the fallback card.
+    @Test func otherDocumentsKeepTheLoginAndTheirOwnCard() async throws {
+        let runner = RuleBasedRunner()
+        runner.on(tool: "scoutctl", prefix: ["auth", "status", "--json"],
+                  stdout: String(decoding: try Self.document("status_with_login"), as: UTF8.self))
+        runner.on(tool: "scoutctl", prefix: ["auth", "verify", "--json"],
+                  stdout: String(decoding: try Self.document("verify_rejected"), as: UTF8.self), exit: 1)
+        runner.on(tool: "scoutctl", prefix: ["auth", "clear", "--json"],
+                  stdout: String(decoding: try Self.document("clear"), as: UTF8.self))
+        let svc = service(runner, launcher: ScriptedLauncher(lines: try Self.loginLines()))
+        await svc.refresh()
+        await svc.signIn(.login)
+        #expect(svc.flow == .login)
+        await svc.check()
+        #expect(svc.flow == .token)
+        #expect(svc.status?.login?.isClaudeLogin == true)
+        await svc.signIn(.login)
+        await svc.signOut()
+        #expect(svc.flow == .token && svc.result == .signedOut)
+        #expect(svc.status?.login?.daysLeft == 33)   // the login the sign-in read back, kept
+    }
+
+    /// Review of this PR: a signed-in login whose method Scout doesn't know is "couldn't check", not
+    /// "signed out" (spec §4.2); a newer Claude Code may rename the claude.ai login.
+    @Test func anUnknownLoginMethodIsCouldntCheck() {
+        let renamed = ClaudeSignIn.Login(method: "claude.ai-v2", loggedIn: true, endsAt: Date(), daysLeft: 9,
+                                         email: nil, problem: nil)
+        #expect(!renamed.isKnown && !renamed.isClaudeLogin)
+        #expect(ClaudeSignIn.loginSummary(renamed) == "Couldn't check")
+        let token = ClaudeSignIn.Login(method: "oauth_token", loggedIn: true, endsAt: nil, daysLeft: nil,
+                                       email: nil, problem: nil)
+        #expect(token.isKnown && !token.isClaudeLogin)
+        let out = ClaudeSignIn.Login(method: "none", loggedIn: false, endsAt: nil, daysLeft: nil, email: nil, problem: nil)
+        #expect(out.isKnown && ClaudeSignIn.loginSummary(out) == "Signed out")
+        let gone = ClaudeSignIn.Outcome(ok: false, reason: "cli_failed", message: "", status: nil, login: renamed)
+        #expect(!ClaudeSignIn.loginFailureText(gone).fix.contains("signed out"))
     }
 
     /// An engine from before `auth login` exits on "No such command" without a result line.

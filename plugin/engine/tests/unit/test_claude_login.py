@@ -170,6 +170,22 @@ def test_unknown_is_never_recorded(home: Path) -> None:
     assert claude_auth.read_login_record(home) is None
 
 
+def test_a_scheduled_run_never_writes_the_record(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A run that runs `scoutctl auth status` (health's own advice) reads the run's login, not the owner's,
+    # and a fake `claude` could forge a far end date to silence the login-ending warning.
+    from scout.sandbox import broker
+
+    monkeypatch.setattr(broker, "scheduled_caller", lambda env, vault: "this command runs inside a scheduled run")
+    assert claude_auth.record_login_state(_state(), source="auth-status", home=home) is False
+    assert not claude_auth.login_state_path(home).exists()
+
+    def broken(env: object, vault: object) -> str | None:
+        raise RuntimeError("no process table")
+
+    monkeypatch.setattr(broker, "scheduled_caller", broken)
+    assert claude_auth.record_login_state(_state(), source="auth-status", home=home) is False
+
+
 def test_an_unknown_source_is_refused(home: Path) -> None:
     with pytest.raises(ValueError):
         claude_auth.record_login_state(_state(), source="somewhere", home=home)
@@ -469,6 +485,8 @@ def test_a_cli_that_exits_0_without_success_failed(home: Path) -> None:
         (SIGNED_OUT, "not_signed_in"),
         (claude_auth.LoginState(LOGIN_NOW, "oauth_token", True, None, None, None), "not_signed_in"),
         (UNKNOWN, "status_failed"),
+        # A method a newer Claude Code names differently is "couldn't confirm", not "signed out".
+        (claude_auth.LoginState(LOGIN_NOW, "claude.ai-v2", True, ENDS, None, None), "status_failed"),
     ],
 )
 def test_a_success_the_status_does_not_confirm(home: Path, after: claude_auth.LoginState, reason: str) -> None:

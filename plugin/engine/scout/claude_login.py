@@ -87,7 +87,12 @@ def read_login_state(
 
 # What `claude auth login` prints once the browser sign-in worked; it then waits for Enter.
 LOGIN_SUCCESS_LINE = "Login successful"
-LOGIN_METHOD = "claude.ai"  # the subscription login scheduled runs use (and the one that loads connectors)
+LOGIN_METHOD = "claude.ai"
+# The `authMethod`s Scout knows. A signed-in login with any other is "couldn't confirm", not "signed out":
+# a newer Claude Code may name the claude.ai login differently (the app keeps the same list).
+KNOWN_METHODS = frozenset(
+    {LOGIN_METHOD, "none", "oauth_token", "api_key"}
+)  # the subscription login scheduled runs use (and the one that loads connectors)
 
 
 @dataclass(frozen=True)
@@ -194,6 +199,13 @@ def log_in(
     if not after.known:
         return finish(
             False, "status_failed", "Claude said you're signed in, but Scout couldn't read the login to confirm.", after
+        )
+    if after.logged_in and after.method not in KNOWN_METHODS:
+        return finish(
+            False,
+            "status_failed",
+            f"Claude said you're signed in, but with a login Scout doesn't know ({after.method}).",
+            after,
         )
     if after.method != LOGIN_METHOD or not after.logged_in:
         return finish(False, "not_signed_in", "The sign-in finished, but Claude has no claude.ai login now.", after)

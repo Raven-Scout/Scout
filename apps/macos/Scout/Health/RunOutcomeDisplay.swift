@@ -267,7 +267,8 @@ nonisolated enum RunOutcomeDisplay {
                             fix: "Open the Health page to see what went wrong."), nil)
         }
         let signIn = ClaudeSignIn.signInFlow(for: worst, runs: runs, mode: mode)
-        var problem = signIn.map { signInProblem(worst, flow: $0) } ?? plainProblem(worst, now: now)
+        var problem = signIn.map { signInProblem(worst, flow: $0) }
+            ?? raceProblem(worst, runs: runs) ?? plainProblem(worst, now: now)
         problem.severity = .error
         let more = shown.count - 1
         if more > 0 {
@@ -294,6 +295,21 @@ nonisolated enum RunOutcomeDisplay {
         default:
             problem = ClaudeSignIn.cannotSignInProblem(details: details, renew: finding.id == "auth.token_expiring")
         }
+        problem.resolveSubject = .finding(finding.id)
+        return problem
+    }
+
+    /// A `runs.failing` streak whose newest failure is `auth_race`, in the run row's words: signing in again
+    /// doesn't fix it, and no button (spec §6.2). The engine's own fix, which still names the token sign-in,
+    /// stays under Details. nil for any other finding.
+    static func raceProblem(_ finding: RunHealth.Finding, runs: [RunLedgerEntry]) -> Problem? {
+        guard finding.id == "runs.failing",
+              let newest = runs.filter({ $0.outcome == "failed" }).max(by: { $0.finishedAt < $1.finishedAt }),
+              DisplayName.normalized(newest.failureClass ?? "") == "authrace" else { return nil }
+        var problem = Problem(failureClass: "auth_race")
+        problem.title = ClaudeSignIn.cannotSignInTitle
+        problem.details = [finding.summary, finding.fix.isEmpty ? nil : "Engine fix: \(finding.fix)", finding.detail]
+            .compactMap { $0 }.joined(separator: "\n")
         problem.resolveSubject = .finding(finding.id)
         return problem
     }

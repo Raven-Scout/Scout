@@ -36,8 +36,12 @@ nonisolated enum ClaudeSignIn {
         let email: String?
         let problem: String?
 
+        /// The methods Scout knows (the engine's `KNOWN_METHODS`). A signed-in login with any other is
+        /// "couldn't check", not "signed out": a newer Claude Code may rename the claude.ai login.
+        static let knownMethods: Set<String> = ["claude.ai", "none", "oauth_token", "api_key"]
+
         var isClaudeLogin: Bool { method == "claude.ai" && loggedIn }
-        var isKnown: Bool { method != "unknown" }
+        var isKnown: Bool { method != "unknown" && (!loggedIn || Self.knownMethods.contains(method)) }
     }
 
     /// `scoutctl auth status --json`.

@@ -218,7 +218,8 @@ struct FindingRow: View {
     var body: some View {
         // C4's one way to show a problem: what happened, what to do, and the
         // run's own error line behind "Details" with "Copy details".
-        ProblemView(problem: flow.map { RunOutcomeDisplay.signInProblem(finding, flow: $0) } ?? Problem(finding: finding),
+        ProblemView(problem: flow.map { RunOutcomeDisplay.signInProblem(finding, flow: $0) }
+                        ?? RunOutcomeDisplay.raceProblem(finding, runs: runs) ?? Problem(finding: finding),
                     actions: actions, style: .inline)
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
