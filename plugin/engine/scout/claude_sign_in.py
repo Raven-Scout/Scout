@@ -26,6 +26,7 @@ import re
 import select
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.parse
@@ -33,6 +34,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from scout import claude_auth
 
@@ -40,6 +42,11 @@ SCHEMA_VERSION = 1
 
 # How long the browser sign-in may take before Scout gives up and stops the CLI.
 SIGN_IN_TIMEOUT_SECONDS = 15 * 60
+# After the CLI exits, how long Scout reads what it drew last (a child it left behind could keep
+# writing forever).
+_DRAIN_SECONDS = 2.0
+# A CLI that printed its token and then draws nothing for this long is done, even if it hasn't exited.
+_SETTLED_SECONDS = 3.0
 # The headless check: one short answer, no tools, no MCP servers, nothing saved.
 VERIFY_TIMEOUT_SECONDS = 120
 VERIFY_PROMPT = "Reply with the single word OK."
@@ -411,18 +418,72 @@ def _set_winsize(fd: int) -> None:
         fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", _PTY_ROWS, _PTY_COLUMNS, 0, 0))
 
 
-def _stop(proc: subprocess.Popen[bytes]) -> None:
-    """Stop the CLI and anything it started (it runs in its own session)."""
-    if proc.poll() is not None:
-        return
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        with contextlib.suppress(OSError):
-            os.killpg(proc.pid, sig)
-        try:
-            proc.wait(timeout=3)
-            return
-        except subprocess.TimeoutExpired:
-            continue
+class _ExitWatch:
+    """Whether the CLI has exited, without reaping it.
+
+    Until it is reaped its pid can't be reused, so its process group (the CLI runs in its own
+    session) can still be killed safely; reaping comes after. Linux has ``waitid(WNOWAIT)``; macOS
+    Python has no ``os.waitid``, so there a kqueue exit note says the same.
+    """
+
+    def __init__(self, pid: int) -> None:
+        self.pid = pid
+        self._gone = False
+        self._kq: Any = None
+        # The kqueue lines run on the macOS test leg; coverage is measured on Linux, which has waitid.
+        if sys.platform == "darwin":  # pragma: no cover - macOS
+            kq = select.kqueue()
+            note = select.kevent(pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD, fflags=select.KQ_NOTE_EXIT)
+            try:
+                kq.control([note], 0)
+            except OSError:  # ESRCH: it has already exited (and, being ours and unreaped, is a zombie)
+                kq.close()
+                self._gone = True
+            else:
+                self._kq = kq
+
+    def exited(self) -> bool:
+        if not self._gone:
+            if sys.platform == "darwin":  # pragma: no cover - macOS
+                if self._kq is not None:
+                    self._gone = bool(self._kq.control(None, 1, 0))
+            else:
+                try:
+                    self._gone = os.waitid(os.P_PID, self.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+                except ChildProcessError:
+                    self._gone = True
+        return self._gone
+
+    def close(self) -> None:
+        if self._kq is not None:  # pragma: no cover - macOS
+            self._kq.close()
+            self._kq = None
+
+
+def _kill_group(pid: int, sig: int) -> None:
+    with contextlib.suppress(OSError):  # ESRCH / EPERM: nothing left in it
+        os.killpg(pid, sig)
+
+
+def _end(proc: subprocess.Popen[bytes], watch: _ExitWatch) -> int | None:
+    """Stop the CLI, then anything it left running in its group, then reap it.
+
+    SIGTERM first while the CLI itself still runs (3 s to exit), then SIGKILL to the whole group
+    whether or not it has: a child it left behind must not outlive the sign-in. The group is killed
+    before the CLI is reaped, so its group id can't have been handed to anyone else.
+    """
+    if proc.returncode is not None:  # already reaped: its group id may belong to someone else now
+        return proc.returncode
+    if not watch.exited():
+        _kill_group(proc.pid, signal.SIGTERM)
+        end = time.monotonic() + 3
+        while not watch.exited() and time.monotonic() < end:
+            time.sleep(0.05)
+    _kill_group(proc.pid, signal.SIGKILL)
+    try:
+        return proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        return None
 
 
 def run_setup_token_on_pty(
@@ -436,13 +497,17 @@ def run_setup_token_on_pty(
     """Run ``claude setup-token`` on a new pseudo-terminal until it exits.
 
     Returns ``(exit code, everything it drew)``; the exit code is None when it was stopped on
-    the time limit. Lines read from ``code_fd`` (a code the sign-in page showed) are typed into
-    the CLI. Raises OSError when the CLI can't start, Cancelled when a signal arrives.
+    the time limit. A CLI that has printed its success line and a whole token and then drawn
+    nothing for ``_SETTLED_SECONDS`` is stopped and counted as done (0): the token is complete,
+    and the check decides whether it works. Lines read from ``code_fd`` (a code the sign-in page
+    showed) are typed into the CLI. Raises OSError when the CLI can't start, Cancelled when a
+    signal arrives. Nothing the CLI started outlives the run: its process group is killed at the
+    end, however the run ends.
 
     This process keeps its own handle on the terminal's CLI side until the CLI has exited: macOS
     throws away output not yet read once the last handle on that side closes, and the CLI prints
     its token and exits at once. So the end of the run is the CLI's exit, not the terminal closing,
-    and what it drew last is read after it exits.
+    and what it drew last is read after it exits, for at most ``_DRAIN_SECONDS``.
     """
     import pty
 
@@ -462,15 +527,20 @@ def run_setup_token_on_pty(
         os.close(master)
         os.close(slave)
         raise
+    exited = _ExitWatch(proc.pid)
     screen = _Screen()
     deadline = clock() + timeout
+    last_drawn = clock()
     code_buf = b""
     try:
         on_event(SignInEvent("waiting_for_browser"))
         while True:
             if clock() > deadline:
-                _stop(proc)
+                _end(proc, exited)
                 return None, screen.raw
+            if clock() - last_drawn >= _SETTLED_SECONDS and _settled(screen):
+                _end(proc, exited)  # it printed its token and then sat there: done
+                return 0, screen.raw
             watch = [master] + ([code_fd] if code_fd is not None else [])
             # select retries on EINTR by itself (PEP 475); a signal that should stop the sign-in
             # raises Cancelled from its handler instead.
@@ -484,6 +554,8 @@ def run_setup_token_on_pty(
                     if query in chunk:
                         with contextlib.suppress(OSError):
                             os.write(master, answer)
+                if chunk:
+                    last_drawn = clock()
                 screen.raw += chunk.decode("utf-8", errors="replace")
                 _report(screen, on_event)
             if code_fd is not None and code_fd in ready:
@@ -497,22 +569,37 @@ def run_setup_token_on_pty(
                         code = line.strip()
                         if code:
                             os.write(master, code + b"\r")
-            if proc.poll() is not None:
-                _drain(master, screen, on_event)  # what it drew just before exiting
-                return proc.wait(), screen.raw
+            if exited.exited():
+                # What it drew just before exiting; a child it left writing can't hold this open.
+                _drain(master, screen, on_event, until=min(clock() + _DRAIN_SECONDS, deadline), clock=clock)
+                return _end(proc, exited), screen.raw
     except BaseException:
-        _stop(proc)
+        _end(proc, exited)
         raise
     finally:
+        exited.close()
         for fd in (master, slave):
             with contextlib.suppress(OSError):
                 os.close(fd)
 
 
-def _drain(master: int, screen: _Screen, on_event: Callable[[SignInEvent], None]) -> None:
-    """Read what is left on the terminal after the CLI exited, until nothing more comes."""
-    while True:
-        ready, _, _ = select.select([master], [], [], 0.2)
+def _settled(screen: _Screen) -> bool:
+    """The CLI has said it made the token and Scout can read all of it."""
+    return _SUCCESS_LINE in strip_ansi(screen.raw[-20000:]) and find_token(screen.raw) is not None
+
+
+def _drain(
+    master: int,
+    screen: _Screen,
+    on_event: Callable[[SignInEvent], None],
+    *,
+    until: float,
+    clock: Callable[[], float] = time.monotonic,
+) -> None:
+    """Read what is left on the terminal after the CLI exited: until 0.2 s pass with nothing new,
+    and never past ``until``."""
+    while (left := until - clock()) > 0:
+        ready, _, _ = select.select([master], [], [], min(0.2, left))
         if not ready:
             return
         try:

@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import textwrap
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -81,6 +82,13 @@ FAKE_CLAUDE = textwrap.dedent(
         for fd in (0, 1, 2):
             os.close(fd)
         time.sleep(60)
+    if mode == "leftover":  # leaves a child in its group writing to the terminal for ever
+        child = os.fork()
+        if child == 0:
+            while True:
+                os.write(1, b"."); time.sleep(0.1)
+        with open(os.environ["FAKE_CLAUDE_CHILD"], "w") as f:
+            f.write(str(child))
     sys.exit(0)
     """
 )
@@ -306,13 +314,63 @@ def test_a_closed_code_pipe_is_left_alone(home: Path, claude: Path) -> None:
     assert result.ok, result.message
 
 
-def test_a_cli_that_closes_its_terminal_but_keeps_running_is_stopped_on_the_time_limit(
+def test_a_cli_that_prints_its_token_and_lingers_is_ended_once_quiet(
     claude: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "linger")
-    code, raw = si.run_setup_token_on_pty(str(claude), on_event=lambda _e: None, timeout=1.5)
-    assert code is None
-    assert si.find_token(raw) == FAKE
+    started = time.monotonic()
+    code, raw = si.run_setup_token_on_pty(str(claude), on_event=lambda _e: None, timeout=60)
+    assert code == 0 and si.find_token(raw) == FAKE
+    assert time.monotonic() - started < si._SETTLED_SECONDS + 8  # not the time limit
+
+
+def _gone(pid: int, within: float = 5.0) -> bool:
+    end = time.monotonic() + within
+    while time.monotonic() < end:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_a_child_left_writing_to_the_terminal_neither_holds_the_run_nor_outlives_it(
+    claude: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "leftover")
+    monkeypatch.setenv("FAKE_CLAUDE_CHILD", str(tmp_path / "child.pid"))
+    started = time.monotonic()
+    code, raw = si.run_setup_token_on_pty(str(claude), on_event=lambda _e: None)  # the 15-minute limit
+    assert time.monotonic() - started < si._DRAIN_SECONDS + 6
+    assert code == 0 and si.find_token(raw) == FAKE
+    child = int((tmp_path / "child.pid").read_text(encoding="utf-8"))
+    assert _gone(child), "the child the CLI left behind outlived the sign-in"
+
+
+def test_the_drain_stops_at_its_limit_even_while_output_keeps_coming() -> None:
+    import pty
+    import threading
+
+    master, slave = pty.openpty()
+    stop = threading.Event()
+
+    def chatter() -> None:
+        while not stop.is_set():
+            os.write(slave, b".")
+            time.sleep(0.05)
+
+    writer = threading.Thread(target=chatter, daemon=True)
+    writer.start()
+    try:
+        started = time.monotonic()
+        si._drain(master, si._Screen(), lambda _e: None, until=started + 0.6)
+        assert time.monotonic() - started < 2
+    finally:
+        stop.set()
+        writer.join()
+        os.close(slave)
+        os.close(master)
 
 
 def test_a_cancel_while_the_cli_runs_stops_it(claude: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -334,7 +392,7 @@ def test_what_the_cli_drew_just_before_exiting_is_still_read() -> None:
     try:
         os.write(slave, f"Long-lived authentication token created\r\nYour OAuth token:\r\n{FAKE}\r\n".encode())
         screen = si._Screen()
-        si._drain(master, screen, lambda _e: None)
+        si._drain(master, screen, lambda _e: None, until=time.monotonic() + si._DRAIN_SECONDS)
     finally:
         os.close(slave)
         os.close(master)
@@ -355,7 +413,7 @@ def test_stop_kills_a_cli_that_ignores_sigterm() -> None:
 
     done = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
     done.wait()
-    si._stop(done)  # already gone: nothing to do
+    assert si._end(done, si._ExitWatch(done.pid)) == 0  # already reaped: its group is left alone
     stubborn = subprocess.Popen(
         [
             sys.executable,
@@ -367,9 +425,40 @@ def test_stop_kills_a_cli_that_ignores_sigterm() -> None:
         start_new_session=True,
     )
     assert stubborn.stdout is not None and stubborn.stdout.readline() == b"ready\n"
-    si._stop(stubborn)
+    watch = si._ExitWatch(stubborn.pid)
+    try:
+        si._end(stubborn, watch)
+    finally:
+        watch.close()
     assert stubborn.returncode == -signal.SIGKILL
     stubborn.stdout.close()
+
+
+def test_end_kills_what_an_exited_cli_left_in_its_group() -> None:
+    """The CLI has exited but isn't reaped yet (a cancel during the drain): its group still goes."""
+    leader = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import os, time\nchild = os.fork()\nif child == 0:\n    time.sleep(60)\n    os._exit(0)\n"
+            "print(child, flush=True)",
+        ],
+        stdout=subprocess.PIPE,
+        start_new_session=True,
+    )
+    assert leader.stdout is not None
+    child = int(leader.stdout.readline())
+    watch = si._ExitWatch(leader.pid)
+    try:
+        end = time.monotonic() + 5
+        while not watch.exited() and time.monotonic() < end:
+            time.sleep(0.02)
+        assert watch.exited() and leader.returncode is None  # exited, not reaped
+        assert si._end(leader, watch) == 0
+    finally:
+        watch.close()
+        leader.stdout.close()
+    assert _gone(child)
 
 
 def test_sign_in_without_claude(home: Path, tmp_path: Path) -> None:
