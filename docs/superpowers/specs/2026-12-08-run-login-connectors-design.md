@@ -258,7 +258,9 @@ call) in the switch's file. Later, a login on a different organization makes `pr
 `token` with reason `account_changed`, and health raises `auth.account_changed` (yellow): "Your
 Claude login is now a different organization from the one runs use". `scoutctl auth runs login`
 (or the app's "Use this account for runs") re-pins to the current login. "Sign in to Claude again"
-warns before it would change the organization. R2's integrity check (§6.3) compares against the pin.
+can only detect an organization change after the browser step, by comparing `orgId` before and
+after. It pre-fills the current email, so a switch is unlikely, and it reports `account_changed`
+when one happens. R2's integrity check (§6.3) compares against the pin.
 Which account the stored token belongs to stays unknown, since checking would take a model call. Stored as an owner store in
 `~/.local/state/scout/` and added to `OWNER_STATE_NAMES` in `kb/hook_paths.py`, so both sandbox
 layers protect it and a run can't flip it *(builder's call: `~/.config/scout/`, where the token's
@@ -298,7 +300,13 @@ findings, the refresh (R1–R3) and Phase 0.
   - **Fallback:** long-lived token stored · ends <date> (as today, #894).
 - **"Sign in to Claude again"** starts `claude auth login` the way #894 starts `claude setup-token`
   (engine-owned PTY, browser opens, nothing secret crosses to the app), as
-  `scoutctl auth login --json` with the same event schema. It shows when
+  `scoutctl auth login --json` with the same event schema (`scout/claude_login.py`, which pre-fills
+  `--email` with the current login's address). It is the default action. The token flow moves to
+  Settings as "Set up the fallback sign-in" (the maintainer's pick). The app re-reads
+  `auth status` on launch, on wake and every 6 h.
+- **Before P1 lands**, a successful sign-in does **not** remove a stored token. Runs with a token
+  stored keep using it (the token outranks the login, §2.1), and the sheet says so: "runs still use
+  the fallback token until …". Only `prepare-run` (P1) moves runs to the login. It shows when
   `auth.login_ending`, `connectors.off_by_token` or `connectors.unavailable` is raised, and always in
   Settings.
 - "Sign in with Claude" (the token) stays, renamed "Set up the fallback sign-in". First-run setup
