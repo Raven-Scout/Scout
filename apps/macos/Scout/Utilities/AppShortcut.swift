@@ -25,6 +25,9 @@ nonisolated enum AppShortcut {
     static let expandDetail = KeyboardShortcut("f", modifiers: [.command, .shift])
     /// Action Items select mode: copy the selected items.
     static let copySelected = KeyboardShortcut("c", modifiers: [.command, .shift])
+    /// The Lab walkthrough: the previous and the next step (Return is Next too).
+    static let labStepBack = KeyboardShortcut("[", modifiers: .command)
+    static let labStepNext = KeyboardShortcut("]", modifiers: .command)
 
     /// Bound by the system, not by a view of ours: Edit ▸ Undo and the app
     /// menu's Settings…. The only keycaps a label may show without binding.

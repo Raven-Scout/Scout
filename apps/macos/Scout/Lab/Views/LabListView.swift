@@ -86,7 +86,8 @@ struct LabListView: View {
                     .font(DS.font(.body))
                     .foregroundStyle(DS.Ink.p3)
                 Spacer(minLength: 0)
-                howItWorksLink
+                // Spec §8: the header gains the link once the walkthrough is dismissed.
+                if walkthroughDismissed { howItWorksLink }
             }
         }
     }
@@ -104,10 +105,8 @@ struct LabListView: View {
     }
 
     private var showsWalkthrough: Bool {
-        guard selection == nil else { return false }
-        return walkthroughRequested
-            || LabWalkthrough.showsPanel(selection: selection, dismissed: walkthroughDismissed,
-                                         threadCount: lab.list?.threads.count ?? 0)
+        LabWalkthrough.showsPanel(selection: selection, dismissed: walkthroughDismissed,
+                                  threadCount: lab.list?.threads.count, requested: walkthroughRequested)
     }
 
     /// "Done" and "Don't show again": dismissed for good, until "How the Lab works".
@@ -333,7 +332,7 @@ struct LabPrivatePill: View {
 
 /// The Lab's first-visit walkthrough (spec §8): one step at a time, with a small static
 /// sketch of the part it explains, page dots, Back and Next. "Done" on the last step and
-/// "Don't show again" call `onDismiss`. Return is Next (and Done).
+/// "Don't show again" call `onDismiss`. Keys: ⌘[ is Back, ⌘] is Next, Return is Next (and Done).
 struct LabWalkthroughPanel: View {
     let steps: [LabWalkthroughStep]
     /// The current step, from 0; kept by the list so "How the Lab works" can reset it.
@@ -350,16 +349,18 @@ struct LabWalkthroughPanel: View {
     }
 
     private func panel(_ step: LabWalkthroughStep) -> some View {
-        let position = LabWalkthrough.position(current, of: steps.count)
         return VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(LabListCopy.howItWorks.uppercased())
                     .font(DS.font(.caption2, weight: .semibold))
                     .foregroundStyle(DS.Ink.p3)
+                    .accessibilityLabel(LabListCopy.howItWorks)
                 Spacer(minLength: 8)
-                Text(position)
+                // The position and the title are the panel's label; VoiceOver reads them once.
+                Text(LabWalkthrough.position(current, of: steps.count))
                     .font(DS.font(.caption, .mono))
                     .foregroundStyle(DS.Ink.p4)
+                    .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 12) {
                 LabWalkthroughSketch(part: step.part)
@@ -367,6 +368,7 @@ struct LabWalkthroughPanel: View {
                     .dsFont(.title, .serif, weight: .medium)
                     .foregroundStyle(DS.Ink.p1)
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityHidden(true)
                 InlineMarkdownText(step.body)
                     .dsFont(.body, .serif)
                     .foregroundStyle(DS.Ink.p2)
@@ -381,12 +383,25 @@ struct LabWalkthroughPanel: View {
                 if current > 0 {
                     Button(LabListCopy.back) { go(to: current - 1) }
                         .buttonStyle(.dsSecondary)
+                        .keyboardShortcut(AppShortcut.labStepBack)
+                        .help(ShortcutLabel.help(LabListCopy.back, AppShortcut.labStepBack))
                 }
                 Button(isLast ? LabListCopy.done : LabListCopy.next) {
                     if isLast { onDismiss() } else { go(to: current + 1) }
                 }
                 .buttonStyle(.dsPrimary)
                 .keyboardShortcut(.defaultAction)
+                .help(isLast ? "" : ShortcutLabel.help(LabListCopy.next, AppShortcut.labStepNext))
+            }
+            // ⌘] is Next as well as Return; a button binds one shortcut, so a hidden carrier
+            // holds the second. It never closes the panel on the last step.
+            .background {
+                Button("") { go(to: current + 1) }
+                    .keyboardShortcut(AppShortcut.labStepNext)
+                    .disabled(isLast)
+                    .opacity(0)
+                    .frame(width: 0, height: 0)
+                    .accessibilityHidden(true)
             }
             HStack {
                 Spacer(minLength: 0)
@@ -396,7 +411,7 @@ struct LabWalkthroughPanel: View {
         }
         .frame(maxWidth: 520, alignment: .leading)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(position) · \(step.title)")
+        .accessibilityLabel(LabWalkthrough.panelLabel(current, of: steps.count, title: step.title))
     }
 
     /// One dot per step, the current one dark. The position is in the panel's label.

@@ -328,6 +328,21 @@ struct LabListModelTests {
         // Dismissed: only while the Lab has no threads yet.
         #expect(LabWalkthrough.showsPanel(selection: nil, dismissed: true, threadCount: 0))
         #expect(!LabWalkthrough.showsPanel(selection: nil, dismissed: true, threadCount: 1))
+        // A list never read (nil) isn't "no threads": a dismissed panel stays away, and a
+        // first visit still teaches.
+        #expect(!LabWalkthrough.showsPanel(selection: nil, dismissed: true, threadCount: nil))
+        #expect(LabWalkthrough.showsPanel(selection: nil, dismissed: false, threadCount: nil))
+        // "How the Lab works" shows it past a dismissal, until a thread is chosen.
+        #expect(LabWalkthrough.showsPanel(selection: nil, dismissed: true, threadCount: 3, requested: true))
+        #expect(LabWalkthrough.showsPanel(selection: nil, dismissed: true, threadCount: nil, requested: true))
+        #expect(!LabWalkthrough.showsPanel(selection: "summary-drift", dismissed: true, threadCount: 3, requested: true))
+        #expect(!LabWalkthrough.showsPanel(selection: "summary-drift", dismissed: false, threadCount: nil, requested: true))
+    }
+
+    /// VoiceOver reads "Step 2 of 5" and the step's title, once.
+    @Test func walkthroughPanelLabelSaysTheStep() {
+        #expect(LabWalkthrough.panelLabel(1, of: 5, title: "Scout proposes, you approve")
+                == "Step 2 of 5 · Scout proposes, you approve")
     }
 
     @Test func walkthroughPositionCountsFromOne() {

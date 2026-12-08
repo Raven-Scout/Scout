@@ -221,15 +221,21 @@ nonisolated enum LabWalkthrough {
         ]
     }
 
-    /// Whether the right pane shows the panel: no thread chosen, and either not dismissed
-    /// or the Lab has no threads yet. ("How the Lab works" brings it back past a dismissal;
-    /// that is the view's own state.)
-    static func showsPanel(selection: String?, dismissed: Bool, threadCount: Int) -> Bool {
-        selection == nil && (!dismissed || threadCount == 0)
+    /// Whether the right pane shows the panel: no thread chosen, and one of: "How the Lab
+    /// works" was clicked (`requested`), it isn't dismissed, or the Lab has no threads yet.
+    /// `threadCount` is nil while the list has never been read (loading, or the engine is
+    /// unavailable or too old): that isn't "no threads", so a dismissed panel stays away.
+    static func showsPanel(selection: String?, dismissed: Bool, threadCount: Int?, requested: Bool = false) -> Bool {
+        selection == nil && (requested || !dismissed || threadCount == 0)
     }
 
     /// "2 of 5" for the second of five steps.
     static func position(_ index: Int, of count: Int) -> String {
         "\(index + 1) of \(count)"
+    }
+
+    /// What VoiceOver reads for the panel: "Step 2 of 5 · Scout proposes, you approve".
+    static func panelLabel(_ index: Int, of count: Int, title: String) -> String {
+        "Step \(position(index, of: count)) · \(title)"
     }
 }
