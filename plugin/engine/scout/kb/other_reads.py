@@ -1567,10 +1567,17 @@ def _interpreter(name: str, args: list[str], stdin: Sequence[str]) -> OtherReads
     )
 
 
-# sqlite3's own options that take a value, and the two that take two (shell.c, 3.41: `sqlite3 -help`).
+# sqlite3's own options (`sqlite3 -help` of 3.51 and 3.53, and shell.c's unlisted ones): those that take a value,
+# the two that take two, and the rest a run may pass. Any other (`-unsafe-testing`, `-key`, one a later sqlite3
+# adds) is refused, and `-init` is (#911 review, round 5: an allowlist, since `-sorterref N` took the database's place).
 _SQLITE_VALUES = {"-cmd", "-init", "-separator", "-newline", "-nullvalue", "-vfs", "-mmap", "-heap", "-maxsize",
-                  "-nonce", "-escape"}  # fmt: skip
+                  "-nonce", "-escape", "-sorterref", "-screenwidth", "-threadsafe"}  # fmt: skip
 _SQLITE_PAIRS = {"-lookaside", "-pagecache"}
+_SQLITE_FLAGS = {"-append", "-ascii", "-bail", "-batch", "-box", "-column", "-csv", "-deserialize", "-echo", "-help",
+                 "-html", "-ifexists", "-interactive", "-json", "-line", "-list", "-markdown", "-memtrace",
+                 "-nofollow", "-noinit", "-no-rowid-in-view", "-pcachetrace", "-quote", "-readonly", "-safe", "-stats",
+                 "-table", "-tabs", "-version", "-vfstrace", "-zip", "-header", "-noheader", "-singlethread",
+                 "-multithread", "-serialized", "-utf8", "-no-utf8", "-multiplex"}  # fmt: skip
 # Every dot command sqlite3's shell has (3.41's `.help`, and the aliases and later ones): a word names each command it
 # is a prefix of, as shell.c matches them (`.rea` is `.read`).
 _SQLITE_DOTS = ("archive", "ar", "auth", "backup", "bail", "binary", "cd", "changes", "check", "clone", "connection",
@@ -1647,6 +1654,9 @@ def _sqlite_options(args: list[str]) -> tuple[list[tuple[str, str | None]], list
         if a == "-" or not a.startswith("-"):
             plain.append(a)
             continue
+        if a == "--":  # what follows is never an option
+            plain += args[i:]
+            break
         name = "-" + a.lstrip("-")
         if name.startswith("-A"):
             return opts, plain, ([name[2:]] if name[2:] else []) + args[i:]
@@ -1854,12 +1864,37 @@ def _sqlite_archive(words: list[str], db: str | None, out: SqliteCall) -> None:
     out.reads += [(a, FILE) for a in archives]
 
 
+def _sqlite_dot_words(line: str) -> list[str] | None:
+    """A dot command's words as shell.c's ``do_meta_command`` splits them (#911 review, round 5), not as a shell
+    would: a word is a '…' or "…" run, which ends at its closing quote (`'F'x` is ``F`` then ``x``), or a run of
+    non-space characters taken as written (a quote or ``\\`` inside it is itself). shell.c decodes the escapes of a
+    "…" word (``"\\057"`` is ``/``): one with a ``\\`` is None, refused, and so is a quote never closed."""
+    words: list[str] = []
+    h, n = 0, len(line)
+    while True:
+        while h < n and line[h].isspace():
+            h += 1
+        if h >= n:
+            return words
+        if line[h] in "'\"":
+            delim = line[h]
+            end = line.find(delim, h + 1)
+            if end < 0 or (delim == '"' and "\\" in line[h + 1 : end]):
+                return None
+            words.append(line[h + 1 : end])
+            h = end + 1
+        else:
+            start = h
+            while h < n and not line[h].isspace():
+                h += 1
+            words.append(line[start:h])
+
+
 def _sqlite_dot(line: str, out: SqliteCall, db: str | None) -> None:
     """One dot command: its name is every command it's a prefix of (shell.c's matching, case set aside), and
     each must be one a run may use (:data:`_SQLITE_HARMLESS`, :data:`_SQLITE_FILES`)."""
-    try:
-        words = shlex.split(line)
-    except ValueError:
+    words = _sqlite_dot_words(line)
+    if words is None:
         out.refused = True
         return
     if not words:
@@ -1953,7 +1988,7 @@ def sqlite_call(args: list[str], stdin: Sequence[str] | None = ()) -> SqliteCall
     out.readonly = any(name == "-readonly" for name, _ in opts)
     if db is not None:
         _sqlite_database(db, out, readonly=out.readonly)
-    if _values(opts, "-init"):
+    if _values(opts, "-init") or any(o not in _SQLITE_VALUES | _SQLITE_PAIRS | _SQLITE_FLAGS for o, _ in opts):
         out.refused = True
     for command in _values(opts, "-cmd"):
         _sqlite_operand(command, out, db)
@@ -1965,6 +2000,9 @@ def sqlite_call(args: list[str], stdin: Sequence[str] | None = ()) -> SqliteCall
     if plain[1:] or stdin is None:
         return out
     out.stdin = True
+    if not stdin:
+        # No text the gate found for it (a group's or a subshell's here-document, an earlier `exec 0<F`): unseen.
+        out.refused = True
     seen = SqliteCall()
     seen.readonly = out.readonly
     for text in stdin:

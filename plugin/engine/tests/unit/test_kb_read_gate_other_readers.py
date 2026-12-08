@@ -465,6 +465,15 @@ SQLITE_REFUSED = [
     ([":memory:"], ("select 2;\ue005X\n",)),
     ([":memory:"], (".\n",)),
     ([":memory:"], ("attach 'a.db' as a;\n",)),
+    # round 5: a `\` in a double-quoted dot-command argument (shell.c decodes `\057`), an option it doesn't list,
+    # and stdin it reads that the gate found no text for (a group's here-document, an earlier `exec 0<`)
+    (["db", '.import "\\057x" t'], ()),
+    (["-cmd", '.output "a\\tb"', "db", "select 1"], ()),
+    (["db"], ('.open "\\057x"\n',)),
+    (["-unsafe-testing", ":memory:", "select 1"], ()),
+    (["-key", "k", "db", "select 1"], ()),
+    (["--nosuch", "db", "select 1"], ()),
+    (["db"], ()),
 ]
 
 
@@ -502,7 +511,8 @@ SQLITE_ALLOWED = [
     (["db"], ("printf 'select 1;\\n'",)),
     (["-readonly", "db"], ("attach 'a.db' as a;\n",)),
     (["db"], (".tables\n.schema\nselect count(*) from t;\n",)),
-    (["db"], ()),  # nothing on stdin: the gate asks about a `<` script (live_run)
+    (["-json", "-header", "-readonly", "db", "select 1"], ()),
+    (["--", "-db", "select 1"], ()),  # `--` ends its options
 ]
 
 
@@ -563,6 +573,11 @@ def test_sqlite3_allows_what_the_gate_can_check(args: list[str], stdin: tuple[st
         (["db", ".import -csv -skip 1 f.csv t"], [("db", FILE), ("f.csv", FILE)], ["db"], False),
         (["db", ".import f.csv t --schema s"], [("db", FILE), ("f.csv", FILE)], ["db"], False),
         (["db", ".import f.csv t -x"], [("db", FILE)], ["db"], True),
+        # round 5: shell.c's words (a quoted word ends at its quote), an option's value isn't the database
+        (["db", ".import 'f.csv'x t"], [("db", FILE), ("f.csv", FILE)], ["db"], False),
+        (["db", '.output a"b c"'], [("db", FILE)], ["db", 'a"b', 'c"'], False),
+        (["-sorterref", "1", "db", "select 1"], [("db", FILE)], ["db"], False),
+        (["-lookaside", "1", "2", "db", "select 1"], [("db", FILE)], ["db"], False),
         (["file:x\ue001mode=ro", "select 1"], [("x", FILE)], [], False),  # a quoted `?`, which the gate shields
     ],
 )

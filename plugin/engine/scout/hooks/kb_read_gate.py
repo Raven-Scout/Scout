@@ -276,10 +276,13 @@ def _deny_sqlite(form: str) -> str:
         ".explain .limit .timeout .dbinfo .parameter init/list/clear/unset, .import FILE TABLE, .open FILE, "
         ".output/.once FILE, and .archive -c/-t. A command that runs a program or reads a script (.shell, .system, "
         ".read, .load, -init, a `<` script, SQL piped from another command), an abbreviated or unknown dot command, "
-        ".parameter set, edit(), load_extension(), sha3_query(), fsdir or zipfile as a table, a readfile/writefile/"
-        "fsdir path SQL builds, and text on stdin with a $, a backquote, an escape other than \\n or a printf "
-        "format are refused. Spell the SQL and the paths out on the command line. The database it opens is a "
-        "write the write gate judges, unless you pass -readonly."
+        ".parameter set, a \\ in a double-quoted dot-command argument, edit(), load_extension(), sha3_query(), "
+        "fsdir or zipfile as a table, a readfile/writefile/fsdir path SQL builds, an option it doesn't list "
+        "(-unsafe-testing, -key, …), XDG_CONFIG_HOME set for it, stdin the gate can't see (a group's or a "
+        "subshell's here-document, an earlier exec 0<), and text on stdin with a $, a backquote, a printf format "
+        "or a \\ other than \\n (even in a quoted here-document: 'C:\\path') are refused. Spell the SQL and "
+        "the paths out on the command line. The database it opens is a write the write gate judges, unless you "
+        "pass -readonly."
     )
 
 

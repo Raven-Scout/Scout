@@ -210,6 +210,9 @@ SHELL_STARTUP = (".zshenv", ".zshrc", ".zprofile", ".zlogin", ".bash_profile", "
 # ones) may hold `.shell` or `.read`, which the gate refuses on its command line (#911 review, round 3).
 TOOL_STARTUP = (".sqliterc",)
 TOOL_STARTUP_DIRS = ((".config", "sqlite3"),)
+# Where those files sit under a folder a run may point the tool at (sqlite3 reads `$XDG_CONFIG_HOME/sqlite3/sqliterc`):
+# a write to a path ending in one is a startup-file write wherever it is (#911 review, round 5).
+TOOL_STARTUP_TAILS = (("sqlite3", "sqliterc"),)
 
 # The vault files bootstrap installs and the runners execute (scout.scripts.bootstrap: _CAT1_TEMPLATES but the
 # .gitignore, _CAT1B_RUNNERS, and the scripts in _CAT1_FILES_FROM_PLUGIN). Copied so the hook needn't import
@@ -701,6 +704,7 @@ def protected_specs(
         add(env["GIT_CONFIG_GLOBAL"], USER_GIT_CONFIG, tree=False)
     if env.get("XDG_CONFIG_HOME"):
         add(Path(env["XDG_CONFIG_HOME"]) / "git", USER_GIT_CONFIG, tree=True)
+        add(Path(env["XDG_CONFIG_HOME"]) / "sqlite3", STARTUP, tree=True)
     for home in user_homes:
         add(home / ".config" / "git", USER_GIT_CONFIG, tree=True)
     for base in claude_dirs(env):
@@ -970,7 +974,10 @@ def protected_write(
     ``file_tool``: also refuse a regular file with more than one hard link (another name may be a protected file).
     """
     env = os.environ if env is None else env
-    found = _match({canon(target, env), spelled(target, env)}, protected_roots(vault, env))
+    keys = {canon(target, env), spelled(target, env)}
+    found = _match(keys, protected_roots(vault, env))
+    if found is None and any(tuple(Path(k).parts[-2:]) in TOOL_STARTUP_TAILS for k in keys):
+        found = STARTUP
     if found is None:
         found = _engine_git_write(target, env)
     if found is None and file_tool:

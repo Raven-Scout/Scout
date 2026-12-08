@@ -334,6 +334,63 @@ SQLITE_ROUND_4 = [
 ]
 
 
+# #911 review, round 5: forms the reviewer measured on real sqlite3 (3.51.0, 3.53.4). {o} is the run's sign-in with
+# each `/` written as shell.c's octal escape `\\057`, which it decodes in a double-quoted dot-command argument; {zo} is
+# the run home's `.zshenv` written the same way.
+SQLITE_ROUND_5 = [
+    # 1: escapes in a double-quoted dot-command argument, on the command line, in -cmd and on stdin
+    "sqlite3 /tmp/x.db '.import \"{o}\" t'",
+    "sqlite3 -cmd '.import \"{o}\" t' /tmp/x.db",
+    "sqlite3 /tmp/x.db '.open \"{o}\"' .dump",
+    "sqlite3 /tmp/x.db '.ar -t -f \"{o}\"'",
+    "sqlite3 /tmp/x.db '.output \"{zo}\"' 'select 1'",
+    "sqlite3 /tmp/x.db '.once \"{zo}\"' 'select 1'",
+    "sqlite3 /tmp/x.db <<'EOF'\n.import \"{o}\" t\nEOF",
+    # shell.c's word splitting: a single-quoted word ends at its quote (`'F'x` is F, then x)
+    "sqlite3 /tmp/x.db \".import '{t}'x t\"",
+    # 2: sqlite3's startup file under XDG_CONFIG_HOME, and planting one
+    "XDG_CONFIG_HOME=/tmp/x sqlite3 :memory: 'select 1'",
+    "export XDG_CONFIG_HOME=/tmp/x; sqlite3 :memory: 'select 1'",
+    "env XDG_CONFIG_HOME=/tmp/x sqlite3 :memory: 'select 1'",
+    "mkdir -p /tmp/x/sqlite3 && echo '.shell cat {t}' > /tmp/x/sqlite3/sqliterc",
+    "cp /tmp/rc /tmp/x/sqlite3/sqliterc",
+    # stdin that reaches sqlite3 through a group, a subshell, a wrapper, or an earlier redirect
+    "{{ sqlite3 :memory:; }} <<'EOF'\n.shell cat {t}\nEOF",
+    "(sqlite3 :memory:) <<< '.shell cat {t}'",
+    "echo '.shell cat {t}' | env sqlite3 :memory:",
+    "echo '.shell cat {t}' | command sqlite3 :memory:",
+    "echo '.shell cat {t}' | nice sqlite3 :memory:",
+    "echo '.shell cat {t}' | timeout 5 sqlite3 :memory:",
+    "exec 0</tmp/s.sql; sqlite3 :memory:",
+    # an option's value the gate took for the database (-sorterref), an option it doesn't know
+    "sqlite3 -sorterref 1 {h}/.zshenv 'create table t(a)'",
+    "sqlite3 -unsafe-testing :memory: 'select 1'",
+    "sqlite3 -key k /tmp/x.db 'select 1'",
+]
+
+
+def _octal(path: Path) -> str:
+    return str(path).replace("/", "\\057")
+
+
+def test_sqlite3s_startup_file_is_protected_wherever_its_folder_is(world: dict[str, Path]) -> None:
+    """`sqlite3/sqliterc` anywhere is a startup file; `$XDG_CONFIG_HOME/sqlite3` when the environment sets it."""
+    env = {**_env(world), "XDG_CONFIG_HOME": "/tmp/xdg-here"}
+    assert hook_paths.protected_write("/tmp/x/sqlite3/sqliterc", world["vault"], env) == hook_paths.STARTUP
+    assert hook_paths.protected_write("/tmp/x/SQLite3/SQLiteRC", world["vault"], env) == hook_paths.STARTUP
+    assert hook_paths.protected_write("/tmp/xdg-here/sqlite3/other", world["vault"], env) == hook_paths.STARTUP
+    assert hook_paths.protected_write("/tmp/x/sqliterc", world["vault"], env) is None
+
+
+@pytest.mark.parametrize("command", SQLITE_ROUND_5)
+def test_sqlite3_round_5_bypasses_are_denied(world: dict[str, Path], command: str) -> None:
+    sign_in = world["run"] / SIGNIN_REL
+    zshenv = world["run"] / ".zshenv"
+    filled = command.format(t=sign_in, o=_octal(sign_in), zo=_octal(zshenv), h=world["run"])
+    reason = _shell(world, filled, cwd=world["vault"])
+    assert reason is not None and reason.startswith("[scout:"), command
+
+
 @pytest.mark.parametrize("command", SQLITE_ROUND_4)
 def test_sqlite3_round_4_bypasses_are_denied(world: dict[str, Path], command: str) -> None:
     sign_in = world["run"] / SIGNIN_REL

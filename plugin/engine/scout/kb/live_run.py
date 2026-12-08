@@ -2365,7 +2365,11 @@ def _other_targets(
         if verdict is not None:
             return [(script, where, how)]  # denied (DENY_UNRESOLVED_READS): _kb_read hands that on
     out: list[tuple[str, str, str]] = []
-    if other.sqlite_refused or (other.sqlite_stdin and redirected):
+    sqlite = raw_read.program_name(name) in ("sqlite3", "sqlite")
+    # sqlite3 runs `$XDG_CONFIG_HOME/sqlite3/sqliterc` first: one the command or an earlier one sets is a folder the
+    # gate doesn't protect (#911 review, round 5).
+    xdg = sqlite and ("XDG_CONFIG_HOME" in _prefix_assignments(stripped) or "XDG_CONFIG_HOME" in _STATE["vars"])
+    if other.sqlite_refused or (other.sqlite_stdin and redirected) or xdg:
         out.append(("", where, SQLITE_UNCHECKED))  # judged first: its own deny text says why
     if any(n.startswith("PYTHON") for n, _v in stripped.assignments):  # PYTHONSTARTUP, PYTHONPATH…: code not here
         out.append((PROGRAM_PATH, where, "file"))
