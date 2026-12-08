@@ -1,0 +1,186 @@
+"""Study notes under ``knowledge-base/projects/*/research/*.md``.
+
+A study note is a markdown file whose frontmatter ``type`` is ``lab-experiment``
+(a result) or ``lab-prereg`` (a pre-registration, running only). Everything
+else in those folders is ignored. Reading never raises and never writes.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from scout.kb.frontmatter import frontmatter_block
+
+STUDY_TYPE = "lab-experiment"
+PREREG_TYPE = "lab-prereg"
+VERDICTS = ("PASS", "FAIL", "KILL", "MIXED", "INCONCLUSIVE")
+HEADLINE_MAX = 200
+
+_VERDICT_PREFIX = "Pre-registered verdict:"
+_MOMENT = re.compile(r"(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}))?")
+_VERDICT_WORD = re.compile(r"\b(" + "|".join(VERDICTS) + r")\b", re.IGNORECASE)
+_SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
+_PLAIN_RULES = (
+    (re.compile(r"\[\[[^\]|]*\|([^\]]*)\]\]"), r"\1"),
+    (re.compile(r"\[\[([^\]]*)\]\]"), r"\1"),
+    (re.compile(r"\[([^\]]*)\]\([^)]*\)"), r"\1"),
+    (re.compile(r"\*\*(.+?)\*\*"), r"\1"),
+    (re.compile(r"\*(.+?)\*"), r"\1"),
+    (re.compile(r"(?<![\w])_(.+?)_(?![\w])"), r"\1"),
+    (re.compile(r"`([^`]*)`"), r"\1"),
+)
+
+
+@dataclass(frozen=True)
+class StudyNote:
+    rel: str
+    type: str
+    thread: str
+    sid: str
+    status: str
+    title: str
+    date: str | None
+    since: str | None
+    headline: str
+    verdict: str | None
+
+
+def iso_moment(value: object) -> str | None:
+    """``YYYY-MM-DD`` or ``YYYY-MM-DDTHH:MM`` from a YAML value; offset and seconds dropped."""
+    if isinstance(value, datetime):  # before date: datetime subclasses date
+        return value.strftime("%Y-%m-%dT%H:%M")
+    if isinstance(value, date):
+        return value.isoformat()
+    if not isinstance(value, str):
+        return None
+    for m in _MOMENT.finditer(value):
+        try:
+            day = date.fromisoformat(m.group(1))
+        except ValueError:
+            continue
+        clock = m.group(2)
+        if clock is not None:
+            try:
+                datetime.strptime(clock, "%H:%M")
+            except ValueError:
+                clock = None
+        return f"{day.isoformat()}T{clock}" if clock else day.isoformat()
+    return None
+
+
+def plain(markdown: str) -> str:
+    """Emphasis, code ticks and links reduced to their text."""
+    out = markdown
+    for pattern, repl in _PLAIN_RULES:
+        out = pattern.sub(repl, out)
+    return out
+
+
+def first_sentence(text: str, limit: int = HEADLINE_MAX) -> str:
+    """Text up to the first sentence end, cut to ``limit`` characters with an ellipsis."""
+    text = text.strip()
+    m = _SENTENCE_END.search(text)
+    if m:
+        text = text[: m.end()]
+    if len(text) > limit:
+        text = text[: limit - 1] + "…"
+    return text
+
+
+def _text(value: object) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _read(path: Path) -> tuple[dict[str, Any], list[str]] | None:
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return None
+    block = frontmatter_block(lines)
+    if block is None:
+        return None
+    try:
+        data = yaml.safe_load("\n".join(block)) or {}
+    except (yaml.YAMLError, ValueError, TypeError, OverflowError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return data, lines[len(block) + 2 :]
+
+
+def _first_moment(fm: dict[str, Any], keys: tuple[str, ...]) -> str | None:
+    for key in keys:
+        found = iso_moment(fm.get(key))
+        if found:
+            return found
+    return None
+
+
+def _verdict(fm: dict[str, Any], headline: str) -> str | None:
+    declared = fm.get("verdict")
+    if isinstance(declared, str):
+        source = declared
+    elif headline.startswith(_VERDICT_PREFIX):
+        source = headline[len(_VERDICT_PREFIX) :]
+    else:
+        return None
+    m = _VERDICT_WORD.search(source)
+    return m.group(1).upper() if m else None
+
+
+def _note(vault: Path, path: Path) -> StudyNote | None:
+    read = _read(path)
+    if read is None:
+        return None
+    fm, body = read
+    kind = fm.get("type")
+    if kind not in (STUDY_TYPE, PREREG_TYPE):
+        return None
+    h1 = next((i for i, ln in enumerate(body) if ln.startswith("# ")), None)
+    title = body[h1][2:].strip() if h1 is not None else ""
+    title = title or _text(fm.get("title")) or path.stem
+    declared = fm.get("headline")
+    if isinstance(declared, str) and declared.strip():
+        headline = first_sentence(declared)
+    else:
+        after = body[(h1 + 1 if h1 is not None else 0) :]
+        line = next((ln.strip() for ln in after if ln.strip() and not ln.lstrip().startswith("#")), "")
+        headline = first_sentence(plain(line))
+    since_key = "registered" if kind == PREREG_TYPE else "planned"
+    return StudyNote(
+        rel=path.relative_to(vault).as_posix(),
+        type=kind,
+        thread=_text(fm.get("thread")),
+        sid=_text(fm.get("id")) if isinstance(fm.get("id"), (str, int)) else "",
+        status=_text(fm.get("status")),
+        title=title,
+        date=_first_moment(fm, ("completed", "date", "as_of")),
+        since=iso_moment(fm.get(since_key)),
+        headline=headline,
+        verdict=_verdict(fm, headline),
+    )
+
+
+def scan(vault: Path) -> list[StudyNote]:
+    """Every study note under ``knowledge-base/projects/*/research/``, sorted by path."""
+    try:
+        paths = sorted((vault / "knowledge-base" / "projects").glob("*/research/*.md"))
+    except OSError:
+        return []
+    notes: list[StudyNote] = []
+    for path in paths:
+        try:
+            if path.is_symlink() or not path.is_file():
+                continue
+            note = _note(vault, path)
+        except (OSError, ValueError):
+            continue
+        if note is not None:
+            notes.append(note)
+    return notes
