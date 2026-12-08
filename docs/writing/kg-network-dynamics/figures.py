@@ -33,34 +33,50 @@ def fmt(v):
     return f"{v:.0f}" if v == int(v) else f"{v:.1f}"
 
 
-def line_chart(series, d0, d1, ymax, label, ticks, events=(), pct=False, height=H, aria=""):
-    """series: list of (css_class, [(date, value)], label_text or None)."""
+def line_chart(series, d0, d1, ymax, label, ticks, events=(), pct=False, height=H, aria="", pad_r=PAD_R, ev_low=False):
+    """series: list of (css_class, [(date, value)], label_text or None).
+
+    A labelled series gets its label in the right margin, level with its last point, so
+    give the chart a pad_r wide enough for the longest label."""
     h = height
     plot_h = h - PAD_T - PAD_B
+    xr = W - pad_r
+    dx = lambda d: PAD_L + (dt.date.fromisoformat(d) - d0).days / max(1, (d1 - d0).days) * (xr - PAD_L)
     y = lambda v: PAD_T + plot_h * (1 - v / ymax)
     out = [f'<svg class="chart" viewBox="0 0 {W} {h}" role="img" aria-label="{aria}">']
     for t in ticks:
-        out.append(f'<line class="grid" x1="{PAD_L}" x2="{W-PAD_R}" y1="{y(t):.1f}" y2="{y(t):.1f}"/>')
+        out.append(f'<line class="grid" x1="{PAD_L}" x2="{xr}" y1="{y(t):.1f}" y2="{y(t):.1f}"/>')
         txt = f"{t*100:.0f}%" if pct else fmt(t)
         out.append(f'<text class="ax" x="{PAD_L-6}" y="{y(t)+4:.1f}" text-anchor="end">{txt}</text>')
     m = dt.date(d0.year, d0.month, 1)
     while m <= d1:
         if m >= d0:
-            x = d2x(m.isoformat(), d0, d1)
+            x = dx(m.isoformat())
             out.append(f'<line class="tick" x1="{x:.1f}" x2="{x:.1f}" y1="{h-PAD_B}" y2="{h-PAD_B+4}"/>')
             out.append(f'<text class="ax" x="{x+3:.1f}" y="{h-8}">{m.strftime("%b")}</text>')
         m = dt.date(m.year + (m.month == 12), m.month % 12 + 1, 1)
     for d, txt in events:
-        x = d2x(d, d0, d1)
+        x = dx(d)
         out.append(f'<line class="ev" x1="{x:.1f}" x2="{x:.1f}" y1="{PAD_T}" y2="{h-PAD_B}"/>')
-        out.append(f'<text class="evt" x="{x+4:.1f}" y="{PAD_T+10}">{txt}</text>')
+        if txt:
+            out.append(f'<text class="evt" x="{x-5:.1f}" y="{h-PAD_B-8 if ev_low else PAD_T+10}" text-anchor="end">{txt}</text>')
+    ends = []
     for cls, pts, lab in series:
-        path = " ".join(f"{'M' if i == 0 else 'L'}{d2x(d, d0, d1):.1f},{y(v):.1f}" for i, (d, v) in enumerate(pts))
+        path = " ".join(f"{'M' if i == 0 else 'L'}{dx(d):.1f},{y(v):.1f}" for i, (d, v) in enumerate(pts))
         out.append(f'<path class="ln {cls}" d="{path}"/>')
+        d, v = pts[-1]
+        out.append(f'<circle class="pt {cls}" cx="{dx(d):.1f}" cy="{y(v):.1f}" r="3"/>')
         if lab:
-            d, v = pts[-1]
-            out.append(f'<text class="lab {cls}" x="{d2x(d, d0, d1)-4:.1f}" y="{y(v)-7:.1f}" text-anchor="end">{lab}</text>')
-    out.append(f'<line class="base" x1="{PAD_L}" x2="{W-PAD_R}" y1="{h-PAD_B}" y2="{h-PAD_B}"/>')
+            ends.append([y(v) + 4, cls, lab])
+    ends.sort()
+    for i in range(1, len(ends)):                      # keep margin labels from colliding
+        ends[i][0] = max(ends[i][0], ends[i - 1][0] + 15 * (1 + ends[i - 1][2].count("|")))
+    over = (ends[-1][0] + 15 * ends[-1][2].count("|")) - (h - PAD_B) if ends else 0
+    for yy, cls, lab in ends:
+        yy -= max(0, over)
+        for j, part in enumerate(lab.split("|")):
+            out.append(f'<text class="lab {cls}{" sub2" if j else ""}" x="{xr+9}" y="{yy + 15*j:.1f}">{part}</text>')
+    out.append(f'<line class="base" x1="{PAD_L}" x2="{xr}" y1="{h-PAD_B}" y2="{h-PAD_B}"/>')
     if label:
         out.append(f'<text class="ax" x="{PAD_L}" y="{PAD_T-2}">{label}</text>')
     out.append("</svg>")
@@ -80,7 +96,7 @@ def bars(rows, vmax, cls="one", unit=""):
     return "\n".join(out)
 
 
-def stacked(rows, keys):
+def stacked(rows, keys):  # unused by the current article, kept for reuse
     """rows: (label, {key: share}, value_text); keys: [(key, css_class)]."""
     out = ['<div class="bars">']
     for lab, parts, vt in rows:
@@ -90,6 +106,110 @@ def stacked(rows, keys):
                    f'<div class="val">{vt}</div></div>')
     out.append("</div>")
     return "\n".join(out)
+
+
+def bars_kind(rows, vmax):
+    """rows: (label, value, value_text, css_class)."""
+    out = ['<div class="bars">']
+    for lab, v, vt, cls in rows:
+        out.append(f'<div class="bar-row"><div class="lab">{lab}</div><div class="track plain">'
+                   f'<div class="bseg {cls}" style="width:{100*v/vmax:.2f}%"></div></div>'
+                   f'<div class="val">{vt}</div></div>')
+    out.append("</div>")
+    return "\n".join(out)
+
+
+def net(panel, rs=1.0, aria="", label_stray=True):
+    """Draw one laid-out graph. Links are grouped by what they join so the page can hide a
+    group: e0 world-world, e1 agent-agent, e2 between the two, e3 touching an index."""
+    w, h = panel["w"], panel["h"]
+    nodes, edges = panel["nodes"], panel["edges"]
+    out = [f'<svg class="net" viewBox="0 0 {w} {h}" role="img" aria-label="{aria}">']
+    for cat in (3, 2, 1, 0):
+        d = "".join(f'M{nodes[a][0]} {nodes[a][1]}L{nodes[b][0]} {nodes[b][1]}' for a, b, c in edges if c == cat)
+        if d:
+            out.append(f'<path class="e e{cat}" d="{d}"/>')
+    for kind in (2, 1, 0):
+        pts = sorted((n for n in nodes if n[2] == kind), key=lambda n: n[3])
+        out.append(f'<g class="n n{kind}">' + "".join(
+            f'<circle cx="{x}" cy="{y}" r="{rs*min(15, 1.7 + 0.6*math.sqrt(k)):.1f}"/>' for x, y, _, k in pts) + "</g>")
+    if panel["stray"] and label_stray:
+        xs = max(n[0] for n in nodes if n[1] > h - 46)
+        out.append(f'<text class="ax" x="{xs+16}" y="{h-25}" style="font-size:15px">{panel["stray"]} notes linked to nothing in the main component</text>')
+    out.append("</svg>")
+    return "\n".join(out)
+
+
+def xy_chart(series, xmax, xticks, aria=""):
+    """series: (css_class, [(x, y)], label). x and y are shares, y from 0 to 1."""
+    h, pad_r = 250, 150
+    xr = W - pad_r
+    px = lambda v: PAD_L + v / xmax * (xr - PAD_L)
+    py = lambda v: PAD_T + (h - PAD_T - PAD_B) * (1 - v)
+    out = [f'<svg class="chart" viewBox="0 0 {W} {h}" role="img" aria-label="{aria}">']
+    for t in (0, 0.25, 0.5, 0.75, 1.0):
+        out.append(f'<line class="grid" x1="{PAD_L}" x2="{xr}" y1="{py(t):.1f}" y2="{py(t):.1f}"/>')
+        out.append(f'<text class="ax" x="{PAD_L-6}" y="{py(t)+4:.1f}" text-anchor="end">{100*t:.0f}%</text>')
+    for t, txt in xticks:
+        out.append(f'<line class="tick" x1="{px(t):.1f}" x2="{px(t):.1f}" y1="{h-PAD_B}" y2="{h-PAD_B+4}"/>')
+        out.append(f'<text class="ax" x="{px(t):.1f}" y="{h-8}" text-anchor="middle">{txt}</text>')
+    for cls, pts, lab in series:
+        out.append(f'<path class="ln {cls}" d="' + " ".join(
+            f"{'M' if i == 0 else 'L'}{px(a):.1f},{py(b):.1f}" for i, (a, b) in enumerate(pts)) + '"/>')
+        for a, b in pts:
+            out.append(f'<circle class="pt {cls}" cx="{px(a):.1f}" cy="{py(b):.1f}" r="3.2"/>')
+        a, b = pts[-1]
+        for j, part in enumerate(lab.split("|")):
+            out.append(f'<text class="lab {cls}{" sub2" if j else ""}" x="{xr+9}" y="{py(b)+4+15*j:.1f}">{part}</text>')
+    out.append(f'<line class="base" x1="{PAD_L}" x2="{xr}" y1="{h-PAD_B}" y2="{h-PAD_B}"/>')
+    out.append("</svg>")
+    return "\n".join(out)
+
+
+def bowtie(b, aria=""):
+    n = sum(b.values())
+    pc = lambda k: f"{100*b[k]/n:.0f}%" if b[k] / n >= 0.1 else f"{100*b[k]/n:.1f}%"
+    return f'''<svg class="chart diagram" viewBox="0 0 680 250" role="img" aria-label="{aria}">
+<path class="wing" d="M150,70 L262,96 L262,154 L150,180 Z"/>
+<path class="wing" d="M530,62 L418,96 L418,154 L530,188 Z"/>
+<circle class="core" cx="340" cy="125" r="92"/>
+<text class="dg big" x="340" y="118" text-anchor="middle">{b["scc"]:,} notes</text>
+<text class="dg" x="340" y="140" text-anchor="middle">{pc("scc")}: every one can reach</text>
+<text class="dg" x="340" y="157" text-anchor="middle">every other</text>
+<text class="dg big" x="140" y="120" text-anchor="end">{b["in"]}</text>
+<text class="dg" x="140" y="138" text-anchor="end">link in, and nothing</text>
+<text class="dg" x="140" y="154" text-anchor="end">links to them</text>
+<text class="dg big" x="540" y="120">{b["out"]}</text>
+<text class="dg" x="540" y="138">are linked to, and</text>
+<text class="dg" x="540" y="154">link nowhere further</text>
+<path class="flow" d="M176,125 L236,125"/><path class="head" d="M236,118 L250,125 L236,132 Z"/>
+<path class="flow" d="M444,125 L504,125"/><path class="head" d="M504,118 L518,125 L504,132 Z"/>
+<text class="dg" x="340" y="240" text-anchor="middle">{b["other"]} more notes are cut off entirely</text>
+</svg>'''
+
+
+def flow(mix, aria=""):
+    p = lambda k: 100 * mix[k]
+    w = lambda k: max(1.5, 0.6 * p(k))
+    f = lambda k: f"{p(k):.0f}%" if p(k) >= 10 else f"{p(k):.1f}%"
+    other = 100 - sum(p(k) for k in ("world>world", "self>world", "self>self", "world>self"))
+    return f'''<svg class="chart diagram" viewBox="0 0 680 290" role="img" aria-label="{aria}">
+<path class="arc a" style="stroke-width:{w("self>self"):.1f}" d="M96,120 C96,36 214,36 214,120"/>
+<path class="arc b" style="stroke-width:{w("world>world"):.1f}" d="M452,120 C452,20 598,20 598,120"/>
+<path class="arc a" style="stroke-width:{w("self>world"):.1f}" d="M250,150 L402,150"/><path class="head a" d="M400,136 L424,150 L400,164 Z"/>
+<path class="arc b" style="stroke-width:{w("world>self"):.1f}" d="M424,196 L262,196"/><path class="head b" d="M262,190 L250,196 L262,202 Z"/>
+<rect class="box a" x="60" y="118" width="190" height="104" rx="12"/>
+<rect class="box b" x="424" y="118" width="210" height="104" rx="12"/>
+<text class="dg big" x="155" y="164" text-anchor="middle">The agent's own notes</text>
+<text class="dg" x="155" y="186" text-anchor="middle">logs, queues, audits</text>
+<text class="dg big" x="529" y="164" text-anchor="middle">Notes about my world</text>
+<text class="dg" x="529" y="186" text-anchor="middle">projects, people, topics, sources</text>
+<text class="dg num a" x="155" y="34" text-anchor="middle">{f("self>self")} stay among themselves</text>
+<text class="dg num b" x="525" y="14" text-anchor="middle">{f("world>world")} stay within my world</text>
+<text class="dg num a" x="328" y="134" text-anchor="middle">{f("self>world")} cite the knowledge</text>
+<text class="dg num b" x="337" y="216" text-anchor="middle">{f("world>self")} cite back</text>
+<text class="dg" x="340" y="278" text-anchor="middle">Share of all {mix["_E"]:,} links. The other {other:.0f}% touch an index or an archived copy.</text>
+</svg>'''
 
 
 def loglog(points, fit=None, xmax=1000, ymin=1e-3, aria=""):
@@ -127,214 +247,149 @@ def main():
     data, tpl, outp = sys.argv[1:4]
     p = json.load(open(os.path.join(data, "public.json")))
     x = json.load(open(os.path.join(data, "public_extra.json")))
+    q = json.load(open(os.path.join(data, "public_deep.json")))
+    lay = json.load(open(os.path.join(data, "public_layout.json")))
     s = p["series"]
+    ds, qf = q["series"], q["final"]
     d0 = dt.date.fromisoformat(s[0]["date"])
     d1 = dt.date.fromisoformat(s[-1]["date"])
-    ev_restr = ("2026-10-04", "new layers")
-    ev_move = ("2026-10-10", "")
-    ev_drop = ("2026-07-28", "doc drop")
+    ev_restr = ("2026-10-04", "vault split into layers")
+    ev_drop = ("2026-07-28", "29 scans imported")
     figs, nums = {}, {}
+    pc = lambda v: f"{100*v:.0f}%"
+    nice = lambda d: dt.date.fromisoformat(d).strftime("%-d %B")
 
-    # 1. growth
+    # the graph itself
+    days = sorted(lay)
+    figs["net"] = net(lay[days[-1]], aria="The link graph on 24 November: every note as a dot, coloured by kind")
+    panels = []
+    for d in days[:-1]:
+        n_notes, n_links = len(lay[d]["nodes"]), len(lay[d]["edges"])
+        panels.append(f'<div class="panel">{net(lay[d], rs=2.6, aria=f"The link graph on {nice(d)}", label_stray=False)}'
+                      f'<p><b>{nice(d)}</b><br>{n_notes:,} notes · {n_links:,} linked pairs</p></div>')
+    figs["netpanels"] = '<div class="panels">' + "".join(panels) + "</div>"
+
+    # growth
     figs["growth"] = (
         '<div class="small-mult"><div>' + line_chart(
             [("a", [(m["date"], m["N"]) for m in s], f'{s[-1]["N"]:,} notes')], d0, d1, 1600,
-            "notes", [0, 400, 800, 1200, 1600], [ev_restr], height=180, aria="Notes over time") +
+            "", [0, 400, 800, 1200, 1600], [ev_restr], height=170, pad_r=120, aria="Notes over time") +
         '</div><div>' + line_chart(
             [("b", [(m["date"], m["E"]) for m in s], f'{s[-1]["E"]:,} links')], d0, d1, 14000,
-            "distinct note-to-note links", [0, 3500, 7000, 10500, 14000], [ev_restr], height=180, aria="Links over time") +
+            "", [0, 3500, 7000, 10500, 14000], [ev_restr], height=170, pad_r=120, aria="Links over time") +
         '</div></div>')
-    figs["outdeg"] = line_chart(
-        [("a", [(m["date"], m["mean_out"]) for m in s], None)], d0, d1, 12,
-        "links out per note (mean)", [0, 3, 6, 9, 12], [ev_restr], height=170, aria="Mean out-links per note")
+    figs["bowtie"] = bowtie(qf["bowtie"], "The bow-tie structure of the directed graph")
 
-    # 2. preferential attachment
+    # preferential attachment
     t = p["pref_attachment"]["table"]
     labs = {(0, 0): "0", (1, 1): "1", (2, 3): "2–3", (4, 7): "4–7", (8, 15): "8–15", (16, 31): "16–31",
             (32, 63): "32–63", (64, 127): "64–127", (128, 255): "128–255", (256, 10**9): "256+"}
-    rows = [(f'{labs[(r["k_lo"], r["k_hi"])]} in-links', r["mean_gain"], f'{r["mean_gain"]:.1f}',
-             f'{r["n"]:,} obs') for r in t]
+    rows = [(f'{labs[(r["k_lo"], r["k_hi"])]} links in', r["mean_gain"], f'+{r["mean_gain"]:.1f}', None) for r in t]
     figs["pa"] = bars(rows, max(r[1] for r in rows), "agent")
-    alphas = [w["alpha"] for w in p["pref_attachment"]["windows"] if w["alpha"] is not None]
-    alphas.sort()
+    alphas = sorted(w["alpha"] for w in p["pref_attachment"]["windows"] if w["alpha"] is not None)
     nums["alpha_med"] = f"{alphas[len(alphas)//2]:.1f}"
     nums["alpha_lo"] = f"{alphas[0]:.1f}"
     nums["alpha_hi"] = f"{alphas[-1]:.1f}"
     nums["alpha_n"] = str(len(alphas))
-    nums["share_existing"] = f'{100*p["pref_attachment"]["share_new_edges_to_existing"]:.0f}%'
 
-    # 3. concentration
+    # concentration
     figs["conc"] = line_chart(
-        [("a", [(m["date"], m["top1pct_in_share"]) for m in s], None),
-         ("b", [(m["date"], m["gini_in"]) for m in s], None),
-         ("c", [(m["date"], m["top10_in_share"]) for m in s], None)], d0, d1, 1.0,
-        "", [0, 0.25, 0.5, 0.75, 1.0], [ev_restr], pct=True, aria="Concentration of in-links")
+        [("b", [(m["date"], m["top10_in_share"]) for m in s], f'{pc(s[-1]["top10_in_share"])} go to the|ten biggest notes'),
+         ("a", [(m["date"], m["gini_in"]) for m in s], f'{s[-1]["gini_in"]:.2f} inequality|across all notes (Gini)')],
+        d0, d1, 1.0, "", [0, 0.25, 0.5, 0.75, 1.0], [ev_restr], pct=True, pad_r=170, aria="Concentration of inbound links")
+    cc = p["final"]["ccdf"][s[-1]["date"]]
+    ti = qf["tail_in"]
+    c_at = next(v for k, v in cc if k >= ti["xmin"])
+    figs["ccdf"] = loglog(cc, (ti["xmin"], c_at, ti["alpha"], f'power law, exponent {ti["alpha"]:.2f}'),
+                          aria="Share of notes with at least k inbound links, log-log")
 
-    # 4. what the links point at
+    # robustness
+    rb = qf["robustness"]
+    g0 = s[-1]["giant_frac"]
+    fr = ("0.01", "0.05", "0.1", "0.2")
+    figs["robust"] = xy_chart(
+        [("c", [(0, g0)] + [(float(f), rb["random"][f]) for f in fr], f'{pc(rb["random"]["0.2"])} left together|removing notes at random'),
+         ("b", [(0, g0)] + [(float(f), rb["targeted"][f]) for f in fr], f'{pc(rb["targeted"]["0.2"])} left together|removing the biggest first')],
+        0.2, [(0, "none removed"), (0.05, "5%"), (0.1, "10%"), (0.2, "20% of notes removed")],
+        aria="Share of remaining notes in one component as notes are removed")
+
+    # centrality by kind of note
     world = {"work projects", "people", "owner's personal life", "topics and sources", "ontology entities"}
-    def grp(r):
-        if r in world:
-            return "world"
-        if r in ("agent bookkeeping", "the agent itself (its project notes)"):
-            return "self"
-        return "other"
-    rows = []
-    seen = set()
-    for r in x["roles"]:
-        mkey = r["date"][:7]
-        if mkey in seen:
-            continue
-        seen.add(mkey)
-        g = collections.Counter()
-        for k, v in r["edges_into"].items():
-            g[grp(k)] += v
-        rows.append((dt.date.fromisoformat(r["date"]).strftime("%-d %b"), g, f'{100*g["self"]:.0f}%'))
-    last = x["roles"][-1]
-    g = collections.Counter()
-    for k, v in last["edges_into"].items():
-        g[grp(k)] += v
-    rows.append((dt.date.fromisoformat(last["date"]).strftime("%-d %b"), g, f'{100*g["self"]:.0f}%'))
-    figs["roles"] = stacked(rows, [("self", "agent"), ("world", "me"), ("other", "unclear")])
-    hub_rows = []
-    for d, hubs in x["hub_roles"].items():
-        if d[8:10] <= "07" or d == s[-1]["date"]:
-            hub_rows.append((d, hubs))
-    dedup, seenm = [], set()
-    for d, hubs in hub_rows:
-        if d[:7] in seenm and d != s[-1]["date"]:
-            continue
-        seenm.add(d[:7])
-        dedup.append((d, hubs))
-    cls = lambda r: {"self": "agent", "world": "me", "other": "unclear"}[grp(r)]
-    short = {"agent bookkeeping": "agent log / queue", "the agent itself (its project notes)": "agent's own project",
-             "work projects": "work project", "people": "person / people index",
-             "owner's personal life": "owner's personal note", "topics and sources": "topic / source",
-             "ontology entities": "ontology entity", "other index / reference": "index / reference",
-             "archived copy": "archived copy"}
-    tbl = ['<div class="tbl-wrap"><table class="hubs"><thead><tr><th>Snapshot</th>' +
-           "".join(f'<th>#{i}</th>' for i in range(1, 6)) + "</tr></thead><tbody>"]
-    for d, hubs in dedup:
-        tbl.append(f'<tr><td>{dt.date.fromisoformat(d).strftime("%-d %b")}</td>' + "".join(
-            f'<td><span class="chip {cls(r)}">{short[r]}</span><b>{k}</b></td>' for r, k in hubs[:5]) + "</tr>")
-    tbl.append("</tbody></table></div>")
-    figs["hubs"] = "\n".join(tbl)
-    fin_nodes = last["nodes"]
-    nums["bookkeeping_notes"] = f'{fin_nodes["agent bookkeeping"]:,}'
-    nums["bookkeeping_share"] = f'{100*fin_nodes["agent bookkeeping"]/s[-1]["N"]:.0f}%'
+    selfk = ("agent bookkeeping", "the agent itself (its project notes)")
+    cls = lambda r: "me" if r in world else "agent" if r in selfk else "unclear"
+    short = {"agent bookkeeping": "an agent log or queue", "the agent itself (its project notes)": "the agent's own project",
+             "work projects": "a work project", "people": "the people index", "owner's personal life": "my own note",
+             "topics and sources": "a topic or source", "ontology entities": "an entity note",
+             "other index / reference": "an index", "archived copy": "an archived copy"}
+    tb = qf["top_betweenness"]
+    figs["between"] = bars_kind([(f'{i+1}. {short[r]}', v, pc(v), cls(r)) for i, (r, v) in enumerate(tb)], tb[0][1])
+    node_self = {r["date"]: sum(r["nodes"].get(k, 0) for k in selfk) / sum(r["nodes"].values()) for r in x["roles"]}
+    last_ns = node_self[max(node_self)]
+    figs["selfshare"] = line_chart(
+        [("c", [(m["date"], node_self[m["date"]]) for m in ds if m["date"] in node_self], f'{pc(last_ns)} of the notes'),
+         ("a", [(m["date"], m["pagerank_mass"].get("self", 0)) for m in ds], f'{pc(ds[-1]["pagerank_mass"]["self"])} of PageRank'),
+         ("b", [(m["date"], m["betweenness_mass"].get("self", 0)) for m in ds], f'{pc(ds[-1]["betweenness_mass"]["self"])} of betweenness')],
+        d0, d1, 0.7, "", [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7], [ev_restr], pct=True, pad_r=150,
+        aria="Share of notes, PageRank and betweenness held by the agent's own notes")
+    figs["flow"] = flow({**ds[-1]["edge_mix"], "_E": s[-1]["E"]}, "Which way links run between the agent's notes and the knowledge")
+    nums["world_n"] = f'{ds[-1]["world_only"]["n"]:,}'
+    nums["seam_side"] = str(qf["seam"]["small_side"])
+    nums["seam_new"] = str(qf["seam"]["small_side_created_last_14d"])
+    nums["seam_cut"] = f'{qf["seam"]["cut_edges"]:,}'
 
-    # 5. hygiene
-    figs["hygiene"] = line_chart(
-        [("a", [(m["date"], m["dangling_rate"]) for m in s], None),
-         ("b", [(m["date"], m["orphan_frac"]) for m in s], None)], d0, d1, 0.25,
-        "", [0, 0.05, 0.10, 0.15, 0.20, 0.25], [ev_drop, ev_restr], pct=True, aria="Dangling links and orphan notes")
-
-    # 6. freeze: edge survival + renames
-    sv = p["survival"]
-    # (survival y-axis starts at 60%: rescale by mapping)
-    figs["survival"] = line_chart_offset(sv, d0, d1)
-    ren = [("Apr", 7), ("May", 4), ("Jun", 14), ("Jul", 0), ("Aug", 0), ("Sep", 0), ("Oct", 169), ("Nov", 86)]
+    # the freeze
+    figs["survival"] = line_chart_offset(p["survival"], d0, d1)
+    ren = [("April", 7), ("May", 4), ("June", 14), ("July", 0), ("August", 0), ("September", 0), ("October", 169), ("November", 86)]
     figs["renames"] = bars([(m, v, str(v), None) for m, v in ren], 169, "agent")
 
-    # 7. churn by run type
+    # churn by run type
     bk = p["by_kind"]
-    order = [("research", "Research (scheduled)"), ("consolidation", "Consolidation (scheduled)"),
-             ("briefing", "Briefing (scheduled)"), ("dreaming", "Dreaming (scheduled)"),
-             ("scout:", "Interactive sessions"), ("work", "Interactive work sessions")]
+    order = [("research", "Research runs"), ("consolidation", "Consolidation runs"), ("briefing", "Morning briefings"),
+             ("dreaming", "Evening review (“dreaming”)"), ("scout:", "Sessions I directed"), ("work", "Work sessions I directed")]
     rows = []
     for k, lab in order:
         v = bk[k]
-        rows.append((lab, v["links_removed"] / v["links_added"],
-                     f'{100*v["links_removed"]/v["links_added"]:.0f}',
-                     f'{v["links_added"]:,} added · {v["commits"]:,} runs'))
+        rows.append((lab, v["links_removed"] / v["links_added"], f'{100*v["links_removed"]/v["links_added"]:.0f}',
+                     f'{v["links_added"]:,} added'))
     figs["churn"] = bars(rows, 1.0, "agent")
     sched = ["consolidation", "research", "dreaming", "briefing", "weekend", "other-scheduled"]
     inter = ["scout:", "work"]
     tot = lambda ks, f: sum(bk[k][f] for k in ks if k in bk)
     allc = sum(v["commits"] for v in bk.values())
-    nums["inter_commit_share"] = f'{100*tot(inter,"commits")/allc:.0f}%'
-    nums["inter_add_share"] = f'{100*tot(inter,"links_added")/sum(v["links_added"] for v in bk.values()):.0f}%'
-    nums["inter_rem_share"] = f'{100*tot(inter,"links_removed")/sum(v["links_removed"] for v in bk.values()):.0f}%'
+    nums["inter_commit_share"] = pc(tot(inter, "commits") / allc)
+    nums["inter_add_share"] = pc(tot(inter, "links_added") / sum(v["links_added"] for v in bk.values()))
+    nums["inter_rem_share"] = pc(tot(inter, "links_removed") / sum(v["links_removed"] for v in bk.values()))
     nums["sched_commits"] = f'{tot(sched,"commits"):,}'
 
-    # 8. communities vs folders
-    hv = p["heavy"]
-    figs["comm"] = line_chart(
-        [("a", [(h["date"], h["modularity_louvain"]) for h in hv], None),
-         ("b", [(h["date"], h["modularity_folders"]) for h in hv], None)], d0, d1, 0.5,
-        "modularity", [0, 0.1, 0.2, 0.3, 0.4, 0.5], [ev_restr], aria="Modularity: communities vs folders")
-    figs["nmi"] = line_chart(
-        [("a", [(h["date"], h["nmi_fine"]) for h in hv], None)], d0, d1, 0.6,
-        "agreement between communities and folders (NMI)", [0, 0.2, 0.4, 0.6], [ev_restr], height=170,
-        aria="NMI between communities and folders")
-
-    # 9. ontology
-    on = x["ontology"]
-    figs["ont"] = line_chart(
-        [("a", [(o["date"], o["entities"]) for o in on], None),
-         ("b", [(o["date"], o["typed_edges"]) for o in on], None),
-         ("c", [(o["date"], o["isolated_entities"]) for o in on], None)], d0, d1, 1000,
-        "", [0, 250, 500, 750, 1000], [ev_restr], aria="Typed ontology layer over time")
-
-    # 10. the network-science measures (deep.py)
-    q = json.load(open(os.path.join(data, "public_deep.json")))
-    ds, qf = q["series"], q["final"]
-    tb = ['<div class="tbl-wrap"><table class="hubs"><thead><tr><th>Rank</th><th>Inbound links</th>'
-          '<th>PageRank</th><th>Betweenness</th></tr></thead><tbody>']
-    for i in range(10):
-        cell = lambda lst, f: (f'<td><span class="chip {cls(lst[i][0])}">{short[lst[i][0]]}</span>'
-                               f'<b>{f(lst[i][1])}</b></td>')
-        tb.append(f'<tr><td>{i+1}</td>' + cell(qf["top_indegree"], str) +
-                  cell(qf["top_pagerank"], lambda v: f"{100*v:.1f}%") +
-                  cell(qf["top_betweenness"], lambda v: f"{100*v:.0f}%") + "</tr>")
-    tb.append("</tbody></table></div>")
-    figs["central"] = "\n".join(tb)
-    selfk = ("agent bookkeeping", "the agent itself (its project notes)")
-    node_self = {r["date"]: sum(r["nodes"].get(k, 0) for k in selfk) / sum(r["nodes"].values())
-                 for r in x["roles"]}
-    figs["selfshare"] = line_chart(
-        [("c", [(m["date"], node_self[m["date"]]) for m in ds if m["date"] in node_self], None),
-         ("a", [(m["date"], m["pagerank_mass"].get("self", 0)) for m in ds], None),
-         ("b", [(m["date"], m["betweenness_mass"].get("self", 0)) for m in ds], None)], d0, d1, 0.7,
-        "", [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7], [ev_restr], pct=True,
-        aria="Share of notes, PageRank and betweenness held by notes about the agent itself")
-    figs["seam"] = line_chart(
-        [("a", [(m["date"], 100 * m["fiedler"]) for m in ds], None)], d0, d1, 35,
-        "algebraic connectivity \u00d7 100", [0, 10, 20, 30], [ev_restr], height=190,
-        aria="Algebraic connectivity over time")
-    figs["robust5"] = line_chart(
-        [("a", [(m["date"], m["robust_top5pct"]) for m in ds], None),
-         ("b", [(m["date"], m["world_only"]["giant_frac"]) for m in ds], None)], d0, d1, 1.0,
-        "", [0, 0.25, 0.5, 0.75, 1.0], [ev_drop, ev_restr], pct=True, height=200,
-        aria="Largest component after removing hubs, and among knowledge notes alone")
-    N = s[-1]["N"]
-    rb = qf["robustness"]
-    tb = ['<div class="tbl-wrap"><table><thead><tr><th>Notes removed</th><th class="num">Most-connected first</th>'
-          '<th class="num">At random</th></tr></thead><tbody>']
-    tb.append(f'<tr><td>none</td><td class="num">{100*s[-1]["giant_frac"]:.0f}%</td>'
-              f'<td class="num">{100*s[-1]["giant_frac"]:.0f}%</td></tr>')
-    for f in ("0.01", "0.05", "0.1", "0.2"):
-        tb.append(f'<tr><td>top {100*float(f):.0f}% ({round(float(f)*N):,} notes)</td>'
-                  f'<td class="num"><b>{100*rb["targeted"][f]:.0f}%</b></td>'
-                  f'<td class="num">{100*rb["random"][f]:.0f}%</td></tr>')
-    tb.append("</tbody></table></div>")
-    figs["robust"] = "\n".join(tb)
-    cc = p["final"]["ccdf"][s[-1]["date"]]
-    ti = qf["tail_in"]
-    c_at = next(v for k, v in cc if k >= ti["xmin"])
-    figs["ccdf"] = loglog(cc, (ti["xmin"], c_at, ti["alpha"], f'slope for \u03b1 = {ti["alpha"]:.2f}'),
-                          aria="Share of notes with at least k inbound links, log-log")
+    # hygiene
+    figs["hygiene"] = line_chart(
+        [("a", [(m["date"], m["dangling_rate"]) for m in s], f'{100*s[-1]["dangling_rate"]:.1f}% of links|point at nothing'),
+         ("b", [(m["date"], m["orphan_frac"]) for m in s], f'{100*s[-1]["orphan_frac"]:.1f}% of notes|have no link in')],
+        d0, d1, 0.25, "", [0, 0.05, 0.10, 0.15, 0.20, 0.25], [ev_drop, ev_restr], pct=True, pad_r=150,
+        aria="Dangling links and notes with no inbound link")
     ab = q["absorption"]["all"]
-    tot = ab["unlinked_with_28d_followup"]
-    later = tot - ab["linked_within_28d"] - ab["never_linked"]
+    n_ab = ab["unlinked_with_28d_followup"]
+    later = n_ab - ab["linked_within_28d"] - ab["never_linked"]
     rows = [("within a week", ab["linked_within_7d"]), ("in 8 to 28 days", ab["linked_within_28d"] - ab["linked_within_7d"]),
             ("later than that", later), ("never", ab["never_linked"])]
-    figs["absorb"] = bars([(lab, v / tot, f"{100*v/tot:.0f}%", f"{v} notes") for lab, v in rows], 0.5, "agent")
+    figs["absorb"] = bars([(lab, v / n_ab, f"{v} notes", pc(v / n_ab)) for lab, v in rows], 0.5, "agent")
     nums["born"] = f'{ab["born"]:,}'
-    nums["born_linked_pct"] = f'{100*ab["linked_same_day"]/ab["born"]:.0f}%'
-    nums["seam_side"] = str(qf["seam"]["small_side"])
-    nums["seam_new"] = str(qf["seam"]["small_side_created_last_14d"])
-    nums["seam_cut"] = f'{qf["seam"]["cut_edges"]:,}'
-    nums["world_n"] = f'{ds[-1]["world_only"]["n"]:,}'
+    nums["born_linked_pct"] = pc(ab["linked_same_day"] / ab["born"])
+
+    # folders against communities
+    hv = p["heavy"]
+    figs["comm"] = line_chart(
+        [("a", [(h["date"], h["modularity_louvain"]) for h in hv], f'{hv[-1]["modularity_louvain"]:.2f} for the best|grouping an algorithm finds'),
+         ("b", [(h["date"], h["modularity_folders"]) for h in hv], f'{hv[-1]["modularity_folders"]:.2f} for the folders')],
+        d0, d1, 0.5, "", [0, 0.1, 0.2, 0.3, 0.4, 0.5], [ev_restr], pad_r=180, aria="Modularity: communities against folders")
+
+    # typed layer
+    on = x["ontology"]
+    figs["ont"] = line_chart(
+        [("b", [(o["date"], o["typed_edges"]) for o in on], f'{on[-1]["typed_edges"]:,} typed relationships'),
+         ("a", [(o["date"], o["entities"]) for o in on], f'{on[-1]["entities"]:,} typed notes'),
+         ("c", [(o["date"], o["isolated_entities"]) for o in on], f'{on[-1]["isolated_entities"]:,} with no relationships')],
+        d0, d1, 1000, "", [0, 250, 500, 750, 1000], [ev_restr], pad_r=180, aria="The typed layer over time")
 
     html = open(tpl).read()
     html = re.sub(r"\{\{fig:(\w+)\}\}", lambda m: figs[m.group(1)], html)
@@ -343,16 +398,16 @@ def main():
     if left:
         sys.exit(f"unfilled placeholders: {left}")
     open(outp, "w").write(html)
-    print("wrote", outp, {k: v for k, v in nums.items()})
+    print("wrote", outp, f"{len(html)/1024:.0f} KB", nums)
 
 
 def line_chart_offset(sv, d0, d1):
     lo = 0.6
     pts_a = [(w["start"], (w["edge_survival"] - lo) / (1 - lo)) for w in sv]
     pts_b = [(w["start"], (w["node_survival"] - lo) / (1 - lo)) for w in sv]
-    svg = line_chart([("a", pts_a, None), ("b", pts_b, None)],
+    svg = line_chart([("a", pts_a, "links still there|four weeks later"), ("b", pts_b, "notes still at|the same path")],
                      d0, d1, 1.0, "", [0, 0.25, 0.5, 0.75, 1.0],
-                     [("2026-06-16", "last move"), ("2026-10-10", "moves allowed")], pct=True,
+                     [("2026-06-16", "last move"), ("2026-10-10", "moves allowed")], pct=True, pad_r=140, ev_low=True,
                      aria="Four-week survival of links and notes")
     # relabel the y axis to the true range (60%..100%)
     for frac, true in [(0, 60), (0.25, 70), (0.5, 80), (0.75, 90), (1.0, 100)]:

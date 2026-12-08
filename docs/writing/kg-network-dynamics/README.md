@@ -9,6 +9,8 @@ python3 replay.py /path/to/vault /tmp/kg --ref main   # daily snapshots + per-co
 python3 analyze.py /tmp/kg                            # growth, hubs, communities, attachment, survival
 python3 extras.py /path/to/vault /tmp/kg --ref main   # note roles, typed ontology layer, link thrash
 python3 deep.py /path/to/vault /tmp/kg --ref main     # centrality, degree tail, robustness, orphan absorption
+python3 draw.py /tmp/kg                               # graph layouts for the drawings
+cp /tmp/kg/public_layout.json data/
 python3 figures.py data article.template.html ../knowledge-graph-dynamics.html
 ```
 
@@ -24,6 +26,9 @@ bow-tie decomposition, a discrete power-law fit to the degree tail with a lognor
 comparison, targeted against random node removal, algebraic connectivity and the cut it
 implies, the time from a note's creation to its first inbound link, and how often notes are
 revised. Betweenness is sampled, and every random step uses a fixed seed.
+
+`draw.py` lays the graph out with ForceAtlas2 at four dates and writes positions, kinds and
+links with no names or paths, in shuffled order.
 
 `analyze.py`, `extras.py` and `deep.py` write `private*.json` files with real note paths
 alongside the public numbers. Keep the output directory out of any public repository.
