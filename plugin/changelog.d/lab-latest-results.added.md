@@ -1,0 +1,1 @@
+- `lab show --json` and `lab list --json` now carry each thread's latest results, running studies and "where it stands", built from the study notes in project research folders.

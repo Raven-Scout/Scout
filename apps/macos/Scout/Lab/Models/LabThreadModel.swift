@@ -256,6 +256,53 @@ nonisolated enum LabThreadModel {
         doc.problems.map(problemLine) + [summary?.error].compactMap { $0 }
     }
 
+    // MARK: - Where it stands and latest results
+
+    /// How many finished results show before "N older".
+    static let latestShown = 8
+
+    /// "written 3 days ago · 2 results since"; "undated · …" when the line has no readable date.
+    static func standingLine(_ s: LabStanding, now: Date, calendar: Calendar = .current) -> String {
+        let since: String
+        switch s.resultsSince {
+        case 0: since = "no results since"
+        case 1: since = "1 result since"
+        default: since = "\(s.resultsSince) results since"
+        }
+        guard let day = LabListModel.relativeDay(s.asOf, now: now, calendar: calendar) else {
+            return "\(LabThreadCopy.undated) · \(since)"
+        }
+        return "written \(day) · \(since)"
+    }
+
+    /// The feed's newest `latestShown` items, and the rest behind "N older".
+    static func feedSplit(_ doc: LabThreadDocument) -> (shown: [LabFeedItem], older: [LabFeedItem]) {
+        (Array(doc.feed.prefix(latestShown)), Array(doc.feed.dropFirst(latestShown)))
+    }
+
+    /// "T3 · <title>" (study, experiment), "Q5 answered · <title>", "Run · <title>".
+    static func feedLabel(_ item: LabFeedItem) -> String {
+        switch item.kind {
+        case "question": return "\(item.id) answered · \(item.title)"
+        case "run": return "Run · \(item.title)"
+        default: return "\(item.id) · \(item.title)"
+        }
+    }
+
+    /// The KB note a feed item's `ref` names: its file name without `.md` (ruling R11).
+    static func noteName(_ ref: String) -> String {
+        let file = ref.split(separator: "/").last.map(String.init) ?? ref
+        return file.hasSuffix(".md") ? String(file.dropLast(3)) : file
+    }
+
+    /// "started Nov 21" for a running item's `since`; "started" alone when it has none or
+    /// it can't be read.
+    static func startedLine(_ since: String?) -> String {
+        guard let since, since.count >= 10,
+              let date = fixedFormatter("yyyy-MM-dd").date(from: String(since.prefix(10))) else { return "started" }
+        return "started \(fixedFormatter("MMM d").string(from: date))"
+    }
+
     // MARK: - Dates
 
     /// "Nov 21 13:00" from the engine's `2026-11-21 13:00` or `2026-11-21T13:00`.

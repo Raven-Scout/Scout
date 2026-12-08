@@ -34,9 +34,12 @@ struct ScoutApp: App {
         AppDelegate.retrySlot = { [weak state] slot in state?.retryFromNotification(slotKey: slot) }
         // A clicked "Claude sign-in ends" notice opens the "Sign in to Claude again" sheet.
         AppDelegate.signInToClaude = { [weak state] in
-            NSApp.activate()
+            state?.showMainWindow()
             state?.requestClaudeSignIn(.login)
         }
+        // A Dock-icon click with no main window on screen opens it, also
+        // after "Start in menu bar" suppressed it at launch.
+        AppDelegate.showMainWindow = { [weak state] in state?.showMainWindow() }
         // A clicked "Scout X is ready" brings up Sparkle's alert for it.
         AppDelegate.showAppUpdate = { [weak updates] in
             NSApp.activate()
@@ -72,7 +75,9 @@ struct ScoutApp: App {
         }
         // "Start in menu bar": suppress the window at launch instead of
         // creating it and hiding it a run-loop later (which raced scene
-        // creation and flashed the window when it won).
+        // creation and flashed the window when it won). SwiftUI then never
+        // creates the window on a Dock-icon click either, so
+        // `AppDelegate.applicationShouldHandleReopen` opens it.
         .defaultLaunchBehavior(launchMinimized ? .suppressed : .automatic)
         .restorationBehavior(launchMinimized ? .disabled : .automatic)
 

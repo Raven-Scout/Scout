@@ -31,6 +31,7 @@ struct LabThreadView: View {
     @State private var attempt = 0
     @State private var showsClosedQuestions = false
     @State private var showsOlderTimeline = false
+    @State private var showsOlderLatest = false
     /// True while a verb's write runs: the verb buttons show disabled.
     @State private var writing = false
     /// A veto or stop waiting for the owner's yes.
@@ -256,6 +257,8 @@ struct LabThreadView: View {
             if !problemLines.isEmpty {
                 problems(doc, lines: problemLines)
             }
+            standing(doc)
+            latest(doc)
             section(LabThreadCopy.question) {
                 InlineMarkdownText(doc.question)
                     .dsFont(.headline, .serif)
@@ -341,6 +344,50 @@ struct LabThreadView: View {
         }
     }
 
+    /// "Where it stands": the owner's few lines and how old they are.
+    @ViewBuilder
+    private func standing(_ doc: LabThreadDocument) -> some View {
+        if let standing = doc.standing {
+            section(LabThreadCopy.standing) {
+                InlineMarkdownText(standing.text)
+                    .dsFont(.body, .serif)
+                    .foregroundStyle(DS.Ink.p1)
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                Text(LabThreadModel.standingLine(standing, now: Date()))
+                    .font(DS.font(.caption))
+                    .foregroundStyle(DS.Ink.p3)
+            }
+        }
+    }
+
+    /// "Latest results": what is running, then the newest finished results, then "N older".
+    @ViewBuilder
+    private func latest(_ doc: LabThreadDocument) -> some View {
+        if !doc.feed.isEmpty || !doc.inProgress.isEmpty {
+            let split = LabThreadModel.feedSplit(doc)
+            let now = Date()
+            let open: (String) -> Void = { appState.requestOpenKBNote($0) }
+            section(LabThreadCopy.latest) {
+                ForEach(Array(doc.inProgress.enumerated()), id: \.offset) { _, r in
+                    LabRunningRow(item: r, open: open)
+                }
+                ForEach(Array(split.shown.enumerated()), id: \.offset) { _, item in
+                    LabFeedRow(item: item, now: now, open: open)
+                }
+                if !split.older.isEmpty {
+                    LabDisclosure(title: "\(split.older.count) \(LabThreadCopy.older)", isOpen: $showsOlderLatest)
+                    if showsOlderLatest {
+                        ForEach(Array(split.older.enumerated()), id: \.offset) { _, item in
+                            LabFeedRow(item: item, now: now, open: open)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     @ViewBuilder
     private func questions(_ doc: LabThreadDocument) -> some View {
         // A thread with no questions at all shows no section, not "(0 of 0 open)".
@@ -423,6 +470,10 @@ struct LabThreadView: View {
 
 /// The thread page's fixed words (the model holds the ones tests pin).
 nonisolated enum LabThreadCopy {
+    static let standing = "Where it stands"
+    static let latest = "Latest results"
+    static let running = "running"
+    static let undated = "undated"
     static let question = "Question"
     static let understanding = "Understanding"
     static let experiments = "Experiments"

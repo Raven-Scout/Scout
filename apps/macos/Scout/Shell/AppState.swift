@@ -1499,20 +1499,35 @@ final class AppState: ObservableObject {
     func openRun(id: Run.ID) {
         requestedSidebar = .controlCenter
         pendingRunToOpen = id
+        showMainWindow()
+    }
+
+    /// Front the main window, or create it: "Start in menu bar" launches
+    /// without one, and the user may have closed it. Used by notification
+    /// clicks and by a Dock-icon click (`AppDelegate`).
+    func showMainWindow() {
         NSApp.activate(ignoringOtherApps: true)
         if let openMainWindow {
+            // Fronts the existing window or creates the scene's window.
             openMainWindow()
-        } else if let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }) {
-            // No SwiftUI view has handed over its opener yet (the window
-            // started hidden and the panel was never opened). The run still
-            // opens the next time the window shows: `pendingRunToOpen` waits.
+        } else if let window = NSApp.windows.first(where: Self.isMainWindow) {
+            // No opener handed over yet. A pending run still opens the next
+            // time the window shows: `pendingRunToOpen` waits.
+            if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
         }
     }
 
+    /// The main `Window` scene's AppKit window: SwiftUI gives it the scene's
+    /// id, "main".
+    static func isMainWindow(_ window: NSWindow) -> Bool {
+        window.identifier?.rawValue.hasPrefix("main") == true
+    }
+
     /// The SwiftUI `openWindow(id: "main")` action, handed over by the first
-    /// view that has one (the main window or the menu-bar panel), so a
-    /// notification click can reopen a closed window.
+    /// thing that has one: the Go menu's commands at launch (so a Dock click
+    /// can create a window that "Start in menu bar" never opened), else the
+    /// main window or the menu-bar panel.
     var openMainWindow: (() -> Void)?
 
     /// False until the launch-time log load finishes, so runs already on

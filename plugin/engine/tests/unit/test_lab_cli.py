@@ -453,3 +453,33 @@ def test_run_detach_reaches_the_client(vault: Path, monkeypatch: pytest.MonkeyPa
     result = _run("experiment", "run", "summary-drift", "E2", "--detach", "--", "./run.sh")
     assert result.exit_code == 0, result.output
     assert seen == {"timeout_s": None, "detach": True}
+
+
+def _with_studies(vault: Path) -> None:
+    shutil.copytree(FIXTURES.parent / "lab-projects", vault / "knowledge-base" / "projects")
+    note = vault / "knowledge-base/projects/drift-studies/research/drift-T1-length-rule.md"
+    note.write_text(note.read_text().replace("thread: summary-drift", "thread: nowhere"))
+
+
+def test_lint_with_no_path_prints_study_warnings_and_exits_0(vault: Path) -> None:
+    _with_studies(vault)
+    result = _run("lint")
+    assert result.exit_code == 0, result.output  # warnings never fail the lint
+    assert (
+        "knowledge-base/projects/drift-studies/research/drift-T1-length-rule.md:3: lab-studies: "
+        "study note links to thread 'nowhere', which is not a Lab thread; set thread: to the Lab slug it belongs to"
+    ) in result.output.splitlines()
+
+
+def test_lint_with_a_path_prints_no_study_warnings(vault: Path) -> None:
+    _with_studies(vault)
+    result = _run("lint", "knowledge-base/lab/summary-drift/summary-drift.md")
+    assert result.exit_code == 0, result.output
+    assert "lab-studies" not in result.output
+
+
+def test_lint_on_a_vault_without_projects_prints_no_study_notes_warnings(vault: Path) -> None:
+    front = paths.front_page(vault, "summary-drift")
+    front.write_text(front.read_text().replace("standing_as_of: 2026-11-21T09:00", "standing_as_of: 2026-12-01"))
+    result = _run("lint")
+    assert result.exit_code == 0 and "lab-studies" not in result.output

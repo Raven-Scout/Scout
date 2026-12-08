@@ -156,6 +156,8 @@ CASE_RULES = (
     # the readers that reach the KB from a folder holding it (READER_ALTERNATIVES), as PAX, ZIP or DIFF too
     _W + r"(pax|zip|cpio|ditto|scp|gzip|zstd|lz4)([^A-Za-z0-9_.-]|$)",
     _W + r"g?diff[^;&|]* (-[A-Za-z]*r|--recursive)",
+    # a gh call that may change the GitHub CLI's own settings: its writers spell no path (GH_FORMS)
+    _W + r"gh[^A-Za-z0-9_.-].*(alias|config|auth|ext)",
     # Anything outside printable ASCII, or a JSON \u escape: the disk folds case the Unicode way (ﬁnd, xargſ, ßh).
     r"[^ -~]",
     r"\\u[0-9A-Fa-f]{4}",
@@ -1630,6 +1632,52 @@ CASE_FOLD_FORMS = tuple(
         for s in _spellings(m[1])
     )
 )
+# gh's writers of its own settings (aliases, config, sign-ins, extensions) name no path, so no other rule sends them
+# to Python: the case rule for gh does, in any letter case and through quotes (Python's command rules then judge).
+GH_FORMS = (
+    "gh alias set co 'pr checkout'",
+    "gh alias delete co",
+    "cat a.yml | gh alias import -",
+    "gh config set editor vim",
+    "gh auth login --with-token",
+    "gh auth setup-git",
+    "gh extension install example-org/gh-tool",
+    "gh ext upgrade --all",
+    "gh extensions remove tool",
+    "gh -R example-org/repo alias set co 'pr checkout'",
+    "GH_CONFIG_DIR=gh-local gh alias set co x",
+    "timeout 5 gh alias set co x",
+    "GH alias set co x",
+    "Gh Config set editor vim",
+    "g''h alias set co x",
+    "gh 'al'ias set co x",
+    "g\\h auth login",
+    "true\ngh auth switch",
+    "gh pr list; gh alias set co x",
+    # review of #910: a quoted `|` or `;` before the group, and a brace or glob in it
+    "gh --clobber 'a|b' alias import x.yml",
+    "gh --clobber 'x;y' alias import x.yml",
+    "gh --hostname 'a|b' auth setup-git --force",
+    "gh {alias,} set co x",
+    "gh {ext,} install example-org/gh-tool",
+    # round 2: a word that may split, as an option's value, supplies the group
+    "gh --hostname {github.com,auth} login",
+    "gh --pin {v1,extension} install example-org/gh-tool",
+    "gh --hostname $(echo github.com auth) login",
+    "V='github.com auth'; gh --hostname $V login",
+    "gh --hostname ${=V} login",
+    "GH_CONFIG_DIR=$HOME/scratch-gh gh alias set co x",
+)
+# gh's other calls, and words that only hold the letters, stay in the shell.
+GH_NEIGHBOURS = (
+    "gh pr view 12",
+    "gh pr list --state merged",
+    "gh run list --limit 5",
+    "gh issue view 3",
+    "echo ghost config",
+    "echo hello; echo config",
+    "gh pr list | sort",
+)
 # A word in another letter case that names no program the pattern knows, or only as part of a word.
 CASE_NEIGHBOURS = ("cat Find.md", "echo Hello", "ls Notes", "cat Rgb.txt", "wc -l Notes.md", "Make all")
 
@@ -1658,6 +1706,23 @@ def test_the_old_filter_let_a_program_in_upper_case_through() -> None:
 def test_a_program_in_any_letter_case_reaches_python_in_a_run(world: World, shell: str) -> None:
     assert len(CASE_FOLD_FORMS) > 300
     assert [c for c in CASE_FOLD_FORMS if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_gh_settings_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    assert [c for c in GH_FORMS if not _judged(world, c, shell)] == []
+
+
+def test_the_old_filter_let_gh_settings_writes_through() -> None:
+    """What the gh rule is for: before it, a plain `gh alias set` never left the shell. (`gh extension install`
+    did already: `install` is a program word of the write rule.)"""
+    plain = [c for c in GH_FORMS if c.startswith(("gh alias", "gh config", "gh auth", "gh ext upgrade"))]
+    values = ['"command": ' + json.dumps(c) for c in plain]
+    assert _matching_lines(_new_pattern(), values) == set()
+
+
+def test_gh_neighbours_stay_in_the_shell(world: World) -> None:
+    assert [c for c in GH_NEIGHBOURS if _judged(world, c)] == []
 
 
 def test_a_word_in_another_case_that_is_no_program_stays_in_the_shell(world: World) -> None:
