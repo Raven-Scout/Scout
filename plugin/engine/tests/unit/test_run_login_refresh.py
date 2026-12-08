@@ -1,0 +1,277 @@
+"""`scoutctl auth refresh-login`: one minimal call with the interactive login before a run (R3 stopgap).
+
+Every `claude` here is a fake script; nothing reaches Anthropic and no real login is touched.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from scout import run_login_refresh as rlr
+from scout.cli import app
+
+FAKE_SECRET = "sk-ant-oat01-FAKE-NEVER-PRINT-0000000000"
+
+
+def _fake_claude(tmp_path: Path, body: str) -> Path:
+    path = tmp_path / "fake-claude"
+    path.write_text("#!/bin/bash\n" + body, encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def _recording_claude(tmp_path: Path, *, output: str = "OK", exit_code: int = 0) -> tuple[Path, Path]:
+    record = tmp_path / "record"
+    body = (
+        f'{{ printf "%s\\n" "$@"; echo "--env--"; env; echo "--cwd--"; pwd; }} > "{record}"\n'
+        f"printf '%s\\n' {output!r}\n"
+        f"exit {exit_code}\n"
+    )
+    return _fake_claude(tmp_path, body), record
+
+
+def _base_env(tmp_path: Path) -> dict[str, str]:
+    return {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path / "home"),
+        "CLAUDE_CONFIG_DIR": str(tmp_path / "home" / ".claude-alt"),
+        "ANTHROPIC_API_KEY": FAKE_SECRET,
+        "ANTHROPIC_BASE_URL": "https://example.invalid",
+        "CLAUDE_CODE_USE_BEDROCK": "1",
+        "NODE_OPTIONS": "--require /nowhere.js",
+        "SCOUT_SANDBOX_PROFILE": "(version 1)",
+        "HTTPS_PROXY": "http://proxy.example.invalid:8080",
+    }
+
+
+def test_ok_call_uses_the_login_with_the_minimal_argv(tmp_path: Path) -> None:
+    claude, record = _recording_claude(tmp_path)
+    result = rlr.refresh_login(claude_bin=str(claude), environ=_base_env(tmp_path), timeout=30)
+    assert (result.outcome, result.reason, result.exit_code) == ("ok", None, 0)
+    text = record.read_text()
+    argv, rest = text.split("--env--\n", 1)
+    env_text, cwd = rest.split("--cwd--\n", 1)
+    args = argv.splitlines()
+    assert args[:2] == ["-p", rlr.refresh_argv("claude")[2]]
+    for flag in ("--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands"):
+        assert flag in args
+    assert args[args.index("--tools") + 1] == ""
+    assert args[args.index("--setting-sources") + 1] == "project"
+    assert args[args.index("--model") + 1] == "haiku"
+    env = dict(line.split("=", 1) for line in env_text.splitlines() if "=" in line)
+    # The account's own HOME and config folder, so the CLI saves the refreshed login where it lives.
+    assert env["HOME"] == str(tmp_path / "home")
+    assert env["CLAUDE_CONFIG_DIR"] == str(tmp_path / "home" / ".claude-alt")
+    assert env["HTTPS_PROXY"] == "http://proxy.example.invalid:8080"
+    assert env["DISABLE_AUTOUPDATER"] == "1"
+    for gone in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "NODE_OPTIONS"):
+        assert gone not in env
+    assert not any(k.startswith("SCOUT_") for k in env)
+    assert "scout-login-refresh-" in cwd  # an empty temporary folder, no project settings
+    assert "answered" in rlr.describe(result)
+
+
+def test_no_user_or_project_settings_plugins_hooks_or_mcp_load(tmp_path: Path) -> None:
+    """The call loads nothing of the account's or the vault's: only the (absent) project settings.
+
+    enabledPlugins and hooks live in user (and local/project) settings; `--setting-sources project`
+    in an empty folder leaves none to load. `--strict-mcp-config` without `--mcp-config` starts no
+    MCP server, and `--tools ""` gives the model no tool. The fake records the folder's contents.
+    """
+    record = tmp_path / "record"
+    claude = _fake_claude(
+        tmp_path,
+        f'{{ printf "%s\\n" "$@"; echo "--listing--"; ls -A; }} > "{record}"\necho OK\n',
+    )
+    assert rlr.refresh_login(claude_bin=str(claude), environ=_base_env(tmp_path), timeout=30).outcome == "ok"
+    argv, listing = record.read_text().split("--listing--\n", 1)
+    args = argv.splitlines()
+    assert args[args.index("--setting-sources") + 1] == "project"  # never user or local
+    assert args.count("--setting-sources") == 1
+    assert "--strict-mcp-config" in args and "--mcp-config" not in args
+    assert "--plugin-dir" not in args and "--settings" not in args
+    assert args[args.index("--tools") + 1] == ""
+    assert listing.strip() == ""  # no CLAUDE.md, .claude/ or .mcp.json beside it
+
+
+def test_config_dir_passes_through_only_when_set(tmp_path: Path) -> None:
+    # With CLAUDE_CONFIG_DIR set, the Keychain item is keyed to it: setting one the run doesn't
+    # have would refresh a store the run never reads.
+    claude, record = _recording_claude(tmp_path)
+    env = {k: v for k, v in _base_env(tmp_path).items() if k != "CLAUDE_CONFIG_DIR"}
+    assert rlr.refresh_login(claude_bin=str(claude), environ=env, timeout=30).outcome == "ok"
+    assert "CLAUDE_CONFIG_DIR=" not in record.read_text()
+
+
+def test_skipped_when_the_run_uses_a_token(tmp_path: Path) -> None:
+    claude, record = _recording_claude(tmp_path)
+    env = {**_base_env(tmp_path), "CLAUDE_CODE_OAUTH_TOKEN": FAKE_SECRET}
+    result = rlr.refresh_login(claude_bin=str(claude), environ=env)
+    assert (result.outcome, result.reason, result.exit_code) == ("skipped", "token", 4)
+    assert not record.exists()
+    assert FAKE_SECRET not in json.dumps(result.to_dict())
+    assert "skipped" in rlr.describe(result)
+
+
+@pytest.mark.parametrize(
+    ("output", "reason"),
+    [
+        ("Claude Code couldn’t verify your sign-in with Anthropic yet: the token was busy", "race"),
+        ("Error: Claude Code (alex@example.com) sign-in token was still being refreshed", "race"),
+        ("Failed to authenticate: OAuth session expired and could not be refreshed", "rejected"),
+        ("API Error: Unable to connect to API (ENOTFOUND)", "network"),
+        (f"something else went wrong {FAKE_SECRET}", "failed"),
+        ("", "failed"),
+    ],
+)
+def test_failures_are_classified_without_passing_output_on(tmp_path: Path, output: str, reason: str) -> None:
+    claude, _ = _recording_claude(tmp_path, output=f"{output}\n{FAKE_SECRET}", exit_code=1)
+    result = rlr.refresh_login(claude_bin=str(claude), environ=_base_env(tmp_path), timeout=30)
+    expected = ("rejected", reason, 5) if reason == "rejected" else ("failed", reason, 1)
+    assert (result.outcome, result.reason, result.exit_code) == expected
+    doc = json.dumps(result.to_dict())
+    assert FAKE_SECRET not in doc and "alex@example.com" not in doc
+    assert rlr.describe(result).endswith("the run goes ahead")
+    assert ("rejected" in rlr.describe(result)) == (reason == "rejected")
+
+
+def test_a_missing_claude_fails_without_raising(tmp_path: Path) -> None:
+    result = rlr.refresh_login(claude_bin=str(tmp_path / "no-such-claude"), environ=_base_env(tmp_path))
+    assert (result.outcome, result.reason, result.exit_code) == ("failed", "no_claude", 1)
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def _wait_gone(pid: int, seconds: float = 5.0) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if not _pid_alive(pid):
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _hanging_claude(tmp_path: Path) -> tuple[Path, Path]:
+    child = tmp_path / "child.pid"
+    # A child of its own that would outlive the call if only the CLI were stopped.
+    body = f'sleep 60 &\necho $! > "{child}"\nwait\n'
+    return _fake_claude(tmp_path, body), child
+
+
+def _read_pid(path: Path) -> int:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if path.exists() and path.read_text().strip():
+            return int(path.read_text())
+        time.sleep(0.05)
+    raise AssertionError("the fake claude never started its child")
+
+
+def test_timeout_stops_the_whole_process_group(tmp_path: Path) -> None:
+    claude, child = _hanging_claude(tmp_path)
+    started = time.monotonic()
+    result = rlr.refresh_login(claude_bin=str(claude), environ=_base_env(tmp_path), timeout=1)
+    assert time.monotonic() - started < 10
+    assert (result.outcome, result.reason, result.exit_code) == ("timed_out", "timeout", 3)
+    assert _wait_gone(_read_pid(child))
+    assert "timed out" in rlr.describe(result)
+
+
+def test_sigterm_stops_the_call_and_its_group(tmp_path: Path) -> None:
+    claude, child = _hanging_claude(tmp_path)
+    previous = signal.getsignal(signal.SIGTERM)
+    done = threading.Event()
+
+    def stop_once_handled() -> None:  # never SIGTERM the test process before the handler is in
+        while not done.is_set():
+            started = child.exists() and child.read_text().strip()
+            if started and signal.getsignal(signal.SIGTERM) is not previous:
+                os.kill(os.getpid(), signal.SIGTERM)
+                return
+            time.sleep(0.02)
+
+    killer = threading.Thread(target=stop_once_handled)
+    killer.start()
+    try:
+        result = rlr.refresh_login(claude_bin=str(claude), environ=_base_env(tmp_path), timeout=30)
+    finally:
+        done.set()
+        killer.join()
+    assert signal.getsignal(signal.SIGTERM) == previous
+    assert (result.outcome, result.message) == ("timed_out", "it was stopped")
+    assert _wait_gone(_read_pid(child))
+
+
+def test_no_sigterm_handler_off_the_main_thread() -> None:
+    seen: list[bool] = []
+
+    def body() -> None:
+        with rlr._stop_on_sigterm():
+            seen.append(True)
+
+    t = threading.Thread(target=body)
+    t.start()
+    t.join()
+    assert seen == [True]
+
+
+def test_kill_group_escalates_when_terminate_is_ignored(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+
+    ready = tmp_path / "ready"
+    claude = _fake_claude(tmp_path, f"trap '' TERM\necho 1 > '{ready}'\nwhile :; do sleep 0.1; done\n")
+    proc = subprocess.Popen([str(claude)], start_new_session=True)
+    _read_pid(ready)  # the trap is in place
+    monkeypatch.setattr(rlr, "_KILL_GRACE_SECONDS", 0.5)
+    rlr._kill_group(proc)
+    assert proc.returncode == -signal.SIGKILL
+
+
+def test_refresh_env_defaults_to_this_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", FAKE_SECRET)
+    monkeypatch.setenv("SCOUT_RUN_TYPE", "research")
+    env = rlr.refresh_env()
+    assert "ANTHROPIC_API_KEY" not in env and "SCOUT_RUN_TYPE" not in env
+    assert env["HOME"] == os.environ["HOME"]
+
+
+def test_cli_prints_one_line_and_exits_with_the_outcome(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+    claude, _ = _recording_claude(tmp_path, output=FAKE_SECRET)
+    res = CliRunner().invoke(app, ["auth", "refresh-login", "--claude-bin", str(claude), "--timeout", "30"])
+    assert res.exit_code == 0, res.output
+    assert res.output.startswith("pre-run login refresh done") and res.output.count("\n") == 1
+    assert FAKE_SECRET not in res.output
+
+    failing, _ = _recording_claude(tmp_path, output="Not logged in", exit_code=1)
+    res = CliRunner().invoke(app, ["auth", "refresh-login", "--claude-bin", str(failing), "--json"])
+    assert res.exit_code == 5
+    doc = json.loads(res.output)
+    assert doc == {
+        "schema_version": 1,
+        "outcome": "rejected",
+        "reason": "rejected",
+        "message": doc["message"],
+        "seconds": doc["seconds"],
+    }
+
+
+def test_cli_skips_under_a_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", FAKE_SECRET)
+    res = CliRunner().invoke(app, ["auth", "refresh-login", "--claude-bin", str(tmp_path / "unused")])
+    assert res.exit_code == 4
+    assert FAKE_SECRET not in res.output

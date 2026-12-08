@@ -1,0 +1,199 @@
+"""Refresh the interactive Claude login before a scheduled run, outside the write sandbox.
+
+A scheduled run that signs in with the owner's interactive Claude login runs inside Scout's
+write sandbox, which can't write Claude Code's refresh lock or the Keychain. When the login's
+short-lived access token is due, the run can't refresh it and dies within seconds on "couldn't
+verify your sign-in with Anthropic yet … still being refreshed" (failure_class ``auth_race``).
+
+This is the stopgap the run-login design calls R3 (spec 2026-12-08-run-login-connectors §6.2):
+``claude-with-retry.sh`` calls ``scoutctl auth refresh-login`` unsandboxed, just before the run,
+and that makes one minimal ``claude -p`` call (the cheapest model, no tools, no MCP servers, no
+user settings, no session saved) with the account's own HOME and config folder. Claude Code
+refreshes the access token if it needs to and saves it, so the run starts with a fresh one.
+``scoutctl auth prepare-run`` (same spec, §6.1) is meant to absorb this once Phase 0 has measured
+whether a non-model command (R1) or a narrow sandbox carve-out (R2) can do it instead.
+
+It never blocks a run: every outcome is one line for the run log, and the wrapper starts the run
+whatever it says. It never reads, prints or logs a credential: the CLI's output is only matched
+against known patterns, and nothing of it is passed on. It touches neither the refresh lock nor
+the Keychain itself; only the CLI does.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import re
+import signal
+import subprocess
+import tempfile
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+
+from scout import claude_auth
+
+SCHEMA_VERSION = 1
+DEFAULT_TIMEOUT_SECONDS = 60.0
+DISABLE_VAR = "SCOUT_PRERUN_REFRESH"  # "0" turns the refresh off (read by the wrapper too)
+_KILL_GRACE_SECONDS = 3.0
+
+# Claude Code's sign-in race, as claude-with-retry.sh's TRANSIENT_PATTERNS words it.
+_RACE_RE = re.compile(
+    r"^(Error: )?(Claude Code )?couldn.{1,3}t verify your sign-in with Anthropic yet"
+    r"|^(Error: )?Claude Code .{0,80}sign-in token was still being refreshed",
+    re.MULTILINE,
+)
+
+
+@dataclass(frozen=True)
+class RefreshResult:
+    """``outcome``: ok | rejected | failed | timed_out | skipped. ``reason`` is a short code, never CLI output.
+
+    ``rejected`` means the CLI said the login itself is gone or expired (its auth-failure line):
+    the signal for choosing a token instead. ``failed`` is everything else (network, the race, a
+    missing CLI, another error), which a later run may well not meet.
+    """
+
+    outcome: str
+    reason: str | None
+    message: str
+    seconds: float | None = None
+
+    @property
+    def exit_code(self) -> int:
+        return {"ok": 0, "timed_out": 3, "skipped": 4, "rejected": 5}.get(self.outcome, 1)
+
+    def to_dict(self) -> dict:
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "outcome": self.outcome,
+            "reason": self.reason,
+            "message": self.message,
+            "seconds": None if self.seconds is None else round(self.seconds, 1),
+        }
+
+
+def refresh_env(environ: dict[str, str] | None = None) -> dict[str, str]:
+    """The call's environment: the account's own HOME and config folder, no credential or rerouting.
+
+    The same variables ``claude_sign_in``'s check drops (tokens, API keys, providers, base URLs,
+    trust settings), so the call can only use the stored login. Scout's own variables go too, and
+    the CLI mustn't update itself: the install is what the run is about to start.
+    """
+    from scout.claude_sign_in import _rerouting
+
+    src = os.environ if environ is None else environ
+    env = {k: v for k, v in src.items() if not _rerouting(k) and not k.startswith("SCOUT_")}
+    env["DISABLE_AUTOUPDATER"] = "1"
+    return env
+
+
+def refresh_argv(claude_bin: str) -> list[str]:
+    """The minimal call: ``claude_sign_in.verify_argv``, the same one-word question to the cheapest model."""
+    from scout.claude_sign_in import verify_argv
+
+    return verify_argv(claude_bin)
+
+
+def _classify(returncode: int, output: str) -> tuple[str, str]:
+    from scout.claude_sign_in import _NETWORK_RE, strip_ansi
+    from scout.health import CLI_AUTH_FAILURE_ERE
+
+    text = strip_ansi(output)
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if _RACE_RE.search("\n".join(lines)):
+        return "race", "another Claude Code process was refreshing the login at the same moment"
+    auth = re.compile(CLI_AUTH_FAILURE_ERE)
+    if any(auth.search(ln) for ln in lines):
+        return "rejected", "Claude didn't accept the login: sign in to Claude again"
+    if any(_NETWORK_RE.search(ln) for ln in lines):
+        return "network", "Claude couldn't be reached"
+    return "failed", f"claude -p exited {returncode}"
+
+
+class _Stopped(Exception):
+    """SIGTERM arrived (the wrapper's watchdog): stop the call's process group before exiting."""
+
+
+@contextlib.contextmanager
+def _stop_on_sigterm() -> Iterator[None]:
+    def _raise(_sig: int, _frame: object) -> None:
+        raise _Stopped
+
+    try:
+        previous = signal.signal(signal.SIGTERM, _raise)
+    except ValueError:  # not the main thread: no handler, the timeout still holds
+        yield
+        return
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def _kill_group(proc: subprocess.Popen[bytes]) -> None:
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, sig)
+        try:
+            proc.wait(timeout=_KILL_GRACE_SECONDS)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def refresh_login(
+    *,
+    claude_bin: str,
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    environ: dict[str, str] | None = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> RefreshResult:
+    """Make the one minimal call with the interactive login, within ``timeout`` seconds.
+
+    Skipped when the environment carries CLAUDE_CODE_OAUTH_TOKEN: the run uses that token, not
+    the login, so there is nothing to refresh. On timeout the call's whole process group is
+    stopped, so nothing it started outlives it.
+    """
+    src = dict(os.environ if environ is None else environ)
+    if src.get(claude_auth.ENV_VAR):
+        return RefreshResult("skipped", "token", "the run uses a token, not your login: nothing to refresh")
+    started = clock()
+    with tempfile.TemporaryDirectory(prefix="scout-login-refresh-") as cwd:
+        try:
+            proc = subprocess.Popen(
+                refresh_argv(claude_bin),
+                cwd=cwd,
+                env=refresh_env(src),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        except OSError as e:
+            return RefreshResult("failed", "no_claude", f"couldn't start {claude_bin}: {e.strerror or e}")
+        try:
+            with _stop_on_sigterm():
+                out, _ = proc.communicate(timeout=timeout)
+        except (subprocess.TimeoutExpired, _Stopped) as e:
+            _kill_group(proc)
+            with contextlib.suppress(subprocess.TimeoutExpired, ValueError, OSError):
+                proc.communicate(timeout=_KILL_GRACE_SECONDS)
+            why = "it was stopped" if isinstance(e, _Stopped) else f"Claude didn't answer within {int(timeout)} s"
+            return RefreshResult("timed_out", "timeout", why, clock() - started)
+    seconds = clock() - started
+    if proc.returncode == 0:
+        return RefreshResult("ok", None, f"your login answered in {seconds:.0f} s", seconds)
+    reason, message = _classify(proc.returncode, (out or b"").decode("utf-8", "replace"))
+    return RefreshResult("rejected" if reason == "rejected" else "failed", reason, message, seconds)
+
+
+def describe(result: RefreshResult) -> str:
+    """One line for the run log, after the wrapper's ``=== Claude sign-in: ``."""
+    if result.outcome == "ok":
+        return f"pre-run login refresh done ({result.message})"
+    if result.outcome == "skipped":
+        return f"pre-run login refresh skipped ({result.message})"
+    verb = {"timed_out": "timed out", "rejected": "rejected"}.get(result.outcome, "failed")
+    return f"pre-run login refresh {verb} ({result.message}); the run goes ahead"

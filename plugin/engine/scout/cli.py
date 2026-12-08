@@ -6104,6 +6104,42 @@ def _register_auth() -> None:
 _register_auth()
 
 
+def _register_auth_refresh_login() -> None:
+    """scoutctl auth refresh-login — refresh the interactive login before a scheduled run.
+
+    Registered on its own, after the `auth` group, so the group's other commands can change
+    without touching it.
+    """
+    auth_app = next((g.typer_instance for g in app.registered_groups if g.name == "auth"), None)
+    assert auth_app is not None, "the auth group is registered first"
+
+    @auth_app.command("refresh-login")
+    def cli_auth_refresh_login(
+        timeout: float = typer.Option(60.0, "--timeout", min=1.0, help="Seconds before the call is stopped."),
+        claude_bin: str = typer.Option("", "--claude-bin", help="The claude CLI. Default: auto-detect."),
+        json_out: bool = typer.Option(False, "--json", help="Emit JSON."),
+    ) -> None:
+        """Make one minimal Claude call with your login, so a scheduled run starts with a fresh one.
+
+        claude-with-retry.sh runs it outside the write sandbox before a run that uses your
+        interactive login (SCOUT_PRERUN_REFRESH=0 turns that off). Exits 0 when Claude answered,
+        1 when the call failed, 3 when it timed out, 4 when skipped (a token is in use), 5 when
+        Claude rejected the login (it's gone or expired: sign in again). Never
+        prints a credential or the CLI's output.
+        """
+        import json as _json
+
+        from scout import claude_sign_in as _si
+        from scout import run_login_refresh as _rlr
+
+        result = _rlr.refresh_login(claude_bin=_si.claude_bin_or_default(claude_bin), timeout=timeout)
+        typer.echo(_json.dumps(result.to_dict()) if json_out else _rlr.describe(result))
+        raise typer.Exit(code=result.exit_code)
+
+
+_register_auth_refresh_login()
+
+
 def _resolve_claude_bin_or_warn(explicit: str, resolve: Callable[[str], str]) -> str:
     """Resolve ``--claude-bin`` once so the value persisted in scout-config.yaml
     is the concrete path the runners were rendered with; warn when it is not
