@@ -19,6 +19,8 @@ from scout.lab.writer import (
     prepend_timeline,
     set_experiment_line,
     set_frontmatter,
+    set_frontmatter_list,
+    set_standing,
     set_understanding,
 )
 
@@ -333,3 +335,61 @@ def test_trailing_newline_is_refused_in_author_key_and_stamp() -> None:
         set_frontmatter(_front(), **{"status\n": "paused"})
     with pytest.raises(LabError, match="stamp"):
         prepend_timeline(new_timeline("m", "M"), TimelineEntry("2026-11-21 01:11\n", "owner", ["x"]))
+
+
+def _without_standing() -> str:
+    text = _front()
+    start, end = text.index("## Where it stands"), text.index("## Current understanding")
+    return text[:start] + text[end:]
+
+
+def test_set_standing_inserts_before_current_understanding() -> None:
+    out = set_standing(_without_standing(), "Hashing looks promising.\nNot yet tried on real pages.")
+    t = _parse(out)
+    assert t.problems == []
+    assert t.standing == "Hashing looks promising.\nNot yet tried on real pages."
+    assert "\n\n## Where it stands\nHashing" in out
+    assert "pages.\n\n## Current understanding" in out
+    assert t.question == _parse(_front()).question
+    assert t.understanding == _parse(_front()).understanding
+
+
+def test_set_standing_replaces_the_existing_section() -> None:
+    out = set_standing(_front(), "A newer view.")
+    t = _parse(out)
+    assert t.problems == [] and t.standing == "A newer view."
+    assert out.count("## Where it stands") == 1
+    assert "A newer view.\n\n## Current understanding" in out
+    assert out.split("## Current understanding")[1] == _front().split("## Current understanding")[1]
+
+
+def test_set_standing_refuses_six_lines_and_too_many_characters() -> None:
+    before = _front()
+    with pytest.raises(LabError, match=r"where it stands has 6 lines; the limit is 5"):
+        set_standing(before, "\n".join(f"line {n}" for n in range(6)))
+    with pytest.raises(LabError, match=r"where it stands is 801 characters; the limit is 800"):
+        set_standing(before, "x" * 801)
+    assert len(set_standing(before, "x" * 800)) > len(before) - 100  # exactly 800 is fine
+    set_standing(before, "a\n\nb\nc\nd\ne")  # blank lines do not count toward the five
+    with pytest.raises(LabError, match="heading"):
+        set_standing(before, "ok\n## Evidence\nbad")
+    with pytest.raises(LabError, match="empty"):
+        set_standing(before, "  ")
+
+
+def test_set_standing_keeps_crlf_pages_crlf() -> None:
+    out = set_standing(_front().replace("\n", "\r\n"), "One.\nTwo.")
+    assert "\r\n" in out and "\n" not in out.replace("\r\n", "")
+
+
+def test_set_frontmatter_list_replaces_or_appends_a_json_flow_list() -> None:
+    out = set_frontmatter_list(_front(), "standing_covers", ["study:T1", "run:2026-11-21T01:11"])
+    assert 'standing_covers: ["study:T1", "run:2026-11-21T01:11"]\n' in out
+    assert out.count("standing_covers") == 1
+    assert _parse(out).frontmatter["standing_covers"] == ["study:T1", "run:2026-11-21T01:11"]
+    again = set_frontmatter_list(out, "standing_covers", [])
+    assert "standing_covers: []\n" in again
+    added = set_frontmatter_list(_front(), "extra_list", ["a"])
+    assert 'extra_list: ["a"]\n---' in added
+    with pytest.raises(LabError, match="bad frontmatter key"):
+        set_frontmatter_list(_front(), "bad key", [])

@@ -399,6 +399,24 @@ def understanding_set(vault: Path, slug: str, prose: str) -> None:
     _run_mutate(vault, slug, lambda text, _t: writer.set_understanding(text, prose))
 
 
+def standing_set(vault: Path, slug: str, prose: str, now: _dt.datetime | None = None) -> None:
+    """Write ``## Where it stands`` and stamp it: ``standing_as_of`` is now, ``standing_covers`` the keys of the
+    items dated today (read as a full reader), so a result landing later the same day still reads as newer."""
+    from scout.lab import feed, studies
+    from scout.lab.summary import _timeline_entries
+
+    when = stamp(vault, now)
+
+    def fn(text: str, thread: Thread) -> str:
+        items = feed.build(vault, thread, _timeline_entries(vault, slug), studies.scan(vault), lambda _rel: True).items
+        covers = [item.key for item in items if item.date and item.date[:10] == when[:10]]
+        out = writer.set_standing(text, prose)
+        out = writer.set_frontmatter(out, standing_as_of=when.replace(" ", "T"))
+        return writer.set_frontmatter_list(out, "standing_covers", covers)
+
+    _run_mutate(vault, slug, fn)
+
+
 def evidence_add(vault: Path, slug: str, target: str, why: str) -> None:
     _run_mutate(vault, slug, lambda text, _t: writer.add_evidence(text, target, why))
 

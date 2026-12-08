@@ -218,18 +218,17 @@ def _scalar(value: str | int) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-@keeps_line_endings
-def set_frontmatter(text: str, **fields: str | int) -> str:
-    """Add or replace top-level frontmatter keys, keeping order and every other key."""
+def _put_frontmatter(text: str, rendered: dict[str, str]) -> str:
+    """Add or replace top-level frontmatter keys with already-rendered values, keeping order and every other key."""
     lines = _split(text)
     block = frontmatter_block(lines)
     if block is None:
         raise LabError("front page has no frontmatter block")
     close = len(block) + 1
-    for key, value in fields.items():
+    for key, value in rendered.items():
         if not _KEY_RE.match(key):
             raise LabError(f"bad frontmatter key '{key}'")
-        new = f"{key}: {_scalar(value)}"
+        new = f"{key}: {value}"
         for i in range(1, close):
             if re.match(rf"^{re.escape(key)}\s*:", lines[i]):
                 lines[i] = new
@@ -238,6 +237,18 @@ def set_frontmatter(text: str, **fields: str | int) -> str:
             lines.insert(close, new)
             close += 1
     return _join(lines)
+
+
+@keeps_line_endings
+def set_frontmatter(text: str, **fields: str | int) -> str:
+    """Add or replace top-level frontmatter keys, keeping order and every other key."""
+    return _put_frontmatter(text, {key: _scalar(value) for key, value in fields.items()})
+
+
+@keeps_line_endings
+def set_frontmatter_list(text: str, key: str, values: list[str]) -> str:
+    """Add or replace one frontmatter key as a one-line JSON flow list: ``key: ["a", "b"]``."""
+    return _put_frontmatter(text, {key: json.dumps(values, ensure_ascii=False)})
 
 
 # --- comments --------------------------------------------------------------------------
@@ -394,6 +405,38 @@ def set_understanding(text: str, prose: str) -> str:
             break
         trailing += 1
     lines[heading + 1 : end] = [*new, *([""] * trailing)]
+    return _join(lines)
+
+
+STANDING_MAX_LINES = 5
+STANDING_MAX_CHARS = 800
+
+
+@keeps_line_endings
+def set_standing(text: str, prose: str) -> str:
+    """Replace the body of ``## Where it stands``, or insert the section just before ``## Current understanding``.
+
+    At most :data:`STANDING_MAX_LINES` non-empty lines and :data:`STANDING_MAX_CHARS` characters."""
+    new = _prose(prose, "where it stands")
+    body = [ln for ln in new if ln.strip()]
+    if len(body) > STANDING_MAX_LINES:
+        raise LabError(f"where it stands has {len(body)} lines; the limit is {STANDING_MAX_LINES}")
+    chars = len(prose.strip())
+    if chars > STANDING_MAX_CHARS:
+        raise LabError(f"where it stands is {chars} characters; the limit is {STANDING_MAX_CHARS}")
+    lines = _split(text)
+    try:
+        heading, end = _section(lines, "Where it stands")
+    except LabError:
+        at, _ = _section(lines, "Current understanding")
+        lines[at:at] = ["## Where it stands", *new, ""]
+        return _join(lines)
+    trailing = 0
+    for ln in reversed(lines[heading + 1 : end]):
+        if ln.strip():
+            break
+        trailing += 1
+    lines[heading + 1 : end] = [*new, *([""] * (max(trailing, 1) if end < len(lines) else trailing))]
     return _join(lines)
 
 

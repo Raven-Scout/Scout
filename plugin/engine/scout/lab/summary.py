@@ -482,6 +482,14 @@ def _problem(p: Problem) -> dict[str, Any]:
     return {"line": p.line, "message": p.message}
 
 
+def _reader_frontmatter(thread: Thread, full: bool) -> Any:
+    """The page's frontmatter as JSON. ``standing_covers`` names study notes by key, so only a full reader sees it."""
+    fm = _json(thread.frontmatter)
+    if not full and isinstance(fm, dict):
+        fm.pop("standing_covers", None)
+    return fm
+
+
 def lab_thread(
     vault: Path,
     slug: str,
@@ -509,7 +517,7 @@ def lab_thread(
         "title": thread.title,
         "status": thread.status,
         "visibility": thread.visibility,
-        "frontmatter": _json(thread.frontmatter),
+        "frontmatter": _reader_frontmatter(thread, full),
         "question": thread.question,
         "understanding": thread.understanding,
         "standing": feed.standing(thread, built.items),
