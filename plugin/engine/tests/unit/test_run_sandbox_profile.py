@@ -208,7 +208,7 @@ def test_run_work_in_the_vault_is_allowed(world, rel: str) -> None:
         ".claude/todos/t.json",
         ".claude/shell-snapshots/s",
         ".claude/session-env/e",
-        ".config/gh/hosts.yml",
+        ".local/state/gh/device-id",  # gh's own state (update checks): its config folder is protected
         ".local/state/scout/self-update.json",
     ],
 )
@@ -308,6 +308,99 @@ def test_ssh_is_denied_except_known_hosts(world) -> None:
         assert sbx.decide(rules, str(ssh / rel)) == "deny", rel
     for rel in sbx.SSH_WRITABLE:
         assert sbx.decide(rules, str(ssh / rel)) == "allow", rel
+
+
+def test_the_github_cli_config_is_denied_to_writes_but_stays_readable(world) -> None:
+    """`gh alias set --shell x '…'` (or an edited config.yml / hosts.yml) would run on the owner's next `gh`. Every
+    `gh` call reads hosts.yml, so reads stay allowed."""
+    home, vault, env = world
+    env.pop("GH_CONFIG_DIR", None)
+    gh = home / ".config" / "gh"
+    assert hook_paths.protected_write(gh / "config.yml", vault, env) == hook_paths.GH_CONFIG
+    rules = _rules(vault, env)
+    for rel in ("config.yml", "hosts.yml", "new-file", "sub/dir/x"):
+        assert sbx.decide(rules, str(gh / rel)) == "deny", rel
+        assert sbx.decide(rules, str(gh / rel), "read") == "allow", rel
+    assert sbx.decide(rules, str(gh), "unlink") == "deny"
+    # Only gh's own folder: the rest of ~/.config, and gh's state folder (device-id, update checks), stay writable.
+    assert sbx.decide(rules, str(home / ".config" / "other-tool" / "x")) == "allow"
+    assert sbx.decide(rules, str(home / ".local" / "state" / "gh" / "device-id")) == "allow"
+
+
+def test_gh_config_dir_and_xdg_config_home_are_protected_resolved_and_as_spelled(world, tmp_path: Path) -> None:
+    home, vault, env = world
+    real = tmp_path / "real-gh"
+    real.mkdir()
+    link = tmp_path / "gh-link"
+    link.symlink_to(real)
+    env["GH_CONFIG_DIR"] = str(link)
+    env["XDG_CONFIG_HOME"] = str(tmp_path / "xdg")
+    hook_paths._ROOTS_CACHE.clear()
+    assert hook_paths.gh_config_dirs(env)[:2] == [link, tmp_path / "xdg" / "gh"]
+    for path in (link / "hosts.yml", real / "config.yml", tmp_path / "xdg" / "gh" / "config.yml"):
+        assert hook_paths.protected_write(path, vault, env) == hook_paths.GH_CONFIG, path
+    rules = _rules(vault, env)
+    for path in (real / "config.yml", tmp_path / "xdg" / "gh" / "hosts.yml", home / ".config" / "gh" / "config.yml"):
+        assert sbx.decide(rules, str(path)) == "deny", path
+        assert sbx.decide(rules, str(path), "read") == "allow", path
+
+
+def test_the_roots_cache_follows_gh_config_dir(world, tmp_path: Path) -> None:
+    _, vault, env = world
+    env.pop("GH_CONFIG_DIR", None)
+    target = tmp_path / "elsewhere" / "config.yml"
+    assert hook_paths.protected_write(target, vault, env) is None
+    env["GH_CONFIG_DIR"] = str(target.parent)
+    assert hook_paths.protected_write(target, vault, env) == hook_paths.GH_CONFIG
+
+
+def test_gh_extensions_are_denied_to_writes_but_stay_readable(world, tmp_path: Path) -> None:
+    """A run that overwrote an installed extension's executable, or planted a new one, would run on the owner's next
+    `gh <extension>`. Both the default folder and $XDG_DATA_HOME/gh."""
+    home, vault, env = world
+    env["XDG_DATA_HOME"] = str(tmp_path / "xdg-data")
+    hook_paths._ROOTS_CACHE.clear()
+    rules = _rules(vault, env)
+    for base in (home / ".local" / "share" / "gh", tmp_path / "xdg-data" / "gh"):
+        for rel in ("extensions/gh-x/gh-x", "extensions/gh-new/gh-new", "extensions/gh-x/manifest.yml"):
+            assert hook_paths.protected_write(base / rel, vault, env) == hook_paths.GH_EXTENSIONS, (base, rel)
+            assert sbx.decide(rules, str(base / rel)) == "deny", (base, rel)
+            assert sbx.decide(rules, str(base / rel), "read") == "allow", (base, rel)
+    assert sbx.decide(rules, str(home / ".local" / "share" / "other-tool" / "x")) == "allow"
+
+
+def test_the_roots_cache_follows_xdg_data_home(world, tmp_path: Path) -> None:
+    _, vault, env = world
+    env.pop("XDG_DATA_HOME", None)
+    target = tmp_path / "data" / "gh" / "extensions" / "gh-x" / "gh-x"
+    assert hook_paths.protected_write(target, vault, env) is None
+    env["XDG_DATA_HOME"] = str(tmp_path / "data")
+    assert hook_paths.protected_write(target, vault, env) == hook_paths.GH_EXTENSIONS
+
+
+def test_a_missing_config_or_data_folder_cant_be_made_a_link(world, tmp_path: Path) -> None:
+    """With ~/.config (or ~/.local/share) missing, a run could `ln -s <its folder> ~/.config` and plant gh/ or git/
+    config through it. The folders are protected by name: made, linked or removed only by the owner; what else sits
+    in them stays a run's to write."""
+    home, vault, env = world
+    env["XDG_CONFIG_HOME"] = str(tmp_path / "xdg-config")
+    env["XDG_DATA_HOME"] = str(tmp_path / "xdg-data")
+    hook_paths._ROOTS_CACHE.clear()
+    rules = _rules(vault, env)
+    cases = {
+        home / ".config": hook_paths.GH_CONFIG,
+        tmp_path / "xdg-config": hook_paths.GH_CONFIG,
+        home / ".local" / "share": hook_paths.GH_EXTENSIONS,
+        tmp_path / "xdg-data": hook_paths.GH_EXTENSIONS,
+    }
+    for folder, form in cases.items():
+        assert not folder.exists(), folder
+        assert hook_paths.protected_write(folder, vault, env) == form, folder
+        for op in ("write", "unlink"):
+            assert sbx.decide(rules, str(folder), op) == "deny", (folder, op)
+        assert sbx.decide(rules, str(folder / "other-tool" / "x")) == "allow", folder
+        assert hook_paths.protected_write(folder / "other-tool" / "x", vault, env) is None, folder
+    assert (home / ".config", hook_paths.GH_CONFIG) in hook_paths.config_parent_folders(env)
 
 
 def test_local_bin_is_protected_in_both_layers(world) -> None:
@@ -646,6 +739,9 @@ def test_the_owners_comment_record_is_denied_under_both_homes(world, account) ->
         ".codex/config.toml",
         ".scout-secrets/linear-api-key",
         ".ssh/config",
+        ".config/gh/config.yml",
+        ".config/gh/hosts.yml",
+        ".local/share/gh/extensions/gh-x/gh-x",
         ".local/state/scout/engine.json",
     ],
 )
