@@ -65,10 +65,13 @@ def test_no_template_is_signed_out_without_a_record() -> None:
 def test_a_record_is_read_back_while_fresh(monkeypatch: pytest.MonkeyPatch) -> None:
     _template()
     assert auth_cache.cached(RID) is None
-    assert auth_cache.record(RID, OUT, now=1000.0)
-    assert auth_cache.cached(RID, now=1000.0 + auth_cache.TTL_S - 1) == OUT
+    assert auth_cache.record(RID, IN, now=1000.0)
+    assert auth_cache.cached(RID, now=1000.0 + auth_cache.TTL_S - 1) == IN
     assert auth_cache.cached(RID, now=1000.0 + auth_cache.TTL_S) is None  # stale
     assert auth_cache.cached(RID, now=999.0) is None  # from the future: not trusted
+    # Signed out holds until the template changes (signing in changes it), whatever its age (#904 re-review, N1).
+    assert auth_cache.record(RID, OUT, now=1000.0)
+    assert auth_cache.cached(RID, now=1000.0 + 30 * auth_cache.TTL_S) == OUT
     path = auth_cache.store_path()
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     data = json.loads(path.read_text())
@@ -138,6 +141,22 @@ def test_status_asks_once_then_reads_the_record(monkeypatch: pytest.MonkeyPatch,
     assert auth_cache.status(Antigravity(), binary, refresh=True) == OUT and asked.calls == 2  # the doctor's
 
 
+def test_only_the_owner_records(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run (even one unsandboxed, with a fake agy on PATH, running the doctor) can't write the record: the same
+    owner check as lab.vouch's (#904 re-review, N3)."""
+    from scout.sandbox import broker
+
+    _template()
+    monkeypatch.setattr(broker, "scheduled_caller", lambda env, vault: "a scheduled run's wrapper is an ancestor")
+    assert auth_cache.record(RID, IN) is False and not auth_cache.store_path().exists()
+
+    def broken(env: object, vault: object) -> None:
+        raise RuntimeError("ps")
+
+    monkeypatch.setattr(broker, "scheduled_caller", broken)
+    assert auth_cache.record(RID, IN) is False
+
+
 def test_status_of_another_runtime_is_its_own_auth_status(tmp_path: Path) -> None:
     dummy = DummyRuntime("dummy", provider="openai", caps=frozenset(), binary=tmp_path / "x")
     assert auth_cache.status(dummy, tmp_path / "x") == dummy.auth_status(tmp_path / "x")  # type: ignore[arg-type]
@@ -174,9 +193,12 @@ def test_the_check_refuses_a_run_the_record_says_is_signed_out(tmp_path: Path, m
         "Dummy CLI isn't signed in for scheduled runs (not signed in (per-run home)); see scoutctl doctor"
     )
     assert "signed_out" in rt_check.REFUSAL_CODES
-    auth_cache.record(RID, OUT, now=time.time() - auth_cache.TTL_S - 1)
+    auth_cache.record(RID, OUT, now=time.time() - 30 * auth_cache.TTL_S)
     r = refusal()
-    assert r is not None and r.code == "provider_not_consented"  # a stale record isn't one either
+    assert r is not None and r.code == "signed_out"  # without the app's doctor too: signed out holds (N1)
+    (template / ".gemini" / "config" / "projects" / "more").mkdir()  # the template changed: no longer known
+    r = refusal()
+    assert r is not None and r.code == "provider_not_consented"  # no fresh record isn't a refusal
     auth_cache.record(RID, IN)
     r = refusal()
     assert r is not None and r.code == "provider_not_consented"

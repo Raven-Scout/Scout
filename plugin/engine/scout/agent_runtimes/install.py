@@ -172,10 +172,12 @@ def _oneshot_env(runtime_id: str, template: Path, base_env: Mapping[str, str]) -
     return adapter.oneshot_env(template, base_env)
 
 
-def _first_start(runtime_id: str, binary: Path, template: Path, base_env: Mapping[str, str], runner: Runner) -> bool:
+def _first_start(
+    runtime_id: str, binary: Path, template: Path, base_env: Mapping[str, str], runner: Runner
+) -> oneshot.Result:
     """The CLI's first start with ``HOME`` set to the template, in an empty folder, its process group killed after.
-    Its exit code says nothing (signed out, ``agy models`` exits 1): the files it leaves do. ``False`` when it was
-    stopped at :data:`FIRST_START_TIMEOUT_S`."""
+    Its exit code says nothing (signed out, ``agy models`` exits 1): the files it leaves do. ``returncode`` is
+    ``None`` when it was stopped at :data:`FIRST_START_TIMEOUT_S`."""
     argv: Sequence[str] = (str(binary), *FIRST_START_ARGV[runtime_id])
     env = _oneshot_env(runtime_id, template, base_env)
     try:
@@ -183,22 +185,28 @@ def _first_start(runtime_id: str, binary: Path, template: Path, base_env: Mappin
             res = runner(list(argv), env=env, cwd=cwd, timeout_s=FIRST_START_TIMEOUT_S)
     except OSError as e:
         raise InstallError(f"the CLI's first start in the template failed: {e}") from e
-    return res.returncode is not None
+    return res
 
 
-def _links(runtime_id: str, template: Path) -> list[str]:
+def links(runtime_id: str, template: Path) -> list[str]:
     """Each link on the way to what the first start writes or prune removes (``.gemini``, ``.gemini/config``,
-    ``.gemini/antigravity-cli`` …), and each first-start file that is itself a link: the CLI would write through
-    it, outside the template. Checked before the first start (#904 review)."""
+    ``.gemini/config/projects``, ``.gemini/antigravity-cli`` …), and each first-start file that is itself a link:
+    the CLI would write through it, outside the home. Checked before the first start (#904 review), and in every
+    clone (``run_home.prepare``), which a run and a sign-in check start agy in."""
     found: list[str] = []
-    for rel in (*FIRST_START_FILES[runtime_id], *run_home.PRUNE[runtime_id], *run_home.FORBIDDEN.get(runtime_id, ())):
+    rels = (
+        *FIRST_START_FILES.get(runtime_id, ()),
+        *run_home.PRUNE.get(runtime_id, ()),
+        *run_home.FORBIDDEN.get(runtime_id, ()),
+    )
+    for rel in rels:
         try:
             run_home._inside(template, rel)
         except run_home.RunHomeError as e:
             if str(e) not in found:
                 found.append(str(e))
     found.extend(
-        f"{template / rel} is a link" for rel in FIRST_START_FILES[runtime_id] if (template / rel).is_symlink()
+        f"{template / rel} is a link" for rel in FIRST_START_FILES.get(runtime_id, ()) if (template / rel).is_symlink()
     )
     return found
 
@@ -330,7 +338,7 @@ def _install(
         if template.is_symlink() or not template.is_dir():
             report.drift.append(f"there is no template at {template}")
             return report
-        report.drift.extend(_links(runtime_id, template))
+        report.drift.extend(links(runtime_id, template))
         if missing := _missing_first_start(runtime_id, template):
             report.drift.append(f"the CLI's first start hasn't run in the template ({missing[0]} is missing)")
         report.drift.extend(
@@ -342,22 +350,24 @@ def _install(
             for rel in run_home.forbidden(template, runtime_id)
         )
         report.drift.extend(gate_drift(runtime_id, scoutctl=scoutctl, base=base))
+        report.drift[:] = list(dict.fromkeys(report.drift))  # a link both checks name is one line (#904 re-review)
         return report
 
     try:
         run_home.make_template(runtime_id, base)
     except run_home.RunHomeError as e:
         raise InstallError(str(e)) from e
-    if links := _links(runtime_id, template):
+    if found := links(runtime_id, template):
         raise InstallError(
-            f"{links[0]}: Scout won't start the CLI in a template shaped like that; remove it, then re-run"
+            f"{found[0]}: Scout won't start the CLI in a template shaped like that; remove it, then re-run"
         )
+    started: oneshot.Result | None = None
     if _missing_first_start(runtime_id, template):
         if binary is None:
             raise InstallError("the CLI isn't installed, so its first start can't run in the template")
-        finished = _first_start(runtime_id, binary, template, os.environ if env is None else env, runner)
+        started = _first_start(runtime_id, binary, template, os.environ if env is None else env, runner)
         if missing := _missing_first_start(runtime_id, template):
-            why = "" if finished else f", and was stopped after {FIRST_START_TIMEOUT_S:.0f}s"
+            why = "" if started.returncode is not None else f", and was stopped after {FIRST_START_TIMEOUT_S:.0f}s"
             raise InstallError(f"the CLI's first start in the template didn't write {missing[0]}{why}")
         report.changed.append("ran the CLI's first start in the template")
     if held := run_home.forbidden(template, runtime_id):
@@ -369,7 +379,25 @@ def _install(
         raise InstallError(str(e)) from e
     report.changed.extend(f"removed {rel}" for rel in removed)
     report.changed.extend(f"wrote Scout's hooks into {rel}" for rel in _write_hooks(runtime_id, template, scoutctl))
+    if started is not None and _asks_for_sign_in(runtime_id, started.output):
+        # The first start already said the template is signed out: recorded, so health and the runners' check
+        # know it before the doctor first runs (#904 re-review, N1).
+        _record_signed_out(runtime_id, base)
     return report
+
+
+def _asks_for_sign_in(runtime_id: str, text: str) -> bool:
+    from scout.agent_runtimes import antigravity
+
+    return runtime_id == "antigravity" and antigravity.asks_for_sign_in(text)
+
+
+def _record_signed_out(runtime_id: str, base: Path | None) -> None:
+    from scout.agent_runtimes import antigravity, auth_cache
+    from scout.agent_runtimes.base import RuntimeAuth
+
+    auth = RuntimeAuth(signed_in=False, mode=antigravity.RUN_HOME_AUTH_MODE, detail=antigravity.RUN_HOME_NOT_SIGNED_IN)
+    auth_cache.record(runtime_id, auth, base=base)
 
 
 __all__ = [

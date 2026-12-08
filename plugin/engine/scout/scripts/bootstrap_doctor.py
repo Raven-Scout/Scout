@@ -623,8 +623,9 @@ def _check_runtime_auth(*, runtime: str, slots: list[str]) -> tuple[list[str], l
         return [], []  # _check_runtime_bin reported it
     from scout.agent_runtimes import auth_cache, run_home
 
-    # The doctor checks for real and records the answer, which health and the runners' check read (#904 review).
-    auth = auth_cache.status(adapter, binary, refresh=True)
+    # The doctor checks for real once the record is stale and records the answer, which health and the runners'
+    # check read (#904 review). Not on every run: the app runs the doctor every 10 minutes (#904 re-review, N2).
+    auth = auth_cache.status(adapter, binary)
 
     if auth.signed_in is False and run_home.uses_run_home(runtime):
         # Each run gets its own HOME (findings §7.4.5): signing in to the owner's own CLI doesn't reach a run.

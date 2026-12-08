@@ -59,11 +59,19 @@ def _first_start(home: Path, *, leftovers: bool = True) -> None:
 class Recorder:
     """A stand-in for oneshot.run_group: records the call, then does what agy's first start would."""
 
-    def __init__(self, *, writes: bool = True, raises: Exception | None = None, returncode: int | None = 1) -> None:
+    def __init__(
+        self,
+        *,
+        writes: bool = True,
+        raises: Exception | None = None,
+        returncode: int | None = 1,
+        output: str = "not signed in\n",
+    ) -> None:
         self.calls: list[tuple[list[str], dict[str, Any]]] = []
         self.writes = writes
         self.raises = raises
         self.returncode = returncode
+        self.output = output
 
     def __call__(self, argv: list[str], **kw: Any) -> oneshot.Result:
         self.calls.append((argv, kw))
@@ -71,7 +79,7 @@ class Recorder:
             raise self.raises
         if self.writes:
             _first_start(Path(kw["env"]["HOME"]))
-        return oneshot.Result(self.returncode, "not signed in\n")
+        return oneshot.Result(self.returncode, self.output)
 
 
 def _install(base: Path, **kw: Any) -> install.InstallReport:
@@ -214,6 +222,8 @@ def test_install_refuses_a_linked_config_folder(base: Path, tmp_path: Path) -> N
     assert not (outside / "hooks.json").exists()
     want = "is a link: refusing to prune or write through it"
     assert install.gate_drift(RID, scoutctl=SCOUTCTL, base=base)[0].endswith(want)
+    drift = install.install(RID, binary=None, check=True, scoutctl=SCOUTCTL, base=base).drift
+    assert sum(d.endswith(want) for d in drift) == 1  # named by two checks, listed once (#904 re-review, N6)
 
 
 @pytest.mark.parametrize("rel", [".gemini", ".gemini/config", ".gemini/antigravity-cli"])
@@ -626,6 +636,40 @@ def test_a_dangling_bin_link_counts(base: Path, tmp_path: Path) -> None:
     (template / run_home.FORBIDDEN[RID][0]).symlink_to(tmp_path / "gone")
     assert run_home.forbidden(template, RID) == [".gemini/antigravity-cli/bin"]
     assert run_home.forbidden(template, "claude-code") == []
+
+
+def test_install_records_the_sign_in_its_first_start_asked_for(base: Path) -> None:
+    """agy's first start in the template already says whether it is signed out: recorded, so health and the
+    runners' check know before the doctor runs (#904 re-review, N1). Any other answer records nothing."""
+    _install(base, runner=Recorder(output="Please sign in to use Antigravity.\n"))
+    got = auth_cache.cached(RID, base=base)
+    assert got is not None and (got.signed_in, got.detail) == (False, "not signed in (per-run home)")
+
+
+def test_install_records_nothing_from_a_first_start_that_didnt_ask(base: Path) -> None:
+    _install(base, runner=Recorder(output="gemini-3.1-pro\n"))
+    assert auth_cache.cached(RID, base=base) is None
+
+
+def test_a_clone_never_lets_agy_write_through_a_linked_config(owner_home: Path, tmp_path: Path) -> None:
+    """S1 (#904 re-review): cp -R copies a link as a link. A template whose .gemini/config (or config/projects) is
+    a link would have the doctor's sign-in check, unsandboxed, start agy writing outside the clone. prepare refuses
+    such a clone, and the check says it can't tell."""
+    agy = _fake_agy(tmp_path)
+    assert _cli(tmp_path, RID, "--bin", str(agy))[0] == 0
+    template = run_home.template_dir(RID)
+    outside = tmp_path / "outside"
+    (template / ".gemini" / "config").rename(outside)
+    (template / ".gemini" / "config").symlink_to(outside)
+    before = sorted(p.name for p in outside.rglob("*"))
+    seen = tmp_path / "agy-ran"
+    agy.write_text(f'#!/bin/sh\ntouch {seen}\ntouch "$HOME/.gemini/config/written"\nexit 0\n')
+    auth = auth_cache.status(Antigravity(), agy, refresh=True)  # what the doctor calls
+    assert (auth.signed_in, auth.detail) == (None, "the run template couldn't be cloned")
+    assert not seen.exists() and sorted(p.name for p in outside.rglob("*")) == before
+    with pytest.raises(run_home.RunHomeError, match="has a link agy would write through"):
+        run_home.prepare(RID, owner_pid=os.getpid())
+    assert list(run_home.runs_dir(RID).iterdir()) == []
 
 
 def test_install_notes_the_updater(base: Path) -> None:

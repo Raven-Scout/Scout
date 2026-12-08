@@ -122,6 +122,13 @@ TRANSIENT_PATTERNS = (
     r"503 Service Unavailable|502 Bad Gateway|please try again in a minute"
 )
 _AUTH_RE = re.compile(AUTH_PATTERNS, re.IGNORECASE)
+
+
+def asks_for_sign_in(text: str) -> bool:
+    """Whether agy's output asks for a sign-in (:data:`AUTH_PATTERNS`)."""
+    return _AUTH_RE.search(text) is not None
+
+
 _USAGE_LIMIT_RE = re.compile(USAGE_LIMIT_PATTERNS, re.IGNORECASE)
 _TRANSIENT_RE = re.compile(TRANSIENT_PATTERNS, re.IGNORECASE)
 # A /usage answer: a limit or quota with a percentage on one line ("Weekly Limit Remaining<TAB>72%"). Never a bare
@@ -242,7 +249,7 @@ class Antigravity:
             return RuntimeAuth(signed_in=None, mode="login", detail="agy models didn't run")
         if res.returncode is None:
             return RuntimeAuth(signed_in=None, mode="login", detail="agy models didn't answer in time")
-        if _AUTH_RE.search(res.output):
+        if asks_for_sign_in(res.output):
             return RuntimeAuth(signed_in=False, mode="login", detail="agy models asked for a sign-in")
         if res.returncode == 0:
             return RuntimeAuth(signed_in=True, mode="login", detail="Google sign-in (agy models answered)")

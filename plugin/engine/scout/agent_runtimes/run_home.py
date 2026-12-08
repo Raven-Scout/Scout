@@ -292,11 +292,25 @@ def prepare(runtime_id: str, *, owner_pid: int | None = None, base: Path | None 
                 f"the {runtime_id} template holds {held[0]}, which no run home may start with "
                 f"(remove it, then scoutctl agent-runtime install {runtime_id} --check)"
             )
+        # `cp -R` copies a link as a link: a linked .gemini/config would have agy (a run, or the doctor's sign-in
+        # check, which runs unsandboxed) write outside the clone. prune's own check covers only its entries'
+        # folders (#904 re-review, S1).
+        if links := _clone_links(runtime_id, dest):
+            raise RunHomeError(
+                f"the {runtime_id} template has a link agy would write through ({links[0]}): "
+                f"scoutctl agent-runtime install {runtime_id} --check"
+            )
         prune(dest, runtime_id)
         return check(dest, runtime_id, base)
     except BaseException:
         shutil.rmtree(dest, ignore_errors=True)
         raise
+
+
+def _clone_links(runtime_id: str, home: Path) -> list[str]:
+    from scout.agent_runtimes import install
+
+    return install.links(runtime_id, home)
 
 
 def remove(path: Path | str, runtime_id: str, base: Path | None = None) -> None:
