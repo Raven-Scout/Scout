@@ -86,10 +86,14 @@ def _experiment_note(vault: Path, thread: Thread, eid: str) -> tuple[str, dict[s
     if path is None:
         return None
     try:
-        exp = parse_experiment(thread.slug, path.read_text(encoding="utf-8"))
         rel = path.relative_to(vault).as_posix()
-    except (OSError, UnicodeError, ValueError):
+    except ValueError:
         return None
+    try:
+        exp = parse_experiment(thread.slug, path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        # The note exists but can't be read: the reader's visibility still decides whether the line shows.
+        return rel, {}, ""
     return rel, exp.frontmatter, first_sentence(plain(exp.sections.get("Result", "")))
 
 
@@ -118,7 +122,8 @@ def build(
         elif n.status == "running" and shown(n.rel):
             running.append(RunningItem("study", n.sid, n.title, n.since, n.rel))
 
-    started = {n.sid for n in studies if n.status in ("done", "running")}
+    # Only studies this reader can see: a hidden result must not make a visible prereg vanish.
+    started = {n.sid for n in studies if n.status in ("done", "running") and visible(n.rel)}
     for n in mine:
         if n.type == PREREG_TYPE and n.status == "registered" and n.sid not in started and shown(n.rel):
             running.append(RunningItem("prereg", n.sid, n.title, n.since, n.rel))

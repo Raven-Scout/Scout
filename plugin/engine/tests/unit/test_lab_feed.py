@@ -4,6 +4,7 @@ fixture plus hand-built study notes."""
 from __future__ import annotations
 
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -191,6 +192,26 @@ def test_invisible_experiment_note_is_counted_not_shown(vault: Path) -> None:
     assert "experiment:E1" not in keys(f) and f.private == 1
 
 
+def test_unreadable_unlabeled_experiment_note_is_absent_everywhere(vault: Path) -> None:
+    (vault / E1_REL).write_bytes(b"\xff\xfe\x00 not utf-8")
+    thread, timeline = load(vault)
+    f = feed.build(vault, thread, timeline, [], visible=lambda rel: rel != E1_REL)
+    assert not any(k.startswith("experiment:") for k in keys(f))
+    assert all(r.kind != "experiment" for r in f.in_progress) and f.private == 1
+    shown = feed.build(vault, thread, timeline, [], visible=everything)
+    assert "experiment:E1" in keys(shown) and shown.private == 0
+
+
+def test_a_private_done_study_does_not_hide_a_visible_prereg(vault: Path) -> None:
+    thread, timeline = load(vault)
+    prereg = study("T7", "registered", since="2026-11-21", typ=PREREG_TYPE)
+    done = replace(study("T7", date="2026-11-22"), rel="knowledge-base/projects/p/research/T7-result.md")
+    f = feed.build(vault, thread, timeline, [prereg, done], visible=lambda rel: rel != done.rel)
+    assert [r.id for r in f.in_progress] == ["T7"] and f.private == 1
+    full = feed.build(vault, thread, timeline, [prereg, done], visible=everything)
+    assert full.in_progress == []  # a full reader sees the result, so the prereg is no longer running
+
+
 def test_sort_is_newest_first_datetime_above_date_undated_last(vault: Path) -> None:
     thread, _ = load(vault)
     notes = [
@@ -231,7 +252,8 @@ def test_results_since_same_day() -> None:
 def test_standing(vault: Path) -> None:
     thread, timeline = load(vault)
     f = feed.build(vault, thread, timeline, [T1], visible=everything)
-    assert feed.standing(thread, f.items) is None  # the fixture has no "Where it stands"
+    thread.standing = None  # the fixture front page now carries a "Where it stands"; a page without one has none
+    assert feed.standing(thread, f.items) is None
 
     thread.standing = "It holds on short tasks."
     thread.frontmatter["standing_as_of"] = "2026-11-20T10:00"
