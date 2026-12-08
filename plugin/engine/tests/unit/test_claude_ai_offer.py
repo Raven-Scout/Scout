@@ -238,6 +238,34 @@ def test_a_claude_ai_call_in_the_last_30_days_is_evidence(tmp_path: Path) -> Non
     assert offer.connector_loss(rows, vault=tmp_path, now=NOW + timedelta(days=40)) is None
 
 
+def test_the_call_log_is_read_by_the_vaults_own_day(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The day files are named by scout.config.today: far east of UTC, NOW is already 9 December (review N-f)."""
+    from zoneinfo import ZoneInfo
+
+    from scout import config
+
+    log = tmp_path / ".scout-logs"
+    log.mkdir()
+    line = '{"connector": "mcp:claude_ai_Slack", "error": false}\n'
+    (log / "connector-calls-2026-12-09.jsonl").write_text(line)  # the vault's today
+    rows = [_row(sign_in="token", tools=0)]
+    monkeypatch.setattr(config, "resolve_timezone", lambda _vault=None: ZoneInfo("UTC"))
+    assert offer.connector_loss(rows, vault=tmp_path, now=NOW) is None  # a UTC reader misses it
+    monkeypatch.setattr(config, "resolve_timezone", lambda _vault=None: ZoneInfo("Pacific/Auckland"))
+    loss = offer.connector_loss(rows, vault=tmp_path, now=NOW)
+    assert loss is not None and loss.kind == offer.OFF_BY_TOKEN
+
+
+def test_a_failed_login_run_offered_nothing_says_nothing(tmp_path: Path) -> None:
+    """It may have died before Claude Code fetched the connectors (review N-b)."""
+    rows = [HAD_SOME, _row(sign_in="login", tools=0, servers=0, outcome="failed")]
+    assert offer.connector_loss(rows, vault=tmp_path, now=NOW) is None
+    # A failed token run still runs without them: the sign-in, not the run, decides that.
+    rows = [HAD_SOME, _row(sign_in="token", tools=0, servers=0, outcome="failed")]
+    loss = offer.connector_loss(rows, vault=tmp_path, now=NOW)
+    assert loss is not None and loss.kind == offer.OFF_BY_TOKEN
+
+
 def test_an_old_newest_run_speaks_no_more(tmp_path: Path) -> None:
     rows = [HAD_SOME, _row(sign_in="login", tools=0, servers=0, finished=NOW - timedelta(days=8))]
     assert offer.connector_loss(rows, vault=tmp_path, now=NOW) is None
@@ -272,6 +300,37 @@ def test_the_stop_hook_records_the_offer_under_the_run_log(tmp_path: Path, monke
     got = offer.read(vault, "scout-2026-12-08_07-00.log")
     assert got is not None and got.session_id == "abc" and got.mode == "morning-briefing"
     assert (got.tools, got.servers) == (3, 3)
+
+
+def test_a_claude_ai_tool_called_directly_counts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Claude Code loads some tools without deferring them: no delta, but the call proves the offer (review N-a)."""
+    vault = tmp_path / "vault"
+    monkeypatch.setenv("SCOUT_MODE", "morning-briefing")
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(vault))
+    monkeypatch.setenv(offer.RUN_LOG_ENV, "scout-2026-12-08_07-00.log")
+
+    def use(tid: str, name: str) -> list[dict]:
+        return [
+            {"message": {"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": name, "input": {}}]}},
+            {"message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": "ok"}]}},
+        ]
+
+    rows = [*use("t1", "mcp__claude_ai_Slack__search"), *use("t2", "mcp__claude_ai_Slack__search")]
+    rows += [*use("t3", "mcp__claude_ai_Gmail__list"), *use("t4", "Read")]
+    t = _transcript(tmp_path / "abc.jsonl", rows)
+    ev = stop_hook(stdin=io.StringIO(json.dumps({"transcript_path": str(t), "session_id": "abc"})))
+    assert ev is not None and ev.payload["claude_ai_offer"]["measured"] is True
+    got = offer.read(vault, "scout-2026-12-08_07-00.log")
+    assert got is not None and got.measured and (got.tools, got.servers) == (2, 0)
+
+
+def test_a_direct_call_adds_to_the_deferred_tools() -> None:
+    counted = _counted(WITH_CONNECTORS)
+    counted.saw_calls(["mcp__claude_ai_Brand_New__x", "Read", "mcp__claude_ai_Slack__read"])
+    assert counted.result() == (True, 4, 3)
+    unmeasured = offer.Counter()
+    unmeasured.saw_calls(["Read", "mcp__local__x"])
+    assert unmeasured.result() == (False, 0, 0)
 
 
 def test_the_stop_hook_without_a_run_log_keeps_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

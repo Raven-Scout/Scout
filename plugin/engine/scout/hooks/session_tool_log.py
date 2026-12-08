@@ -389,6 +389,7 @@ def run(*, stdin: IO[str] | None = None) -> Event | None:
     for sub_path in subagent_transcripts(transcript_path):
         records.extend(extract_tool_calls(_iter_rows(sub_path)))
     count = write_records(records, mode=mode, session_id=session_id, log_dir=log_dir)
+    offered.saw_calls(r.tool_name for r in records)
     offer = claude_ai_offer.record(
         ctx.vault,
         offered,

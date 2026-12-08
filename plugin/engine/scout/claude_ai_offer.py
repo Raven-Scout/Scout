@@ -20,8 +20,9 @@ The hook counts while it replays the transcript's tool calls (one read), and ``r
 count in ``.scout-logs/claude-ai-offer.json`` under the run's log name (``SCOUT_RUN_LOG``, which
 ``claude-with-retry.sh`` sets), so two runs at once never trade counts. Never the names. A
 transcript without such an attachment (an older CLI, tool search turned off) is "not measured",
-never zero. The runner's ``run-outcome.sh`` copies its own run's entry into the ledger row as
-``claude_ai_tools`` and ``claude_ai_servers``, beside ``sign_in`` (how the run signed in).
+never zero, unless the run called a claude.ai tool itself: that call counts as offered. The
+runner's ``run-outcome.sh`` copies its own run's entry into the ledger row as ``claude_ai_tools``
+and ``claude_ai_servers``, beside ``sign_in`` (how the run signed in).
 ``connector_loss`` reads the newest such row: one cause, so ``scoutctl health`` raises one finding
 and the connector report holds back the per-connector alerts. It needs evidence the user has
 claude.ai connectors at all (an earlier run offered some, or calls to one in the connector-call
@@ -110,6 +111,17 @@ class Counter:
             self._tools.update(t for t in _strings(att.get(key)) if t.startswith(TOOL_PREFIX))
         for key in _SERVER_LISTS:
             self._servers.update(s for s in _strings(att.get(key)) if s.startswith(SERVER_PREFIX))
+
+    def saw_calls(self, tool_names: Iterable[str]) -> None:
+        """The run's own tool calls: a claude.ai tool it called was offered, deferred or not.
+
+        Claude Code loads some tools directly instead of deferring them (few connectors, tool search
+        partly off), and those never show in a ``deferred_tools_delta``. A call to one is the proof.
+        """
+        called = {n for n in tool_names if n.startswith(TOOL_PREFIX)}
+        if called:
+            self.measured = True
+            self._tools.update(called)
 
     def watch(self, rows: Iterable[dict[str, Any]]) -> Iterator[dict[str, Any]]:
         """``rows`` unchanged, each counted on the way through."""
@@ -214,10 +226,13 @@ def _offered(row: OutcomeRow) -> int:
 def _called_one(vault: Path, *, now: datetime) -> bool:
     """A claude.ai connector was called in the connector-call log's 30 days (it keeps no more)."""
     from scout import connector_calls
+    from scout.config import resolve_timezone
 
     log_dir = vault / ".scout-logs"
+    # The day files are named by the vault's own day (scout.config.today), not UTC's.
+    day = now.astimezone(resolve_timezone(vault)).date()
     for back in range(connector_calls.RETAIN_DAYS + 1):
-        path = connector_calls.day_path(log_dir, (now - timedelta(days=back)).date().isoformat())
+        path = connector_calls.day_path(log_dir, (day - timedelta(days=back)).isoformat())
         try:
             with path.open("r", encoding="utf-8", errors="replace") as f:
                 for line in f:
@@ -242,8 +257,9 @@ def has_claude_ai_connectors(rows: Sequence[OutcomeRow], *, vault: Path, now: da
 def connector_loss(rows: Sequence[OutcomeRow], *, vault: Path, now: datetime) -> ConnectorLoss | None:
     """Read from the newest completed run (ok or failed) whose row records its sign-in.
 
-    Only a run of the last ``LOSS_MAX_AGE`` speaks. A login run counts only when it was measured
-    with none: an unmeasured one says nothing. A token run counts unless it was measured with some,
+    Only a run of the last ``LOSS_MAX_AGE`` speaks. A login run counts only when it finished ok and
+    was measured with none: an unmeasured one says nothing, and a failed one may have died before
+    Claude Code fetched the connectors. A token run counts unless it was measured with some,
     which would mean the CLI changed and the token works. Either needs evidence the user has
     claude.ai connectors at all (``has_claude_ai_connectors``): a fresh install, or a user who never
     added one, is offered none and has nothing to fix.
@@ -251,7 +267,12 @@ def connector_loss(rows: Sequence[OutcomeRow], *, vault: Path, now: datetime) ->
     newest = next((r for r in reversed(rows) if r.outcome in ("ok", "failed") and r.sign_in), None)
     if newest is None or now - newest.finished_at > LOSS_MAX_AGE:
         return None
-    if newest.sign_in == "login" and newest.claude_ai_tools is not None and _offered(newest) == 0:
+    if (
+        newest.sign_in == "login"
+        and newest.outcome == "ok"
+        and newest.claude_ai_tools is not None
+        and not _offered(newest)
+    ):
         kind = UNAVAILABLE
     elif newest.sign_in in ("token", "environment") and _offered(newest) == 0:
         kind = OFF_BY_TOKEN
