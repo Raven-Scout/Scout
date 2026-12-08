@@ -214,13 +214,15 @@ nonisolated enum ClaudeSignIn {
     }
 
     /// A failed sign-in, in plain words, by the engine's reason (and, for a failed check, the check's).
-    /// `message` is the engine's own sentence, used where it names something only it knows (a file).
-    static func failureText(_ reason: String, checkReason: String? = nil, message: String? = nil) -> (title: String, fix: String) {
+    /// The engine's own sentence goes in the problem's details, not here.
+    static func failureText(_ reason: String, checkReason: String? = nil) -> (title: String, fix: String) {
         switch reason {
         case "busy":
             return ("Another sign-in is already under way", "Finish or cancel the sign-in that's running, then try again.")
         case "lock_failed":
-            return lockFailedText(message)
+            return lockFailedText
+        case "cli_stuck":
+            return ("Claude Code didn't stop", "Nothing changed. Try again; if it keeps happening, restart your Mac.")
         case "verify_failed" where checkReason == "network" || checkReason == "timed_out":
             return ("Scout couldn't reach Claude to check the new sign-in", "Nothing changed. Check your internet connection, then try again.")
         case "verify_failed" where checkReason == "no_claude":
@@ -245,14 +247,11 @@ nonisolated enum ClaudeSignIn {
     }
 
     /// Scout's sign-in lock file (in `~/.config/scout`) can't be used, so every try fails the same way
-    /// until it is moved. The engine's message names the file and what is wrong with it.
-    static func lockFailedText(_ message: String?) -> (title: String, fix: String) {
-        let named = message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let fix = named.isEmpty
-            ? "Scout's sign-in lock file in your home folder's .config/scout folder can't be used. Remove it, then try again."
-            : named
-        return ("A file is in the way of the sign-in", "Nothing changed. " + fix)
-    }
+    /// until it is fixed. The engine's message, shown as the details, names the file and what is wrong.
+    static let lockFailedText = (
+        title: "A file is in the way of the sign-in",
+        fix: "Nothing changed. Scout keeps a small file in the .config/scout folder in your home folder so two sign-ins can't clash, and it can't use it. The details say which file and why; fix that, then try again."
+    )
 
     /// The status in a short line: "Uses your Claude login" or "Own sign-in until 7 Dec 2027".
     static func summary(_ status: Status, now: Date = Date()) -> String {
