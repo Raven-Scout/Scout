@@ -246,7 +246,9 @@ def test_a_timed_run_starts_in_the_launch_cwd(tmp_path: Path) -> None:
 def test_run_takes_its_timeout_from_the_request(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[int] = []
 
-    def fake(launch: Launch, env: dict[str, str], *, timeout_s: int, runtime_name: str) -> int:
+    def fake(
+        launch: Launch, env: dict[str, str], *, timeout_s: int, runtime_name: str, events_to: Path | None = None
+    ) -> int:
         seen.append(timeout_s)
         return 0
 

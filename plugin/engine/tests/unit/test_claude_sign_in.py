@@ -8,6 +8,7 @@ is the 0600 file under it (the conftest's fake `security` covers the Keychain ba
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import signal
@@ -459,6 +460,168 @@ def test_end_kills_what_an_exited_cli_left_in_its_group() -> None:
         watch.close()
         leader.stdout.close()
     assert _gone(child)
+
+
+def test_a_cli_reaped_elsewhere_never_gets_its_old_group_signalled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SIGCHLD set to SIG_IGN, or another waiter: its group id may be someone else's by now."""
+    proc = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
+    os.waitpid(proc.pid, 0)  # reaped behind Popen's back
+    killed: list[tuple[int, int]] = []
+    monkeypatch.setattr(si.os, "killpg", lambda pid, sig: killed.append((pid, sig)))
+    watch = si._ExitWatch(proc.pid)
+    try:
+        assert watch.exited() and watch.reaped_elsewhere
+        assert si._end(proc, watch) == 0
+    finally:
+        watch.close()
+    assert killed == []
+
+
+def test_a_cli_that_exits_normally_is_not_reaped_elsewhere() -> None:
+    proc = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
+    watch = si._ExitWatch(proc.pid)
+    try:
+        end = time.monotonic() + 5
+        while not watch.exited() and time.monotonic() < end:
+            time.sleep(0.02)
+        assert watch.exited() and not watch.reaped_elsewhere
+        assert si._end(proc, watch) == 0
+    finally:
+        watch.close()
+
+
+def test_a_cancel_while_the_cli_starts_waits_until_scout_can_stop_it(
+    claude: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "hang")
+    real_popen = subprocess.Popen
+    started: list[subprocess.Popen[bytes]] = []
+
+    def popen(*a: object, **kw: object) -> subprocess.Popen[bytes]:
+        proc = real_popen(*a, **kw)  # type: ignore[call-overload]
+        started.append(proc)
+        os.kill(os.getpid(), signal.SIGTERM)  # the Cancel lands between the fork and the watch
+        return proc
+
+    monkeypatch.setattr(si.subprocess, "Popen", popen)
+    with pytest.raises(si.Cancelled), si.cancel_on_signals():
+        si.run_setup_token_on_pty(str(claude), on_event=lambda _e: None)
+    [proc] = started
+    assert proc.returncode is not None  # stopped and reaped, not left running
+
+
+def test_a_cancel_outside_the_hold_still_cancels_at_once() -> None:
+    with pytest.raises(si.Cancelled), si.cancel_on_signals():
+        with si._cancel_held():
+            pass
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(1)
+    assert not si._GATE.holding and not si._GATE.held
+
+
+def test_a_cli_that_cant_be_reaped_is_its_own_failure(home: Path) -> None:
+    with pytest.raises(si.CliStuck):
+        si._ended(None)
+    assert si._ended(0) == 0
+
+    def stuck(*_a: object, **_k: object) -> tuple[int | None, str]:
+        raise si.CliStuck
+
+    result = si.sign_in(_store(home), claude_bin="claude", on_event=lambda _e: None, setup=stuck, now=NOW)
+    assert result.reason == "cli_stuck" and "minutes" not in result.message
+
+
+@pytest.mark.parametrize(
+    ("err", "words"),
+    [
+        (errno.EACCES, "wasn't allowed"),
+        (errno.EPERM, "wasn't allowed"),
+        (errno.EROFS, "can't write to"),
+        (errno.ENOSPC, "is full"),
+        (errno.ENOTDIR, "is in the way of the sign-in lock"),
+        (errno.EEXIST, "is in the way of the sign-in lock"),
+        (errno.EIO, "Try again."),
+    ],
+)
+def test_a_lock_error_is_worded_by_what_went_wrong(err: int, words: str) -> None:
+    path = Path("/home/someone/.config/scout") / si.LOCK_FILENAME
+    message = si._lock_error_message(path, OSError(err, os.strerror(err)))
+    assert words in message and str(path) in message
+    if err not in (errno.ENOTDIR, errno.EEXIST):
+        assert "in the way" not in message
+    assert "owns" not in message  # EPERM is often a locked file or a privacy setting, not ownership
+
+
+def test_a_folder_in_the_way_of_the_lock_is_the_one_named(tmp_path: Path) -> None:
+    blocker = tmp_path / "cfg"
+    blocker.write_text("a file where the folder goes", encoding="utf-8")
+    with si.sign_in_lock(blocker / "inner" / si.LOCK_FILENAME) as refusal:
+        assert refusal is not None and refusal.reason == "lock_failed"
+        assert f"Something at {blocker} is in the way" in refusal.message
+        assert str(blocker / "inner" / si.LOCK_FILENAME) in refusal.message
+
+
+def test_a_link_to_nothing_in_the_way_of_the_lock_is_the_one_named(tmp_path: Path) -> None:
+    link = tmp_path / "cfg"
+    link.symlink_to(tmp_path / "nowhere")
+    with si.sign_in_lock(link / si.LOCK_FILENAME) as refusal:
+        assert refusal is not None and refusal.reason == "lock_failed"
+        assert f"Something at {link} is in the way" in refusal.message
+    assert not (tmp_path / "nowhere").exists()
+
+
+def test_a_cli_started_without_an_exit_watch_is_still_stopped(
+    claude: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """select.kqueue() can fail (EMFILE, ENOMEM) after the CLI has started: it must not keep running."""
+    stand_in = tmp_path / "bin" / "sleepy-claude"
+    stand_in.write_text("#!/bin/sh\nexec sleep 30\n", encoding="utf-8")
+    stand_in.chmod(0o755)
+    real_popen = subprocess.Popen
+    started: list[subprocess.Popen[bytes]] = []
+
+    def popen(*a: object, **kw: object) -> subprocess.Popen[bytes]:
+        proc = real_popen(*a, **kw)  # type: ignore[call-overload]
+        started.append(proc)
+        return proc
+
+    def no_watch(_pid: int) -> si._ExitWatch:
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    monkeypatch.setattr(si.subprocess, "Popen", popen)
+    monkeypatch.setattr(si, "_ExitWatch", no_watch)
+    with pytest.raises(OSError):
+        si.run_setup_token_on_pty(str(stand_in), on_event=lambda _e: None)
+    [proc] = started
+    assert proc.returncode == -signal.SIGKILL
+
+
+def test_a_signal_held_while_the_start_failed_doesnt_cancel_later(monkeypatch: pytest.MonkeyPatch) -> None:
+    with si.cancel_on_signals():
+        with pytest.raises(OSError), si._cancel_held():
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(0.2)
+            raise OSError(errno.ENOENT, "no such CLI")
+        with si._cancel_held():  # a later start is not cancelled by the stale signal
+            pass
+    with si.cancel_on_signals():
+        pass
+    assert not si._GATE.held and not si._GATE.holding
+
+
+def test_a_cli_that_cant_be_reaped_is_ended_once(claude: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "ok")
+    ends: list[int] = []
+
+    def end(proc: subprocess.Popen[bytes], watch: si._ExitWatch) -> int | None:
+        ends.append(proc.pid)
+        proc.wait()
+        return None  # as if it couldn't be reaped
+
+    monkeypatch.setattr(si, "_end", end)
+    with pytest.raises(si.CliStuck):
+        si.run_setup_token_on_pty(str(claude), on_event=lambda _e: None)
+    assert len(ends) == 1
 
 
 def test_sign_in_without_claude(home: Path, tmp_path: Path) -> None:

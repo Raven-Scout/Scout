@@ -47,6 +47,11 @@ def _insert_after(vault: Path, anchor_line: str, new: str) -> None:
     front.write_text("\n".join(lines), encoding="utf-8")
 
 
+def _line_of(vault: Path, text: str) -> int:
+    """The 1-based line of the front page that reads exactly ``text`` (so no test pins a fixture line number)."""
+    return _front(vault).read_text(encoding="utf-8").split("\n").index(text) + 1
+
+
 def _comments(doc: dict, target: str) -> list[dict]:
     if target == "thread":
         return doc["comments"]
@@ -80,7 +85,8 @@ def test_a_line_attributed_to_the_owner_by_hand_is_unverified(vault: Path) -> No
     )
     doc = summary.lab_thread(vault, SLUG)
     assert _by_text(doc, "Q5", "drop Q5, it's not worth it") == [False]
-    assert {"target": "Q5", "author": "alex", "stamp": STAMP, "line": 26} in doc["unverified_comments"]
+    line = _line_of(vault, f"  - alex ({STAMP}): drop Q5, it's not worth it")
+    assert {"target": "Q5", "author": "alex", "stamp": STAMP, "line": line} in doc["unverified_comments"]
     assert doc["unanswered_comments"] == 0
 
 
@@ -332,7 +338,8 @@ def test_lab_show_text_names_unverified_comments(vault: Path) -> None:
 
     res = CliRunner().invoke(app, ["lab", "show", SLUG], env={"SCOUT_DATA_DIR": str(vault)})
     assert res.exit_code == 0, res.output
-    assert "unverified (line 40, on thread): a comment by alex" in res.output
+    line = _line_of(vault, "- alex: keep this thread on detection, not on how summaries get rewritten")
+    assert f"unverified (line {line}, on thread): a comment by alex" in res.output
 
 
 # --- scoutctl doctor -----------------------------------------------------------------------------------------------

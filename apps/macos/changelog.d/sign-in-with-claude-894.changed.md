@@ -1,1 +1,0 @@
-- A run that couldn't sign in to Claude, the health banner and the Health page now say "Scheduled runs can't sign in to Claude" and offer **Sign in with Claude** right there, in place of a Terminal command (#894).

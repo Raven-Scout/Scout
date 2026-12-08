@@ -393,6 +393,68 @@ def _as_naive(value: object, what: str) -> _dt.datetime:
     return as_datetime(value, _dt.UTC, what)
 
 
+# --- study notes (warnings) ---------------------------------------------------------------
+
+STUDY_CHECK = "lab-studies"
+PREREG_STALE_DAYS = 14
+
+
+def _warn(rel: str, message: str, line: int | None = None) -> Finding:
+    return Finding(rel, STUDY_CHECK, False, message, line)
+
+
+def _thread_line(vault: Path, rel: str) -> int:
+    """1-based line of the ``thread:`` key in the note's frontmatter; 1 when it is absent or unreadable."""
+    try:
+        return _line_of((vault / rel).read_text(encoding="utf-8"), "thread:")
+    except (OSError, UnicodeDecodeError):
+        return 1
+
+
+def study_findings(vault: Path, now: _dt.datetime) -> list[Finding]:
+    """Warnings about the study notes under ``knowledge-base/projects/*/research/``, read as a full reader. Every
+    finding is a warning (never blocking)."""
+    from scout.lab import ops, studies
+
+    notes = studies.scan(vault)
+    slugs = {t.slug for t in ops._threads(vault)}
+    out: list[Finding] = []
+    seen: dict[tuple[str, str, str], str] = {}
+    started = {(n.thread, n.sid) for n in notes if n.type == studies.STUDY_TYPE and n.status in ("done", "running")}
+    for n in notes:
+        if n.thread not in slugs:
+            line = _thread_line(vault, n.rel)
+            if n.thread:
+                msg = f"study note links to thread '{n.thread}', which is not a Lab thread; "
+            else:
+                msg = "study note names no thread; "
+            out.append(_warn(n.rel, msg + "set thread: to the Lab slug it belongs to", line))
+        if n.type == studies.STUDY_TYPE and n.status == "done" and n.date is None:
+            if n.bad_date:
+                msg = f"done study's {n.bad_date} is not a valid date; it shows as undated"
+            else:
+                msg = "done study has none of completed, date or as_of; it shows as undated"
+            out.append(_warn(n.rel, msg))
+        if n.thread and n.sid:
+            key = (n.type, n.thread, n.sid)
+            if key in seen:
+                out.append(
+                    _warn(n.rel, f"{n.type} notes {seen[key]} and {n.rel} share id {n.sid} in thread {n.thread}")
+                )
+            else:
+                seen[key] = n.rel
+        if (
+            n.type == studies.PREREG_TYPE
+            and n.status == "registered"
+            and n.since is not None
+            and (n.thread, n.sid) not in started
+        ):
+            days = (now.date() - _dt.date.fromisoformat(n.since[:10])).days
+            if days > PREREG_STALE_DAYS:
+                out.append(_warn(n.rel, f"registered {days} days ago, no result: finished, abandoned, or still going?"))
+    return out
+
+
 # --- lab.md ----------------------------------------------------------------------------
 
 

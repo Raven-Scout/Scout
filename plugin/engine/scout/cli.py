@@ -3317,11 +3317,18 @@ app.add_typer(budget_app, name="budget")
 @budget_app.command("check")
 def budget_check_cmd(
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Print the decision and config."),
+    slot: str | None = typer.Option(
+        None,
+        "--slot",
+        envvar="SCOUT_BUDGET_SLOT",
+        help="The run's slot: back off only on its runtime's usage limits and failures (the runners set "
+        "SCOUT_BUDGET_SLOT).",
+    ),
 ) -> None:
     """Decide whether the next session may proceed. Exit codes: 0=proceed, 1=skip, 2=backoff."""
     from scout.scripts.budget_check import run as budget_run
 
-    raise typer.Exit(budget_run(verbose=verbose))
+    raise typer.Exit(budget_run(verbose=verbose, slot=slot or None))
 
 
 @budget_app.command("record-run")
@@ -3340,16 +3347,21 @@ def budget_record_run_cmd(
     """
     from datetime import UTC, datetime
 
-    from scout.scripts.run_cost import record
+    from scout.scripts.run_cost import COST_KIND_UNPRICED, record
 
-    _row, cost = record(
+    row, cost = record(
         run_type,
         name=name,
         started=datetime.fromtimestamp(started, UTC),
         cap=cap,
         exit_code=exit_code,
     )
-    if cost.measured:
+    if row.get("cost_kind") == COST_KIND_UNPRICED:
+        # A runtime that reports tokens only (its events file, plan 2F.1).
+        tokens = row.get("tokens")
+        used = f"{tokens:,} tokens" if isinstance(tokens, int) else "no usage found in its events"
+        typer.echo(f"run usage: {used} — unpriced, recorded $0")
+    elif cost.measured:
         typer.echo(
             f"run cost: ${cost.usd:.2f} by claude's figure "
             f"({cost.measured} of {count(cost.attempts, 'attempt')} measured)"
@@ -4820,6 +4832,82 @@ def _register_agent_runtime() -> None:
             typer.echo(_json.dumps({"runtime": resolved.runtime, "source": resolved.source}))
         else:
             typer.echo(resolved.runtime)
+
+    @agent_runtime_app.command("events")
+    def cli_agent_runtime_events(
+        runtime: str = typer.Option(..., "--runtime", help="The run's runtime (the runner's SCOUT_AGENT_RUNTIME)."),
+        name: str = typer.Option(..., "--name", help="The run's --name."),
+        as_json: bool = typer.Option(False, "--json", help="Emit the summary as JSON."),
+    ) -> None:
+        """What a run's events file adds up to: attempts, tokens, tool calls, denied calls, unparsed lines.
+
+        The file is `.scout-logs/<name>.events.jsonl`, kept for a runtime that isn't Claude Code (plan 2F.1).
+        Exit 1 when the run has none (or the runtime is unknown).
+        """
+        from scout.agent_runtimes import registry
+        from scout.agent_runtimes.run_events import summarize_run
+
+        try:
+            adapter = registry.get(runtime)
+        except KeyError as e:
+            typer.echo(f"error: {e.args[0]}", err=True)
+            raise typer.Exit(1) from e
+        summary = summarize_run(adapter, None, name)
+        if summary is None:
+            typer.echo(f"no events file for {name}", err=True)
+            raise typer.Exit(1)
+        if as_json:
+            typer.echo(_json.dumps(summary.to_dict(), sort_keys=True))
+            return
+        tokens = f"{summary.tokens:,} tokens" if summary.tokens is not None else "no usage reported"
+        typer.echo(
+            f"{name}: {count(summary.attempts, 'attempt')}, {tokens}, {count(summary.tool_calls, 'tool call')}, "
+            f"{summary.denied} denied, {count(summary.unparsed, 'unparsed line')}"
+        )
+
+    @agent_runtime_app.command("classify")
+    def cli_agent_runtime_classify(
+        log: Path = typer.Argument(..., help="The run log."),
+        runtime: str = typer.Option(..., "--runtime", help="The run's runtime (the runner's SCOUT_AGENT_RUNTIME)."),
+        exit_code: int = typer.Option(1, "--exit-code", help="The run's exit code."),
+        write_tracker: bool = typer.Option(
+            False, "--write-tracker", help="On a usage limit, append its rate_limit row to usage-tracker.jsonl."
+        ),
+        as_json: bool = typer.Option(False, "--json", help='Emit {"kind", "resets_at", "detail"}.'),
+    ) -> None:
+        """Classify a failed run by its runtime's own rules: auth, usage_limit, transient or other.
+
+        Reads whole lines from the end of the log, never a line cut mid-way. With --write-tracker a usage limit
+        writes a rate_limit row carrying the runtime, so the budget check backs off that runtime's slots only
+        (plan 2F.2). Exit 0 for a usage limit, 1 for anything else, 2 for a log or runtime it can't read.
+        """
+        from datetime import UTC
+
+        from scout.agent_runtimes import registry
+        from scout.agent_runtimes.base import FailureKind
+        from scout.scripts.rate_limit_reset import log_tail_lines, write_runtime_limit_row
+
+        try:
+            adapter = registry.get(runtime)
+        except KeyError as e:
+            typer.echo(f"error: {e.args[0]}", err=True)
+            raise typer.Exit(2) from e
+        tail = log_tail_lines(log)
+        if tail is None:
+            typer.echo(f"error: can't read {log}", err=True)
+            raise typer.Exit(2)
+        failure = adapter.classify_failure(tail, exit_code)
+        resets = failure.resets_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if failure.resets_at else None
+        limited = failure.kind == FailureKind.USAGE_LIMIT
+        if limited and write_tracker:
+            write_runtime_limit_row(
+                None, runtime=adapter.id, log=log, detail=failure.detail, resets_at=failure.resets_at
+            )
+        if as_json:
+            typer.echo(_json.dumps({"kind": str(failure.kind), "resets_at": resets, "detail": failure.detail}))
+        else:
+            typer.echo(f"{failure.kind}{f' (resets {resets})' if resets else ''}: {failure.detail}")
+        raise typer.Exit(0 if limited else 1)
 
     @agent_runtime_app.command("check")
     def cli_agent_runtime_check(
