@@ -24,7 +24,7 @@ INTEGRATION = PLUGIN / "phases" / "research" / "knowledge-integration.md"
 COMMIT = PLUGIN / "phases" / "research" / "commit-notify.md"
 INBOX = PLUGIN / "phases" / "core" / "inbox-processing.md"
 RUNNER = PLUGIN / "templates" / "run-research.sh.tmpl"
-SUB_GROUPS = {"question", "understanding", "evidence", "timeline", "experiment", "migration"}  # ruling R1
+SUB_GROUPS = {"question", "understanding", "standing", "evidence", "timeline", "experiment", "migration"}  # ruling R1
 # `scoutctl lab <word>( <word>)?`, and a backticked short form (`lab reply …`) the text uses after naming scoutctl.
 _LAB_COMMAND = re.compile(r"(?:scoutctl |`)lab ([a-z][a-z-]*)(?: ([a-z][a-z-]*))?")
 
@@ -273,6 +273,7 @@ def test_every_lab_command_named_exists() -> None:
     # Step 3d's thread updates, the wrap's gather and the inbox route.
     assert {
         ("understanding", "set"),
+        ("standing", "set"),
         ("question", "answer"),
         ("evidence", "add"),
         ("timeline", "add"),
@@ -342,6 +343,23 @@ def test_step_3d_updates_the_thread_after_the_topic_notes() -> None:
     assert "Do NOT create action items" in step_3c
     assert "research→Scout findings path" in step_3c
     assert "otherwise, its insights line in the wrap" in step_3c
+
+
+def test_step_3d_rewrites_where_it_stands_right_after_the_understanding() -> None:
+    """Task 11: a run that landed a result or changed the understanding rewrites the thread's where-it-stands,
+    as the bullet right after the `understanding set` bullet."""
+    bullets = [
+        line
+        for line in _text(INTEGRATION).split("## Step 3d: Update the thread", 1)[1].splitlines()
+        if line.startswith("- ")
+    ]
+    understanding = next(i for i, bullet in enumerate(bullets) if "lab understanding set" in bullet)
+    standing = bullets[understanding + 1]
+    assert "`scripts/scoutctl lab standing set <slug> --file <tmp>`" in standing
+    assert "landed a result or changed the understanding" in standing
+    assert "Where it stands" in standing and "three to five plain lines" in standing
+    assert "at most 800 characters" in standing
+    assert "lab question answer" in bullets[understanding + 2]
 
 
 def test_step_3d_tells_a_run_to_read_the_study_lint() -> None:
