@@ -8,7 +8,10 @@ design spec at
   1. Load the vault ``schedule.yaml`` (or plugin defaults).
   2. Read ``usage-tracker.jsonl`` to build per-slot ``last_fire_ts`` index.
   3. Compute due slots: weekday match + target time passed + last fire older
-     than today's target + not within cooldown.
+     than the target + not within cooldown. The target is today's, or
+     yesterday's while its missed window is open. A slot already fired for
+     its target is due again when the run ledger says that run did not happen
+     (``REOFFER_SKIPS``, ``REOFFER_FAILURES``), twice at most.
   4. Apply per-slot ``on_miss`` policy (fire / skip / collapse-within-type).
   5. Pre-spawn TCP probe of ``api.anthropic.com:443`` to guard against
      wake-from-sleep races where Wi-Fi has not reconnected yet.
@@ -39,7 +42,7 @@ import traceback
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from scout import config as scout_config
@@ -57,6 +60,9 @@ from scout.schedule import (
     load_default_schedule,
     load_schedule,
 )
+
+if TYPE_CHECKING:
+    from scout.health import OutcomeRow
 
 # ----- module-level constants ---------------------------------------------
 
@@ -77,6 +83,18 @@ EVENT_LOG_PREFIX = "schedule-events-"
 # source file; full JSONL scan rebuilds and rewrites the cache on miss.
 LAST_FIRE_CACHE_FILENAME = "last-fire.json"
 _LAST_FIRE_CACHE_SCHEMA_VERSION = 1
+
+# A slot is spent when its run is spawned. It is offered again, inside its missed window, when the
+# run ledger says that run did not happen for a reason that can clear by itself: it lost the wait
+# for the session lock or the Repository Writer Lease, or it failed before a session started (the
+# sign-in race, the organization's settings not loaded yet, no session inside the start timeout).
+# Nothing was spent on such a run. A run that did start a session, or that only a person or the
+# next day can unblock (budget, an expired login, the gates, the sandbox), is not offered again.
+REOFFER_SKIPS = frozenset({"skipped_lock", "skipped_lease"})
+REOFFER_FAILURES = frozenset({"auth_race", "org_settings", "start_timeout"})
+REOFFER_MAX = 2  # times a slot is offered again for one target: three runs at most
+REOFFER_GAP = _dt.timedelta(minutes=10)  # from the end of the run that did not happen
+FIRE_MATCH_SLACK = _dt.timedelta(seconds=120)  # health.FIRE_MATCH_SLACK: a fire and its run's row
 
 # Mode-name rename map applied when reading legacy session-tokens.jsonl rows.
 # Ships in Plan 5 to bridge pre-rename JSONL data through to post-rename slot
@@ -101,12 +119,13 @@ _LEGACY_MODE_RENAME: dict[str, str] = {
 
 @dataclass(frozen=True)
 class SlotCandidate:
-    """A slot whose target time has passed today (pre-policy classification)."""
+    """A slot whose target time has passed (pre-policy classification)."""
 
     slot_key: str
     slot: Slot
-    target: _dt.datetime  # today's target as tz-aware datetime
+    target: _dt.datetime  # tz-aware: today's target, or yesterday's while its missed window is open
     last_fire: _dt.datetime | None  # tz-aware; None if never fired
+    attempt: int = 1  # 2 or 3 when the slot already fired for this target and is offered again
 
 
 @dataclass(frozen=True)
@@ -368,30 +387,111 @@ def _weekday_name(dt: _dt.datetime) -> str:
     return ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][dt.weekday()]
 
 
+def _due_target(slot: Slot, now: _dt.datetime) -> _dt.datetime | None:
+    """The target to judge at ``now``: today's once it has passed, else yesterday's while its
+    missed window is still open (a 22:00 slot with a six-hour window is due until 04:00).
+
+    None when neither applies. Yesterday's target outside its window is not returned: it went
+    stale, and was reported stale, yesterday.
+    """
+    today = slot.target_today(now=now)
+    if today is not None and today <= now:
+        return today
+    yesterday = slot.target_on(now=now, days_ago=1)
+    if yesterday is not None and now - yesterday <= _dt.timedelta(hours=slot.missed_window_hours):
+        return yesterday
+    return None
+
+
+def _can_clear(row: OutcomeRow) -> bool:
+    """Whether ``row`` ended a run that did not happen, for a reason that can clear by itself."""
+    if row.outcome in REOFFER_SKIPS:
+        return True
+    return row.outcome == "failed" and row.failure_class in REOFFER_FAILURES
+
+
+def _next_attempt(
+    rows: Iterable[OutcomeRow], slot_key: str, *, target: _dt.datetime, fired: _dt.datetime, now: _dt.datetime
+) -> int | None:
+    """The attempt to make now (2 or 3) for a slot already fired for ``target``, or None to leave it.
+
+    The fire is recorded when the run is spawned, so by itself it says nothing about whether the
+    run happened. The run ledger does: the slot is offered again when the run of its latest fire
+    ended without a session for a reason that can clear by itself (``_can_clear``), at least
+    ``REOFFER_GAP`` ago, and it has not been offered again ``REOFFER_MAX`` times for this target.
+    A fire whose run has no row yet is still running, or left none: it is not offered again.
+    """
+    attempts = [r for r in rows if r.slot == slot_key and r.finished_at >= target]
+    if not attempts or len(attempts) > REOFFER_MAX:
+        return None
+    last = max(attempts, key=lambda r: r.finished_at)
+    # The index holds the dispatch or the session's end, a moment before the row's finished_at
+    # (health._schedule_findings matches them the same way).
+    if last.finished_at < fired - FIRE_MATCH_SLACK:
+        return None
+    if not _can_clear(last) or now - last.finished_at < REOFFER_GAP:
+        return None
+    return len(attempts) + 1
+
+
 def _compute_due_slots(
     schedule: Schedule,
     last_fire: dict[str, _dt.datetime],
     now: _dt.datetime,
+    *,
+    outcomes: Callable[[], Iterable[OutcomeRow]] | None = None,
 ) -> list[SlotCandidate]:
-    """Return slots whose target has passed today and aren't blocked by cooldown."""
+    """Return slots whose target has passed and that are not blocked by a cooldown.
+
+    A slot's target is today's, or yesterday's while its missed window is open (``_due_target``).
+    A slot already fired for that target is a candidate again only when ``outcomes`` (the run
+    ledger's rows; read once, and only if such a slot exists) says its run did not happen
+    (``_next_attempt``). Without ``outcomes`` a fired slot stays fired.
+    """
     candidates: list[SlotCandidate] = []
+    rows: list[OutcomeRow] | None = None
     for key, slot in schedule.items():
-        target = slot.target_today(now=now)
+        target = _due_target(slot, now)
         if target is None:
-            continue  # weekday excluded
-        if target > now:
-            continue  # target in the future
+            continue  # weekday excluded, target in the future, or yesterday's window closed
         prev_fire = last_fire.get(key)
+        if prev_fire is not None and prev_fire >= target:
+            # Already fired for this target. Offered again only inside the missed window, so a
+            # slot that fired never turns into a stale skip. The cooldown does not apply: it
+            # spaces runs that happened.
+            if outcomes is None or now - target > _dt.timedelta(hours=slot.missed_window_hours):
+                continue
+            if rows is None:
+                rows = list(outcomes())
+            attempt = _next_attempt(rows, key, target=target, fired=prev_fire, now=now)
+            if attempt is None:
+                continue
+            candidates.append(
+                SlotCandidate(slot_key=key, slot=slot, target=target, last_fire=prev_fire, attempt=attempt)
+            )
+            continue
         # Cooldown: don't fire if last fire is within cooldown_minutes.
         if prev_fire is not None and slot.cooldown_minutes > 0:
             cooldown = _dt.timedelta(minutes=slot.cooldown_minutes)
             if now - prev_fire < cooldown:
                 continue
-        # Already fired today (last_fire >= today's target) → not a candidate.
-        if prev_fire is not None and prev_fire >= target:
-            continue
         candidates.append(SlotCandidate(slot_key=key, slot=slot, target=target, last_fire=prev_fire))
     return candidates
+
+
+def _run_outcomes(vault: Path) -> list[OutcomeRow]:
+    """The run ledger's rows, in file order. Empty when it can't be read: every fired slot then
+    stays fired, as it did before slots were offered again.
+
+    Imported here: only a tick that finds a fired slot still inside its missed window reads it.
+    """
+    try:
+        from scout.health import read_outcomes
+
+        return read_outcomes(vault)
+    except Exception as exc:  # noqa: BLE001 - a ledger the tick can't read must not stop the schedule
+        print(f"scout: schedule tick: run ledger not read: {type(exc).__name__}", file=sys.stderr)
+        return []
 
 
 def candidates_by_key(
@@ -918,7 +1018,7 @@ def _do_tick(
     last_fire = _get_last_fire_index(state_dir, tracker_path)
     now = _now()
 
-    candidates = _compute_due_slots(schedule, last_fire, now)
+    candidates = _compute_due_slots(schedule, last_fire, now, outcomes=lambda: _run_outcomes(vault))
     cand_index = candidates_by_key(candidates)
     decisions = _apply_miss_rules(candidates, now=now)
 
@@ -953,6 +1053,7 @@ def _do_tick(
     if winner_key is not None:
         winner_slot = schedule[winner_key]
         winner_target = cand_index[winner_key].target
+        winner_attempt = cand_index[winner_key].attempt
         try:
             pid = _spawn_runner(vault, winner_key, winner_slot)
         except (FileNotFoundError, OSError, ConfigError) as exc:
@@ -991,6 +1092,8 @@ def _do_tick(
                     "target_utc": _target_utc_iso(winner_target),
                     "runner": winner_slot.runner,
                     "pid_spawned": pid,
+                    # Only when the slot is offered again: its earlier run for this target did not happen.
+                    **({"attempt": winner_attempt} if winner_attempt > 1 else {}),
                 },
             )
             result.fired.append(winner_key)
