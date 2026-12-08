@@ -162,6 +162,26 @@ struct LabContractTests {
         #expect(doc.slug == "summary-drift")
     }
 
+    /// `switches` is what the walkthrough's Experiments step is worded from. The expected
+    /// values are read from the fixture's own JSON, never assumed.
+    @Test func listFixtureDecodesSwitches() throws {
+        let raw = try #require(JSONSerialization.jsonObject(with: Self.fixture("lab-list")) as? [String: Any])
+        let json = try #require(raw["switches"] as? [String: Any])
+        let switches = try #require(LabDecode.list(Self.fixture("lab-list")).switches)
+        #expect(switches.experiments == (try #require(json["experiments"] as? Bool)))
+        #expect(switches.detached == (try #require(json["detached"] as? Bool)))
+        #expect(switches.weights == (try #require(json["weights"] as? Bool)))
+        #expect(switches.gpu == (try #require(json["gpu"] as? Bool)))
+    }
+
+    /// An engine that doesn't send `switches` still decodes, with no switches.
+    @Test func aListWithoutSwitchesDecodesNil() throws {
+        let data = try Self.editedList { $0.removeValue(forKey: "switches") }
+        let list = try LabDecode.list(data)
+        #expect(list.switches == nil)
+        #expect(list.threads.first?.slug == "summary-drift")
+    }
+
     @Test func unknownSchemaIsRefused() throws {
         let data = try Self.editedList { $0["schema_version"] = 2 }
         #expect(throws: LabDecodeError.unsupportedSchema(2)) { try LabDecode.list(data) }

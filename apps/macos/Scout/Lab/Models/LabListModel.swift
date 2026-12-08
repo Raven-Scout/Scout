@@ -164,3 +164,72 @@ nonisolated enum LabListModel {
         )
     }
 }
+
+// MARK: - Walkthrough
+
+/// Which part of the Lab a walkthrough step's sketch draws.
+nonisolated enum LabWalkthroughPart {
+    case thread, proposals, page, comments, experiments
+}
+
+/// One step of the first-visit walkthrough. `body` may carry inline Markdown emphasis.
+nonisolated struct LabWalkthroughStep: Equatable {
+    let title: String
+    let body: String
+    let part: LabWalkthroughPart
+}
+
+/// The Lab tab's first-visit walkthrough (spec §8): five steps in the right pane while no
+/// thread is chosen, until the owner dismisses it.
+nonisolated enum LabWalkthrough {
+    /// The `UserDefaults` flag "Done" and "Don't show again" set.
+    static let dismissedKey = "lab.walkthroughDismissed"
+
+    /// The five steps, in the spec's order. Step 5 is worded from `lab list`'s
+    /// `switches.experiments`; nil (an engine that doesn't report switches) reads as off.
+    static func steps(experimentsOn: Bool?) -> [LabWalkthroughStep] {
+        [
+            LabWalkthroughStep(
+                title: "What the Lab is",
+                body: "Scout keeps a research thread for each question worth working on: the question, "
+                    + "what it believes so far, its open questions and its evidence. It works on them "
+                    + "in its research runs.",
+                part: .thread),
+            LabWalkthroughStep(
+                title: "Scout proposes, you approve",
+                body: "Research runs suggest new threads under *Needs you*. Nothing is researched until "
+                    + "you approve it; reject what you don't want, and close a thread when it's done.",
+                part: .proposals),
+            LabWalkthroughStep(
+                title: "Read a thread in a minute",
+                body: "*Where it stands* says what the thread believes now and how old that is. "
+                    + "*Latest results* lists what finished and what's running, newest first.",
+                part: .page),
+            LabWalkthroughStep(
+                title: "Steer with comments",
+                body: "Comment on a thread, a question or an experiment. Scout answers it in its next "
+                    + "research run, before other work. 💬 marks a new reply.",
+                part: .comments),
+            LabWalkthroughStep(
+                title: "Experiments",
+                body: experimentsOn == true
+                    ? "Experiments are on: Scout may run small scripts to test a question. "
+                        + "⚗ marks a thread with one planned or running."
+                    : "Experiments are off, so Scout only reads and writes. They stay off until you "
+                        + "turn them on in Scout's run-broker config.",
+                part: .experiments),
+        ]
+    }
+
+    /// Whether the right pane shows the panel: no thread chosen, and either not dismissed
+    /// or the Lab has no threads yet. ("How the Lab works" brings it back past a dismissal;
+    /// that is the view's own state.)
+    static func showsPanel(selection: String?, dismissed: Bool, threadCount: Int) -> Bool {
+        selection == nil && (!dismissed || threadCount == 0)
+    }
+
+    /// "2 of 5" for the second of five steps.
+    static func position(_ index: Int, of count: Int) -> String {
+        "\(index + 1) of \(count)"
+    }
+}

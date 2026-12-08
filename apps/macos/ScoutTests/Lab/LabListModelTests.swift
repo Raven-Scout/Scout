@@ -286,6 +286,57 @@ struct LabListModelTests {
         #expect(row.latestLine == nil)
     }
 
+    // MARK: - Walkthrough
+
+    @Test func walkthroughHasFiveStepsInTheSpecsOrder() {
+        for on in [true, false, nil] as [Bool?] {
+            let steps = LabWalkthrough.steps(experimentsOn: on)
+            #expect(steps.map(\.title) == [
+                "What the Lab is",
+                "Scout proposes, you approve",
+                "Read a thread in a minute",
+                "Steer with comments",
+                "Experiments",
+            ])
+            #expect(steps.map(\.part) == [.thread, .proposals, .page, .comments, .experiments])
+            #expect(steps.allSatisfy { !$0.body.isEmpty })
+        }
+    }
+
+    /// Step 5 is worded from `switches.experiments`; an engine that doesn't report
+    /// switches reads as experiments off.
+    @Test func experimentsStepFollowsTheSwitch() throws {
+        let on = try #require(LabWalkthrough.steps(experimentsOn: true).last)
+        let off = try #require(LabWalkthrough.steps(experimentsOn: false).last)
+        let unknown = try #require(LabWalkthrough.steps(experimentsOn: nil).last)
+        #expect(on.body != off.body)
+        #expect(unknown == off)
+        #expect(on.body.contains("⚗"))
+        #expect(off.body.contains("run-broker"))
+        // The first four steps don't depend on the switch.
+        #expect(Array(LabWalkthrough.steps(experimentsOn: true).prefix(4))
+                == Array(LabWalkthrough.steps(experimentsOn: false).prefix(4)))
+    }
+
+    @Test func walkthroughShowsWithNoThreadChosen() {
+        // A chosen thread replaces it, dismissed or not.
+        #expect(!LabWalkthrough.showsPanel(selection: "summary-drift", dismissed: false, threadCount: 3))
+        #expect(!LabWalkthrough.showsPanel(selection: "summary-drift", dismissed: true, threadCount: 0))
+        // Not dismissed: it shows.
+        #expect(LabWalkthrough.showsPanel(selection: nil, dismissed: false, threadCount: 3))
+        #expect(LabWalkthrough.showsPanel(selection: nil, dismissed: false, threadCount: 0))
+        // Dismissed: only while the Lab has no threads yet.
+        #expect(LabWalkthrough.showsPanel(selection: nil, dismissed: true, threadCount: 0))
+        #expect(!LabWalkthrough.showsPanel(selection: nil, dismissed: true, threadCount: 1))
+    }
+
+    @Test func walkthroughPositionCountsFromOne() {
+        #expect(LabWalkthrough.position(0, of: 5) == "1 of 5")
+        #expect(LabWalkthrough.position(1, of: 5) == "2 of 5")
+        #expect(LabWalkthrough.position(4, of: 5) == "5 of 5")
+        #expect(LabWalkthrough.dismissedKey == "lab.walkthroughDismissed")
+    }
+
     @Test func relativeDayIsNilForNilOrUnreadable() {
         func day(_ iso: String?) -> String? { LabListModel.relativeDay(iso, now: Self.now, calendar: Self.utc) }
         #expect(day(nil) == nil)

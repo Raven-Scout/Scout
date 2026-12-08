@@ -25,6 +25,24 @@ struct LabListViewTests {
         #expect(LabListCopy.failed("Error: lab lock busy") == "Couldn't read the lab: lab lock busy")
     }
 
+    @Test func walkthroughCopyIsPlain() {
+        #expect(LabListCopy.howItWorks == "How the Lab works")
+        #expect(LabListCopy.dontShowAgain == "Don't show again")
+        #expect(LabListCopy.back == "Back")
+        #expect(LabListCopy.next == "Next")
+        #expect(LabListCopy.done == "Done")
+    }
+
+    /// Every step of the walkthrough draws, with experiments on, off and unreported.
+    @Test func rendersEachWalkthroughStep() {
+        for on in [true, false, nil] as [Bool?] {
+            let steps = LabWalkthrough.steps(experimentsOn: on)
+            for index in steps.indices {
+                ViewHost.render(LabWalkthroughPanel(steps: steps, index: .constant(index), onDismiss: {}))
+            }
+        }
+    }
+
     /// What the engine answers `lab list` with, and the availability that leaves.
     enum Answer: String, CaseIterable, CustomTestStringConvertible {
         case fixture, empty, engineTooOld, failed

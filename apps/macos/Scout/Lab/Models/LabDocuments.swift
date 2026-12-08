@@ -14,12 +14,33 @@ nonisolated struct LabListDocument: Decodable, Equatable, Sendable {
     var schemaVersion: Int
     var threads: [LabThreadSummary]
     var needsYou: LabNeedsYou
+    /// The run broker's switches; nil from an engine that doesn't send them.
+    var switches: LabSwitches?
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version"
         case threads
         case needsYou = "needs_you"
+        case switches
     }
+}
+
+nonisolated extension LabListDocument {
+    /// `switches` is read without a schema bump, so a list from an engine that doesn't
+    /// send it reads as nil. Every other key is required, as before.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try c.decode(Int.self, forKey: .schemaVersion)
+        threads = try c.decode([LabThreadSummary].self, forKey: .threads)
+        needsYou = try c.decode(LabNeedsYou.self, forKey: .needsYou)
+        switches = try c.decodeIfPresent(LabSwitches.self, forKey: .switches)
+    }
+}
+
+/// The run broker's switches, as `lab list` reports them. The walkthrough's Experiments
+/// step is worded from `experiments`.
+nonisolated struct LabSwitches: Decodable, Equatable, Sendable {
+    var experiments, detached, weights, gpu: Bool
 }
 
 nonisolated struct LabNeedsYou: Decodable, Equatable, Sendable {
