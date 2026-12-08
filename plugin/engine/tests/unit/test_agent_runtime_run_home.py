@@ -128,6 +128,35 @@ def test_a_run_gets_a_fresh_agy_home(base: Path) -> None:
     assert run_home.check(str(home), RID, base) == home
 
 
+def test_a_run_home_has_empty_private_xdg_folders(base: Path) -> None:
+    """The run sandbox protects ~/.config and ~/.local/share by name (#906), so a run can't make them: each run home
+    starts with both, empty, 0700, even from a template an older install made without them."""
+    template = _template(base)
+    assert not (template / ".config").exists() and not (template / ".local").exists()
+    home = run_home.prepare(RID, owner_pid=os.getpid(), base=base)
+    for rel in run_home.XDG_FOLDERS:
+        path = home / rel
+        assert path.is_dir() and not path.is_symlink() and list(path.iterdir()) == [], rel
+        assert path.stat().st_mode & 0o777 == 0o700, rel
+    assert not (template / ".config").exists()  # the clone's, never the template's
+
+
+def test_a_template_s_own_xdg_folders_are_kept(base: Path) -> None:
+    template = _template(base)
+    (template / ".config").mkdir(mode=0o700)
+    (template / ".local" / "share").mkdir(parents=True, mode=0o700)
+    assert run_home.make_xdg_folders(template) == []
+    home = run_home.prepare(RID, owner_pid=os.getpid(), base=base)
+    assert all((home / rel).is_dir() for rel in run_home.XDG_FOLDERS)
+
+
+def test_xdg_folders_are_never_made_through_a_file(base: Path) -> None:
+    template = _template(base)
+    (template / ".local").write_text("not a folder\n")
+    with pytest.raises(run_home.RunHomeError, match="isn't a folder|couldn't make"):
+        run_home.make_xdg_folders(template)
+
+
 def test_the_run_home_is_removed_after_the_run(base: Path) -> None:
     _template(base)
     home = run_home.prepare(RID, owner_pid=os.getpid(), base=base)

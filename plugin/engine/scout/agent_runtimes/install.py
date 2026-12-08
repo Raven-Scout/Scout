@@ -8,7 +8,8 @@ Every scheduled agy run gets a ``HOME`` cloned from ``~/.scout-agent-homes/antig
 2. agy's first start in it, outside the sandbox and without a model turn (``agy models``: signed out it exits 1
    in under a second, having written ``~/.gemini/config``'s first-start files; ``agy -p /usage`` waits on a
    sign-in instead. 2C.4 spike, agy 1.5.25). A run never makes a first start: the run profile denies those files;
-3. :data:`run_home.PRUNE`'s entries removed, so no clone starts with a conversation or the first start's logs;
+3. :data:`run_home.PRUNE`'s entries removed, so no clone starts with a conversation or the first start's logs,
+   and :data:`run_home.XDG_FOLDERS` made, empty and private (#906 review);
 4. Scout's ``scout`` key in the template's ``.gemini/config/hooks.json`` (``antigravity_gate.gate_config``),
    every other key kept. It is never the owner's own ``~/.gemini``.
 
@@ -211,6 +212,7 @@ def links(runtime_id: str, template: Path) -> list[str]:
     found.extend(
         f"{template / rel} is a link" for rel in FIRST_START_FILES.get(runtime_id, ()) if (template / rel).is_symlink()
     )
+    found.extend(e for e in run_home.xdg_links(template) if e not in found)
     return found
 
 
@@ -383,6 +385,10 @@ def _install(
     except run_home.RunHomeError as e:
         raise InstallError(str(e)) from e
     report.changed.extend(f"removed {rel}" for rel in removed)
+    try:
+        report.changed.extend(f"made {rel}, empty" for rel in run_home.make_xdg_folders(template))
+    except run_home.RunHomeError as e:
+        raise InstallError(str(e)) from e
     report.changed.extend(f"wrote Scout's hooks into {rel}" for rel in _write_hooks(runtime_id, template, scoutctl))
     if started is not None and _asks_for_sign_in(runtime_id, started.output):
         # The first start already said the template is signed out: recorded, so health and the runners' check

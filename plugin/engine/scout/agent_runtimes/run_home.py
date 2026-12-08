@@ -77,6 +77,11 @@ FORBIDDEN: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini/antigravity
 # access as Claude runs (2026-12-08).
 ACCOUNT_CONFIG: Mapping[str, tuple[str, ...]] = {"antigravity": ("git", "gh")}
 _GIT_CONFIG = ".gitconfig"  # git's own, read before the config folder's git/config
+# The XDG config and data folders every run home starts with, empty and private (#906 review). The run sandbox
+# protects ~/.config and ~/.local/share (and $XDG_CONFIG_HOME, $XDG_DATA_HOME) by name, so a run can't make them in
+# its own home: a CLI that reads them finds real, empty folders, never a missing one it would try to create.
+# ``install`` makes them in the template and :func:`prepare` in each clone, in case the template lacks them.
+XDG_FOLDERS: tuple[str, ...] = (".config", ".local/share")
 # A run home's name: the runner's pid (so a dead runner's leftover can be told) and a random part.
 _NAME_RE = re.compile(r"^([1-9][0-9]{0,9})-[0-9a-f]{12}$")
 
@@ -189,6 +194,45 @@ def prune(home: Path, runtime_id: str, *, clone: bool = False) -> list[str]:
             continue
         removed.append(rel)
     return removed
+
+
+def xdg_links(home: Path) -> list[str]:
+    """Each folder of :data:`XDG_FOLDERS` (or one on the way to it) in ``home`` that is a link: a CLI would read or
+    write through it, outside the home."""
+    found: list[str] = []
+    for rel in XDG_FOLDERS:
+        path = home
+        for part in Path(rel).parts:
+            path = path / part
+            if path.is_symlink() and f"{path} is a link" not in found:
+                found.append(f"{path} is a link")
+    return found
+
+
+def make_xdg_folders(home: Path) -> list[str]:
+    """Make each of :data:`XDG_FOLDERS` missing from ``home`` (a template or a clone), mode 0700; the ones made,
+    relative. One already there is kept as it is. :class:`RunHomeError` when one, or a folder on the way to it, is a
+    link or not a folder: it is never written through."""
+    if found := xdg_links(home):
+        raise RunHomeError(f"{found[0]}: refusing to make the XDG folders through it")
+    made: list[str] = []
+    for rel in XDG_FOLDERS:
+        path = home
+        for part in Path(rel).parts:
+            path = path / part
+            try:
+                path.mkdir(mode=0o700)
+            except FileExistsError:
+                pass
+            except OSError as e:
+                raise RunHomeError(f"couldn't make {path}: {e}") from e
+            else:
+                path.chmod(0o700)  # whatever the umask
+                if path == home / rel:
+                    made.append(rel)
+            if path.is_symlink() or not path.is_dir():
+                raise RunHomeError(f"{path} is a link or isn't a folder")
+    return made
 
 
 def forbidden(home: Path, runtime_id: str) -> list[str]:
@@ -308,6 +352,7 @@ def prepare(runtime_id: str, *, owner_pid: int | None = None, base: Path | None 
                 f"scoutctl agent-runtime install {runtime_id} --check"
             )
         prune(dest, runtime_id, clone=True)
+        make_xdg_folders(dest)  # a template an older install made has none (#906 review)
         return check(dest, runtime_id, base)
     except BaseException:
         shutil.rmtree(dest, ignore_errors=True)
