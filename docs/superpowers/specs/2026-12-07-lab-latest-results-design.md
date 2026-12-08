@@ -162,8 +162,8 @@ the two-release rollout below._
 - **Counting "since".** Most feed items carry only a date, so a plain date comparison either miscounts the result
   that prompted the rewrite or misses one landing later the same day. So `standing set` also records, in
   frontmatter `standing_covers`, the keys (`<kind>:<id>`) of the feed items dated on the stamp's own day.
-  `results_since` = items dated after that day, plus same-day items not in `standing_covers`. Undated items never
-  count.
+  `results_since` = items dated after that day, plus same-day items not in `standing_covers`. When a same-day item
+  and the stamp both carry a time, an item at or before the stamp does not count. Undated items never count.
 - **Who writes it:** research runs, whenever they land a result or change the understanding
   (`plugin/phases/research/knowledge-integration.md` gains the step next to `understanding set`). That file is
   the only instruction change in this repo. The researcher-session and coordinator instructions live in the
@@ -259,11 +259,13 @@ researched until you approve it; reject what you don't want.
                                      Don't show again
 ```
 
-**When it shows.** In the right pane, whenever no thread is selected and either the owner hasn't dismissed it or
-the Lab has no threads yet. Choosing a thread replaces it, as today, and doesn't count as dismissing. "Done" on
-the last step and "Don't show again" dismiss it for good (a `UserDefaults` flag). Once dismissed, the empty right
-pane shows today's "Choose a thread to read it." with a "How the Lab works" link under it, and the list header
-gains the same link; both bring the panel back from step 1.
+**When it shows.** In the right pane, whenever no thread is selected and the owner hasn't dismissed it. That
+includes an empty Lab: a first visit with no threads yet opens on the panel. Choosing a thread replaces it, as
+today, and doesn't count as dismissing. "Done" on the last step and "Don't show again" dismiss it for good (a
+`UserDefaults` flag), in an empty Lab too: showing it again there would send the owner who just pressed Done
+straight back to step 1. Once dismissed, the empty right pane shows today's "Choose a thread to read it." with a
+"How the Lab works" link under it (in an empty Lab, only the link: the list already says there are no threads
+yet), and the list header gains the same link; both bring the panel back from step 1.
 
 **The five steps** (copy may be tightened, not changed in substance):
 
@@ -283,7 +285,8 @@ gains the same link; both bring the panel back from step 1.
 **Engine.** None beyond decoding `switches`, which `lab list` already sends. Explaining the app's own screen is
 the app's job; the engine stays the source of every fact the panel states.
 
-**Accessibility.** Back and Next work from the keyboard; VoiceOver reads "Step 2 of 5" and the step's title; the
+**Accessibility.** Back and Next work from the keyboard (⌘[ and ⌘]; not Return, which in a main-window pane
+would fire from anywhere); VoiceOver reads "Step 2 of 5" and the step's title; the
 step change respects Reduce Motion.
 
 ## Constraints
