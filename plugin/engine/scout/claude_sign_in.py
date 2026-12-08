@@ -26,6 +26,7 @@ import os
 import re
 import select
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -408,6 +409,9 @@ def _cancel_held() -> Iterator[None]:
     _GATE.holding = True
     try:
         yield
+    except BaseException:
+        _GATE.held = False  # the block failed, and that is what gets reported: no stale Cancel later
+        raise
     finally:
         _GATE.holding = False
     if _GATE.held and not _GATE.deferred:
@@ -583,6 +587,8 @@ def run_setup_token_on_pty(
         on_event(SignInEvent("waiting_for_browser"))
         while True:
             if clock() > deadline:
+                # Reported as timed_out even if the CLI then can't be reaped (_end gives None): the time
+                # limit is what ended it. A Cancel likewise stays "cancelled" (the except below).
                 _end(proc, exited)
                 return None, screen.raw
             if clock() - last_drawn >= _SETTLED_SECONDS and _settled(screen):
@@ -621,9 +627,16 @@ def run_setup_token_on_pty(
                 # What it drew just before exiting; a child it left writing can't hold this open.
                 _drain(master, screen, on_event, until=min(clock() + _DRAIN_SECONDS, deadline), clock=clock)
                 return _ended(_end(proc, exited)), screen.raw
+    except CliStuck:  # _end already ran and couldn't reap it: a second try would only wait again
+        raise
     except BaseException:
         if proc is not None and exited is not None:
             _end(proc, exited)
+        elif proc is not None:  # started, but the exit watch couldn't be set up (EMFILE, ENOMEM)
+            # Not reaped yet, so its group id is still its own.
+            _kill_group(proc.pid, signal.SIGKILL)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=3)
         raise
     finally:
         if exited is not None:
@@ -818,6 +831,8 @@ def cancel_on_signals() -> Iterator[None]:
         for s, h in previous.items():
             signal.signal(s, h)
         _GATE.deferred = False
+        _GATE.holding = False
+        _GATE.held = False
 
 
 @dataclass(frozen=True)
@@ -859,15 +874,34 @@ def sign_in_lock(path: Path) -> Iterator[LockRefusal | None]:
 def _lock_error_message(path: Path, e: OSError) -> str:
     """Why the lock at ``path`` couldn't be made or opened, and what to do, by the error."""
     what = e.strerror or str(e)
-    if e.errno in (errno.EACCES, errno.EPERM):
-        return f"Scout isn't allowed to make the sign-in lock at {path} ({what}). Check who owns that folder."
+    if e.errno in (errno.EACCES, errno.EPERM):  # permissions, a locked file or a privacy setting
+        return f"Scout wasn't allowed to make the sign-in lock at {path}: {what}."
     if e.errno == errno.EROFS:
-        return f"The sign-in lock at {path} is on a disk Scout can't write to ({what})."
+        return f"Scout can't write to the disk for the sign-in lock at {path}: {what}."
     if e.errno in (errno.ENOSPC, errno.EDQUOT):
         return f"The disk for the sign-in lock at {path} is full ({what}). Free some space, then try again."
     if e.errno in (errno.EEXIST, errno.ENOTDIR, errno.EISDIR):
-        return f"Something is in the way of the sign-in lock at {path} ({what}). Move it, then try again."
+        return (
+            f"Something at {_in_the_way(path)} is in the way of the sign-in lock at {path} ({what}). "
+            "Move it, then try again."
+        )
     return f"Couldn't use the sign-in lock at {path}: {what}. Try again."
+
+
+def _in_the_way(path: Path) -> Path:
+    """What blocks the lock: the nearest existing name above it that isn't a folder (a file where
+    one should be), else the lock's own name (a folder there, for EISDIR)."""
+    for above in (path.parent, *path.parent.parents):
+        try:
+            mode = above.stat().st_mode  # a link to a folder is a folder, as mkdir sees it
+        except FileNotFoundError:
+            if above.is_symlink():  # a link to nothing
+                return above
+            continue  # not there yet: look further up
+        except OSError:  # pragma: no cover - a folder above that can't be looked at
+            continue
+        return path if stat.S_ISDIR(mode) else above
+    return path  # pragma: no cover - the root folder is always there
 
 
 def unsafe_lock_refusal(path: Path, why: str) -> LockRefusal:
