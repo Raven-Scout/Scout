@@ -6,14 +6,21 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
 
 from scout.agent_runtimes import check as rt_check
-from scout.agent_runtimes import consent, registry, run_home
+from scout.agent_runtimes import consent, install, registry, run_home
 from scout.agent_runtimes import exec as rt_exec
-from scout.agent_runtimes.antigravity import DECLARED_CAPABILITIES, MARKER_WORDS, RUN_HOME_NOT_SIGNED_IN, Antigravity
+from scout.agent_runtimes.antigravity import (
+    DECLARED_CAPABILITIES,
+    MARKER_WORDS,
+    RUN_HOME_NO_TEMPLATE,
+    RUN_HOME_NOT_SIGNED_IN,
+    Antigravity,
+)
 from scout.agent_runtimes.base import (
     HOOK_CAPABILITIES,
     TIER_L_REQUIRES,
@@ -557,15 +564,87 @@ def test_live_run_tells_an_agy_run_from_the_owners_sessions(command: str, is_run
     assert (run_processes(Path(_VAULT), table, holder=None) == {300}) is is_run
 
 
-def test_auth_status_is_not_signed_in_for_a_run_home_and_never_asks_the_owners_agy(tmp_path: Path) -> None:
-    """Findings §7.4.5: a run runs in its own HOME, and signing one in is still open. Never a fallback to the
-    owner's own ~/.gemini login: agy isn't even started."""
+def test_auth_status_without_a_template_is_signed_out_and_never_asks_the_owners_agy(tmp_path: Path) -> None:
+    """Findings §7.4.5: a run runs in its own HOME. With no template there is none to sign in, and the owner's own
+    ~/.gemini login is never a fallback: agy isn't even started."""
     log = tmp_path / "ran"
     binary = _fake_agy(tmp_path, f'touch {log}; echo "Quota: 40% used"')
     auth = Antigravity().auth_status(binary)
-    assert (auth.signed_in, auth.mode, auth.detail) == (False, "per-run home", RUN_HOME_NOT_SIGNED_IN)
-    assert auth.detail == "not signed in (per-run home)"
+    assert (auth.signed_in, auth.mode, auth.detail) == (False, "per-run home", RUN_HOME_NO_TEMPLATE)
     assert not log.exists()
+
+
+@pytest.mark.parametrize(
+    ("body", "signed_in", "detail"),
+    [
+        ('echo "Please sign in to use Antigravity." >&2; exit 1', False, RUN_HOME_NOT_SIGNED_IN),  # 1.5.25, signed out
+        ('echo "gemini-3.1-pro"; echo "gemini-3.5-flash"', True, "Google sign-in (agy models answered)"),
+        ("exit 3", None, "agy models exited 3"),
+    ],
+)
+def test_auth_status_asks_agy_models_in_a_throwaway_clone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str, signed_in: bool | None, detail: str
+) -> None:
+    """2C.4: signed out is `agy models` asking for a sign-in, in a clone of the template as a run would see it.
+    Never `agy -p`, which signed out waits on the OAuth URL; the clone is gone after, the template untouched."""
+    agy_home = _make_run_home(monkeypatch)  # makes the template too
+    run_home.remove(agy_home, "antigravity")
+    template = run_home.template_dir("antigravity")
+    seen = tmp_path / "seen"
+    binary = _fake_agy(tmp_path, f'printf "%s|" "$@" "$HOME" > {seen}\nmkdir -p "$HOME/x/log"\n{body}')
+    auth = Antigravity().auth_status(binary)
+    assert (auth.signed_in, auth.mode, auth.detail) == (signed_in, "per-run home", detail)
+    args, home = seen.read_text().rstrip("|").rsplit("|", 1)
+    assert args == "models"  # no -p, no model turn
+    assert Path(home).parent == run_home.runs_dir("antigravity") and not Path(home).exists()
+    assert not (template / "x").exists()  # the probe never ran in the template itself
+
+
+def test_auth_status_never_waits_on_a_hanging_agy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An agy that hangs on the sign-in URL is cut off at MODELS_AUTH_TIMEOUT_S, and reads as can't-tell."""
+    import scout.agent_runtimes.antigravity as agy_mod
+
+    monkeypatch.setattr(agy_mod, "MODELS_AUTH_TIMEOUT_S", 0.5)
+    run_home.remove(_make_run_home(monkeypatch), "antigravity")
+    binary = _fake_agy(tmp_path, 'echo "https://accounts.example/o/oauth2/auth?state=x"; exec sleep 30')
+    t0 = time.monotonic()
+    auth = Antigravity().auth_status(binary)
+    assert (auth.signed_in, auth.detail) == (None, "agy models didn't answer in time")
+    assert time.monotonic() - t0 < 10
+    assert list(run_home.runs_dir("antigravity").iterdir()) == []
+
+
+def test_auth_status_of_a_template_it_cant_clone_cant_tell(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run_home.remove(_make_run_home(monkeypatch), "antigravity")
+    (run_home.template_dir("antigravity") / ".gemini" / "antigravity-cli" / "bin").mkdir()
+    log = tmp_path / "ran"
+    auth = Antigravity().auth_status(_fake_agy(tmp_path, f"touch {log}"))
+    assert (auth.signed_in, auth.detail) == (None, "the run template couldn't be cloned")
+    assert not log.exists()
+
+
+def test_a_run_that_meets_a_sign_in_prompt_is_stopped_by_its_timeout(tmp_path: Path, agy_home: Path) -> None:
+    """2C.4: signed out, agy -p prints the OAuth URL and waits. A run never hangs on it: its run timeout, on by
+    default for agy (no spend flag), stops it with exit 124."""
+    from scout.agent_runtimes import limits
+
+    vault = tmp_path / "Scout"
+    (vault / ".scout-state").mkdir(parents=True)
+    assert limits.limits_for(vault, Antigravity(), "dreaming").run_timeout_s is not None
+    binary = _fake_agy(tmp_path, 'echo "Please sign in: https://accounts.example/o/oauth2/auth?state=x"\nexec sleep 30')
+    launch_ = Antigravity().headless_argv(_req(binary, home=agy_home, vault=vault))
+    ticks = iter(range(1000, 10**6, 30))
+    t0 = time.monotonic()
+    code = rt_exec.run_with_timeout(
+        launch_,
+        {"PATH": "/usr/bin:/bin", "HOME": str(agy_home), "SCOUT_RUN_AWAKE_STARTED": "awake 1000"},
+        timeout_s=60,
+        runtime_name="Antigravity CLI",
+        awake_now=lambda: ("awake", next(ticks)),
+        poll_s=0.05,
+        grace_s=0.5,
+    )
+    assert code == rt_exec.TIMEOUT_EXIT and time.monotonic() - t0 < 15
 
 
 def test_live_run_takes_a_spaced_argv0_only_when_it_is_the_file_here(tmp_path: Path) -> None:
@@ -648,7 +727,7 @@ def test_usage_auth_runs_with_a_runs_env_in_an_empty_folder(tmp_path: Path, monk
 
 
 def test_antigravity_is_refused_until_proven(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each refusal in turn: unproven hooks, then no consent, then local-only paths it can't yet withhold."""
+    """Each refusal in turn: unproven hooks, hooks not installed, no consent, local-only paths it can't yet withhold."""
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     vault = tmp_path / "Scout"
     (vault / ".scout-state").mkdir(parents=True)
@@ -660,6 +739,17 @@ def test_antigravity_is_refused_until_proven(tmp_path: Path, monkeypatch: pytest
     assert refusal is not None and refusal.code == "tier_too_low"  # no probe has proven its hooks (2E)
 
     monkeypatch.setattr(Antigravity, "capabilities", lambda self, v, b, ver: DECLARED_CAPABILITIES | TIER_L_REQUIRES)
+    refusal = rt_check.check(vault, a, **kw)  # type: ignore[arg-type]
+    assert refusal is not None and refusal.code == "version_unverified"  # rule 4b: Scout's hooks aren't installed
+    assert refusal.reason.endswith("run scoutctl agent-runtime install antigravity")
+
+    monkeypatch.setattr(hook_paths, "_transient", lambda _d: False)
+    (tmp_path / "home").mkdir()
+    template = run_home.make_template("antigravity")
+    for rel in install.FIRST_START_FILES["antigravity"]:  # as agy's first start leaves them
+        (template / rel).parent.mkdir(parents=True, exist_ok=True)
+        (template / rel).write_text("{}\n")
+    install.install("antigravity", binary=None)
     refusal = rt_check.check(vault, a, **kw)  # type: ignore[arg-type]
     assert refusal is not None and refusal.code == "provider_not_consented"
 

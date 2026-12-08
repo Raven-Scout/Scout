@@ -642,6 +642,25 @@ def _check_runtime_auth(*, runtime: str, slots: list[str]) -> tuple[list[str], l
     return [], [f"{name} signs in by {auth.mode} ({auth.detail})"]
 
 
+def _check_runtime_install(*, runtime: str, slots: list[str]) -> list[str]:
+    """For a runtime whose runs start in a clone of its template (``run_home``): how that template differs from
+    what ``scoutctl agent-runtime install`` writes (plan 2C.4). Each run on it is refused until it doesn't (check
+    rule 4b, and the first start)."""
+    from scout.agent_runtimes import install, registry, run_home
+
+    if not run_home.uses_run_home(runtime) or runtime not in install.INSTALLABLE:
+        return []
+    report = install.install(runtime, binary=None, check=True)
+    if not report.drift:
+        return []
+    name = registry.get(runtime).display_name
+    return [
+        f"{name}'s run template isn't as Scout writes it ({report.drift[0]}), so the runs of "
+        f"{noun(len(slots), 'slot')} {_slot_list(slots)} on it are refused. Fix: scoutctl agent-runtime install "
+        f"{runtime}"
+    ]
+
+
 def _check_run_sandbox(*, vault: Path, home: Path | None = None) -> tuple[list[str], list[str]]:
     """Whether the next scheduled run would run in the write sandbox (spec 2026-11-15 §8): (warnings, notes).
 
@@ -1804,6 +1823,10 @@ def run_doctor(
                     auth_warnings, auth_notes = _check_runtime_auth(runtime=runtime_id, slots=slots)
                 except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
                     auth_warnings, auth_notes = [], [f"could not check how scheduled runs sign in to {runtime_id}: {e}"]
+                try:
+                    auth_warnings = _check_runtime_install(runtime=runtime_id, slots=slots) + auth_warnings
+                except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+                    auth_notes = [*auth_notes, f"could not check {runtime_id}'s run template: {e}"]
             warnings.extend(auth_warnings)
             notes.extend(auth_notes)
 

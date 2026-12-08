@@ -1977,6 +1977,59 @@ def delegate_findings(
     return found
 
 
+def runtime_auth_findings(vault: Path) -> list[Finding]:
+    """Red while slots resolve to a runtime whose runs start in a HOME of their own (``run_home``) and that home
+    isn't signed in (plan 2C.4, A3): each of their runs fails. From the schedule and the adapter's own
+    ``auth_status``, which starts nothing; never a token or an account name. Claude Code's sign-in is
+    :func:`token_findings`'s. Unreadable runtime settings are ``agent_runtime.fallback``'s and the doctor's, so
+    they are nothing here."""
+    from scout.agent_runtimes import registry, run_home
+    from scout.agent_runtimes.resolve import default_runtime, slot_runtimes
+
+    try:
+        fallback = default_runtime(vault).runtime
+        used: dict[str, list[str]] = {}
+        for key, rid in sorted(slot_runtimes(vault).items()):
+            used.setdefault(rid or fallback, []).append(key)
+    except Exception:  # noqa: BLE001 - run health never breaks on a setting it can't read
+        return []
+    found: list[Finding] = []
+    for rid, slots in sorted(used.items()):
+        if not run_home.uses_run_home(rid):
+            continue
+        try:
+            adapter = registry.get(rid)
+            binary = adapter.locate(None)
+            if binary is None:
+                continue  # not installed: the runs are refused, agent_runtime.refused says so
+            auth = adapter.auth_status(binary)
+        except Exception:  # noqa: BLE001
+            continue
+        if auth.signed_in is not False:
+            continue
+        name = adapter.display_name
+        which = f"slot {slots[0]}" if len(slots) == 1 else f"slots {', '.join(slots)}"
+        found.append(
+            Finding(
+                id="agent_runtime.signed_out",
+                severity="red",
+                since=None,
+                summary=(
+                    f"{name} isn't signed in for scheduled runs, so the runs of {which} on it fail. Each run starts "
+                    f"in a HOME of its own, cloned from Scout's {name} template; signing in to your own {name} "
+                    "doesn't reach it."
+                ),
+                fix=(
+                    f"Scout can't sign that home in yet. Until it can, set {which} back to claude-code "
+                    "(`agent_runtime:` in .scout-state/schedule.yaml, or agent_runtimes.default in "
+                    "scout-config.yaml)."
+                ),
+                source="config",
+            )
+        )
+    return found
+
+
 def config_findings(vault: Path) -> list[Finding]:
     """Red while scout-config.yaml doesn't load: runs fall back to the defaults, and their commits may be refused."""
     problem = config_load_problem(vault)
@@ -2703,7 +2756,7 @@ def evaluate(vault: Path, *, now: datetime | None = None, home: Path | None = No
     )
     updates = update_findings(vault, read_updates(vault), now=now)
     engine = engine_findings(home=home)
-    config = config_findings(vault)
+    config = config_findings(vault) + runtime_auth_findings(vault)
     delegates = delegate_findings(vault) + delegate_inbox_findings(vault)
     edits = kb_edit_findings(rows, vault=vault, now=now)
     pushes = engine_push_findings(home=home, now=now) + engine_clone_findings(home=home, now=now)

@@ -2,7 +2,8 @@
 
 ``check`` returns ``None`` to allow, or a ``Refusal``. Codes, in the order they are tried:
 
-- ``version_unverified``: the binary is missing, or its version can't be read (rule 4).
+- ``version_unverified``: the binary is missing, or its version can't be read (rule 4); or, for a runtime whose
+  runs start in a clone of its template, the template's hooks aren't the ones this engine writes (rule 4b).
 - ``tier_too_low``: a run on the canonical vault needs Tier F or L (rule 1). Tier S
   isn't built (Q10) and Tier D is delegate-mirror-only (rule 2), so both are refused.
 - ``restrict_tools_unenforceable``: the vault's custom connectors use ``restrict_tools``
@@ -27,7 +28,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from scout.agent_runtimes import consent, limits
+from scout.agent_runtimes import consent, install, limits, run_home
 from scout.agent_runtimes.base import AgentRuntime, Capability, Tier, tier_for
 
 EXIT_ALLOW = 0
@@ -112,6 +113,19 @@ def evaluate(
                 "tier_too_low",
                 f"{runtime.display_name} {version} is Tier {tier.value}: Scout's privacy gates aren't proven to "
                 f"load in it, so it may not read this vault (a run on the vault needs Tier F or L)",
+            )
+
+        # Rule 4b (plan 2C.4): a runtime whose runs start in a clone of its template loads Scout's gate from the
+        # template's hook config. Tier F says the hook *can* block; this says it is the hook this engine writes.
+        if run_home.uses_run_home(runtime.id) and (drift := install.gate_drift(runtime.id)):
+            return _report(
+                runtime,
+                found,
+                version,
+                tier,
+                "version_unverified",
+                f"Scout's hooks for {runtime.display_name} aren't installed as Scout wrote them ({drift[0]}); "
+                f"run scoutctl agent-runtime install {runtime.id}",
             )
 
         if not caps & {Capability.PRE_TOOL_BLOCK, Capability.MCP_TOOL_ALLOWLIST} and _uses_restrict_tools(vault):
