@@ -645,6 +645,22 @@ def _check_runtime_auth(*, runtime: str, slots: list[str]) -> tuple[list[str], l
     return [], [f"{name} signs in by {auth.mode} ({auth.detail})"]
 
 
+def _check_runtime_modes(*, vault: Path, runtime: str, slots: list[str]) -> list[str]:
+    """A slot on a runtime that isn't Anthropic's whose runs read claude.ai connectors, or whose kind can't be told:
+    each of its runs is refused (``mode_needs_connectors``). One warning per slot, worded as the refusal is."""
+    from scout.agent_runtimes import check, consent, limits, registry
+
+    adapter = registry.get(runtime)
+    if adapter.provider == consent.ALWAYS:
+        return []
+    warnings = []
+    for slot in slots:
+        kind = limits.proven_kind(vault, slot)
+        if kind not in limits.CONNECTOR_FREE_KINDS:
+            warnings.append(f"{check.needs_connectors(adapter, slot, kind)}; until then its runs are skipped.")
+    return warnings
+
+
 def _check_runtime_install(*, runtime: str, slots: list[str]) -> list[str]:
     """For a runtime whose runs start in a clone of its template (``run_home``): how that template differs from
     what ``scoutctl agent-runtime install`` writes (plan 2C.4). Each run on it is refused until it doesn't (check
@@ -1830,6 +1846,10 @@ def run_doctor(
                     auth_warnings = _check_runtime_install(runtime=runtime_id, slots=slots) + auth_warnings
                 except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
                     auth_notes = [*auth_notes, f"could not check {runtime_id}'s run template: {e}"]
+                try:
+                    auth_warnings = _check_runtime_modes(vault=vault, runtime=runtime_id, slots=slots) + auth_warnings
+                except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+                    auth_notes = [*auth_notes, f"could not check which kinds of run {runtime_id} has: {e}"]
             warnings.extend(auth_warnings)
             notes.extend(auth_notes)
 

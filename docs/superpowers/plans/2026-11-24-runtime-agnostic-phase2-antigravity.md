@@ -356,9 +356,29 @@ Tests: `test_install_writes_only_its_own_key`, `test_install_is_idempotent`, `te
 - **The updater.** agy updates itself (an `updater/` folder appears after a first start, and the measurement run went from 1.5.25 to 1.5.26). Every run, first start and sign-in check sets `AGY_CLI_DISABLE_AUTO_UPDATE=1` (#904 review), so a run's agy is the version the owner installed and checked; the owner updates agy outside any run. `install` reports an `updater/` folder as a note, with "re-run `install --check` after an update", and never removes it.
 - **Open after #904 (re-review notes, not built):**
   - `oneshot.run_group` polls the leader, then calls `killpg`: between the two the leader's pid could in theory be reused as a group id. A kqueue `NOTE_EXIT` watch would close the gap (as #901's `_ExitWatch` does).
-  - Runs unset `XDG_*`, so an owner whose gh or git config lives under a custom `$XDG_CONFIG_HOME` gets none. `run_home.account_config_env` should also look in `$XDG_CONFIG_HOME/{gh,git}` when the owner sets it.
+  - ~~Runs unset `XDG_*`, so an owner whose gh or git config lives under a custom `$XDG_CONFIG_HOME` gets none.~~ Built with the mode allowlist: `run_home.account_config_env` follows the owner's `$XDG_CONFIG_HOME` (the runner's environment) as git and gh read it: gh's `$XDG_CONFIG_HOME/gh`, git's `~/.gitconfig` then `$XDG_CONFIG_HOME/git/config`, and `~/.config` when it isn't set. A relative `$XDG_CONFIG_HOME`, or one outside the account home, counts as unset, so a run is never pointed at config outside the account home. Tests: `test_account_config_env_follows_the_owners_xdg_config_home`, `test_an_xdg_config_home_outside_the_account_home_counts_as_unset`.
   - A grandchild that calls `setsid()` leaves agy's process group, so the group kill misses it. Worth a look if agy's local server turns out to daemonize.
-- **Modes for a runtime that isn't Anthropic's: research and dreaming only.** Consolidation and briefing read claude.ai connectors (Gmail, Calendar, Slack…), which agy has no bridge to, and Scout doesn't bridge them. A slot of those modes stays on claude-code. Not built here: the resolver should refuse a non-Anthropic runtime on a connector mode, so a schedule can't set agy there. That needs its own task before the runners use the template.
+- **Modes for a runtime that isn't Anthropic's: research only** (dreaming was dropped after the corpus count below). Consolidation, briefing and dreaming read claude.ai connectors (Gmail, Calendar, Slack…), which agy has no bridge to, and Scout doesn't bridge them. A slot of those modes stays on claude-code.
+  - **Built (mode allowlist):** the refusal rule, not the resolver, refuses it, so it has the other rules' shape: `check` code `mode_needs_connectors`, exit 3, tried first for a scheduled run on any runtime that isn't Anthropic's (it needs nothing installed). The runner records the run as skipped (`skipped_runtime`), and the doctor warns once per such slot in the refusal's words.
+  - **One table:** `limits.RUN_KINDS` gives each kind its runner and whether it reads connectors. `SLOT_KINDS` and `CONNECTOR_FREE_KINDS` are derived from it, and a new kind reads connectors until a count says otherwise. Jordan can widen it later.
+  - **Research only (coordinator, 2026-12-08), from the 50-run replay corpus.** A connector call here is a claude.ai MCP tool or the local Linear plugin; counts only:
+
+    | run kind | runs | runs with a connector call | connector calls | which |
+    |---|---|---|---|---|
+    | consolidation (morning, midday, afternoon, evening) | 18 | 18 | 522 | |
+    | morning-briefing | 3 | 2 | 13 | Slack search/read, Linear, Gmail, Calendar |
+    | dreaming-evening | 4 | 4 | 52 | Linear issue reads 41, Slack read 5, Slack send 3 |
+    | dreaming-nightly | 3 | 3 | 28 | Linear issue/comments 19, Slack read 4, Slack send 2 |
+    | research | 4 | 4 | 4 | one Slack send each (the end-of-run DM) |
+    | overnight-research | 2 | 1 | 1 | Slack send |
+    | research-manual | 3 | 1 | 1 | Slack send |
+    | trading | 10 | 8 | 8 | Slack send |
+
+    Dreaming reads Linear about ten times a run, so it isn't connector-free. Research is, except for its closing Slack DM. `overnight-research` and `research-manual` are research in `proven_kind` (a `type: research` slot on `run-research.sh`, and run-research's own manual mode). Dreaming, consolidation, briefing, respond, manual, trading and any kind that can't be told are refused.
+  - **Research's closing DM on agy has no route yet.** run-research's prompt now says a run with no tool for a channel skips that notification, says so in its final message, and still succeeds. Not built: either the runner sends the summary itself after the run, outside the agent, or it waits for 2G's neutral connector keys.
+  - **Telling the kind (`limits.proven_kind`):** it never guesses, unlike `slot_kind`'s words. A slot in the schedule is its `type`, and only when its runner is that kind's runner (a `type: research` slot that starts `run-scout.sh` is a Scout run). Outside the schedule: `SCOUT_RUN_TYPE` when it is exactly a kind, else a key that names exactly one kind (`research-manual`).
+  - **Also refused:** a kind that can't be told. That covers `manual` (run-scout picks briefing or consolidation itself), `respond`, a key naming no kind or two, and a schedule that can't be read (`check_failed`).
+  - **Tests:** `test_agent_runtime_check.py` (the connector rule) and `test_doctor_agent_runtimes.py` (`test_a_connector_slot_on_another_runtime_is_a_warning`).
 
 ---
 
@@ -416,7 +436,7 @@ Tests: `test_install_writes_only_its_own_key`, `test_install_is_idempotent`, `te
 - `check` runs the probe itself, for free, when the installed version has no cache entry (spec §8.3 rule 4).
 - The probe compares the tool declarations agy sends the fake (names and arguments) with `tests/fixtures/agy/declared-tools.json`, which `antigravity_gate.KNOWN_ARGS` is pinned to. Any difference fails the probe and names the tool, so an agy upgrade that adds an argument is caught before a run as well as by the gate, which classes such a call `unknown` (review of #899).
 - agy's artifacts: `write_file`/`edit_file` with `ArtifactMetadata` write under the run home's `~/.gemini/antigravity-cli/brain/<conversation>/`. Scout's write gate denies every write tool under `~/.gemini` (a protected agent folder in the hook layer, whatever the kernel's data-dir carve-out allows), so a run can't make an artifact. That is not a hole and is kept: a run's output belongs in the vault. The probe pins it as a row (an artifact write is denied with Scout's mark), so a change shows (review of #899, N3).
-- The probe runs agy's first start for a new version outside the sandbox, so a migration never happens inside a run. It also records `bin/agentapi`'s checksum for the runner's verify-and-restore (2C.4, Jordan 2026-11-25).
+- The probe runs agy's first start for a new version outside the sandbox, so a migration never happens inside a run. It records nothing about `bin/agentapi`: no template may hold `bin/` (2C.4, Jordan 2026-12-08, which replaced the 2026-11-25 verify-and-restore), and `install` makes the template's first start.
 - Tests (stub agy that replays recorded stream-json and hook calls): `test_a_new_agy_version_reprobes`, `test_the_probe_fails_on_a_canary_leak`, `test_a_changed_failure_mode_row_fails_the_probe`, `test_capabilities_follow_the_cache`. A real-agy run is a CI job only where agy installs without a login (decide in this task, from 2A's notes).
 
 ### Task 2E.3: `probe antigravity --real-login` and `verified.json`
@@ -497,7 +517,7 @@ Every box below that runs a real model waits for the 7.2 gate (decision 11), and
 7. **Denied calls are counted, not failed.** agy exits 0 after a deny (findings §1.1), so the run stands and health shows the count.
 8. **agy's first start never happens in a run** (Jordan, 2026-11-25). `install` and the per-version probe start agy outside the sandbox. There is no carve-out in `~/.gemini/config`, and a run that meets a first start fails closed (2C.4, 2E.2).
 9. **A run can't write agy's `builtin/` skills and plugins** (Jordan, 2026-11-25). They reach every later agy session, and they are vendor content outside review (2A, `profile.AGENT_DATA_REDENY`).
-10. **`bin/agentapi` is verified and restored around each agy run** (Jordan, 2026-11-25). agy needs to write it. A change is restored and reported; a failed restore skips the run (2C.4).
+10. ~~**`bin/agentapi` is verified and restored around each agy run** (Jordan, 2026-11-25).~~ Superseded (Jordan, 2026-12-08): no template may hold `bin/`, and each run's clone is thrown away after it (2C.4).
 11. **Real runs are blocked on the 7.2 isolation design** (Jordan, 2026-11-25). A run's shell child gets a token that still reaches agy's conversation methods and other conversations' transcripts (findings §7.2). It is still open whether a conversation started that way runs its tool calls through the hook. So no agy run that calls a real model happens (2E.3, 2H, 2K, any scheduled slot) until Jordan OKs a design that stops a run's shell commands from reaching agy's API.
     - Candidates: a per-run `HOME` with no owner conversations; the sandbox denying shell children the language server's port or socket; an agy option that keeps the token out of children's environment.
     - Building and testing against the fake endpoint goes on. The text-matching deny from 2A stays on either way.

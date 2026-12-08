@@ -2,6 +2,9 @@
 
 ``check`` returns ``None`` to allow, or a ``Refusal``. Codes, in the order they are tried:
 
+- ``mode_needs_connectors``: a scheduled run on a runtime that isn't Anthropic's, of a kind that reads claude.ai
+  connectors or of a kind that can't be told (:data:`scout.agent_runtimes.limits.RUN_KINDS`). Only Claude Code has
+  those connectors, so such a slot stays on it.
 - ``version_unverified``: the binary is missing, or its version can't be read (rule 4); or, for a runtime whose
   runs start in a clone of its template, the template's hooks aren't the ones this engine writes (rule 4b).
 - ``tier_too_low``: a run on the canonical vault needs Tier F or L (rule 1). Tier S
@@ -27,6 +30,7 @@ just passed and nothing more: no new way for today's runs to be skipped.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -40,6 +44,7 @@ EXIT_REFUSE = 3
 EXIT_BUDGET = 4  # the runner records skipped_budget
 
 REFUSAL_CODES = (
+    "mode_needs_connectors",
     "version_unverified",
     "tier_too_low",
     "signed_out",
@@ -97,6 +102,15 @@ def evaluate(
         # that is the session already running, and its hooks are its own (hooks.json, G4).
         if interactive and runtime.interactive_host:
             return CheckReport(runtime.id, runtime.provider, None, None, None, None)
+
+        # First, because it needs nothing installed: a slot that needs Claude Code's connectors is refused on any
+        # other runtime, so the reason the owner sees is the slot's runtime, not a missing binary.
+        if not interactive and runtime.provider != consent.ALWAYS:
+            run_type = (os.environ if env is None else env).get("SCOUT_RUN_TYPE") or None
+            kind = limits.proven_kind(vault, mode, run_type)
+            if kind not in limits.CONNECTOR_FREE_KINDS:
+                reason = needs_connectors(runtime, mode, kind)
+                return _report(runtime, None, None, None, "mode_needs_connectors", reason)
 
         found = runtime.locate(binary)
         if found is None:
@@ -191,6 +205,25 @@ def evaluate(
     return CheckReport(runtime.id, runtime.provider, str(found), version, tier.value, None)
 
 
+def needs_connectors(runtime: AgentRuntime, slot: str | None, kind: str | None) -> str:
+    """Why a run of *slot* (of *kind*, None when it can't be told) may not use *runtime*: the refusal's reason, and
+    the doctor's line."""
+    name = runtime.display_name
+    free = sorted(limits.CONNECTOR_FREE_KINDS)
+    if kind:
+        why = (
+            f"{kind} runs read your claude.ai connectors (Gmail, Calendar, Slack, Linear…), which only Claude Code "
+            f"has. Only {' and '.join(free)} runs may use {name}"
+        )
+    else:
+        only = "the only kind" if len(free) == 1 else "the only kinds"
+        why = (
+            f"Scout can't tell whether it is a {' or '.join(free)} run, {only} that may use {name} (the others read "
+            "your claude.ai connectors, which only Claude Code has)"
+        )
+    return f"{name} can't run slot {slot or '(none)'!r}: {why}. Set the slot's agent_runtime to claude-code"
+
+
 def _report(
     runtime: AgentRuntime, binary: Path | None, version: str | None, tier: Tier | None, code: str, reason: str
 ) -> CheckReport:
@@ -221,4 +254,14 @@ def check(
     ).refusal
 
 
-__all__ = ["EXIT_ALLOW", "EXIT_BUDGET", "EXIT_REFUSE", "REFUSAL_CODES", "CheckReport", "Refusal", "check", "evaluate"]
+__all__ = [
+    "EXIT_ALLOW",
+    "EXIT_BUDGET",
+    "EXIT_REFUSE",
+    "REFUSAL_CODES",
+    "CheckReport",
+    "Refusal",
+    "check",
+    "evaluate",
+    "needs_connectors",
+]

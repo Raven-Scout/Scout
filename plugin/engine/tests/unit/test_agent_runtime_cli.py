@@ -358,11 +358,14 @@ def test_resolve(vault: Path) -> None:
 
 def test_check_exit_codes(vault: Path) -> None:
     with registered(DummyRuntime("dummy", provider="openai", caps=TIER_F_REQUIRES, binary=Path("/bin/true"))):
-        code, out, _ = _cli("agent-runtime", "check", "--runtime", "dummy", "--json")
+        code, out, _ = _cli("agent-runtime", "check", "--runtime", "dummy", "--slot", "research-manual", "--json")
         assert code == 3
         payload = json.loads(out.splitlines()[0])
         assert payload["code"] == "provider_not_consented" and payload["allowed"] is False
         assert "[scout:agent-runtime] provider_not_consented" in out
+        # A run whose kind can't be told (no slot) is refused before anything else (plan 2C mode allowlist).
+        code, out, _ = _cli("agent-runtime", "check", "--runtime", "dummy")
+        assert code == 3 and "[scout:agent-runtime] mode_needs_connectors: Dummy CLI can't run slot '(none)'" in out
     with registered(DummyRuntime("dummy", provider="anthropic", caps=TIER_F_REQUIRES, binary=Path("/bin/true"))):
         from scout.agent_runtimes import limits
 

@@ -70,8 +70,7 @@ FORBIDDEN: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini/antigravity
 # reads, and nothing of ssh, npm or uv (coordinator's replay corpus, 2026-12-07). Jordan chose the same GitHub
 # access as Claude runs (2026-12-08).
 ACCOUNT_CONFIG: Mapping[str, tuple[str, ...]] = {"antigravity": ("git", "gh")}
-_GIT_CONFIGS = (".gitconfig", ".config/git/config")
-_GH_CONFIG_DIR = ".config/gh"
+_GIT_CONFIG = ".gitconfig"  # git's own, read before the config folder's git/config
 # A run home's name: the runner's pid (so a dead runner's leftover can be told) and a random part.
 _NAME_RE = re.compile(r"^([1-9][0-9]{0,9})-[0-9a-f]{12}$")
 
@@ -318,23 +317,43 @@ def remove(path: Path | str, runtime_id: str, base: Path | None = None) -> None:
     shutil.rmtree(check(path, runtime_id, base))
 
 
-def account_config_env(runtime_id: str, base: Path | None = None) -> dict[str, str]:
+def account_config_env(
+    runtime_id: str, base: Path | None = None, *, environ: Mapping[str, str] | None = None
+) -> dict[str, str]:
     """The variables that point a run's git and gh at the owner's own config (:data:`ACCOUNT_CONFIG`): for git,
-    ``GIT_CONFIG_GLOBAL`` (``~/.gitconfig``, else ``~/.config/git/config``); for gh, ``GH_CONFIG_DIR``
-    (``~/.config/gh``). Each only when it is there, under the account home, never ``$HOME``. ``{}`` for a runtime
-    with none, and for an account with no home."""
+    ``GIT_CONFIG_GLOBAL`` (``~/.gitconfig``, else ``$XDG_CONFIG_HOME/git/config``); for gh, ``GH_CONFIG_DIR``
+    (``$XDG_CONFIG_HOME/gh``). ``$XDG_CONFIG_HOME`` is the owner's (from *environ*, the runner's), as git and gh
+    read it, and ``~/.config`` when it isn't set. Runs unset ``XDG_*``, so without this an owner who sets it gets
+    no config (#904 re-review, N5). Each only when it is there, under the account home, never ``$HOME``: an
+    ``$XDG_CONFIG_HOME`` that is relative or outside the account home counts as unset. ``{}`` for a runtime with
+    none, and for an account with no home."""
     home = base if base is not None else hook_paths.account_home()
     if home == hook_paths.NO_ACCOUNT_HOME:
         return {}
+    config = _config_home(home, os.environ if environ is None else environ)
     env: dict[str, str] = {}
     for name in ACCOUNT_CONFIG.get(runtime_id, ()):
         if name == "git":
-            found = next((home / rel for rel in _GIT_CONFIGS if (home / rel).is_file()), None)
+            found = next((p for p in (home / _GIT_CONFIG, config / "git" / "config") if p.is_file()), None)
             if found is not None:
                 env["GIT_CONFIG_GLOBAL"] = str(found)
-        elif name == "gh" and (home / _GH_CONFIG_DIR).is_dir():
-            env["GH_CONFIG_DIR"] = str(home / _GH_CONFIG_DIR)
+        elif name == "gh" and (config / "gh").is_dir():
+            env["GH_CONFIG_DIR"] = str(config / "gh")
     return env
+
+
+def _config_home(home: Path, environ: Mapping[str, str]) -> Path:
+    """The owner's config folder: ``$XDG_CONFIG_HOME`` when it is absolute and inside *home*, else
+    ``home/.config``."""
+    raw = environ.get("XDG_CONFIG_HOME", "")
+    if raw and os.path.isabs(raw):
+        try:
+            Path(raw).resolve().relative_to(home.resolve())
+        except (OSError, ValueError):
+            pass
+        else:
+            return Path(raw)
+    return home / ".config"
 
 
 def from_env(runtime_id: str, env: Mapping[str, str], base: Path | None = None) -> Path:

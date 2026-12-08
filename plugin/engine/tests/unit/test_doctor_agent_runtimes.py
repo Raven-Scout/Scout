@@ -271,3 +271,35 @@ def test_a_crashing_template_check_does_not_break_the_doctor(
         _schedule(vault, ("other", "dummy"))
         report = _doctor(vault, tmp_path / "home")
     assert any("could not check dummy's run template: kaboom" in n for n in report.notes)
+
+
+def test_a_connector_slot_on_another_runtime_is_a_warning(vault: Path, tmp_path: Path) -> None:
+    """Plan 2C: a briefing slot on a runtime that isn't Anthropic's is refused at every run, so the doctor says why."""
+    briefing = SLOT.replace("type: dreaming", "type: briefing").replace("run-dreaming.sh", "run-scout.sh")
+    research = SLOT.replace("type: dreaming", "type: research").replace("run-dreaming.sh", "run-research.sh")
+    on_dummy = "    agent_runtime: dummy\n"
+    body = briefing.format(key="morning", extra=on_dummy) + research.format(key="night", extra=on_dummy)
+    (vault / ".scout-state" / "schedule.yaml").write_text("schema_version: 1\nslots:\n" + body, encoding="utf-8")
+    with registered(DummyRuntime("dummy", binary=tmp_path / "dummy-cli")):
+        report = _doctor(vault, tmp_path / "home")
+    [w] = [w for w in report.warnings if "claude.ai connectors" in w]
+    assert w.startswith("Dummy CLI can't run slot 'morning': briefing runs read your claude.ai connectors")
+    assert w.endswith("Set the slot's agent_runtime to claude-code; until then its runs are skipped.")
+    assert "'night'" not in w
+
+
+def test_claude_code_slots_have_no_connector_warning() -> None:
+    assert doc._check_runtime_modes(vault=Path("/nonexistent"), runtime="claude-code", slots=["morning"]) == []
+
+
+def test_a_crashing_connector_check_does_not_break_the_doctor(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(**_k: object) -> list[str]:
+        raise RuntimeError("kaboom")
+
+    monkeypatch.setattr(doc, "_check_runtime_modes", boom)
+    with registered(DummyRuntime("dummy", binary=tmp_path / "dummy-cli")):
+        _schedule(vault, ("other", "dummy"))
+        report = _doctor(vault, tmp_path / "home")
+    assert any("could not check which kinds of run dummy has: kaboom" in n for n in report.notes)
