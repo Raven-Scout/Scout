@@ -430,7 +430,11 @@ def study_findings(vault: Path, now: _dt.datetime) -> list[Finding]:
                 msg = "study note names no thread; "
             out.append(_warn(n.rel, msg + "set thread: to the Lab slug it belongs to", line))
         if n.type == studies.STUDY_TYPE and n.status == "done" and n.date is None:
-            out.append(_warn(n.rel, "done study has none of completed, date or as_of; it shows as undated"))
+            if n.bad_date:
+                msg = f"done study's {n.bad_date} is not a valid date; it shows as undated"
+            else:
+                msg = "done study has none of completed, date or as_of; it shows as undated"
+            out.append(_warn(n.rel, msg))
         if n.thread and n.sid:
             key = (n.type, n.thread, n.sid)
             if key in seen:
