@@ -1038,6 +1038,182 @@ def test_writing_beside_the_github_cli_config_passes(vault: Path, home: Path, mo
         assert hook_paths.protected_write(home / rel, vault) is None, rel
 
 
+# gh's own writers name no path, so until now only the run sandbox (the kernel) refused them: the hook denies them by
+# name too, as it does `git config --global`. gh's reads (and every other gh call) still pass.
+
+GH_SETTINGS_WRITES = [
+    "gh alias set co 'pr checkout'",
+    "gh alias set --shell igrep 'gh issue list --label=\"$1\" | grep $2'",
+    "gh alias delete co",
+    "gh alias delete --all",
+    "gh alias import aliases.yml",
+    "cat aliases.yml | gh alias import -",
+    "gh config set editor vim",
+    "gh config set -h github.com git_protocol ssh",
+    "gh auth login --with-token < token.txt",
+    "gh auth logout -h github.com -u someone",
+    "gh auth refresh -s delete_repo",
+    "gh auth switch",
+    "gh auth setup-git",
+    "gh extension install example-org/gh-tool",
+    "gh extensions install example-org/gh-tool",
+    "gh ext install example-org/gh-tool",
+    "gh extension upgrade --all",
+    "gh extension remove tool",
+    "gh ext uninstall tool",
+    "gh extension create gh-new",
+    "gh ext browse",
+    # gh by path and in another letter case (a case-insensitive disk runs GH as gh); a subcommand folded too
+    "/opt/homebrew/bin/gh alias set co 'pr checkout'",
+    "/usr/local/bin/gh config set editor vim",
+    "GH alias set co 'pr checkout'",
+    "gh Alias Set co 'pr checkout'",
+    # flags before the subcommand, as gh reads them (`-R x` takes a value) and as written
+    "gh -R example-org/repo alias set co 'pr checkout'",
+    "gh --repo example-org/repo config set editor vim",
+    "gh --repo=example-org/repo auth switch",
+    "gh alias --flag value set co 'pr checkout'",
+    # wrappers
+    "command gh alias set co 'pr checkout'",
+    "exec gh config set editor vim",
+    "sudo gh auth logout",
+    "sudo -u someone gh auth logout",
+    "nice -n 5 gh alias set co 'pr checkout'",
+    "time gh auth refresh",
+    "timeout 5 gh alias set co 'pr checkout'",
+    "stdbuf -oL gh config set editor vim",
+    "caffeinate -i gh ext upgrade --all",
+    "noglob gh alias delete co",
+    "env gh alias set co 'pr checkout'",
+    "env FOO=1 gh config set editor vim",
+    "FOO=1 gh config set editor vim",
+    "xargs gh alias delete < names.txt",
+    "find . -name '*.yml' -exec gh alias import {} \\;",
+    # shells, chains, groups and substitutions
+    "zsh -c 'gh alias set co \"pr checkout\"'",
+    'bash -c "gh config set editor vim"',
+    "eval 'gh auth setup-git'",
+    "gh pr list; gh alias set co 'pr checkout'",
+    "true && gh alias set co 'pr checkout'",
+    "false || gh auth login",
+    "(gh alias set co 'pr checkout')",
+    "{ gh alias set co 'pr checkout'; }",
+    "echo $(gh alias set co 'pr checkout')",
+    "if true; then gh config set editor vim; fi",
+    "f() { gh alias set co 'pr checkout'; }; f",
+    "G=gh; $G alias set co 'pr checkout'",
+    "gh $SUB set co 'pr checkout'",
+    "gh alias $VERB co 'pr checkout'",
+    # quoted: the shell runs the same words
+    "gh 'alias' set co 'pr checkout'",
+    "g''h alias set co 'pr checkout'",
+    '"gh" config set editor vim',
+    "gh al\\ias set co 'pr checkout'",
+    # gh pointed at a folder: only one that is no protected root may take its aliases and config
+    "GH_CONFIG_DIR=~/.config/gh gh alias set co 'pr checkout'",
+    "GH_CONFIG_DIR=$HOME/.config/gh gh config set editor vim",
+    "GH_CONFIG_DIR= gh alias set co 'pr checkout'",
+    "GH_CONFIG_DIR=gh-local gh alias set co 'pr checkout'",
+    "GH_CONFIG_DIR=$SOMEWHERE gh alias set co 'pr checkout'",
+    "env GH_CONFIG_DIR=~/.config/gh gh alias set co 'pr checkout'",
+    "GH_CONFIG_DIR=/tmp/scratch-gh sudo gh alias set co 'pr checkout'",  # sudo resets the environment
+    "env GH_CONFIG_DIR=/tmp/scratch-gh GH_CONFIG_DIR= gh alias set co 'pr checkout'",
+    "env GH_CONFIG_DIR=~/scratch-gh gh alias set co 'pr checkout'",  # zsh hands gh the `~` itself
+    # ...and never the sign-ins (the keychain, git's global config) or the extensions (their own folder)
+    "GH_CONFIG_DIR=/tmp/scratch-gh gh auth login --with-token < token.txt",
+    "GH_CONFIG_DIR=/tmp/scratch-gh gh auth setup-git",
+    "GH_CONFIG_DIR=/tmp/scratch-gh gh extension install example-org/gh-tool",
+]
+
+
+@pytest.mark.parametrize("command", GH_SETTINGS_WRITES)
+def test_a_run_cant_change_the_github_clis_settings_by_command(
+    vault: Path, home: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    for var in ("GH_CONFIG_DIR", "XDG_DATA_HOME", "SUB", "VERB", "SOMEWHERE"):
+        monkeypatch.delenv(var, raising=False)
+    reason = _denied(_bash(vault, command))
+    assert "GitHub CLI" in reason, command
+    assert "owner's next `gh`" in reason and "run notes" in reason, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh alias list",
+        "gh alias ls",
+        "gh config get editor",
+        "gh config list",
+        "gh config ls",
+        "gh config clear-cache",
+        "gh extension list",
+        "gh ext ls",
+        "gh extension search tool",
+        "gh extension exec tool",
+        "gh auth status",
+        "gh auth status -h github.com",
+        "gh auth token",
+        "T=$(gh auth token); echo ok",
+        "gh api user --jq .login",
+        "gh api repos/example-org/repo/pulls --paginate",
+        "gh pr view 12 --json title,body",
+        "gh pr list --repo example-org/repo --state open",
+        "gh -R example-org/repo pr view 1",
+        "gh release view v1 -R example-org/repo",
+        "gh run list --limit 5",
+        "gh issue list --label config",
+        "gh search code 'auth login' --repo example-org/repo",
+        "gh search issues config set --repo example-org/repo",
+        "gh pr comment 3 --body 'run gh alias set later'",
+        "gh help alias set",
+        "echo ghost config set",
+        "gh pr list | grep 'alias set'",
+    ],
+)
+def test_the_github_clis_reads_and_other_calls_pass(
+    vault: Path, home: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    monkeypatch.delenv("GH_CONFIG_DIR", raising=False)
+    assert _bash(vault, command) is None, command
+
+
+@pytest.mark.parametrize("prefix", ["GH_CONFIG_DIR={dir}", "env GH_CONFIG_DIR={dir}"])
+@pytest.mark.parametrize("call", ["gh alias set co 'pr checkout'", "gh config set editor vim"])
+def test_a_run_may_point_gh_at_a_folder_of_its_own(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prefix: str, call: str
+) -> None:
+    """Matching the write gate (#906): a folder that is no protected root is the run's to write, gh's settings too."""
+    monkeypatch.delenv("GH_CONFIG_DIR", raising=False)
+    mine = tmp_path / "scratch" / "gh"
+    mine.mkdir(parents=True)
+    assert _bash(vault, f"{prefix.format(dir=mine)} {call}") is None
+
+
+def test_a_run_cant_point_gh_at_the_folder_its_own_gh_config_dir_names(vault: Path, tmp_path: Path) -> None:
+    """The run's own $GH_CONFIG_DIR is a protected root (#906), so naming it again changes nothing."""
+    folder = tmp_path / "gh-elsewhere"
+    folder.mkdir()
+    out = _decision(
+        vault, "Bash", {"command": f"GH_CONFIG_DIR={folder} gh alias set co 'pr checkout'"},
+        env={**RUN, "GH_CONFIG_DIR": str(folder)},
+    )  # fmt: skip
+    assert "GitHub CLI config" in _denied(out)
+
+
+def test_the_github_cli_command_deny_names_the_reads_that_work(vault: Path, home: Path) -> None:
+    reason = _denied(_bash(vault, "gh alias set co 'pr checkout'"))
+    assert "GitHub CLI config" in reason
+    assert "`gh alias list`" in reason and "`gh auth status`" in reason
+    reason = _denied(_bash(vault, "gh extension install example-org/gh-tool"))
+    assert "GitHub CLI extensions" in reason
+
+
+def test_the_owners_session_may_change_the_github_clis_settings(vault: Path) -> None:
+    owner = {"SCOUT_READER": "owner"}
+    for command in ("gh alias set co 'pr checkout'", "gh auth login", "gh extension install example-org/gh-tool"):
+        assert _decision(vault, "Bash", {"command": command}, env=owner) is None, command
+
+
 # The coordinator's addition (from #636's review): Scout's secrets and the vault's delegate state.
 
 

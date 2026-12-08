@@ -1625,6 +1625,104 @@ def _git_escape(args: list[str]) -> str | None:
     return _no_verify_form(subcommand, rest) if subcommand in _RUNS_HOOKS else None
 
 
+# The GitHub CLI's writers of its own settings, by command group (gh's aliases for a group folded in): what each
+# writes is the owner's and runs on their next `gh` (#906 protects the folders; these calls spell no path, so before
+# this only the run sandbox refused them). alias and config write config.yml in gh's config folder; auth writes
+# hosts.yml, the login keychain and (setup-git) git's global config; extension writes gh's data folder (create, a
+# new extension's folder where it runs, is the owner's step too). Reads stay a run's: alias list, config get|list,
+# auth status|token, extension list|search|exec.
+_GH_WRITES = {
+    "alias": frozenset({"set", "delete", "import"}),
+    "config": frozenset({"set"}),
+    "auth": frozenset({"login", "logout", "refresh", "switch", "setup-git"}),
+    "extension": frozenset({"install", "upgrade", "remove", "uninstall", "create", "browse"}),
+}
+_GH_GROUPS = {"extensions": "extension", "ext": "extension"}
+# The groups whose writes go only to gh's config folder, so a run may aim them at a folder of its own.
+_GH_CONFIG_ONLY = {"alias", "config"}
+_GH_CONFIG_DIR_VAR = re.compile(r"^GH_CONFIG_DIR=")
+
+
+def _gh_words(words: list[str]) -> list[str] | None:
+    """The arguments of the gh call ``words`` makes, directly or by a wrapper (as :func:`_git_words`); else None."""
+    if _program(words[0]) == "gh":
+        return words[1:]
+    if _program(words[0]) in _GIT_WRAPPERS:
+        for i, word in enumerate(words[1:], 1):
+            if _program(word) == "gh":
+                return words[i + 1 :]
+    return None
+
+
+def _gh_command_words(args: list[str]) -> tuple[list[str], list[str]]:
+    """The words a gh call may take for its command, its group's subcommand next: read as gh reads them (an option
+    with no ``=`` and no value of its own spelled in takes the next word, as ``-R repo`` does; gh can't tell a
+    flag's kind before it knows the command) and as written (every option alone). Both, since which one gh takes
+    depends on the option, and either may hide the other's command."""
+    readings: list[list[str]] = []
+    for takes_value in (True, False):
+        words: list[str] = []
+        skip = False
+        for a in args:
+            if skip:
+                skip = False
+            elif a == "--" or (a.startswith("-") and a != "-"):
+                skip = takes_value and "=" not in a and a != "--"
+            else:
+                words.append(a)
+        readings.append(words)
+    return readings[0], readings[1]
+
+
+def _gh_form(args: list[str], config_dir: str | None) -> str | None:
+    """The protected form a gh call writes (:data:`scout.kb.hook_paths.GH_CONFIG` or ``GH_EXTENSIONS``), else None.
+    ``config_dir`` is the ``GH_CONFIG_DIR`` the command itself gives gh, if any: an alias or config write there is a
+    run's own when that folder is no protected root (the write gate's judgment, #906). A command word the shell
+    fills in at run time counts as a write."""
+    from scout.kb import hook_paths
+    from scout.kb.raw_read import fold
+
+    as_gh_reads, as_written = _gh_command_words(args)
+    for words in (as_gh_reads, as_written):
+        group, verb = (words + ["", ""])[:2]
+        if _dynamic(group):
+            if words is as_gh_reads:  # as written, `gh -R "$REPO" pr list` has `$REPO` first: only gh's reading counts
+                return hook_paths.GH_CONFIG
+            continue
+        group = _GH_GROUPS.get(fold(group), fold(group))
+        if group not in _GH_WRITES or not (_dynamic(verb) or fold(verb) in _GH_WRITES[group]):
+            continue
+        if group == "extension":
+            return hook_paths.GH_EXTENSIONS
+        if group not in _GH_CONFIG_ONLY or not _gh_own_folder(config_dir):
+            return hook_paths.GH_CONFIG
+    return None
+
+
+def _gh_own_folder(config_dir: str | None) -> bool:
+    """Whether ``GH_CONFIG_DIR`` names a folder the run may write gh's settings in: one spelled from the root or
+    ``$HOME`` that the write gate lets the run write. Not a relative one (it may follow a ``cd`` the gate doesn't
+    place), nor ``~`` (``env GH_CONFIG_DIR=~/x`` hands zsh's gh the two letters, a folder named ``~`` where it runs)."""
+    if config_dir is None or not config_dir.startswith(("/", "$HOME/", "${HOME}/")) or _PROTECT is None:
+        return False
+    return _check(config_dir.rstrip("/") + "/config.yml", False, "/") is None
+
+
+def _gh_config_dir(assignments: list[str]) -> str | None:
+    """The value the last ``GH_CONFIG_DIR=`` of ``assignments`` gives gh, else None."""
+    values = [a.split("=", 1)[1] for a in assignments if _GH_CONFIG_DIR_VAR.match(a)]
+    return values[-1] if values else None
+
+
+def _env_gh_config(args: list[str], rest: list[str]) -> str | None:
+    """The ``GH_CONFIG_DIR`` ``env ARGS`` gives the command ``rest`` it runs (as :func:`_env_escape` splits them).
+    With a split string (``-S``) which word came from where is unclear: None, so gh's own folder."""
+    given = args[: len(args) - len(rest)]
+    if any(a.startswith("--split") or (a[:1] == "-" and a[1:2] != "-" and "S" in a) for a in given):
+        return None
+    return _gh_config_dir(given)
+
+
 # How _PROTECT is asked about a path: False, a write of that path; True, its removal (or a move away from it);
 # TREE, a folder written anywhere below (an extract's, ditto's target); PREFIX, a name the program writes files
 # that start with (split's ``x`` makes ``xaa``, ``xab``…); FOLLOWS, a TREE whose folder links the program writes
@@ -7994,7 +8092,9 @@ def _call_escape(name: str, args: list[str], depth: int) -> str | None:
     return _merge(results)
 
 
-def _words_escape(words: list[str], depth: int) -> str | None:
+def _words_escape(words: list[str], depth: int, gh_config: str | None = None) -> str | None:
+    """``gh_config``: the ``GH_CONFIG_DIR`` the caller (an ``env`` in front) gives ``words``; their own assignments
+    override it (see :func:`_gh_form`)."""
     form = _name_escape(words)
     while words and (_ASSIGN.match(words[0]) or words[0] in _KEYWORDS):
         if _sets_run_var(words[0]):
@@ -8003,22 +8103,29 @@ def _words_escape(words: list[str], depth: int) -> str | None:
             form = GIT_CONFIG_FORM
         if _XDG_CONFIG_VAR.match(words[0]):
             form = form or XDG_CONFIG_FORM
+        if (own := _gh_config_dir(words[:1])) is not None:
+            gh_config = own  # `GH_CONFIG_DIR=` (empty) too: gh is back in its own folder
         words = words[1:]
-    found = _command_escape(words, depth) if words else None
+    found = _command_escape(words, depth, gh_config) if words else None
     return found if found == "env" else form or found
 
 
-def _command_escape(words: list[str], depth: int) -> str | None:
+def _command_escape(words: list[str], depth: int, gh_config: str | None = None) -> str | None:
     command = words
     while command and _program(command[0]) in _PREFIX:
         command = command[1:]
     if command is not words and command and _ASSIGN.match(command[0]):
-        return _words_escape(command, depth)  # `sudo HOME=/a ls`: sudo sets the variables it is given
+        return _words_escape(command, depth, gh_config)  # `sudo HOME=/a ls`: sudo sets the variables it is given
     found = _plain_escape(command, depth) if command else None
     if found is not None:
         return found
     git = _git_words(words)
-    return _git_escape(git) if git is not None else None
+    found = _git_escape(git) if git is not None else None
+    if found is None and (gh := _gh_words(words)) is not None:  # both: `sudo gh alias set x git` names git too
+        if any(_program(w) == "sudo" for w in words[: len(words) - len(gh)]):
+            gh_config = None  # sudo resets the environment: gh is back in its own folder
+        found = _gh_form(gh, gh_config)
+    return found
 
 
 def _shell_script(args: list[str], shell: str = "sh") -> str | None:
@@ -8210,7 +8317,8 @@ def _plain_escape(words: list[str], depth: int) -> str | None:
         variants = _command_word_variants(rest, rest)
         if isinstance(variants, str):
             return variants
-        return _merge([_words_escape(words, depth) for words, _ in variants])
+        gh_config = _env_gh_config(args, rest)
+        return _merge([_words_escape(words, depth, gh_config) for words, _ in variants])
     if name == "unset":
         return "env" if any(a in RUN_VARS for a in args) else None
     if name in ("export", "declare", "typeset", "local", "readonly"):
@@ -9131,10 +9239,15 @@ def _wrapped_escape(words: list[str], cwd: str, fed: str | None, depth: int) -> 
     i = 0
     while i < len(words) and (words[i] in _KEYWORDS or words[i] in _HEAD_WORDS or _ASSIGN_ANY.match(words[i])):
         i = _past_word(words, i)
+    # The GH_CONFIG_DIR an `env` gives the command it runs: the only one of its variables judged here (_gh_form)
+    gh_config = None
+    if i < len(words) and _program(words[i]) in ("env", "genv"):
+        verdict, rest = _env_escape(words[i + 1 :])
+        gh_config = None if verdict else _env_gh_config(words[i + 1 :], rest)
     for command, _files, folder in _run_commands(words, cwd, fed):
         if not command or (folder == cwd and command == words[i:]):
             continue
-        program = shlex.join(command)
+        program = shlex.join(command if gh_config is None else [f"GH_CONFIG_DIR={gh_config}", *command])
         name = _program(command[0])
         script = _bound_script(command[1:], name) if name in _SHELLS else None
         if script is None and name == "eval":
