@@ -1,16 +1,29 @@
-"""The antigravity adapter's skeleton (runtime-agnostic Phase 2A.1): who it is, where agy lives, its sandbox paths."""
+"""The antigravity adapter (runtime-agnostic Phase 2A.1, 2B): who it is, where agy lives, its sandbox paths, its launch
+line, its models and failures, how live_run tells its process, and that check refuses it until it is proven."""
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from scout.agent_runtimes import registry
-from scout.agent_runtimes.antigravity import DECLARED_CAPABILITIES, Antigravity
-from scout.agent_runtimes.base import HOOK_CAPABILITIES, AgentRuntime, Capability, RunRequest, caps_own_spend
+from scout.agent_runtimes import check as rt_check
+from scout.agent_runtimes import consent, registry
+from scout.agent_runtimes import exec as rt_exec
+from scout.agent_runtimes.antigravity import DECLARED_CAPABILITIES, MARKER_WORDS, Antigravity
+from scout.agent_runtimes.base import (
+    HOOK_CAPABILITIES,
+    TIER_L_REQUIRES,
+    AgentRuntime,
+    Capability,
+    FailureKind,
+    RunRequest,
+    caps_own_spend,
+)
+from scout.errors import ConfigError
 from scout.kb import hook_paths
 from scout.sandbox import launch
 from scout.sandbox import profile as sbx
@@ -51,11 +64,10 @@ def test_it_keeps_the_protocol_and_passes_the_registrys_adapter_check() -> None:
     assert a.capabilities(Path("/v"), Path("/bin/true"), "1.5.16") == DECLARED_CAPABILITIES
 
 
-def test_it_isnt_registered_before_2b() -> None:
-    assert "antigravity" not in registry.ids()
-    req = RunRequest(Path("/v"), "dreaming", "r", "p", "m", None, "autonomous")
-    with pytest.raises(NotImplementedError):
-        Antigravity().headless_argv(req)
+def test_it_is_registered_from_2b() -> None:
+    assert "antigravity" in registry.ids()
+    assert isinstance(registry.get("antigravity"), Antigravity)
+    assert "antigravity" not in registry.ANTHROPIC_RUNTIMES
 
 
 def test_its_data_dir_is_writable_and_its_config_dir_isnt(world: tuple[Path, Path, dict[str, str]]) -> None:
@@ -149,3 +161,392 @@ def test_version_is_the_first_semver_or_none(tmp_path: Path, body: str, expected
 
 def test_version_of_a_missing_binary_is_none(tmp_path: Path) -> None:
     assert Antigravity().version(tmp_path / "nope") is None
+
+
+# -- 2B: the launch line ------------------------------------------------------------------------------------------
+
+
+def _req(binary: Path, **kw: object) -> RunRequest:
+    base: dict[str, object] = dict(
+        vault=Path("/v/vault"),
+        mode="dreaming",
+        run_name="dreaming-night",
+        prompt="/scout:run-dreaming",
+        model="gemini-3.1-pro",
+        budget_cap="4.00",
+        reader="autonomous",
+        binary=binary,
+        timeout_s=2700,
+    )
+    base.update(kw)
+    return RunRequest(**base)  # type: ignore[arg-type]
+
+
+def test_golden_argv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", "/h")
+    binary = _fake_agy(tmp_path, "exit 0")
+    launch_ = Antigravity().headless_argv(_req(binary))
+    settings = (
+        '{"permissions":{"deny":["write_file(/h/.gemini/config)","write_file(/v/vault/.agents)",'
+        '"write_file(/v/vault/.gemini)","write_file(/v/vault/.git)"]}}'
+    )
+    assert launch_.argv == (
+        str(binary),
+        "-p",
+        "/scout:run-dreaming",
+        "--output-format",
+        "stream-json",
+        "--model",
+        "gemini-3.1-pro",
+        "--print-timeout",
+        "2700s",
+        "--settings",
+        settings,
+    )
+    assert launch_.cwd == Path("/v/vault")
+    assert dict(launch_.env) == {} and launch_.env_unset == () and launch_.stdin is None
+    assert "4.00" not in launch_.argv  # no spend flag: the cap is ignored
+
+
+@pytest.mark.parametrize(("timeout_s", "flag"), [(2700, "2700s"), (5400, "5400s"), (None, "0s"), (0, "0s")])
+def test_print_timeout_is_the_run_timeout(tmp_path: Path, timeout_s: int | None, flag: str) -> None:
+    """agy takes a Go duration; a bare number is refused with exit 2 (findings §7.1)."""
+    argv = Antigravity().headless_argv(_req(_fake_agy(tmp_path, "exit 0"), timeout_s=timeout_s)).argv
+    assert argv[argv.index("--print-timeout") + 1] == flag
+
+
+def test_the_run_never_uses_agys_own_sandbox_or_skips_permissions(tmp_path: Path) -> None:
+    argv = Antigravity().headless_argv(_req(_fake_agy(tmp_path, "exit 0"))).argv
+    assert "--sandbox" not in argv  # can't nest in Scout's (findings §1.5)
+    assert "--dangerously-skip-permissions" not in argv  # the hook's auto_approve is the only yes (§1.1)
+    assert "--mode" not in argv
+
+
+def test_settings_never_choose_a_provider_or_endpoint(tmp_path: Path) -> None:
+    settings = json.loads(Antigravity().settings_json(_req(_fake_agy(tmp_path, "exit 0"))))
+    assert set(settings) == {"permissions"}
+    text = json.dumps(settings).lower()
+    for word in ("modelprovider", "gemini_api_key", "base_url", "endpoint", "apikey"):
+        assert word not in text
+
+
+def test_settings_deny_writes_to_the_gate_config_and_the_vaults_agent_folders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    vault = tmp_path / "vault"
+    deny = json.loads(Antigravity().settings_json(_req(_fake_agy(tmp_path, "exit 0"), vault=vault)))["permissions"]
+    assert deny == {
+        "deny": [
+            f"write_file({tmp_path / 'home/.gemini/config'})",
+            f"write_file({vault / '.agents'})",
+            f"write_file({vault / '.gemini'})",
+            f"write_file({vault / '.git'})",
+        ]
+    }
+
+
+def test_settings_deny_each_path_as_spelled_and_as_resolved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    real = tmp_path / "real-vault"
+    real.mkdir()
+    vault = tmp_path / "vault"
+    vault.symlink_to(real)
+    deny = json.loads(Antigravity().settings_json(_req(_fake_agy(tmp_path, "exit 0"), vault=vault)))["permissions"]
+    for name in (".agents", ".gemini", ".git"):
+        assert f"write_file({vault / name})" in deny["deny"]
+        assert f"write_file({real.resolve() / name})" in deny["deny"]
+    assert len(deny["deny"]) == len(set(deny["deny"]))
+
+
+def test_a_bad_model_never_reaches_the_launch(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="Antigravity CLI model"):
+        Antigravity().headless_argv(_req(_fake_agy(tmp_path, "exit 0"), model="claude-opus-5-5"))
+
+
+def test_a_missing_binary_is_file_not_found(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("PATH", "/nonexistent")
+    with pytest.raises(FileNotFoundError, match="agy not found"):
+        Antigravity().headless_argv(_req(None))  # type: ignore[arg-type]
+
+
+def test_the_runners_keys_never_reach_agy(tmp_path: Path) -> None:
+    """The non-Anthropic allowlist (#806) keeps keys and endpoints out; this pins it for agy (plan decision 4)."""
+    a = Antigravity()
+    base = {
+        "PATH": "/usr/bin",
+        "HOME": "/h",
+        "SCOUT_MODE": "dreaming",
+        "GEMINI_API_KEY": "k",
+        "GOOGLE_API_KEY": "k",
+        "GOOGLE_GEMINI_BASE_URL": "http://elsewhere",
+        "GOOGLE_APPLICATION_CREDENTIALS": "/c.json",
+        "ANTIGRAVITY_APP_DATA_DIR": "/elsewhere",
+        "CLAUDE_CODE_OAUTH_TOKEN": "t",
+        "ANTHROPIC_API_KEY": "a",
+        "GH_TOKEN": "g",
+    }
+    env = rt_exec.launch_env(a, a.headless_argv(_req(_fake_agy(tmp_path, "exit 0"))), base)
+    assert env == {"PATH": "/usr/bin", "HOME": "/h", "SCOUT_MODE": "dreaming"}
+
+
+# -- 2B: models ---------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("value", ["gemini-3.1-pro", "GEMINI-3.5-FLASH-LITE", " gemini-3.1-pro-preview "])
+def test_validate_model_takes_gemini_ids(value: str) -> None:
+    assert Antigravity().validate_model(value, where="slot 'x'") == value.strip().lower()
+
+
+@pytest.mark.parametrize(
+    "value", ["opus", "claude-sonnet-5-5", "gpt-5.5", "gemini", "gemini-", "pro", "auto", "", None, 5, "gemini-3 x"]
+)
+def test_validate_model_rejects_other_vendors_ids(value: object) -> None:
+    with pytest.raises(ConfigError, match="slot 'x'"):
+        Antigravity().validate_model(value, where="slot 'x'")
+
+
+def test_the_default_model_is_the_owners_pick_and_a_valid_id() -> None:
+    """Chosen by the owner from `agy models` (plan 2B.2): agy marks no default of its own."""
+    a = Antigravity()
+    assert a.default_model() == "gemini-4-neon-medium"
+    assert a.validate_model(a.default_model(), where="the default") == a.default_model()
+    assert a.known_models() == ()
+
+
+def test_without_a_default_the_owner_must_name_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.agent_runtimes import antigravity
+
+    monkeypatch.setattr(antigravity, "DEFAULT_MODEL", None)
+    with pytest.raises(ConfigError, match="agent_runtimes.antigravity.model"):
+        Antigravity().default_model()
+
+
+# -- 2B: failures, markers, sign-in -------------------------------------------------------------------------------
+
+
+def _agy_error(payload: dict[str, object]) -> str:
+    return "AGY_ERROR: " + json.dumps(payload)
+
+
+@pytest.mark.parametrize(
+    ("tail", "code", "kind"),
+    [
+        ("", 0, FailureKind.OTHER),
+        (
+            _agy_error({"status": "UNAVAILABLE", "code": 503, "retryable": True, "message": "backend down"}),
+            3,
+            FailureKind.TRANSIENT,
+        ),
+        (_agy_error({"short_error": "something odd", "retryable": True}), 3, FailureKind.TRANSIENT),
+        (_agy_error({"short_error": "individual quota reached"}), 3, FailureKind.USAGE_LIMIT),
+        (_agy_error({"status": "RESOURCE_EXHAUSTED", "message": "x"}), 3, FailureKind.USAGE_LIMIT),
+        (_agy_error({"status": "UNAUTHENTICATED", "message": "token expired"}), 3, FailureKind.AUTH),
+        (_agy_error({"short_error": "tool loop"}), 3, FailureKind.OTHER),
+        ("AGY_ERROR: not json at all", 3, FailureKind.OTHER),
+        ("You are not logged into Antigravity.", 1, FailureKind.AUTH),
+        ("Please sign in", 1, FailureKind.AUTH),
+        ("transport error (dial): connection refused", 1, FailureKind.TRANSIENT),
+        ("something else broke", 1, FailureKind.OTHER),
+    ],
+)
+def test_classify_failure(tail: str, code: int, kind: FailureKind) -> None:
+    assert Antigravity().classify_failure(tail, code).kind == kind
+
+
+def test_the_last_agy_error_wins() -> None:
+    """agy prints one AGY_ERROR per failed turn; the last one is how the run ended."""
+    tail = "\n".join([_agy_error({"short_error": "individual quota reached"}), _agy_error({"retryable": True})])
+    assert Antigravity().classify_failure(tail, 3).kind == FailureKind.TRANSIENT
+
+
+@pytest.mark.parametrize("sep", ["\u0085", "\u2028", "\r", "\x0c"])
+def test_model_text_cant_start_a_line_of_its_own(sep: str) -> None:
+    """Go's JSON leaves U+0085 and U+2028 unescaped: splitlines() would make model text inside an event a line
+    that doesn't start with "{" (review of #898)."""
+    event = json.dumps({"type": "step_update", "text": f"x{sep}Please sign in{sep}individual quota reached"})
+    event = event.replace("\\u0085", "\u0085").replace("\\u2028", "\u2028")
+    assert Antigravity().classify_failure(event, 1).kind == FailureKind.OTHER
+
+
+def test_agy_errors_status_decides_over_its_message() -> None:
+    """A message may quote the model or the vault: the status and code are agy's own."""
+    tail = _agy_error({"status": "INTERNAL", "code": 500, "message": "note says: Please sign in, quota reached"})
+    assert Antigravity().classify_failure(tail, 3).kind == FailureKind.OTHER
+
+
+def test_the_models_own_text_never_passes_for_agys() -> None:
+    """stream-json events carry the model's text, vault content included: a note quoting a quota or sign-in
+    message must not decide how the run failed."""
+    events = [
+        json.dumps({"type": "step_update", "tool_info": {"output": "Please sign in. individual quota reached"}}),
+        json.dumps({"type": "result", "status": "error", "response": "UNAUTHENTICATED RESOURCE_EXHAUSTED"}),
+    ]
+    assert Antigravity().classify_failure("\n".join(events), 1).kind == FailureKind.OTHER
+
+
+def test_a_usage_limit_carries_a_reset_scout_can_read() -> None:
+    f = Antigravity().classify_failure("individual quota reached; limit resets 3:15pm", 3)
+    assert f.kind == FailureKind.USAGE_LIMIT and f.resets_at is not None
+    assert Antigravity().classify_failure("individual quota reached", 3).resets_at is None
+
+
+def test_process_markers_are_all_in_a_runs_argv(tmp_path: Path) -> None:
+    a = Antigravity()
+    markers = a.process_markers()
+    assert markers.argv_words == MARKER_WORDS and dict(markers.env) == {} and markers.program == "agy"
+    run_argv = a.headless_argv(_req(_fake_agy(tmp_path, "exit 0"))).argv
+    assert Path(run_argv[0]).name == markers.program
+    assert all(w in run_argv[1:] for w in markers.argv_words)
+    # The owner's interactive agy carries no --settings, so it is never taken for a run.
+    assert not all(w in ("agy", "--model", "gemini-3.1-pro") for w in markers.argv_words)
+
+
+def test_agy_runs_only_under_its_own_name(tmp_path: Path) -> None:
+    other = tmp_path / "bin" / "antigravity"
+    other.parent.mkdir(parents=True)
+    other.write_text("#!/bin/sh\nexit 0\n")
+    other.chmod(0o755)
+    with pytest.raises(ConfigError, match="must be run as 'agy'"):
+        Antigravity().headless_argv(_req(other))
+
+
+def test_live_run_sees_an_agy_run_process() -> None:
+    from scout.kb.live_run import marker_sets
+
+    assert (MARKER_WORDS, "agy") in marker_sets()
+
+
+_VAULT = "/Users/alex/Scout"
+# The Claude desktop app's session (synthetic paths): --output-format, --settings and --permission-prompt-tool (which
+# holds "-p") made it an agy run before the review of #898.
+_DESKTOP_CLAUDE = (
+    "/Users/alex/Library/Application Support/Claude/claude-code/2.1.318/claude --output-format stream-json "
+    "--verbose --input-format stream-json --permission-prompt-tool=stdio --settings "
+    '{"hooks":{}} --model claude-opus-5-5 --add-dir=' + _VAULT
+)
+_AGY_RUN = (
+    "/Users/alex/.local/bin/agy -p You are Scout. Your working directory is " + _VAULT + ". --output-format "
+    'stream-json --model gemini-4-x --print-timeout 2700s --settings {"hooks":{}}'
+)
+
+
+@pytest.mark.parametrize(
+    ("command", "is_run"),
+    [
+        (_DESKTOP_CLAUDE, False),
+        (_DESKTOP_CLAUDE + " -p --print-timeout 5s", False),  # every word, but argv[0] isn't agy
+        (_AGY_RUN, True),
+        ("agy" + _AGY_RUN.split("agy", 1)[1], True),  # argv[0] found on PATH
+        ("/Applications/Some Tools/agy" + _AGY_RUN.split("agy", 1)[1], False),  # a spaced path that isn't a file
+        ("/usr/bin/python3 /Users/alex/.local/bin/agy" + _AGY_RUN.split("agy", 1)[1], False),  # an interpreter's arg
+        ("/bin/sh -c /Users/alex/.local/bin/agy" + _AGY_RUN.split("agy", 1)[1], False),  # a shell's -c
+        ("/usr/bin/env agy" + _AGY_RUN.split("agy", 1)[1], False),
+        (_AGY_RUN.replace("--print-timeout", "--print-timeout=5s"), False),  # whole tokens only
+        ("/Users/alex/.local/bin/agy --model gemini-4-x " + _VAULT, False),  # the owner's interactive agy
+        ("/usr/bin/agy-helper" + _AGY_RUN.split("agy", 1)[1], False),
+        ("bash -c /Users/alex/.local/bin/agy" + _AGY_RUN.split("agy", 1)[1], False),
+    ],
+)
+def test_live_run_tells_an_agy_run_from_the_owners_sessions(command: str, is_run: bool) -> None:
+    from scout.kb.live_run import Proc, run_processes
+
+    table = {1: Proc(1, 0, "Ss", "/sbin/launchd", 500_000), 300: Proc(300, 1, "S", command, 1_000)}
+    assert (run_processes(Path(_VAULT), table, holder=None) == {300}) is is_run
+
+
+def test_live_run_takes_a_spaced_argv0_only_when_it_is_the_file_here(tmp_path: Path) -> None:
+    """``ps`` drops argv's quoting: ``/Apps/Some Tools/agy`` is one argv[0] only when that file exists."""
+    from scout.kb.live_run import Proc, run_processes
+
+    agy = tmp_path / "Some Tools" / "agy"
+    agy.parent.mkdir()
+    agy.write_text("")
+    command = str(agy) + _AGY_RUN.split("agy", 1)[1]
+    table = {1: Proc(1, 0, "Ss", "/sbin/launchd", 500_000), 300: Proc(300, 1, "S", command, 1_000)}
+    assert run_processes(Path(_VAULT), table, holder=None) == {300}
+    agy.unlink()
+    assert run_processes(Path(_VAULT), table, holder=None) == set()
+
+
+@pytest.mark.parametrize(
+    ("body", "signed_in"),
+    [
+        ('echo "Quota: 40% used, resets in 3h"', True),
+        ('echo "Please sign in" >&2; exit 0', False),
+        ('echo "You are not logged into Antigravity."; exit 1', False),
+        ("exit 3", None),
+        ('echo "hello"', None),
+        ('echo "Usage: agy [flags] -p PROMPT"; echo "  --usage  show usage"', None),  # help text isn't /usage
+        ('echo "quota"', None),  # no percentage: not a /usage answer
+    ],
+)
+def test_auth_status_reads_usage_and_never_starts_a_model_turn(
+    tmp_path: Path, body: str, signed_in: bool | None
+) -> None:
+    log = tmp_path / "argv"
+    binary = _fake_agy(tmp_path, f'printf "%s|" "$@" > {log}\n{body}')
+    auth = Antigravity().auth_status(binary)
+    assert auth.signed_in is signed_in and auth.mode == "login"
+    assert log.read_text() == "-p|/usage|"  # only /usage: no model turn (findings §1.7)
+    assert "40%" not in auth.detail  # agy's own output never goes into the detail
+
+
+USAGE_FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "agy" / "usage.txt"
+
+
+def test_auth_status_reads_agys_real_usage_report_as_signed_in(tmp_path: Path) -> None:
+    """The scrubbed /usage output of a signed-in agy 1.5.17: limits remaining, no 'quota' or 'usage' word."""
+    binary = _fake_agy(tmp_path, f"cat {USAGE_FIXTURE}")
+    auth = Antigravity().auth_status(binary)
+    assert auth.signed_in is True
+    assert "%" not in auth.detail and "Limit" not in auth.detail  # agy's output never goes into the detail
+
+
+def test_a_usage_report_is_not_a_usage_limit() -> None:
+    """Limits remaining are a report, not a failure: only a hit limit's own wording may say USAGE_LIMIT."""
+    report = USAGE_FIXTURE.read_text()
+    assert Antigravity().classify_failure(report, 1).kind is FailureKind.OTHER
+    assert Antigravity().classify_failure(report, 0).kind is FailureKind.OTHER
+
+
+def test_auth_status_runs_with_a_runs_env_in_an_empty_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-not-real")
+    monkeypatch.setenv("SOME_OTHER_SECRET", "x")
+    monkeypatch.chdir(tmp_path)
+    out = tmp_path / "seen"
+    binary = _fake_agy(tmp_path, f'{{ pwd; ls -A | wc -l; env; }} > {out}\necho "Weekly Limit Remaining\t1%"')
+    assert Antigravity().auth_status(binary).signed_in is True
+    cwd, count, *env = out.read_text().splitlines()
+    assert cwd != str(tmp_path) and "scout-agy-usage-" in cwd and count.strip() == "0"
+    names = {line.split("=", 1)[0] for line in env}
+    assert "ANTHROPIC_API_KEY" not in names and "SOME_OTHER_SECRET" not in names
+
+
+def test_auth_status_of_a_missing_binary_is_unknown(tmp_path: Path) -> None:
+    assert Antigravity().auth_status(tmp_path / "nope").signed_in is None
+
+
+# -- 2B.3: registered, and refused until proven -------------------------------------------------------------------
+
+
+def test_antigravity_is_refused_until_proven(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each refusal in turn: unproven hooks, then no consent, then local-only paths it can't yet withhold."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    vault = tmp_path / "Scout"
+    (vault / ".scout-state").mkdir(parents=True)
+    a = Antigravity()
+    binary = _fake_agy(tmp_path, 'echo "agy 1.5.17"')
+    kw: dict[str, object] = {"reader": "autonomous", "mode": "dreaming", "interactive": False, "binary": binary}
+
+    refusal = rt_check.check(vault, a, **kw)  # type: ignore[arg-type]
+    assert refusal is not None and refusal.code == "tier_too_low"  # no probe has proven its hooks (2E)
+
+    monkeypatch.setattr(Antigravity, "capabilities", lambda self, v, b, ver: DECLARED_CAPABILITIES | TIER_L_REQUIRES)
+    refusal = rt_check.check(vault, a, **kw)  # type: ignore[arg-type]
+    assert refusal is not None and refusal.code == "provider_not_consented"
+
+    consent.consent(vault, "google")
+    refusal = rt_check.check(vault, a, **kw)  # type: ignore[arg-type]
+    assert refusal is not None and refusal.code == "local_only_unenforced"  # lifted by 2D

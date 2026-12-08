@@ -180,7 +180,7 @@ def test_a_run_cant_reach_agys_local_server(run_env, vault, cmd):
 ### Task 2B.2: Models, failures and markers
 
 **Interfaces:**
-- `validate_model(value, *, where) -> str`: lower-cased, matches `^gemini-[a-z0-9][a-z0-9.\-]{1,60}$`, else `ConfigError` naming `where` and the value. No catalogue (spec §8.7). `default_model()` returns one fixed id, chosen in this task from what `agy models` lists on a signed-in agy (the cheapest model that passes 2E's probe), and written into this plan before merge. No id is guessed here.
+- `validate_model(value, *, where) -> str`: lower-cased, matches `^gemini-[a-z0-9][a-z0-9.\-]{1,60}$`, else `ConfigError` naming `where` and the value. No catalogue (spec §8.7). `default_model()` returns one fixed id, chosen in this task from what `agy models` lists on a signed-in agy: **`gemini-4-neon-medium`** (the owner's pick, Gemini 4 Neon at medium effort). It is only a default: a slot's `model:` or `agent_runtimes.antigravity.model` overrides it.
 - `known_models() -> tuple[str, ...]`: parsed from `agy models` (cached per version in `.scout-state/agent-runtime-models.json`), empty on failure.
 - `classify_failure(log_tail, exit_code) -> Failure`: exit 3 with an `AGY_ERROR: {json}` line → parse `json["code"]`/`json["message"]`. Quota text (from 2A.4's fixture) → `USAGE_LIMIT` with `resets_at` from `rate_limit_reset.find_reset`. A sign-in message → `AUTH`. Network errors → `TRANSIENT`. Else `OTHER`.
 - `process_markers(req) -> ProcessMarkers(argv_words=("-p", "--output-format", "--settings"), env={})`.
@@ -197,6 +197,22 @@ Tests (one per rule, fixtures under `tests/fixtures/agy/`, scrubbed): `test_vali
 - `agent-runtime list --json` shows it with `installed`, `version`, `signed_in`, `tier`, `consented`.
 
 **2B done when:** golden argv pinned, `check` refuses agy with each code in turn, and `scoutctl agent-runtime exec --runtime antigravity --print-argv …` prints the golden argv.
+
+**Where 2B departs from the text above (the code moved, or 2A found something):**
+- `--print-timeout` is `<N>s`, not a bare number: agy takes a Go duration and refuses `120` with exit 2 (findings §7.1). No timeout is `0s`.
+- `--settings` denies with agy's own rule form, `write_file(<absolute path>)`, a prefix (`write_file(/)` and `read_file(%s)` in the 1.5.16 binary), not a `/**` glob. 2E's probe proves agy honours it.
+- `classify_failure` reads only agy's own lines (not the stream-json events, which carry the model's text) and the last `AGY_ERROR` payload. A retryable `AGY_ERROR` with no quota or sign-in wording is `TRANSIENT`. Its quota and sign-in wording comes from the 1.5.16 binary's strings and findings §1.7. The real `/usage` and quota-hit text from 2A.4 is still pending, and becomes its fixture.
+- `default_model()` is **`gemini-4-neon-medium`**, overridable by a slot's `model:` or `agent_runtimes.antigravity.model`. `known_models()` stays empty. **Seen (2026-12-07, agy 1.5.17, once with Jordan's OK):**
+  - `agy models` lists `<id>\t<label>` lines: `gemini-4-…` ids at several effort levels, orchestrator ids, and
+    other vendors' `claude-…` ids. It marks **none** as the default, and neither `--help` nor the changelog names
+    one.
+  - So the owner picked the default: Gemini 4 Neon, at medium effort (`gemini-4-neon-medium`), not an
+    orchestrator id.
+  - `known_models()` stays empty, because the list follows the owner's plan, not agy's version.
+  - The `claude-…` ids stay refused, because provider consent is per provider.
+  - `/usage` prints tab-separated `<family>\t<Weekly|Five Hour> Limit Remaining\t<N>%\t<reset>` lines.
+    `auth_status` reads them as signed in, and the scrubbed copy is `tests/fixtures/agy/usage.txt`.
+- `agent-runtime list` doesn't show `signed_in` or `tier` yet. `auth_status` runs `agy -p /usage`, which shouldn't run on every `list`; 2J adds it behind a flag for the app.
 
 ---
 

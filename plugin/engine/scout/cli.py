@@ -4686,6 +4686,10 @@ def _register_agent_runtime() -> None:
                 consented = consent.is_consented(vault, adapter.provider)
             except Exception:  # noqa: BLE001 - shown as unknown, never as consented
                 consented = None
+            try:
+                default_model: str | None = adapter.default_model()
+            except ConfigError:  # a runtime whose default isn't chosen yet: shown as none, never guessed
+                default_model = None
             rows.append(
                 {
                     "id": rid,
@@ -4694,7 +4698,7 @@ def _register_agent_runtime() -> None:
                     "binary": str(binary) if binary else None,
                     "version": adapter.version(binary) if binary else None,
                     "consented": consented,
-                    "default_model": adapter.default_model(),
+                    "default_model": default_model,
                     "models": list(adapter.known_models()),
                 }
             )
@@ -4906,9 +4910,37 @@ def _register_agent_runtime() -> None:
             binary=Path(binary) if binary else None,
             env=_os.environ,
         )
+        if _exec.is_anthropic(adapter) and req.binary is not None and not _exec.is_claude_binary(req.binary):
+            # Claude's launch keeps the runner's whole environment and skips the refusal check: only Claude's own
+            # binary may have it, never another CLI passed as --bin (review of #898).
+            typer.echo(
+                f"[scout:agent-runtime] can't start {adapter.display_name}: --bin {req.binary} isn't the claude CLI",
+                err=True,
+            )
+            raise typer.Exit(3)
         if print_argv:
-            typer.echo(_json.dumps(list(adapter.headless_argv(req).argv)))
+            try:
+                typer.echo(_json.dumps(list(adapter.headless_argv(req).argv)))
+            except ConfigError as e:
+                typer.echo(f"[scout:agent-runtime] can't start {adapter.display_name}: {e}", err=True)
+                raise typer.Exit(3) from e
             return
+        if not _exec.is_anthropic(adapter):
+            # The runners ask `agent-runtime check` first; exec asks again, so no caller can skip the refusal rule
+            # (consent, tier, local-only, token ceiling) for a non-Anthropic runtime (review of #898).
+            from scout.agent_runtimes import check as _check
+
+            refusal = _check.check(
+                vault,
+                adapter,
+                reader=_os.environ.get("SCOUT_READER") or "autonomous",
+                mode=req.mode or None,  # build_request took it from SCOUT_MODE
+                interactive=False,
+                binary=req.binary,
+            )
+            if refusal is not None:
+                typer.echo(f"[scout:agent-runtime] {refusal.code}: {refusal.reason}", err=True)
+                raise typer.Exit(refusal.exit_code)
         timeout_s: int | None
         try:
             run_type = _os.environ.get("SCOUT_RUN_TYPE") or None
@@ -4934,6 +4966,10 @@ def _register_agent_runtime() -> None:
         except PermissionError as e:
             typer.echo(f"[scout:agent-runtime] can't start {adapter.display_name}: {e}", err=True)
             raise typer.Exit(126) from e
+        except ConfigError as e:
+            # The adapter refused the launch (a bad model, a renamed binary): a refusal, never a traceback.
+            typer.echo(f"[scout:agent-runtime] can't start {adapter.display_name}: {e}", err=True)
+            raise typer.Exit(3) from e
         raise typer.Exit(int(code) if isinstance(code, int) else 0)
 
 
