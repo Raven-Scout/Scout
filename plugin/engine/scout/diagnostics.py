@@ -143,6 +143,7 @@ _FAILURE_CLASSES = frozenset(
         "off",
         "conflict",
         "failed",
+        "mode_needs_connectors",
         "version_unverified",
         "tier_too_low",
         "signed_out",

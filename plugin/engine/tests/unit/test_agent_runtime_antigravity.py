@@ -774,7 +774,7 @@ def test_antigravity_is_refused_until_proven(tmp_path: Path, monkeypatch: pytest
     (vault / ".scout-state").mkdir(parents=True)
     a = Antigravity()
     binary = _fake_agy(tmp_path, 'echo "agy 1.5.17"')
-    kw: dict[str, object] = {"reader": "autonomous", "mode": "dreaming", "interactive": False, "binary": binary}
+    kw: dict[str, object] = {"reader": "autonomous", "mode": "research", "interactive": False, "binary": binary}
 
     refusal = rt_check.check(vault, a, **kw)  # type: ignore[arg-type]
     assert refusal is not None and refusal.code == "tier_too_low"  # no probe has proven its hooks (2E)

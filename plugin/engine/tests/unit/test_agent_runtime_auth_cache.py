@@ -182,7 +182,7 @@ def test_the_check_refuses_a_run_the_record_says_is_signed_out(tmp_path: Path, m
     monkeypatch.setattr(auth_cache, "status", lambda *a, **k: pytest.fail("the check refreshed the record"))
 
     def refusal() -> rt_check.Refusal | None:
-        return rt_check.check(vault, dummy, reader="autonomous", mode="dreaming", interactive=False)  # type: ignore[arg-type]
+        return rt_check.check(vault, dummy, reader="autonomous", mode="research", interactive=False)  # type: ignore[arg-type]
 
     r = refusal()
     assert r is not None and r.code == "provider_not_consented"  # no record: not a refusal

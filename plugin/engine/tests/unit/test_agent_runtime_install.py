@@ -329,7 +329,7 @@ def test_check_refuses_a_run_on_drift(tmp_path: Path, base: Path, monkeypatch: p
     dummy = DummyRuntime(RID, provider="google", caps=TIER_F_REQUIRES | {Capability.BUDGET_CAP}, binary=Path("/x"))
 
     def code() -> tuple[str | None, str]:
-        r = rt_check.check(vault, dummy, reader="autonomous", mode="dreaming", interactive=False)  # type: ignore[arg-type]
+        r = rt_check.check(vault, dummy, reader="autonomous", mode="research", interactive=False)  # type: ignore[arg-type]
         return (r.code, r.reason) if r else (None, "")
 
     got, why = code()
@@ -346,7 +346,7 @@ def test_rule_4b_is_only_for_a_run_home_runtime(tmp_path: Path) -> None:
     caps = TIER_F_REQUIRES | {Capability.BUDGET_CAP}
     dummy = DummyRuntime("dummy", provider="anthropic", caps=caps, binary=Path("/x"))
     with registered(dummy):
-        assert rt_check.check(vault, dummy, reader="autonomous", mode="dreaming", interactive=False) is None
+        assert rt_check.check(vault, dummy, reader="autonomous", mode="research", interactive=False) is None
 
 
 # -- the CLI ---------------------------------------------------------------------------------------------------
@@ -460,7 +460,8 @@ def test_the_cli_says_when_install_fails(tmp_path: Path, owner_home: Path) -> No
 # -- B2: the owner's git and gh config --------------------------------------------------------------------------
 
 
-def test_account_config_env_points_git_and_gh_at_the_owners_config(base: Path) -> None:
+def test_account_config_env_points_git_and_gh_at_the_owners_config(base: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     assert run_home.account_config_env(RID, base) == {}
     (base / ".config" / "git").mkdir(parents=True)
     (base / ".config" / "git" / "config").write_text("[user]\n")
@@ -473,6 +474,29 @@ def test_account_config_env_points_git_and_gh_at_the_owners_config(base: Path) -
     assert run_home.account_config_env(RID, base)["GIT_CONFIG_GLOBAL"] == str(base / ".gitconfig")
     assert run_home.account_config_env("claude-code", base) == {}  # its HOME is the owner's own
     assert run_home.ACCOUNT_CONFIG == {RID: ("git", "gh")}  # never ssh, npm or uv
+
+
+def test_account_config_env_follows_the_owners_xdg_config_home(base: Path) -> None:
+    """#904 re-review, N5: runs unset XDG_*, so the owner's own $XDG_CONFIG_HOME is followed here, as git and gh do."""
+    xdg = base / "dotfiles"
+    (xdg / "git").mkdir(parents=True)
+    (xdg / "git" / "config").write_text("[user]\n")
+    (xdg / "gh").mkdir()
+    (base / ".config" / "gh").mkdir(parents=True)  # not read while $XDG_CONFIG_HOME is set, as gh doesn't
+    environ = {"XDG_CONFIG_HOME": str(xdg)}
+    assert run_home.account_config_env(RID, base, environ=environ) == {
+        "GIT_CONFIG_GLOBAL": str(xdg / "git" / "config"),
+        "GH_CONFIG_DIR": str(xdg / "gh"),
+    }
+    (base / ".gitconfig").write_text("[user]\n")  # still git's first choice
+    assert run_home.account_config_env(RID, base, environ=environ)["GIT_CONFIG_GLOBAL"] == str(base / ".gitconfig")
+
+
+@pytest.mark.parametrize("xdg", ["", "dotfiles", "/elsewhere/config", "{base}/../outside"])
+def test_an_xdg_config_home_outside_the_account_home_counts_as_unset(base: Path, xdg: str) -> None:
+    (base / ".config" / "gh").mkdir(parents=True)
+    environ = {"XDG_CONFIG_HOME": xdg.format(base=base)}
+    assert run_home.account_config_env(RID, base, environ=environ) == {"GH_CONFIG_DIR": str(base / ".config" / "gh")}
 
 
 def test_account_config_env_with_no_account_home(monkeypatch: pytest.MonkeyPatch) -> None:
