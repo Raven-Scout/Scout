@@ -4977,6 +4977,15 @@ def _register_agent_runtime() -> None:
                 raise typer.Exit(3) from e
             return
         if not _exec.is_anthropic(adapter):
+            if _os.environ.get("SCOUT_SANDBOX_STATUS") != "enforced":
+                # The runners skip such a run before it gets here (skipped_sandbox); exec refuses too, so no caller
+                # starts another vendor's CLI outside the write sandbox (#900 review, nit 5).
+                typer.echo(
+                    f"[scout:agent-runtime] sandbox_not_enforced: {adapter.display_name} runs only inside Scout's "
+                    "write sandbox, and this process isn't in one (SCOUT_SANDBOX_STATUS isn't enforced)",
+                    err=True,
+                )
+                raise typer.Exit(3)
             # The runners ask `agent-runtime check` first; exec asks again, so no caller can skip the refusal rule
             # (consent, tier, local-only, token ceiling) for a non-Anthropic runtime (review of #898).
             from scout.agent_runtimes import check as _check

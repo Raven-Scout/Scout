@@ -229,6 +229,57 @@ def test_the_homes_folders_are_private_as_they_are_made(base: Path) -> None:
     assert run_home.make_template(RID, base) == template  # again: kept
 
 
+def test_folders_an_older_engine_left_open_are_tightened(base: Path) -> None:
+    """#900 follow-up, nit 3: an existing 0755 ~/.scout-agent-homes (and below) is made 0700, not kept."""
+    top = base / hook_paths.AGENT_HOMES_DIR
+    (top / RID / "runs").mkdir(parents=True, mode=0o755)
+    for folder in (top, top / RID, top / RID / "runs"):
+        folder.chmod(0o755)
+    _template(base).chmod(0o755)
+    run_home.prepare(RID, owner_pid=os.getpid(), base=base)
+    for folder in (top, top / RID, top / RID / "runs"):
+        assert folder.stat().st_mode & 0o777 == 0o700, folder
+    run_home.make_template(RID, base)
+    assert run_home.template_dir(RID, base).stat().st_mode & 0o777 == 0o700
+
+
+def test_a_folder_another_runner_made_first_is_fine(base: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#900 follow-up, nit 2: two runs starting together both make runs/; the second one's mkdir finds it there."""
+    _template(base)
+    runs = run_home.runs_dir(RID, base)
+    real_mkdir = Path.mkdir
+
+    def racing_mkdir(self: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False) -> None:
+        if self == runs and not self.exists():
+            real_mkdir(self, 0o755)  # the other runner, a moment earlier
+        real_mkdir(self, mode, parents, exist_ok)
+
+    monkeypatch.setattr(Path, "mkdir", racing_mkdir)
+    home = run_home.prepare(RID, owner_pid=os.getpid(), base=base)
+    assert home.parent == runs and runs.stat().st_mode & 0o777 == 0o700
+
+
+def test_a_level_that_is_a_link_or_a_file_is_refused(base: Path, tmp_path: Path) -> None:
+    """Never followed, never chmodded through: a link to a real folder elsewhere is refused and that folder kept."""
+    real = tmp_path / "elsewhere"
+    real.mkdir(mode=0o755)
+    real.chmod(0o755)
+    (base / hook_paths.AGENT_HOMES_DIR).symlink_to(real)
+    with pytest.raises(run_home.RunHomeError, match="is a link"):
+        run_home.make_template(RID, base)
+    assert real.stat().st_mode & 0o777 == 0o755 and not any(real.iterdir())
+    (base / hook_paths.AGENT_HOMES_DIR).unlink()
+    (base / hook_paths.AGENT_HOMES_DIR).write_text("x")
+    with pytest.raises(run_home.RunHomeError):
+        run_home.make_template(RID, base)
+
+
+def test_a_folder_of_another_account_is_refused(base: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(os, "getuid", lambda: os.stat(base).st_uid + 1)
+    with pytest.raises(run_home.RunHomeError, match="another account"):
+        run_home.make_template(RID, base)
+
+
 def test_a_folder_that_cant_be_made_is_a_run_home_error(base: Path, tmp_path: Path) -> None:
     (base / hook_paths.AGENT_HOMES_DIR).symlink_to(tmp_path / "missing")
     with pytest.raises(run_home.RunHomeError):

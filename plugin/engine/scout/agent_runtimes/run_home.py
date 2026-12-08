@@ -13,7 +13,8 @@ carve-out under one of Scout's protected roots). The whole folder is a protected
 layers (:data:`scout.kb.hook_paths.AGENT_HOMES_DIR`): a Claude run can't edit the template's hooks either. An agy
 run writes only its own clone's data folder (:mod:`scout.sandbox.profile`).
 
-The template is made by ``agent-runtime install`` and the per-version probe (plan 2C.4/2E), which prune it
+The template is to be made by ``agent-runtime install`` and the per-version probe (plan 2C.4/2E, not wired yet:
+until then :func:`prepare` finds none and the run is skipped), which prune it
 (:func:`prune`) after agy's first start, itself a ``-p`` turn that leaves a conversation behind. Each clone is
 pruned again, in case a template wasn't. Signing a per-run home in is still open (findings §7.4.5): until it is,
 the adapter's ``auth_status`` says so, and a real agy run stays blocked.
@@ -79,25 +80,46 @@ def runs_dir(runtime_id: str, base: Path | None = None) -> Path:
 
 
 def _make_private(path: Path, runtime_id: str, base: Path | None = None) -> None:
-    """Make ``path`` and every missing folder between the account home and it, each mode 0700 as it is made (#900
-    review, N4: a run home holds the account's agy sign-in once it has one). Folders already there are kept as
-    they are."""
+    """Make ``path`` and every folder between the account home and it a real folder of this account's, mode 0700
+    (#900 review, N4: a run home holds the account's agy sign-in once it has one).
+
+    Each level is made if missing; one another runner made first is fine (two runs starting together, #900 follow-up
+    nit 2). Then it is opened without following a link and must be a folder this account owns, and its mode is set
+    to 0700 through that open folder, so a link swapped in meanwhile is refused, never followed. A folder made
+    before this rule (an older engine's 0755 ``~/.scout-agent-homes``) is tightened the same way (nit 3): every
+    level here is Scout's own, under ``~/.scout-agent-homes``, and nothing else reads it. Any failure is a
+    :class:`RunHomeError`."""
     home = root(runtime_id, base).parent.parent
-    missing: list[Path] = []
-    here = path
-    while here != home and not here.exists() and not here.is_symlink():
-        missing.append(here)
-        here = here.parent
     try:
-        for folder in reversed(missing):
-            folder.mkdir(mode=0o700)
-            folder.chmod(0o700)  # whatever the umask
-    except OSError as e:
-        raise RunHomeError(f"couldn't make {path}: {e}") from e
+        rel = path.relative_to(home)
+    except ValueError:
+        raise RunHomeError(f"{path} isn't under {home}") from None
+    folder = home
+    for part in rel.parts:
+        folder = folder / part
+        try:
+            folder.mkdir(mode=0o700, exist_ok=True)
+        except OSError as e:
+            if not folder.is_symlink():  # a link is refused below, with the reason
+                raise RunHomeError(f"couldn't make {folder}: {e}") from e
+        try:
+            fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError as e:
+            raise RunHomeError(f"{folder} is a link or isn't a folder: {e}") from e
+        try:
+            if os.fstat(fd).st_uid != os.getuid():
+                raise RunHomeError(f"{folder} belongs to another account")
+            os.fchmod(fd, 0o700)  # whatever the umask, and whatever an older engine left
+        except OSError as e:
+            raise RunHomeError(f"couldn't make {folder} private: {e}") from e
+        finally:
+            os.close(fd)
 
 
 def make_template(runtime_id: str, base: Path | None = None) -> Path:
-    """An empty template folder for ``runtime_id``, made private (:func:`_make_private`); install fills it."""
+    """An empty template folder for ``runtime_id``, made private (:func:`_make_private`).
+
+    For ``agent-runtime install`` (plan 2C.4), which fills it outside any run; nothing calls it yet but tests."""
     template = template_dir(runtime_id, base)
     _make_private(template, runtime_id, base)
     if template.is_symlink() or not template.is_dir():
