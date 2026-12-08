@@ -182,6 +182,14 @@ struct LabContractTests {
         #expect(list.threads.first?.slug == "summary-drift")
     }
 
+    /// A malformed `switches` block reads as no switches; it never fails the whole list.
+    @Test func aListWithMalformedSwitchesDecodesNil() throws {
+        let data = try Self.editedList { $0["switches"] = ["experiments": "yes"] }
+        let list = try LabDecode.list(data)
+        #expect(list.switches == nil)
+        #expect(list.threads.first?.slug == "summary-drift")
+    }
+
     @Test func unknownSchemaIsRefused() throws {
         let data = try Self.editedList { $0["schema_version"] = 2 }
         #expect(throws: LabDecodeError.unsupportedSchema(2)) { try LabDecode.list(data) }

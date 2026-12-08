@@ -27,13 +27,15 @@ nonisolated struct LabListDocument: Decodable, Equatable, Sendable {
 
 nonisolated extension LabListDocument {
     /// `switches` is read without a schema bump, so a list from an engine that doesn't
-    /// send it reads as nil. Every other key is required, as before.
+    /// send it, or sends one this app can't read, reads as nil. Every other key is
+    /// required, as before.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try c.decode(Int.self, forKey: .schemaVersion)
         threads = try c.decode([LabThreadSummary].self, forKey: .threads)
         needsYou = try c.decode(LabNeedsYou.self, forKey: .needsYou)
-        switches = try c.decodeIfPresent(LabSwitches.self, forKey: .switches)
+        // A malformed block reads as nil too; it never fails the whole list.
+        switches = (try? c.decodeIfPresent(LabSwitches.self, forKey: .switches)) ?? nil
     }
 }
 
