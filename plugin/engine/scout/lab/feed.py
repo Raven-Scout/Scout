@@ -1,0 +1,186 @@
+"""A thread's dated feed of results, and its "running now" list.
+
+Four sources, merged newest first: finished study notes, the thread's own finished Lab experiments, answered
+questions, and timeline entries that found something (``research run``, or ``owner`` with a ``**Found:**``
+bullet). Timeline entries tagged ``experiment`` and owner status changes are not results. Reading never writes.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Collection
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from scout.lab import paths
+from scout.lab.model import Thread, TimelineEntry
+from scout.lab.parser import parse_experiment
+from scout.lab.studies import PREREG_TYPE, STUDY_TYPE, StudyNote, first_sentence, iso_moment, plain
+
+FEED_LIMIT = 50
+
+
+@dataclass(frozen=True)
+class FeedItem:
+    kind: str
+    id: str
+    title: str
+    headline: str
+    verdict: str | None
+    date: str | None
+    ref: str | None
+
+    @property
+    def key(self) -> str:
+        return f"{self.kind}:{self.id}"
+
+    def as_json(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "id": self.id,
+            "title": self.title,
+            "headline": self.headline,
+            "verdict": self.verdict,
+            "date": self.date,
+            "ref": self.ref,
+        }
+
+
+@dataclass(frozen=True)
+class RunningItem:
+    kind: str
+    id: str
+    title: str
+    since: str | None
+    ref: str | None
+
+    def as_json(self) -> dict[str, Any]:
+        return {"kind": self.kind, "id": self.id, "title": self.title, "since": self.since, "ref": self.ref}
+
+
+@dataclass
+class ThreadFeed:
+    items: list[FeedItem] = field(default_factory=list)  # every item, sorted; callers cap at FEED_LIMIT
+    in_progress: list[RunningItem] = field(default_factory=list)
+    private: int = 0  # items and running lines left out as not visible
+
+
+def _order(moment: str | None) -> tuple[str, int, str]:
+    """Sort key: later day first (reversed), a datetime above a bare date of the same day, undated last."""
+    if not moment:
+        return ("", 0, "")
+    return (moment[:10], 1 if len(moment) > 10 else 0, moment)
+
+
+def _bullet(entry: TimelineEntry, label: str) -> str | None:
+    prefix = f"**{label}:**"
+    for bullet in entry.bullets:
+        if bullet.startswith(prefix):
+            return bullet[len(prefix) :].strip()
+    return None
+
+
+def _experiment_note(vault: Path, thread: Thread, eid: str) -> tuple[str, dict[str, Any], str] | None:
+    """``(rel, frontmatter, result sentence)`` of the experiment's note, or None when absent or unreadable."""
+    path = paths.experiment_note(vault, thread.slug, eid)
+    if path is None:
+        return None
+    try:
+        exp = parse_experiment(thread.slug, path.read_text(encoding="utf-8"))
+        rel = path.relative_to(vault).as_posix()
+    except (OSError, UnicodeError, ValueError):
+        return None
+    return rel, exp.frontmatter, first_sentence(plain(exp.sections.get("Result", "")))
+
+
+def build(
+    vault: Path,
+    thread: Thread,
+    timeline: list[TimelineEntry],
+    notes: list[StudyNote],
+    visible: Callable[[str], bool],
+) -> ThreadFeed:
+    feed = ThreadFeed()
+    mine = [n for n in notes if n.thread == thread.slug]
+    studies = [n for n in mine if n.type == STUDY_TYPE]
+    items: list[FeedItem] = []
+    running: list[RunningItem] = []
+
+    def shown(rel: str) -> bool:
+        if visible(rel):
+            return True
+        feed.private += 1
+        return False
+
+    for n in studies:
+        if n.status == "done" and shown(n.rel):
+            items.append(FeedItem("study", n.sid, n.title, n.headline, n.verdict, n.date, n.rel))
+        elif n.status == "running" and shown(n.rel):
+            running.append(RunningItem("study", n.sid, n.title, n.since, n.rel))
+
+    started = {n.sid for n in studies if n.status in ("done", "running")}
+    for n in mine:
+        if n.type == PREREG_TYPE and n.status == "registered" and n.sid not in started and shown(n.rel):
+            running.append(RunningItem("prereg", n.sid, n.title, n.since, n.rel))
+
+    for e in thread.experiments:
+        if e.status not in ("done", "running"):
+            continue
+        note = _experiment_note(vault, thread, e.eid)
+        if note is not None and not shown(note[0]):
+            continue
+        rel, fm, result = note if note is not None else (None, {}, "")
+        if e.status == "done":
+            date = iso_moment(fm.get("finished")) or iso_moment(e.when)
+            headline = first_sentence(plain(e.note)) if e.note else result
+            items.append(FeedItem("experiment", e.eid, e.title, headline, None, date, rel))
+        else:
+            running.append(
+                RunningItem("experiment", e.eid, e.title, iso_moment(fm.get("started")) or iso_moment(e.when), rel)
+            )
+
+    for q in thread.answered:
+        if q.status == "answered":
+            headline = first_sentence(plain(q.note)) if q.note else ""
+            items.append(FeedItem("question", q.qid, q.text, headline, None, iso_moment(q.when), None))
+
+    for entry in timeline:
+        found = _bullet(entry, "Found")
+        if not (entry.tag == "research run" or (entry.tag == "owner" and found)):
+            continue
+        did = _bullet(entry, "Did")
+        title = first_sentence(plain(did)) if did else entry.tag
+        moment = iso_moment(entry.stamp)
+        headline = first_sentence(plain(found)) if found else ""
+        items.append(FeedItem("run", moment or entry.stamp, title, headline, None, moment, None))
+
+    feed.items = sorted(items, key=lambda i: _order(i.date), reverse=True)
+    feed.in_progress = sorted(running, key=lambda r: _order(r.since), reverse=True)
+    return feed
+
+
+def results_since(items: list[FeedItem], as_of: str | None, covers: Collection[str]) -> int:
+    """Dated items after ``as_of``'s day, plus same-day items that ``covers`` doesn't name."""
+    count = 0
+    for item in items:
+        if not item.date:
+            continue
+        if as_of is None or item.date[:10] > as_of[:10]:
+            count += 1
+        elif item.date[:10] == as_of[:10] and item.key not in covers:
+            count += 1
+    return count
+
+
+def standing(thread: Thread, items: list[FeedItem]) -> dict[str, Any] | None:
+    """``{"text", "as_of", "results_since"}``, or None when the page has no ``## Where it stands``."""
+    if thread.standing is None:
+        return None
+    as_of = iso_moment(thread.frontmatter.get("standing_as_of"))
+    raw = thread.frontmatter.get("standing_covers")
+    covers = (
+        {c for c in raw if isinstance(c, str)}
+        if isinstance(raw, list) and all(isinstance(c, str) for c in raw)
+        else set()
+    )
+    return {"text": thread.standing, "as_of": as_of, "results_since": results_since(items, as_of, covers)}
