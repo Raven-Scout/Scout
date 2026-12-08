@@ -148,3 +148,13 @@ def test_broken_notes_never_raise(tmp_path):
 
 def test_no_projects_folder(tmp_path):
     assert scan(tmp_path) == []
+
+
+def test_impossible_yaml_date_keeps_note_undated(tmp_path):
+    put(
+        tmp_path,
+        "a.md",
+        "---\ntype: lab-experiment\nid: T9\nstatus: done\ncompleted: 2026-13-45\n---\n# Late\n",
+    )
+    [note] = scan(tmp_path)
+    assert note.sid == "T9" and note.title == "Late" and note.date is None

@@ -37,6 +37,16 @@ _PLAIN_RULES = (
 )
 
 
+class _NoTimestampLoader(yaml.SafeLoader):
+    """SafeLoader that leaves timestamps as strings, so ``2026-13-45`` cannot raise."""
+
+
+_NoTimestampLoader.yaml_implicit_resolvers = {
+    ch: [(tag, rx) for tag, rx in rules if tag != "tag:yaml.org,2002:timestamp"]
+    for ch, rules in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+
+
 @dataclass(frozen=True)
 class StudyNote:
     rel: str
@@ -105,8 +115,12 @@ def _read(path: Path) -> tuple[dict[str, Any], list[str]] | None:
     block = frontmatter_block(lines)
     if block is None:
         return None
+    text = "\n".join(block)
     try:
-        data = yaml.safe_load("\n".join(block)) or {}
+        try:
+            data = yaml.safe_load(text) or {}
+        except ValueError:  # a timestamp that is not a real date, e.g. 2026-13-45
+            data = yaml.load(text, Loader=_NoTimestampLoader) or {}  # noqa: S506 - SafeLoader subclass
     except (yaml.YAMLError, ValueError, TypeError, OverflowError):
         return None
     if not isinstance(data, dict):
