@@ -277,7 +277,16 @@ is used:
   "Sign in to Claude again so runs get your connectors" and names the end date. The per-connector
   "isn't working" alerts are suppressed while either holds, so one cause gives one message.
 - **`auth.login_ending`** (yellow, 5 days ahead; red on the day): "Your Claude sign-in for runs ends
-  on <date>". Read from `prepare-run`'s last output, no model call.
+  on <date>". It reads one no-secret owner record, `~/.local/state/scout/claude-login.json`
+  (`{schema_version, checked_at, method, ends_at, source}`, listed in `OWNER_STATE_NAMES`). One
+  engine writer writes it, called by `scoutctl auth status` and by `prepare-run`. Health never runs
+  the CLI itself.
+
+**Ownership split (agreed 2026-12-08).** The "sign back in to Claude" work ships ahead of P1 and owns
+`scoutctl auth login`, the `login` block in `auth status --json`, the login record and its writer,
+`auth.login_ending`, and the app wiring in §8. This spec's P1 owns `prepare-run`, the wrapper
+decision, the `auth runs` switch and organization pin, the ledger fields, the `connectors.*`
+findings, the refresh (R1–R3) and Phase 0.
 - These are run-health findings, so `scoutctl health`, the app's banner and the notifier pick them up
   through the existing paths. The run-ledger and doctor fixtures are regenerated, never hand-edited.
 
@@ -289,7 +298,7 @@ is used:
   - **Fallback:** long-lived token stored · ends <date> (as today, #894).
 - **"Sign in to Claude again"** starts `claude auth login` the way #894 starts `claude setup-token`
   (engine-owned PTY, browser opens, nothing secret crosses to the app), as
-  `scoutctl auth login-runs --json` with the same event schema. It shows when
+  `scoutctl auth login --json` with the same event schema. It shows when
   `auth.login_ending`, `connectors.off_by_token` or `connectors.unavailable` is raised, and always in
   Settings.
 - "Sign in with Claude" (the token) stays, renamed "Set up the fallback sign-in". First-run setup
