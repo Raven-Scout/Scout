@@ -235,11 +235,18 @@ def test_a_runtime_carve_out_that_could_reopen_scouts_paths_is_refused(
 
 
 def test_a_runtimes_listed_data_dir_in_another_clis_home_folder_is_allowed(
-    world: tuple[Path, Path, dict[str, str]],
+    world: tuple[Path, Path, dict[str, str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """agy's data dir is under ~/.gemini, which Scout protects whole as another CLI's home (Phase 2's shape). The
-    profile's own list (``AGENT_DATA_DIRS``, by registered id) allows it, and nothing the adapter adds widens it."""
-    home, v, env = world
+    profile's own list (``AGENT_DATA_DIRS``, by registered id) allows it under the run's own HOME (findings §7.4.5),
+    and nothing the adapter adds widens it."""
+    from scout.agent_runtimes import run_home
+
+    _home, v, env = world
+    monkeypatch.setattr(hook_paths, "_transient", lambda _d: False)
+    (run_home.template_dir("antigravity") / ".gemini").mkdir(parents=True)
+    home = run_home.prepare("antigravity", owner_pid=os.getpid())
+    env = {**env, "HOME": str(home)}
     gemini = home / ".gemini"
     data = gemini / "antigravity-cli"
     paths = SandboxPaths(writable=(data,))
@@ -353,7 +360,11 @@ def test_sandbox_profile_cli_asks_the_runtimes_adapter(vault: Path, monkeypatch:
     ids: list[str | None] = []
 
     def fake(
-        _vault: Path, *, runtime_paths: SandboxPaths | None = None, runtime_id: str | None = None
+        _vault: Path,
+        *,
+        runtime_paths: SandboxPaths | None = None,
+        runtime_id: str | None = None,
+        run_home: Path | None = None,
     ) -> launch.Prepared:
         seen.append(runtime_paths)
         ids.append(runtime_id)

@@ -424,6 +424,7 @@ bash_needs_python() {
 # link, or for another payload shape.
 names_a_link() {
     links=
+    nlinks=0
     if claude_code_cwd; then
         add_links || return 0
     else
@@ -462,8 +463,8 @@ EOF
 # links in every directory above $cw are added too. Fails, for the caller to start Python, when the shell
 # cannot tell for certain: a $cw that is not absolute, holds a JSON escape or is over 4096 bytes; a link
 # whose name has a character outside the plain set below, which a command could spell in ways the match
-# does not follow; or, with `..` in the command, a directory above $cw that is itself a link (the
-# kernel's `..` and the shell's then differ).
+# does not follow; with `..` in the command, a directory above $cw that is itself a link (the
+# kernel's `..` and the shell's then differ); or more than 128 links in all (scan_links).
 add_links() {
     case "$cw" in /*) ;; *) return 1 ;; esac
     case "$cw" in *\\*) return 1 ;; esac
@@ -478,7 +479,11 @@ add_links() {
     done
 }
 
-# The links in directory $d ("" is the root), for add_links.
+# The links in directory $d ("" is the root), for add_links. Fails past 128 links in all ($nlinks counts
+# them over every folder names_a_link looks in): bash 3.2 copies $links whole for each name it adds, so the
+# cost grows with the square of their number (4000 links took 3 s), and a folder with a few thousand more
+# (pytest's worker folder, a bin folder, one a run filled) would take the filter past the hook's 15 s
+# timeout, which allows the call. Python resolves the command's own paths instead of listing folders.
 scan_links() {
     for e in "$d"/* "$d"/.*; do
         [ -L "$e" ] || continue
@@ -486,6 +491,8 @@ scan_links() {
         case "$e" in
         *[!A-Za-z0-9_.,+=@%:' '-]*) return 1 ;;
         esac
+        nlinks=$((nlinks + 1))
+        [ "$nlinks" -le 128 ] || return 1
         links="${links:+$links
 }$e"
     done

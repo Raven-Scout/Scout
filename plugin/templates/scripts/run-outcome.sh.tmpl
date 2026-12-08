@@ -245,8 +245,16 @@ cmd_record() {
     read -r commits newest <<<"$(measure_commits "$started" "$finished")" || true
     [ "$newest" = "-" ] && newest=""
 
+    # A runtime that isn't Claude Code keeps its event stream (plan 2F.1): the calls it denied go in the row.
+    # The runner names the run (SCOUT_RUN_NAME); anything else, or no engine, leaves the count out.
+    local run_events=""
+    if [ -n "${SCOUT_RUN_NAME:-}" ] && [ -n "${SCOUT_AGENT_RUNTIME:-}" ] && [ "$SCOUT_AGENT_RUNTIME" != "claude-code" ] \
+        && [ -n "$SCOUTCTL" ] && [ -x "$SCOUTCTL" ]; then
+        run_events="$("$SCOUTCTL" agent-runtime events --runtime "$SCOUT_AGENT_RUNTIME" --name "$SCOUT_RUN_NAME" --json 2>/dev/null || true)"
+    fi
+
     mkdir -p "$LOG_DIR"
-    SCOUT_SESSION_START_S="$start_s" SCOUT_SESSION_START_LATE="$start_late" \
+    SCOUT_SESSION_START_S="$start_s" SCOUT_SESSION_START_LATE="$start_late" SCOUT_RUN_EVENTS="$run_events" \
     python3 -I - "$LEDGER" "$mode" "$code" "$started" "$finished" "$duration" "$klass" "$log" "$outcome" "$resets_at" \
         "$commits" "$newest" "$(run_trigger)" <<'PY' || true
 import json, os, re, sys
@@ -290,6 +298,15 @@ if runner in ("scout", "dreaming", "research", "respond"):
     row["runner"] = runner
 if resets_at:
     row["resets_at"] = int(resets_at)
+# The calls the run's runtime denied (its events file, plan 2F.1): Scout's pre-tool gate and the runtime's own
+# permission engine together. Left out when there were none, and for Claude Code, which keeps no events file.
+try:
+    events = json.loads(os.environ.get("SCOUT_RUN_EVENTS", "") or "null")
+except ValueError:
+    events = None
+denied = events.get("denied") if isinstance(events, dict) else None
+if isinstance(denied, int) and not isinstance(denied, bool) and denied > 0:
+    row["denied_actions"] = denied
 # Whether the session ran inside the write sandbox (Phase 1c): enforced, unavailable, off, conflict or
 # failed, as the runner set it; left out for rows from older runners.
 sandbox = os.environ.get("SCOUT_SANDBOX_STATUS", "")

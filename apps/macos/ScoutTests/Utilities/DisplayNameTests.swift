@@ -139,7 +139,7 @@ struct DisplayNameTests {
         let e = DisplayName.failureClass("disk_full")
         #expect(e.title == "Disk full")
         #expect(e.fix?.contains("log") == true)
-        #expect(DisplayName.failureClass("oauth_expired").title == "Signed out of Claude")
+        #expect(DisplayName.failureClass("oauth_expired").title == "Couldn't sign in to Claude")
     }
 
     // MARK: - Schedules
@@ -286,7 +286,7 @@ struct ProblemTests {
         #expect(Problem(failureClass: "network").severity == .warning)
         // The sign-in race is retried and the login is fine: never "an error Scout doesn't recognise".
         #expect(Problem(failureClass: "auth_race").severity == .warning)
-        #expect(Problem(failureClass: "auth_race").title == "Claude login was busy")
+        #expect(Problem(failureClass: "auth_race").title == "Couldn't sign in to Claude")
         #expect(Problem(failureClass: "rate_limited").title == "Usage limit reached")
     }
 

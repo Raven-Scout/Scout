@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from scout.lab import studies
 from scout.lab.studies import first_sentence, iso_moment, plain, scan
 
 RESEARCH = "knowledge-base/projects/p/research"
@@ -146,6 +147,33 @@ def test_broken_notes_never_raise(tmp_path):
     assert notes[0].thread == "" and notes[0].date is None
 
 
+def test_linked_project_and_research_folders_are_skipped(tmp_path):
+    """``glob`` follows linked folders; a linked project or research folder could point outside the vault."""
+    outside = tmp_path / "outside"
+    (outside / "research").mkdir(parents=True)
+    (outside / "research" / "x.md").write_text("---\ntype: lab-experiment\n---\n# Outside\n", encoding="utf-8")
+    vault = tmp_path / "vault"
+    put(vault, "in.md", "---\ntype: lab-experiment\n---\n# Inside\n")
+    projects = vault / "knowledge-base/projects"
+    (projects / "linked-project").symlink_to(outside)
+    (projects / "q").mkdir()
+    (projects / "q" / "research").symlink_to(outside / "research")
+    assert [n.title for n in scan(vault)] == ["Inside"]
+
+
+def test_other_notes_cost_their_frontmatter_only(tmp_path, monkeypatch):
+    """Spec §1 scan cost: a note whose type is not a study's is never read past its frontmatter."""
+    put(tmp_path, "topic.md", "---\ntype: topic\n---\n" + "body line\n" * 5000)
+    put(tmp_path, "plain.md", "# No frontmatter\n" + "body line\n" * 5000)
+    put(tmp_path, "open.md", "---\ntype: topic\n" + "key: value\n" * 5000)
+
+    def no_body(handle):
+        raise AssertionError("read the body of a note that is not a study")
+
+    monkeypatch.setattr(studies, "_read_body", no_body)
+    assert scan(tmp_path) == []
+
+
 def test_no_projects_folder(tmp_path):
     assert scan(tmp_path) == []
 
@@ -158,6 +186,13 @@ def test_impossible_yaml_date_keeps_note_undated(tmp_path):
     )
     [note] = scan(tmp_path)
     assert note.sid == "T9" and note.title == "Late" and note.date is None
+    assert note.bad_date == "completed: 2026-13-45"
+
+
+def test_bad_date_is_none_when_a_later_key_is_valid(tmp_path):
+    put(tmp_path, "a.md", "---\ntype: lab-experiment\ncompleted: TBD\ndate: 2026-11-21\n---\n# A\n")
+    put(tmp_path, "b.md", "---\ntype: lab-experiment\n---\n# B\n")
+    assert [(n.date, n.bad_date) for n in scan(tmp_path)] == [("2026-11-21", None), (None, None)]
 
 
 @pytest.mark.parametrize(("raw", "sid"), [("7", "7"), ("T7", "T7"), ("true", ""), ("1.5", "")])

@@ -394,9 +394,19 @@ _scout_take_guard() {
 }
 
 _scout_on_exit() {
+    _scout_agent_home_remove
     _scout_lease_release
     _scout_progress_stop
     _scout_release_lock
+}
+
+# The run's own HOME, when its runtime has one (the runners' `agent-runtime home
+# prepare`): removed while this runner still holds the lock. One a runner killed
+# before its trap left behind is removed by the next `home prepare`.
+_scout_agent_home_remove() {
+    [ -n "${SCOUT_AGENT_HOME:-}" ] && [ -x "${SCOUTCTL_BIN:-}" ] || return 0
+    "$SCOUTCTL_BIN" agent-runtime home remove --runtime "${SCOUT_AGENT_RUNTIME:-}" "$SCOUT_AGENT_HOME" >> "$LOG_FILE" 2>&1 || true
+    SCOUT_AGENT_HOME=""
 }
 
 # The progress watcher (engine/scout/run_progress.py): started once the run

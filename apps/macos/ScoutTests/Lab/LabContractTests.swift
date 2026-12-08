@@ -53,7 +53,7 @@ struct LabContractTests {
                                         verdict: nil, date: "2026-11-21T01:11"))
         #expect(row.inProgress == 2)
         #expect(row.standingAsOf == "2026-11-21T09:00")
-        #expect(row.resultsSinceStanding == 2)
+        #expect(row.resultsSinceStanding == 1)  // T1; the 01:11 run came before the 09:00 stamp
     }
 
     @Test func detachedFixtureDecodesRunningDetail() throws {
@@ -121,7 +121,7 @@ struct LabContractTests {
 
         let standing = try #require(thread.standing)
         #expect(standing.asOf == "2026-11-21T09:00")
-        #expect(standing.resultsSince == 3)
+        #expect(standing.resultsSince == 2)  // T4 and T1; the 01:11 run came before the stamp
         #expect(standing.text.hasPrefix("Changed length alone is a weak staleness signal."))
         #expect(thread.feed.first?.id == "T4")
         #expect(thread.feed.first?.key == "study:T4")

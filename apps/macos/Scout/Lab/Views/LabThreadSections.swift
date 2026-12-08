@@ -246,6 +246,7 @@ struct LabRunningRow: View {
             Text(LabThreadModel.startedLine(item.since))
                 .font(DS.font(.caption))
                 .foregroundStyle(DS.Ink.p3)
+                .fixedSize()  // a long title wraps; "started Nov 21" never squeezes
         }
     }
 }

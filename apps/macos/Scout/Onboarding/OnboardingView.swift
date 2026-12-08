@@ -269,6 +269,12 @@ struct OnboardingView: View {
             if model.prerequisites?.auth != .signedIn {
                 Text("Sign in to Claude Code before the first scheduled run.").font(DS.font(.caption)).foregroundStyle(DS.Status.warn)
             }
+            // Scheduled runs need a sign-in that lasts while you're away (#894).
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Keep scheduled runs signed in").font(DS.font(.body, weight: .semibold)).foregroundStyle(DS.Ink.p1)
+                SettingsCard { ClaudeSignInPanel(service: model.claudeSignIn) }
+            }
+            .padding(.top, 8)
         }
     }
 

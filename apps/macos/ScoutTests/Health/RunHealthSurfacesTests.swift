@@ -201,8 +201,9 @@ struct RunHealthBannerModelTests {
         let ledger = try RunLedgerContractTests.fixture()
         let p = try #require(RunOutcomeDisplay.bannerProblem(ledger.health))
         #expect(p.details?.contains("Finding: gates.probe_unsafe") == true)
-        // The integrity restore (red) and today's failed research run (yellow, R1).
-        #expect(p.impact == "2 more problems are on the Health page.")
+        // The integrity restore (red), an Antigravity run's denied calls (yellow) and today's failed research
+        // run (yellow, R1).
+        #expect(p.impact == "3 more problems are on the Health page.")
     }
 }
 

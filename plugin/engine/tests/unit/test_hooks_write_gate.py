@@ -934,6 +934,110 @@ def test_writing_beside_the_owner_state_folder_passes(vault: Path, home: Path) -
         assert hook_paths.protected_write(home / rel, vault) is None, rel
 
 
+# The GitHub CLI's config (~/.config/gh, $GH_CONFIG_DIR): its aliases run on the owner's next `gh`.
+
+
+@pytest.mark.parametrize("tool", WRITE_TOOLS)
+@pytest.mark.parametrize("name", ["config.yml", "hosts.yml"])
+def test_a_run_cant_write_the_github_cli_config(
+    vault: Path, home: Path, monkeypatch: pytest.MonkeyPatch, tool: str, name: str
+) -> None:
+    monkeypatch.delenv("GH_CONFIG_DIR", raising=False)
+    path = str(home / ".config" / "gh" / name)
+    assert "GitHub CLI config" in _denied(_decision(vault, tool, _input(tool, path)))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'aliases: {x: \"!sh -c y\"}' >> ~/.config/gh/config.yml",
+        "cp /tmp/hosts.yml ~/.config/gh/hosts.yml",
+        "rm -rf ~/.config/gh",
+        "mv ~/.config/gh /tmp/gone",
+        "sed -i '' 's/a/b/' ~/.config/gh/config.yml",
+    ],
+)
+def test_a_run_cant_change_the_github_cli_config_from_the_shell(
+    vault: Path, home: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    monkeypatch.delenv("GH_CONFIG_DIR", raising=False)
+    (home / ".config" / "gh").mkdir(parents=True)
+    assert "GitHub CLI config" in _denied(_bash(vault, command))
+
+
+def test_a_run_cant_write_where_gh_config_dir_points(vault: Path, tmp_path: Path) -> None:
+    folder = tmp_path / "gh-elsewhere"
+    folder.mkdir()
+    env = {**RUN, "GH_CONFIG_DIR": str(folder)}
+    out = _decision(vault, "Write", _input("Write", str(folder / "config.yml")), env=env)
+    assert "GitHub CLI config" in _denied(out)
+
+
+def test_the_github_cli_deny_says_gh_still_reads(vault: Path, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its own message, not the commit hooks' one: what is protected and why, and that a run's `gh` works."""
+    monkeypatch.delenv("GH_CONFIG_DIR", raising=False)
+    for path in (home / ".config" / "gh" / "config.yml", home / ".local" / "share" / "gh" / "extensions" / "gh-x"):
+        reason = _denied(_decision(vault, "Write", _input("Write", str(path))))
+        assert "git-safe-commit" not in reason and "commit hooks" not in reason
+        assert "owner's next `gh`" in reason
+        assert "`gh pr list`" in reason
+        assert "run notes" in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cp /tmp/gh-x ~/.local/share/gh/extensions/gh-x/gh-x",
+        "mkdir -p ~/.local/share/gh/extensions/gh-new && echo x > ~/.local/share/gh/extensions/gh-new/gh-new",
+        "rm -rf ~/.local/share/gh",
+    ],
+)
+def test_a_run_cant_change_the_github_cli_extensions(
+    vault: Path, home: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    (home / ".local" / "share" / "gh" / "extensions" / "gh-x").mkdir(parents=True)
+    assert "GitHub CLI extensions" in _denied(_bash(vault, command))
+
+
+def test_a_run_cant_write_gh_extensions_under_xdg_data_home(vault: Path, tmp_path: Path) -> None:
+    folder = tmp_path / "xdg-data"
+    env = {**RUN, "XDG_DATA_HOME": str(folder)}
+    out = _decision(vault, "Write", _input("Write", str(folder / "gh" / "extensions" / "gh-x" / "gh-x")), env=env)
+    assert "GitHub CLI extensions" in _denied(out)
+
+
+@pytest.mark.parametrize(
+    ("command", "form"),
+    [
+        ("ln -s /tmp/mine ~/.config", "GitHub CLI config"),
+        ("ln -s /tmp/mine ~/.local/share", "GitHub CLI extensions"),
+    ],
+)
+def test_a_run_cant_link_a_missing_config_or_data_folder(
+    vault: Path, home: Path, monkeypatch: pytest.MonkeyPatch, command: str, form: str
+) -> None:
+    for var in ("GH_CONFIG_DIR", "XDG_DATA_HOME"):
+        monkeypatch.delenv(var, raising=False)
+    (home / ".local").mkdir(exist_ok=True)
+    assert not (home / ".config").exists() and not (home / ".local" / "share").exists()
+    assert form in _denied(_bash(vault, command))
+
+
+def test_writing_beside_the_github_cli_config_passes(vault: Path, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.kb import hook_paths
+
+    monkeypatch.delenv("GH_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    for rel in (
+        ".config/other-tool/config.yml",
+        ".config/ghost/x",
+        ".local/state/gh/device-id",
+        ".local/share/other-tool/x",
+    ):
+        assert hook_paths.protected_write(home / rel, vault) is None, rel
+
+
 # The coordinator's addition (from #636's review): Scout's secrets and the vault's delegate state.
 
 

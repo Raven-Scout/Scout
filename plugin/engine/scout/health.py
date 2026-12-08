@@ -209,6 +209,9 @@ class OutcomeRow:
     agent_runtime: str | None = None
     # Why the run is on claude-code instead of the runtime it was set to: "resolve_failed"; None when it isn't.
     agent_runtime_fallback: str | None = None
+    # Tool calls the runtime denied in this run (its events file, plan 2F.1): Scout's pre-tool gate and the runtime's
+    # own permission engine together. None when there were none, and for Claude Code, which keeps no events file.
+    denied_actions: int | None = None
     # The model the runner passed to the agent (scoutctl model resolve).
     model: str | None = None
     # Which runner wrote the row (scout | dreaming | research) and what started it
@@ -349,6 +352,7 @@ def _parse_row(obj: object) -> OutcomeRow | None:
         agent_runtime_fallback=obj["agent_runtime_fallback"]
         if obj.get("agent_runtime_fallback") in _RUNTIME_FALLBACKS
         else None,
+        denied_actions=_opt_nonneg(obj.get("denied_actions")) or None,
         model=_opt_token(obj.get("model"), _MODEL_RE),
         runner=obj["runner"] if obj.get("runner") in _RUNNERS else None,
         trigger=obj["trigger"] if obj.get("trigger") in _TRIGGERS else None,
@@ -1038,8 +1042,48 @@ def gates_findings(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
 
 def runtime_findings(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
     """Runs skipped because their agent runtime was refused (spec 2026-11-13 §8.3 rule 5: agent_runtime.refused),
-    and slots whose newest run fell back to claude-code (agent_runtime.fallback)."""
-    return [*_refused_runtime(rows, vault=vault), *_fallback_runtime(rows, vault=vault)]
+    slots whose newest run fell back to claude-code (agent_runtime.fallback), and slots whose newest run had tool
+    calls denied (agent_runtime.denied_calls)."""
+    return [
+        *_refused_runtime(rows, vault=vault),
+        *_fallback_runtime(rows, vault=vault),
+        *_denied_calls(rows, vault=vault),
+    ]
+
+
+def _denied_calls(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
+    """Slots whose newest run had tool calls denied (plan 2F.1). A run going on after a denial is how the gates are
+    meant to work, so this is yellow: it says a phase may have missed something, not that anything leaked. Only
+    rows that name a runtime count, as for the fallback."""
+    newest: dict[str, OutcomeRow] = {}
+    for r in rows:
+        if r.agent_runtime is not None:
+            newest[r.slot] = r
+    denied = sorted((r for r in newest.values() if r.denied_actions), key=lambda r: r.finished_at)
+    if not denied:
+        return []
+    total = sum(r.denied_actions or 0 for r in denied)
+    slots = ", ".join(sorted({r.slot for r in denied}))
+    which = f"Slot {slots}'s last run" if len(denied) == 1 else f"The last run of slots {slots}"
+    log = _run_log(vault, denied[-1])
+    check = " or ".join(f"`scoutctl agent-runtime check --slot {slot}`" for slot in sorted({r.slot for r in denied}))
+    return [
+        Finding(
+            id="agent_runtime.denied_calls",
+            severity="yellow",
+            since=denied[0].finished_at,
+            summary=(
+                f"{which} had {count(total, 'tool call')} denied, by Scout's privacy gate or the agent runtime's "
+                "own permissions. The run carried on without them, so it may have missed something."
+            ),
+            fix=(
+                "Look in the run's log for the denied calls. If a phase keeps needing something the gate refuses, "
+                f"run {check}; if the denials kept private files private, there is nothing to do."
+            ),
+            source="ledger",
+            log=str(log) if log else None,
+        )
+    ]
 
 
 def _fallback_runtime(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
@@ -1977,6 +2021,59 @@ def delegate_findings(
     return found
 
 
+def runtime_auth_findings(vault: Path) -> list[Finding]:
+    """Red while slots resolve to a runtime whose runs start in a HOME of their own (``run_home``) and that home
+    isn't signed in (plan 2C.4, A3): each of their runs is refused (``signed_out``). From the schedule and the
+    sign-in the doctor or ``agent-runtime install --check`` last recorded (``auth_cache.cached``): health starts
+    nothing, and says nothing while there is no fresh record. Never a token or an account name. Claude Code's
+    sign-in is :func:`token_findings`'s. Unreadable runtime settings are ``agent_runtime.fallback``'s and the
+    doctor's, so they are nothing here."""
+    from scout.agent_runtimes import auth_cache, registry, run_home
+    from scout.agent_runtimes.resolve import default_runtime, slot_runtimes
+
+    try:
+        fallback = default_runtime(vault).runtime
+        used: dict[str, list[str]] = {}
+        for key, rid in sorted(slot_runtimes(vault).items()):
+            used.setdefault(rid or fallback, []).append(key)
+    except Exception:  # noqa: BLE001 - run health never breaks on a setting it can't read
+        return []
+    found: list[Finding] = []
+    for rid, slots in sorted(used.items()):
+        if not run_home.uses_run_home(rid):
+            continue
+        try:
+            adapter = registry.get(rid)
+            if adapter.locate(None) is None:
+                continue  # not installed: the runs are refused, agent_runtime.refused says so
+            auth = auth_cache.cached(rid)
+        except Exception:  # noqa: BLE001
+            continue
+        if auth is None or auth.signed_in is not False:
+            continue
+        name = adapter.display_name
+        which = f"slot {slots[0]}" if len(slots) == 1 else f"slots {', '.join(slots)}"
+        found.append(
+            Finding(
+                id="agent_runtime.signed_out",
+                severity="red",
+                since=None,
+                summary=(
+                    f"{name} isn't signed in for scheduled runs, so the runs of {which} on it are refused. Each run "
+                    f"starts in a HOME of its own, cloned from Scout's {name} template; signing in to your own {name} "
+                    "doesn't reach it."
+                ),
+                fix=(
+                    f"Scout can't sign that home in yet. Until it can, set {which} back to claude-code "
+                    "(`agent_runtime:` in .scout-state/schedule.yaml, or agent_runtimes.default in "
+                    "scout-config.yaml)."
+                ),
+                source="config",
+            )
+        )
+    return found
+
+
 def config_findings(vault: Path) -> list[Finding]:
     """Red while scout-config.yaml doesn't load: runs fall back to the defaults, and their commits may be refused."""
     problem = config_load_problem(vault)
@@ -2703,7 +2800,7 @@ def evaluate(vault: Path, *, now: datetime | None = None, home: Path | None = No
     )
     updates = update_findings(vault, read_updates(vault), now=now)
     engine = engine_findings(home=home)
-    config = config_findings(vault)
+    config = config_findings(vault) + runtime_auth_findings(vault)
     delegates = delegate_findings(vault) + delegate_inbox_findings(vault)
     edits = kb_edit_findings(rows, vault=vault, now=now)
     pushes = engine_push_findings(home=home, now=now) + engine_clone_findings(home=home, now=now)

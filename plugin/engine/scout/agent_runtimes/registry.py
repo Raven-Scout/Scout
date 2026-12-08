@@ -1,7 +1,8 @@
 """The agent runtimes Scout knows, by id (spec §8.2).
 
-Phase 1 registers only ``claude-code``. A runtime gets an adapter only once it can
-be probed (spec §14 Q11), so this list stays short on purpose.
+Phase 1 registered only ``claude-code``. Phase 2B adds ``antigravity``: registered is not
+allowed, since ``check`` refuses a runtime until a probe proves its hooks (spec §8.3 rule 4).
+A runtime joins only once it can be probed (spec §14 Q11), so this list stays short on purpose.
 """
 
 from __future__ import annotations
@@ -31,8 +32,14 @@ def _claude_code() -> AgentRuntime:
     return ClaudeCode()
 
 
+def _antigravity() -> AgentRuntime:
+    from scout.agent_runtimes.antigravity import Antigravity
+
+    return Antigravity()
+
+
 # id -> factory, so importing the registry doesn't import every adapter.
-_FACTORIES: dict[str, Callable[[], AgentRuntime]] = {BUILTIN_DEFAULT: _claude_code}
+_FACTORIES: dict[str, Callable[[], AgentRuntime]] = {BUILTIN_DEFAULT: _claude_code, "antigravity": _antigravity}
 _INSTANCES: dict[str, AgentRuntime] = {}
 
 

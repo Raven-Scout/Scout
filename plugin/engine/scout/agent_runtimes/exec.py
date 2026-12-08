@@ -51,11 +51,13 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import IO
 
-from scout.agent_runtimes import awake, limits, registry
+from scout.agent_runtimes import awake, limits, registry, run_events, run_home
 from scout.agent_runtimes.base import ANTHROPIC_ENV, NON_ANTHROPIC_ENV_ALLOW, AgentRuntime, Launch, RunRequest
 
 TIMEOUT_EXIT = 124
@@ -105,7 +107,18 @@ def build_request(
         reader=env.get("SCOUT_READER", ""),
         binary=binary,
         timeout_s=timeout_s,
+        home=Path(env[run_home.ENV]) if env.get(run_home.ENV) else None,
     )
+
+
+def is_claude_binary(path: Path) -> bool:
+    """Whether ``path`` names the claude CLI: ``…/claude`` or a ``claude-…`` stand-in (the eval harness's
+    ``claude-shim``), or one of its installed versions (``…/claude/versions/<version>``, where the native
+    installer's ``~/.local/bin/claude`` points). Never another runtime's CLI (``agy``, ``codex``, ``gemini``)."""
+    p = Path(path)
+    if p.name == "claude" or p.name.startswith("claude-"):
+        return True
+    return p.parent.name == "versions" and p.parent.parent.name == "claude"
 
 
 def is_anthropic(runtime: AgentRuntime) -> bool:
@@ -242,6 +255,56 @@ def _say(text: str) -> None:
     print(text, file=sys.stderr, flush=True)
 
 
+# How long to wait for the copy of the CLI's output to finish once the CLI has ended. Only a process that left the
+# CLI's group with the pipe still open keeps it going this long; the run doesn't wait on that.
+TEE_JOIN_S = 10.0
+# A line longer than this is copied in pieces (the bytes are the same; only memory is bounded).
+TEE_LINE_BYTES = 1024 * 1024
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view) :]
+
+
+def _tee(pipe: IO[bytes], out_fd: int, events_fd: int | None) -> None:
+    """Copy the CLI's stdout to ``out_fd`` (fd 1, the run log the CLI would have written) and to the events file.
+
+    A failed write to either stops that copy, never the draining: a full disk must not block the CLI on a full pipe.
+    """
+    try:
+        for line in iter(lambda: pipe.readline(TEE_LINE_BYTES), b""):
+            if out_fd >= 0:
+                try:
+                    _write_all(out_fd, line)
+                except OSError:
+                    out_fd = -1
+            if events_fd is not None:
+                try:
+                    _write_all(events_fd, line)
+                except OSError:
+                    os.close(events_fd)
+                    events_fd = None
+    finally:
+        if events_fd is not None:
+            os.close(events_fd)
+        pipe.close()
+
+
+def _open_events(path: Path | None) -> int | None:
+    if path is None:
+        return None
+    try:
+        return run_events.open_for_append(path)
+    except OSError as exc:
+        _say(
+            f"=== Scout run events: can't write {path.name} ({exc.strerror or exc}) — this run's usage goes "
+            "unrecorded ==="
+        )
+        return None
+
+
 def run_with_timeout(
     launch: Launch,
     env: Mapping[str, str],
@@ -255,8 +318,12 @@ def run_with_timeout(
     start_timeout_s: int | None = None,
     session_started: StartProbe | None = None,
     stop_unstarted: bool = False,
+    events_to: Path | None = None,
 ) -> int:
     """Run the CLI as a child, stopping it once the run has used ``timeout_s`` of awake time (exit 124).
+
+    With ``events_to`` the CLI's stdout also goes, line by line, to that file (``run_events``, plan 2F.1), appended
+    to, as well as to this process's stdout.
 
     With ``start_timeout_s`` and ``session_started`` it also watches this attempt's start (the module
     docstring): it logs when a session started, or that none had after the wait, and only with
@@ -294,16 +361,29 @@ def run_with_timeout(
     # inherits that: forwarding it would end a run its starter asked to survive it (review of #875).
     forwarded = [s for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP) if signal.getsignal(s) != signal.SIG_IGN]
     previous = {sig: signal.signal(sig, forward) for sig in forwarded}
+    events_fd = _open_events(events_to)
+    tee: threading.Thread | None = None
     try:
-        proc = subprocess.Popen(  # noqa: S603 - the adapter's argv
-            list(launch.argv),
-            env=dict(env),
-            cwd=launch.cwd,
-            stdin=subprocess.PIPE if launch.stdin is not None else None,
-            start_new_session=True,
-            restore_signals=True,
-        )
+        try:
+            if events_fd is not None:
+                sys.stdout.flush()
+            proc = subprocess.Popen(  # noqa: S603 - the adapter's argv
+                list(launch.argv),
+                env=dict(env),
+                cwd=launch.cwd,
+                stdin=subprocess.PIPE if launch.stdin is not None else None,
+                stdout=subprocess.PIPE if events_fd is not None else None,
+                start_new_session=True,
+                restore_signals=True,
+            )
+        except BaseException:
+            if events_fd is not None:
+                os.close(events_fd)
+            raise
         child.append(proc.pid)
+        if events_fd is not None and proc.stdout is not None:
+            tee = threading.Thread(target=_tee, args=(proc.stdout, 1, events_fd), daemon=True)
+            tee.start()
         for signum in pending:
             forward(signum, None)
         if launch.stdin is not None and proc.stdin is not None:
@@ -380,6 +460,8 @@ def run_with_timeout(
         _stop_group(proc.pid, lambda s: proc.wait(timeout=s), grace_s)
         return START_TIMEOUT_EXIT if never_started else TIMEOUT_EXIT
     finally:
+        if tee is not None:
+            tee.join(TEE_JOIN_S)
         # This process usually exits next; put the handlers back anyway (an in-process caller, a test).
         for sig, handler in previous.items():
             signal.signal(sig, handler)
@@ -392,7 +474,8 @@ def run(
     env: Mapping[str, str] | None = None,
     execute: bool = True,
 ) -> Sequence[str] | int:
-    """Exec the run (no run timeout and no session-start wait), or run it under them and return its exit code.
+    """Exec the run (no run timeout, no session-start wait and no events file to keep), or run it as the CLI's
+    parent and return its exit code.
 
     ``execute=False`` returns the argv instead (``--print-argv``, tests).
     """
@@ -405,11 +488,18 @@ def run(
     start_s = start_timeout_from(base_env, _config_start(req.vault, runtime.id))
     stop = stops_unstarted(base_env)
     probe = start_probe(runtime, req.vault) if start_s is not None else None
+    # A runtime that isn't Claude Code has no Stop hook to count its usage: its stream of events is kept instead
+    # (plan 2F.1), so this process stays the CLI's parent to copy it.
+    # getattr: an adapter written before 2F has no keeps_events, and keeps none (#909 review).
+    keeps = bool(getattr(runtime, "keeps_events", False)) and not is_anthropic(runtime)
+    events_to = run_events.events_path(req.vault, req.run_name) if keeps else None
     if probe is None:
-        if req.timeout_s is None:
+        if req.timeout_s is None and events_to is None:
             exec_launch(launch, full_env)
             raise AssertionError("unreachable: exec returned")  # pragma: no cover
-        return run_with_timeout(launch, full_env, timeout_s=req.timeout_s, runtime_name=runtime.display_name)
+        return run_with_timeout(
+            launch, full_env, timeout_s=req.timeout_s, runtime_name=runtime.display_name, events_to=events_to
+        )
     return run_with_timeout(
         launch,
         full_env,
@@ -418,6 +508,7 @@ def run(
         start_timeout_s=start_s,
         session_started=probe,
         stop_unstarted=stop,
+        events_to=events_to,
     )
 
 
@@ -432,6 +523,7 @@ __all__ = [
     "START_TIMEOUT_ENV",
     "START_WATCH_BANNER",
     "START_TIMEOUT_EXIT",
+    "TEE_JOIN_S",
     "TIMEOUT_EXIT",
     "start_probe",
     "start_timeout_from",
@@ -440,6 +532,7 @@ __all__ = [
     "spent_s",
     "exec_launch",
     "is_anthropic",
+    "is_claude_binary",
     "launch_env",
     "run",
     "run_with_timeout",

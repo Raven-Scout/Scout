@@ -286,19 +286,22 @@ struct LabListView: View {
             .scrollIndicators(.automatic)
         } else {
             VStack(spacing: 10) {
-                Text(Self.placeholderText(threadCount: lab.list?.threads.count))
-                    .dsFont(.headline, .serif)
-                    .foregroundStyle(DS.Ink.p3)
+                if let text = Self.placeholderText(threadCount: lab.list?.threads.count) {
+                    Text(text)
+                        .dsFont(.headline, .serif)
+                        .foregroundStyle(DS.Ink.p3)
+                }
                 howItWorksLink
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
-    /// The right pane with no thread chosen and no walkthrough: a read Lab with no threads
-    /// says so; otherwise (threads, or a list not read yet) it asks for a thread.
-    nonisolated static func placeholderText(threadCount: Int?) -> String {
-        threadCount == 0 ? LabListCopy.empty : LabListCopy.noSelection
+    /// The right pane's text with no thread chosen and no walkthrough: none for a read Lab
+    /// with no threads (the list column already says so, so the pane shows only the link);
+    /// otherwise (threads, or a list not read yet) it asks for a thread.
+    nonisolated static func placeholderText(threadCount: Int?) -> String? {
+        threadCount == 0 ? nil : LabListCopy.noSelection
     }
 
     /// A row's third line: its newest result, else progress and last run.
@@ -338,7 +341,8 @@ struct LabPrivatePill: View {
 
 /// The Lab's first-visit walkthrough (spec §8): one step at a time, with a small static
 /// sketch of the part it explains, page dots, Back and Next. "Done" on the last step and
-/// "Don't show again" call `onDismiss`. Keys: ⌘[ is Back, ⌘] is Next, Return is Next (and Done).
+/// "Don't show again" call `onDismiss`. Keys: ⌘[ is Back, ⌘] is Next. Return is not bound: in a
+/// main-window pane it would fire from anywhere, and on the last step close the panel for good.
 struct LabWalkthroughPanel: View {
     let steps: [LabWalkthroughStep]
     /// The current step, from 0; kept by the list so "How the Lab works" can reset it.
@@ -396,11 +400,10 @@ struct LabWalkthroughPanel: View {
                     if isLast { onDismiss() } else { go(to: current + 1) }
                 }
                 .buttonStyle(.dsPrimary)
-                .keyboardShortcut(.defaultAction)
                 .help(isLast ? "" : ShortcutLabel.help(LabListCopy.next, AppShortcut.labStepNext))
             }
-            // ⌘] is Next as well as Return; a button binds one shortcut, so a hidden carrier
-            // holds the second. It never closes the panel on the last step.
+            // ⌘] is Next. A hidden carrier holds it so that it never closes the panel on the
+            // last step, where the visible button reads Done.
             .background {
                 Button("") { go(to: current + 1) }
                     .keyboardShortcut(AppShortcut.labStepNext)

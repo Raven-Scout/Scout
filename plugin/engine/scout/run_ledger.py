@@ -71,6 +71,8 @@ def run_dict(row: OutcomeRow) -> dict:
         "sandbox_source": _pick(row.sandbox_source, _SANDBOX_SOURCE),
         "integrity": _pick(row.integrity, _INTEGRITY),
         "agent_runtime": row.agent_runtime,
+        # Tool calls the runtime denied in the run (plan 2F.1); null when none, and for Claude Code.
+        "denied_actions": row.denied_actions,
         "model": row.model,
         "log": _match(log, _LOG_RE),
         "commits_in_window": row.commits_in_window,

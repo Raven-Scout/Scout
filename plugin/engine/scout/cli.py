@@ -60,6 +60,8 @@ app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
     rich_markup_mode=None,  # avoid importing rich at startup
+    # A traceback never prints local variables: some commands hold a token (auth sign-in).
+    pretty_exceptions_show_locals=False,
     cls=_ScoutGroup,
 )
 
@@ -219,29 +221,39 @@ def cli_sandbox_profile(
     runtime: str = typer.Option(
         "claude-code", "--runtime", help="The run's agent runtime, whose adapter may add protected and writable paths."
     ),
+    agent_home: str = typer.Option(
+        "", "--agent-home", help="The run's own HOME (`agent-runtime home prepare`), for a runtime that needs one."
+    ),
 ) -> None:
     """Print the sandbox-exec profile for a scheduled run of this vault; the exit code is the status.
 
     0 enforced (profile on stdout), 3 failed (a sandbox is expected here but couldn't be built or self-tested:
-    the runners skip the run; an unknown --runtime is failed too), 6 unavailable on this platform, 7 turned off
-    (`scoutctl sandbox off`), 8 Claude Code's own Bash sandbox is on (they can't nest). The runners run the
-    session sandboxed only on 0, go ahead as today on 6/7/8, and skip on anything else. The reason goes to
-    stderr as `[scout:sandbox] <status>: …`.
+    the runners skip the run; an unknown --runtime is failed too, as is a runtime that runs in a per-run HOME
+    without a valid --agent-home), 6 unavailable on this platform, 7 turned off (`scoutctl sandbox off`), 8 Claude
+    Code's own Bash sandbox is on (they can't nest). The runners run the session sandboxed only on 0, go ahead as
+    today on 6/7/8, and skip on anything else. The reason goes to stderr as `[scout:sandbox] <status>: …`.
     """
     import os
 
     from scout import paths
-    from scout.agent_runtimes import registry
+    from scout.agent_runtimes import registry, run_home
     from scout.sandbox import launch
 
     runtime_id = runtime.strip().lower()
+    home: Path | None = None
     try:
         adapter = registry.get(runtime_id)
-        runtime_paths = adapter.sandbox_paths(os.environ)
+        env: dict[str, str] = dict(os.environ)
+        if run_home.uses_run_home(runtime_id):
+            home = run_home.check(agent_home, runtime_id)
+            env["HOME"] = str(home)
+        elif agent_home:
+            raise run_home.RunHomeError(f"the {runtime_id!r} runtime doesn't run in a per-run home")
+        runtime_paths = adapter.sandbox_paths(env)
     except Exception as e:  # noqa: BLE001 - no adapter, no profile: the run is skipped, never run unprotected
         typer.echo(f"[scout:sandbox] failed: the {runtime!r} runtime's sandbox paths: {e}", err=True)
         raise typer.Exit(launch.Prepared("failed", "").exit_code) from e
-    result = launch.prepare(paths.data_dir(vault), runtime_paths=runtime_paths, runtime_id=runtime_id)
+    result = launch.prepare(paths.data_dir(vault), runtime_paths=runtime_paths, runtime_id=runtime_id, run_home=home)
     if result.profile:
         typer.echo(result.profile, nl=False)
     typer.echo(f"[scout:sandbox] {result.status}: {result.reason}", err=True)
@@ -3305,11 +3317,18 @@ app.add_typer(budget_app, name="budget")
 @budget_app.command("check")
 def budget_check_cmd(
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Print the decision and config."),
+    slot: str | None = typer.Option(
+        None,
+        "--slot",
+        envvar="SCOUT_BUDGET_SLOT",
+        help="The run's slot: back off only on its runtime's usage limits and failures (the runners set "
+        "SCOUT_BUDGET_SLOT).",
+    ),
 ) -> None:
     """Decide whether the next session may proceed. Exit codes: 0=proceed, 1=skip, 2=backoff."""
     from scout.scripts.budget_check import run as budget_run
 
-    raise typer.Exit(budget_run(verbose=verbose))
+    raise typer.Exit(budget_run(verbose=verbose, slot=slot or None))
 
 
 @budget_app.command("record-run")
@@ -3328,16 +3347,21 @@ def budget_record_run_cmd(
     """
     from datetime import UTC, datetime
 
-    from scout.scripts.run_cost import record
+    from scout.scripts.run_cost import COST_KIND_UNPRICED, record
 
-    _row, cost = record(
+    row, cost = record(
         run_type,
         name=name,
         started=datetime.fromtimestamp(started, UTC),
         cap=cap,
         exit_code=exit_code,
     )
-    if cost.measured:
+    if row.get("cost_kind") == COST_KIND_UNPRICED:
+        # A runtime that reports tokens only (its events file, plan 2F.1).
+        tokens = row.get("tokens")
+        used = f"{tokens:,} tokens" if isinstance(tokens, int) else "no usage found in its events"
+        typer.echo(f"run usage: {used} — unpriced, recorded $0")
+    elif cost.measured:
         typer.echo(
             f"run cost: ${cost.usd:.2f} by claude's figure "
             f"({cost.measured} of {count(cost.attempts, 'attempt')} measured)"
@@ -4686,6 +4710,10 @@ def _register_agent_runtime() -> None:
                 consented = consent.is_consented(vault, adapter.provider)
             except Exception:  # noqa: BLE001 - shown as unknown, never as consented
                 consented = None
+            try:
+                default_model: str | None = adapter.default_model()
+            except ConfigError:  # a runtime whose default isn't chosen yet: shown as none, never guessed
+                default_model = None
             rows.append(
                 {
                     "id": rid,
@@ -4694,7 +4722,7 @@ def _register_agent_runtime() -> None:
                     "binary": str(binary) if binary else None,
                     "version": adapter.version(binary) if binary else None,
                     "consented": consented,
-                    "default_model": adapter.default_model(),
+                    "default_model": default_model,
                     "models": list(adapter.known_models()),
                 }
             )
@@ -4805,6 +4833,82 @@ def _register_agent_runtime() -> None:
         else:
             typer.echo(resolved.runtime)
 
+    @agent_runtime_app.command("events")
+    def cli_agent_runtime_events(
+        runtime: str = typer.Option(..., "--runtime", help="The run's runtime (the runner's SCOUT_AGENT_RUNTIME)."),
+        name: str = typer.Option(..., "--name", help="The run's --name."),
+        as_json: bool = typer.Option(False, "--json", help="Emit the summary as JSON."),
+    ) -> None:
+        """What a run's events file adds up to: attempts, tokens, tool calls, denied calls, unparsed lines.
+
+        The file is `.scout-logs/<name>.events.jsonl`, kept for a runtime that isn't Claude Code (plan 2F.1).
+        Exit 1 when the run has none (or the runtime is unknown).
+        """
+        from scout.agent_runtimes import registry
+        from scout.agent_runtimes.run_events import summarize_run
+
+        try:
+            adapter = registry.get(runtime)
+        except KeyError as e:
+            typer.echo(f"error: {e.args[0]}", err=True)
+            raise typer.Exit(1) from e
+        summary = summarize_run(adapter, None, name)
+        if summary is None:
+            typer.echo(f"no events file for {name}", err=True)
+            raise typer.Exit(1)
+        if as_json:
+            typer.echo(_json.dumps(summary.to_dict(), sort_keys=True))
+            return
+        tokens = f"{summary.tokens:,} tokens" if summary.tokens is not None else "no usage reported"
+        typer.echo(
+            f"{name}: {count(summary.attempts, 'attempt')}, {tokens}, {count(summary.tool_calls, 'tool call')}, "
+            f"{summary.denied} denied, {count(summary.unparsed, 'unparsed line')}"
+        )
+
+    @agent_runtime_app.command("classify")
+    def cli_agent_runtime_classify(
+        log: Path = typer.Argument(..., help="The run log."),
+        runtime: str = typer.Option(..., "--runtime", help="The run's runtime (the runner's SCOUT_AGENT_RUNTIME)."),
+        exit_code: int = typer.Option(1, "--exit-code", help="The run's exit code."),
+        write_tracker: bool = typer.Option(
+            False, "--write-tracker", help="On a usage limit, append its rate_limit row to usage-tracker.jsonl."
+        ),
+        as_json: bool = typer.Option(False, "--json", help='Emit {"kind", "resets_at", "detail"}.'),
+    ) -> None:
+        """Classify a failed run by its runtime's own rules: auth, usage_limit, transient or other.
+
+        Reads whole lines from the end of the log, never a line cut mid-way. With --write-tracker a usage limit
+        writes a rate_limit row carrying the runtime, so the budget check backs off that runtime's slots only
+        (plan 2F.2). Exit 0 for a usage limit, 1 for anything else, 2 for a log or runtime it can't read.
+        """
+        from datetime import UTC
+
+        from scout.agent_runtimes import registry
+        from scout.agent_runtimes.base import FailureKind
+        from scout.scripts.rate_limit_reset import log_tail_lines, write_runtime_limit_row
+
+        try:
+            adapter = registry.get(runtime)
+        except KeyError as e:
+            typer.echo(f"error: {e.args[0]}", err=True)
+            raise typer.Exit(2) from e
+        tail = log_tail_lines(log)
+        if tail is None:
+            typer.echo(f"error: can't read {log}", err=True)
+            raise typer.Exit(2)
+        failure = adapter.classify_failure(tail, exit_code)
+        resets = failure.resets_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if failure.resets_at else None
+        limited = failure.kind == FailureKind.USAGE_LIMIT
+        if limited and write_tracker:
+            write_runtime_limit_row(
+                None, runtime=adapter.id, log=log, detail=failure.detail, resets_at=failure.resets_at
+            )
+        if as_json:
+            typer.echo(_json.dumps({"kind": str(failure.kind), "resets_at": resets, "detail": failure.detail}))
+        else:
+            typer.echo(f"{failure.kind}{f' (resets {resets})' if resets else ''}: {failure.detail}")
+        raise typer.Exit(0 if limited else 1)
+
     @agent_runtime_app.command("check")
     def cli_agent_runtime_check(
         slot: str | None = typer.Option(None, "--slot", help="The run's slot key (the runners pass $MODE)."),
@@ -4868,6 +4972,104 @@ def _register_agent_runtime() -> None:
         if not as_json:
             typer.echo(f"ok: {report.runtime} {report.version or ''} (Tier {report.tier or '-'})".rstrip())
 
+    home_app = typer.Typer(help="A runtime's per-run HOME (agy keeps its sessions under $HOME).")
+    agent_runtime_app.add_typer(home_app, name="home")
+
+    @home_app.command("prepare")
+    def cli_agent_runtime_home_prepare(
+        runtime: str = typer.Option(..., "--runtime", help="The run's runtime id."),
+        owner_pid: int | None = typer.Option(
+            None, "--owner-pid", help="The runner's pid (default: this one's parent)."
+        ),
+    ) -> None:
+        """Print a fresh per-run HOME for this runtime, cloned from its template; nothing for a runtime that has none.
+
+        Exit 3 when it can't be made (no template, a failed clone): the runners skip the run (skipped_runtime), never
+        start it with the owner's HOME. Run by the runner outside the sandbox, before `sandbox profile`.
+        """
+        from scout.agent_runtimes import run_home
+
+        rid = runtime.strip().lower()
+        if not run_home.uses_run_home(rid):
+            return
+        try:
+            home = run_home.prepare(rid, owner_pid=owner_pid)
+        except (run_home.RunHomeError, OSError) as e:
+            typer.echo(f"[scout:agent-runtime] run_home_failed: {e}", err=True)
+            raise typer.Exit(3) from e
+        typer.echo(str(home))
+
+    @home_app.command("remove")
+    def cli_agent_runtime_home_remove(
+        path: str = typer.Argument(..., help="The run home `home prepare` printed."),
+        runtime: str = typer.Option(..., "--runtime", help="The run's runtime id."),
+    ) -> None:
+        """Remove a per-run HOME `home prepare` made (the runner's EXIT trap). Exit 3 on anything that isn't one."""
+        from scout.agent_runtimes import run_home
+
+        try:
+            run_home.remove(path, runtime.strip().lower())
+        except (run_home.RunHomeError, OSError) as e:
+            typer.echo(f"[scout:agent-runtime] run_home_failed: {e}", err=True)
+            raise typer.Exit(3) from e
+
+    @agent_runtime_app.command("install")
+    def cli_agent_runtime_install(
+        runtime: str = typer.Argument(..., help="The runtime id (antigravity)."),
+        check: bool = typer.Option(False, "--check", help="Write nothing; list how the template differs (exit 1)."),
+        binary: str = typer.Option("", "--bin", help="The CLI for the first start (default: the adapter finds it)."),
+        as_json: bool = typer.Option(False, "--json", help="Print the report as JSON."),
+    ) -> None:
+        """Make the per-run HOME template for RUNTIME (agy): its first start, outside the sandbox, then Scout's hooks.
+
+        Every scheduled run's HOME is cloned from it. The owner only, never a run (exit 4). Writes only under
+        ~/.scout-agent-homes/RUNTIME/template, never the owner's own ~/.gemini. --check writes nothing in the
+        template and exits 1 when it isn't as Scout writes it: a run refuses to start on that too. With the CLI
+        installed, --check also checks whether a clone of the template is signed in and records the answer, which
+        health and the runners' check read. Hook files in the vault that an agent CLI would load are reported as
+        warnings: Scout writes none there.
+        """
+        from scout.agent_runtimes import install as _install
+
+        # The same owner check as the engine broker's commands: a scheduled run is refused however its
+        # environment looks (#904 review).
+        _engine_owner_only("install a runtime")
+        rid = runtime.strip().lower()
+        adapter = _adapter(rid)
+        from scout import paths as _paths
+
+        hint = Path(_os.path.abspath(Path(binary).expanduser())) if binary else None
+        found = adapter.locate(hint)
+        if hint is not None and found != hint:
+            typer.echo(f"error: --bin {binary} isn't an executable file", err=True)
+            raise typer.Exit(2)
+        data_dir = _paths.data_dir()
+        vault = data_dir if data_dir.is_dir() else None
+        try:
+            report = _install.install(rid, binary=found, check=check, vault=vault, refresh_auth=check)
+        except _install.InstallError as e:
+            typer.echo(f"[scout:agent-runtime] install_failed: {e}", err=True)
+            raise typer.Exit(3) from e
+        if as_json:
+            typer.echo(_json.dumps(report.to_dict(), sort_keys=True))
+        else:
+            for line in report.changed:
+                typer.echo(f"{rid}: {line}")
+            for line in report.drift:
+                typer.echo(f"drift: {line}")
+            for line in report.notes:
+                typer.echo(f"note: {line}")
+            for rel in report.foreign:
+                typer.echo(
+                    f"warning: {rel} in the vault is a hook file Scout didn't write; an agent CLI may load it", err=True
+                )
+            if not check and not report.changed:
+                typer.echo(f"{rid}: the template is already as Scout writes it")
+            elif check and not report.drift:
+                typer.echo(f"{rid}: the template is as Scout writes it")
+        if check and report.drift:
+            raise typer.Exit(1)
+
     @agent_runtime_app.command("exec")
     def cli_agent_runtime_exec(
         runtime: str = typer.Option(..., "--runtime", help="The runtime id (the runners pass $SCOUT_AGENT_RUNTIME)."),
@@ -4906,9 +5108,46 @@ def _register_agent_runtime() -> None:
             binary=Path(binary) if binary else None,
             env=_os.environ,
         )
+        if _exec.is_anthropic(adapter) and req.binary is not None and not _exec.is_claude_binary(req.binary):
+            # Claude's launch keeps the runner's whole environment and skips the refusal check: only Claude's own
+            # binary may have it, never another CLI passed as --bin (review of #898).
+            typer.echo(
+                f"[scout:agent-runtime] can't start {adapter.display_name}: --bin {req.binary} isn't the claude CLI",
+                err=True,
+            )
+            raise typer.Exit(3)
         if print_argv:
-            typer.echo(_json.dumps(list(adapter.headless_argv(req).argv)))
+            try:
+                typer.echo(_json.dumps(list(adapter.headless_argv(req).argv)))
+            except ConfigError as e:
+                typer.echo(f"[scout:agent-runtime] can't start {adapter.display_name}: {e}", err=True)
+                raise typer.Exit(3) from e
             return
+        if not _exec.is_anthropic(adapter):
+            if _os.environ.get("SCOUT_SANDBOX_STATUS") != "enforced":
+                # The runners skip such a run before it gets here (skipped_sandbox); exec refuses too, so no caller
+                # starts another vendor's CLI outside the write sandbox (#900 review, nit 5).
+                typer.echo(
+                    f"[scout:agent-runtime] sandbox_not_enforced: {adapter.display_name} runs only inside Scout's "
+                    "write sandbox, and this process isn't in one (SCOUT_SANDBOX_STATUS isn't enforced)",
+                    err=True,
+                )
+                raise typer.Exit(3)
+            # The runners ask `agent-runtime check` first; exec asks again, so no caller can skip the refusal rule
+            # (consent, tier, local-only, token ceiling) for a non-Anthropic runtime (review of #898).
+            from scout.agent_runtimes import check as _check
+
+            refusal = _check.check(
+                vault,
+                adapter,
+                reader=_os.environ.get("SCOUT_READER") or "autonomous",
+                mode=req.mode or None,  # build_request took it from SCOUT_MODE
+                interactive=False,
+                binary=req.binary,
+            )
+            if refusal is not None:
+                typer.echo(f"[scout:agent-runtime] {refusal.code}: {refusal.reason}", err=True)
+                raise typer.Exit(refusal.exit_code)
         timeout_s: int | None
         try:
             run_type = _os.environ.get("SCOUT_RUN_TYPE") or None
@@ -4934,6 +5173,11 @@ def _register_agent_runtime() -> None:
         except PermissionError as e:
             typer.echo(f"[scout:agent-runtime] can't start {adapter.display_name}: {e}", err=True)
             raise typer.Exit(126) from e
+        except ConfigError as e:
+            # The adapter refused the launch (a bad model, a renamed binary, no run home for a runtime that needs
+            # one): a refusal, never a traceback.
+            typer.echo(f"[scout:agent-runtime] can't start {adapter.display_name}: {e}", err=True)
+            raise typer.Exit(3) from e
         raise typer.Exit(int(code) if isinstance(code, int) else 0)
 
 
@@ -5668,21 +5912,27 @@ def _register_auth() -> None:
         import sys as _sys
 
         from scout import claude_auth as _ca
+        from scout import claude_sign_in as _si
 
         store = _ca.default_store()
-        if from_stdin:
-            code = _ca.store_pasted(store, _sys.stdin.read(), say=typer.echo)
-        else:
-            from scout.scripts.bootstrap import resolve_claude_bin
+        # The same lock as `auth sign-in` and `auth clear`, so the last store can't silently win.
+        with _si.sign_in_lock(_si.lock_path(store)) as refusal:
+            if refusal is not None:
+                typer.echo(refusal.message)
+                raise typer.Exit(code=2)
+            if from_stdin:
+                code = _ca.store_pasted(store, _sys.stdin.read(), say=typer.echo)
+            else:
+                from scout.scripts.bootstrap import resolve_claude_bin
 
-            code = _ca.setup_token(
-                store,
-                claude_bin=resolve_claude_bin(claude_bin),
-                interactive=_ca._has_terminal(),
-                run=_ca._run_inherited,
-                read_secret=_ca._read_secret,
-                say=typer.echo,
-            )
+                code = _ca.setup_token(
+                    store,
+                    claude_bin=resolve_claude_bin(claude_bin),
+                    interactive=_ca._has_terminal(),
+                    run=_ca._run_inherited,
+                    read_secret=_ca._read_secret,
+                    say=typer.echo,
+                )
         raise typer.Exit(code=code)
 
     @auth_app.command("status")
@@ -5711,20 +5961,144 @@ def _register_auth() -> None:
         raise typer.Exit(code=1 if st.problems or st.expiring else 0)
 
     @auth_app.command("clear")
-    def cli_auth_clear() -> None:
+    def cli_auth_clear(json_out: bool = typer.Option(False, "--json", help="Emit JSON.")) -> None:
         """Remove the stored token; scheduled runs go back to your interactive Claude login."""
+        import json as _json
+
         from scout import claude_auth as _ca
+        from scout import claude_sign_in as _si
 
         store = _ca.default_store()
-        try:
-            removed = _ca.clear_token(store)
-        except OSError as e:
-            typer.echo(f"Nothing removed: {e}")
-            raise typer.Exit(code=2) from None
-        if removed:
+        with _si.sign_in_lock(_si.lock_path(store)) as refusal:
+            if refusal is not None:
+                busy = refusal.reason == "busy"
+                message = _si.CLEAR_BUSY_MESSAGE if busy else refusal.message
+                if json_out:
+                    doc = _si.clear_document(False, _ca.status(store), error=message, busy=busy, lock_failed=not busy)
+                    typer.echo(_json.dumps(doc))
+                else:
+                    typer.echo(message)
+                raise typer.Exit(code=2)
+            try:
+                removed = store.delete()
+            except OSError as e:
+                if json_out:
+                    typer.echo(_json.dumps(_si.clear_document(False, _ca.status(store), error=str(e))))
+                else:
+                    typer.echo(f"Nothing removed: {e}")
+                raise typer.Exit(code=2) from None
+            # The token is gone, so scheduled runs use the login whatever happens to its record next.
+            leftover: str | None = None
+            try:
+                store.meta_path.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                leftover = f"The token was removed, but its record at {store.meta_path} couldn't be: {e.strerror or e}"
+        if json_out:
+            typer.echo(_json.dumps(_si.clear_document(removed, _ca.status(store), error=leftover)))
+        elif leftover:
+            typer.echo(leftover)
+        elif removed:
             typer.echo(f"Removed the token at {store.location}. Scheduled runs use your interactive Claude login.")
         else:
             typer.echo("No stored token; scheduled runs already use your interactive Claude login.")
+
+    @auth_app.command("sign-in")
+    def cli_auth_sign_in(
+        json_out: bool = typer.Option(False, "--json", help="Emit progress and the result as JSON lines."),
+        claude_bin: str = typer.Option("", "--claude-bin", help="The claude CLI. Default: auto-detect."),
+    ) -> None:
+        """Sign scheduled runs in to Claude in one step, with no token to copy (#894).
+
+        Runs `claude setup-token` on a terminal Scout owns, so it opens your browser; reads the
+        token it makes; checks it with one headless call; and only then stores it, so a failed
+        attempt changes nothing. If the sign-in page shows a code, type it on stdin. The token is
+        never printed. Exit: 0 signed in, 1 not signed in (see the reason), 2 couldn't start.
+        """
+        import json as _json
+        import sys as _sys
+
+        from scout import claude_auth as _ca
+        from scout import claude_sign_in as _si
+
+        def emit(payload: dict) -> None:
+            if json_out:
+                typer.echo(_json.dumps(payload))
+            _sys.stdout.flush()
+
+        def on_event(ev: _si.SignInEvent) -> None:
+            if json_out:
+                emit(ev.to_dict())
+            elif ev.kind == "waiting_for_browser" and ev.url:
+                typer.echo(f"If your browser didn't open, sign in here: {ev.url}")
+            elif ev.kind == "code_prompt":
+                typer.echo("If the page shows a code, type it here and press Return.")
+            elif ev.kind == "verifying":
+                typer.echo("Checking the new sign-in with one short Claude call…")
+
+        code_fd: int | None = None
+        try:
+            if not _sys.stdin.isatty():
+                code_fd = _sys.stdin.fileno()
+        except (OSError, ValueError):
+            code_fd = None
+        store = _ca.default_store()
+        # The lock keeps a second sign-in (the app has two places that start one) or an `auth clear`
+        # from racing this one: without it the last store would win.
+        with _si.sign_in_lock(_si.lock_path(store)) as refusal, _si.no_core_dumps(), _si.cancel_on_signals():
+            try:
+                if refusal is not None:
+                    result = _si.refused_result(store, refusal)
+                else:
+                    result = _si.sign_in(
+                        store, claude_bin=_si.claude_bin_or_default(claude_bin), on_event=on_event, code_fd=code_fd
+                    )
+            except _si.Cancelled:  # stopped before the sign-in began: nothing was touched
+                result = _si.SignInResult(
+                    False, "cancelled", "The sign-in was cancelled; nothing changed.", _ca.status(store)
+                )
+            # Still inside cancel_on_signals: a stop signal now is ignored, so the done line is whole.
+            if json_out:
+                emit(result.to_dict())
+            else:
+                typer.echo(result.message)
+                if result.ok:
+                    typer.echo(result.status.describe())
+        raise typer.Exit(code=0 if result.ok else 2 if result.reason == "no_claude" else 1)
+
+    @auth_app.command("verify")
+    def cli_auth_verify(
+        json_out: bool = typer.Option(False, "--json", help="Emit JSON."),
+        claude_bin: str = typer.Option("", "--claude-bin", help="The claude CLI. Default: auto-detect."),
+    ) -> None:
+        """Make one headless Claude call the way scheduled runs sign in. Exits 1 when it fails.
+
+        With a stored token the call uses it; without one it uses your interactive Claude login.
+        """
+        import json as _json
+
+        from scout import claude_auth as _ca
+        from scout import claude_sign_in as _si
+
+        store = _ca.default_store()
+        st = _ca.status(store)
+        token: str | None = None
+        result: _si.VerifyResult | None = None
+        if st.mode == "token":
+            try:
+                token = store.read()
+            except OSError as e:
+                result = _si.VerifyResult(False, "failed", f"Couldn't read the stored token: {e.strerror or e}")
+            if token is None and result is None:
+                result = _si.VerifyResult(False, "failed", "The stored token is empty.")
+        if result is None:
+            result = _si.verify_token(token, claude_bin=_si.claude_bin_or_default(claude_bin))
+        if json_out:
+            typer.echo(_json.dumps(_si.verify_document(st, result)))
+        else:
+            typer.echo(("OK: " if result.ok else "Failed: ") + result.message)
+        raise typer.Exit(code=0 if result.ok else 1)
 
 
 _register_auth()

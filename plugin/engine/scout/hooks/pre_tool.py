@@ -1,6 +1,7 @@
 """The one pre-tool hook for an agent CLI other than Claude Code (spec §8.5; plan 2026-11-24 task 2C.3).
 
-``python -m scout.hooks pre-tool --agent-runtime codex`` (or ``gemini``), through ``scoutctl hook pre-tool``.
+``python -m scout.hooks pre-tool --agent-runtime codex`` (or ``gemini``, ``antigravity``), through
+``scoutctl hook pre-tool``.
 ``--agent-runtime`` is the only signal of who is calling: Gemini CLI sets ``CLAUDE_PROJECT_DIR`` in its hooks'
 environment, so nothing here guesses the runtime from the environment or the cwd.
 
@@ -10,12 +11,12 @@ environment, so nothing here guesses the runtime from the environment or the cwd
 3. The runtime's own checks (gemini's ``.env`` files), then the gates Claude Code's ``hooks.json`` runs, in its
    order, on each Claude call: mcp-tool-gate and outbound-gate (``mcp``), then the kb write and read gate (one
    function: ``write``, ``edit``, ``shell``, ``read``, ``search``, ``glob``, ``list``). The first deny wins.
-4. Tier L: neither CLI can label a read after the fact (Claude's kb-read-label PostToolUse hook), so a
+4. Tier L: none of these CLIs can label a read after the fact (Claude's kb-read-label PostToolUse hook), so a
    scheduled run's Read of a KB note is denied in favour of ``scoutctl kb read``.
 
 The decision functions are Claude Code's own and unchanged; so is ``hooks.json``. Every failure denies: a
 payload the translator can't read, a gate that raises, and a watchdog that fires at :data:`PRE_TOOL_WATCHDOG_S`,
-well inside the generated config's 30 s timeout (both CLIs let a timed-out call through). Nothing reachable
+well inside the generated config's 30 s timeout (Codex and Gemini let a timed-out call through). Nothing reachable
 from here imports typer or ``scout.cli`` (``tests/unit/test_hooks_entry.py``).
 """
 
@@ -40,8 +41,9 @@ PRE_TOOL_WATCHDOG_S = 20  # below the generated hook config's 30 s
 RUNTIMES: Mapping[str, str] = {
     "codex": "scout.agent_runtimes.codex_gate",
     "gemini": "scout.agent_runtimes.gemini_gate",
+    "antigravity": "scout.agent_runtimes.antigravity_gate",
 }
-DISPLAY = {"codex": "Codex CLI", "gemini": "Gemini CLI"}
+DISPLAY = {"codex": "Codex CLI", "gemini": "Gemini CLI", "antigravity": "Antigravity CLI"}
 KB_KINDS = frozenset({"write", "edit", "shell", "read", "search", "glob", "list"})
 
 USAGE = f"usage: python -m scout.hooks {NAME} --agent-runtime {{{','.join(RUNTIMES)}}}"
@@ -153,7 +155,7 @@ def _runtime(argv: list[str]) -> str | None:
 def main(argv: list[str]) -> int:
     rt = _runtime(argv)
     if rt is None or rt not in RUNTIMES:
-        # Exit 2 with stderr: both CLIs block on that, and the generated command's fallback prints a deny too.
+        # Exit 2 with stderr: every CLI blocks on that, and the generated command's fallback prints a deny too.
         print(USAGE, file=sys.stderr)
         return 2
     translator = import_module(RUNTIMES[rt])
@@ -174,7 +176,7 @@ def main(argv: list[str]) -> int:
 
             scheduled = is_scheduled(os.environ)
             reason = decide(rt, translator, sys.stdin.buffer.read(), os.environ)
-        except Exception as exc:  # noqa: BLE001 - every failure denies: both CLIs let an error through
+        except Exception as exc:  # noqa: BLE001 - every failure denies: Codex and Gemini let an error through
             reason = _deny_error(exc)
         out = translator.reply(reason, scheduled=scheduled)
         _emit(out)

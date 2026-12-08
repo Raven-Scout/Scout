@@ -16,14 +16,14 @@
 ## Global Constraints
 
 - **Branches.**
-  - Part 1: branch `feat/lab-latest-results`, cut in this worktree (`~/.scout-worktrees/lab-latest-results`) from `design/lab-latest-results` (it carries the spec commit).
+  - Part 1: branch `feat/lab-latest-results`, cut from `design/lab-latest-results` (it carries the spec commit).
   - Part 2: branch `feat/lab-standing-set`, cut from the tip of Part 1. Its PR is a draft with `feat/lab-latest-results` as base until Part 1 merges, and says in its body that it must not merge before Part 1 is released and installed.
 - **Session rules.**
   - Never run release scripts. Never use `--no-verify`. Reach `.env*` files only through `envtool`.
   - Never push, merge or open a PR (the controller does). Never force-push. No bare `git stash`.
   - Run affected tests only, never a whole suite. Check that each pytest path or glob is non-empty before running it.
-  - Never run anything against `~/Scout`, and never launch the app. Use temp-dir fixture vaults only.
-  - Heavy runs (`xcodebuild test`) take the build lock first: `until mkdir ~/.scout-worktrees/.build-lock 2>/dev/null; do sleep 15; done`, and `rmdir` it when done. Never remove a lock you didn't take.
+  - Never run anything against a real vault, and never launch the app. Use temp-dir fixture vaults only.
+  - Heavy runs (`xcodebuild test`) take the shared build lock first (a lock directory made with `mkdir` and removed with `rmdir` when done). Never remove a lock you didn't take.
 - **Engine commands.** Run them from `plugin/engine` with `PYTHONPATH=<absolute plugin/engine>` and the venv at `plugin/engine/.venv`. If the venv is missing, create it with `uv venv` and `uv pip install -e '.[dev]'`. The gates are `ruff check`, `ruff format --check` and `mypy scout/lab`.
 - **App tests.** From `apps/macos`, one suite at a time: `xcodebuild test -project Scout.xcodeproj -scheme Scout -destination 'platform=macOS' -only-testing:ScoutTests/<Suite> CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""`. Add no new Swift files; extend the existing Lab files.
 - **Public repo.** Fixtures, tests and phase text are synthetic: people Alex, Priya and Sam; comment author `alex`; no vault content, no real thread or study names.

@@ -2,7 +2,10 @@
 
 A study note is a markdown file whose frontmatter ``type`` is ``lab-experiment``
 (a result) or ``lab-prereg`` (a pre-registration, running only). Everything
-else in those folders is ignored. Reading never raises and never writes.
+else in those folders is ignored, and costs only its frontmatter: a note's body
+is read only once its ``type`` says it is a study. Linked project or research
+folders and linked files are skipped, so a scan never leaves the vault. Reading
+never raises and never writes.
 """
 
 from __future__ import annotations
@@ -11,16 +14,18 @@ import re
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 import yaml
 
-from scout.kb.frontmatter import frontmatter_block
+from scout.kb.frontmatter import FENCE, frontmatter_block
 
 STUDY_TYPE = "lab-experiment"
 PREREG_TYPE = "lab-prereg"
 VERDICTS = ("PASS", "FAIL", "KILL", "MIXED", "INCONCLUSIVE")
 HEADLINE_MAX = 200
+DATE_KEYS = ("completed", "date", "as_of")
+FRONTMATTER_MAX_LINES = 400
 
 _VERDICT_PREFIX = "Pre-registered verdict:"
 _MOMENT = re.compile(r"(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}))?")
@@ -59,6 +64,9 @@ class StudyNote:
     since: str | None
     headline: str
     verdict: str | None
+    # The first of DATE_KEYS that is present but not a real date, as ``key: value``; None when ``date`` is set or
+    # no date key is present.
+    bad_date: str | None = None
 
 
 def iso_moment(value: object) -> str | None:
@@ -114,14 +122,22 @@ def _sid(value: object) -> str:
     return _text(value)
 
 
-def _read(path: Path) -> tuple[dict[str, Any], list[str]] | None:
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeError):
-        return None
-    block = frontmatter_block(lines)
-    if block is None:
-        return None
+def _head(handle: TextIO) -> list[str] | None:
+    """The frontmatter's lines, read up to its closing fence and no further; None without one."""
+    lines: list[str] = []
+    for raw in handle:
+        line = raw.rstrip("\r\n")
+        if not lines and line.rstrip() != FENCE:
+            return None
+        lines.append(line)
+        if len(lines) > 1 and line.rstrip() == FENCE:
+            return frontmatter_block(lines)
+        if len(lines) > FRONTMATTER_MAX_LINES:
+            return None
+    return None
+
+
+def _parse(block: list[str]) -> dict[str, Any] | None:
     text = "\n".join(block)
     try:
         try:
@@ -130,9 +146,26 @@ def _read(path: Path) -> tuple[dict[str, Any], list[str]] | None:
             data = yaml.load(text, Loader=_NoTimestampLoader) or {}  # noqa: S506 - SafeLoader subclass
     except (yaml.YAMLError, ValueError, TypeError, OverflowError):
         return None
-    if not isinstance(data, dict):
+    return data if isinstance(data, dict) else None
+
+
+def _read_body(handle: TextIO) -> list[str]:
+    return handle.read().splitlines()
+
+
+def _read(path: Path) -> tuple[dict[str, Any], list[str]] | None:
+    """A study note's frontmatter and body. Any other note costs its frontmatter only (spec §1, scan cost)."""
+    try:
+        with path.open(encoding="utf-8") as handle:
+            block = _head(handle)
+            if block is None:
+                return None
+            data = _parse(block)
+            if data is None or data.get("type") not in (STUDY_TYPE, PREREG_TYPE):
+                return None
+            return data, _read_body(handle)
+    except (OSError, UnicodeError):
         return None
-    return data, lines[len(block) + 2 :]
 
 
 def _first_moment(fm: dict[str, Any], keys: tuple[str, ...]) -> str | None:
@@ -140,6 +173,14 @@ def _first_moment(fm: dict[str, Any], keys: tuple[str, ...]) -> str | None:
         found = iso_moment(fm.get(key))
         if found:
             return found
+    return None
+
+
+def _bad_date(fm: dict[str, Any]) -> str | None:
+    for key in DATE_KEYS:
+        value = fm.get(key)
+        if value is not None and value != "" and iso_moment(value) is None:
+            return f"{key}: {value}"
     return None
 
 
@@ -181,15 +222,17 @@ def _note(vault: Path, path: Path) -> StudyNote | None:
         sid=_sid(fm.get("id")),
         status=_text(fm.get("status")),
         title=title,
-        date=_first_moment(fm, ("completed", "date", "as_of")),
+        date=_first_moment(fm, DATE_KEYS),
         since=iso_moment(fm.get(since_key)),
         headline=headline,
         verdict=_verdict(fm, headline),
+        bad_date=None if _first_moment(fm, DATE_KEYS) else _bad_date(fm),
     )
 
 
 def scan(vault: Path) -> list[StudyNote]:
-    """Every study note under ``knowledge-base/projects/*/research/``, sorted by path."""
+    """Every study note under ``knowledge-base/projects/*/research/``, sorted by path. A linked project folder,
+    research folder or note is skipped: ``glob`` follows linked folders, and a link can point outside the vault."""
     try:
         paths = sorted((vault / "knowledge-base" / "projects").glob("*/research/*.md"))
     except OSError:
@@ -197,7 +240,8 @@ def scan(vault: Path) -> list[StudyNote]:
     notes: list[StudyNote] = []
     for path in paths:
         try:
-            if path.is_symlink() or not path.is_file():
+            research, project = path.parent, path.parent.parent
+            if path.is_symlink() or research.is_symlink() or project.is_symlink() or not path.is_file():
                 continue
             note = _note(vault, path)
         except (OSError, ValueError):

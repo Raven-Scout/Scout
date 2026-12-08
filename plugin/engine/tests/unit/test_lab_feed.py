@@ -212,6 +212,16 @@ def test_a_private_done_study_does_not_hide_a_visible_prereg(vault: Path) -> Non
     assert full.in_progress == []  # a full reader sees the result, so the prereg is no longer running
 
 
+def test_a_hidden_study_and_its_hidden_prereg_count_once(vault: Path) -> None:
+    thread, timeline = load(vault)
+    prereg = study("T7", "registered", since="2026-11-21", typ=PREREG_TYPE)
+    done = replace(study("T7", date="2026-11-22"), rel="knowledge-base/projects/p/research/T7-result.md")
+    f = feed.build(vault, thread, timeline, [prereg, done], visible=lambda rel: rel not in (prereg.rel, done.rel))
+    assert f.in_progress == [] and "study:T7" not in keys(f) and f.private == 1
+    lone = feed.build(vault, thread, timeline, [prereg], visible=lambda rel: rel != prereg.rel)
+    assert lone.in_progress == [] and lone.private == 1  # a hidden prereg with no study still counts
+
+
 def test_sort_is_newest_first_datetime_above_date_undated_last(vault: Path) -> None:
     thread, _ = load(vault)
     notes = [
@@ -247,6 +257,16 @@ def test_results_since_same_day() -> None:
     assert feed.results_since(items, "2026-12-05T10:00", set()) == 3
     assert feed.results_since(items, None, set()) == 3
     assert feed.results_since(items, "2026-12-08T00:00", set()) == 0
+
+
+def test_results_since_compares_times_when_both_carry_one() -> None:
+    def item(id_: str, date: str) -> feed.FeedItem:
+        return feed.FeedItem("run", id_, "t", "h", None, date, None)
+
+    items = [item("a", "2026-12-07T09:00"), item("b", "2026-12-07T10:00"), item("c", "2026-12-07T14:00")]
+    assert feed.results_since(items, "2026-12-07T10:00", set()) == 1  # only c came after the stamp
+    assert feed.results_since(items, "2026-12-07", set()) == 3  # an untimed stamp can't order same-day items
+    assert feed.results_since([item("d", "2026-12-07")], "2026-12-07T10:00", set()) == 1
 
 
 def test_standing(vault: Path) -> None:

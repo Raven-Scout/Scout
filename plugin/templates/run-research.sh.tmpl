@@ -92,7 +92,7 @@ Step 2: Execute Phase 1 (The Lab), which chooses this run's work. Its Lab migrat
 Step 3: Execute Phase 2 (Deep Research) on the chosen threads' open questions.
 Step 4: Execute Phase 3 (Knowledge Integration): topic notes, then Step 3d, updating each thread worked.
 Step 5: Commit results to git (Phase 4).
-Step 6: Send the wrap notification summarizing what was researched and key findings (or, after a grouping run, the proposals it made), through the channel and recipient that each of RESEARCH.md's notification steps names, sending every one it has (in a stock install, Step 4d: Slack Notification and, when Telegram is set up, Step 4d: Telegram Notification as well), or SKILL.md's notification section when RESEARCH.md has none. Do not assume Slack. If neither file has one, send nothing and say so in your final message.
+Step 6: Send the wrap notification summarizing what was researched and key findings (or, after a grouping run, the proposals it made), through the channel and recipient that each of RESEARCH.md's notification steps names, sending every one it has (in a stock install, Step 4d: Slack Notification and, when Telegram is set up, Step 4d: Telegram Notification as well), or SKILL.md's notification section when RESEARCH.md has none. Do not assume Slack. If neither file has one, send nothing and say so in your final message. If this session has no tool for a channel (a runtime other than Claude Code has no claude.ai connectors), skip that notification and say so in your final message: a notification that can't be sent never fails the run.
 
 Important:
 - A denied tool call denies that call only, never Bash or the run. If its message says what to do instead, do that and never get the same thing another way; otherwise redo a shell command as plain single commands, with no command substitution, variables or loops and only paths inside {{SCOUT_DIR}}, or with Read/Edit, and carry on.
@@ -116,7 +116,9 @@ fi
 # Budget check — skip if we're over the spending threshold
 BUDGET_CHECK="$SCOUT_DIR/scripts/budget-check.sh"
 if [ -x "$BUDGET_CHECK" ]; then
-    if ! "$BUDGET_CHECK" --verbose >> "$LOG_FILE" 2>&1; then
+    # SCOUT_BUDGET_SLOT: the back-offs read this slot's runtime's rows only (plan 2F.2), so a quota one
+    # provider hit doesn't pause another's slots. An env var, not a flag, so an older engine just ignores it.
+    if ! SCOUT_BUDGET_SLOT="$MODE" "$BUDGET_CHECK" --verbose >> "$LOG_FILE" 2>&1; then
         echo "=== Budget check: skipping this run ===" >> "$LOG_FILE"
         scout_record_skip skipped_budget
         exit 0
@@ -222,6 +224,27 @@ elif [ "$GATE_RC" -ne 0 ]; then
     exit 0
 fi
 
+# A runtime that keeps its sessions under $HOME (antigravity) runs in a HOME of its own
+# (scout/agent_runtimes/run_home.py; findings §7.4.5): a clone of a template that holds
+# none of the owner's conversations, made here outside the sandbox and removed by the
+# lock's EXIT trap. A clone that fails skips the run; it never starts with this HOME.
+# claude-code has none, and this step doesn't run for it.
+SANDBOX_HOME_ARGS=()
+if [ "$SCOUT_AGENT_RUNTIME" != claude-code ]; then
+    HOME_RC=0
+    SCOUT_AGENT_HOME="$("$SCOUTCTL_BIN" agent-runtime home prepare --runtime "$SCOUT_AGENT_RUNTIME" --owner-pid "$$" 2>>"$LOG_FILE")" || HOME_RC=$?
+    if [ "$HOME_RC" -ne 0 ]; then
+        SCOUT_AGENT_HOME=""
+        echo "=== agent runtime $SCOUT_AGENT_RUNTIME: its per-run HOME couldn't be made (exit $HOME_RC; see above) — skipping this run ===" >> "$LOG_FILE"
+        scout_record_skip skipped_runtime
+        exit 0
+    fi
+    if [ -n "$SCOUT_AGENT_HOME" ]; then
+        export SCOUT_AGENT_HOME
+        SANDBOX_HOME_ARGS=(--agent-home "$SCOUT_AGENT_HOME")
+    fi
+fi
+
 # Write sandbox (Phase 1c, spec 2026-11-15): the session, and every process it
 # starts, runs under a sandbox-exec profile that denies writes to what decides
 # whether Scout's gates run (the vault's git hooks and config, agent settings,
@@ -244,7 +267,7 @@ if [ "$SANDBOX_RC" -ne 7 ] && [ -x "$SCOUTCTL_BIN" ]; then
     SANDBOX_RC=0
     # SCOUT_CLAUDE_BIN: the claude this runner starts, whose install the profile protects even when it isn't on
     # the scheduler's PATH (nvm, npm-global, connectors.inputs.claude_bin).
-    SCOUT_SANDBOX_PROFILE="$(SCOUT_CLAUDE_BIN="$CLAUDE_BIN" "$SCOUTCTL_BIN" sandbox profile --vault "$SCOUT_DIR" ${RUNTIME_ARGS[@]+"${RUNTIME_ARGS[@]}"} 2>>"$LOG_FILE")" || SANDBOX_RC=$?
+    SCOUT_SANDBOX_PROFILE="$(SCOUT_CLAUDE_BIN="$CLAUDE_BIN" "$SCOUTCTL_BIN" sandbox profile --vault "$SCOUT_DIR" ${RUNTIME_ARGS[@]+"${RUNTIME_ARGS[@]}"} ${SANDBOX_HOME_ARGS[@]+"${SANDBOX_HOME_ARGS[@]}"} 2>>"$LOG_FILE")" || SANDBOX_RC=$?
 fi
 case "$SANDBOX_RC" in
     0) SCOUT_SANDBOX_STATUS=enforced ;;
@@ -267,6 +290,13 @@ fi
 export SCOUT_SANDBOX_STATUS SCOUT_SANDBOX_SOURCE
 if [ "$SCOUT_SANDBOX_STATUS" = failed ]; then
     echo "=== Write sandbox: couldn't be set up here (exit $SANDBOX_RC; see scoutctl sandbox status) — skipping this run ===" >> "$LOG_FILE"
+    scout_record_skip skipped_sandbox
+    exit 0
+fi
+# Another runtime's isolation (no reads of the owner's agy data or other runs' homes, no loopback) lives only in
+# the profile, so it runs sandboxed or not at all, whatever the switch says (#900 review, N3).
+if [ "$SCOUT_SANDBOX_STATUS" != enforced ] && [ "$SCOUT_AGENT_RUNTIME" != claude-code ]; then
+    echo "=== Write sandbox: $SCOUT_SANDBOX_STATUS — the $SCOUT_AGENT_RUNTIME runtime runs only sandboxed; skipping this run ===" >> "$LOG_FILE"
     scout_record_skip skipped_sandbox
     exit 0
 fi
@@ -353,8 +383,9 @@ export SCOUT_RUN_AWAKE_STARTED
 # and gives a retry only what this run has left of its cap (#561).
 EXIT_CODE=0
 if [ "$AGENT_EXEC" -eq 1 ]; then
-    # Through `scoutctl agent-runtime exec`, which replaces itself with the runtime's CLI, inside the
-    # same sandbox. For claude-code that CLI is claude with the else branch's argv, word for word
+    # Through `scoutctl agent-runtime exec`, inside the same sandbox. It replaces itself with the
+    # runtime's CLI, unless the run has a timeout or the runtime keeps an events file (agy): then it
+    # stays the CLI's parent, waits on it and passes its exit code back (plan 2F.1). For claude-code that CLI is claude with the else branch's argv, word for word
     # (tests/unit/test_agent_runtime_cli.py). SCOUT_AGENT_BIN is only for the wrapper's messages.
     cd "$SCOUT_DIR" && SCOUTCTL_BIN="$SCOUTCTL_BIN" SCOUT_SANDBOX_PROFILE="$SCOUT_SANDBOX_PROFILE" SCOUT_RUN_TYPE=research SCOUT_RUN_STARTED="$START_TIME" SCOUT_AGENT_BIN="$CLAUDE_BIN" \
         "$SCOUT_DIR/scripts/claude-with-retry.sh" \
@@ -424,7 +455,7 @@ if [ $EXIT_CODE -ne 0 ]; then
     echo "{{INSTANCE_NAME}} Research run FAILED with exit code $EXIT_CODE at $(date)" >> "$LOG_DIR/failures.log"
     RATE_DETECT="$SCOUT_DIR/scripts/rate-limit-detect.sh"
     if [ -x "$RATE_DETECT" ]; then
-        if "$RATE_DETECT" "$LOG_FILE" --write-tracker 2>/dev/null; then
+        if "$RATE_DETECT" "$LOG_FILE" --write-tracker --exit-code "$EXIT_CODE" 2>/dev/null; then
             echo "Rate limit detected — logged to usage tracker" >> "$LOG_FILE"
         fi
     fi
@@ -443,6 +474,8 @@ fi
 # (and with it the failure alerting) leaves a trace.
 OUTCOME="$SCOUT_DIR/scripts/run-outcome.sh"
 if [ -x "$OUTCOME" ]; then
+    # SCOUT_RUN_NAME: the run's events file, for a runtime that keeps one (its denied calls, plan 2F.1).
+    export SCOUT_RUN_NAME="$RUN_NAME"
     "$OUTCOME" record "$MODE" "$EXIT_CODE" "$START_TIME" "$LOG_FILE" >> "$LOG_FILE" 2>&1 || true
 fi
 

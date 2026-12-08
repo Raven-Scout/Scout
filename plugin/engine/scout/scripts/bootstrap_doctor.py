@@ -621,7 +621,19 @@ def _check_runtime_auth(*, runtime: str, slots: list[str]) -> tuple[list[str], l
     binary = adapter.locate(None)
     if binary is None:
         return [], []  # _check_runtime_bin reported it
-    auth = adapter.auth_status(binary)
+    from scout.agent_runtimes import auth_cache, run_home
+
+    # The doctor checks for real once the record is stale and records the answer, which health and the runners'
+    # check read (#904 review). Not on every run: the app runs the doctor every 10 minutes (#904 re-review, N2).
+    auth = auth_cache.status(adapter, binary)
+
+    if auth.signed_in is False and run_home.uses_run_home(runtime):
+        # Each run gets its own HOME (findings §7.4.5): signing in to the owner's own CLI doesn't reach a run.
+        return [
+            f"{name} runs each scheduled run in a HOME of its own, and how that home signs in isn't built yet; "
+            f"the runs of {noun(len(slots), 'slot')} {_slot_list(slots)} on it are refused until it is. Signing in to "
+            f"your own {name} doesn't change that."
+        ], []
     if auth.signed_in is False:
         return [
             f"{name} isn't signed in for scheduled runs ({auth.mode}: {auth.detail}); the runs of "
@@ -631,6 +643,41 @@ def _check_runtime_auth(*, runtime: str, slots: list[str]) -> tuple[list[str], l
     if auth.signed_in is None:
         return [], [f"{name} signs in by {auth.mode} ({auth.detail}); only a run can tell whether that still works"]
     return [], [f"{name} signs in by {auth.mode} ({auth.detail})"]
+
+
+def _check_runtime_modes(*, vault: Path, runtime: str, slots: list[str]) -> list[str]:
+    """A slot on a runtime that isn't Anthropic's whose runs read claude.ai connectors, or whose kind can't be told:
+    each of its runs is refused (``mode_needs_connectors``). One warning per slot, worded as the refusal is."""
+    from scout.agent_runtimes import check, consent, limits, registry
+
+    adapter = registry.get(runtime)
+    if adapter.provider == consent.ALWAYS:
+        return []
+    warnings = []
+    for slot in slots:
+        kind = limits.proven_kind(vault, slot)
+        if kind not in limits.CONNECTOR_FREE_KINDS:
+            warnings.append(f"{check.needs_connectors(adapter, slot, kind)}; until then its runs are skipped.")
+    return warnings
+
+
+def _check_runtime_install(*, runtime: str, slots: list[str]) -> list[str]:
+    """For a runtime whose runs start in a clone of its template (``run_home``): how that template differs from
+    what ``scoutctl agent-runtime install`` writes (plan 2C.4). Each run on it is refused until it doesn't (check
+    rule 4b, and the first start)."""
+    from scout.agent_runtimes import install, registry, run_home
+
+    if not run_home.uses_run_home(runtime) or runtime not in install.INSTALLABLE:
+        return []
+    report = install.install(runtime, binary=None, check=True)
+    if not report.drift:
+        return []
+    name = registry.get(runtime).display_name
+    return [
+        f"{name}'s run template isn't as Scout writes it ({report.drift[0]}), so the runs of "
+        f"{noun(len(slots), 'slot')} {_slot_list(slots)} on it are refused. Fix: scoutctl agent-runtime install "
+        f"{runtime}"
+    ]
 
 
 def _check_run_sandbox(*, vault: Path, home: Path | None = None) -> tuple[list[str], list[str]]:
@@ -1795,6 +1842,14 @@ def run_doctor(
                     auth_warnings, auth_notes = _check_runtime_auth(runtime=runtime_id, slots=slots)
                 except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
                     auth_warnings, auth_notes = [], [f"could not check how scheduled runs sign in to {runtime_id}: {e}"]
+                try:
+                    auth_warnings = _check_runtime_install(runtime=runtime_id, slots=slots) + auth_warnings
+                except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+                    auth_notes = [*auth_notes, f"could not check {runtime_id}'s run template: {e}"]
+                try:
+                    auth_warnings = _check_runtime_modes(vault=vault, runtime=runtime_id, slots=slots) + auth_warnings
+                except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+                    auth_notes = [*auth_notes, f"could not check which kinds of run {runtime_id} has: {e}"]
             warnings.extend(auth_warnings)
             notes.extend(auth_notes)
 

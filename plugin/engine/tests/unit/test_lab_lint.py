@@ -525,9 +525,17 @@ def test_done_study_without_a_date_is_undated(studies_vault: Path) -> None:
     assert _messages(studies_vault) == {T1: ["done study has none of completed, date or as_of; it shows as undated"]}
 
 
+def test_done_study_with_an_invalid_date_says_so(studies_vault: Path) -> None:
+    _clean_standing(studies_vault)
+    note = studies_vault / T1
+    note.write_text(note.read_text().replace("completed: 2026-11-21\n", "completed: 2026-13-45\n"))
+    expected = "done study's completed: 2026-13-45 is not a valid date; it shows as undated"
+    assert _messages(studies_vault) == {T1: [expected]}
+
+
 def test_stale_standing_names_how_many_results(studies_vault: Path) -> None:
     assert _messages(studies_vault) == {
-        FRONT: ["'Where it stands' is older than 3 results; rewrite it with lab standing set"]
+        FRONT: ["'Where it stands' is older than 2 results; rewrite it with lab standing set"]
     }
 
 

@@ -200,6 +200,21 @@ def test_runtime_auth(
     assert (notes if kind == "warning" else warnings) == []
 
 
+def test_a_run_home_runtime_isnt_told_to_sign_in_its_own_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """agy runs in a HOME of its own (findings §7.4.5): signing in to the owner's agy doesn't reach a run."""
+    from scout.agent_runtimes.antigravity import Antigravity
+
+    agy = tmp_path / "bin" / "agy"
+    agy.parent.mkdir()
+    agy.write_text("#!/bin/sh\nexit 0\n")
+    agy.chmod(0o755)
+    monkeypatch.setattr(Antigravity, "locate", lambda self, _hint: agy)
+    warnings, notes = doc._check_runtime_auth(runtime="antigravity", slots=["research"])
+    assert notes == [] and len(warnings) == 1
+    assert "a HOME of its own" in warnings[0] and "doesn't change that" in warnings[0]
+    assert "Sign in to" not in warnings[0]
+
+
 def test_runtime_auth_without_a_binary_says_nothing(dummy: DummyRuntime) -> None:
     """The binary check already reported a missing CLI."""
     assert doc._check_runtime_auth(runtime="dummy", slots=["other"]) == ([], [])
@@ -225,3 +240,66 @@ def test_an_empty_schedule_checks_the_default_runtime(vault: Path, tmp_path: Pat
         report = _doctor(vault, tmp_path / "home")
     dummy = [e for e in report.errors if "Dummy CLI" in e]
     assert len(dummy) == 1 and "slots (none)" in dummy[0] and "`scoutctl agent-runtime show`" in dummy[0]
+
+
+def test_the_doctor_reports_agys_run_template(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Plan 2C.4: a template that isn't as `install` writes it refuses every run on it, so the doctor says so."""
+    from scout.agent_runtimes import install, run_home
+    from scout.kb import hook_paths
+
+    monkeypatch.setattr(hook_paths, "_transient", lambda _d: False)
+    [w] = doc._check_runtime_install(runtime="antigravity", slots=["research"])
+    assert w.startswith("Antigravity CLI's run template isn't as Scout writes it (there is no template at ")
+    assert w.endswith("slot 'research' on it are refused. Fix: scoutctl agent-runtime install antigravity")
+    template = run_home.make_template("antigravity")
+    for rel in install.FIRST_START_FILES["antigravity"]:
+        (template / rel).parent.mkdir(parents=True, exist_ok=True)
+        (template / rel).write_text("{}\n")
+    install.install("antigravity", binary=None)
+    assert doc._check_runtime_install(runtime="antigravity", slots=["research"]) == []
+    assert doc._check_runtime_install(runtime="claude-code", slots=["research"]) == []
+
+
+def test_a_crashing_template_check_does_not_break_the_doctor(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(**_k: object) -> list[str]:
+        raise RuntimeError("kaboom")
+
+    monkeypatch.setattr(doc, "_check_runtime_install", boom)
+    with registered(DummyRuntime("dummy", binary=tmp_path / "dummy-cli")):
+        _schedule(vault, ("other", "dummy"))
+        report = _doctor(vault, tmp_path / "home")
+    assert any("could not check dummy's run template: kaboom" in n for n in report.notes)
+
+
+def test_a_connector_slot_on_another_runtime_is_a_warning(vault: Path, tmp_path: Path) -> None:
+    """Plan 2C: a briefing slot on a runtime that isn't Anthropic's is refused at every run, so the doctor says why."""
+    briefing = SLOT.replace("type: dreaming", "type: briefing").replace("run-dreaming.sh", "run-scout.sh")
+    research = SLOT.replace("type: dreaming", "type: research").replace("run-dreaming.sh", "run-research.sh")
+    on_dummy = "    agent_runtime: dummy\n"
+    body = briefing.format(key="morning", extra=on_dummy) + research.format(key="night", extra=on_dummy)
+    (vault / ".scout-state" / "schedule.yaml").write_text("schema_version: 1\nslots:\n" + body, encoding="utf-8")
+    with registered(DummyRuntime("dummy", binary=tmp_path / "dummy-cli")):
+        report = _doctor(vault, tmp_path / "home")
+    [w] = [w for w in report.warnings if "claude.ai connectors" in w]
+    assert w.startswith("Dummy CLI can't run slot 'morning': briefing runs read your claude.ai connectors")
+    assert w.endswith("Set the slot's agent_runtime to claude-code; until then its runs are skipped.")
+    assert "'night'" not in w
+
+
+def test_claude_code_slots_have_no_connector_warning() -> None:
+    assert doc._check_runtime_modes(vault=Path("/nonexistent"), runtime="claude-code", slots=["morning"]) == []
+
+
+def test_a_crashing_connector_check_does_not_break_the_doctor(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(**_k: object) -> list[str]:
+        raise RuntimeError("kaboom")
+
+    monkeypatch.setattr(doc, "_check_runtime_modes", boom)
+    with registered(DummyRuntime("dummy", binary=tmp_path / "dummy-cli")):
+        _schedule(vault, ("other", "dummy"))
+        report = _doctor(vault, tmp_path / "home")
+    assert any("could not check which kinds of run dummy has: kaboom" in n for n in report.notes)

@@ -91,7 +91,28 @@ FLOOR_TOKENS = 10_000_000
 FORMULA_WINDOW = timedelta(days=14)
 OWN_ROWS_AFTER = timedelta(days=7)
 PCTL = 0.90
-SLOT_KINDS = ("dreaming", "research", "briefing", "consolidation")
+
+
+@dataclass(frozen=True)
+class RunKind:
+    runner: str  # the runner that starts a run of this kind (scout.schedule.RUNNERS)
+    reads_connectors: bool  # whether it reads claude.ai connectors (Gmail, Calendar, Slack…)
+
+
+# Each kind of scheduled run. A run that reads claude.ai connectors needs Claude Code: no other runtime has a bridge
+# to them, and Scout doesn't build one, so the refusal rule keeps every other runtime to the kinds that don't
+# (`mode_needs_connectors`, plan 2C). Which kinds read them is the coordinator's count over the last 50 scheduled
+# runs (the replay corpus, 2026-12-08): every consolidation and dreaming run, and most briefings, called connectors
+# (dreaming reads Linear about ten times a run); research runs called none but the closing Slack DM, which a run on
+# another runtime skips. A new kind reads them until a count says otherwise.
+RUN_KINDS: Mapping[str, RunKind] = {
+    "dreaming": RunKind("run-dreaming.sh", reads_connectors=True),
+    "research": RunKind("run-research.sh", reads_connectors=False),
+    "briefing": RunKind("run-scout.sh", reads_connectors=True),
+    "consolidation": RunKind("run-scout.sh", reads_connectors=True),
+}
+SLOT_KINDS = tuple(RUN_KINDS)
+CONNECTOR_FREE_KINDS = frozenset(kind for kind, spec in RUN_KINDS.items() if not spec.reads_connectors)
 
 Source = Literal["config", "default", "off", "owner"]
 RUN_LIMITS_SCHEMA = 1
@@ -271,6 +292,29 @@ def slot_kind(data_dir: Path | None, slot: str | None, run_type: str | None = No
     except Exception:  # noqa: BLE001 - fall back to the key's words
         pass
     return kind_of(slot)
+
+
+def proven_kind(data_dir: Path | None, slot: str | None, run_type: str | None = None) -> str | None:
+    """The kind of the run for the connector rule, stricter than :func:`slot_kind`: it never guesses.
+
+    A slot in the schedule is its ``type``, but only when its runner is that kind's runner (a ``type: research``
+    slot that starts ``run-scout.sh`` is a Scout run, whatever its type says). Otherwise ``SCOUT_RUN_TYPE`` when it
+    is exactly a kind (run-dreaming and run-research pass theirs), else a slot key that names exactly one kind
+    (``research-manual``, run-research's own manual mode). None when it can't be told: ``manual``, a key naming no
+    kind or two, a slot whose runner doesn't match. Raises when the schedule can't be read (the check refuses).
+    """
+    from scout.schedule import load_default_schedule, load_schedule
+
+    vault_schedule = paths.state_dir(data_dir) / "schedule.yaml"
+    schedule = load_schedule(vault_schedule) if vault_schedule.exists() else load_default_schedule()
+    if slot and slot in schedule:
+        entry = schedule[slot]
+        spec = RUN_KINDS.get(entry.type.value)
+        return entry.type.value if spec is not None and entry.runner == spec.runner else None
+    if run_type in RUN_KINDS:
+        return run_type
+    named = [kind for kind in RUN_KINDS if slot and kind in slot.split("-")]
+    return named[0] if len(named) == 1 else None
 
 
 def default_timeout_minutes(kind: str | None) -> int:
@@ -582,7 +626,12 @@ __all__ = [
     "CONFIG_FLOOR_TIMEOUT_MINUTES",
     "DEFAULT_TIMEOUT_BY_KIND",
     "default_timeout_minutes",
+    "CONNECTOR_FREE_KINDS",
+    "RUN_KINDS",
+    "RunKind",
+    "SLOT_KINDS",
     "kind_of",
+    "proven_kind",
     "slot_kind",
     "FLOOR_TOKENS",
     "H_HEADROOM",

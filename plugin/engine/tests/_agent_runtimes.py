@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -13,6 +13,7 @@ from scout.agent_runtimes.base import (
     FailureKind,
     Launch,
     ProcessMarkers,
+    RunEvent,
     RunRequest,
     RuntimeAuth,
     SandboxPaths,
@@ -35,6 +36,7 @@ class DummyRuntime:
         version: str | None = "1.0.0",
         declared: frozenset[Capability] = frozenset(),
         interactive_host: bool = False,
+        keeps_events: bool = False,
         sandbox: SandboxPaths | None = None,
         launch_env_unset: tuple[str, ...] = (),
         launch_cwd: Path | None = None,
@@ -43,6 +45,7 @@ class DummyRuntime:
         self.id = runtime_id
         self.declared_capabilities = declared
         self.interactive_host = interactive_host
+        self.keeps_events = keeps_events
         self.provider = provider
         self.caps = caps
         self.binary = binary
@@ -92,6 +95,9 @@ class DummyRuntime:
 
     def process_markers(self, req: RunRequest | None = None) -> ProcessMarkers:
         return ProcessMarkers(argv_words=("run", "--title"), env={"DUMMY_MARK": "1"})
+
+    def parse_events(self, lines: Iterable[str]) -> Iterator[RunEvent]:
+        return iter(())
 
 
 @contextmanager
