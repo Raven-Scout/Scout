@@ -218,8 +218,24 @@ def _scalar(value: str | int) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+def _continuation_end(lines: list[str], key_line: int, close: int) -> int:
+    """Index just past a key's value: its own line plus any block-list items (``- x``), indented lines and blank
+    lines between them, stopping at the next top-level key or the closing fence. Trailing blank lines stay put."""
+    end = key_line + 1
+    for j in range(key_line + 1, close):
+        line = lines[j]
+        if line.startswith((" ", "\t", "- ")) or line.rstrip() == "-":
+            end = j + 1
+        elif line.strip():
+            break
+    return end
+
+
 def _put_frontmatter(text: str, rendered: dict[str, str]) -> str:
-    """Add or replace top-level frontmatter keys with already-rendered values, keeping order and every other key."""
+    """Add or replace top-level frontmatter keys with already-rendered values, keeping order and every other key.
+
+    A replaced key's whole old value goes, so a block-style list (as Obsidian's Properties panel saves one) or a
+    folded scalar leaves no stray lines behind under the new one-line value."""
     lines = _split(text)
     block = frontmatter_block(lines)
     if block is None:
@@ -231,7 +247,9 @@ def _put_frontmatter(text: str, rendered: dict[str, str]) -> str:
         new = f"{key}: {value}"
         for i in range(1, close):
             if re.match(rf"^{re.escape(key)}\s*:", lines[i]):
-                lines[i] = new
+                end = _continuation_end(lines, i, close)
+                lines[i:end] = [new]
+                close -= end - i - 1
                 break
         else:
             lines.insert(close, new)

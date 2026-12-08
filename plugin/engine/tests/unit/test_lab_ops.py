@@ -649,3 +649,51 @@ def test_a_partial_reader_never_sees_standing_covers(tmp_path: Path) -> None:
     text = json.dumps(doc) + json.dumps(summary.lab_list(vault, labels, full=False))
     assert "T4" not in text and "drift-T4" not in text
     assert doc["standing"]["results_since"] == 0  # counted over what this reader can see
+
+
+def test_standing_set_on_a_block_style_covers_list_keeps_the_frontmatter_readable(tmp_path: Path) -> None:
+    vault = _studies_vault(tmp_path)
+    front = paths.front_page(vault, "summary-drift")
+    block = "standing_covers:\n  - study:T1\n  - run:2026-11-21T01:11\n"
+    front.write_text(_front(vault).replace("standing_covers: []\n", block, 1), encoding="utf-8")
+    assert parse_front_page("summary-drift", _front(vault)).frontmatter["standing_covers"] == [
+        "study:T1",
+        "run:2026-11-21T01:11",
+    ]
+    ops.standing_set(vault, "summary-drift", "A new view.", now=STANDING_NOW)
+    t = parse_front_page("summary-drift", _front(vault))
+    assert t.problems == [] and t.status == "active" and t.standing == "A new view."
+    assert sorted(t.frontmatter["standing_covers"]) == ["run:2026-11-21T01:11", "study:T1"]
+    assert "  - study:T1" not in _front(vault)
+    ops.standing_set(vault, "summary-drift", "And again.", now=STANDING_NOW)  # the next write is not refused
+    assert parse_front_page("summary-drift", _front(vault)).standing == "And again."
+
+
+def test_a_write_that_would_leave_the_frontmatter_unreadable_is_refused(tmp_path: Path) -> None:
+    vault = _vault(tmp_path)
+    front = paths.front_page(vault, "summary-drift")
+    before = front.read_bytes()
+
+    def breaks_it(text: str) -> str:
+        return text.replace("standing_covers: []\n", "standing_covers: []\n  - stray\n", 1)
+
+    with pytest.raises(LabError, match=r"^summary-drift: this change would leave the page's frontmatter unreadable"):
+        ops.mutate(vault, front, breaks_it, slug="summary-drift")
+    assert front.read_bytes() == before
+    ops.mutate(vault, front, breaks_it)  # without a slug the guard is not asked for
+    assert parse_front_page("summary-drift", _front(vault)).frontmatter == {}
+    ops.mutate(vault, front, lambda text: text, slug="summary-drift")  # already unreadable: not this write's doing
+
+
+def test_standing_set_last_in_a_run_leaves_no_results_since(tmp_path: Path) -> None:
+    from scout.lab import summary
+
+    vault = _studies_vault(tmp_path)
+
+    def at(minute: int) -> dt.datetime:
+        return dt.datetime(2026, 12, 8, 1, minute, tzinfo=dt.UTC)
+
+    ops.question_answer(vault, "summary-drift", "Q3", "answered by the run", now=at(11))
+    ops.timeline_add(vault, "summary-drift", "research run", "Did a thing.", "Found a thing.", "None.", now=at(12))
+    ops.standing_set(vault, "summary-drift", "Now believes the hash works.", now=at(13))
+    assert summary.lab_thread(vault, "summary-drift")["standing"]["results_since"] == 0

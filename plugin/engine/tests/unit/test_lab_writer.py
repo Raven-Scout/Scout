@@ -393,3 +393,39 @@ def test_set_frontmatter_list_replaces_or_appends_a_json_flow_list() -> None:
     assert 'extra_list: ["a"]\n---' in added
     with pytest.raises(LabError, match="bad frontmatter key"):
         set_frontmatter_list(_front(), "bad key", [])
+
+
+def _block_lists() -> str:
+    """The fixture as Obsidian's Properties panel re-saves it: lists in block style, one above and one below."""
+    text = _front().replace("type: lab-thread\n", "tags:\n  - lab\n  - drift\ntype: lab-thread\n", 1)
+    text = text.replace("standing_covers: []\n", "standing_covers:\n  - study:T1\n  - question:Q2\naliases:\n- sd\n", 1)
+    assert _parse(text).problems == []
+    return text
+
+
+def test_set_frontmatter_list_replaces_a_block_style_list_whole() -> None:
+    before = _block_lists()
+    out = set_frontmatter_list(before, "standing_covers", ["run:2026-11-21T01:11"])
+    t = _parse(out)
+    assert t.problems == []
+    assert t.frontmatter["standing_covers"] == ["run:2026-11-21T01:11"]
+    assert "  - study:T1" not in out and "  - question:Q2" not in out
+    assert t.frontmatter["tags"] == ["lab", "drift"]  # the block list above is untouched
+    assert t.frontmatter["aliases"] == ["sd"]  # and so is the one below, unindented dashes and all
+    assert t.status == "active" and t.frontmatter["next_q"] == 8
+    assert out.split("\n---\n", 1)[1] == before.split("\n---\n", 1)[1]  # the body is byte-for-byte the same
+
+
+def test_set_frontmatter_replaces_a_multi_line_value_whole() -> None:
+    before = _block_lists()
+    out = set_frontmatter(before, standing_covers="none", tags="one")
+    t = _parse(out)
+    assert t.problems == []
+    assert t.frontmatter["standing_covers"] == "none" and t.frontmatter["tags"] == "one"
+    assert t.frontmatter["aliases"] == ["sd"]
+    folded = _front().replace(
+        "title: Keeping cached summaries honest\n", "title: >\n  Keeping cached\n  summaries honest\n"
+    )
+    assert _parse(folded).frontmatter["title"] == "Keeping cached summaries honest\n"
+    again = _parse(set_frontmatter(folded, title="Plain"))
+    assert again.problems == [] and again.frontmatter["title"] == "Plain" and again.status == "active"
