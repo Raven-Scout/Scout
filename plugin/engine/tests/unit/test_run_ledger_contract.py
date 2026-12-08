@@ -66,7 +66,21 @@ RUNS: list[tuple[float, int, str, str, dict]] = [
     ),
     # Started 30 s into the minute the next row's run started in, while it held the lock.
     (66 + 2.5 / 60, 0, "evening-consolidation", "scout", {"outcome": "skipped_lock", "log_pid": 48213}),
-    (66, 3, "evening-consolidation", "scout", {"outcome": "ok", "model": "sonnet", **PROTECTED}),
+    # On Antigravity, which keeps an events file: Scout's gate denied three of its tool calls (plan 2F.1). It is
+    # the slot's newest run that names a runtime, so health shows agent_runtime.denied_calls.
+    (
+        66,
+        3,
+        "evening-consolidation",
+        "scout",
+        {
+            "outcome": "ok",
+            "model": "gemini-4-neon-medium",
+            **PROTECTED,
+            "agent_runtime": "antigravity",
+            "denied_actions": 3,
+        },
+    ),
     (
         51,
         4,
@@ -225,6 +239,17 @@ def test_the_fixture_carries_findings_with_fixes(tmp_path, monkeypatch):
     assert today["severity"] == "yellow" and today["summary"].startswith("weekly-research (at 05:00, network)")
     assert all(f["fix"] for f in rh["findings"] if f["severity"] != "note")
     assert all({"detail", "log", "until"} <= set(f) for f in rh["findings"])
+
+
+def test_the_fixture_carries_an_agy_run_with_denied_calls(tmp_path, monkeypatch):
+    doc = json.loads(_render(tmp_path, monkeypatch))
+    (agy,) = [r for r in doc["runs"] if r["agent_runtime"] == "antigravity"]
+    assert agy["denied_actions"] == 3
+    # Every other run is Claude Code's or a skip: null, never 0.
+    assert all(r["denied_actions"] is None for r in doc["runs"] if r is not agy)
+    denied = next(f for f in doc["health"]["findings"] if f["id"] == "agent_runtime.denied_calls")
+    assert denied["severity"] == "yellow" and "3 tool calls denied" in denied["summary"]
+    assert denied["log"] == f".scout-logs/{agy['log']}"
 
 
 def test_no_machine_or_vault_content_leaks(tmp_path, monkeypatch):

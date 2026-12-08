@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -23,6 +23,7 @@ from scout.agent_runtimes.base import (
     FailureKind,
     Launch,
     ProcessMarkers,
+    RunEvent,
     RunRequest,
     RuntimeAuth,
     SandboxPaths,
@@ -103,6 +104,7 @@ class ClaudeCode:
     provider = "anthropic"
     declared_capabilities = DECLARED_CAPABILITIES  # includes budget_cap: --max-budget-usd
     interactive_host = True  # the skills run inside the session already running, under its own hooks
+    keeps_events = False
 
     # -- the binary ---------------------------------------------------------
 
@@ -223,6 +225,10 @@ class ClaudeCode:
 
     def process_markers(self, req: RunRequest | None = None) -> ProcessMarkers:
         return ProcessMarkers(argv_words=MARKER_WORDS, env=dict(MARKER_ENV))
+
+    def parse_events(self, lines: Iterable[str]) -> Iterator[RunEvent]:
+        """Nothing: Claude Code's runs are accounted by its Stop hook and transcripts (plan 2F.1)."""
+        return iter(())
 
 
 __all__ = [

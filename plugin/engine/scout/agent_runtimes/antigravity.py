@@ -42,9 +42,11 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from scout.agent_runtimes import oneshot, run_home
 from scout.agent_runtimes.base import (
@@ -53,6 +55,7 @@ from scout.agent_runtimes.base import (
     FailureKind,
     Launch,
     ProcessMarkers,
+    RunEvent,
     RunRequest,
     RuntimeAuth,
     SandboxPaths,
@@ -169,6 +172,7 @@ class Antigravity:
     provider = "google"
     declared_capabilities = DECLARED_CAPABILITIES
     interactive_host = False  # Scout's skills don't run inside an agy session yet (2I)
+    keeps_events = True  # stream-json on stdout: exec keeps it as the run's events file (2F.1)
 
     # -- where agy keeps things -------------------------------------------------
 
@@ -433,6 +437,133 @@ class Antigravity:
 
     def process_markers(self, req: RunRequest | None = None) -> ProcessMarkers:
         return ProcessMarkers(argv_words=MARKER_WORDS, env={}, program=MARKER_PROGRAM)
+
+    def parse_events(self, lines: Iterable[str]) -> Iterator[RunEvent]:
+        """agy's ``--output-format stream-json`` lines as :class:`RunEvent` (plan 2F.1; findings §1.1)."""
+        attempt = _Attempt()  # each `init` starts a new one (a retry appends to the same events file)
+        for line in lines:
+            text = line.strip()
+            if not text:
+                continue
+            try:
+                event = json.loads(text)
+            except ValueError:
+                event = None
+            if not isinstance(event, dict) or not isinstance(event.get("type"), str):
+                yield RunEvent("unparsed")
+                continue
+            if event["type"] == "init":
+                attempt = _Attempt()
+            yield from _events_of(event, attempt)
+
+
+# The error a pre-tool hook's deny leaves on a tool step (findings §4: "tool call denied by pre-tool hook: …").
+_HOOK_DENIED_RE = re.compile(r"denied by (?:the )?pre-?tool hook", re.IGNORECASE)
+
+
+def _count(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _usage_event(usage: object, *, model: object, final: bool) -> RunEvent | None:
+    """agy's ``usage{input_tokens, output_tokens, thinking_tokens, cache_read_tokens, total_tokens}``."""
+    if not isinstance(usage, dict):
+        return None
+    total = _count(usage.get("total_tokens"))
+    if total is None:
+        parts = [_count(usage.get(k)) for k in ("input_tokens", "output_tokens", "thinking_tokens")]
+        total = sum(p for p in parts if p is not None) if any(p is not None for p in parts) else None
+    if total is None:
+        return None
+    return RunEvent(
+        "usage",
+        tokens=total,
+        input_tokens=_count(usage.get("input_tokens")),
+        output_tokens=_count(usage.get("output_tokens")),
+        cache_read_tokens=_count(usage.get("cache_read_tokens")),
+        model=model if isinstance(model, str) and model else None,
+        final_usage=final,
+    )
+
+
+@dataclass
+class _Attempt:
+    """What one attempt's stream has said so far, so a step or a denial is counted once (#909 review S2).
+
+    ``finished``: the ``step_index`` of each finished tool step (agy may emit a step again). ``hook_denied``: the
+    tool name of each step the pre-tool hook refused, by ``step_index`` when it had one. ``result.denied_actions``
+    may list those same refusals; each one already counted is matched off, by ``step_index`` when the entry has
+    one, else by a hook reason and the tool's name. agy's exact shapes still need confirming on a real stream.
+    """
+
+    finished: set[int] = field(default_factory=set)
+    hook_denied: list[tuple[int | None, str | None]] = field(default_factory=list)
+
+    def new_denials(self, actions: object) -> int:
+        """How many of ``result.denied_actions`` weren't already counted from a step's hook error."""
+        if not isinstance(actions, list):
+            return 0
+        unmatched = list(self.hook_denied)
+        new = 0
+        for action in actions:
+            entry = action if isinstance(action, dict) else {}
+            index = _count(entry.get("step_index"))
+            name = entry.get("tool_name") if isinstance(entry.get("tool_name"), str) else None
+            reason = entry.get("reason")
+            match = None
+            if index is not None:
+                match = next((d for d in unmatched if d[0] == index), None)
+            elif isinstance(reason, str) and _HOOK_DENIED_RE.search(reason):
+                match = next((d for d in unmatched if d[1] == name), None)
+            if match is None:
+                new += 1
+            else:
+                unmatched.remove(match)
+        return new
+
+
+def _events_of(event: Mapping[str, Any], attempt: _Attempt) -> Iterator[RunEvent]:
+    """One stream-json object's events. A type agy adds later is skipped, not counted as unparsed: it is agy's."""
+    from scout.agent_runtimes.antigravity_gate import TOOL_CLASSES
+
+    kind = event["type"]
+    if kind == "init":
+        yield RunEvent("init")
+    elif kind == "step_update":
+        info = event.get("tool_info")
+        index = _count(event.get("step_index"))
+        if index is not None and index in attempt.finished:
+            return  # a finished step emitted again: its call, result and usage are already counted
+        if event.get("step_type") == "tool" and isinstance(info, dict) and ("output" in info or "error" in info):
+            # Only a finished step (it has an output or an error): a step agy updates while it runs is one call.
+            if index is not None:
+                attempt.finished.add(index)
+            name = event.get("tool_name") or info.get("name")
+            name = name if isinstance(name, str) else None
+            params = info.get("parameters")
+            tool_kind = TOOL_CLASSES[name][0] if name is not None and name in TOOL_CLASSES else "unknown"
+            yield RunEvent(
+                "tool_call", name=name, tool_kind=tool_kind, input=params if isinstance(params, dict) else None
+            )
+            error = info.get("error")
+            refused = isinstance(error, str) and bool(_HOOK_DENIED_RE.search(error))
+            if refused:
+                attempt.hook_denied.append((index, name))
+            yield RunEvent("tool_result", ok=not error, denied=int(refused))
+        elif event.get("step_type") == "agent_response":
+            yield RunEvent("message")
+        if (usage := _usage_event(event.get("usage"), model=event.get("model"), final=False)) is not None:
+            yield usage
+    elif kind == "result":
+        if (usage := _usage_event(event.get("usage"), model=event.get("model"), final=True)) is not None:
+            yield usage
+        status = event.get("status")
+        yield RunEvent(
+            "final",
+            ok=status == "success",
+            reason=status if isinstance(status, str) else None,
+            denied=attempt.new_denials(event.get("denied_actions")),
+        )
 
 
 # The AGY_ERROR keys that are agy's own verdict (findings §1.1: a status and an error code), not message text.

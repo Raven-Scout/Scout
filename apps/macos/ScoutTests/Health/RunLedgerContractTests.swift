@@ -60,6 +60,12 @@ struct RunLedgerContractTests {
 
         let off = try #require(ledger.runs.first { $0.sandbox == "off" })
         #expect(off.sandboxSource == "switch")
+
+        // A run on Antigravity, whose denied tool calls the health report names (plan 2F.1).
+        let agy = try #require(ledger.runs.first { $0.agentRuntime == "antigravity" })
+        #expect(agy.slot == "evening-consolidation")
+        #expect(agy.model == "gemini-4-neon-medium")
+        #expect(agy.log == "scout-2026-11-13_17-57.log")
     }
 
     @Test func everyOutcomeMapsToItsOwnStatus() throws {
@@ -102,12 +108,14 @@ struct RunLedgerContractTests {
     @Test func carriesTheHealthReport() throws {
         let health = try #require(try Self.fixture().health)
         #expect(health.severity == .red)
-        #expect(health.findings.map(\.id) == ["gates.probe_unsafe", "run.integrity_restored", "runs.failed_today", "lease.held"])
-        #expect(health.findings.map(\.severity) == ["red", "red", "yellow", "note"])
+        #expect(health.findings.map(\.id) == ["gates.probe_unsafe", "run.integrity_restored", "agent_runtime.denied_calls",
+                                               "runs.failed_today", "lease.held"])
+        #expect(health.findings.map(\.severity) == ["red", "red", "yellow", "yellow", "note"])
         #expect(health.findings.allSatisfy { !$0.fix.isEmpty })
         // Vault-relative, never an absolute path (C8 review).
         #expect(health.findings.compactMap(\.log) == [".scout-logs/scout-2026-11-16_08-30.log",
                                                        ".scout-logs/scout-2026-11-14_08-56.log",
+                                                       ".scout-logs/scout-2026-11-13_17-57.log",
                                                        ".scout-logs/research-2026-11-16_04-58.log"])
         // A run that failed today stays on the panel after a later run of another schedule finished (R1).
         let today = try #require(health.findings.first { $0.id == "runs.failed_today" })
