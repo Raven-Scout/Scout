@@ -269,6 +269,15 @@ def test_standing(vault: Path) -> None:
     assert feed.standing(thread, f.items) == {"text": "It holds on short tasks.", "as_of": None, "results_since": 4}
 
 
+@pytest.mark.parametrize("text", ["", "   ", "\n \n"])
+def test_empty_standing_is_missing(vault: Path, text: str) -> None:
+    """A '## Where it stands' heading with nothing under it says nothing: the same as no section."""
+    thread, timeline = load(vault)
+    f = feed.build(vault, thread, timeline, [T1], visible=everything)
+    thread.standing = text
+    assert feed.standing(thread, f.items) is None
+
+
 def test_no_studies_at_all(vault: Path) -> None:
     thread, timeline = load(vault)
     f = feed.build(vault, thread, timeline, [], visible=everything)

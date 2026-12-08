@@ -107,6 +107,13 @@ def _text(value: object) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def _sid(value: object) -> str:
+    """The frontmatter ``id``: a string, or a bare integer YAML read as one (``id: 7``); never a bool."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    return _text(value)
+
+
 def _read(path: Path) -> tuple[dict[str, Any], list[str]] | None:
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
@@ -171,7 +178,7 @@ def _note(vault: Path, path: Path) -> StudyNote | None:
         rel=path.relative_to(vault).as_posix(),
         type=kind,
         thread=_text(fm.get("thread")),
-        sid=_text(fm.get("id")) if isinstance(fm.get("id"), (str, int)) else "",
+        sid=_sid(fm.get("id")),
         status=_text(fm.get("status")),
         title=title,
         date=_first_moment(fm, ("completed", "date", "as_of")),

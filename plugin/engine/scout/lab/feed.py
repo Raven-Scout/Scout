@@ -178,8 +178,9 @@ def results_since(items: list[FeedItem], as_of: str | None, covers: Collection[s
 
 
 def standing(thread: Thread, items: list[FeedItem]) -> dict[str, Any] | None:
-    """``{"text", "as_of", "results_since"}``, or None when the page has no ``## Where it stands``."""
-    if thread.standing is None:
+    """``{"text", "as_of", "results_since"}``, or None when the page has no ``## Where it stands`` or the section
+    holds no text (an empty section says nothing, so it reads as missing)."""
+    if thread.standing is None or not thread.standing.strip():
         return None
     as_of = iso_moment(thread.frontmatter.get("standing_as_of"))
     raw = thread.frontmatter.get("standing_covers")

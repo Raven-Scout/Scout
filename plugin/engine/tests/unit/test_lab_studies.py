@@ -158,3 +158,11 @@ def test_impossible_yaml_date_keeps_note_undated(tmp_path):
     )
     [note] = scan(tmp_path)
     assert note.sid == "T9" and note.title == "Late" and note.date is None
+
+
+@pytest.mark.parametrize(("raw", "sid"), [("7", "7"), ("T7", "T7"), ("true", ""), ("1.5", "")])
+def test_frontmatter_id_may_be_a_bare_number(tmp_path, raw, sid):
+    """YAML reads ``id: 7`` as an integer: it is still the study's id. A boolean or a float is not an id."""
+    put(tmp_path, "a.md", f"---\ntype: lab-experiment\nid: {raw}\nthread: t\nstatus: done\n---\n# A\n")
+    [note] = scan(tmp_path)
+    assert note.sid == sid

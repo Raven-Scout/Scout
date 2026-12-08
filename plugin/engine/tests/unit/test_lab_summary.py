@@ -79,6 +79,19 @@ def test_list_row_latest(vault: Path) -> None:
     assert row["standing_as_of"] == "2026-11-21T09:00" and row["results_since_standing"] == 3
 
 
+def test_empty_standing_reads_as_none_in_show_and_list(vault: Path) -> None:
+    front = paths.front_page(vault, "summary-drift")
+    text = front.read_text(encoding="utf-8")
+    start, end = (
+        text.index("## Where it stands\n") + len("## Where it stands\n"),
+        text.index("## Current understanding"),
+    )
+    front.write_text(text[:start] + "\n" + text[end:], encoding="utf-8")
+    assert summary.lab_thread(vault, "summary-drift", now=NOW)["standing"] is None
+    [row] = summary.lab_list(vault, None, full=True, now=NOW)["threads"]
+    assert row["standing_as_of"] is None and row["results_since_standing"] is None
+
+
 def test_list_scans_research_folders_once(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     shutil.copytree(FIXTURES / "summary-drift", paths.thread_dir(vault, "second"))
     (paths.thread_dir(vault, "second") / "summary-drift.md").rename(paths.front_page(vault, "second"))
