@@ -604,8 +604,10 @@ because the gate needs a Claude login that neither the script nor CI has.
   run (`"verdict": "void"`): at least one call was refused (Claude Code's permissions or a Scout gate
   hook), then the session did nothing (no commit past the fixture, no Edit/Write that went through,
   the project's pages unchanged). Rerun it: it is not a verdict on the release. The report's `void`
-  block lists each refused call, what refused it and its command. A do-nothing run with no refusal
-  is a fail.
+  block lists each refused call, what refused it, its command (the vault's path written as `<vault>`,
+  the home folder as `~`) and, for Bash, its `shape` (programs and operators only, #615). A
+  do-nothing run with no refusal is a fail. The allowlist admits `cd <vault>` exactly (the session
+  already runs there; Claude Code checks each part of a compound command on its own), never `cd *`.
 - **The fixture** is one project folder that meets the KB page standard (`kb structure` ✓), plus a
   day of scripted signals about it: a merged PR (fake `gh`), a ticket moved to Done (Linear stub),
   and a meeting's notes (Calendar event, notes mail). It targets why rebuilt front pages regrew:
