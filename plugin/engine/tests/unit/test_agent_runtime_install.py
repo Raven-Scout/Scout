@@ -112,6 +112,7 @@ def test_install_runs_the_first_start_prunes_and_writes_the_hooks(base: Path) ->
     assert argv == ["/usr/local/bin/agy", "models"]  # no model turn, no sign-in wait
     assert kw["env"]["HOME"] == str(template) and "GEMINI_API_KEY" not in kw["env"]  # a run's environment
     assert kw["env"]["AGY_CLI_DISABLE_AUTO_UPDATE"] == "1" and "XDG_CONFIG_HOME" not in kw["env"]
+    assert kw["env"]["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] == "1"  # the first start too (plan 2C.5)
     assert kw["cwd"] != str(template) and not Path(kw["cwd"]).exists()  # an empty folder, gone after
     assert kw["timeout_s"] == install.FIRST_START_TIMEOUT_S
     assert _hooks(base) == {"scout": antigravity_gate.hook_block(SCOUTCTL)}
@@ -520,6 +521,7 @@ def test_an_agy_run_gets_the_owners_git_and_gh(owner_home: Path) -> None:
         "GIT_CONFIG_GLOBAL": str(owner_home / ".gitconfig"),
         "GH_CONFIG_DIR": str(owner_home / ".config" / "gh"),
         "AGY_CLI_DISABLE_AUTO_UPDATE": "1",
+        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "1",
     }
 
 
@@ -556,7 +558,7 @@ def test_health_says_agy_runs_are_signed_out(tmp_path: Path, monkeypatch: pytest
     [f] = health.runtime_auth_findings(_health_vault(tmp_path, RID))
     assert (f.id, f.severity, f.source) == ("agent_runtime.signed_out", "red", "config")
     assert f.summary.startswith("Antigravity CLI isn't signed in for scheduled runs, so the runs of slots ")
-    assert "back to claude-code" in f.fix
+    assert "back to claude-code" in f.fix and "`scoutctl agent-runtime signin antigravity`" in f.fix
     assert "agent_runtime.signed_out" in {x.id for x in health.evaluate(tmp_path / "Scout").findings}
 
 

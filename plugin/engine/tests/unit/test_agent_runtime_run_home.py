@@ -40,6 +40,7 @@ def _template(base: Path) -> Path:
         "log/cli-1.log",
         "cli.log",
         "crashes/c1.txt",
+        "history.jsonl",
     ):
         (data / rel).parent.mkdir(parents=True, exist_ok=True)
         (data / rel).write_text("first start\n")
@@ -68,7 +69,9 @@ def test_the_template_prune_list_is_every_conversation_store() -> None:
         ".gemini/antigravity-cli/log",
         ".gemini/antigravity-cli/cli.log",
         ".gemini/antigravity-cli/crashes",
+        ".gemini/antigravity-cli/history.jsonl",  # the sign-in session's input (plan 2C.5)
     )
+    assert run_home.CLONE_PRUNE[RID] == (".gemini/antigravity-cli/updater",)  # a clone only
     assert run_home.uses_run_home(RID) and not run_home.uses_run_home("claude-code")
 
 

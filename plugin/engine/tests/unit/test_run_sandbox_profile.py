@@ -780,6 +780,27 @@ def test_the_owners_hugging_face_login_is_a_secret_under_both_homes(world, accou
         assert hook_paths.secret_read(folder / "hub" / "x", env) is None
 
 
+def test_an_agent_clis_sign_in_is_unreadable_except_the_run_homes_own(world, account) -> None:
+    """Plan 2C.5: agy's sign-in in the template and in the account's home is denied to a run outright; the run home's
+    own copy (cloned from the template) stays readable to the kernel, as agy itself reads it, and the hook layer
+    denies it to the run's tools."""
+    _home, vault, env = world
+    rel = hook_paths.AGENT_TOKEN_FILES["antigravity"][0]
+    agy = account / hook_paths.AGENT_HOMES_DIR / "antigravity"
+    run, template = agy / "runs" / "r1", agy / "template"
+    for base in (run, template, account):
+        (base / rel).parent.mkdir(parents=True, exist_ok=True)
+    env = {**env, "HOME": str(run)}
+    hook_paths._ROOTS_CACHE.clear()
+    rules = _rules(vault, env)
+    for path in (template / rel, account / rel):
+        assert sbx.decide(rules, str(path), "read") == "deny", path
+        assert sbx.decide(rules, str(path), "write") == "deny", path
+    assert sbx.decide(rules, str(run / rel), "read") == "allow"
+    for path in (run / rel, template / rel, account / rel):
+        assert hook_paths.secret_read(path, env) == hook_paths.SECRETS, path
+
+
 def test_hf_home_and_the_token_path_from_the_environment_are_secrets(world) -> None:
     home, vault, env = world
     env.update(HF_HOME=str(home / "hf"), XDG_CACHE_HOME=str(home / "xdg"), HF_TOKEN_PATH=str(home / "tok" / "t"))

@@ -22,8 +22,10 @@ a clone of the template is signed in and records the answer (:mod:`scout.agent_r
 and the runners' check read (``signed_out``). Both also report any hook file in the vault Scout didn't write (spec
 §8.5): Scout writes none there, so each is the owner's to look at.
 
-Signing the template in is still open (findings §7.4.5): until it is, the recorded answer is signed out and the
-runners' check refuses agy runs.
+``scoutctl agent-runtime signin <runtime>`` (:func:`signin`, plan 2C.5) signs the template in: agy in the owner's
+terminal with ``HOME`` the template and its file token store forced, so the sign-in is a file every clone carries
+(``hook_paths.AGENT_TOKEN_FILES``; a run's tools may never read or write it). Until then the recorded answer is
+signed out and the runners' check refuses agy runs.
 """
 
 from __future__ import annotations
@@ -197,6 +199,7 @@ def links(runtime_id: str, template: Path) -> list[str]:
     rels = (
         *FIRST_START_FILES.get(runtime_id, ()),
         *run_home.PRUNE.get(runtime_id, ()),
+        *run_home.CLONE_PRUNE.get(runtime_id, ()),
         *run_home.FORBIDDEN.get(runtime_id, ()),
     )
     for rel in rels:
@@ -314,7 +317,8 @@ def _refresh_auth(runtime_id: str, binary: Path, report: InstallReport, base: Pa
     report.signed_in = auth.signed_in
     if auth.signed_in is False:
         report.notes.append(
-            f"a clone of the template isn't signed in ({auth.detail}): the runs are refused until it is"
+            f"a clone of the template isn't signed in ({auth.detail}): the runs are refused until it is "
+            f"(scoutctl agent-runtime signin {runtime_id})"
         )
     elif auth.signed_in is None:
         report.notes.append(f"couldn't tell whether a clone of the template is signed in ({auth.detail})")
@@ -349,6 +353,7 @@ def _install(
             f"the template holds {rel}, which no run home may start with: remove it"
             for rel in run_home.forbidden(template, runtime_id)
         )
+        report.drift.extend(_stray(runtime_id, template))
         report.drift.extend(gate_drift(runtime_id, scoutctl=scoutctl, base=base))
         report.drift[:] = list(dict.fromkeys(report.drift))  # a link both checks name is one line (#904 re-review)
         return report
@@ -386,6 +391,71 @@ def _install(
     return report
 
 
+def _interactive(argv: list[str], *, env: Mapping[str, str], cwd: str) -> int:
+    """The CLI in the owner's terminal, its exit code (the owner quits it)."""
+    import subprocess
+
+    return subprocess.run(argv, env=dict(env), cwd=cwd, check=False).returncode
+
+
+def signin(
+    runtime_id: str,
+    *,
+    binary: Path,
+    base: Path | None = None,
+    env: Mapping[str, str] | None = None,
+    interactive: Callable[..., int] = _interactive,
+    tty: bool | None = None,
+) -> InstallReport:
+    """Sign the template in (plan 2C.5): the CLI interactively in the owner's terminal, with ``HOME`` set to the
+    template, the file token store forced, the updater off and no ``XDG_*`` (:meth:`Antigravity.oneshot_env`), in an
+    empty folder. The owner signs in in the browser, then quits. After it: :data:`run_home.PRUNE`'s entries removed
+    (the session's log and history), the template checked as ``install --check`` checks it, and a clone's sign-in
+    checked and recorded (:func:`auth_cache.status`), which health and the runners' check read.
+
+    :class:`InstallError` when there is no template as ``install`` makes it, or no terminal to sign in from.
+    """
+    _check_runtime(runtime_id)
+    template = run_home.template_dir(runtime_id, base)
+    if template.is_symlink() or not template.is_dir() or _missing_first_start(runtime_id, template):
+        raise InstallError(f"there is no template to sign in yet: run scoutctl agent-runtime install {runtime_id}")
+    if found := links(runtime_id, template):
+        raise InstallError(f"{found[0]}: Scout won't start the CLI in a template shaped like that")
+    if held := run_home.forbidden(template, runtime_id):
+        raise InstallError(f"the template holds {held[0]}, which no run home may start with: remove it, then re-run")
+    if not (os.isatty(0) and os.isatty(1) if tty is None else tty):
+        raise InstallError("signing in is interactive: run this in a terminal")
+    run_env = _oneshot_env(runtime_id, template, os.environ if env is None else env)
+    with tempfile.TemporaryDirectory(prefix="scout-agent-signin-") as cwd:
+        try:
+            interactive([str(binary)], env=run_env, cwd=cwd)
+        except OSError as e:
+            raise InstallError(f"the CLI didn't start: {e}") from e
+    report = InstallReport(runtime_id, template)
+    try:
+        report.changed.extend(f"removed {rel}" for rel in run_home.prune(template, runtime_id))
+    except run_home.RunHomeError as e:
+        raise InstallError(str(e)) from e
+    report.drift.extend(_stray(runtime_id, template))
+    _refresh_auth(runtime_id, binary, report, base)
+    return report
+
+
+# What the CLI leaves outside its own folder that a template shouldn't hold, by runtime: agy's Keychain fallback
+# writes `credential-user-scope` here when the file store isn't forced (2C.4 v2 spike). With it forced (RUN_HOME_ENV)
+# it shouldn't appear; if it does, `--check` reports it as drift, never keeps it quietly (plan 2C.5).
+STRAY: Mapping[str, tuple[str, ...]] = {"antigravity": ("Library/Application Support/antigravity",)}
+
+
+def _stray(runtime_id: str, template: Path) -> list[str]:
+    return [
+        f"the template holds {rel}, which a sign-in with the file token store doesn't leave: remove it, then sign in "
+        f"again (scoutctl agent-runtime signin {runtime_id})"
+        for rel in STRAY.get(runtime_id, ())
+        if (template / rel).exists() or (template / rel).is_symlink()
+    ]
+
+
 def _asks_for_sign_in(runtime_id: str, text: str) -> bool:
     from scout.agent_runtimes import antigravity
 
@@ -408,9 +478,11 @@ __all__ = [
     "VAULT_HOOK_FILES",
     "InstallError",
     "InstallReport",
+    "STRAY",
     "default_scoutctl",
     "gate_drift",
     "install",
+    "signin",
     "translator",
     "vault_hook_files",
 ]

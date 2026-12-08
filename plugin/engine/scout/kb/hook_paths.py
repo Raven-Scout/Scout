@@ -573,6 +573,32 @@ def hf_token_files(env: Mapping[str, str]) -> list[Path]:
     return [p for i, p in enumerate(out) if p not in out[:i]]
 
 
+# An agent CLI's sign-in, kept as a file in its home, by runtime (plan 2C.5): agy's refresh token, cloud-platform
+# scope, written by `scoutctl agent-runtime signin` into the run template and carried into each run's clone. One of
+# Scout's secrets to the hook layer everywhere (:func:`secret_read`): a run's tool calls never read it, and never
+# write it (AGENT_HOMES already denies that). The kernel denies reads of every copy but the run home's own: agy itself
+# must read that one, and writes it when it refreshes, and the kernel can't tell agy from its shell children. So a
+# determined run can still reach it: the owner's decision (plan 2C.5) accepts that residual, and the doctor says so.
+AGENT_TOKEN_FILES: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini/antigravity-cli/antigravity-oauth-token",)}
+
+
+def agent_token_files(env: Mapping[str, str], *, own_home: bool = True) -> list[Path]:
+    """Each :data:`AGENT_TOKEN_FILES` entry under each of :func:`homes` and in each runtime's run template under each
+    of them (``<home>/.scout-agent-homes/<runtime>/template``). Without ``own_home``, not ``$HOME``'s when ``$HOME``
+    isn't the account's: the files a run's own agy never reads, which the kernel denies (a run home's own copy is
+    the one it must read)."""
+    env_home = Path(env.get("HOME") or Path.home())
+    every = homes(env)
+    folders = [home for home in every if own_home or home != env_home or len(every) == 1]
+    out: list[Path] = []
+    for runtime_id, rels in AGENT_TOKEN_FILES.items():
+        # The template is under the account's home (run_home.root); named under each home, as every per-user path
+        # is, so a $HOME spelled another way than the account's adds no rule of its own.
+        bases = [*folders, *(home / AGENT_HOMES_DIR / runtime_id / "template" for home in every)]
+        out += [base / rel for base in bases for rel in rels]
+    return [p for i, p in enumerate(out) if p not in out[:i]]
+
+
 def owner_state_folders(env: Mapping[str, str]) -> list[Path]:
     """``~/.local``, ``~/.local/state`` and ``~/.local/state/scout`` under each of :func:`homes`: the folders every
     owner store sits under (:data:`OWNER_STATE_NAMES`, ``engine.json``). Each is protected as its own name only, so
@@ -1199,8 +1225,10 @@ BROKER_ENV = "SCOUT_RUN_BROKER"
 
 
 def _secret_roots(env: Mapping[str, str]) -> set[str]:
-    """Scout's secrets folders and the owner's Hugging Face login files (:func:`hf_token_files`), both spellings."""
-    return {key for d in [*secrets_dirs(env), *hf_token_files(env)] for key in (canon(d, env), spelled(d, env))}
+    """Scout's secrets folders, the owner's Hugging Face login files (:func:`hf_token_files`) and the agent CLIs'
+    sign-in files (:func:`agent_token_files`), both spellings."""
+    found = [*secrets_dirs(env), *hf_token_files(env), *agent_token_files(env)]
+    return {key for d in found for key in (canon(d, env), spelled(d, env))}
 
 
 def secret_read(target: str | Path, env: Mapping[str, str] | None = None) -> str | None:

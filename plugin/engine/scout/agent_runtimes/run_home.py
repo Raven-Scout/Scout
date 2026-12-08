@@ -56,8 +56,14 @@ PRUNE: Mapping[str, tuple[str, ...]] = {
         ".gemini/antigravity-cli/log",
         ".gemini/antigravity-cli/cli.log",
         ".gemini/antigravity-cli/crashes",
+        # What the owner typed in `agent-runtime signin`'s session (plan 2C.5).
+        ".gemini/antigravity-cli/history.jsonl",
     ),
 }
+# Removed from each clone, never from the template: what agy's updater writes even with auto-update off
+# (`update_status.json`, `update.lock`; 2C.4 v2 spike, agy 1.5.26). The template's is the owner's to see
+# (install.UPDATER's note); a run has no use for it, and a stale lock shouldn't reach the next run (plan 2C.5).
+CLONE_PRUNE: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini/antigravity-cli/updater",)}
 # What a template may never hold, by runtime: install, `install --check` and prepare refuse it. agy rewrites
 # `bin/agentapi` (`exec <agy> agentapi "$@"`) before a shell call, so a template with it would hand every clone a shim
 # a run could have planted. A first start doesn't write it (2C.4 spike, agy 1.5.25), and each run's clone is thrown
@@ -167,10 +173,12 @@ def _inside(home: Path, rel: str) -> Path:
     return path
 
 
-def prune(home: Path, runtime_id: str) -> list[str]:
-    """Remove :data:`PRUNE`'s entries from ``home`` (a template or a clone); the ones that were there, relative.
-    :class:`RunHomeError` when a folder on the way to one is a link (:func:`_inside`), before removing anything."""
-    paths = [(rel, _inside(home, rel)) for rel in PRUNE.get(runtime_id, ())]
+def prune(home: Path, runtime_id: str, *, clone: bool = False) -> list[str]:
+    """Remove :data:`PRUNE`'s entries from ``home`` (a template or a clone), and with ``clone``
+    :data:`CLONE_PRUNE`'s; the ones that were there, relative. :class:`RunHomeError` when a folder on the way to one
+    is a link (:func:`_inside`), before removing anything."""
+    rels = (*PRUNE.get(runtime_id, ()), *(CLONE_PRUNE.get(runtime_id, ()) if clone else ()))
+    paths = [(rel, _inside(home, rel)) for rel in rels]
     removed: list[str] = []
     for rel, path in paths:
         if path.is_symlink() or path.is_file():
@@ -299,7 +307,7 @@ def prepare(runtime_id: str, *, owner_pid: int | None = None, base: Path | None 
                 f"the {runtime_id} template has a link agy would write through ({links[0]}): "
                 f"scoutctl agent-runtime install {runtime_id} --check"
             )
-        prune(dest, runtime_id)
+        prune(dest, runtime_id, clone=True)
         return check(dest, runtime_id, base)
     except BaseException:
         shutil.rmtree(dest, ignore_errors=True)
@@ -366,6 +374,7 @@ def from_env(runtime_id: str, env: Mapping[str, str], base: Path | None = None) 
 
 __all__ = [
     "ACCOUNT_CONFIG",
+    "CLONE_PRUNE",
     "ENV",
     "FORBIDDEN",
     "PRUNE",

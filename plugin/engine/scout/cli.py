@@ -4982,6 +4982,44 @@ def _register_agent_runtime() -> None:
         if check and report.drift:
             raise typer.Exit(1)
 
+    @agent_runtime_app.command("signin")
+    def cli_agent_runtime_signin(
+        runtime: str = typer.Argument(..., help="The runtime id (antigravity)."),
+        binary: str = typer.Option("", "--bin", help="The CLI to sign in with (default: the adapter finds it)."),
+    ) -> None:
+        """Sign RUNTIME's run template in (plan 2C.5): the CLI in this terminal, its HOME the template.
+
+        Sign in in the browser, then quit the CLI. The sign-in is a file in the template that every scheduled run's
+        HOME is cloned with; a run's tools may never read or write it. The owner only, never a run (exit 4). Exit 3
+        when there is no template yet (``agent-runtime install`` first) or no terminal; exit 1 when the template has
+        drifted or a clone of it still isn't signed in.
+        """
+        from scout.agent_runtimes import install as _install
+
+        _engine_owner_only("sign a runtime in")
+        rid = runtime.strip().lower()
+        adapter = _adapter(rid)
+        hint = Path(_os.path.abspath(Path(binary).expanduser())) if binary else None
+        found = adapter.locate(hint)
+        if found is None or (hint is not None and found != hint):
+            what = f"--bin {binary}" if binary else adapter.display_name
+            typer.echo(f"error: {what} isn't an executable file", err=True)
+            raise typer.Exit(2)
+        typer.echo(f"{rid}: starting {adapter.display_name} with its run template as HOME; sign in, then quit it")
+        try:
+            report = _install.signin(rid, binary=found)
+        except _install.InstallError as e:
+            typer.echo(f"[scout:agent-runtime] signin_failed: {e}", err=True)
+            raise typer.Exit(3) from e
+        for line in report.changed:
+            typer.echo(f"{rid}: {line}")
+        for line in report.drift:
+            typer.echo(f"drift: {line}")
+        for line in report.notes:
+            typer.echo(f"note: {line}")
+        if report.drift or report.signed_in is not True:
+            raise typer.Exit(1)
+
     @agent_runtime_app.command("exec")
     def cli_agent_runtime_exec(
         runtime: str = typer.Option(..., "--runtime", help="The runtime id (the runners pass $SCOUT_AGENT_RUNTIME)."),

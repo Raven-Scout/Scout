@@ -1,0 +1,3 @@
+- `scoutctl agent-runtime signin antigravity` signs Scout's Antigravity CLI run template in: the CLI starts in your terminal with its home set to the template, you sign in in the browser, then quit. Every scheduled Antigravity run starts from a copy of that sign-in. The doctor, run health and the runners' refusal now point at this command when the template isn't signed in.
+- A scheduled run's tools can't read, copy or replace the Antigravity sign-in file, by any path or command, and the sandbox keeps every run from the template's copy. The doctor notes the risk that remains: the run's own Antigravity CLI has to read its copy.
+- Every Antigravity CLI call Scout makes uses the CLI's file sign-in store, never the Keychain, so a run's home never brings up a Keychain prompt.

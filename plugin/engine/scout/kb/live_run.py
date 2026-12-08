@@ -1765,9 +1765,12 @@ _WRITE_TARGET_CALL = re.compile(
 _INVOKED = {"scoutctl", "git-safe-commit.sh"}
 # 'a' + 'b', 'a' 'b' -> 'ab': a protected name split across literals is still that name.
 _ADJACENT_LITERALS = re.compile(r"""(['"])\s*\+?\s*(['"])""")
-# And the owner's Hugging Face login (scout.kb.hook_paths.hf_token_files), as an inline program would spell it.
+# And the owner's Hugging Face login (scout.kb.hook_paths.hf_token_files) and an agent CLI's sign-in file
+# (hook_paths.AGENT_TOKEN_FILES, plan 2C.5), as an inline program would spell them.
 _SECRET_WORDS = re.compile(
-    r"\.scout-secrets|SCOUT_SECRETS_DIR|huggingface[/\\]+(?:token|stored_tokens)\b|HF_TOKEN_PATH", re.IGNORECASE
+    r"\.scout-secrets|SCOUT_SECRETS_DIR|huggingface[/\\]+(?:token|stored_tokens)\b|HF_TOKEN_PATH"
+    r"|antigravity-oauth-token",
+    re.IGNORECASE,
 )
 _TELEGRAM_AFTER = re.compile(r"""^[\s'"/,)+]*(?:telegram-bot-token|telegram-chat-id)\b""")
 # Commands that only list or test a path, never read what is in it.

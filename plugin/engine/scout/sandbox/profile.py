@@ -413,6 +413,11 @@ def build_rules(
         # Writes are denied above (a protected spec); this adds the kernel's read deny.
         for form in _forms(str(token), env):
             secrets.append(Rule("deny", "file-read-data", "literal", form))
+    for token in hook_paths.agent_token_files(env, own_home=False):
+        # An agent CLI's sign-in (plan 2C.5): the template's and the account's copies, which no run's agy reads.
+        # A run home's own copy stays readable: agy reads it there (the hook layer denies it to the run's tools).
+        for form in _forms(str(token), env):
+            secrets.append(Rule("deny", "file-read-data", "literal", form))
     if vault is not None:
         # What the owner's agents proposed (#550 V4b): untrusted text a run never reads (spec §7.1b). Writes are
         # already denied above (hook_paths.AGENT_TEXT is a protected tree); this adds the kernel's read deny.

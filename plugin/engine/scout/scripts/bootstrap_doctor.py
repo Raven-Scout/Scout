@@ -630,9 +630,9 @@ def _check_runtime_auth(*, runtime: str, slots: list[str]) -> tuple[list[str], l
     if auth.signed_in is False and run_home.uses_run_home(runtime):
         # Each run gets its own HOME (findings §7.4.5): signing in to the owner's own CLI doesn't reach a run.
         return [
-            f"{name} runs each scheduled run in a HOME of its own, and how that home signs in isn't built yet; "
-            f"the runs of {noun(len(slots), 'slot')} {_slot_list(slots)} on it are refused until it is. Signing in to "
-            f"your own {name} doesn't change that."
+            f"{name} runs each scheduled run in a HOME of its own, cloned from a template that isn't signed in "
+            f"({auth.detail}); the runs of {noun(len(slots), 'slot')} {_slot_list(slots)} on it are refused until it "
+            f"is. Signing in to your own {name} doesn't reach it. Fix: scoutctl agent-runtime signin {runtime}"
         ], []
     if auth.signed_in is False:
         return [
@@ -640,9 +640,21 @@ def _check_runtime_auth(*, runtime: str, slots: list[str]) -> tuple[list[str], l
             f"{noun(len(slots), 'slot')} {_slot_list(slots)} on it fail until it is. Sign in to {name}, then "
             "start one of them to check."
         ], []
+    notes = [f"{name} signs in by {auth.mode} ({auth.detail})"]
     if auth.signed_in is None:
-        return [], [f"{name} signs in by {auth.mode} ({auth.detail}); only a run can tell whether that still works"]
-    return [], [f"{name} signs in by {auth.mode} ({auth.detail})"]
+        notes = [f"{name} signs in by {auth.mode} ({auth.detail}); only a run can tell whether that still works"]
+    if run_home.uses_run_home(runtime):
+        notes.append(_RUN_HOME_TOKEN_RISK.format(name=name))
+    return [], notes
+
+
+# Plan 2C.5 (the owner's decision): the residual risk of a sign-in each run's HOME carries, said where the owner
+# looks. Never the account or the token.
+_RUN_HOME_TOKEN_RISK = (
+    "{name}'s runs each carry your sign-in, a file in the run's own HOME that {name} itself must read. Scout's gate "
+    "stops a run's tools from reading, copying or replacing it, and the sandbox keeps runs from the template's copy, "
+    "but a run's own CLI holds it: that is the risk you accepted for {name} runs"
+)
 
 
 def _check_runtime_modes(*, vault: Path, runtime: str, slots: list[str]) -> list[str]:

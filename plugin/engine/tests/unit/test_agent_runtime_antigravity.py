@@ -286,8 +286,12 @@ def test_golden_argv(tmp_path: Path, agy_home: Path) -> None:
         settings,
     )
     assert launch_.cwd == Path("/v/vault")
-    # The run's own HOME, agy's updater off, and no XDG_* pointing past that HOME (#904 review).
-    assert dict(launch_.env) == {"HOME": str(agy_home), "AGY_CLI_DISABLE_AUTO_UPDATE": "1"}
+    # The run's own HOME, agy's updater off, its file token store (plan 2C.5), and no XDG_* past that HOME.
+    assert dict(launch_.env) == {
+        "HOME": str(agy_home),
+        "AGY_CLI_DISABLE_AUTO_UPDATE": "1",
+        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "1",
+    }
     assert launch_.env_unset == ("XDG_*",) and launch_.stdin is None
     full = rt_exec.launch_env(Antigravity(), launch_, {"PATH": "/bin", "XDG_CONFIG_HOME": "/o/.config"})
     assert "XDG_CONFIG_HOME" not in full and full["AGY_CLI_DISABLE_AUTO_UPDATE"] == "1"
@@ -405,6 +409,7 @@ def test_the_runners_keys_never_reach_agy(tmp_path: Path, agy_home: Path) -> Non
         "HOME": str(agy_home),
         "SCOUT_MODE": "dreaming",
         "AGY_CLI_DISABLE_AUTO_UPDATE": "1",
+        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "1",
     }
 
 
