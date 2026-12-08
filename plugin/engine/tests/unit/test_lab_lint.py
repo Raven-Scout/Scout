@@ -328,7 +328,6 @@ def _run(vault: Path, *args: str):
 
 
 def test_cli_lint_clean_vault_exits_zero(vault: Path) -> None:
-    _clean_standing(vault)  # the fixture's 'Where it stands' predates its research run, which lab-studies names
     result = _run(vault)
     assert result.exit_code == 0, result.output
     assert result.output.strip() == ""
@@ -465,19 +464,6 @@ def studies_vault(vault: Path) -> Path:
     return vault
 
 
-def _clean_standing(vault: Path) -> None:
-    """A 'Where it stands' newer than every result, so only the check under test can fire."""
-    front = vault / FRONT
-    front.write_text(front.read_text().replace("standing_as_of: 2026-11-21T09:00", "standing_as_of: 2026-12-01"))
-
-
-def _drop_standing(vault: Path) -> None:
-    front = vault / FRONT
-    text = front.read_text()
-    start, end = text.index("## Where it stands"), text.index("## Current understanding")
-    front.write_text(text[:start] + text[end:])
-
-
 def _messages(vault: Path, now: dt.datetime = NOW) -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
     for f in study_findings(vault, now):
@@ -487,19 +473,16 @@ def _messages(vault: Path, now: dt.datetime = NOW) -> dict[str, list[str]]:
 
 
 def test_clean_studies_have_no_findings(studies_vault: Path) -> None:
-    _clean_standing(studies_vault)
     assert study_findings(studies_vault, NOW) == []
 
 
 def test_vault_without_projects_has_no_study_findings(vault: Path) -> None:
-    _clean_standing(vault)
     assert not (vault / "knowledge-base" / "projects").exists()
     assert study_findings(vault, NOW) == []
     assert study_findings(vault / "empty", NOW) == []
 
 
 def test_note_naming_a_missing_thread_is_unlinked(studies_vault: Path) -> None:
-    _clean_standing(studies_vault)
     note = studies_vault / T1
     note.write_text(note.read_text().replace("thread: summary-drift", "thread: nowhere"))
     [f] = study_findings(studies_vault, NOW)
@@ -510,7 +493,6 @@ def test_note_naming_a_missing_thread_is_unlinked(studies_vault: Path) -> None:
 
 
 def test_note_with_no_thread_names_none(studies_vault: Path) -> None:
-    _clean_standing(studies_vault)
     note = studies_vault / T1
     note.write_text(note.read_text().replace("thread: summary-drift\n", ""))
     [f] = study_findings(studies_vault, NOW)
@@ -519,63 +501,22 @@ def test_note_with_no_thread_names_none(studies_vault: Path) -> None:
 
 
 def test_done_study_without_a_date_is_undated(studies_vault: Path) -> None:
-    _clean_standing(studies_vault)
     note = studies_vault / T1
     note.write_text(note.read_text().replace("completed: 2026-11-21\n", ""))
     assert _messages(studies_vault) == {T1: ["done study has none of completed, date or as_of; it shows as undated"]}
 
 
-def test_stale_standing_names_how_many_results(studies_vault: Path) -> None:
-    assert _messages(studies_vault) == {
-        FRONT: ["'Where it stands' is older than 3 results; rewrite it with lab standing set"]
-    }
-
-
-def test_stale_standing_singular(studies_vault: Path) -> None:
+def test_study_findings_say_nothing_about_where_it_stands(studies_vault: Path) -> None:
+    """Part 1 lints study notes only; the 'Where it stands' warnings come with `lab standing set` (Part 2)."""
+    assert study_findings(studies_vault, NOW) == []  # the fixture's standing predates three results
     front = studies_vault / FRONT
-    covers = 'standing_covers: ["study:T1", "run:2026-11-21T01:11"]'
-    front.write_text(front.read_text().replace("standing_covers: []", covers))
-    assert _messages(studies_vault) == {
-        FRONT: ["'Where it stands' is older than 1 result; rewrite it with lab standing set"]
-    }
-
-
-def _only_answered_question(vault: Path) -> None:
-    """Leaves Q1 as the thread's one result: no timeline entries, E1 abandoned."""
-    (vault / TIMELINE).write_text("# Keeping cached summaries honest — timeline\n")
-    front = vault / FRONT
-    front.write_text(
-        front.read_text().replace("· done · 2026-11-20 — length rule", "· abandoned · 2026-11-20 — length rule")
-    )
-
-
-def test_missing_standing_with_results(studies_vault: Path) -> None:
-    _drop_standing(studies_vault)  # T1, T4, the research run, Q1 and E1
-    assert _messages(studies_vault) == {FRONT: ["thread has 5 results but no 'Where it stands'"]}
-
-
-def test_missing_standing_singular(vault: Path) -> None:
-    _drop_standing(vault)
-    _only_answered_question(vault)
-    assert _messages(vault) == {FRONT: ["thread has 1 result but no 'Where it stands'"]}
-
-
-def test_thread_with_no_results_needs_no_standing(vault: Path) -> None:
-    _drop_standing(vault)
-    _only_answered_question(vault)
-    front = vault / FRONT
-    front.write_text(front.read_text().replace("· answered · 2026-11-20", "· dropped · 2026-11-20"))
-    assert study_findings(vault, NOW) == []
-
-
-def test_standing_warnings_are_for_active_threads_only(studies_vault: Path) -> None:
-    front = studies_vault / FRONT
-    front.write_text(front.read_text().replace("status: active", "status: paused", 1))
-    assert study_findings(studies_vault, NOW) == []
+    text = front.read_text()
+    start, end = text.index("## Where it stands"), text.index("## Current understanding")
+    front.write_text(text[:start] + text[end:])
+    assert study_findings(studies_vault, NOW) == []  # results, and no 'Where it stands' at all
 
 
 def test_duplicate_id_message_lands_on_the_second_note(studies_vault: Path) -> None:
-    _clean_standing(studies_vault)
     twin = studies_vault / RESEARCH / "drift-T1-zzz.md"
     twin.write_text((studies_vault / T1).read_text())
     assert _messages(studies_vault) == {
@@ -586,14 +527,12 @@ def test_duplicate_id_message_lands_on_the_second_note(studies_vault: Path) -> N
 
 
 def test_a_prereg_and_a_study_may_share_an_id_type_apart(studies_vault: Path) -> None:
-    _clean_standing(studies_vault)
     note = studies_vault / T3
     note.write_text(note.read_text().replace("id: T3", "id: T1"))
     assert study_findings(studies_vault, NOW) == []
 
 
 def test_old_prereg_asks_what_became_of_it(studies_vault: Path) -> None:
-    _clean_standing(studies_vault)
     assert PREREG_STALE_DAYS == 14
     later = NOW + dt.timedelta(days=PREREG_STALE_DAYS + 1)
     assert _messages(studies_vault, later) == {
@@ -602,12 +541,10 @@ def test_old_prereg_asks_what_became_of_it(studies_vault: Path) -> None:
 
 
 def test_prereg_at_the_limit_is_not_stale(studies_vault: Path) -> None:
-    _clean_standing(studies_vault)
     assert study_findings(studies_vault, NOW + dt.timedelta(days=PREREG_STALE_DAYS)) == []
 
 
 def test_old_prereg_whose_study_exists_is_not_stale(studies_vault: Path) -> None:
-    _clean_standing(studies_vault)
     note = studies_vault / T3
     note.write_text(note.read_text().replace("id: T3", "id: T2"))  # T2 is a running study (ruling R4)
     assert study_findings(studies_vault, NOW + dt.timedelta(days=60)) == []
