@@ -77,6 +77,41 @@ nonisolated enum LabListModel {
         return row.scoutReplies.filter { !$0.stamp.isEmpty && $0.stamp > newest }.count
     }
 
+    // MARK: - Days
+
+    /// "today", "yesterday", "3 days ago" (2 to 13 days), else "Nov 7". Reads the first ten
+    /// characters of an engine date (`2026-11-21` or `2026-11-21T01:11`) as a calendar day
+    /// in `calendar`'s zone. nil for nil or a date it can't read. A day after `now` shows as
+    /// "MMM d", never "N days ago".
+    static func relativeDay(_ iso: String?, now: Date, calendar: Calendar = .current) -> String? {
+        guard let iso, iso.count >= 10 else { return nil }
+        let parts = iso.prefix(10).split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
+              let year = Int(parts[0]), let month = Int(parts[1]), let day = Int(parts[2]),
+              let date = calendar.date(from: DateComponents(year: year, month: month, day: day))
+        else { return nil }
+        // A day the calendar rolled over (2026-13-45) is unreadable, not a different day.
+        let back = calendar.dateComponents([.year, .month, .day], from: date)
+        guard back.year == year, back.month == month, back.day == day else { return nil }
+        let days = calendar.dateComponents([.day], from: date, to: calendar.startOfDay(for: now)).day ?? 0
+        switch days {
+        case ..<0: return monthDay(date, calendar)
+        case 0: return "today"
+        case 1: return "yesterday"
+        case 2...13: return "\(days) days ago"
+        default: return monthDay(date, calendar)
+        }
+    }
+
+    private static func monthDay(_ date: Date, _ calendar: Calendar) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.calendar = calendar
+        f.timeZone = calendar.timeZone
+        f.dateFormat = "MMM d"
+        return f.string(from: date)
+    }
+
     // MARK: - Private
 
     private static func needsYouReason(_ thread: LabThreadSummary) -> String? {

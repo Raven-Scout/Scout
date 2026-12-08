@@ -222,4 +222,44 @@ struct LabListModelTests {
         let withProblems = try Self.list { $0.problems = 2; $0.experiments.planned = [] }
         #expect(try #require(LabListModel.groups(withProblems, seen: seen).first?.1.first).isBroken)
     }
+
+    // MARK: - Relative day
+
+    private static var utc: Calendar {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(secondsFromGMT: 0)!
+        return c
+    }
+
+    /// 2026-11-21 15:30 UTC.
+    private static var now: Date {
+        utc.date(from: DateComponents(year: 2026, month: 11, day: 21, hour: 15, minute: 30))!
+    }
+
+    @Test func relativeDayBoundaries() {
+        func day(_ iso: String?) -> String? { LabListModel.relativeDay(iso, now: Self.now, calendar: Self.utc) }
+        #expect(day("2026-11-21") == "today")
+        #expect(day("2026-11-20") == "yesterday")
+        #expect(day("2026-11-19") == "2 days ago")
+        #expect(day("2026-11-08") == "13 days ago")
+        #expect(day("2026-11-07") == "Nov 7")
+        #expect(day("2026-10-31") == "Oct 31")
+    }
+
+    @Test func relativeDayReadsTheFirstTenCharacters() {
+        func day(_ iso: String?) -> String? { LabListModel.relativeDay(iso, now: Self.now, calendar: Self.utc) }
+        #expect(day("2026-11-21T01:11") == "today")
+        #expect(day("2026-11-20T23:59") == "yesterday")
+        // A future day is not "N days ago".
+        #expect(day("2026-11-22") == "Nov 22")
+    }
+
+    @Test func relativeDayIsNilForNilOrUnreadable() {
+        func day(_ iso: String?) -> String? { LabListModel.relativeDay(iso, now: Self.now, calendar: Self.utc) }
+        #expect(day(nil) == nil)
+        #expect(day("") == nil)
+        #expect(day("soon") == nil)
+        #expect(day("2026-13-45") == nil)
+        #expect(day("2026-11") == nil)
+    }
 }
