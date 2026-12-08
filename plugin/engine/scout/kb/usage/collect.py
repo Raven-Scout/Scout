@@ -7,12 +7,13 @@ import os
 import re
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from scout import paths
+from scout.errors import error_site
 from scout.kb.usage.catalogue import Catalogue, catalogue
 from scout.kb.usage.extract import Extract, FileMark, Read, Write, extract_file
 from scout.kb.usage.ledger import (
@@ -56,6 +57,7 @@ class CollectResult:
     files_read: int
     rows: int
     errors: int
+    failures: list[str] = field(default_factory=list)  # where each session failure was raised, once each
 
 
 def subagent_paths(transcript: Path) -> list[Path]:
@@ -160,7 +162,12 @@ def collect(
     roots: Sequence[Path] | None = None,
     cache_dir: Path | None = None,
 ) -> CollectResult:
-    """Append the new reads, work links and session rows of ``sessions``; update ``state`` in place."""
+    """Append the new reads, work links and session rows of ``sessions``; update ``state`` in place.
+
+    Each session stands alone: one that raises is counted in ``errors`` (and ``failures`` says where),
+    writes no rows and no marks, and is tried again next time. The others still get their checkpoint,
+    so the caller's ``save_state`` is never skipped and no build appends a session's rows twice.
+    """
     result = CollectResult(0, 0, 0)
     cache = cache_dir or paths.cache_dir(vault)
     ctx: list[tuple[Sequence[Path], Catalogue, str, Callable[[str], set[str]]]] = []
@@ -176,16 +183,16 @@ def collect(
             ctx.append((found, cat, pdir, context_links(vault)))
         return ctx[0]
 
-    for src in sessions:
+    def one(src: SessionSource) -> None:
         key = str(src.transcript)
         if key in state.excluded:
-            continue  # decided once, by path: no stat, no vault work
+            return  # decided once, by path: no stat, no vault work
         if excluded_cwd(src.origin_cwd, home):
             state.excluded.add(key)
-            continue
+            return
         files = [(src.transcript, False), *((p, True) for p in subagent_paths(src.transcript))]
         if all(_current(p, state.marks.get(str(p))) for p, _ in files):
-            continue
+            return
         roots_, cat, projects_dir, links = vault_work()
         recorded = src.session in state.sessions
         kind = (
@@ -202,7 +209,7 @@ def collect(
             )
         )
         if kind is None:  # pragma: no cover - excluded_cwd above already left these out
-            continue
+            return
         reads: list[Read] = []
         writes: list[Write] = []
         marks: dict[str, FileMark] = {}
@@ -253,11 +260,20 @@ def collect(
                 append_rows(cache, reads, works, new_session)
             except OSError:
                 result.errors += 1
-                continue
+                return
             result.rows += len(reads) + len(works) + len(new_session)
         if new_session and first is not None:
             state.sessions[src.session] = first
         state.marks.update(marks)
+
+    for src in sessions:
+        try:
+            one(src)
+        except Exception as exc:  # noqa: BLE001 - one bad transcript must not cost the others their checkpoint
+            result.errors += 1
+            site = error_site(exc)
+            if site not in result.failures:
+                result.failures.append(site)
     return result
 
 
@@ -335,7 +351,8 @@ def update_from_index(
     stats.kb_usage_rows += result.rows
     if errors:
         stats.kb_usage_errors += errors
-        print(f"scout: kb usage: {count(errors, 'error')} while recording KB reads", file=sys.stderr)
+        where = f" ({'; '.join(result.failures)})" if result.failures else ""
+        print(f"scout: kb usage: {count(errors, 'error')} while recording KB reads{where}", file=sys.stderr)
 
 
 def _transcript_cwd(path: Path) -> str | None:

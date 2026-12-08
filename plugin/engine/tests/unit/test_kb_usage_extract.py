@@ -138,6 +138,26 @@ def test_relative_write_outside_roots_made_absolute(tmp_path: Path) -> None:
     assert [w.path for w in _run(t, v).writes] == ["/work/repo/src/a.py"]
 
 
+def test_a_tilde_name_that_is_no_home_is_a_relative_path(tmp_path: Path) -> None:
+    # ``~$report.docx`` (an Office lock file) and ``~5`` are no user's home. ``Path.expanduser`` raises
+    # RuntimeError on them, which used to end the whole collection before its checkpoint was saved.
+    v = _vault(tmp_path)
+    t = _write(
+        tmp_path / "t.jsonl",
+        _row(
+            [
+                _tool("tu1", "Write", file_path="~$report.docx"),
+                _tool("tu2", "Bash", command=f"scoutctl kb read {NOTE} --repo {v} | head -n ~5"),
+                _tool("tu3", "Read", file_path="~no-such-user-918/notes.md"),
+            ],
+            cwd="/work/repo",
+        ),
+    )
+    ex = _run(t, v)
+    assert ex.writes == [Write("s1", "tu1", "/work/repo/~$report.docx", TS)]
+    assert [(r.tool_use_id, r.page) for r in ex.reads] == [("tu2", NOTE)]
+
+
 def test_relative_path_uses_row_cwd(tmp_path: Path) -> None:
     v = _vault(tmp_path)
     t = _write(

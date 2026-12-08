@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 from scout.errors import (
     ActionItemAmbiguous,
     ActionItemError,
@@ -13,6 +16,7 @@ from scout.errors import (
     KBError,
     SchemaVersionMismatch,
     ScoutError,
+    error_site,
 )
 
 
@@ -54,3 +58,23 @@ def test_selector_failures_are_action_item_errors() -> None:
     process exit code tells the app which one happened."""
     assert issubclass(ActionItemNotFound, ActionItemError)
     assert issubclass(ActionItemAmbiguous, ActionItemError)
+
+
+def test_error_site_names_the_innermost_engine_frame_and_never_the_text(tmp_path: Path) -> None:
+    from scout.kb.privacy import normalize_rel
+
+    site = ""
+    try:
+        normalize_rel(tmp_path / "vault", tmp_path / "elsewhere" / "secret-name.md")
+    except ValueError as exc:
+        site = error_site(exc)
+    assert re.fullmatch(r"ValueError at kb/privacy\.py:\d+ in normalize_rel", site)
+    assert "secret-name" not in site and str(tmp_path) not in site
+
+
+def test_error_site_is_the_type_alone_without_an_engine_frame() -> None:
+    assert error_site(RuntimeError("never raised")) == "RuntimeError"
+    try:
+        raise KeyError("raised in a test, outside the engine")
+    except KeyError as exc:
+        assert error_site(exc) == "KeyError"

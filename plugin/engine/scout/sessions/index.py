@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from scout import paths
+from scout.errors import error_site
 from scout.sessions import cli_home, derive, desktop, github
 from scout.sessions._atomic import atomic_write_text
 from scout.sessions.derive import choose_pr, derive_state, is_scout_run, resolve_project_key
@@ -427,7 +428,8 @@ def build_index(opts: BuildOptions, *, stats: BuildStats | None = None) -> Index
         update_from_index(opts, sessions, stats, transcripts=looked_paths)
     except Exception as exc:  # noqa: BLE001
         stats.kb_usage_errors += 1
-        print(f"scout: kb usage: {type(exc).__name__}", file=sys.stderr)  # never the text: it can name a path
+        # The type and the engine line that raised, never the text: it can name a path.
+        print(f"scout: kb usage: {error_site(exc)}", file=sys.stderr)
 
     sessions.sort(key=lambda x: (STATES.index(x.state), -_recency(x)))
     # Write back only what this run used, so deleted transcripts and unlinked PRs drop out,
