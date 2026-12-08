@@ -233,6 +233,49 @@ def test_auth_status_json_has_the_login_block_and_records_it(home: Path, monkeyp
     assert rec is not None and rec.source == "auth-status" and rec.ends_at == ENDS
 
 
+def test_auth_status_in_a_scheduled_run_skips_the_login_read(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Health tells a run to run `scoutctl auth status`: it must not start `claude auth status` (and `ps`) for a
+    # login that isn't the owner's, nor write the record; the rest of the status stays.
+    from scout.sandbox import broker
+
+    monkeypatch.setattr(claude_auth, "_system", lambda: "Linux")
+    calls: list[int] = []
+
+    def run(env: object, vault: object) -> str | None:
+        calls.append(1)
+        return "this command runs inside a scheduled run"
+
+    def no_read(*_a: Any, **_k: Any) -> claude_auth.LoginState:
+        raise AssertionError("the login was read")
+
+    monkeypatch.setattr(broker, "scheduled_caller", run)
+    monkeypatch.setattr(claude_login, "read_login_state", no_read)
+    res = runner.invoke(app, ["auth", "status", "--json"])
+    out = json.loads(res.stdout)
+    assert out["mode"] == "login" and out["login"] is None
+    assert not claude_auth.login_state_path(home).exists()
+    assert len(calls) == 1
+
+
+def test_auth_status_checks_the_owner_once(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.sandbox import broker
+
+    monkeypatch.setattr(claude_auth, "_system", lambda: "Linux")
+    calls: list[int] = []
+
+    def owner(env: object, vault: object) -> str | None:
+        calls.append(1)
+        return None
+
+    monkeypatch.setattr(broker, "scheduled_caller", owner)
+    state = _state()
+    monkeypatch.setattr(claude_login, "read_login_state", lambda *_a, **_k: state)
+    res = runner.invoke(app, ["auth", "status", "--json"])
+    assert json.loads(res.stdout)["login"]["ends_at"] == "2026-12-30T10:00:00Z"
+    assert claude_auth.read_login_record(home) is not None
+    assert len(calls) == 1
+
+
 def test_other_status_documents_have_no_login_read() -> None:
     store = claude_auth.FileTokenStore(Path("/nonexistent/claude-oauth-token"))
     assert claude_auth.status(store, now=NOW).to_dict()["login"] is None
@@ -434,6 +477,68 @@ def test_ok_records_and_reports_the_new_end_date(home: Path) -> None:
     assert "org-fake" not in json.dumps(d)
 
 
+def test_a_success_that_did_not_move_the_end_date_is_unchanged(home: Path) -> None:
+    # The CLI said "Login successful" but the login reads back as before (it was ended before it saved, or it
+    # kept the old login): not "signed in again".
+    result = _log_in(home, _pty(), _login(BEFORE_ENDS), _login(BEFORE_ENDS))
+    assert not result.ok and result.reason == "unchanged" and result.renewed is False
+    assert "nothing changed" in result.message.lower() and "2026-12-12" in result.message
+    assert result.to_dict(LOGIN_NOW)["renewed"] is False
+
+
+def test_renewed_says_whether_the_login_moved(home: Path) -> None:
+    ok = _log_in(home, _pty(), _login(BEFORE_ENDS), _login(AFTER_ENDS))
+    assert ok.ok and ok.renewed is True and ok.to_dict(LOGIN_NOW)["renewed"] is True
+    # Cancelled after the browser step finished: the login moved anyway, and the app says so.
+    late = _log_in(home, _pty(raises=si.Cancelled()), _login(BEFORE_ENDS), _login(AFTER_ENDS))
+    assert late.reason == "cancelled" and late.renewed is True
+    # Signed out before: a claude.ai login now is a renewal.
+    fresh = _log_in(home, _pty(), SIGNED_OUT, _login(AFTER_ENDS))
+    assert fresh.ok and fresh.renewed is True
+    # Nothing to compare: a confirmed sign-in stays ok, and renewed is unknown.
+    assert _log_in(home, _pty(), UNKNOWN, _login(AFTER_ENDS)).renewed is None
+    blind = _log_in(home, _pty(), _login(None), _login(None))
+    assert blind.ok and blind.renewed is None
+    # Signed out afterwards, or the same login: not renewed.
+    assert _log_in(home, _pty(1, "OAuth error"), _login(BEFORE_ENDS), SIGNED_OUT).renewed is False
+    assert _log_in(home, _pty(1, "OAuth error"), _login(BEFORE_ENDS), _login(BEFORE_ENDS)).renewed is False
+
+
+def _pty_calls(*answers: tuple[int | None, str], calls: list[list[str]]):
+    queue = list(answers)
+
+    def run(argv: list[str], **kw: Any) -> tuple[int | None, str]:
+        calls.append(argv)
+        return queue.pop(0)
+
+    return run
+
+
+def test_a_claude_without_email_is_retried_without_it(home: Path) -> None:
+    calls: list[list[str]] = []
+    run = _pty_calls((1, "error: unknown option '--email'\r\n"), (0, "Login successful."), calls=calls)
+    result = _log_in(home, run, _login(BEFORE_ENDS), _login(AFTER_ENDS))
+    assert result.ok
+    assert calls == [
+        ["claude", "auth", "login", "--claudeai", "--email", "alex@example.com"],
+        ["claude", "auth", "login", "--claudeai"],
+    ]
+
+
+@pytest.mark.parametrize(
+    ("before", "raw"),
+    [
+        (_login(BEFORE_ENDS), "OAuth error: access denied"),  # another failure
+        (_login(BEFORE_ENDS), "error: unknown option '--claudeai'"),  # another option
+        (UNKNOWN, "error: unknown option '--email'"),  # no --email was passed
+    ],
+)
+def test_other_failures_are_not_retried(home: Path, before: claude_auth.LoginState, raw: str) -> None:
+    calls: list[list[str]] = []
+    result = _log_in(home, _pty_calls((1, raw), calls=calls), before, _login(BEFORE_ENDS))
+    assert result.reason == "cli_failed" and len(calls) == 1
+
+
 def test_email_is_passed_only_when_known() -> None:
     assert claude_login.login_argv("claude", None) == ["claude", "auth", "login", "--claudeai"]
     assert claude_login.login_argv("claude", "a@example.com")[-2:] == ["--email", "a@example.com"]
@@ -574,6 +679,21 @@ def test_cli_end_to_end_with_a_fake_claude(home: Path, fake_claude: Path, monkey
     assert log.count("got-enter") == 1
     assert all("token=-" in line and "api_key=False" in line for line in log if line.startswith("["))
     assert any("'--email', 'alex@example.com'" in line for line in log)
+
+
+@pytest.mark.usefixtures("_linux")
+@pytest.mark.parametrize("command", ["login", "sign-in"])
+def test_a_scheduled_run_cannot_sign_in(
+    home: Path, fake_claude: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    # A run must never open a browser sign-in or replace the owner's login or token.
+    from scout.sandbox import broker
+
+    monkeypatch.setattr(broker, "scheduled_caller", lambda env, vault: "this command runs inside a scheduled run")
+    res = runner.invoke(app, ["auth", command, "--json", "--claude-bin", str(fake_claude)], input="")
+    assert res.exit_code == 4 and "refused" in res.output
+    assert _log(fake_claude) == []
+    assert claude_auth.read_login_record(home) is None
 
 
 @pytest.mark.usefixtures("_linux")

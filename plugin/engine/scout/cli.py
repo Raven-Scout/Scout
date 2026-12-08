@@ -5950,8 +5950,12 @@ def _register_auth() -> None:
         from scout import claude_login as _cl
         from scout import claude_sign_in as _si
 
-        login = _cl.read_login_state(_si.claude_bin_or_default(claude_bin))
-        _ca.record_login_state(login, source="auth-status")
+        # A scheduled run (health tells one to run this) gets no login read: it would read the run's own login,
+        # start `claude` and `ps` on every call, and its answer must never reach the owner's record.
+        login = None
+        if not _ca._not_the_owner():
+            login = _cl.read_login_state(_si.claude_bin_or_default(claude_bin))
+            _ca.record_login_state(login, source="auth-status", owner_checked=True)
         st = _dc.replace(_ca.status(), login=login)
         if json_out:
             typer.echo(_json.dumps(st.to_dict()))
@@ -6031,6 +6035,8 @@ def _register_auth() -> None:
         from scout import claude_auth as _ca
         from scout import claude_sign_in as _si
 
+        _engine_owner_only("sign scheduled runs in to Claude")
+
         def emit(payload: dict) -> None:
             if json_out:
                 typer.echo(_json.dumps(payload))
@@ -6094,6 +6100,7 @@ def _register_auth() -> None:
         from scout import claude_login as _cl
         from scout import claude_sign_in as _si
 
+        _engine_owner_only("sign in to Claude again")
         try:
             interactive = _sys.stdin.isatty()
         except (OSError, ValueError):

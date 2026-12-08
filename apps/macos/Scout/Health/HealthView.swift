@@ -212,13 +212,15 @@ struct FindingRow: View {
     var runs: [RunLedgerEntry] = []
     @Environment(\.signInToClaude) private var signInToClaude
     @Environment(\.claudeSignInMode) private var mode
+    @Environment(\.useClaudeLogin) private var useClaudeLogin
 
     private var flow: ClaudeSignIn.Flow? { ClaudeSignIn.signInFlow(for: finding, runs: runs, mode: mode) }
 
     var body: some View {
         // C4's one way to show a problem: what happened, what to do, and the
         // run's own error line behind "Details" with "Copy details".
-        ProblemView(problem: flow.map { RunOutcomeDisplay.signInProblem(finding, flow: $0) }
+        ProblemView(problem: flow.map { RunOutcomeDisplay.signInProblem(finding, flow: $0, mode: mode) }
+                        ?? RunOutcomeDisplay.connectorProblem(finding, mode: mode)
                         ?? RunOutcomeDisplay.raceProblem(finding, runs: runs) ?? Problem(finding: finding),
                     actions: actions, style: .inline)
             .padding(12)
@@ -233,6 +235,8 @@ struct FindingRow: View {
         var actions: [ProblemAction] = []
         if let flow, let signInToClaude {
             actions.append(ProblemAction(ClaudeSignIn.buttonTitle(flow)) { signInToClaude(flow) })
+        } else if ClaudeSignIn.offersLoginInstead(finding, mode: mode), let useClaudeLogin {
+            actions.append(ProblemAction(ClaudeSignIn.signOutTitle) { useClaudeLogin(()) })
         }
         if let url = Self.logURL(finding.log, vault: vaultDirectory) {
             actions.append(ProblemAction("Show log") { NSWorkspace.shared.activateFileViewerSelecting([url]) })

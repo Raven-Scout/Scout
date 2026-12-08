@@ -140,6 +140,26 @@ struct ClaudeSignInTests {
         #expect(!(problem.fix ?? "").contains("Terminal"))
         #expect(ClaudeSignInService.loginProblem(cancelled).severity == .info)
         #expect(ClaudeSignInService.loginProblem(cancelled).details?.contains("Terminal") == false)
+        #expect(cancelled.renewed == false)
+    }
+
+    /// "Login successful" with the login ending as before is "nothing changed", not "signed in"; a sign-in
+    /// stopped after the browser step that renewed the login says it was renewed.
+    @Test func renewedDecidesWhatChanged() throws {
+        guard case .done(let ok)? = ClaudeSignIn.parseEvent(try Self.document("login_ok")),
+              case .done(let unchanged)? = ClaudeSignIn.parseEvent(try Self.document("login_unchanged")),
+              case .done(let late)? = ClaudeSignIn.parseEvent(try Self.document("login_cancelled_renewed"))
+        else { Issue.record("not done lines"); return }
+        #expect(ok.renewed == true)
+        #expect(!unchanged.ok && unchanged.reason == "unchanged" && unchanged.renewed == false)
+        let same = ClaudeSignIn.loginFailureText(unchanged)
+        #expect(same.title == "Your login wasn't renewed" && same.fix.hasPrefix("Nothing changed: your login still ends"))
+        #expect(late.reason == "cancelled" && late.renewed == true)
+        #expect(ClaudeSignIn.renewedLogin(ok) && ClaudeSignIn.renewedLogin(late) && !ClaudeSignIn.renewedLogin(unchanged))
+        // An older engine without the field: nothing is claimed either way.
+        let old = ClaudeSignIn.Outcome(ok: false, reason: "cancelled", message: "", status: nil,
+                                       login: unchanged.login)
+        #expect(old.renewed == nil && ClaudeSignIn.loginFailureText(old).fix.hasPrefix("Your login ends"))
     }
 
     @Test func loginSuccessSaysWhatChanged() throws {
@@ -270,7 +290,6 @@ struct ClaudeSignInTests {
     @Test(arguments: [
         ("auth.login_ending", nil, ClaudeSignIn.Flow.login),
         ("auth.login_ending", .token, .login),
-        ("connectors.off_by_token", .token, .login),
         ("connectors.unavailable", .login, .login),
         ("auth.expired", nil, .login),
         ("auth.expired", .login, .login),
@@ -280,6 +299,48 @@ struct ClaudeSignInTests {
     ] as [(String, ClaudeSignIn.Status.Mode?, ClaudeSignIn.Flow)])
     func signInFlowTable(_ id: String, _ mode: ClaudeSignIn.Status.Mode?, _ flow: ClaudeSignIn.Flow) {
         #expect(ClaudeSignIn.signInFlow(for: finding(id), mode: mode) == flow, "\(id) \(String(describing: mode))")
+    }
+
+    /// Runs that lose their connectors to the fallback sign-in are fixed by dropping it, not by signing in
+    /// again: "Use my Claude login instead" while Scout keeps the fallback, plain words (no button) when it
+    /// comes from where runs start. No engine command or variable name shows next to a button.
+    @Test func connectorsOffByTokenOffersTheLoginInstead() throws {
+        let off = finding("connectors.off_by_token")
+        #expect(ClaudeSignIn.signInFlow(for: off, mode: .token) == nil)
+        #expect(ClaudeSignIn.signInFlow(for: off, mode: .login) == nil)
+        #expect(ClaudeSignIn.offersLoginInstead(off, mode: .token))
+        #expect(!ClaudeSignIn.offersLoginInstead(off, mode: .login) && !ClaudeSignIn.offersLoginInstead(off, mode: nil))
+        #expect(!ClaudeSignIn.offersLoginInstead(finding("connectors.unavailable"), mode: .token))
+
+        let stored = try #require(RunOutcomeDisplay.connectorProblem(off, mode: .token))
+        #expect(stored.title == "Scheduled runs don't get your claude.ai connectors")
+        #expect(stored.fix?.contains(ClaudeSignIn.signOutTitle) == true)
+        let inherited = try #require(RunOutcomeDisplay.connectorProblem(off, mode: .login))
+        #expect(inherited.fix?.contains(ClaudeSignIn.signOutTitle) == false && inherited.fix?.contains("Details") == true)
+        let unavailable = try #require(RunOutcomeDisplay.connectorProblem(finding("connectors.unavailable"), mode: .login))
+        #expect(unavailable.fix?.contains(ClaudeSignIn.loginButtonTitle) == true)
+        for problem in [stored, inherited, unavailable] {
+            let shown = [problem.title, problem.impact ?? "", problem.fix ?? ""].joined(separator: " ")
+            for word in ["scoutctl", "claude auth", "CLAUDE_CODE_OAUTH_TOKEN", "Terminal"] {
+                #expect(!shown.contains(word), "\(word) in \(shown)")
+            }
+            #expect(problem.details?.contains("scoutctl auth setup-token") == true)   // the engine's words, in Details
+        }
+        #expect(RunOutcomeDisplay.connectorProblem(finding("auth.expired"), mode: .login) == nil)
+
+        let banner = try #require(RunOutcomeDisplay.banner(redHealth([off]), mode: .token))
+        #expect(banner.signIn == nil && banner.useLogin)
+        #expect(banner.problem.title == stored.title && banner.problem.fix == stored.fix)
+        let signIn = StableAction { (_: ClaudeSignIn.Flow) in }
+        let useLogin = StableAction { (_: Void) in }
+        #expect(RunHealthBanner.actions(flow: nil, useLogin: true, signIn: signIn, useClaudeLogin: useLogin,
+                                        openHealth: {}).map(\.title) == [ClaudeSignIn.signOutTitle, "Open Health"])
+        #expect(RunHealthBanner.actions(flow: nil, useLogin: true, signIn: signIn, useClaudeLogin: nil,
+                                        openHealth: {}).map(\.title) == ["Open Health"])
+        let env = try #require(RunOutcomeDisplay.banner(redHealth([off]), mode: .login))
+        #expect(!env.useLogin && env.signIn == nil)
+        let gone = try #require(RunOutcomeDisplay.banner(redHealth([finding("connectors.unavailable")]), mode: .login))
+        #expect(gone.signIn == .login && gone.problem.title == unavailable.title)
     }
 
     @Test func runsFailingFollowsTheNewestFailureAndAuthRaceOffersNothing() {
@@ -452,6 +513,15 @@ struct ClaudeSignInTests {
         #expect(problem.title == "Sign-in didn't finish" && problem.fix?.hasPrefix("You're signed out") == true)
         #expect(other.status?.login?.isClaudeLogin == false)
 
+        // Stopped after the browser step, yet the login moved: that is a sign-in, not a failure.
+        let late = service(RuleBasedRunner(), launcher: ScriptedLauncher(lines: try Self.loginLines("login_cancelled_renewed")))
+        await late.signIn(.login)
+        guard case .signedInAgain? = late.result else { Issue.record("a renewed login read as failed"); return }
+        let same = service(RuleBasedRunner(), launcher: ScriptedLauncher(lines: try Self.loginLines("login_unchanged")))
+        await same.signIn(.login)
+        guard case .failed(let unchanged)? = same.result else { Issue.record("unchanged read as signed in"); return }
+        #expect(unchanged.title == "Your login wasn't renewed")
+
         // The fallback flow still runs sign-in and ends .signedIn.
         let token = service(RuleBasedRunner(), launcher: ScriptedLauncher(lines: try Self.eventLines()))
         await token.signIn(.token)
@@ -549,6 +619,26 @@ struct ClaudeSignInTests {
         #expect(launcher.process?.terminated == true)
         #expect(svc.result == .signedIn && svc.status?.usesOwnSignIn == true)
         #expect(svc.phase == .idle)
+    }
+
+    /// The login sheet's "Open browser" runs in the sheet's own task too (`ClaudeSignInSheet.loginTask`):
+    /// closing the window stops `auth login`, and the line it ends with decides.
+    @Test func closingTheLoginSheetStopsAuthLogin() async throws {
+        let cancelled = String(decoding: try Self.document("login_cancelled"), as: UTF8.self)
+        let launcher = ScriptedLauncher(lines: [], holdOpen: true, onTerminate: [cancelled])
+        let svc = service(RuleBasedRunner(), launcher: launcher)
+        let task = Task { await ClaudeSignInSheet.loginTask(service: svc, started: 1) }
+        while launcher.process == nil { await Task.yield() }
+        #expect(launcher.launched?.arguments.prefix(2) == ["auth", "login"])
+        task.cancel()
+        await task.value
+        #expect(launcher.process?.terminated == true)
+        guard case .failed(let problem)? = svc.result else { Issue.record("not failed"); return }
+        #expect(problem.title == "Sign-in cancelled" && svc.phase == .idle)
+        // Before "Open browser" the sheet's task starts nothing.
+        let idle = ScriptedLauncher(lines: [])
+        await ClaudeSignInSheet.loginTask(service: service(RuleBasedRunner(), launcher: idle), started: 0)
+        #expect(idle.launched == nil)
     }
 
     /// A Cancel (or a closed sheet) while Scout is still looking for Claude Code is kept: the engine is

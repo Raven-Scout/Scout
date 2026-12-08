@@ -165,6 +165,9 @@ def _login_docs(tmp_path: Path, store: claude_auth.KeychainTokenStore, docs: dic
         _login(), SIGNED_OUT, code=1, raw="\x1b[31mOAuth error: access denied by the user\x1b[39m\r\n"
     )
     docs["login_not_signed_in"] = log_in(_login(), SIGNED_OUT)
+    # "Login successful", but the login ends as before; and a sign-in stopped after the browser step renewed it.
+    docs["login_unchanged"] = log_in(_login(), _login())
+    docs["login_cancelled_renewed"] = log_in(_login(), _login(RENEWED_ENDS), code=si.Cancelled())
     docs["login_busy"] = claude_login.refused_login(store, si.LockRefusal("busy", si.BUSY_MESSAGE), now=NOW).to_dict(
         NOW
     )
@@ -246,5 +249,11 @@ def test_the_shapes_the_app_relies_on(tmp_path: Path) -> None:
     assert docs["login_cli_failed"]["reason"] == "cli_failed"
     assert docs["login_cli_failed"]["login"]["logged_in"] is False
     assert docs["login_not_signed_in"]["reason"] == "not_signed_in"
+    assert docs["login_ok"]["renewed"] is True and docs["login_cancelled"]["renewed"] is False
+    assert docs["login_unchanged"]["ok"] is False and docs["login_unchanged"]["reason"] == "unchanged"
+    assert docs["login_unchanged"]["renewed"] is False
+    assert (
+        docs["login_cancelled_renewed"]["reason"] == "cancelled" and docs["login_cancelled_renewed"]["renewed"] is True
+    )
     assert docs["login_busy"]["reason"] == "busy" and docs["login_busy"]["login"] is None
     assert "org-fake" not in render(docs)

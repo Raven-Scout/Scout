@@ -12,7 +12,18 @@ private struct ClaudeSignInModeKey: EnvironmentKey {
     static let defaultValue: ClaudeSignIn.Status.Mode? = nil
 }
 
+/// "Use my Claude login instead" from a finding: asks first, then removes the fallback sign-in Scout keeps,
+/// so scheduled runs use the Claude login and its connectors. nil where there is nothing to run it with.
+private struct UseClaudeLoginKey: EnvironmentKey {
+    static let defaultValue: StableAction<Void>? = nil
+}
+
 extension EnvironmentValues {
+    var useClaudeLogin: StableAction<Void>? {
+        get { self[UseClaudeLoginKey.self] }
+        set { self[UseClaudeLoginKey.self] = newValue }
+    }
+
     var signInToClaude: StableAction<ClaudeSignIn.Flow>? {
         get { self[SignInToClaudeKey.self] }
         set { self[SignInToClaudeKey.self] = newValue }
@@ -193,11 +204,11 @@ struct ClaudeSignInPanel: View {
             if service.status?.usesOwnSignIn == true && !service.isSigningIn { ownSignInActions }
         }
         .task { if service.status == nil && service.phase == .idle { await service.refresh() } }
-        .confirmationDialog("Use your Claude login for scheduled runs?", isPresented: $confirmingSignOut) {
+        .confirmationDialog(ClaudeSignIn.signOutQuestion, isPresented: $confirmingSignOut) {
             Button(ClaudeSignIn.signOutTitle) { Task { await service.signOut() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Scout removes the sign-in scheduled runs keep. Your Claude login expires, and runs stop when it does until you sign in again.")
+            Text(ClaudeSignIn.signOutConfirmation)
         }
     }
 
@@ -270,6 +281,9 @@ struct ClaudeSignInSheet: View {
     @ObservedObject var service: ClaudeSignInService
     var flow: ClaudeSignIn.Flow = .token
     let close: () -> Void
+    /// How many times "Open browser" was chosen. The login sign-in runs in the sheet's own task (keyed by
+    /// this), like the fallback's: closing the window cancels it, and the engine is told to stop.
+    @State private var started = 0
 
     private var succeeded: Bool {
         switch service.result {
@@ -302,7 +316,7 @@ struct ClaudeSignInSheet: View {
                 .buttonStyle(succeeded ? .dsPrimary : .dsSecondary)
                 .keyboardShortcut(.cancelAction)
                 if flow == .login && !succeeded && !service.isSigningIn {
-                    Button("Open browser") { Task { await service.signIn(.login) } }
+                    Button("Open browser") { started += 1 }
                         .buttonStyle(.dsPrimary)
                         .disabled(service.isBusy)
                         .keyboardShortcut(.defaultAction)
@@ -319,6 +333,13 @@ struct ClaudeSignInSheet: View {
             await service.refresh()
             if flow == .token { await service.signIn(.token) }
         }
+        .task(id: started) { await Self.loginTask(service: service, started: started) }
+    }
+
+    /// The login sign-in "Open browser" asked for, run in the sheet's task: nothing until it is chosen.
+    static func loginTask(service: ClaudeSignInService, started: Int) async {
+        guard started > 0 else { return }
+        await service.signIn(.login)
     }
 
     /// "Scout's scheduled runs use your Claude login, which ends Dec 12. Your browser will open to sign

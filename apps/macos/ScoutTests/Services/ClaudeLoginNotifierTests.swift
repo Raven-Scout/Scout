@@ -53,12 +53,59 @@ struct ClaudeLoginNotifierTests {
         #expect(decide(status(endsIn: 33)) == .nothing)
     }
 
+    /// A notice already shown is taken back once it no longer applies: runs moved to the fallback sign-in,
+    /// the login is signed out, or "notify on failure" was turned off.
+    @Test func withdrawsWhenItNoLongerApplies() throws {
+        let shown = (endsAt: try #require(status(endsIn: 3).login?.endsAt), at: now)
+        #expect(decide(status(endsIn: 3, mode: .token), last: shown) == .withdraw)
+        #expect(decide(status(endsIn: 3, signedIn: false), last: shown) == .withdraw)
+        #expect(decide(status(endsIn: 3), last: shown, on: false) == .withdraw)
+        // Nothing was shown: nothing to take back.
+        #expect(decide(status(endsIn: 3, mode: .token)) == .nothing)
+        // A status that couldn't be read says nothing either way.
+        #expect(decide(nil, last: shown) == .nothing)
+        let unknown = ClaudeSignIn.Status(mode: .login, createdAt: nil, expiresAt: nil, daysLeft: nil, expiring: false,
+                                          problems: [], login: ClaudeSignIn.Login(method: "unknown", loggedIn: false,
+                                          endsAt: nil, daysLeft: nil, email: nil, problem: "status_timeout"))
+        #expect(decide(unknown, last: shown) == .nothing)
+    }
+
+    /// Days are calendar days where the user is: a login ending early on the sixth day from now is not
+    /// "5 days or fewer", however few hours past five days that is.
+    @Test func countsCalendarDays() throws {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = try #require(TimeZone(identifier: "UTC"))
+        let lateEvening = try #require(ISO8601DateFormatter().date(from: "2026-12-07T23:00:00Z"))
+        func decide(endsAt: String) throws -> ClaudeLoginNotifier.Decision {
+            let ends = try #require(ISO8601DateFormatter().date(from: endsAt))
+            let login = ClaudeSignIn.Login(method: "claude.ai", loggedIn: true, endsAt: ends, daysLeft: nil,
+                                           email: nil, problem: nil)
+            let s = ClaudeSignIn.Status(mode: .login, createdAt: nil, expiresAt: nil, daysLeft: nil, expiring: false,
+                                        problems: [], login: login)
+            return ClaudeLoginNotifier.decide(status: s, lastPosted: nil, now: lateEvening, notifyOnFailure: true,
+                                              calendar: utc)
+        }
+        #expect(try decide(endsAt: "2026-12-13T01:00:00Z") == .nothing)     // 5 days 2 hours, but Dec 13 is 6 days out
+        #expect(try decide(endsAt: "2026-12-12T22:00:00Z") != .nothing)     // Dec 12: 5 days out
+        #expect(try decide(endsAt: "2026-12-07T23:30:00Z") != .nothing)     // later today
+        #expect(try decide(endsAt: "2026-12-07T22:00:00Z") == .nothing)     // already ended
+    }
+
     @Test func theBodyNamesTheDateNotTheEmail() {
         guard case .post(let ends, let body) = decide(status(endsIn: 4)) else { Issue.record("no post"); return }
         #expect(body.hasPrefix("Your Claude sign-in for Scout ends "))
         #expect(body.contains(ends.formatted(.dateTime.day())))
         #expect(!body.contains("alex@example.com") && !body.contains("@"))
         #expect(!body.contains("token"))
+    }
+
+    /// A click while a sign-in runs, or while the sheet is open, brings that sheet forward unchanged.
+    @Test func aClickKeepsTheSheetThatIsUp() {
+        #expect(AppState.sheetFlow(requested: .login, showing: nil, running: nil) == .login)
+        #expect(AppState.sheetFlow(requested: .login, showing: .token, running: .token) == .token)
+        #expect(AppState.sheetFlow(requested: .login, showing: nil, running: .token) == .token)
+        #expect(AppState.sheetFlow(requested: .login, showing: .token, running: nil) == .token)
+        #expect(AppState.sheetFlow(requested: .token, showing: nil, running: nil) == .token)
     }
 
     @Test func clickOpensTheLoginSheet() {

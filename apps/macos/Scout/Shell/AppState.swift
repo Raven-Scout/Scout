@@ -29,6 +29,8 @@ final class AppState: ObservableObject {
     private var claudeLoginNotifier: ClaudeLoginNotifier?
     /// Which sign-in the sheet runs: "Sign in to Claude again" or the fallback.
     @Published var claudeSignInFlow: ClaudeSignIn.Flow = .login
+    /// "Use my Claude login instead" from a finding: the main window asks before the fallback is removed.
+    @Published var confirmsUseClaudeLogin = false
     /// How scheduled runs sign in now (`auth status`'s mode), so every button picks the right flow.
     @Published private(set) var claudeSignInMode: ClaudeSignIn.Status.Mode?
     /// A KB note another tab asked the Knowledge Base to open, by wikilink
@@ -684,11 +686,19 @@ final class AppState: ObservableObject {
     private func startClaudeLoginWatch() {
         let notifier = ClaudeLoginNotifier(defaults: defaults)
         claudeLoginNotifier = notifier
+        let defaults = defaults
+        // Settings ▸ Notifications' "notify on failure", re-read when it changes, so turning it off takes a
+        // notice already shown back at once rather than at the next status read.
+        let notifyOnFailure = NotificationCenter.default
+            .publisher(for: UserDefaults.didChangeNotification, object: defaults)
+            .map { _ in () }
+            .prepend(())
+            .map { defaults.object(forKey: RunNotificationPolicy.failureKey) as? Bool ?? true }
+            .removeDuplicates()
         claudeSignIn.$status
-            .sink { status in
-                let on = UserDefaults.standard.object(forKey: RunNotificationPolicy.failureKey) as? Bool ?? true
-                notifier.update(status: status, notifyOnFailure: on)
-            }
+            .combineLatest(notifyOnFailure)
+            .receive(on: DispatchQueue.main)
+            .sink { status, on in notifier.update(status: status, notifyOnFailure: on) }
             .store(in: &cancellables)
         claudeSignIn.startLoginWatch()
     }
@@ -1490,8 +1500,16 @@ final class AppState: ObservableObject {
     /// Open the sign-in sheet for `flow` (#894): the fallback starts at once; "Sign in to Claude again"
     /// says which account first.
     func requestClaudeSignIn(_ flow: ClaudeSignIn.Flow) {
-        claudeSignInFlow = flow
+        claudeSignInFlow = Self.sheetFlow(requested: flow, showing: showsClaudeSignIn ? claudeSignInFlow : nil,
+                                          running: claudeSignIn.isSigningIn ? claudeSignIn.flow : nil)
         showsClaudeSignIn = true
+    }
+
+    /// Which sign-in the sheet shows after a request: a sign-in already running keeps its sheet, and a sheet
+    /// already open stays as it is (a notification click only brings it forward); otherwise the request's.
+    nonisolated static func sheetFlow(requested: ClaudeSignIn.Flow, showing: ClaudeSignIn.Flow?,
+                                      running: ClaudeSignIn.Flow?) -> ClaudeSignIn.Flow {
+        running ?? showing ?? requested
     }
 
     /// Open a run in the Control Center, from a notification click: front

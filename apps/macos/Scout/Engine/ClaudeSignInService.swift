@@ -332,8 +332,10 @@ final class ClaudeSignInService: ObservableObject {
         let code = await process.exitCode()
         if let outcome {
             if let s = outcome.status { adopt(s) }
-            if outcome.ok {
-                result = flow == .login ? .signedInAgain(outcome) : .signedIn
+            if flow == .login, ClaudeSignIn.renewedLogin(outcome) {
+                result = .signedInAgain(outcome)
+            } else if outcome.ok {
+                result = .signedIn
             } else {
                 result = .failed(problem(outcome, flow: flow))
             }

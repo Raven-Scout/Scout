@@ -78,6 +78,15 @@ struct MainWindowView: View {
                 appState.requestClaudeSignIn(flow)
             })
             .environment(\.claudeSignInMode, appState.claudeSignInMode)
+            .environment(\.useClaudeLogin, StableAction { [appState] (_: Void) in
+                appState.confirmsUseClaudeLogin = true
+            })
+            .confirmationDialog(ClaudeSignIn.signOutQuestion, isPresented: $appState.confirmsUseClaudeLogin) {
+                Button(ClaudeSignIn.signOutTitle) { Task { await appState.claudeSignIn.signOut() } }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(ClaudeSignIn.signOutConfirmation)
+            }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             StatusBarView(viewLabel: selection.statusLabel)

@@ -102,7 +102,13 @@ class LoginResult:
 
     ``reason``: ok | busy | lock_failed | no_claude | cancelled | timed_out | cli_failed (the CLI stopped without
     saying it signed in) | cli_stuck | not_signed_in (it finished, but there is no claude.ai login afterwards) |
-    status_failed (it said it signed in, but the login couldn't be read to confirm it).
+    status_failed (it said it signed in, but the login couldn't be read to confirm it) | unchanged (it said it
+    signed in, but the login ends when it did before).
+
+    ``renewed``: whether the login moved, on every ending (a sign-in stopped after the browser step may still
+    have renewed it): True when there is a claude.ai login now whose end date differs from before's, or there
+    was none before; False when there is none now or it ends as before; None when it can't be told (the login
+    before couldn't be read, or an end date is missing).
     """
 
     ok: bool
@@ -112,6 +118,7 @@ class LoginResult:
     status: claude_auth.AuthStatus
     account_changed: bool = False
     runs_org_differs: bool | None = None
+    renewed: bool | None = None
 
     def to_dict(self, now: datetime | None = None) -> dict:
         return {
@@ -123,6 +130,7 @@ class LoginResult:
             "login": self.login.to_dict(now) if self.login else None,
             "account_changed": self.account_changed,
             "runs_org_differs": self.runs_org_differs,
+            "renewed": self.renewed,
             # A stored long-lived token still outranks the login for runs: the app says so.
             "token_stored": self.status.mode == "token",
             "status": self.status.to_dict(),
@@ -136,6 +144,29 @@ def login_argv(claude_bin: str, email: str | None) -> list[str]:
 
 def _success_shown(raw: str) -> bool:
     return LOGIN_SUCCESS_LINE in si.strip_ansi(raw[-20000:])
+
+
+def _email_refused(raw: str) -> bool:
+    """A Claude Code too old for ``--email`` (it came in 2.1.337) stops with commander's "unknown option"."""
+    text = si.strip_ansi(raw[-4000:]).lower()
+    return "unknown option" in text and "--email" in text
+
+
+def _is_claude_login(state: claude_auth.LoginState | None) -> bool:
+    return bool(state and state.known and state.logged_in and state.method == LOGIN_METHOD)
+
+
+def renewed(before: claude_auth.LoginState | None, after: claude_auth.LoginState) -> bool | None:
+    """Whether the sign-in moved the login (``LoginResult.renewed``)."""
+    if not _is_claude_login(after):
+        return False
+    if before is None or not before.known:
+        return None
+    if not _is_claude_login(before):
+        return True
+    if before.ends_at is None or after.ends_at is None:
+        return None
+    return after.ends_at != before.ends_at
 
 
 def log_in(
@@ -164,20 +195,27 @@ def log_in(
         changed = bool(before and before.org_id and after.org_id and before.org_id != after.org_id)
         pinned = pinned_org()
         differs = None if pinned is None or after.org_id is None else pinned != after.org_id
-        return LoginResult(ok, reason, message, after, status, changed, differs)
+        return LoginResult(ok, reason, message, after, status, changed, differs, renewed(before, after))
 
     try:
         on_event(si.SignInEvent("started"))
         before = read(claude_bin, now=now)
-        try:
-            code, raw = run_pty(
-                login_argv(claude_bin, before.email if before.known else None),
+        email = before.email if before.known else None
+
+        def attempt(email: str | None) -> tuple[int | None, str]:
+            return run_pty(
+                login_argv(claude_bin, email),
                 on_event=on_event,
                 settled=_success_shown,
                 reply=(LOGIN_SUCCESS_LINE, b"\r"),
                 code_fd=code_fd,
                 timeout=timeout,
             )
+
+        try:
+            code, raw = attempt(email)
+            if email and code not in (0, None) and _email_refused(raw):
+                code, raw = attempt(None)  # an older claude: the page just won't have the email filled in
         except OSError as e:
             return finish(False, "no_claude", f"Couldn't start {claude_bin}: {e.strerror or e}", before)
         except si.CliStuck:
@@ -209,6 +247,10 @@ def log_in(
         )
     if after.method != LOGIN_METHOD or not after.logged_in:
         return finish(False, "not_signed_in", "The sign-in finished, but Claude has no claude.ai login now.", after)
+    if renewed(before, after) is False:
+        # "Login successful", yet the login ends as before: it was stopped before it saved, or kept the old one.
+        still = f"; your login still ends about {after.ends_at:%Y-%m-%d}" if after.ends_at else ""
+        return finish(False, "unchanged", f"Claude said you signed in, but nothing changed{still}.", after)
     ends = f"; the login now ends about {after.ends_at:%Y-%m-%d}" if after.ends_at else ""
     return finish(True, "ok", f"Signed in to Claude again{ends}.", after)
 

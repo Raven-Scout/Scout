@@ -249,7 +249,7 @@ nonisolated enum RunOutcomeDisplay {
     /// `mode` is how scheduled runs sign in now (`auth status`), nil when unknown.
     static func banner(_ health: RunHealth?, firstSeen: [String: Date] = [:], now: Date = Date(),
                        runs: [RunLedgerEntry] = [], mode: ClaudeSignIn.Status.Mode? = nil)
-        -> (problem: Problem, signIn: ClaudeSignIn.Flow?)? {
+        -> (problem: Problem, signIn: ClaudeSignIn.Flow?, useLogin: Bool)? {
         guard let health, health.severity == .red else { return nil }
         let actionable = health.findings.filter { Group(severity: $0.severity) != .note }
         func held(_ f: RunHealth.Finding) -> Bool {
@@ -264,26 +264,27 @@ nonisolated enum RunOutcomeDisplay {
         else {
             if anyHeld { return nil }
             return (Problem(severity: .error, title: overall(.red),
-                            fix: "Open the Health page to see what went wrong."), nil)
+                            fix: "Open the Health page to see what went wrong."), nil, false)
         }
         let signIn = ClaudeSignIn.signInFlow(for: worst, runs: runs, mode: mode)
-        var problem = signIn.map { signInProblem(worst, flow: $0) }
-            ?? raceProblem(worst, runs: runs) ?? plainProblem(worst, now: now)
+        var problem = signIn.map { signInProblem(worst, flow: $0, mode: mode) }
+            ?? connectorProblem(worst, mode: mode) ?? raceProblem(worst, runs: runs) ?? plainProblem(worst, now: now)
         problem.severity = .error
         let more = shown.count - 1
         if more > 0 {
             problem.impact = more == 1 ? "1 more problem is on the Health page."
                                        : "\(more) more problems are on the Health page."
         }
-        return (problem, signIn)
+        return (problem, signIn, ClaudeSignIn.offersLoginInstead(worst, mode: mode))
     }
 
     /// A finding a sign-in fixes, in the words every surface uses (#894). The engine's sentence, its
-    /// fix and the run's own error line stay under Details. A login finding the engine words for
-    /// itself (the connector findings) keeps its own words: only the button changes.
-    static func signInProblem(_ finding: RunHealth.Finding, flow: ClaudeSignIn.Flow) -> Problem {
-        let details = [finding.summary, finding.fix.isEmpty ? nil : "Engine fix: \(finding.fix)", finding.detail]
-            .compactMap { $0 }.joined(separator: "\n")
+    /// fix and the run's own error line stay under Details. The connector findings get their own words
+    /// (`connectorProblem`).
+    static func signInProblem(_ finding: RunHealth.Finding, flow: ClaudeSignIn.Flow,
+                              mode: ClaudeSignIn.Status.Mode? = nil) -> Problem {
+        if let connectors = connectorProblem(finding, mode: mode) { return connectors }
+        let details = engineDetails(finding)
         var problem: Problem
         switch (flow, finding.id) {
         case (.login, "auth.login_ending"):
@@ -299,6 +300,39 @@ nonisolated enum RunOutcomeDisplay {
         return problem
     }
 
+    /// The engine's sentence, its fix and the run's own error line: what Details shows for a finding the app
+    /// words itself, so engine commands never sit next to the app's buttons.
+    static func engineDetails(_ finding: RunHealth.Finding) -> String {
+        [finding.summary, finding.fix.isEmpty ? nil : "Engine fix: \(finding.fix)", finding.detail]
+            .compactMap { $0 }.joined(separator: "\n")
+    }
+
+    /// The findings about scheduled runs' claude.ai connectors, in plain words (#917): runs lost them to the
+    /// fallback sign-in, or can't load them. The engine's own words, which name commands and settings, stay
+    /// under Details. nil for any other finding.
+    static func connectorProblem(_ finding: RunHealth.Finding, mode: ClaudeSignIn.Status.Mode?) -> Problem? {
+        let severity = Problem(finding: finding).severity
+        var problem: Problem
+        switch finding.id {
+        case "connectors.off_by_token":
+            let fix = mode == .token
+                ? "Choose \(ClaudeSignIn.signOutTitle) so runs sign in with your Claude login and get its connectors."
+                : "Runs are given the fallback sign-in where they start, not by Scout. Remove that setting (Details names it) and runs use your Claude login."
+            problem = Problem(severity: severity, title: "Scheduled runs don't get your claude.ai connectors",
+                              impact: "They sign in with the fallback sign-in, which has no connectors.",
+                              fix: fix, details: engineDetails(finding))
+        case "connectors.unavailable":
+            problem = Problem(severity: severity, title: "Scheduled runs can't load your claude.ai connectors",
+                              impact: "Runs that need a connector go without it.",
+                              fix: "Choose \(ClaudeSignIn.loginButtonTitle) and approve in your browser.",
+                              details: engineDetails(finding))
+        default:
+            return nil
+        }
+        problem.resolveSubject = .finding(finding.id)
+        return problem
+    }
+
     /// A `runs.failing` streak whose newest failure is `auth_race`, in the run row's words: signing in again
     /// doesn't fix it, and no button (spec §6.2). The engine's own fix, which still names the token sign-in,
     /// stays under Details. nil for any other finding.
@@ -308,8 +342,7 @@ nonisolated enum RunOutcomeDisplay {
               DisplayName.normalized(newest.failureClass ?? "") == "authrace" else { return nil }
         var problem = Problem(failureClass: "auth_race")
         problem.title = ClaudeSignIn.cannotSignInTitle
-        problem.details = [finding.summary, finding.fix.isEmpty ? nil : "Engine fix: \(finding.fix)", finding.detail]
-            .compactMap { $0 }.joined(separator: "\n")
+        problem.details = engineDetails(finding)
         problem.resolveSubject = .finding(finding.id)
         return problem
     }

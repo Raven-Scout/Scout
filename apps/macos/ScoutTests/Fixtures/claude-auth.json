@@ -66,6 +66,7 @@
     "message": "Signed in to Claude again; the login now ends about 2027-01-09.",
     "ok": true,
     "reason": "ok",
+    "renewed": true,
     "runs_org_differs": null,
     "schema_version": 1,
     "status": {
@@ -97,6 +98,7 @@
     "message": "Another sign-in is already under way; nothing changed.",
     "ok": false,
     "reason": "busy",
+    "renewed": null,
     "runs_org_differs": null,
     "schema_version": 1,
     "status": {
@@ -128,6 +130,7 @@
     "message": "The sign-in was cancelled.",
     "ok": false,
     "reason": "cancelled",
+    "renewed": false,
     "runs_org_differs": null,
     "schema_version": 1,
     "status": {
@@ -141,6 +144,46 @@
         "days_left": 5,
         "email": "alex@example.com",
         "ends_at": "2026-12-12T09:00:00Z",
+        "logged_in": true,
+        "method": "claude.ai",
+        "problem": null
+      },
+      "mode": "login",
+      "problems": [],
+      "schema_version": 1,
+      "store": "keychain"
+    },
+    "token_stored": false
+  },
+  "login_cancelled_renewed": {
+    "account_changed": false,
+    "event": "done",
+    "login": {
+      "checked_at": "2026-12-07T09:00:00Z",
+      "days_left": 33,
+      "email": "alex@example.com",
+      "ends_at": "2027-01-09T09:00:00Z",
+      "logged_in": true,
+      "method": "claude.ai",
+      "problem": null
+    },
+    "message": "The sign-in was cancelled.",
+    "ok": false,
+    "reason": "cancelled",
+    "renewed": true,
+    "runs_org_differs": null,
+    "schema_version": 1,
+    "status": {
+      "created_at": null,
+      "days_left": null,
+      "expires_at": null,
+      "expiring": false,
+      "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "login": {
+        "checked_at": "2026-12-07T09:00:00Z",
+        "days_left": 33,
+        "email": "alex@example.com",
+        "ends_at": "2027-01-09T09:00:00Z",
         "logged_in": true,
         "method": "claude.ai",
         "problem": null
@@ -167,6 +210,7 @@
     "message": "claude auth login exited 1: OAuth error: access denied by the user",
     "ok": false,
     "reason": "cli_failed",
+    "renewed": false,
     "runs_org_differs": null,
     "schema_version": 1,
     "status": {
@@ -229,6 +273,7 @@
     "message": "The sign-in finished, but Claude has no claude.ai login now.",
     "ok": false,
     "reason": "not_signed_in",
+    "renewed": false,
     "runs_org_differs": null,
     "schema_version": 1,
     "status": {
@@ -268,6 +313,7 @@
     "message": "Signed in to Claude again; the login now ends about 2027-01-09.",
     "ok": true,
     "reason": "ok",
+    "renewed": true,
     "runs_org_differs": null,
     "schema_version": 1,
     "status": {
@@ -307,6 +353,7 @@
     "message": "Signed in to Claude again; the login now ends about 2027-01-09.",
     "ok": true,
     "reason": "ok",
+    "renewed": true,
     "runs_org_differs": null,
     "schema_version": 1,
     "status": {
@@ -330,6 +377,46 @@
       "store": "keychain"
     },
     "token_stored": true
+  },
+  "login_unchanged": {
+    "account_changed": false,
+    "event": "done",
+    "login": {
+      "checked_at": "2026-12-07T09:00:00Z",
+      "days_left": 5,
+      "email": "alex@example.com",
+      "ends_at": "2026-12-12T09:00:00Z",
+      "logged_in": true,
+      "method": "claude.ai",
+      "problem": null
+    },
+    "message": "Claude said you signed in, but nothing changed; your login still ends about 2026-12-12.",
+    "ok": false,
+    "reason": "unchanged",
+    "renewed": false,
+    "runs_org_differs": null,
+    "schema_version": 1,
+    "status": {
+      "created_at": null,
+      "days_left": null,
+      "expires_at": null,
+      "expiring": false,
+      "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "login": {
+        "checked_at": "2026-12-07T09:00:00Z",
+        "days_left": 5,
+        "email": "alex@example.com",
+        "ends_at": "2026-12-12T09:00:00Z",
+        "logged_in": true,
+        "method": "claude.ai",
+        "problem": null
+      },
+      "mode": "login",
+      "problems": [],
+      "schema_version": 1,
+      "store": "keychain"
+    },
+    "token_stored": false
   },
   "sign_in_busy": {
     "event": "done",

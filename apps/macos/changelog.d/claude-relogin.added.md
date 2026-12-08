@@ -1,3 +1,4 @@
 - **Sign in to Claude again.** When the Claude login scheduled runs use ends, or is about to, the health banner, the Health page and a failed run offer "Sign in to Claude again": the app opens your browser, waits for the approval and says when the login now ends. No Terminal, `claude` or `/login`.
-- **A notification five days before the Claude login ends**, at most once a day, with a "Sign in again" button that opens the sign-in. It follows the "notify on failure" setting and never names the account.
+- **A notification five days before the Claude login ends**, at most once a day, with a "Sign in again" button that opens the sign-in. It follows the "notify on failure" setting, is taken back once it no longer applies (renewed, signed out, runs moved to the fallback, or notifications turned off), and never names the account.
 - **Settings shows your Claude login first**: when it ends, or that you're signed out, with "Sign in to Claude again".
+- **Runs that lose their claude.ai connectors to the fallback sign-in** say so in plain words and offer "Use my Claude login instead", which asks first and then removes the fallback.

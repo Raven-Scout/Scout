@@ -28,17 +28,23 @@ final class ClaudeLoginNotifier {
     }
 
     /// What to do on a new status. `lastPosted` is the end date the last notification named and when it went.
+    /// A notice already shown is withdrawn once it no longer applies: renewed, runs moved to the fallback
+    /// sign-in, signed out, or the preference turned off. A status that couldn't be read changes nothing.
+    /// Days are calendar days in `calendar` (the user's), so "5 days" never means early on the sixth.
     nonisolated static func decide(status: ClaudeSignIn.Status?, lastPosted: (endsAt: Date, at: Date)?, now: Date,
-                                   notifyOnFailure: Bool) -> Decision {
+                                   notifyOnFailure: Bool, calendar: Calendar = .current) -> Decision {
         let login = status?.login
-        if let last = lastPosted, let ends = login?.endsAt, login?.isClaudeLogin == true,
-           ends.timeIntervalSince(last.endsAt) > 60 {
-            return .withdraw   // renewed since: the notice is out of date
+        if let last = lastPosted, let status, let login, login.isKnown {
+            let renewed = login.endsAt.map { $0.timeIntervalSince(last.endsAt) > 60 } ?? false
+            if renewed || !notifyOnFailure || status.mode != .login || !login.isClaudeLogin {
+                return .withdraw
+            }
         }
         guard notifyOnFailure, let status, status.mode == .login, let login, login.isClaudeLogin,
-              let ends = login.endsAt else { return .nothing }
-        let days = Int((ends.timeIntervalSince(now) / 86_400).rounded(.down))
-        guard (0...warnDays).contains(days) else { return .nothing }
+              let ends = login.endsAt, ends > now else { return .nothing }
+        guard let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now),
+                                                 to: calendar.startOfDay(for: ends)).day,
+              (0...warnDays).contains(days) else { return .nothing }
         if let last = lastPosted, abs(last.endsAt.timeIntervalSince(ends)) <= 60,
            now.timeIntervalSince(last.at) < 24 * 3600 {
             return .nothing

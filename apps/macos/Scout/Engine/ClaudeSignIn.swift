@@ -94,6 +94,9 @@ nonisolated enum ClaudeSignIn {
         var runsOrgDiffers: Bool? = nil
         /// `auth login`: a stored fallback sign-in still outranks the login for scheduled runs.
         var tokenStored = false
+        /// `auth login`: whether the login moved, on every ending (a sign-in stopped after the browser step
+        /// may still have renewed it); nil when the engine couldn't tell, or is older than the field.
+        var renewed: Bool? = nil
     }
 
     /// `scoutctl auth verify --json`.
@@ -159,6 +162,7 @@ nonisolated enum ClaudeSignIn {
         let account_changed: Bool?
         let runs_org_differs: Bool?
         let token_stored: Bool?
+        let renewed: Bool?
     }
 
     private static func login(_ w: WireLogin?) -> Login? {
@@ -200,7 +204,7 @@ nonisolated enum ClaudeSignIn {
             return .done(Outcome(ok: ok, reason: w.reason ?? "failed", message: w.message ?? "", status: status(w.status),
                                  checkReason: w.verify?.reason, login: login(w.login),
                                  accountChanged: w.account_changed ?? false, runsOrgDiffers: w.runs_org_differs,
-                                 tokenStored: w.token_stored ?? false))
+                                 tokenStored: w.token_stored ?? false, renewed: w.renewed))
         default: return nil
         }
     }
@@ -258,7 +262,7 @@ nonisolated enum ClaudeSignIn {
     static func signInFlow(for finding: RunHealth.Finding, runs: [RunLedgerEntry] = [],
                            mode: Status.Mode? = nil) -> Flow? {
         switch finding.id {
-        case "auth.login_ending", "connectors.off_by_token", "connectors.unavailable": return .login
+        case "auth.login_ending", "connectors.unavailable": return .login
         case "auth.expired": return mode == .token ? .token : .login
         case "auth.token_expiring", "auth.token_unreadable": return .token
         case "runs.failing":
@@ -266,6 +270,13 @@ nonisolated enum ClaudeSignIn {
             return signInFlow(failureClass: newestFailure?.failureClass, mode: mode)
         default: return nil
         }
+    }
+
+    /// Whether `finding` is fixed by "Use my Claude login instead": runs lose their connectors to the
+    /// fallback sign-in Scout keeps (`connectors.off_by_token` with runs on the stored token). Signing in again
+    /// doesn't fix that. When the fallback comes from where runs start, not from Scout, nothing here removes it.
+    static func offersLoginInstead(_ finding: RunHealth.Finding, mode: Status.Mode?) -> Bool {
+        finding.id == "connectors.off_by_token" && mode == .token
     }
 
     // MARK: Plain words
@@ -277,6 +288,8 @@ nonisolated enum ClaudeSignIn {
     /// The button for the fallback sign-in (no connectors).
     static let fallbackButtonTitle = "Set up the fallback sign-in"
     static let signOutTitle = "Use my Claude login instead"
+    static let signOutQuestion = "Use your Claude login for scheduled runs?"
+    static let signOutConfirmation = "Scout removes the sign-in scheduled runs keep. Your Claude login expires, and runs stop when it does until you sign in again."
 
     static func buttonTitle(_ flow: Flow) -> String { flow == .login ? loginButtonTitle : fallbackButtonTitle }
 
@@ -309,6 +322,12 @@ nonisolated enum ClaudeSignIn {
         return ends < now ? "Ended \(shortDate(ends))" : "Ends \(shortDate(ends))"
     }
 
+    /// Whether a finished "Sign in to Claude again" left a renewed login: it said so, or it was stopped
+    /// after the browser step (cancelled, timed out) yet the login moved anyway.
+    static func renewedLogin(_ o: Outcome) -> Bool {
+        o.ok || (o.renewed == true && o.login?.isClaudeLogin == true)
+    }
+
     /// A finished "Sign in to Claude again", in plain words: the outcome's own line, plus what changed.
     static func loginSuccessText(_ o: Outcome) -> String {
         var lines = [o.login?.endsAt.map { "Signed in. Runs can use your Claude login until \(shortDate($0))." }
@@ -330,7 +349,11 @@ nonisolated enum ClaudeSignIn {
     static func loginFailureText(_ o: Outcome) -> (title: String, fix: String) {
         let still: String
         if let login = o.login, login.isClaudeLogin {
-            still = login.endsAt.map { "Nothing changed: your login still ends \(shortDate($0))." } ?? "Nothing changed."
+            if o.renewed == false {
+                still = login.endsAt.map { "Nothing changed: your login still ends \(shortDate($0))." } ?? "Nothing changed."
+            } else {
+                still = login.endsAt.map { "Your login ends \(shortDate($0))." } ?? "You're still signed in to Claude."
+            }
         } else if let login = o.login, login.isKnown {
             still = "You're signed out of Claude now: scheduled runs will fail until you sign in."
         } else if o.reason == "cancelled" || o.reason == "busy" {
@@ -350,6 +373,8 @@ nonisolated enum ClaudeSignIn {
             return ("Sign-in didn't finish", "\(still) If you declined in the browser, choose \(loginButtonTitle) to try again.")
         case "not_signed_in":
             return ("Claude isn't signed in", "\(still) Choose \(loginButtonTitle) and sign in with the account that has your Claude plan.")
+        case "unchanged":
+            return ("Your login wasn't renewed", "\(still) Choose \(loginButtonTitle) to try again.")
         case "status_failed":
             return ("Scout couldn't confirm the sign-in", "Claude said you're signed in, but Scout couldn't check. Try again in a minute.")
         default:

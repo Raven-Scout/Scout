@@ -358,16 +358,19 @@ def _not_the_owner() -> str | None:
         return f"the owner check failed ({type(e).__name__})"
 
 
-def record_login_state(state: LoginState, *, source: str, home: Path | None = None) -> bool:
+def record_login_state(
+    state: LoginState, *, source: str, home: Path | None = None, owner_checked: bool = False
+) -> bool:
     """Write ``state`` to the record (atomic, 0600). An unknown state is never written; False when nothing was
     (unknown, a caller that isn't the owner, or the store can't be written: a run's sandbox, an account with no
     home). ValueError on an unknown ``source``.
 
     Only the owner writes it (``broker.scheduled_caller``, as ``auth_cache.record`` asks): a scheduled run reads
-    its own login, not the owner's, and a fake ``claude`` must not be able to push the end date out."""
+    its own login, not the owner's, and a fake ``claude`` must not be able to push the end date out.
+    ``owner_checked``: the caller has just shown it is the owner, so the check (a ``ps``) isn't run twice."""
     if source not in LOGIN_RECORD_SOURCES:
         raise ValueError(f"unknown login record source: {source!r}")
-    if not state.known or _not_the_owner():
+    if not state.known or (not owner_checked and _not_the_owner()):
         return False
     from scout import safe_write
 
