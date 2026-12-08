@@ -313,7 +313,8 @@ class SignInResult:
     ``reason`` when not ok: no_claude | cancelled | timed_out | cli_failed (the CLI stopped without a
     token: declined in the browser, or an error) | no_token (it finished but Scout couldn't read the
     token) | verify_rejected | verify_failed (the check couldn't run: network, timeout; ``verify``
-    says which) | store_failed | busy (another sign-in or ``auth clear`` holds the lock).
+    says which) | store_failed | busy (another sign-in or ``auth clear`` holds the lock) | lock_failed
+    (the lock file is a link or can't be made).
     """
 
     ok: bool
@@ -579,10 +580,10 @@ BUSY_MESSAGE = "Another sign-in is already under way; nothing changed."
 CLEAR_BUSY_MESSAGE = "A sign-in is under way; nothing removed. Try again when it has finished."
 
 
-def busy_result(store: claude_auth.TokenStore, *, now: datetime | None = None) -> SignInResult:
-    """What ``scoutctl auth sign-in`` says when another sign-in (or ``auth clear``) holds the lock."""
+def refused_result(store: claude_auth.TokenStore, refusal: LockRefusal, *, now: datetime | None = None) -> SignInResult:
+    """What ``scoutctl auth sign-in`` says when it couldn't take the lock (busy, or lock_failed)."""
     defer_cancel()
-    return SignInResult(False, "busy", BUSY_MESSAGE, claude_auth.status(store, now=now))
+    return SignInResult(False, refusal.reason, refusal.message, claude_auth.status(store, now=now))
 
 
 def verify_document(status: claude_auth.AuthStatus, result: VerifyResult) -> dict:
@@ -628,24 +629,37 @@ def cancel_on_signals() -> Iterator[None]:
         _GATE.deferred = False
 
 
+@dataclass(frozen=True)
+class LockRefusal:
+    """Why ``sign_in_lock`` wasn't taken. ``reason``: busy | lock_failed."""
+
+    reason: str
+    message: str
+
+
 @contextlib.contextmanager
-def sign_in_lock(path: Path) -> Iterator[bool]:
-    """An exclusive lock for changing the stored sign-in: True when held, False when another
-    ``scoutctl auth sign-in`` (or ``clear``) has it. Released when the block ends or the process dies.
+def sign_in_lock(path: Path) -> Iterator[LockRefusal | None]:
+    """An exclusive lock for changing the stored sign-in: None when held, else why not (another
+    ``scoutctl auth sign-in`` or ``clear`` has it, or the lock file is unsafe or can't be made).
+    Released when the block ends or the process dies.
     """
     import fcntl
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    from scout import safe_write
+
     try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fh = safe_write.open_lock(path)  # refuses a planted link
+    except OSError as e:
+        yield LockRefusal("lock_failed", f"Couldn't use the sign-in lock at {path}: {e.strerror or e}")
+        return
+    with fh:
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            yield False
+            yield LockRefusal("busy", BUSY_MESSAGE)
             return
-        yield True
-    finally:
-        os.close(fd)
+        yield None
 
 
 LOCK_FILENAME = "claude-sign-in.lock"

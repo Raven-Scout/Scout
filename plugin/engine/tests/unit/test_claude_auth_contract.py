@@ -83,7 +83,7 @@ def build(tmp_path: Path) -> dict:
     docs["sign_in_offline"] = si.sign_in(
         store, claude_bin="claude", on_event=lambda _e: None, setup=setup, verify=lambda *_a, **_k: offline, now=NOW
     ).to_dict()
-    docs["sign_in_busy"] = si.busy_result(store, now=NOW).to_dict()
+    docs["sign_in_busy"] = si.refused_result(store, si.LockRefusal("busy", si.BUSY_MESSAGE), now=NOW).to_dict()
     docs["clear_busy"] = si.clear_document(
         False, claude_auth.status(store, now=NOW), error=si.CLEAR_BUSY_MESSAGE, busy=True
     )

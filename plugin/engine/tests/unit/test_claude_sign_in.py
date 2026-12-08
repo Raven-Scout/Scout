@@ -422,11 +422,22 @@ def test_a_second_stop_signal_still_gets_a_done_result(home: Path, monkeypatch: 
 def test_the_sign_in_lock_admits_one_holder(tmp_path: Path) -> None:
     path = tmp_path / "cfg" / si.LOCK_FILENAME
     with si.sign_in_lock(path) as first:
-        assert first
+        assert first is None
         with si.sign_in_lock(path) as second:
-            assert not second
+            assert second is not None and second.reason == "busy"
     with si.sign_in_lock(path) as again:
-        assert again
+        assert again is None
+
+
+def test_a_planted_link_at_the_lock_is_refused(tmp_path: Path) -> None:
+    target = tmp_path / "elsewhere"
+    target.write_text("keep", encoding="utf-8")
+    path = tmp_path / "cfg" / si.LOCK_FILENAME
+    path.parent.mkdir()
+    path.symlink_to(target)
+    with si.sign_in_lock(path) as refusal:
+        assert refusal is not None and refusal.reason == "lock_failed"
+    assert target.read_text(encoding="utf-8") == "keep"
 
 
 def test_no_core_dumps_while_signing_in() -> None:
@@ -605,8 +616,8 @@ def test_cli_clear_json_reports_a_refused_removal(home: Path, monkeypatch: pytes
 def test_cli_sign_in_and_clear_wait_for_a_sign_in_under_way(home: Path, claude: Path) -> None:
     store = _store(home)
     claude_auth.save_token(store, OLD, now=NOW)
-    with si.sign_in_lock(si.lock_path(claude_auth.default_store())) as held:
-        assert held
+    with si.sign_in_lock(si.lock_path(claude_auth.default_store())) as refusal:
+        assert refusal is None
         signing = runner.invoke(app, ["auth", "sign-in", "--json", "--claude-bin", str(claude)], input="")
         assert signing.exit_code == 1
         assert json.loads(signing.output.strip().splitlines()[-1])["reason"] == "busy"

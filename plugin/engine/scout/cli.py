@@ -5721,13 +5721,15 @@ def _register_auth() -> None:
         from scout import claude_sign_in as _si
 
         store = _ca.default_store()
-        with _si.sign_in_lock(_si.lock_path(store)) as held:
-            if not held:
+        with _si.sign_in_lock(_si.lock_path(store)) as refusal:
+            if refusal is not None:
+                busy = refusal.reason == "busy"
+                message = _si.CLEAR_BUSY_MESSAGE if busy else refusal.message
                 if json_out:
-                    doc = _si.clear_document(False, _ca.status(store), error=_si.CLEAR_BUSY_MESSAGE, busy=True)
+                    doc = _si.clear_document(False, _ca.status(store), error=message, busy=busy)
                     typer.echo(_json.dumps(doc))
                 else:
-                    typer.echo(_si.CLEAR_BUSY_MESSAGE)
+                    typer.echo(message)
                 raise typer.Exit(code=2)
             try:
                 removed = store.delete()
@@ -5796,10 +5798,10 @@ def _register_auth() -> None:
         store = _ca.default_store()
         # The lock keeps a second sign-in (the app has two places that start one) or an `auth clear`
         # from racing this one: without it the last store would win.
-        with _si.sign_in_lock(_si.lock_path(store)) as held, _si.no_core_dumps(), _si.cancel_on_signals():
+        with _si.sign_in_lock(_si.lock_path(store)) as refusal, _si.no_core_dumps(), _si.cancel_on_signals():
             try:
-                if not held:
-                    result = _si.busy_result(store)
+                if refusal is not None:
+                    result = _si.refused_result(store, refusal)
                 else:
                     result = _si.sign_in(
                         store, claude_bin=_si.claude_bin_or_default(claude_bin), on_event=on_event, code_fd=code_fd
