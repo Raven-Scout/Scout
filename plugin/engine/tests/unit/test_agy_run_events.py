@@ -364,3 +364,137 @@ def test_exec_keeps_events_only_for_a_runtime_that_declares_them(vault: Path, mo
         except AssertionError:
             pass  # exec_launch "returned" in this stand-in
     assert seen == [vault / ".scout-logs" / f"{NAME}{run_events.EVENTS_SUFFIX}", "exec", "exec"]
+
+
+# --- edges (coverage of the fallbacks) ---------------------------------------------------------------------------
+
+
+def _usage_of(line: dict) -> list:
+    return [e for e in _agy().parse_events([json.dumps(line)]) if e.type == "usage"]
+
+
+def test_a_usage_without_a_total_adds_its_parts() -> None:
+    (usage,) = _usage_of(
+        {"type": "step_update", "step_type": "agent_response", "usage": {"input_tokens": 10, "output_tokens": 5}}
+    )
+    assert usage.tokens == 15 and usage.input_tokens == 10 and usage.cache_read_tokens is None
+
+
+def test_a_usage_with_no_counts_is_no_usage() -> None:
+    assert _usage_of({"type": "step_update", "step_type": "agent_response", "usage": {"note": "x"}}) == []
+    assert _usage_of({"type": "step_update", "step_type": "agent_response", "usage": "10"}) == []
+
+
+def test_a_result_without_usage_still_finishes_the_attempt() -> None:
+    lines = [json.dumps({"type": "init"}), json.dumps({"type": "result", "status": "success"})]
+    summary = run_events.summarize(_agy(), lines)
+    assert summary.finished == 1 and summary.ok is True and summary.tokens is None
+
+
+def test_a_row_keeps_only_the_token_parts_agy_reported(vault: Path) -> None:
+    lines = [
+        json.dumps({"type": "init"}),
+        json.dumps({"type": "result", "status": "success", "usage": {"total_tokens": 70}}),
+    ]
+    row = run_cost.events_row(
+        run_type="evening",
+        summary=run_events.summarize(_agy(), lines),
+        cap=1.0,
+        exit_code=0,
+        started=STARTED,
+        now=STARTED,
+        vault=vault,
+        model=None,
+    )
+    assert row["tokens"] == 70 and not {"input_tokens", "output_tokens", "cache_read_tokens"} & set(row)
+
+
+def test_read_lines_of_a_missing_file_is_nothing(tmp_path: Path) -> None:
+    assert list(run_events.read_lines(tmp_path / "none.jsonl")) == []
+
+
+def test_read_lines_stops_at_the_cap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "big.jsonl"
+    path.write_text("a" * 9 + "\n" + "b" * 9 + "\n")
+    monkeypatch.setattr(run_events, "MAX_READ_BYTES", 15)
+    assert list(run_events.read_lines(path)) == ["a" * 9 + "\n"]
+
+
+def test_an_unknown_runtime_keeps_the_transcript_measure(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SCOUT_AGENT_RUNTIME", "nope")
+    assert run_cost._events_runtime() is None
+
+
+def test_cli_events_refuses_an_unknown_runtime(vault: Path) -> None:
+    result = CliRunner().invoke(app, ["agent-runtime", "events", "--runtime", "nope", "--name", NAME])
+    assert result.exit_code == 1 and "nope" in result.output
+
+
+def test_cli_classify_refuses_a_log_it_cant_read(vault: Path) -> None:
+    missing = vault / ".scout-logs" / "missing.log"
+    result = CliRunner().invoke(app, ["agent-runtime", "classify", "--runtime", "antigravity", str(missing)])
+    assert result.exit_code == 2 and "can't read" in result.output
+
+
+def test_a_limit_row_for_an_unknown_runtime_names_no_provider(vault: Path) -> None:
+    from scout.scripts.rate_limit_reset import write_runtime_limit_row
+
+    resets = datetime(2026, 12, 8, 20, 0, tzinfo=UTC)
+    write_runtime_limit_row(
+        vault, runtime="nope", log=vault / ".scout-logs" / "x.log", detail="quota", resets_at=resets, now=STARTED
+    )
+    (row,) = _tracker(vault)
+    assert row["agent_runtime"] == "nope" and "provider" not in row and row["resets_at"] == "2026-12-08T20:00:00Z"
+
+
+def _pipe_with(data: bytes):
+    r, w = os.pipe()
+    os.write(w, data)
+    os.close(w)
+    return os.fdopen(r, "rb")
+
+
+def _closed(fd: int) -> bool:
+    try:
+        os.fstat(fd)
+    except OSError:
+        return True
+    return False
+
+
+def test_the_tee_keeps_draining_when_both_copies_fail(tmp_path: Path) -> None:
+    """A full disk (here: fds that can't be written) stops each copy, never the draining (exec._tee)."""
+    target = tmp_path / "ro.txt"
+    target.write_text("")
+    out_fd = os.open(target, os.O_RDONLY)
+    events_fd = os.open(target, os.O_RDONLY)
+    pipe = _pipe_with(b"one\ntwo\nthree\n")
+    try:
+        rt_exec._tee(pipe, out_fd, events_fd)
+        assert pipe.closed and _closed(events_fd)  # the events fd is closed once, after its first failed write
+    finally:
+        os.close(out_fd)
+
+
+def test_the_tee_with_no_events_file_copies_to_the_log(tmp_path: Path) -> None:
+    out = tmp_path / "log.txt"
+    out_fd = os.open(out, os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        rt_exec._tee(_pipe_with(b"one\n"), out_fd, None)
+    finally:
+        os.close(out_fd)
+    assert out.read_text() == "one\n"
+
+
+def test_a_cli_that_cant_start_closes_the_events_file(vault: Path, tmp_path: Path) -> None:
+    events = vault / ".scout-logs" / f"{NAME}{run_events.EVENTS_SUFFIX}"
+    before = len(os.listdir("/dev/fd"))
+    with pytest.raises(OSError):
+        rt_exec.run_with_timeout(
+            Launch(argv=(str(tmp_path / "no-such-cli"),)),
+            {"PATH": "/usr/bin:/bin"},
+            timeout_s=60,
+            runtime_name="agy",
+            events_to=events,
+        )
+    assert len(os.listdir("/dev/fd")) == before
