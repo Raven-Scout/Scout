@@ -129,13 +129,17 @@ def find_sign_in_url(raw: str) -> str | None:
 
 
 def is_sign_in_url(url: str) -> bool:
-    """True for an https address on claude.ai, claude.com or anthropic.com (or a subdomain)."""
+    """True for an https address on claude.ai, claude.com or anthropic.com (or a subdomain), with no
+    user or password part. The app's ``ClaudeSignIn.signInPage`` applies the same rule."""
     try:
         parts = urllib.parse.urlsplit(url)
         host = parts.hostname or ""
+        parts.port  # noqa: B018 - raises ValueError on a port that isn't a number
     except ValueError:
         return False
-    if parts.scheme != "https" or not _HOSTNAME_RE.fullmatch(host):
+    if parts.scheme != "https" or parts.username is not None or parts.password is not None:
+        return False
+    if not _HOSTNAME_RE.fullmatch(host):
         return False
     return any(host == h or host.endswith("." + h) for h in _SIGN_IN_HOSTS)
 
@@ -179,9 +183,14 @@ class VerifyResult:
 
 
 # Variables that change which credential Claude Code uses or where its requests go. With any of them
-# set, the check could pass without the new token (an API key, Bedrock, Vertex, Foundry) or send the
-# token somewhere other than Anthropic (a base URL, a proxy, extra trusted CAs, injected Node code).
-# Prefixes catch the ones Claude Code adds later in the same families.
+# set, the check could pass without the new token (an API key, Bedrock, Vertex, Foundry, --bare) or
+# send the token somewhere other than Anthropic (a base URL, extra trusted CAs, injected Node code,
+# plugin hooks). Prefixes catch the ones Claude Code adds later in the same families.
+#
+# Proxies (HTTP(S)_PROXY, ALL_PROXY, NO_PROXY) are kept: on a network that only reaches claude.ai
+# through one, the sign-in can't work without them. A CONNECT proxy only ever sees TLS, and every way
+# to make the CLI trust another certificate (NODE_EXTRA_CA_CERTS, NODE_TLS_REJECT_UNAUTHORIZED,
+# NODE_OPTIONS, SSL_CERT_FILE, SSL_CERT_DIR) is still dropped, so it can't read the token.
 _REROUTE_PREFIXES = (
     "ANTHROPIC_",  # API key, auth token, base URLs (incl. Bedrock/Vertex/Foundry), custom headers, model
     "CLAUDE_CODE_USE_",  # CLAUDE_CODE_USE_BEDROCK / _VERTEX / _FOUNDRY
@@ -195,10 +204,10 @@ _REROUTE_PREFIXES = (
 )
 _REROUTE_VARS = frozenset(
     {
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "NO_PROXY",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "CLAUDE_CODE_SIMPLE",  # the same as --bare, which never reads CLAUDE_CODE_OAUTH_TOKEN
+        "CLAUDE_CODE_PLUGIN_DIRS",  # its plugins' hooks would run with the token in their environment
         "GOOGLE_APPLICATION_CREDENTIALS",
         "CLAUDE_CODE_API_KEY_HELPER_TTL_MS",
         "DISABLE_TELEMETRY_PROXY",
@@ -207,20 +216,26 @@ _REROUTE_VARS = frozenset(
 
 
 def _rerouting(name: str) -> bool:
-    upper = name.upper()  # proxies are honoured in either case (https_proxy)
+    upper = name.upper()  # some are honoured in either case (ssl_cert_file)
     return upper in _REROUTE_VARS or upper.startswith(_REROUTE_PREFIXES)
 
 
 def _clean_env() -> dict[str, str]:
-    """This process's environment without any credential, provider, base-URL or proxy variable."""
+    """This process's environment without any credential, provider, base-URL or trust variable."""
     return {k: v for k, v in os.environ.items() if not _rerouting(k)}
 
 
-def _check_env(token: str | None) -> dict[str, str]:
-    """The environment for the check: the token (when given) and nothing that reroutes or replaces it."""
+def _check_env(token: str | None, *, config_dir: str | None = None) -> dict[str, str]:
+    """The environment for the check: the token (when given) and nothing that reroutes or replaces it.
+
+    ``config_dir`` becomes CLAUDE_CONFIG_DIR, so a stored login, a saved API key or a gateway in the
+    usual config (each of which outranks the token in the environment) can't stand in for the token.
+    """
     env = _clean_env()
     if token:
         env[claude_auth.ENV_VAR] = token
+    if config_dir:
+        env["CLAUDE_CONFIG_DIR"] = config_dir
     return env
 
 
@@ -253,17 +268,26 @@ def verify_token(
     """One headless call that signs in with ``token`` (or, with None, the interactive login).
 
     It runs in an empty temporary folder with no MCP servers, tools or user settings, so it
-    tests the sign-in and nothing else. Its output is read for the outcome and never passed on
-    unredacted.
+    tests the sign-in and nothing else. With a token it also gets an empty config folder of its
+    own (removed afterwards): nothing saved in the usual one can answer in the token's place, and
+    the check writes nothing there. Managed settings, which only an administrator can install,
+    still apply. Its output is read for the outcome and never passed on unredacted.
     """
     from scout.health import CLI_AUTH_FAILURE_ERE
 
-    with tempfile.TemporaryDirectory(prefix="scout-sign-in-check-") as cwd:
+    with contextlib.ExitStack() as stack:
+        cwd = stack.enter_context(tempfile.TemporaryDirectory(prefix="scout-sign-in-check-"))
+        # mkdtemp makes it 0700. Only with a token: without one the check is of the login itself.
+        config = (
+            stack.enter_context(tempfile.TemporaryDirectory(prefix="scout-sign-in-config-", ignore_cleanup_errors=True))
+            if token
+            else None
+        )
         try:
             proc = run(
                 verify_argv(claude_bin),
                 cwd=cwd,
-                env=_check_env(token),
+                env=_check_env(token, config_dir=config),
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
@@ -356,7 +380,6 @@ class _CancelGate:
     """Whether a stop signal still cancels the sign-in (see ``cancel_on_signals``)."""
 
     deferred: bool = False
-    pending: bool = False
 
 
 _GATE = _CancelGate()
@@ -603,12 +626,20 @@ def verify_document(status: claude_auth.AuthStatus, result: VerifyResult) -> dic
 
 
 def clear_document(
-    removed: bool, status: claude_auth.AuthStatus, *, error: str | None = None, busy: bool = False
+    removed: bool,
+    status: claude_auth.AuthStatus,
+    *,
+    error: str | None = None,
+    busy: bool = False,
+    lock_failed: bool = False,
 ) -> dict:
-    """``scoutctl auth clear --json``. ``busy``: a sign-in is under way, so nothing was touched."""
+    """``scoutctl auth clear --json``. ``busy``: a sign-in is under way; ``lock_failed``: the lock
+    file can't be used (``error`` names it). Either way nothing was touched."""
     doc: dict = {"schema_version": SCHEMA_VERSION, "removed": removed}
     if busy:
         doc["busy"] = True
+    if lock_failed:
+        doc["lock_failed"] = True
     if error is not None:
         doc["error"] = error
     return doc | {"status": status.to_dict()}
@@ -619,14 +650,12 @@ def cancel_on_signals() -> Iterator[None]:
     """Turn SIGTERM / SIGINT / SIGHUP into Cancelled, so the CLI is stopped before Scout exits.
 
     Only the first signal cancels, and only until ``defer_cancel``: after that (or after the first
-    one) signals are noted and ignored, so the store and the done line are always written whole.
+    one) signals are ignored, so the store and the done line are always written whole.
     """
     _GATE.deferred = False
-    _GATE.pending = False
 
     def handler(_signum: int, _frame: object) -> None:
         if _GATE.deferred:
-            _GATE.pending = True
             return
         _GATE.deferred = True
         raise Cancelled
@@ -659,10 +688,16 @@ def sign_in_lock(path: Path) -> Iterator[LockRefusal | None]:
     from scout import safe_write
 
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fh = safe_write.open_lock(path)  # refuses a planted link
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fh = safe_write.open_lock(path)  # refuses a planted link, dangling or not
+    except safe_write.UnsafeFileError as e:
+        yield unsafe_lock_refusal(path, e.why)
+        return
     except OSError as e:
-        yield LockRefusal("lock_failed", f"Couldn't use the sign-in lock at {path}: {e.strerror or e}")
+        yield LockRefusal(
+            "lock_failed",
+            f"Couldn't use the sign-in lock at {path}: {e.strerror or e}. Move what's in the way, then try again.",
+        )
         return
     with fh:
         try:
@@ -671,6 +706,13 @@ def sign_in_lock(path: Path) -> Iterator[LockRefusal | None]:
             yield LockRefusal("busy", BUSY_MESSAGE)
             return
         yield None
+
+
+def unsafe_lock_refusal(path: Path, why: str) -> LockRefusal:
+    """The refusal for a lock name holding ``why`` (a symlink, a hard link, …) instead of a file."""
+    return LockRefusal(
+        "lock_failed", f"The sign-in lock at {path} is {why}, not a plain file. Remove it and try again."
+    )
 
 
 LOCK_FILENAME = "claude-sign-in.lock"

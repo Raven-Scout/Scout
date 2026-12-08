@@ -31,6 +31,23 @@
       "store": "keychain"
     }
   },
+  "clear_lock_failed": {
+    "error": "The sign-in lock at /home/someone/.config/scout/claude-sign-in.lock is a symlink, not a plain file. Remove it and try again.",
+    "lock_failed": true,
+    "removed": false,
+    "schema_version": 1,
+    "status": {
+      "created_at": "2026-12-07T09:00:00Z",
+      "days_left": 365,
+      "expires_at": "2027-12-07T09:00:00Z",
+      "expiring": false,
+      "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "mode": "token",
+      "problems": [],
+      "schema_version": 1,
+      "store": "keychain"
+    }
+  },
   "sign_in_busy": {
     "event": "done",
     "message": "Another sign-in is already under way; nothing changed.",
@@ -90,6 +107,24 @@
       "schema_version": 1
     }
   ],
+  "sign_in_lock_failed": {
+    "event": "done",
+    "message": "The sign-in lock at /home/someone/.config/scout/claude-sign-in.lock is a symlink, not a plain file. Remove it and try again.",
+    "ok": false,
+    "reason": "lock_failed",
+    "schema_version": 1,
+    "status": {
+      "created_at": "2026-12-07T09:00:00Z",
+      "days_left": 365,
+      "expires_at": "2027-12-07T09:00:00Z",
+      "expiring": false,
+      "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "mode": "token",
+      "problems": [],
+      "schema_version": 1,
+      "store": "keychain"
+    }
+  },
   "sign_in_offline": {
     "event": "done",
     "message": "The new sign-in didn't pass its check: Error: connect ECONNREFUSED 127.0.0.1:443",

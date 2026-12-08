@@ -5670,21 +5670,27 @@ def _register_auth() -> None:
         import sys as _sys
 
         from scout import claude_auth as _ca
+        from scout import claude_sign_in as _si
 
         store = _ca.default_store()
-        if from_stdin:
-            code = _ca.store_pasted(store, _sys.stdin.read(), say=typer.echo)
-        else:
-            from scout.scripts.bootstrap import resolve_claude_bin
+        # The same lock as `auth sign-in` and `auth clear`, so the last store can't silently win.
+        with _si.sign_in_lock(_si.lock_path(store)) as refusal:
+            if refusal is not None:
+                typer.echo(refusal.message)
+                raise typer.Exit(code=2)
+            if from_stdin:
+                code = _ca.store_pasted(store, _sys.stdin.read(), say=typer.echo)
+            else:
+                from scout.scripts.bootstrap import resolve_claude_bin
 
-            code = _ca.setup_token(
-                store,
-                claude_bin=resolve_claude_bin(claude_bin),
-                interactive=_ca._has_terminal(),
-                run=_ca._run_inherited,
-                read_secret=_ca._read_secret,
-                say=typer.echo,
-            )
+                code = _ca.setup_token(
+                    store,
+                    claude_bin=resolve_claude_bin(claude_bin),
+                    interactive=_ca._has_terminal(),
+                    run=_ca._run_inherited,
+                    read_secret=_ca._read_secret,
+                    say=typer.echo,
+                )
         raise typer.Exit(code=code)
 
     @auth_app.command("status")
@@ -5726,7 +5732,7 @@ def _register_auth() -> None:
                 busy = refusal.reason == "busy"
                 message = _si.CLEAR_BUSY_MESSAGE if busy else refusal.message
                 if json_out:
-                    doc = _si.clear_document(False, _ca.status(store), error=message, busy=busy)
+                    doc = _si.clear_document(False, _ca.status(store), error=message, busy=busy, lock_failed=not busy)
                     typer.echo(_json.dumps(doc))
                 else:
                     typer.echo(message)

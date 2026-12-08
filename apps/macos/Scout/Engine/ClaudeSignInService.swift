@@ -230,6 +230,9 @@ final class ClaudeSignInService: ObservableObject {
         result = nil
         signInPage = nil
         asksForCode = false
+        // Set before the first await, so a Cancel pressed while Scout looks for Claude Code is kept.
+        let stop = StopRequest()
+        stopRequest = stop
         defer {
             running = nil
             stopRequest = nil
@@ -238,6 +241,12 @@ final class ClaudeSignInService: ObservableObject {
         }
         var args = Command.signIn.arguments
         if let claude = await claudePath(), !claude.isEmpty { args += ["--claude-bin", claude] }
+        if stop.value || Task.isCancelled {
+            result = .failed(Self.problem(ClaudeSignIn.Outcome(ok: false, reason: "cancelled",
+                                                               message: "Stopped before the sign-in began.",
+                                                               status: nil)))
+            return
+        }
         let process: any LineProcess
         do {
             process = try launcher.launch(executable: exe, arguments: args, environment: environment)
@@ -248,8 +257,6 @@ final class ClaudeSignInService: ObservableObject {
             return
         }
         running = process
-        let stop = StopRequest()
-        stopRequest = stop
         let reading = Task { @MainActor [weak self] in await self?.read(process, stop: stop) ?? false }
         let stoppedWithoutAWord = await withTaskCancellationHandler {
             await reading.value
@@ -310,7 +317,8 @@ final class ClaudeSignInService: ObservableObject {
         asksForCode = false
     }
 
-    /// Stop a sign-in under way. Nothing changes: the engine stores only a sign-in that passed its check.
+    /// Stop a sign-in under way. A stop before the new sign-in passed its check changes nothing; one
+    /// after it still stores the new sign-in (the engine finishes the store), and the result says so.
     func cancel() {
         stopRequest?.set()
         running?.terminate()
@@ -359,6 +367,9 @@ final class ClaudeSignInService: ObservableObject {
                 result = .failed(Problem(severity: .warning, title: "A sign-in is under way",
                                          fix: "Finish or cancel the sign-in, then try again.",
                                          details: signOut.error))
+            } else if signOut.lockFailed {
+                let text = ClaudeSignIn.lockFailedText(signOut.error)
+                result = .failed(Problem(severity: .error, title: text.title, fix: text.fix, details: signOut.error))
             } else if signOut.removed {
                 // The sign-in is gone even when its record couldn't be removed: runs use the login now.
                 result = .signedOut
@@ -378,7 +389,7 @@ final class ClaudeSignInService: ObservableObject {
     // MARK: -
 
     nonisolated static func problem(_ outcome: ClaudeSignIn.Outcome) -> Problem {
-        let text = ClaudeSignIn.failureText(outcome.reason, checkReason: outcome.checkReason)
+        let text = ClaudeSignIn.failureText(outcome.reason, checkReason: outcome.checkReason, message: outcome.message)
         return Problem(severity: outcome.reason == "cancelled" ? .info : .error, title: text.title,
                        fix: text.fix, details: outcome.message)
     }

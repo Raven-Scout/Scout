@@ -69,6 +69,8 @@ nonisolated enum ClaudeSignIn {
         let status: Status?
         /// A sign-in was under way, so nothing was touched.
         var busy = false
+        /// Scout's sign-in lock file can't be used (`error` names it), so nothing was touched.
+        var lockFailed = false
     }
 
     // MARK: Parsing
@@ -91,6 +93,7 @@ nonisolated enum ClaudeSignIn {
         let schema_version: Int
         let verify: WireVerify?
         let busy: Bool?
+        let lock_failed: Bool?
         let event: String?
         let url: String?
         let ok: Bool?
@@ -144,15 +147,17 @@ nonisolated enum ClaudeSignIn {
 
     static func parseSignOut(_ data: Data) -> SignOut? {
         guard let w = line(data), let removed = w.removed else { return nil }
-        return SignOut(removed: removed, error: w.error, status: status(w.status), busy: w.busy ?? false)
+        return SignOut(removed: removed, error: w.error, status: status(w.status), busy: w.busy ?? false,
+                       lockFailed: w.lock_failed ?? false)
     }
 
-    /// The sign-in page, only when it is Claude's own (https, a claude.ai / claude.com / anthropic.com host).
-    /// The host must be plain letters, digits, dots and hyphens: an address whose text merely ends in a
-    /// trusted name (`evil.example\\.claude.ai`, `evil.example%2f.claude.ai`) is refused, whatever the
-    /// URL parser makes of it. The engine applies the same rule (`claude_sign_in.is_sign_in_url`).
+    /// The sign-in page, only when it is Claude's own (https, a claude.ai / claude.com / anthropic.com host,
+    /// no user or password part, a port that is a number). The host must be plain letters, digits, dots
+    /// and hyphens: an address whose text merely ends in a trusted name (`evil.example\\.claude.ai`,
+    /// `evil.example%2f.claude.ai`) is refused, whatever the URL parser makes of it. The engine applies
+    /// the same rule (`claude_sign_in.is_sign_in_url`).
     static func signInPage(_ raw: String) -> URL? {
-        guard let url = URL(string: raw), url.scheme?.lowercased() == "https", url.user == nil,
+        guard let url = URL(string: raw), url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
               let host = url.host(percentEncoded: true)?.lowercased(), !host.isEmpty,
               host.unicodeScalars.allSatisfy({ hostCharacters.contains($0) })
         else { return nil }
@@ -209,10 +214,13 @@ nonisolated enum ClaudeSignIn {
     }
 
     /// A failed sign-in, in plain words, by the engine's reason (and, for a failed check, the check's).
-    static func failureText(_ reason: String, checkReason: String? = nil) -> (title: String, fix: String) {
+    /// `message` is the engine's own sentence, used where it names something only it knows (a file).
+    static func failureText(_ reason: String, checkReason: String? = nil, message: String? = nil) -> (title: String, fix: String) {
         switch reason {
         case "busy":
             return ("Another sign-in is already under way", "Finish or cancel the sign-in that's running, then try again.")
+        case "lock_failed":
+            return lockFailedText(message)
         case "verify_failed" where checkReason == "network" || checkReason == "timed_out":
             return ("Scout couldn't reach Claude to check the new sign-in", "Nothing changed. Check your internet connection, then try again.")
         case "verify_failed" where checkReason == "no_claude":
@@ -234,6 +242,16 @@ nonisolated enum ClaudeSignIn {
         default:
             return ("Sign-in didn't work", "Nothing changed. Try again; if it keeps happening, copy the details for support.")
         }
+    }
+
+    /// Scout's sign-in lock file (in `~/.config/scout`) can't be used, so every try fails the same way
+    /// until it is moved. The engine's message names the file and what is wrong with it.
+    static func lockFailedText(_ message: String?) -> (title: String, fix: String) {
+        let named = message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let fix = named.isEmpty
+            ? "Scout's sign-in lock file in your home folder's .config/scout folder can't be used. Remove it, then try again."
+            : named
+        return ("A file is in the way of the sign-in", "Nothing changed. " + fix)
     }
 
     /// The status in a short line: "Uses your Claude login" or "Own sign-in until 7 Dec 2027".

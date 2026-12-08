@@ -72,6 +72,46 @@ struct ClaudeSignInTests {
         #expect(offline.reason == "verify_failed" && offline.checkReason == "network")
         #expect(r.checkReason == "rejected")
         #expect(busy.reason == "busy" && !busy.ok)
+
+        guard case .done(let lockFailed)? = ClaudeSignIn.parseEvent(try Self.document("sign_in_lock_failed"))
+        else { Issue.record("not a done line"); return }
+        #expect(lockFailed.reason == "lock_failed" && !lockFailed.ok)
+        #expect(lockFailed.message.contains("claude-sign-in.lock"))
+        let clearLock = try #require(ClaudeSignIn.parseSignOut(try Self.document("clear_lock_failed")))
+        #expect(clearLock.lockFailed && !clearLock.busy && !clearLock.removed)
+        #expect(clearLock.error?.contains("claude-sign-in.lock") == true)
+        #expect(!clearBusy.lockFailed && !clear.lockFailed)
+    }
+
+    /// A lock file Scout can't use fails every try the same way, so the copy names the file to move
+    /// instead of "try again" or the keychain (review of #901).
+    @Test func aLockInTheWayIsNamed() throws {
+        let engine = "The sign-in lock at /home/someone/.config/scout/claude-sign-in.lock is a symlink, not a plain file. Remove it and try again."
+        let named = ClaudeSignIn.failureText("lock_failed", message: engine)
+        #expect(named.title == "A file is in the way of the sign-in")
+        #expect(named.fix.contains("/home/someone/.config/scout/claude-sign-in.lock"))
+        #expect(!named.fix.contains("keychain") && named.fix.hasPrefix("Nothing changed."))
+        let unnamed = ClaudeSignIn.failureText("lock_failed")
+        #expect(unnamed.fix.contains(".config/scout") && unnamed.title == named.title)
+    }
+
+    @Test func aSignInOrSignOutBlockedByTheLockSaysWhichFile() async throws {
+        let launcher = ScriptedLauncher(lines: [String(decoding: try Self.document("sign_in_lock_failed"), as: UTF8.self)])
+        let svc = service(RuleBasedRunner(), launcher: launcher)
+        await svc.signIn()
+        guard case .failed(let signing)? = svc.result else { Issue.record("not failed"); return }
+        #expect(signing.title == "A file is in the way of the sign-in")
+        #expect(signing.fix?.contains("claude-sign-in.lock") == true)
+
+        let runner = RuleBasedRunner()
+        runner.on(tool: "scoutctl", prefix: ["auth", "clear", "--json"],
+                  stdout: String(decoding: try Self.document("clear_lock_failed"), as: UTF8.self), exit: 2)
+        let other = service(runner)
+        await other.signOut()
+        guard case .failed(let clearing)? = other.result else { Issue.record("not failed"); return }
+        #expect(clearing.title == "A file is in the way of the sign-in")
+        #expect(clearing.fix?.contains("claude-sign-in.lock") == true)
+        #expect(clearing.fix?.contains("keychain") == false)
     }
 
     @Test func aFailedCheckSaysWhyItFailed() {
@@ -111,6 +151,10 @@ struct ClaudeSignInTests {
         #"https://claude.ai@evil.example/oauth/authorize"#,
         #"https://claude.ai.evil.example/oauth/authorize"#,
         #"http://claude.ai/oauth/authorize"#,
+        #"https://user:pw@claude.ai/oauth/authorize"#,
+        #"https://:pw@claude.ai/oauth/authorize"#,
+        #"https://@claude.ai/oauth/authorize"#,
+        #"https://claude.ai:notaport/oauth/authorize"#,
     ])
     func lookalikeSignInPagesAreRefused(_ raw: String) {
         #expect(ClaudeSignIn.signInPage(raw) == nil, "\(raw)")
@@ -276,6 +320,33 @@ struct ClaudeSignInTests {
         #expect(svc.phase == .idle)
     }
 
+    /// A Cancel (or a closed sheet) while Scout is still looking for Claude Code is kept: the engine is
+    /// never started.
+    @Test(arguments: [false, true])
+    func aStopBeforeTheEngineStartsIsKept(closeTheSheet: Bool) async throws {
+        final class Looking { var started = false }
+        let looking = Looking()
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let launcher = ScriptedLauncher(lines: try Self.eventLines())
+        let svc = ClaudeSignInService(runner: RuleBasedRunner(), launcher: launcher, environment: [:],
+                                      scoutctl: { Self.scoutctl },
+                                      claudePath: {
+                                          looking.started = true
+                                          for await _ in gate { break }
+                                          return "/opt/fake/bin/claude"
+                                      })
+        let task = Task { await svc.signIn() }
+        while !looking.started { await Task.yield() }
+        if closeTheSheet { task.cancel() } else { svc.cancel() }
+        release.yield(())
+        release.finish()
+        await task.value
+        #expect(launcher.launched == nil)
+        guard case .failed(let problem)? = svc.result else { Issue.record("no result"); return }
+        #expect(problem.title == "Sign-in cancelled" && problem.severity == .info)
+        #expect(svc.phase == .idle)
+    }
+
     @Test func aStopTheEngineDidntAnswerReadsAsCancelled() async throws {
         let runner = RuleBasedRunner()
         runner.on(tool: "scoutctl", prefix: ["auth", "status", "--json"],
@@ -377,7 +448,7 @@ struct ClaudeSignInTests {
                      ClaudeSignIn.cannotSignInProblem(details: nil).fix ?? "",
                      ClaudeSignIn.cannotSignInProblem(details: nil, renew: true).title]
         for reason in ["cancelled", "timed_out", "no_claude", "cli_failed", "verify_rejected", "verify_failed",
-                       "store_failed", "busy", "something_new"] {
+                       "store_failed", "busy", "lock_failed", "something_new"] {
             let text = ClaudeSignIn.failureText(reason)
             lines += [text.title, text.fix]
         }

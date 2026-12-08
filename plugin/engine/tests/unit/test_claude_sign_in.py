@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import signal
+import stat
 import subprocess
 import sys
 import textwrap
@@ -164,6 +165,10 @@ LOOKALIKE_URLS = [
     "https://claude.ai@evil.example/oauth/authorize",
     "https://claude.ai.evil.example/oauth/authorize",
     "http://claude.ai/oauth/authorize",
+    "https://user:pw@claude.ai/oauth/authorize",
+    "https://:pw@claude.ai/oauth/authorize",
+    "https://@claude.ai/oauth/authorize",
+    "https://claude.ai:notaport/oauth/authorize",
 ]
 
 
@@ -454,15 +459,37 @@ def test_the_sign_in_lock_admits_one_holder(tmp_path: Path) -> None:
         assert again is None
 
 
-def test_a_planted_link_at_the_lock_is_refused(tmp_path: Path) -> None:
+@pytest.mark.parametrize("dangling", [False, True])
+def test_a_planted_link_at_the_lock_is_refused(tmp_path: Path, dangling: bool) -> None:
     target = tmp_path / "elsewhere"
-    target.write_text("keep", encoding="utf-8")
+    if not dangling:
+        target.write_text("keep", encoding="utf-8")
     path = tmp_path / "cfg" / si.LOCK_FILENAME
     path.parent.mkdir()
     path.symlink_to(target)
     with si.sign_in_lock(path) as refusal:
         assert refusal is not None and refusal.reason == "lock_failed"
-    assert target.read_text(encoding="utf-8") == "keep"
+        assert str(path) in refusal.message and "a symlink, not a plain file" in refusal.message
+        assert "write through" not in refusal.message
+    if dangling:  # O_CREAT through the link would have made the target
+        assert not target.exists()
+    else:
+        assert target.read_text(encoding="utf-8") == "keep"
+
+
+def test_the_lock_folder_is_made_private(tmp_path: Path) -> None:
+    path = tmp_path / "cfg" / si.LOCK_FILENAME
+    with si.sign_in_lock(path) as refusal:
+        assert refusal is None
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+
+
+def test_a_lock_that_cant_be_made_is_reported(tmp_path: Path) -> None:
+    blocker = tmp_path / "cfg"
+    blocker.write_text("a file where the folder goes", encoding="utf-8")
+    with si.sign_in_lock(blocker / si.LOCK_FILENAME) as refusal:
+        assert refusal is not None and refusal.reason == "lock_failed"
+        assert str(blocker / si.LOCK_FILENAME) in refusal.message
 
 
 def test_no_core_dumps_while_signing_in() -> None:
@@ -539,18 +566,30 @@ REROUTING_ENV = {
     "ANTHROPIC_AUTH_TOKEN": "fake-auth-token-not-real",
     "AWS_BEARER_TOKEN_BEDROCK": "fake-bedrock-not-real",
     "CLOUD_ML_REGION": "us-east5",
-    "HTTPS_PROXY": "http://proxy.invalid:8080",
-    "https_proxy": "http://proxy.invalid:8080",
-    "ALL_PROXY": "socks5://proxy.invalid:1080",
     "NODE_OPTIONS": "--require /nonexistent/fake.js",
     "NODE_EXTRA_CA_CERTS": "/nonexistent/fake-ca.pem",
+    "NODE_TLS_REJECT_UNAUTHORIZED": "0",
+    "SSL_CERT_FILE": "/nonexistent/fake-ca.pem",
+    "ssl_cert_dir": "/nonexistent/fake-certs",
+    "CLAUDE_CODE_SIMPLE": "1",
+    "CLAUDE_CODE_PLUGIN_DIRS": "/nonexistent/fake-plugins",
     "CLAUDE_CODE_CLIENT_CERT": "/nonexistent/fake-cert.pem",
     "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR": "9",
 }
 
+# Kept: without them a network that only reaches claude.ai through a proxy can't sign in at all, and
+# with every trust variable above dropped a CONNECT proxy only sees TLS.
+PROXY_ENV = {
+    "HTTPS_PROXY": "http://proxy.invalid:8080",
+    "https_proxy": "http://proxy.invalid:8080",
+    "HTTP_PROXY": "http://proxy.invalid:8080",
+    "ALL_PROXY": "socks5://proxy.invalid:1080",
+    "NO_PROXY": "localhost",
+}
+
 
 def test_the_check_and_the_sign_in_drop_every_rerouting_variable(monkeypatch: pytest.MonkeyPatch) -> None:
-    for k, v in REROUTING_ENV.items():
+    for k, v in (REROUTING_ENV | PROXY_ENV).items():
         monkeypatch.setenv(k, v)
     monkeypatch.setenv(claude_auth.ENV_VAR, OLD)
     monkeypatch.setenv("SCOUT_FAKE_KEEP", "kept")
@@ -566,7 +605,41 @@ def test_the_check_and_the_sign_in_drop_every_rerouting_variable(monkeypatch: py
     for env in (seen, si._pty_env()):
         leaked = sorted(k for k in REROUTING_ENV if k in env)
         assert leaked == [], leaked
+        assert {k: env.get(k) for k in PROXY_ENV} == PROXY_ENV
     assert claude_auth.ENV_VAR not in si._pty_env()
+
+
+def test_the_check_with_a_token_gets_an_empty_private_config_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    usual = tmp_path / "usual-config"
+    usual.mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(usual))
+    seen: list[tuple[str, int, list[str]]] = []
+
+    def run(argv: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
+        folder = Path(kw["env"]["CLAUDE_CONFIG_DIR"])  # type: ignore[index]
+        seen.append((str(folder), stat.S_IMODE(folder.stat().st_mode), sorted(os.listdir(folder))))
+        (folder / "written-by-the-check.json").write_text("{}", encoding="utf-8")
+        return subprocess.CompletedProcess(argv, 0, "OK", "")
+
+    assert si.verify_token(FAKE, claude_bin="claude", run=run).ok
+    [(folder, mode, contents)] = seen
+    assert folder != str(usual) and mode == 0o700 and contents == []
+    assert not Path(folder).exists()  # removed afterwards
+    assert os.listdir(usual) == []
+
+
+def test_the_check_of_the_login_keeps_the_usual_config_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "usual-config"))
+    seen: dict[str, str] = {}
+
+    def run(argv: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
+        seen.update(kw["env"])  # type: ignore[arg-type]
+        return subprocess.CompletedProcess(argv, 0, "OK", "")
+
+    assert si.verify_token(None, claude_bin="claude", run=run).ok
+    assert seen["CLAUDE_CONFIG_DIR"] == str(tmp_path / "usual-config")
 
 
 def test_verify_token_timeout_and_missing_cli(tmp_path: Path) -> None:
@@ -650,7 +723,22 @@ def test_cli_sign_in_and_clear_wait_for_a_sign_in_under_way(home: Path, claude: 
         assert clearing.exit_code == 2
         doc = json.loads(clearing.output)
         assert doc["busy"] is True and doc["removed"] is False
+        pasting = runner.invoke(app, ["auth", "setup-token", "--stdin"], input=FAKE + "\n")
+        assert pasting.exit_code == 2 and si.BUSY_MESSAGE in pasting.output
     assert store.read() == OLD
+
+
+def test_cli_setup_token_reports_a_lock_it_cant_use(home: Path) -> None:
+    lock = si.lock_path(claude_auth.default_store())
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.symlink_to(home / "elsewhere")
+    result = runner.invoke(app, ["auth", "setup-token", "--stdin"], input=FAKE + "\n")
+    assert result.exit_code == 2 and "a symlink, not a plain file" in result.output
+    clearing = runner.invoke(app, ["auth", "clear", "--json"])
+    assert clearing.exit_code == 2
+    doc = json.loads(clearing.output)
+    assert doc["lock_failed"] is True and "busy" not in doc and str(lock) in doc["error"]
+    assert not (home / "elsewhere").exists()
 
 
 def test_cli_clear_json_reports_a_record_it_couldnt_remove(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:

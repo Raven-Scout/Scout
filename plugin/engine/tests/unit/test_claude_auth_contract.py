@@ -87,6 +87,12 @@ def build(tmp_path: Path) -> dict:
     docs["clear_busy"] = si.clear_document(
         False, claude_auth.status(store, now=NOW), error=si.CLEAR_BUSY_MESSAGE, busy=True
     )
+    # A fixed, made-up path: the real one is the account's ~/.config/scout.
+    unsafe = si.unsafe_lock_refusal(Path("/home/someone/.config/scout") / si.LOCK_FILENAME, "a symlink")
+    docs["sign_in_lock_failed"] = si.refused_result(store, unsafe, now=NOW).to_dict()
+    docs["clear_lock_failed"] = si.clear_document(
+        False, claude_auth.status(store, now=NOW), error=unsafe.message, lock_failed=True
+    )
     removed = claude_auth.clear_token(store)
     docs["clear"] = si.clear_document(removed, claude_auth.status(store, now=NOW))
     docs["status_login_after_clear"] = claude_auth.status(store, now=NOW).to_dict()
@@ -143,4 +149,8 @@ def test_the_shapes_the_app_relies_on(tmp_path: Path) -> None:
     )
     assert docs["sign_in_busy"]["reason"] == "busy" and docs["sign_in_busy"]["ok"] is False
     assert docs["clear_busy"]["busy"] is True and docs["clear_busy"]["removed"] is False
+    assert docs["sign_in_lock_failed"]["reason"] == "lock_failed"
+    assert si.LOCK_FILENAME in docs["sign_in_lock_failed"]["message"]
+    assert docs["clear_lock_failed"]["lock_failed"] is True and docs["clear_lock_failed"]["removed"] is False
+    assert si.LOCK_FILENAME in docs["clear_lock_failed"]["error"]
     assert docs["clear"]["removed"] is True and docs["clear"]["status"]["mode"] == "login"
