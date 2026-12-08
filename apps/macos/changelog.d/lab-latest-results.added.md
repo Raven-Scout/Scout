@@ -1,0 +1,1 @@
+- Each Lab thread now opens with where it stands and its latest results, and the Lab list shows each thread's newest result.

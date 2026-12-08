@@ -31,18 +31,20 @@ nonisolated struct LabRow: Identifiable, Equatable {
     let isBroken: Bool
     /// The thread's `visibility` is private: the row shows the Private pill.
     let isPrivate: Bool
+    /// "Latest: T3b — <headline> · 2 days ago"; nil when the thread has no result yet.
+    let latestLine: String?
 }
 
 /// Pure logic behind the Lab list: its groups, row text and markers, and the sidebar badge.
 nonisolated enum LabListModel {
     /// Non-empty groups only, in `LabGroup` order, each keeping the engine's row order.
     /// Each thread appears once; a row's reason is the first of proposed, close proposal, planned.
-    static func groups(_ list: LabListDocument, seen: LabSeenStore) -> [(LabGroup, [LabRow])] {
+    static func groups(_ list: LabListDocument, seen: LabSeenStore, now: Date = Date()) -> [(LabGroup, [LabRow])] {
         var buckets: [LabGroup: [LabRow]] = [:]
         for thread in list.threads {
             let reason = needsYouReason(thread)
             let group = reason == nil ? group(for: thread.status) : .needsYou
-            buckets[group, default: []].append(row(thread, reason: reason, seen: seen))
+            buckets[group, default: []].append(row(thread, reason: reason, seen: seen, now: now))
         }
         return LabGroup.allCases.compactMap { group in
             guard let rows = buckets[group], !rows.isEmpty else { return nil }
@@ -75,6 +77,15 @@ nonisolated enum LabListModel {
     static func unseen(_ row: LabThreadSummary, seen: LabSeenStore) -> Int {
         guard let newest = seen.newestSeen(row.slug) else { return row.scoutReplies.count }
         return row.scoutReplies.filter { !$0.stamp.isEmpty && $0.stamp > newest }.count
+    }
+
+    /// "Latest: T3b — <headline> · 2 days ago", or without the day when the item is undated
+    /// or its date can't be read. The headline is shown as the engine gives it. nil for nil.
+    static func latestText(_ latest: LabLatest?, now: Date) -> String? {
+        guard let latest else { return nil }
+        var text = "Latest: \(latest.id) — \(latest.headline)"
+        if let day = relativeDay(latest.date, now: now) { text += " · \(day)" }
+        return text
     }
 
     // MARK: - Days
@@ -137,7 +148,7 @@ nonisolated enum LabListModel {
         }
     }
 
-    private static func row(_ thread: LabThreadSummary, reason: String?, seen: LabSeenStore) -> LabRow {
+    private static func row(_ thread: LabThreadSummary, reason: String?, seen: LabSeenStore, now: Date) -> LabRow {
         LabRow(
             id: thread.slug,
             title: thread.title,
@@ -148,7 +159,8 @@ nonisolated enum LabListModel {
             unseenReplies: unseen(thread, seen: seen),
             needsYouReason: reason,
             isBroken: thread.error != nil || thread.problems > 0,
-            isPrivate: LabThreadModel.isPrivate(visibility: thread.visibility, path: thread.path)
+            isPrivate: LabThreadModel.isPrivate(visibility: thread.visibility, path: thread.path),
+            latestLine: latestText(thread.latest, now: now)
         )
     }
 }

@@ -238,6 +238,11 @@ struct LabListView: View {
         }
     }
 
+    /// A row's third line: its newest result, else progress and last run.
+    nonisolated static func thirdLine(_ row: LabRow) -> String {
+        row.latestLine ?? "\(row.progress) · \(lastRunText(row.lastRun))"
+    }
+
     // MARK: - Dates
 
     /// "Last run Nov 21" from the engine's `last_run` stamp (`2026-11-21T01:11`
@@ -297,7 +302,7 @@ private struct LabRowView: View {
                 .foregroundStyle(DS.Ink.p2)
                 .lineLimit(1)
                 .truncationMode(.tail)
-            Text("\(row.progress) · \(LabListView.lastRunText(row.lastRun))")
+            Text(LabListView.thirdLine(row))
                 .font(DS.font(.caption))
                 .foregroundStyle(DS.Ink.p3)
                 .lineLimit(1)

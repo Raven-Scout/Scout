@@ -258,9 +258,16 @@ struct LabListViewTests {
 
     // MARK: - Keyboard, retry, privacy
 
-    private static func row(_ id: String, _ title: String) -> LabRow {
-        LabRow(id: id, title: title, question: "?", progress: "", lastRun: nil, hasExperiment: false,
-               unseenReplies: 0, needsYouReason: nil, isBroken: false, isPrivate: false)
+    private static func row(_ id: String, _ title: String, latestLine: String? = nil) -> LabRow {
+        LabRow(id: id, title: title, question: "?", progress: "2 of 4 open", lastRun: nil, hasExperiment: false,
+               unseenReplies: 0, needsYouReason: nil, isBroken: false, isPrivate: false, latestLine: latestLine)
+    }
+
+    /// The row's third line is its newest result, else progress and last run.
+    @Test func thirdLineShowsLatestElseProgress() {
+        let withLatest = Self.row("a", "A", latestLine: "Latest: T3b — it held · today")
+        #expect(LabListView.thirdLine(withLatest) == "Latest: T3b — it held · today")
+        #expect(LabListView.thirdLine(Self.row("b", "B")) == "2 of 4 open · No runs yet")
     }
 
     /// ↑ ↓ Home End walk the rows as drawn: groups in order, a collapsed group's rows

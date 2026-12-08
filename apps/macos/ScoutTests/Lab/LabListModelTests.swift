@@ -254,6 +254,38 @@ struct LabListModelTests {
         #expect(day("2026-11-22") == "Nov 22")
     }
 
+    // MARK: - Latest line
+
+    @Test func latestTextWithAndWithoutADate() throws {
+        // `latestText` reads days in the machine's zone, so build `now` there.
+        let now = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: 21, hour: 12)))
+        let dated = LabLatest(kind: "experiment", id: "T3b", headline: "the check held", verdict: "PASS", date: "2026-11-19")
+        #expect(LabListModel.latestText(dated, now: now) == "Latest: T3b — the check held · 2 days ago")
+        let undated = LabLatest(kind: "experiment", id: "T3b", headline: "the check held", verdict: nil, date: nil)
+        #expect(LabListModel.latestText(undated, now: now) == "Latest: T3b — the check held")
+        #expect(LabListModel.latestText(nil, now: now) == nil)
+    }
+
+    @Test func rowBuiltFromTheFixtureShowsItsLatest() throws {
+        let (seen, cleanup) = Self.freshStore(); defer { cleanup() }
+        let doc = try Self.list { _ in }
+        let latest = try #require(doc.threads[0].latest)
+        // Noon on the fixture's day in the machine's own zone, which `groups` reads it in.
+        let noon = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: 21, hour: 12)))
+        let row = try #require(LabListModel.groups(doc, seen: seen, now: noon).first?.1.first)
+        let line = try #require(row.latestLine)
+        #expect(line.hasPrefix("Latest: \(latest.id) — "))
+        #expect(line.contains(latest.headline))
+        #expect(line.hasSuffix(" · today"))
+    }
+
+    @Test func rowWithoutLatestHasNoLatestLine() throws {
+        let (seen, cleanup) = Self.freshStore(); defer { cleanup() }
+        let doc = try Self.list { $0.latest = nil }
+        let row = try #require(LabListModel.groups(doc, seen: seen).first?.1.first)
+        #expect(row.latestLine == nil)
+    }
+
     @Test func relativeDayIsNilForNilOrUnreadable() {
         func day(_ iso: String?) -> String? { LabListModel.relativeDay(iso, now: Self.now, calendar: Self.utc) }
         #expect(day(nil) == nil)
