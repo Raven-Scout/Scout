@@ -59,7 +59,8 @@ def vault(tmp_path: Path) -> Path:
 
 def test_show_carries_feed_and_standing(vault: Path) -> None:
     doc = summary.lab_thread(vault, "summary-drift", now=NOW)
-    assert doc["standing"]["as_of"] == "2026-11-21T09:00" and doc["standing"]["results_since"] == 3
+    assert doc["standing"]["as_of"] == "2026-11-21T09:00" and doc["standing"]["results_since"] == 2
+    # T4 (Nov 22) and T1 (Nov 21, no time); the 01:11 run came before the 09:00 stamp
     assert doc["feed"][0]["id"] == "T4"  # a full reader sees T4 (2026-11-22)
     assert {r["id"] for r in doc["in_progress"]} == {"T2", "T3"} and doc["private_results"] == 0
 
@@ -69,14 +70,14 @@ def test_partial_reader_never_sees_a_private_study(vault: Path) -> None:
     doc = summary.lab_thread(vault, "summary-drift", labels=labels, full=False, now=NOW)
     text = json.dumps(doc) + json.dumps(summary.lab_list(vault, labels, full=False, now=NOW))
     assert "T4" not in text and "drift-T4" not in text and doc["private_results"] == 1
-    assert doc["standing"]["results_since"] == 2  # counted over what this reader can see
+    assert doc["standing"]["results_since"] == 1  # counted over what this reader can see: T1
 
 
 def test_list_row_latest(vault: Path) -> None:
     [row] = summary.lab_list(vault, None, full=True, now=NOW)["threads"]
     assert row["latest"]["id"] == "T4" and row["in_progress"] == 2
     assert set(row["latest"]) == {"kind", "id", "headline", "verdict", "date"}
-    assert row["standing_as_of"] == "2026-11-21T09:00" and row["results_since_standing"] == 3
+    assert row["standing_as_of"] == "2026-11-21T09:00" and row["results_since_standing"] == 2
 
 
 def test_empty_standing_reads_as_none_in_show_and_list(vault: Path) -> None:

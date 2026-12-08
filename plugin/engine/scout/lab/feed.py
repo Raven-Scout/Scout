@@ -123,9 +123,14 @@ def build(
             running.append(RunningItem("study", n.sid, n.title, n.since, n.rel))
 
     # Only studies this reader can see: a hidden result must not make a visible prereg vanish.
+    begun = {n.sid for n in studies if n.status in ("done", "running")}
     started = {n.sid for n in studies if n.status in ("done", "running") and visible(n.rel)}
     for n in mine:
-        if n.type == PREREG_TYPE and n.status == "registered" and n.sid not in started and shown(n.rel):
+        if n.type != PREREG_TYPE or n.status != "registered" or n.sid in started:
+            continue
+        if n.sid in begun and not visible(n.rel):
+            continue  # its hidden study is already counted in private once
+        if shown(n.rel):
             running.append(RunningItem("prereg", n.sid, n.title, n.since, n.rel))
 
     for e in thread.experiments:
@@ -165,7 +170,8 @@ def build(
 
 
 def results_since(items: list[FeedItem], as_of: str | None, covers: Collection[str]) -> int:
-    """Dated items after ``as_of``'s day, plus same-day items that ``covers`` doesn't name."""
+    """Dated items after ``as_of``'s day, plus same-day items that ``covers`` doesn't name. A same-day item that
+    carries a time no later than a timed ``as_of`` came before it, so it is not counted either."""
     count = 0
     for item in items:
         if not item.date:
@@ -173,6 +179,8 @@ def results_since(items: list[FeedItem], as_of: str | None, covers: Collection[s
         if as_of is None or item.date[:10] > as_of[:10]:
             count += 1
         elif item.date[:10] == as_of[:10] and item.key not in covers:
+            if len(item.date) > 10 and len(as_of) > 10 and item.date <= as_of:
+                continue
             count += 1
     return count
 

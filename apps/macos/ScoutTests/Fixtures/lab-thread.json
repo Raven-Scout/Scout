@@ -124,7 +124,7 @@
     },
     {
       "date": "2026-11-21",
-      "headline": "Pre-registered verdict: KILL if the length rule misses more than a third of the rewrites.",
+      "headline": "The length rule missed 11 of the 30 rewrites, more than the third the pre-registration allowed, so the rule was dropped.",
       "id": "T1",
       "kind": "study",
       "ref": "knowledge-base/projects/drift-studies/research/drift-T1-length-rule.md",
@@ -234,7 +234,7 @@
   "slug": "summary-drift",
   "standing": {
     "as_of": "2026-11-21T09:00",
-    "results_since": 3,
+    "results_since": 2,
     "text": "Changed length alone is a weak staleness signal.\nHashing the cited sections is the next thing to try."
   },
   "status": "active",
