@@ -256,13 +256,29 @@ struct LabListModelTests {
 
     // MARK: - Latest line
 
-    @Test func latestTextWithAndWithoutADate() throws {
+    @Test func latestTextNamesTheItemByItsKind() throws {
         // `latestText` reads days in the machine's zone, so build `now` there.
         let now = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: 21, hour: 12)))
-        let dated = LabLatest(kind: "experiment", id: "T3b", headline: "the check held", verdict: "PASS", date: "2026-11-19")
-        #expect(LabListModel.latestText(dated, now: now) == "Latest: T3b — the check held · 2 days ago")
-        let undated = LabLatest(kind: "experiment", id: "T3b", headline: "the check held", verdict: nil, date: nil)
-        #expect(LabListModel.latestText(undated, now: now) == "Latest: T3b — the check held")
+        func text(_ kind: String, _ id: String, _ headline: String = "the check held",
+                  _ date: String? = "2026-11-19") -> String? {
+            LabListModel.latestText(LabLatest(kind: kind, id: id, headline: headline, verdict: nil, date: date), now: now)
+        }
+        // A study, an experiment or a prereg: by its id.
+        #expect(text("study", "T3b") == "Latest: T3b — the check held · 2 days ago")
+        #expect(text("experiment", "E2") == "Latest: E2 — the check held · 2 days ago")
+        #expect(text("prereg", "T5") == "Latest: T5 — the check held · 2 days ago")
+        // A question: answered.
+        #expect(text("question", "Q1") == "Latest: Q1 answered — the check held · 2 days ago")
+        // A research run: never its raw stamp.
+        #expect(text("run", "2026-11-21T01:11", "it read three papers", "2026-11-21T01:11")
+                == "Latest: research run — it read three papers · today")
+        // An empty headline drops " — <headline>".
+        #expect(text("run", "2026-11-21T01:11", "  ", "2026-11-21T01:11") == "Latest: research run · today")
+        #expect(text("study", "T3b", "") == "Latest: T3b · 2 days ago")
+        // No readable date drops " · <day>".
+        #expect(text("study", "T3b", "the check held", nil) == "Latest: T3b — the check held")
+        #expect(text("question", "Q1", "the check held", "TBD") == "Latest: Q1 answered — the check held")
+        #expect(text("run", "x", " ", nil) == "Latest: research run")
         #expect(LabListModel.latestText(nil, now: now) == nil)
     }
 
@@ -270,13 +286,12 @@ struct LabListModelTests {
         let (seen, cleanup) = Self.freshStore(); defer { cleanup() }
         let doc = try Self.list { _ in }
         let latest = try #require(doc.threads[0].latest)
+        // The list fixture is a partial reader's: its newest item is the research run.
+        #expect(latest.kind == "run")
         // Noon on the fixture's day in the machine's own zone, which `groups` reads it in.
         let noon = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: 21, hour: 12)))
         let row = try #require(LabListModel.groups(doc, seen: seen, now: noon).first?.1.first)
-        let line = try #require(row.latestLine)
-        #expect(line.hasPrefix("Latest: \(latest.id) — "))
-        #expect(line.contains(latest.headline))
-        #expect(line.hasSuffix(" · today"))
+        #expect(row.latestLine == "Latest: research run — \(latest.headline) · today")
     }
 
     @Test func rowWithoutLatestHasNoLatestLine() throws {
@@ -318,25 +333,24 @@ struct LabListModelTests {
                 == Array(LabWalkthrough.steps(experimentsOn: false).prefix(4)))
     }
 
+    /// The full truth table: the panel shows with no thread chosen, unless it was dismissed
+    /// and "How the Lab works" wasn't clicked. How many threads the Lab has doesn't matter, so
+    /// "Done" in an empty Lab doesn't bring it straight back at step 1.
     @Test func walkthroughShowsWithNoThreadChosen() {
-        // A chosen thread replaces it, dismissed or not.
-        #expect(!LabWalkthrough.showsPanel(selection: "summary-drift", dismissed: false, threadCount: 3))
-        #expect(!LabWalkthrough.showsPanel(selection: "summary-drift", dismissed: true, threadCount: 0))
-        // Not dismissed: it shows.
-        #expect(LabWalkthrough.showsPanel(selection: nil, dismissed: false, threadCount: 3))
-        #expect(LabWalkthrough.showsPanel(selection: nil, dismissed: false, threadCount: 0))
-        // Dismissed: only while the Lab has no threads yet.
-        #expect(LabWalkthrough.showsPanel(selection: nil, dismissed: true, threadCount: 0))
-        #expect(!LabWalkthrough.showsPanel(selection: nil, dismissed: true, threadCount: 1))
-        // A list never read (nil) isn't "no threads": a dismissed panel stays away, and a
-        // first visit still teaches.
-        #expect(!LabWalkthrough.showsPanel(selection: nil, dismissed: true, threadCount: nil))
-        #expect(LabWalkthrough.showsPanel(selection: nil, dismissed: false, threadCount: nil))
-        // "How the Lab works" shows it past a dismissal, until a thread is chosen.
-        #expect(LabWalkthrough.showsPanel(selection: nil, dismissed: true, threadCount: 3, requested: true))
-        #expect(LabWalkthrough.showsPanel(selection: nil, dismissed: true, threadCount: nil, requested: true))
-        #expect(!LabWalkthrough.showsPanel(selection: "summary-drift", dismissed: true, threadCount: 3, requested: true))
-        #expect(!LabWalkthrough.showsPanel(selection: "summary-drift", dismissed: false, threadCount: nil, requested: true))
+        for selection in [nil, "summary-drift"] as [String?] {
+            for dismissed in [false, true] {
+                for requested in [false, true] {
+                    let expected = selection == nil && (requested || !dismissed)
+                    #expect(LabWalkthrough.showsPanel(selection: selection, dismissed: dismissed,
+                                                      requested: requested) == expected)
+                }
+            }
+        }
+        // The rows that matter, spelled out.
+        #expect(LabWalkthrough.showsPanel(selection: nil, dismissed: false))
+        #expect(!LabWalkthrough.showsPanel(selection: nil, dismissed: true))
+        #expect(LabWalkthrough.showsPanel(selection: nil, dismissed: true, requested: true))
+        #expect(!LabWalkthrough.showsPanel(selection: "summary-drift", dismissed: false, requested: true))
     }
 
     /// VoiceOver reads "Step 2 of 5" and the step's title, once.

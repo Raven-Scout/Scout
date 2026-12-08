@@ -276,6 +276,14 @@ struct LabListViewTests {
 
     // MARK: - Keyboard, retry, privacy
 
+    /// With the walkthrough dismissed and no thread chosen: an empty (read, zero-thread) Lab
+    /// says so; otherwise, or while the list hasn't been read, it asks for a thread.
+    @Test func placeholderSaysWhenTheLabIsEmpty() {
+        #expect(LabListView.placeholderText(threadCount: 0) == LabListCopy.empty)
+        #expect(LabListView.placeholderText(threadCount: 3) == LabListCopy.noSelection)
+        #expect(LabListView.placeholderText(threadCount: nil) == LabListCopy.noSelection)
+    }
+
     private static func row(_ id: String, _ title: String, latestLine: String? = nil) -> LabRow {
         LabRow(id: id, title: title, question: "?", progress: "2 of 4 open", lastRun: nil, hasExperiment: false,
                unseenReplies: 0, needsYouReason: nil, isBroken: false, isPrivate: false, latestLine: latestLine)

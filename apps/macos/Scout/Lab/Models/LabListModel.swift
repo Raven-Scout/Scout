@@ -79,11 +79,22 @@ nonisolated enum LabListModel {
         return row.scoutReplies.filter { !$0.stamp.isEmpty && $0.stamp > newest }.count
     }
 
-    /// "Latest: T3b — <headline> · 2 days ago", or without the day when the item is undated
-    /// or its date can't be read. The headline is shown as the engine gives it. nil for nil.
+    /// The row's newest result, named by its kind: "Latest: T3b — <headline> · 2 days ago" for
+    /// a study, experiment or prereg; "Latest: Q1 answered — …" for a question; "Latest:
+    /// research run — …" for a run (never its raw stamp). An empty headline drops " — <headline>";
+    /// an undated item, or one whose date can't be read, drops " · <day>". The headline is
+    /// shown as the engine gives it. nil for nil.
     static func latestText(_ latest: LabLatest?, now: Date) -> String? {
         guard let latest else { return nil }
-        var text = "Latest: \(latest.id) — \(latest.headline)"
+        let label = switch latest.kind {
+        case "question": "\(latest.id) answered"
+        case "run": "research run"
+        default: latest.id
+        }
+        var text = "Latest: \(label)"
+        if !latest.headline.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            text += " — \(latest.headline)"
+        }
         if let day = relativeDay(latest.date, now: now) { text += " · \(day)" }
         return text
     }
@@ -221,12 +232,11 @@ nonisolated enum LabWalkthrough {
         ]
     }
 
-    /// Whether the right pane shows the panel: no thread chosen, and one of: "How the Lab
-    /// works" was clicked (`requested`), it isn't dismissed, or the Lab has no threads yet.
-    /// `threadCount` is nil while the list has never been read (loading, or the engine is
-    /// unavailable or too old): that isn't "no threads", so a dismissed panel stays away.
-    static func showsPanel(selection: String?, dismissed: Bool, threadCount: Int?, requested: Bool = false) -> Bool {
-        selection == nil && (requested || !dismissed || threadCount == 0)
+    /// Whether the right pane shows the panel: no thread chosen, and either "How the Lab
+    /// works" was clicked (`requested`) or it isn't dismissed. How many threads the Lab has
+    /// doesn't count: once dismissed, an empty Lab shows its empty text, not step 1 again.
+    static func showsPanel(selection: String?, dismissed: Bool, requested: Bool = false) -> Bool {
+        selection == nil && (requested || !dismissed)
     }
 
     /// "2 of 5" for the second of five steps.

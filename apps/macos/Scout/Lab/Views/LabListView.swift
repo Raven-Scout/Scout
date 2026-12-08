@@ -106,7 +106,7 @@ struct LabListView: View {
 
     private var showsWalkthrough: Bool {
         LabWalkthrough.showsPanel(selection: selection, dismissed: walkthroughDismissed,
-                                  threadCount: lab.list?.threads.count, requested: walkthroughRequested)
+                                  requested: walkthroughRequested)
     }
 
     /// "Done" and "Don't show again": dismissed for good, until "How the Lab works".
@@ -286,13 +286,19 @@ struct LabListView: View {
             .scrollIndicators(.automatic)
         } else {
             VStack(spacing: 10) {
-                Text(LabListCopy.noSelection)
+                Text(Self.placeholderText(threadCount: lab.list?.threads.count))
                     .dsFont(.headline, .serif)
                     .foregroundStyle(DS.Ink.p3)
                 howItWorksLink
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    /// The right pane with no thread chosen and no walkthrough: a read Lab with no threads
+    /// says so; otherwise (threads, or a list not read yet) it asks for a thread.
+    nonisolated static func placeholderText(threadCount: Int?) -> String {
+        threadCount == 0 ? LabListCopy.empty : LabListCopy.noSelection
     }
 
     /// A row's third line: its newest result, else progress and last run.
