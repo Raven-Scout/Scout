@@ -246,8 +246,13 @@ case "$TOKEN_SOURCE" in keychain|file) AUTH_FIX="scoutctl auth setup-token" ;; e
 # a token needs no refresh. It never blocks the run: whatever it says is one log line, and a
 # watchdog stops it at SCOUT_PRERUN_REFRESH_TIMEOUT_S (default 60) plus a margin. It never sees a
 # credential. SCOUT_PRERUN_REFRESH=0 turns it off. `scoutctl auth prepare-run` replaces it later.
-PRERUN_REFRESH_TIMEOUT_S="${SCOUT_PRERUN_REFRESH_TIMEOUT_S:-60}"
-case "$PRERUN_REFRESH_TIMEOUT_S" in ''|*[!0-9]*|0) PRERUN_REFRESH_TIMEOUT_S=60 ;; esac
+# Seconds from the environment: digits only (at most 5), read as decimal (10#: "09" isn't octal), and 0 or
+# anything else means the default. An arithmetic error here would end the wrapper before the run under set -e.
+seconds_or() {  # value default
+    case "$1" in ''|*[!0-9]*|??????*) echo "$2"; return 0 ;; esac
+    if [ $(( 10#$1 )) -gt 0 ]; then echo $(( 10#$1 )); else echo "$2"; fi
+}
+PRERUN_REFRESH_TIMEOUT_S="$(seconds_or "${SCOUT_PRERUN_REFRESH_TIMEOUT_S:-}" 60)"
 LOGIN_REFRESH=""      # off | token | other_runtime | unavailable | ok | rejected | failed | timed_out
 prerun_refresh() {
     if [ "${SCOUT_PRERUN_REFRESH:-1}" = "0" ]; then LOGIN_REFRESH=off; return 0; fi
@@ -258,7 +263,7 @@ prerun_refresh() {
         echo "=== Claude sign-in: no pre-run login refresh (the runner passed no scoutctl) ===" >> "$LOG_FILE"
         return 0
     fi
-    local out_file line rc=0 pid waited=0 limit stopped=0
+    local out_file line rc=0 pid waited=0 limit stopped=0 grace=0
     out_file="$(mktemp "${TMPDIR:-/tmp}/scout-login-refresh.XXXXXX" 2>/dev/null)" || out_file=""
     if [ -z "$out_file" ]; then
         LOGIN_REFRESH=unavailable
@@ -269,13 +274,18 @@ prerun_refresh() {
     "$SCOUTCTL_BIN" auth refresh-login --timeout "$PRERUN_REFRESH_TIMEOUT_S" --claude-bin "$AGENT_BIN" \
         < /dev/null > "$out_file" 2>> "$LOG_FILE" &
     pid=$!
-    limit="${SCOUT_PRERUN_REFRESH_WATCHDOG_S:-$(( PRERUN_REFRESH_TIMEOUT_S + 15 ))}"
-    case "$limit" in ''|*[!0-9]*) limit=$(( PRERUN_REFRESH_TIMEOUT_S + 15 )) ;; esac
+    limit="$(seconds_or "${SCOUT_PRERUN_REFRESH_WATCHDOG_S:-}" $(( PRERUN_REFRESH_TIMEOUT_S + 15 )))"
     limit=$(( limit * 5 ))
     while kill -0 "$pid" 2>/dev/null; do
         if [ "$waited" -ge "$limit" ]; then
-            kill "$pid" 2>/dev/null || true
             stopped=1
+            # TERM lets the engine stop its Claude call; one that ignores it gets KILL 3 s later.
+            kill "$pid" 2>/dev/null || true
+            while kill -0 "$pid" 2>/dev/null && [ "$grace" -lt 15 ]; do
+                sleep 0.2
+                grace=$((grace + 1))
+            done
+            kill -KILL "$pid" 2>/dev/null || true
             break
         fi
         sleep 0.2

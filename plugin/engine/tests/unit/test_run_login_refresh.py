@@ -184,7 +184,7 @@ def _read_pid(path: Path) -> int:
 def test_timeout_stops_the_whole_process_group(tmp_path: Path) -> None:
     claude, child = _hanging_claude(tmp_path)
     started = time.monotonic()
-    result = rlr.refresh_login(claude_bin=str(claude), environ=_base_env(tmp_path), timeout=1)
+    result = rlr.refresh_login(claude_bin=str(claude), environ=_base_env(tmp_path), timeout=3)
     assert time.monotonic() - started < 10
     assert (result.outcome, result.reason, result.exit_code) == ("timed_out", "timeout", 3)
     assert _wait_gone(_read_pid(child))
@@ -214,6 +214,19 @@ def test_sigterm_stops_the_call_and_its_group(tmp_path: Path) -> None:
     assert signal.getsignal(signal.SIGTERM) == previous
     assert (result.outcome, result.message) == ("timed_out", "it was stopped")
     assert _wait_gone(_read_pid(child))
+
+
+def test_sigterm_while_the_call_starts_is_caught(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The handler is in place before Popen: a TERM there ends the refresh, not this process."""
+
+    def popen_then_term(*_args: object, **_kwargs: object) -> None:
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(1)  # the handler raises here
+        raise AssertionError("SIGTERM wasn't handled")
+
+    monkeypatch.setattr(rlr.subprocess, "Popen", popen_then_term)
+    result = rlr.refresh_login(claude_bin=str(tmp_path / "unused"), environ=_base_env(tmp_path))
+    assert (result.outcome, result.message) == ("timed_out", "it was stopped")
 
 
 def test_no_sigterm_handler_off_the_main_thread() -> None:

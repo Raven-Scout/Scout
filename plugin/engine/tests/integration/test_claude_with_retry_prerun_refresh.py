@@ -63,7 +63,7 @@ class Rig:
     def scoutctl(
         self, *, line: str = "pre-run login refresh done (your login answered in 2 s)", rc: int = 0, hang: bool = False
     ) -> Path:
-        hang_body = "sleep 60 &\nwait\n" if hang else ""
+        hang_body = "exec sleep 60\n" if hang else ""  # exec: nothing is left behind once it's stopped
         return _script(
             self.root / "bin" / "scoutctl",
             'if [ "$1 $2" = "auth refresh-login" ]; then\n'
@@ -126,6 +126,42 @@ def test_refresh_uses_the_agent_bin_and_its_own_timeout(tmp_path: Path, home: Pa
     scoutctl, claude = rig.scoutctl(), rig.claude()
     rig.run(claude, SCOUTCTL_BIN=str(scoutctl), SCOUT_AGENT_BIN="/opt/claude-cli", SCOUT_PRERUN_REFRESH_TIMEOUT_S="45")
     assert rig.calls()[0] == "refresh auth refresh-login --timeout 45 --claude-bin /opt/claude-cli"
+
+
+@pytest.mark.parametrize(
+    ("timeout", "watchdog", "expected"),
+    [("09", "", "9"), ("08", "08", "8"), ("00", "00", "60"), ("", "0", "60"), ("abc", "x", "60"), ("123456", "", "60")],
+)
+def test_odd_second_values_never_stop_the_wrapper(
+    tmp_path: Path, home: Path, timeout: str, watchdog: str, expected: str
+) -> None:
+    # Leading zeros are decimal (no "value too great for base" under set -e), 0 or junk is the default.
+    rig = Rig(tmp_path)
+    scoutctl, claude = rig.scoutctl(), rig.claude()
+    res = rig.run(
+        claude,
+        SCOUTCTL_BIN=str(scoutctl),
+        SCOUT_PRERUN_REFRESH_TIMEOUT_S=timeout,
+        SCOUT_PRERUN_REFRESH_WATCHDOG_S=watchdog,
+    )
+    assert res.returncode == 0, res.stderr
+    assert rig.calls() == [f"refresh auth refresh-login --timeout {expected} --claude-bin {claude}", "claude"]
+    assert rig.record()["login_refresh"] == "ok"
+
+
+def test_a_refresh_that_ignores_term_is_killed(tmp_path: Path, home: Path) -> None:
+    rig = Rig(tmp_path)
+    scoutctl = _script(
+        tmp_path / "bin" / "scoutctl",
+        'if [ "$1 $2" = "auth refresh-login" ]; then trap "" TERM; while :; do sleep 0.1; done; fi\nexit 0\n',
+    )
+    claude = rig.claude()
+    started = time.monotonic()
+    res = rig.run(claude, SCOUTCTL_BIN=str(scoutctl), SCOUT_PRERUN_REFRESH_WATCHDOG_S="1")
+    assert time.monotonic() - started < 20
+    assert res.returncode == 0, res.stderr
+    assert rig.calls() == ["claude"]
+    assert rig.record()["login_refresh"] == "timed_out"
 
 
 @pytest.mark.parametrize(

@@ -160,7 +160,10 @@ def refresh_login(
     if src.get(claude_auth.ENV_VAR):
         return RefreshResult("skipped", "token", "the run uses a token, not your login: nothing to refresh")
     started = clock()
-    with tempfile.TemporaryDirectory(prefix="scout-login-refresh-") as cwd:
+    proc: subprocess.Popen[bytes] | None = None
+    # The handler goes in before the call starts: a TERM between Popen and the wait would otherwise
+    # end this process and leave the call, in a session of its own, running with no timeout.
+    with tempfile.TemporaryDirectory(prefix="scout-login-refresh-") as cwd, _stop_on_sigterm():
         try:
             proc = subprocess.Popen(
                 refresh_argv(claude_bin),
@@ -171,18 +174,18 @@ def refresh_login(
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
+            out, _ = proc.communicate(timeout=timeout)
         except OSError as e:
             return RefreshResult("failed", "no_claude", f"couldn't start {claude_bin}: {e.strerror or e}")
-        try:
-            with _stop_on_sigterm():
-                out, _ = proc.communicate(timeout=timeout)
         except (subprocess.TimeoutExpired, _Stopped) as e:
-            _kill_group(proc)
-            with contextlib.suppress(subprocess.TimeoutExpired, ValueError, OSError):
-                proc.communicate(timeout=_KILL_GRACE_SECONDS)
+            if proc is not None:
+                _kill_group(proc)
+                with contextlib.suppress(subprocess.TimeoutExpired, ValueError, OSError):
+                    proc.communicate(timeout=_KILL_GRACE_SECONDS)
             why = "it was stopped" if isinstance(e, _Stopped) else f"Claude didn't answer within {int(timeout)} s"
             return RefreshResult("timed_out", "timeout", why, clock() - started)
     seconds = clock() - started
+    assert proc is not None  # every path that leaves it None has returned
     if proc.returncode == 0:
         return RefreshResult("ok", None, f"your login answered in {seconds:.0f} s", seconds)
     reason, message = _classify(proc.returncode, (out or b"").decode("utf-8", "replace"))
