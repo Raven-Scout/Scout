@@ -3,7 +3,8 @@
 ``scoutctl hook <name>`` goes through ``scout.cli``, whose import (typer and
 every subcommand) costs ~0.7 s, and these hooks run on tool calls: the
 kb-read-label hook on every Read of a KB note, in the owner's sessions too,
-and mcp-tool-gate on every MCP call in a vault that uses ``restrict_tools``.
+mcp-tool-gate on every MCP call in a vault that uses ``restrict_tools``, and
+connector-log on every tool call of a run in a vault that still wires it.
 ``engine/bin/scoutctl`` sends ``hook <name>`` here instead for every name in
 ``HOOKS``, so hooks.json is unchanged. Nothing reachable from this module
 may import typer or ``scout.cli`` (``tests/unit/test_hooks_entry.py``).
@@ -28,6 +29,9 @@ HOOKS = {
     "shared-read-record": "scout.hooks.shared_read_record",
     # Codex CLI's and Gemini CLI's one pre-tool hook (spec §8.5): `pre-tool --agent-runtime <id>`.
     "pre-tool": "scout.hooks.pre_tool",
+    # Not in hooks.json since #72 (the session-tool-log Stop hook replays the transcript once instead), but
+    # a vault whose own settings.json still wires it as a PostToolUse hook runs it after every tool call (#927).
+    "connector-log": "scout.hooks.connector_log",
 }
 
 # Hooks that take flags after their name (``main(argv)``); every other hook takes none (``main()``).
