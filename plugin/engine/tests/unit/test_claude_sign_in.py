@@ -301,12 +301,11 @@ def test_a_closed_code_pipe_is_left_alone(home: Path, claude: Path) -> None:
     assert result.ok, result.message
 
 
-def test_a_cli_that_lingers_after_closing_its_terminal_is_stopped(
+def test_a_cli_that_closes_its_terminal_but_keeps_running_is_stopped_on_the_time_limit(
     claude: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "linger")
-    monkeypatch.setattr(si, "_EXIT_GRACE_SECONDS", 0.5)
-    code, raw = si.run_setup_token_on_pty(str(claude), on_event=lambda _e: None)
+    code, raw = si.run_setup_token_on_pty(str(claude), on_event=lambda _e: None, timeout=1.5)
     assert code is None
     assert si.find_token(raw) == FAKE
 
@@ -319,6 +318,32 @@ def test_a_cancel_while_the_cli_runs_stops_it(claude: Path, monkeypatch: pytest.
 
     with pytest.raises(si.Cancelled):
         si.run_setup_token_on_pty(str(claude), on_event=on_event)
+
+
+def test_what_the_cli_drew_just_before_exiting_is_still_read() -> None:
+    """The CLI prints its last lines and exits at once: the loop may see it gone before it sees them
+    (the no_token case failed on a macOS runner that way). Scout holds the CLI side open, so they wait."""
+    import pty
+
+    master, slave = pty.openpty()
+    try:
+        os.write(slave, f"Long-lived authentication token created\r\nYour OAuth token:\r\n{FAKE}\r\n".encode())
+        screen = si._Screen()
+        si._drain(master, screen, lambda _e: None)
+    finally:
+        os.close(slave)
+        os.close(master)
+    assert si._SUCCESS_LINE in screen.raw and si.find_token(screen.raw) == FAKE
+
+
+@pytest.mark.parametrize("mode", ["ok", "no_token"])
+def test_a_cli_that_prints_and_exits_at_once_loses_nothing(
+    claude: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", mode)
+    for _ in range(5):
+        code, raw = si.run_setup_token_on_pty(str(claude), on_event=lambda _e: None)
+        assert code == 0 and si._SUCCESS_LINE in si.strip_ansi(raw)
 
 
 def test_stop_kills_a_cli_that_ignores_sigterm() -> None:

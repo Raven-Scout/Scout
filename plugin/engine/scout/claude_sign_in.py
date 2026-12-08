@@ -388,10 +388,6 @@ def _set_winsize(fd: int) -> None:
         fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", _PTY_ROWS, _PTY_COLUMNS, 0, 0))
 
 
-# How long the CLI may take to exit once it has closed its terminal.
-_EXIT_GRACE_SECONDS = 10.0
-
-
 def _stop(proc: subprocess.Popen[bytes]) -> None:
     """Stop the CLI and anything it started (it runs in its own session)."""
     if proc.poll() is not None:
@@ -419,6 +415,11 @@ def run_setup_token_on_pty(
     Returns ``(exit code, everything it drew)``; the exit code is None when it was stopped on
     the time limit. Lines read from ``code_fd`` (a code the sign-in page showed) are typed into
     the CLI. Raises OSError when the CLI can't start, Cancelled when a signal arrives.
+
+    This process keeps its own handle on the terminal's CLI side until the CLI has exited: macOS
+    throws away output not yet read once the last handle on that side closes, and the CLI prints
+    its token and exits at once. So the end of the run is the CLI's exit, not the terminal closing,
+    and what it drew last is read after it exits.
     """
     import pty
 
@@ -438,7 +439,6 @@ def run_setup_token_on_pty(
         os.close(master)
         os.close(slave)
         raise
-    os.close(slave)
     screen = _Screen()
     deadline = clock() + timeout
     code_buf = b""
@@ -455,10 +455,8 @@ def run_setup_token_on_pty(
             if master in ready:
                 try:
                     chunk = os.read(master, 65536)
-                except OSError:  # EIO: the CLI closed the terminal
+                except OSError:  # EIO: the terminal is gone
                     chunk = b""
-                if not chunk:
-                    break
                 for query, answer in _QUERIES.items():
                     if query in chunk:
                         with contextlib.suppress(OSError):
@@ -476,19 +474,32 @@ def run_setup_token_on_pty(
                         code = line.strip()
                         if code:
                             os.write(master, code + b"\r")
-            if proc.poll() is not None and master not in ready:
-                break
-        try:
-            return proc.wait(timeout=_EXIT_GRACE_SECONDS), screen.raw
-        except subprocess.TimeoutExpired:
-            _stop(proc)
-            return None, screen.raw
+            if proc.poll() is not None:
+                _drain(master, screen, on_event)  # what it drew just before exiting
+                return proc.wait(), screen.raw
     except BaseException:
         _stop(proc)
         raise
     finally:
-        with contextlib.suppress(OSError):
-            os.close(master)
+        for fd in (master, slave):
+            with contextlib.suppress(OSError):
+                os.close(fd)
+
+
+def _drain(master: int, screen: _Screen, on_event: Callable[[SignInEvent], None]) -> None:
+    """Read what is left on the terminal after the CLI exited, until nothing more comes."""
+    while True:
+        ready, _, _ = select.select([master], [], [], 0.2)
+        if not ready:
+            return
+        try:
+            chunk = os.read(master, 65536)
+        except OSError:  # EIO: nothing more
+            return
+        if not chunk:
+            return
+        screen.raw += chunk.decode("utf-8", errors="replace")
+        _report(screen, on_event)
 
 
 def _report(screen: _Screen, on_event: Callable[[SignInEvent], None]) -> None:
