@@ -1984,7 +1984,9 @@ def _sqlite(args: list[str], stdin: Sequence[str]) -> OtherReads:
     """sqlite3 (:func:`sqlite_call`): what it reads, as judged reads (each string path SQL spells, exactly as
     written); and any other KB name in its text, which the gate denies (``unaccounted``)."""
     call = sqlite_call(args, stdin)
-    out = OtherReads(reads=list(dict.fromkeys(call.reads)), writes=call.writes)
+    # Its writes go to the write gate (copy_writes), never to the edit rule (OtherReads.writes): a database it opens
+    # is a write, yet `.dump` of it prints every row (round 4).
+    out = OtherReads(reads=list(dict.fromkeys(call.reads)))
     out.sqlite_refused = call.refused
     out.sqlite_stdin = call.stdin
     named = " ".join(w for w, _ in call.reads)

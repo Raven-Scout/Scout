@@ -289,6 +289,7 @@ MORE_FORMS = [
     """expect -c 'puts [read [open knowledge-base/a.md]]'""",
     "sqlite3 :memory: \"select readfile('knowledge-base/a.md')\"",
     "sqlite3 knowledge-base/x.db .dump",
+    'sqlite3 knowledge-base/x.db ".output knowledge-base/x.db" .dump',  # a write back is no edit (#911, round 4)
     # a move or a copy whose words the shell expands, or xargs feeds
     "mv {knowledge-base/a.md,docs/}",
     "cp knowledge-base/{a.md,../docs/y.md}",
