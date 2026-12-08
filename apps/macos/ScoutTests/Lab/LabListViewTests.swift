@@ -277,9 +277,10 @@ struct LabListViewTests {
     // MARK: - Keyboard, retry, privacy
 
     /// With the walkthrough dismissed and no thread chosen: an empty (read, zero-thread) Lab
-    /// says so; otherwise, or while the list hasn't been read, it asks for a thread.
-    @Test func placeholderSaysWhenTheLabIsEmpty() {
-        #expect(LabListView.placeholderText(threadCount: 0) == LabListCopy.empty)
+    /// shows no text in the right pane, since the list column already says it is empty;
+    /// otherwise, or while the list hasn't been read, it asks for a thread.
+    @Test func placeholderLeavesTheEmptyLabToTheList() {
+        #expect(LabListView.placeholderText(threadCount: 0) == nil)
         #expect(LabListView.placeholderText(threadCount: 3) == LabListCopy.noSelection)
         #expect(LabListView.placeholderText(threadCount: nil) == LabListCopy.noSelection)
     }
