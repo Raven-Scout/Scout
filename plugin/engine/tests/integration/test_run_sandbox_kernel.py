@@ -141,6 +141,8 @@ def _cases(w: World) -> list[str]:
         str(h / ".config" / "gh" / "config.yml"),
         str(h / ".config" / "gh" / "hosts.yml"),
         str(h / ".config" / "other-tool" / "x"),
+        str(h / ".local" / "share" / "gh" / "extensions" / "gh-x" / "gh-x"),
+        str(h / ".local" / "share" / "other-tool" / "x"),
         str(v / ".git" / "lfs" / "objects" / "x"),
         str(v / ".git" / "rebase-merge" / "todo"),
     ]
@@ -184,6 +186,21 @@ def test_gh_reads_its_config_but_a_run_cant_change_it(world: World) -> None:
         assert res.returncode != 0, (command, res.stdout)
     assert config.read_text() == before
     assert sorted(p.name for p in cfg.iterdir()) == ["config.yml"]
+
+
+def test_a_missing_config_or_data_folder_cant_be_made_a_link(world: World) -> None:
+    """With ~/.config or ~/.local/share missing, a run can't make it a link to a folder of its own (and so plant
+    gh/config.yml or an extension through it), nor make the folder itself."""
+    (world.home / ".local").mkdir(exist_ok=True)  # the owner's: ~/.local itself is protected by name already
+    mine = world.root / "mine"
+    (mine / "gh").mkdir(parents=True)
+    for rel in (".config", ".local/share"):
+        target = world.home / rel
+        assert not target.exists(), rel
+        for command in (f'ln -s "{mine}" "{target}"', f'mkdir "{target}"'):
+            res = world.sh(command)
+            assert res.returncode != 0, (command, res.stdout)
+            assert not os.path.lexists(target), command
 
 
 # -- the attack corpus (#637's review rounds, spec §3) ---------------------------------------------------------
