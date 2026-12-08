@@ -1662,6 +1662,15 @@ _GH_GROUPS = {"extensions": "extension", "ext": "extension"}
 # The groups whose writes go only to gh's config folder, so a run may aim them at a folder of its own.
 _GH_CONFIG_ONLY = {"alias", "config"}
 _GH_CONFIG_DIR_VAR = re.compile(r"^GH_CONFIG_DIR=")
+# gh's command groups that change none of its own settings: after a word the shell may split, the first plain word
+# must be one of these for the call to stay a run's (see _gh_split_hides).
+_GH_OTHER_GROUPS = frozenset(
+    {
+        "api", "attestation", "browse", "cache", "co", "codespace", "completion", "gist", "gpg-key", "issue",
+        "label", "org", "pr", "project", "release", "repo", "ruleset", "run", "search", "secret", "ssh-key",
+        "status", "variable", "workflow",
+    }
+)  # fmt: skip
 
 
 def _gh_words(words: list[str]) -> list[str] | None:
@@ -1703,6 +1712,8 @@ def _gh_form(args: list[str], config_dir: str | None) -> str | None:
     from scout.kb import hook_paths
     from scout.kb.raw_read import fold
 
+    if _gh_split_hides(args):
+        return hook_paths.GH_CONFIG
     as_gh_reads, as_written = _gh_command_words(args)
     for words in (as_gh_reads, as_written):
         group, verb = (words + ["", ""])[:2]
@@ -1720,6 +1731,27 @@ def _gh_form(args: list[str], config_dir: str | None) -> str | None:
     return None
 
 
+def _gh_split_hides(args: list[str]) -> bool:
+    """Whether a word the shell may split into several (a substitution, a variable, a brace list or a glob) comes
+    before gh's command word, as an option or an option's value, with no command of :data:`_GH_OTHER_GROUPS` as
+    the first plain word after it. Split, it may supply the group and leave the next word as its subcommand:
+    ``gh --hostname {github.com,auth} login`` is ``gh --hostname github.com auth login``, and so is
+    ``gh --hostname $(echo github.com auth) login``. ``gh -R $REPO pr list`` stays a run's. A quoted brace or glob
+    is shielded, so plain; a quoted ``"$REPO"`` reads like an unquoted one and is judged the same way."""
+    from scout.kb.raw_read import fold
+
+    skip = False
+    for i, a in enumerate(args):
+        is_option = not skip and a.startswith("-") and a != "-"
+        if (skip or is_option) and _gh_unread(a):
+            after = (w for w in args[i + 1 :] if not (w.startswith("-") and w != "-") and not _gh_unread(w))
+            return fold(next(after, "")) not in _GH_OTHER_GROUPS
+        if not (skip or is_option):
+            return False  # gh's command word: _gh_form reads it
+        skip = is_option and "=" not in a and a != "--"
+    return False
+
+
 def _gh_unread(word: str) -> bool:
     """Whether the shell turns a gh command word into words the gate can't read: a substitution or variable, a brace
     list (``gh {alias,} set``) or a glob (``gh al?as set``, ``gh conf[i]g``). A quoted one is shielded, so plain."""
@@ -1735,7 +1767,8 @@ def _gh_own_folder(config_dir: str | None) -> bool:
     """Whether ``GH_CONFIG_DIR`` names a folder the run may write gh's settings in: a plain absolute path, with no
     ``..`` part, that the write gate lets the run write. Not a relative one (it may follow a ``cd`` the gate doesn't
     place), nor one built with ``~`` or ``$`` (``env GH_CONFIG_DIR=~/x`` hands zsh's gh the two letters, and a quoted
-    ``'$HOME'/../..`` reaches gh as text it cleans to a folder of its own choosing)."""
+    ``'$HOME'/../..`` reaches gh as text it cleans to a folder of its own choosing). That refuses a plain
+    ``$HOME/x`` or ``${HOME}/x`` too, a run's own folder or not: a safe over-deny, since the run can spell the path."""
     if config_dir is None or _PROTECT is None or not _GH_PLAIN_FOLDER.match(config_dir):
         return False
     if ".." in config_dir.split("/"):

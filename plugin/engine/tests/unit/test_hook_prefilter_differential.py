@@ -1660,6 +1660,13 @@ GH_FORMS = (
     "gh --hostname 'a|b' auth setup-git --force",
     "gh {alias,} set co x",
     "gh {ext,} install example-org/gh-tool",
+    # round 2: a word that may split, as an option's value, supplies the group
+    "gh --hostname {github.com,auth} login",
+    "gh --pin {v1,extension} install example-org/gh-tool",
+    "gh --hostname $(echo github.com auth) login",
+    "V='github.com auth'; gh --hostname $V login",
+    "gh --hostname ${=V} login",
+    "GH_CONFIG_DIR=$HOME/scratch-gh gh alias set co x",
 )
 # gh's other calls, and words that only hold the letters, stay in the shell.
 GH_NEIGHBOURS = (

@@ -1148,6 +1148,19 @@ GH_SETTINGS_WRITES = [
     "env --split='gh alias set co' x",
     "env --s 'gh alias set co x'",
     "env -vS 'gh alias set co x'",
+    # (F1) a word that may split, as an option's value before the group, supplies the group: the next plain word
+    # is then its subcommand (`gh --hostname github.com auth login`)
+    "gh --hostname {github.com,auth} login",
+    "gh --host {github.com,config} set editor vim",
+    "gh --pin {v1,extension} install example-org/gh-tool",
+    "gh -R {x/y,alias} set co x",
+    "gh --hostname $(echo github.com auth) login",
+    "V='github.com auth'; gh --hostname $V login",
+    "gh --hostname ${=V} login",
+    "gh --hostname=$(echo github.com auth) login",
+    # a GH_CONFIG_DIR spelled with `$HOME` is refused even when it names a folder of the run's own (a safe over-deny)
+    "GH_CONFIG_DIR=$HOME/scratch-gh gh alias set co x",
+    "GH_CONFIG_DIR=${HOME}/scratch-gh gh config set editor vim",
     # ...and never the sign-ins (the keychain, git's global config) or the extensions (their own folder)
     "GH_CONFIG_DIR=/tmp/scratch-gh gh auth login --with-token < token.txt",
     "GH_CONFIG_DIR=/tmp/scratch-gh gh auth setup-git",
@@ -1191,6 +1204,13 @@ def test_a_run_cant_change_the_github_clis_settings_by_command(
         "gh pr view 12 --json title,body",
         "gh pr list --repo example-org/repo --state open",
         "gh -R example-org/repo pr view 1",
+        # a word that may split before the group, with a command that changes no settings after it
+        "gh -R $REPO pr list",
+        'gh -R "$REPO" pr list',
+        "gh -R {example-org/a,example-org/b} pr list",
+        'for r in a b; do gh -R "example-org/$r" issue list; done',
+        "gh -R $(git remote get-url origin) pr list",
+        "gh --repo=$REPO issue view 2",
         "gh release view v1 -R example-org/repo",
         "gh run list --limit 5",
         "gh issue list --label config",
