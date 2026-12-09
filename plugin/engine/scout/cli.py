@@ -7274,6 +7274,40 @@ def self_update_check(json_out: bool = typer.Option(False, "--json")) -> None:
         typer.echo(msg)
 
 
+vault_app = typer.Typer(help="Upkeep of the vault's own git repository.")
+app.add_typer(vault_app, name="vault")
+
+
+@vault_app.command("maintenance")
+def vault_maintenance_cmd(
+    vault: str | None = typer.Option(None, "--vault", help="The vault (default: SCOUT_DATA_DIR / cwd)."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Report what would be done; change nothing."),
+    as_json: bool = typer.Option(False, "--json", help="Emit the report as JSON."),
+) -> None:
+    """Pack the vault's git store and clear what interrupted git processes left; prints before and after counts.
+
+    Runs `git gc --auto` and `git worktree prune`, and removes temp objects and a git maintenance lock more than
+    a day old (scout.vault_maintenance). Refuses while a run holds the vault's lock. Exits 1 when refused or when
+    a step failed.
+    """
+    import json as _json
+
+    from scout import paths as _paths
+    from scout import vault_maintenance
+
+    try:
+        report = vault_maintenance.run(_paths.data_dir(vault), dry_run=dry_run)
+    except vault_maintenance.MaintenanceError as e:
+        if as_json:
+            typer.echo(_json.dumps({"schema_version": vault_maintenance.SCHEMA_VERSION, "ok": False, "error": str(e)}))
+        else:
+            typer.echo(f"vault maintenance: {e}", err=True)
+        raise typer.Exit(1) from e
+    typer.echo(_json.dumps(report.to_dict()) if as_json else report.render())
+    if not report.ok:
+        raise typer.Exit(1)
+
+
 # In-place edits to the vault's scout-config.yaml. The file has several
 # producers and carries comments (bootstrap state, `budget set`'s note, hand
 # edits), so each command rewrites only its own block — never a pyyaml
