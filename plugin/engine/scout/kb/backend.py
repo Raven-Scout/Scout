@@ -28,7 +28,13 @@ from scout.kb.lint_config import glob_match
 from scout.kb.name_resolution import EntityResolution, resolve_entity_name
 from scout.kb.ontology import KnowledgeGraph
 from scout.kb.privacy import normalize_rel, reads_any
-from scout.kb.ranked_walk import DEFAULT_LIMIT, rank_neighbors, resolve_seeds, walk_inputs_from_property_graph
+from scout.kb.ranked_walk import (
+    DEFAULT_LIMIT,
+    WalkGraph,
+    kb_prefix,
+    resolve_seeds,
+    walk_inputs_from_property_graph,
+)
 from scout.kb.read import Match, load_graph, query_rows, resolve, search, visible_files
 
 BACKEND_ENV = "SCOUT_KB_BACKEND"
@@ -119,9 +125,13 @@ class KBBackend(Protocol):
         *,
         limit: int = DEFAULT_LIMIT,
         layers: Collection[str] | None = None,
-        typed_only: bool = False,
+        typed_walk: bool = False,
+        all_notes: bool = False,
     ) -> list[dict[str, Any]]:
-        """The top ``limit`` notes of any layer around ``names`` (#969); see :mod:`scout.kb.ranked_walk`."""
+        """The top ``limit`` notes around ``names`` (#969); see :mod:`scout.kb.ranked_walk`.
+
+        Only notes under the KB root come back unless ``all_notes``; ``typed_walk`` drops body links.
+        """
         ...
 
     def paths(
@@ -231,6 +241,8 @@ class FilesBackend:
         self._schema = schema
         self._graph: KnowledgeGraph | None = graph
         self._prop_graph: PropertyGraph | None = None
+        # The ranked walk's adjacency per ``typed_walk``, with the property graph it was built from.
+        self._walks: dict[bool, tuple[PropertyGraph, WalkGraph]] = {}
 
     @property
     def kind(self) -> str:
@@ -371,14 +383,21 @@ class FilesBackend:
         *,
         limit: int = DEFAULT_LIMIT,
         layers: Collection[str] | None = None,
-        typed_only: bool = False,
+        typed_walk: bool = False,
+        all_notes: bool = False,
     ) -> list[dict[str, Any]]:
         if limit <= 0 or not reads_any(self._reader):
             return []
-        nodes, edges = walk_inputs_from_property_graph(self._ensure_property_graph())
+        pg = self._ensure_property_graph()
+        cached = self._walks.get(typed_walk)
+        if cached is None or cached[0] is not pg:
+            nodes, edges = walk_inputs_from_property_graph(pg)
+            cached = self._walks[typed_walk] = (pg, WalkGraph(nodes, edges, typed_walk=typed_walk))
+        walk = cached[1]
         wanted = [names] if isinstance(names, str) else list(names)
-        seeds = resolve_seeds(self.resolve, wanted, {n.key for n in nodes})
-        return rank_neighbors(nodes, edges, seeds, limit=limit, layers=layers, typed_only=typed_only)
+        seeds = resolve_seeds(self.resolve, wanted, walk.index)
+        root = kb_prefix(self._vault, self._kb_root)
+        return walk.rank(seeds, limit=limit, layers=layers, within=None if all_notes else root, kb_root=root)
 
     def paths(
         self,

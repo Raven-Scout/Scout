@@ -8,8 +8,9 @@ A personalised PageRank from the seed notes over an undirected, weighted note gr
   links a page ten times weighs the same as one that links it once. A pair with both gets both.
 - **Walk.** Restart probability :data:`RESTART` to the seeds (uniform over them), no hub damping,
   :data:`ITERATIONS` power iterations. A note with no edges hands its mass back to the seeds.
-- **Result.** The top ``limit`` notes of any layer, seeds excluded, each with its score and one
-  line of why: the edge that brought it the most mass on the last step.
+- **Result.** The top ``limit`` notes of any layer under the KB root (every folder on request),
+  seeds excluded, each with its score and one line of why: the edge that brought it the most mass
+  on the last step. The walk itself runs through every visible note.
 
 The settings are the Track S prototype's (#967), picked on half the eval items and validated on
 the other half. Hidden notes never reach this module: each backend builds the nodes and edges from
@@ -22,10 +23,21 @@ fraction of a second.
 
 from __future__ import annotations
 
+import os
+import sys
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from operator import mul
+from operator import itemgetter, mul
+from pathlib import Path
 from typing import Any
+
+if sys.version_info >= (3, 12):
+    from math import sumprod
+else:  # pragma: no cover - the engine's floor is 3.11; CI runs 3.12
+
+    def sumprod(p: Iterable[float], q: Iterable[float]) -> float:
+        return sum(map(mul, p, q))
+
 
 RESTART = 0.3
 TYPED_WEIGHT = 3.0
@@ -55,29 +67,52 @@ class WalkEdge:
     count: int = 1
 
 
-@dataclass
+_NO_TYPES: frozenset[str] = frozenset()
+
+
 class _Pair:
-    """What joins two notes, seen from ``a`` (the smaller key) to ``b``."""
+    """What joins two notes, seen from ``a`` (the smaller key) to ``b``.
 
-    typed_ab: set[str]
-    typed_ba: set[str]
-    links_ab: int = 0
-    links_ba: int = 0
+    Most pairs are only linked, so the typed sets start shared and empty.
+    """
 
+    __slots__ = ("links_ab", "links_ba", "typed_ab", "typed_ba")
 
-def kb_folder(path: str) -> str:
-    """The top folder under ``knowledge-base/`` (``projects``, ``people``...), or ``""``."""
-    parts = path.split("/")
-    return parts[1] if len(parts) > 2 and parts[0] == "knowledge-base" else ""
+    def __init__(self) -> None:
+        self.typed_ab = self.typed_ba = _NO_TYPES
+        self.links_ab = self.links_ba = 0
 
 
-def matches_layer(node: WalkNode, wanted: Collection[str]) -> bool:
-    """True when ``node``'s layer or its ``knowledge-base/`` folder is one of ``wanted``.
+def kb_prefix(vault: Path, kb_root: str | None) -> str:
+    """The KB root as a vault-relative folder (``knowledge-base``), or ``""`` when it is the vault.
+
+    ``kb_root`` resolves the way :func:`scout.kb.read.load_graph` resolves it.
+    """
+    kb = Path(kb_root) if kb_root else vault / "knowledge-base"
+    rel = os.path.relpath(kb.resolve(), vault.resolve()).replace(os.sep, "/")
+    return "" if rel == "." else rel
+
+
+def in_folder(path: str, folder: str) -> bool:
+    """True when ``path`` is inside ``folder`` (``""`` is the whole vault)."""
+    return not folder or path.startswith(folder + "/")
+
+
+def kb_folder(path: str, root: str = "knowledge-base") -> str:
+    """The top folder under the KB ``root`` (``projects``, ``people``...), or ``""``."""
+    if not in_folder(path, root):
+        return ""
+    rest = path[len(root) + 1 :] if root else path
+    return rest.split("/", 1)[0] if "/" in rest else ""
+
+
+def matches_layer(node: WalkNode, wanted: Collection[str], root: str = "knowledge-base") -> bool:
+    """True when ``node``'s layer or its folder under the KB ``root`` is one of ``wanted``.
 
     So ``projects`` keeps every note under ``knowledge-base/projects/`` (front pages and
     ``knowledge/`` notes alike), while ``front-page`` or ``knowledge`` picks one kind across folders.
     """
-    return node.layer in wanted or kb_folder(node.key) in wanted
+    return node.layer in wanted or kb_folder(node.key, root) in wanted
 
 
 def resolve_seeds(
@@ -124,6 +159,147 @@ def _why(other: WalkNode, pair: _Pair, node_is_a: bool) -> str:
     return f"links to {who}{times(links_out)}"
 
 
+def _gather(idx: list[int]) -> Callable[[Sequence[float]], Sequence[float]]:
+    """A C-speed ``lambda rank: [rank[i] for i in idx]`` (``itemgetter`` returns a bare item for one)."""
+    if len(idx) > 1:
+        return itemgetter(*idx)
+    if idx:
+        only = idx[0]
+        return lambda rank: (rank[only],)
+    return lambda rank: ()
+
+
+class WalkGraph:
+    """The walk's weighted, undirected adjacency: built once per graph, reused for every seed set.
+
+    Building it (pairing ~45k directed edges, normalising weights) costs about as much as one walk,
+    so each backend keeps one per compiled graph or snapshot and ``typed_walk`` setting.
+    """
+
+    def __init__(self, nodes: Iterable[WalkNode], edges: Iterable[WalkEdge], *, typed_walk: bool = False) -> None:
+        self.by_key = {n.key: n for n in nodes}
+        self.keys = sorted(self.by_key)
+        self.index = {k: i for i, k in enumerate(self.keys)}
+        index = self.index
+
+        pairs: dict[tuple[str, str], _Pair] = {}
+        for e in edges:
+            src, dst, rtype = e.src, e.dst, e.rel_type
+            if src == dst or src not in index or dst not in index or (rtype is None and typed_walk):
+                continue
+            forward = src < dst
+            key = (src, dst) if forward else (dst, src)
+            pair = pairs.get(key)
+            if pair is None:
+                pair = pairs[key] = _Pair()
+            if rtype is not None:
+                if forward:
+                    pair.typed_ab = pair.typed_ab | {rtype}
+                else:
+                    pair.typed_ba = pair.typed_ba | {rtype}
+            elif forward:
+                pair.links_ab += max(1, e.count)
+            else:
+                pair.links_ba += max(1, e.count)
+        self.pairs = pairs
+
+        n = len(self.keys)
+        neighbours: list[list[tuple[int, float]]] = [[] for _ in range(n)]
+        for (a, b), pair in sorted(pairs.items()):
+            w = (TYPED_WEIGHT if pair.typed_ab or pair.typed_ba else 0.0) + (
+                LINK_WEIGHT if pair.links_ab or pair.links_ba else 0.0
+            )
+            ia, ib = index[a], index[b]
+            neighbours[ia].append((ib, w))
+            neighbours[ib].append((ia, w))
+        self.neighbours = neighbours
+        self.totals = [sum(w for _, w in nbrs) for nbrs in neighbours]
+        totals = self.totals
+        # The graph is undirected, so a note's in-neighbours are its neighbours. Each one sends the
+        # share w / its total weight; gathering and summing those in C keeps the sweep fast.
+        self._sweep = [(_gather([j for j, _ in nbrs]), [w / totals[j] for j, w in nbrs]) for nbrs in neighbours]
+
+    def scores(
+        self, seeds: Sequence[str], *, restart: float = RESTART, iterations: int = ITERATIONS
+    ) -> tuple[list[int], list[float]]:
+        """``(seed indexes, rank vector)`` of the personalised PageRank from ``seeds``."""
+        seed_idx = sorted({self.index[s] for s in seeds if s in self.index})
+        rank = [0.0] * len(self.keys)
+        if not seed_idx:
+            return seed_idx, rank
+        # Mass reaches other notes only along edges, so only a seed can be dangling and hold mass.
+        dangling = [s for s in seed_idx if not self.totals[s]]
+        share = 1.0 / len(seed_idx)
+        for s in seed_idx:
+            rank[s] = share
+        walk = 1.0 - restart
+        sweep = self._sweep
+        for _ in range(iterations):
+            # A note with no edges hands its mass back to the seeds, like the restart does.
+            back = (restart + walk * sum(rank[i] for i in dangling)) * share
+            rank = [walk * sumprod(gather(rank), ws) for gather, ws in sweep]
+            for s in seed_idx:
+                rank[s] += back
+        return seed_idx, rank
+
+    def rank(
+        self,
+        seeds: Sequence[str],
+        *,
+        limit: int = DEFAULT_LIMIT,
+        layers: Collection[str] | None = None,
+        within: str | None = None,
+        kb_root: str = "knowledge-base",
+        restart: float = RESTART,
+        iterations: int = ITERATIONS,
+    ) -> list[dict[str, Any]]:
+        """The top ``limit`` rows around ``seeds``.
+
+        Rows: ``path``, ``name`` (entity name or None), ``layer``, ``score``, ``why``, ``via`` (the
+        neighbour the why line names) and ``label``. Ordered by score, then path. Only notes inside
+        the folder ``within`` (None: anywhere) that :func:`matches_layer` ``layers`` (folders under
+        ``kb_root``) are returned; the walk itself still runs through every note.
+        """
+        if limit <= 0:
+            return []
+        seed_idx, rank = self.scores(seeds, restart=restart, iterations=iterations)
+        if not seed_idx:
+            return []
+        keys, by_key = self.keys, self.by_key
+        seed_set = set(seed_idx)
+        wanted = set(layers) if layers else None
+        candidates = [
+            i
+            for i in range(len(keys))
+            if i not in seed_set
+            and rank[i] > 0.0
+            and (within is None or in_folder(keys[i], within))
+            and (wanted is None or matches_layer(by_key[keys[i]], wanted, kb_root))
+        ]
+        candidates.sort(key=lambda i: (-round(rank[i], 12), keys[i]))
+
+        rows: list[dict[str, Any]] = []
+        totals = self.totals
+        for i in candidates[:limit]:
+            node = by_key[keys[i]]
+            # The neighbour whose last step brought this note the most mass, ties to the smaller path.
+            _, best_j = min(((-round(rank[j] * w / totals[j], 12), keys[j]), j) for j, w in self.neighbours[i])
+            other = by_key[keys[best_j]]
+            a, b = (node.key, other.key) if node.key < other.key else (other.key, node.key)
+            rows.append(
+                {
+                    "path": node.key,
+                    "name": node.name,
+                    "layer": node.layer,
+                    "score": round(rank[i], SCORE_DIGITS),
+                    "why": _why(other, self.pairs[(a, b)], node.key == a),
+                    "via": other.key,
+                    "label": dict(node.label) if node.label is not None else None,
+                }
+            )
+        return rows
+
+
 def rank_neighbors(
     nodes: Iterable[WalkNode],
     edges: Iterable[WalkEdge],
@@ -131,103 +307,17 @@ def rank_neighbors(
     *,
     limit: int = DEFAULT_LIMIT,
     layers: Collection[str] | None = None,
-    typed_only: bool = False,
+    typed_walk: bool = False,
+    within: str | None = None,
     restart: float = RESTART,
     iterations: int = ITERATIONS,
 ) -> list[dict[str, Any]]:
-    """Rank the notes around ``seeds`` and return the top ``limit`` rows.
+    """One-off :meth:`WalkGraph.rank`: build the adjacency for ``nodes``/``edges`` and rank ``seeds``.
 
-    Rows: ``path``, ``name`` (entity name or None), ``layer``, ``score``, ``why``, ``via`` (the
-    neighbour the why line names) and ``label``. Ordered by score, then path. ``layers`` keeps
-    only notes that :func:`matches_layer`; the walk itself still runs through every note.
-    ``typed_only`` drops body links from the walk.
+    ``typed_walk`` drops body links from the walk.
     """
-    if limit <= 0:
-        return []
-    by_key = {n.key: n for n in nodes}
-    keys = sorted(by_key)
-    index = {k: i for i, k in enumerate(keys)}
-    seed_idx = sorted({index[s] for s in seeds if s in index})
-    if not seed_idx:
-        return []
-
-    pairs: dict[tuple[str, str], _Pair] = {}
-    for e in edges:
-        if e.src == e.dst or e.src not in index or e.dst not in index:
-            continue
-        if e.rel_type is None and typed_only:
-            continue
-        a, b = (e.src, e.dst) if e.src < e.dst else (e.dst, e.src)
-        pair = pairs.get((a, b))
-        if pair is None:
-            pair = pairs[(a, b)] = _Pair(set(), set())
-        forward = e.src == a
-        if e.rel_type is not None:
-            (pair.typed_ab if forward else pair.typed_ba).add(e.rel_type)
-        elif forward:
-            pair.links_ab += max(1, e.count)
-        else:
-            pair.links_ba += max(1, e.count)
-
-    n = len(keys)
-    neighbours: list[list[tuple[int, float]]] = [[] for _ in range(n)]
-    for (a, b), pair in sorted(pairs.items()):
-        w = (TYPED_WEIGHT if pair.typed_ab or pair.typed_ba else 0.0) + (
-            LINK_WEIGHT if pair.links_ab or pair.links_ba else 0.0
-        )
-        ia, ib = index[a], index[b]
-        neighbours[ia].append((ib, w))
-        neighbours[ib].append((ia, w))
-
-    # The graph is undirected, so a note's in-neighbours are its neighbours. Each one sends the
-    # share w / its total weight; pulling those sums with map() keeps the inner loop in C.
-    totals = [sum(w for _, w in nbrs) for nbrs in neighbours]
-    in_idx = [[j for j, _ in nbrs] for nbrs in neighbours]
-    in_w = [[w / totals[j] for j, w in nbrs] for nbrs in neighbours]
-    # Mass reaches other notes only along edges, so only a seed can be dangling and hold mass.
-    dangling = [s for s in seed_idx if not totals[s]]
-
-    share = 1.0 / len(seed_idx)
-    rank = [0.0] * n
-    for s in seed_idx:
-        rank[s] = share
-    walk = 1.0 - restart
-    for _ in range(iterations):
-        # A note with no edges hands its mass back to the seeds, like the restart does.
-        back = (restart + walk * sum(rank[i] for i in dangling)) * share
-        get = rank.__getitem__
-        rank = [walk * sum(map(mul, map(get, idx), ws)) for idx, ws in zip(in_idx, in_w, strict=True)]
-        for s in seed_idx:
-            rank[s] += back
-
-    seed_set = set(seed_idx)
-    wanted = set(layers) if layers else None
-    candidates = [
-        i
-        for i in range(n)
-        if i not in seed_set and rank[i] > 0.0 and (wanted is None or matches_layer(by_key[keys[i]], wanted))
-    ]
-    candidates.sort(key=lambda i: (-round(rank[i], 12), keys[i]))
-
-    rows: list[dict[str, Any]] = []
-    for i in candidates[:limit]:
-        node = by_key[keys[i]]
-        # The neighbour whose last step brought this note the most mass, ties to the smaller path.
-        _, best_j = min(((-round(rank[j] * w / totals[j], 12), keys[j]), j) for j, w in neighbours[i])
-        other = by_key[keys[best_j]]
-        a, b = (node.key, other.key) if node.key < other.key else (other.key, node.key)
-        rows.append(
-            {
-                "path": node.key,
-                "name": node.name,
-                "layer": node.layer,
-                "score": round(rank[i], SCORE_DIGITS),
-                "why": _why(other, pairs[(a, b)], node.key == a),
-                "via": other.key,
-                "label": dict(node.label) if node.label is not None else None,
-            }
-        )
-    return rows
+    graph = WalkGraph(nodes, edges, typed_walk=typed_walk)
+    return graph.rank(seeds, limit=limit, layers=layers, within=within, restart=restart, iterations=iterations)
 
 
 def walk_inputs_from_property_graph(pg: Any) -> tuple[list[WalkNode], list[WalkEdge]]:

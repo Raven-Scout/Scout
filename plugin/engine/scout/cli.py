@@ -2593,7 +2593,7 @@ def kb_path(
 def kb_neighbors(
     name: str | None = typer.Argument(None, help="Seed entity name."),
     name_opt: str | None = typer.Option(None, "--name", help="Seed entity name."),
-    depth: int = typer.Option(2, "--depth", help="Max hop depth (default 2)."),
+    depth: int | None = typer.Option(None, "--depth", help="Max hop depth (default 2)."),
     rels: str | None = typer.Option(
         None, "--rels", "--rel-types", help="Comma-separated relationship types to follow."
     ),
@@ -2609,7 +2609,11 @@ def kb_neighbors(
         None, "--layer", help="--ranked: comma-separated layers or knowledge-base folders to keep (people,sources)."
     ),
     typed_only: bool = typer.Option(
-        False, "--typed-only", help="--ranked: walk typed edges only. Without --ranked, the typed BFS as before."
+        False, "--typed-only", help="Today's typed BFS, even with --ranked (what ranked will default over)."
+    ),
+    typed_walk: bool = typer.Option(False, "--typed-walk", help="--ranked: walk typed edges only, no body links."),
+    all_notes: bool = typer.Option(
+        False, "--all-notes", help="--ranked: return notes from the whole vault, not only the KB root."
     ),
     reader: str | None = _R,
     as_json: bool = _J,
@@ -2619,21 +2623,36 @@ def kb_neighbors(
 ) -> None:
     """Multi-hop typed neighbourhood around an entity via the active KBBackend, labelled.
 
-    With --ranked: the top notes of any layer around the seeds, by a personalised PageRank over
-    typed edges and body links, each with its score and why.
+    With --ranked: the top notes of any layer under the KB root around the seeds, by a personalised
+    PageRank over typed edges and body links, each with its score and why. --typed-only keeps
+    today's typed BFS, with or without --ranked.
     """
     args = _kb_args("neighbors", dict(locals()))
-    from scout.kb.read import cmd_neighbors, cmd_neighbors_ranked
+    from scout.kb.read import UsageError, cmd_neighbors, cmd_neighbors_ranked
 
     seed = name_opt or name
+    walk = ranked and not typed_only
+    walk_flags = {
+        "--seed": bool(seeds),
+        "--layer": layer is not None,
+        "--typed-walk": typed_walk,
+        "--all-notes": all_notes,
+    }
+    bfs_flags = {"--depth": depth is not None, "--rels": rels is not None, "--node-types": node_types is not None}
 
     def body(who: str, vault: Path) -> object:
         _need(seed, "NAME")
-        if ranked:
+        if walk:
+            if used := [f for f, on in bfs_flags.items() if on]:
+                raise UsageError(f"{', '.join(used)} only apply to the typed BFS, not --ranked (add --typed-only)")
             names = [str(seed), *(seeds or [])]
             budget = 15 if limit is None else limit
-            return cmd_neighbors_ranked(vault, who, names, budget, layer, typed_only, kb_root, schema)
-        return cmd_neighbors(vault, who, str(seed), depth, rels, node_types, limit, kb_root, schema)
+            return cmd_neighbors_ranked(vault, who, names, budget, layer, typed_walk, all_notes, kb_root, schema)
+        if used := [f for f, on in walk_flags.items() if on]:
+            why = "--typed-only runs the typed BFS" if ranked else "they need --ranked"
+            raise UsageError(f"{', '.join(used)} only apply to the ranked walk: {why}")
+        hops = 2 if depth is None else depth
+        return cmd_neighbors(vault, who, str(seed), hops, rels, node_types, limit, kb_root, schema)
 
     _kb_run(args, reader, repo, as_json, body, kb_root)
 

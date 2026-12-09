@@ -2,9 +2,9 @@
 
 The walk is a personalised PageRank over typed edges (weight 3) and body links (weight 1, presence
 not count), both directions, restart 0.3, 40 iterations. The pure core is checked against a dense
-reference; the backends are checked on a small fixture vault, and RelateBackend runs through the
-in-memory Cypher stub from ``test_kb_relate_backend`` (the real engine is in ``tests/parity``).
-The latency budget is ``tests/perf/test_kb_ranked_walk_perf.py``.
+reference and against the Track S prototype's formula. The backends are checked on a small fixture
+vault; RelateBackend runs through the in-memory Cypher stub from ``test_kb_relate_backend`` (the real
+engine is in ``tests/parity``). The latency budget is ``tests/perf/test_kb_ranked_walk_perf.py``.
 """
 
 from __future__ import annotations
@@ -27,8 +27,10 @@ from scout.kb.ranked_walk import (
     RESTART,
     TYPED_WEIGHT,
     WalkEdge,
+    WalkGraph,
     WalkNode,
     kb_folder,
+    kb_prefix,
     rank_neighbors,
     resolve_seeds,
     walk_inputs_from_property_graph,
@@ -53,7 +55,7 @@ ACTIONS = "action-items-2026-01-05.md"
 # --- the pure walk ---------------------------------------------------------------------------------
 
 
-def _dense_reference(keys: list[str], edges: list[WalkEdge], seeds: list[str], typed_only: bool) -> dict[str, float]:
+def _dense_reference(keys: list[str], edges: list[WalkEdge], seeds: list[str], typed_walk: bool) -> dict[str, float]:
     """Textbook personalised PageRank on a dense matrix: the oracle for the sparse walk."""
     idx = {k: i for i, k in enumerate(keys)}
     n = len(keys)
@@ -64,7 +66,7 @@ def _dense_reference(keys: list[str], edges: list[WalkEdge], seeds: list[str], t
             continue
         a, b = idx[e.src], idx[e.dst]
         grid = typed if e.rel_type is not None else linked
-        if grid is linked and typed_only:
+        if grid is linked and typed_walk:
             continue
         grid[a][b] = grid[b][a] = True
     weight = [[TYPED_WEIGHT * typed[i][j] + LINK_WEIGHT * linked[i][j] for j in range(n)] for i in range(n)]
@@ -84,8 +86,8 @@ def _dense_reference(keys: list[str], edges: list[WalkEdge], seeds: list[str], t
     return dict(zip(keys, rank, strict=True))
 
 
-@pytest.mark.parametrize("typed_only", [False, True])
-def test_walk_matches_a_dense_personalised_pagerank(typed_only: bool) -> None:
+@pytest.mark.parametrize("typed_walk", [False, True])
+def test_walk_matches_a_dense_personalised_pagerank(typed_walk: bool) -> None:
     rng = random.Random(969)
     keys = [f"knowledge-base/notes/n{i:02d}.md" for i in range(30)]
     edges = [
@@ -99,9 +101,9 @@ def test_walk_matches_a_dense_personalised_pagerank(typed_only: bool) -> None:
     ]
     seeds = [keys[0], keys[7]]
     nodes = [WalkNode(k) for k in keys]
-    want = _dense_reference(keys, edges, seeds, typed_only)
+    want = _dense_reference(keys, edges, seeds, typed_walk)
 
-    rows = rank_neighbors(nodes, edges, seeds, limit=100, typed_only=typed_only)
+    rows = rank_neighbors(nodes, edges, seeds, limit=100, typed_walk=typed_walk)
 
     assert rows, "the random graph reaches something from the seeds"
     for r in rows:
@@ -122,6 +124,83 @@ def test_link_presence_not_count_and_typed_outweighs_link() -> None:
     assert rows[1]["score"] == rows[2]["score"]
     assert rows[0]["score"] == pytest.approx(TYPED_WEIGHT * rows[1]["score"])
     assert [r["why"] for r in rows] == ["typed works_on ← seed", "links to seed ×12", "linked from seed"]
+
+
+def _prototype_scores(keys: list[str], edges: list[WalkEdge], seeds: list[str]) -> dict[str, float]:
+    """The Track S prototype's formula, written out: ``r = α·s + (1−α)·Pᵀr``.
+
+    ``W`` is symmetric, 3 per typed pair plus 1 per linked pair; ``P`` is ``W`` row-normalised; ``s`` is
+    uniform over the seeds; ``α`` = 0.3; 40 sweeps from ``r = s``. A note with no edges passes nothing
+    on, so its mass leaks; the engine hands it back to the seeds instead (a constant factor overall).
+    """
+    w: dict[tuple[str, str], float] = {}
+    pairs_typed = {frozenset((e.src, e.dst)) for e in edges if e.rel_type is not None and e.src != e.dst}
+    pairs_linked = {frozenset((e.src, e.dst)) for e in edges if e.rel_type is None and e.src != e.dst}
+    for pair in pairs_typed | pairs_linked:
+        a, b = sorted(pair)
+        w[(a, b)] = w[(b, a)] = TYPED_WEIGHT * (pair in pairs_typed) + LINK_WEIGHT * (pair in pairs_linked)
+    out_total = {k: sum(v for (a, _), v in w.items() if a == k) for k in keys}
+    s = {k: (1.0 / len(seeds) if k in seeds else 0.0) for k in keys}
+    r = dict(s)
+    for _ in range(ITERATIONS):
+        nxt = {k: RESTART * s[k] for k in keys}
+        for (a, b), v in w.items():
+            nxt[b] += (1 - RESTART) * r[a] * v / out_total[a]
+        r = nxt
+    return r
+
+
+def test_scores_follow_the_prototype_formula() -> None:
+    keys = ["hub", "a", "b", "c", "d", "e", "iso"]
+    edges = [
+        WalkEdge("hub", "a", rel_type="works_on"),
+        WalkEdge("hub", "b", count=4),
+        WalkEdge("a", "c"),
+        WalkEdge("c", "b"),
+        WalkEdge("c", "d"),
+        WalkEdge("e", "a", rel_type="depends_on"),
+        WalkEdge("e", "a"),
+    ]
+    nodes = [WalkNode(k) for k in keys]
+
+    # No dangling seed: the same numbers.
+    want = _prototype_scores(keys, edges, ["hub"])
+    rows = rank_neighbors(nodes, edges, ["hub"], limit=10)
+    assert [r["path"] for r in rows] == sorted((k for k in keys if k != "hub" and want[k] > 0), key=lambda k: -want[k])
+    for r in rows:
+        assert r["score"] == pytest.approx(want[r["path"]], abs=1e-6)
+
+    # A seed with no edges: the prototype leaks its mass, the engine returns it to the seeds, so
+    # every score is the prototype's times one constant, and the order is the same.
+    want = _prototype_scores(keys, edges, ["hub", "iso"])
+    rows = rank_neighbors(nodes, edges, ["hub", "iso"], limit=10)
+    assert [r["path"] for r in rows] == sorted(
+        (k for k in keys if k not in ("hub", "iso") and want[k] > 0), key=lambda k: -want[k]
+    )
+    factor = rows[0]["score"] / want[rows[0]["path"]]
+    assert factor > 1.0
+    for r in rows:
+        assert r["score"] == pytest.approx(factor * want[r["path"]], abs=1e-5)
+
+
+def test_several_seeds_where_one_has_no_edges() -> None:
+    keys = ["hub", "a", "b", "c", "iso"]
+    edges = [WalkEdge("hub", "a", rel_type="works_on"), WalkEdge("a", "b"), WalkEdge("hub", "c")]
+    nodes = [WalkNode(k) for k in keys]
+
+    alone = rank_neighbors(nodes, edges, ["hub"])
+    both = rank_neighbors(nodes, edges, ["hub", "iso"])
+    assert [r["path"] for r in both] == [r["path"] for r in alone] == ["a", "c", "b"]
+    assert "iso" not in {r["via"] for r in both}
+    # The isolated seed's share comes back to the seeds, so the neighbourhood scales by one factor.
+    ratios = [b["score"] / a["score"] for a, b in zip(alone, both, strict=True)]
+    assert ratios == pytest.approx([ratios[0]] * len(ratios), rel=1e-4)
+    assert rank_neighbors(nodes, edges, ["iso"]) == []
+
+    graph = WalkGraph(nodes, edges)
+    seed_idx, rank = graph.scores(["hub", "iso"])
+    assert seed_idx == [graph.index["hub"], graph.index["iso"]]
+    assert sum(rank) == pytest.approx(1.0), "no mass is lost to the dangling seed"
 
 
 def test_why_names_the_strongest_edge_from_either_side() -> None:
@@ -165,6 +244,27 @@ def test_seeds_budget_layers_and_degenerate_inputs() -> None:
     assert kb_folder("knowledge-base/people/x.md") == "people"
     assert kb_folder("knowledge-base/index.md") == ""
     assert kb_folder("action-items.md") == ""
+    assert kb_folder("kb/people/x.md", "kb") == "people"
+    assert kb_folder("people/x.md", "") == "people"
+
+
+def test_results_scope_to_a_folder_while_the_walk_crosses_it(tmp_path: Path) -> None:
+    kb = "knowledge-base"
+    nodes = [WalkNode(f"{kb}/projects/p.md"), WalkNode("action-items.md"), WalkNode(f"{kb}/people/x.md")]
+    p, actions, x = (n.key for n in nodes)
+    edges = [WalkEdge(actions, p), WalkEdge(actions, x)]  # x is reached only through the action items
+
+    graph = WalkGraph(nodes, edges)
+    assert [r["path"] for r in graph.rank([p], within=kb)] == [x]
+    assert [r["path"] for r in graph.rank([p])] == [actions, x]
+    assert graph.rank([p], within=kb)[0]["via"] == actions, "a why line may name a note outside the scope"
+    assert [r["path"] for r in graph.rank([p], within=kb, layers=["people"])] == [x]
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    assert kb_prefix(vault, None) == "knowledge-base"
+    assert kb_prefix(vault, str(vault / "notes" / "kb")) == "notes/kb"
+    assert kb_prefix(vault, str(vault)) == ""
 
 
 def test_property_graph_adapter_keeps_notes_typed_edges_and_links_only() -> None:
@@ -274,20 +374,27 @@ def _backends(vault: Path, reader: str) -> list[KBBackend]:
 def test_both_backends_return_the_same_top_n(walk_vault: Path, reader: str) -> None:
     files_b, relate_b = _backends(walk_vault, reader)
     for names in (["Atlas"], ["Alex", "Beacon"], ["atlas-design"]):
-        for kwargs in ({}, {"limit": 3}, {"layers": ["people"]}, {"typed_only": True}):
+        for kwargs in ({}, {"limit": 3}, {"layers": ["people"]}, {"typed_walk": True}, {"all_notes": True}):
             want = files_b.ranked_neighbors(names, **kwargs)  # type: ignore[arg-type]
             assert relate_b.ranked_neighbors(names, **kwargs) == want, (names, kwargs)  # type: ignore[arg-type]
     assert files_b.ranked_neighbors("Atlas"), "the fixture has a neighbourhood"
 
 
 def test_ranking_reaches_every_layer_and_puts_typed_first(walk_vault: Path) -> None:
-    rows = FilesBackend(walk_vault, "owner").ranked_neighbors("Atlas")
+    b = FilesBackend(walk_vault, "owner")
+    rows = b.ranked_neighbors("Atlas")
     order = [r["path"] for r in rows]
 
-    assert set(order) >= {ALEX, BEACON, SAM, DESIGN, REVIEW, ACTIONS}, "entities and plain notes alike"
+    assert set(order) >= {ALEX, BEACON, SAM, DESIGN, REVIEW}, "entities and plain notes alike"
+    assert ACTIONS not in order, "only the KB root by default"
     typed_hop = [order.index(p) for p in (ALEX, BEACON, SAM)]
-    link_hop = [order.index(p) for p in (DESIGN, REVIEW, ACTIONS)]
+    link_hop = [order.index(p) for p in (DESIGN, REVIEW)]
     assert max(typed_hop) < min(link_hop)
+
+    everything = b.ranked_neighbors("Atlas", all_notes=True)
+    assert [r for r in everything if r["path"] != ACTIONS] == rows, "the walk is the same either way"
+    actions = next(r for r in everything if r["path"] == ACTIONS)
+    assert actions["layer"] == "vault:action-items-2026-01-05"
 
     by_path = {r["path"]: r for r in rows}
     assert by_path[ALEX]["why"] == "typed works_on → Atlas"
@@ -303,7 +410,6 @@ def test_ranking_reaches_every_layer_and_puts_typed_first(walk_vault: Path) -> N
     }
     assert by_path[DESIGN]["why"] == "links to and from Atlas"
     assert by_path[DESIGN]["layer"] == "knowledge"
-    assert by_path[ACTIONS]["layer"] == "vault:action-items-2026-01-05"
     assert all(r["label"]["path"] == r["path"] for r in rows)
     assert [r["score"] for r in rows] == sorted((r["score"] for r in rows), reverse=True)
 
@@ -316,7 +422,43 @@ def test_seeds_resolve_by_alias_and_slug(walk_vault: Path) -> None:
     assert b.ranked_neighbors("Nobody Here") == []
 
 
-def test_budget_layer_filter_and_typed_only(walk_vault: Path) -> None:
+def test_kb_root_scopes_the_results(walk_vault: Path) -> None:
+    people_only = FilesBackend(walk_vault, "owner", kb_root=str(walk_vault / "knowledge-base" / "people"))
+    rows = people_only.ranked_neighbors("Alex", limit=50)
+    assert ATLAS in {r["path"] for r in FilesBackend(walk_vault, "owner").ranked_neighbors("Alex", limit=50)}
+    assert PRIYA in {r["path"] for r in rows}
+    assert all(r["path"].startswith("knowledge-base/people/") for r in rows)
+
+
+def test_backends_keep_the_walk_graph_per_compiled_graph(walk_vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    files_b = FilesBackend(walk_vault, "owner")
+    first = files_b.ranked_neighbors("Atlas")
+    walk = files_b._walks[False][1]
+    assert files_b.ranked_neighbors("Beacon") and files_b._walks[False][1] is walk
+    files_b.ranked_neighbors("Atlas", typed_walk=True)
+    assert files_b._walks[True][1] is not walk
+    files_b.build()
+    assert files_b.ranked_neighbors("Atlas") == first
+    assert files_b._walks[False][1] is not walk, "a rebuilt graph gets a new walk graph"
+
+    relate_b = RelateBackend(walk_vault, "owner", driver=_FakeRelateDriver())
+    reads: list[str] = []
+    query = relate_b._query_ro
+
+    def counting(cypher: str, params: Any = None) -> list[dict[str, Any]]:
+        if cypher.startswith("MATCH (n:Note) RETURN n.key AS key"):
+            reads.append(cypher)
+        return query(cypher, params)
+
+    monkeypatch.setattr(relate_b, "_query_ro", counting)
+    assert relate_b.ranked_neighbors("Atlas") == first
+    assert relate_b.ranked_neighbors(["Atlas"], limit=3) == first[:3]
+    assert len(reads) == 1, "the same snapshot reuses its walk graph"
+    relate_b.ranked_neighbors("Atlas", typed_walk=True)
+    assert len(reads) == 2
+
+
+def test_budget_layer_filter_and_typed_walk(walk_vault: Path) -> None:
     b = FilesBackend(walk_vault, "owner")
     full = b.ranked_neighbors("Atlas", limit=50)
     assert b.ranked_neighbors("Atlas", limit=2) == full[:2]
@@ -326,7 +468,7 @@ def test_budget_layer_filter_and_typed_only(walk_vault: Path) -> None:
     assert [r["path"] for r in people] == [r["path"] for r in full if r["path"].startswith("knowledge-base/people/")]
     assert {r["path"] for r in b.ranked_neighbors("Atlas", layers=["knowledge", "sources"])} == {DESIGN, REVIEW}
 
-    typed = b.ranked_neighbors("Atlas", typed_only=True)
+    typed = b.ranked_neighbors("Atlas", typed_walk=True)
     assert {r["path"] for r in typed} == {ALEX, BEACON, SAM, PRIYA}
     assert all(r["why"].startswith("typed ") for r in typed)
 
@@ -380,12 +522,46 @@ def test_cli_ranked_flags(walk_vault: Path) -> None:
     assert text.exit_code == 0 and "ranked from Atlas" in text.stdout
     assert "sam" not in text.stdout.lower()
 
-    typed = json.loads(kb("Atlas", "--ranked", "--typed-only", "--json").stdout)
-    assert {r["path"] for r in typed} == {ALEX, BEACON, SAM, PRIYA}
-
-    # Without --ranked: today's typed BFS, with or without --typed-only.
-    plain = kb("Atlas", "--json").stdout
-    assert plain == kb("Atlas", "--typed-only", "--json").stdout
-    assert "hops" in json.loads(plain)[0]
+    walked = json.loads(kb("Atlas", "--ranked", "--typed-walk", "--json").stdout)
+    assert {r["path"] for r in walked} == {ALEX, BEACON, SAM, PRIYA}
+    assert ACTIONS not in {r["path"] for r in json.loads(kb("Atlas", "--ranked", "--json").stdout)}
+    assert ACTIONS in {r["path"] for r in json.loads(kb("Atlas", "--ranked", "--all-notes", "--json").stdout)}
 
     assert kb("Atlas", "--ranked", "--limit", "0").exit_code == 2
+
+
+def test_cli_typed_only_is_todays_typed_bfs(walk_vault: Path) -> None:
+    runner = CliRunner()
+
+    def kb(*args: str) -> Any:
+        return runner.invoke(app, ["kb", "neighbors", *args, "--repo", str(walk_vault)], env={"SCOUT_READER": "owner"})
+
+    plain = kb("Atlas", "--json")
+    assert plain.exit_code == 0, plain.output
+    assert "hops" in json.loads(plain.stdout)[0]
+    # --typed-only reproduces today's output, with or without --ranked, so ranked can become the default.
+    assert kb("Atlas", "--typed-only", "--json").stdout == plain.stdout
+    assert kb("Atlas", "--ranked", "--typed-only", "--json").stdout == plain.stdout
+    assert kb("Atlas", "--ranked", "--typed-only").stdout == kb("Atlas").stdout
+    deep = kb("Atlas", "--depth", "1", "--json")
+    assert kb("Atlas", "--ranked", "--typed-only", "--depth", "1", "--json").stdout == deep.stdout
+    assert kb("Atlas", "--typed-only", "--limit", "2", "--json").stdout == kb("Atlas", "--limit", "2", "--json").stdout
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["--seed", "Beacon"], "--seed only apply to the ranked walk: they need --ranked"),
+        (["--layer", "people"], "--layer only apply to the ranked walk: they need --ranked"),
+        (["--typed-walk", "--all-notes"], "--typed-walk, --all-notes only apply to the ranked walk"),
+        (["--ranked", "--typed-only", "--layer", "people"], "--layer only apply to the ranked walk: --typed-only"),
+        (["--ranked", "--depth", "3"], "--depth only apply to the typed BFS, not --ranked"),
+        (["--ranked", "--rels", "works_on", "--node-types", "person"], "--rels, --node-types only apply"),
+    ],
+)
+def test_cli_refuses_flags_the_mode_would_ignore(walk_vault: Path, args: list[str], message: str) -> None:
+    res = CliRunner().invoke(
+        app, ["kb", "neighbors", "Atlas", *args, "--repo", str(walk_vault)], env={"SCOUT_READER": "owner"}
+    )
+    assert res.exit_code == 2, res.output
+    assert message in res.output

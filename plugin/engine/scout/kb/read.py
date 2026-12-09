@@ -1408,16 +1408,22 @@ def cmd_neighbors_ranked(
     names: Sequence[str],
     limit: int = 15,
     layers: str | None = None,
-    typed_only: bool = False,
+    typed_walk: bool = False,
+    all_notes: bool = False,
     kb_root: str | None = None,
     schema: str | None = None,
 ) -> Output:
-    """``kb neighbors --ranked``: the top notes of any layer around ``names`` (#969)."""
+    """``kb neighbors --ranked``: the top notes of any layer around ``names`` (#969).
+
+    Results come from the KB root unless ``all_notes``; ``typed_walk`` walks typed edges only.
+    """
     if limit < 1:
         raise UsageError("--limit must be 1 or more")
     backend = _open_cmd_backend(vault, reader, kb_root, schema)
     layer_list = [s.strip() for s in layers.split(",") if s.strip()] if layers else None
-    rows = backend.ranked_neighbors(list(names), limit=limit, layers=layer_list, typed_only=typed_only)
+    rows = backend.ranked_neighbors(
+        list(names), limit=limit, layers=layer_list, typed_walk=typed_walk, all_notes=all_notes
+    )
     seeds = ", ".join(names)
     if not rows:
         lines = [f"No ranked neighbors for '{seeds}'."]

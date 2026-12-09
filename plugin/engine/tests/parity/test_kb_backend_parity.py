@@ -60,7 +60,13 @@ def _assert_backend_parity(files_b: FilesBackend, relate_b: RelateBackend, vault
             assert r_nb == f_nb, f"neighbors mismatch for {name} at depth={depth}"
 
     for name in [*names, "Nonexistent Entity"]:
-        for kwargs in ({}, {"limit": 3}, {"typed_only": True}, {"layers": ["people", "knowledge"]}):
+        for kwargs in (
+            {},
+            {"limit": 3},
+            {"typed_walk": True},
+            {"all_notes": True},
+            {"layers": ["people", "knowledge"]},
+        ):
             f_rk = files_b.ranked_neighbors(name, **kwargs)  # type: ignore[arg-type]
             assert relate_b.ranked_neighbors(name, **kwargs) == f_rk, f"ranked mismatch for {name} {kwargs}"  # type: ignore[arg-type]
 
