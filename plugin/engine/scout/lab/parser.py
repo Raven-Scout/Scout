@@ -17,6 +17,7 @@ from scout.lab.model import (
     EXPERIMENT_HEADINGS,
     EXPERIMENT_STATUSES,
     FRONT_HEADINGS,
+    OPTIONAL_FRONT_HEADINGS,
     QID_RE,
     QUESTION_STATUSES,
     THREAD_STATUSES,
@@ -146,10 +147,13 @@ def _sections(lines: list[str], offset: int, problems: list[Problem]) -> dict[st
 
 
 def _check_headings(
-    sections: dict[str, tuple[int, list[str]]], expected: tuple[str, ...], problems: list[Problem]
+    sections: dict[str, tuple[int, list[str]]],
+    expected: tuple[str, ...],
+    problems: list[Problem],
+    optional: tuple[str, ...] = (),
 ) -> None:
     for name in expected:
-        if name not in sections:
+        if name not in sections and name not in optional:
             problems.append(Problem(None, f"missing heading '## {name}'"))
     for name, (start, _) in sections.items():
         if name not in expected:
@@ -313,7 +317,7 @@ def parse_front_page(slug: str, text: str) -> Thread:
             break
 
     sections = _sections(body, offset, problems)
-    _check_headings(sections, FRONT_HEADINGS, problems)
+    _check_headings(sections, FRONT_HEADINGS, problems, OPTIONAL_FRONT_HEADINGS)
 
     def sect(name: str) -> tuple[int, list[str]]:
         return sections.get(name, (0, []))
@@ -341,6 +345,7 @@ def parse_front_page(slug: str, text: str) -> Thread:
         comments=comments,
         problems=sorted(problems, key=lambda p: (p.line is None, p.line or 0)),
         visibility=own_visibility(text),
+        standing=_prose(sect("Where it stands")[1]) if "Where it stands" in sections else None,
     )
 
 

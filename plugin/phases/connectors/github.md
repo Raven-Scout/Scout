@@ -172,12 +172,10 @@ Only buckets 2 and 3 are review action items; bucket 1 belongs with {{USER_NAME}
 
 ### Recent Comments on Open PRs
 
-For repos in `{{GITHUB_REPOS}}`, check for recent comment activity on open PRs:
+For repos in `{{GITHUB_REPOS}}`, check for recent comment activity on PRs (one call per repo; skip comments on closed PRs):
 
 ```bash
-gh api "/repos/{owner}/{repo}/pulls?state=open&sort=updated&direction=desc&per_page=5" --jq '.[].number' 2>/dev/null | while read pr; do
-  gh api "/repos/{owner}/{repo}/pulls/$pr/comments?since=$(python3 -I -c 'import time; print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 24 * 3600)))')" --jq '.[] | {user: .user.login, body: .body[:80]}' 2>/dev/null
-done | head -30
+gh api "/repos/{owner}/{repo}/pulls/comments?sort=updated&direction=desc&per_page=30&since=$(python3 -I -c 'import time; print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 24 * 3600)))')" --jq '.[] | {pr: (.pull_request_url | split("/") | last), user: .user.login, body: .body[:80]}' 2>/dev/null
 ```
 
 ### Open Issues Assigned

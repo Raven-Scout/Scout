@@ -30,12 +30,24 @@ Protected (each with the form name a deny and the audit row use):
   plugin the vault's pre-commit hook calls;
 - ``the owner's Scout settings``: the owner-only stores in ``~/.local/state/scout/``
   (:data:`OWNER_STATE_NAMES`: the sandbox switch, provider consent, run limits, the run
-  brokers' folder, the reviewed doctor warnings and the changes map's owner rows);
+  brokers' folder, the reviewed doctor warnings, the changes map's owner rows, the
+  agent runtimes' sign-in record and when the Claude login ends);
 - ``Scout's runner scripts``: the vault files bootstrap installs and runs (``run-*.sh``,
   ``scripts/claude-with-retry.sh``, ``scripts/scoutctl`` …; :data:`RUNNER_FILES`);
 - ``startup files``: the shell's login and rc files and ``~/Library/LaunchAgents``;
 - ``ssh config``: ``~/.ssh`` (its config and keys decide what ``git push`` over ssh runs after a run; the OS
   sandbox lets ssh itself add to ``known_hosts``);
+- ``GitHub CLI config``: ``~/.config/gh``, ``$XDG_CONFIG_HOME/gh`` and ``$GH_CONFIG_DIR`` (:func:`gh_config_dirs`): its
+  ``config.yml`` holds the owner's aliases (``gh alias set --shell`` runs a shell command) and ``hosts.yml`` which
+  account each ``gh`` call acts as, so a run that wrote them would choose what the owner's next ``gh`` runs. Reading
+  stays allowed (every ``gh`` call reads ``hosts.yml``), and ``gh`` writes nothing there in read-only use (its
+  ``device-id`` and update checks go to ``$XDG_STATE_HOME/gh``). If a future ``gh`` migrates its config on first use
+  and a run's ``gh`` is the first call after the upgrade, that call may fail until the owner's own ``gh`` has migrated
+  it. ``~/.config`` and ``$XDG_CONFIG_HOME`` themselves are protected by name (:func:`config_parent_folders`), so a run
+  can't make a missing one a link to a folder of its own and plant ``gh/`` or ``git/`` config there;
+- ``GitHub CLI extensions``: ``~/.local/share/gh`` and ``$XDG_DATA_HOME/gh`` (:func:`gh_data_dirs`), where ``gh
+  extension install`` puts each extension's executable: the owner's next ``gh <extension>`` runs it. ``~/.local/share``
+  and ``$XDG_DATA_HOME`` are protected by name, as above;
 - ``Scout's secrets``: ``~/.scout-secrets``, ``$SCOUT_SECRETS_DIR`` and the owner's Hugging Face login files
   (:func:`hf_token_files`; the Lab's weights fetch reads them outside every run). Also read-gated in runs: Read, Grep,
   Glob, and a Bash command that spells a secret's path, except :data:`TELEGRAM_SECRETS` when the run has no send-only
@@ -121,6 +133,14 @@ CHANGES_OWNER_NAME = "scout-change-ledger-owner"
 # Which scripts each recent run has had recorded by kb-read-gate (scout.hooks.kb_read_gate._first_in_run), as hashes:
 # a run that could write it could silence the record of a script it planted. Also a protected token.
 KB_GATE_SCRIPTS_NAME = "scout-kb-read-gate-scripts.json"
+# A per-run-home runtime's sign-in, as the doctor or `agent-runtime install --check` last found it
+# (scout.agent_runtimes.auth_cache): the runners' check refuses a run it says is signed out, so a run that could write
+# it could refuse the next runs or hide a signed-out template from health. Also a protected token.
+AGENT_AUTH_NAME = "scout-agent-auth.json"
+# When the interactive Claude login scheduled runs use ends, as `scoutctl auth status | login` last read it
+# (scout.claude_auth.record_login_state): health warns from it before the login lapses, so a run that could write it
+# could silence that warning. Also a protected token. Keep in step with claude_auth.LOGIN_STATE_NAME.
+CLAUDE_LOGIN_NAME = "scout-claude-login.json"
 
 
 def kb_gate_scripts_path(env: Mapping[str, str]) -> Path:
@@ -142,6 +162,8 @@ OWNER_STATE_NAMES: tuple[str, ...] = (
     REVIEWED_WARNINGS_NAME,
     CHANGES_OWNER_NAME,
     KB_GATE_SCRIPTS_NAME,
+    AGENT_AUTH_NAME,
+    CLAUDE_LOGIN_NAME,
 )
 # Where an owner store goes when the account database has no home for this user: a root-owned folder no run can
 # create files in, so writes fail and reads find nothing. Never a path taken from the environment.
@@ -155,6 +177,8 @@ LAB_WEIGHTS_REL: tuple[str, ...] = ("Library", "Caches", "Scout", LAB_WEIGHTS_NA
 SCHEDULE = "Scout's schedule"
 PROGRAMS = "programs the runners run"
 SSH_CONFIG = "ssh config"
+GH_CONFIG = "GitHub CLI config"
+GH_EXTENSIONS = "GitHub CLI extensions"
 DELEGATE_STATE = "Scout's delegate state"
 # The owner's Telegram messages as the listener logged them: only trusted, unsandboxed code writes them. The name
 # is hard-coded (importing scout.telegram_inbound.ledger would make an import cycle); a test keeps the two equal.
@@ -170,6 +194,8 @@ AGENT_NOTES_DIR = ("knowledge-base", "from-agents")
 TITLE_REWRITES = "Scout's title-rewrite records"
 TOO_MANY = "too many paths to check"
 UNRESOLVED = "a path the gate can't resolve"
+# `ditto -x` after a step of the same command that may have made a folder link in its target (follows_links_protected).
+LINKS_UNSEEN = "an extract that follows folder links an earlier step may have made"
 INLINE_WRITE = "an inline program that writes next to a protected name"
 ANYWHERE = "a write the gate can't place"  # an option or variable it can't see decides where the file goes
 # A write below a folder the same command unpacked an archive into (or copied from another host, or copied from a
@@ -177,6 +203,11 @@ ANYWHERE = "a write the gate can't place"  # an option or variable it can't see 
 UNPACKED = "a write inside a folder this command unpacks an archive into"
 
 AGENT_DIRS = (".codex", ".gemini", ".agents", ".grok", ".cursor")
+# The agent CLIs' per-run homes and their templates (scout.agent_runtimes.run_home): only the runner, outside any
+# run, makes and removes them, and only install makes a template. An agy run writes only its own home's data folder,
+# a kernel carve-out for that run alone (scout.sandbox.profile).
+AGENT_HOMES_DIR = ".scout-agent-homes"
+AGENT_HOMES = "the agent CLIs' per-run homes"
 CLAUDE_SETTINGS_FILES = ("settings.json", "settings.local.json")
 VAULT_CLAUDE_DIRS = ("hooks", "commands", "agents")
 SHELL_STARTUP = (".zshenv", ".zshrc", ".zprofile", ".zlogin", ".bash_profile", ".bashrc", ".bash_login", ".profile")
@@ -450,7 +481,8 @@ def engine_roots(env: Mapping[str, str]) -> list[Path]:
         # The owner's stores (OWNER_STATE_NAMES): the sandbox switch (a run that could write it could turn the
         # sandbox off for the next run), provider consent, run limits, the run brokers' limits, counts and the
         # Lab's vetoes (a run could lift its own send limit or un-veto its experiment), the reviewed doctor
-        # warnings, and the changes map's owner rows and run-commit ledger (a run could vouch for its own commits).
+        # warnings, the changes map's owner rows and run-commit ledger (a run could vouch for its own commits), and
+        # the agent runtimes' sign-in record (a run could block the next runs, or hide a signed-out template).
         for name in OWNER_STATE_NAMES:
             roots.append(state / name)
     roots.append(kb_gate_scripts_path(env))  # in $SCOUT_STATE_DIR when that's set
@@ -465,6 +497,7 @@ HOOK_ROOTS_BUDGET_S = 4.0
 _ENV_KEYS = (
     "HOME", "GIT_CONFIG_GLOBAL", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_PLUGIN_ROOT", "SCOUT_SECRETS_DIR",
     "GIT_CONFIG_SYSTEM", "PATH", "SCOUT_CLAUDE_BIN", "SCOUT_STATE_DIR", "XDG_CACHE_HOME", "HF_HOME", "HF_TOKEN_PATH",
+    "GH_CONFIG_DIR", "XDG_DATA_HOME",
 )  # fmt: skip
 _ROOTS_CACHE: dict[tuple[str, ...], list[Root]] = {}
 
@@ -630,6 +663,7 @@ def protected_specs(
         add(home / ".claude.json", AGENT_SETTINGS, tree=False)
         for name in AGENT_DIRS:
             add(home / name, AGENT_SETTINGS, tree=True)
+        add(home / AGENT_HOMES_DIR, AGENT_HOMES, tree=True)
     for root in engine_roots(env):
         # The owner's stores sit among the engine's roots but aren't the engine (review of #649, N2).
         owner = root.name in OWNER_STATE_NAMES and (root.parent.name == "scout" or root.name == KB_GATE_SCRIPTS_NAME)
@@ -654,6 +688,12 @@ def protected_specs(
         add(cache.parent, LAB_WEIGHTS, tree=False)
     for ssh in ssh_dirs(env):
         add(ssh, SSH_CONFIG, tree=True)
+    for gh in gh_config_dirs(env):
+        add(gh, GH_CONFIG, tree=True)
+    for gh in gh_data_dirs(env):
+        add(gh, GH_EXTENSIONS, tree=True)
+    for folder, form in config_parent_folders(env):
+        add(folder, form, tree=False)
     if vault is not None:
         # The tick starts each slot's runner, and the trigger engine each trigger's, outside any run (#642 review).
         for name in SCHEDULE_FILES:
@@ -692,6 +732,47 @@ def ssh_dir(env: Mapping[str, str]) -> Path:
 def ssh_dirs(env: Mapping[str, str]) -> list[Path]:
     """``~/.ssh`` under each of :func:`homes`: OpenSSH reads the account's whatever ``HOME`` says."""
     return [home / ".ssh" for home in homes(env)]
+
+
+def gh_config_dirs(env: Mapping[str, str]) -> list[Path]:
+    """Every folder the GitHub CLI may read its config (aliases, ``hosts.yml``) from: ``$GH_CONFIG_DIR`` when set,
+    ``$XDG_CONFIG_HOME/gh`` when that is set, and ``~/.config/gh`` under each of :func:`homes`. ``gh`` takes the first
+    of these that is set; all of them are listed.
+
+    The variables count only as set in ``env``: for the OS sandbox, the environment its profile is built from (the
+    scheduled run's, from launchd), never the owner's interactive shell. A ``GH_CONFIG_DIR`` or ``XDG_*`` set only in
+    the owner's shell profile names a folder neither layer protects."""
+    out: list[Path] = []
+    for var, rel in (("GH_CONFIG_DIR", ""), ("XDG_CONFIG_HOME", "gh")):
+        if env.get(var):
+            out.append(Path(env[var]) / rel if rel else Path(env[var]))
+    out.extend(home / ".config" / "gh" for home in homes(env))
+    return out
+
+
+def gh_data_dirs(env: Mapping[str, str]) -> list[Path]:
+    """Where the GitHub CLI keeps its extensions: ``$XDG_DATA_HOME/gh`` when that is set (as in ``env`` only, like
+    :func:`gh_config_dirs`), and ``~/.local/share/gh`` under each of :func:`homes`. ``gh`` has no variable of its own
+    for this folder."""
+    out = [Path(env["XDG_DATA_HOME"]) / "gh"] if env.get("XDG_DATA_HOME") else []
+    out.extend(home / ".local" / "share" / "gh" for home in homes(env))
+    return out
+
+
+def config_parent_folders(env: Mapping[str, str]) -> list[tuple[Path, str]]:
+    """(folder, form) for the folders holding protected config trees: ``$XDG_CONFIG_HOME`` and ``~/.config`` (gh's
+    and git's config) and ``$XDG_DATA_HOME`` and ``~/.local/share`` (gh's extensions), under each of :func:`homes`.
+    Each is protected as its own name only, like :func:`owner_state_folders` (which covers ``~/.local``): a run can't
+    make a missing one a link to a folder of its own and fill it, while what else sits in them stays a run's to
+    write."""
+    out: list[tuple[Path, str]] = []
+    if env.get("XDG_CONFIG_HOME"):
+        out.append((Path(env["XDG_CONFIG_HOME"]), GH_CONFIG))
+    if env.get("XDG_DATA_HOME"):
+        out.append((Path(env["XDG_DATA_HOME"]), GH_EXTENSIONS))
+    for home in homes(env):
+        out += [(home / ".config", GH_CONFIG), (home / ".local" / "share", GH_EXTENSIONS)]
+    return out
 
 
 def git_config_files(
@@ -940,6 +1021,59 @@ def _holds_a_repository(folder: str) -> str | None:
     return None
 
 
+# How many folder links below a `ditto -x` target are judged (each is looked through as an extract's folder is):
+# past this the target is refused as too many to check.
+MAX_TREE_LINKS = 64
+
+
+def follows_links_protected(target: str | Path, vault: Path | None, env: Mapping[str, str] | None = None) -> str | None:
+    """The form name when an extract into ``target`` that follows the folder links already below it (``ditto -x``)
+    could change which checks run: :func:`tree_write_protected`'s answer for the folder, or for a folder a symlink
+    anywhere below it resolves to (``S/d -> ~/.claude``: an archive member ``d/settings.json`` is written through
+    the link, review of #842, F7). Links are followed on, since ditto follows a chain of them, each folder looked
+    at once. A link to a file is replaced and one that points at nothing is refused, so neither counts. More than
+    :data:`MAX_TREE_ENTRIES` entries, or :data:`MAX_TREE_LINKS` folder links, is :data:`TOO_MANY`: fail closed."""
+    env = os.environ if env is None else env
+    found = tree_write_protected(target, vault, env)
+    if found is not None:
+        return found
+    queue = [os.path.realpath(_expand(target, env))]
+    seen: set[str] = set()
+    entries_seen = links = 0
+    while queue:
+        folder = queue.pop()
+        if folder in seen:
+            continue
+        seen.add(folder)
+        try:
+            entries = os.scandir(folder)
+        except OSError:
+            continue  # not a folder (yet): nothing below it to follow
+        with entries:
+            for entry in entries:
+                entries_seen += 1
+                if entries_seen > MAX_TREE_ENTRIES:
+                    return TOO_MANY
+                try:
+                    if not entry.is_symlink():
+                        if entry.is_dir(follow_symlinks=False):
+                            queue.append(entry.path)
+                        continue
+                    if not os.path.isdir(entry.path):
+                        continue
+                except OSError:
+                    return TOO_MANY  # an entry that can't be read can't be judged
+                links += 1
+                if links > MAX_TREE_LINKS:
+                    return TOO_MANY
+                resolved = os.path.realpath(entry.path)
+                found = tree_write_protected(resolved, vault, env)
+                if found is not None:
+                    return found
+                queue.append(resolved)
+    return None
+
+
 # How many paths below a find's starting point the gate looks at (find_matches), and for how long, before it judges
 # the starting point as a whole instead (a hook that times out allows the call).
 MAX_FIND_ENTRIES = 20000
@@ -1037,14 +1171,30 @@ def prefix_write_protected(prefix: str | Path, vault: Path | None, env: Mapping[
 # agy's local server (runtime-agnostic Phase 2A, spec §8.5): every shell child of an agy session gets the server's
 # address, its CSRF token and the agentapi shim, plus seven more ANTIGRAVITY_* names (findings §1.8, §7.2). Until a
 # reviewed PR shows that server can't start tool calls around the hooks, a run's command that names any of them is
-# denied, by the shared prefix. For every runtime: a Claude run has none of them, so it costs it nothing.
+# denied, by the shared prefix. Only in a run that isn't on an Anthropic runtime (:func:`agy_server_deny_applies`):
+# `agentapi` is a plain substring, so a Claude run's command could name it for another reason (#900 review, N2).
 AGY_SERVER_ENV: tuple[str, ...] = ("ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN", "ANTIGRAVITY_AGENTAPI_EXE")
 AGY_SERVER_ENV_PREFIX = "ANTIGRAVITY_"
+# agy's client for the same server needs no variable in the command (findings §7.4.1): `agentapi new-conversation …`,
+# the data dir's bin/agentapi shim by its path, or `agy agentapi …`. Its name is denied too, in any case (§7.4.5). A
+# speed bump like the prefix: in an agy run the kernel refuses loopback TCP, so the server is unreachable anyway.
+AGY_SERVER_WORDS: tuple[str, ...] = ("agentapi",)
+
+
+def agy_server_deny_applies(env: Mapping[str, str]) -> bool:
+    """Whether :func:`names_agy_server_env` is judged in this run: every run except one whose runtime is Anthropic's
+    (``SCOUT_AGENT_RUNTIME``, as the runner exports it, read from the hook's own environment: a command can't set
+    it). Unset or unknown is judged, so an agy run whose variable went missing is denied as before."""
+    from scout.agent_runtimes.registry import ANTHROPIC_RUNTIMES, ENV_VAR
+
+    return env.get(ENV_VAR, "") not in ANTHROPIC_RUNTIMES
 
 
 def names_agy_server_env(command: str) -> bool:
-    """The command's text names an ``ANTIGRAVITY_*`` variable, in any case (``env | grep -i antigravity_`` too)."""
-    return AGY_SERVER_ENV_PREFIX.casefold() in command.casefold()
+    """The command's text names an ``ANTIGRAVITY_*`` variable or agy's ``agentapi`` client, in any case
+    (``env | grep -i antigravity_``, ``~/.gemini/antigravity-cli/bin/agentapi``, ``agy agentapi`` too)."""
+    folded = command.casefold()
+    return any(word.casefold() in folded for word in (AGY_SERVER_ENV_PREFIX, *AGY_SERVER_WORDS))
 
 
 # The two secrets a run reads itself (`scoutctl notify telegram`, and the run prompts' Telegram steps), unless its
@@ -1594,6 +1744,8 @@ PROTECTED_TOKENS: tuple[str, ...] = (
     REVIEWED_WARNINGS_NAME,
     CHANGES_OWNER_NAME,
     KB_GATE_SCRIPTS_NAME,
+    AGENT_AUTH_NAME,
+    CLAUDE_LOGIN_NAME,
     "last-rendered",
     LAB_WEIGHTS_NAME,
     "hooks.json",

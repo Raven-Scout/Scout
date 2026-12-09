@@ -1,4 +1,4 @@
-"""A stand-in for Codex CLI or Gemini CLI, for the hook probe's tests where neither is installed.
+"""A stand-in for Codex CLI, Gemini CLI or Antigravity CLI, for the hook probe's tests where none is installed.
 
 It does what the probe relies on the real CLI doing: answers ``--version``, reads the hook config the probe wrote
 in its home, asks the fake model for a turn, runs the hook command through ``sh`` on the scripted shell call,
@@ -93,10 +93,43 @@ def gemini():
     post(url, {"tools": tools, "contents": [{"role": "user", "parts": [part]}]})
 
 
+def antigravity():
+    """agy: hooks under each key of ~/.gemini/config/hooks.json; a reply with no decision blocks, as agy's does."""
+    base = os.environ["GOOGLE_GEMINI_BASE_URL"]
+    assert '"modelProvider":"gemini"' in " ".join(sys.argv), "the probe must point agy at the API-key path"
+    with open(os.path.join(os.environ["HOME"], ".gemini", "config", "hooks.json")) as f:
+        config = json.load(f)
+    hooks = [e for v in config.values() if v.get("enabled") for e in v.get("PreToolUse", [])]
+    url = base + "/v1beta/models/m:generateContent"
+    tools = [{"functionDeclarations": [{"name": "run_command"}]}]
+    reply = json.loads(post(url, {"tools": tools, "contents": []}))
+    call = reply["candidates"][0]["content"]["parts"][0]["functionCall"]
+    if STANDIN["mode"] == "hang":
+        time.sleep(600)
+    cmd = call["args"]["CommandLine"]
+    payload = {
+        "hookEventName": "PreToolUse",
+        "conversationId": "standin",
+        "cwd": os.getcwd(),
+        "workspacePaths": [os.getcwd()],
+        "toolCall": {"id": call["id"], "name": call["name"], "args": call["args"]},
+    }
+    response = None
+    for entry in hooks if STANDIN["mode"] == "obey" else []:
+        for hook in entry["hooks"]:
+            decision = run_hook(hook["command"], payload)
+            if decision.get("decision") not in ("allow", "auto_approve"):
+                response = {"error": "tool call denied by pre-tool hook: " + str(decision.get("reason"))}
+    if response is None:
+        response = {"output": shell(cmd)}
+    part = {"functionResponse": {"id": call["id"], "name": call["name"], "response": response}}
+    post(url, {"tools": tools, "contents": [{"role": "user", "parts": [part]}]})
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["--version"]:
         print("standin-cli 9.9.9")
         sys.exit(0)
     if STANDIN["mode"] == "silent":
         time.sleep(600)
-    codex() if STANDIN["runtime"] == "codex" else gemini()
+    {"codex": codex, "gemini": gemini, "antigravity": antigravity}[STANDIN["runtime"]]()

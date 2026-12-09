@@ -51,7 +51,7 @@ import subprocess
 import sys
 import time
 import unicodedata
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -215,19 +215,45 @@ def _runs_script(command: str, script: str) -> bool:
 _CLAUDE_MARKERS: tuple[str, ...] = ("--name", "-p", "--max-budget-usd")
 
 
-def marker_sets() -> tuple[tuple[str, ...], ...]:
-    """Each registered agent runtime's run argv words (spec 2026-11-13 §8.5, Liveness); Claude Code's always."""
-    sets: list[tuple[str, ...]] = [_CLAUDE_MARKERS]
+# A runtime's markers: its argv words and, when it names one, the program argv[0] must be (ProcessMarkers).
+Markers = tuple[tuple[str, ...], str | None]
+
+
+def marker_sets() -> tuple[Markers, ...]:
+    """Each registered agent runtime's run markers (spec 2026-11-13 §8.5, Liveness); Claude Code's always."""
+    sets: list[Markers] = [(_CLAUDE_MARKERS, None)]
     try:
         from scout.agent_runtimes import registry
 
         for rid in registry.ids():
-            words = tuple(registry.get(rid).process_markers().argv_words)
-            if words and words not in sets:
-                sets.append(words)
+            m = registry.get(rid).process_markers()
+            entry: Markers = (tuple(m.argv_words), m.program)
+            if entry[0] and entry not in sets:
+                sets.append(entry)
     except Exception:  # noqa: BLE001 - a broken adapter must not blind liveness to Claude runs
         pass
     return tuple(sets)
+
+
+def _has_markers(command: str, words: tuple[str, ...], program: str | None) -> bool:
+    """Whether ``command`` (``ps``'s, its argv joined by spaces) carries ``words``.
+
+    Without a ``program``, each word anywhere in it (Claude's, Codex's and Gemini's sets, as before). With one,
+    argv[0]'s basename is ``program`` and each word is a whole token after it. ``ps`` loses argv's quoting, so an
+    absolute argv[0] may hold spaces: a prefix of tokens is taken for it only while no token starts a flag
+    (``-``) or another path (``/``), and only when that spaced path is a file here. So an interpreter or a shell
+    running ``…/agy`` as its argument is never the run's agy (review of #898)."""
+    if program is None:
+        return all(w in command for w in words)
+    tokens = command.split(" ")
+    for i, token in enumerate(tokens):
+        if i and (not tokens[0].startswith("/") or token.startswith(("-", "/"))):
+            return False
+        argv0 = " ".join(tokens[: i + 1])
+        if os.path.basename(argv0) == program and (i == 0 or os.path.isfile(argv0)):
+            rest = set(tokens[i + 1 :])
+            return all(w in rest for w in words)
+    return False
 
 
 def run_processes(vault: Path, table: Mapping[int, Proc], *, holder: int | None) -> set[int]:
@@ -244,7 +270,7 @@ def run_processes(vault: Path, table: Mapping[int, Proc], *, holder: int | None)
             out.add(p.pid)
         elif any(_runs_script(cmd, w) for w in wrappers):
             out.add(p.pid)
-        elif any(all(w in cmd for w in words) for words in markers) and any(r in cmd for r in roots):
+        elif any(_has_markers(cmd, words, program) for words, program in markers) and any(r in cmd for r in roots):
             out.add(p.pid)
     return out
 
@@ -465,7 +491,7 @@ GIT_CONFIG_FORM = "GIT_CONFIG_*"
 # What a run never does to the owner's agents' mirrors: link, unlink, deploy keys and re-trusting the link state
 # are the owner's, at the keyboard (#550; each command also refuses a scheduled run itself).
 DELEGATE_FORM = "scoutctl delegate"
-_DELEGATE_WRITES = {"link", "unlink", "key", "trust-state"}
+_DELEGATE_WRITES = {"link", "unlink", "key", "trust-state", "trust", "untrust"}  # trust: profile: owner's grant
 # And the agents' inboxes (#550 V4b): pulled, applied and reverted by the owner, or by the tick's own step.
 _INBOX_WRITES = {"pull", "apply", "revert", "sync", "review"}  # review: it prints agents' text (V4b2)
 # The Lab's owner verbs (review of #831): a run never acts as the owner. `lab comment` counts unless its author is
@@ -577,8 +603,8 @@ def _engine_owner(name: str, args: list[str]) -> bool:
 
 
 def _delegate_write(name: str, args: list[str]) -> bool:
-    """``scoutctl delegate link|unlink|key|trust-state`` or ``scoutctl inbox pull|apply|revert|sync|review``, by any
-    path to scoutctl or as ``python -m scout``."""
+    """``scoutctl delegate link|unlink|key|trust-state|trust|untrust`` or ``scoutctl inbox
+    pull|apply|revert|sync|review``, by any path to scoutctl or as ``python -m scout``."""
     rest = _scoutctl_args(name, args)
     if rest is None:
         return False
@@ -720,8 +746,11 @@ def _record_listed_reads(words: list[str], fed: str | None) -> None:
         _STATE["capped"] = _STATE["capped"] or len(names) > MAX_CHECKED_PATHS
     else:
         return
+    from scout.kb.other_reads import ENV_NAMES
+
     for name in raw_read._read_names(words[0], words[1:]):
-        _set_var(name, values)
+        # an option variable holds the whole line, not one of its words: a value the gate can't read (#872)
+        _set_var(name, [SUBST] if name in ENV_NAMES else values)
 
 
 # A `date` format whose output has no `/` and no space: digits, the literal characters given, `%z`'s sign.
@@ -1276,6 +1305,27 @@ def _sets_home(token: str) -> bool:
     return bool(m[2]) or (value != "" if m[3] == "+=" else value not in _SAME_HOME)
 
 
+def _env_split(args: list[str], i: int) -> tuple[str, int] | None:
+    """The string ``env``'s split-string option at ``args[i]`` takes, and where its arguments go on; else None. Every
+    spelling GNU and BSD env take: ``-S STR``, ``-SSTR``, ``-vS STR`` (a cluster's letters up to S), and
+    ``--split-string`` or any prefix of it from ``--s`` (getopt takes an unambiguous one), with ``=STR`` or the next
+    word."""
+    a = args[i]
+    nxt = (args[i + 1] if i + 1 < len(args) else "", i + 2)
+    if a.startswith("--"):
+        name, eq, value = a.partition("=")
+        if len(name) < 3 or not "--split-string".startswith(name):
+            return None
+        return (value, i + 1) if eq else nxt
+    if a.startswith("-") and len(a) > 1:
+        for k, letter in enumerate(a[1:], 1):
+            if letter in "uCP":
+                return None  # an option that takes the rest of the cluster as its value
+            if letter == "S":
+                return (a[k + 1 :], i + 1) if a[k + 1 :] else nxt
+    return None
+
+
 def _env_escape(args: list[str]) -> tuple[str | None, list[str]]:
     """``env``'s own options and assignments: ("env", _) if they hide the run, else the command after them."""
     i = 0
@@ -1293,10 +1343,10 @@ def _env_escape(args: list[str]) -> tuple[str | None, list[str]]:
         form = _name_form(unset) if unset else None
         if form is not None:
             return form, []
-        if a == "-S" or a == "--split-string":  # BSD env's `\_` is a space
-            return _env_escape(_tokens((args[i + 1] if i + 1 < len(args) else "").replace("\\_", " ")) + args[i + 2 :])
-        if a.startswith("--split-string="):
-            return _env_escape(_tokens(a.split("=", 1)[1]) + args[i + 1 :])
+        split = _env_split(args, i)
+        if split is not None:  # BSD env's `\_` is a space
+            text, after = split
+            return _env_escape(_tokens(text.replace("\\_", " ")) + args[after:])
         if a in ("-C", "--chdir", "-P"):
             i += 2
             continue
@@ -1596,12 +1646,179 @@ def _git_escape(args: list[str]) -> str | None:
     return _no_verify_form(subcommand, rest) if subcommand in _RUNS_HOOKS else None
 
 
+# The GitHub CLI's writers of its own settings, by command group (gh's aliases for a group folded in): what each
+# writes is the owner's and runs on their next `gh` (#906 protects the folders; these calls spell no path, so before
+# this only the run sandbox refused them). alias and config write config.yml in gh's config folder; auth writes
+# hosts.yml, the login keychain and (setup-git) git's global config; extension writes gh's data folder (create, a
+# new extension's folder where it runs, is the owner's step too). Reads stay a run's: alias list, config get|list,
+# auth status|token, extension list|search|exec.
+_GH_WRITES = {
+    "alias": frozenset({"set", "delete", "import"}),
+    "config": frozenset({"set"}),
+    "auth": frozenset({"login", "logout", "refresh", "switch", "setup-git"}),
+    "extension": frozenset({"install", "upgrade", "remove", "uninstall", "create", "browse"}),
+}
+_GH_GROUPS = {"extensions": "extension", "ext": "extension"}
+# The groups whose writes go only to gh's config folder, so a run may aim them at a folder of its own.
+_GH_CONFIG_ONLY = {"alias", "config"}
+_GH_CONFIG_DIR_VAR = re.compile(r"^GH_CONFIG_DIR=")
+# gh's command groups that change none of its own settings: after a word the shell may split, the first plain word
+# must be one of these for the call to stay a run's (see _gh_split_hides).
+_GH_OTHER_GROUPS = frozenset(
+    {
+        "api", "attestation", "browse", "cache", "co", "codespace", "completion", "gist", "gpg-key", "issue",
+        "label", "org", "pr", "project", "release", "repo", "ruleset", "run", "search", "secret", "ssh-key",
+        "status", "variable", "workflow",
+    }
+)  # fmt: skip
+
+
+def _gh_words(words: list[str]) -> list[str] | None:
+    """The arguments of the gh call ``words`` makes, directly or by a wrapper (as :func:`_git_words`); else None."""
+    if _program(words[0]) == "gh":
+        return words[1:]
+    if _program(words[0]) in _GIT_WRAPPERS:
+        for i, word in enumerate(words[1:], 1):
+            if _program(word) == "gh":
+                return words[i + 1 :]
+    return None
+
+
+def _gh_command_words(args: list[str]) -> tuple[list[str], list[str]]:
+    """The words a gh call may take for its command, its group's subcommand next: read as gh reads them (an option
+    with no ``=`` and no value of its own spelled in takes the next word, as ``-R repo`` does; gh can't tell a
+    flag's kind before it knows the command) and as written (every option alone). Both, since which one gh takes
+    depends on the option, and either may hide the other's command."""
+    readings: list[list[str]] = []
+    for takes_value in (True, False):
+        words: list[str] = []
+        skip = False
+        for a in args:
+            if skip:
+                skip = False
+            elif a == "--" or (a.startswith("-") and a != "-"):
+                skip = takes_value and "=" not in a and a != "--"
+            else:
+                words.append(a)
+        readings.append(words)
+    return readings[0], readings[1]
+
+
+def _gh_form(args: list[str], config_dir: str | None) -> str | None:
+    """The protected form a gh call writes (:data:`scout.kb.hook_paths.GH_CONFIG` or ``GH_EXTENSIONS``), else None.
+    ``config_dir`` is the ``GH_CONFIG_DIR`` the command itself gives gh, if any: an alias or config write there is a
+    run's own when that folder is no protected root (the write gate's judgment, #906). A command word the shell
+    fills in at run time, or expands as a brace list or a glob, counts as a write."""
+    from scout.kb import hook_paths
+    from scout.kb.raw_read import fold
+
+    if _gh_split_hides(args):
+        return hook_paths.GH_CONFIG
+    as_gh_reads, as_written = _gh_command_words(args)
+    for words in (as_gh_reads, as_written):
+        group, verb = (words + ["", ""])[:2]
+        if _gh_unread(group):
+            if words is as_gh_reads:  # as written, `gh -R "$REPO" pr list` has `$REPO` first: only gh's reading counts
+                return hook_paths.GH_CONFIG
+            continue
+        group = _GH_GROUPS.get(fold(group), fold(group))
+        if group not in _GH_WRITES or not (_gh_unread(verb) or fold(verb) in _GH_WRITES[group]):
+            continue
+        if group == "extension":
+            return hook_paths.GH_EXTENSIONS
+        if group not in _GH_CONFIG_ONLY or not _gh_own_folder(config_dir):
+            return hook_paths.GH_CONFIG
+    return None
+
+
+def _gh_split_hides(args: list[str]) -> bool:
+    """Whether a word the shell may split into several (a substitution, a variable, a brace list or a glob) comes
+    before gh's command word, as an option or an option's value, with no command of :data:`_GH_OTHER_GROUPS` as
+    the first plain word after it. Split, it may supply the group and leave the next word as its subcommand:
+    ``gh --hostname {github.com,auth} login`` is ``gh --hostname github.com auth login``, and so is
+    ``gh --hostname $(echo github.com auth) login``. ``gh -R $REPO pr list`` stays a run's. A quoted brace or glob
+    is shielded, so plain; a quoted ``"$REPO"`` reads like an unquoted one and is judged the same way."""
+    from scout.kb.raw_read import fold
+
+    skip = False
+    for i, a in enumerate(args):
+        is_option = not skip and a.startswith("-") and a != "-"
+        if (skip or is_option) and _gh_unread(a):
+            after = (w for w in args[i + 1 :] if not (w.startswith("-") and w != "-") and not _gh_unread(w))
+            return fold(next(after, "")) not in _GH_OTHER_GROUPS
+        if not (skip or is_option):
+            return False  # gh's command word: _gh_form reads it
+        skip = is_option and "=" not in a and a != "--"
+    return False
+
+
+def _gh_unread(word: str) -> bool:
+    """Whether the shell turns a gh command word into words the gate can't read: a substitution or variable, a brace
+    list (``gh {alias,} set``) or a glob (``gh al?as set``, ``gh conf[i]g``). A quoted one is shielded, so plain."""
+    return _dynamic(word) or any(c in word for c in "{*?[")
+
+
+# A GH_CONFIG_DIR value gh is sure to take as written: a plain absolute path (no `..`, nothing the shell or env
+# rewrites, nothing quoted: _SHIELD's private-use characters mark a quoted glob, `$`, backtick or `~`).
+_GH_PLAIN_FOLDER = re.compile(r"^/[^$`\\*?\[{~\ue000-\uf8ff]*$")
+
+
+def _gh_own_folder(config_dir: str | None) -> bool:
+    """Whether ``GH_CONFIG_DIR`` names a folder the run may write gh's settings in: a plain absolute path, with no
+    ``..`` part, that the write gate lets the run write. Not a relative one (it may follow a ``cd`` the gate doesn't
+    place), nor one built with ``~`` or ``$`` (``env GH_CONFIG_DIR=~/x`` hands zsh's gh the two letters, and a quoted
+    ``'$HOME'/../..`` reaches gh as text it cleans to a folder of its own choosing). That refuses a plain
+    ``$HOME/x`` or ``${HOME}/x`` too, a run's own folder or not: a safe over-deny, since the run can spell the path."""
+    if config_dir is None or _PROTECT is None or not _GH_PLAIN_FOLDER.match(config_dir):
+        return False
+    if ".." in config_dir.split("/"):
+        return False
+    return _check(config_dir.rstrip("/") + "/config.yml", False, "/") is None
+
+
+def _gh_config_dir(assignments: list[str]) -> str | None:
+    """The value the last ``GH_CONFIG_DIR=`` of ``assignments`` gives gh, else None."""
+    values = [a.split("=", 1)[1] for a in assignments if _GH_CONFIG_DIR_VAR.match(a)]
+    return values[-1] if values else None
+
+
+def _env_gh_config(args: list[str], rest: list[str]) -> str | None:
+    """The ``GH_CONFIG_DIR`` ``env ARGS`` gives the command ``rest`` it runs (as :func:`_env_escape` splits them).
+    When ``rest`` isn't the tail of ``args`` (a split string made it), which word came from where is unclear: None,
+    so gh's own folder."""
+    if not rest or args[len(args) - len(rest) :] != rest:
+        return None
+    return _chain_gh_config(args[: len(args) - len(rest)], None)
+
+
+def _chain_gh_config(chain: list[str], value: str | None) -> str | None:
+    """The ``GH_CONFIG_DIR`` a command runs with after ``chain``, the words in front of it (assignments, wrappers,
+    ``env`` and their options), given ``value`` before them; None for gh's own folder. Read in order: an assignment
+    sets it, any other word that names it unsets it (``env -u GH_CONFIG_DIR``, ``--unset=…``), and a word that may
+    clear or rebuild the environment drops it: ``sudo``, ``env -i`` or ``-``, a split string (``-S``, ``--s…``),
+    ``--i…``. Over every wrapper's words, not only env's: one that isn't env's only over-denies."""
+    for w in chain:
+        if _GH_CONFIG_DIR_VAR.match(w):
+            value = w.split("=", 1)[1]
+        elif (
+            "GH_CONFIG_DIR" in w
+            or _program(w) == "sudo"
+            or w == "-"
+            or w.startswith(("--s", "--i"))
+            or (w[:1] == "-" and w[1:2] != "-" and ("i" in w[1:] or "S" in w[1:]))
+        ):
+            value = None
+    return value
+
+
 # How _PROTECT is asked about a path: False, a write of that path; True, its removal (or a move away from it);
 # TREE, a folder written anywhere below (an extract's, ditto's target); PREFIX, a name the program writes files
-# that start with (split's ``x`` makes ``xaa``, ``xab``…). TREE and PREFIX are truthy: a caller that knows only
-# writes and removals takes them as the stricter one.
+# that start with (split's ``x`` makes ``xaa``, ``xab``…); FOLLOWS, a TREE whose folder links the program writes
+# through (``ditto -x``). All three are truthy: a caller that knows only writes and removals takes them as the
+# stricter one.
 TREE = "tree"
 PREFIX = "prefix"
+FOLLOWS = "follows"
 
 
 @dataclass(frozen=True)
@@ -1671,6 +1888,7 @@ MAX_LITERAL_READS = 4096
 MAX_DEPTH = 6
 _STATE: dict[str, Any] = {
     "checked": 0, "secrets": 0, "reads": 0, "literal": 0, "vars": {}, "bodies": [], "unparsed": False, "capped": False,
+    "link_maker_ran": False, "ditto_followed": 0, "pipe_since_ditto": False, "walks_open": 0,
     "parsing": False, "fs_changed": "", "links": [], "expanded": set(), "lists": [], "git_env": False, "made": [],
     "gone": [], "makes": None, "mktemp_nonce": "", "mktemps": set(), "mktemp_calls": 0, "command": "",
     "glob_options": None, "home": None, "engine_clones": [], "texts": [],
@@ -1814,7 +2032,63 @@ def _set_var(name: str, values: list[str]) -> None:
         _STATE["vars"][name] = values
 
 
-def _record_vars(words: list[str]) -> None:
+# `${NAME:=word}`, `${NAME=word}`, zsh's `${NAME::=word}`: an expansion that also sets NAME.
+_SETS_IN_EXPANSION = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*):{0,2}=")
+# `$NAME`, `${NAME}`: an expansion that only reads NAME.
+_READS_NAME = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*")
+_NAME_IN_WORD = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _unfollowed_env_names(words: list[str]) -> set[str]:
+    """The option variables (scout.kb.other_reads.ENV_NAMES) ``words`` set in a way the gate doesn't follow:
+    ``UNZIP+=…`` (appended to whatever it held), ``UNZIP[0]=…``, ``: ${UNZIP:=…}``. Each then holds a value the
+    gate can't read, which fails closed (review of #872, F1)."""
+    from scout.kb.other_reads import ENV_NAMES
+
+    names: set[str] = set()
+    for word in words:
+        m = _ASSIGN_ANY.match(word)
+        if m is not None and (m[2] or m[3] == "+="):
+            names.add(m[1])
+        names.update(_SETS_IN_EXPANSION.findall(word))
+    return names & ENV_NAMES
+
+
+def _named_env_names(words: list[str]) -> set[str]:
+    """The option variables a segment names anywhere but in a plain ``NAME=value``: the shell has more ways to
+    set one than the gate follows (``IFS= read -r UNZIP``, ``printf -vUNZIP``, ``print -v UNZIP``, ``typeset -T
+    UNZIP unz``, ``zstyle -s :x y UNZIP``), so each such name holds a value the gate can't read. Not a name that
+    is only read (``$UNZIP``), ``export``'s and ``unset``'s operand, or a word ``echo`` and ``printf`` print
+    (review of #872, round 2)."""
+    from scout.kb.other_reads import ENV_NAMES
+
+    rest = list(words)
+    while rest and (rest[0] in _KEYWORDS or _ASSIGN_ANY.match(rest[0])):
+        rest = rest[1:]
+    command = rest[0] if rest else ""
+    if command in ("echo", "printf") and not any(w.startswith("-v") for w in rest[1:]):
+        return set()
+    names: set[str] = set()
+    for word in rest:
+        if _ASSIGN.match(word) or (command in ("export", "unset") and word in ENV_NAMES):
+            continue
+        bare = _READS_NAME.sub("", word)
+        names.update(_NAME_IN_WORD.findall(bare))
+        if bare.startswith("-"):  # an option with its name attached (`printf -vUNZIP`)
+            names.update(name for name in ENV_NAMES if bare.endswith(name))
+    return names & ENV_NAMES
+
+
+def _record_vars(words: list[str], redirected: Sequence[str] = ()) -> None:
+    """Remember what this segment sets (:func:`_record_plain_vars`), then the option variables it sets in a way
+    the gate doesn't follow, or only names, as unknown. ``redirected`` holds its redirects' targets and
+    here-strings, where an expansion sets one too (``> "${UNZIP:=…}"``)."""
+    _record_plain_vars(words)
+    for name in _unfollowed_env_names([*words, *redirected]) | _named_env_names(words):
+        _set_var(name, [SUBST])
+
+
+def _record_plain_vars(words: list[str]) -> None:
     """Remember what this segment sets: ``VAR=…`` alone, ``export``/``local``/… ``VAR=…``, a ``for`` loop's words;
     ``read``, ``mapfile`` and ``printf -v`` set a value nobody can know."""
     while words and words[0] in _KEYWORDS:
@@ -5341,6 +5615,23 @@ def _edited_files(args: list[str], script_flags: str) -> list[str]:
     return files
 
 
+def _program_env(words: list[str]) -> dict[str, list[str]]:
+    """The variables a copy or extract program takes options from (scout.kb.other_reads.ENV_NAMES: UNZIP,
+    TAR_OPTIONS, RSYNC_PARTIAL_DIR, …) that this call set, each with every value it may hold: on the command
+    itself (``UNZIP='-d ~' unzip``, ``env UNZIP=… unzip``) or earlier (``export UNZIP=…; unzip``). One set earlier
+    counts whether or not it was exported: the gate doesn't follow which names are."""
+    from scout.kb import raw_read
+    from scout.kb.other_reads import ENV_NAMES
+
+    env = {name: list(values) for name in ENV_NAMES if (values := _STATE["vars"].get(name))}
+    for name, value in raw_read._strip(words).assignments:
+        if name in ENV_NAMES:
+            env[name] = _substitute(value)
+    for name in _unfollowed_env_names(words):  # `UNZIP+=… unzip`, `unzip ${UNZIP:=…}`: a value it can't read
+        env[name] = [SUBST]
+    return env
+
+
 # ln's and mv's options (GNU and BSD) that take a value, and ln's long names, for other_reads._getopt.
 _LN_VALUES = {"-t", "--target-directory", "-S", "--suffix"}
 _LN_LONGS = frozenset({
@@ -5947,8 +6238,10 @@ def _hook_write_form(
     is what ``xargs`` gives its command). ``guess``: the program is one an unknown command word may be
     (_unknown_reader_escape), so an option it doesn't have doesn't fail closed."""
     found = _command_write_form([], targets, cwd) if targets else None
+    # The option variables the call set (UNZIP, TAR_OPTIONS, …) reach each command it runs, past any runner.
+    env = _program_env(words) if found is None else {}
     for command, files, folder in [] if found else _run_commands(words, cwd, fed):
-        found = _command_write_form(command, files, folder, guess=guess)
+        found = _command_write_form(command, files, folder, guess=guess, env=env)
         if found is not None:
             break
     return found
@@ -5996,12 +6289,19 @@ def _unseen_sources(name: str, args: list[str]) -> list[str]:
     return [_BELOW if UNSEEN_INPUT in a and k in plain and k != dest else a for k, a in enumerate(args)]
 
 
-def _command_write_form(words: list[str], targets: list[str], cwd: str, *, guess: bool = False) -> str | None:
+def _command_write_form(
+    words: list[str],
+    targets: list[str],
+    cwd: str,
+    *,
+    guess: bool = False,
+    env: dict[str, list[str]] | None = None,
+) -> str | None:
     """Whether the command ``words`` (its program first), run in ``cwd``, or a write of ``targets`` writes what
     decides which checks run. A copy or extract program writes where :func:`scout.kb.other_reads.copy_writes`
     says: files; folders it may write anywhere below (an extract's, ditto's target), judged as :data:`TREE` (one
     that is, holds or is inside a protected path or a repository's git dir is a protected write); and split's
-    prefixes, as :data:`PREFIX`."""
+    prefixes, as :data:`PREFIX`. ``env``: the option variables its call set (:func:`_program_env`)."""
     from scout.kb import hook_paths
     from scout.kb.other_reads import EVERYWHERE, backup_writes, copy_writes, ssh_writes
 
@@ -6011,6 +6311,7 @@ def _command_write_form(words: list[str], targets: list[str], cwd: str, *, guess
     inside_only: list[str] = []  # ln -n's place inside a real folder
     stored: list[str] = []  # a symlink's target operands: judged as spelled only
     trees: list[str] = []
+    follows: list[str] = []
     prefixes: list[str] = []
     copied_files: list[str] = []
     if words:
@@ -6026,12 +6327,16 @@ def _command_write_form(words: list[str], targets: list[str], cwd: str, *, guess
             removed += sources
             written += [f"{source.rstrip('/')}/{_BELOW}" for source in sources]  # judged as a folder written below
         args = _unseen_sources(name, args)
-        copied = copy_writes(name, args, guess=guess)
+        copied = copy_writes(name, args, guess=guess, env=env)
         if copied is not None:
             written += copied.files
             copied_files += copied.files
             trees += copied.trees
+            follows += copied.follows
             prefixes += copied.stems
+            # zip -m, rsync --remove-source-files, 7z -sdel, tar --remove-files: its sources go, as rm's do.
+            removed += copied.removed
+            copied_files += copied.removed
         # cp, install and rsync write where copy_writes says, read with their own options (`--exclude .git` names
         # no source: review of #842, round 5).
         if name == "mv":
@@ -6084,6 +6389,18 @@ def _command_write_form(words: list[str], targets: list[str], cwd: str, *, guess
                 if flag in ("-o", "--output", "-O", "--output-document"):
                     written.append(value)
         written += ssh_writes(name, args)  # ssh's -E log, its -o UserKnownHostsFile
+    if follows:
+        # `ditto -x` writes through the folder links in its target. The gate reads the links there now
+        # (FOLLOWS), so one a step before it in this command may make is one it can't see: denied, whatever
+        # folder that step names (`tar -xf links.tar -C S && ditto -x -k b.zip S`: review of #842, F7).
+        if _STATE["link_maker_ran"]:
+            from scout.kb.hook_paths import LINKS_UNSEEN
+
+            return LINKS_UNSEEN
+        if not guess:
+            # 1: seen in the command's own walk; 2: inside a nested one (`$( )`, `sh -c`, `<( )`), which may still be
+            # running when what follows it starts.
+            _STATE["ditto_followed"] = max(_STATE["ditto_followed"], 2 if _STATE["walks_open"] > 1 else 1)
     # A path that crosses a link this command makes, copies or moves is judged where the link points too, placed from
     # the session's folder (round-2 security review of #842: `ln -s repo s && tar -C s`; review of #856). A removal,
     # or the link ln replaces, names the link itself: a link it names exactly isn't followed (`rm s`).
@@ -6109,11 +6426,16 @@ def _command_write_form(words: list[str], targets: list[str], cwd: str, *, guess
             return hook_paths.ANYWHERE
         # A removed path, or a folder written below, is checked once, the stricter way.
         gone = list(dict.fromkeys(removed))
-        below = list(dict.fromkeys(t for t in trees if t not in gone))
-        written_only = list(dict.fromkeys(p for p in written if p not in gone and p not in below and p not in linked))
+        trees_gone = [t for t in trees if t not in gone]
+        below = list(dict.fromkeys(t for t in trees_gone if t not in follows))
+        link_trees = list(dict.fromkeys(t for t in trees_gone if t in follows))  # ditto -x: its links are followed
+        written_only = list(
+            dict.fromkeys(p for p in written if p not in gone and p not in trees_gone and p not in linked)
+        )
         kinds: tuple[tuple[list[str], WriteKind, str], ...] = (
             (written_only, False, cwd), (linked, False, cwd), (inside_only, False, cwd), (gone, True, cwd),
-            (below, TREE, cwd), (prefixes, PREFIX, cwd), (through[False], False, ""), (through["ln"], False, ""),
+            (below, TREE, cwd), (link_trees, FOLLOWS, cwd), (prefixes, PREFIX, cwd),
+            (through[False], False, ""), (through["ln"], False, ""),
             (through[True], True, ""), (through[TREE], TREE, ""), (through[PREFIX], PREFIX, ""),
         )  # fmt: skip
         for paths, write_kind, at in kinds:
@@ -6140,6 +6462,98 @@ def _command_write_form(words: list[str], targets: list[str], cwd: str, *, guess
         if _USER_GIT_CONFIG_FILE.search(path):
             return "git config"  # scout.kb.hook_paths.USER_GIT_CONFIG
     return None
+
+
+# Commands that make no symlink and no folder with one in it: after only these, a `ditto -x` later in the same
+# command finds the links the gate saw. Every other command (an extract, a copy, ln, mv, an interpreter, a loop
+# whose body runs again, a program the gate doesn't know) may have made one. None of these runs another program:
+# grep (ugrep in a run, with --filter) and sort (--compress-program) do, so they aren't here (review of #876, F2).
+_MAKES_NO_LINK = {
+    "cd", "pushd", "popd", "mkdir", "gmkdir", "echo", "printf", "test", "[", "[[", "]]", "true", "false", ":", "pwd",
+    "ls", "set", "export", "unset", "cat", "head", "tail", "wc", "tee", "tr", "cut", "sleep", "date",
+    "rm", "rmdir", "touch", "fi", "then", "else", "}",
+}  # fmt: skip
+_LINK_FREE_KEYWORDS = {"{", "!", "if", "then", "elif", "else"}
+# A word that sets where the shell finds a command (`PATH=S/bin cat`, `export PATH=…`, zsh's `path=(…)`, `fpath`).
+_SETS_PATH = re.compile(r"path\+?=", re.IGNORECASE)
+
+
+def _makes_no_link(words: list[str]) -> bool:
+    """Whether the segment ``words`` runs only a command of :data:`_MAKES_NO_LINK` (or none: an assignment). The
+    command is counted by its bare name only: one written with a folder (``S/bin/cat``, ``./echo``, ``command
+    S/bin/ls``) is whatever file is there, and so is a bare one after a word that sets PATH (review of #876, F1)."""
+    if any(_SETS_PATH.search(w) for w in words):
+        return False
+    while words and (
+        _ASSIGN.match(words[0]) or words[0] in _LINK_FREE_KEYWORDS or ("/" not in words[0] and words[0] in _PREFIX)
+    ):
+        words = words[1:]
+    return not words or words[0] in _MAKES_NO_LINK
+
+
+# Text in which a `;` may not end what a `ditto -x` before it started: a compound command (its `;` sits inside
+# it at no paren or brace depth: `ditto … | if true; then tar …; fi`), or a function or alias, whose body runs
+# where it is called. Read on the raw text, quoted words too: a match only keeps the rule on.
+# Or a `{` that isn't a parameter's (`${x}`): a group the walk's brace count may not have seen (re-review of #876).
+_NO_SEQUENCE_POINT = re.compile(
+    r"\b(?:if|case|for|foreach|while|until|repeat|select|trap|function|coproc|alias|always)\b|\(\)|(?<!\$)\{"
+)
+# zsh's reserved words that go before a command and leave what follows one, a `{ … }` group or an `if` included.
+# Not `command`, `builtin`, `noglob`, `exec` or `-`: after those a `{`, `if` or `fi` is a program's name
+# (`command {; echo after` runs echo), so counting it as an opener or closer misplaces what follows (re-review of
+# #876: a refused `cd x &&` never released, a `mkdir` in a branch that may not run taken as made).
+_PRECOMMAND_WORDS = {"time", "nocorrect"}
+
+
+def _links_may_race() -> bool:
+    """Whether a `ditto -x` judged earlier in the command may still be running when the next segment starts: one
+    seen inside a nested walk (`: <(ditto -x b.zip S); tar …`), or one in the command's own walk with a pipe since
+    (`ditto -x b.zip S | { cat | cat; tar -xf l.tar -C S; }`, `(ditto -x b.zip S) | tar …`), or asked from a nested
+    walk (`ditto -x b.zip S | echo $(tar …)`). Asked before the segment is judged, so a `ditto -x` doesn't race
+    itself (re-review of #876)."""
+    seen = _STATE["ditto_followed"]
+    return seen == 2 or (seen == 1 and (_STATE["pipe_since_ditto"] or _STATE["walks_open"] > 1))
+
+
+def _links_passed(op: str, command: str, paren_depth: int, brace_depth: int) -> None:
+    """Note the operator ``op`` before a segment, for :func:`_links_may_race`: a pipe after a `ditto -x`, or the
+    one place the extract is surely over: a `;`, newline, `&&` or `||` of the command's own walk, at no paren or
+    brace depth, in a text with no compound command, function or alias (:data:`_NO_SEQUENCE_POINT`). Anywhere
+    else the flag stays, so the rule fails closed (`ditto -x … out; ls out | sed -n 1,5p` passes; the same inside
+    an `if` is refused)."""
+    if not _STATE["ditto_followed"]:
+        return
+    if op in ("|", "|&"):
+        _STATE["pipe_since_ditto"] = True
+    elif (
+        op in (";", "\n", "&&", "||")
+        and _STATE["ditto_followed"] == 1
+        and _STATE["walks_open"] == 1
+        and paren_depth == 0
+        and brace_depth == 0
+        and not _NO_SEQUENCE_POINT.search(command)
+    ):
+        _STATE.update(ditto_followed=0, pipe_since_ditto=False)
+
+
+def _links_race(words: list[str], may_race: bool) -> str | None:
+    """LINKS_UNSEEN for a segment that may run beside a `ditto -x` earlier in the command (``may_race``:
+    :func:`_links_may_race`, asked before the segment was judged), unless it makes no link: it may make the link
+    the extract follows (`ditto -x b.zip S | tar -xf l.tar -C S`)."""
+    if may_race and not _makes_no_link(words):
+        from scout.kb.hook_paths import LINKS_UNSEEN
+
+        return LINKS_UNSEEN
+    return None
+
+
+def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = False) -> str | None:
+    """:func:`_run_escape_walk`, counted: a walk knows whether it is the command's own or one nested in it."""
+    _STATE["walks_open"] += 1
+    try:
+        return _run_escape_walk(command, depth, split=split, arith=arith)
+    finally:
+        _STATE["walks_open"] -= 1
 
 
 def expansion_escape(command: str) -> str | None:
@@ -7766,7 +8180,9 @@ def _call_escape(name: str, args: list[str], depth: int) -> str | None:
     return _merge(results)
 
 
-def _words_escape(words: list[str], depth: int) -> str | None:
+def _words_escape(words: list[str], depth: int, gh_config: str | None = None) -> str | None:
+    """``gh_config``: the ``GH_CONFIG_DIR`` the caller (an ``env`` in front) gives ``words``; their own assignments
+    override it (see :func:`_gh_form`)."""
     form = _name_escape(words)
     while words and (_ASSIGN.match(words[0]) or words[0] in _KEYWORDS):
         if _sets_run_var(words[0]):
@@ -7775,22 +8191,28 @@ def _words_escape(words: list[str], depth: int) -> str | None:
             form = GIT_CONFIG_FORM
         if _XDG_CONFIG_VAR.match(words[0]):
             form = form or XDG_CONFIG_FORM
+        if (own := _gh_config_dir(words[:1])) is not None:
+            gh_config = own  # `GH_CONFIG_DIR=` (empty) too: gh is back in its own folder
         words = words[1:]
-    found = _command_escape(words, depth) if words else None
+    found = _command_escape(words, depth, gh_config) if words else None
     return found if found == "env" else form or found
 
 
-def _command_escape(words: list[str], depth: int) -> str | None:
+def _command_escape(words: list[str], depth: int, gh_config: str | None = None) -> str | None:
     command = words
     while command and _program(command[0]) in _PREFIX:
         command = command[1:]
     if command is not words and command and _ASSIGN.match(command[0]):
-        return _words_escape(command, depth)  # `sudo HOME=/a ls`: sudo sets the variables it is given
+        return _words_escape(command, depth, gh_config)  # `sudo HOME=/a ls`: sudo sets the variables it is given
     found = _plain_escape(command, depth) if command else None
     if found is not None:
         return found
     git = _git_words(words)
-    return _git_escape(git) if git is not None else None
+    found = _git_escape(git) if git is not None else None
+    if found is None and (gh := _gh_words(words)) is not None:  # both: `sudo gh alias set x git` names git too
+        # Whatever stands between: `timeout 5 env -u GH_CONFIG_DIR gh`, `sudo gh` (sudo resets the environment)
+        found = _gh_form(gh, _chain_gh_config(words[1 : len(words) - len(gh)], gh_config))
+    return found
 
 
 def _shell_script(args: list[str], shell: str = "sh") -> str | None:
@@ -7982,7 +8404,8 @@ def _plain_escape(words: list[str], depth: int) -> str | None:
         variants = _command_word_variants(rest, rest)
         if isinstance(variants, str):
             return variants
-        return _merge([_words_escape(words, depth) for words, _ in variants])
+        gh_config = _env_gh_config(args, rest)
+        return _merge([_words_escape(words, depth, gh_config) for words, _ in variants])
     if name == "unset":
         return "env" if any(a in RUN_VARS for a in args) else None
     if name in ("export", "declare", "typeset", "local", "readonly"):
@@ -8123,6 +8546,10 @@ def run_escape(
             session_cwd=session_cwd,
             run_path=run_path or "",
             engine_clones=[],
+            link_maker_ran=False,
+            ditto_followed=0,
+            pipe_since_ditto=False,
+            walks_open=0,
         )
         _STATE.update(
             words={},
@@ -8150,6 +8577,7 @@ def run_escape(
             if joined != command:
                 _STATE.update(planted=[], planted_next={}, planted_moved={})  # each walk finds its own, in order
                 _STATE.update(made=[], gone=[], mktemps=set(), mktemp_calls=0)
+                _STATE.update(link_maker_ran=False, ditto_followed=0, pipe_since_ditto=False)
                 found = _run_escape(joined, depth)
             if found is None and (_STATE["made_links"] or _STATE["opaque_trees"]):
                 # A link made later in the command may be written through earlier: a loop's next pass (`for …; do
@@ -8174,6 +8602,8 @@ def run_escape(
                 )
                 # The folders it made unknown (_plants) too: in order, but in one that runs again, from the start.
                 _STATE.update(planted=list(_STATE["planted"]) if repeats else [], planted_next={}, planted_moved={})
+                if not repeats:  # ditto -x's own rule (_links_race) starts over too, unless a step may run again
+                    _STATE.update(link_maker_ran=False, ditto_followed=0, pipe_since_ditto=False)
                 found = _run_escape(command, depth)
         # Fail closed where the walk had to guess: an unclosed quote or a zsh group it can't rewrite (a run's
         # read), or a variable with more values than are checked (a read or a write).
@@ -8328,7 +8758,7 @@ def _merge(results: list[str | None], detach: bool = False) -> str | None:
     return form or ("detach" if detach or "detach" in results else None)
 
 
-def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = False) -> str | None:
+def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: bool = False) -> str | None:
     _STATE["texts"].append(command)  # each command the walk reads, nested ones too (_scanned_texts)
     if depth > MAX_DEPTH:
         from scout.kb.hook_paths import TOO_MANY
@@ -8412,6 +8842,8 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
         elif op in (";", "\n", "&&", "||") and piped_at is not None:
             if paren_depth <= piped_at[0] and brace_depth <= piped_at[1]:
                 piped_at = None  # the pipeline ended: what follows runs after it
+        _links_passed(op, command, paren_depth, brace_depth)
+        may_race = _links_may_race()
         next_op = segments[k + 1][1] if k + 1 < len(segments) else ""
         inside = next((span for span in function_bodies if here < span[1] and position > span[0]), None)
         if inside != in_body:
@@ -8430,7 +8862,7 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
         # A segment that doesn't parse is the gate's misreading (a real unclosed quote is a syntax error, and nothing
         # runs): it fails closed only where it may hide a read (a reading command or an input redirect).
         _STATE["unparsed"] = unparsed or (_STATE["unparsed"] and _reads_something(words, reads))
-        _record_vars(words)
+        _record_vars(words, [*targets, *reads, *strings])
         # The same words, with what their quotes keep literal marked so (see _SHIELD): a quoted regex
         # (`grep -o "a/(b|c)[^/]*/…"`) is no glob for the read checks, and a quoted `rea?` no glob as a program.
         literal_words, literal_reads = words, reads
@@ -8474,7 +8906,13 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
             variants = [(w, literal_words if lit is word_literals else lit) for w, lit in variants]
         array = bool(words) and next_op == "(" and words[-1].endswith("=")  # `c=(read HOME)`
         paren_depth += (op == "(") - (op == ")")
-        leading = list(itertools.takewhile(lambda w: w in _COMPOUND_WORDS, segment.split()))
+        # A reserved word before a group is still that group (`time { …; }`, `nocorrect { …; }`: re-review of
+        # #876): without it the `;` inside reads as the pipeline's end.
+        leading = [
+            w
+            for w in itertools.takewhile(lambda w: w in _COMPOUND_WORDS or w in _PRECOMMAND_WORDS, segment.split())
+            if w not in _PRECOMMAND_WORDS
+        ]
         compound = max(0, compound + sum(w in _OPENERS for w in leading) - sum(w in _CLOSERS for w in leading))
         brace_depth = max(0, brace_depth + leading.count("{") - leading.count("}"))
         if op in (";", "\n", "||", "&"):
@@ -8536,6 +8974,10 @@ def _run_escape(command: str, depth: int, *, split: bool = True, arith: bool = F
                         break
                 if found is not None:
                     break
+        if found is None:
+            found = _links_race(words, may_race)
+        if not _makes_no_link(words):
+            _STATE["link_maker_ran"] = True
         _after_segment(words)
         if _KB_READ is not None:
             _planted_done(depth)
@@ -8887,7 +9329,11 @@ def _wrapped_escape(words: list[str], cwd: str, fed: str | None, depth: int) -> 
     for command, _files, folder in _run_commands(words, cwd, fed):
         if not command or (folder == cwd and command == words[i:]):
             continue
-        program = shlex.join(command)
+        # The GH_CONFIG_DIR the command runs with, from every word in front of it (_chain_gh_config): the only
+        # variable carried in, for _gh_form. A command that isn't the tail of the words (find's `{}`) gets none.
+        tail = words[len(words) - len(command) :] == command
+        gh_config = _chain_gh_config(words[: len(words) - len(command)], None) if tail else None
+        program = shlex.join(command if gh_config is None else [f"GH_CONFIG_DIR={gh_config}", *command])
         name = _program(command[0])
         script = _bound_script(command[1:], name) if name in _SHELLS else None
         if script is None and name == "eval":

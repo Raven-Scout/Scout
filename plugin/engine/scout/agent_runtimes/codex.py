@@ -5,10 +5,10 @@ Spec ``docs/superpowers/specs/2026-11-13-runtime-agnostic-design.md`` §3.1, §8
 counterpart of agy's 2A plus the parts of 2B that need no model: who it is, where ``codex`` lives, its version,
 whether it is signed in, the launch line, its model ids, how it fails and how ``live_run`` tells its process.
 
-It is registered as preview (findings §8.5): a slot may name it, and ``check`` decides each run. Its hook
-capabilities come only from the fake Responses-API probe (``hook_probe.cached_probe``, spec §8.3 rule 4), and a
-run also needs Scout's block in the owner's ``~/.codex/hooks.json`` (``scoutctl agent-runtime install codex``).
-Until local-only paths can be kept from a non-Anthropic run (plan 2D), ``check`` refuses every run on the vault.
+It is registered as preview (``registry._FACTORIES``), so a slot can name it and ``check`` judges it, with its
+CLI's own default model. Registered is not allowed: until a probe proves its hooks for a version and Scout installs
+them where its runs load them, ``capabilities`` is the declared set and every run is refused (``tier_too_low``,
+spec §8.3 rule 4), as for agy.
 
 What a run would look like, from Phase 0 (§2.1) and ``codex exec --help`` on 0.172.0 (findings §8.1):
 
@@ -30,7 +30,7 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -40,6 +40,7 @@ from scout.agent_runtimes.base import (
     FailureKind,
     Launch,
     ProcessMarkers,
+    RunEvent,
     RunRequest,
     RuntimeAuth,
     SandboxPaths,
@@ -104,7 +105,8 @@ _AUTH_RE = re.compile(AUTH_PATTERNS, re.IGNORECASE)
 _USAGE_LIMIT_RE = re.compile(USAGE_LIMIT_PATTERNS, re.IGNORECASE)
 
 # Codex CLI's own first pick: priority 1 in ``codex debug models`` on 0.172.0, "Fast, go-to model for coding and
-# everyday work" (findings §8.5). gpt-6.2-astra (priority 2) is its most capable; a slot can name it.
+# everyday work". gpt-6.2-astra (priority 2) is its most capable; a slot can name it. Read signed out: to be checked
+# with a signed-in codex.
 DEFAULT_MODEL = "gpt-6.2-sol"
 
 
@@ -128,6 +130,7 @@ class Codex:
     provider = "openai"
     declared_capabilities = DECLARED_CAPABILITIES
     interactive_host = False  # Scout's skills don't run inside a codex session yet (spec §8.10)
+    keeps_events = False
 
     # -- where codex keeps things ---------------------------------------------
 
@@ -180,11 +183,8 @@ class Codex:
         return RuntimeAuth(signed_in=None, mode="login", detail=f"codex login status exited {code}")
 
     def capabilities(self, vault: Path, binary: Path, version: str | None) -> frozenset[Capability]:
-        """The declared set, plus the hook capabilities when the fake Responses-API probe passed for this version
-        (``hook_probe.proven``, cached a day per version, gate code and generated config)."""
-        from scout.agent_runtimes import hook_probe
-
-        return DECLARED_CAPABILITIES | hook_probe.proven(vault, self.id, binary, version)
+        """The declared set until the fake Responses-API probe can prove the hook capabilities for a version."""
+        return DECLARED_CAPABILITIES
 
     # -- models -------------------------------------------------------------------
 
@@ -233,6 +233,10 @@ class Codex:
 
     def process_markers(self, req: RunRequest | None = None) -> ProcessMarkers:
         return ProcessMarkers(argv_words=MARKER_WORDS, env={})
+
+    def parse_events(self, lines: Iterable[str]) -> Iterator[RunEvent]:
+        """Nothing yet: Codex's events are parsed when it runs scheduled sessions (plan 2F.1 is agy's)."""
+        return iter(())
 
 
 def _run(binary: Path, args: list[str], timeout: float) -> tuple[int, str] | None:

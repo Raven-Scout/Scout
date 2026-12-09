@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from scout.kb.usage.match import KB_READ_RE, command_kb_paths, vault_rel
+from scout.kb.usage.match import KB_READ_RE, command_kb_paths, expand, vault_rel
 from scout.sessions.model import parse_iso
 
 REASON_MAX = 200
@@ -167,7 +167,7 @@ def extract_file(
                 if rel is not None:
                     writes.append(Write(session, tid, rel, at))
                 elif isinstance(raw, str) and raw:
-                    p = Path(raw).expanduser()
+                    p = expand(raw)
                     writes.append(Write(session, tid, str(p if p.is_absolute() else cwd / p), at))
                 continue
             if name == "Read":

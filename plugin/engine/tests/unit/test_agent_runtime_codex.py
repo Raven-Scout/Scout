@@ -1,5 +1,5 @@
 """The codex adapter's no-model groundwork (runtime-agnostic Phase 3, findings §8): who it is, where codex lives,
-its sign-in, its launch line, its models and failures, and that it is registered as preview."""
+its sign-in, its launch line, its models and failures, and that no run can choose it yet."""
 
 from __future__ import annotations
 
@@ -74,26 +74,32 @@ def test_who_it_is() -> None:
     assert Capability.MCP_TOOL_ALLOWLIST not in c.declared_capabilities  # restrict_tools isn't translated yet
 
 
-def test_it_keeps_the_protocol_and_passes_the_registrys_adapter_check(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from scout.agent_runtimes import hook_probe
-
+def test_it_keeps_the_protocol_and_passes_the_registrys_adapter_check() -> None:
     c = Codex()
     assert isinstance(c, AgentRuntime)
     registry.check_adapter(c)
-    monkeypatch.setattr(hook_probe, "proven", lambda *_a: frozenset())
-    assert c.capabilities(tmp_path, Path("/bin/true"), "0.172.0") == DECLARED_CAPABILITIES
+    assert c.capabilities(Path("/v"), Path("/bin/true"), "0.172.0") == DECLARED_CAPABILITIES
 
 
-def test_it_is_registered_as_preview_with_codexs_own_default_model() -> None:
-    """Registered with its gate translation, probe and installer (findings §8.5); the default is codex's own
-    first pick in ``codex debug models`` on 0.172.0."""
+def test_it_is_registered_as_preview_with_its_clis_own_default_model() -> None:
+    """Registered as preview; the default is codex's own first pick in ``codex debug models`` on 0.172.0."""
     assert "codex" in registry.ids()
     assert isinstance(registry.get("codex"), Codex)
     assert "codex" not in registry.ANTHROPIC_RUNTIMES
     assert Codex().default_model() == DEFAULT_MODEL == "gpt-6.2-sol"
     assert Codex().validate_model(DEFAULT_MODEL, where="x") == DEFAULT_MODEL
+
+
+def test_registered_is_not_allowed_every_run_is_refused_until_a_probe_proves_its_hooks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scout.agent_runtimes import check as rt_check
+
+    adapter = registry.get("codex")
+    monkeypatch.setattr(adapter, "locate", lambda binary=None: Path("/bin/true"))
+    monkeypatch.setattr(adapter, "version", lambda binary: "0.172.0")
+    report = rt_check.evaluate(tmp_path, adapter, reader="autonomous", mode=None, interactive=True)
+    assert report.refusal is not None and report.refusal.code == "tier_too_low"
 
 
 def test_golden_argv(tmp_path: Path) -> None:

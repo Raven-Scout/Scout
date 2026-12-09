@@ -158,8 +158,9 @@ def test_claude_markers_unchanged() -> None:
     from scout.agent_runtimes.claude_code import ClaudeCode
     from scout.kb.live_run import marker_sets
 
-    assert marker_sets()[0] == ("--name", "-p", "--max-budget-usd")
-    assert ClaudeCode().process_markers().argv_words == marker_sets()[0]
+    assert marker_sets()[0] == (("--name", "-p", "--max-budget-usd"), None)
+    m = ClaudeCode().process_markers()
+    assert (m.argv_words, m.program) == marker_sets()[0]
     # kb/hook.py's awk twin looks for the same three words.
     from scout.kb import hook
 
@@ -1747,6 +1748,8 @@ def test_git_config_env_vars_are_named_before_what_they_prefix() -> None:
     [
         ("scoutctl delegate link duet --remote x", True),
         ("scoutctl --json delegate trust-state", True),
+        ("scoutctl delegate trust duet", True),  # profile: owner's grant is the owner's alone
+        ("python3 -m scout delegate untrust duet", True),
         ("/abs/plugin/engine/bin/scoutctl delegate key duet --revoke", True),
         ("python -m scout delegate unlink duet", True),
         ("python3 -Pm scout delegate unlink duet", True),  # -m closing a short-option cluster

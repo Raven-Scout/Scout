@@ -73,26 +73,32 @@ def test_who_it_is() -> None:
     assert Capability.MCP_TOOL_ALLOWLIST not in g.declared_capabilities
 
 
-def test_it_keeps_the_protocol_and_passes_the_registrys_adapter_check(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from scout.agent_runtimes import hook_probe
-
+def test_it_keeps_the_protocol_and_passes_the_registrys_adapter_check() -> None:
     g = Gemini()
     assert isinstance(g, AgentRuntime)
     registry.check_adapter(g)
-    monkeypatch.setattr(hook_probe, "proven", lambda *_a: frozenset())
-    assert g.capabilities(tmp_path, Path("/bin/true"), "0.71.1") == DECLARED_CAPABILITIES
+    assert g.capabilities(Path("/v"), Path("/bin/true"), "0.71.1") == DECLARED_CAPABILITIES
 
 
-def test_it_is_registered_as_preview_with_geminis_own_default_model() -> None:
-    """Registered with its gate translation, probe and installer (findings §8.5); ``auto`` is Gemini CLI's own
-    default routing."""
+def test_it_is_registered_as_preview_with_its_clis_own_default_model() -> None:
+    """Registered as preview; the default is Gemini CLI's own routing."""
     assert "gemini" in registry.ids()
     assert isinstance(registry.get("gemini"), Gemini)
     assert "gemini" not in registry.ANTHROPIC_RUNTIMES
     assert Gemini().default_model() == DEFAULT_MODEL == "auto"
-    assert DEFAULT_MODEL in Gemini().known_models()
+    assert Gemini().validate_model(DEFAULT_MODEL, where="x") == DEFAULT_MODEL
+
+
+def test_registered_is_not_allowed_every_run_is_refused_until_a_probe_proves_its_hooks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scout.agent_runtimes import check as rt_check
+
+    adapter = registry.get("gemini")
+    monkeypatch.setattr(adapter, "locate", lambda binary=None: Path("/bin/true"))
+    monkeypatch.setattr(adapter, "version", lambda binary: "0.71.1")
+    report = rt_check.evaluate(tmp_path, adapter, reader="autonomous", mode=None, interactive=True)
+    assert report.refusal is not None and report.refusal.code == "tier_too_low"
 
 
 def test_golden_argv(tmp_path: Path) -> None:

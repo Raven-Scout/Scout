@@ -1,0 +1,1 @@
+- `scoutctl lab standing set` writes a thread's short "where it stands", and research runs rewrite it for every thread they worked, as their last thread update. `scoutctl lab lint` now warns when an active thread's "where it stands" is missing or older than its latest results.

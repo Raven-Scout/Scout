@@ -7,7 +7,7 @@ asks a question and gets one JSON document back.
 
 It is the command-line half of Scout's query interface. For a client that can't run a command, such as a Claude chat, `scoutctl mcp serve` offers the same verbs as a remote MCP server: see [mcp-server.md](mcp-server.md).
 
-## The four verbs
+## The verbs
 
 Every call names the agent that is asking, with `--as <agent>` or `SCOUT_AGENT`.
 
@@ -16,6 +16,9 @@ scoutctl query info    --as codex                       # who you are, your view
 scoutctl query search  "pricing rollout" --as codex     # notes that best match some words, best first
 scoutctl query get     "Widget" --as codex              # one note by name, alias, slug or vault path
 scoutctl query related "Priya" --hops 2 --as codex      # entities linked by typed relationships
+scoutctl query changes --since 2026-12-01 --as codex    # what changed since then, newest first
+scoutctl query list    knowledge-base/projects --as codex   # a folder's notes and subfolders
+scoutctl query links   "Widget" --as codex              # what a note links to, and what links to it
 ```
 
 | Verb | Options | Exit 1 means |
@@ -24,6 +27,9 @@ scoutctl query related "Priya" --hops 2 --as codex      # entities linked by typ
 | `search <words>` | `--in kb\|projects\|people\|topics\|sources\|meetings\|action-items\|all` (default `kb`), `--limit 1-50` (default 10) | no note matched |
 | `get <name or path>` | `--max-bytes N` (default 60000) | no note by that name |
 | `related <name>` | `--hops 1-3` (default 1) | no such entity |
+| `changes` | `--since` a duration (8h, 2d, 1w), a date (2026-12-01) or a commit's full 40-character sha HEAD has (default 2d; no other revision names), `--limit 1-200` (default 30) | nothing changed that it sees |
+| `list [folder]` | `--limit 1-500` (default 100); the folder defaults to `knowledge-base` | nothing it sees there |
+| `links <name or path>` | `--limit 1-200` (default 50) | no note by that name |
 
 All verbs take `--text` (lines for a person instead of JSON) and `--repo <vault>`. Without `--repo`
 the vault comes from Scout's configuration, the same way `scoutctl kb vault` finds it: never from the
@@ -81,8 +87,15 @@ This is the part that matters. Scout does not hand every agent the whole vault.
   delegate: normal notes, and private notes only if you wrote `include_private: true`.
 - **Any other agent** reads as `elsewhere`: what scout-ask sees from another repository. No private
   note, no local-only path, nothing a colleague shared with you, no phone inbox.
-- **No agent** ever sees a local-only path, a note holding someone else's shared content, or the phone
-  inbox, whatever you list.
+- **Your own agent**, listed with `profile: owner` *and* trusted with `scoutctl delegate trust <agent>`,
+  reads as you: private notes, and the paths you keep home with `local_only_add` (say, a `personal/`
+  folder you keep off Agnes). Use it for an agent that works for you alone, not one a teammate or a
+  shared tool runs. Everything in `local_only_add` counts, finance or other sensitive folders
+  included: list what this agent must never read under its `never:`.
+- **No agent** ever sees machine plumbing (`local_only.always`: `.env*`, `.scout-state/`, logs), a
+  note holding someone else's shared content, or the phone inbox, whatever you list. Only an owner
+  profile sees the rest of what's local-only.
+- **`never:`** lists globs one agent never sees, whatever else it may read. Any listed agent takes it.
 
 ```yaml
 # scout-config.yaml
@@ -91,7 +104,40 @@ privacy:
     codex: {}                 # normal notes, the same as an unlisted agent
     claude-code:
       include_private: true   # also your private notes
+    duet:
+      profile: owner          # your own agent: what you see, minus plumbing and the phone inbox
+      never: ["finance/**"]   # still kept from this one
 ```
+
+`profile: owner` takes two steps, because a scheduled run can edit (and commit) `scout-config.yaml`.
+Write the profile in the config, then trust that agent once from your own terminal:
+
+```bash
+scoutctl delegate trust duet
+```
+
+The grant lives in your owner store (`~/.local/state/scout/`), which no run can write, and
+`scoutctl delegate trust` refuses inside a run. Until both are there the agent reads as a plain
+delegate, and `scoutctl query info --as duet` and `scoutctl mcp serve` say so: `profile: owner in
+config, but not trusted`. `scoutctl delegate untrust duet` takes it back from the next request.
+To demote an agent, run `untrust` as well as removing `profile: owner`: the grant stays until you do,
+and the profile would count again if it came back into the config.
+
+`never:` globs match whatever the case: `Finance/**` also hides `finance/`. A delegate id written
+twice under `privacy.delegates`, or an entry that repeats one of its own keys, drops that agent, with
+a warning: the second value would otherwise replace the first without a word. The
+`privacy-policy.json` that goes to Agnes leaves `delegates` out, and a delegate's mirror names only
+that delegate, so neither carries the profiles or the `never:` lists. `scout-config.yaml` itself
+does, though: if your `privacy.sync_only` lets the config go to Agnes, its whole `privacy:` block
+goes with it, and `scoutctl repo` says so when it lists what an upload holds.
+
+A `profile` other than `owner` or `delegate`, or a `never:` that isn't a list of globs, is a config
+mistake: Scout warns, reads the profile as `delegate`, and hides everything from an agent whose
+`never:` it can't read. A delegate's mirror (`scoutctl delegate link`) takes an owner profile as
+`include_private` plus `ignore_sync_only` when both your live and committed config say so and you
+trusted it; a mirror
+sits on GitHub, so local-only paths still stay home, and the owner's agent reads them live through
+`scoutctl mcp serve`.
 
 A note an agent can't see doesn't exist for it: `search` and `related` leave it out, `get` by name
 finds nothing (exit 1), and `get` by path answers `denied` (exit 3) whether the note is hidden or

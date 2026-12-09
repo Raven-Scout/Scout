@@ -6,11 +6,10 @@ counterpart of agy's 2A plus the parts of 2B that need no model. Gemini CLI is n
 logins moved to agy on 2026-06-18, and Gemini CLI now runs on a paid Gemini API key, Vertex AI or a Code Assist
 Standard/Enterprise licence (spec §3.2).
 
-It is registered as preview (findings §8.5): a slot may name it, and ``check`` decides each run. Its hook
-capabilities come only from the fake-endpoint probe through ``GOOGLE_GEMINI_BASE_URL`` (``hook_probe.cached_probe``),
-and a run also needs Scout's block in the owner's ``~/.gemini/settings.json`` (``scoutctl agent-runtime install
-gemini``). Until local-only paths can be kept from a non-Anthropic run (plan 2D), ``check`` refuses every run on
-the vault.
+It is registered as preview (``registry._FACTORIES``), so a slot can name it and ``check`` judges it, with its
+CLI's own default model. Registered is not allowed: until a probe proves its hooks for a version and Scout installs
+them where its runs load them, ``capabilities`` is the declared set and every run is refused (``tier_too_low``,
+spec §8.3 rule 4), as for agy.
 
 What a run would look like, from Phase 0 (§2.2) and ``gemini --help`` on 0.71.1 (findings §8.2):
 
@@ -32,7 +31,7 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 
 from scout.agent_runtimes.base import (
@@ -41,6 +40,7 @@ from scout.agent_runtimes.base import (
     FailureKind,
     Launch,
     ProcessMarkers,
+    RunEvent,
     RunRequest,
     RuntimeAuth,
     SandboxPaths,
@@ -99,8 +99,8 @@ _TRANSIENT_RE = re.compile(TRANSIENT_PATTERNS)
 _AUTH_RE = re.compile(AUTH_PATTERNS)
 _USAGE_LIMIT_RE = re.compile(USAGE_LIMIT_PATTERNS, re.IGNORECASE)
 
-# Gemini CLI's own default: ``auto`` lets it route each turn between Pro and Flash (0.71.1's
-# DEFAULT_GEMINI_MODEL_AUTO), on whatever the owner's key or licence allows (findings §8.5).
+# Gemini CLI's own default: ``auto`` lets the CLI route each turn between its models. Read signed out: to be checked
+# with a signed-in gemini.
 DEFAULT_MODEL = "auto"
 
 
@@ -129,6 +129,7 @@ class Gemini:
     provider = "google"
     declared_capabilities = DECLARED_CAPABILITIES
     interactive_host = False  # Scout's skills don't run inside a gemini session yet (spec §8.10)
+    keeps_events = False
 
     def home_dir(self, env: Mapping[str, str]) -> Path:
         return _home(env) / HOME_DIR_REL
@@ -185,11 +186,8 @@ class Gemini:
         return RuntimeAuth(signed_in=None, mode="key", detail="API key, Vertex or Code Assist (not checked yet)")
 
     def capabilities(self, vault: Path, binary: Path, version: str | None) -> frozenset[Capability]:
-        """The declared set, plus the hook capabilities when the fake-endpoint probe passed for this version
-        (``hook_probe.proven``, cached a day per version, gate code and generated config)."""
-        from scout.agent_runtimes import hook_probe
-
-        return DECLARED_CAPABILITIES | hook_probe.proven(vault, self.id, binary, version)
+        """The declared set until the fake-endpoint probe can prove the hook capabilities for a version."""
+        return DECLARED_CAPABILITIES
 
     # -- models -------------------------------------------------------------------
 
@@ -238,6 +236,10 @@ class Gemini:
 
     def process_markers(self, req: RunRequest | None = None) -> ProcessMarkers:
         return ProcessMarkers(argv_words=MARKER_WORDS, env={})
+
+    def parse_events(self, lines: Iterable[str]) -> Iterator[RunEvent]:
+        """Nothing yet: Gemini CLI's events are parsed when it runs scheduled sessions (plan 2F.1 is agy's)."""
+        return iter(())
 
 
 __all__ = [

@@ -28,6 +28,9 @@ nonisolated struct HealthPanelModel: Equatable, Sendable {
         /// The run's log file name under `.scout-logs/`.
         let log: String?
         let resetsAt: Date?
+        /// The run's failure class: a run that couldn't sign in offers the sign-in that fixes it
+        /// (`ClaudeSignIn.signInFlow(failureClass:mode:)`), none for `auth_race`.
+        var failureClass: String? = nil
     }
 
     enum Tone: Equatable, Sendable { case ok, skipped, warning, problem }
@@ -127,7 +130,8 @@ nonisolated struct HealthPanelModel: Equatable, Sendable {
             integrity: RunOutcomeDisplay.integrityIsConcern(e.integrity) ? RunOutcomeDisplay.integrity(e.integrity) : nil,
             tone: tone,
             log: e.log,
-            resetsAt: e.resetsAt
+            resetsAt: e.resetsAt,
+            failureClass: e.failureClass
         )
     }
 

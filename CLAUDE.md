@@ -163,6 +163,18 @@ first.** The two have different languages, test runners, and release flows.
   `apps/macos/ScoutTests/Fixtures/delegate-status.json` and update the pins in
   `apps/macos/ScoutTests/Engine/DelegateStatusTests.swift` — all in one commit.
   It never carries a key, token, vault path or note name.
+- **The Claude sign-in documents have one canonical copy too:**
+  `plugin/engine/tests/fixtures/contract/claude-auth.json`, the output of
+  `scoutctl auth status | sign-in | verify | clear --json`
+  (`scout/claude_sign_in.py`, every document versioned by `schema_version`),
+  which the app's "Sign in with Claude" reads (`ClaudeSignIn`, #894). Generate
+  it from `plugin/engine`:
+  `env SCOUT_REGEN_CONTRACT=1 .venv/bin/python -m pytest tests/unit/test_claude_auth_contract.py`,
+  then from the repo root `cp` it to
+  `apps/macos/ScoutTests/Fixtures/claude-auth.json` and update the pins in
+  `apps/macos/ScoutTests/Engine/ClaudeSignInTests.swift` — all in one commit.
+  It never carries the sign-in's secret: tests use fake tokens and a fake
+  keychain.
 - **The resolve prompt has one canonical copy too:**
   `plugin/engine/tests/fixtures/contract/resolve-prompt.json`, one document per
   kind from `scoutctl health resolve-prompt <kind> <key> --json`

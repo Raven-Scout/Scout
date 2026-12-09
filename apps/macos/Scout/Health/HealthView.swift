@@ -95,7 +95,8 @@ struct HealthView: View {
                 sectionLabel(group.group.title)
                 ForEach(group.findings, id: \.id) { finding in
                     FindingRow(finding: finding, tone: group.group == .red ? DS.Status.err : DS.Status.warn,
-                               vaultDirectory: logsDirectory?.deletingLastPathComponent())
+                               vaultDirectory: logsDirectory?.deletingLastPathComponent(),
+                               runs: ledgerService.ledger?.runs ?? [])
                 }
             }
         }
@@ -207,11 +208,21 @@ struct FindingRow: View {
     let tone: Color
     /// The vault root: `scoutctl runs --json` gives a finding's log vault-relative (`.scout-logs/<name>`).
     var vaultDirectory: URL? = nil
+    /// The ledger rows, so `runs.failing` after runs that couldn't sign in offers the sign-in (#894).
+    var runs: [RunLedgerEntry] = []
+    @Environment(\.signInToClaude) private var signInToClaude
+    @Environment(\.claudeSignInMode) private var mode
+    @Environment(\.useClaudeLogin) private var useClaudeLogin
+
+    private var flow: ClaudeSignIn.Flow? { ClaudeSignIn.signInFlow(for: finding, runs: runs, mode: mode) }
 
     var body: some View {
         // C4's one way to show a problem: what happened, what to do, and the
         // run's own error line behind "Details" with "Copy details".
-        ProblemView(problem: Problem(finding: finding), actions: actions, style: .inline)
+        ProblemView(problem: flow.map { RunOutcomeDisplay.signInProblem(finding, flow: $0, mode: mode) }
+                        ?? RunOutcomeDisplay.connectorProblem(finding, mode: mode)
+                        ?? RunOutcomeDisplay.raceProblem(finding, runs: runs) ?? Problem(finding: finding),
+                    actions: actions, style: .inline)
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 8).fill(DS.Paper.sunk))
@@ -221,8 +232,16 @@ struct FindingRow: View {
     }
 
     private var actions: [ProblemAction] {
-        guard let url = Self.logURL(finding.log, vault: vaultDirectory) else { return [] }
-        return [ProblemAction("Show log") { NSWorkspace.shared.activateFileViewerSelecting([url]) }]
+        var actions: [ProblemAction] = []
+        if let flow, let signInToClaude {
+            actions.append(ProblemAction(ClaudeSignIn.buttonTitle(flow)) { signInToClaude(flow) })
+        } else if ClaudeSignIn.offersLoginInstead(finding, mode: mode), let useClaudeLogin {
+            actions.append(ProblemAction(ClaudeSignIn.signOutTitle) { useClaudeLogin(()) })
+        }
+        if let url = Self.logURL(finding.log, vault: vaultDirectory) {
+            actions.append(ProblemAction("Show log") { NSWorkspace.shared.activateFileViewerSelecting([url]) })
+        }
+        return actions
     }
 
     /// A finding's log on disk: vault-relative from the run ledger, absolute from older engines'
@@ -356,6 +375,8 @@ struct RiskChip: View {
 struct RunLedgerRow: View {
     let line: HealthPanelModel.RunLine
     let logsDirectory: URL?
+    @Environment(\.signInToClaude) private var signInToClaude
+    @Environment(\.claudeSignInMode) private var mode
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -389,6 +410,11 @@ struct RunLedgerRow: View {
                         .font(DS.font(.label)).foregroundStyle(DS.Status.warn)
                 }
                 HStack(spacing: 10) {
+                    if let flow = ClaudeSignIn.signInFlow(failureClass: line.failureClass, mode: mode),
+                       let signInToClaude {
+                        Button(ClaudeSignIn.buttonTitle(flow)) { signInToClaude(flow) }
+                            .buttonStyle(.ds(.primary, size: .small))
+                    }
                     if let length = line.length { meta(length) }
                     if let agent = line.agent { meta(agent) }
                     if let url = logURL {

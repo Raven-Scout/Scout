@@ -567,3 +567,133 @@ def test_propose_close_is_allowed_while_paused(tmp_path: Path) -> None:
     vault = _vault(tmp_path, "paused")
     ops.propose_close(vault, "summary-drift", "parked for good", now=NOW)
     assert "Proposing to close: parked for good" in _front(vault)
+
+
+STANDING_NOW = dt.datetime(2026, 11, 21, 12, 0, tzinfo=dt.UTC)
+
+
+def _studies_vault(tmp_path: Path, status: str = "active") -> Path:
+    vault = _vault(tmp_path, status)
+    shutil.copytree(FIXTURES.parent / "lab-projects", vault / "knowledge-base" / "projects")
+    return vault
+
+
+def test_standing_set_writes_the_section_and_stamps_the_frontmatter(tmp_path: Path) -> None:
+    vault = _studies_vault(tmp_path)
+    ops.standing_set(vault, "summary-drift", "Hashing cited sections beats length.", now=STANDING_NOW)
+    t = parse_front_page("summary-drift", _front(vault))
+    assert t.problems == [] and t.standing == "Hashing cited sections beats length."
+    assert t.frontmatter["standing_as_of"] == "2026-11-21T12:00"
+    assert "standing_as_of: 2026-11-21T12:00\n" in _front(vault)  # the stamp stays an unquoted timestamp
+    covers = t.frontmatter["standing_covers"]
+    assert sorted(covers) == ["run:2026-11-21T01:11", "study:T1"]  # the items dated 2026-11-21, nothing else
+    assert 'standing_covers: ["' in _front(vault)
+
+
+def test_standing_set_inserts_when_the_page_has_none_then_reads_as_current(tmp_path: Path) -> None:
+    from scout.lab import summary
+
+    vault = _studies_vault(tmp_path)
+    front = paths.front_page(vault, "summary-drift")
+    text = _front(vault)
+    start, end = text.index("## Where it stands"), text.index("## Current understanding")
+    front.write_text(text[:start] + text[end:], encoding="utf-8")
+    ops.standing_set(vault, "summary-drift", "Fresh.", now=dt.datetime(2026, 11, 22, 18, 0, tzinfo=dt.UTC))
+    t = parse_front_page("summary-drift", _front(vault))
+    assert t.problems == [] and t.standing == "Fresh."
+    doc = summary.lab_thread(vault, "summary-drift")
+    assert doc["standing"]["results_since"] == 0
+
+
+def test_standing_set_refuses_a_paused_thread_and_overlong_prose(tmp_path: Path) -> None:
+    vault = _studies_vault(tmp_path, status="paused")
+    before = _front(vault)
+    with pytest.raises(LabError, match="active"):
+        ops.standing_set(vault, "summary-drift", "x", now=STANDING_NOW)
+    assert _front(vault) == before
+    vault2 = _studies_vault(tmp_path / "b")
+    before2 = _front(vault2)
+    with pytest.raises(LabError, match="limit is 5"):
+        ops.standing_set(vault2, "summary-drift", "\n".join("l" * 3 for _ in range(6)), now=STANDING_NOW)
+    with pytest.raises(LabError, match="limit is 800"):
+        ops.standing_set(vault2, "summary-drift", "x" * 801, now=STANDING_NOW)
+    assert _front(vault2) == before2
+
+
+def test_standing_set_refuses_damaged_headings(tmp_path: Path) -> None:
+    vault = _studies_vault(tmp_path)
+    front = paths.front_page(vault, "summary-drift")
+    front.write_text(_front(vault).replace("## Evidence", "## Evidnce"), encoding="utf-8")
+    before = front.read_bytes()
+    with pytest.raises(LabError, match="damaged"):
+        ops.standing_set(vault, "summary-drift", "x", now=STANDING_NOW)
+    assert front.read_bytes() == before
+
+
+def test_a_partial_reader_never_sees_standing_covers(tmp_path: Path) -> None:
+    import json
+
+    from scout.lab import summary
+
+    vault = _studies_vault(tmp_path)
+    ops.standing_set(vault, "summary-drift", "Today's view.", now=dt.datetime(2026, 11, 22, 12, 0, tzinfo=dt.UTC))
+    full = summary.lab_thread(vault, "summary-drift")
+    assert "study:T4" in full["frontmatter"]["standing_covers"]  # T4 is private and dated that day
+    root = "knowledge-base/projects/drift-studies/research/"
+    labels = {
+        "knowledge-base/lab/summary-drift/summary-drift.md": "normal",
+        **{f"{root}{n}.md": "normal" for n in ("drift-T1-length-rule", "drift-T2-cited-hash", "drift-T3-prereg")},
+    }
+    doc = summary.lab_thread(vault, "summary-drift", labels=labels, full=False)
+    assert "standing_covers" not in doc["frontmatter"]
+    text = json.dumps(doc) + json.dumps(summary.lab_list(vault, labels, full=False))
+    assert "T4" not in text and "drift-T4" not in text
+    assert doc["standing"]["results_since"] == 0  # counted over what this reader can see
+
+
+def test_standing_set_on_a_block_style_covers_list_keeps_the_frontmatter_readable(tmp_path: Path) -> None:
+    vault = _studies_vault(tmp_path)
+    front = paths.front_page(vault, "summary-drift")
+    block = "standing_covers:\n  - study:T1\n  - run:2026-11-21T01:11\n"
+    front.write_text(_front(vault).replace("standing_covers: []\n", block, 1), encoding="utf-8")
+    assert parse_front_page("summary-drift", _front(vault)).frontmatter["standing_covers"] == [
+        "study:T1",
+        "run:2026-11-21T01:11",
+    ]
+    ops.standing_set(vault, "summary-drift", "A new view.", now=STANDING_NOW)
+    t = parse_front_page("summary-drift", _front(vault))
+    assert t.problems == [] and t.status == "active" and t.standing == "A new view."
+    assert sorted(t.frontmatter["standing_covers"]) == ["run:2026-11-21T01:11", "study:T1"]
+    assert "  - study:T1" not in _front(vault)
+    ops.standing_set(vault, "summary-drift", "And again.", now=STANDING_NOW)  # the next write is not refused
+    assert parse_front_page("summary-drift", _front(vault)).standing == "And again."
+
+
+def test_a_write_that_would_leave_the_frontmatter_unreadable_is_refused(tmp_path: Path) -> None:
+    vault = _vault(tmp_path)
+    front = paths.front_page(vault, "summary-drift")
+    before = front.read_bytes()
+
+    def breaks_it(text: str) -> str:
+        return text.replace("standing_covers: []\n", "standing_covers: []\n  - stray\n", 1)
+
+    with pytest.raises(LabError, match=r"^summary-drift: this change would leave the page's frontmatter unreadable"):
+        ops.mutate(vault, front, breaks_it, slug="summary-drift")
+    assert front.read_bytes() == before
+    ops.mutate(vault, front, breaks_it)  # without a slug the guard is not asked for
+    assert parse_front_page("summary-drift", _front(vault)).frontmatter == {}
+    ops.mutate(vault, front, lambda text: text, slug="summary-drift")  # already unreadable: not this write's doing
+
+
+def test_standing_set_last_in_a_run_leaves_no_results_since(tmp_path: Path) -> None:
+    from scout.lab import summary
+
+    vault = _studies_vault(tmp_path)
+
+    def at(minute: int) -> dt.datetime:
+        return dt.datetime(2026, 12, 8, 1, minute, tzinfo=dt.UTC)
+
+    ops.question_answer(vault, "summary-drift", "Q3", "answered by the run", now=at(11))
+    ops.timeline_add(vault, "summary-drift", "research run", "Did a thing.", "Found a thing.", "None.", now=at(12))
+    ops.standing_set(vault, "summary-drift", "Now believes the hash works.", now=at(13))
+    assert summary.lab_thread(vault, "summary-drift")["standing"]["results_since"] == 0

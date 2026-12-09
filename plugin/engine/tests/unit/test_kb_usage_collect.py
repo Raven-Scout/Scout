@@ -246,6 +246,38 @@ def test_append_failure_is_counted_and_retried(vault: Path, tmp_path: Path, monk
     assert again.rows > 0 and again.errors == 0
 
 
+def _fail_on(monkeypatch: pytest.MonkeyPatch, *bad: Path) -> None:
+    real = collect_mod.extract_file
+
+    def flaky(path: Path, **kw: Any) -> Any:
+        if path in bad:
+            raise RuntimeError(f"cannot read {path}")
+        return real(path, **kw)
+
+    monkeypatch.setattr(collect_mod, "extract_file", flaky)
+
+
+def test_one_failing_session_does_not_stop_the_others(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = _lines(_t(tmp_path, "a"), _row([_read(vault, "ta")]))
+    bad = _lines(_t(tmp_path, "bad"), _row([_read(vault, "tb")]))
+    worse = _lines(_t(tmp_path, "worse"), _row([_read(vault, "tw")]))
+    last = _lines(_t(tmp_path, "z"), _row([_read(vault, "tz")]))
+    _fail_on(monkeypatch, bad, worse)
+    srcs = [_src(first, "a"), _src(bad, "bad"), _src(worse, "worse"), _src(last, "z")]
+    res, state = _go(vault, tmp_path, srcs)
+    assert res.errors == 2 and {r.session for r in read_ledger(vault / ".scout-cache").reads} == {"a", "z"}
+    assert set(state.marks) == {str(first), str(last)} and set(state.sessions) == {"a", "z"}
+    # Where it broke, once per place, never the text: it can name a path.
+    assert len(res.failures) == 1 and res.failures[0].startswith("RuntimeError at kb/usage/collect.py:")
+    assert "cannot read" not in res.failures[0]
+    # The sessions that worked are checkpointed: the next build adds nothing for them.
+    again, _ = _go(vault, tmp_path, srcs, state)
+    assert (again.rows, again.errors) == (0, 2)
+    assert len(read_ledger(vault / ".scout-cache").reads) == 2
+
+
 def test_broken_catalogue_still_records_reads(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def boom(*_a: Any) -> None:
         raise RuntimeError("bad kb")
@@ -540,6 +572,71 @@ def test_update_from_index_counts_state_save_failures(
     assert stats.kb_usage_errors == 2  # the checkpoint save, then the post-compaction save
     err = capsys.readouterr().err
     assert err.count("\n") == 1 and "kb usage" in err
+
+
+def test_update_from_index_checkpoints_past_a_failing_session(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    good = _lines(_t(tmp_path), _row([_read(vault)]))
+    bad = _lines(_t(tmp_path, "s2"), _row([_read(vault, "tb")]))
+    _fail_on(monkeypatch, bad)
+    cache = vault / ".scout-cache"
+    sessions, transcripts = [_sess(), _sess("d2", "s2")], {"d1": good, "d2": bad}
+    stats = BuildStats()
+    update_from_index(_opts(vault), sessions, stats, transcripts=transcripts)
+    assert stats.kb_usage_errors == 1 and stats.kb_usage_rows > 0
+    assert set(load_state(cache).marks) == {str(good)}
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and "1 error while recording KB reads" in err
+    assert "RuntimeError at kb/usage/collect.py:" in err and "cannot read" not in err
+    # The regression (#918): every later build appended the good session's rows again.
+    size = (cache / LEDGER_NAME).stat().st_size
+    again = BuildStats()
+    update_from_index(_opts(vault), sessions, again, transcripts=transcripts)
+    assert again.kb_usage_rows == 0 and (cache / LEDGER_NAME).stat().st_size == size
+
+
+def test_a_shell_token_that_is_no_home_does_not_break_the_build(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # What broke a live install: ``kb read … | head -n ~5``. ``~5`` is no user's home, so
+    # ``Path.expanduser`` raised RuntimeError and the build ended before it saved its checkpoint.
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    bash = {
+        "type": "tool_use",
+        "id": "tb",
+        "name": "Bash",
+        "input": {"command": f"scoutctl kb read {NOTE} --repo {vault} | head -n ~5"},
+    }
+    t = _lines(_t(tmp_path), _row([_read(vault)]))
+    other = _lines(_t(tmp_path, "s2"), _row([bash]))
+    cache = vault / ".scout-cache"
+    sessions, transcripts = [_sess(), _sess("d2", "s2")], {"d1": t, "d2": other}
+    stats = BuildStats()
+    update_from_index(_opts(vault), sessions, stats, transcripts=transcripts)
+    assert stats.kb_usage_errors == 0
+    assert {(r.session, r.tool_use_id) for r in read_ledger(cache).reads} == {("s1", "tu1"), ("s2", "tb")}
+    assert set(load_state(cache).marks) == {str(t), str(other)}
+    again = BuildStats()
+    update_from_index(_opts(vault), sessions, again, transcripts=transcripts)
+    assert again.kb_usage_rows == 0
+
+
+def test_a_ledger_bloated_by_repeat_appends_heals_on_the_next_build(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An install hit by #918 has the same rows many times over and no state file.
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    t = _lines(_t(tmp_path), _row([_read(vault)]))
+    cache = vault / ".scout-cache"
+    for _ in range(50):
+        collect(vault=vault, sessions=[_src(t)], state=UsageState({}, {}, None), home=tmp_path / "home")
+    rows = (cache / LEDGER_NAME).read_text(encoding="utf-8").splitlines()
+    assert len(rows) == 150 and len(set(rows)) == 3 and not (cache / "kb-usage.state.json").exists()
+    update_from_index(_opts(vault), [_sess()], BuildStats(), transcripts={"d1": t})
+    rows = (cache / LEDGER_NAME).read_text(encoding="utf-8").splitlines()
+    assert len(rows) == 3 and str(t) in load_state(cache).marks
 
 
 def test_update_from_index_uses_the_desktop_id_without_a_cli_id(

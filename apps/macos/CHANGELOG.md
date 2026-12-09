@@ -8,6 +8,27 @@ entries from PRs opened before fragments existed; prepare moves them too.
 
 ## [Unreleased]
 
+## [0.18.29] - 2026-12-08
+
+### Added
+- Each Lab thread now opens with where it stands and its latest results, and the Lab list shows each thread's newest result.
+- The Lab tab explains itself on a first visit, in five short steps you can bring back with "How the Lab works".
+- The "Sign in with Claude" sheet now warns that scheduled runs using the long-lived sign-in get none of your claude.ai connectors (Granola, Slack, Gmail…). After a sign-in or a check, the result line says so too when the check found none.
+
+### Fixed
+- **Clicking Scout in the Dock opens the main window again when "Start in menu bar" is on.** That setting launches Scout without its window, and macOS never created the window on a Dock click afterwards, so the Dock did nothing (`AppDelegate.applicationShouldHandleReopen`). This mattered most where the menu-bar icon is hidden behind the notch, which left the Dock as the only way in. Scout now opens the window whenever you click its Dock icon and the window isn't on screen. It still starts in the menu bar, and a window you minimized comes back the same way.
+
+## [0.18.28] - 2026-12-08
+
+### Added
+- **Sign in with Claude** for scheduled runs, in Settings ▸ Engine and the last setup step: one button opens your browser and, once you approve, gives scheduled runs a sign-in of their own that lasts a year. Scout checks it before saying it worked, reminds you about 30 days before it expires, and "Use my Claude login instead" switches back. No Terminal and nothing to copy (#894).
+
+### Changed
+- A run that couldn't sign in to Claude, the health banner and the Health page now say "Scheduled runs can't sign in to Claude" and offer **Sign in with Claude** right there, in place of a Terminal command (#894).
+
+### Performance
+- A usage refresh, a run ledger re-read or an engine check no longer redraws the whole app. Each part of the window now follows only what it shows: the usage card and the status bar's cost follow the usage summary, the run-health banner follows the run ledger, and the sidebar's badges and dots, the setup screen and Settings change only when a badge, a dot or the engine's setup state actually changes. Before, any of these refreshes redrew the Control Center, the sidebar, the menu-bar panel and the Settings window together.
+
 ## [0.18.27] - 2026-12-03
 
 ### Added

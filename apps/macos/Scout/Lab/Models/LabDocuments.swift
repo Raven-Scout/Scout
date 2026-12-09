@@ -14,12 +14,35 @@ nonisolated struct LabListDocument: Decodable, Equatable, Sendable {
     var schemaVersion: Int
     var threads: [LabThreadSummary]
     var needsYou: LabNeedsYou
+    /// The run broker's switches; nil from an engine that doesn't send them.
+    var switches: LabSwitches?
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version"
         case threads
         case needsYou = "needs_you"
+        case switches
     }
+}
+
+nonisolated extension LabListDocument {
+    /// `switches` is read without a schema bump, so a list from an engine that doesn't
+    /// send it, or sends one this app can't read, reads as nil. Every other key is
+    /// required, as before.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try c.decode(Int.self, forKey: .schemaVersion)
+        threads = try c.decode([LabThreadSummary].self, forKey: .threads)
+        needsYou = try c.decode(LabNeedsYou.self, forKey: .needsYou)
+        // A malformed block reads as nil too; it never fails the whole list.
+        switches = (try? c.decodeIfPresent(LabSwitches.self, forKey: .switches)) ?? nil
+    }
+}
+
+/// The run broker's switches, as `lab list` reports them. The walkthrough's Experiments
+/// step is worded from `experiments`.
+nonisolated struct LabSwitches: Decodable, Equatable, Sendable {
+    var experiments, detached, weights, gpu: Bool
 }
 
 nonisolated struct LabNeedsYou: Decodable, Equatable, Sendable {
@@ -48,9 +71,16 @@ nonisolated struct LabThreadSummary: Decodable, Equatable, Sendable {
     var checkpointBytes: Int
     var proposesClose: Bool
     var error: String?
+    var latest: LabLatest?
+    var inProgress: Int
+    var standingAsOf: String?
+    var resultsSinceStanding: Int?
 
     enum CodingKeys: String, CodingKey {
-        case slug, path, title, question, status, visibility, counts, experiments, problems, error
+        case slug, path, title, question, status, visibility, counts, experiments, problems, error, latest
+        case inProgress = "in_progress"
+        case standingAsOf = "standing_as_of"
+        case resultsSinceStanding = "results_since_standing"
         case unansweredComments = "unanswered_comments"
         case scoutReplies = "scout_replies"
         case lastRun = "last_run"
@@ -79,7 +109,20 @@ nonisolated extension LabThreadSummary {
         checkpointBytes = try c.decode(Int.self, forKey: .checkpointBytes)
         proposesClose = try c.decodeIfPresent(Bool.self, forKey: .proposesClose) ?? false
         error = try c.decodeIfPresent(String.self, forKey: .error)
+        latest = try c.decodeIfPresent(LabLatest.self, forKey: .latest)
+        inProgress = try c.decodeIfPresent(Int.self, forKey: .inProgress) ?? 0
+        standingAsOf = try c.decodeIfPresent(String.self, forKey: .standingAsOf)
+        resultsSinceStanding = try c.decodeIfPresent(Int.self, forKey: .resultsSinceStanding)
     }
+}
+
+/// The newest result in a thread, as the row's "Latest:" line shows it.
+nonisolated struct LabLatest: Decodable, Equatable, Sendable {
+    var kind: String
+    var id: String
+    var headline: String
+    var verdict: String?
+    var date: String?
 }
 
 nonisolated struct LabCounts: Decodable, Equatable, Sendable {
@@ -140,14 +183,86 @@ nonisolated struct LabThreadDocument: Decodable, Equatable, Sendable {
     var unansweredComments: Int
     var timeline: [LabTimelineEntry]
     var problems: [LabProblem]
+    var standing: LabStanding?
+    var feed: [LabFeedItem]
+    var inProgress: [LabRunningItem]
+    var privateResults: Int
 
     enum CodingKeys: String, CodingKey {
         case slug, path, title, status, visibility, question, understanding
         case open, answered, experiments, evidence, comments, timeline, problems
+        case standing, feed
+        case inProgress = "in_progress"
+        case privateResults = "private_results"
         case schemaVersion = "schema_version"
         case privateExperiments = "private_experiments"
         case unansweredComments = "unanswered_comments"
     }
+}
+
+nonisolated extension LabThreadDocument {
+    /// `standing`, `feed`, `in_progress` and `private_results` came later without a schema
+    /// bump, so a document from an older engine reads them as empty. Every other key is
+    /// required, as before.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try c.decode(Int.self, forKey: .schemaVersion)
+        slug = try c.decode(String.self, forKey: .slug)
+        path = try c.decode(String.self, forKey: .path)
+        title = try c.decode(String.self, forKey: .title)
+        status = try c.decode(String.self, forKey: .status)
+        visibility = try c.decode(String.self, forKey: .visibility)
+        question = try c.decode(String.self, forKey: .question)
+        understanding = try c.decode(String.self, forKey: .understanding)
+        open = try c.decode([LabQuestion].self, forKey: .open)
+        answered = try c.decode([LabQuestion].self, forKey: .answered)
+        experiments = try c.decode([LabExperiment].self, forKey: .experiments)
+        privateExperiments = try c.decode(Int.self, forKey: .privateExperiments)
+        evidence = try c.decode([LabEvidence].self, forKey: .evidence)
+        comments = try c.decode([LabComment].self, forKey: .comments)
+        unansweredComments = try c.decode(Int.self, forKey: .unansweredComments)
+        timeline = try c.decode([LabTimelineEntry].self, forKey: .timeline)
+        problems = try c.decode([LabProblem].self, forKey: .problems)
+        standing = try c.decodeIfPresent(LabStanding.self, forKey: .standing)
+        feed = try c.decodeIfPresent([LabFeedItem].self, forKey: .feed) ?? []
+        inProgress = try c.decodeIfPresent([LabRunningItem].self, forKey: .inProgress) ?? []
+        privateResults = try c.decodeIfPresent(Int.self, forKey: .privateResults) ?? 0
+    }
+}
+
+/// "Where it stands": the owner's few lines on the thread's current state.
+nonisolated struct LabStanding: Decodable, Equatable, Sendable {
+    var text: String
+    var asOf: String?
+    var resultsSince: Int
+
+    enum CodingKeys: String, CodingKey {
+        case text
+        case asOf = "as_of"
+        case resultsSince = "results_since"
+    }
+}
+
+/// One finished result in a thread's feed: a study, experiment, question or research run.
+nonisolated struct LabFeedItem: Decodable, Equatable, Sendable {
+    var kind: String
+    var id: String
+    var title: String
+    var headline: String
+    var verdict: String?
+    var date: String?
+    var ref: String?
+
+    var key: String { "\(kind):\(id)" }
+}
+
+/// Something still running: a study in progress or a pre-registration not yet resolved.
+nonisolated struct LabRunningItem: Decodable, Equatable, Sendable {
+    var kind: String
+    var id: String
+    var title: String
+    var since: String?
+    var ref: String?
 }
 
 nonisolated struct LabQuestion: Decodable, Equatable, Sendable {

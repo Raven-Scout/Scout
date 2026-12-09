@@ -609,35 +609,6 @@ def _check_runtime_bin(*, runtime: str, slots: list[str]) -> tuple[list[str], li
     return [], []
 
 
-def _check_runtime_hooks(*, runtime: str, slots: list[str], vault: Path, home: Path) -> tuple[list[str], list[str]]:
-    """A non-Claude runtime's installed hook config and last hook probe (findings §8.5): (errors, notes).
-
-    Drift makes ``scoutctl agent-runtime check`` refuse each run (``version_unverified``), so it is an error,
-    like a missing CLI. The probe's verdict is read from its cache, never run here.
-    """
-    from scout.agent_runtimes import hook_probe, install, registry
-
-    if runtime not in install.MANAGED:
-        return [], []
-    name = registry.get(runtime).display_name
-    errors: list[str] = []
-    drift = install.gate_drift(runtime, env={"HOME": str(home)}, vault=vault)
-    if drift is not None:
-        errors.append(
-            f"{name} ({runtime}): {drift}. The runs of {noun(len(slots), 'slot')} {_slot_list(slots)} on it are "
-            f"refused until it is fixed. Fix: `{install.fix_command(runtime)}`, then "
-            f"`{install.fix_command(runtime)} --check`."
-        )
-    entry = hook_probe.read_cache(vault).get(runtime)
-    if not entry:
-        note = f"{name}'s hook probe hasn't run on this vault yet (`scoutctl gates probe --runtime {runtime}`)"
-    else:
-        verdict = "passed" if entry.get("ok") is True else "failed"
-        version = (entry.get("key") or {}).get("version") or "unknown version"
-        note = f"{name}'s last hook probe {verdict} ({version}, {entry.get('checked_at')}): {entry.get('reason')}"
-    return errors, [note]
-
-
 def _check_runtime_auth(*, runtime: str, slots: list[str]) -> tuple[list[str], list[str]]:
     """How a non-Claude runtime signs in for scheduled runs: (warnings, notes).
 
@@ -650,7 +621,19 @@ def _check_runtime_auth(*, runtime: str, slots: list[str]) -> tuple[list[str], l
     binary = adapter.locate(None)
     if binary is None:
         return [], []  # _check_runtime_bin reported it
-    auth = adapter.auth_status(binary)
+    from scout.agent_runtimes import auth_cache, run_home
+
+    # The doctor checks for real once the record is stale and records the answer, which health and the runners'
+    # check read (#904 review). Not on every run: the app runs the doctor every 10 minutes (#904 re-review, N2).
+    auth = auth_cache.status(adapter, binary)
+
+    if auth.signed_in is False and run_home.uses_run_home(runtime):
+        # Each run gets its own HOME (findings §7.4.5): signing in to the owner's own CLI doesn't reach a run.
+        return [
+            f"{name} runs each scheduled run in a HOME of its own, and how that home signs in isn't built yet; "
+            f"the runs of {noun(len(slots), 'slot')} {_slot_list(slots)} on it are refused until it is. Signing in to "
+            f"your own {name} doesn't change that."
+        ], []
     if auth.signed_in is False:
         return [
             f"{name} isn't signed in for scheduled runs ({auth.mode}: {auth.detail}); the runs of "
@@ -660,6 +643,41 @@ def _check_runtime_auth(*, runtime: str, slots: list[str]) -> tuple[list[str], l
     if auth.signed_in is None:
         return [], [f"{name} signs in by {auth.mode} ({auth.detail}); only a run can tell whether that still works"]
     return [], [f"{name} signs in by {auth.mode} ({auth.detail})"]
+
+
+def _check_runtime_modes(*, vault: Path, runtime: str, slots: list[str]) -> list[str]:
+    """A slot on a runtime that isn't Anthropic's whose runs read claude.ai connectors, or whose kind can't be told:
+    each of its runs is refused (``mode_needs_connectors``). One warning per slot, worded as the refusal is."""
+    from scout.agent_runtimes import check, consent, limits, registry
+
+    adapter = registry.get(runtime)
+    if adapter.provider == consent.ALWAYS:
+        return []
+    warnings = []
+    for slot in slots:
+        kind = limits.proven_kind(vault, slot)
+        if kind not in limits.CONNECTOR_FREE_KINDS:
+            warnings.append(f"{check.needs_connectors(adapter, slot, kind)}; until then its runs are skipped.")
+    return warnings
+
+
+def _check_runtime_install(*, runtime: str, slots: list[str]) -> list[str]:
+    """For a runtime whose runs start in a clone of its template (``run_home``): how that template differs from
+    what ``scoutctl agent-runtime install`` writes (plan 2C.4). Each run on it is refused until it doesn't (check
+    rule 4b, and the first start)."""
+    from scout.agent_runtimes import install, registry, run_home
+
+    if not run_home.uses_run_home(runtime) or runtime not in install.INSTALLABLE:
+        return []
+    report = install.install(runtime, binary=None, check=True)
+    if not report.drift:
+        return []
+    name = registry.get(runtime).display_name
+    return [
+        f"{name}'s run template isn't as Scout writes it ({report.drift[0]}), so the runs of "
+        f"{noun(len(slots), 'slot')} {_slot_list(slots)} on it are refused. Fix: scoutctl agent-runtime install "
+        f"{runtime}"
+    ]
 
 
 def _check_run_sandbox(*, vault: Path, home: Path | None = None) -> tuple[list[str], list[str]]:
@@ -1717,6 +1735,12 @@ def run_doctor(
     warnings.extend(_check_scout_tz(vault=vault))
     warnings.extend(_check_lab_migration(vault=vault, now=now))
     warnings.extend(_check_undo_leftovers(vault=vault))
+    try:  # the vault's git store and Scout's own state folders, each against a threshold (#923)
+        from scout import vault_maintenance
+
+        warnings.extend(vault_maintenance.doctor_warnings(vault, now=now))
+    except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+        notes.append(f"could not check the size of the vault's git store and Scout's state folders: {e}")
     meta: dict[str, WarningMeta] = {}
 
     def protection(found: list[str]) -> list[str]:
@@ -1795,14 +1819,6 @@ def run_doctor(
                 bin_errors, bin_warnings = _check_runner_claude_bin(vault=vault)
             else:
                 bin_errors, bin_warnings = _check_runtime_bin(runtime=runtime_id, slots=slots)
-                try:
-                    hook_errors, hook_notes = _check_runtime_hooks(
-                        runtime=runtime_id, slots=slots, vault=vault, home=home
-                    )
-                except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
-                    hook_errors, hook_notes = [], [f"could not check {runtime_id}'s hook config: {e}"]
-                bin_errors = [*bin_errors, *hook_errors]
-                notes.extend(hook_notes)
             errors.extend(bin_errors)
             warnings.extend(bin_warnings)
         # Whether that claude loads Scout's privacy hooks, from the runners' last gate probe.
@@ -1832,6 +1848,14 @@ def run_doctor(
                     auth_warnings, auth_notes = _check_runtime_auth(runtime=runtime_id, slots=slots)
                 except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
                     auth_warnings, auth_notes = [], [f"could not check how scheduled runs sign in to {runtime_id}: {e}"]
+                try:
+                    auth_warnings = _check_runtime_install(runtime=runtime_id, slots=slots) + auth_warnings
+                except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+                    auth_notes = [*auth_notes, f"could not check {runtime_id}'s run template: {e}"]
+                try:
+                    auth_warnings = _check_runtime_modes(vault=vault, runtime=runtime_id, slots=slots) + auth_warnings
+                except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+                    auth_notes = [*auth_notes, f"could not check which kinds of run {runtime_id} has: {e}"]
             warnings.extend(auth_warnings)
             notes.extend(auth_notes)
 

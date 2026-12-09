@@ -62,6 +62,19 @@ def _front_with(value: str) -> str:
     )
 
 
+def test_a_study_note_missing_from_the_map_is_left_out_of_every_part(tmp_path: Path) -> None:
+    """A study note the reader's map doesn't label ``normal`` leaves the feed, the running list and the count."""
+    vault = _vault(tmp_path)
+    shutil.copytree(FIXTURES.parent / "lab-projects", vault / "knowledge-base" / "projects")
+    study = "knowledge-base/projects/drift-studies/research/drift-T1-length-rule.md"
+    base = {FRONT: "normal", E1: "normal"}
+    doc = summary.lab_thread(vault, SLUG, labels=base, full=False, now=NOW)
+    assert all(item["kind"] != "study" for item in doc["feed"])
+    assert doc["in_progress"] == [] and doc["private_results"] == 4  # T1, T2, T3 and T4
+    shown = summary.lab_thread(vault, SLUG, labels={**base, study: "normal"}, full=False, now=NOW)
+    assert [i["id"] for i in shown["feed"] if i["kind"] == "study"] == ["T1"]
+
+
 # --- 1. visibility is read with the privacy layer's parser -----------------------------------------------------
 
 

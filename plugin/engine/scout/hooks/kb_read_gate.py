@@ -73,6 +73,7 @@ from scout.kb.live_run import (
     _PARAM,
     _SUBST_NAME,
     _VAR,
+    FOLLOWS,
     MATCH,
     MATCH_FOLDER,
     MATCH_NAME,
@@ -184,8 +185,9 @@ def _deny_home() -> str:
 
 def _deny_agy_server() -> str:
     return (
-        f"{MARK} A scheduled run doesn't use the ANTIGRAVITY_* variables (the agent CLI's local server address, "
-        "token and helpers): that server isn't proven to go through Scout's checks. Use the session's own tools."
+        f"{MARK} A scheduled run doesn't use the ANTIGRAVITY_* variables or agentapi (the agent CLI's local server "
+        "address, token and client): that server isn't proven to go through Scout's checks. Use the session's own "
+        "tools."
     )
 
 
@@ -200,7 +202,8 @@ def _deny_detach() -> str:
 def _deny_delegate_write() -> str:
     return (
         f"{MARK} A scheduled run doesn't link, unlink or re-trust the owner's agents' mirrors, change their deploy "
-        "keys (`scoutctl delegate link|unlink|key|trust-state`), or pull, apply, revert or review their "
+        "keys or which may read as the owner (`scoutctl delegate link|unlink|key|trust-state|trust|untrust`), "
+        "or pull, apply, revert or review their "
         "inboxes (`scoutctl inbox pull|apply|revert|sync|review`): those are the owner's, or the schedule "
         "tick's own step between runs. `scoutctl delegate sync` and `status` are fine. If one of these is "
         "needed, say so in the run notes."
@@ -280,6 +283,17 @@ def _deny_startup(form: str) -> str:
     )
 
 
+def _deny_gh(form: str) -> str:
+    return (
+        f"{MARK} A scheduled run doesn't change {form} (~/.config/gh or $GH_CONFIG_DIR: the owner's aliases and "
+        "accounts; ~/.local/share/gh: extensions; or the ~/.config or ~/.local/share folder holding them): what's "
+        "there runs on the owner's next `gh`. `gh` still reads them, so `gh pr list`, `gh api`, `gh alias list`, "
+        "`gh config get`, `gh auth status` and the rest work as usual; a run doesn't change them with `gh alias "
+        "set|delete|import`, `gh config set`, `gh auth login|logout|refresh|switch|setup-git` or `gh extension "
+        "install|upgrade|remove|uninstall|create|browse`. If one needs a change, say so in the run notes for the owner."
+    )
+
+
 def _deny_hard_link(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't write {form}: another name for the same file may be one Scout's checks "
@@ -291,6 +305,15 @@ def _deny_too_many(form: str) -> str:
     return (
         f"{MARK} This shell command names more files than Scout's gate checks in one call ({form}). Split it into "
         "smaller commands."
+    )
+
+
+def _deny_links_unseen(form: str) -> str:
+    return (
+        f"{MARK} In a scheduled run, `ditto -x` runs as a command of its own ({form}): it writes through the folder "
+        "symlinks already in its target, and Scout's gate can't see the ones an earlier step of the same command "
+        "may make. Run the earlier steps first and `ditto -x` in a separate command, or extract with `unzip` or "
+        "`tar`, which don't follow them."
     )
 
 
@@ -544,6 +567,7 @@ def _deny_skip_form(form: str) -> str:
     by_form = {
         hp.TOO_MANY: _deny_too_many,
         hp.UNRESOLVED: _deny_unresolved,
+        hp.LINKS_UNSEEN: _deny_links_unseen,
         hp.INLINE_WRITE: _deny_inline_write,
         hp.ANYWHERE: _deny_anywhere,
         hp.SECRETS: _deny_secrets,
@@ -560,6 +584,8 @@ def _deny_skip_form(form: str) -> str:
         hp.PYTHON_STARTUP: _deny_python_startup,
         hp.STARTUP: _deny_startup,
         hp.HARD_LINK: _deny_hard_link,
+        hp.GH_CONFIG: _deny_gh,
+        hp.GH_EXTENSIONS: _deny_gh,
         hp.GIT_DIR: _deny_git_dir,
     }
     return by_form.get(form, _deny_hook_skip)(form)
@@ -726,8 +752,8 @@ def _decide_bash(
         run_escape,
     )
 
-    if hook_paths.names_agy_server_env(command):
-        return _deny_agy_server()  # before the path checks (runtime-agnostic Phase 2A.3)
+    if hook_paths.names_agy_server_env(command) and hook_paths.agy_server_deny_applies(env):
+        return _deny_agy_server()  # before the path checks (runtime-agnostic Phase 2A.3); not in a Claude run
 
     def text_of(raw: str) -> str | None:
         """A word with the environment's variables put in; None when the shell fills in part of it the gate
@@ -937,9 +963,11 @@ def _decide_bash(
         # removal is also judged as taking any repository's git dir, hooks or config (not only the vault's): by
         # each path a glob matches and as normalised (`rm -rf R/.git/`, `R/.git//hooks`, `R/.g*`, `R/.git/hook?`:
         # review of #855, round 3).
-        check = {TREE: hook_paths.tree_write_protected, PREFIX: hook_paths.prefix_write_protected}.get(
-            str(removes), removal_of if removes else hook_paths.protected_write
-        )
+        check = {
+            TREE: hook_paths.tree_write_protected,
+            FOLLOWS: hook_paths.follows_links_protected,
+            PREFIX: hook_paths.prefix_write_protected,
+        }.get(str(removes), removal_of if removes else hook_paths.protected_write)
         # A glob writes (or removes) whatever it matches: judge each match, and the literal spelling.
         targets = _glob_targets(target)
         if targets is None:

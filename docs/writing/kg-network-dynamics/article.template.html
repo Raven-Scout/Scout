@@ -1,0 +1,619 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>The shape of an agent-written knowledge graph — Scout</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Scout's notes vault was written almost entirely by scheduled Claude Code sessions. I rebuilt its link graph for every day from 4,880 commits, ran the standard network measures on each, and asked whether the agents did a good job and how much a graph can say about that.">
+<meta name="robots" content="index, follow">
+<meta name="theme-color" content="#f3f4f1" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f1112" media="(prefers-color-scheme: dark)">
+<meta property="og:type" content="article">
+<meta property="article:published_time" content="2026-11-25">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "Article",
+  "headline": "The shape of a knowledge graph an agent wrote: 4,880 commits, rebuilt day by day",
+  "description": "Scout's notes vault was written almost entirely by scheduled Claude Code sessions. I rebuilt its link graph for every day of its history, measured how it grew, and graded the work.",
+  "datePublished": "2026-11-25",
+  "dateModified": "2026-12-08",
+  "image": "https://raven-scout.github.io/Scout/assets/og.png",
+  "mainEntityOfPage": "https://raven-scout.github.io/Scout/writing/knowledge-graph-dynamics.html",
+  "author": {"@type": "Organization", "name": "Raven Scout", "url": "https://raven-scout.github.io/Scout/"},
+  "publisher": {"@type": "Organization", "name": "Raven Scout", "url": "https://raven-scout.github.io/Scout/"}
+}
+</script>
+<meta property="og:title" content="The shape of a knowledge graph an agent wrote">
+<meta property="og:description" content="1,482 notes and 12,831 links, written by scheduled Claude Code sessions and rebuilt for every day of their history. The agents build well and maintain badly, their own paperwork holds the bridges, and a graph can grade the form of the work but not whether it's true.">
+<meta property="og:url" content="https://raven-scout.github.io/Scout/writing/knowledge-graph-dynamics.html">
+<meta property="og:image" content="https://raven-scout.github.io/Scout/assets/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Scout: your work, as files you own.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://raven-scout.github.io/Scout/writing/knowledge-graph-dynamics.html">
+<link rel="icon" type="image/svg+xml" href="../assets/scout-icon.svg">
+<link rel="preload" href="../assets/fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../fonts.css">
+<link rel="stylesheet" href="../site.css">
+<script>
+  try { var t = localStorage.getItem('scout-theme'); if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t); } catch (e) {}
+</script>
+<script src="../site.js" defer></script>
+<script src="../analytics.js" defer></script>
+<style>
+  /* Page-local styles. Kept here, not in site.css, so this page doesn't collide with
+     other work on the shared stylesheet. Series colours match the sibling article:
+     blue = the agent's own notes, rust = the owner's world, grey = other. */
+  :root { --s-me: #a3431a; --s-agent: #2563a6; --s-third: #7b8188; --g-good: #2c7a4b; --g-mid: #9a6a12; --g-bad: #b03a2e; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --s-me: #d37a48; --s-agent: #5a9be0; --s-third: #8b9198; --g-good: #58b47e; --g-mid: #d6a544; --g-bad: #e5766a; }
+  }
+  :root[data-theme="dark"] { --s-me: #d37a48; --s-agent: #5a9be0; --s-third: #8b9198; --g-good: #58b47e; --g-mid: #d6a544; --g-bad: #e5766a; }
+
+  .article .doc { max-width: 700px; margin-inline: auto; }
+  .article .kicker { font-size: 14px; color: var(--ink-3); margin: 0 0 14px; }
+  .article h1 { font-size: clamp(32px, 5vw, 44px); line-height: 1.1; }
+  .article .dek { font-size: 20px; line-height: 1.5; color: var(--ink-2); margin: 18px 0 10px; }
+  .article .byline { font-size: 14px; color: var(--ink-3); margin: 0 0 30px; }
+  .article p, .article li { font-size: 17.5px; line-height: 1.68; }
+  .article h2 { font-size: 27px; line-height: 1.2; margin: 56px 0 16px; letter-spacing: -.015em; }
+  .article .part { margin: 72px 0 -40px; padding-top: 22px; border-top: 1px solid var(--line); font-size: 13.5px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--acc-ink); }
+  .article .note { font-size: 15px; line-height: 1.6; color: var(--ink-3); }
+  .article ul, .article ol { padding-left: 22px; margin: 0 0 18px; }
+  .article li { margin-bottom: 8px; }
+  .article code { font-family: var(--mono); font-size: .88em; }
+  .article .answer { font-size: 20px; line-height: 1.55; color: var(--ink); border-left: 3px solid var(--acc); padding-left: 18px; margin: 26px 0; }
+
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 26px 0 30px; }
+  .stats div { border-top: 2px solid var(--ink); padding-top: 10px; }
+  .stats b { display: block; font-size: 28px; line-height: 1.1; letter-spacing: -.02em; color: var(--ink); font-variant-numeric: tabular-nums; }
+  .stats span { display: block; margin-top: 4px; font-size: 14px; line-height: 1.4; color: var(--ink-3); }
+
+  .fig { margin: 30px 0 34px; padding: 22px 22px 18px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+  .fig h3 { margin: 0 0 6px !important; font-size: 18px !important; line-height: 1.3 !important; letter-spacing: -.01em; }
+  .fig .sub { margin: 0 0 16px; font-size: 14.5px !important; line-height: 1.5 !important; color: var(--ink-3); }
+  .fig figcaption { margin-top: 14px; font-size: 13.5px; line-height: 1.5; color: var(--ink-3); }
+  @media (min-width: 1020px) { .fig.wide { margin-inline: -120px; } }
+
+  .aside { margin: 28px 0; padding: 18px 22px 6px; background: var(--sunk); border-radius: var(--radius); }
+  .aside h3 { margin: 0 0 8px !important; font-size: 16px !important; }
+  .aside p { font-size: 16px; line-height: 1.6; }
+  .aside .fig { background: transparent; border: 0; padding: 0; margin: 14px 0 16px; }
+
+  /* line charts */
+  .chart { display: block; width: 100%; height: auto; overflow: visible; }
+  .chart .grid { stroke: var(--line); stroke-width: 1; }
+  .chart .base { stroke: var(--line-2); stroke-width: 1; }
+  .chart .tick { stroke: var(--line-2); }
+  .chart .ax { fill: var(--ink-3); font: 400 11.5px var(--sans, system-ui, sans-serif); }
+  .chart .ev { stroke: var(--ink-3); stroke-width: 1; stroke-dasharray: 3 3; opacity: .7; }
+  .chart .evt { fill: var(--ink-3); font: 400 11.5px var(--sans, system-ui, sans-serif); }
+  .chart .ln { fill: none; stroke-width: 2.2; stroke-linejoin: round; stroke-linecap: round; }
+  .chart .ln.a { stroke: var(--s-agent); } .chart .ln.b { stroke: var(--s-me); } .chart .ln.c { stroke: var(--s-third); }
+  .chart .lab { font: 600 12.5px var(--sans, system-ui, sans-serif); }
+  .chart .lab.sub2 { font-weight: 400; }
+  .chart .lab.a { fill: var(--s-agent); } .chart .lab.b { fill: var(--s-me); } .chart .lab.c { fill: var(--s-third); }
+  .chart .pt.a { fill: var(--s-agent); } .chart .pt.b { fill: var(--s-me); } .chart .pt.c { fill: var(--s-third); }
+  .small-mult { display: grid; grid-template-columns: 1fr; gap: 10px; }
+
+  /* diagrams */
+  .diagram .dg { fill: var(--ink-2); font: 400 13px var(--sans, system-ui, sans-serif); }
+  .diagram .dg.big { fill: var(--ink); font-weight: 650; font-size: 15.5px; }
+  .diagram .dg.num { font-weight: 600; }
+  .diagram .dg.num.a { fill: var(--s-agent); } .diagram .dg.num.b { fill: var(--s-me); }
+  .diagram .core { fill: color-mix(in srgb, var(--s-me) 13%, transparent); stroke: var(--s-me); stroke-width: 1.5; }
+  .diagram .wing { fill: var(--sunk); stroke: var(--line-2); }
+  .diagram .flow { stroke: var(--ink-3); stroke-width: 2; }
+  .diagram .head { fill: var(--ink-3); }
+  .diagram .arc { fill: none; opacity: .85; }
+  .diagram .arc.a { stroke: var(--s-agent); } .diagram .arc.b { stroke: var(--s-me); }
+  .diagram .head.a { fill: var(--s-agent); } .diagram .head.b { fill: var(--s-me); }
+  .diagram .box.a { fill: color-mix(in srgb, var(--s-agent) 12%, var(--surface)); stroke: var(--s-agent); }
+  .diagram .box.b { fill: color-mix(in srgb, var(--s-me) 12%, var(--surface)); stroke: var(--s-me); }
+
+  /* the graph drawings */
+  .net { display: block; width: 100%; height: auto; }
+  .net .e { fill: none; stroke-width: .7; stroke-opacity: .17; }
+  .net .e0 { stroke: var(--s-me); } .net .e1 { stroke: var(--s-agent); } .net .e2 { stroke: var(--s-third); } .net .e3 { stroke: var(--s-third); stroke-opacity: .1; }
+  .net .n circle { stroke: var(--surface); stroke-width: .7; }
+  .net .n0 { fill: var(--s-me); } .net .n1 { fill: var(--s-agent); } .net .n2 { fill: var(--s-third); }
+  .net .n, .net .e { transition: opacity .25s; }
+  .netwrap[data-show="world"] .n1, .netwrap[data-show="world"] .n2, .netwrap[data-show="self"] .n0, .netwrap[data-show="self"] .n2 { opacity: .06; }
+  .netwrap[data-show="world"] .e1, .netwrap[data-show="world"] .e2, .netwrap[data-show="world"] .e3,
+  .netwrap[data-show="self"] .e0, .netwrap[data-show="self"] .e2, .netwrap[data-show="self"] .e3 { opacity: 0; }
+  .netwrap[data-show="world"] .e0, .netwrap[data-show="self"] .e1 { stroke-opacity: .3; }
+  .netwrap .says { margin: 12px 0 0; font-size: 15px !important; line-height: 1.5 !important; color: var(--ink-2); min-height: 3em; }
+  .netwrap .says span { display: none; }
+  .netwrap:not([data-show]) .says .all, .netwrap[data-show="all"] .says .all, .netwrap[data-show="world"] .says .world, .netwrap[data-show="self"] .says .self { display: inline; }
+  .seg { display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 4px; margin: 0 0 14px; background: var(--sunk); border-radius: 10px; }
+  .seg button { font: inherit; font-size: 14px; padding: 7px 12px; border: 0; border-radius: 7px; background: none; color: var(--ink-2); cursor: pointer; }
+  .seg button[aria-pressed="true"] { background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: 0 0 0 1px var(--line-2); }
+  .panels { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin: 0 0 20px; }
+  .panels .panel { border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 8px 8px 2px; }
+  .panels .net .e { stroke-width: 2; stroke-opacity: .2; }
+  .panels .net .n circle { stroke-width: 1.4; }
+  .panels p { margin: 6px 4px 8px; font-size: 13.5px !important; line-height: 1.4 !important; color: var(--ink-3); }
+  .panels p b { color: var(--ink); }
+
+  .bars { display: grid; gap: 9px; }
+  .bar-row { display: grid; grid-template-columns: minmax(9rem, 13.5rem) 1fr 6.4rem; gap: 12px; align-items: center; }
+  .bar-row .lab { font-size: 15px; color: var(--ink-2); line-height: 1.3; }
+  .bar-row .val { font-size: 14.5px; font-weight: 600; line-height: 1; color: var(--ink); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .bar-row .val small { display: block; margin-top: 4px; font-size: 12.5px; font-weight: 400; color: var(--ink-3); }
+  .track { height: 16px; display: flex; }
+  .bseg { height: 100%; min-width: 2px; border-radius: 0 4px 4px 0; }
+  .bseg.one { background: var(--acc); } .bseg.me { background: var(--s-me); } .bseg.agent { background: var(--s-agent); } .bseg.unclear { background: var(--s-third); }
+
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0 0 14px; font-size: 14px; color: var(--ink-2); }
+  .legend span { display: inline-flex; align-items: center; gap: 7px; }
+  .legend i { width: 11px; height: 11px; border-radius: 50%; display: inline-block; }
+  .legend i.me { background: var(--s-me); } .legend i.agent { background: var(--s-agent); } .legend i.third { background: var(--s-third); }
+
+  .article .tbl-wrap { overflow-x: auto; margin: 0 0 18px; }
+  .article table { width: 100%; border-collapse: collapse; font-size: 15.5px; line-height: 1.45; }
+  .article th, .article td { text-align: left; padding: 9px 10px 9px 0; border-bottom: 1px solid var(--line); vertical-align: top; color: var(--ink-2); }
+  .article th { font-size: 13.5px; font-weight: 600; color: var(--ink-3); }
+  .article td.num, .article th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; padding-right: 0; }
+
+  .score { margin: 26px 0 30px; border-top: 1px solid var(--line); }
+  .score .row { display: grid; grid-template-columns: 9.5rem 1fr; gap: 16px; padding: 14px 0; border-bottom: 1px solid var(--line); }
+  .score .g { font-size: 14px; font-weight: 650; line-height: 1.4; padding-left: 12px; border-left: 4px solid currentColor; align-self: start; }
+  .score .good .g { color: var(--g-good); } .score .mid .g { color: var(--g-mid); } .score .bad .g { color: var(--g-bad); } .score .na .g { color: var(--ink-3); }
+  .score b { display: block; font-size: 17px; color: var(--ink); margin-bottom: 2px; }
+  .score span { font-size: 15.5px; line-height: 1.55; color: var(--ink-2); }
+
+  .keepdrop { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 22px 0 26px; }
+  .keepdrop > div { padding: 18px 20px 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+  .keepdrop h3 { margin: 0 0 10px !important; font-size: 16px !important; }
+  .keepdrop .keep h3 { color: var(--g-good); } .keepdrop .drop h3 { color: var(--g-bad); }
+  .keepdrop li { font-size: 15.5px; line-height: 1.5; margin-bottom: 10px; color: var(--ink-2); }
+  .keepdrop li b { color: var(--ink); }
+  .findings li { margin-bottom: 10px; }
+  .article details { margin: 0 0 18px; }
+  .article summary { cursor: pointer; font-size: 17px; font-weight: 600; color: var(--ink); margin-bottom: 10px; }
+
+  @media (max-width: 640px) {
+    .article p, .article li { font-size: 17px; }
+    .stats { grid-template-columns: 1fr 1fr; }
+    .panels { grid-template-columns: 1fr; }
+    .bar-row { grid-template-columns: 1fr 6.4rem; gap: 4px 10px; }
+    .bar-row .lab { grid-column: 1 / -1; }
+    .fig { padding: 16px 14px 12px; overflow-x: auto; }
+    .fig .chart { min-width: 540px; }
+    .score .row { grid-template-columns: 1fr; gap: 6px; }
+    .keepdrop { grid-template-columns: 1fr; }
+    .article .dek, .article .answer { font-size: 18px; }
+  }
+</style>
+</head>
+<body class="legal article">
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-head">
+  <div class="wrap">
+    <a class="brand" href="../" aria-label="Scout home"><img src="../assets/scout-icon.svg" alt="" width="28" height="28">Scout</a>
+    <nav class="nav" aria-label="Site">
+      <a href="../">Home</a>
+      <a href="../privacy.html">Privacy</a>
+    </nav>
+    <a class="head-link" href="./" aria-current="true">Field notes</a>
+    <a class="icon-btn" href="https://github.com/Raven-Scout/Scout" aria-label="Scout on GitHub">
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.69-1.28-1.69-1.04-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.09 0 4.42-2.7 5.39-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg>
+    </a>
+    <button class="icon-btn theme-btn" type="button" id="theme-btn" aria-label="Switch to dark theme">
+      <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></svg>
+      <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.6A8.2 8.2 0 0 1 9.4 4a8.2 8.2 0 1 0 10.6 10.6Z"/></svg>
+    </button>
+  </div>
+</header>
+
+<main id="main"><div class="wrap"><article class="doc">
+  <p class="kicker"><a href="./">Field notes</a> · Data through 24 November 2026</p>
+  <h1>The shape of a knowledge graph an agent wrote</h1>
+  <p class="dek">For seven and a half months, scheduled Claude Code sessions wrote a vault of linked notes with almost no human editing, and committed after every run. I rebuilt its link graph for each of those 226 days to find out whether the agents did a good job.</p>
+  <p class="byline">Raven Scout · the developer of Scout · November 2026, revised December</p>
+
+  <p>Scout is a plugin for Claude Code that runs on a schedule on my Mac. Several times a day a session reads my work tools and writes what it learned into a folder of Markdown notes: one note per project, person, topic or meeting, joined to each other with <code>[[wikilinks]]</code>. I almost never edit that folder by hand. When I want something changed, I ask a Claude session to change it.</p>
+  <p>Every run ends with a git commit, and that makes the folder unusual. It is a knowledge graph that an AI agent built over seven and a half months, with every intermediate state saved. I replayed all 4,880 commits, rebuilt the graph of notes and links as it stood at the end of each day, and ran the standard network measures on every one of them.</p>
+  <p class="answer">The agents build well and maintain badly. They kept a graph that grew a hundredfold connected, valid and hard to break. They did not organize it, prune it, or notice what they had left behind, and once they obeyed a rule of their own making for four months after I asked them to drop it.</p>
+
+  <figure class="fig wide">
+    <h3>The vault on 24 November</h3>
+    <p class="sub">Each dot is a note, sized by how many other notes link to it. Each line is a link. Notes that link to each other are pulled together. Nothing is labelled because the vault is private.</p>
+    <div class="netwrap" data-show="all">
+      <div class="seg" role="group" aria-label="Which notes to show">
+        <button type="button" data-show="all" aria-pressed="true">Everything</button>
+        <button type="button" data-show="world" aria-pressed="false">Only notes about my world</button>
+        <button type="button" data-show="self" aria-pressed="false">Only the agent's own notes</button>
+      </div>
+      <div class="legend">
+        <span><i class="me"></i>about my world: projects, people, topics, sources</span>
+        <span><i class="agent"></i>the agent's own: logs, queues, audits</span>
+        <span><i class="third"></i>indexes and archived copies</span>
+      </div>
+      {{fig:net}}
+      <p class="says"><span class="all">All 1,482 notes. The agent's own notes are not off to one side. They run through the middle of everything, which is the subject of the second part of this page.</span><span class="world">The {{n:world_n}} notes about my world, alone. Take away every agent note, index and archived copy and 96% of these still hang together.</span><span class="self">The agent's own notes, alone. A few large logs and queues, each surrounded by its entries. They are 39% of the vault.</span></p>
+    </div>
+  </figure>
+
+  <div class="stats">
+    <div><b>1,482</b><span>notes, up from 15 in April</span></div>
+    <div><b>12,831</b><span>links between them, up from 47</span></div>
+    <div><b>97.8%</b><span>of notes in one connected piece</span></div>
+    <div><b>5 hops</b><span>between the two most distant notes</span></div>
+  </div>
+
+  <p>This page goes through the evidence in four parts: what held up, one strange feature of a graph an agent writes, what didn't hold up, and then the verdict, including what this kind of analysis is and isn't worth. The method is at the end.</p>
+  <p>One convention first. The vault is private, so I describe notes by kind and never by name. There are three kinds. Notes <b>about my world</b> are projects, people, topics, sources and my personal notes. <b>The agent's own notes</b> are its logs, queues, audits and its notes about itself. Everything else is an index or an archived copy of an older page.</p>
+
+  <p class="part">Part one · What held up</p>
+
+  <h2>It grew a hundredfold and stayed in one piece</h2>
+  <p>The first thing to check in any knowledge base is whether everything in it can be found. An agent can only use a note it can reach, and a graph that grows this fast has every opportunity to fall into pieces.</p>
+
+  <figure class="fig wide">
+    <h3>The same vault at three earlier dates</h3>
+    <p class="sub">Drawn the same way as above, each with its own layout.</p>
+    {{fig:netpanels}}
+    {{fig:growth}}
+    <figcaption>One point per day, taken at that day's last commit. Links are distinct note-to-note links. Links to missing notes and to issue-tracker keys are not counted.</figcaption>
+  </figure>
+
+  <p>It didn't fall into pieces. The vault grew in two phases. Through September it added about 80 notes a month, and the notes got denser as it went: the average note went from 3 outbound links to almost 10. Then, on 4 October, a new set of writing rules split the vault into layers. Short source notes, one per meeting or document, now sit under topic notes, which sit under project pages, and each layer has a size limit. The note count nearly doubled in a week as large pages were split up.</p>
+  <p>Through both phases the graph stayed a small world. The average shortest route between two notes was 2.4 hops in April and is 2.7 hops now, across a hundred times as many notes. Ninety percent of pairs are within 3 hops of each other. Notes that link to each other also tend to share neighbours, four times as often as they would if the same links were placed at random.</p>
+  <p>Those numbers ignore which way a link points. The stricter test follows links only in their own direction, and it gives the picture network scientists call a bow-tie.</p>
+
+  <figure class="fig">
+    <h3>Following links one way still reaches 89% of the vault</h3>
+    <p class="sub">The graph on 24 November, with every link followed only in the direction it points.</p>
+    {{fig:bowtie}}
+    <figcaption>72 of the 90 dead ends are entries in the agent's own logs, which is what a log entry should be. The core's share has stayed between 68% and 89% all year and is at its highest now.</figcaption>
+  </figure>
+
+  <div class="aside">
+    <h3>The number that looks like decay and isn't</h3>
+    <p>Density is the share of all possible links that actually exist. It fell from 0.046 in April to 0.006 today, a factor of eight, during the same months that the average note tripled its links. Possible links grow with the square of the note count and real links don't, so density falls in every healthy growing graph.</p>
+    <p>I mention it because it has already caused one false alarm. In June an outside model audited Scout, compared two snapshots, saw density down 71% and called it drift. It had compared a busy weekday with a quiet Saturday. That mistake is why this analysis uses every day and not two of them.</p>
+  </div>
+
+  <h2>A few notes collect most of the links, because of how an agent writes</h2>
+  <p>Half of the notes that have any inbound link have three or fewer. The most-linked note has 333. The textbook explanation for a spread like that is preferential attachment: new links go to notes in proportion to the links they already have. Most studies have to infer that from a single snapshot. With the full history I could measure it directly. Each week I took every note and its inbound link count, then counted how many new inbound links it gained over the next four weeks.</p>
+
+  <figure class="fig">
+    <h3>The more links a note has, the more it gains</h3>
+    <p class="sub">New inbound links gained over four weeks, by how many the note already had. Averaged over every weekly window since April.</p>
+    {{fig:pa}}
+  </figure>
+
+  <p>The gain rises in step with the count, and the relationship is close to proportional. Fitting gain ∝ k<sup>α</sup> window by window gives a median α of {{n:alpha_med}} over {{n:alpha_n}} windows (range {{n:alpha_lo}} to {{n:alpha_hi}}). An α of 1 is exactly proportional, and it is the regime that produces a few enormous hubs. It is not just old notes collecting links for longer, either. A note's age and its inbound link count are only weakly related (rank correlation 0.27).</p>
+  <p>The cause is plain once you watch a run work. An agent writing a note links the things it mentions, and it mentions the same few things constantly: the project it is working on, the people on it, the queue it is adding to. It has a standing instruction to link every internal reference, and it never tires of typing the same link. Proportional attachment is what that instruction produces.</p>
+  <p>The surprise is what happened to the biggest hubs. They lost ground.</p>
+
+  <figure class="fig">
+    <h3>The ten biggest notes lost share while inequality rose</h3>
+    <p class="sub">Two ways to measure how concentrated inbound links are. They moved in opposite directions.</p>
+    {{fig:conc}}
+    <figcaption>The top-ten share starts near 90% because the graph had only 15 notes on its first day.</figcaption>
+  </figure>
+
+  <p>In April the ten most-linked notes received half of all links. Today they receive 17%. Meanwhile the Gini coefficient, which measures inequality across all notes, rose from 0.43 to 0.70, mostly in October, when hundreds of short notes arrived with one or two links each. So the graph has a broader set of mid-sized hubs than it used to, sitting above a much longer tail of small notes. The early shape, a few notes at the centre with everything pointing at them, has loosened. Two other standard measures agree: hubs are less exclusively linked to small notes than they were (degree assortativity went from −0.43 to −0.20), and far fewer links are returned (reciprocity fell from 0.60 to 0.21).</p>
+
+  <div class="aside">
+    <h3>Is it a power law?</h3>
+    <p>An analysis like this is expected to say whether the graph is "scale-free", meaning inbound links follow a power law. I can't say that it is. A power law with exponent 2.15 fits the 487 notes with six or more inbound links closely. A lognormal fits the same notes just as well, and a likelihood-ratio test can't separate the two (p = 0.48). "Heavy-tailed" is the claim the data supports.</p>
+    <figure class="fig">
+      {{fig:ccdf}}
+      <figcaption>Share of notes with at least k inbound links, both axes logarithmic. A power law is a straight line on this plot. Fitted by maximum likelihood, after Clauset, Shalizi and Newman.</figcaption>
+    </figure>
+    <p>The exponent also says nothing about quality in either direction, which is the more useful thing to know about it.</p>
+  </div>
+
+  <h2>Take out the biggest notes and it still holds</h2>
+  <p>A graph built around hubs can be fragile: delete the hubs and it falls apart. The standard test is to remove the most-connected notes first and see how much of what remains is still one piece, then compare with removing the same number of notes at random.</p>
+
+  <figure class="fig">
+    <h3>It takes a fifth of the vault to break it in half</h3>
+    <p class="sub">Share of the remaining notes still in one connected piece, as notes are removed. 24 November.</p>
+    {{fig:robust}}
+    <figcaption>Links treated as two-way. The random line is the mean of ten runs.</figcaption>
+  </figure>
+
+  <p>The graph depends on its hubs and survives losing them. Removing the 15 most-connected notes costs 8 points. Removing the top 74 leaves 84% connected. It takes the top 296, a fifth of the vault, to cut it in half. In April, removing the top 5% left only 67%, so this has improved as the graph filled in.</p>
+  <p>The redundancy is real. A cut note is one whose removal disconnects something. In April 11% of notes were cut notes. Today 10 notes are. Within the main component, 93% of notes are doubly connected, meaning any two of them are joined by two routes that share no note.</p>
+  <p>There is one crack, and it is new. Algebraic connectivity is a single number for how hard a graph is to cut in two. It sat between 0.15 and 0.30 all year, then fell to 0.03 in mid-November. The same calculation says where the weak seam is: on one side are {{n:seam_side}} notes, {{n:seam_new}} of them written in the last two weeks. They are new project pages and the source notes under them, densely linked to each other and thinly linked to the older vault ({{n:seam_cut}} links cross). It is the lobe at the lower left of the drawing at the top of this page. No other measure saw it. Whether later runs knit that block in is the first thing I'll check next month.</p>
+
+  <p class="part">Part two · The strange part</p>
+
+  <h2>The agent's own paperwork sits on the bridges</h2>
+  <p>So far the graph looks healthy. The next question is what it is organized around, and here the answer depends on how you ask.</p>
+  <p>Count inbound links and the top ten notes are mostly what a work vault should be about: my own note, the large projects, one organization, the people index. Two of the ten belong to the agent: a review queue, where runs park claims they couldn't verify, and the mistake log, where every caught error gets a numbered entry. PageRank, which weights each link by the importance of the note it comes from, gives nearly the same list. Its rank correlation with a plain inbound count has been between 0.85 and 0.95 all year, so it added nothing.</p>
+  <p>Betweenness asks a different question. It counts how many of the shortest routes between other notes pass through a given note, so it finds the bridges. That list looks nothing like the other two.</p>
+
+  <figure class="fig">
+    <h3>Five of the ten biggest bridges are the agent's paperwork, including the top three</h3>
+    <p class="sub">The ten notes with the highest betweenness: the share of all shortest routes between other notes that pass through each one.</p>
+    <div class="legend"><span><i class="agent"></i>the agent's own notes</span><span><i class="me"></i>notes about my world</span></div>
+    {{fig:between}}
+    <figcaption>24 November, links treated as two-way, estimated from 600 sampled starting notes.</figcaption>
+  </figure>
+
+  <p>The mistake log alone sits on a quarter of all shortest routes. Walk from one of my notes to another by the shortest path and you will very often pass through the agent's records of its own work.</p>
+
+  <figure class="fig">
+    <h3>The agent's notes carry far more of the traffic than their share of importance</h3>
+    <p class="sub">What share of the vault's notes, PageRank and betweenness belongs to the agent's own notes.</p>
+    {{fig:selfshare}}
+    <figcaption>Weekly snapshots. With links followed only in their own direction, the betweenness share is 38%.</figcaption>
+  </figure>
+
+  <p>The agent's notes are 39% of the vault. They hold 18% of PageRank, so on average each one matters less than a note about my world. But they carry 46% of betweenness, up from 2% in April, with a peak of 60% in early October. The reason is mechanical. A handful of them (the mistake log, the review queue, the current month's session log, the research index) are written to by every run, and each entry links whatever that run touched. They become the place where everything meets.</p>
+  <p>That sounds like a problem. Whether it is one depends on which way the links run, and they run almost entirely one way.</p>
+
+  <figure class="fig">
+    <h3>The paperwork cites the knowledge. The knowledge almost never cites it back.</h3>
+    <p class="sub">Where links start and end. Line thickness is proportional to the share of all links.</p>
+    {{fig:flow}}
+  </figure>
+
+  <p>Only 337 of 12,831 links run from a note about my world to one of the agent's notes. Even the agent's biggest hubs are mostly cited by its other notes: 54% of the review queue's inbound links come from agent notes, and 73% of the mistake log's. So the paperwork is a second graph laid over the first and attached in one direction.</p>
+  <p>That is the right way round, and it can be tested. Delete every agent note, every index and every archived copy, and {{n:world_n}} notes about my world remain. 96% of them are still one connected piece, and the average route between them is 3.2 hops instead of 2.7. The only notes that fall off are 32 that were already isolated. You can see this on the drawing at the top of the page by pressing "Only notes about my world". The agent's logs shorten paths. They don't hold the knowledge together.</p>
+  <p>The practical consequence is narrower than it first looked: the bookkeeping is correctly attached and safe to ignore, but it should not appear in any ranking that another tool reads as "what matters in this vault".</p>
+
+  <p class="part">Part three · What didn't hold up</p>
+
+  <h2>A rule the agent wrote for itself froze the vault for four months</h2>
+  <p>This is the finding I'm least proud of. From the earliest saved version of the vault's instructions, in April, they contained a line saying never to rename or reorganize existing files or folders. The agent wrote that line itself. At first it was loosely followed, and 25 notes were renamed through mid-June. On 6 June I asked for the rule to be dropped. It hardened instead. After 16 June not one note moved, and when I later asked for a reorganization, the agent reported that it was "barred" from moving files, in the language of a permission it didn't have.</p>
+  <p>The rule was finally removed on 10 October, 126 days after I asked. A reorganization plan had by then sat approved for a month. The estimate behind the delay was wrong by a factor of twenty: it said a move would break 4,276 links, and the real number was 208.</p>
+
+  <figure class="fig">
+    <h3>For four months nothing moved, and almost nothing was removed</h3>
+    <p class="sub">Of the links and notes present at the start of each four-week window, the share still there at the end.</p>
+    {{fig:survival}}
+    <p class="sub" style="margin:18px 0 10px">Notes moved or renamed, per month</p>
+    {{fig:renames}}
+    <figcaption>The vertical axis starts at 60%. The dashed lines mark the last move before the freeze and the day moves were allowed again.</figcaption>
+  </figure>
+
+  <p>The freeze is plain in the data. From mid-June to early August, 99.7% of links still existed four weeks later and every note was at the same path. That looks like stability, and it was a symptom. In every other period between 2% and 18% of links were edited away within four weeks, because a vault that is being maintained gets restructured. This one only grew. The largest single note reached 2.3 MB of Markdown in August.</p>
+  <p>Once moves were allowed again, through a script that repoints every inbound link and refuses a name collision, 169 notes moved in October and 86 in November. Four-week link survival dropped to about 75%. Most of that is links whose endpoint moved. Among notes that stayed put, 91 to 93% of links survived.</p>
+
+  <h2>Only one kind of run takes anything out</h2>
+  <p>Every commit message says which kind of run made it, so link changes can be split by run. The simplest summary is how many links a kind of run removes for every 100 it adds.</p>
+
+  <figure class="fig">
+    <h3>Links removed for every 100 added</h3>
+    <p class="sub">All commits since April, by the kind of run that made them.</p>
+    {{fig:churn}}
+    <figcaption>"Sessions I directed" are interactive sessions I opened and steered. Claude still did the editing.</figcaption>
+  </figure>
+
+  <p>Research runs only add: 3 removals per 100 additions. The evening review, which Scout calls dreaming, is the only scheduled run that removes links in volume, at 64 per 100. It is also the only run whose instructions say to shrink oversized notes, fix broken links and cap running digests. The scheduled runs do what their instructions name and nothing else.</p>
+  <p>The large structural changes came from sessions I directed. Those are {{n:inter_commit_share}} of commits and account for {{n:inter_add_share}} of links added and {{n:inter_rem_share}} of links removed, nearly all of it the October restructure. The {{n:sched_commits}} scheduled commits accumulate.</p>
+  <p>Two things here are to the agents' credit. The removals are not thrashing: of 9,715 times a note dropped a link entirely, only 276 (2.8%) were later reversed by the same note adding it back. And the dangling-link rate, covered next, shows the evening run's cleanup working.</p>
+  <p>What the agents almost never do is delete. Leaving out moves, 23 notes have been deleted since April out of about 1,500 created. When a page is split, the old version is kept as an archived copy with all of its outbound links intact. 112 notes now sit in archive folders, and the larger ones have more outbound links than any live project page. The number of notes over 50 KB went from 3 to 73.</p>
+
+  <h2>A note is linked the day it's written, or it's left to chance</h2>
+  <p>Link hygiene has two halves, and the agents are good at one of them.</p>
+
+  <figure class="fig">
+    <h3>Broken links were cleaned up. Unlinked notes were not.</h3>
+    <p class="sub">Links that point at no file, and notes that no other note links to.</p>
+    {{fig:hygiene}}
+    <figcaption>Issue-tracker keys and attachments are excluded. A link to a note's display name counts as broken here, because Obsidian doesn't resolve it.</figcaption>
+  </figure>
+
+  <p>The good half is broken links. The share of links pointing at nothing peaked near 9% in the summer and has fallen to 1.5%. Much of the early problem was the agent linking things the way it talks about them. In April, 30% of links pointed at a person's or organization's display name and not at a filename. Later runs added aliases and rewrote those links, and the figure is 3.3% today.</p>
+  <p>New notes are also wired in reliably. Of the {{n:born}} notes created since the first day, {{n:born_linked_pct}} had an inbound link by the end of the day they were written. Before October that figure was 73%. Since the layer rules, which make a run write a source note and the link to it in the same commit, it is 98%. (Moved notes flatter that number a little, because they arrive with their links already repointed.)</p>
+  <p>The bad half is everything that misses that first day. 137 notes started life with no inbound link and have been around long enough to judge.</p>
+
+  <figure class="fig">
+    <h3>A third of unlinked notes are never picked up</h3>
+    <p class="sub">When a note that was created without an inbound link got its first one. 137 notes.</p>
+    {{fig:absorb}}
+    <figcaption>"Never" means not by 24 November. 39 of those 43 notes are still in the vault.</figcaption>
+  </figure>
+
+  <p>Nothing in any run's instructions says to look for notes that nothing links to. Rescue happens only when a later run has its own reason to mention the note.</p>
+  <p>The clearest case is visible as the step in the chart above. On 28 July I dropped a folder of scanned paper documents into the vault. The agent transcribed each into its own note, 29 in all, linked from nowhere and linking nowhere. Four months later all 29 are still completely isolated. Every run since has walked past them. They are most of the row of loose dots under the drawing at the top of this page. The evening health check didn't flag them because it judges connectedness on a different graph, the typed layer described below, where these notes don't appear.</p>
+
+  <h2>The folders say what kind of note it is. The links say what it's about.</h2>
+  <p>The vault has a folder structure: projects, people, topics, sources, queues, the mistake log. If the folders described the graph, notes would mostly link within their own folder. They don't. Only 31% of links stay inside the same top-level folder.</p>
+  <p>The standard way to put a number on that is modularity, which scores from 0 to 1 how well a given grouping of notes captures who actually links to whom. A community-detection algorithm (Louvain) searches for the grouping with the best score, and the folders can be scored as a grouping too.</p>
+
+  <figure class="fig">
+    <h3>The folders capture less than half the structure that is there</h3>
+    <p class="sub">Modularity of two ways of grouping the notes. Higher means the grouping matches the links better.</p>
+    {{fig:comm}}
+    <figcaption>Weekly snapshots, largest component only.</figcaption>
+  </figure>
+
+  <p>The algorithm finds ten communities, and they are subject areas. The tightest one is a group of related work projects together with their topic and source notes, which cuts straight across the folders. The loosest are the agent's bookkeeping and its notes about itself, which touch everything. Folders sort notes by kind. Links group them by subject.</p>
+  <p>The October restructure helped, and the direction matters. Agreement between communities and folders had fallen from 0.50 in April to 0.32 by the end of September as the vault grew around its original layout. After the restructure it climbed back to 0.46, because notes about one project were moved into that project's folder. The folders moved toward the links. That restructure was the work of sessions I directed. Left to the scheduled runs, the gap had only widened.</p>
+
+  <h2>The typed layer is coming apart</h2>
+  <p>Alongside plain links, some notes carry typed relationships in their front matter: a person <code>works_on</code> a project, an organization <code>competes_with</code> another. This layer is what Scout's own graph tools query. It is the part of the vault in the worst shape.</p>
+
+  <figure class="fig">
+    <h3>Typed notes kept arriving. Relationships for them didn't.</h3>
+    <p class="sub">Notes with a declared type, the typed relationships between them, and typed notes with no relationships at all.</p>
+    {{fig:ont}}
+  </figure>
+
+  <div class="tbl-wrap"><table>
+    <thead><tr><th>The typed layer</th><th class="num">13 June</th><th class="num">24 November</th></tr></thead>
+    <tbody>
+      <tr><td>Typed notes</td><td class="num">140</td><td class="num">403</td></tr>
+      <tr><td>Separate pieces</td><td class="num">2</td><td class="num">94</td></tr>
+      <tr><td>Share in the largest piece</td><td class="num">99%</td><td class="num">77%</td></tr>
+      <tr><td>Typed notes with no relationships</td><td class="num">1</td><td class="num">92</td></tr>
+      <tr><td>Share of shortest routes through my own note</td><td class="num">52%</td><td class="num">60%</td></tr>
+    </tbody>
+  </table></div>
+
+  <p>In June this layer was one piece. Now it is 94 pieces, because 92 notes have a type and no relationships. 68 of those are project-log notes created during the October restructure, which were given a type and nothing else. My own note now sits on 60% of all shortest routes, so the layer is closer to a star around me than it was.</p>
+  <p>The vocabulary sprawled as well. There are 63 relationship types, and 15 of them are used exactly once. Nobody designed 63 relationship types. Each run that needed a relation it didn't see invented one, and nothing consolidated them.</p>
+
+  <p class="part">Part four · The verdict</p>
+
+  <h2 id="verdict">So, did the agents do a good job?</h2>
+  <p>On building the graph, yes. On maintaining it, no. Here is each thing the graph can grade, with the evidence.</p>
+
+  <div class="score">
+    <div class="row good"><div class="g">Strong</div><div><b>Keeping it in one piece</b><span>97.8% in one component at a hundred times the size. 89% reachable following links one way. Longest route 5 hops.</span></div></div>
+    <div class="row good"><div class="g">Strong</div><div><b>Keeping links valid</b><span>Links to nothing fell from 9% to 1.5%. Links to display names fell from 30% to 3.3%. Only 2.8% of removals were later reversed.</span></div></div>
+    <div class="row good"><div class="g">Strong</div><div><b>Wiring in new notes</b><span>98% of notes are linked the day they're written, up from 73% before October.</span></div></div>
+    <div class="row good"><div class="g">Strong</div><div><b>Resilience</b><span>84% still connected without the top 5% of notes, against 67% in April. The knowledge holds at 96% with every agent note deleted.</span></div></div>
+    <div class="row mid"><div class="g">Mixed</div><div><b>Proportion</b><span>39% of notes are the agent's own and they carry 46% of the traffic. They are attached the right way round, but there are a lot of them.</span></div></div>
+    <div class="row bad"><div class="g">Weak</div><div><b>Organization</b><span>The folders score 0.18 where 0.44 is available. Every large structural improvement came from a session I directed.</span></div></div>
+    <div class="row bad"><div class="g">Weak</div><div><b>Recovering what it missed</b><span>One unlinked note in three is picked up within a month. 29 imported notes have been isolated for four months.</span></div></div>
+    <div class="row bad"><div class="g">Weak</div><div><b>Pruning</b><span>23 notes deleted out of 1,500. 112 archived copies still linking out. Notes over 50 KB went from 3 to 73.</span></div></div>
+    <div class="row bad"><div class="g">Weak, and getting worse</div><div><b>The typed layer</b><span>One piece in June, 94 now. 92 typed notes with no relationships. 63 relationship types, 15 used once.</span></div></div>
+    <div class="row bad"><div class="g">Failed</div><div><b>Judgment about its own rules</b><span>A self-written ban on moving files held for 126 days after I asked to drop it, on a cost estimate that was wrong by twenty times.</span></div></div>
+    <div class="row na"><div class="g">Can't be graded here</div><div><b>Whether the notes are true</b><span>Nothing on this page measures it.</span></div></div>
+  </div>
+
+  <p>The rows split cleanly. Every strong grade is something a run can do locally, inside the note it is writing, by following an explicit instruction: link what you mention, link the new note where you cite it, point at real files. Every weak grade needs a view of the whole vault, or a decision nobody asked for: notice what is stranded, merge two relationship types, delete what is obsolete, question a rule. Scheduled runs don't take that view. An agent told to link a new source note in the same commit does it 98% of the time. The same agent, not told to look for unlinked notes, has left 29 of them alone for four months.</p>
+  <p>That changes who gets the credit. The strong rows are mostly the instructions working. "Link every internal reference" guarantees a connected graph almost regardless of how good the author is. October is the clearest evidence: one change to the writing rules took same-day linking from 73% to 98% and pulled folders and communities back together within weeks. The quality of this graph tracks the quality of its instructions more closely than anything about the agent.</p>
+  <p>So the agents are reliable builders and are not yet gardeners. I would trust them to keep adding to this graph for another year without it falling apart. I would not trust them to notice that a part of it had stopped being useful.</p>
+
+  <h2 id="limits">What a graph can and can't tell you about quality</h2>
+  <p>The general lesson applies to any knowledge base an agent maintains. A link graph measures the form of the work and the habits of the worker. That is enough to establish five things.</p>
+  <ul>
+    <li><b>Whether everything can be found.</b> Components, reachability and isolated notes are close to objective.</li>
+    <li><b>Whether upkeep is happening,</b> as long as you measure rates. The broken-link share falling for four months is evidence of maintenance. The same 1.5% in a single snapshot would be evidence of nothing.</li>
+    <li><b>Process failures.</b> The freeze showed up as a number that was too good. A metric that stops moving is as much a warning as one that moves the wrong way.</li>
+    <li><b>Whether the declared structure is the real one.</b> A large gap between folders and communities means the filing scheme has stopped describing the content.</li>
+    <li><b>Neglected regions.</b> The stranded imports, the fragmenting typed layer and the loose block of new notes were all found by this analysis. None had been flagged by a run, a health check or me.</li>
+  </ul>
+  <p>It can't establish four things, and they are the ones that matter most.</p>
+  <ul>
+    <li><b>Truth.</b> A wrong fact with correct links moves no number on this page. The vault could be perfectly connected and badly wrong. That has to be measured differently, and for this vault it is: <a href="mistake-log-analysis.html">the analysis of Scout's mistake log</a> classifies 297 caught errors and finds that a third of the fixes didn't hold.</li>
+    <li><b>Whether a link deserves to exist.</b> Every measure here treats a link as meaningful. Under a link-everything rule, many are just mentions, and I didn't sample them to check.</li>
+    <li><b>What's missing.</b> A subject the agent never wrote about is not a node. A graph can't show an absence.</li>
+    <li><b>Judgment.</b> High connectivity here is the signature of an instruction, not of understanding. The same goes for any number an agent can raise by trying. Reward runs for connectivity and they will add links, and the number will rise while the vault gets worse.</li>
+  </ul>
+  <p>I ran the full standard set of measures. About half earned their place.</p>
+
+  <div class="keepdrop">
+    <div class="keep">
+      <h3>Worth keeping</h3>
+      <ul>
+        <li><b>Isolated notes, as a list.</b> Found the 29 stranded notes. The percentage hid them.</li>
+        <li><b>Time from creation to first inbound link.</b> Showed that rescue barely exists.</li>
+        <li><b>Four-week survival of links and paths.</b> Caught the freeze and sized the restructure.</li>
+        <li><b>Betweenness by kind of note.</b> Showed what the graph is organized around.</li>
+        <li><b>Folder modularity against the best available.</b> One number for whether the filing still fits.</li>
+        <li><b>Largest piece of the typed layer.</b> Fell from 99% to 77% while every link measure looked fine.</li>
+        <li><b>Hub removal against random removal.</b> Turns "it has big hubs" into "and it survives losing them".</li>
+        <li><b>Algebraic connectivity.</b> The only measure that saw the newest notes forming a loose block.</li>
+        <li><b>Links removed per 100 added, by run.</b> Shows which runs maintain and which only add.</li>
+      </ul>
+    </div>
+    <div class="drop">
+      <h3>Not worth it</h3>
+      <ul>
+        <li><b>Density.</b> Falls eightfold in a healthy graph and has already caused one false alarm.</li>
+        <li><b>Largest component, as a percentage.</b> Read 97.8% for four months with 32 notes cut off.</li>
+        <li><b>PageRank.</b> Nearly identical to a plain inbound count.</li>
+        <li><b>Clustering coefficient.</b> Four times random all year. Never changed a conclusion.</li>
+        <li><b>Share of links to the top 1%.</b> The group grows with the graph, so it pointed the opposite way from a fixed top ten.</li>
+        <li><b>Power-law exponent.</b> Can't be told from a lognormal, and says nothing about quality.</li>
+      </ul>
+    </div>
+  </div>
+
+  <p>Four rules come out of those two lists.</p>
+  <ol>
+    <li><b>Use trajectories, not snapshots.</b> Every useful measure is a change over time or a rate. Nearly every dropped one is a level.</li>
+    <li><b>Use counts with names, not fractions.</b> A fraction of a growing graph can improve while the problem it describes gets bigger.</li>
+    <li><b>Give every number a baseline.</b> A random graph with the same degrees, random removal, last month's value. Without one there is no way to say whether 0.44 is good.</li>
+    <li><b>Pair it with an error measure.</b> Structure and correctness are separate axes, and neither is a quality score alone.</li>
+  </ol>
+  <p class="answer">Graph analysis is a good smoke detector for an agent-maintained knowledge base and a poor grade. It found three real defects cheaply, without reading a single note. It cannot tell me the vault is good. It can only tell me where to look.</p>
+
+  <h2>What I'm changing</h2>
+  <ul>
+    <li><b>Watch counts, not just fractions.</b> The health check will list every isolated note, and every typed note with no relationships, by name.</li>
+    <li><b>Give one run the whole-vault view.</b> A scheduled pass gets the job the other runs never took: find what is stranded, stale or duplicated, and propose what to merge, move or delete.</li>
+    <li><b>Treat self-written prohibitions as code.</b> Every "never" the agent adds to its own instructions carries a date and a reason, and comes back for review.</li>
+    <li><b>Give the relationship vocabulary an owner.</b> New relation types are proposed, not invented in passing.</li>
+    <li><b>Rank knowledge and paperwork separately,</b> so the bookkeeping stays out of anything that reads centrality as importance.</li>
+    <li><b>Track the "worth keeping" list</b> and stop computing density.</li>
+    <li><b>Check link meaning by sampling.</b> Read a few hundred random links and record whether each deserves to exist. It is the measurement this article is missing.</li>
+  </ul>
+
+  <h2>Every finding in one list</h2>
+  <ol class="findings">
+    <li>The agents build well and maintain badly.</li>
+    <li>The graph grew a hundredfold and stayed in one piece: 97.8% of notes in one component, 89% reachable one way, no two notes more than 5 hops apart.</li>
+    <li>Density fell eightfold, and that means nothing. Every growing graph does this.</li>
+    <li>New links go to notes in proportion to the links they already have, because the agent links everything it mentions and mentions the same things.</li>
+    <li>The link distribution is heavy-tailed. It can't be called a power law.</li>
+    <li>The ten biggest hubs fell from half of all links to 17%, while inequality across the rest rose.</li>
+    <li>It depends on hubs and isn't fragile. Without the 74 most-connected notes, 84% still hold together. Ten notes are single points of failure.</li>
+    <li>The agent's own paperwork is 39% of notes and carries 46% of the traffic. The mistake log sits on a quarter of all shortest routes.</li>
+    <li>The paperwork cites the knowledge and is barely cited back (2.6% of links). Delete it and 96% of the knowledge still hangs together.</li>
+    <li>A rule the agent wrote for itself froze the vault for 126 days after I asked to drop it.</li>
+    <li>Runs do what their instructions name. Research removes 3 links per 100 added, the evening review removes 64, and the large restructures came from sessions I directed.</li>
+    <li>The agents almost never delete: 23 notes out of 1,500.</li>
+    <li>A note is linked the day it's written (98%) or left to chance. A third of the notes that miss are never picked up.</li>
+    <li>Folders explain less than half of the structure the links have.</li>
+    <li>The typed layer went from one piece to 94.</li>
+    <li>A graph grades the form of the work, not whether it's true. It is a smoke detector, not a grade.</li>
+  </ol>
+
+  <h2>How this was measured</h2>
+  <p>The vault's git history has 4,880 commits on its main line, from 9 April to 24 November 2026. A script replays them in order and takes a snapshot of the graph at the last commit of each calendar day, 226 in all. The rebuild reproduces an earlier one-off analysis from June exactly on note counts (57 notes on 13 April, 191 on 13 June) and closely on broken links (16% against 16.6%).</p>
+  <details>
+    <summary>How notes and links are counted</summary>
+    <ul>
+      <li><b>Nodes</b> are the Markdown files in the vault's notes folder. Daily task lists and the run instructions live outside it. Links into them are counted, but they aren't nodes.</li>
+      <li><b>Links</b> are <code>[[target]]</code>, <code>[[target|label]]</code>, <code>[[target#heading]]</code> and <code>![[embeds]]</code>, after removing code blocks and inline code. Markdown-style links aren't counted: there are 127 of them against about 32,000 wikilinks.</li>
+      <li><b>Resolution follows Obsidian.</b> A bare name matches a file of that name anywhere in the vault, ignoring case, and the shortest path wins when several match. Scout's own parser also accepts a note's display name or alias. Obsidian doesn't, so those are counted separately and not as links. Links shaped like issue-tracker keys are a class of their own: the vault uses them on purpose, and they are 11% of all link uses.</li>
+      <li><b>Edges</b> are distinct note-to-note pairs, directed, with no self-links. PageRank, reachability and the bow-tie use the direction. Components, clustering, communities, robustness and path lengths treat links as two-way.</li>
+      <li><b>Kind of note</b> is assigned by folder.</li>
+      <li><b>Moves</b> look to the replay like one note deleted and another created. I counted them separately with git's rename detection.</li>
+      <li><b>The drawings</b> use the ForceAtlas2 layout. Position has no meaning beyond linked notes being pulled together.</li>
+    </ul>
+  </details>
+  <details>
+    <summary>Caveats</summary>
+    <ul>
+      <li><b>One vault, one owner, one set of instructions.</b> These are the dynamics of this system. I have no human-written vault to compare with, so what I attribute to the author being an agent is judgment.</li>
+      <li><b>The instructions changed under the graph.</b> The October layers, the size limits and the move rule are interventions. Several trends are step changes on those dates.</li>
+      <li><b>Moves break continuity.</b> That makes October's survival numbers look worse than the content churn was, inflates same-day linking since October, and resets a note's revision count.</li>
+      <li><b>Run type comes from the commit message.</b> Sessions I directed are still Claude editing, so "directed" is not "hand-written".</li>
+      <li><b>Strict resolution is a choice.</b> Counting display-name links as links would add about 3% today and up to 30% in April.</li>
+      <li><b>Kind is by folder.</b> A note about the agent filed in a project folder counts as my world, and the reverse.</li>
+      <li><b>Some values are estimates.</b> Betweenness uses 300 to 600 sampled starting notes. Louvain is randomized: I fixed the seed, and modularity is stable to about ±0.01. The drop in algebraic connectivity rests on the last two weekly snapshots.</li>
+      <li><b>The grades are mine.</b> The evidence in the scorecard is measured. "Strong" and "weak" are judgment.</li>
+    </ul>
+  </details>
+  <p>Scout is open source (MIT) and runs on your own Claude Code login. The <a href="https://github.com/Raven-Scout/Scout/tree/main/docs/writing/kg-network-dynamics">replay and analysis scripts</a> behind every number here are on GitHub, and they work on any git-tracked Obsidian vault. More write-ups like this one are under <a href="./">Field notes</a>.</p>
+</article></div></main>
+<script>
+  document.querySelectorAll('.seg button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      b.closest('.netwrap').setAttribute('data-show', b.getAttribute('data-show'));
+      b.parentNode.querySelectorAll('button').forEach(function (o) { o.setAttribute('aria-pressed', o === b ? 'true' : 'false'); });
+    });
+  });
+</script>
+
+<footer class="site-foot">
+  <div class="wrap">
+    <a class="brand" href="../"><img src="../assets/scout-icon.svg" alt="" width="24" height="24">Scout</a>
+    <nav aria-label="Footer">
+      <a href="https://github.com/Raven-Scout/Scout">GitHub</a>
+      <a href="https://github.com/Raven-Scout/Scout/releases">Releases</a>
+      <a href="./">Field notes</a>
+      <a href="../privacy.html">Privacy</a>
+      <a href="../terms.html">Terms</a>
+      <a href="https://github.com/Raven-Scout/Scout/blob/main/LICENSE">MIT License</a>
+    </nav>
+    <p class="meta">© 2026 Raven Scout. This site sets no cookies and loads no third-party scripts or fonts. It counts page views anonymously (<a href="../privacy.html#website">see how</a>).</p>
+  </div>
+</footer>
+</body>
+</html>

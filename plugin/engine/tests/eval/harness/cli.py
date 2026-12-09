@@ -146,6 +146,7 @@ def _cmd_kb_gate(args: argparse.Namespace) -> int:
         exit_code,
         gate_report,
         pages_changed,
+        redact,
         spec_for,
         void_run,
     )
@@ -184,15 +185,19 @@ def _cmd_kb_gate(args: argparse.Namespace) -> int:
     checks = [c for c in sample.checks if c.name in KB_CHECKS]
     meta = {k: sample.meta.get(k) for k in ("model", "resolved_model", "cli_version", "today", "started_at")}
     vault, spec = sample.result_dir / "vault", spec_for(scenario)
+    roots = (str(vault), str(vault.resolve()))  # written as <vault> in the denials
     void = None if sample.aborted else void_run(
-        sample.metrics, commits_since_fixture(vault), pages_changed(vault, spec.project)
+        sample.metrics, commits_since_fixture(vault), pages_changed(vault, spec.project), roots
     )  # fmt: skip
     report = gate_report(
         vault, spec, checks, scenario=scenario.name, void=void,
-        sample={"result_dir": str(sample.result_dir), **meta, "checkout": checkout, "aborted": sample.aborted},
+        sample={"result_dir": redact(str(sample.result_dir)), **meta, "checkout": checkout, "aborted": sample.aborted},
     )  # fmt: skip
     if void:
-        denied = "; ".join(f"{d['tool']} ({d['by']}): {str(d['input'])[:120]}" for d in void["denials"])
+        denied = " ".join(  # a Bash call by its shape, whose ; and | would blur a ;-joined list
+            f"[{i}] {d['tool']} ({d['by']}): {d.get('shape') or str(d['input'])[:120]}"
+            for i, d in enumerate(void["denials"], 1)
+        )
         print(
             f"eval: VOID run, not a verdict on the release: {void['reason']}. Denied calls: {denied}. Rerun the gate.",
             file=sys.stderr,

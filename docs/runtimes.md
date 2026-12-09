@@ -11,18 +11,20 @@ One row per runtime. A cell holds a result and a date, a version, or "not yet".
 | Runtime | CLI version tested | Tier | Gate probe | Conformance suite | `kb-gate` | Privacy scenario | Needs | Shipped in |
 |---|---|---|---|---|---|---|---|---|
 | Claude Code (`claude-code`) | 2.1.318 | F | passed, 2026-11-16 | not yet built | not yet run through the new path | not yet | paid Claude plan | v0.18.15 |
-| Codex CLI (`codex`), preview | 0.172.0 | L when the hook probe passes; every run refused until plan 2D | passed, 2026-11-28 (hook probe, fake Responses API) | not yet built | not yet | not yet | ChatGPT plan or OpenAI API key | not yet |
-| Gemini CLI (`gemini`), preview | 0.71.1 | L when the hook probe passes; every run refused until plan 2D | passed, 2026-11-28 (hook probe, fake Gemini API) | not yet built | not yet | not yet | paid Gemini API key, Vertex AI or Code Assist Standard/Enterprise | not yet |
+| Antigravity CLI (`antigravity`) | not yet | not yet (L at best) | not yet | not yet | not yet | not yet | Google AI Pro login | not yet |
+
+### Default models
+
+- **Antigravity CLI:** `gemini-4-neon-medium`, the owner's pick from `agy models`, which marks no default of
+  its own. It is only a default: a slot's `model:`, or `agent_runtimes.antigravity.model` in
+  `scout-config.yaml`, wins over it. Only `gemini-…` ids are accepted.
 
 ## The columns
 
 - **CLI version tested:** the version the gate probe last passed on.
 - **Tier:** spec §8.3. F and L may run on the vault. S exists on paper only.
   A runtime at Tier D may not read the vault.
-- **Gate probe:** `scoutctl gates probe` (spec §3.5); for Codex and Gemini CLI,
-  `scoutctl gates probe --runtime codex|gemini`, which runs
-  `scout/agent_runtimes/hook_probe.py` (findings §8.4, §8.5) and needs Scout's hook block installed with
-  `scoutctl agent-runtime install codex|gemini` before a run may use it. It runs the CLI once,
+- **Gate probe:** `scoutctl gates probe` (spec §3.5). It runs the CLI once,
   with the runners' flags, against a local fake model in a throwaway vault,
   and passes when Scout's `kb-read-gate` hook blocks the probe's read. It
   costs nothing and uses no credentials. The runners run it before each
