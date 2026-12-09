@@ -7,7 +7,7 @@ import SwiftUI
 nonisolated extension SidebarItem {
     var title: String {
         switch self {
-        case .controlCenter: return "Control Center"
+        case .controlCenter: return "Today"
         case .health:        return "Health"
         case .sessions:      return "Sessions"
         case .actionItems:   return "Action Items"

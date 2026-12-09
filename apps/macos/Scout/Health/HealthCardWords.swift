@@ -1,0 +1,534 @@
+import Foundation
+
+/// What a Health card shows before anyone asks for more: what is wrong or waiting, in a sentence a
+/// non-engineer reads, at most one line saying what to do (or that there is nothing to do), and the
+/// one thing the app can do about it. The engine's own sentence, its fix, commands, paths and ids are
+/// `HealthCardDetails`, behind "Technical details".
+nonisolated struct HealthCardWords: Equatable, Sendable {
+    var title: String
+    var line: String? = nil
+    var action: HealthCardAction = .none
+}
+
+/// The one button a card leads with.
+nonisolated enum HealthCardAction: Equatable, Sendable {
+    case none
+    case signIn(ClaudeSignIn.Flow)
+    /// "Use my Claude login instead": runs drop the fallback sign-in.
+    case useClaudeLogin
+    case openSettings
+    /// Read the run history and the engine's own check again.
+    case checkAgain
+    /// A Claude session that investigates this finding (the engine builds its prompt).
+    case fixWithClaude(findingID: String)
+}
+
+/// The plain words for every finding and engine warning the Health page can show, kept in tables
+/// keyed by the engine's ids the way `HealthGroup` is. An id with no row reads as a generic plain
+/// sentence for its group, never as the engine's own.
+nonisolated enum HealthPlainWords {
+
+    /// What a table row offers. `words(for:)` turns it into the card's button.
+    nonisolated enum Offer: Equatable, Sendable { case nothing, openSettings, checkAgain, fixWithClaude }
+
+    /// One row. A title that counts holds `{n}`; `one` is said when the count is 1 and `uncounted`
+    /// when the engine gave none. `{name}` is the schedule's display name.
+    nonisolated struct Form: Equatable, Sendable {
+        let title: String
+        var one: String? = nil
+        var uncounted: String? = nil
+        var line: String? = nil
+        var offer: Offer = .nothing
+    }
+
+    /// What `words(for:)` needs besides the card.
+    nonisolated struct Context: Sendable {
+        var runs: [RunLedgerEntry] = []
+        /// How scheduled runs sign in now, nil when unknown.
+        var mode: ClaudeSignIn.Status.Mode? = nil
+        var group: HealthGroup = .needsYou
+        var now: Date = Date()
+        var calendar: Calendar = .current
+        var locale: Locale = .current
+    }
+
+    // MARK: Tables
+
+    static let nothingToday = "Clean-up. It doesn't affect today's runs."
+
+    /// Run-health findings, by the id before any ":".
+    static let findings: [String: Form] = [
+        // Signing in. The cards that can offer a sign-in get the app's own sign-in words first
+        // (`signInWords`); these rows are what is said when no sign-in can be offered.
+        "auth.expired": Form(title: ClaudeSignIn.cannotSignInTitle,
+                             line: "Runs stop until you sign in to Claude again, in Settings.", offer: .openSettings),
+        "auth.login_ending": Form(title: "Your Claude login for scheduled runs ends soon",
+                                  line: "Sign in again in Settings before it ends, so runs keep going.", offer: .openSettings),
+        "auth.token_unreadable": Form(title: "The last run couldn't read its saved Claude sign-in",
+                                      line: "Keep this Mac unlocked while runs start. If it keeps happening, sign in again in Settings.",
+                                      offer: .openSettings),
+        "auth.token_expiring": Form(title: "Scheduled runs' Claude sign-in expires soon",
+                                    line: "Renew it in Settings so runs keep going.", offer: .openSettings),
+        "connectors.unavailable": Form(title: "Scheduled runs can't load your claude.ai connectors",
+                                       line: "Runs that need a connector go without it until you sign in to Claude again.",
+                                       offer: .openSettings),
+        "agent_runtime.signed_out": Form(title: "An AI tool set for some scheduled runs isn't signed in, so those runs are skipped",
+                                         line: "Scout can't sign it in yet. Claude can switch those runs back to Claude Code.",
+                                         offer: .fixWithClaude),
+
+        // Runs failing or stuck.
+        "runs.failing": Form(title: "Scheduled runs keep failing", line: "Claude can find out why.", offer: .fixWithClaude),
+        "runs.failed_today": Form(title: "A scheduled run failed today and hasn't finished since",
+                                  line: "It clears when that schedule next finishes a run. Claude can find out why it failed.",
+                                  offer: .fixWithClaude),
+        "runs.hollow_ok": Form(title: "The last run ended almost at once, without doing its work",
+                               line: "It clears when the next run does its work. Claude can find out why it stopped early.",
+                               offer: .fixWithClaude),
+        "session.no_progress": Form(title: "A run has been stuck for a while without doing anything",
+                                    line: "The next scheduled run clears it by itself. If runs keep getting stuck, Claude can find out why.",
+                                    offer: .fixWithClaude),
+        "lock.skips": Form(title: "{n} runs were skipped in the last day because another Scout session was still going",
+                           one: "1 run was skipped in the last day because another Scout session was still going",
+                           uncounted: "Runs were skipped in the last day because another Scout session was still going",
+                           line: "A session may be stuck. Claude can find it.", offer: .fixWithClaude),
+        "lease.unavailable": Form(title: "Runs are being skipped because Scout couldn't get its turn to write your shared notes",
+                                  line: "Runs start again by themselves once the connection is back. Check this Mac's network.",
+                                  offer: .checkAgain),
+        "lane.silent": Form(title: "One kind of scheduled run hasn't saved any work for days",
+                            line: "Claude can find out why.", offer: .fixWithClaude),
+        "lane.dark": Form(title: "One kind of scheduled run hasn't saved any work for days",
+                          line: "Claude can find out why.", offer: .fixWithClaude),
+        "config.unreadable": Form(title: "Scout's settings file has a mistake, so runs use the default settings",
+                                  line: "Claude can find the line and fix it.", offer: .fixWithClaude),
+
+        // Privacy checks and write protection.
+        "gates.probe_unsafe": Form(title: "Runs are being skipped because Scout couldn't check its privacy protection",
+                                   line: "Runs start again by themselves once the check passes. Claude can find what is in its way.",
+                                   offer: .fixWithClaude),
+        "gates.not_loaded": Form(title: "Runs are being skipped because Scout's privacy protection didn't load",
+                                 line: "Runs start again by themselves once it loads. Claude can find out why it didn't.",
+                                 offer: .fixWithClaude),
+        "sandbox.failed": Form(title: "Runs are being skipped because write protection couldn't start on this Mac",
+                               line: "Runs start again by themselves once it works. Write protection is set in Settings.",
+                               offer: .openSettings),
+        "runs.unsandboxed": Form(title: "The last run ran without write protection",
+                                 line: "Write protection is set in Settings.", offer: .openSettings),
+        "runs.broker_unavailable": Form(title: "The last run ran with part of its write protection missing",
+                                        line: "The next run tries again by itself. If this stays, Claude can find out why.",
+                                        offer: .fixWithClaude),
+        "run.integrity_restored": Form(title: "{n} runs changed one of Scout's protected files, and Scout put it back",
+                                       one: "1 run changed one of Scout's protected files, and Scout put it back",
+                                       uncounted: "A run changed one of Scout's protected files, and Scout put it back",
+                                       line: "Claude can find out what made the run change it.", offer: .fixWithClaude),
+        "run.integrity_unchecked": Form(title: "Scout couldn't check its protected files after the last run",
+                                        line: "Claude can find out why.", offer: .fixWithClaude),
+        "agent_runtime.denied_calls": Form(title: "A run was refused some of the things it tried to do",
+                                           line: "It carried on without them, so it may have missed something. Claude can check what was refused.",
+                                           offer: .fixWithClaude),
+        "agent_runtime.fallback": Form(title: "A run used Claude Code because Scout couldn't read which AI tool was set for it",
+                                       line: "The run still happened. Claude can find the setting that is wrong.",
+                                       offer: .fixWithClaude),
+        "agent_runtime.refused": Form(title: "Runs are being skipped because Scout won't use the AI tool set for them",
+                                      line: "Scout couldn't confirm that tool keeps your notes private. Claude can find out why.",
+                                      offer: .fixWithClaude),
+
+        // Scout's record of its own changes.
+        "changes.shallow_vault": Form(title: "Scout can't read the full history of your notes folder, so it can't list or undo its own changes",
+                                      line: "Claude can fetch the missing history.", offer: .fixWithClaude),
+        "changes.unbrokered_attribution": Form(title: "{n} runs couldn't label every change they saved",
+                                               one: "1 run couldn't label every change it saved",
+                                               uncounted: "Some runs couldn't label every change they saved",
+                                               line: "One of Scout's helper scripts is out of date. \(nothingToday)"),
+        "broker.queue_unsafe": Form(title: "Something unexpected is in the folder where runs queue their saves, so queued saves and messages aren't going through",
+                                    line: "Scout didn't put it there. Claude can find out what it is.", offer: .fixWithClaude),
+        "broker.queue_failed": Form(title: "{n} saves or messages a run queued couldn't be applied",
+                                    one: "1 save or message a run queued couldn't be applied",
+                                    uncounted: "Some saves or messages a run queued couldn't be applied",
+                                    line: "Claude can show you what they were, so you can keep or drop them.", offer: .fixWithClaude),
+
+        // Scout's own code.
+        "engine.review_pending": Form(title: "Scout wants to change its own code: {n} changes are waiting for your review",
+                                      one: "Scout wants to change its own code: 1 change is waiting for your review",
+                                      uncounted: "Scout wants to change its own code, and the change is waiting for your review",
+                                      line: "Nothing changes until you say yes. Claude can walk you through it.",
+                                      offer: .fixWithClaude),
+        "engine.push_refused": Form(title: "{n} attempts by Scout to send a change to its own code were stopped",
+                                    one: "1 attempt by Scout to send a change to its own code was stopped",
+                                    uncounted: "An attempt by Scout to send a change to its own code was stopped",
+                                    line: "Nothing was sent. Claude can show you what the change was.", offer: .fixWithClaude),
+        "engine.dirty": Form(title: "Scout's own code on this Mac has unsaved edits, and every run is using them",
+                             line: "They also hold back updates. Claude can save them somewhere safe and put the code back.",
+                             offer: .fixWithClaude),
+        "engine.off_release": Form(title: "Scout's own code on this Mac isn't on a released version, so updates can't apply",
+                                   line: "Claude can put it back on the released version.", offer: .fixWithClaude),
+
+        // Updates.
+        "update.failed": Form(title: "Scout's last update didn't finish",
+                              line: "Scout keeps running on the version it had. Claude can find out what stopped the update.",
+                              offer: .fixWithClaude),
+        "update.held": Form(title: "Scout's update is waiting",
+                            line: "Scout keeps running on the version it has. Claude can find out what is holding the update.",
+                            offer: .fixWithClaude),
+        "update.sidecars": Form(title: "The last update left some of your customized files for you to merge",
+                                line: "Scout keeps running on your versions. Claude can merge them with you.",
+                                offer: .fixWithClaude),
+
+        // Notes shared with other AI agents.
+        "delegate.inbox_state": Form(title: "Scout can't trust its record of suggestions from your other AI agents, so none are being taken",
+                                     line: "Claude can find out what happened to it.", offer: .fixWithClaude),
+        "delegate.inbox_failed": Form(title: "Scout couldn't collect suggestions from one of your other AI agents",
+                                      line: "They wait until the next try. Claude can find out why it failed.", offer: .fixWithClaude),
+        "delegate.inbox_stalled": Form(title: "Scout hasn't collected suggestions from one of your other AI agents for over a day",
+                                       line: "Claude can find out why.", offer: .fixWithClaude),
+        "delegate.inbox_waiting": Form(title: "Suggestions from one of your other AI agents have waited over a week for your review",
+                                       line: "Claude can go through them with you.", offer: .fixWithClaude),
+        "delegate.inbox_untaken": Form(title: "Files Scout didn't put there are sitting in the folder for another agent's suggestions",
+                                       line: "Scout ignores them. Claude can show you what they are.", offer: .fixWithClaude),
+        "delegate.state_unverified": Form(title: "Scout can't confirm its record of the notes it shares with your other AI agents, so their copies aren't updating",
+                                          line: "Claude can check it and set it right.", offer: .fixWithClaude),
+        "delegate.state_unreadable": Form(title: "Scout can't read its record of the notes it shares with your other AI agents, so their copies aren't updating",
+                                          line: "Claude can check it and set it right.", offer: .fixWithClaude),
+        "delegate.sync_failed": Form(title: "Scout couldn't update the copy of your notes that one of your other AI agents reads",
+                                     line: "The agent keeps reading the older copy, and Scout tries again by itself. Claude can find out why it failed.",
+                                     offer: .fixWithClaude),
+        "delegate.sync_stalled": Form(title: "The copy of your notes that one of your other AI agents reads is out of date",
+                                      line: "Claude can find out why it isn't updating.", offer: .fixWithClaude),
+    ]
+
+    /// The engine's own warnings (its install check), by the kind `issueKind` gives them.
+    static let issues: [String: Form] = [
+        "privacy.script-raw-kb-read": Form(title: "{n} helper scripts read your notes without Scout's privacy labels",
+                                           one: "1 helper script reads your notes without Scout's privacy labels",
+                                           uncounted: "Some helper scripts read your notes without Scout's privacy labels",
+                                           line: nothingToday),
+        "privacy.script-raw-kb-read.internal": Form(title: "{n} helper scripts read your notes directly, but have no way to send what they read",
+                                                    one: "1 helper script reads your notes directly, but has no way to send what it reads",
+                                                    uncounted: "Some helper scripts read your notes directly, but have no way to send what they read",
+                                                    line: nothingToday),
+        "privacy.runner-no-reader": Form(title: "{n} of your own run scripts don't tell Scout that they run unattended",
+                                         one: "1 of your own run scripts doesn't tell Scout that it runs unattended",
+                                         uncounted: "Some of your own run scripts don't tell Scout that they run unattended",
+                                         line: "What to add to each is under Technical details."),
+        "doctor.action-items-size": Form(title: "Today's action list is bigger than Scout is built for",
+                                         line: "Scout can move the overflow to the backlog. How is under Technical details."),
+        "doctor.action-items-duplicates": Form(title: "Some action items are open twice with different wording",
+                                               line: "Each pair needs merging into one by hand. Which ones is under Technical details."),
+        "doctor.kb-lint": Form(title: "A size setting for one of Scout's files needs adjusting", line: nothingToday),
+        "doctor.privacy-blocked": Form(title: "Scout's privacy check stopped {n} attempts to share private notes in the last week",
+                                       one: "Scout's privacy check stopped 1 attempt to share private notes in the last week",
+                                       uncounted: "Scout's privacy check stopped attempts to share private notes in the last week",
+                                       line: "Nothing was sent. Nothing to do."),
+        "doctor.privacy-unchecked": Form(title: "{n} saves in the last week were made while the privacy check couldn't run",
+                                         one: "1 save in the last week was made while the privacy check couldn't run",
+                                         uncounted: "Some saves in the last week were made while the privacy check couldn't run",
+                                         line: "They weren't checked for private notes in shared files, so those files are worth a look."),
+        "doctor.protection": Form(title: "Scout's protection for scheduled runs needs a look",
+                                  line: "Write protection and privacy checks are set in Settings.", offer: .openSettings),
+        "doctor.leftover-backup": Form(title: "An update left a backup copy of one of your run scripts behind",
+                                       line: "Nothing is broken. It can go once you've checked you don't need it."),
+    ]
+
+    /// The engine's install warnings that carry no kind of their own (it ranks them all as
+    /// "install" or "protection"), recognized by how the engine's check opens the line. The first
+    /// row whose `opens` starts the line and whose `holds` are all in it names the kind.
+    static let doctorLines: [(opens: String, holds: [String], kind: String)] = [
+        ("action items:", ["past its hard limit"], "doctor.action-items-size"),
+        ("action items:", ["open twice"], "doctor.action-items-duplicates"),
+        ("kb-lint:", ["size budget"], "doctor.kb-lint"),
+        ("kb-lint:", ["report_exclude_globs"], "doctor.kb-lint"),
+        ("privacy:", ["blocked outbound"], "doctor.privacy-blocked"),
+        ("privacy:", ["privacy check could not run"], "doctor.privacy-unchecked"),
+        ("gate probe", [], "doctor.protection"),
+        ("run sandbox", [], "doctor.protection"),
+        ("the last scheduled run ran without the write sandbox", [], "doctor.protection"),
+        ("runner backup present:", [], "doctor.leftover-backup"),
+    ]
+
+    // MARK: Kinds
+
+    /// `slot.stale:morning-briefing` → `slot.stale`.
+    static func kind(_ id: String) -> String {
+        id.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? id
+    }
+
+    /// The kind an engine warning is worded and grouped by: the engine's own (`engineID`, the id it
+    /// ranks the warning under) when a table knows it, else the kind its opening words name, else
+    /// the engine's id as it is (which no table knows).
+    static func issueKind(engineID: String?, text: String) -> String? {
+        let own = engineID.map(kind)
+        if let own, issues[own] != nil { return own }
+        let lower = text.lowercased()
+        let named = doctorLines.first { row in lower.hasPrefix(row.opens) && row.holds.allSatisfy(lower.contains) }
+        return named?.kind ?? own
+    }
+
+    // MARK: Words
+
+    /// A card's words. Never the engine's sentence.
+    static func words(for card: HealthPanelModel.Card, context: Context = Context()) -> HealthCardWords {
+        switch card {
+        case .finding(let finding):
+            return words(for: finding, context: context)
+        case .issue(let issue, let kind):
+            return words(for: issue, kind: kind, context: context)
+        case .merged(let merge, let parts):
+            return words(for: merge, parts: parts, context: context)
+        }
+    }
+
+    static func words(for finding: RunHealth.Finding, context: Context = Context()) -> HealthCardWords {
+        if let own = signInWords(finding, context: context) { return own }
+        let base = Self.kind(finding.id)
+        switch base {
+        case HealthVerdict.pausedFindingID:
+            return pausedWords(finding, earlier: nil, context: context)
+        case "runs.recurring":
+            return recurringWords(finding, context: context)
+        case "scheduler.stalled":
+            let title = RunLedgerTime.parse(finding.since).map {
+                "Scout's scheduler hasn't run for \(RunOutcomeDisplay.age(context.now.timeIntervalSince($0)))"
+            } ?? "Scout's scheduler has never run"
+            return HealthCardWords(title: title,
+                                   line: "No runs start until it does. Make sure this Mac is awake; if it is, Claude can get the scheduler going again.",
+                                   action: .fixWithClaude(findingID: finding.id))
+        default:
+            break
+        }
+        if let slot = RunOutcomeDisplay.slotFinding(finding.id), let words = slotWords(finding, slot: slot, context: context) {
+            return words
+        }
+        if let form = findings[base] {
+            return fill(form, count: leadingCount(finding.summary), findingID: finding.id)
+        }
+        return fallback(group: context.group, broken: finding.severity == "red", findingID: finding.id)
+    }
+
+    static func words(for issue: HealthSummary.Issue, kind: String?, context: Context = Context()) -> HealthCardWords {
+        guard let kind, let form = issues[kind] else {
+            return fallback(group: context.group, broken: issue.severity == .problem, findingID: nil)
+        }
+        // A grouped warning counts its files; any other, the number its sentence opens with.
+        let count = issue.items.isEmpty ? leadingCount(issue.title) : issue.items.count
+        return fill(form, count: count, findingID: nil)
+    }
+
+    /// Several cards about one event, said once.
+    static func words(for merge: HealthPanelModel.Merge, parts: [HealthPanelModel.Card],
+                      context: Context = Context()) -> HealthCardWords {
+        let found = parts.compactMap { part -> RunHealth.Finding? in
+            if case .finding(let finding) = part { return finding }
+            return nil
+        }
+        switch merge {
+        case .pause:
+            guard let paused = found.first(where: { $0.id == HealthVerdict.pausedFindingID }) else { break }
+            return pausedWords(paused, earlier: recurringFailures(context.runs, now: context.now).count, context: context)
+        case .ownCode:
+            guard let waiting = found.first(where: { $0.id == "engine.review_pending" }),
+                  let form = findings["engine.review_pending"] else { break }
+            var words = fill(form, count: leadingCount(waiting.summary), findingID: waiting.id)
+            let stopped = found.first { $0.id == "engine.push_refused" }.flatMap { leadingCount($0.summary) }
+            let also: String
+            switch stopped {
+            case 1?: also = "1 other attempt was stopped before anything was sent."
+            case let n?: also = "\(readable(n)) other attempts were stopped before anything was sent."
+            case nil: also = "Other attempts were stopped before anything was sent."
+            }
+            words.line = "Nothing changes until you say yes. \(also)"
+            return words
+        case .unrecorded:
+            let names = found.compactMap { RunOutcomeDisplay.slotFinding($0.id).map { DisplayName.slotKey($0.key) } }
+            let title = names.count == 2
+                ? "\(names[0]) and \(names[1]) ran, but didn't record how they finished"
+                : "\(readable(found.count)) scheduled runs ran, but didn't record how they finished"
+            return HealthCardWords(title: title, line: unrecordedLine)
+        case .scripts:
+            let files = parts.reduce(0) { total, part in
+                if case .issue(let issue, _) = part { return total + issue.items.count }
+                return total
+            }
+            guard let form = issues["privacy.script-raw-kb-read"] else { break }
+            return fill(form, count: files > 0 ? files : nil, findingID: nil)
+        }
+        return fallback(group: context.group, broken: false, findingID: found.first?.id)
+    }
+
+    // MARK: Pieces
+
+    static let unrecordedLine = "Nothing to do unless it keeps happening."
+
+    /// The app's own words for a finding a sign-in fixes, the connector findings and the sign-in
+    /// race (`RunOutcomeDisplay`); nil for any other finding.
+    static func signInWords(_ finding: RunHealth.Finding, context: Context) -> HealthCardWords? {
+        if finding.id == "connectors.off_by_token" {
+            let title = "Scheduled runs don't get your claude.ai connectors"
+            return context.mode == .token
+                ? HealthCardWords(title: title,
+                                  line: "They use the fallback sign-in, which has no connectors. Switch them to your Claude login to get the connectors back.",
+                                  action: .useClaudeLogin)
+                : HealthCardWords(title: title,
+                                  line: "They use a fallback sign-in that was set outside Scout. Claude can find that setting and remove it.",
+                                  action: .fixWithClaude(findingID: finding.id))
+        }
+        if let flow = ClaudeSignIn.signInFlow(for: finding, runs: context.runs, mode: context.mode) {
+            if finding.id == "connectors.unavailable" {
+                return HealthCardWords(title: "Scheduled runs can't load your claude.ai connectors",
+                                       line: "Runs that need a connector go without it until you sign in to Claude again.",
+                                       action: .signIn(flow))
+            }
+            let problem = RunOutcomeDisplay.signInProblem(finding, flow: flow, mode: context.mode)
+            // `signInProblem` hands back the engine's words for an id it doesn't word: not those.
+            guard problem.title != finding.summary else { return nil }
+            return HealthCardWords(title: problem.title, line: problem.impact ?? problem.fix, action: .signIn(flow))
+        }
+        if let race = RunOutcomeDisplay.raceProblem(finding, runs: context.runs) {
+            return HealthCardWords(title: race.title, line: race.fix ?? race.impact)
+        }
+        return nil
+    }
+
+    /// Runs held by a Claude usage limit: until when, in the Mac's own time. `earlier` is how many
+    /// runs the same limit stopped before the pause (a merged card), nil when that isn't said here.
+    static func pausedWords(_ finding: RunHealth.Finding, earlier: Int?, context: Context) -> HealthCardWords {
+        let lifts = RunLedgerTime.parse(finding.until)
+        let also: String?
+        switch earlier {
+        case nil, 0?: also = nil
+        case 1?: also = "The same limit stopped 1 earlier run."
+        case let n?: also = "The same limit stopped \(readable(n)) earlier runs."
+        }
+        let title: String, line: String
+        if let lifts, lifts <= context.now {
+            title = "A Claude usage limit paused the runs, and it has now reset"
+            line = "Nothing to do. The next scheduled run picks up."
+        } else if let lifts {
+            let when = HealthVerdict.when(lifts, now: context.now, calendar: context.calendar, locale: context.locale)
+            title = "Runs are paused until \(when) by a Claude usage limit"
+            line = "Nothing to do. They start again by themselves."
+        } else {
+            title = "Runs are paused by a Claude usage limit"
+            line = "Nothing to do. They start again by themselves when the limit resets."
+        }
+        return HealthCardWords(title: title, line: [line, also].compactMap { $0 }.joined(separator: " "))
+    }
+
+    /// Runs that failed in the last two days with finished runs in between. The run history says
+    /// whether a usage limit stopped them all, which clears by itself; anything else wants a look.
+    static func recurringWords(_ finding: RunHealth.Finding, context: Context) -> HealthCardWords {
+        let failed = recurringFailures(context.runs, now: context.now)
+        if recurringIsUsageLimit(context.runs, now: context.now) {
+            let title = failed.count == 1 ? "A Claude usage limit stopped 1 run in the last two days"
+                : "A Claude usage limit stopped \(readable(failed.count)) runs in the last two days"
+            return HealthCardWords(title: title, line: "Nothing to do. Runs carry on by themselves once the limit resets.")
+        }
+        let title: String
+        switch failed.count {
+        case 0: title = "Some runs failed in the last two days, with finished runs in between"
+        case 1: title = "1 run failed in the last two days, with finished runs in between"
+        default: title = "\(readable(failed.count)) runs failed in the last two days, with finished runs in between"
+        }
+        return HealthCardWords(title: title, line: "Claude can find out what they have in common.",
+                               action: .fixWithClaude(findingID: finding.id))
+    }
+
+    /// A finding about one schedule, under the schedule's own name. nil for a kind this build
+    /// doesn't know, which reads as the group's generic sentence.
+    static func slotWords(_ finding: RunHealth.Finding, slot: (kind: String, key: String),
+                          context: Context) -> HealthCardWords? {
+        let name = DisplayName.slotKey(slot.key)
+        let since = RunLedgerTime.parse(finding.since)
+        let awake = "Make sure this Mac is awake at its scheduled time, then check again."
+        switch slot.kind {
+        case "stale":
+            let title = since.map { "\(name) hasn't run for \(RunOutcomeDisplay.age(context.now.timeIntervalSince($0)))" }
+                ?? "\(name) hasn't run lately"
+            return HealthCardWords(title: title, line: awake, action: .checkAgain)
+        case "never_fired":
+            return HealthCardWords(title: "\(name) hasn't run yet", line: awake, action: .checkAgain)
+        case "fired_silent":
+            let title = since.map {
+                "\(name) ran \(HealthVerdict.when($0, now: context.now, calendar: context.calendar, locale: context.locale)), but didn't record how it finished"
+            } ?? "\(name) ran, but didn't record how it finished"
+            return HealthCardWords(title: title, line: unrecordedLine)
+        default:
+            return nil
+        }
+    }
+
+    /// The failed runs the engine's "failures keep coming back" finding counts, worked out from the
+    /// run history the same way: runs in the last 48 hours, skips aside, up to the last one that
+    /// finished. Empty when none finished in that time.
+    static func recurringFailures(_ runs: [RunLedgerEntry], now: Date) -> [RunLedgerEntry] {
+        let cutoff = now.addingTimeInterval(-48 * 3600)
+        let recent = runs.filter { !$0.isSkip && $0.finishedAt >= cutoff }
+        guard let lastFinished = recent.filter({ $0.outcome == "ok" }).map(\.finishedAt).max() else { return [] }
+        return recent.filter { $0.outcome == "failed" && $0.finishedAt <= lastFinished }
+    }
+
+    /// Whether every one of those failures was a Claude usage limit. False when the run history
+    /// shows none of them: what can't be told isn't called harmless.
+    static func recurringIsUsageLimit(_ runs: [RunLedgerEntry], now: Date) -> Bool {
+        let failed = recurringFailures(runs, now: now)
+        return !failed.isEmpty && failed.allSatisfy { DisplayName.normalized($0.failureClass ?? "") == "ratelimited" }
+    }
+
+    /// The generic sentence for a card no table knows, by its group.
+    static func fallback(group: HealthGroup, broken: Bool, findingID: String?) -> HealthCardWords {
+        switch group {
+        case .needsYou:
+            let title = broken ? "Something in Scout's setup is broken" : "Something in Scout's setup needs a look"
+            if let findingID {
+                return HealthCardWords(title: title, line: "Claude can find out what it is.",
+                                       action: .fixWithClaude(findingID: findingID))
+            }
+            return HealthCardWords(title: title, line: "What Scout found is under Technical details.")
+        case .noAction:
+            return HealthCardWords(title: "Something happened that clears by itself", line: "Nothing to do.")
+        case .upkeep:
+            return HealthCardWords(title: "A clean-up job is waiting", line: nothingToday)
+        }
+    }
+
+    /// A table row as a card's words, with its count and its button.
+    static func fill(_ form: Form, count: Int?, findingID: String?) -> HealthCardWords {
+        let title: String
+        if !form.title.contains("{n}") {
+            title = form.title
+        } else if let count, count == 1, let one = form.one {
+            title = one
+        } else if let count, count > 0 {
+            // "About 240 runs…": a rounded count that opens the sentence takes its capital.
+            let counted = form.title.replacingOccurrences(of: "{n}", with: readable(count))
+            title = counted.prefix(1).uppercased() + counted.dropFirst()
+        } else {
+            title = form.uncounted ?? form.one ?? form.title.replacingOccurrences(of: "{n} ", with: "")
+        }
+        let action: HealthCardAction
+        switch form.offer {
+        case .nothing: action = .none
+        case .openSettings: action = .openSettings
+        case .checkAgain: action = .checkAgain
+        case .fixWithClaude: action = findingID.map { .fixWithClaude(findingID: $0) } ?? .none
+        }
+        return HealthCardWords(title: title, line: form.line, action: action)
+    }
+
+    /// The number a sentence opens with ("3 runs in the last…", "privacy: 15 blocked…"); nil when
+    /// it opens with anything else.
+    static func leadingCount(_ text: String) -> Int? {
+        var rest = Substring(text)
+        if let colon = rest.firstIndex(of: ":"), rest[..<colon].allSatisfy({ $0.isLetter || $0 == " " || $0 == "-" }) {
+            rest = rest[rest.index(after: colon)...].drop(while: { $0 == " " })
+        }
+        let digits = rest.prefix(while: \.isNumber)
+        guard !digits.isEmpty, digits.count <= 6 else { return nil }
+        return Int(digits)
+    }
+
+    /// A count as a person reads it: exact up to 100, "about 240" beyond.
+    static func readable(_ n: Int) -> String {
+        guard n > 100 else { return "\(n)" }
+        let step = n < 1000 ? 10 : 100
+        return "about \(Int((Double(n) / Double(step)).rounded()) * step)"
+    }
+}

@@ -36,6 +36,13 @@ final class LabService: ObservableObject {
     /// re-read for it. An edit to the Understanding, the Evidence or a comment leaves the
     /// list as it was, so `revision` alone would leave an open page stale.
     @Published private(set) var threadEdits: [String: Int] = [:]
+    /// The day each proposal was made (`2026-11-20 13:05`), by slug, for its row's status line.
+    /// The list doesn't carry it, so each proposal's page is read once (`loadProposedDays`);
+    /// "" for a page that doesn't say.
+    @Published private(set) var proposedDays: [String: String] = [:]
+    /// The newest finding read in full for the findings pane, under its `LabFinding.key`. The
+    /// detail is nil when the thread's page says no more than the list does.
+    @Published private(set) var findingDetail: (key: String, detail: LabFindingDetail?)?
 
     static let listArguments = ["lab", "list", "--json"]
 
@@ -52,6 +59,10 @@ final class LabService: ObservableObject {
     private var readAgain = false
     /// Threads whose folders changed since the last debounced re-read.
     private var editedThreads: Set<String> = []
+    /// The finding whose page is being read for `findingDetail`.
+    private var findingReading: String?
+    /// Proposals whose page is being read for `proposedDays`.
+    private var proposalReads: Set<String> = []
 
     /// - Parameter scoutctl: the engine binary, or nil while it is gated (`AppState`'s `gatedEngine`,
     ///   as the Changes tab).
@@ -114,6 +125,39 @@ final class LabService: ObservableObject {
             return try LabDecode.thread(data)
         } catch {
             throw LabServiceError.failed(Self.message(for: error))
+        }
+    }
+
+    // MARK: - The findings pane
+
+    /// The whole of `finding`, once its page has been read (`loadFindingDetail`). nil before
+    /// that, and when the page says no more than the list does.
+    func detail(for finding: LabFinding) -> LabFindingDetail? {
+        findingDetail?.key == finding.key ? findingDetail?.detail : nil
+    }
+
+    /// Reads `finding`'s thread page for the whole finding. One finding is read once: a call
+    /// for a finding already read, or being read, does nothing, and a new result in the thread
+    /// is a new finding. A page that couldn't be read is left for the next call.
+    func loadFindingDetail(_ finding: LabFinding) async {
+        guard findingDetail?.key != finding.key, findingReading != finding.key else { return }
+        findingReading = finding.key
+        let doc = try? await thread(finding.slug)
+        if findingReading == finding.key { findingReading = nil }
+        guard let doc else { return }
+        findingDetail = (finding.key, LabFindings.detail(for: finding.latest, in: doc))
+    }
+
+    /// Reads the page of each proposal in `slugs` whose day isn't known yet, one at a time,
+    /// and records the day it was proposed. A page that couldn't be read is left for the
+    /// next call.
+    func loadProposedDays(_ slugs: [String]) async {
+        for slug in slugs where proposedDays[slug] == nil && !proposalReads.contains(slug) {
+            proposalReads.insert(slug)
+            let doc = try? await thread(slug)
+            proposalReads.remove(slug)
+            guard let doc else { continue }
+            proposedDays[slug] = LabListModel.proposedDay(doc) ?? ""
         }
     }
 
