@@ -245,9 +245,9 @@ struct ActionItemsView: View {
     /// Today's meetings and the digest, from the document as parsed; nil when neither has anything to show.
     private func rail(_ doc: ActionItemsDocument) -> BriefingRail? {
         let sections = BriefingLayout.railSections(doc.sections)
-        guard BriefingRail.hasContent(meetings: sections.meetings, digest: sections.digest) else { return nil }
-        return BriefingRail(meetings: sections.meetings, digest: sections.digest, day: displayedDate,
-                            today: Self.today(), openNote: { [openKBNote] in openKBNote?($0) })
+        let rail = BriefingRail(meetings: sections.meetings, digest: sections.digest, day: displayedDate,
+                                today: Self.today(), openNote: { [openKBNote] in openKBNote?($0) })
+        return rail.hasContent ? rail : nil
     }
 
     @ViewBuilder
@@ -433,8 +433,9 @@ struct ActionItemsView: View {
                 .foregroundStyle(DS.Ink.p3)
                 .padding(.top, 20)
         }
-        // Too narrow for the rail beside the list: its cards follow the last section.
-        if !railBeside, let rail = rail(doc) {
+        // Too narrow for the rail beside the list: its cards follow the last section. A search hides
+        // them, as it hides the extra block; the rail beside the list stays.
+        if !railBeside, !ask.isSearching, let rail = rail(doc) {
             rail
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("briefing-rail-below")

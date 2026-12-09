@@ -88,14 +88,44 @@ struct BriefingLayoutTests {
                 == "Meetings on 8 Dec")
     }
 
+    private static func showsDigest(_ section: ActionSection?) -> Bool {
+        BriefingRail.showsDigest(section, content: section.map(DigestContent.init(section:)))
+    }
+
+    private static func rail(meetings: ActionSection?, digest: ActionSection?) -> BriefingRail {
+        BriefingRail(meetings: meetings, digest: digest, openNote: { _ in })
+    }
+
     @Test func aCardWithNothingToShowIsNotDrawn() {
         let emptyMeetings = Self.section(.meetings, title: "Meetings")
         let emptyDigest = Self.section(.digest, title: "Scout Digest — Dec 9 (14:05)")
         #expect(!BriefingRail.showsMeetings(emptyMeetings))
-        #expect(!BriefingRail.showsDigest(emptyDigest))
+        #expect(!Self.showsDigest(emptyDigest))
         #expect(!BriefingRail.showsMeetings(nil))
-        #expect(!BriefingRail.showsDigest(nil))
+        #expect(!Self.showsDigest(nil))
+        #expect(!Self.rail(meetings: emptyMeetings, digest: emptyDigest).hasContent)
         #expect(BriefingRail.showsMeetings(Self.section(.meetings, title: "Meetings", tables: [Self.table])))
-        #expect(BriefingRail.showsDigest(Self.section(.digest, title: "Digest", bullets: ["Ran twice"])))
+        #expect(Self.showsDigest(Self.section(.digest, title: "Digest", bullets: ["Ran twice"])))
+    }
+
+    /// Meetings files each day's as-run table under a `<details>`: a section holding only that still gets
+    /// its card, and so does a digest holding only an archived block. An empty archive is nothing to draw.
+    @Test func aSectionWithOnlyAnArchiveStillGetsItsCard() {
+        func archived(_ kind: ActionSection.Kind, _ group: ActionSection.CollapsedGroup) -> ActionSection {
+            ActionSection(id: ActionItemsParser.stableID("rail|s|archived-\(kind)"), emoji: "", title: "Archived",
+                          kind: kind, tasks: [], bullets: [], tables: [], subheads: [], collapsed: [group])
+        }
+        let asRun = ActionSection.CollapsedGroup(
+            id: ActionItemsParser.stableID("rail|g|as-run"), summary: "Yesterday, the as-run table",
+            tasks: [], bullets: [], tables: [Self.table])
+        let notes = ActionSection.CollapsedGroup(
+            id: ActionItemsParser.stableID("rail|g|notes"), summary: "Earlier digest",
+            tasks: [], bullets: ["Ran once"], tables: [])
+        let empty = ActionSection.CollapsedGroup(
+            id: ActionItemsParser.stableID("rail|g|empty"), summary: "Nothing", tasks: [], bullets: [], tables: [])
+        #expect(BriefingRail.showsMeetings(archived(.meetings, asRun)))
+        #expect(Self.showsDigest(archived(.digest, notes)))
+        #expect(!BriefingRail.showsMeetings(archived(.meetings, empty)))
+        #expect(Self.rail(meetings: archived(.meetings, asRun), digest: nil).hasContent)
     }
 }

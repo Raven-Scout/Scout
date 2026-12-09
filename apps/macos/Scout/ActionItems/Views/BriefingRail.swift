@@ -13,8 +13,20 @@ struct BriefingRail: View {
     var day: Date = Date()
     var today: Date = Date()
     let openNote: (String) -> Void
+    /// The digest split by its headings, worked out once here for both the check and the card.
+    private let digestContent: DigestContent?
 
     @Environment(\.locale) private var locale
+
+    init(meetings: ActionSection?, digest: ActionSection?, day: Date = Date(), today: Date = Date(),
+         openNote: @escaping (String) -> Void) {
+        self.meetings = meetings
+        self.digest = digest
+        self.day = day
+        self.today = today
+        self.openNote = openNote
+        self.digestContent = digest.map(DigestContent.init(section:))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
@@ -24,29 +36,34 @@ struct BriefingRail: View {
                     title: Self.meetingsTitle(day: day, today: today, locale: locale, calendar: .current),
                     openNote: openNote)
             }
-            if let digest, Self.showsDigest(digest) {
-                DigestCard(section: digest, openNote: openNote)
+            if let digest, let digestContent, Self.showsDigest(digest, content: digestContent) {
+                DigestCard(section: digest, content: digestContent, openNote: openNote)
             }
         }
     }
 
-    /// Whether the rail draws anything for these sections.
-    static func hasContent(meetings: ActionSection?, digest: ActionSection?) -> Bool {
-        showsMeetings(meetings) || showsDigest(digest)
+    /// Whether the rail draws anything at all.
+    var hasContent: Bool {
+        Self.showsMeetings(meetings) || Self.showsDigest(digest, content: digestContent)
     }
 
-    /// A meetings section with a table row or a line of text.
+    /// A meetings section with a table row, a line of text, or an archive group.
     static func showsMeetings(_ section: ActionSection?) -> Bool {
         guard let section else { return false }
         return section.tables.contains { !$0.rows.isEmpty } || !section.bullets.isEmpty
+            || hasArchive(section)
     }
 
-    /// A digest with a summary or any line under its headings.
-    static func showsDigest(_ section: ActionSection?) -> Bool {
-        guard let section else { return false }
-        let content = DigestContent(section: section)
+    /// A digest with a summary, any line under its headings, or an archive group.
+    static func showsDigest(_ section: ActionSection?, content: DigestContent?) -> Bool {
+        guard let section, let content else { return false }
         return !(content.summary ?? "").isEmpty || !content.files.isEmpty || !content.growth.isEmpty
-            || !content.other.isEmpty
+            || !content.other.isEmpty || hasArchive(section)
+    }
+
+    /// Whether a `<details>` group in the section holds anything to draw.
+    static func hasArchive(_ section: ActionSection) -> Bool {
+        section.collapsed.contains(where: RailArchive.hasContent)
     }
 
     /// "Meetings today", or "Meetings on 8 Dec" on another day.
@@ -119,6 +136,7 @@ extension BriefingRail {
                         MeetingsTableView(tables: [table])
                     }
                 }
+                RailArchive(groups: section.collapsed)
             }
             .editorialCard(padding: 16)
             .accessibilityElement(children: .contain)
@@ -162,6 +180,7 @@ extension BriefingRail {
     /// behind "Show all".
     struct DigestCard: View {
         let section: ActionSection
+        let content: DigestContent
         let openNote: (String) -> Void
 
         /// How many files show before "Show all".
@@ -170,12 +189,12 @@ extension BriefingRail {
         @State private var showsAll = false
 
         var body: some View {
-            let content = DigestContent(section: section)
             let hasFiles = !content.files.isEmpty
-            // What "Show all" reveals: the files past the first three, the KB growth lines, and the other
-            // lines when the files lead the card.
-            let hidden = max(0, content.files.count - Self.filesShown) + content.growth.count
-                + (hasFiles ? content.other.count : 0)
+            // What "Show all" reveals: the files past the first three, then the KB growth and other lines.
+            // Without files nothing leads the card, so every line shows directly.
+            let hidden = hasFiles
+                ? max(0, content.files.count - Self.filesShown) + content.growth.count + content.other.count
+                : 0
             VStack(alignment: .leading, spacing: 0) {
                 RailCardTitle(title: "What Scout did",
                               note: BriefingRail.digestTime(title: section.title).map { "digest of \($0)" })
@@ -201,12 +220,15 @@ extension BriefingRail {
                     }
                 } else {
                     lines(content.other)
+                    if !content.growth.isEmpty {
+                        lines(content.growth).padding(.top, content.other.isEmpty ? 0 : 8)
+                    }
                 }
-                if showsAll {
+                if hasFiles, showsAll {
                     if !content.growth.isEmpty {
                         lines(content.growth).padding(.top, 8)
                     }
-                    if hasFiles, !content.other.isEmpty {
+                    if !content.other.isEmpty {
                         lines(content.other).padding(.top, 8)
                     }
                 }
@@ -217,6 +239,7 @@ extension BriefingRail {
                     .buttonStyle(.ds(.link, size: .small))
                     .padding(.top, 8)
                 }
+                RailArchive(groups: section.collapsed)
             }
             .editorialCard(padding: 16)
             .accessibilityElement(children: .contain)
@@ -255,5 +278,78 @@ extension BriefingRail {
                 }
             }
         }
+    }
+}
+
+/// The `<details>` groups of a rail card's section (Meetings files each day's as-run table in one): one
+/// closed line per group at the bottom of the card, labelled with the group's summary, opening in place.
+/// The same line as an archive block in the list (`SectionView`).
+private struct RailArchive: View {
+    let groups: [ActionSection.CollapsedGroup]
+
+    /// Groups opened by hand, by id (stable across reparses).
+    @State private var opened: Set<UUID> = []
+
+    static func hasContent(_ group: ActionSection.CollapsedGroup) -> Bool {
+        !group.tasks.isEmpty || !group.bullets.isEmpty || group.tables.contains { !$0.rows.isEmpty }
+    }
+
+    var body: some View {
+        let shown = groups.filter(Self.hasContent)
+        if !shown.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(shown) { group in
+                    archiveGroup(group)
+                }
+            }
+            .padding(.top, 10)
+        }
+    }
+
+    private func archiveGroup(_ group: ActionSection.CollapsedGroup) -> some View {
+        let isOpen = Binding(
+            get: { opened.contains(group.id) },
+            set: { open in if open { opened.insert(group.id) } else { opened.remove(group.id) } }
+        )
+        return DisclosureGroup(isExpanded: isOpen) {
+            VStack(alignment: .leading, spacing: 0) {
+                // Archived rows are drawn as their text: the rail has no write actions.
+                ForEach(group.tasks) { task in
+                    Text(task.plainSubject)
+                        .font(DS.font(.caption))
+                        .foregroundStyle(DS.Ink.p2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.vertical, 4)
+                }
+                ForEach(Array(group.bullets.enumerated()), id: \.offset) { _, bullet in
+                    InlineMarkdownText(bullet)
+                        .font(DS.font(.caption))
+                        .foregroundStyle(DS.Ink.p3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 4)
+                }
+                MeetingsTableView(tables: group.tables)
+            }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .padding(.top, 6)
+        } label: {
+            Button {
+                withMotion(.easeInOut(duration: 0.15)) { isOpen.wrappedValue.toggle() }
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    InlineMarkdownText(group.summary.isEmpty ? "Archived" : group.summary)
+                        .font(DS.font(.caption))
+                        .foregroundStyle(DS.Ink.p4)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plainHit)
+            .glossaryHelp(.archived)
+            .accessibilityValue(isOpen.wrappedValue ? "Expanded" : "Collapsed")
+        }
+        .padding(.vertical, 4)
     }
 }

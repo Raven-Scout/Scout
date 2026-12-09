@@ -165,11 +165,11 @@ struct PageLayoutTests {
 
         """
 
-    /// The Daily Briefing hosted at `width`, on a temp vault holding `briefingDay` as today's file.
-    static func briefingNodes(width: CGFloat) async throws -> [AccessibilityTree.Node] {
+    /// The Daily Briefing hosted at `width`, on a temp vault holding `day` as today's file.
+    static func briefingNodes(width: CGFloat, day: String = briefingDay) async throws -> [AccessibilityTree.Node] {
         let vault = try SmokeVault(); defer { vault.tearDown() }
         let today = ActionItemsDay.today()
-        try briefingDay.write(to: vault.state.actionItemsDirectory
+        try day.write(to: vault.state.actionItemsDirectory
             .appendingPathComponent("action-items-\(ActionItemsDay.stem(for: today)).md"),
                               atomically: true, encoding: .utf8)
         await vault.state.actionItemsDocumentService.load(date: today)
@@ -197,12 +197,48 @@ struct PageLayoutTests {
         #expect(nodes.shows("Needs your attention"), "files missing:\n\(dump)")
         #expect(nodes.contains { $0.label == "Prep for Planning with Alex" }, "prep link missing:\n\(dump)")
         #expect(nodes.shows("No prep file"), "row without prep missing:\n\(dump)")
-        // Drawn once, in the card: the list no longer has a Meetings section.
-        #expect(nodes.filter { $0.label.contains("Planning with Alex") || $0.value.contains("Planning with Alex") }
-                    .count == 2, "meeting drawn more than once:\n\(dump)")
-        #expect(!nodes.shows("📅"), "meetings still a list section:\n\(dump)")
+        // Only in the cards: the list draws no Meetings or Scout Digest section, not even a folded header
+        // line (`SectionView` draws a section's title in capitals; the card titles are not).
+        #expect(!nodes.shows("MEETINGS"), "meetings still a list section:\n\(dump)")
+        #expect(!nodes.shows("SCOUT DIGEST"), "digest still a list section:\n\(dump)")
         // To Do never folds: its card is on the page without a click.
         #expect(nodes.shows("Review the tracing job"), "To Do folded:\n\(dump)")
+    }
+
+    /// A Meetings section whose only content is yesterday's as-run table under a `<details>`, and a digest
+    /// holding only KB Growth lines: both cards are drawn, the archive as one closed line with its summary,
+    /// the growth lines directly.
+    @Test func archivedMeetingsAndGrowthOnlyDigestKeepTheirCards() async throws {
+        let day = """
+            # Action Items — Wednesday, December 9, 2026
+
+            ## 🟡 To Do
+            - [ ] [#XI7391] Review the tracing job for Priya
+
+            ## 📅 Meetings
+
+            <details><summary>Yesterday, the as-run table</summary>
+
+            | Time | Meeting | Prep | Status |
+            |------|---------|------|--------|
+            | 08:00 | Retro with Sam |  | done |
+
+            </details>
+
+            ## 📋 Scout Digest — Dec 9 (14:05)
+
+            ### KB Growth Today
+            - Two new people notes, one for Priya
+
+            """
+        let nodes = try await Self.briefingNodes(width: 1280, day: day)
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        #expect(nodes.shows("Meetings today"), "meetings card missing:\n\(dump)")
+        #expect(nodes.shows("Yesterday, the as-run table"), "archive line missing:\n\(dump)")
+        #expect(!nodes.shows("Retro with Sam"), "archive should start folded:\n\(dump)")
+        #expect(nodes.shows("What Scout did"), "digest card missing:\n\(dump)")
+        #expect(nodes.shows("Two new people notes"), "growth lines not shown directly:\n\(dump)")
+        #expect(!nodes.shows("Show all"), "growth lines behind a link:\n\(dump)")
     }
 
     /// Too narrow for the rail: its cards follow the list's last section, inside the list's scroll view.
