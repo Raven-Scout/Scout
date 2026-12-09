@@ -302,14 +302,21 @@ def already_written(after: list[str], lead: list[str], added: list[str], snapsho
     """How many leading lines of ``added`` an earlier ``--apply`` already wrote, or None.
 
     ``after`` is what the section renders below the anchor now; at the last
-    assembly that was ``lead + snapshot_rest`` (cut where the section ends). It
-    still is → 0. It is that with ``added``'s first k lines inserted after
-    ``lead`` (an earlier back-port, before /scout-update refreshed the
-    snapshot) → k. Anything else — the fragment changed some other way, or the
-    vault has since moved, removed or reworded a back-ported line — is None:
-    no insertion point is safe, so the hunk goes to a person.
+    assembly it began ``lead + snapshot_rest[0]`` (the vault's next unchanged
+    line). It still does → 0. It begins ``lead + added[:k] + snapshot_rest[0]``
+    (an earlier back-port, before /scout-update refreshed the snapshot) → k.
+    Anything else — the fragment changed some other way here, or the vault has
+    since moved, removed or reworded a back-ported line — is None: no insertion
+    point is safe, so the hunk goes to a person. Lines below the next unchanged
+    one are not compared, so another edit lower in the section doesn't matter.
     """
-    if after == (lead + snapshot_rest)[: len(after)]:
+
+    def begins(k: int) -> bool:
+        expected = lead + added[:k] + snapshot_rest[:1]
+        n = min(len(after), len(expected))
+        return after[:n] == expected[:n]
+
+    if begins(0):
         return 0
     if after[: len(lead)] != lead:
         return None
@@ -317,7 +324,7 @@ def already_written(after: list[str], lead: list[str], added: list[str], snapsho
     k = 0
     while k < len(added) and k < len(body) and body[k] == added[k]:
         k += 1
-    return k if k and after == (lead + added[:k] + snapshot_rest)[: len(after)] else None
+    return k if k and begins(k) else None
 
 
 def plan_backport(snapshot: str, live: str, sections: list[RenderedSection], vars_: dict[str, str]) -> list[HunkResult]:
@@ -435,13 +442,26 @@ def plan_backport(snapshot: str, live: str, sections: list[RenderedSection], var
             )
             continue
 
+        left = len(rendered) - at - 1  # section lines below the anchor
+        if offset > left:
+            # The block starts past the section's last line (a new paragraph at its end): put
+            # the blank lines the section lacks in front of it. Trailing blank lines go, since
+            # the parser drops them and assembly puts one between sections.
+            retempl = hunk.lead[left:] + retempl
+            while retempl and not retempl[-1].strip():
+                retempl.pop()
+            offset = left
+
         # Round-trip: below the anchor, the edited section must render what the vault has — its
         # blank lead, the whole block, then the vault's next line — for as far as the section goes.
+        # Where the section ends first, the vault must go on with exactly the one blank line that
+        # assembly puts between sections.
         edited_raw = insert_after_anchor(sec.raw_body, sec.rendered_body, anchor, retempl, offset=offset)
         below = render_template(edited_raw, vars_).splitlines()[at + 1 :]
-        block = hunk.lead + hunk.added
-        want = block + ([hunk.next_line] if hunk.next_line is not None else [])
-        if len(below) >= len(block) and below[: len(want)] == want[: len(below)]:
+        want = hunk.lead + hunk.added + ([hunk.next_line] if hunk.next_line is not None else [])
+        rest = want[len(below) :]
+        one_blank = not rest or (not rest[0].strip() and all(ln.strip() for ln in rest[1:2]))
+        if below[: len(want)] == want[: len(below)] and one_blank:
             results.append(
                 HunkResult(
                     "applied",

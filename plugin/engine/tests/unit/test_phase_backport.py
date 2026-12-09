@@ -501,6 +501,47 @@ def test_a_re_run_against_a_moved_back_port_needs_review(live):
     assert "no longer matches the last assembly" in r.reason
 
 
+def test_a_re_run_ignores_another_back_port_lower_in_the_section():
+    """Review round 3 of #950: X. went in after A. and Y. after C.; each hunk is judged only down to
+    the vault's next unchanged line, so neither trips over the other."""
+    written = "### Step\nA.\nX.\nB.\nC.\nY.\nD."
+    snapshot = "### Step\nA.\nB.\nC.\nD."
+    sec = _section(written)
+    assert [r.status for r in plan_backport(snapshot, written, [sec], VARS)] == ["already", "already"]
+
+    grown = "### Step\nA.\nX.\nX2.\nB.\nC.\nY.\nD."
+    first, second = plan_backport(snapshot, grown, [sec], VARS)
+    assert (first.status, first.added, first.offset) == ("applied", ["X2."], 1)
+    assert second.status == "already"
+    assert apply_section_edits(written, sec.rendered_body, [("A.", ["X2."], 1)]) == grown
+
+
+def test_a_new_paragraph_at_the_end_of_a_section_is_back_ported(tmp_path):
+    """Review round 3 of #950: a blank line and a paragraph added just before the next section's
+    heading land at the end of the section, and re-assemble to the vault's text."""
+    phases = tmp_path / "phases"
+    pf = _write_phase(phases, "core/kb.md", KB_FM, KB_BODY)
+    _write_phase(phases, "core/next.md", KB_FM.replace("KB", "Next"), "## Next\n\nOther body.")
+    snapshot = _assembled(phases)
+    live = snapshot.replace("Score files.\n\n## Next", "Score files.\n\nNew para.\n\n## Next")
+
+    (r,) = _backport(phases, snapshot, live, "2026-12-09")
+
+    assert r.status == "applied"
+    assert pf.read_text(encoding="utf-8").endswith("Score files.\n\nNew para.\n")
+    assert _assembled(phases) == live
+
+
+def test_a_section_end_insert_needs_one_blank_line_before_the_next_section():
+    """Assembly puts exactly one blank line between sections: a vault with two there can't round-trip."""
+    raw = "### Step\nA."
+    snapshot = "### Step\nA.\n\n## Next"
+    live = "### Step\nA.\n\nNew para.\n\n\n## Next"
+    (r,) = plan_backport(snapshot, live, [_section(raw)], VARS)
+    assert r.status == "needs-review"
+    assert r.reason.startswith("round-trip mismatch")
+
+
 def test_a_new_line_after_a_blank_goes_below_the_blank():
     """The anchor is the last non-blank line; the blank lines between it and the new text stay above it."""
     raw = "### Step\nA.\n\nS."
@@ -531,6 +572,7 @@ def test_already_written_counts_the_block_lines_an_earlier_apply_wrote():
     assert already_written(["X.", "S."], [], ["X.", "Y."], rest) == 1  # grew at the end
     assert already_written(["X.", "S."], [], ["X."], rest) == 1  # all of it: already
     assert already_written(["", "X.", "S."], [""], ["X.", "Y."], rest) == 1  # below a blank lead
+    assert already_written(["X.", "S.", "Q.", "Z."], [], ["X."], rest) == 1  # lower lines aren't compared
 
 
 def test_already_written_refuses_a_fragment_that_moved_some_other_way():
