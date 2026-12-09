@@ -34,6 +34,14 @@ run("kb-read-gate", {"tool_name": "Bash", "tool_input": {"command": "git commit 
 run("kb-read-label", {"tool_name": "Read", "tool_input": {"file_path": str(vault / "knowledge-base/people/sam.md")}})
 run("outbound-gate", {"tool_name": "mcp__s__slack_send_message", "tool_input": {"message": "Ask Sammy."}})
 run("shared-read-record", {"tool_name": "mcp__s__shared_with_me", "tool_response": {"owners": []}})
+# connector-log (#927): a Bash call, which reads the custom connectors, and an MCP call. It writes only in a run.
+def logged():
+    return [x for f in sorted(vault.glob(".scout-logs/connector-calls-*.jsonl")) for x in f.read_text().splitlines()]
+before = len(logged())
+run("connector-log", {"tool_name": "Bash", "tool_input": {"command": "cd repo && gh pr list"}, "tool_use_id": "t1"})
+run("connector-log", {"tool_name": "mcp__s__slack_send_message", "tool_response": {"isError": True}})
+new = [json.loads(x)["connector"] for x in logged()[before:]]
+assert new == (["github", "mcp:s"] if os.environ.get("SCOUT_MODE") else []), new
 # mcp-tool-gate (#542) on its own vaults: a deny, an allow, and a file it can't parse (every server gated).
 for gate_vault in (os.environ["GATE_VAULT"], os.environ["BROKEN_GATE_VAULT"]):
     os.environ["SCOUT_DATA_DIR"] = gate_vault
@@ -163,6 +171,71 @@ def test_the_entry_and_the_cli_command_give_the_same_mcp_tool_gate_answer(gate_v
     assert (via_launcher.returncode, via_launcher.stdout) == (0, cli.stdout)
     denied = which == "broken" or tool == "mcp__knowledge__remember"
     assert bool(thin.stdout) == (denied and tool != "Read")
+
+
+CONNECTOR_LOG_PAYLOADS = [
+    json.dumps(
+        {
+            "session_id": "s-1",
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "cd repo && gh pr list --limit 5"},
+            "tool_response": {"stdout": "ok", "stderr": "", "interrupted": False},
+            "tool_use_id": "toolu_01",
+        }
+    ),
+    json.dumps({"session_id": "s-1", "tool_name": "mcp__s__search", "tool_response": {"error": "boom " * 60}}),
+    "not json",
+    "",
+]
+
+
+def _connector_log_call(cmd: list[str], vault: Path, stdin: str, **extra: str) -> tuple[int, str, str, list[dict]]:
+    """Run connector-log on ``stdin`` in a fresh vault; return (rc, stdout, stderr, the rows it wrote, less ``ts``)."""
+    (vault / "scout-config.yaml").write_text("user: {}\n")
+    res = subprocess.run(cmd, input=stdin, env=_env(vault, **extra), capture_output=True, text=True, timeout=120)
+    lines = [x for f in sorted(vault.glob(".scout-logs/connector-calls-*.jsonl")) for x in f.read_text().splitlines()]
+    rows = [{k: v for k, v in json.loads(x).items() if k != "ts"} for x in lines]
+    return res.returncode, res.stdout, res.stderr, rows
+
+
+@pytest.mark.parametrize("stdin", CONNECTOR_LOG_PAYLOADS, ids=["bash", "mcp-error", "malformed", "empty"])
+@pytest.mark.parametrize("mode", ["morning-briefing", None], ids=["run", "interactive"])
+def test_the_entry_and_the_cli_command_log_the_same_connector_call(tmp_path, mode, stdin):
+    # A vault that still wires `scoutctl hook connector-log` as a PostToolUse hook runs it after every tool
+    # call (#927): the launcher now sends it to the entry, which must do what the typer command does.
+    extra = {"SCOUT_MODE": mode} if mode else {}
+    results = {}
+    for name, cmd in {
+        "thin": [sys.executable, "-P", "-m", "scout.hooks", "connector-log"],
+        "cli": [sys.executable, "-P", "-m", "scout.cli", "hook", "connector-log"],
+        "launcher": [str(LAUNCHER), "hook", "connector-log"],
+    }.items():
+        vault = tmp_path / name
+        vault.mkdir()
+        results[name] = _connector_log_call(cmd, vault, stdin, **extra)
+    assert results["thin"] == results["cli"] == results["launcher"]
+    rc, out, err, rows = results["thin"]
+    assert (rc, out, err) == (0, "", "")
+    logged = bool(mode) and stdin.startswith("{")
+    assert len(rows) == (1 if logged else 0)
+    if logged:
+        assert rows[0]["mode"] == mode and rows[0]["connector"] in ("github", "mcp:s")
+
+
+def test_the_launcher_runs_connector_log_through_the_entry(tmp_path):
+    rc, out, err, rows = _connector_log_call(
+        [str(LAUNCHER), "hook", "connector-log"],
+        tmp_path,
+        CONNECTOR_LOG_PAYLOADS[0],
+        SCOUT_MODE="morning-briefing",
+        PYTHONVERBOSE="1",
+    )
+    assert (rc, out) == (0, ""), err[-2000:]
+    assert [(row["connector"], row["id"]) for row in rows] == [("github", "toolu_01")]
+    imported = re.findall(r"^import '([\w.]+)'", err, flags=re.MULTILINE)
+    assert "scout.hooks.connector_log" in imported
+    assert not [m for m in imported if m == "scout.cli" or m.split(".")[0] in ("typer", "click")]
 
 
 def test_other_commands_still_go_through_scout_cli(vault):
