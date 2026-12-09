@@ -411,7 +411,13 @@ def plan_backport(snapshot: str, live: str, sections: list[RenderedSection], var
                 )
             )
             continue
-        if done == len(hunk.added):
+        left = len(rendered) - at - 1  # section lines below the anchor
+        offset = len(hunk.lead) + done
+        # At the section's end the parser drops trailing blank lines, so a block's own trailing
+        # blank (a new paragraph before the next heading) is never in the fragment: once only
+        # blank lines are left to write there, the block is already in.
+        rest_blank = offset >= left and not any(ln.strip() for ln in hunk.added[done:])
+        if done == len(hunk.added) or (done and rest_blank):
             results.append(
                 HunkResult(
                     "already",
@@ -423,7 +429,7 @@ def plan_backport(snapshot: str, live: str, sections: list[RenderedSection], var
                 )
             )
             continue
-        todo, offset = hunk.added[done:], len(hunk.lead) + done
+        todo = hunk.added[done:]
         anchor = hunk.anchor
 
         retempl, risky = retemplatize(todo, vars_)
@@ -442,7 +448,6 @@ def plan_backport(snapshot: str, live: str, sections: list[RenderedSection], var
             )
             continue
 
-        left = len(rendered) - at - 1  # section lines below the anchor
         if offset > left:
             # The block starts past the section's last line (a new paragraph at its end): put
             # the blank lines the section lacks in front of it. Trailing blank lines go, since

@@ -532,6 +532,34 @@ def test_a_new_paragraph_at_the_end_of_a_section_is_back_ported(tmp_path):
     assert _assembled(phases) == live
 
 
+def test_re_running_a_section_end_paragraph_writes_nothing(tmp_path):
+    """Review round 4 of #950: the paragraph's trailing blank line never lands in the fragment (the
+    parser drops it), so re-runs must not count it as still to write and add a blank line each time."""
+    phases = tmp_path / "phases"
+    pf = _write_phase(phases, "core/kb.md", KB_FM, KB_BODY)
+    _write_phase(phases, "core/next.md", KB_FM.replace("KB", "Next"), "## Next\n\nOther body.")
+    snapshot = _assembled(phases)
+    live = snapshot.replace("Score files.\n\n## Next", "Score files.\n\nNew para.\n\n## Next")
+    _backport(phases, snapshot, live, "2026-12-09")
+    written = pf.read_bytes()
+
+    for _ in range(3):
+        assert [r.status for r in _backport(phases, snapshot, live, "2026-12-10")] == ["already"]
+        assert pf.read_bytes() == written
+
+
+def test_a_missing_blank_inside_a_section_is_still_written():
+    """Only at a section's end is a trailing blank line dropped: further up, a block's blank line
+    that an earlier back-port left out is still written."""
+    snapshot = "### Step\nA.\nY."
+    live = "### Step\nA.\nX.\n\nY."
+    raw = "### Step\nA.\nX.\nY."  # an earlier back-port wrote X. but not the blank after it
+    sec = _section(raw)
+    (r,) = plan_backport(snapshot, live, [sec], VARS)
+    assert (r.status, r.added, r.offset) == ("applied", [""], 1)
+    assert apply_section_edits(raw, sec.rendered_body, [("A.", [""], 1)]) == live
+
+
 def test_a_section_end_insert_needs_one_blank_line_before_the_next_section():
     """Assembly puts exactly one blank line between sections: a vault with two there can't round-trip."""
     raw = "### Step\nA."
