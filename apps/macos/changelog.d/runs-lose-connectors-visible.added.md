@@ -1,1 +1,0 @@
-- The "Sign in with Claude" sheet now warns that scheduled runs using the long-lived sign-in get none of your claude.ai connectors (Granola, Slack, Gmail…). After a sign-in or a check, the result line says so too when the check found none.
