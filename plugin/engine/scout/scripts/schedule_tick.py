@@ -94,6 +94,7 @@ REOFFER_SKIPS = frozenset({"skipped_lock", "skipped_lease"})
 REOFFER_FAILURES = frozenset({"auth_race", "org_settings", "start_timeout"})
 REOFFER_MAX = 2  # times a slot is offered again for one target: three runs at most
 REOFFER_GAP = _dt.timedelta(minutes=10)  # from the end of the run that did not happen
+_DAY = _dt.timedelta(days=1)
 FIRE_MATCH_SLACK = _dt.timedelta(seconds=120)  # health.FIRE_MATCH_SLACK: a fire and its run's row
 
 # Mode-name rename map applied when reading legacy session-tokens.jsonl rows.
@@ -393,12 +394,21 @@ def _due_target(slot: Slot, now: _dt.datetime) -> _dt.datetime | None:
 
     None when neither applies. Yesterday's target outside its window is not returned: it went
     stale, and was reported stale, yesterday.
+
+    A window of a day or more does not reach back past midnight. Yesterday's target would stay
+    due right up to today's, so a Mac that slept through yesterday would run the slot when it
+    woke and again at today's target.
     """
     today = slot.target_today(now=now)
     if today is not None and today <= now:
         return today
+    window = _dt.timedelta(hours=slot.missed_window_hours)
+    if window >= _DAY:
+        return None
     yesterday = slot.target_on(now=now, days_ago=1)
-    if yesterday is not None and now - yesterday <= _dt.timedelta(hours=slot.missed_window_hours):
+    # Both carry the slot's zone, so this is wall-clock time, as everywhere a window is measured:
+    # on the night the clocks change, a six-hour window is seven real hours, or five.
+    if yesterday is not None and now - yesterday <= window:
         return yesterday
     return None
 
@@ -420,16 +430,21 @@ def _next_attempt(
     ended without a session for a reason that can clear by itself (``_can_clear``), at least
     ``REOFFER_GAP`` ago, and it has not been offered again ``REOFFER_MAX`` times for this target.
     A fire whose run has no row yet is still running, or left none: it is not offered again.
+
+    Every run since the target counts, Run now included: it records its fire and its row under
+    the slot's key. One of them that happened, or that stopped for a reason that does not clear
+    by itself, ends the offers for this target. So a slot that ran is not run again because a
+    later Run now failed early.
     """
     attempts = [r for r in rows if r.slot == slot_key and r.finished_at >= target]
-    if not attempts or len(attempts) > REOFFER_MAX:
+    if not attempts or len(attempts) > REOFFER_MAX or not all(_can_clear(r) for r in attempts):
         return None
     last = max(attempts, key=lambda r: r.finished_at)
     # The index holds the dispatch or the session's end, a moment before the row's finished_at
     # (health._schedule_findings matches them the same way).
     if last.finished_at < fired - FIRE_MATCH_SLACK:
         return None
-    if not _can_clear(last) or now - last.finished_at < REOFFER_GAP:
+    if now - last.finished_at < REOFFER_GAP:
         return None
     return len(attempts) + 1
 

@@ -53,6 +53,8 @@ C4Dynamic
    a session started (`auth_race`, `org_settings`, `start_timeout`), is offered
    again 10 minutes after that run ended, twice at most. A missed window also
    runs past midnight: a 22:00 slot with a 6-hour window stays due until 04:00.
+   A window of 24 hours or more does not, or the slot would run at wake and again
+   at today's target. A run that happened, Run now included, ends the offers.
 3. **Offline means skip, not fail.** A 3-second TCP probe of
    `api.anthropic.com:443` (2 retries) precedes any spawn. If it fails the slot
    is skipped with `reason=network-offline` and nothing is recorded, so the slot

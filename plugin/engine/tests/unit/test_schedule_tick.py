@@ -741,7 +741,9 @@ def _tick_at(tmp_path: Path, now: datetime) -> list[dict]:
     return [r["payload"] for r in rows if r["kind"] == "slot.fired"]
 
 
-def _record_outcome(tmp_path: Path, finished: datetime, outcome: str, failure_class: str) -> None:
+def _record_outcome(
+    tmp_path: Path, finished: datetime, outcome: str, failure_class: str, trigger: str = "schedule"
+) -> None:
     """A run-outcomes.jsonl row as run-outcome.sh writes it."""
     row = {
         "slot": "smoke-slot",
@@ -751,6 +753,7 @@ def _record_outcome(tmp_path: Path, finished: datetime, outcome: str, failure_cl
         "exit_code": 1 if outcome == "failed" else 0,
         "outcome": outcome,
         "failure_class": failure_class,
+        "trigger": trigger,
     }
     with (tmp_path / ".scout-logs" / "run-outcomes.jsonl").open("a", encoding="utf-8") as f:
         f.write(json.dumps(row) + "\n")
@@ -801,6 +804,35 @@ def test_a_fired_slot_is_offered_again_twice_at_most(tmp_path, monkeypatch):
         _record_outcome(tmp_path, t0 + timedelta(minutes=minutes + 1), "failed", "auth_race")
     for minutes in (45, 60, 120):
         assert len(_tick_at(tmp_path, t0 + timedelta(minutes=minutes))) == 3
+
+
+def test_run_now_failing_after_the_slot_ran_does_not_fire_it_again(tmp_path, monkeypatch):
+    """The scheduled run ended ok. Run now then failed before its session started.
+    The next ticks must not start a third run of the slot."""
+    from scout.scripts.schedule_tick import fire_now
+
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(tmp_path))
+    (tmp_path / ".scout-state").mkdir()
+    (tmp_path / ".scout-logs").mkdir()
+    (tmp_path / ".scout-state" / "schedule.yaml").write_text(
+        "schema_version: 1\nslots:\n  smoke-slot:\n"
+        "    type: briefing\n    runner: run-scout.sh\n    fires_at_local: '08:00'\n"
+        "    weekdays: [Mon, Tue, Wed, Thu, Fri, Sat, Sun]\n"
+        "    missed_window_hours: 4\n    on_miss: fire\n    cooldown_minutes: 60\n"
+    )
+    t0 = _FROZEN_NOW  # 08:05
+    assert len(_tick_at(tmp_path, t0)) == 1
+    _record_outcome(tmp_path, t0 + timedelta(minutes=35), "ok", "ok")
+    with (
+        patch("scout.scripts.schedule_tick._now", return_value=t0 + timedelta(minutes=55)),
+        patch("scout.scripts.schedule_tick.subprocess.Popen") as mock_popen,
+    ):
+        mock_popen.return_value.pid = 43
+        assert fire_now("smoke-slot").kind == "slot.fired"
+    _record_outcome(tmp_path, t0 + timedelta(minutes=56), "failed", "auth_race", trigger="manual")
+    for minutes in (67, 72, 120):
+        fired = _tick_at(tmp_path, t0 + timedelta(minutes=minutes))
+        assert [p.get("attempt") for p in fired if not p.get("manual")] == [None], minutes
 
 
 def test_slot_skipped_event_has_slot_type_and_target_local(tmp_path, monkeypatch):

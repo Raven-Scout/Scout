@@ -485,6 +485,17 @@ def test_yesterdays_target_counts_only_on_a_day_the_slot_runs() -> None:
     assert st._compute_due_slots(weekdays_only, {}, monday) == []
 
 
+def test_a_window_of_a_day_or_more_does_not_reach_back_past_midnight() -> None:
+    """With a window of 24 hours or more yesterday's target would stay due right
+    up to today's. A Mac asleep all of yesterday would then run the slot when it
+    woke and again at today's target. Today's target takes over at midnight, as
+    it always did for such a window."""
+    before_todays_target = _dt.datetime(2026, 5, 29, 7, 0, tzinfo=_dt.UTC)
+    for hours, due in ((23, [28]), (24, []), (30, [])):
+        sched = Schedule({"b": _slot("b", fires_at_local="08:30", missed_window_hours=hours, cooldown_minutes=0)})
+        assert [c.target.day for c in st._compute_due_slots(sched, {}, before_todays_target)] == due, hours
+
+
 def test_todays_target_wins_once_it_has_passed() -> None:
     sched = Schedule({"b": _slot("b", fires_at_local="00:10", missed_window_hours=30, cooldown_minutes=0)})
     candidates = st._compute_due_slots(sched, {}, AFTER_MIDNIGHT)
@@ -598,6 +609,30 @@ def test_a_slot_is_offered_again_at_most_twice() -> None:
     assert [c.attempt for c in _due(rows[:2], now=ends[1] + st.REOFFER_GAP, fired=ends[1])] == [3]
     assert st.REOFFER_MAX == 2
     assert _due(rows, now=ends[2] + _dt.timedelta(hours=1), fired=ends[2]) == []
+
+
+def test_a_slot_that_ran_is_not_offered_again_when_a_later_run_now_fails() -> None:
+    """The scheduled run finished. A person then pressed Run now, which records a
+    fire under the same slot, and that run failed before a session started. The
+    slot ran for this target: the failed extra run is not a reason to run it a
+    third time."""
+    ran = _ended(FIRED + _dt.timedelta(minutes=10), "ok", "ok")
+    run_now = FIRED + _dt.timedelta(minutes=30)
+    failed = _ended(run_now + _dt.timedelta(minutes=1))
+    assert _due([ran, failed], now=failed.finished_at + _dt.timedelta(minutes=11), fired=run_now) == []
+
+
+@pytest.mark.parametrize(
+    ("outcome", "failure_class"),
+    [("failed", "budget"), ("failed", "rate_limited"), ("failed", "timeout"), ("skipped_gates", "")],
+)
+def test_one_run_that_cannot_clear_by_itself_ends_the_offers_for_that_target(outcome: str, failure_class: str) -> None:
+    """Whatever stopped the first run still holds, or the run did start a session.
+    A later Run now that fails early does not reopen the slot."""
+    first = _ended(FIRED + _dt.timedelta(minutes=3), outcome, failure_class)
+    run_now = FIRED + _dt.timedelta(minutes=30)
+    second = _ended(run_now + _dt.timedelta(minutes=1), "skipped_lock", "")
+    assert _due([first, second], now=second.finished_at + _dt.timedelta(minutes=11), fired=run_now) == []
 
 
 def test_a_slot_is_not_offered_again_past_its_missed_window() -> None:

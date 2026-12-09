@@ -26,7 +26,8 @@
 # Prefer `collapse` for any type with more than one slot.
 #
 # `missed_window_hours` also runs past midnight: a 22:00 slot with a 6-hour
-# window is still due at 03:00 the next morning. Inside the window, a slot
+# window is still due at 03:00 the next morning (a window of 24 hours or more
+# does not: today's target takes over at midnight). Inside the window, a slot
 # whose run did not happen (it lost the wait for another session's lock, or
 # failed before a session started) is offered again, twice at most.
 
