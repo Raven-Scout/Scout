@@ -8,6 +8,16 @@ entries from PRs opened before fragments existed; prepare moves them too.
 
 ## [Unreleased]
 
+## [0.18.29] - 2026-12-08
+
+### Added
+- Each Lab thread now opens with where it stands and its latest results, and the Lab list shows each thread's newest result.
+- The Lab tab explains itself on a first visit, in five short steps you can bring back with "How the Lab works".
+- The "Sign in with Claude" sheet now warns that scheduled runs using the long-lived sign-in get none of your claude.ai connectors (Granola, Slack, Gmail…). After a sign-in or a check, the result line says so too when the check found none.
+
+### Fixed
+- **Clicking Scout in the Dock opens the main window again when "Start in menu bar" is on.** That setting launches Scout without its window, and macOS never created the window on a Dock click afterwards, so the Dock did nothing (`AppDelegate.applicationShouldHandleReopen`). This mattered most where the menu-bar icon is hidden behind the notch, which left the Dock as the only way in. Scout now opens the window whenever you click its Dock icon and the window isn't on screen. It still starts in the menu bar, and a window you minimized comes back the same way.
+
 ## [0.18.28] - 2026-12-08
 
 ### Added
