@@ -146,6 +146,7 @@ def _cmd_kb_gate(args: argparse.Namespace) -> int:
         exit_code,
         gate_report,
         pages_changed,
+        redact,
         spec_for,
         void_run,
     )
@@ -190,7 +191,7 @@ def _cmd_kb_gate(args: argparse.Namespace) -> int:
     )  # fmt: skip
     report = gate_report(
         vault, spec, checks, scenario=scenario.name, void=void,
-        sample={"result_dir": str(sample.result_dir), **meta, "checkout": checkout, "aborted": sample.aborted},
+        sample={"result_dir": redact(str(sample.result_dir)), **meta, "checkout": checkout, "aborted": sample.aborted},
     )  # fmt: skip
     if void:
         denied = " ".join(  # a Bash call by its shape, whose ; and | would blur a ;-joined list

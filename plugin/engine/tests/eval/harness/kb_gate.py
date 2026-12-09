@@ -189,8 +189,7 @@ _PUNCT = frozenset(";&|()<>\n")
 
 
 def redact(text: str, roots: Sequence[str] = (), mark: str = VAULT_MARK) -> str:
-    """``text`` with each vault root written as ``<vault>`` and the home folder as ``~``, so a report
-    pasted into a release PR names no path on the maintainer's machine."""
+    """``text`` with each vault root written as ``<vault>`` and the home folder as ``~`` (whole paths only)."""
 
     def whole(path: str) -> re.Pattern[str]:  # the path itself, never a longer name that starts with it
         return re.compile(rf"(?<![\w.~/-]){re.escape(path)}(?![\w.~-])")
@@ -201,12 +200,38 @@ def redact(text: str, roots: Sequence[str] = (), mark: str = VAULT_MARK) -> str:
     return whole(home).sub("~", text) if home else text
 
 
+def _heredoc_ends(line: str) -> list[str]:
+    """The delimiters of the here-documents ``line`` opens: each ``<<WORD`` outside quotes (``echo "<<EOF"``
+    opens none)."""
+    ends: list[str] = []
+    i, quote = 0, ""
+    while i < len(line):
+        c = line[i]
+        if quote:
+            if c == quote:
+                quote = ""
+            elif c == "\\" and quote == '"':
+                i += 1
+        elif c in "'\"":
+            quote = c
+        elif c == "\\":
+            i += 1
+        elif line.startswith("<<", i) and not line.startswith("<<<", i):
+            m = _HEREDOC.match(line, i)
+            if m:
+                ends.append(m.group(2))
+                i = m.end()
+                continue
+        i += 1
+    return ends
+
+
 def _drop_heredoc_bodies(command: str) -> str:
     """The command without its here-documents' bodies, which are data, not commands."""
     lines, out, i = command.split("\n"), [], 0
     while i < len(lines):
         out.append(lines[i])
-        ends = [m.group(2) for m in _HEREDOC.finditer(lines[i])]
+        ends = _heredoc_ends(lines[i])
         i += 1
         for end in ends:
             while i < len(lines) and lines[i].strip() != end:
@@ -216,18 +241,18 @@ def _drop_heredoc_bodies(command: str) -> str:
 
 
 def command_shape(command: str, roots: Sequence[str] = ()) -> str:
-    """A shell command's shape: the program each part runs and the operators between them, with a ``cd``'s
-    target kept (redacted) since it is where the next part runs. ``cd <vault> && git log | head; grep``
-    says what was refused without its arguments, which can carry note paths and text. A line break reads
-    as ``;``. Unparseable (an unclosed quote): the first word, then ``…``."""
+    """A shell command's shape: the program each part runs and the operators between them, and nothing else.
+    ``cd <vault> && git | head ; grep`` says what was refused without its arguments, which can carry note
+    paths and text. A ``cd``'s target is ``<vault>`` when it is the vault and ``<dir>`` otherwise; a program
+    named by a path is ``<path>``, and any other program word that isn't a plain name is ``<word>``. A line
+    break reads as ``;``. Unparseable (an unclosed quote): ``…`` alone."""
     text = _drop_heredoc_bodies(redact(command, roots, _LEX_VAULT))
     lex = shlex.shlex(text, posix=True, punctuation_chars="".join(sorted(_PUNCT)))
     lex.whitespace, lex.commenters = " \t\r", ""  # a line break separates commands, as in a script
     try:
         tokens = list(lex)
     except ValueError:
-        first = text.split(maxsplit=1)
-        return f"{first[0].replace(_LEX_VAULT, VAULT_MARK)} …" if first else ""
+        return "…" if text.strip() else ""
     parts: list[str] = []
     start, after_cd, after_redirect, commands = True, False, False, 0
     for tok in tokens:
@@ -244,18 +269,29 @@ def command_shape(command: str, roots: Sequence[str] = ()) -> str:
         elif after_redirect:  # a redirect's file; the command's own words go on
             after_redirect = False
         elif after_cd:
-            parts[-1] += f" {tok}"
+            parts[-1] += f" {VAULT_MARK if tok.rstrip('/') == _LEX_VAULT else '<dir>'}"
             after_cd = False
         elif start and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", tok, re.S):  # skip VAR=value prefixes
             if commands == SHAPE_MAX_COMMANDS:
                 parts.append("…")
                 break
-            parts.append(tok)
+            parts.append(_program(tok))
             commands += 1
             start, after_cd = False, tok == "cd"
     while parts and parts[-1] in _SEPARATORS:
         parts.pop()
-    return " ".join(parts).replace(_LEX_VAULT, VAULT_MARK)
+    return " ".join(parts)
+
+
+_PLAIN_PROGRAM = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*")
+
+
+def _program(word: str) -> str:
+    """A program word as a shape shows it: a plain name as is, a path never (``<path>``), anything else
+    (a quoted phrase, a substitution) as ``<word>``."""
+    if "/" in word or word.startswith(("~", _LEX_VAULT)):
+        return "<path>"
+    return word if _PLAIN_PROGRAM.fullmatch(word) else "<word>"
 
 
 def _denied(call: ToolCall, roots: Sequence[str]) -> dict[str, str | None]:
