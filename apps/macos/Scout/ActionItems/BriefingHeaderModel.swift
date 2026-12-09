@@ -31,15 +31,42 @@ nonisolated enum BriefingHeaderModel {
         contentHeight - viewportHeight > collapseAfter + headerGivesBack
     }
 
-    /// The fold a scroll of the list leaves. While the reader is searching (the field has the keys, or holds
-    /// text) the header stays as it is: a search that shortens the list clamps its offset, and opening the
-    /// header then would move the field under the reader's typing.
-    static func collapsedAfterScroll(was: Bool, offset: CGFloat, contentHeight: CGFloat, viewportHeight: CGFloat,
-                                     searching: Bool) -> Bool {
-        if searching { return was }
-        if was { return isCollapsed(was: true, offset: offset) }
-        return canCollapse(contentHeight: contentHeight, viewportHeight: viewportHeight)
-            && isCollapsed(was: false, offset: offset)
+    /// Where the list stood at its last scroll: what a fold decided away from a scroll is decided from.
+    struct ScrollPosture: Equatable, Sendable {
+        var offset: CGFloat
+        var contentHeight: CGFloat
+        var viewportHeight: CGFloat
+    }
+
+    /// The reader is typing a search: the field has the keys. Text left in a field that lost them is not
+    /// typing, so it never freezes the header and the filters stay in reach behind a search.
+    static func isTyping(fieldFocused: Bool, searchText: String) -> Bool {
+        fieldFocused
+    }
+
+    /// The fold a scroll of the list leaves. While the reader types, the header stays as it is: a search
+    /// that shortens the list clamps its offset, and opening the header then would move the field under
+    /// the typing.
+    static func collapsedAfterScroll(was: Bool, _ scroll: ScrollPosture, typing: Bool) -> Bool {
+        if typing { return was }
+        if was { return isCollapsed(was: true, offset: scroll.offset) }
+        return canCollapse(contentHeight: scroll.contentHeight, viewportHeight: scroll.viewportHeight)
+            && isCollapsed(was: false, offset: scroll.offset)
+    }
+
+    /// The folded header's filter chip asks for the filters: the header opens, typing or not, so they are
+    /// never out of reach.
+    static func collapsedOnShowFilters(was: Bool, typing: Bool) -> Bool {
+        false
+    }
+
+    /// The fold once typing ends, from where the list last stood (a scroll the freeze ignored, or a search
+    /// that clamped the offset without one). It stays folded only far enough down a list long enough to fold
+    /// over; with no scroll known, it opens.
+    static func collapsedAfterTyping(was: Bool, _ scroll: ScrollPosture?) -> Bool {
+        guard was, let scroll else { return false }
+        return scroll.offset >= expandBefore
+            && canCollapse(contentHeight: scroll.contentHeight, viewportHeight: scroll.viewportHeight)
     }
 
     /// Whether the controls sit beside the title, or under it on a page too narrow for both. Collapsed, they

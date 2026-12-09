@@ -36,18 +36,54 @@ struct BriefingHeaderModelTests {
     }
 
     /// The fold a scroll leaves: the hysteresis and the short-list guard together, and nothing moves while
-    /// the reader is searching (focused field or text in it), so typing never moves the header.
-    @Test func scrollFoldsOnlyWhenNotSearching() {
-        func fold(was: Bool, offset: CGFloat, content: CGFloat = 3000, searching: Bool = false) -> Bool {
-            BriefingHeaderModel.collapsedAfterScroll(was: was, offset: offset, contentHeight: content,
-                                                     viewportHeight: 600, searching: searching)
+    /// the reader is typing in the search field, so typing never moves the header.
+    @Test func scrollFoldsOnlyWhenNotTyping() {
+        func fold(was: Bool, offset: CGFloat, content: CGFloat = 3000, typing: Bool = false) -> Bool {
+            BriefingHeaderModel.collapsedAfterScroll(
+                was: was, BriefingHeaderModel.ScrollPosture(offset: offset, contentHeight: content, viewportHeight: 600),
+                typing: typing)
         }
         #expect(fold(was: false, offset: 100))
         #expect(!fold(was: false, offset: 100, content: 700))
         #expect(fold(was: true, offset: 30))
         #expect(!fold(was: true, offset: 0))
-        #expect(!fold(was: false, offset: 500, searching: true))
-        #expect(fold(was: true, offset: 0, searching: true))
+        #expect(!fold(was: false, offset: 500, typing: true))
+        #expect(fold(was: true, offset: 0, typing: true))
+    }
+
+    /// Text left in a field that no longer has the keys is not typing: scrolling folds and unfolds as usual,
+    /// so the filters are never out of reach behind a search.
+    @Test func textInAnUnfocusedFieldDoesNotFreezeScrolling() {
+        #expect(BriefingHeaderModel.isTyping(fieldFocused: false, searchText: "Priya") == false)
+        #expect(BriefingHeaderModel.isTyping(fieldFocused: true, searchText: ""))
+        let top = BriefingHeaderModel.ScrollPosture(offset: 0, contentHeight: 3000, viewportHeight: 600)
+        let typing = BriefingHeaderModel.isTyping(fieldFocused: false, searchText: "Priya")
+        #expect(!BriefingHeaderModel.collapsedAfterScroll(was: true, top, typing: typing))
+    }
+
+    /// The chip in the folded header asks for the filters: the header opens, whatever the search.
+    @Test func showingTheFiltersUnfoldsWhateverTheSearch() {
+        for was in [true, false] {
+            for typing in [true, false] {
+                #expect(!BriefingHeaderModel.collapsedOnShowFilters(was: was, typing: typing))
+            }
+        }
+    }
+
+    /// When typing ends, the fold is decided again from the last scroll: near the top, or a list too short
+    /// to fold over, it opens; far down a long list it stays folded.
+    @Test func endingASearchReevaluatesTheFold() {
+        func after(_ offset: CGFloat, content: CGFloat = 3000) -> Bool {
+            BriefingHeaderModel.collapsedAfterTyping(
+                was: true, BriefingHeaderModel.ScrollPosture(offset: offset, contentHeight: content, viewportHeight: 600))
+        }
+        #expect(!after(0))
+        #expect(!after(7))
+        #expect(after(400))
+        #expect(!after(400, content: 700))
+        #expect(!BriefingHeaderModel.collapsedAfterTyping(was: true, nil))
+        #expect(!BriefingHeaderModel.collapsedAfterTyping(
+            was: false, BriefingHeaderModel.ScrollPosture(offset: 400, contentHeight: 3000, viewportHeight: 600)))
     }
 
     /// The controls sit beside the title when both fit, under it otherwise; collapsed, always beside.

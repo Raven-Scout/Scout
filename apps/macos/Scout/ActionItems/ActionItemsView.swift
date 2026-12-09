@@ -62,6 +62,8 @@ struct ActionItemsView: View {
     @State private var headerCollapsed = false
     /// Bumped by the header's filter chip; the list scrolls to its top, where the filters are.
     @State private var scrollToTopRequest = 0
+    /// Where the list last stood, for the fold decided when typing ends (`briefingHeaderFold`).
+    @State private var lastScroll = LastScroll()
     @Environment(\.locale) private var locale
 
     /// `startingOn` opens the page on another day than today; tests use it to render an earlier day.
@@ -175,7 +177,11 @@ struct ActionItemsView: View {
             date: $displayedDate,
             today: today,
             activeFilters: BriefingHeaderModel.activeFilters(filter, view: viewMode),
-            showFilters: { scrollToTopRequest += 1 },
+            showFilters: { // An explicit request: the header opens now, typing or not, and the list goes up.
+                let open = BriefingHeaderModel.collapsedOnShowFilters(was: headerCollapsed, typing: typing)
+                withMotion(.easeInOut(duration: 0.16)) { headerCollapsed = open }
+                scrollToTopRequest += 1
+            },
             selectToCopy: viewMode == .list && loaded ? { toggleSelectionMode() } : nil,
             isSelecting: isSelecting,
             revealInFinder: { NSWorkspace.shared.activateFileViewerSelecting([docServiceExpectedURL()]) },
@@ -382,22 +388,11 @@ struct ActionItemsView: View {
             .padding(.bottom, 64)
             .frame(maxWidth: .infinity, alignment: .center)
         }
-        // The header folds from the list's offset (`collapsedAfterScroll`: hysteresis, no fold of a list
-        // too short to stay scrolled after it, none while searching). Only the boolean leaves the closure,
-        // so the action runs once per fold, never per pixel (#83).
-        .onScrollGeometryChange(for: Bool.self) { [headerCollapsed, searching] geometry in
-            BriefingHeaderModel.collapsedAfterScroll(
-                was: headerCollapsed, offset: geometry.contentOffset.y + geometry.contentInsets.top,
-                contentHeight: geometry.contentSize.height, viewportHeight: geometry.containerSize.height,
-                searching: searching)
-        } action: { _, collapsed in
-            guard collapsed != headerCollapsed, !searching else { return }
-            withMotion(.easeInOut(duration: 0.16)) { headerCollapsed = collapsed }
-        }
+        .briefingHeaderFold($headerCollapsed, typing: typing, lastScroll: lastScroll)
     }
 
-    /// The search field has the keys or holds text: the header does not fold or unfold under the typing.
-    private var searching: Bool { searchFocused || !filter.searchText.isEmpty }
+    /// The search field has the keys: the header does not fold or unfold under the typing.
+    private var typing: Bool { BriefingHeaderModel.isTyping(fieldFocused: searchFocused, searchText: filter.searchText) }
 
     /// The top of the list, which the header's filter chip scrolls to.
     private static let listTopID = "briefing-list-top"
@@ -1107,3 +1102,4 @@ extension EnvironmentValues {
         set { self[ActionItemsWritesEnabledKey.self] = newValue }
     }
 }
+

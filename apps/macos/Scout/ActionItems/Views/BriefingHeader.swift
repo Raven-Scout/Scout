@@ -222,3 +222,35 @@ struct BriefingFilterStrip: View {
         .overlay(alignment: .bottom) { EditorialRule() }
     }
 }
+
+/// The list's last scroll posture, outside SwiftUI's observation: writing it on every scroll redraws nothing.
+final class LastScroll {
+    var posture: BriefingHeaderModel.ScrollPosture?
+}
+
+extension View {
+    /// Folds and unfolds the Daily Briefing's header from this scroll view's offset
+    /// (`BriefingHeaderModel.collapsedAfterScroll`: hysteresis, no fold of a list too short to stay scrolled
+    /// after it, none while typing), and decides the fold again when typing ends (`collapsedAfterTyping`).
+    /// Only the boolean leaves the geometry closure, so the action runs once per fold, never per pixel (#83);
+    /// the posture goes to `lastScroll`, which redraws nothing.
+    func briefingHeaderFold(_ collapsed: Binding<Bool>, typing: Bool, lastScroll: LastScroll) -> some View {
+        let set = { (value: Bool) in
+            guard value != collapsed.wrappedValue else { return }
+            withMotion(.easeInOut(duration: 0.16)) { collapsed.wrappedValue = value }
+        }
+        return onScrollGeometryChange(for: Bool.self) { [was = collapsed.wrappedValue] geometry in
+            let posture = BriefingHeaderModel.ScrollPosture(
+                offset: geometry.contentOffset.y + geometry.contentInsets.top,
+                contentHeight: geometry.contentSize.height, viewportHeight: geometry.containerSize.height)
+            lastScroll.posture = posture
+            return BriefingHeaderModel.collapsedAfterScroll(was: was, posture, typing: typing)
+        } action: { _, value in
+            if !typing { set(value) }
+        }
+        // A search may have moved the list without a scroll the freeze let through.
+        .onChange(of: typing) { _, isTyping in
+            if !isTyping { set(BriefingHeaderModel.collapsedAfterTyping(was: collapsed.wrappedValue, lastScroll.posture)) }
+        }
+    }
+}
