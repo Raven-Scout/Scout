@@ -49,15 +49,16 @@ struct MainWindowView: View {
                     detail
                 }
             }
-            // No page may set the column's minimum height: one that did made
-            // the split view taller than the window, and the top of both
-            // columns slid under the title bar (`pageFitsWindowHeight`).
-            .pageFitsWindowHeight()
             // Every page, onboarding included: a new version is worth
             // seeing wherever you are (Settings ▸ Updates has the detail).
             .safeAreaInset(edge: .top, spacing: 0) {
                 AppUpdateBanner(updates: updates)
             }
+            // Nothing in the column, the page or the banner above it, may set
+            // its minimum height: either made the split view taller than the
+            // window, and the top of both columns slid under the title bar
+            // (`pageFitsWindowHeight`). After the banner's inset, so it counts.
+            .pageFitsWindowHeight()
             .background(PaperBackdrop())
             .environmentObject(appState.vaultUndo)
             .overlay(alignment: .bottomTrailing) {

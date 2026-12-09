@@ -13,15 +13,17 @@ import Testing
 /// to well over a screen's. The window can't be that tall, so the split view
 /// outgrew it, SwiftUI centred it, and the top of both columns slid under the
 /// title bar: the page title under "Scout", the sidebar's rows under the
-/// window buttons, the status bar off the bottom (2026-12-08 on the Lab page,
-/// 2026-12-09 on the Sessions page; the saved split view frames read 1249 and
-/// 1653 pt in a 950 pt window). `MainWindowView` gives the detail column no
-/// minimum height of its own (`pageFitsWindowHeight`), so a page lays out at
-/// the column's real width, where its text wraps as it should.
+/// window buttons, the status bar off the bottom (seen twice, on the Lab and
+/// Sessions pages; the saved split view frames read 1249 and 1653 pt in a
+/// 950 pt window). The "Scout X is ready" banner above every page is such
+/// text, and so are some pages' header and footer lines. `MainWindowView`
+/// gives the whole detail column, banner included, no minimum height of its
+/// own (`pageFitsWindowHeight`), so it lays out at the column's real width,
+/// where its text wraps as it should.
 @Suite("Main window fits its window", .serialized)
 @MainActor
 struct MainWindowFitsWindowTests {
-    /// Jordan's window: a 1512 × 982 pt screen less the menu bar, filled.
+    /// A 13" laptop's 1512 × 982 pt screen less the menu bar, filled.
     static let window = CGSize(width: 1512, height: 950)
 
     /// The shape that broke it: a header line and a footer line held to
@@ -77,7 +79,7 @@ struct MainWindowFitsWindowTests {
         window.contentViewController = controller
         window.setContentSize(Self.window)
         defer { window.close() }
-        for _ in 0..<3 {
+        for _ in 0..<8 {
             window.layoutIfNeeded()
             RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         }
@@ -116,19 +118,32 @@ struct MainWindowFitsWindowTests {
     /// bar's inset sits above the page and the sidebar.
     @Test func aFittedPageKeepsTheSplitViewInsideTheWindow() {
         let measured = splitHeight(Window(page: TallAtZeroWidthPage(), fitted: true))
-        #expect(measured.content > 0)
+        #expect(abs(measured.content - Self.window.height) <= 1)
         #expect(abs(measured.split - measured.content) <= 1)
     }
 
-    /// `MainWindowView` fits the detail column itself, not one page at a time.
-    @Test func theMainWindowFitsItsDetailColumn() throws {
-        let source = try String(contentsOf: Self.mainWindowSource, encoding: .utf8)
-        #expect(source.contains(".pageFitsWindowHeight()"))
+    /// The real window, as the app builds it, on a full vault with
+    /// "Scout X is ready" above the page: the banner is held to its full
+    /// height, so it is the trigger every page shares while an update waits.
+    @Test("the real window stays inside its frame with the update banner up",
+          arguments: [SidebarItem.controlCenter, .sessions, .actionItems, .lab])
+    func theRealWindowFitsWithTheUpdateBanner(_ item: SidebarItem) async throws {
+        let vault = try await PageLayoutTests.loadedVault(); defer { vault.tearDown() }
+        vault.updates.applyAppEvent(.found(version: "99.0.0"))
+        #expect(vault.updates.showsAppUpdateBanner)
+        let measured = splitHeight(PageLayoutTests.window(item, in: vault))
+        #expect(abs(measured.content - Self.window.height) <= 1,
+                "\(item): the window was pushed to \(measured.content) pt")
+        #expect(abs(measured.split - measured.content) <= 1,
+                "\(item): split view \(measured.split) pt in a \(measured.content) pt window")
     }
 
-    private static var mainWindowSource: URL {
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Scout/Shell/MainWindowView.swift")
+    /// And without the banner, the ordinary case.
+    @Test func theRealWindowFitsWithoutTheBanner() async throws {
+        let vault = try await PageLayoutTests.loadedVault(); defer { vault.tearDown() }
+        #expect(!vault.updates.showsAppUpdateBanner)
+        let measured = splitHeight(PageLayoutTests.window(.sessions, in: vault))
+        #expect(abs(measured.content - Self.window.height) <= 1)
+        #expect(abs(measured.split - measured.content) <= 1)
     }
 }
