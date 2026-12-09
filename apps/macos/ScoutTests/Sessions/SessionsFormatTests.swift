@@ -15,6 +15,32 @@ struct SessionsFormatTests {
         #expect(SessionsFormat.ago(nil, now: now) == "—")
     }
 
+    /// A card says how long ago once: beside its state, unless its reason
+    /// line already does.
+    @Test func aCardShowsItsAgeOnlyWhenItsReasonDoesNot() throws {
+        let index = try SessionsFixture.index()
+        func age(_ id: String) throws -> String? {
+            SessionsFormat.cardAge(try #require(SessionsFixture.session(id, in: index)), now: now)
+        }
+        #expect(try age("local_A") == "1h ago")     // "changes requested on PR #98"
+        #expect(try age("local_W") == "1d ago")     // "PR #77 awaiting review 5d": the review's wait, not the age
+        #expect(try age("local_D") == "2h ago")     // "archived"
+        #expect(try age("local_R") == nil)          // "active 40s ago"
+        #expect(try age("local_C") == nil)          // "open, idle 12m ago"
+        #expect(try age("local_U") == nil)          // "last active 30m ago"
+        #expect(try age("local_S") == nil)          // "dirty worktree, idle 6d"
+    }
+
+    @Test(arguments: [
+        ("active 40s ago", true), ("open, idle 12m ago", true), ("last active 3h ago", true),
+        ("idle 6d", true), ("dirty worktree, idle 6d", true),
+        ("PR #77 awaiting review 5d", false), ("ended on a question", false),
+        ("checks pending", false), ("archived", false), ("", false),
+    ])
+    func reasonsThatAlreadyGiveAnAge(reason: String, expected: Bool) {
+        #expect(SessionsFormat.reasonGivesAge(reason) == expected)
+    }
+
     @Test func prChipsCarryReviewAndChecks() throws {
         let index = try SessionsFixture.index()
         func chip(_ id: String) -> String? { SessionsFixture.session(id, in: index)?.pr.map(SessionsFormat.prChip) }

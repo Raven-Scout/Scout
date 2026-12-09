@@ -80,6 +80,7 @@ struct LabListModelTests {
         #expect(groups[0].1[0].needsYouReason == "Proposed")
     }
 
+    /// Threads whose newest results tie (here, the same one) keep the engine's order.
     @Test func rowsKeepEngineOrder() throws {
         let (seen, cleanup) = Self.freshStore(); defer { cleanup() }
         var doc = try Self.list { $0.experiments.planned = [] }
@@ -256,29 +257,32 @@ struct LabListModelTests {
 
     // MARK: - Latest line
 
-    @Test func latestTextNamesTheItemByItsKind() throws {
+    /// The row's line is the day, then the finding: no "Latest: research run — " in front of it.
+    @Test func latestTextPutsTheDayFirstAndDropsThePrefix() throws {
         // `latestText` reads days in the machine's zone, so build `now` there.
         let now = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: 21, hour: 12)))
         func text(_ kind: String, _ id: String, _ headline: String = "the check held",
                   _ date: String? = "2026-11-19") -> String? {
             LabListModel.latestText(LabLatest(kind: kind, id: id, headline: headline, verdict: nil, date: date), now: now)
         }
-        // A study, an experiment or a prereg: by its id.
-        #expect(text("study", "T3b") == "Latest: T3b — the check held · 2 days ago")
-        #expect(text("experiment", "E2") == "Latest: E2 — the check held · 2 days ago")
-        #expect(text("prereg", "T5") == "Latest: T5 — the check held · 2 days ago")
-        // A question: answered.
-        #expect(text("question", "Q1") == "Latest: Q1 answered — the check held · 2 days ago")
-        // A research run: never its raw stamp.
-        #expect(text("run", "2026-11-21T01:11", "it read three papers", "2026-11-21T01:11")
-                == "Latest: research run — it read three papers · today")
-        // An empty headline drops " — <headline>".
-        #expect(text("run", "2026-11-21T01:11", "  ", "2026-11-21T01:11") == "Latest: research run · today")
-        #expect(text("study", "T3b", "") == "Latest: T3b · 2 days ago")
-        // No readable date drops " · <day>".
-        #expect(text("study", "T3b", "the check held", nil) == "Latest: T3b — the check held")
-        #expect(text("question", "Q1", "the check held", "TBD") == "Latest: Q1 answered — the check held")
-        #expect(text("run", "x", " ", nil) == "Latest: research run")
+        // Whatever the kind, the line is the day and the headline as the engine gives it.
+        for (kind, id) in [("study", "T3b"), ("experiment", "E2"), ("prereg", "T5"), ("question", "Q1")] {
+            #expect(text(kind, id) == "2 days ago · the check held", "\(kind)")
+        }
+        let run = try #require(text("run", "2026-11-21T01:11", "it read three papers", "2026-11-21T01:11"))
+        #expect(run == "Today · it read three papers")
+        #expect(!run.contains("Latest"))
+        #expect(!run.contains("research run"))
+        #expect(text("study", "T3b", "the check held", "2026-11-20") == "Yesterday · the check held")
+        #expect(text("study", "T3b", "the check held", "2026-10-31") == "Oct 31 · the check held")
+        // A result with no headline is named by its kind, so the line is never just a day.
+        #expect(text("run", "2026-11-21T01:11", "  ", "2026-11-21T01:11") == "Today · Research run")
+        #expect(text("question", "Q1", "") == "2 days ago · Q1 answered")
+        #expect(text("study", "T3b", "") == "2 days ago · T3b")
+        // No readable date: the finding alone.
+        #expect(text("study", "T3b", "the check held", nil) == "the check held")
+        #expect(text("question", "Q1", "the check held", "TBD") == "the check held")
+        #expect(text("run", "x", " ", nil) == "Research run")
         #expect(LabListModel.latestText(nil, now: now) == nil)
     }
 
@@ -291,7 +295,115 @@ struct LabListModelTests {
         // Noon on the fixture's day in the machine's own zone, which `groups` reads it in.
         let noon = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: 21, hour: 12)))
         let row = try #require(LabListModel.groups(doc, seen: seen, now: noon).first?.1.first)
-        #expect(row.latestLine == "Latest: research run — \(latest.headline) · today")
+        #expect(row.latestLine == "Today · \(latest.headline)")
+        // An active thread has no proposal line.
+        #expect(row.proposalLine == nil)
+    }
+
+    // MARK: - Newest result first
+
+    /// A list of copies of the fixture's thread, one per `(slug, latest date)`; a nil date is
+    /// a thread with no result at all.
+    private static func list(dated: [(String, String?)], status: String = "active") throws -> LabListDocument {
+        var doc = try baseList()
+        let base = doc.threads[0]
+        doc.threads = dated.map { slug, date in
+            var thread = base
+            thread.slug = slug
+            thread.title = "Thread \(slug)"
+            thread.status = status
+            thread.experiments.planned = []
+            thread.latest = date.map {
+                LabLatest(kind: "run", id: $0, headline: "finding in \(slug)", verdict: nil, date: $0)
+            }
+            return thread
+        }
+        return doc
+    }
+
+    @Test func threadsSortByNewestResultWithNoResultLast() throws {
+        let doc = try Self.list(dated: [
+            ("none", nil),
+            ("older", "2026-11-18T09:00"),
+            ("newest", "2026-11-21T01:11"),
+            ("day-only", "2026-11-21"),
+            ("space-form", "2026-11-20 23:00"),
+            ("unreadable", "soon"),
+        ])
+        #expect(LabListModel.newestResultFirst(doc.threads).map(\.slug)
+                == ["newest", "day-only", "space-form", "older", "none", "unreadable"])
+    }
+
+    @Test func activeGroupListsTheNewestResultFirst() throws {
+        let (seen, cleanup) = Self.freshStore(); defer { cleanup() }
+        let doc = try Self.list(dated: [("a", "2026-11-10"), ("b", nil), ("c", "2026-11-20"), ("d", "2026-11-15")])
+        let groups = LabListModel.groups(doc, seen: seen)
+        #expect(groups.map(\.0) == [.active])
+        #expect(groups[0].1.map(\.id) == ["c", "d", "a", "b"])
+    }
+
+    /// The same result date in two threads: the engine's order decides.
+    @Test func tiedResultsKeepTheEnginesOrder() throws {
+        let doc = try Self.list(dated: [("z", "2026-11-20"), ("a", "2026-11-20"), ("m", "2026-11-21")])
+        #expect(LabListModel.newestResultFirst(doc.threads).map(\.slug) == ["m", "z", "a"])
+    }
+
+    // MARK: - Proposal line
+
+    @Test func proposalLineSaysWhenAndHowManyQuestions() {
+        let four = LabCounts(open: 4, answered: 0, dropped: 0, raised7d: 4)
+        #expect(LabListModel.proposalLine(four, proposedDay: "2026-11-20 13:05") == "Proposed Nov 20 · starts with 4 questions")
+        #expect(LabListModel.proposalLine(four, proposedDay: "2026-11-20") == "Proposed Nov 20 · starts with 4 questions")
+        let one = LabCounts(open: 1, answered: 0, dropped: 0, raised7d: 1)
+        #expect(LabListModel.proposalLine(one, proposedDay: "2026-11-20") == "Proposed Nov 20 · starts with 1 question")
+        // The day isn't known until the proposal's page has been read, and may never be.
+        #expect(LabListModel.proposalLine(four, proposedDay: nil) == "Proposed · starts with 4 questions")
+        #expect(LabListModel.proposalLine(four, proposedDay: "") == "Proposed · starts with 4 questions")
+        #expect(LabListModel.proposalLine(four, proposedDay: "soon") == "Proposed · starts with 4 questions")
+        let none = LabCounts(open: 0, answered: 0, dropped: 0, raised7d: 0)
+        #expect(LabListModel.proposalLine(none, proposedDay: "2026-11-20") == "Proposed Nov 20")
+        #expect(LabListModel.proposalLine(none, proposedDay: nil) == "Proposed")
+    }
+
+    @Test func proposedRowCarriesItsProposalLine() throws {
+        let (seen, cleanup) = Self.freshStore(); defer { cleanup() }
+        let doc = try Self.list { $0.status = "proposed"; $0.latest = nil; $0.lastRun = nil }
+        let undated = try #require(LabListModel.groups(doc, seen: seen).first?.1.first)
+        #expect(undated.proposalLine == "Proposed · starts with 2 questions")
+        let dated = try #require(
+            LabListModel.groups(doc, seen: seen, proposedDays: ["summary-drift": "2026-11-20 13:05"]).first?.1.first)
+        #expect(dated.proposalLine == "Proposed Nov 20 · starts with 2 questions")
+        // A day recorded for some other thread changes nothing.
+        let other = try #require(LabListModel.groups(doc, seen: seen, proposedDays: ["other": "2026-11-20"]).first?.1.first)
+        #expect(other.proposalLine == "Proposed · starts with 2 questions")
+    }
+
+    @Test func proposedDayComesFromTheTimeline() throws {
+        let url = try #require(Bundle(for: FixtureAnchor.self).url(forResource: "lab-thread", withExtension: "json"))
+        var doc = try LabDecode.thread(Data(contentsOf: url))
+        // The fixture thread's timeline has no proposal entry.
+        #expect(LabListModel.proposedDay(doc) == nil)
+        doc.timeline.append(LabTimelineEntry(stamp: "2026-11-19 08:30", tag: "proposal", bullets: ["**Proposed:** a question"]))
+        #expect(LabListModel.proposedDay(doc) == "2026-11-19 08:30")
+        // Proposed twice: the first time counts, wherever it sits in the timeline.
+        doc.timeline.insert(LabTimelineEntry(stamp: "2026-11-25 10:00", tag: "proposal", bullets: []), at: 0)
+        #expect(LabListModel.proposedDay(doc) == "2026-11-19 08:30")
+    }
+
+    @Test func proposalSlugsAreTheProposedThreads() throws {
+        var doc = try Self.list(dated: [("a", nil), ("b", nil), ("c", "2026-11-20")])
+        doc.threads[0].status = "proposed"
+        doc.threads[1].status = "proposed"
+        #expect(LabListModel.proposalSlugs(doc) == ["a", "b"])
+        doc.threads[0].status = "rejected"
+        #expect(LabListModel.proposalSlugs(doc) == ["b"])
+    }
+
+    @Test func monthDayTextReadsAnEngineDate() {
+        #expect(LabListModel.monthDayText("2026-11-07", calendar: Self.utc) == "Nov 7")
+        #expect(LabListModel.monthDayText("2026-11-07T23:59", calendar: Self.utc) == "Nov 7")
+        #expect(LabListModel.monthDayText(nil, calendar: Self.utc) == nil)
+        #expect(LabListModel.monthDayText("2026-13-45", calendar: Self.utc) == nil)
     }
 
     @Test func rowWithoutLatestHasNoLatestLine() throws {
@@ -333,24 +445,13 @@ struct LabListModelTests {
                 == Array(LabWalkthrough.steps(experimentsOn: false).prefix(4)))
     }
 
-    /// The full truth table: the panel shows with no thread chosen, unless it was dismissed
-    /// and "How the Lab works" wasn't clicked. How many threads the Lab has doesn't matter, so
-    /// "Done" in an empty Lab doesn't bring it straight back at step 1.
-    @Test func walkthroughShowsWithNoThreadChosen() {
-        for selection in [nil, "summary-drift"] as [String?] {
-            for dismissed in [false, true] {
-                for requested in [false, true] {
-                    let expected = selection == nil && (requested || !dismissed)
-                    #expect(LabWalkthrough.showsPanel(selection: selection, dismissed: dismissed,
-                                                      requested: requested) == expected)
-                }
-            }
-        }
-        // The rows that matter, spelled out.
-        #expect(LabWalkthrough.showsPanel(selection: nil, dismissed: false))
-        #expect(!LabWalkthrough.showsPanel(selection: nil, dismissed: true))
-        #expect(LabWalkthrough.showsPanel(selection: nil, dismissed: true, requested: true))
-        #expect(!LabWalkthrough.showsPanel(selection: "summary-drift", dismissed: false, requested: true))
+    /// The walkthrough sits behind "How the Lab works": it shows only once that was clicked,
+    /// and only while no thread is chosen. It never shows on its own.
+    @Test func walkthroughShowsOnlyWhenAskedFor() {
+        #expect(!LabWalkthrough.showsPanel(selection: nil, requested: false))
+        #expect(LabWalkthrough.showsPanel(selection: nil, requested: true))
+        #expect(!LabWalkthrough.showsPanel(selection: "summary-drift", requested: true))
+        #expect(!LabWalkthrough.showsPanel(selection: "summary-drift", requested: false))
     }
 
     /// VoiceOver reads "Step 2 of 5" and the step's title, once.
@@ -363,7 +464,6 @@ struct LabListModelTests {
         #expect(LabWalkthrough.position(0, of: 5) == "1 of 5")
         #expect(LabWalkthrough.position(1, of: 5) == "2 of 5")
         #expect(LabWalkthrough.position(4, of: 5) == "5 of 5")
-        #expect(LabWalkthrough.dismissedKey == "lab.walkthroughDismissed")
     }
 
     @Test func relativeDayIsNilForNilOrUnreadable() {

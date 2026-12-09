@@ -33,58 +33,20 @@ nonisolated struct DetailMultiple: Equatable, Sendable {
     let after: Double?
 }
 
-/// The numbers and words behind the change list and the change detail. Pure.
+/// The words and numbers behind the change list and the change detail. Pure.
 nonisolated enum DetailModel {
-    static let reasonNotRecorded = "Reason not recorded"
-    static let guessedSuffix = " (guessed from the commit)"
     static let mistakeAuditPath = "knowledge-base/scout-mistake-audit.md"
     static let undoQueuedMessage = "Undo queued: the next dreaming run takes back the lines this change made."
     static let wrongRecordedMessage = "Noted: this verdict is marked wrong."
     static let invalidMessage = "Scout can't do that for this change."
-    static let daysEachSide = 14
-
-    // MARK: Sparkline
-
-    /// The engagement (feedback plus reliance) of the 14 recorded days before the change and the 14 from
-    /// its day on, oldest first. A day the engine didn't record isn't invented. The change's own day counts
-    /// as "after".
-    static func sparkline(days: [EngagementDay], around ts: Date, calendar: Calendar) -> (before: [Int], after: [Int]) {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.dateFormat = "yyyy-MM-dd"
-        formatter.isLenient = false
-        let changeDay = calendar.startOfDay(for: ts)
-        guard let start = calendar.date(byAdding: .day, value: -daysEachSide, to: changeDay),
-              let end = calendar.date(byAdding: .day, value: daysEachSide, to: changeDay) else { return ([], []) }
-        let dated: [(Date, Int)] = days.compactMap { day in
-            formatter.date(from: day.date).map { ($0, day.feedback + day.reliance) }
-        }.sorted { $0.0 < $1.0 }
-        let before = dated.filter { $0.0 >= start && $0.0 < changeDay }.map(\.1)
-        let after = dated.filter { $0.0 >= changeDay && $0.0 < end }.map(\.1)
-        return (before, after)
-    }
 
     // MARK: Words
 
-    /// The reason in plain words. Never an identifier: an empty gloss reads "Reason not recorded".
-    static func gloss(_ why: ChangeWhy) -> String {
+    /// The reason in plain words, or nil when the engine recorded none: the line is then left out. Never an
+    /// identifier.
+    static func gloss(_ why: ChangeWhy) -> String? {
         let text = why.gloss.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return reasonNotRecorded }
-        return why.inferred ? text + guessedSuffix : text
-    }
-
-    /// What `auto_rollback` would have done to this change under each mode, only while calibrating.
-    static func wouldHaveDoneLines(_ test: ChangeTest) -> [String] {
-        guard test.calibrating else { return [] }
-        let modes: [(key: String, label: String)] = [
-            ("targeted", "Targeted"), ("one_at_a_time", "One-at-a-time"),
-        ]
-        return modes.compactMap { mode in
-            guard let would = test.wouldHaveDone[mode.key] else { return nil }
-            return "\(mode.label) would have \(would ? "rolled this back" : "left this alone")."
-        }
+        return text.isEmpty ? nil : text
     }
 
     static func overlapLine(_ test: ChangeTest) -> String? {
@@ -157,6 +119,11 @@ nonisolated enum DetailModel {
         return rows
     }
 
+    /// True while a trial is still running: the "after" figures have not been measured.
+    static func afterIsPending(_ rows: [DetailMultiple]) -> Bool {
+        !rows.isEmpty && rows.contains { $0.after == nil }
+    }
+
     // MARK: Links
 
     /// `^[a-z0-9][a-z0-9-]{0,80}$`, checked by hand: a regex `$` also matches before a trailing newline.
@@ -219,6 +186,8 @@ final class ChangeDetailModel: ObservableObject {
     @Published var confirmingUndoID: String?
     @Published private(set) var message: String?
     @Published private(set) var diff: DiffState = .idle
+    /// The loaded diff read as files, counts and marked lines; nil until it loads, and when there is none.
+    @Published private(set) var edit: EditSummary?
     @Published private(set) var busy = false
     private var openID: String?
 
@@ -228,8 +197,13 @@ final class ChangeDetailModel: ObservableObject {
         openID = id
         message = nil
         diff = .idle
+        edit = nil
         confirmingUndoID = nil
     }
+
+    /// True once `open(id)` has made `id` the change this model's diff, edit and message belong to. Until then
+    /// they are the last change's, and the detail shows none of them.
+    func isShowing(_ id: String) -> Bool { openID == id }
 
     /// True while a result for `id` should still be shown: nothing else has been opened since.
     private func isCurrent(_ id: String) -> Bool { openID == nil || openID == id }
@@ -300,13 +274,16 @@ final class ChangeDetailModel: ObservableObject {
     func loadDiff(for row: ChangeRow, decisions: ChangesDecisions) async {
         guard diff != .loading else { return }
         diff = .loading
+        edit = nil
         let result = await decisions.perform(.diff(changeID: row.id))
         // The owner may have opened another change while the engine ran: that result is not theirs to see.
         guard isCurrent(row.id) else { return }
         switch result {
         case .done(let text):
             // A change with no own files prints nothing (an older engine, a bare newline): that is no diff.
-            diff = .loaded(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : text)
+            let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            edit = empty ? nil : EditSummary.parse(text)
+            diff = .loaded(empty ? "" : text)
         case .refused(let words):
             diff = .failed(words)
         case .invalid:
@@ -317,8 +294,9 @@ final class ChangeDetailModel: ObservableObject {
 
 // MARK: - View
 
-/// One change in full: what it did, the before/after numbers, where its undo stands, its diff on
-/// demand, and the two owner decisions.
+/// One change in full, in a sheet no taller than what it has to say: what kind of change it is, where its trial
+/// stands, what it touched, the before/after numbers when there are any, the exact edit behind "Technical
+/// details", and the owner's two decisions when they apply.
 struct ChangeDetailView: View {
     let changeID: String
     var vaultDirectory: URL?
@@ -332,55 +310,86 @@ struct ChangeDetailView: View {
     static let undoQuestion = "Undo this change?"
     static let undoDetail = "The next dreaming run takes back the lines it made."
     static let missingMessage = "This change is no longer in the list."
+    static let disputeLabel = "This verdict is wrong"
+    static let afterPendingNote = "The \u{201C}after\u{201D} figures come when the trial ends."
+    static let sheetWidth: CGFloat = 620
+    /// The tallest the sheet's text gets before it scrolls.
+    static let maxContentHeight: CGFloat = 540
+
+    /// The model's diff, edit and message, but only once they are this change's: the model outlives the sheet,
+    /// so on the first frame it still holds the last change's.
+    private var diff: ChangeDetailModel.DiffState { model.isShowing(changeID) ? model.diff : .idle }
+    private var edit: EditSummary? { model.isShowing(changeID) ? model.edit : nil }
+    private var message: String? { model.isShowing(changeID) ? model.message : nil }
+
+    private var snapshotRow: (row: ChangeRow, document: ChangesDocument)? {
+        guard let document = service.snapshot?.changes,
+              let row = document.changes.first(where: { $0.id == changeID }) else { return nil }
+        return (row, document)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Spacer()
-                Button("Close", action: onClose)
-                    .buttonStyle(.ds(.secondary, size: .small))
-                    .keyboardShortcut(.cancelAction)
-            }
-            .padding(.bottom, 8)
-            ScrollView {
-                if let snapshot = service.snapshot, let row = snapshot.changes.changes.first(where: { $0.id == changeID }) {
-                    detail(row, document: snapshot.changes)
-                } else {
-                    Text(Self.missingMessage)
-                        .font(DS.font(.body))
-                        .foregroundStyle(DS.Ink.p3)
+        let found = snapshotRow
+        VStack(alignment: .leading, spacing: 16) {
+            FittedScrollView(maxHeight: Self.maxContentHeight, estimate: 240) {
+                Group {
+                    if let found {
+                        detail(found.row, document: found.document)
+                    } else {
+                        Text(Self.missingMessage)
+                            .font(DS.font(.body))
+                            .foregroundStyle(DS.Ink.p3)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            footer(found?.row, verified: found?.document.verified ?? false)
         }
         .padding(24)
-        .frame(minWidth: 560, idealWidth: 640, minHeight: 520, idealHeight: 680)
+        .frame(width: Self.sheetWidth)
         .background(DS.Paper.base)
         .onAppear { model.open(changeID) }
         .onChange(of: service.state) { _, _ in decisions.reconcilePendingUndos(with: service) }
+        .confirmationDialog(Self.undoQuestion, isPresented: Binding(
+            get: { model.confirmingUndoID != nil }, set: { if !$0 { model.cancelUndo() } }
+        ), titleVisibility: .visible, presenting: model.confirmingUndoID) { presented in
+            // The id comes in with the dialog, not from the model: SwiftUI may reset the binding (clearing
+            // `confirmingUndoID`) before this action runs.
+            Button("Undo", role: .destructive) {
+                let id = model.confirmUndo(presented: presented)
+                Task { await model.performUndo(id: id, decisions: decisions, service: service) }
+            }
+            Button("Cancel", role: .cancel) { model.cancelUndo() }
+        } message: { _ in
+            Text(Self.undoDetail)
+        }
     }
+
+    // MARK: Content
 
     @ViewBuilder
     private func detail(_ row: ChangeRow, document: ChangesDocument) -> some View {
         let pending = decisions.pendingUndos.contains(row.id) && row.test.rolledBackBy == nil
+        let about = ChangeDescription.aboutLines(row, in: document.changes, pending: pending, now: Date())
         VStack(alignment: .leading, spacing: 16) {
             header(row)
-            if let status = DetailModel.rollbackStatus(row, in: document.changes, pending: pending) {
-                Text(status)
-                    .font(DS.font(.body, weight: .semibold))
-                    .foregroundStyle(DS.Ink.p1)
-                    .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(about, id: \.self) { line in
+                    Text(verbatim: line)
+                        .font(DS.font(.body))
+                        .foregroundStyle(DS.Ink.p1)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
+            touched(row)
             multiples(row)
             if let overlap = DetailModel.overlapLine(row.test) {
                 Text(overlap).font(DS.font(.label)).foregroundStyle(DS.Ink.p2)
-            }
-            ForEach(DetailModel.wouldHaveDoneLines(row.test), id: \.self) { line in
-                Text(line).font(DS.font(.caption)).foregroundStyle(DS.Ink.p3)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             reasons(row)
             links(row)
-            diffSection(row)
-            actions(row, verified: document.verified)
+            notes(ChangeDescription.notes(row, verified: document.verified, message: message, saidAbove: about))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -392,26 +401,47 @@ struct ChangeDetailView: View {
                     .dsFont(.headline, .serif, weight: .medium)
                     .foregroundStyle(DS.Ink.p1)
                     .fixedSize(horizontal: false, vertical: true)
-                VerdictPill(test: row.test, inferred: row.why.inferred)
+                Spacer(minLength: 0)
+                VerdictPill(test: row.test)
             }
-            Text(verbatim: DetailModel.gloss(row.why))
-                .font(DS.font(.body))
-                .foregroundStyle(DS.Ink.p2)
-                .fixedSize(horizontal: false, vertical: true)
+            if let reason = DetailModel.gloss(row.why) {
+                Text(verbatim: reason)
+                    .font(DS.font(.body))
+                    .foregroundStyle(DS.Ink.p2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Text(row.ts.formatted(date: .abbreviated, time: .shortened))
                 .font(DS.font(.caption))
                 .foregroundStyle(DS.Ink.p3)
         }
     }
 
+    /// What the change touched in a sentence, then the exact edit behind "Technical details".
+    @ViewBuilder
+    private func touched(_ row: ChangeRow) -> some View {
+        let sentence = ChangeDescription.changedLine(row, edit: edit)
+        let offersEdit = ChangeDescription.offersEdit(row, asked: diff != .idle)
+        if sentence != nil || offersEdit {
+            VStack(alignment: .leading, spacing: 8) {
+                if let sentence {
+                    Text(verbatim: sentence)
+                        .font(DS.font(.body))
+                        .foregroundStyle(DS.Ink.p1)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if offersEdit {
+                    EditDetailsView(state: diff, edit: edit) {
+                        Task { await model.loadDiff(for: row, decisions: decisions) }
+                    }
+                }
+            }
+        }
+    }
+
     @ViewBuilder
     private func multiples(_ row: ChangeRow) -> some View {
         let rows = DetailModel.multiples(row)
-        if rows.isEmpty {
-            Text("Not enough days measured yet to compare before and after.")
-                .font(DS.font(.label))
-                .foregroundStyle(DS.Ink.p3)
-        } else {
+        if !rows.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Before and after")
                     .dsFont(.body, .serif, weight: .semibold)
@@ -420,6 +450,9 @@ struct ChangeDetailView: View {
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, item in
                     multipleRow(item, scaleMax: top)
                 }
+                if DetailModel.afterIsPending(rows) {
+                    Text(Self.afterPendingNote).font(DS.font(.caption)).foregroundStyle(DS.Ink.p3)
+                }
             }
         }
     }
@@ -427,8 +460,10 @@ struct ChangeDetailView: View {
     private func multipleRow(_ item: DetailMultiple, scaleMax: Double) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: item.title).font(DS.font(.label)).foregroundStyle(DS.Ink.p2)
+                .fixedSize(horizontal: false, vertical: true)
             bar("Before", value: item.before, scaleMax: scaleMax, color: DS.Ink.p4)
-            bar("After", value: item.after, scaleMax: scaleMax, color: DS.Ink.p2)
+            // No empty bar for a figure that has not been measured yet: the note under the block says when.
+            if item.after != nil { bar("After", value: item.after, scaleMax: scaleMax, color: DS.Ink.p2) }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(item.title): before \(Self.number(item.before)), after \(Self.number(item.after))")
@@ -443,14 +478,14 @@ struct ChangeDetailView: View {
                     .frame(maxHeight: .infinity, alignment: .center)
             }
             .frame(height: 10)
-            Text(Self.number(value)).font(DS.font(.caption)).foregroundStyle(DS.Ink.p2)
-                .frame(width: 44, alignment: .trailing)
+            Text(value.map { Self.number($0) } ?? "\u{2013}").font(DS.font(.caption)).foregroundStyle(DS.Ink.p2)
+                .frame(width: 52, alignment: .trailing)
         }
         .accessibilityHidden(true)
     }
 
     static func number(_ value: Double?) -> String {
-        guard let value else { return "not measured" }
+        guard let value else { return "not measured yet" }
         return value.formatted(.number.precision(.fractionLength(0...2)))
     }
 
@@ -460,7 +495,10 @@ struct ChangeDetailView: View {
         if !words.isEmpty {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Why this verdict").font(DS.font(.label, weight: .semibold)).foregroundStyle(DS.Ink.p2)
-                ForEach(words, id: \.self) { Text($0).font(DS.font(.caption)).foregroundStyle(DS.Ink.p3) }
+                ForEach(words, id: \.self) {
+                    Text($0).font(DS.font(.caption)).foregroundStyle(DS.Ink.p3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }
@@ -478,65 +516,44 @@ struct ChangeDetailView: View {
         }
     }
 
+    /// The small lines at the foot: what the owner already answered, why Undo is off, what the last press did.
     @ViewBuilder
-    private func diffSection(_ row: ChangeRow) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            switch model.diff {
-            case .idle:
-                Button("Show the diff") { Task { await model.loadDiff(for: row, decisions: decisions) } }
-                    .buttonStyle(.ds(.secondary, size: .small))
-            case .loading:
-                ProgressView().controlSize(.small)
-            case .loaded(let text):
-                ScrollView([.horizontal, .vertical]) {
-                    Text(verbatim: text.isEmpty ? "This change has no recorded diff." : text)
-                        .dsFont(.caption, .mono)
-                        .foregroundStyle(DS.Ink.p1)
-                        .textSelection(.enabled)
-                        .padding(8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+    private func notes(_ lines: [String]) -> some View {
+        if !lines.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(lines, id: \.self) { line in
+                    Text(verbatim: line)
+                        .font(DS.font(.label))
+                        .foregroundStyle(DS.Ink.p2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .frame(maxHeight: 260)
-                .background(RoundedRectangle(cornerRadius: 6).fill(DS.Paper.raised))
-                .accessibilityLabel("Diff of this change")
-            case .failed(let words):
-                Text(words).font(DS.font(.label)).foregroundStyle(DS.Status.err)
-                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
-    private func actions(_ row: ChangeRow, verified: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                Button("Undo") { model.askToUndo(row, verified: verified, pending: decisions.pendingUndos) }
-                    .buttonStyle(.ds(.secondary, size: .small))
-                    .disabled(!model.canUndo(row, verified: verified, pending: decisions.pendingUndos))
-                Button("This verdict is wrong") {
-                    Task { await model.markWrong(row, decisions: decisions, service: service) }
+    // MARK: Footer
+
+    /// The owner's decisions on the left, each only when it applies to this change; Close on the right.
+    private func footer(_ row: ChangeRow?, verified: Bool) -> some View {
+        HStack(spacing: 10) {
+            if let row {
+                if ChangeDescription.offersUndo(row) {
+                    Button("Undo") { model.askToUndo(row, verified: verified, pending: decisions.pendingUndos) }
+                        .buttonStyle(.ds(.secondary, size: .small))
+                        .disabled(!model.canUndo(row, verified: verified, pending: decisions.pendingUndos))
                 }
+                if ChangeDescription.canDispute(row) {
+                    Button(Self.disputeLabel) {
+                        Task { await model.markWrong(row, decisions: decisions, service: service) }
+                    }
+                    .buttonStyle(.ds(.secondary, size: .small))
+                    .disabled(!model.canMarkWrong(row))
+                }
+            }
+            Spacer(minLength: 0)
+            Button("Close", action: onClose)
                 .buttonStyle(.ds(.secondary, size: .small))
-                .disabled(!model.canMarkWrong(row))
-            }
-            if let message = model.message {
-                Text(message)
-                    .font(DS.font(.label))
-                    .foregroundStyle(DS.Ink.p2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .confirmationDialog(Self.undoQuestion, isPresented: Binding(
-            get: { model.confirmingUndoID != nil }, set: { if !$0 { model.cancelUndo() } }
-        ), titleVisibility: .visible, presenting: model.confirmingUndoID) { presented in
-            // The id comes in with the dialog, not from the model: SwiftUI may reset the binding (clearing
-            // `confirmingUndoID`) before this action runs.
-            Button("Undo", role: .destructive) {
-                let id = model.confirmUndo(presented: presented)
-                Task { await model.performUndo(id: id, decisions: decisions, service: service) }
-            }
-            Button("Cancel", role: .cancel) { model.cancelUndo() }
-        } message: { _ in
-            Text(Self.undoDetail)
+                .keyboardShortcut(.cancelAction)
         }
     }
 }

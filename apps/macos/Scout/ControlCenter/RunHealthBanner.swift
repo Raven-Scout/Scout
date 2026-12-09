@@ -1,10 +1,11 @@
 import SwiftUI
 
-/// A banner across the top of `ControlCenterView` while run health is red:
-/// the worst finding in plain words, how many more there are, and "Open
-/// Health". Hidden otherwise. Sits under `ConnectorAlertBanner`, which
-/// covers connectors; this one covers the scheduled runs themselves (UI
-/// audit C8).
+/// A banner for while run health is red: the worst finding in plain words,
+/// how many more there are, and "Open Health". Hidden otherwise (UI audit C8).
+///
+/// The Control Center no longer draws it: its status line says the same
+/// finding in one sentence (`ControlCenterStatus`), and the Health page has
+/// the fix.
 struct RunHealthBanner: View {
     let health: RunHealth?
     /// `RunLedgerService.firstSeen`: holds wake-sensitive findings back

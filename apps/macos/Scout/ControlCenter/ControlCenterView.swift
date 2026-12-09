@@ -1,22 +1,53 @@
+import Combine
 import SwiftUI
 
-/// Editorial status console. Two-column page on wide windows: a primary
-/// column with the hero / schedule / heatmap / sessions, and a rail with
-/// budget, repo state, signals, and keyboard hints.
+/// The Today page: in one screen, whether Scout is all right, what it needs
+/// from the owner, what it did since they last looked, and what happens next.
+/// Top to bottom: the date, the status line (`ControlCenterStatus`), "Needs
+/// you" (`TodayNeedsYou`), "Since you last looked" (`TodaySince`) beside
+/// "Today's focus" (`TodayBriefing`), and the Next line (`TodayNext`).
 ///
-/// CC-8: run detail now opens as a right-side panel (preserving the
-/// sessions list) and can be expanded to fill the main area on demand.
-/// ⌘⇧F toggles expand/collapse, ⌘. closes.
+/// The machinery the page used to lead with (the schedule card, the heatmap,
+/// the runs list and its detail panel, usage and connectors) is behind the
+/// "Runs, usage and connectors" link at the bottom until the Health page
+/// takes it over.
+///
+/// CC-8: run detail opens as a right-side panel (preserving the runs list)
+/// and can be expanded to fill the main area on demand. ⌘⇧F toggles
+/// expand/collapse, ⌘. closes.
 struct ControlCenterView: View {
     @EnvironmentObject var state: AppState
     @State private var dayFilter: Date? = nil
     @State private var detail: DetailPresentation? = nil
-    /// The page's width, for `railBelow(pageWidth:)`.
+    /// The page's width, for `railBelow(pageWidth:)` and `sectionsSideBySide(pageWidth:)`.
     @State private var pageWidth: CGFloat?
+    /// The runs list, heatmap, usage and connectors are shown under the page.
+    /// Kept across visits (`machineryKey`): someone who works from the runs
+    /// list opens it once.
+    @State private var showsMachinery = false
+
+    /// From this page width "Since you last looked" and "Today's focus" sit
+    /// side by side, so the page fits one screen; below it they stack. Every
+    /// real window is wider (the page gets 849 pt at the minimum window).
+    static let sectionsBesideFrom: CGFloat = 760
+
+    nonisolated static func sectionsSideBySide(pageWidth: CGFloat?) -> Bool {
+        guard let pageWidth else { return true }
+        return pageWidth >= sectionsBesideFrom
+    }
+
+    static let machineryTitle = "Runs, usage and connectors"
+    /// Whether the machinery is open, in the app's defaults.
+    static let machineryKey = "today.showsMachinery"
+
+    private func setMachinery(_ shown: Bool) {
+        showsMachinery = shown
+        state.defaults.set(shown, forKey: Self.machineryKey)
+    }
 
     /// Below this page width the rail moves under the main column. Beside it,
-    /// a 320 pt rail left the Now / Today / Next strip about 450 pt at the
-    /// minimum window, which cut each value to a few letters (UI audit C6).
+    /// a 320 pt rail left the main column about 450 pt at the minimum window,
+    /// which cut its values to a few letters (UI audit C6).
     static let railBesideFrom: CGFloat = 1000
 
     nonisolated static func railBelow(pageWidth: CGFloat?) -> Bool {
@@ -66,30 +97,90 @@ struct ControlCenterView: View {
             .frame(width: 0, height: 0)
         )
         .motionAnimation(.easeInOut(duration: 0.18), value: detail)
+        // The headline and the focus lines link to notes, as on Action Items.
+        .environment(\.openKBNote, StableAction { [state] in state.requestOpenKBNote($0) })
+        .onAppear { showsMachinery = state.defaults.bool(forKey: Self.machineryKey) }
         .task { openPendingRunIfNeeded() }
+        .task { await loadTodayIfNeeded() }
+        .onReceive(DayTick.shared.objectWillChange) { _ in Task { await loadTodayIfNeeded() } }
         .onChange(of: state.pendingRunToOpen) { _, _ in openPendingRunIfNeeded() }
+    }
+
+    /// Today's action items, through the service the Action Items page reads
+    /// (it parses off the main thread and follows the file). Asked for only
+    /// when the service doesn't already hold today's.
+    private func loadTodayIfNeeded() async {
+        let today = ActionItemsDay.today()
+        let service = state.actionItemsDocumentService
+        guard Self.needsTodayLoad(service.state, today: today) else { return }
+        await service.load(date: today)
+    }
+
+    /// True unless the service already holds an answer for today's file.
+    static func needsTodayLoad(_ documentState: ActionItemsDocumentService.State, today: Date) -> Bool {
+        switch documentState {
+        case .idle, .failed: return true
+        case .loading(let date), .missing(let date, _):
+            return ActionItemsDay.stem(for: date) != ActionItemsDay.stem(for: today)
+        case .loaded(let document):
+            return ActionItemsDay.stem(for: document.date) != ActionItemsDay.stem(for: today)
+        }
     }
 
     @ViewBuilder
     private var mainSurface: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                PowerStateBanner(service: state.powerStateService)
-                ConnectorAlertBanner()
-                // Only the banner follows the ledger, not the whole page.
-                Observing(state.runLedgerService) {
-                    RunHealthBanner(health: state.runLedgerService.health,
-                                    firstSeen: state.runLedgerService.firstSeen,
-                                    runs: state.runLedgerService.ledger?.runs ?? [],
-                                    mode: state.claudeSignInMode) {
-                        state.requestedSidebar = .health
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 0) {
+                    header
+                    // One sentence for what the power, connector and run-health
+                    // banners, the Now / Today / Next tiles and the Signals card
+                    // each said. Only the line follows those services, not the page.
+                    ControlCenterStatusLine()
+                    // The fallback sign-in scheduled runs keep is in its last 30 days (#894).
+                    // It stays a banner: its button is offered nowhere else.
+                    if !state.engineGatesTabs {
+                        ClaudeSignInRenewalBanner(service: state.claudeSignIn) { state.requestClaudeSignIn(.token) }
                     }
                 }
-                // The fallback sign-in scheduled runs keep is in its last 30 days (#894).
-                if !state.engineGatesTabs {
-                    ClaudeSignInRenewalBanner(service: state.claudeSignIn) { state.requestClaudeSignIn(.token) }
+                TodayNeedsYouSection()
+                if Self.sectionsSideBySide(pageWidth: pageWidth) {
+                    HStack(alignment: .top, spacing: 16) {
+                        TodaySinceSection()
+                        TodayFocusSection()
+                    }
+                } else {
+                    TodaySinceSection()
+                    TodayFocusSection()
                 }
-                header
+                TodayNextLine()
+                    .padding(.top, 4)
+                machinery
+            }
+            .frame(maxWidth: 1180, alignment: .leading)
+            .padding(.horizontal, 42)
+            .padding(.top, 28)
+            .padding(.bottom, 40)
+            .frame(maxWidth: .infinity, alignment: .center)
+        }
+        .background(DS.Paper.base)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
+    }
+
+    /// What left the page for Health, one click away until Health has it.
+    @ViewBuilder
+    private var machinery: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            EditorialRule()
+            Button {
+                setMachinery(!showsMachinery)
+            } label: {
+                Label(Self.machineryTitle, systemImage: showsMachinery ? "chevron.down" : "chevron.right")
+            }
+            .buttonStyle(.ds(.link, size: .small))
+            .help(showsMachinery ? "Hide the runs list, usage and connectors"
+                                 : "Show the schedule, the runs list, usage and connectors")
+            if showsMachinery {
                 if Self.railBelow(pageWidth: pageWidth) {
                     VStack(alignment: .leading, spacing: 28) {
                         primaryColumn
@@ -104,7 +195,7 @@ struct ControlCenterView: View {
                         primaryColumn
                             .frame(maxWidth: .infinity, alignment: .leading)
                         // The side run-detail is rendered inside primaryColumn next
-                        // to the Sessions list (issue #54) so it tracks that section
+                        // to the runs list (issue #54) so it tracks that section
                         // rather than anchoring to the top of the whole column. The
                         // rail therefore shows whenever a side detail isn't open.
                         if !isShowingSideDetail {
@@ -114,14 +205,8 @@ struct ControlCenterView: View {
                     }
                 }
             }
-            .frame(maxWidth: 1180, alignment: .leading)
-            .padding(.horizontal, 42)
-            .padding(.top, 28)
-            .padding(.bottom, 64)
-            .frame(maxWidth: .infinity, alignment: .center)
         }
-        .background(DS.Paper.base)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
+        .padding(.top, 8)
     }
 
     // MARK: - Detail panels
@@ -187,6 +272,8 @@ struct ControlCenterView: View {
 
     private func toggleExpansion() {
         guard let d = detail else { return }
+        // The side panel sits beside the runs list, so the list comes back with it.
+        if d.isFull { setMachinery(true) }
         detail = d.isFull ? .side(d.run) : .full(d.run)
     }
 
@@ -201,32 +288,44 @@ struct ControlCenterView: View {
         guard let id = state.pendingRunToOpen else { return }
         state.pendingRunToOpen = nil
         if let run = state.sessionLogService.runs.first(where: { $0.id == id }) {
-            detail = .side(run)
+            // Over the whole page: the runs list it would sit beside is
+            // folded away at the bottom until someone opens it.
+            detail = showsMachinery ? .side(run) : .full(run)
         }
     }
 
     // MARK: - Header
 
     private var header: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 14) {
-            Text("Control Center")
-                .dsFont(.display, .serif, weight: .medium)
-                .foregroundStyle(DS.Ink.p1)
-            Text("Status · Activity · Runs")
-                .font(DS.font(.headline))
-                .foregroundStyle(DS.Ink.p3)
-            Spacer()
+        // `DayTick`: the date moves at midnight.
+        Observing(DayTick.shared) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text("Today")
+                    .dsFont(.display, .serif, weight: .medium)
+                    .foregroundStyle(DS.Ink.p1)
+                Text(Self.dateLine(Date()))
+                    .dsFont(.title, .serif)
+                    .foregroundStyle(DS.Ink.p3)
+                Spacer()
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
         }
-        .padding(.bottom, 16)
+        .padding(.bottom, 12)
         .overlay(alignment: .bottom) { EditorialRule() }
-        .padding(.bottom, 24)
+        .padding(.bottom, 18)
+    }
+
+    /// "Wednesday, December 9", in the reader's own calendar and language.
+    static func dateLine(_ date: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
+        date.formatted(Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
+            .weekday(.wide).month(.wide).day())
     }
 
     // MARK: - Columns
 
     private var primaryColumn: some View {
         VStack(alignment: .leading, spacing: 20) {
-            NowStripView()
             UpcomingStripView()
             ActivityHeatmapView(dayFilter: $dayFilter)
             // Run list + side detail share their own row so the detail
@@ -250,10 +349,7 @@ struct ControlCenterView: View {
     private var rail: some View {
         VStack(alignment: .leading, spacing: 20) {
             UsageRailCard()
-            RepoStateRailCard()
             ConnectorHealthRailCard()
-            SignalsRailCard()
-            KeyboardRailCard()
         }
     }
 }
@@ -272,69 +368,12 @@ struct RailCardHeader: View {
     }
 }
 
-struct RepoStateRailCard: View {
-    @EnvironmentObject var state: AppState
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            RailCardHeader(title: "Repo state")
-            row("path",     Self.displayPath(state.scoutDirectory, home: FileManager.default.homeDirectoryForCurrentUser), DS.Ink.p1)
-            // Read from the vault's own .git/HEAD; no row when there is no
-            // repository. (The hard-coded "branch main" and "obsidian
-            // mirrored" rows were placeholders: card C3.)
-            if let branch = Self.currentBranch(vault: state.scoutDirectory) {
-                row("branch", branch, DS.Ink.p1)
-            }
-        }
-        .editorialCard(padding: 16)
-    }
-
-    /// The vault repository's checked-out branch, from `.git/HEAD`: the
-    /// branch name, or a short commit id when HEAD is detached; nil without
-    /// a readable repository. No `git` process, so it's cheap on every render.
-    nonisolated static func currentBranch(vault: URL) -> String? {
-        let head = vault.appendingPathComponent(".git/HEAD")
-        guard let raw = try? String(contentsOf: head, encoding: .utf8) else { return nil }
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.hasPrefix("ref: ") {
-            let ref = String(text.dropFirst("ref: ".count))
-            let name = ref.hasPrefix("refs/heads/") ? String(ref.dropFirst("refs/heads/".count)) : ref
-            return name.isEmpty ? nil : name
-        }
-        let hex = CharacterSet(charactersIn: "0123456789abcdef")
-        guard text.count >= 7, text.unicodeScalars.allSatisfy(hex.contains) else { return nil }
-        return "detached at \(text.prefix(7))"
-    }
-
-    /// The vault path as the card shows it: `~`-abbreviated when it lives
-    /// under `home`, absolute otherwise.
-    nonisolated static func displayPath(_ url: URL, home: URL) -> String {
-        let path = url.standardizedFileURL.path
-        let homePath = home.standardizedFileURL.path
-        if path == homePath { return "~" }
-        let homePrefix = homePath.hasSuffix("/") ? homePath : homePath + "/"
-        return path.hasPrefix(homePrefix) ? "~/" + String(path.dropFirst(homePrefix.count)) : path
-    }
-
-    private func row(_ key: String, _ value: String, _ color: Color) -> some View {
-        HStack {
-            Text(key)
-                .font(DS.font(.label))
-                .foregroundStyle(DS.Ink.p3)
-            Spacer()
-            Text(value)
-                .font(DS.font(.label, .mono))
-                .foregroundStyle(color)
-                // A real vault path can be long; keep the rail one line per row.
-                .lineLimit(1)
-                .truncationMode(.middle)
-        }
-    }
-}
-
 /// One signal row backed by computed state. The whole card was previously
 /// hard-coded — every signal here is now derived from the live services so
 /// rows appear/disappear as conditions actually change.
+///
+/// The page no longer draws the Signals card: `ControlCenterStatus` says the
+/// worst of these once, at the top. The rules stay here.
 struct ControlCenterSignal: Identifiable, Equatable {
     enum Severity: Equatable { case ok, warn, err }
     /// Where the row's button goes.
@@ -525,41 +564,5 @@ struct SignalsRailCard: View {
         let soft = failed.allSatisfy { RunOutcomeDisplay.failureClass($0).map(Problem.isSoftFailureClass) ?? false }
         return ControlCenterSignal(id: "failures", severity: soft ? .warn : .err, tag: "FAILED RUNS",
                                    body: body, action: .openHealth)
-    }
-}
-
-/// Only shortcuts that exist on this page (bound in `ControlCenterView`'s
-/// background buttons), plus the system Settings one. The card used to list
-/// ⌘1, ⌘2, ⌘R, ⌘K and ⌘↵, none of which were bound (card C3). Each row's
-/// keys come from the `AppShortcut` its button binds.
-struct KeyboardRailCard: View {
-    static let rows: [(shortcut: KeyboardShortcut, label: String)] = [
-        (AppShortcut.closeDetail, "Close run details"),
-        (AppShortcut.expandDetail, "Expand run details"),
-        (AppShortcut.settings, "Settings"),
-    ]
-    static var shortcuts: [(keys: String, label: String)] {
-        rows.map { (ShortcutLabel.text($0.shortcut), $0.label) }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            RailCardHeader(title: "Keyboard")
-            ForEach(Self.shortcuts, id: \.keys) { kb($0.keys, $0.label) }
-        }
-        .editorialCard(padding: 16)
-    }
-
-    private func kb(_ keys: String, _ label: String) -> some View {
-        HStack(spacing: 10) {
-            Text(keys)
-                .font(DS.font(.label, .mono, weight: .medium))
-                .foregroundStyle(DS.Ink.p2)
-                .frame(width: 32, alignment: .leading)
-            Text(label)
-                .font(DS.font(.label))
-                .foregroundStyle(DS.Ink.p3)
-            Spacer()
-        }
     }
 }

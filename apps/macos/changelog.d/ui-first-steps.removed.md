@@ -1,0 +1,3 @@
+- **New note, Rename and Delete are gone from the Knowledge Base**, with the Rich and Source editors' controls (`Scout/KnowledgeBase/`). Notes are created, renamed and deleted in Obsidian. The editor code is still in the app and is no longer reachable.
+- **The Control Center's "Repo state" and "Keyboard" cards, its Now/Today/Next tiles and its Signals card are no longer shown** (`Scout/ControlCenter/ControlCenterView.swift`).
+- **The Knowledge Base overview's Index, Channels, Lab and Ontology chips are removed**, with the Map/Health switch (`Scout/KnowledgeBase/Views/KBOverviewView.swift`).
