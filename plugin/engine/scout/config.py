@@ -18,10 +18,12 @@ hand-mangled file into a crash.
 
 from __future__ import annotations
 
+import copy
 import datetime as _dt
 import os
 import re
 import sys
+import time
 from importlib.resources import as_file, files
 from pathlib import Path
 from typing import Any
@@ -39,16 +41,82 @@ from scout.yaml_safe import load_yaml, yaml_problem
 DEFAULT_TIMEZONE = "America/New_York"
 
 
+# ----- the parse cache (#925) -----------------------------------------------
+#
+# One command reads the config many times (a `bootstrap doctor` run on a bare
+# vault: 18 parses of these two files), and each load_config() parsed both with
+# the pure-Python YAML loader: the packaged defaults and the vault's file,
+# 20-30 ms together. Why not the C loader: scout.yaml_safe. So a file's parse is kept
+# for the life of the process, under its path and stat key (mtime, change time,
+# size, inode, device), and every caller gets its own deep copy: load_config()
+# hands back parts of what it read, and callers may change what they are given.
+#
+# A file modified or changed within _RACY_WINDOW_NS of the read is not cached
+# (git's "racily clean" rule, as in scout.kb.ontology): on a filesystem with
+# coarse timestamps, a rewrite to the same size in the same tick would keep the
+# old key. Change time counts as well as mtime, because mtime can be set to
+# anything (os.utime, a restore) and change time cannot. So a rewrite in the
+# same process is always seen: either the file was never cached, or its new
+# change time differs from the cached one. A clock set backwards by more than
+# the window is the one thing this does not cover.
+#
+# Only a file that loads as a mapping (or is empty) is cached. One that doesn't
+# is read again each time, so its error and warning are what they were.
+_StatKey = tuple[int, int, int, int, int]
+_PARSED: dict[str, tuple[_StatKey, dict[str, Any]]] = {}
+_RACY_WINDOW_NS = 2_000_000_000
+
+
+def clear_config_cache() -> None:
+    """Forget every cached parse. Nothing needs to call this for a changed file: its stat key does that."""
+    _PARSED.clear()
+
+
+def _stat_key(path: Path) -> _StatKey | None:
+    """``path``'s stat key, taken before the read: a write landing mid-read changes it, so the next call reads again."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino, st.st_dev)
+
+
+def _cached(path: Path, key: _StatKey | None) -> dict[str, Any] | None:
+    """The parse kept for ``path`` at exactly ``key``, else None. The cache's own object: copy before handing it on."""
+    hit = _PARSED.get(str(path))
+    return hit[1] if key is not None and hit is not None and hit[0] == key else None
+
+
+def _remember(path: Path, key: _StatKey | None, data: dict[str, Any]) -> None:
+    """Keep ``data`` as ``path``'s parse at ``key``, unless the file changed too recently to trust the key."""
+    _PARSED.pop(str(path), None)
+    if key is None or time.time_ns() - max(key[0], key[1]) <= _RACY_WINDOW_NS:
+        return
+    try:
+        # The safe loader yields only plain types (dict, list, str, numbers, dates, sets, bytes).
+        _PARSED[str(path)] = (key, copy.deepcopy(data))
+    except Exception:  # noqa: BLE001, S110 - a value that can't be copied is simply parsed again next time
+        pass
+
+
 def _read_yaml(path: Path) -> dict[str, Any]:
+    """``path`` as a mapping ({} when it isn't there), through the parse cache. Always the caller's own copy."""
     if not path.exists():
         return {}
+    key = _stat_key(path)
+    hit = _cached(path, key)
+    if hit is not None:
+        return copy.deepcopy(hit)
     text = path.read_text(encoding="utf-8")
     try:
-        data = load_yaml(text) or {}
+        raw = load_yaml(text)
     except yaml.YAMLError as e:
         raise ConfigError(f"Invalid YAML in {path}: {yaml_problem(e, text)}") from e
+    data = raw or {}
     if not isinstance(data, dict):
         raise ConfigError(f"{path} must contain a YAML mapping at the top level")
+    if raw is None or isinstance(raw, dict):  # not a falsy scalar or list, which config_load_problem reports
+        _remember(path, key, data)
     return data
 
 
@@ -170,8 +238,12 @@ def config_load_problem(data_dir: Path | None = None) -> str | None:
     The cause and line only, never the file's text: this reaches the doctor and
     run-health pushes, and YAML errors can quote what they choked on.
     """
+    path = paths.config_path(data_dir)
+    key = _stat_key(path)
+    if _cached(path, key) is not None:
+        return None  # only a file that loaded as a mapping, or was empty, is in the parse cache
     try:
-        text = paths.config_path(data_dir).read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
     except (OSError, UnicodeDecodeError) as e:
@@ -180,7 +252,10 @@ def config_load_problem(data_dir: Path | None = None) -> str | None:
         data = load_yaml(text)
     except yaml.YAMLError as e:
         return yaml_problem(e, text)
-    return None if data is None or isinstance(data, dict) else "not a mapping"
+    if data is None or isinstance(data, dict):
+        _remember(path, key, data or {})
+        return None
+    return "not a mapping"
 
 
 def user_value(key: str, data_dir: Path | None = None) -> Any:

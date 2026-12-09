@@ -9,6 +9,20 @@ the callers' ``except yaml.YAMLError`` handlers cover them all.
 
 Standing alone so ``scout.config`` can use it: ``scout.kb.privacy`` imports
 ``scout.config`` through ``scout.kb.lint_config``.
+
+Everything here uses PyYAML's pure-Python loader on purpose, never libyaml's C
+loader, though that one is about ten times faster (#925). The two do not parse
+the same language: a tab after a colon, a comment right after a block-scalar
+header and a U+FEFF on its own line load with libyaml and are errors here; a
+lone surrogate escape, a U+FEFF opening a line and an empty explicit key in a
+flow sequence are the other way round. Privacy labels are defined as what the
+pure loader gives (ruling R15c, ``scout.kb.privacy.load_frontmatter_yaml``;
+``tests/unit/test_privacy_corpus.py`` refuses any engine module that names a
+libyaml loader), and the rest of the engine reads the same files with
+``yaml.safe_load``, so a faster default here would make two readers disagree
+about whether one file loads. Where parsing costs too much, cache the parse
+instead: ``scout.config`` keeps each config file's for the life of the process,
+and ``scout.kb.read`` keeps frontmatter in the privacy index.
 """
 
 from __future__ import annotations
