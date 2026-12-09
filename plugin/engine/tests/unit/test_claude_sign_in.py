@@ -67,7 +67,19 @@ FAKE_CLAUDE = textwrap.dedent(
         print("Raw mode is not supported on the current process.stdin", file=sys.stderr); sys.exit(3)
     out = sys.stdout
     if mode == "query":
-        out.write("\\x1b[6n\\x1b[c"); out.flush()  # Ink asks where the cursor is
+        # As Ink does it: raw mode first, then the questions (where the cursor is, what the terminal is),
+        # then it reads the answers. In raw mode the terminal doesn't echo what is typed into it. Left
+        # cooked, it drew Scout's answers on the screen as `^[[1;1R`, now and then between the token's
+        # header and the token (#921).
+        import select, tty
+        tty.setraw(0)
+        out.write("\\x1b[6n\\x1b[c"); out.flush()
+        answers = b""
+        while not (b"R" in answers and b"c" in answers):  # the last byte of each answer
+            if not select.select([0], [], [], 20)[0]:
+                out.write("\\r\\nOAuth error: no answer to the terminal queries, got " + repr(answers) + "\\r\\n")
+                out.flush(); sys.exit(1)
+            answers += os.read(0, 64)
     out.write("\\x1b[?25l\\x1b[2mOpening browser to sign in\\u2026\\x1b[22m\\r\\n"); out.flush()
     if mode == "hang":
         time.sleep(60)

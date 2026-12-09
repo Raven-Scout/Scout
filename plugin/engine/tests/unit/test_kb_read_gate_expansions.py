@@ -10,6 +10,7 @@ these tests call the gate directly.
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 import pytest
@@ -395,17 +396,24 @@ def test_an_over_cap_glob_is_refused_wherever_it_starts(
 
 
 def test_a_glob_that_runs_out_of_time_is_refused(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The walk is held until the gate has answered, not slept for a fixed time. The gate expands a glob on a
+    # thread of its own and then asks whether that thread is still going; a 0.2 s sleep lost that race when
+    # the test's thread was kept off the CPU for longer, and the call was allowed (#921).
     monkeypatch.setattr(gate, "GLOB_BUDGET_S", 0.0)
     real = gate.glob.iglob
+    test_thread = threading.current_thread()
+    answered = threading.Event()
 
-    def slow(pattern: str, *a, **k):
-        import time
-
-        time.sleep(0.2)
+    def held(pattern: str, *a, **k):
+        if threading.current_thread() is not test_thread:
+            answered.wait(60)
         return real(pattern, *a, **k)
 
-    monkeypatch.setattr(gate.glob, "iglob", slow)
-    assert "more files than" in _denied(_run(home, "cat docs/*.md"))
+    monkeypatch.setattr(gate.glob, "iglob", held)
+    try:
+        assert "more files than" in _denied(_run(home, "cat docs/*.md"))
+    finally:
+        answered.set()  # lets the gate's walk end
 
 
 def test_a_brace_list_over_the_limit_is_refused(home: Path) -> None:
