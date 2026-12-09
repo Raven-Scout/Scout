@@ -33,9 +33,11 @@ struct ChangesViewTests {
     @Test("the rendered digest card shows plain words, never a bare change id")
     func digestHasNoBareIds() async throws {
         let service = try await LoadedChangesService.make()
-        let digest = try #require(service.snapshot).digest
+        let snapshot = try #require(service.snapshot)
+        let digest = snapshot.digest
+        let testing = DigestCard.testingCount(rows: snapshot.changes.changes, listed: digest.testing.count)
         // Read what the card actually draws, from the accessibility tree.
-        let nodes = await AccessibilityTree.nodes(of: DigestCard(digest: digest).frame(width: 700),
+        let nodes = await AccessibilityTree.nodes(of: DigestCard(digest: digest, testingCount: testing).frame(width: 700),
                                                   size: CGSize(width: 700, height: 900))
         let shown = nodes.flatMap { [$0.label, $0.value] }.filter { !$0.isEmpty }
         let all = shown.joined(separator: "\n")
@@ -43,8 +45,12 @@ struct ChangesViewTests {
         #expect(all.contains("A phase change"), "testing row missing:\n\(all)")
         #expect(all.contains("A rollback change"), "shipped row missing:\n\(all)")
         #expect(all.contains("A wishlist-done change"), "learned row missing:\n\(all)")
-        #expect(all.contains("Say so when a Gmail search finds nothing"), "up-next row missing:\n\(all)")
-        #expect(all.contains("Needs your OK (1)"), "needs-OK line missing:\n\(all)")
+        #expect(all.contains("Testing now (3)"), "testing heading missing:\n\(all)")
+        // The wishlist items and the pointers to the cards underneath are no longer on the card.
+        #expect(!digest.upNext.isEmpty && digest.needsOK == 1)
+        #expect(!all.contains("Say so when a Gmail search finds nothing"), "up-next row shown:\n\(all)")
+        #expect(!all.contains("Up next"), "up-next heading shown:\n\(all)")
+        #expect(!all.contains("shown below"), "pointer line shown:\n\(all)")
     }
 
     @Test("engagement reads with its comparison, or says there is none")
@@ -81,7 +87,7 @@ struct ChangesViewTests {
         ViewHost.render(ChangesView().environmentObject(failed).environmentObject(decisions))
     }
 
-    @Test("the banners say what is unconfirmed or still calibrating")
+    @Test("the only banner says the history is unconfirmed; a calibrating history adds none")
     func bannerCopy() async throws {
         let service = try await LoadedChangesService.make()
         let changes = try #require(service.snapshot).changes
@@ -89,7 +95,6 @@ struct ChangesViewTests {
         #expect(changes.calibrating == true)
         #expect(ChangesView.bannerTitles(for: changes) == [
             "Scout couldn't check these changes against git just now, so they're shown unconfirmed and Undo is off.",
-            "Calibrating: verdicts are shown, but nothing acts on them yet.",
         ])
         #expect(ChangesView.unsupportedMessage == "Update Scout's engine to see this page.")
     }

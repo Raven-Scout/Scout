@@ -504,7 +504,7 @@
     wrap.className = 'block-editor';
     wrap.innerHTML =
       `<textarea spellcheck="true" aria-label="Edit this block (markdown)"></textarea>` +
-      `<div class="bar"><span class="note">Markdown · <kbd>Esc</kbd> or <kbd>⌘↩</kbd> when done · <kbd>⌘S</kbd> saves the note</span>` +
+      `<div class="bar"><span class="note">Markdown · <kbd>Esc</kbd> or <kbd>⌘↩</kbd> when done: the note is saved then</span>` +
       `<button type="button" class="btn quiet" data-act="discard">Discard</button>` +
       `<button type="button" class="btn primary" data-act="done">Done</button></div>`;
     const ta = wrap.querySelector('textarea');

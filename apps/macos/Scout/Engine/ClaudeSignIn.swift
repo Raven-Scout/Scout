@@ -6,10 +6,43 @@ import Foundation
 /// `plugin/engine/tests/fixtures/contract/claude-auth.json` (`contract.yml` compares them). Every
 /// document carries `schema_version`; a newer one than this build knows is refused, so the card
 /// says to update instead of guessing. No document ever carries the sign-in's secret: the engine
-/// runs `claude setup-token`, checks and stores its result itself, and the app only reads these.
+/// runs `claude setup-token` or `claude auth login`, checks and stores the result itself, and the app
+/// only reads these.
+///
+/// Two ways to sign scheduled runs in: the interactive Claude login (`Flow.login`, "Sign in to Claude
+/// again", `scoutctl auth login`), which keeps claude.ai connectors, and the fallback long-lived token
+/// (`Flow.token`, `scoutctl auth sign-in`), which lasts a year but runs get no connectors with it.
 nonisolated enum ClaudeSignIn {
     /// The newest `schema_version` this build reads.
     static let schemaVersion = 1
+
+    /// Which sign-in a button starts.
+    enum Flow: Sendable, Equatable {
+        /// Sign in to the interactive Claude login again (`scoutctl auth login`).
+        case login
+        /// The fallback long-lived sign-in (`scoutctl auth sign-in`).
+        case token
+    }
+
+    /// The interactive Claude login, as `claude auth status` described it (the `login` block).
+    struct Login: Equatable, Sendable {
+        /// The CLI's sign-in method: `claude.ai` is the login runs use; `none` is signed out; `unknown`
+        /// is "couldn't check" (with `problem`).
+        let method: String
+        let loggedIn: Bool
+        let endsAt: Date?
+        let daysLeft: Int?
+        /// The account's email, for "sign in as …" only.
+        let email: String?
+        let problem: String?
+
+        /// The methods Scout knows (the engine's `KNOWN_METHODS`). A signed-in login with any other is
+        /// "couldn't check", not "signed out": a newer Claude Code may rename the claude.ai login.
+        static let knownMethods: Set<String> = ["claude.ai", "none", "oauth_token", "api_key"]
+
+        var isClaudeLogin: Bool { method == "claude.ai" && loggedIn }
+        var isKnown: Bool { method != "unknown" && (!loggedIn || Self.knownMethods.contains(method)) }
+    }
 
     /// `scoutctl auth status --json`.
     struct Status: Equatable, Sendable {
@@ -22,6 +55,8 @@ nonisolated enum ClaudeSignIn {
         let expiring: Bool
         /// Why the stored sign-in couldn't be checked (a locked Keychain, …), in the engine's words.
         let problems: [String]
+        /// The interactive Claude login, when the engine read it (`auth status`, `auth login`).
+        var login: Login? = nil
 
         var usesOwnSignIn: Bool { mode == .token }
         var isExpired: Bool { (daysLeft ?? 0) < 0 && mode == .token && expiresAt != nil }
@@ -61,6 +96,17 @@ nonisolated enum ClaudeSignIn {
         var checkReason: String? = nil
         /// What the check counted; nil when it didn't count (an older engine, a failed check).
         var connectors: Connectors? = nil
+        /// `auth login`: the login as read after the sign-in, whatever the outcome.
+        var login: Login? = nil
+        /// `auth login`: the new login is in a different Claude organization than the old one.
+        var accountChanged = false
+        /// `auth login`: runs are pinned to another organization (nil until the engine can tell).
+        var runsOrgDiffers: Bool? = nil
+        /// `auth login`: a stored fallback sign-in still outranks the login for scheduled runs.
+        var tokenStored = false
+        /// `auth login`: whether the login moved, on every ending (a sign-in stopped after the browser step
+        /// may still have renewed it); nil when the engine couldn't tell, or is older than the field.
+        var renewed: Bool? = nil
     }
 
     /// `scoutctl auth verify --json`.
@@ -86,6 +132,15 @@ nonisolated enum ClaudeSignIn {
 
     // MARK: Parsing
 
+    private struct WireLogin: Decodable {
+        let method: String?
+        let logged_in: Bool?
+        let ends_at: String?
+        let days_left: Int?
+        let email: String?
+        let problem: String?
+    }
+
     private struct WireStatus: Decodable {
         let schema_version: Int?
         let mode: String
@@ -94,6 +149,7 @@ nonisolated enum ClaudeSignIn {
         let days_left: Int?
         let expiring: Bool?
         let problems: [String]?
+        let login: WireLogin?
     }
 
     private struct WireConnectors: Decodable {
@@ -120,6 +176,11 @@ nonisolated enum ClaudeSignIn {
         let removed: Bool?
         let error: String?
         let status: WireStatus?
+        let login: WireLogin?
+        let account_changed: Bool?
+        let runs_org_differs: Bool?
+        let token_stored: Bool?
+        let renewed: Bool?
         let claude_ai_connectors: WireConnectors?
     }
 
@@ -127,12 +188,18 @@ nonisolated enum ClaudeSignIn {
         w.map { Connectors(loaded: $0.loaded, servers: $0.servers, tools: $0.tools) }
     }
 
+    private static func login(_ w: WireLogin?) -> Login? {
+        guard let w else { return nil }
+        return Login(method: w.method ?? "unknown", loggedIn: w.logged_in ?? false,
+                     endsAt: RunLedgerTime.parse(w.ends_at), daysLeft: w.days_left, email: w.email, problem: w.problem)
+    }
+
     private static func status(_ w: WireStatus?) -> Status? {
         guard let w, (w.schema_version ?? schemaVersion) <= schemaVersion,
               let mode = Status.Mode(rawValue: w.mode) else { return nil }
         return Status(mode: mode, createdAt: RunLedgerTime.parse(w.created_at),
                       expiresAt: RunLedgerTime.parse(w.expires_at), daysLeft: w.days_left,
-                      expiring: w.expiring ?? false, problems: w.problems ?? [])
+                      expiring: w.expiring ?? false, problems: w.problems ?? [], login: login(w.login))
     }
 
     private static func line(_ data: Data) -> WireLine? {
@@ -158,7 +225,9 @@ nonisolated enum ClaudeSignIn {
         case "done":
             guard let ok = w.ok else { return nil }
             return .done(Outcome(ok: ok, reason: w.reason ?? "failed", message: w.message ?? "", status: status(w.status),
-                                 checkReason: w.verify?.reason, connectors: connectors(w.verify?.claude_ai_connectors)))
+                                 checkReason: w.verify?.reason, connectors: connectors(w.verify?.claude_ai_connectors), login: login(w.login),
+                                 accountChanged: w.account_changed ?? false, runsOrgDiffers: w.runs_org_differs,
+                                 tokenStored: w.token_stored ?? false, renewed: w.renewed))
         default: return nil
         }
     }
@@ -195,6 +264,7 @@ nonisolated enum ClaudeSignIn {
 
     /// The run-ledger failure classes a run gets when it couldn't sign in to Claude: an expired or
     /// signed-out login (`oauth_expired`), and a login the run couldn't refresh (`auth_race`, #893).
+    /// Both are worded as a sign-in problem; only `oauth_expired` offers a sign-in (`signInFlow`).
     static let signInFailureClasses: Set<String> = ["oauthexpired", "authrace"]
 
     static func isSignInFailure(_ failureClass: String?) -> Bool {
@@ -202,26 +272,145 @@ nonisolated enum ClaudeSignIn {
         return signInFailureClasses.contains(DisplayName.normalized(failureClass))
     }
 
-    /// Run-health findings about the sign-in itself: rejected or expired, about to expire, unreadable.
-    static let signInFindingIDs: Set<String> = ["auth.expired", "auth.token_expiring", "auth.token_unreadable"]
+    /// Which sign-in fixes a run that failed with `failureClass`, by how runs sign in now (`mode`):
+    /// an expired login (`oauth_expired`) is fixed by signing in again, or, when runs use the fallback
+    /// sign-in, by renewing that. Nothing for `auth_race`: signing in again doesn't fix a login a run
+    /// couldn't refresh, and the fallback would cost every run its connectors (decided 2026-12-08).
+    static func signInFlow(failureClass: String?, mode: Status.Mode?) -> Flow? {
+        guard let failureClass, DisplayName.normalized(failureClass) == "oauthexpired" else { return nil }
+        return mode == .token ? .token : .login
+    }
 
-    /// Whether `finding` is fixed by signing in again. `runs.failing` is, when the newest failed run in
-    /// `runs` failed to sign in: the finding names no failure class of its own.
-    static func isSignInFinding(_ finding: RunHealth.Finding, runs: [RunLedgerEntry] = []) -> Bool {
-        if signInFindingIDs.contains(finding.id) { return true }
-        guard finding.id == "runs.failing" else { return false }
-        let newestFailure = runs.filter { $0.outcome == "failed" }.max { $0.finishedAt < $1.finishedAt }
-        return isSignInFailure(newestFailure?.failureClass)
+    /// Which sign-in fixes `finding`, or nil when none does (an unknown id offers nothing).
+    /// `runs.failing` names no failure class of its own: the newest failed run in `runs` decides.
+    static func signInFlow(for finding: RunHealth.Finding, runs: [RunLedgerEntry] = [],
+                           mode: Status.Mode? = nil) -> Flow? {
+        switch finding.id {
+        case "auth.login_ending", "connectors.unavailable": return .login
+        case "auth.expired": return mode == .token ? .token : .login
+        case "auth.token_expiring", "auth.token_unreadable": return .token
+        case "runs.failing":
+            let newestFailure = runs.filter { $0.outcome == "failed" }.max { $0.finishedAt < $1.finishedAt }
+            return signInFlow(failureClass: newestFailure?.failureClass, mode: mode)
+        default: return nil
+        }
+    }
+
+    /// Whether `finding` is fixed by "Use my Claude login instead": runs lose their connectors to the
+    /// fallback sign-in Scout keeps (`connectors.off_by_token` with runs on the stored token). Signing in again
+    /// doesn't fix that. When the fallback comes from where runs start, not from Scout, nothing here removes it.
+    static func offersLoginInstead(_ finding: RunHealth.Finding, mode: Status.Mode?) -> Bool {
+        finding.id == "connectors.off_by_token" && mode == .token
     }
 
     // MARK: Plain words
 
     /// What the user reads: the one title for every sign-in failure, wherever it shows.
     static let cannotSignInTitle = "Scheduled runs can't sign in to Claude"
-    static let buttonTitle = "Sign in with Claude"
+    /// The button for the login: the default way to fix a sign-in.
+    static let loginButtonTitle = "Sign in to Claude again"
+    /// The button for the fallback sign-in (no connectors).
+    static let fallbackButtonTitle = "Set up the fallback sign-in"
     static let signOutTitle = "Use my Claude login instead"
     /// Said before a switch to the long-lived sign-in, and while runs use it.
     static let connectorsWarning = "Scheduled runs that use this sign-in get none of your claude.ai connectors (Granola, Slack, Gmail…): Claude Code loads those only for your Claude login. Connections you set up yourself in Claude Code still work."
+    static let signOutQuestion = "Use your Claude login for scheduled runs?"
+    static let signOutConfirmation = "Scout removes the sign-in scheduled runs keep, so they get your claude.ai connectors again. Your Claude login expires, and runs stop when it does until you sign in again."
+
+    static func buttonTitle(_ flow: Flow) -> String { flow == .login ? loginButtonTitle : fallbackButtonTitle }
+
+    /// The login problem the banner, the Health page and a run show: ended, or ending soon.
+    static func loginProblem(details: String?, ending: Bool = false) -> Problem {
+        if ending {
+            return Problem(severity: .warning,
+                           title: "Your Claude login for scheduled runs ends soon",
+                           impact: "When it ends, scheduled runs stop until you sign in again.",
+                           fix: "Choose \(loginButtonTitle) and approve in your browser.",
+                           details: details)
+        }
+        return Problem(severity: .error,
+                       title: cannotSignInTitle,
+                       impact: "Your Claude login has ended or was signed out, so scheduled runs stop until you sign in again.",
+                       fix: "Choose \(loginButtonTitle) and approve in your browser.",
+                       details: details)
+    }
+
+    /// When the login ends, in a short date ("Dec 12").
+    static func shortDate(_ date: Date) -> String {
+        date.formatted(.dateTime.month(.abbreviated).day())
+    }
+
+    /// The login in a short line: "Ends Dec 12", "Ended Dec 12", "Signed out", "Couldn't check".
+    static func loginSummary(_ login: Login?, now: Date = Date()) -> String {
+        guard let login, login.isKnown else { return "Couldn't check" }
+        guard login.isClaudeLogin else { return "Signed out" }
+        guard let ends = login.endsAt else { return "Signed in" }
+        return ends < now ? "Ended \(shortDate(ends))" : "Ends \(shortDate(ends))"
+    }
+
+    /// Whether a finished "Sign in to Claude again" left a renewed login: it said so, or it was stopped
+    /// after the browser step (cancelled, timed out) yet the login moved anyway.
+    static func renewedLogin(_ o: Outcome) -> Bool {
+        o.ok || (o.renewed == true && o.login?.isClaudeLogin == true)
+    }
+
+    /// A finished "Sign in to Claude again", in plain words: the outcome's own line, plus what changed.
+    static func loginSuccessText(_ o: Outcome) -> String {
+        var lines = [o.login?.endsAt.map { "Signed in. Runs can use your Claude login until \(shortDate($0))." }
+                     ?? "Signed in. Runs can use your Claude login."]
+        if o.accountChanged {
+            lines.append("You signed in to a different Claude organization than before. Scheduled runs will use it.")
+        }
+        if o.runsOrgDiffers == true {
+            lines.append("Scheduled runs are set to use a different Claude organization than the one you signed in to.")
+        }
+        if o.tokenStored {
+            lines.append("Scheduled runs still use the fallback sign-in (no connectors) until Scout can switch them over.")
+        }
+        return lines.joined(separator: " ")
+    }
+
+    /// A failed "Sign in to Claude again", in plain words. It never assumes the old login survived:
+    /// the engine read the login back, and the words follow what it found.
+    static func loginFailureText(_ o: Outcome) -> (title: String, fix: String) {
+        let still: String
+        if let login = o.login, login.isClaudeLogin {
+            if o.renewed == false {
+                still = login.endsAt.map { "Nothing changed: your login still ends \(shortDate($0))." } ?? "Nothing changed."
+            } else {
+                still = login.endsAt.map { "Your login ends \(shortDate($0))." } ?? "You're still signed in to Claude."
+            }
+        } else if let login = o.login, login.isKnown {
+            still = "You're signed out of Claude now: scheduled runs will fail until you sign in."
+        } else if o.reason == "cancelled" || o.reason == "busy" {
+            still = "Nothing changed."
+        } else {
+            still = "Scout couldn't check your Claude login."
+        }
+        switch o.reason {
+        case "busy", "lock_failed", "no_claude":
+            let base = failureText(o.reason)
+            return (base.title, base.fix)
+        case "cli_stuck": return ("Claude Code didn't stop", "\(still) Try again; if it keeps happening, restart your Mac.")
+        case "cancelled": return ("Sign-in cancelled", "\(still) Choose \(loginButtonTitle) to try again.")
+        case "timed_out":
+            return ("Sign-in took too long", "\(still) Choose \(loginButtonTitle) and finish in your browser within 15 minutes.")
+        case "cli_failed":
+            return ("Sign-in didn't finish", "\(still) If you declined in the browser, choose \(loginButtonTitle) to try again.")
+        case "not_signed_in":
+            return ("Claude isn't signed in", "\(still) Choose \(loginButtonTitle) and sign in with the account that has your Claude plan.")
+        case "unchanged":
+            return ("Your login wasn't renewed", "\(still) Choose \(loginButtonTitle) to try again.")
+        case "status_failed":
+            return ("Scout couldn't confirm the sign-in", "Claude said you're signed in, but Scout couldn't check. Try again in a minute.")
+        default:
+            return ("Sign-in didn't work", "\(still) Try again; if it keeps happening, copy the details for support.")
+        }
+    }
+
+    /// Failures where Details offers doing it by hand in Terminal: the only place Terminal is named.
+    static let loginTerminalReasons: Set<String> = ["no_claude", "cli_failed", "cli_stuck"]
+    static let loginTerminalHint = "Do it in Terminal: claude auth login"
 
     /// The sign-in problem the banner, the Health page and a run show, with the engine's words in Details.
     static func cannotSignInProblem(details: String?, renew: Bool = false) -> Problem {
@@ -229,13 +418,13 @@ nonisolated enum ClaudeSignIn {
             return Problem(severity: .warning,
                            title: "Scheduled runs' Claude sign-in expires soon",
                            impact: "When it expires, scheduled runs stop until you sign in again.",
-                           fix: "Choose \(buttonTitle) to renew it for another year.",
+                           fix: "Choose \(fallbackButtonTitle) to renew it for another year.",
                            details: details)
         }
         return Problem(severity: .error,
                        title: cannotSignInTitle,
                        impact: "Scheduled runs stop until they can sign in. Your Claude login on this Mac can't be refreshed by a run that starts on its own.",
-                       fix: "Choose \(buttonTitle) and approve in your browser. Scheduled runs then keep their own sign-in for a year.",
+                       fix: "Choose \(fallbackButtonTitle) and approve in your browser. Scheduled runs then keep their own sign-in for a year.",
                        details: details)
     }
 
@@ -254,13 +443,13 @@ nonisolated enum ClaudeSignIn {
         case "verify_failed" where checkReason == "no_claude":
             return ("Scout couldn't find Claude Code", "Nothing changed. Check the Claude program in Settings ▸ Advanced, then try again.")
         case "cancelled":
-            return ("Sign-in cancelled", "Nothing changed. Choose \(buttonTitle) to try again.")
+            return ("Sign-in cancelled", "Nothing changed. Choose \(fallbackButtonTitle) to try again.")
         case "timed_out":
-            return ("Sign-in took too long", "Nothing changed. Choose \(buttonTitle) and finish in your browser within 15 minutes.")
+            return ("Sign-in took too long", "Nothing changed. Choose \(fallbackButtonTitle) and finish in your browser within 15 minutes.")
         case "no_claude":
             return ("Scout couldn't find Claude Code", "Check the Claude program in Settings ▸ Advanced, then try again.")
         case "cli_failed":
-            return ("Sign-in didn't finish", "Nothing changed. If you declined in the browser, choose \(buttonTitle) to try again.")
+            return ("Sign-in didn't finish", "Nothing changed. If you declined in the browser, choose \(fallbackButtonTitle) to try again.")
         case "verify_rejected":
             return ("Claude didn't accept the new sign-in", "Nothing changed. Check that you signed in with the account that has your Claude plan, then try again.")
         case "verify_failed":

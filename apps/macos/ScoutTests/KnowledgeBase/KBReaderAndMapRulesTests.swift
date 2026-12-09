@@ -34,6 +34,16 @@ struct KBReaderAndMapRulesTests {
     /// the one offered, so the height is measured with the cap out of the way
     /// (`fixedSize` asks for the natural height): an overgrown header still
     /// fails here instead of hiding as clipped content.
+    @Test("Open in Obsidian opens the note at its path in the vault; a file that isn't a note gets no button")
+    func obsidianLink() {
+        #expect(KBEditorView.obsidianURL(forRelativePath: "knowledge-base/people/alex.md")?.absoluteString
+                == "obsidian://open?vault=Scout&file=knowledge-base/people/alex.md")
+        // A name can't end the value or add a parameter of its own.
+        #expect(KBEditorView.obsidianURL(forRelativePath: "knowledge-base/topics/q&a notes.md")?.absoluteString
+                == "obsidian://open?vault=Scout&file=knowledge-base/topics/q%26a%20notes.md")
+        #expect(KBEditorView.obsidianURL(forRelativePath: "knowledge-base/ontology/schema.yaml") == nil)
+    }
+
     @Test("the editor fits a narrow reader column without growing taller than the window",
           arguments: [Double(KnowledgeBaseView.minEditorWidth), 410.0, 520.0, 800.0])
     func editorFitsNarrowColumn(width: Double) async throws {

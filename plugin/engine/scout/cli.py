@@ -17,7 +17,7 @@ import typer
 from typer.core import TyperGroup
 
 from scout import __version__
-from scout.errors import ConfigError, ScoutError
+from scout.errors import ConfigError, ScoutError, error_site
 from scout.plural import agree, count
 
 if TYPE_CHECKING:
@@ -1423,7 +1423,7 @@ def hook_connector_log() -> None:
 
 @hook_app.command("session-tokens")
 def hook_session_tokens() -> None:
-    """Stop hook: sum message.usage and append a row to .scout-logs/session-tokens.jsonl."""
+    """Stop hook: sum message.usage and keep the session's row in .scout-logs/session-tokens.jsonl."""
     from scout.hooks.session_tokens import main as session_tokens_main
 
     raise typer.Exit(session_tokens_main())
@@ -2206,7 +2206,7 @@ def kb_usage(
                 try:
                     index.run(use_gh=False, render=False)
                 except Exception as e:
-                    print(f"scout: kb usage: refresh failed: {type(e).__name__}", file=sys.stderr)
+                    print(f"scout: kb usage: refresh failed: {error_site(e)}", file=sys.stderr)
             else:
                 print("scout: kb usage: refresh skipped: --repo is not the Scout data directory", file=sys.stderr)
         note: list[str] = []
@@ -2225,7 +2225,7 @@ def kb_usage(
                     + (f", {result.errors} errors" if result.errors else "")
                 )
             except Exception as e:
-                print(f"scout: kb usage: backfill failed: {type(e).__name__}", file=sys.stderr)
+                print(f"scout: kb usage: backfill failed: {error_site(e)}", file=sys.stderr)
         doc = usage_report(vault, who, since=start, now=now, page=rel)
         return Output(data=doc, lines=[*note, *render_text(doc)], labels=doc_labels(doc))
 
@@ -3266,6 +3266,15 @@ def mcp_serve(
     print(
         f"scoutctl mcp serve: {vault} on http://{bound_host!s}:{bound_port}{ms.ENDPOINT}", file=sys.stderr, flush=True
     )
+    from scout.kb.read import find_rg
+
+    if find_rg() is None:
+        print(
+            "scoutctl mcp serve: rg (ripgrep) isn't on PATH, so search reads every file in Python, "
+            "which is much slower on a large vault: `brew install ripgrep`, then restart the server",
+            file=sys.stderr,
+            flush=True,
+        )
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -5944,14 +5953,27 @@ def _register_auth() -> None:
         raise typer.Exit(code=code)
 
     @auth_app.command("status")
-    def cli_auth_status(json_out: bool = typer.Option(False, "--json", help="Emit JSON.")) -> None:
-        """Which sign-in scheduled runs use and, for a token, when it expires. Exits 1 on a problem."""
+    def cli_auth_status(
+        json_out: bool = typer.Option(False, "--json", help="Emit JSON."),
+        claude_bin: str = typer.Option("", "--claude-bin", help="The claude CLI. Default: auto-detect."),
+    ) -> None:
+        """Which sign-in scheduled runs use, when the token expires and when the Claude login ends. Exits 1 on a
+        problem with the token."""
+        import dataclasses as _dc
         import json as _json
         import os as _os
 
         from scout import claude_auth as _ca
+        from scout import claude_login as _cl
+        from scout import claude_sign_in as _si
 
-        st = _ca.status()
+        # A scheduled run (health tells one to run this) gets no login read: it would read the run's own login,
+        # start `claude` and `ps` on every call, and its answer must never reach the owner's record.
+        login = None
+        if not _ca._not_the_owner():
+            login = _cl.read_login_state(_si.claude_bin_or_default(claude_bin))
+            _ca.record_login_state(login, source="auth-status", owner_checked=True)
+        st = _dc.replace(_ca.status(), login=login)
         if json_out:
             typer.echo(_json.dumps(st.to_dict()))
         else:
@@ -6032,6 +6054,8 @@ def _register_auth() -> None:
         from scout import claude_auth as _ca
         from scout import claude_sign_in as _si
 
+        _engine_owner_only("sign scheduled runs in to Claude")
+
         def emit(payload: dict) -> None:
             if json_out:
                 typer.echo(_json.dumps(payload))
@@ -6079,6 +6103,73 @@ def _register_auth() -> None:
                     typer.echo(result.status.describe())
                     if result.verify is not None and result.verify.connectors is not None:
                         typer.echo(result.verify.connectors.describe())
+        raise typer.Exit(code=0 if result.ok else 2 if result.reason == "no_claude" else 1)
+
+    @auth_app.command("login")
+    def cli_auth_login(
+        json_out: bool = typer.Option(False, "--json", help="Emit progress and the result as JSON lines."),
+        claude_bin: str = typer.Option("", "--claude-bin", help="The claude CLI. Default: auto-detect."),
+    ) -> None:
+        """Sign in to Claude again: renew the interactive login scheduled runs use, in your browser.
+
+        Runs `claude auth login` on a terminal Scout owns, so it opens your browser, then reads the
+        login back to confirm it. The stored long-lived token, if any, is left alone. If the sign-in
+        page shows a code, type it on stdin. Exit: 0 signed in, 1 not (see the reason), 2 couldn't start.
+        """
+        import json as _json
+        import sys as _sys
+
+        from scout import claude_auth as _ca
+        from scout import claude_login as _cl
+        from scout import claude_sign_in as _si
+
+        _engine_owner_only("sign in to Claude again")
+        try:
+            interactive = _sys.stdin.isatty()
+        except (OSError, ValueError):
+            interactive = False
+        if not json_out and not interactive:
+            typer.echo("scoutctl auth login needs a terminal or --json (the Scout app uses --json).")
+            raise typer.Exit(code=2)
+
+        def emit(payload: dict) -> None:
+            if json_out:
+                typer.echo(_json.dumps(payload))
+            _sys.stdout.flush()
+
+        def on_event(ev: _si.SignInEvent) -> None:
+            if json_out:
+                emit(ev.to_dict())
+            elif ev.kind == "waiting_for_browser" and ev.url:
+                typer.echo(f"If your browser didn't open, sign in here: {ev.url}")
+            elif ev.kind == "code_prompt":
+                typer.echo("If the page shows a code, type it here and press Return.")
+            elif ev.kind == "verifying":
+                typer.echo("Checking the Claude login…")
+
+        code_fd: int | None = None
+        if not interactive:  # the app types a code the sign-in page showed on stdin
+            try:
+                code_fd = _sys.stdin.fileno()
+            except (OSError, ValueError):
+                code_fd = None
+        store = _ca.default_store()
+        # The same lock as `auth sign-in` and `auth clear`: one sign-in at a time.
+        with _si.sign_in_lock(_si.lock_path(store)) as refusal, _si.no_core_dumps(), _si.cancel_on_signals():
+            try:
+                if refusal is not None:
+                    result = _cl.refused_login(store, refusal)
+                else:
+                    result = _cl.log_in(
+                        store, claude_bin=_si.claude_bin_or_default(claude_bin), on_event=on_event, code_fd=code_fd
+                    )
+            except _si.Cancelled:  # stopped before the sign-in began: nothing ran
+                result = _cl.LoginResult(False, "cancelled", "The sign-in was cancelled.", None, _ca.status(store))
+            # Still inside cancel_on_signals: a stop signal now is ignored, so the done line is whole.
+            if json_out:
+                emit(result.to_dict())
+            else:
+                typer.echo(result.message)
         raise typer.Exit(code=0 if result.ok else 2 if result.reason == "no_claude" else 1)
 
     @auth_app.command("verify")
@@ -7065,6 +7156,12 @@ def _register_phases() -> None:
         apply: bool = typer.Option(
             False, "--apply", help="Write the round-trip-verified edits into phases/ (default: dry-run report)"
         ),
+        date_opt: str = typer.Option(
+            "",
+            "--date",
+            help="YYYY-MM-DD for the <!-- backported DATE --> line --apply puts on each section it edits "
+            "(default: today)",
+        ),
         vault_opt: str = typer.Option("", "--vault", help="Vault path (default: the resolved Scout data dir)"),
         plugin_root_opt: str = typer.Option(
             "",
@@ -7079,15 +7176,23 @@ def _register_phases() -> None:
         snapshot, maps each divergence to a phase fragment, conservatively
         re-templatizes it, and — only for hunks that round-trip — writes it back
         so a future /scout-update re-render carries it forward instead of
-        sidecaring. Default is a read-only report; --apply writes the ✓ hunks.
+        sidecaring. Default is a read-only report; --apply writes the ✓ hunks and
+        marks each section it edits with a <!-- backported DATE --> line (--date,
+        default today; a later date replaces an earlier one). Assembly drops that
+        line, so it never reaches a brain file. A re-run before /scout-update
+        reports the edits it already wrote as "already in phases" and writes nothing.
         --apply refuses to write into the engine scheduled runs use (the engine
         pointer's root): pass --plugin-root to a separate clone instead. Never
         commits, pushes, or opens a PR — the operator does that.
         """
+        import datetime as _dt
+        import re
+
         from scout import paths as _paths
         from scout.engine_checkout import refuse_live_engine_write
         from scout.scripts.bootstrap import _template_vars, load_custom
         from scout.scripts.brain_merge import BRAIN_KINDS
+        from scout.scripts.phase_assembly import backport_marker
         from scout.scripts.phase_backport import (
             build_rendered_sections,
             bundle_files,
@@ -7096,6 +7201,24 @@ def _register_phases() -> None:
             plan_backport,
         )
 
+        today = _dt.date.today().isoformat()
+        if date_opt:
+            try:
+                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_opt):
+                    raise ValueError
+                marker_date = _dt.date.fromisoformat(date_opt).isoformat()
+            except ValueError:
+                typer.echo(
+                    f"scoutctl phases backport: --date must be a calendar date as YYYY-MM-DD, got {date_opt!r}",
+                    err=True,
+                )
+                raise typer.Exit(code=2) from None
+            # A section keeps its latest marker date, so a future one (a typo) would never move again.
+            if marker_date > today:
+                typer.echo(f"scoutctl phases backport: --date {marker_date} is after today ({today})", err=True)
+                raise typer.Exit(code=2)
+        else:
+            marker_date = today
         vault = Path(vault_opt).expanduser() if vault_opt else _paths.data_dir()
         plugin_root = Path(plugin_root_opt).expanduser() if plugin_root_opt else None
         if plugin_root is not None and not (plugin_root / "phases").is_dir():
@@ -7133,7 +7256,7 @@ def _register_phases() -> None:
             results = plan_backport(snap.read_text(encoding="utf-8"), live.read_text(encoding="utf-8"), sections, vars_)
             plans.append((k, sections, results))
         all_applied = combine_applied([[r for r in results if r.status == "applied"] for _k, _s, results in plans])
-        bundle = bundle_files(all_applied, [s for _k, sections, _r in plans for s in sections])
+        bundle = bundle_files(all_applied, [s for _k, sections, _r in plans for s in sections], date=marker_date)
 
         # The plugin repo is public (#453, spec §8.4): a bundle naming a private
         # note is refused, dry run or not, before anything is reported or written.
@@ -7151,15 +7274,19 @@ def _register_phases() -> None:
 
         for k, _sections, results in plans:
             applied = [r for r in results if r.status == "applied"]
+            already = [r for r in results if r.status == "already"]
             review = [r for r in results if r.status == "needs-review"]
             unmapped = [r for r in results if r.status == "unmapped"]
 
+            already_note = f" · {len(already)} already in phases" if already else ""
             typer.echo(
                 f"\nphases backport — {k} ({count(len(results), 'hunk')}: "
-                f"{len(applied)} applied · {len(review)} needs-review · {len(unmapped)} unmapped)"
+                f"{len(applied)} applied · {len(review)} needs-review · {len(unmapped)} unmapped{already_note})"
             )
             for r in applied:
                 typer.echo(f"  ✓ applied      {r.phase_file}  «{r.section_name}»  (+{count(len(r.added), 'line')})")
+            for r in already:
+                typer.echo(f"  = already in   {r.phase_file}  «{r.section_name}»  ({r.reason})")
             for r in review:
                 where = f"{r.phase_file} «{r.section_name}»" if r.phase_file else "—"
                 extra = f" [risky: {', '.join(r.risky_hits)}]" if r.risky_hits else ""
@@ -7174,7 +7301,7 @@ def _register_phases() -> None:
                 from scout import safe_write
 
                 safe_write.atomic_write_text(pf, text)
-                typer.echo(f"  → wrote {pf}")
+                typer.echo(f"  → wrote {pf} (marked {backport_marker(marker_date)})")
 
         if apply:
             typer.echo(
@@ -7272,6 +7399,48 @@ def self_update_check(json_out: bool = typer.Option(False, "--json")) -> None:
             else f"up to date ({status.installed})"
         )
         typer.echo(msg)
+
+
+vault_app = typer.Typer(help="Upkeep of the vault's own git repository.")
+app.add_typer(vault_app, name="vault")
+
+
+@vault_app.command("maintenance")
+def vault_maintenance_cmd(
+    vault: str | None = typer.Option(None, "--vault", help="The vault (default: SCOUT_DATA_DIR / cwd)."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Report what would be done; change nothing."),
+    as_json: bool = typer.Option(False, "--json", help="Emit the report as JSON."),
+    scheduled: bool = typer.Option(
+        False, "--scheduled", help="As the schedule tick runs it weekly: one at a time, the outcome recorded."
+    ),
+) -> None:
+    """Pack the vault's git store and clear what interrupted git processes left; prints before and after counts.
+
+    Runs `git gc --auto` and `git worktree prune`, and removes temp objects and a git maintenance lock more than
+    a day old (scout.vault_maintenance). Refuses while a run holds the vault's lock. Exits 1 when refused or when
+    a step failed. With --scheduled a run in progress is "later" (exit 0), and the outcome goes to
+    .scout-logs/vault-maintenance.json for the next tick and the doctor.
+    """
+    import json as _json
+
+    from scout import paths as _paths
+    from scout import vault_maintenance
+
+    if scheduled:
+        if dry_run or as_json:
+            raise typer.BadParameter("--scheduled takes neither --dry-run nor --json")
+        raise typer.Exit(vault_maintenance.run_scheduled(_paths.data_dir(vault), echo=typer.echo))
+    try:
+        report = vault_maintenance.run(_paths.data_dir(vault), dry_run=dry_run)
+    except vault_maintenance.MaintenanceError as e:
+        if as_json:
+            typer.echo(_json.dumps({"schema_version": vault_maintenance.SCHEMA_VERSION, "ok": False, "error": str(e)}))
+        else:
+            typer.echo(f"vault maintenance: {e}", err=True)
+        raise typer.Exit(1) from e
+    typer.echo(_json.dumps(report.to_dict()) if as_json else report.render())
+    if not report.ok:
+        raise typer.Exit(1)
 
 
 # In-place edits to the vault's scout-config.yaml. The file has several

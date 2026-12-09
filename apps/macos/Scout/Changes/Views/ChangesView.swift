@@ -7,8 +7,9 @@ struct ChangeSelection: Identifiable, Equatable {
 
 /// The Changes tab: what Scout changed about itself and whether it helped.
 ///
-/// Top to bottom: the banners, the digest card, then the slots the next tasks fill (the "needs
-/// your OK" strip, the engagement trend and the change list). Everything is read through
+/// Top to bottom: the banners, the digest card, what needs the owner's OK, the rules changed without
+/// asking (recent ones as rows, older ones as one line), the engagement trend and the change list.
+/// Everything is read through
 /// `ChangesService`; the owner's decisions go through `ChangesDecisions` and never touch a file.
 struct ChangesView: View {
     @EnvironmentObject var service: ChangesService
@@ -31,7 +32,6 @@ struct ChangesView: View {
     static let noChangesMessage = "No changes recorded yet."
     static let unsupportedMessage = "Update Scout's engine to see this page."
     static let unverifiedBanner = "Scout couldn't check these changes against git just now, so they're shown unconfirmed and Undo is off."
-    static let calibratingBanner = "Calibrating: verdicts are shown, but nothing acts on them yet."
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -131,18 +131,21 @@ struct ChangesView: View {
             DSBanner(tone: .warning, title: Self.refreshBanner(problem))
         }
         ForEach(Self.bannerTitles(for: snapshot.changes), id: \.self) { title in
-            DSBanner(tone: title == Self.unverifiedBanner ? .warning : .info, title: title)
+            DSBanner(tone: .warning, title: title)
         }
-        DigestCard(digest: snapshot.digest)
+        DigestCard(digest: snapshot.digest,
+                   testingCount: DigestCard.testingCount(rows: snapshot.changes.changes,
+                                                         listed: snapshot.digest.testing.count))
         NeedsOKStrip(items: snapshot.changes.needsOK, vaultDirectory: vaultDirectory,
                      decisions: decisions, service: service)
         // Nil while the history is unverified too: the banner above already says that, so stay quiet then.
         if snapshot.changes.verified || snapshot.changes.governanceBypassed != nil {
-            BypassedStrip(items: snapshot.changes.governanceBypassed,
-                          onOpen: { opened = ChangeSelection(id: $0) })
+            BypassedStrip(items: snapshot.changes.governanceBypassed, now: Date(),
+                          canOpen: { ChangeDescription.opens($0, in: snapshot.changes.changes) },
+                          onOpen: { open($0, in: snapshot.changes.changes) })
         }
         EngagementTrendView(days: snapshot.engagement.days, changes: snapshot.changes.changes,
-                            today: Date(), onSelect: { opened = ChangeSelection(id: $0) })
+                            today: Date(), onSelect: { open($0, in: snapshot.changes.changes) })
         changeList(snapshot)
     }
 
@@ -164,12 +167,13 @@ struct ChangesView: View {
                 let ringed = KeyboardListNavigation.ringed(cursorID, in: shown.map(\.id))
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(shown) { row in
-                        ChangeCard(row: row, days: snapshot.engagement.days) {
+                        // A change with nothing more to say than its card is not a button.
+                        ChangeCard(row: row, onOpen: ChangeDescription.hasMoreThanItsRow(row) ? {
                             cursorID = row.id
                             // In the click's own action (see `SchedulesMasterTable.row`).
                             listFocused = true
                             opened = ChangeSelection(id: row.id)
-                        }
+                        } : nil)
                         .dsContainerItem()
                         .dsCursorRing(ringed == row.id, cornerRadius: 8)
                         .id(row.id)
@@ -187,6 +191,7 @@ struct ChangesView: View {
                     guard listFocused, let id = KeyboardListNavigation.ringed(cursorID, in: shown.map(\.id)) else {
                         return .ignored
                     }
+                    guard ChangeDescription.opens(id, in: shown) else { return .ignored }
                     opened = ChangeSelection(id: id)
                     return .handled
                 }
@@ -198,6 +203,13 @@ struct ChangesView: View {
         }
     }
 
+    /// Opens a change's detail, from the chart or the flagged-edits strip. A change that is no longer in the
+    /// list, or has nothing more to say than its card, opens nothing.
+    private func open(_ id: String, in rows: [ChangeRow]) {
+        guard ChangeDescription.opens(id, in: rows) else { return }
+        opened = ChangeSelection(id: id)
+    }
+
     // MARK: - Pure rules
 
     /// The banner over a snapshot a later refresh couldn't replace.
@@ -205,12 +217,9 @@ struct ChangesView: View {
         "Couldn't refresh this page: \(problem) Showing what Scout read last."
     }
 
-    /// The banners, in the order they show: unverified first, then calibrating.
+    /// The banners over a loaded history: only that it couldn't be confirmed.
     static func bannerTitles(for changes: ChangesDocument) -> [String] {
-        var titles: [String] = []
-        if !changes.verified { titles.append(unverifiedBanner) }
-        if changes.calibrating { titles.append(calibratingBanner) }
-        return titles
+        changes.verified ? [] : [unverifiedBanner]
     }
 
     /// The sidebar badge: governance changes awaiting your OK plus suspect changes not yet undone.

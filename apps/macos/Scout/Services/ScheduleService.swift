@@ -17,6 +17,10 @@ final class ScheduleService: ObservableObject {
     /// user saw an empty heartbeat strip with no clue why (e.g. scoutctl
     /// not on the GUI app's PATH).
     @Published private(set) var lastError: String? = nil
+    /// The engine has answered at least once, with a schedule or an error.
+    /// Until then an empty `upcoming` means "not read yet", not "nothing is
+    /// scheduled".
+    @Published private(set) var hasLoaded = false
 
     private let runner: any ProcessRunner
     private let scoutctl: URL
@@ -71,6 +75,7 @@ final class ScheduleService: ObservableObject {
     /// `upcoming.first` and get the soonest fire. The window is
     /// `lookAheadHours`, so every configured slot is in the list.
     func refresh() async {
+        defer { if !hasLoaded { hasLoaded = true } }
         let output: ProcessResult
         do {
             output = try await runner.run(

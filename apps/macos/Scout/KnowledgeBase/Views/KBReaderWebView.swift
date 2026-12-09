@@ -9,14 +9,17 @@ import AppKit
 /// `source` by `KBReaderDocument`, line for line, so the rest of the note is
 /// untouched.
 ///
-/// Block edits go into the draft as you type and are saved with ⌘S, like any
-/// other edit. A comment, or retracting one, saves at once (`onRequestSave`),
-/// as Scout's comments always have.
+/// Block edits go into the draft as you type. A comment, or retracting one,
+/// saves at once (`onRequestSave`), as Scout's comments always have. A
+/// finished block or cell edit and a ticked task call `onEditFinished`: the
+/// note view saves then too, now that it has no Save button.
 struct KBReaderWebView: View {
     @Binding var source: String
     /// Resolves a wikilink target to a note path, or nil when there's no note.
     let resolve: (String) -> String?
     var onRequestSave: () -> Void = {}
+    /// An in-place edit was finished (not discarded), or a task was ticked.
+    var onEditFinished: () -> Void = {}
     /// ⌘F's find bar searches this page (UI audit #77).
     var find: KBFindController? = nil
     /// False on a page the Knowledge Base doesn't change (a Lab page,
@@ -95,6 +98,7 @@ struct KBReaderWebView: View {
         let binding = $source
         let session = session
         let requestSave = onRequestSave
+        let editFinished = onEditFinished
         let wiki = kbWikilinkHandler, tag = kbTagHandler, openNote = openKBNote
         bridge.onExternalLink = { url in
             if LinkSchemePolicy.allowsExternalOpen(url) { NSWorkspace.shared.open(url) }
@@ -122,6 +126,7 @@ struct KBReaderWebView: View {
                 Self.applyEdit(body, source: binding, session: session)
             case "editDone":
                 Self.sendRender(bridge, source: binding.wrappedValue, resolve: resolve, reset: false, session: session, force: true)
+                editFinished()
             case "editDiscard":
                 if let edit = session.inline {
                     session.inline = nil
@@ -155,6 +160,7 @@ struct KBReaderWebView: View {
                       let updated = KBReaderDocument.toggleTask(in: binding.wrappedValue, line: line)
                 else { return }
                 binding.wrappedValue = updated
+                editFinished()
             default:
                 break
             }

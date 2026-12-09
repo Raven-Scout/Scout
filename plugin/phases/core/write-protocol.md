@@ -33,4 +33,4 @@ The vault is a folder tree of **small, linked documents**, not a journal. A git 
 
 ### When the hook blocks your commit
 
-The hook output names the file, the check and the fix. Fix it and commit again. **Only after two failed fix attempts**, commit with `SCOUT_LINT_OVERRIDE="<why>" scripts/git-safe-commit.sh "<message>" <paths…>`. The override is logged to `.scout-logs/lint-overrides.log` and the next dreaming run must clean it up. It never lifts a privacy block: fix those. Never pass `--no-verify`.
+The hook output names the file, the check and the fix. Fix it and commit again. **Only after two failed fix attempts**, commit with `scripts/git-safe-commit.sh --lint-override "<why>" "<message>" <paths…>`. The override is logged to `.scout-logs/lint-overrides.log` and the next dreaming run must clean it up. It never lifts a privacy block: fix those. Never pass `--no-verify`.

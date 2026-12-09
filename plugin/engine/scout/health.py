@@ -2652,11 +2652,12 @@ _CONNECTORS_TOKEN_FIX_PRE_P1 = (
     "after that they have no fallback if the sign-in lapses."
 )
 _CONNECTORS_ENV_FIX = "Remove CLAUDE_CODE_OAUTH_TOKEN from the scheduler's environment so runs use your Claude login"
-_CONNECTORS_UNAVAILABLE_FIX = (
-    "Check your connectors at claude.ai (Settings > Connectors), then sign in to Claude again: claude auth login"
-)
+# Signing in again is the Mac app's "Sign in to Claude again", or `scoutctl auth login` without the app (#956):
+# both renew the login and record its new end date, which `claude auth login` alone doesn't.
+_SIGN_IN_AGAIN = 'choose "Sign in to Claude again" in the Scout app, or run: scoutctl auth login'
+_CONNECTORS_UNAVAILABLE_FIX = f"Check your connectors at claude.ai (Settings > Connectors), then {_SIGN_IN_AGAIN}"
 LOGIN_ENDING_AHEAD = timedelta(days=5)
-_LOGIN_FIX = "Sign in to Claude again: claude auth login"
+_LOGIN_FIX = _SIGN_IN_AGAIN[0].upper() + _SIGN_IN_AGAIN[1:]
 
 
 def _login_ends_at(home: Path | None) -> datetime | None:

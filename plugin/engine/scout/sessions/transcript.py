@@ -18,13 +18,18 @@ from pathlib import Path
 from typing import Any
 
 from scout.sessions._atomic import atomic_write_text
+from scout.sessions.cli_home import encode_dirname
 from scout.sessions.model import LastTurn, TranscriptInfo, dt_to_iso, parse_iso
 from scout.sessions.stats import BuildStats
 
 TRANSCRIPT_CACHE_FILENAME = "sessions-transcripts.cache.json"
 
-_CACHE_VERSION = 2
+_CACHE_VERSION = 3  # 3: head facts (#368)
 _HEAD_LINES_FOR_FIRST_MSG = 50
+_CUSTOM_TITLE_HEAD_LINES = 5  # Scout's `claude -p` runs write a custom-title row first
+# How far into a transcript to look for the record whose `cwd` the project dir encodes.
+# Claude Code writes `cwd` on nearly every row; the matching one is rarely past line 60.
+_CWD_HEAD_LINES = 200
 _MAX_FILES_TOUCHED = 10
 _FIRST_MSG_MAX_CHARS = 500
 _HEAD_CHECK_BYTES = 4096
@@ -108,6 +113,93 @@ def extract_files_touched(jsonl_path: Path, home: Path | None = None) -> list[st
     except OSError:
         return []
     return sorted(seen)[:_MAX_FILES_TOUCHED]
+
+
+# ----- head facts (#212, #368) -----------------------------------------------------------
+#
+# A CLI-only session has no desktop record, so its title and directory come from the head of
+# its own transcript: a custom-title row in the first 5 lines, and the cwd its rows record in
+# the first 200. The rows carry the real path; the project-dir name is a lossy encoding of it.
+# A session that moved into a worktree records more than one, and only the launch directory
+# encodes to the dir name. The parse scans the head from the bytes it already read, as text
+# mode reads them, and the checkpoint carries the scan, so an unchanged or grown transcript is
+# never opened for its head alone.
+
+
+@dataclass(frozen=True)
+class TranscriptHead:
+    """What a transcript's head says about its session. Not part of the index schema."""
+
+    recorded_cwd: str | None  # the first cwd that encodes to the dir name, else the first cwd at all
+    custom_title: str | None
+
+
+@dataclass
+class _HeadScan:
+    """Where a head scan stands. It stops at 200 lines, or sooner once both facts are final."""
+
+    lines: int = 0  # head lines scanned
+    cwd_match: str | None = None  # the first cwd that encodes to the dir name
+    cwd_first: str | None = None  # the first cwd before it
+    custom_title: str | None = None
+
+    def done(self) -> bool:
+        title_final = self.custom_title is not None or self.lines >= _CUSTOM_TITLE_HEAD_LINES
+        return self.lines >= _CWD_HEAD_LINES or (self.cwd_match is not None and title_final)
+
+    def feed(self, lines: Iterable[str], dirname: str) -> None:
+        for line in lines:
+            if self.done():
+                return
+            i, self.lines = self.lines, self.lines + 1
+            if i < _CUSTOM_TITLE_HEAD_LINES and self.custom_title is None and '"custom-title"' in line:
+                obj = _text_dict(line)
+                title = obj.get("customTitle") if obj is not None else None
+                if isinstance(title, str) and title:
+                    self.custom_title = title
+            if self.cwd_match is None and '"cwd"' in line:
+                obj = _text_dict(line)
+                cwd = obj.get("cwd") if obj is not None else None
+                if isinstance(cwd, str) and cwd:
+                    if encode_dirname(cwd) == dirname:
+                        self.cwd_match = cwd
+                    elif self.cwd_first is None:
+                        self.cwd_first = cwd
+
+    def feed_bytes(self, data: bytes, dirname: str) -> None:
+        """Feed whole lines of a transcript's bytes, decoded exactly as ``open(..., "r")`` decodes."""
+        if data and not self.done():
+            self.feed(io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="replace"), dirname)
+
+    def head(self) -> TranscriptHead:
+        return TranscriptHead(recorded_cwd=self.cwd_match or self.cwd_first, custom_title=self.custom_title)
+
+
+def _text_dict(line: str) -> dict[str, Any] | None:
+    try:
+        obj = json.loads(line)
+    except json.JSONDecodeError:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def _published_head(scan: _HeadScan, partial: bytes, dirname: str) -> TranscriptHead:
+    """The head as text mode reads the file now: a trailing partial line counts too."""
+    if partial and not scan.done():
+        scan = replace(scan)
+        scan.feed_bytes(partial, dirname)
+    return scan.head()
+
+
+def read_transcript_head(path: Path) -> TranscriptHead:
+    """Read a transcript's head facts from the file itself; none when it cannot be read."""
+    scan = _HeadScan()
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as f:
+            scan.feed(f, path.parent.name)
+    except OSError:
+        return TranscriptHead(recorded_cwd=None, custom_title=None)
+    return scan.head()
 
 
 # ----- one forward pass (1b spec §3.4) -------------------------------------------------
@@ -295,12 +387,17 @@ class Checkpoint:
     last_assistant: str | None
     pending_questions: list[str]
     last_ts: str | None
+    head_lines: int  # the head scan's state at offset (#368)
+    cwd_match: str | None
+    cwd_first: str | None
+    custom_title: str | None
 
 
 @dataclass
 class CachedTranscript:
     info: TranscriptInfo
     checkpoint: Checkpoint | None  # None when the file could not be read: always parsed again
+    head: TranscriptHead | None = None  # the head facts as published; None exactly when checkpoint is
 
 
 def _first_prompt_final(first: str, lines: int, partial: bytes) -> bool:
@@ -310,7 +407,14 @@ def _first_prompt_final(first: str, lines: int, partial: bytes) -> bool:
 
 
 def _checkpoint(
-    state: _State, st: os.stat_result, *, offset: int, head: bytes, lines: int, first_final: bool
+    state: _State,
+    st: os.stat_result,
+    *,
+    offset: int,
+    head: bytes,
+    lines: int,
+    first_final: bool,
+    scan: _HeadScan,
 ) -> Checkpoint:
     return Checkpoint(
         dev=st.st_dev,
@@ -326,7 +430,15 @@ def _checkpoint(
         last_assistant=state.last_assistant,
         pending_questions=sorted(state.pending),
         last_ts=state.last_ts,
+        head_lines=scan.lines,
+        cwd_match=scan.cwd_match,
+        cwd_first=scan.cwd_first,
+        custom_title=scan.custom_title,
     )
+
+
+def _resume_head(cp: Checkpoint) -> _HeadScan:
+    return _HeadScan(lines=cp.head_lines, cwd_match=cp.cwd_match, cwd_first=cp.cwd_first, custom_title=cp.custom_title)
 
 
 def _resume(cp: Checkpoint) -> _State:
@@ -351,6 +463,8 @@ def _full(path: Path, st: os.stat_result, home_prefix: str, stats: BuildStats) -
     end, partial = _consume(state, data, home_prefix)
     first = _first_message_of(data)
     lines = data.count(b"\n", 0, end)
+    scan = _HeadScan()
+    scan.feed_bytes(data[:end], path.parent.name)
     cp = _checkpoint(
         state,
         st,
@@ -358,8 +472,13 @@ def _full(path: Path, st: os.stat_result, home_prefix: str, stats: BuildStats) -
         head=data[: min(_HEAD_CHECK_BYTES, end)],
         lines=lines,
         first_final=_first_prompt_final(first, lines, partial),
+        scan=scan,
     )
-    return CachedTranscript(info=_info(path, st, state, partial, first, home_prefix), checkpoint=cp)
+    return CachedTranscript(
+        info=_info(path, st, state, partial, first, home_prefix),
+        checkpoint=cp,
+        head=_published_head(scan, partial, path.parent.name),
+    )
 
 
 def _tail(
@@ -384,9 +503,12 @@ def _tail(
         final = _first_prompt_final(first, lines, partial)
     if len(head) < _HEAD_CHECK_BYTES:  # the identity check grows with the file, up to 4 KB
         head = (head + data)[: min(_HEAD_CHECK_BYTES, offset)]
+    scan = _resume_head(cp)
+    scan.feed_bytes(data[:end], path.parent.name)  # nothing to do once the head is final
     return CachedTranscript(
         info=_info(path, st, state, partial, first, home_prefix),
-        checkpoint=_checkpoint(state, st, offset=offset, head=head, lines=lines, first_final=final),
+        checkpoint=_checkpoint(state, st, offset=offset, head=head, lines=lines, first_final=final, scan=scan),
+        head=_published_head(scan, partial, path.parent.name),
     )
 
 
@@ -448,7 +570,30 @@ def transcript_info(
     return entry.info
 
 
-# ----- cache file (version 2) ----------------------------------------------------------
+def transcript_head(
+    path: Path,
+    *,
+    cache: dict[str, CachedTranscript],
+    home: Path | None = None,
+    stats: BuildStats | None = None,
+) -> TranscriptHead:
+    """A transcript's head facts, through ``transcript_info`` and its cache (#368): an unchanged
+    transcript is not opened, a grown one is read only from its checkpoint. When the parse
+    could not read the file, the head is read on its own, as it always was before.
+
+    Raises like ``transcript_info``.
+    """
+    if stats is None:
+        stats = BuildStats()
+    transcript_info(path, cache=cache, home=home, stats=stats)
+    head = cache[str(path)].head
+    if head is not None:
+        return head
+    stats.cli_only_heads_read += 1
+    return read_transcript_head(path)
+
+
+# ----- cache file (version 3) ----------------------------------------------------------
 
 
 def _is_int(v: Any) -> bool:
@@ -501,6 +646,9 @@ def _cached_checkpoint(v: Any) -> Checkpoint | None:
         and all(isinstance(x, str) for x in pending)
         and (v["last_assistant"] is None or v["last_assistant"] in _ASSISTANT_KINDS)
         and (last_ts is None or isinstance(last_ts, str))
+        and _is_int(v.get("head_lines"))
+        and 0 <= v["head_lines"] <= _CWD_HEAD_LINES
+        and all(k in v and _str_or_none(v[k]) for k in ("cwd_match", "cwd_first", "custom_title"))
     ):
         return None
     return Checkpoint(
@@ -517,19 +665,35 @@ def _cached_checkpoint(v: Any) -> Checkpoint | None:
         last_assistant=v["last_assistant"],
         pending_questions=list(pending),
         last_ts=last_ts,
+        head_lines=v["head_lines"],
+        cwd_match=v["cwd_match"],
+        cwd_first=v["cwd_first"],
+        custom_title=v["custom_title"],
     )
 
 
+def _str_or_none(v: Any) -> bool:
+    return v is None or isinstance(v, str)
+
+
+def _cached_head(v: Any) -> TranscriptHead | None:
+    """Rebuild cached head facts, or None when any field is missing or has the wrong type."""
+    if not isinstance(v, dict) or not all(k in v and _str_or_none(v[k]) for k in ("recorded_cwd", "custom_title")):
+        return None
+    return TranscriptHead(recorded_cwd=v["recorded_cwd"], custom_title=v["custom_title"])
+
+
 def _cached_transcript(v: Any) -> CachedTranscript | None:
-    if not isinstance(v, dict) or "checkpoint" not in v:
+    if not isinstance(v, dict) or "checkpoint" not in v or "head" not in v:
         return None
     info = _cached_info(v.get("info"))
     if info is None:
         return None
-    if v["checkpoint"] is None:
-        return CachedTranscript(info=info, checkpoint=None)
+    if v["checkpoint"] is None:  # the file could not be read: it has no head facts either
+        return CachedTranscript(info=info, checkpoint=None) if v["head"] is None else None
     cp = _cached_checkpoint(v["checkpoint"])
-    return None if cp is None else CachedTranscript(info=info, checkpoint=cp)
+    head = _cached_head(v["head"])
+    return None if cp is None or head is None else CachedTranscript(info=info, checkpoint=cp, head=head)
 
 
 def load_transcript_cache(cache_path: Path) -> dict[str, CachedTranscript]:
@@ -565,10 +729,13 @@ __all__ = [
     "TRANSCRIPT_CACHE_FILENAME",
     "CachedTranscript",
     "Checkpoint",
+    "TranscriptHead",
     "extract_files_touched",
     "extract_first_message",
     "load_transcript_cache",
     "parse_transcript",
+    "read_transcript_head",
+    "transcript_head",
     "transcript_info",
     "write_transcript_cache",
 ]
