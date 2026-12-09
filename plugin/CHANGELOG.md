@@ -27,7 +27,7 @@ entries from PRs opened before fragments existed; prepare moves them too.
 - `scoutctl lab standing set` writes a thread's short "where it stands", and research runs rewrite it for every thread they worked, as their last thread update. `scoutctl lab lint` now warns when an active thread's "where it stands" is missing or older than its latest results.
 - **The vault's git store is now maintained about once a week, on its own** (#923). The schedule tick starts
   `scoutctl vault maintenance --scheduled` in the background: a plain git job, with no session and no tokens. It
-  starts only on a tick with no slot due, none in the next half hour and no run in progress, and never two at
+  starts only on a tick with no slot due, none in the next 37 minutes or so and no run in progress, and never two at
   once. A run in progress means "later", not a failure. A failed or timed-out one is retried a day later, then
   less often, and `scoutctl bootstrap doctor` gives the reason until a good run clears it; each scheduled run's
   output goes to `.scout-logs/vault-maintenance.log`. Switch it off or change the interval under
@@ -69,8 +69,8 @@ entries from PRs opened before fragments existed; prepare moves them too.
   files more than a day old, runs `git worktree prune` (only records whose folder is gone) and runs `git gc --auto`
   in the foreground, never `--prune=now` or `--aggressive`. It prints before and after counts, has `--dry-run` and
   `--json`, and refuses while a run holds the vault's lock. It works only on the vault's own repository, never
-  one that merely contains the vault's folder, and its output names no path outside the vault. Nothing runs it on
-  a schedule yet.
+  one that merely contains the vault's folder, and its output names no path outside the vault. The schedule tick
+  now runs it about once a week (see Added).
 - `.scout-logs/session-tokens.jsonl` now holds one row per session, not one per turn. The Stop hook runs after every turn of every Claude Code session and used to append the session's running total each time, so the file grew by a row per turn and a long session filled it with thousands of copies of itself.
   - Each Stop replaces the session's row. The file is rewritten under a lock by an atomic write, so sessions that stop at the same moment don't lose each other's rows, and a crash mid-write leaves the old file.
   - A file that already holds duplicate rows heals by itself on the next Stop of any session: each session's last row is kept. Nothing to run.
