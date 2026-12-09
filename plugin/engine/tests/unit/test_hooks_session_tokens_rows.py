@@ -128,7 +128,15 @@ def _full_read(transcript: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     return _totals(row)
 
 
-def _old_row(session_id: str, minute: int, *, mode: str = "manual", turns: int = 1, cost: float = 0.5) -> str:
+def _old_row(
+    session_id: str,
+    minute: int,
+    *,
+    mode: str = "manual",
+    turns: int = 1,
+    cost: float = 0.5,
+    error: str | None = None,
+) -> str:
     """A row as every engine so far has written it."""
     ts = datetime(2026, 11, 2, 9, 0, tzinfo=UTC) + timedelta(minutes=minute)
     row = {
@@ -145,9 +153,14 @@ def _old_row(session_id: str, minute: int, *, mode: str = "manual", turns: int =
         "cost_usd": cost,
         "num_turns": turns,
         "duration_ms": 0,
-        "error": None,
+        "error": error,
     }
     return json.dumps(row, separators=(",", ":")) + "\n"
+
+
+def _old_zero_row(session_id: str, minute: int, *, mode: str = "manual", error: str = "transcript_not_found") -> str:
+    """The row a Stop writes when it found nothing to count."""
+    return _old_row(session_id, minute, mode=mode, turns=0, cost=0.0, error=error)
 
 
 # -- the claim, on the file itself ---------------------------------------------
@@ -483,6 +496,156 @@ def test_a_file_that_never_stops_growing_gets_an_append(
     assert [r["session_id"] for r in rows][:2] == ["old-1", "old-1"]  # nothing was rewritten
     assert rows[-1]["session_id"] == "sess-a"
     assert len(rows) == 2 + session_tokens._REWRITE_TRIES + 1
+
+
+@pytest.mark.parametrize("error", ["transcript_not_found", "no_usage_turns"])
+def test_a_zero_row_already_in_the_file_does_not_erase_the_sessions_totals(
+    tracker: Path, tmp_path: Path, error: str
+) -> None:
+    """An older engine, or a Stop that could not get the lock, appends a zero row after the real one."""
+    tracker.parent.mkdir(parents=True)
+    tracker.write_text(
+        _old_row("old-1", 0, turns=3, cost=1.5)
+        + _old_row("old-1", 1, turns=5, cost=2.5)
+        + _old_zero_row("old-1", 7, error=error)
+        + _old_row("old-2", 2, turns=4)
+        + _old_zero_row("old-2", 3)
+        + _old_row("old-2", 4, turns=6)  # usage after a zero row: the later row wins, as always
+        + _old_zero_row("old-3", 5)
+        + _old_zero_row("old-3", 6, error="no_usage_turns"),  # nothing to keep: the last zero row stays
+        encoding="utf-8",
+    )
+    _stop(_write(tmp_path / "t.jsonl", range(1)))
+
+    rows = {r["session_id"]: r for r in _rows(tracker)}
+    assert len(_rows(tracker)) == 4
+    kept = rows["old-1"]
+    assert (kept["num_turns"], kept["cost_usd"], kept["output_tokens"], kept["error"]) == (5, 2.5, 500, None)
+    assert kept["ts"] == json.loads(_old_zero_row("old-1", 7))["ts"]  # the clock of the last Stop, as an append gave
+    assert kept["ts_et"] == json.loads(_old_zero_row("old-1", 7))["ts_et"]
+    assert rows["old-2"]["num_turns"] == 6
+    assert (rows["old-3"]["num_turns"], rows["old-3"]["error"]) == (0, "no_usage_turns")
+
+
+def test_a_zero_row_appended_while_the_lock_was_held_does_not_erase_the_sessions_totals(
+    tracker: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transcript = _write(tmp_path / "t.jsonl", range(5))
+    _stop(transcript)
+    monkeypatch.setattr(session_tokens, "_LOCK_WAIT_S", 0.05)
+    with safe_write.open_lock(session_tokens._lock_path(tracker)) as held:
+        fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+        _stop(tmp_path / "gone.jsonl")  # the same session, its transcript missing: a zero row, appended
+        assert [(r["num_turns"], r["error"]) for r in _rows(tracker)] == [(5, None), (0, "transcript_not_found")]
+
+    _stop(_write(tmp_path / "other.jsonl", range(1)), "sess-b")  # another session's Stop tidies
+    rows = {r["session_id"]: r for r in _rows(tracker)}
+    assert len(_rows(tracker)) == 2
+    assert (rows["sess-a"]["num_turns"], rows["sess-a"]["error"]) == (5, None)
+    assert rows["sess-a"]["output_tokens"] == sum(100 * (n + 1) for n in range(5))
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["[" * 100_000, '{"a":' * 100_000, '{"session_id": ' + "[" * 100_000],
+    ids=["arrays", "objects", "inside-a-row"],
+)
+def test_a_line_too_deep_to_parse_does_not_stop_rows_being_written(tracker: Path, tmp_path: Path, line: str) -> None:
+    """``json.loads`` raises RecursionError on it, which is not a ValueError. Any run can write this folder."""
+    tracker.parent.mkdir(parents=True)
+    tracker.write_text(_old_row("old-1", 0) + line + "\n" + _old_row("old-1", 1, turns=2), encoding="utf-8")
+    transcript = _write(tmp_path / "t.jsonl", range(1))
+    _stop(transcript)
+    _append(transcript, _message(1))
+    _stop(transcript)
+
+    lines = tracker.read_text(encoding="utf-8").splitlines()
+    assert lines.count(line) == 1  # kept as it is, like any line that is not a row
+    assert {r["session_id"]: r["num_turns"] for r in _rows_tolerant([ln for ln in lines if ln != line])} == {
+        "old-1": 2,
+        "sess-a": 2,
+    }
+    assert len(lines) == 3
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("boom"), RecursionError("deep"), MemoryError(), KeyError("k")])
+def test_a_rewrite_that_fails_in_any_way_still_appends_the_row(
+    tracker: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    tracker.parent.mkdir(parents=True)
+    tracker.write_text(_old_row("old-1", 0) + _old_row("old-1", 1, turns=2), encoding="utf-8")
+
+    def broken(data: bytes, record: dict) -> tuple[bytes, dict]:
+        raise failure
+
+    monkeypatch.setattr(session_tokens, "_merged_rows", broken)
+    event = _stop(_write(tmp_path / "t.jsonl", range(1)))
+
+    assert event is not None
+    assert [r["session_id"] for r in _rows(tracker)] == ["old-1", "old-1", "sess-a"]
+
+
+def test_a_row_appended_between_the_size_check_and_the_rename_is_carried_over(
+    tracker: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A writer with no lock appends to the old file in the last window before it is replaced."""
+    tracker.parent.mkdir(parents=True)
+    tracker.write_text(_old_row("old-1", 0) + _old_row("old-1", 1, turns=2), encoding="utf-8")
+    real = safe_write.atomic_write_bytes
+    late = [_old_row("late-1", 3, turns=9), _old_row("late-2", 4, turns=7).rstrip("\n")]  # the last has no newline
+
+    def racing(path, data, **kwargs):  # noqa: ANN001, ANN003, ANN202
+        if Path(path) == tracker and late:
+            with tracker.open("a", encoding="utf-8") as f:  # after the size was checked again
+                f.write("".join(late))
+            late.clear()
+        return real(path, data, **kwargs)
+
+    monkeypatch.setattr(safe_write, "atomic_write_bytes", racing)
+    _stop(_write(tmp_path / "t.jsonl", range(1)))
+
+    assert {r["session_id"]: r["num_turns"] for r in _rows(tracker)} == {
+        "old-1": 2,
+        "sess-a": 1,
+        "late-1": 9,
+        "late-2": 7,
+    }
+    assert tracker.read_bytes().endswith(b"}\n")  # so the next append starts its own line
+    _stop(tmp_path / "t.jsonl")
+    assert len(_rows(tracker)) == 4
+
+
+def test_temp_files_a_crashed_write_left_behind_are_removed(
+    tracker: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transcript = _write(tmp_path / "t.jsonl", range(1))
+    _stop(transcript)
+    state_dir = session_tokens._state_dir(tracker)
+    stale = [
+        tracker.with_name(f".{tracker.name}.0123456789ab.tmp"),
+        state_dir / f".{session_tokens._SWEEP_STAMP}.0123456789ab.tmp",
+        state_dir / ".sess-x.offset.json.0123456789ab.tmp",
+    ]
+    fresh = tracker.with_name(f".{tracker.name}.ba9876543210.tmp")  # a write going on right now
+    not_ours = [
+        tracker.with_name(".usage-tracker.jsonl.0123456789ab.tmp"),
+        tracker.with_name(f".{tracker.name}.not-a-suffix.tmp"),
+        tracker.with_name(f"{tracker.name}.0123456789ab.tmp"),
+    ]
+    long_ago = time.time() - session_tokens._TMP_KEEP_S - 60
+    for path in (*stale, fresh, *not_ours):
+        path.write_text("{}", encoding="utf-8")
+        if path != fresh:
+            os.utime(path, (long_ago, long_ago))
+    stamp = state_dir / session_tokens._SWEEP_STAMP
+    week_ago = time.time() - session_tokens._STATE_KEEP_S
+    os.utime(stamp, (week_ago, week_ago))
+
+    _stop(transcript)
+
+    assert [p.name for p in stale if p.exists()] == []
+    assert fresh.exists() and all(p.exists() for p in not_ours)
+    assert len(_rows(tracker)) == 1
 
 
 def test_a_lock_held_too_long_falls_back_to_an_append(

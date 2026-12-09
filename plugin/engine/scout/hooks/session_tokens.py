@@ -62,7 +62,7 @@ import stat
 import sys
 import time
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from operator import itemgetter
@@ -304,6 +304,9 @@ _TAIL_CHECK_BYTES = 256
 _STATE_KEEP_S = 7 * 24 * 3600
 _SWEEP_EVERY_S = 24 * 3600
 _SWEEP_STAMP = ".swept"
+# A temp file as safe_write names it for an atomic write of <name>: gone within milliseconds unless the write died.
+_TEMP_NAME = re.compile(r"\.(.+)\.[0-9a-f]{12}\.tmp")
+_TMP_KEEP_S = 3600
 
 
 def _state_dir(tracker: Path) -> Path:
@@ -371,8 +374,27 @@ def _save_state(state_path: Path, st: os.stat_result, f: IO[bytes], offset: int,
         safe_write.atomic_write_text(state_path, json.dumps(doc, separators=(",", ":")), fsync=False)
 
 
-def _sweep_states(state_dir: Path) -> None:
-    """Once a day, remove the saved offsets (and stray temp files) of sessions quiet for ``_STATE_KEEP_S``."""
+def _remove_older(folder: Path, now: float, keep_for: Callable[[str], float | None]) -> None:
+    """Unlink the regular files in ``folder`` older than ``keep_for(name)`` seconds; None leaves a name alone."""
+    with suppress(OSError), os.scandir(folder) as entries:
+        for entry in entries:
+            keep_s = keep_for(entry.name)
+            if keep_s is None:
+                continue
+            with suppress(OSError):
+                found = entry.stat(follow_symlinks=False)
+                if stat.S_ISREG(found.st_mode) and now - found.st_mtime > keep_s:
+                    os.unlink(entry.path)
+
+
+def _sweep(tracker: Path) -> None:
+    """Once a day, remove what this hook left and no longer needs.
+
+    The saved offsets of sessions quiet for ``_STATE_KEEP_S``, and the temp
+    files of writes that died before their rename: in the offsets folder, and
+    beside the tracker only those named for the tracker itself.
+    """
+    state_dir = _state_dir(tracker)
     now = time.time()
     stamp = state_dir / _SWEEP_STAMP
     try:
@@ -384,18 +406,20 @@ def _sweep_states(state_dir: Path) -> None:
         return
     try:
         safe_write.atomic_write_bytes(stamp, b"", fsync=False)  # first, so Stops landing together sweep once
-        with os.scandir(state_dir) as entries:
-            for entry in entries:
-                name = entry.name
-                ours = name.endswith(_STATE_SUFFIX) or (name.endswith(".tmp") and f"{_STATE_SUFFIX}." in name)
-                if not ours:
-                    continue
-                with suppress(OSError):
-                    found = entry.stat(follow_symlinks=False)
-                    if stat.S_ISREG(found.st_mode) and now - found.st_mtime > _STATE_KEEP_S:
-                        os.unlink(entry.path)
     except OSError:
-        pass
+        return
+
+    def in_state_dir(name: str) -> float | None:
+        if name.endswith(_STATE_SUFFIX):
+            return _STATE_KEEP_S
+        return _TMP_KEEP_S if _TEMP_NAME.fullmatch(name) else None
+
+    def beside_tracker(name: str) -> float | None:
+        temp = _TEMP_NAME.fullmatch(name)
+        return _TMP_KEEP_S if temp and temp.group(1) == tracker.name else None
+
+    _remove_older(state_dir, now, in_state_dir)
+    _remove_older(tracker.parent, now, beside_tracker)
 
 
 def _read_usage(transcript_path: Path, state_path: Path | None) -> _Usage:
@@ -573,7 +597,16 @@ def _rows_lock(tracker: Path) -> Iterator[bool]:
 
 
 def _row_key(row: object) -> tuple[str, str | None] | None:
-    """What makes two rows the same session's: its id and mode. None for a row with no session id."""
+    """What makes two rows the same session's: its id and mode. None for a row with no session id.
+
+    The mode is part of the key because the schedule reads the newest ``ts`` per
+    ``scout_mode`` from this file (``schedule_tick._read_last_fire_index``): each
+    mode's last row has to stay. The cost: a session whose mode changes part-way
+    (its cwd leaves the vault, say) keeps two rows, and each holds the session's
+    running total at that row's last Stop, so a reader that adds rows up counts
+    the earlier part twice. A reader that wants one figure per session takes the
+    last row per ``session_id``.
+    """
     if not isinstance(row, dict):
         return None
     session_id, mode = row.get("session_id"), row.get("scout_mode")
@@ -587,51 +620,81 @@ def _dumped(record: dict[str, Any]) -> str:
     return json.dumps(record, separators=(",", ":"))
 
 
+def _settled(row: dict[str, Any], earlier: dict[str, Any] | None) -> dict[str, Any]:
+    """``row``, the session's newer row, unless it has no turns and ``earlier`` has some.
+
+    A Stop that found nothing to count (the transcript was missing, or had no
+    usage yet) says nothing about what the session used before. Then ``earlier``
+    stands, with the newer row's clock, so the newest ``ts`` per mode is what a
+    plain append gave.
+    """
+    if earlier is None or row.get("num_turns") or not earlier.get("num_turns"):
+        return row
+    return {**earlier, **{key: row[key] for key in ("ts", "ts_et") if key in row}}
+
+
 def _merged_rows(data: bytes, record: dict[str, Any]) -> tuple[bytes, dict[str, Any]]:
     """The tracker's new content, and ``record`` as it goes in: last at the end, one row per session and mode.
 
     Of several rows for one session and mode the last in the file wins, where it
-    stands. A line that isn't a row, and a row with no session id, are kept as
-    they are. A ``record`` with no turns (the transcript was missing, or had no
-    usage yet) doesn't replace a row that has some: that row stays, with this
-    Stop's clock, so the newest ``ts`` per mode is what an append would give.
+    stands, and ``record`` wins over all of them; a row with no turns never
+    wins over one that has some (``_settled``), whether it is ``record`` or was
+    appended to the file by an older engine or a Stop that could not get the
+    lock. A line that isn't a row, and a row with no session id, are kept as
+    they are.
     """
-    kept: dict[object, bytes] = {}
+    lines: dict[object, bytes] = {}
+    rows: dict[object, dict[str, Any]] = {}
     for n, line in enumerate(data.split(b"\n")):
         if not line.strip():
             continue
         try:
-            key: object = _row_key(json.loads(line))
-        except ValueError:
-            key = None
+            row = json.loads(line)
+        except (ValueError, RecursionError):  # RecursionError: a line nested too deep, which is not a ValueError
+            row = None
+        key = _row_key(row)
         if key is None:
-            key = n
-        else:
-            kept.pop(key, None)
-        kept[key] = line
+            lines[n] = line
+            continue
+        lines.pop(key, None)
+        settled = _settled(row, rows.get(key))
+        lines[key] = line if settled is row else _dumped(settled).encode("utf-8")
+        rows[key] = settled
     own = _row_key(record)
     written = record
     if own is not None:
-        prior = kept.pop(own, None)
-        if prior is not None and not record.get("num_turns"):
-            earlier = json.loads(prior)
-            if earlier.get("num_turns"):
-                written = {**earlier, "ts": record.get("ts"), "ts_et": record.get("ts_et")}
-    kept[own if own is not None else -1] = _dumped(written).encode("utf-8")
-    return b"\n".join(kept.values()) + b"\n", written
+        lines.pop(own, None)
+        written = _settled(record, rows.get(own))
+    lines[own if own is not None else -1] = _dumped(written).encode("utf-8")
+    return b"\n".join(lines.values()) + b"\n", written
 
 
-def _pread(fd: int, size: int) -> bytes:
-    """The first ``size`` bytes of ``fd``, without moving its position."""
+def _pread(fd: int, end: int, start: int = 0) -> bytes:
+    """Bytes ``start`` to ``end`` of ``fd``, without moving its position."""
     chunks: list[bytes] = []
-    at = 0
-    while at < size:
-        chunk = os.pread(fd, size - at, at)
+    at = start
+    while at < end:
+        chunk = os.pread(fd, end - at, at)
         if not chunk:
             break
         chunks.append(chunk)
         at += len(chunk)
     return b"".join(chunks)
+
+
+def _carry_over(dir_fd: int, name: str, late: bytes) -> None:
+    """Append ``late``, rows a writer added to the file just replaced, to the file that replaced it.
+
+    Best-effort: the session's own row is already in place, and these rows were
+    lost before this existed. They may repeat a session; the next Stop tidies.
+    """
+    if not late.strip():
+        return
+    if not late.endswith(b"\n"):
+        late += b"\n"  # or the next append would be glued to it
+    with suppress(OSError), safe_write.open_append_at(dir_fd, name) as f:
+        while late:  # the bytes as they are: they need not be UTF-8
+            late = late[os.write(f.fileno(), late) :]
 
 
 def _replace_row(tracker: Path, record: dict[str, Any]) -> dict[str, Any]:
@@ -640,9 +703,15 @@ def _replace_row(tracker: Path, record: dict[str, Any]) -> dict[str, Any]:
     Call with the tracker's lock held. The file is opened as an append is (no
     symlink, hard link or non-file: ``safe_write``), read whole, and replaced by
     a temp file renamed over it, so a reader sees the old file or the new one
-    and a crash before the rename leaves the old one. A writer that takes no
-    lock (an older engine appending) is caught by checking the size again before
-    the rename; if the file keeps growing the row is appended instead.
+    and a crash before the rename leaves the old one.
+
+    A writer that takes no lock (an older engine, or this one when the lock was
+    busy) can append while this runs. Rows it adds before the size is checked
+    again cause a rebuild; if the file keeps growing the row is appended
+    instead. Rows it adds to the old file after that check are read from the
+    old file once it is replaced, and appended to the new one. What is left is
+    a writer that opened the old file before the rename and writes after that
+    last read: its row is lost.
     Raises OSError when the file can't be opened or replaced.
     """
     dir_fd = os.open(tracker.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0))
@@ -655,6 +724,7 @@ def _replace_row(tracker: Path, record: dict[str, Any]) -> dict[str, Any]:
                 if os.fstat(fd).st_size != size:
                     continue
                 safe_write.atomic_write_bytes(tracker, content)
+                _carry_over(dir_fd, tracker.name, _pread(fd, os.fstat(fd).st_size, size))
                 return written
             f.write(_dumped(record) + "\n")
             return record
@@ -666,7 +736,8 @@ def _write_row(record: dict[str, Any], vault: Path | None = None) -> dict[str, A
     """Keep ``record`` as the session's one row in the tracker; return the row as written.
 
     Best-effort — never raises. When the row can't be replaced (the lock is
-    held too long, the rewrite fails) it is appended, as before #924.
+    held too long, the rewrite fails for any reason at all) it is appended, as
+    before #924: whatever is in the file, a Stop must leave its row.
     """
     tracker = _tracker_path(vault)
     try:
@@ -674,7 +745,7 @@ def _write_row(record: dict[str, Any], vault: Path | None = None) -> dict[str, A
         with _rows_lock(tracker) as held:
             if held:
                 return _replace_row(tracker, record)
-    except (OSError, ValueError):
+    except Exception:  # noqa: BLE001, S110 - anything the file's content can raise: fall back to the append
         pass
     _append_row(record, vault)
     return record
@@ -802,10 +873,11 @@ def _record_tokens(payload: dict[str, Any], transcript_path: Path | None, ctx: r
         return _make_event(_write_row(record, ctx.vault))
 
     # File exists but may still be flushing; poll up to ~3s for usage turns.
-    state_path = _state_path(_tracker_path(ctx.vault), session_id)
+    tracker = _tracker_path(ctx.vault)
+    state_path = _state_path(tracker, session_id)
     turns = _poll_for_usage_turns(transcript_path, state_path)
     if state_path is not None:
-        _sweep_states(state_path.parent)
+        _sweep(tracker)
     if not turns:
         record = _zero_row(
             session_id=session_id,
