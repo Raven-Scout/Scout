@@ -316,6 +316,67 @@ def test_a_broken_mcp_tool_gate_leaves_what_is_not_an_mcp_call_alone(monkeypatch
     assert capsys.readouterr().out == ""
 
 
+@pytest.mark.parametrize("name", ["kb-read-label", "connector-log", "kb-read-gate"])
+def test_a_hook_that_cannot_be_imported_is_one_line_and_exit_70(monkeypatch, capsys, name):
+    """What ``scoutctl hook <name>`` gave when it went through scout.cli: no traceback, exit 70."""
+    from scout.cli import INTERNAL_ERROR_EXIT_CODE
+
+    _broken_import(monkeypatch, name)
+    assert entry.run([name]) == INTERNAL_ERROR_EXIT_CODE == 70
+    err = capsys.readouterr().err
+    assert err == "scoutctl: internal error: ModuleNotFoundError: No module named 'scout.hooks.no_such_module'\n"
+
+
+def test_a_hook_that_raises_is_one_line_and_exit_70(monkeypatch, capsys):
+    import scout.hooks.kb_read_label as label
+
+    def boom() -> int:
+        raise RuntimeError("no label today")
+
+    monkeypatch.setattr(label, "main", boom)
+    assert entry.run(["kb-read-label"]) == 70
+    assert capsys.readouterr().err == "scoutctl: internal error: RuntimeError: no label today\n"
+
+
+def test_run_leaves_the_exit_codes_the_entry_already_gives(monkeypatch, capsys, gate_vault):
+    # Usage, the mcp-tool-gate's deny, and pre-tool's exit 2: each has its own answer before run()'s handler.
+    assert entry.run(["nope"]) == 2
+    assert "usage" in capsys.readouterr().err
+    _broken_import(monkeypatch, "pre-tool")
+    assert entry.run(["pre-tool", "--agent-runtime", "codex"]) == 2
+    assert "could not start (ModuleNotFoundError)" in capsys.readouterr().err
+    _broken_import(monkeypatch, "mcp-tool-gate")
+    monkeypatch.delenv("SCOUT_DATA_DIR", raising=False)
+    payload = {"tool_name": "mcp__knowledge__remember", "cwd": str(gate_vault)}
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+    assert entry.run(["mcp-tool-gate"]) == 0
+    assert '"deny"' in capsys.readouterr().out
+
+
+def test_the_entry_run_as_a_module_exits_70_with_no_traceback(tmp_path):
+    """The real ``python -m scout.hooks <name>``, with the hook's module made unimportable."""
+    code = (
+        "import runpy, sys, importlib\n"
+        "real = importlib.import_module\n"
+        "def broken(name, *a, **kw):\n"
+        "    if name == 'scout.hooks.kb_read_label':\n"
+        "        raise ImportError('cannot import name x')\n"
+        "    return real(name, *a, **kw)\n"
+        "importlib.import_module = broken\n"
+        "sys.argv = ['scout.hooks', 'kb-read-label']\n"
+        "runpy.run_module('scout.hooks', run_name='__main__')\n"
+    )
+    res = subprocess.run(
+        [sys.executable, "-P", "-c", code],
+        env={**_env(tmp_path), "PYTHONPATH": str(ENGINE)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert res.returncode == 70, res.stderr
+    assert res.stderr == "scoutctl: internal error: ImportError: cannot import name x\n"
+
+
 def test_a_broken_import_of_another_hook_still_raises(monkeypatch):
     # Their hooks.json commands have their own fallback (exit 2 for a run, a private label): unchanged.
     _broken_import(monkeypatch, "kb-read-gate")
