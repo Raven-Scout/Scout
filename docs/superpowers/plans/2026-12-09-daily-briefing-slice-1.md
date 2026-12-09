@@ -38,11 +38,29 @@ These are in the prototype but belong to later slices or need engine work. Do no
   preamble cards, the View menu (sort, group, density, card fields), section hints, `<details>` archive
   groups, row windowing, the bulk copy bar, toasts, undo, the loading, failed and missing-day states.
 
+## Built on #977
+
+`main` got a redesign pass over every page on 2026-12-09 (#977). This slice keeps it and builds on it:
+
+- **`ListFolding`** (`ActionItems/ListFolding.swift`) decides which sections are open. Keep it. One change,
+  in Task 5: To Do never folds either, like Focus and Urgent.
+- **`ListFolding.hasContent`** leaves out a section with nothing to draw, which today silently drops a
+  section a run added with only bullets or a table. Task 3 shows those in "Also in today's file".
+- **#977 titled Control Center "Today".** Its content stays as #977 built it, but the name goes back to
+  "Control Center" (David, 2026-12-09: the name should say the page is about Scout's runs, and "Today"
+  collides with the Daily Briefing). It moves to the top of "Scout itself". Its "All action items" link
+  stays as it is.
+- Cards start closed and expand in place (`TaskCardView.startsExpanded` is false). Unchanged here.
+- The date line is already only the long date (`dateline`); Week and Quarter were removed from the page
+  and come back in the header's status line (Task 6).
+
 ## Global Constraints
 
 - Work in `apps/macos/` only. No engine, plugin or contract-fixture change in this slice.
-- Base the branch on `origin/de-scout-next` after `origin/main` is merged into it (the app code this plan
-  cites is `origin/main`'s). The PR targets `de-scout-next`.
+- The branch `claude/daily-briefing-slice-1` is cut from `origin/main` at `d1f451cc` (#977). Where the PR
+  goes (`de-scout-next` once `main` is merged into it, or `main`) is David's call; no push and no PR from
+  this plan.
+- **Line numbers in this plan predate #977 and are hints only. Find each place by the symbol named.**
 - Build: `xcodebuild -scheme Scout -destination 'platform=macOS' build` from `apps/macos/`.
 - Test one suite: `xcodebuild -scheme Scout -destination 'platform=macOS' test -only-testing:ScoutTests/<Suite>`.
 - Before the PR: `-only-testing:ScoutTests -skip-testing:ScoutTests/PageLiveUpdateTests`, then
@@ -117,7 +135,10 @@ func sidebarGroupsCoverEveryPage() {
 - [ ] **Step 3: Run both suites and see them fail.**
   `-only-testing:ScoutTests/AccessibilityFoundationTests -only-testing:ScoutTests/MainWindowViewGateTests`
 
-- [ ] **Step 4: Implement.** Reorder the enum cases; set each `goShortcutKey` to the page's new row number;
+- [ ] **Step 4: Implement.** `.controlCenter`'s title goes back to "Control Center", in `GoCommands.swift`
+  and in the page's own header in `ControlCenterView.swift` (the word "Today" beside the date); add
+  `#expect(SidebarItem.controlCenter.title == "Control Center")` to Step 1 and update any test that pins
+  the title "Today". Reorder the enum cases; set each `goShortcutKey` to the page's new row number;
   title `"Daily Briefing"`; `init(initialSelection: SidebarItem = .actionItems)` and update the doc comment
   above it; in `SidebarView`, replace `Section("Scout")` with an untitled `Section` over `workPages` and
   `Section("Scout itself")` over `systemPages`. `Section("App")` with the Settings row stays. Fix the
@@ -244,8 +265,9 @@ func reusedFocusEmojiIsNeutral() {
   today's file" with the count ("2 sections") and the hint "added by runs, outside the standard sections".
   Open, each section shows its title, its `bullets` as plain lines and its `tables` through
   `MeetingsTableView(tables:)`. No checkboxes, no actions. Render nothing when `sections` is empty. In
-  `loadedContent`, render `split(...).main` where the sections are rendered today and the block after the
-  completed list.
+  `loadedContent`, split the arranged sections before `ListFolding.drawn(...)`: `main` goes through `drawn`
+  and the `ForEach` as today, and `ExtraSectionsView(sections: extra)` comes after the last section. Hide
+  the block while a search is active.
 
 - [ ] **Step 7: Add a render test** to `ViewSmokeTests`: a document with one extra section shows "Also in
   today's file" and "1 section". Name: `extraSectionShowsInTheFoldedBlock`.
@@ -349,8 +371,8 @@ nonisolated struct DigestContent: Equatable, Sendable {
 - Create: `apps/macos/Scout/ActionItems/Views/BriefingRail.swift` (holds `MeetingsCard`, `DigestCard`)
 - Create: `apps/macos/Scout/ActionItems/BriefingLayout.swift`
 - Modify: `apps/macos/Scout/ActionItems/ActionItemsView.swift:286-318` (`scrollingList`), `loadedContent`
-- Modify: `apps/macos/Scout/ActionItems/Views/SectionView.swift:44-51` (meetings and digest leave the list
-  when the rail shows them)
+- Modify: `apps/macos/Scout/ActionItems/ListFolding.swift` (`neverFolds`: add `.todo`),
+  `apps/macos/Scout/ActionItems/Views/FilterChipsView.swift` (drop the Meetings and Digest chips)
 - Test: `apps/macos/ScoutTests/ActionItems/BriefingLayoutTests.swift`,
   `apps/macos/ScoutTests/Shell/PageLayoutTests.swift`
 
@@ -377,6 +399,9 @@ struct BriefingRail: View {
 - [ ] **Step 1: Write `BriefingLayoutTests`.**
 
 ```swift
+// in ListFoldingTests:
+@Test func toDoNeverFolds()                // a .todo section: neverFolds true, isOpen true with no clicks
+// in BriefingLayoutTests:
 @Test func railSitsBesideAWideList()       // 900 -> true
 @Test func railGoesBelowANarrowList()      // 899 -> false (Review Focus 4)
 @Test func railTakesTheFirstMeetingsAndDigestSections()
@@ -385,7 +410,8 @@ struct BriefingRail: View {
 
 - [ ] **Step 2: Run, see it fail.**
 
-- [ ] **Step 3: Implement `BriefingLayout`.**
+- [ ] **Step 3: Implement `BriefingLayout`** and add `.todo` to `ListFolding.neverFolds`. Update the
+  `ListFoldingTests` cases that expect To Do folded.
 
 - [ ] **Step 4: Build the cards.**
   - `MeetingsCard`: title "Meetings today" (or "Meetings on {d MMM}" on another day) and the count. For
@@ -402,9 +428,12 @@ struct BriefingRail: View {
 - [ ] **Step 5: Lay the page out.** Wrap `scrollingList` in a `GeometryReader`-free split: an `HStack` of the
   existing list `ScrollView` and, when `BriefingLayout.railBeside(pageWidth:)`, a second `ScrollView` of
   `BriefingRail` at `railWidth`, separated by a vertical `EditorialRule`. Read the page width with
-  `onGeometryChange`. The list keeps `maxWidth: 1040`. When the rail is beside the list, the list skips the
-  meetings and digest sections; when it is not, `BriefingRail` is appended after the last list section, so
-  nothing is lost in a narrow window. Remove `.scrollIndicators(.visible)` from the list (`:317`) and set
+  `onGeometryChange`. The list keeps `maxWidth: 1040`. The meetings and digest sections never go through `SectionView` any more: filter them out of the arranged
+  sections before `ListFolding.drawn(...)`, in both layouts. When the rail is beside the list it holds the
+  two cards; when it is not, `BriefingRail` is appended after the last list section (before "Also in today's
+  file"), so nothing is lost in a narrow window. The cards are always open; they do not fold. If
+  `FilterChipsView` offers section chips for Meetings and Digest, remove those two: they no longer filter
+  anything. Remove `.scrollIndicators(.visible)` from the list (`:317`) and set
   neither scroll view's indicators, so both use the system's overlay bars. Wire `openNote` to the
   `openKBNote` environment action.
 
@@ -462,8 +491,8 @@ struct BriefingHeader: View   // title, day, status line, search, DayNavigator, 
 
 - [ ] **Step 2: Run, see it fail.**
 
-- [ ] **Step 3: Implement `BriefingHeaderModel`.** Move `longDate` and `weekLabel`'s formatting into it and
-  delete the private copies.
+- [ ] **Step 3: Implement `BriefingHeaderModel`.** Move `longDate`'s formatting into it and delete the
+  private copy. Week is the ISO week of the day; quarter is `(month - 1) / 3 + 1`.
 
 - [ ] **Step 4: Build `BriefingHeader` and put it above the filter strip.**
   - Expanded: "Daily Briefing" and the day title on one line (`.display` serif, the day in `DS.Ink.p2` after
@@ -512,6 +541,8 @@ struct BriefingHeader: View   // title, day, status line, search, DayNavigator, 
   window). The digest now shows its "Files to Review" lines.
 - An earlier day is read only; action items are changed on today.
 - Sections a run added outside the standard ones are gathered in one folded block, "Also in today's file".
+- To Do is open when the page opens, like Focus and Urgent.
+- The page about Scout's runs is called Control Center again.
 - The list opens on open action items. "Topics" is now "Workstreams".
 ```
 
