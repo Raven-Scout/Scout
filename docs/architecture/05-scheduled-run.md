@@ -46,7 +46,15 @@ C4Dynamic
 2. **The last-fire index is derived, not stored.** It is rebuilt from
    `usage-tracker.jsonl` and `session-tokens.jsonl` and cached in
    `.scout-state/last-fire.json`, keyed on their mtimes, so a fire is never
-   double-counted and a missing cache is harmless.
+   double-counted and a missing cache is harmless. A fire is recorded when the
+   run is spawned, so it does not say the run happened. The run ledger
+   (`run-outcomes.jsonl`) does: inside the slot's missed window, a slot whose
+   run lost the wait for the session lock or the writer lease, or failed before
+   a session started (`auth_race`, `org_settings`, `start_timeout`), is offered
+   again 10 minutes after that run ended, twice at most. A missed window also
+   runs past midnight: a 22:00 slot with a 6-hour window stays due until 04:00.
+   A window of 24 hours or more does not, or the slot would run at wake and again
+   at today's target. A run that happened, Run now included, ends the offers.
 3. **Offline means skip, not fail.** A 3-second TCP probe of
    `api.anthropic.com:443` (2 retries) precedes any spawn. If it fails the slot
    is skipped with `reason=network-offline` and nothing is recorded, so the slot
