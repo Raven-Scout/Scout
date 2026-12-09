@@ -7,6 +7,7 @@ bullet). Timeline entries tagged ``experiment`` and owner status changes are not
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -185,16 +186,28 @@ def results_since(items: list[FeedItem], as_of: str | None, covers: Collection[s
     return count
 
 
+def cover_digest(slug: str, key: str) -> str:
+    """What ``standing_covers`` records for an item: an opaque digest of the thread and the item's key, so the
+    front page, which readers who may not see a private study read raw (a delegate, an indexer), never names one
+    (review of #913). Bound to the thread, so the same study covered by two threads reads differently on each."""
+    return hashlib.sha256(f"{slug}\0{key}".encode()).hexdigest()[:16]
+
+
+def covered_keys(thread: Thread, items: list[FeedItem]) -> set[str]:
+    """The keys of ``items`` the page's ``standing_covers`` records: by :func:`cover_digest`, or by the key itself
+    as #913 wrote them before the digest. Anything else in the list (not a list of strings) covers nothing."""
+    raw = thread.frontmatter.get("standing_covers")
+    if not isinstance(raw, list) or not all(isinstance(c, str) for c in raw):
+        return set()
+    recorded = set(raw)
+    return {i.key for i in items if i.key in recorded or cover_digest(thread.slug, i.key) in recorded}
+
+
 def standing(thread: Thread, items: list[FeedItem]) -> dict[str, Any] | None:
     """``{"text", "as_of", "results_since"}``, or None when the page has no ``## Where it stands`` or the section
     holds no text (an empty section says nothing, so it reads as missing)."""
     if thread.standing is None or not thread.standing.strip():
         return None
     as_of = iso_moment(thread.frontmatter.get("standing_as_of"))
-    raw = thread.frontmatter.get("standing_covers")
-    covers = (
-        {c for c in raw if isinstance(c, str)}
-        if isinstance(raw, list) and all(isinstance(c, str) for c in raw)
-        else set()
-    )
+    covers = covered_keys(thread, items)
     return {"text": thread.standing, "as_of": as_of, "results_since": results_since(items, as_of, covers)}

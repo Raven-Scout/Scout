@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from scout.errors import LabError
-from scout.lab import ops, paths, writer
+from scout.lab import feed, ops, paths, writer
 from scout.lab.model import Thread, TimelineEntry
 from scout.lab.parser import parse_front_page, parse_timeline
 
@@ -586,8 +586,13 @@ def test_standing_set_writes_the_section_and_stamps_the_frontmatter(tmp_path: Pa
     assert t.frontmatter["standing_as_of"] == "2026-11-21T12:00"
     assert "standing_as_of: 2026-11-21T12:00\n" in _front(vault)  # the stamp stays an unquoted timestamp
     covers = t.frontmatter["standing_covers"]
-    assert sorted(covers) == ["run:2026-11-21T01:11", "study:T1"]  # the items dated 2026-11-21, nothing else
+    assert sorted(covers) == _digests("run:2026-11-21T01:11", "study:T1")  # the items dated 2026-11-21, nothing else
     assert 'standing_covers: ["' in _front(vault)
+    assert "study:T1" not in _front(vault) and "run:2026-11-21T01:11" not in _front(vault)  # no key, only digests
+
+
+def _digests(*keys: str) -> list[str]:
+    return sorted(feed.cover_digest("summary-drift", k) for k in keys)
 
 
 def test_standing_set_inserts_when_the_page_has_none_then_reads_as_current(tmp_path: Path) -> None:
@@ -638,7 +643,8 @@ def test_a_partial_reader_never_sees_standing_covers(tmp_path: Path) -> None:
     vault = _studies_vault(tmp_path)
     ops.standing_set(vault, "summary-drift", "Today's view.", now=dt.datetime(2026, 11, 22, 12, 0, tzinfo=dt.UTC))
     full = summary.lab_thread(vault, "summary-drift")
-    assert "study:T4" in full["frontmatter"]["standing_covers"]  # T4 is private and dated that day
+    assert _digests("study:T4")[0] in full["frontmatter"]["standing_covers"]  # T4 is private and dated that day
+    assert "T4" not in _front(vault)  # the page itself, which a delegate or an indexer reads raw, never names it
     root = "knowledge-base/projects/drift-studies/research/"
     labels = {
         "knowledge-base/lab/summary-drift/summary-drift.md": "normal",
@@ -663,8 +669,8 @@ def test_standing_set_on_a_block_style_covers_list_keeps_the_frontmatter_readabl
     ops.standing_set(vault, "summary-drift", "A new view.", now=STANDING_NOW)
     t = parse_front_page("summary-drift", _front(vault))
     assert t.problems == [] and t.status == "active" and t.standing == "A new view."
-    assert sorted(t.frontmatter["standing_covers"]) == ["run:2026-11-21T01:11", "study:T1"]
-    assert "  - study:T1" not in _front(vault)
+    assert sorted(t.frontmatter["standing_covers"]) == _digests("run:2026-11-21T01:11", "study:T1")
+    assert "study:T1" not in _front(vault)
     ops.standing_set(vault, "summary-drift", "And again.", now=STANDING_NOW)  # the next write is not refused
     assert parse_front_page("summary-drift", _front(vault)).standing == "And again."
 

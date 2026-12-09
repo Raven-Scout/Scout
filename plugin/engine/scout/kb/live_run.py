@@ -2384,6 +2384,12 @@ def _kb_read(
             where = cwd if stripped.chdir is None else _into(cwd, _substitute(stripped.chdir)[0])
             inputs, _lists = raw_read._archive_inputs(name, stripped.words[1:])
             targets += [(word, where, "covers") for word in inputs if word != raw_read._UNSEEN]
+        scoutctl = _scoutctl_args(name, stripped.words[1:])
+        if scoutctl is not None:  # `scoutctl lab standing set t --file knowledge-base/x.md` reads x.md raw
+            from scout.kb.other_reads import scoutctl_reads
+
+            where = cwd if stripped.chdir is None else _into(cwd, _substitute(stripped.chdir)[0])
+            targets += [(word, where, "file") for word in scoutctl_reads(scoutctl)]
     for word, where, how in [*targets, *roots]:
         if how == "deny":
             return KB_READ  # a program naming the KB where the scan can't judge it (_other_targets)

@@ -2446,6 +2446,36 @@ SENDERS = frozenset({"curl", "curlie", "wget", "wget2", "http", "https", "xh", "
                      "netcat", "gh"})  # fmt: skip
 NAMES |= SENDERS
 _MOVES = {"mv", "gmv", "ln", "gln", "link", "glink"}
+
+# A scoutctl option that names a file scoutctl opens: `--file` and every `--<what>-file`.
+_SCOUTCTL_FILE_OPTION = re.compile(r"--(?:[a-z][a-z0-9-]*-)?file")
+
+
+def scoutctl_reads(args: Sequence[str]) -> list[str]:
+    """The files a scoutctl call opens because an option names them (``args``: the words after scoutctl, or
+    after ``python -m scout``): the value of every ``--file`` and ``--<what>-file``, as ``--file X`` or
+    ``--file=X``, whatever the command.
+
+    The gate trusts scoutctl as a reader (``scoutctl kb`` applies each note's label), but these options read a
+    path raw and put its text somewhere: ``lab understanding set``, ``lab standing set`` and ``lab experiment
+    plan --file`` and ``lab experiment finish --result-file|--means-file`` write it into a Lab page, ``lab
+    experiment call --prompt-file`` sends it to a model, ``notify telegram --body-file`` sends it off the
+    machine. So a run handing one a KB note reads that note raw, as ``cat`` would (review of #913). Every
+    spelling counts: an option that takes a value swallows the next word even when it looks like an option,
+    so ``--text --file`` may be text; reading it as a file only judges one more path. ``-`` is stdin (``notify
+    telegram --body-file - <<EOF``), which the gate judges as a redirect or a pipe."""
+    out: list[str] = []
+    for i, word in enumerate(args):
+        option, eq, value = word.partition("=")
+        if not _SCOUTCTL_FILE_OPTION.fullmatch(option):
+            continue
+        if not eq:
+            value = args[i + 1] if i + 1 < len(args) else "-"
+        if value != "-":
+            out.append(value)
+    return out
+
+
 _PERL_IN_PLACE = re.compile(r"-[aplnswT0-9]*i")  # -i, -pi, -pi.bak; not -Mlib or -I
 
 
