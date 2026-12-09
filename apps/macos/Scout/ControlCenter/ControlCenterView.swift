@@ -22,9 +22,8 @@ struct ControlCenterView: View {
     /// The page's width, for `railBelow(pageWidth:)` and `sectionsSideBySide(pageWidth:)`.
     @State private var pageWidth: CGFloat?
     /// The runs list, heatmap, usage and connectors are shown under the page.
-    /// Kept across visits (`machineryKey`): someone who works from the runs
-    /// list opens it once.
-    @State private var showsMachinery = false
+    /// Open until the owner closes it, and kept across visits (`machineryKey`).
+    @State private var showsMachinery = true
 
     /// From this page width "Since you last looked" and "Today's focus" sit
     /// side by side, so the page fits one screen; below it they stack. Every
@@ -39,6 +38,11 @@ struct ControlCenterView: View {
     static let machineryTitle = "Runs, usage and connectors"
     /// Whether the machinery is open, in the app's defaults.
     static let machineryKey = "today.showsMachinery"
+
+    /// Open unless the owner has closed it: an unset key means open.
+    nonisolated static func machineryShown(_ defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: machineryKey) as? Bool ?? true
+    }
 
     private func setMachinery(_ shown: Bool) {
         showsMachinery = shown
@@ -99,7 +103,7 @@ struct ControlCenterView: View {
         .motionAnimation(.easeInOut(duration: 0.18), value: detail)
         // The headline and the focus lines link to notes, as on Action Items.
         .environment(\.openKBNote, StableAction { [state] in state.requestOpenKBNote($0) })
-        .onAppear { showsMachinery = state.defaults.bool(forKey: Self.machineryKey) }
+        .onAppear { showsMachinery = Self.machineryShown(state.defaults) }
         .task { openPendingRunIfNeeded() }
         .task { await loadTodayIfNeeded() }
         .onReceive(DayTick.shared.objectWillChange) { _ in Task { await loadTodayIfNeeded() } }

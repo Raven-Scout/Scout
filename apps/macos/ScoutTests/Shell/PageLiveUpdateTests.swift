@@ -195,14 +195,26 @@ struct PageLiveUpdateTests {
         #expect(!after.shows(SessionsListView.emptyText))
     }
 
-    @Test("Today keeps the runs list, usage and connectors behind one link until it is opened")
+    @Test("Today shows the runs list, usage and connectors until the owner closes them, and remembers that")
     func todayFoldsTheMachinery() async throws {
-        let vault = try LiveVault(); defer { vault.tearDown() }
-        let tree = await LiveAccessibilityTree(vault.window(.controlCenter)); defer { tree.close() }
         let link = ControlCenterView.machineryTitle
-        let nodes = await tree.nodes { $0.shows(link) }
-        #expect(nodes.shows(link), "no \"\(link)\" on screen")
-        #expect(!nodes.shows(SessionsListView.emptyText), "the runs list is drawn before the link is opened")
+
+        // Never set: open.
+        let open = try LiveVault(); defer { open.tearDown() }
+        #expect(ControlCenterView.machineryShown(open.state.defaults))
+        let openTree = await LiveAccessibilityTree(open.window(.controlCenter)); defer { openTree.close() }
+        let shown = await openTree.nodes { $0.shows(SessionsListView.emptyText) }
+        #expect(shown.shows(link), "no \"\(link)\" on screen")
+        #expect(shown.shows(SessionsListView.emptyText), "the runs list isn't drawn on a first visit")
+
+        // Closed by the owner: stays closed on the next visit.
+        let closed = try LiveVault(); defer { closed.tearDown() }
+        closed.state.defaults.set(false, forKey: ControlCenterView.machineryKey)
+        #expect(!ControlCenterView.machineryShown(closed.state.defaults))
+        let closedTree = await LiveAccessibilityTree(closed.window(.controlCenter)); defer { closedTree.close() }
+        let hidden = await closedTree.nodes { $0.shows(link) }
+        #expect(hidden.shows(link), "no \"\(link)\" on screen")
+        #expect(!hidden.shows(SessionsListView.emptyText), "the runs list is drawn although the owner closed it")
     }
 
     @Test("Today's Needs you section isn't drawn until something waits, then names the page that takes it")
