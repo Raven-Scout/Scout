@@ -134,7 +134,27 @@ ROUND_2 = [
 ]
 
 
-@pytest.mark.parametrize("command", [*LAUNCHERS, *ROUND_2])
+# Round 3: a program may load a helper that starts Scout (a folder put on sys.path, a sitecustomize on PYTHONPATH,
+# a link to Scout's package under another name), which its text doesn't show: the scoutctl `--file` options in any
+# `python -c` / `python -` program's argv are judged. And a long option before -c/-m doesn't end the launch parse; an
+# unknown one fails closed.
+_HELPER = "python3 -c \"import sys; sys.path.insert(0, 'tmp'); import h\""
+ROUND_3 = [
+    f"{_HELPER} {_SET}",
+    f"python3 -c \"import sys; sys.path.append('tmp'); import h\" {_SET}",
+    f"PYTHONPATH=tmp python3 -c pass {_SET}",  # tmp/sitecustomize.py calls main()
+    f"python3 -c 'from scout_alias.cli import main; main()' {_SET}",  # tmp/scout_alias -> Scout's package
+    f"python3 -c 'import h' lab standing set t1 --file={NOTE}",
+    f"python3 --check-hash-based-pycs never -c {_MAIN} {_SET}",
+    f"python3 --check-hash-based-pycs never -m scout {_SET}",
+    f"python3 --check-hash-based-pycs=never -m scout {_SET}",
+    f"python3 --help-env -m scout {_SET}",
+    f"python3 --not-an-option -m scout {_SET}",  # unknown: fail closed
+    "python3 --not-an-option -c 'print(1)'",
+]
+
+
+@pytest.mark.parametrize("command", [*LAUNCHERS, *ROUND_2, *ROUND_3])
 def test_another_launcher_cant_read_a_kb_note(vault: Path, command: str) -> None:
     assert _decide(vault, command) is not None
 
@@ -147,6 +167,8 @@ def test_another_launcher_cant_read_a_kb_note(vault: Path, command: str) -> None
         f"python3 -c {_MAIN} lab comment t1 --text x --author alex",
         'python3 -c "import sys, scout.cli; scout.cli.main()" lab approve t1',
         "python3 - lab approve t1 <<'EOF'\nfrom scout.cli import main; main()\nEOF",
+        f"{_HELPER} lab approve t1",
+        "python3 --check-hash-based-pycs never -m scout lab approve t1",
     ],
 )
 def test_another_launcher_cant_act_as_the_owner_in_the_lab(vault: Path, command: str) -> None:
@@ -207,9 +229,11 @@ ALLOWED = [
     "python -m scout.__main__ lab standing set t1 --file tmp/prose.txt",
     f"python3 -c {_MAIN} lab standing set t1 --file tmp/prose.txt",
     "python3 -c 'print(1)' --file x",
-    # A one-liner that can't start Scout keeps the generic rules: its argv is judged by what its program reads.
+    # A one-liner whose text can't start Scout keeps the generic rules for its other operands: a KB note handed to it
+    # is recorded (test_kb_read_gate_round4), an edit of one a recorded edit.
     "python3 -c 'import json, sys; print(json.dumps(sys.argv))' a b",
     f"python3 -c 'print(1)' {NOTE}",
+    "python3 --check-hash-based-pycs never -c 'print(1)'",
     "python3 - <<'EOF'\nprint('hello')\nEOF",
     # A dreaming run's helper (the shape of the false deny round 2's replay found): `scout` only inside a path.
     DREAMING_HELPER,
@@ -226,6 +250,34 @@ ALLOWED = [
 @pytest.mark.parametrize("command", ALLOWED)
 def test_ordinary_scoutctl_calls_are_allowed(vault: Path, command: str) -> None:
     assert _decide(vault, command) is None
+
+
+# A run whose cwd is inside the KB: a literal is judged only when it may be a file's name (review of #976, round 3).
+_LOAD = "import json,sys; d=json.load(sys.stdin); "
+IN_KB = [
+    f"scripts/scoutctl lab show t1 --json | python3 -c \"{_LOAD}print(d.get('scout'))\"",
+    f"scripts/scoutctl lab show t1 --json | python3 -c \"{_LOAD}print(getattr(d,'get')('title'))\"",
+    f"scripts/scoutctl lab show t1 --json | python3 -c \"{_LOAD}print(eval('1+1'), d['title'])\"",
+    "echo hi | python3 -c \"import re,sys; print(re.sub(r'x$','',sys.stdin.read()))\"",
+]
+
+
+@pytest.mark.parametrize("command", IN_KB)
+def test_a_one_liner_inside_the_kb_is_allowed(vault: Path, command: str) -> None:
+    assert _decide(vault, command.replace("scripts/", f"{vault}/scripts/"), cwd=vault / "knowledge-base/people") is None
+
+
+def test_a_path_literal_inside_the_kb_is_still_judged(vault: Path) -> None:
+    def argv(path: str) -> str:
+        return (
+            'python3 -c "import sys; from scout.cli import main; '
+            f"sys.argv=['x','lab','standing','set','t1','--file','{path}']; main()\""
+        )
+
+    people = vault / "knowledge-base/people"
+    assert _decide(vault, argv("p.md"), cwd=people) is not None
+    (people / "p").symlink_to(vault / NOTE)
+    assert _decide(vault, argv("p"), cwd=people) is not None  # the value after a --file literal
 
 
 # ----- the model ------------------------------------------------------------------------------------------
