@@ -122,6 +122,14 @@ def test_a_search_out_of_time_has_looked_at_canonical_notes_first(
     assert not gone.complete and gone.searched == 0 and gone.matches == []
 
 
+def test_a_search_stopped_before_its_first_note_is_an_error_not_nothing_found(vault: Path) -> None:
+    with pytest.raises(aq.QueryError) as caught:
+        aq.search(vault, "owner", "needle", "all", 5, deadline=time.monotonic() - 1)
+    assert (caught.value.kind, caught.value.code) == ("timed_out", 2)
+    empty = aq.search(vault, "owner", "needle", "people", 5, deadline=time.monotonic() - 1)
+    assert empty.code == 1 and empty.extra["notes_in_scope"] == 0  # nothing in scope is still nothing found
+
+
 def test_daily_lists_rank_below_a_note_with_the_same_words(vault: Path) -> None:
     out = aq.search(vault, "owner", "needle", "all", 5)
     assert out.results[0]["path"] == "knowledge-base/projects/widget.md"

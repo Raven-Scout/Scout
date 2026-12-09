@@ -367,7 +367,8 @@ def test_a_call_past_its_time_is_told_so_and_its_answer_waits_for_the_retry(
     again = tool(server, "related", "duet", name="priya")
     assert again["isError"] is False and again["structuredContent"]["command"] == "related"
     assert runs == ["priya"]  # the retry took the kept answer: related ran once
-    tool(server, "related", "duet", name="priya")
+    server.call_timeout = ms.CALL_TIMEOUT_S  # a loaded runner mustn't turn this one into an "ask again"
+    assert tool(server, "related", "duet", name="priya")["isError"] is False
     assert runs == ["priya", "priya"]  # a kept answer is handed out once; the next call runs afresh
 
 
@@ -392,18 +393,20 @@ def test_a_call_that_never_gets_a_worker_is_told_busy_and_doesnt_run(
 ) -> None:
     release, runs = stuck
     server = ms.ScoutMCP(vault, ms.TokenStore.parse(TOKEN_LINES, "test"), {}, workers=1, log=lambda _l: None)
-    server.call_timeout = 0.1
     infos: list[str] = []
     real_info = aq.info
     monkeypatch.setattr(aq, "info", lambda v, who, agent: infos.append(agent) or real_info(v, who, agent))
     thread, _out = _in_thread(tool, server, "related", "duet", name="priya")
-    _until(lambda: runs)
+    _until(lambda: runs)  # the one worker is inside the stub, held until release: the pool is full
+    server.call_timeout = 0.05  # only the queued call waits this little; nothing can run it meanwhile
     busy = tool(server, "info", "duet")
     assert busy["isError"] is True and busy["structuredContent"]["error"]["kind"] == "busy"
+    assert server._running.keys() == {k for k in server._running if k[1] == "related"}  # info left the queue
     release.set()
     thread.join(5)
-    assert infos == []  # it was taken off the queue, not run late
+    server.call_timeout = ms.CALL_TIMEOUT_S  # the call after it is judged on what it says, not on the runner's speed
     assert tool(server, "info", "duet")["isError"] is False
+    assert infos == ["duet"]  # the refused call never ran late; only this one ran
 
 
 def test_a_proposal_behind_a_stuck_one_is_told_busy(server: ms.ScoutMCP) -> None:
@@ -424,14 +427,195 @@ def test_each_call_logs_where_its_time_went_without_what_it_asked(server: ms.Sco
     assert "widget" not in line and "rollout" not in line and "knowledge-base" not in line
 
 
-def test_a_search_out_of_time_says_its_answer_is_partial(server: ms.ScoutMCP) -> None:
-    server.search_budget = -1.0  # out of time before the scan starts
+def test_a_search_out_of_time_says_its_answer_is_partial(server: ms.ScoutMCP, monkeypatch: pytest.MonkeyPatch) -> None:
+    import dataclasses
+
+    from scout.kb import read as kb_read
+
+    real = kb_read.search_within
+    monkeypatch.setattr(kb_read, "search_within", lambda *a, **kw: dataclasses.replace(real(*a, **kw), searched=1))
     out = tool(server, "search", "duet", query="widget", scope="all")["structuredContent"]
-    assert out["partial"] is True and out["searched_notes"] == 0 and out["notes_in_scope"] > 0
+    assert out["partial"] is True and out["searched_notes"] == 1 and out["notes_in_scope"] > 1
     assert out["truncated"] is True
-    server.search_budget = ms.SEARCH_BUDGET_S
+    monkeypatch.setattr(kb_read, "search_within", real)
     whole = tool(server, "search", "duet", query="widget", scope="all")["structuredContent"]
     assert whole["partial"] is False and whole["searched_notes"] == whole["notes_in_scope"]
+
+
+def test_a_search_out_of_time_before_its_first_note_says_ask_again_not_nothing_found(server: ms.ScoutMCP) -> None:
+    server.search_budget = -1.0  # the time went before the scan started (a cold index, labelling every note)
+    out = tool(server, "search", "duet", query="widget", scope="all")
+    assert out["isError"] is True and out["structuredContent"]["error"]["kind"] == "timed_out"
+    assert "ask again" in out["structuredContent"]["error"]["message"]
+    assert "results" not in out["structuredContent"]
+    assert "partial" in next(t for t in ms.TOOLS if t["name"] == "search")["description"]
+
+
+def test_an_ask_again_answer_isnt_kept_for_the_retry(server: ms.ScoutMCP, monkeypatch: pytest.MonkeyPatch) -> None:
+    release = threading.Event()
+
+    def slow(*_a: Any, **_kw: Any) -> aq.QueryResult:
+        assert release.wait(10)
+        raise aq.QueryError("timed_out", "ask again", 2)
+
+    monkeypatch.setattr(aq, "search", slow)
+    lines: list[str] = []
+    server.log, server.call_timeout = lines.append, 0.05
+    assert tool(server, "search", "duet", query="widget")["structuredContent"]["error"]["kind"] == "timed_out"
+    release.set()
+    _until(lambda: any(line.startswith("call search duet") for line in lines))
+    assert server._late == {}  # the retry runs afresh rather than being told "ask again" once more
+
+
+def test_a_calls_log_line_shows_only_values_in_a_shape_the_verb_takes(server: ms.ScoutMCP) -> None:
+    lines: list[str] = []
+    server.log = lines.append
+    tool(server, "search", "duet", query="x", scope="Acme deal\ncall get duet: ok", limit="5")
+    tool(server, "changes", "duet", since="2d\ncall get duet: ok in 1ms", limit=True)
+    tool(server, "changes", "duet", since="Acme 2026-12-01")
+    tool(server, "changes", "duet", since=" 2026-12-01 ", limit=3)
+    tool(server, "related", "duet", name="priya", hops=1)
+    assert len(lines) == 5 and all("\n" not in line and "\r" not in line for line in lines)
+    assert lines[0].startswith("call search duet scope=? limit=?: error ")
+    assert lines[1].startswith("call changes duet limit=? since=?: error")
+    assert lines[2].startswith("call changes duet since=?: error")
+    assert lines[3].startswith("call changes duet limit=3 since=2026-12-01: ok")
+    assert lines[4].startswith("call related duet hops=1: ")
+    assert not any("Acme" in line or "ok in 1ms" in line for line in lines)
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "shown"),
+    [
+        ("scope", "all", "all"),
+        ("scope", "all\n", "?"),
+        ("scope", ["all"], "?"),
+        ("limit", 7, "7"),
+        ("limit", 7.0, "?"),
+        ("limit", False, "?"),
+        ("since", "8h", "8h"),
+        ("since", "1w\n", "1w"),
+        ("since", "2026-12-01T10:00Z", "2026-12-01T10:00Z"),
+        ("since", "a" * 40, "a" * 40),
+        ("since", "HEAD~3", "?"),
+        ("since", "\uff12d", "?"),
+        ("since", 3, "?"),
+    ],
+)
+def test_logged_args_are_validated(key: str, value: Any, shown: str) -> None:
+    assert ms._logged_arg(key, value) == shown
+
+
+@pytest.fixture
+def own_vault(tmp_path: Path) -> Path:
+    """A vault of this test's own, so it may change the privacy policy."""
+    clear_frontmatter_cache()
+    vault = build_privacy_vault(tmp_path)
+    config = vault / "scout-config.yaml"
+    config.write_text(config.read_text(encoding="utf-8") + DELEGATES_BLOCK, encoding="utf-8")
+    return vault
+
+
+def _set_delegates(vault: Path, block: str) -> None:
+    config = vault / "scout-config.yaml"
+    text = config.read_text(encoding="utf-8")
+    assert DELEGATES_BLOCK in text
+    config.write_text(text.replace(DELEGATES_BLOCK, block), encoding="utf-8")
+
+
+def test_a_kept_answer_never_goes_to_a_retry_after_the_owner_narrowed_the_view(
+    own_vault: Path, stuck: tuple[threading.Event, list[str]]
+) -> None:
+    release, runs = stuck
+    server = ms.ScoutMCP(own_vault, ms.TokenStore.parse(TOKEN_LINES, "test"), {})
+    lines: list[str] = []
+    server.log, server.call_timeout = lines.append, 0.05
+    first = tool(server, "related", "duet", name="priya")
+    assert first["structuredContent"]["error"]["kind"] == "timed_out"
+    _set_delegates(own_vault, "  delegates:\n    gemini: {}\n")  # the owner drops duet meanwhile
+    release.set()
+    _until(lambda: any("kept for its retry" in line for line in lines))
+    server.call_timeout = ms.CALL_TIMEOUT_S
+    again = tool(server, "related", "duet", name="priya")["structuredContent"]
+    assert again["reader"] == "elsewhere"  # built afresh for the view duet has now
+    assert runs == ["priya", "priya"]
+
+
+def test_a_call_after_the_policy_changed_doesnt_join_a_run_under_the_old_one(
+    own_vault: Path, stuck: tuple[threading.Event, list[str]]
+) -> None:
+    release, runs = stuck
+    server = ms.ScoutMCP(own_vault, ms.TokenStore.parse(TOKEN_LINES, "test"), {})
+    a, out_a = _in_thread(tool, server, "related", "duet", name="priya")
+    _until(lambda: runs)
+    # the same reader, a narrower view: duet no longer sees private notes
+    _set_delegates(own_vault, "  delegates:\n    gemini: {}\n    duet: {}\n")
+    b, out_b = _in_thread(tool, server, "related", "duet", name="priya")
+    _until(lambda: len(runs) == 2)  # a run of its own, not the one under the wider view
+    release.set()
+    a.join(5)
+    b.join(5)
+    assert out_a[0]["structuredContent"]["reader"] == out_b[0]["structuredContent"]["reader"] == "delegate:duet"
+    assert server._running == {} and server._late == {}  # both answered: nothing left over to hand out
+
+
+def test_a_reader_refusal_still_fails_as_a_refusal(vault: Path) -> None:
+    pinned = ms.ScoutMCP(vault, ms.TokenStore.parse(TOKEN_LINES, "t"), {"SCOUT_READER": "delegate:duet"})
+    log = vault / ".scout-logs" / "kb-reads.jsonl"
+    before = len(log.read_text(encoding="utf-8").splitlines()) if log.exists() else 0
+    refused = tool(pinned, "info", "gemini")["structuredContent"]
+    assert (refused["reader"], refused["error"]["kind"]) == (None, "reader_refused")
+    bad = tool(pinned, "info", "gemini", anything=1)["structuredContent"]  # bad arguments are still said first
+    assert bad["error"]["kind"] == "bad_arguments"
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()[before:]]
+    assert [(r["command"], r["agent"], r["reader"]) for r in rows] == [
+        ("mcp-info", "gemini", "delegate:duet"),
+        ("mcp-info", "gemini", "delegate:duet"),
+    ]
+
+
+class _PerCallerTimeout(ms.ScoutMCP):
+    """A server whose ``call_timeout`` is read per calling thread: the thread named ``first`` reads it
+    only once ``joined`` is set, so its wait can't run out before the second caller has joined."""
+
+    joined = threading.Event()
+
+    @property  # type: ignore[override]
+    def call_timeout(self) -> float:
+        if threading.current_thread().name == "first":
+            assert self.joined.wait(10)
+            return 0.05
+        return 10.0
+
+    @call_timeout.setter
+    def call_timeout(self, _value: float) -> None:
+        pass
+
+
+def test_a_caller_that_joined_a_queued_call_keeps_waiting_when_the_first_gives_up(
+    vault: Path, stuck: tuple[threading.Event, list[str]]
+) -> None:
+    release, runs = stuck
+    server = _PerCallerTimeout(vault, ms.TokenStore.parse(TOKEN_LINES, "test"), {}, workers=1, log=lambda _l: None)
+    server.joined = threading.Event()
+    held, _held_out = _in_thread(tool, server, "related", "gemini", name="priya")  # the only worker, stuck
+    _until(lambda: runs)
+    out_a: list[Any] = []
+    out_b: list[Any] = []
+    a = threading.Thread(target=lambda: out_a.append(tool(server, "info", "duet")), name="first", daemon=True)
+    b = threading.Thread(target=lambda: out_b.append(tool(server, "info", "duet")), name="second", daemon=True)
+    a.start()
+    _until(lambda: 1 in server._waiting.values())
+    b.start()
+    _until(lambda: 2 in server._waiting.values())  # b joined a's queued call
+    server.joined.set()
+    a.join(5)
+    assert out_a and out_a[0]["structuredContent"]["error"]["kind"] == "timed_out"  # a gave up alone
+    assert any(k[1] == "info" for k in server._running)  # the call is still queued for b
+    release.set()
+    b.join(5)
+    held.join(5)
+    assert out_b and out_b[0]["isError"] is False and out_b[0]["structuredContent"]["command"] == "info"
 
 
 def test_changes_since_cant_search_commit_messages(server: ms.ScoutMCP) -> None:

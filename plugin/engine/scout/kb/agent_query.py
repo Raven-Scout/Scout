@@ -333,7 +333,8 @@ def search(
 
     With ``deadline`` (a :func:`time.monotonic` value) the scan stops when it passes and ranks what
     it found: ``partial`` is then true, and ``searched_notes`` says how many of ``notes_in_scope``
-    it looked at (canonical notes first, so those are the ones it covered)."""
+    it looked at (canonical notes first, so those are the ones it covered). A scan the deadline stopped
+    before it read one note is ``QueryError`` ``timed_out`` (2), never an empty answer."""
     from scout.kb import timing
     from scout.kb.read import search_within
 
@@ -346,6 +347,13 @@ def search(
         raise QueryError("bad_query", "the search has no words in it", 2)
     pattern = "|".join(re.escape(t) for t in terms)
     run = search_within(vault, reader, pattern, SCOPES[scope], ignore_case=True, deadline=deadline, first=_search_order)
+    if run.files and not run.searched:  # most often the time went on a cold privacy index: not "nothing found"
+        raise QueryError(
+            "timed_out",
+            "Scout ran out of time before it read any note (it was most likely rebuilding its index); "
+            "ask again in a minute",
+            2,
+        )
     hits = run.matches
 
     by_file: dict[str, dict[str, Any]] = {}
