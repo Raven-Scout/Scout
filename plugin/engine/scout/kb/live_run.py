@@ -534,11 +534,13 @@ def _python_module(args: list[str]) -> tuple[str, list[str]] | None:
     return (launch[1], launch[2]) if launch is not None and launch[0] == "m" else None
 
 
-# A Python program that may start Scout's engine: it names it anywhere (`import sys, scout.cli`), or runs code it
-# builds or loads at run time (exec, eval, compile, __import__, importlib, runpy, pkgutil), which can name it in
-# pieces (`import_module('sc'+'out.cli')`). Its argv may be scoutctl's (review of #976, round 2).
+# A Python program that may start Scout's engine: it names `scout` where a module name can stand (`import sys,
+# scout.cli`, `"scout.cli"`, `'scout'`), not inside a path or word (`.scout-cache/`, `scout-plugin`, `/scout/`: a
+# dreaming run's `python3 - <<EOF` helper reading `.scout-cache/` is no launcher, replay of #976 round 2), or it runs
+# code it builds or loads at run time (exec, eval, compile, __import__, importlib, runpy, pkgutil), which can name
+# it in pieces (`import_module('sc'+'out.cli')`). Its argv may be scoutctl's (review of #976, round 2).
 _MAY_RUN_SCOUT = re.compile(
-    r"\bscout\b|(?<![\w.])(?:exec|eval|compile|__import__|getattr)\s*\("
+    r"(?<![\w.\-/~])scout(?![\w\-])|(?<![\w.])(?:exec|eval|compile|__import__|getattr)\s*\("
     r"|\b(?:importlib|import_module|runpy|run_path|run_module|pkgutil|resolve_name|builtins)\b|__builtins__"
 )
 

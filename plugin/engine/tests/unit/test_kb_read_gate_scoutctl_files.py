@@ -188,6 +188,16 @@ def test_the_shell_spelling_judge_sees_it_too(vault: Path, command: str) -> None
 
 # ----- must allow -----------------------------------------------------------------------------------------
 
+DREAMING_HELPER = """timeout 120 python3 - <<'EOF'
+import subprocess
+seen = set(open(".scout-cache/x.txt").read().split())
+log = subprocess.run(["git", "log", "--name-only", "--format=", "--", "knowledge-base"], capture_output=True, text=True)
+diff = subprocess.run(["git", "log", "-1", "--stat", "--", "knowledge-base"], capture_output=True, text=True)
+for line in log.stdout.splitlines() + diff.stdout.splitlines():
+    if "status:" in line and line not in seen:
+        print(line)
+EOF"""
+
 ALLOWED = [
     # What the phase prompts tell a run to do: the prose in a scratch file, or a body on stdin.
     "scripts/scoutctl lab understanding set t1 --file tmp/prose.txt",
@@ -201,6 +211,8 @@ ALLOWED = [
     "python3 -c 'import json, sys; print(json.dumps(sys.argv))' a b",
     f"python3 -c 'print(1)' {NOTE}",
     "python3 - <<'EOF'\nprint('hello')\nEOF",
+    # A dreaming run's helper (the shape of the false deny round 2's replay found): `scout` only inside a path.
+    DREAMING_HELPER,
     "python3 - lab standing set t1 --file tmp/prose.txt <<'EOF'\nfrom scout.cli import main; main()\nEOF",
     "scoutctl notify telegram --tier info --parse-mode html --body-file - <<'SCOUT_WRAP'\nDone.\nSCOUT_WRAP",
     # A KB path that is text, not a file scoutctl opens.
