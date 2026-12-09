@@ -7147,6 +7147,12 @@ def _register_phases() -> None:
         apply: bool = typer.Option(
             False, "--apply", help="Write the round-trip-verified edits into phases/ (default: dry-run report)"
         ),
+        date_opt: str = typer.Option(
+            "",
+            "--date",
+            help="YYYY-MM-DD for the <!-- backported DATE --> line --apply puts on each section it edits "
+            "(default: today)",
+        ),
         vault_opt: str = typer.Option("", "--vault", help="Vault path (default: the resolved Scout data dir)"),
         plugin_root_opt: str = typer.Option(
             "",
@@ -7161,15 +7167,23 @@ def _register_phases() -> None:
         snapshot, maps each divergence to a phase fragment, conservatively
         re-templatizes it, and — only for hunks that round-trip — writes it back
         so a future /scout-update re-render carries it forward instead of
-        sidecaring. Default is a read-only report; --apply writes the ✓ hunks.
+        sidecaring. Default is a read-only report; --apply writes the ✓ hunks and
+        marks each section it edits with a <!-- backported DATE --> line (--date,
+        default today; a later date replaces an earlier one). Assembly drops that
+        line, so it never reaches a brain file. A re-run before /scout-update
+        reports the edits it already wrote as "already in phases" and writes nothing.
         --apply refuses to write into the engine scheduled runs use (the engine
         pointer's root): pass --plugin-root to a separate clone instead. Never
         commits, pushes, or opens a PR — the operator does that.
         """
+        import datetime as _dt
+        import re
+
         from scout import paths as _paths
         from scout.engine_checkout import refuse_live_engine_write
         from scout.scripts.bootstrap import _template_vars, load_custom
         from scout.scripts.brain_merge import BRAIN_KINDS
+        from scout.scripts.phase_assembly import backport_marker
         from scout.scripts.phase_backport import (
             build_rendered_sections,
             bundle_files,
@@ -7178,6 +7192,24 @@ def _register_phases() -> None:
             plan_backport,
         )
 
+        today = _dt.date.today().isoformat()
+        if date_opt:
+            try:
+                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_opt):
+                    raise ValueError
+                marker_date = _dt.date.fromisoformat(date_opt).isoformat()
+            except ValueError:
+                typer.echo(
+                    f"scoutctl phases backport: --date must be a calendar date as YYYY-MM-DD, got {date_opt!r}",
+                    err=True,
+                )
+                raise typer.Exit(code=2) from None
+            # A section keeps its latest marker date, so a future one (a typo) would never move again.
+            if marker_date > today:
+                typer.echo(f"scoutctl phases backport: --date {marker_date} is after today ({today})", err=True)
+                raise typer.Exit(code=2)
+        else:
+            marker_date = today
         vault = Path(vault_opt).expanduser() if vault_opt else _paths.data_dir()
         plugin_root = Path(plugin_root_opt).expanduser() if plugin_root_opt else None
         if plugin_root is not None and not (plugin_root / "phases").is_dir():
@@ -7215,7 +7247,7 @@ def _register_phases() -> None:
             results = plan_backport(snap.read_text(encoding="utf-8"), live.read_text(encoding="utf-8"), sections, vars_)
             plans.append((k, sections, results))
         all_applied = combine_applied([[r for r in results if r.status == "applied"] for _k, _s, results in plans])
-        bundle = bundle_files(all_applied, [s for _k, sections, _r in plans for s in sections])
+        bundle = bundle_files(all_applied, [s for _k, sections, _r in plans for s in sections], date=marker_date)
 
         # The plugin repo is public (#453, spec §8.4): a bundle naming a private
         # note is refused, dry run or not, before anything is reported or written.
@@ -7233,15 +7265,19 @@ def _register_phases() -> None:
 
         for k, _sections, results in plans:
             applied = [r for r in results if r.status == "applied"]
+            already = [r for r in results if r.status == "already"]
             review = [r for r in results if r.status == "needs-review"]
             unmapped = [r for r in results if r.status == "unmapped"]
 
+            already_note = f" · {len(already)} already in phases" if already else ""
             typer.echo(
                 f"\nphases backport — {k} ({count(len(results), 'hunk')}: "
-                f"{len(applied)} applied · {len(review)} needs-review · {len(unmapped)} unmapped)"
+                f"{len(applied)} applied · {len(review)} needs-review · {len(unmapped)} unmapped{already_note})"
             )
             for r in applied:
                 typer.echo(f"  ✓ applied      {r.phase_file}  «{r.section_name}»  (+{count(len(r.added), 'line')})")
+            for r in already:
+                typer.echo(f"  = already in   {r.phase_file}  «{r.section_name}»  ({r.reason})")
             for r in review:
                 where = f"{r.phase_file} «{r.section_name}»" if r.phase_file else "—"
                 extra = f" [risky: {', '.join(r.risky_hits)}]" if r.risky_hits else ""
@@ -7256,7 +7292,7 @@ def _register_phases() -> None:
                 from scout import safe_write
 
                 safe_write.atomic_write_text(pf, text)
-                typer.echo(f"  → wrote {pf}")
+                typer.echo(f"  → wrote {pf} (marked {backport_marker(marker_date)})")
 
         if apply:
             typer.echo(
