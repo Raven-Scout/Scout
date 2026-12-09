@@ -370,6 +370,43 @@ def test_step_3d_tells_a_run_to_read_the_study_lint() -> None:
     assert step.index("lab timeline add") < step.index("scripts/scoutctl lab lint")
 
 
+def test_step_3d_says_how_a_found_line_is_written() -> None:
+    """A run's `--found` is read on the Lab page by someone who has not followed the thread, and its first sentence
+    is the entry's headline (`scout.lab.feed`), so the phase says what one must carry and shows one."""
+    step = _flat(INTEGRATION).split("## Step 3d: Update the thread", 1)[1]
+    timeline = next(line for line in _text(INTEGRATION).splitlines() if "lab timeline add" in line)
+    assert "`--found` follows **Plain findings** below" in timeline
+    rule = step.split("**Plain findings.**", 1)[1]
+    for phrase in (
+        "the first sentence of `--found` is shown alone as the entry's headline",
+        "stands alone: it says in plain words what was asked, then what was found",
+        'Never "None do." or "None found:"',
+        "one finding per sentence, the most important first, three sentences at most",
+        "says what a term or a model is the first time it names one",
+        "ends on what this means for the thread's Question",
+        "no semicolon chains, arrows, question or experiment IDs (those go in `--questions`) or abbreviations",
+        'Not: "None do.',
+        'But: "No cheap check tried so far',
+        "an answer's `--note` and an experiment's `--one-line` the same way",
+    ):
+        assert phrase in rule, phrase
+    # The example obeys the rule it illustrates: three sentences, no semicolon, no arrow, no ID.
+    good = rule.split('But: "', 1)[1].split('"', 1)[0]
+    assert len(re.findall(r"[.!?](?= |$)", good)) == 3
+    # Its first sentence is the headline the feed cuts out, whole.
+    from scout.lab.studies import HEADLINE_MAX, first_sentence
+
+    assert f"cut at {HEADLINE_MAX} characters" in rule
+    assert first_sentence(good) == good.split(". ", 1)[0] + "." and "…" not in first_sentence(good)
+    assert ";" not in good and "→" not in good and not re.search(r"\b[QE]\d+\b", good)
+    # What `scoutctl lab lint` says about a thin one, and that no command rewrites an entry.
+    assert "A `lab-writing` warning names a newest `--found` too thin to read alone" in step
+    assert "no command rewrites an entry, so write the next one properly" in step
+    # The experiment's timeline entry and one-line point at the same rule.
+    finish = _flat(EXPERIMENTS).split("- **Timeline:**", 1)[1].split("- **Commit**", 1)[0]
+    assert "Write `--found`, and `--one-line` above, by **Plain findings** (PHASE 3, Step 3d)." in finish
+
+
 def test_commit_names_threads_and_lists_lab_files() -> None:
     commit = _section(COMMIT, "## Step 4a: Commit")
     step_4a = commit.split("## Step 4a", 1)[1].split("## Step 4b", 1)[0]

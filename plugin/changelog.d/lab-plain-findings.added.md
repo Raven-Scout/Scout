@@ -1,0 +1,1 @@
+- `scoutctl lab lint` warns (`lab-writing`, never blocking) when the newest research-run or experiment entry of an active thread has a Found line under six words or one that opens with "None": an answer to a question the reader was never given. Like `lab-studies`, the warning comes only from the whole-lab lint, not the commit hook.

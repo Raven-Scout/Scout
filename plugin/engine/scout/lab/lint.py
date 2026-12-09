@@ -7,7 +7,8 @@ adds the cross-checks the parser can't see (IDs the page promises vs the IDs it 
 references, the experiment's times, ``lab.md``'s coverage of the thread folders).
 
 ``lab-format`` findings block in every kb-lint mode (``lint_config.ALWAYS_BLOCKING``); ``SCOUT_LINT_OVERRIDE``
-still overrides them. ``lab-understanding-size`` is a warning.
+still overrides them. ``lab-understanding-size`` is a warning, and so are ``lab-studies`` and
+``lab-writing``, which only ``scoutctl lab lint`` reports.
 """
 
 from __future__ import annotations
@@ -483,6 +484,69 @@ def study_findings(vault: Path, now: _dt.datetime) -> list[Finding]:
     for thread in threads:
         if thread.status == "active":
             out += _stale_standing(vault, thread, notes)
+    return out
+
+
+# --- the newest Found line (warning) ------------------------------------------------------
+
+WRITING_CHECK = "lab-writing"
+FOUND_MIN_WORDS = 6
+_FOUND_TAGS = ("research run", "experiment")
+_FOUND_BULLET = "- **Found:**"
+_OPENS_WITH_NONE = re.compile(r"\W*none\b", re.IGNORECASE)
+
+
+def _thin_found(found: str) -> str | None:
+    """Why a Found line can't be read on its own, or None when it can."""
+    from scout.lab.studies import plain
+
+    text = plain(found).strip()
+    if _OPENS_WITH_NONE.match(text):
+        return "opens with 'None', which answers a question the reader was never given"
+    words = len(text.split())
+    if words < FOUND_MIN_WORDS:
+        return f"is {plural.count(words, 'word')} long"
+    return None
+
+
+def writing_findings(vault: Path) -> list[Finding]:
+    """A warning for each active thread whose newest run or experiment entry has a Found line too thin to read
+    alone: under :data:`FOUND_MIN_WORDS` words, or opening with "None". Only the newest entry is judged, since
+    the Lab page shows it first and older entries are history. Never blocking."""
+    from scout.lab import ops
+
+    out: list[Finding] = []
+    for thread in ops._threads(vault):
+        if thread.status != "active":
+            continue
+        path = paths.timeline_path(vault, thread.slug)
+        try:
+            lines = split_lines(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError):
+            continue
+        newest = False
+        for n, (raw, skip) in enumerate(zip(lines, fenced(lines), strict=True), 1):
+            if skip:
+                continue
+            heading = _TIMELINE_HEADING.match(raw)
+            if heading:
+                if newest:
+                    break
+                newest = heading.group("tag").rstrip() in _FOUND_TAGS
+            elif newest and raw.startswith(_FOUND_BULLET):
+                why = _thin_found(raw[len(_FOUND_BULLET) :])
+                if why:
+                    out.append(
+                        Finding(
+                            path.relative_to(vault).as_posix(),
+                            WRITING_CHECK,
+                            False,
+                            f"the newest Found line {why}; say in full sentences what was asked, then what was "
+                            "found and what it means for the thread's question",
+                            n,
+                        )
+                    )
+                break
     return out
 
 

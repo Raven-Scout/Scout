@@ -29,6 +29,19 @@ After the topic notes, per thread worked:
 - `scripts/scoutctl lab understanding set <slug> --file <tmp>`: the whole Current understanding, rewritten, under 2 KB.
 - `lab question answer <slug> <QID> --note "…"`, or `drop` (Step 1b's rule) or `add`, as the questions moved.
 - `lab evidence add <slug> --target <note> --why "…"` for each topic note used.
-- One `lab timeline add <slug> --tag "research run" --did "…" --found "…" --questions "…" [--steers "…"]` per thread worked. Each field is a sentence a cold reader understands, never a commit subject or a file list; `--steers`: the owner comments handled.
+- One `lab timeline add <slug> --tag "research run" --did "…" --found "…" --questions "…" [--steers "…"]` per thread worked. Each field is a sentence a cold reader understands, never a commit subject or a file list; `--found` follows **Plain findings** below; `--steers`: the owner comments handled.
 - `scripts/scoutctl lab standing set <slug> --file <tmp>`: last, after `timeline add`, for every thread this run worked: rewrite Where it stands: three to five plain lines on what the thread now believes, for a reader with a minute (at most 800 characters).
-- `scripts/scoutctl lab lint`: fix the `lab-studies` warnings for the threads you worked, such as a study note whose `thread:` names no thread or a done study with no date.
+- `scripts/scoutctl lab lint`: fix the `lab-studies` warnings for the threads you worked, such as a study note whose `thread:` names no thread or a done study with no date. A `lab-writing` warning names a newest `--found` too thin to read alone: no command rewrites an entry, so write the next one properly.
+
+**Plain findings.** {{USER_NAME}} reads these on the Lab page days later, without the thread in mind, and the first sentence of `--found` is shown alone as the entry's headline, cut at 200 characters. So a `--found`:
+
+- stands alone: it says in plain words what was asked, then what was found. Never "None do." or "None found:", which answer a question the reader was never given;
+- gives one finding per sentence, the most important first, three sentences at most;
+- says what a term or a model is the first time it names one;
+- ends on what this means for the thread's Question;
+- has no semicolon chains, arrows, question or experiment IDs (those go in `--questions`) or abbreviations the reader was never given.
+
+Not: "None do. Hash check missed 3/40; length rule worse → Q2 open."
+But: "No cheap check tried so far reliably notices when a stored summary no longer matches its page. The best one, which compares a fingerprint of each section before and after an edit, missed 3 of 40 changed pages. So the thread's question stays open: the fingerprint check can't yet be trusted alone."
+
+Write the Current understanding, Where it stands, an answer's `--note` and an experiment's `--one-line` the same way; the first sentence of a `--note` or `--one-line` is a headline too.
