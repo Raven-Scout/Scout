@@ -31,6 +31,8 @@ from operator import itemgetter, mul
 from pathlib import Path
 from typing import Any
 
+from scout.kb.name_resolution import AMBIGUOUS, RESOLVED, EntityResolution
+
 if sys.version_info >= (3, 12):
     from math import sumprod
 else:  # pragma: no cover - the engine's floor is 3.11; CI runs 3.12
@@ -115,24 +117,58 @@ def matches_layer(node: WalkNode, wanted: Collection[str], root: str = "knowledg
     return node.layer in wanted or kb_folder(node.key, root) in wanted
 
 
-def resolve_seeds(
+def note_key(name: str, known: Collection[str]) -> str | None:
+    """``name`` as one of the walk's notes: a vault-relative path, with or without ``.md``."""
+    path = name.strip().replace("\\", "/").strip("/")
+    for key in (path, f"{path}.md"):
+        if path and key in known:
+            return key
+    return None
+
+
+def seed_notes(
+    resolve_entity: Callable[[str], EntityResolution],
     resolve: Callable[[str], Sequence[Mapping[str, Any]]],
     names: Iterable[str],
-    known: Collection[str],
-) -> list[str]:
-    """Seed note keys for ``names``, through the backend's own ``resolve()``.
+    walk: WalkGraph,
+) -> dict[str, list[str]]:
+    """The note keys each of ``names`` seeds, in order.
 
-    Every exact match of a name is a seed; a name with no exact match takes only its best fuzzy
-    match. Paths outside ``known`` (the walk's notes) are dropped. Order is kept, duplicates go.
+    A name ``resolve_entity`` resolves (#968: a name, alias, slug, path, wikilink or partial name)
+    seeds its entity's note. Any other name seeds a note by its path (with or without ``.md``) or
+    by its exact matches from ``resolve`` (a plain note's slug); never a fuzzy guess. An ambiguous
+    name seeds nothing: the CLI refuses it before it gets here.
     """
-    seeds: list[str] = []
+    out: dict[str, list[str]] = {}
     for name in names:
-        rows = [r for r in resolve(name) if r.get("path") in known]
-        exact = [r for r in rows if r.get("match_strength") == "exact"]
-        for row in exact or rows[:1]:
-            path = str(row["path"])
-            if path not in seeds:
-                seeds.append(path)
+        res = resolve_entity(name)
+        keys: list[str] = []
+        if res.status == RESOLVED and res.name is not None:
+            keys = list(walk.by_name.get(res.name, ()))
+        if not keys and res.status != AMBIGUOUS:
+            key = note_key(name, walk.index)
+            if key is not None:
+                keys = [key]
+            else:
+                keys = [
+                    str(r["path"])
+                    for r in resolve(name)
+                    if r.get("match_strength") == "exact" and r.get("path") in walk.index
+                ]
+        out[name] = keys
+    return out
+
+
+def resolve_seeds(
+    resolve_entity: Callable[[str], EntityResolution],
+    resolve: Callable[[str], Sequence[Mapping[str, Any]]],
+    names: Iterable[str],
+    walk: WalkGraph,
+) -> list[str]:
+    """Every note :func:`seed_notes` finds for ``names``, in order, without duplicates."""
+    seeds: list[str] = []
+    for keys in seed_notes(resolve_entity, resolve, names, walk).values():
+        seeds.extend(k for k in keys if k not in seeds)
     return seeds
 
 
@@ -180,6 +216,12 @@ class WalkGraph:
         self.by_key = {n.key: n for n in nodes}
         self.keys = sorted(self.by_key)
         self.index = {k: i for i, k in enumerate(self.keys)}
+        #: Entity name -> the note keys that define it (one, unless two notes claim the name).
+        self.by_name: dict[str, list[str]] = {}
+        for note in self.keys:
+            name = self.by_key[note].name
+            if name:
+                self.by_name.setdefault(name, []).append(note)
         index = self.index
 
         pairs: dict[tuple[str, str], _Pair] = {}

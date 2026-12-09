@@ -56,7 +56,15 @@ from scout.kb.privacy import (
     normalize_rel,
     reads_any,
 )
-from scout.kb.ranked_walk import DEFAULT_LIMIT, WalkEdge, WalkGraph, WalkNode, kb_prefix, resolve_seeds
+from scout.kb.ranked_walk import (
+    DEFAULT_LIMIT,
+    WalkEdge,
+    WalkGraph,
+    WalkNode,
+    kb_prefix,
+    resolve_seeds,
+    seed_notes,
+)
 from scout.kb.read import Match, _dec, _enc, _NotJSON, load_graph, policy_hash, resolve, search
 from scout.kb.reader import ELSEWHERE_READER, delegate_id
 
@@ -557,21 +565,31 @@ class RelateBackend:
         """
         if limit <= 0 or not reads_any(self._reader):
             return []
+        walk = self._walk_graph(typed_walk)
+        wanted = [names] if isinstance(names, str) else list(names)
+        seeds = resolve_seeds(self.resolve_entity, self.resolve, wanted, walk)
+        root = kb_prefix(self._vault, self._kb_root)
+        return walk.rank(seeds, limit=limit, layers=layers, within=None if all_notes else root, kb_root=root)
+
+    def ranked_seeds(self, names: Sequence[str]) -> dict[str, list[str]]:
+        if not reads_any(self._reader):
+            return {name: [] for name in names}
+        return seed_notes(self.resolve_entity, self.resolve, names, self._walk_graph(False))
+
+    def _walk_graph(self, typed_walk: bool) -> WalkGraph:
+        """The ranked walk's adjacency for the current snapshot, kept per snapshot store."""
         with self:  # one pinned snapshot for the three reads
             if self._pinned_store is None:
                 self._pinned_store, _ = self._ensure_snapshot(force=False)
             key = (str(self._pinned_store), typed_walk)
             walk = self._walks.get(key)
             if walk is None:
-                walk = self._walk_graph(typed_walk)
+                walk = self._read_walk_graph(typed_walk)
                 self._walks = {k: v for k, v in self._walks.items() if k[0] == key[0]}
                 self._walks[key] = walk
-        wanted = [names] if isinstance(names, str) else list(names)
-        seeds = resolve_seeds(self.resolve, wanted, walk.index)
-        root = kb_prefix(self._vault, self._kb_root)
-        return walk.rank(seeds, limit=limit, layers=layers, within=None if all_notes else root, kb_root=root)
+        return walk
 
-    def _walk_graph(self, typed_walk: bool) -> WalkGraph:
+    def _read_walk_graph(self, typed_walk: bool) -> WalkGraph:
         """The ranked walk's adjacency from the pinned snapshot's notes and edges."""
         node_rows = self._query_ro(
             "MATCH (n:Note) RETURN n.key AS key, n.name AS name, n.layer AS layer, n._label_json AS lj"

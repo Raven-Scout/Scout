@@ -20,6 +20,7 @@ from typer.testing import CliRunner
 from scout.cli import app
 from scout.kb.backend import FilesBackend, KBBackend
 from scout.kb.export_jsonl import PropertyGraph
+from scout.kb.name_resolution import AMBIGUOUS, NOT_FOUND, RESOLVED, EntityResolution
 from scout.kb.ontology import clear_frontmatter_cache
 from scout.kb.ranked_walk import (
     ITERATIONS,
@@ -31,8 +32,10 @@ from scout.kb.ranked_walk import (
     WalkNode,
     kb_folder,
     kb_prefix,
+    note_key,
     rank_neighbors,
     resolve_seeds,
+    seed_notes,
     walk_inputs_from_property_graph,
 )
 from scout.kb.read import cmd_neighbors_ranked
@@ -306,18 +309,47 @@ def test_property_graph_adapter_keeps_notes_typed_edges_and_links_only() -> None
     assert [r["path"] for r in rows] == ["e.md", src]
 
 
-def test_resolve_seeds_takes_every_exact_match_or_the_best_fuzzy_one() -> None:
-    table = {
-        "atlas": [
-            {"path": "a.md", "match_strength": "exact"},
-            {"path": "b.md", "match_strength": "exact"},
-            {"path": "gone.md", "match_strength": "exact"},
-        ],
-        "alx": [{"path": "c.md", "match_strength": "fuzzy"}, {"path": "d.md", "match_strength": "fuzzy"}],
+def test_seed_notes_take_the_entity_first_then_a_note_path_or_slug() -> None:
+    nodes = [
+        WalkNode("knowledge-base/projects/atlas/atlas.md", name="Atlas"),
+        WalkNode("knowledge-base/sources/review.md"),
+        WalkNode("knowledge-base/topics/plain.md"),
+        WalkNode("knowledge-base/people/twin-a.md", name="Twin"),
+        WalkNode("knowledge-base/people/twin-b.md", name="Twin"),
+    ]
+    graph = WalkGraph(nodes, [])
+    entities = {
+        "atlas": EntityResolution("atlas", RESOLVED, name="Atlas", matched="name"),
+        "twin": EntityResolution("twin", RESOLVED, name="Twin", matched="exact"),
+        "harbor": EntityResolution("harbor", AMBIGUOUS, candidates=("Harbor North", "Harbor South")),
+        "ghost": EntityResolution("ghost", RESOLVED, name="Ghost", matched="exact"),  # no note of its own
+    }
+    slugs = {
+        "plain": [{"path": "knowledge-base/topics/plain.md", "match_strength": "exact"}],
+        "plan": [{"path": "knowledge-base/topics/plain.md", "match_strength": "fuzzy"}],
+        "ghost": [{"path": "knowledge-base/sources/review.md", "match_strength": "exact"}],
+        "harbor": [{"path": "knowledge-base/topics/plain.md", "match_strength": "exact"}],
+    }
+
+    def resolve_entity(name: str) -> EntityResolution:
+        return entities.get(name, EntityResolution(name, NOT_FOUND))
+
+    names = ["atlas", "twin", "harbor", "knowledge-base/sources/review", "plain", "plan", "ghost", "nobody"]
+    assert seed_notes(resolve_entity, lambda n: slugs.get(n, []), names, graph) == {
+        "atlas": ["knowledge-base/projects/atlas/atlas.md"],
+        "twin": ["knowledge-base/people/twin-a.md", "knowledge-base/people/twin-b.md"],
+        "harbor": [],  # ambiguous: refused, never guessed (the CLI exits 2 before this)
+        "knowledge-base/sources/review": ["knowledge-base/sources/review.md"],
+        "plain": ["knowledge-base/topics/plain.md"],
+        "plan": [],  # a fuzzy slug match is not a seed
+        "ghost": ["knowledge-base/sources/review.md"],
         "nobody": [],
     }
-    seeds = resolve_seeds(lambda n: table[n], ["atlas", "alx", "nobody", "atlas"], {"a.md", "b.md", "c.md", "d.md"})
-    assert seeds == ["a.md", "b.md", "c.md"]
+    seeds = resolve_seeds(resolve_entity, lambda n: slugs.get(n, []), ["plain", "atlas", "plain"], graph)
+    assert seeds == ["knowledge-base/topics/plain.md", "knowledge-base/projects/atlas/atlas.md"]
+    assert note_key("knowledge-base/sources/review.md", graph.index) == "knowledge-base/sources/review.md"
+    assert note_key("  /knowledge-base/sources/review/ ", graph.index) == "knowledge-base/sources/review.md"
+    assert note_key("", graph.index) is None
 
 
 # --- both backends on a fixture vault --------------------------------------------------------------
@@ -363,6 +395,13 @@ def walk_vault(tmp_path: Path) -> Path:
     _write(vault, REVIEW, "# Vendor review\n\n[[Atlas]] pricing, [[Atlas]] support, [[Atlas]] exit terms.\n")
     _write(vault, TOPIC, "# Lighthouse\n\nOnly ever mentioned in a private note and [[Beacon]].\n")
     _write(vault, ACTIONS, "# Action items\n\n- [ ] Chase the [[Atlas]] contract\n")
+    # Two look-alike projects with no edges: "harbor" is ambiguous, and nothing reaches them.
+    _write(
+        vault, "knowledge-base/projects/harbor-north/harbor-north.md", "---\nname: Harbor North\ntype: project\n---\n"
+    )
+    _write(
+        vault, "knowledge-base/projects/harbor-south/harbor-south.md", "---\nname: Harbor South\ntype: project\n---\n"
+    )
     return vault
 
 
@@ -565,3 +604,73 @@ def test_cli_refuses_flags_the_mode_would_ignore(walk_vault: Path, args: list[st
     )
     assert res.exit_code == 2, res.output
     assert message in res.output
+
+
+@pytest.mark.parametrize("reader", ["owner", "elsewhere"])
+def test_ranked_seeds_resolve_like_kb_neighbors(walk_vault: Path, reader: str) -> None:
+    for b in _backends(walk_vault, reader):
+        exact = b.ranked_neighbors("Atlas")
+        assert exact
+        for spelling in ("atlas", "Project Atlas", ATLAS, "knowledge-base/projects/atlas/atlas", "[[Atlas]]"):
+            assert b.ranked_neighbors(spelling) == exact, (b.kind, spelling)
+        # A plain note seeds by its path (with or without .md) or slug.
+        by_path = b.ranked_neighbors(REVIEW)
+        assert by_path and ATLAS in {r["path"] for r in by_path}
+        assert b.ranked_neighbors(REVIEW.removesuffix(".md")) == by_path == b.ranked_neighbors("vendor-review")
+        assert b.ranked_seeds(["harbor", "vendor-review", "atlsa"]) == {
+            "harbor": [],
+            "vendor-review": [REVIEW],
+            "atlsa": [],
+        }
+        assert b.ranked_neighbors("harbor") == []
+
+
+def test_cli_ranked_seeds_print_what_they_resolved_to(walk_vault: Path) -> None:
+    runner = CliRunner()
+
+    def kb(*args: str, reader: str = "owner") -> Any:
+        return runner.invoke(app, ["kb", "neighbors", *args, "--repo", str(walk_vault)], env={"SCOUT_READER": reader})
+
+    exact = kb("Atlas", "--ranked", "--json")
+    assert exact.exit_code == 0 and exact.stderr == ""
+    for spelling in ("atlas", ATLAS, "[[Atlas]]"):
+        res = kb(spelling, "--ranked", "--json")
+        assert res.exit_code == 0, res.output
+        assert json.loads(res.stdout) == json.loads(exact.stdout)
+        assert res.stderr.strip() == f'resolved "{spelling}" → Atlas'
+
+    text = kb("atlas", "--ranked", "--seed", "Beacon").stdout.splitlines()
+    assert text[0] == 'resolved "atlas" → Atlas'
+    assert text[-1].endswith(" notes, ranked from Atlas, Beacon.")
+
+    # A plain note is a seed too, without a "no entity matches" line.
+    note = kb(REVIEW, "--ranked", "--json")
+    assert note.exit_code == 0 and note.stderr == ""
+    assert ATLAS in {r["path"] for r in json.loads(note.stdout)}
+
+    amb = kb("Atlas", "--ranked", "--seed", "harbor")
+    assert amb.exit_code == 2 and amb.stdout == ""
+    assert '"harbor" matches 2 entities: Harbor North, Harbor South' in amb.stderr
+
+    missing = kb("atlsa", "--ranked")
+    assert missing.exit_code == 0
+    lines = missing.stdout.splitlines()
+    assert lines[0].startswith('no entity matches "atlsa"; closest names: ') and "Atlas" in lines[0]
+    assert lines[1] == "No ranked neighbors for 'atlsa'."
+
+    hidden = kb("sam", "--ranked", reader="elsewhere")
+    assert hidden.exit_code == 0 and "Sam" not in hidden.stdout and "sam.md" not in hidden.stdout
+
+
+def test_cli_typed_only_still_resolves_the_name(walk_vault: Path) -> None:
+    runner = CliRunner()
+
+    def kb(*args: str) -> Any:
+        return runner.invoke(app, ["kb", "neighbors", *args, "--repo", str(walk_vault)], env={"SCOUT_READER": "owner"})
+
+    bfs = kb("atlas", "--ranked", "--typed-only")
+    assert bfs.exit_code == 0, bfs.output
+    assert bfs.stdout.splitlines()[0] == 'resolved "atlas" → Atlas'
+    assert bfs.stdout == kb("atlas").stdout == kb("atlas", "--typed-only").stdout
+    assert bfs.stdout.splitlines()[1:] == kb("Atlas").stdout.splitlines()
+    assert kb("harbor", "--ranked", "--typed-only").exit_code == 2

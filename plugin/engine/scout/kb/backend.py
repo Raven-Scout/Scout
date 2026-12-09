@@ -33,6 +33,7 @@ from scout.kb.ranked_walk import (
     WalkGraph,
     kb_prefix,
     resolve_seeds,
+    seed_notes,
     walk_inputs_from_property_graph,
 )
 from scout.kb.read import Match, load_graph, query_rows, resolve, search, visible_files
@@ -131,7 +132,12 @@ class KBBackend(Protocol):
         """The top ``limit`` notes around ``names`` (#969); see :mod:`scout.kb.ranked_walk`.
 
         Only notes under the KB root come back unless ``all_notes``; ``typed_walk`` drops body links.
+        Each name seeds its entity's note through :meth:`resolve_entity`, else a note by path or slug.
         """
+        ...
+
+    def ranked_seeds(self, names: Sequence[str]) -> dict[str, list[str]]:
+        """The note keys each of ``names`` seeds in :meth:`ranked_neighbors` (empty: none)."""
         ...
 
     def paths(
@@ -388,16 +394,25 @@ class FilesBackend:
     ) -> list[dict[str, Any]]:
         if limit <= 0 or not reads_any(self._reader):
             return []
+        walk = self._walk_graph(typed_walk)
+        wanted = [names] if isinstance(names, str) else list(names)
+        seeds = resolve_seeds(self.resolve_entity, self.resolve, wanted, walk)
+        root = kb_prefix(self._vault, self._kb_root)
+        return walk.rank(seeds, limit=limit, layers=layers, within=None if all_notes else root, kb_root=root)
+
+    def ranked_seeds(self, names: Sequence[str]) -> dict[str, list[str]]:
+        if not reads_any(self._reader):
+            return {name: [] for name in names}
+        return seed_notes(self.resolve_entity, self.resolve, names, self._walk_graph(False))
+
+    def _walk_graph(self, typed_walk: bool) -> WalkGraph:
+        """The ranked walk's adjacency, kept until the property graph is rebuilt."""
         pg = self._ensure_property_graph()
         cached = self._walks.get(typed_walk)
         if cached is None or cached[0] is not pg:
             nodes, edges = walk_inputs_from_property_graph(pg)
             cached = self._walks[typed_walk] = (pg, WalkGraph(nodes, edges, typed_walk=typed_walk))
-        walk = cached[1]
-        wanted = [names] if isinstance(names, str) else list(names)
-        seeds = resolve_seeds(self.resolve, wanted, walk.index)
-        root = kb_prefix(self._vault, self._kb_root)
-        return walk.rank(seeds, limit=limit, layers=layers, within=None if all_notes else root, kb_root=root)
+        return cached[1]
 
     def paths(
         self,
