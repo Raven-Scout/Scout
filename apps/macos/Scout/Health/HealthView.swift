@@ -211,13 +211,17 @@ struct FindingRow: View {
     /// The ledger rows, so `runs.failing` after runs that couldn't sign in offers the sign-in (#894).
     var runs: [RunLedgerEntry] = []
     @Environment(\.signInToClaude) private var signInToClaude
+    @Environment(\.claudeSignInMode) private var mode
+    @Environment(\.useClaudeLogin) private var useClaudeLogin
 
-    private var signsIn: Bool { ClaudeSignIn.isSignInFinding(finding, runs: runs) }
+    private var flow: ClaudeSignIn.Flow? { ClaudeSignIn.signInFlow(for: finding, runs: runs, mode: mode) }
 
     var body: some View {
         // C4's one way to show a problem: what happened, what to do, and the
         // run's own error line behind "Details" with "Copy details".
-        ProblemView(problem: signsIn ? RunOutcomeDisplay.signInProblem(finding) : Problem(finding: finding),
+        ProblemView(problem: flow.map { RunOutcomeDisplay.signInProblem(finding, flow: $0, mode: mode) }
+                        ?? RunOutcomeDisplay.connectorProblem(finding, mode: mode)
+                        ?? RunOutcomeDisplay.raceProblem(finding, runs: runs) ?? Problem(finding: finding),
                     actions: actions, style: .inline)
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -229,8 +233,10 @@ struct FindingRow: View {
 
     private var actions: [ProblemAction] {
         var actions: [ProblemAction] = []
-        if signsIn, let signInToClaude {
-            actions.append(ProblemAction(ClaudeSignIn.buttonTitle) { signInToClaude(()) })
+        if let flow, let signInToClaude {
+            actions.append(ProblemAction(ClaudeSignIn.buttonTitle(flow)) { signInToClaude(flow) })
+        } else if ClaudeSignIn.offersLoginInstead(finding, mode: mode), let useClaudeLogin {
+            actions.append(ProblemAction(ClaudeSignIn.signOutTitle) { useClaudeLogin(()) })
         }
         if let url = Self.logURL(finding.log, vault: vaultDirectory) {
             actions.append(ProblemAction("Show log") { NSWorkspace.shared.activateFileViewerSelecting([url]) })
@@ -370,6 +376,7 @@ struct RunLedgerRow: View {
     let line: HealthPanelModel.RunLine
     let logsDirectory: URL?
     @Environment(\.signInToClaude) private var signInToClaude
+    @Environment(\.claudeSignInMode) private var mode
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -403,8 +410,9 @@ struct RunLedgerRow: View {
                         .font(DS.font(.label)).foregroundStyle(DS.Status.warn)
                 }
                 HStack(spacing: 10) {
-                    if line.signsIn, let signInToClaude {
-                        Button(ClaudeSignIn.buttonTitle) { signInToClaude(()) }
+                    if let flow = ClaudeSignIn.signInFlow(failureClass: line.failureClass, mode: mode),
+                       let signInToClaude {
+                        Button(ClaudeSignIn.buttonTitle(flow)) { signInToClaude(flow) }
                             .buttonStyle(.ds(.primary, size: .small))
                     }
                     if let length = line.length { meta(length) }

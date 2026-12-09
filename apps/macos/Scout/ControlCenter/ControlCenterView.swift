@@ -80,13 +80,14 @@ struct ControlCenterView: View {
                 Observing(state.runLedgerService) {
                     RunHealthBanner(health: state.runLedgerService.health,
                                     firstSeen: state.runLedgerService.firstSeen,
-                                    runs: state.runLedgerService.ledger?.runs ?? []) {
+                                    runs: state.runLedgerService.ledger?.runs ?? [],
+                                    mode: state.claudeSignInMode) {
                         state.requestedSidebar = .health
                     }
                 }
-                // The sign-in scheduled runs keep is in its last 30 days (#894).
+                // The fallback sign-in scheduled runs keep is in its last 30 days (#894).
                 if !state.engineGatesTabs {
-                    ClaudeSignInRenewalBanner(service: state.claudeSignIn) { state.requestClaudeSignIn() }
+                    ClaudeSignInRenewalBanner(service: state.claudeSignIn) { state.requestClaudeSignIn(.token) }
                 }
                 header
                 if Self.railBelow(pageWidth: pageWidth) {

@@ -513,6 +513,9 @@ def test_a_login_run_offered_nothing_is_red(tmp_path: Path) -> None:
     (f,) = _found(tmp_path, tmp_path)
     assert (f.id, f.severity) == ("connectors.unavailable", "red")
     assert "last midday run signed in with your Claude login" in f.summary and "claude.ai" in f.fix
+    # Signing in again is the app's button, or `scoutctl auth login` for someone without the app (#956).
+    assert '"Sign in to Claude again" in the Scout app' in f.fix and "scoutctl auth login" in f.fix
+    assert "claude auth login" not in f.fix
 
 
 @pytest.mark.parametrize(
@@ -536,6 +539,7 @@ def test_the_login_ending(
     (f,) = found
     assert (f.id, f.severity) == ("auth.login_ending", severity)
     assert f.summary == f"Your Claude sign-in for runs {text}."
+    assert f.fix == 'Choose "Sign in to Claude again" in the Scout app, or run: scoutctl auth login'
 
 
 @pytest.mark.parametrize("case", ["no_reader", "no_record", "not_claude_ai", "no_end", "naive", "raises"])

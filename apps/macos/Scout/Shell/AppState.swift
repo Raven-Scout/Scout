@@ -23,9 +23,16 @@ final class AppState: ObservableObject {
     /// A sidebar tab another view asked to switch to. MainWindowView applies
     /// it to its selection and clears it. (#43)
     @Published var requestedSidebar: SidebarItem? = nil
-    /// The "Sign in with Claude" sheet over the main window (#894): the health banner, the Health page and a
-    /// failed run open it through `requestClaudeSignIn()`.
+    /// The sign-in sheet over the main window (#894): the health banner, the Health page, a failed run and
+    /// the login notification open it through `requestClaudeSignIn(_:)`.
     @Published var showsClaudeSignIn = false
+    private var claudeLoginNotifier: ClaudeLoginNotifier?
+    /// Which sign-in the sheet runs: "Sign in to Claude again" or the fallback.
+    @Published var claudeSignInFlow: ClaudeSignIn.Flow = .login
+    /// "Use my Claude login instead" from a finding: the main window asks before the fallback is removed.
+    @Published var confirmsUseClaudeLogin = false
+    /// How scheduled runs sign in now (`auth status`'s mode), so every button picks the right flow.
+    @Published private(set) var claudeSignInMode: ClaudeSignIn.Status.Mode?
     /// A KB note another tab asked the Knowledge Base to open, by wikilink
     /// target; the KB clears it once handled (Raven-Scout/Scout#295).
     @Published var pendingKBNote: String? = nil
@@ -102,7 +109,7 @@ final class AppState: ObservableObject {
     /// Settings ▸ Agent copies (#550): `scoutctl delegate status --json`, and the CLI's own
     /// Preview and Sync now for a delegate mirror. Nothing else about delegates runs from the app.
     let delegateStatus: DelegateStatusService
-    /// "Sign in with Claude" for scheduled runs (#894): `scoutctl auth … --json`, nothing else.
+    /// The Claude login and the fallback sign-in for scheduled runs (#894): `scoutctl auth … --json`, nothing else.
     let claudeSignIn: ClaudeSignInService
     let inboxReview: InboxReviewService
     /// The run ledger (`scoutctl runs --json`): the Health page, and the
@@ -488,6 +495,11 @@ final class AppState: ObservableObject {
             .removeDuplicates()
             .sink { [weak self] attention in self?.runHealthNeedsAttention = attention }
             .store(in: &cancellables)
+        claudeSignIn.$status
+            .map { $0?.mode }
+            .removeDuplicates()
+            .sink { [weak self] mode in self?.claudeSignInMode = mode }
+            .store(in: &cancellables)
         // The Changes row's badge counts what a loaded snapshot says needs you.
         changesService.$state
             .map { ChangesView.needsYouCount($0) }
@@ -666,6 +678,29 @@ final class AppState: ObservableObject {
         }
 
         startNotificationWatch()
+        startClaudeLoginWatch()
+    }
+
+    /// The Claude login's end date, read every few hours and on wake, and the 5-day notice it drives
+    /// (spec §6.1, §6.4). The notice keeps its last post in the app's own defaults.
+    private func startClaudeLoginWatch() {
+        let notifier = ClaudeLoginNotifier(defaults: defaults)
+        claudeLoginNotifier = notifier
+        let defaults = defaults
+        // Settings ▸ Notifications' "notify on failure", re-read when it changes, so turning it off takes a
+        // notice already shown back at once rather than at the next status read.
+        let notifyOnFailure = NotificationCenter.default
+            .publisher(for: UserDefaults.didChangeNotification, object: defaults)
+            .map { _ in () }
+            .prepend(())
+            .map { defaults.object(forKey: RunNotificationPolicy.failureKey) as? Bool ?? true }
+            .removeDuplicates()
+        claudeSignIn.$status
+            .combineLatest(notifyOnFailure)
+            .receive(on: DispatchQueue.main)
+            .sink { status, on in notifier.update(status: status, notifyOnFailure: on) }
+            .store(in: &cancellables)
+        claudeSignIn.startLoginWatch()
     }
 
     /// First engine refresh, then the 10-minute re-check, then `next` (the
@@ -1462,9 +1497,19 @@ final class AppState: ObservableObject {
         if next != status { status = next }
     }
 
-    /// Open the "Sign in with Claude" sheet, which starts a new sign-in (#894).
-    func requestClaudeSignIn() {
+    /// Open the sign-in sheet for `flow` (#894): the fallback starts at once; "Sign in to Claude again"
+    /// says which account first.
+    func requestClaudeSignIn(_ flow: ClaudeSignIn.Flow) {
+        claudeSignInFlow = Self.sheetFlow(requested: flow, showing: showsClaudeSignIn ? claudeSignInFlow : nil,
+                                          running: claudeSignIn.isSigningIn ? claudeSignIn.flow : nil)
         showsClaudeSignIn = true
+    }
+
+    /// Which sign-in the sheet shows after a request: a sign-in already running keeps its sheet, and a sheet
+    /// already open stays as it is (a notification click only brings it forward); otherwise the request's.
+    nonisolated static func sheetFlow(requested: ClaudeSignIn.Flow, showing: ClaudeSignIn.Flow?,
+                                      running: ClaudeSignIn.Flow?) -> ClaudeSignIn.Flow {
+        running ?? showing ?? requested
     }
 
     /// Open a run in the Control Center, from a notification click: front

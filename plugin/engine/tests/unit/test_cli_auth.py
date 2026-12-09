@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from scout import claude_auth
+from scout import claude_auth, claude_login
 from scout.cli import app
 
 runner = CliRunner()
@@ -27,6 +27,13 @@ NOW = datetime(2026, 10, 12, 9, 0, tzinfo=UTC)
 def _file_store(monkeypatch: pytest.MonkeyPatch) -> None:
     """These tests read the 0600 file directly; the Keychain backend has tests of its own."""
     monkeypatch.setattr(claude_auth, "_system", lambda: "Linux")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_claude(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`auth status` also reads the Claude login (test_claude_login has those tests): never the real CLI's."""
+    unknown = claude_auth.LoginState(NOW, "unknown", False, None, None, "no_claude")
+    monkeypatch.setattr(claude_login, "read_login_state", lambda *_a, **_k: unknown)
 
 
 def _token_path(home: Path) -> Path:
