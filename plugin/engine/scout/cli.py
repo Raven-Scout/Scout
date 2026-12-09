@@ -1423,7 +1423,7 @@ def hook_connector_log() -> None:
 
 @hook_app.command("session-tokens")
 def hook_session_tokens() -> None:
-    """Stop hook: sum message.usage and append a row to .scout-logs/session-tokens.jsonl."""
+    """Stop hook: sum message.usage and keep the session's row in .scout-logs/session-tokens.jsonl."""
     from scout.hooks.session_tokens import main as session_tokens_main
 
     raise typer.Exit(session_tokens_main())
