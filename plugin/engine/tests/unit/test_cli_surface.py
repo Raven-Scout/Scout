@@ -1213,6 +1213,7 @@ def test_phases_backport_apply_writes_the_applied_hunks(vault: Path, monkeypatch
         retemplatized = "new"
         reason = ""
         risky_hits: list[str] = []
+        offset = 0
 
     monkeypatch.setattr("scout.scripts.phase_backport.build_rendered_sections", lambda *a, **k: [Section()])
     monkeypatch.setattr("scout.scripts.phase_backport.plan_backport", lambda *a, **k: [Result()])

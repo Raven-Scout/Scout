@@ -279,9 +279,15 @@ def test_build_rendered_sections_filters_by_mode(tmp_path):
 
 def test_apply_section_edits_applies_multiple_inserts():
     raw = "h1\nbody a\nh2\nbody b"
-    edits = [("h1", ["after one"]), ("h2", ["after two"])]
+    edits = [("h1", ["after one"], 0), ("h2", ["after two"], 0)]
     out = apply_section_edits(raw, raw, edits)  # raw==rendered (no vars)
     assert out == "h1\nafter one\nbody a\nh2\nafter two\nbody b"
+
+
+def test_apply_section_edits_puts_each_insert_offset_lines_below_its_anchor():
+    raw = "h1\n\nbody a\nh2\nbody b"
+    out = apply_section_edits(raw, raw, [("h1", ["one"], 1), ("h2", ["two"], 1)])
+    assert out == "h1\n\none\nbody a\nh2\nbody b\ntwo"
 
 
 # ---------- apply_to_phase_text (write-back) ----------
@@ -447,10 +453,11 @@ def test_re_running_after_the_vault_grew_writes_only_the_new_lines(tmp_path):
     results = _backport(phases, snapshot, live2, "2026-12-08")  # same snapshot: no /scout-update yet
 
     (r,) = results
-    assert (r.status, r.added, r.anchor, r.retemplatized) == (
+    assert (r.status, r.added, r.anchor, r.offset, r.retemplatized) == (
         "applied",
         ["And the trash."],
-        "New guard rule.",
+        SCAN,
+        1,
         ["And the trash."],
     )
     assert r.reason == "round-trip ✓ (1 line already in phases/)"
@@ -460,29 +467,78 @@ def test_re_running_after_the_vault_grew_writes_only_the_new_lines(tmp_path):
     assert _assembled(phases) == live2
 
 
-def test_a_partial_re_run_ending_on_a_repeated_line_needs_review():
-    """The already-written lines end on a line the section has twice: there is no safe place to
-    put the rest, so it is left to a person rather than guessed."""
+def test_a_partial_re_run_whose_last_written_line_repeats_inserts_at_the_right_place():
+    """Inserts go by position below the anchor, so a written line the section has twice is no
+    longer ambiguous: the rest lands right below the written one."""
     raw = "### Step\nScan.\nSkip.\nScore.\nSkip."
     snapshot = "### Step\nScan.\nScore.\nSkip."
     live = "### Step\nScan.\nSkip.\nTrash.\nScore.\nSkip."
-    (r,) = plan_backport(snapshot, live, [_section(raw)], VARS)
+    sec = _section(raw)
+    (r,) = plan_backport(snapshot, live, [sec], VARS)
+    assert (r.status, r.added, r.offset) == ("applied", ["Trash."], 1)
+    assert apply_section_edits(raw, sec.rendered_body, [("Scan.", ["Trash."], 1)]) == live
+
+
+# Review round 2 of #950: an earlier --apply wrote X. and Y. below A.; the snapshot (no
+# /scout-update yet) still has A. right above S. Every way the vault then moves away from
+# [X., Y.] other than growing at the end goes to a person, never to a duplicate or a leftover.
+WRITTEN = "### Step\nA.\nX.\nY.\nS."
+OLD_SNAPSHOT = "### Step\nA.\nS."
+
+
+@pytest.mark.parametrize(
+    "live",
+    [
+        "### Step\nA.\nX.\nM.\nY.\nS.",  # a line added between two back-ported ones
+        "### Step\nA.\nY.\nS.",  # a back-ported line deleted
+        "### Step\nA.\nX2.\nY.\nS.",  # a back-ported line reworded
+    ],
+    ids=["middle", "deleted", "reworded"],
+)
+def test_a_re_run_against_a_moved_back_port_needs_review(live):
+    (r,) = plan_backport(OLD_SNAPSHOT, live, [_section(WRITTEN)], VARS)
     assert r.status == "needs-review"
-    assert r.added == ["Trash."]
-    assert "1 line of this block already in phases/" in r.reason
+    assert "no longer matches the last assembly" in r.reason
 
 
-def test_already_written_counts_the_lines_the_section_renders_after_the_anchor():
-    rendered = ["### Step", "Scan.", "Skip.", "Score."]
-    assert already_written(rendered, ["### Step", "Scan.", "Score."], "Scan.", ["Skip.", "Trash."]) == 1
-    assert already_written(rendered, ["### Step", "Scan.", "Score."], "Scan.", ["Skip."]) == 1
-    assert already_written(rendered, ["### Step", "Scan.", "Score."], "Scan.", ["Trash."]) == 0
+def test_a_new_line_after_a_blank_goes_below_the_blank():
+    """The anchor is the last non-blank line; the blank lines between it and the new text stay above it."""
+    raw = "### Step\nA.\n\nS."
+    live = "### Step\nA.\n\nNew.\nS."
+    sec = _section(raw)
+    (r,) = plan_backport(raw, live, [sec], VARS)
+    assert (r.status, r.anchor, r.offset) == ("applied", "A.", 1)
+    assert apply_section_edits(raw, sec.rendered_body, [("A.", ["New."], 1)]) == live
 
 
-def test_already_written_ignores_lines_the_snapshot_has_after_the_anchor_too():
-    """Then they are the vault's own text, not an earlier back-port: nothing counts as written."""
-    rendered = ["### Step", "Scan.", "Skip.", "Score."]
-    assert already_written(rendered, rendered, "Scan.", ["Skip.", "Trash."]) == 0
+def test_the_round_trip_checks_the_lines_after_the_block():
+    """A block that lands right below its anchor but leaves the wrong line after it is no round trip."""
+    from scout.scripts.phase_backport import Hunk
+
+    raw = "### Step\nA.\nS."
+    sec = _section(raw)
+    hunks = [Hunk(added=["New."], anchor="A.", at=2, next_line="T.")]  # the vault has T. after New., not S.
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("scout.scripts.phase_backport.diff_hunks", lambda *_a: hunks)
+        (r,) = plan_backport(raw, "unused", [sec], VARS)
+    assert r.status == "needs-review"
+    assert r.reason.startswith("round-trip mismatch")
+
+
+def test_already_written_counts_the_block_lines_an_earlier_apply_wrote():
+    rest = ["S.", "", "## Next"]
+    assert already_written(["S."], [], ["X."], rest) == 0  # untouched since the last assembly
+    assert already_written(["X.", "S."], [], ["X.", "Y."], rest) == 1  # grew at the end
+    assert already_written(["X.", "S."], [], ["X."], rest) == 1  # all of it: already
+    assert already_written(["", "X.", "S."], [""], ["X.", "Y."], rest) == 1  # below a blank lead
+
+
+def test_already_written_refuses_a_fragment_that_moved_some_other_way():
+    rest = ["S."]
+    assert already_written(["X.", "Y.", "S."], [], ["X.", "M.", "Y."], rest) is None  # middle growth
+    assert already_written(["X.", "Y.", "S."], [], ["Y."], rest) is None  # deleted
+    assert already_written(["Q.", "S."], [], ["X."], rest) is None  # phases/ edited by hand
+    assert already_written(["X.", "S."], [""], ["X."], rest) is None  # the blank lead is gone
 
 
 def test_a_later_backport_replaces_the_marker_date(tmp_path):
