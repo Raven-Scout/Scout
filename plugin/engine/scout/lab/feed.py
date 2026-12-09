@@ -187,12 +187,13 @@ def results_since(items: list[FeedItem], as_of: str | None, covers: Collection[s
 
 
 def cover_digest(slug: str, item: FeedItem) -> str:
-    """What ``standing_covers`` records for an item: an opaque digest of the thread, the item's key and its title,
-    so the front page, which readers who may not see a private study read raw (a delegate, an indexer), doesn't
-    name one (review of #913). The title is the secret part: study and experiment ids are short counters a reader
-    could guess and check against a digest of the key alone (review of #976), but a private study's title is in the
-    study note, which that reader can't open. Bound to the thread, so the same item reads differently on each. An
-    item retitled later the same day reads as new again, which only over-counts ``results_since``."""
+    """What ``standing_covers`` records for an item: a digest of the thread, the item's key and its title, so the
+    front page, which readers who may not see a private study read raw (a delegate, an indexer), doesn't spell one
+    out (review of #913). Study and experiment ids are short counters a reader could guess and check against a
+    digest of the key alone (review of #976), so the title goes in too: the digest is as hard to guess as the
+    private study's title is to a reader who can't open the note. A note whose file name spells out a short title
+    gives it away. Bound to the thread, so the same item reads differently on each. An item retitled later the
+    same day reads as new again, which only over-counts ``results_since``."""
     return hashlib.sha256(f"{slug}\0{item.key}\0{item.title}".encode()).hexdigest()[:16]
 
 

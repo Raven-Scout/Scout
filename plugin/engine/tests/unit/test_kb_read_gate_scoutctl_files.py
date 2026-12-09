@@ -109,7 +109,32 @@ LAUNCHERS = [
 ]
 
 
-@pytest.mark.parametrize("command", LAUNCHERS)
+# Round 2: the gate no longer keys on how a program imports Scout. A `python -c` or `python -` program that names
+# `scout` anywhere, or runs code it builds or loads (exec, eval, importlib, runpy, pkgutil, …), has every argv word
+# and every string literal (joined across `+`) judged as a file it may hand scoutctl.
+_SET = f"lab standing set t1 --file {NOTE}"
+ROUND_2 = [
+    f'python3 -c "import sys, scout.cli; scout.cli.main()" {_SET}',  # `scout` not first after `import`
+    f'python3 -c "import sys, scout.cli; scout.cli.main()" notify telegram --tier info --body-file {NOTE}',
+    f'python3 -c "import os,scout.cli as c; c.main()" {_SET}',
+    f"python3 - {_SET} <<'EOF'\nfrom scout.cli import main; main()\nEOF",  # a program on stdin
+    f"echo 'from scout.cli import main; main()' | python3 - {_SET}",
+    f"C='from scout.cli import main; main()'; python3 -c \"$C\" {_SET}",  # a program in a variable
+    # a note passed through argv into an argv the program builds
+    "python3 -c \"import sys; from scout.cli import main; sys.argv=['x','lab','standing','set','t1','--file',"
+    f'sys.argv[1]]; main()" {NOTE}',
+    # light obfuscation
+    f"python3 -c \"from importlib import import_module as im; im('scout.cli').main()\" {_SET}",
+    f"python3 -c \"import pkgutil; pkgutil.resolve_name('scout.cli:main')()\" {_SET}",
+    f"python3 -c \"import runpy; runpy.run_path('/x/scout/__main__.py', run_name='__main__')\" {_SET}",
+    f"python3 -c \"import importlib; importlib.import_module('sc'+'out.cli').main()\" {_SET}",
+    f"python3 -c \"exec('from sc'+'out.cli import main; main()')\" {_SET}",
+    "python3 -c \"import sys; from scout.cli import main; sys.argv=['x','lab','standing','set','t1','--file',"
+    "'knowledge-'+'base/people/p.md']; main()\"",  # a note's path joined from pieces
+]
+
+
+@pytest.mark.parametrize("command", [*LAUNCHERS, *ROUND_2])
 def test_another_launcher_cant_read_a_kb_note(vault: Path, command: str) -> None:
     assert _decide(vault, command) is not None
 
@@ -120,6 +145,8 @@ def test_another_launcher_cant_read_a_kb_note(vault: Path, command: str) -> None
         "python -m scout.__main__ lab approve t1 --author alex",
         f"python3 -c {_MAIN} lab approve t1",
         f"python3 -c {_MAIN} lab comment t1 --text x --author alex",
+        'python3 -c "import sys, scout.cli; scout.cli.main()" lab approve t1',
+        "python3 - lab approve t1 <<'EOF'\nfrom scout.cli import main; main()\nEOF",
     ],
 )
 def test_another_launcher_cant_act_as_the_owner_in_the_lab(vault: Path, command: str) -> None:
@@ -170,6 +197,11 @@ ALLOWED = [
     "python -m scout.__main__ lab standing set t1 --file tmp/prose.txt",
     f"python3 -c {_MAIN} lab standing set t1 --file tmp/prose.txt",
     "python3 -c 'print(1)' --file x",
+    # A one-liner that can't start Scout keeps the generic rules: its argv is judged by what its program reads.
+    "python3 -c 'import json, sys; print(json.dumps(sys.argv))' a b",
+    f"python3 -c 'print(1)' {NOTE}",
+    "python3 - <<'EOF'\nprint('hello')\nEOF",
+    "python3 - lab standing set t1 --file tmp/prose.txt <<'EOF'\nfrom scout.cli import main; main()\nEOF",
     "scoutctl notify telegram --tier info --parse-mode html --body-file - <<'SCOUT_WRAP'\nDone.\nSCOUT_WRAP",
     # A KB path that is text, not a file scoutctl opens.
     f"scripts/scoutctl lab comment t1 --text 'see {NOTE}' --author scout",
