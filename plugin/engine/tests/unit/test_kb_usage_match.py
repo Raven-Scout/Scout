@@ -1,6 +1,31 @@
 from pathlib import Path
 
-from scout.kb.usage.match import KB_CALL_RE, KB_READ_RE, command_kb_paths, vault_rel
+from scout.kb.usage.match import KB_CALL_RE, KB_READ_RE, command_kb_paths, expand, vault_rel
+
+# ``Path.expanduser`` raises RuntimeError for a ``~name`` that is no user's home: ``~5``, ``~$report.docx``.
+NO_HOME = "~no-such-user-918"
+
+
+def test_expand_leaves_a_tilde_name_without_a_home_as_typed():
+    assert expand("~/x") == Path.home() / "x"
+    assert expand(f"{NO_HOME}/x") == Path(f"{NO_HOME}/x")
+    assert expand("~$report.docx") == Path("~$report.docx")
+    assert expand("plain/x") == Path("plain/x")
+
+
+def test_vault_rel_takes_a_tilde_name_without_a_home_as_a_relative_path(tmp_path):
+    assert vault_rel("~5", tmp_path, [tmp_path / "v"]) is None
+    assert vault_rel(f"{NO_HOME}/a.md", tmp_path, [tmp_path]) == f"{NO_HOME}/a.md"
+
+
+def test_command_kb_paths_survives_tilde_tokens_that_are_no_home(tmp_path):
+    vault = tmp_path / "v"
+    (vault / "knowledge-base").mkdir(parents=True)
+    cmd = f"scoutctl kb read knowledge-base/a.md --repo {vault} | head -n ~5 && ls '~$report.docx'"
+    assert command_kb_paths(cmd, tmp_path / "other", [vault]) == ["knowledge-base/a.md"]
+    # A --repo that names no home is a folder under the cwd, like any other relative one.
+    cmd = f"scoutctl kb read knowledge-base/a.md --repo {NO_HOME}/v"
+    assert command_kb_paths(cmd, tmp_path, [vault]) == []
 
 
 def test_vault_rel_matches_worktree_root(tmp_path):

@@ -7,6 +7,9 @@ Scout-app decodes exit codes back into specific Swift error cases.
 
 from __future__ import annotations
 
+import traceback
+from pathlib import Path
+
 
 class ScoutError(Exception):
     """Base for all scout-specific errors."""
@@ -89,3 +92,24 @@ class ContractViolation(ScoutError):
     """Manifest missing a required feature flag."""
 
     exit_code = 40
+
+
+_PACKAGE_DIR = Path(__file__).resolve().parent
+
+
+def error_site(exc: BaseException) -> str:
+    """Where ``exc`` was raised, for a log line that must not carry its text.
+
+    ``RuntimeError at kb/usage/match.py:20 in vault_rel``: the type, then the innermost frame inside
+    the engine as a package-relative path, line and function. The type alone when no frame is the
+    engine's. Never the message, which can name a file or a person, and never a directory outside
+    the package.
+    """
+    name = type(exc).__name__
+    for frame in reversed(traceback.extract_tb(exc.__traceback__)):
+        try:
+            rel = Path(frame.filename).resolve().relative_to(_PACKAGE_DIR)
+        except (OSError, ValueError):
+            continue
+        return f"{name} at {rel.as_posix()}:{frame.lineno} in {frame.name}"
+    return name

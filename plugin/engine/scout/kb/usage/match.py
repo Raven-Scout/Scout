@@ -11,13 +11,26 @@ KB_CALL_RE = re.compile(r"\bkb\s+(read|search|entity|query|related)\b")
 KB_READ_RE = re.compile(r"\bkb\s+(read|entity|related)\b")
 
 
+def expand(raw: str) -> Path:
+    """``raw`` as a path, a leading ``~`` or ``~user`` replaced by that home.
+
+    A ``~name`` that is no user's home stays as typed: ``Path.expanduser`` raises RuntimeError for
+    it, and a transcript is full of them (``head -n ~5``, an Office lock file ``~$report.docx``).
+    """
+    p = Path(raw)
+    try:
+        return p.expanduser()
+    except RuntimeError:
+        return p
+
+
 def vault_rel(raw: object, cwd: Path, roots: Sequence[Path]) -> str | None:
     """``raw`` as a path relative to the first of ``roots`` that contains it, else None."""
     from scout.kb.privacy import normalize_rel
 
     if not isinstance(raw, str) or not raw:
         return None
-    p = Path(raw).expanduser()
+    p = expand(raw)
     target = p if p.is_absolute() else cwd / p
     for root in roots:
         try:
@@ -44,7 +57,7 @@ def _repo_base(tokens: Sequence[str], cwd: Path) -> Path:
             value = tok[len("--repo=") :]
         else:
             continue
-        p = Path(value).expanduser()
+        p = expand(value)
         base = p if p.is_absolute() else cwd / p
     return base
 
