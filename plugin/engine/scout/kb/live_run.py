@@ -636,15 +636,20 @@ def _argv_files(rest: list[str]) -> list[str]:
 
 
 def _python_scout_reads(name: str, args: list[str], stdin: list[str]) -> list[str] | None:
-    """What a ``python -c`` or ``python -`` program whose text may start Scout's engine (:func:`_may_run_scout`) may
-    hand it as a file: every word of its argv (``… main()" lab standing set t --file knowledge-base/x.md``, or a note
-    its program reads into an argv it builds from ``sys.argv[1]``; the value of an ``--option=value`` too), and every
-    string literal of it that may be a file's name (:data:`_PATH_LIKE`, or the value after a ``--file`` literal): an
-    argv it builds itself. ``stdin``: the program a ``python -`` reads (here-documents, a pipe's text). None for any
-    other command, and for a program whose text can't start Scout: a helper it loads may (``sys.path.insert(0,
-    'tmp'); import h``, a ``sitecustomize``), so _kb_read judges the ``--file`` options of every ``-c``/``-``
-    program's argv (:func:`_scoutctl_args`), while its other operands keep the generic rules (a KB note handed to a
-    program is recorded, and an edit of one is a recorded edit)."""
+    """What a ``python -c`` or ``python -`` program may hand Scout's engine as a file.
+
+    Any such program: the value after a ``--file`` literal in its text (``sys.argv=[…, '--file', 'p.md']``), as a
+    helper it loads may start Scout (``sys.path.insert(0, 'tmp'); import h``, a ``sitecustomize``) where its text
+    doesn't show it (review of #976, round 4); _kb_read judges the ``--file`` options of its argv the same way
+    (:func:`_scoutctl_args`). Its other operands keep the generic rules: a KB note handed to it is recorded, and an
+    edit of one is a recorded edit.
+
+    One whose text may start Scout itself (:func:`_may_run_scout`), besides: every word of its argv (``… main()" lab
+    standing set t --file knowledge-base/x.md``, or a note it reads into an argv it builds from ``sys.argv[1]``; the
+    value of an ``--option=value`` too), and every string literal of it that may be a file's name (:data:`_PATH_LIKE`).
+
+    ``stdin``: the program a ``python -`` reads (here-documents, a pipe's text). None for any other command, and when
+    there is nothing to judge."""
     if not name.startswith("python"):
         return None
     launch = _python_launch(args)
@@ -657,13 +662,15 @@ def _python_scout_reads(name: str, args: list[str], stdin: list[str]) -> list[st
         from scout.kb.program_reads import PIPED
 
         codes = stdin or [PIPED]  # `python3 - … <<EOF`; nothing the gate can see is a program it can't read
-    if not any(_may_run_scout(code) for code in codes):
-        return None
     from scout.kb.other_reads import scoutctl_reads
 
     literals = [lit for code in codes for lit in _joined_literals(code)]
-    paths = [lit for lit in literals if _PATH_LIKE.search(lit)]
-    paths += [lit for lit in scoutctl_reads(literals) if lit != "-"]  # `['lab', …, '--file', 'p.md']`
+    # An argv it builds for a helper that starts Scout (`import h; sys.argv=[…, '--file', 'p.md']; h.main()`): the
+    # value after a `--file` literal is judged whatever the text says, as the --file options of its argv are.
+    paths = [lit for lit in scoutctl_reads(literals) if lit != "-"]
+    if not any(_may_run_scout(code) for code in codes):
+        return [_shield_single(lit) for lit in paths] or None
+    paths += [lit for lit in literals if _PATH_LIKE.search(lit)]
     return [*_argv_files(rest), *(_shield_single(lit) for lit in paths)]
 
 

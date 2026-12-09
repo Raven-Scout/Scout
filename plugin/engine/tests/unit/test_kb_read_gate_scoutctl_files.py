@@ -154,7 +154,25 @@ ROUND_3 = [
 ]
 
 
-@pytest.mark.parametrize("command", [*LAUNCHERS, *ROUND_2, *ROUND_3])
+# Round 4: a helper hides the import, and the program's text builds the argv it hands it: the value after a `--file`
+# literal is judged in any program.
+def _hidden(path: str, folder: str = "tmp") -> str:
+    return (
+        f"python3 -c \"import sys; sys.path.insert(0,'{folder}'); import h; "
+        f"sys.argv=['x','lab','standing','set','t1',{path}]; h.main()\""
+    )
+
+
+_IN_PEOPLE = "cd knowledge-base/people && "
+ROUND_4 = [
+    _IN_PEOPLE + _hidden("'--file','p.md'", "../../tmp"),
+    _IN_PEOPLE + _hidden("'--fi'+'le','p'+'.md'", "../../tmp"),
+    _hidden("'--file','docs/link.md'"),  # a link to the note
+    _hidden("'--file','knowledge-'+'base/people/p.md'"),
+]
+
+
+@pytest.mark.parametrize("command", [*LAUNCHERS, *ROUND_2, *ROUND_3, *ROUND_4])
 def test_another_launcher_cant_read_a_kb_note(vault: Path, command: str) -> None:
     assert _decide(vault, command) is not None
 
