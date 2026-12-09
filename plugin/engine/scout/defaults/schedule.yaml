@@ -30,6 +30,12 @@
 # does not: today's target takes over at midnight). Inside the window, a slot
 # whose run did not happen (it lost the wait for another session's lock, or
 # failed before a session started) is offered again, twice at most.
+#
+# Not everything the tick starts is a slot. The weekly upkeep of the vault's
+# git store (`scoutctl vault maintenance --scheduled`) is a plain git job, not
+# a session, so it has no slot here: it is switched off or re-timed under
+# `vault_maintenance:` in scout-config.yaml, and it only ever starts on a tick
+# with no slot due and none in the next half hour.
 
 schema_version: 1
 

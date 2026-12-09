@@ -7365,18 +7365,26 @@ def vault_maintenance_cmd(
     vault: str | None = typer.Option(None, "--vault", help="The vault (default: SCOUT_DATA_DIR / cwd)."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Report what would be done; change nothing."),
     as_json: bool = typer.Option(False, "--json", help="Emit the report as JSON."),
+    scheduled: bool = typer.Option(
+        False, "--scheduled", help="As the schedule tick runs it weekly: one at a time, the outcome recorded."
+    ),
 ) -> None:
     """Pack the vault's git store and clear what interrupted git processes left; prints before and after counts.
 
     Runs `git gc --auto` and `git worktree prune`, and removes temp objects and a git maintenance lock more than
     a day old (scout.vault_maintenance). Refuses while a run holds the vault's lock. Exits 1 when refused or when
-    a step failed.
+    a step failed. With --scheduled a run in progress is "later" (exit 0), and the outcome goes to
+    .scout-logs/vault-maintenance.json for the next tick and the doctor.
     """
     import json as _json
 
     from scout import paths as _paths
     from scout import vault_maintenance
 
+    if scheduled:
+        if dry_run or as_json:
+            raise typer.BadParameter("--scheduled takes neither --dry-run nor --json")
+        raise typer.Exit(vault_maintenance.run_scheduled(_paths.data_dir(vault), echo=typer.echo))
     try:
         report = vault_maintenance.run(_paths.data_dir(vault), dry_run=dry_run)
     except vault_maintenance.MaintenanceError as e:

@@ -22,6 +22,9 @@ design spec at
      timestamp; emit ``slot.fired``.
   8. Emit ``schedule.tick.completed`` summarizing the tick.
 
+A tick with no slot to fire may also start the vault's weekly git upkeep
+(``_maintain_vault``): a detached git job, never a session.
+
 Concurrency is guarded by an ``fcntl.flock`` on
 ``.scout-state/.schedule-tick.lock``. A held lock causes the second
 tick to emit ``schedule.tick.skipped`` and exit cleanly.
@@ -992,6 +995,70 @@ def _drain_brokers(*, vault: Path, log_dir: Path, spawn: Callable[[Path, Path], 
         )
 
 
+# The vault's own git store (#923, scout.vault_maintenance): packed about once a week. A git job, never a session.
+_MAINTENANCE_LOG = "vault-maintenance.log"
+
+
+def _spawn_vault_maintenance(vault: Path, log_dir: Path) -> int:
+    """Start ``scoutctl vault maintenance --scheduled`` detached: a first pack of a large store takes minutes,
+    and the tick, which holds the tick lock, comes again in five."""
+    env = os.environ.copy()
+    env["SCOUT_DATA_DIR"] = str(vault)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    from scout._spawn import python_module_argv
+
+    with safe_write.open_append(log_dir / _MAINTENANCE_LOG, on_unsafe=_on_unsafe(log_dir)) as log:
+        proc = subprocess.Popen(
+            python_module_argv("scout", "vault", "maintenance", "--scheduled", "--vault", str(vault)),
+            cwd=str(Path.home()),  # never the vault, on top of -P
+            env=env,
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        )
+    return proc.pid
+
+
+def _maintain_vault(
+    *,
+    vault: Path,
+    log_dir: Path,
+    now: _dt.datetime,
+    schedule: Schedule,
+    spawn: Callable[[Path, Path], int] | None = None,
+) -> None:
+    """Start the vault's weekly git upkeep when it is due (``vault_maintenance.due``). Never raises.
+
+    The caller asks only on a tick with no slot to fire. ``due`` also holds it back before a slot's time and
+    while a run holds the vault's lock; held back is not failed, and the next tick asks again. A tick inside a
+    run starts none (#517's rule). The start is stamped before the spawn, so one that can't be started is
+    retried a day later, not every tick.
+    """
+    try:
+        from scout import vault_maintenance
+
+        soon = now + _dt.timedelta(seconds=vault_maintenance.SLOT_GUARD_S)  # tomorrow's first slot counts too
+        targets = [
+            t.timestamp()
+            for slot in schedule.values()
+            for t in (slot.target_today(now=now), slot.target_today(now=soon))
+            if t
+        ]
+        if not vault_maintenance.due(vault, now=now.timestamp(), slot_times=targets) or _in_a_run():
+            return
+        vault_maintenance.mark_started(vault, now=now.timestamp())
+        pid = (spawn or _spawn_vault_maintenance)(vault, log_dir)
+        _emit_event(log_dir, kind="vault_maintenance.started", source="cli:schedule_tick", payload={"pid": pid})
+    except Exception as exc:
+        _emit_event(
+            log_dir,
+            kind="vault_maintenance.spawn_failed",
+            source="cli:schedule_tick",
+            payload={"error": f"{type(exc).__name__}: {exc}"},
+        )
+
+
 def _evaluate_triggers(*, vault: Path, log_dir: Path) -> None:
     """Run trigger evaluation before schedule evaluation. Never raises.
 
@@ -1043,6 +1110,8 @@ def _do_tick(
     # Use a reduced retry budget (2) so worst-case lock hold is ~10s, not ~48s
     # (6 retries × 5s sleep). Two attempts: 1 sleep gap + 2 timeouts ≈ 11s max.
     fire_keys_pre = [k for k, d in decisions.items() if d.action == "fire"]
+    if not fire_keys_pre:  # the weekly git upkeep never starts on a tick that has a slot to fire
+        _maintain_vault(vault=vault, log_dir=log_dir, now=now, schedule=schedule)
     if fire_keys_pre and not _network_ready(retries=2):
         for k in fire_keys_pre:
             _emit_event(

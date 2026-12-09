@@ -248,6 +248,18 @@ def test_a_vault_with_an_empty_git_folder_inside_another_repository_is_refused(t
     assert stale.exists()
 
 
+def test_a_top_folder_that_cannot_be_compared_with_the_vault_is_refused(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def gone(_a: object, _b: object) -> bool:
+        raise FileNotFoundError(errno.ENOENT, "No such file or directory", str(vault))
+
+    monkeypatch.setattr(os.path, "samefile", gone)
+    with pytest.raises(vm.MaintenanceError, match="not a git repository of its own") as refused:
+        vm.run(vault)
+    assert str(vault) not in str(refused.value)
+
+
 def test_a_vault_reached_through_a_symlink_is_still_its_own_repository(vault: Path) -> None:
     link = vault.parent / "link"
     link.symlink_to(vault, target_is_directory=True)

@@ -28,23 +28,33 @@ environment; a fan-out folder that is a symlink is not cleaned through. Nothing 
 names a path outside the vault: one inside it is shown from the vault's top, and a message of git's that names
 any other is replaced by the exit code.
 
+It works only on the repository whose top folder is the vault: the first git call asks git where that top is.
+
+The schedule tick starts it about once a week (``scoutctl vault maintenance --scheduled``; see "the weekly run"
+below): a git job in its own process, never a session. :func:`due` says when, and ``.scout-logs/
+vault-maintenance.json`` records what became of each try. The command run by hand reads and writes none of that.
+
 :func:`doctor_warnings` is the read-only half ``scoutctl bootstrap doctor`` calls: the stale lock, the loose
-object count, missing worktrees, and the size of ``.scout-logs``, ``.scout-cache`` and ``.scout-state``. It
-starts no process. A warning's text carries the doubling band a figure is in (``more than 20,000``), never the
-figure, so an owner's review of it (:mod:`scout.doctor_triage` matches the text) holds until the next doubling.
+object count, missing worktrees, the size of ``.scout-logs``, ``.scout-cache`` and ``.scout-state``, and a
+weekly run that failed. It starts no process. A warning's text carries the doubling band a figure is in
+(``more than 20,000``), never the figure, so an owner's review of it (:mod:`scout.doctor_triage` matches the
+text) holds until the next doubling.
 """
 
 from __future__ import annotations
 
 import contextlib
+import fcntl
+import json
 import os
 import re
 import signal
+import stat
 import subprocess
 import time
-from collections.abc import Iterator
-from dataclasses import asdict, dataclass
-from datetime import datetime
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import asdict, dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -97,6 +107,10 @@ STATE_DIR_WARN_BYTES: dict[str, int] = {
 
 class MaintenanceError(Exception):
     """Maintenance can't run here now: a run is live, or the vault is not a git repository."""
+
+
+class RunInProgress(MaintenanceError):
+    """A Scout run holds the vault's session lock. Nothing is wrong: the weekly run tries again later."""
 
 
 @dataclass(frozen=True)
@@ -521,7 +535,7 @@ def _gc_result(vault: Path, done: subprocess.CompletedProcess[str], before: Stor
 def run(vault: Path, *, dry_run: bool = False, now: float | None = None, gc_timeout_s: float = GC_TIMEOUT_S) -> Report:
     """Do (or, in a dry run, describe) the vault's git upkeep. Raises :class:`MaintenanceError` when refused."""
     if is_lock_held_by_live_pid(vault / SESSION_LOCK):
-        raise MaintenanceError("refused: a Scout run holds the vault's lock; try again when it has finished")
+        raise RunInProgress("refused: a Scout run holds the vault's lock; try again when it has finished")
     git_dir = _git_common_dir(vault)
     objects = git_dir / "objects"
     clock = time.time() if now is None else now
@@ -536,6 +550,256 @@ def run(vault: Path, *, dry_run: bool = False, now: float | None = None, gc_time
     done = _gc(vault, gc_timeout_s)
     after = measure(vault, now=clock, git_dir=git_dir)
     return Report(dry_run=False, before=before, after=after, actions=(*actions, _gc_result(vault, done, before, after)))
+
+
+# ----- the weekly run -------------------------------------------------------------------
+#
+# The schedule tick starts ``scoutctl vault maintenance --scheduled`` about once a week (see
+# ``schedule_tick._maintain_vault``): a plain git job in its own process, never a session. This half decides
+# when (:func:`due`), keeps the record both sides read (``.scout-logs/vault-maintenance.json``) and is what the
+# started process runs (:func:`run_scheduled`). The command run by hand uses none of it.
+
+# Both beside the run's log in .scout-logs, which every vault's .gitignore covers. .scout-state is not ignored as
+# a whole (the schedule and the id map there are vault content), so a file of this computer's there would be
+# committed by the next session, and reach the owner's other computers as if the pack had happened on them.
+STATE_REL = Path(".scout-logs") / "vault-maintenance.json"
+RUN_LOCK_REL = Path(".scout-logs") / "vault-maintenance.lock"
+_STATE_SCHEMA = 1
+_STATE_MAX_BYTES = 64 * 1024
+DEFAULT_INTERVAL_DAYS = 7
+MAX_INTERVAL_DAYS = 365
+# No second start this soon after one, whatever became of the first: the tick comes every five minutes, and a
+# first pack of a store nothing ever packed can take most of GC_TIMEOUT_S.
+MIN_GAP_S = 3600
+# After a failure: a day, then two, then four… and never further apart than the interval itself.
+RETRY_AFTER_S = 24 * 3600
+# Not started this close before a slot's time, so a pack that did start has finished, or been stopped, when the
+# slot fires. (A run the heartbeat or a person starts meanwhile is safe beside it, only slower.)
+SLOT_GUARD_S = GC_TIMEOUT_S
+STOPPED_EARLY = "it never started, or was stopped before it finished (the Mac shut down, or it was killed)"
+_SUMMARY_MAX = 300
+
+
+@dataclass(frozen=True)
+class Settings:
+    """``vault_maintenance:`` in scout-config.yaml. ``problem`` names a value that was ignored."""
+
+    enabled: bool = True
+    interval_days: int = DEFAULT_INTERVAL_DAYS
+    problem: str | None = None
+
+
+def settings(vault: Path) -> Settings:
+    """The vault's own ``vault_maintenance:`` block over the defaults above (the packaged scout-config.yaml only
+    documents them). Read quietly: the tick asks on every pass, and a config that doesn't load is the doctor's to
+    report (``config_load_problem``), once, not a line in the tick's log every five minutes."""
+    from scout import config as scout_config
+
+    raw = scout_config.user_value("vault_maintenance", vault)
+    if raw is not None and not isinstance(raw, dict):
+        return Settings(problem="it must be a mapping with enabled and interval_days under it")
+    block = raw or {}
+    enabled, days = block.get("enabled", True), block.get("interval_days", DEFAULT_INTERVAL_DAYS)
+    wrong = []
+    if not isinstance(enabled, bool):
+        wrong.append("enabled must be true or false")
+        enabled = True
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= MAX_INTERVAL_DAYS:
+        wrong.append(f"interval_days must be a whole number from 1 to {MAX_INTERVAL_DAYS}")
+        days = DEFAULT_INTERVAL_DAYS
+    return Settings(enabled=enabled, interval_days=days, problem="; ".join(wrong) or None)
+
+
+@dataclass(frozen=True)
+class Record:
+    """What became of the weekly run so far. Times are seconds since the epoch; None is "never"."""
+
+    last_started: float | None = None
+    last_finished: float | None = None
+    last_ok: float | None = None
+    last_failed: float | None = None
+    failures: int = 0  # in a row, since the last good run
+    outcome: str | None = None  # "ok" | "failed" | "deferred" (a Scout run held the vault's lock)
+    summary: str = ""  # why the last failure failed, until a good run clears it; never a path
+
+
+_RECORD_TIMES = ("last_started", "last_finished", "last_ok", "last_failed")
+
+
+def _read_small(path: Path) -> bytes | None:
+    """The regular file at ``path``. Not through a link and never waiting on a pipe: a run may write in
+    ``.scout-logs``, and the tick reads this on every pass."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > _STATE_MAX_BYTES:
+            return None
+        return os.read(fd, _STATE_MAX_BYTES)
+    finally:
+        os.close(fd)
+
+
+def read_record(vault: Path) -> Record:
+    """The weekly run's record. One that is missing, or can't be made sense of, reads as "never ran"."""
+    try:
+        raw = _read_small(vault / STATE_REL)
+        data = json.loads(raw) if raw else None
+        if not isinstance(data, dict) or data.get("schema_version") != _STATE_SCHEMA:
+            return Record()
+        times = {
+            key: datetime.fromisoformat(data[key]).timestamp() for key in _RECORD_TIMES if data.get(key) is not None
+        }
+        failures, outcome, summary = data.get("failures", 0), data.get("outcome"), data.get("summary", "")
+        if isinstance(failures, bool) or not isinstance(failures, int) or failures < 0:
+            return Record()
+        if outcome not in (None, "ok", "failed", "deferred") or not isinstance(summary, str):
+            return Record()
+        return Record(failures=failures, outcome=outcome, summary=summary[:_SUMMARY_MAX], **times)
+    except (ValueError, TypeError, OverflowError, OSError):
+        return Record()
+
+
+def _write_record(vault: Path, record: Record) -> None:
+    from scout import safe_write
+
+    data: dict[str, Any] = {"schema_version": _STATE_SCHEMA, **asdict(record)}
+    for key in _RECORD_TIMES:
+        if data[key] is not None:  # written so a person can read them
+            data[key] = datetime.fromtimestamp(data[key], UTC).isoformat(timespec="seconds")
+    path = vault / STATE_REL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    safe_write.atomic_write_text(path, json.dumps(data, indent=2) + "\n")
+
+
+def _settled(record: Record, now: float) -> Record:
+    """``record`` with a start that never reported back counted as the failure it was. A start less than
+    :data:`MIN_GAP_S` old may still be running and is left as it is."""
+    started, finished = record.last_started, record.last_finished
+    if started is None or (finished is not None and finished >= started) or 0 <= now - started < MIN_GAP_S:
+        return record
+    return replace(
+        record,
+        last_finished=started,
+        last_failed=started,
+        failures=record.failures + 1,
+        outcome="failed",
+        summary=STOPPED_EARLY,
+    )
+
+
+def _since(then: float | None, now: float, wait: float) -> bool:
+    """Whether ``wait`` seconds have passed since ``then``. Never, or a time ahead of now (the clock was set
+    back), counts as passed: due, not stuck."""
+    return then is None or not 0 <= now - then < wait
+
+
+def due(vault: Path, *, now: float | None = None, slot_times: Iterable[float] = ()) -> bool:
+    """Whether the schedule tick should start the weekly run now. Read-only, and starts no process.
+
+    Not within :data:`SLOT_GUARD_S` before a slot's time (``slot_times``), not within :data:`MIN_GAP_S` of the
+    last start, not in a folder with no ``.git``, not when switched off, and not while a Scout run holds the
+    vault's lock: each of those is "ask again on the next tick", and none is recorded. Otherwise it is due a
+    week (``vault_maintenance.interval_days``) after the last good run, or, after a failure, a day later, then
+    two, then four, up to the interval.
+    """
+    clock = time.time() if now is None else now
+    if any(clock <= at <= clock + SLOT_GUARD_S for at in slot_times):
+        return False
+    record = _settled(read_record(vault), clock)
+    if not _since(record.last_started, clock, MIN_GAP_S) or not os.path.lexists(vault / ".git"):
+        return False
+    conf = settings(vault)
+    if not conf.enabled:
+        return False
+    interval = conf.interval_days * 86400
+    if record.failures:
+        waited = _since(record.last_failed, clock, min(interval, RETRY_AFTER_S * 2 ** min(record.failures - 1, 16)))
+    else:
+        waited = _since(record.last_ok, clock, interval)
+    return waited and not is_lock_held_by_live_pid(vault / SESSION_LOCK)
+
+
+def mark_started(vault: Path, *, now: float | None = None) -> None:
+    """Note that the weekly run is being started, so the next ticks leave it alone."""
+    clock = time.time() if now is None else now
+    _write_record(vault, replace(_settled(read_record(vault), clock), last_started=clock))
+
+
+@contextlib.contextmanager
+def _only_one(vault: Path) -> Iterator[bool]:
+    """Hold the weekly run's own lock; False when another one holds it. The system drops it with the process, so
+    nothing is ever left behind to clear."""
+    from scout import events, paths, safe_write
+
+    lock = vault / RUN_LOCK_REL
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    on_unsafe = events.unsafe_file_recorder(
+        paths.logs_dir(vault), kind="vault_maintenance.unsafe_file_replaced", source="cli:vault_maintenance"
+    )
+    with safe_write.open_lock(lock, on_unsafe=on_unsafe) as fh:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+            return
+        yield True
+
+
+def _finish(vault: Path, outcome: str, why: str = "") -> None:
+    """Record how a scheduled run ended. One that was put off changes neither the count of failures nor the
+    reason of the last one: the doctor goes on saying what it said."""
+    now, record = time.time(), read_record(vault)
+    if outcome == "ok":
+        record = replace(record, last_ok=now, failures=0, summary="")
+    elif outcome == "failed":
+        record = replace(record, last_failed=now, failures=record.failures + 1, summary=why[:_SUMMARY_MAX])
+    _write_record(vault, replace(record, last_finished=now, outcome=outcome))
+
+
+def run_scheduled(vault: Path, *, echo: Callable[[str], object] = print) -> int:
+    """What the schedule tick starts: :func:`run`, one at a time, with the outcome recorded for :func:`due` and
+    the doctor. Returns the exit code: 1 when a step failed, 0 otherwise, also when a Scout run holds the
+    vault's lock (that is "later", not a failure)."""
+    echo(f"{datetime.now(UTC).isoformat(timespec='seconds')} scheduled vault maintenance")
+    with _only_one(vault) as mine:
+        if not mine:
+            echo("vault maintenance: a scheduled one is already running here; nothing done")
+            return 0
+        mark_started(vault)
+        try:
+            report = run(vault)
+        except RunInProgress:
+            _finish(vault, "deferred")
+            echo("vault maintenance: a Scout run holds the vault's lock; it is tried again when the run is over")
+            return 0
+        except MaintenanceError as e:
+            _finish(vault, "failed", str(e))
+            echo(f"vault maintenance: {e}")
+            return 1
+        except BaseException as e:
+            _finish(vault, "failed", f"it stopped on an error ({type(e).__name__})")
+            raise
+        echo(report.render())
+        _finish(vault, "ok" if report.ok else "failed", "; ".join(a.summary for a in report.actions if a.failed))
+        return 0 if report.ok else 1
+
+
+def _weekly_run_warnings(vault: Path, now: float) -> list[str]:
+    out: list[str] = []
+    conf = settings(vault)
+    if conf.problem:
+        out.append(f"scout-config.yaml: vault_maintenance: {conf.problem}; the default is used instead")
+    record = _settled(read_record(vault), now)
+    if conf.enabled and record.failures:
+        out.append(
+            "the weekly maintenance of the vault's git store failed on its last try: "
+            f"{record.summary or 'no reason recorded'}. It is tried again on its own, a day later and then less "
+            "often; `scoutctl vault maintenance` runs it now and shows each step"
+        )
+    return out
 
 
 # ----- doctor ---------------------------------------------------------------------------
@@ -583,4 +847,5 @@ def doctor_warnings(vault: Path, *, now: datetime | None = None) -> list[str]:
                 f"{name} holds more than {human_size(past)}. Nothing trims this folder on its own: "
                 f"`du -sh {name}/*` shows what takes the space, and one entry that keeps growing is a bug to report"
             )
+    out.extend(_weekly_run_warnings(vault, clock))
     return out
