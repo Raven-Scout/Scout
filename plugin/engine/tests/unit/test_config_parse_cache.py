@@ -306,6 +306,61 @@ def test_clear_config_cache_forgets_every_parse(tmp_path: Path, parses: list[str
     assert len(parses) == 4
 
 
+# ----- the cache does not grow without end ---------------------------------------------------
+
+
+def test_a_config_that_goes_away_is_forgotten(tmp_path: Path, settle) -> None:
+    path = _write(tmp_path, "user:\n  timezone: Europe/Prague\n")
+    settle()
+    config.load_config(tmp_path)
+    assert str(path) in config._PARSED
+    path.unlink()
+    config.load_config(tmp_path)
+    assert str(path) not in config._PARSED
+
+
+def test_a_config_that_stops_loading_is_forgotten(tmp_path: Path, settle) -> None:
+    path = _write(tmp_path, "user:\n  timezone: Europe/Prague\n")
+    settle()
+    config.load_config(tmp_path)
+    assert str(path) in config._PARSED
+    _write(tmp_path, "user: [unclosed\n")
+    with pytest.raises(ConfigError):
+        config._read_yaml(path)
+    assert str(path) not in config._PARSED
+
+
+def _many_vaults(root: Path, count: int) -> list[Path]:
+    vaults = [root / f"v{i:03d}" for i in range(count)]
+    for i, vault in enumerate(vaults):
+        vault.mkdir()
+        _write(vault, f"user:\n  name: n{i}\n")
+    return vaults
+
+
+def test_the_cache_keeps_a_bounded_number_of_files(tmp_path: Path, parses: list[str], settle) -> None:
+    """A process that reads many vaults' configs (a server, the test suite) kept every parse for good."""
+    vaults = _many_vaults(tmp_path, config._PARSED_MAX + 8)
+    settle()
+    for vault in vaults:
+        assert config.load_config(vault)["user"]["name"] == f"n{int(vault.name[1:])}"
+    assert len(config._PARSED) == config._PARSED_MAX
+    before = _vault_parses(parses)
+    config.load_config(vaults[-1])  # read last: still cached
+    assert _vault_parses(parses) == before
+    assert config.load_config(vaults[0])["user"]["name"] == "n0"  # dropped: parsed again, and right
+    assert _vault_parses(parses) == before + 1
+
+
+def test_a_file_still_in_use_is_not_the_one_dropped(tmp_path: Path, parses: list[str], settle) -> None:
+    """The packaged defaults are read on every load, so no number of vaults pushes them out."""
+    vaults = _many_vaults(tmp_path, 2 * config._PARSED_MAX)
+    settle()
+    for vault in vaults:
+        config.load_config(vault)
+    assert len(parses) == len(vaults) + 1  # each vault's file once, the defaults once
+
+
 # ----- one command, one parse ----------------------------------------------------------------
 
 

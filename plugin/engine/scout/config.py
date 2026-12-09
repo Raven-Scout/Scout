@@ -62,8 +62,14 @@ DEFAULT_TIMEZONE = "America/New_York"
 #
 # Only a file that loads as a mapping (or is empty) is cached. One that doesn't
 # is read again each time, so its error and warning are what they were.
+#
+# The cache holds at most _PARSED_MAX files, in order of last use, and drops the
+# one unused longest. A command reads two (the packaged defaults and the vault's
+# config); the bound is for a process that lives long and reads many vaults'.
+# A file that has gone, or no longer loads, is dropped when that is found.
 _StatKey = tuple[int, int, int, int, int]
 _PARSED: dict[str, tuple[_StatKey, dict[str, Any]]] = {}
+_PARSED_MAX = 32
 _RACY_WINDOW_NS = 2_000_000_000
 
 
@@ -82,9 +88,16 @@ def _stat_key(path: Path) -> _StatKey | None:
 
 
 def _cached(path: Path, key: _StatKey | None) -> dict[str, Any] | None:
-    """The parse kept for ``path`` at exactly ``key``, else None. The cache's own object: copy before handing it on."""
-    hit = _PARSED.get(str(path))
-    return hit[1] if key is not None and hit is not None and hit[0] == key else None
+    """The parse kept for ``path`` at exactly ``key``, else None. The cache's own object: copy before handing it on.
+
+    A hit becomes the most recently used entry. An entry kept at another key is stale and is dropped here,
+    before the read that may fail.
+    """
+    hit = _PARSED.pop(str(path), None)
+    if key is None or hit is None or hit[0] != key:
+        return None
+    _PARSED[str(path)] = hit
+    return hit[1]
 
 
 def _remember(path: Path, key: _StatKey | None, data: dict[str, Any]) -> None:
@@ -95,13 +108,16 @@ def _remember(path: Path, key: _StatKey | None, data: dict[str, Any]) -> None:
     try:
         # The safe loader yields only plain types (dict, list, str, numbers, dates, sets, bytes).
         _PARSED[str(path)] = (key, copy.deepcopy(data))
-    except Exception:  # noqa: BLE001, S110 - a value that can't be copied is simply parsed again next time
-        pass
+    except Exception:  # noqa: BLE001 - a value that can't be copied is simply parsed again next time
+        return
+    for oldest in list(_PARSED)[:-_PARSED_MAX]:
+        _PARSED.pop(oldest, None)
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:
     """``path`` as a mapping ({} when it isn't there), through the parse cache. Always the caller's own copy."""
     if not path.exists():
+        _PARSED.pop(str(path), None)
         return {}
     key = _stat_key(path)
     hit = _cached(path, key)

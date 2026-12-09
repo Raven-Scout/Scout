@@ -34,6 +34,9 @@ HOOKS = {
     "connector-log": "scout.hooks.connector_log",
 }
 
+# scout.cli's INTERNAL_ERROR_EXIT_CODE, which this module can't import (tests/unit/test_hooks_entry.py compares them).
+INTERNAL_ERROR_EXIT_CODE = 70
+
 # Hooks that take flags after their name (``main(argv)``); every other hook takes none (``main()``).
 TAKES_FLAGS = frozenset({"pre-tool"})
 
@@ -114,5 +117,19 @@ def _may_be_in_a_vault(payload: dict[str, object]) -> bool:
     return True
 
 
+def run(argv: list[str]) -> int:
+    """``main``, with a failure it lets through worded as ``scout.cli.main`` words one: one line, exit 70.
+
+    These hooks used to run through ``scoutctl hook <name>`` and so through that handler. Without it a
+    hook whose module can't be imported, or that raises, ends in a traceback and exit 1. The hooks.json
+    commands treat every status but 0 and 2 alike, so only the text and the number change.
+    """
+    try:
+        return main(argv)
+    except Exception as exc:
+        print(f"scoutctl: internal error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return INTERNAL_ERROR_EXIT_CODE
+
+
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(run(sys.argv[1:]))
