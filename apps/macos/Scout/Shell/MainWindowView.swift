@@ -49,6 +49,10 @@ struct MainWindowView: View {
                     detail
                 }
             }
+            // No page may set the column's minimum height: one that did made
+            // the split view taller than the window, and the top of both
+            // columns slid under the title bar (`pageFitsWindowHeight`).
+            .pageFitsWindowHeight()
             // Every page, onboarding included: a new version is worth
             // seeing wherever you are (Settings ▸ Updates has the detail).
             .safeAreaInset(edge: .top, spacing: 0) {
