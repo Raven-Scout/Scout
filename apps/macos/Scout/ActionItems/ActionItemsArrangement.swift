@@ -91,6 +91,7 @@ nonisolated enum ActionItemsArrangement {
         var bullets: [String] = []
         var tables: [ActionSection.Table] = []
         var subheads: [String] = []
+        var bulletGroups: [ActionSection.BulletGroup] = []
         var collapsed: [ActionSection.CollapsedGroup] = []
         for section in sections {
             guard mergedKinds.contains(section.kind) else {
@@ -103,13 +104,14 @@ nonisolated enum ActionItemsArrangement {
             bullets += section.bullets
             tables += section.tables
             subheads += section.subheads
+            bulletGroups += section.bulletGroups
             collapsed += section.collapsed
         }
         guard let insertAt else { return Arranged(sections: sections, kinds: [:]) }
         out.insert(ActionSection(
             id: mergedSectionID, emoji: "", title: "Open", kind: .neutral,
             tasks: Self.sorted(tasks, by: sort, parents: parents), bullets: bullets, tables: tables,
-            subheads: subheads, collapsed: collapsed
+            subheads: subheads, collapsed: collapsed, bulletGroups: bulletGroups
         ), at: insertAt)
         return Arranged(sections: out, kinds: kinds)
     }
@@ -117,7 +119,8 @@ nonisolated enum ActionItemsArrangement {
     private static func replacing(tasks: [ActionTask], in s: ActionSection) -> ActionSection {
         ActionSection(
             id: s.id, emoji: s.emoji, title: s.title, kind: s.kind, tasks: tasks,
-            bullets: s.bullets, tables: s.tables, subheads: s.subheads, collapsed: s.collapsed
+            bullets: s.bullets, tables: s.tables, subheads: s.subheads, collapsed: s.collapsed,
+            subheadLines: s.subheadLines, bulletGroups: s.bulletGroups, lead: s.lead
         )
     }
 }

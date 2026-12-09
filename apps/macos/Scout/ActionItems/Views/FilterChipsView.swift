@@ -54,7 +54,10 @@ extension ActionItemsFilter {
             bullets: section.bullets,
             tables: section.tables,
             subheads: section.subheads,
-            collapsed: collapsedGroups
+            collapsed: collapsedGroups,
+            subheadLines: section.subheadLines,
+            bulletGroups: section.bulletGroups,
+            lead: section.lead
         )
     }
 }

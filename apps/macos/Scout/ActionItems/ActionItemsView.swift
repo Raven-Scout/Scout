@@ -977,7 +977,10 @@ struct ActionItemsView: View {
                     bullets: section.bullets,
                     tables: section.tables,
                     subheads: section.subheads,
-                    collapsed: section.collapsed
+                    collapsed: section.collapsed,
+                    subheadLines: section.subheadLines,
+                    bulletGroups: section.bulletGroups,
+                    lead: section.lead
                 ))
             }
         }
@@ -995,7 +998,10 @@ struct ActionItemsView: View {
                 bullets: original.bullets,
                 tables: original.tables,
                 subheads: original.subheads,
-                collapsed: original.collapsed
+                collapsed: original.collapsed,
+                subheadLines: original.subheadLines,
+                bulletGroups: original.bulletGroups,
+                lead: original.lead
             )
         } else {
             // No Done section in the source — synthesize one so the

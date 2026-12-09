@@ -283,6 +283,8 @@ nonisolated extension ActionItemsParser {
         var currentTables: [ActionSection.Table] = []
         var currentSubheads: [String] = []
         var currentSubheadLines: [Int] = []
+        var currentBulletGroups: [ActionSection.BulletGroup] = []
+        var currentLeadLines: [String] = []
         var currentEmoji = ""
         var currentTitle = ""
         var currentKind: ActionSection.Kind = .neutral
@@ -380,7 +382,9 @@ nonisolated extension ActionItemsParser {
                     tables: currentTables,
                     subheads: currentSubheads,
                     collapsed: currentCollapsed,
-                    subheadLines: currentSubheadLines
+                    subheadLines: currentSubheadLines,
+                    bulletGroups: currentBulletGroups,
+                    lead: currentLeadLines.isEmpty ? nil : currentLeadLines.joined(separator: "\n")
                 ))
             }
             currentTasks = []
@@ -388,6 +392,8 @@ nonisolated extension ActionItemsParser {
             currentTables = []
             currentSubheads = []
             currentSubheadLines = []
+            currentBulletGroups = []
+            currentLeadLines = []
             currentCollapsed = []
             currentEmoji = ""
             currentTitle = ""
@@ -582,6 +588,9 @@ nonisolated extension ActionItemsParser {
                 } else {
                     currentSubheads.append(String(line.dropFirst(4)).trimmingCharacters(in: .whitespaces))
                     currentSubheadLines.append(i + 1)
+                    currentBulletGroups.append(.init(
+                        subhead: currentSubheads[currentSubheads.count - 1], bullets: []
+                    ))
                 }
                 i += 1; continue
             }
@@ -589,7 +598,7 @@ nonisolated extension ActionItemsParser {
             // Pipe-table row
             if stripped.hasPrefix("|") && stripped.hasSuffix("|") {
                 let inner = String(stripped.dropFirst().dropLast())
-                let cells = inner.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+                let cells = splitTableCells(inner).map { $0.trimmingCharacters(in: .whitespaces) }
                 // separator row?
                 let sepRe = try! NSRegularExpression(pattern: #"^:?-+:?$"#)
                 let allSep = cells.allSatisfy { c in
@@ -917,12 +926,22 @@ nonisolated extension ActionItemsParser {
                let bm = bulletRe.firstMatch(in: line, range: NSRange(location: 0, length: (line as NSString).length)) {
                 let rest = (line as NSString).substring(with: bm.range(at: 1))
                 currentBullets.append(rest)
+                if !inCollapsed {
+                    // Grouped under the `### ` above it; none above, no subhead.
+                    if let last = currentBulletGroups.last {
+                        currentBulletGroups[currentBulletGroups.count - 1] =
+                            .init(subhead: last.subhead, bullets: last.bullets + [rest])
+                    } else {
+                        currentBulletGroups.append(.init(subhead: nil, bullets: [rest]))
+                    }
+                }
                 i += 1; continue
             }
 
             // Paragraph in a section
             if inSection && !stripped.isEmpty {
                 currentBullets.append(stripped)
+                if !inCollapsed && currentSubheads.isEmpty { currentLeadLines.append(stripped) }
             }
             i += 1
         }
@@ -1118,4 +1137,28 @@ nonisolated extension ActionItemsParser {
         }
         return nil
     }
+}
+
+
+/// Splits a table row on `|`, except a pipe inside `[[...]]`: Obsidian writes
+/// an aliased link in a cell as `[[note|alias]]`, and cutting there would push
+/// every later cell one column to the right.
+nonisolated private func splitTableCells(_ inner: String) -> [String] {
+    var cells: [String] = []
+    var current = ""
+    var inLink = false
+    var previous: Character? = nil
+    for ch in inner {
+        if ch == "[", previous == "[" { inLink = true }
+        if ch == "]", previous == "]" { inLink = false }
+        if ch == "|", !inLink {
+            cells.append(current)
+            current = ""
+        } else {
+            current.append(ch)
+        }
+        previous = ch
+    }
+    cells.append(current)
+    return cells
 }
