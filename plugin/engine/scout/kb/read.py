@@ -1402,6 +1402,35 @@ def cmd_neighbors(
     return Output(data=rows, lines=lines, labels=labels, resolution=res.lines())
 
 
+def cmd_neighbors_ranked(
+    vault: Path,
+    reader: str,
+    names: Sequence[str],
+    limit: int = 15,
+    layers: str | None = None,
+    typed_only: bool = False,
+    kb_root: str | None = None,
+    schema: str | None = None,
+) -> Output:
+    """``kb neighbors --ranked``: the top notes of any layer around ``names`` (#969)."""
+    if limit < 1:
+        raise UsageError("--limit must be 1 or more")
+    backend = _open_cmd_backend(vault, reader, kb_root, schema)
+    layer_list = [s.strip() for s in layers.split(",") if s.strip()] if layers else None
+    rows = backend.ranked_neighbors(list(names), limit=limit, layers=layer_list, typed_only=typed_only)
+    seeds = ", ".join(names)
+    if not rows:
+        lines = [f"No ranked neighbors for '{seeds}'."]
+    else:
+        lines = []
+        for r in rows:
+            entity = f" ({r['name']})" if r["name"] else ""
+            lines.append(f"  {_mark(r['label'])}{r['score']:.4f}  {r['path']}{entity} — {r['why']}")
+        lines.append(f"\n{count(len(rows), 'note')}, ranked from {seeds}.")
+    labels = [r["label"] for r in rows if isinstance(r.get("label"), Mapping)]
+    return Output(data=rows, lines=lines, labels=labels)
+
+
 def cmd_paths(
     vault: Path,
     reader: str,

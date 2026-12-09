@@ -2598,21 +2598,41 @@ def kb_neighbors(
         None, "--rels", "--rel-types", help="Comma-separated relationship types to follow."
     ),
     node_types: str | None = typer.Option(None, "--node-types", help="Comma-separated target entity types to keep."),
-    limit: int | None = typer.Option(None, "--limit", help="Maximum neighbors to return."),
+    limit: int | None = typer.Option(None, "--limit", help="Maximum neighbors to return (--ranked: default 15)."),
+    ranked: bool = typer.Option(
+        False,
+        "--ranked",
+        help="Rank notes of any layer by a walk over typed edges and body links, instead of the typed BFS.",
+    ),
+    seeds: list[str] | None = typer.Option(None, "--seed", help="--ranked: another seed name (repeatable)."),
+    layer: str | None = typer.Option(
+        None, "--layer", help="--ranked: comma-separated layers or knowledge-base folders to keep (people,sources)."
+    ),
+    typed_only: bool = typer.Option(
+        False, "--typed-only", help="--ranked: walk typed edges only. Without --ranked, the typed BFS as before."
+    ),
     reader: str | None = _R,
     as_json: bool = _J,
     repo: Path | None = _REPO,
     kb_root: str | None = _KBR,
     schema: str | None = _SCH,
 ) -> None:
-    """Multi-hop typed neighbourhood around an entity via the active KBBackend, labelled."""
+    """Multi-hop typed neighbourhood around an entity via the active KBBackend, labelled.
+
+    With --ranked: the top notes of any layer around the seeds, by a personalised PageRank over
+    typed edges and body links, each with its score and why.
+    """
     args = _kb_args("neighbors", dict(locals()))
-    from scout.kb.read import cmd_neighbors
+    from scout.kb.read import cmd_neighbors, cmd_neighbors_ranked
 
     seed = name_opt or name
 
     def body(who: str, vault: Path) -> object:
         _need(seed, "NAME")
+        if ranked:
+            names = [str(seed), *(seeds or [])]
+            budget = 15 if limit is None else limit
+            return cmd_neighbors_ranked(vault, who, names, budget, layer, typed_only, kb_root, schema)
         return cmd_neighbors(vault, who, str(seed), depth, rels, node_types, limit, kb_root, schema)
 
     _kb_run(args, reader, repo, as_json, body, kb_root)

@@ -56,6 +56,7 @@ from scout.kb.privacy import (
     normalize_rel,
     reads_any,
 )
+from scout.kb.ranked_walk import DEFAULT_LIMIT, WalkEdge, WalkNode, rank_neighbors, resolve_seeds
 from scout.kb.read import Match, _dec, _enc, _NotJSON, load_graph, policy_hash, resolve, search
 from scout.kb.reader import ELSEWHERE_READER, delegate_id
 
@@ -538,6 +539,47 @@ class RelateBackend:
             if limit is not None and len(out) >= limit:
                 break
         return out
+
+    def ranked_neighbors(
+        self,
+        names: str | Sequence[str],
+        *,
+        limit: int = DEFAULT_LIMIT,
+        layers: Collection[str] | None = None,
+        typed_only: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Pull the snapshot's notes and edges and rank them in Python, like :class:`FilesBackend`."""
+        if limit <= 0 or not reads_any(self._reader):
+            return []
+        with self:  # one pinned snapshot for the three reads
+            node_rows = self._query_ro(
+                "MATCH (n:Note) RETURN n.key AS key, n.name AS name, n.layer AS layer, n._label_json AS lj"
+            )
+            typed_rows = self._query_ro(
+                "MATCH (s:Note)-[r]->(t:Note) WHERE r.origin = 'frontmatter' "
+                "RETURN s.key AS src, t.key AS dst, r.ontology_type AS rtype"
+            )
+            link_rows = (
+                []
+                if typed_only
+                else self._query_ro(
+                    "MATCH (s:Note)-[l:LINKS_TO]->(t:Note) RETURN s.key AS src, t.key AS dst, l.count AS count"
+                )
+            )
+        nodes = [
+            WalkNode(
+                key=str(r["key"]),
+                name=r.get("name"),
+                layer=str(r.get("layer") or ""),
+                label=_decode_json_field(r.get("lj")),
+            )
+            for r in node_rows
+        ]
+        edges = [WalkEdge(str(r["src"]), str(r["dst"]), rel_type=str(r["rtype"])) for r in typed_rows]
+        edges += [WalkEdge(str(r["src"]), str(r["dst"]), count=int(r.get("count") or 1)) for r in link_rows]
+        wanted = [names] if isinstance(names, str) else list(names)
+        seeds = resolve_seeds(self.resolve, wanted, {n.key for n in nodes})
+        return rank_neighbors(nodes, edges, seeds, limit=limit, layers=layers, typed_only=typed_only)
 
     def paths(
         self,
