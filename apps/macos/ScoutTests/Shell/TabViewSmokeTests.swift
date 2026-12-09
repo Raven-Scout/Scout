@@ -86,6 +86,37 @@ struct TabViewSmokeTests {
         }
     }
 
+    /// A heading the contract does not define, holding only bullets, is not dropped: it sits in one folded
+    /// block at the end of the page,.
+    @Test("a section outside the contract shows in the folded block")
+    func extraSectionShowsInTheFoldedBlock() async throws {
+        let vault = try SmokeVault(); defer { vault.tearDown() }
+        let today = ActionItemsDay.today()
+        let body = "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Review the tracing job for Priya\n\n"
+            + "## 📎 Vendor follow-ups\n- Ask Alex about the PROJ-1234 quote\n"
+        try body.write(to: vault.state.actionItemsDirectory
+            .appendingPathComponent("action-items-\(ActionItemsDay.stem(for: today)).md"),
+                       atomically: true, encoding: .utf8)
+        await vault.state.actionItemsDocumentService.load(date: today)
+        let nodes = await AccessibilityTree.nodes(
+            of: ActionItemsView(scoutDirectory: vault.state.scoutDirectory,
+                                actionItemsDirectory: vault.state.actionItemsDirectory,
+                                startingOn: today)
+                .environmentObject(vault.state.actionItemsDocumentService)
+                .environmentObject(vault.state.actionItemsWriterBox)
+                .environmentObject(vault.state.actionItemsEnvState)
+                .environmentObject(vault.state.displayProfileService)
+                .environmentObject(vault.state.vaultUndo),
+            size: CGSize(width: 1280, height: 860))
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        func has(_ text: String) -> Bool {
+            nodes.contains { $0.label.contains(text) || $0.value.contains(text) }
+        }
+        #expect(has("Also in today's file"), "block missing:\n\(dump)")
+        #expect(has("1 section"), "count missing:\n\(dump)")
+        #expect(!has("Ask Alex about the PROJ-1234 quote"), "block should start folded:\n\(dump)")
+    }
+
     @Test("the action items tab renders its missing-day state")
     func actionItemsRendersMissingDay() async throws {
         let vault = try SmokeVault(); defer { vault.tearDown() }

@@ -1016,8 +1016,10 @@ nonisolated extension ActionItemsParser {
         case "🔴": return .urgent
         case "🟡": return .todo
         case "🟢": return .watching
-        // Today's Focus: the phases write 💡; older files and runs used 🎯.
-        case "💡", "🎯": return .focus
+        // Today's Focus: the phases write 💡; older files and runs used 🎯. A run also reuses 🎯 for
+        // headings of its own, so the title has to say focus too.
+        case "💡", "🎯":
+            if title.lowercased().contains("focus") { return .focus }
         case "📅": return .meetings
         case "✅": return .done
         case "📋": return .digest

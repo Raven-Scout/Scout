@@ -104,6 +104,13 @@ struct ActionItemsParserTests {
         #expect(doc.sections.filter { $0.kind == .neutral }.isEmpty)
     }
 
+    @Test("A 🎯 heading that is not Today's Focus is not a focus section")
+    func reusedFocusEmojiIsNeutral() {
+        #expect(ActionItemsParser.kindFor(emoji: "🎯", title: "Since the last run (newest window first)") == .neutral)
+        #expect(ActionItemsParser.kindFor(emoji: "🎯", title: "Today's Focus") == .focus)
+        #expect(ActionItemsParser.kindFor(emoji: "💡", title: "Today's Focus (continuity from yesterday)") == .focus)
+    }
+
     @Test func nestedTasksParsedWithIndentLevel() throws {
         // Synthetic doc that mirrors the offsite-trip nesting pattern in the
         // real action-items files (1 tab for child, 2 tabs for grand-child).

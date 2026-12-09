@@ -372,7 +372,8 @@ struct ActionItemsView: View {
             preamble(doc.preamble)
         }
         let arranged = layout?.list ?? ActionItemsArrangement.Arranged(sections: listSections(doc), kinds: [:])
-        let drawn = ListFolding.drawn(arranged.sections)
+        let (main, extra) = ExtraSections.split(arranged.sections)
+        let drawn = ListFolding.drawn(main)
         let ask = self.ask
         ForEach(drawn) { section in
             SectionView(
@@ -397,6 +398,9 @@ struct ActionItemsView: View {
                 .dsFont(.body, .serif)
                 .foregroundStyle(DS.Ink.p3)
                 .padding(.top, 20)
+        }
+        if !ask.isSearching {
+            ExtraSectionsView(sections: extra)
         }
     }
 
