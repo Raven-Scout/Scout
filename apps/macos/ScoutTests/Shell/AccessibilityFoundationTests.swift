@@ -95,7 +95,7 @@ struct AccessibilityFoundationTests {
     func goShortcutsFollowTheSidebar() {
         let keys = SidebarItem.allCases.compactMap(\.goShortcutKey)
         #expect(Set(keys).count == keys.count, "two pages share a Go shortcut")
-        // The sidebar's Scout section, in the order it draws them.
+        // The sidebar's two page groups, in the order it draws them.
         for (index, item) in SidebarItem.allCases.enumerated() {
             #expect(item.goShortcutKey == Character(String(index + 1)), "\(item.title) is row \(index + 1)")
         }

@@ -1,7 +1,7 @@
 import Combine
 import SwiftUI
 
-/// The Today page: in one screen, whether Scout is all right, what it needs
+/// The Control Center page: in one screen, whether Scout is all right, what it needs
 /// from the owner, what it did since they last looked, and what happens next.
 /// Top to bottom: the date, the status line (`ControlCenterStatus`), "Needs
 /// you" (`TodayNeedsYou`), "Since you last looked" (`TodaySince`) beside

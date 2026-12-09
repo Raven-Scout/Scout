@@ -1,6 +1,6 @@
 import Foundation
 
-/// What the Today page takes from today's action items: the latest run's
+/// What the Control Center page takes from today's action items: the latest run's
 /// headline paragraph, the ranked focus lines, and whether the list is
 /// yesterday's carried forward that no run has rewritten yet. Read from the
 /// document the Action Items page parses (`ActionItemsDocument`): nothing is

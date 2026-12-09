@@ -1,7 +1,7 @@
 import Combine
 import SwiftUI
 
-// The Today page's sections under the status line. Each is thin: what it
+// The Control Center page's sections under the status line. Each is thin: what it
 // says comes from a plain type (`TodayNeedsYou`, `TodaySince`,
 // `TodayBriefing`, `TodayNext`) fed with what the app already holds.
 

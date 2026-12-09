@@ -1,3 +1,4 @@
+import SwiftUI
 import Testing
 import Foundation
 @testable import Scout
@@ -46,11 +47,37 @@ struct MainWindowViewGateTests {
         }
     }
 
-    /// The app opens on the Daily Briefing, and a gated engine still shows
-    /// the gate there, as it does on every page.
-    @Test func gatedWindowOpeningOnDailyBriefingStillShowsTheGate() {
-        #expect(MainWindowView.defaultPage == .actionItems)
-        #expect(MainWindowView.defaultPage.title == "Daily Briefing")
-        #expect(MainWindowView.showsOnboarding(gatesTabs: true, onboardingActive: false))
+    /// The app opens on the Daily Briefing. Rendered with the default
+    /// `init()`: an engine that gates the tabs shows the setup flow in the
+    /// detail pane, not the briefing; an engine that does not shows the
+    /// briefing (its status filter and view switch) and no setup flow.
+    @MainActor
+    @Test func gatedWindowOpeningOnDailyBriefingStillShowsTheGate() async throws {
+        let external = EngineState.external(install, .devCheckout)
+        for (gated, state) in [(true, EngineState.notInstalled), (false, external)] {
+            let tmp = FileManager.default.temporaryDirectory
+                .appendingPathComponent("gate-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: tmp) }
+            var configuration = AppState.Configuration.testing(scoutDirectory: tmp)
+            configuration.initialEngineState = state
+            let appState = AppState(configuration: configuration)
+            #expect(appState.engineGatesTabs == gated)
+
+            let nodes = await AccessibilityTree.nodes(
+                of: MainWindowView()
+                    .environmentObject(appState)
+                    .environmentObject(SmokeVault.inertUpdates()),
+                size: CGSize(width: 1280, height: 860))
+            let dump = nodes.map(\.description).joined(separator: "\n")
+
+            // The sidebar's selected row is the first page, the Daily Briefing.
+            let first = nodes.first { $0.identifier == SidebarItem.actionItems.accessibilityIdentifier }
+            #expect(first?.label == "Daily Briefing", "\(dump)")
+            let setUp = nodes.contains { $0.label == "Set up Scout" }
+            let briefing = nodes.contains { $0.label == "Status" } && nodes.contains { $0.label == "Previous day" }
+            #expect(setUp == gated, "gate content mismatch (gated=\(gated)):\n\(dump)")
+            #expect(briefing == !gated, "briefing content mismatch (gated=\(gated)):\n\(dump)")
+        }
     }
 }
