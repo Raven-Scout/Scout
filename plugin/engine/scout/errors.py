@@ -109,7 +109,7 @@ def error_site(exc: BaseException) -> str:
     for frame in reversed(traceback.extract_tb(exc.__traceback__)):
         try:
             rel = Path(frame.filename).resolve().relative_to(_PACKAGE_DIR)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RuntimeError):  # RuntimeError: a symlink loop, Python 3.12 and older
             continue
         return f"{name} at {rel.as_posix()}:{frame.lineno} in {frame.name}"
     return name
