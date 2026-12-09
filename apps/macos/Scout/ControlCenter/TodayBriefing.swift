@@ -40,7 +40,7 @@ struct TodayBriefing: Equatable {
     static let maxFocus = 5
     static let loadingText = "Reading today's action items…"
     static let missingText = "Today's list hasn't been written yet. The next briefing writes it."
-    static let failedText = "Scout couldn't read today's action items. The Action Items page says why."
+    static let failedText = "Scout couldn't read today's action items. The Daily Briefing page says why."
     static let noFocusText = "Today's list has no focus lines."
 
     static let loading = TodayBriefing(availability: .loading, headline: nil, focus: [], focusTotal: 0, carriedNote: nil)

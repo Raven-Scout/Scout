@@ -96,6 +96,27 @@ struct BriefingLayoutTests {
         BriefingRail(meetings: meetings, digest: digest, openNote: { _ in })
     }
 
+    /// The page works the rail out once per document: the meeting rows, the digest split and its time.
+    @Test func railContentIsWorkedOutFromTheDocument() {
+        let other = ActionSection.Table(headers: ["Who", "When"], rows: [["Sam", "later"]])
+        let meetings = Self.section(.meetings, title: "Meetings", tables: [Self.table, other])
+        let digest = Self.section(.digest, title: "Scout Digest — Dec 9 (14:05)", bullets: ["Ran twice"])
+        let todo = Self.section(.todo, title: "To Do")
+        let content = BriefingRail.Content(sections: [todo, meetings, digest])
+        #expect(content.meetings == meetings)
+        #expect(content.meetingTables == [
+            .rows([MeetingRow(id: 0, time: "09:00", name: "Planning with Alex",
+                              prepNote: "platform-standup/2026-12-09", status: "confirmed")]),
+            .raw(other),
+        ])
+        #expect(content.digest == digest)
+        #expect(content.digestContent == DigestContent(section: digest))
+        #expect(content.digestTime == "14:05")
+        #expect(content.hasContent)
+        #expect(!BriefingRail.Content(sections: [todo]).hasContent)
+        #expect(BriefingRail.Content.empty == BriefingRail.Content(sections: []))
+    }
+
     @Test func aCardWithNothingToShowIsNotDrawn() {
         let emptyMeetings = Self.section(.meetings, title: "Meetings")
         let emptyDigest = Self.section(.digest, title: "Scout Digest — Dec 9 (14:05)")

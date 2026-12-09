@@ -74,8 +74,8 @@ struct TabViewSmokeTests {
                 size: CGSize(width: 1280, height: 860))
             let dump = nodes.map(\.description).joined(separator: "\n")
             #expect(nodes.contains { $0.value.contains("Review the tracing job") }, "card missing:\n\(dump)")
-            let banner = nodes.contains { $0.label.contains("Action items can be changed only on today.")
-                || $0.value.contains("Action items can be changed only on today.") }
+            let banner = nodes.contains { $0.label.contains(EarlierDayBanner.body)
+                || $0.value.contains(EarlierDayBanner.body) }
             let goToToday = nodes.contains { $0.label == "Go to today" }
             #expect(banner == isEarlier, "banner (earlier=\(isEarlier)):\n\(dump)")
             #expect(goToToday == isEarlier, "Go to today (earlier=\(isEarlier)):\n\(dump)")
@@ -87,34 +87,43 @@ struct TabViewSmokeTests {
     }
 
     /// A heading the contract does not define, holding only bullets, is not dropped: it sits in one folded
-    /// block at the end of the page.
+    /// block at the end of the page. So does a standard section holding only notes (Run notes). On an
+    /// earlier day the block names "this day's" file.
     @Test("a section outside the contract shows in the folded block")
     func extraSectionShowsInTheFoldedBlock() async throws {
         let vault = try SmokeVault(); defer { vault.tearDown() }
         let today = ActionItemsDay.today()
+        let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: today)!
         let body = "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Review the tracing job for Priya\n\n"
-            + "## 📎 Vendor follow-ups\n- Ask Alex about the PROJ-1234 quote\n"
-        try body.write(to: vault.state.actionItemsDirectory
-            .appendingPathComponent("action-items-\(ActionItemsDay.stem(for: today)).md"),
-                       atomically: true, encoding: .utf8)
-        await vault.state.actionItemsDocumentService.load(date: today)
-        let nodes = await AccessibilityTree.nodes(
-            of: ActionItemsView(scoutDirectory: vault.state.scoutDirectory,
-                                actionItemsDirectory: vault.state.actionItemsDirectory,
-                                startingOn: today)
-                .environmentObject(vault.state.actionItemsDocumentService)
-                .environmentObject(vault.state.actionItemsWriterBox)
-                .environmentObject(vault.state.actionItemsEnvState)
-                .environmentObject(vault.state.displayProfileService)
-                .environmentObject(vault.state.vaultUndo),
-            size: CGSize(width: 1280, height: 860))
-        let dump = nodes.map(\.description).joined(separator: "\n")
-        func has(_ text: String) -> Bool {
-            nodes.contains { $0.label.contains(text) || $0.value.contains(text) }
+            + "## 📎 Vendor follow-ups\n- Ask Alex about the PROJ-1234 quote\n\n"
+            + "## 🪵 Run notes & connector availability\n- Mail answered slowly this morning\n"
+        for day in [today, yesterday] {
+            try body.write(to: vault.state.actionItemsDirectory
+                .appendingPathComponent("action-items-\(ActionItemsDay.stem(for: day)).md"),
+                           atomically: true, encoding: .utf8)
         }
-        #expect(has("Also in today's file"), "block missing:\n\(dump)")
-        #expect(has("1 section"), "count missing:\n\(dump)")
-        #expect(!has("Ask Alex about the PROJ-1234 quote"), "block should start folded:\n\(dump)")
+        for (day, title) in [(today, "Also in today's file"), (yesterday, "Also in this day's file")] {
+            await vault.state.actionItemsDocumentService.load(date: day)
+            let nodes = await AccessibilityTree.nodes(
+                of: ActionItemsView(scoutDirectory: vault.state.scoutDirectory,
+                                    actionItemsDirectory: vault.state.actionItemsDirectory,
+                                    startingOn: day)
+                    .environmentObject(vault.state.actionItemsDocumentService)
+                    .environmentObject(vault.state.actionItemsWriterBox)
+                    .environmentObject(vault.state.actionItemsEnvState)
+                    .environmentObject(vault.state.displayProfileService)
+                    .environmentObject(vault.state.vaultUndo),
+                size: CGSize(width: 1280, height: 860))
+            let dump = nodes.map(\.description).joined(separator: "\n")
+            func has(_ text: String) -> Bool {
+                nodes.contains { $0.label.contains(text) || $0.value.contains(text) }
+            }
+            #expect(has(title), "block title missing:\n\(dump)")
+            #expect(has("2 sections"), "count missing:\n\(dump)")
+            #expect(has("sections without action items"), "caption missing:\n\(dump)")
+            #expect(!has("Ask Alex about the PROJ-1234 quote"), "block should start folded:\n\(dump)")
+            #expect(!has("Mail answered slowly"), "block should start folded:\n\(dump)")
+        }
     }
 
     @Test("the action items tab renders its missing-day state")

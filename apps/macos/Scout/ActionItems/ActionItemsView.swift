@@ -57,6 +57,8 @@ struct ActionItemsView: View {
     /// Whether the meetings and digest rail sits beside the list (`BriefingLayout`). Only this boolean
     /// is kept, read from the page's own width, which the rail cannot change (#83).
     @State private var railBeside = false
+    /// The rail's meetings and digest, rebuilt only when the document changes (`refreshRail`).
+    @State private var railContent = BriefingRail.Content.empty
     /// Whether the header is folded to one row: set only from the list's scroll offset, as a boolean
     /// (`BriefingHeaderModel.isCollapsed`), so scrolling redraws the page once per fold and not per pixel.
     @State private var headerCollapsed = false
@@ -113,6 +115,7 @@ struct ActionItemsView: View {
         .onAppear {
             load()
             relayout()
+            refreshRail()
             reconcileCursor()
         }
         // Opening the page with the check failed tries it once more.
@@ -139,6 +142,7 @@ struct ActionItemsView: View {
         // Relayout first: the selection reads the drawn (arranged) rows.
         .onChange(of: docService.state) { _, _ in
             relayout()
+            refreshRail()
             reconcileSelection()
             reconcileCursor()
         }
@@ -177,9 +181,10 @@ struct ActionItemsView: View {
             date: $displayedDate,
             today: today,
             activeFilters: BriefingHeaderModel.activeFilters(filter, view: viewMode),
-            showFilters: { // An explicit request: the header opens now, typing or not, and the list goes up.
-                let open = BriefingHeaderModel.collapsedOnShowFilters(was: headerCollapsed, typing: typing)
-                withMotion(.easeInOut(duration: 0.16)) { headerCollapsed = open }
+            showFilters: {
+                // An explicit request for the filters: the header always opens, typing or not, and the list
+                // goes up to where they are.
+                withMotion(.easeInOut(duration: 0.16)) { headerCollapsed = false }
                 scrollToTopRequest += 1
             },
             selectToCopy: viewMode == .list && loaded ? { toggleSelectionMode() } : nil,
@@ -242,12 +247,21 @@ struct ActionItemsView: View {
         }
     }
 
-    /// Today's meetings and the digest, from the document as parsed; nil when neither has anything to show.
+    /// Today's meetings and the digest, from the document as parsed (`railContent`); nil when neither has
+    /// anything to show.
     private func rail(_ doc: ActionItemsDocument) -> BriefingRail? {
-        let sections = BriefingLayout.railSections(doc.sections)
-        let rail = BriefingRail(meetings: sections.meetings, digest: sections.digest, day: displayedDate,
-                                today: Self.today(), openNote: { [openKBNote] in openKBNote?($0) })
-        return rail.hasContent ? rail : nil
+        guard railContent.hasContent else { return nil }
+        return BriefingRail(content: railContent, day: displayedDate, today: Self.today(),
+                            openNote: { [openKBNote] in openKBNote?($0) })
+    }
+
+    /// Works out what the rail draws from the loaded document, once per document rather than per body pass.
+    private func refreshRail() {
+        guard case .loaded(let doc) = docService.state else {
+            railContent = .empty
+            return
+        }
+        railContent = BriefingRail.Content(sections: doc.sections)
     }
 
     @ViewBuilder
@@ -391,7 +405,7 @@ struct ActionItemsView: View {
         .briefingHeaderFold($headerCollapsed, typing: typing, lastScroll: lastScroll)
     }
 
-    /// The search field has the keys: the header does not fold or unfold under the typing.
+    /// The search field has the keys and text in it: the header does not fold or unfold under the typing.
     private var typing: Bool { BriefingHeaderModel.isTyping(fieldFocused: searchFocused, searchText: filter.searchText) }
 
     /// The top of the list, which the header's filter chip scrolls to.
@@ -452,7 +466,7 @@ struct ActionItemsView: View {
                 .padding(.top, 24)
         }
         if !ask.isSearching {
-            ExtraSectionsView(sections: extra)
+            ExtraSectionsView(sections: extra, day: displayedDate, today: Self.today())
         }
     }
 
@@ -622,8 +636,8 @@ struct ActionItemsView: View {
     static func environmentProblem(_ result: ActionItemsEnvironmentResult) -> Problem {
         let details = result.message ?? "scoutctl unavailable"
         var problem = result.engineTooOld
-            ? Problem.engineTooOld("Action Items", details: details)
-            : Problem.engineUnavailable("Action Items", details: details)
+            ? Problem.engineTooOld("The Daily Briefing", details: details)
+            : Problem.engineUnavailable("The Daily Briefing", details: details)
         problem.impact = "You can read your action items, but marking them done, snoozing and commenting are turned off until it works."
         return problem
     }
@@ -932,11 +946,17 @@ struct ActionItemsView: View {
         docService.url(for: displayedDate)
     }
 
-    /// Sections for the board: the same consolidated + kind/status/search
-    /// filtered task set the List shows, so the two views stay in sync. The
-    /// board buckets these by kind into columns.
     private func boardSections(_ doc: ActionItemsDocument) -> [ActionSection] {
-        filteredSections(doc).map { filtered($0) }
+        Self.boardSections(doc.sections, filter: filter)
+    }
+
+    /// Sections for the board: consolidated, with the kind chips and the search applied as on the List, but
+    /// every status. The Board's columns are the statuses, so the status filter would only empty one (Done
+    /// under the default Open); the filter strip hides the status chips while the Board is shown.
+    static func boardSections(_ sections: [ActionSection], filter: ActionItemsFilter) -> [ActionSection] {
+        var everyStatus = filter
+        everyStatus.status = .all
+        return listSections(sections, filter: everyStatus)
     }
 
     private var display: ActionItemsDisplay { displayProfile.profile.actionItems }
@@ -953,25 +973,32 @@ struct ActionItemsView: View {
             return
         }
         layout = ActionItemsLayout.make(
-            document: doc.sections, filtered: filteredSections(doc).map(filtered), display: display)
+            document: doc.sections, filtered: Self.listSections(doc.sections, filter: filter),
+            board: Self.boardSections(doc.sections, filter: filter), display: display)
     }
 
     /// The sections the List draws, sorted and grouped by the profile.
     private func listSections(_ doc: ActionItemsDocument) -> [ActionSection] {
-        ActionItemsLayout.listSections(layout, filtered: filteredSections(doc).map(filtered))
+        ActionItemsLayout.listSections(layout, filtered: Self.listSections(doc.sections, filter: filter))
     }
 
-    private func filteredSections(_ doc: ActionItemsDocument) -> [ActionSection] {
+    /// The day's sections with every done task consolidated into Done, then the kind filter applied.
+    private static func kindFiltered(_ sections: [ActionSection], filter: ActionItemsFilter) -> [ActionSection] {
         // Consolidate every `[x]` task across the day into the Done section
         // first, then apply the kind filter. The markdown file still owns
         // canonical task placement (per scout-plugin); this is a pure
         // display reorganization so urgent/todo/watching stay focused on
         // open work and the user has a single bottom drawer for "finished
         // today".
-        let consolidated = consolidateDoneTasks(doc.sections)
+        let consolidated = consolidateDoneTasks(sections)
         return consolidated.filter { s in
             filter.kinds.isEmpty || filter.kinds.contains(s.kind)
         }
+    }
+
+    /// The sections the List filters: consolidated, then the kind chips, the status and the search applied.
+    static func listSections(_ sections: [ActionSection], filter: ActionItemsFilter) -> [ActionSection] {
+        kindFiltered(sections, filter: filter).map(filter.applied(to:))
     }
 
     /// Move every done task out of its source section and into the Done
@@ -983,7 +1010,7 @@ struct ActionItemsView: View {
     /// Stable: preserves source order for non-done tasks; appends collected
     /// done tasks in the same source order they were discovered, so the
     /// Done section reads top-down through the day's sections.
-    fileprivate func consolidateDoneTasks(_ sections: [ActionSection]) -> [ActionSection] {
+    fileprivate static func consolidateDoneTasks(_ sections: [ActionSection]) -> [ActionSection] {
         var out: [ActionSection] = []
         var collectedDone: [ActionTask] = []
         var doneSectionIndex: Int? = nil
@@ -1102,4 +1129,3 @@ extension EnvironmentValues {
         set { self[ActionItemsWritesEnabledKey.self] = newValue }
     }
 }
-

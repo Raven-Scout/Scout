@@ -65,8 +65,8 @@ struct DayWriteRuleTests {
 
     @Test func bannerNamesTheDayAndTheRule() {
         let day = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 8, hour: 12))!
-        let text = EarlierDayBanner.message(for: day, locale: Locale(identifier: "en_US"))
-        #expect(text.contains("Tuesday, December 8"))
-        #expect(text.contains("Action items can be changed only on today."))
+        #expect(EarlierDayBanner.title(for: day, locale: Locale(identifier: "en_US")) == "Tuesday, December 8")
+        #expect(EarlierDayBanner.body
+                == "This is an earlier day, so it is read only. Change action items on today's page.")
     }
 }

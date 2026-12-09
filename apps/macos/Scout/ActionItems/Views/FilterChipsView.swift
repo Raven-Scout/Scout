@@ -94,6 +94,9 @@ nonisolated extension ActionItemsFilter {
 /// the menu labels.
 struct FilterChipsView: View {
     @Binding var filter: ActionItemsFilter
+    /// False on the Board, whose columns are the statuses: it shows every status, so there is no status
+    /// filter to offer, only the section chips.
+    var showsStatus = true
 
     /// The section chips (`ActionItemsFilter.kindOptions`).
     static let kindOptions = ActionItemsFilter.kindOptions
@@ -101,19 +104,21 @@ struct FilterChipsView: View {
     var body: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 4) {
-                statusSegment
-                    .padding(.trailing, 8)
+                if showsStatus {
+                    statusSegment
+                        .padding(.trailing, 8)
+                }
                 allChip
                 ForEach(Self.kindOptions, id: \.kind) { opt in
                     kindChip(opt.kind, label: opt.label)
                 }
             }
             HStack(spacing: 8) {
-                statusSegment
+                if showsStatus { statusSegment }
                 kindMenu
             }
             HStack(spacing: 8) {
-                statusMenu
+                if showsStatus { statusMenu }
                 kindMenu
             }
         }

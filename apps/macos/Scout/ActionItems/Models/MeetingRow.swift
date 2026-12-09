@@ -32,9 +32,11 @@ nonisolated enum FirstWikilink {
         let range: Range<String.Index>
     }
 
+    // A literal pattern, so the force try cannot fail; compiled once, not on every call.
+    private static let pattern = try! NSRegularExpression(pattern: #"\[\[([^\]|]+)(?:\|([^\]]*))?\]\]"#)
+
     static func first(in text: String) -> Match? {
-        guard let regex = try? NSRegularExpression(pattern: #"\[\[([^\]|]+)(?:\|([^\]]*))?\]\]"#),
-              let m = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+        guard let m = pattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               let whole = Range(m.range, in: text),
               let target = Range(m.range(at: 1), in: text) else { return nil }
         let alias = Range(m.range(at: 2), in: text).map { String(text[$0]) }

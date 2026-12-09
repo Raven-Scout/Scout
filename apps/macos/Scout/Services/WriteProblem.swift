@@ -85,7 +85,7 @@ struct WriteProblem: Equatable, Identifiable {
         case is ActionItemsWritesOffError:
             return WriteProblem(
                 kind: .environment, title: title,
-                message: "Action Items can't save changes until Scout's engine check passes. Choose Try again on the Action Items banner, or open Settings ▸ Engine.",
+                message: "The Daily Briefing can't save changes until Scout's engine check passes. Choose Try again on its banner, or open Settings ▸ Engine.",
                 retryable: true)
         case let e as ScheduleValidationError:
             return WriteProblem(

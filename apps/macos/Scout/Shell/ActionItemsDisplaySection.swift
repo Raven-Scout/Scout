@@ -10,7 +10,7 @@ struct ActionItemsDisplaySection: View {
             SettingsCard {
                 SettingsRow(
                     title: "Default view",
-                    help: "What Action Items opens in. The view switch on the page only changes the current view."
+                    help: "What the Daily Briefing opens in. The view switch on the page only changes the current view."
                 ) {
                     picker(\.defaultView, ActionItemsViewMode.allCases) { $0.displayName }
                 }

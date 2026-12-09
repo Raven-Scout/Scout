@@ -1147,7 +1147,6 @@ nonisolated extension ActionItemsParser {
     }
 }
 
-
 /// Splits a table row on `|`, except a pipe inside `[[...]]`: Obsidian writes
 /// an aliased link in a cell as `[[note|alias]]`, and cutting there would push
 /// every later cell one column to the right. A `[[` with no `]]` after it in

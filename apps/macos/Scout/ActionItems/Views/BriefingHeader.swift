@@ -152,7 +152,13 @@ private struct BriefingHeaderLayout: Layout {
         let beside = BriefingHeaderModel.controlsBeside(titleWidth: titleIdeal.width, controlsWidth: toolsIdeal.width,
                                                         available: width, collapsed: collapsed)
         if beside {
-            let tools = toolsView.sizeThatFits(ProposedViewSize(width: min(toolsIdeal.width, width), height: nil))
+            // The title block keeps at least its own minimum (the title and the filter chip; the day text
+            // gives way), and the tools get the rest, down to their minimum (the search field narrows). So the
+            // title is never placed under the tools, nor the tools pushed off the page, while both minimums fit.
+            let titleMin = titleView.sizeThatFits(ProposedViewSize(width: 0, height: nil)).width
+            let toolsMin = toolsView.sizeThatFits(ProposedViewSize(width: 0, height: nil)).width
+            let toolsWidth = max(toolsMin, min(toolsIdeal.width, width - titleMin - gap))
+            let tools = toolsView.sizeThatFits(ProposedViewSize(width: toolsWidth, height: nil))
             let title = titleView.sizeThatFits(ProposedViewSize(width: max(0, width - tools.width - gap), height: nil))
             return Plan(beside: true, title: title, tools: tools,
                         size: CGSize(width: max(width, title.width + gap + tools.width),
@@ -203,7 +209,8 @@ struct BriefingFilterStrip: View {
             if view == .topics {
                 Spacer(minLength: 0)
             } else {
-                FilterChipsView(filter: $filter)
+                // The Board shows every status (its columns), so it offers no status chips.
+                FilterChipsView(filter: $filter, showsStatus: view != .board)
             }
             HStack(spacing: 10) {
                 EditorialSegmentedControl(

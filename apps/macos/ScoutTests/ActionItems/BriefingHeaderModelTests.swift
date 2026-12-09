@@ -55,19 +55,39 @@ struct BriefingHeaderModelTests {
     /// so the filters are never out of reach behind a search.
     @Test func textInAnUnfocusedFieldDoesNotFreezeScrolling() {
         #expect(BriefingHeaderModel.isTyping(fieldFocused: false, searchText: "Priya") == false)
-        #expect(BriefingHeaderModel.isTyping(fieldFocused: true, searchText: ""))
         let top = BriefingHeaderModel.ScrollPosture(offset: 0, contentHeight: 3000, viewportHeight: 600)
         let typing = BriefingHeaderModel.isTyping(fieldFocused: false, searchText: "Priya")
         #expect(!BriefingHeaderModel.collapsedAfterScroll(was: true, top, typing: typing))
     }
 
-    /// The chip in the folded header asks for the filters: the header opens, whatever the search.
-    @Test func showingTheFiltersUnfoldsWhateverTheSearch() {
-        for was in [true, false] {
-            for typing in [true, false] {
-                #expect(!BriefingHeaderModel.collapsedOnShowFilters(was: was, typing: typing))
-            }
-        }
+    /// Typing is a focused field with text in it. A focused field that is empty (just opened with ⌘F, or
+    /// cleared with Escape) does not freeze the header.
+    @Test func aFocusedEmptyFieldIsNotTyping() {
+        #expect(BriefingHeaderModel.isTyping(fieldFocused: true, searchText: "Priya"))
+        #expect(!BriefingHeaderModel.isTyping(fieldFocused: true, searchText: ""))
+        #expect(!BriefingHeaderModel.isTyping(fieldFocused: false, searchText: ""))
+    }
+
+    /// Scroll down (the header folds), ⌘F, type, Escape (the text goes, the field keeps the keys), scroll to
+    /// the top: the header opens, so the filter row is in reach again.
+    @Test func escapeThenScrollingToTheTopOpensTheHeader() {
+        let down = BriefingHeaderModel.ScrollPosture(offset: 500, contentHeight: 3000, viewportHeight: 600)
+        let top = BriefingHeaderModel.ScrollPosture(offset: 0, contentHeight: 3000, viewportHeight: 600)
+        var collapsed = BriefingHeaderModel.collapsedAfterScroll(
+            was: false, down, typing: BriefingHeaderModel.isTyping(fieldFocused: false, searchText: ""))
+        #expect(collapsed)
+        // ⌘F and a few letters: typing, the header holds still.
+        let typingNow = BriefingHeaderModel.isTyping(fieldFocused: true, searchText: "Pri")
+        #expect(typingNow)
+        // Escape clears the text and keeps the keys: typing ends, and the fold is decided again from the
+        // last scroll (still far down, so it stays folded).
+        let afterEscape = BriefingHeaderModel.isTyping(fieldFocused: true, searchText: "")
+        #expect(typingNow != afterEscape, "the end of typing must be a change the page sees")
+        collapsed = BriefingHeaderModel.collapsedAfterTyping(was: collapsed, down)
+        #expect(collapsed)
+        // Back at the top with the field still focused: the scroll is not frozen, the header opens.
+        collapsed = BriefingHeaderModel.collapsedAfterScroll(was: collapsed, top, typing: afterEscape)
+        #expect(!collapsed)
     }
 
     /// When typing ends, the fold is decided again from the last scroll: near the top, or a list too short
@@ -142,10 +162,17 @@ struct BriefingHeaderModelTests {
 
     @Test func nonDefaultFiltersAreNamed() {
         let filter = ActionItemsFilter(kinds: [], status: .snoozed, searchText: "")
-        #expect(BriefingHeaderModel.activeFilters(filter, view: .board) == ["Snoozed", "Board"])
+        #expect(BriefingHeaderModel.activeFilters(filter, view: .list) == ["Snoozed"])
         let sections = ActionItemsFilter(kinds: [.watching, .urgent], status: .open, searchText: "")
-        #expect(BriefingHeaderModel.activeFilters(sections, view: .board) == ["Urgent", "Watching", "Board"])
-        // Workstreams draws no filter row, so the filters it does not apply are not named.
-        #expect(BriefingHeaderModel.activeFilters(filter, view: .topics) == ["Workstreams"])
+        #expect(BriefingHeaderModel.activeFilters(sections, view: .list) == ["Urgent", "Watching"])
+    }
+
+    /// Only the List folds its header, so only the List's filters are named. The Board shows every status
+    /// whatever the status filter says, so a chip there must never name one.
+    @Test func onlyTheListNamesItsFilters() {
+        let filter = ActionItemsFilter(kinds: [.urgent], status: .snoozed, searchText: "")
+        #expect(BriefingHeaderModel.activeFilters(filter, view: .board).contains("Snoozed") == false)
+        #expect(BriefingHeaderModel.activeFilters(filter, view: .board) == [])
+        #expect(BriefingHeaderModel.activeFilters(filter, view: .topics) == [])
     }
 }

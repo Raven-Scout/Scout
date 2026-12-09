@@ -38,10 +38,12 @@ nonisolated enum BriefingHeaderModel {
         var viewportHeight: CGFloat
     }
 
-    /// The reader is typing a search: the field has the keys. Text left in a field that lost them is not
-    /// typing, so it never freezes the header and the filters stay in reach behind a search.
+    /// The reader is typing a search: the field has the keys and text in it. Text left in a field that lost
+    /// them is not typing, so it never freezes the header and the filters stay in reach behind a search; nor
+    /// is a focused field that is empty (just opened with ⌘F, or cleared with Escape), so clearing the search
+    /// ends the typing and the fold is decided again (`collapsedAfterTyping`).
     static func isTyping(fieldFocused: Bool, searchText: String) -> Bool {
-        fieldFocused
+        fieldFocused && !searchText.isEmpty
     }
 
     /// The fold a scroll of the list leaves. While the reader types, the header stays as it is: a search
@@ -52,12 +54,6 @@ nonisolated enum BriefingHeaderModel {
         if was { return isCollapsed(was: true, offset: scroll.offset) }
         return canCollapse(contentHeight: scroll.contentHeight, viewportHeight: scroll.viewportHeight)
             && isCollapsed(was: false, offset: scroll.offset)
-    }
-
-    /// The folded header's filter chip asks for the filters: the header opens, typing or not, so they are
-    /// never out of reach.
-    static func collapsedOnShowFilters(was: Bool, typing: Bool) -> Bool {
-        false
     }
 
     /// The fold once typing ends, from where the list last stood (a scroll the freeze ignored, or a search
@@ -106,14 +102,14 @@ nonisolated enum BriefingHeaderModel {
         return parts.joined(separator: " · ")
     }
 
-    /// Names of the filters that are not at their default, for the chip in the collapsed header.
-    /// Workstreams draws no filter row and applies neither filter, so there only the view is named.
+    /// Names of the filters that are not at their default, for the chip in the collapsed header. Only the
+    /// List folds the header, so only the List's filters are named; the Board shows every status whatever
+    /// the status filter says, and Workstreams applies neither filter.
     static func activeFilters(_ filter: ActionItemsFilter, view: ActionItemsViewMode) -> [String] {
-        if view == .topics { return [view.displayName] }
+        guard view == .list else { return [] }
         var names: [String] = []
         if filter.status != ActionItemsFilter.default.status { names.append(filter.status.title) }
         names += ActionItemsFilter.kindOptions.filter { filter.kinds.contains($0.kind) }.map { $0.label }
-        if view != .default { names.append(view.displayName) }
         return names
     }
 

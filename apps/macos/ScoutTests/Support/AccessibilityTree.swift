@@ -22,6 +22,9 @@ enum AccessibilityTree {
         let isSelected: Bool
         /// False for a disabled control (`.disabled(true)`); true when the element does not say.
         var isEnabled: Bool = true
+        /// Where the element is, in screen coordinates; `.zero` when it does not say. Compare frames of one
+        /// read with each other, never with a fixed point.
+        var frame: CGRect = .zero
 
         var description: String {
             "\(role) label=\"\(label)\" value=\"\(value)\" id=\"\(identifier)\" selected=\(isSelected)"
@@ -137,7 +140,8 @@ enum AccessibilityTree {
                         identifier: text(value("accessibilityIdentifier", .identifier)),
                         isSelected: selected,
                         isEnabled: (value("isAccessibilityEnabled", .enabled) as? Bool)
-                            ?? (value("isAccessibilityEnabled", .enabled) as? NSNumber)?.boolValue ?? true))
+                            ?? (value("isAccessibilityEnabled", .enabled) as? NSNumber)?.boolValue ?? true,
+                        frame: (value("accessibilityFrame", NSAccessibility.Attribute(rawValue: "AXFrame")) as? NSValue)?.rectValue ?? .zero))
         let children = (value("accessibilityChildren", .children) as? [Any]) ?? []
         for child in children {
             collect(child, into: &out, depth: depth + 1)

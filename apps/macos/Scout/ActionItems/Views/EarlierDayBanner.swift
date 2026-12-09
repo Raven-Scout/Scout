@@ -6,14 +6,15 @@ struct EarlierDayBanner: View {
     let goToToday: () -> Void
 
     /// "Tuesday, December 8", the form the header's day title uses.
-    static func message(for day: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
-        "You are looking at \(BriefingHeaderModel.dayTitle(day, calendar: calendar, locale: locale)), as the file stood at the end of that day. "
-            + "Action items can be changed only on today."
+    static func title(for day: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
+        BriefingHeaderModel.dayTitle(day, calendar: calendar, locale: locale)
     }
+
+    static let body = "This is an earlier day, so it is read only. Change action items on today's page."
 
     var body: some View {
         DSBanner(tone: .info, accessibilityTitle: "Earlier day, read only") {
-            DSBannerText(title: Self.message(for: day),
+            DSBannerText(title: Self.title(for: day), message: Self.body,
                          actions: [ProblemAction("Go to today", perform: goToToday)])
         }
         .padding(.bottom, 16)

@@ -2,8 +2,9 @@ import Foundation
 import Testing
 @testable import Scout
 
-/// Sections the contract does not define and that hold no action item are shown in one folded block, not
-/// dropped. A section with action items, an archive group, or a standard title stays in the main list.
+/// Sections that hold no action item are shown in one folded block, not dropped. A section with action items
+/// or an archive group stays in the main list, and so does a standard section (Parked, Run notes) with nothing
+/// in it at all.
 @Suite("Extra sections")
 struct ExtraSectionsTests {
 
@@ -22,13 +23,19 @@ struct ExtraSectionsTests {
         tasks: [ActionTask] = [],
         bullets: [String] = [],
         tables: [ActionSection.Table] = [],
-        collapsed: [ActionSection.CollapsedGroup] = []
+        subheads: [String] = [],
+        collapsed: [ActionSection.CollapsedGroup] = [],
+        bulletGroups: [ActionSection.BulletGroup] = [],
+        lead: String? = nil
     ) -> ActionSection {
         ActionSection(
             id: ActionItemsParser.stableID("extra|s|\(title)"), emoji: emoji, title: title, kind: kind,
-            tasks: tasks, bullets: bullets, tables: tables, subheads: [], collapsed: collapsed
+            tasks: tasks, bullets: bullets, tables: tables, subheads: subheads, collapsed: collapsed,
+            bulletGroups: bulletGroups, lead: lead
         )
     }
+
+    private static let table = ActionSection.Table(headers: ["Connector", "State"], rows: [["Mail", "ok"]])
 
     @Test func neutralSectionWithoutActionItemsIsExtra() {
         let vendors = Self.section(.neutral, title: "Vendor follow-ups", bullets: ["Ask Alex about the quote"])
@@ -44,12 +51,66 @@ struct ExtraSectionsTests {
         #expect(split.extra.isEmpty)
     }
 
-    @Test func parkedAndRunNotesStayInMain() {
+    /// A standard section (Parked, Run notes) with notes but no action item has no row in the list, so its
+    /// notes go to the block rather than nowhere.
+    @Test func standardSectionsWithOnlyNotesAreExtra() {
         let parked = Self.section(.neutral, title: "Parked", emoji: "🅿️", bullets: ["Later"])
         let notes = Self.section(.neutral, title: "Run notes & connector availability", emoji: "🪵", bullets: ["ok"])
-        let split = ExtraSections.split([parked, notes])
-        #expect(split.main == [parked, notes])
+        let tabled = Self.section(.neutral, title: "Run notes", tables: [Self.table])
+        let headed = Self.section(.neutral, title: "Parked ideas", subheads: ["Someday"])
+        let split = ExtraSections.split([parked, notes, tabled, headed])
+        #expect(split.extra == [parked, notes, tabled, headed])
+        #expect(split.main.isEmpty)
+    }
+
+    /// A standard section with action items stays a list section; with nothing at all it stays out of the
+    /// block too (and the list draws no header for it).
+    @Test func standardSectionsWithActionItemsOrNothingStayInMain() {
+        let parked = Self.section(.neutral, title: "Parked", tasks: [Self.task("Plan the offsite")], bullets: ["Later"])
+        let empty = Self.section(.neutral, title: "Run notes")
+        let split = ExtraSections.split([parked, empty])
+        #expect(split.main == [parked, empty])
         #expect(split.extra.isEmpty)
+        #expect(ListFolding.drawn(split.main) == [parked])
+    }
+
+    /// A standard section whose only content is an archive the list draws stays in the list with it.
+    @Test func standardSectionWithAnArchiveStaysInMain() {
+        let group = ActionSection.CollapsedGroup(
+            id: ActionItemsParser.stableID("extra|g|parked"), summary: "Earlier", tasks: [Self.task("Old")],
+            bullets: [], tables: [])
+        let parked = Self.section(.neutral, title: "Parked", bullets: ["Later"], collapsed: [group])
+        #expect(ExtraSections.split([parked]).main == [parked])
+    }
+
+    /// The block draws a section's `### ` headings with the lines under them, not only its bullets, so a
+    /// section of headings alone still shows them.
+    @Test func blockLinesKeepTheSubheads() {
+        let headed = Self.section(
+            .neutral, title: "Connector notes", bullets: ["Before", "Mail is slow"],
+            subheads: ["Mail", "Calendar"],
+            bulletGroups: [.init(subhead: nil, bullets: ["Before"]),
+                           .init(subhead: "Mail", bullets: ["Mail is slow"]),
+                           .init(subhead: "Calendar", bullets: [])])
+        #expect(ExtraSections.lines(of: headed) == [
+            .text("Before"), .subhead("Mail"), .text("Mail is slow"), .subhead("Calendar"),
+        ])
+        let lead = Self.section(.neutral, title: "Notes", bullets: ["A paragraph", "x"], subheads: ["H"],
+                                bulletGroups: [.init(subhead: "H", bullets: ["x"])], lead: "A paragraph")
+        #expect(ExtraSections.lines(of: lead) == [.text("A paragraph"), .subhead("H"), .text("x")])
+        // Without headings the bullets are the lines, as before.
+        let plain = Self.section(.neutral, title: "Vendor follow-ups", bullets: ["Ask Alex"])
+        #expect(ExtraSections.lines(of: plain) == [.text("Ask Alex")])
+    }
+
+    /// The block's title names today's file on today and "this day's" file on any other day.
+    @Test func blockTitleFollowsTheDay() {
+        let calendar = Calendar(identifier: .gregorian)
+        let today = calendar.date(from: DateComponents(year: 2026, month: 12, day: 9, hour: 12))!
+        let earlier = calendar.date(byAdding: .day, value: -1, to: today)!
+        #expect(ExtraSectionsView.title(day: today, today: today, calendar: calendar) == "Also in today's file")
+        #expect(ExtraSectionsView.title(day: earlier, today: today, calendar: calendar) == "Also in this day's file")
+        #expect(ExtraSectionsView.caption == "sections without action items")
     }
 
     @Test func sectionWithArchiveGroupStaysInMain() {
@@ -75,8 +136,8 @@ struct ExtraSectionsTests {
         let b = Self.section(.neutral, title: "Beta notes", bullets: ["b"])
         let parked = Self.section(.neutral, title: "Parked", bullets: ["p"])
         let split = ExtraSections.split([a, urgent, b, parked])
-        #expect(split.main == [urgent, parked])
-        #expect(split.extra == [a, b])
+        #expect(split.main == [urgent])
+        #expect(split.extra == [a, b, parked])
     }
 
     @Test func statusFilterEmptyingASectionDoesNotMakeItExtra() {

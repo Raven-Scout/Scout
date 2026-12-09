@@ -18,16 +18,19 @@ struct ActionItemsLayout: Equatable {
     /// - Parameters:
     ///   - document: the parsed sections, before consolidation and filters,
     ///     so sub-tasks keep their real parent.
-    ///   - filtered: the consolidated and filtered sections the view shows.
+    ///   - filtered: the consolidated and filtered sections the List shows.
+    ///   - board: the sections the Board shows (every status, `ActionItemsView.boardSections`); nil when they
+    ///     are the List's.
     static func make(
         document: [ActionSection],
         filtered: [ActionSection],
+        board: [ActionSection]? = nil,
         display: ActionItemsDisplay
     ) -> ActionItemsLayout {
         let parents = ActionItemsArrangement.parents(in: document)
         let list = ActionItemsArrangement.arrange(
             filtered, parents: parents, sort: display.sort, grouping: display.grouping)
-        let columns = ActionBoardColumn.columns(from: filtered, sort: display.sort, parents: parents)
+        let columns = ActionBoardColumn.columns(from: board ?? filtered, sort: display.sort, parents: parents)
         return ActionItemsLayout(list: list, boardColumns: columns)
     }
 }

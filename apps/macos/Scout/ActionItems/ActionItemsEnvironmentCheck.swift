@@ -30,17 +30,20 @@ struct ActionItemsWritesOffError: Error, LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch reason {
-        case .engine: "Action Items writes are off because the engine check failed."
+        case .engine: "The Daily Briefing can't save changes because the engine check failed."
         case .earlierDay: "This day is read only. Go to today to change action items."
         }
     }
 }
 
-/// Probes scoutctl to verify Action Items writes will work. Runs
+/// Probes scoutctl to verify the Daily Briefing's writes will work. Runs
 /// `scoutctl action-items --help` and checks for a clean exit. Failure modes:
 ///   - no scoutctl at the located path (ENOENT — no engine was found)
 ///   - scoutctl present but doesn't expose `action-items` (very old plugin)
 final class ActionItemsEnvironmentCheck: @unchecked Sendable {
+    /// The check's message when scoutctl predates `action-items`.
+    static let tooOldMessage = "scoutctl is too old. Update scout-plugin so the Daily Briefing can save changes."
+
     private let scoutctl: URL
     private let argumentsPrefix: [String]
     private let runner: any ProcessRunner
@@ -80,7 +83,7 @@ final class ActionItemsEnvironmentCheck: @unchecked Sendable {
             return ActionItemsEnvironmentResult(
                 ok: false,
                 message: stale
-                    ? "scoutctl is too old — update scout-plugin to use Action Items writes."
+                    ? Self.tooOldMessage
                     : "scoutctl action-items unavailable: \(detail)",
                 engineTooOld: stale
             )

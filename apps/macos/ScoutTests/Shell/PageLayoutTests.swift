@@ -285,6 +285,48 @@ struct PageLayoutTests {
         #expect(!open.shows("Snoozed · Board"), "the chip is for the collapsed header only")
     }
 
+    /// Folded at the narrowest page the window allows, on an earlier day with three or four filters named in
+    /// the chip: the title block (title, day and chip) never runs under the search field, and the controls are
+    /// never pushed off the page's right edge; the search field and the day text give way instead. Before, the
+    /// tools always took their ideal width and the header grew past the page.
+    @Test func foldedHeaderKeepsTheTitleClearOfItsControlsAtTheMinimumWindow() async throws {
+        @FocusState var focused: Bool
+        let width = LayoutSize.pageWidth(window: LayoutSize.windowWidths[0])
+        let previous = TextScale.shared.size
+        defer { TextScale.shared.size = previous }
+        for names in [["Snoozed", "Urgent", "Watching"], ["Snoozed", "Urgent", "To Do", "Watching"]] {
+            let header = BriefingHeader(collapsed: true, dayTitle: "Wednesday, September 30",
+                                        statusLine: "Earlier day · Week 40 · Q3 · updated 07:30",
+                                        search: .constant(""), searchFocused: $focused,
+                                        date: .constant(Date()), today: Date(),
+                                        activeFilters: names, showFilters: {},
+                                        selectToCopy: nil, isSelecting: false, revealInFinder: {}, openInObsidian: nil)
+            let chip = names.joined(separator: " · ")
+            for scale in [TextScale.Size.standard, .largest] {
+                TextScale.shared.size = scale
+                let nodes = await AccessibilityTree.nodes(of: header, size: CGSize(width: width, height: 80))
+                let dump = nodes.map { "\($0) frame=\($0.frame)" }.joined(separator: "\n")
+                let title = try #require(nodes.first { $0.label.hasPrefix("Daily Briefing") && $0.frame != .zero },
+                                         "\(dump)")
+                let filters = try #require(nodes.first { $0.label == chip && $0.frame != .zero }, "\(dump)")
+                let search = try #require(
+                    nodes.first { $0.label == BriefingHeader.searchPrompt && $0.frame != .zero }, "\(dump)")
+                let at = "\(names.count) names, \(scale), \(width) pt"
+                #expect(!title.frame.intersects(search.frame), "title under the search field (\(at)):\n\(dump)")
+                #expect(!filters.frame.intersects(search.frame), "chip under the search field (\(at)):\n\(dump)")
+                #expect(filters.frame.maxX <= search.frame.minX,
+                        "chip past the search field (\(at)): chip \(filters.frame), search \(search.frame)")
+                // Nothing is pushed past the page's right edge either: the controls stay on the page. Not
+                // checked for four names at the Largest text size, where the title, the chip and the narrowest
+                // controls together are wider than the page (the chip does not shorten).
+                guard names.count == 3 || scale == .standard else { continue }
+                let more = try #require(nodes.first { $0.label == "More" && $0.frame != .zero }, "\(dump)")
+                #expect(more.frame.maxX <= title.frame.minX - 22 + width + 0.5,
+                        "More pushed off the page (\(at)):\n\(dump)")
+            }
+        }
+    }
+
     /// `BriefingHeaderModel.headerGivesBack` bounds what collapsing gives the list: the open header and the
     /// filter row, less the collapsed header. Measured at the standard and the largest text size, on the
     /// narrowest and a wide page.

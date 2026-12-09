@@ -40,21 +40,21 @@ nonisolated struct DigestContent: Equatable, Sendable {
 
     private static let separators = [" — ", " – ", " - "]
 
+    /// `text` without a bold wrapper around the whole of it (`**...**` with no `**` inside): emphasis, not
+    /// content.
+    private static func unwrappingBold(_ text: String) -> String {
+        guard text.hasPrefix("**"), text.hasSuffix("**"), text.count > 4,
+              !text.dropFirst(2).dropLast(2).contains("**") else { return text }
+        return String(text.dropFirst(2).dropLast(2))
+    }
+
     private static func fileLine(_ raw: String, id: Int) -> FileLine {
-        var text = raw.trimmingCharacters(in: .whitespaces)
-        // A bold wrapper around the whole line is emphasis, not content.
-        if text.hasPrefix("**"), text.hasSuffix("**"), text.count > 4,
-           !text.dropFirst(2).dropLast(2).contains("**") {
-            text = String(text.dropFirst(2).dropLast(2))
-        }
+        let text = unwrappingBold(raw.trimmingCharacters(in: .whitespaces))
         func firstSeparator(in s: String) -> Range<String.Index>? {
             separators.compactMap { s.range(of: $0) }.min { $0.lowerBound < $1.lowerBound }
         }
         func clean(_ s: String) -> String {
-            var t = s.trimmingCharacters(in: .whitespaces)
-            if t.hasPrefix("**"), t.hasSuffix("**"), t.count > 4, !t.dropFirst(2).dropLast(2).contains("**") {
-                t = String(t.dropFirst(2).dropLast(2))
-            }
+            var t = unwrappingBold(s.trimmingCharacters(in: .whitespaces))
             while t.hasPrefix("**") && !t.dropFirst(2).contains("**") { t = String(t.dropFirst(2)) }
             while t.hasSuffix("**") && !t.dropLast(2).contains("**") { t = String(t.dropLast(2)) }
             return t.trimmingCharacters(in: .whitespaces)
