@@ -17,8 +17,10 @@ replies and unanswered comments counted on its line. ``lab show`` counts them in
 the feed, a running study or pre-registration in ``in_progress``) is left out for a reader whose map doesn't label it
 ``normal``, and so is the experiment note behind a feed item. ``lab show`` counts what it left out in
 ``private_results`` (0 for a full reader), and the "where it stands" count (``standing.results_since``) runs over
-the items that reader can see, so it never gives away a private result. ``lab list``'s ``latest`` is the first
-visible feed item, and its ``in_progress`` counts the visible running lines.
+the items that reader can see, so it never gives away a private result. For the same reason the front page's
+``standing_covers`` (the keys of every item, private ones included, that the standing was written over) is withheld
+from ``lab show``'s ``frontmatter`` for a reader who isn't full. ``lab list``'s ``latest`` is the first visible feed
+item, and its ``in_progress`` counts the visible running lines.
 
 ``lab list`` gives each thread ``checkpoint_bytes``: the bytes under the ``checkpoints/`` folders of the experiments
 the reader may see (those folders are never committed). A left-out experiment's checkpoints don't count.
@@ -482,6 +484,14 @@ def _problem(p: Problem) -> dict[str, Any]:
     return {"line": p.line, "message": p.message}
 
 
+def _reader_frontmatter(thread: Thread, full: bool) -> Any:
+    """The page's frontmatter as JSON. ``standing_covers`` names study notes by key, so only a full reader sees it."""
+    fm = _json(thread.frontmatter)
+    if not full and isinstance(fm, dict):
+        fm.pop("standing_covers", None)
+    return fm
+
+
 def lab_thread(
     vault: Path,
     slug: str,
@@ -509,7 +519,7 @@ def lab_thread(
         "title": thread.title,
         "status": thread.status,
         "visibility": thread.visibility,
-        "frontmatter": _json(thread.frontmatter),
+        "frontmatter": _reader_frontmatter(thread, full),
         "question": thread.question,
         "understanding": thread.understanding,
         "standing": feed.standing(thread, built.items),

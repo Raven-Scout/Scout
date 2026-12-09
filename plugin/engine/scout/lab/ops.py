@@ -92,12 +92,14 @@ def mutate(vault: Path, path: Path, fn: Callable[[str], str], *, slug: str | Non
     """Under the lab lock: read ``path``, apply ``fn``, write atomically. Nothing is written if ``fn`` raises.
 
     With ``slug`` the result must still have undamaged ``##`` headings: a write that would lock the page
-    (an unbalanced code fence, say) is refused.
+    (an unbalanced code fence, say) is refused. So is one that would turn readable frontmatter unreadable.
     """
     with lab_lock(vault):
-        new = fn(_read(path))
+        old = _read(path)
+        new = fn(old)
         if slug is not None:
             guard_headings(slug, new)
+            guard_frontmatter(slug, old, new)
         atomic_write_text(path, new)
 
 
@@ -159,6 +161,17 @@ def guard_headings(slug: str, text: str) -> Thread:
             where = f" (line {problem.line})" if problem.line else ""
             raise LabError(f"{slug}: front page is damaged: {problem.message}{where}; fix the page by hand")
     return thread
+
+
+def _frontmatter_readable(slug: str, text: str) -> bool:
+    return not any(p.line == 1 and "frontmatter" in p.message for p in parse_front_page(slug, text).problems)
+
+
+def guard_frontmatter(slug: str, old: str, new: str) -> None:
+    """Refuse a write whose result's frontmatter no longer parses when the page's did: an unreadable block reads
+    as no frontmatter at all (no status, so every later research write is refused)."""
+    if _frontmatter_readable(slug, old) and not _frontmatter_readable(slug, new):
+        raise LabError(f"{slug}: this change would leave the page's frontmatter unreadable; nothing was written")
 
 
 def front_mutate(vault: Path, slug: str, fn: Callable[[str], str]) -> None:
@@ -399,6 +412,24 @@ def understanding_set(vault: Path, slug: str, prose: str) -> None:
     _run_mutate(vault, slug, lambda text, _t: writer.set_understanding(text, prose))
 
 
+def standing_set(vault: Path, slug: str, prose: str, now: _dt.datetime | None = None) -> None:
+    """Write ``## Where it stands`` and stamp it: ``standing_as_of`` is now, ``standing_covers`` the keys of the
+    items dated today (read as a full reader), so a result landing later the same day still reads as newer."""
+    from scout.lab import feed, studies
+    from scout.lab.summary import _timeline_entries
+
+    when = stamp(vault, now)
+
+    def fn(text: str, thread: Thread) -> str:
+        items = feed.build(vault, thread, _timeline_entries(vault, slug), studies.scan(vault), lambda _rel: True).items
+        covers = [item.key for item in items if item.date and item.date[:10] == when[:10]]
+        out = writer.set_standing(text, prose)
+        out = writer.set_frontmatter(out, standing_as_of=when.replace(" ", "T"))
+        return writer.set_frontmatter_list(out, "standing_covers", covers)
+
+    _run_mutate(vault, slug, fn)
+
+
 def evidence_add(vault: Path, slug: str, target: str, why: str) -> None:
     _run_mutate(vault, slug, lambda text, _t: writer.add_evidence(text, target, why))
 
@@ -432,7 +463,9 @@ def timeline_add(
         new_timeline = _timeline_with(slug, thread, TimelineEntry(when, tag, bullets), timeline)
         steps: list[tuple[Path, _Content]] = [(timeline, new_timeline)]
         if tag == "research run":
-            steps.append((front, writer.set_frontmatter(text, last_run=when.replace(" ", "T"))))
+            new_front = writer.set_frontmatter(text, last_run=when.replace(" ", "T"))
+            guard_frontmatter(slug, text, new_front)
+            steps.append((front, new_front))
         _write_files(steps)
 
 
