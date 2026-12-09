@@ -212,6 +212,54 @@ def test_a_vault_inside_another_repository_never_reaches_the_outer_one(vault: Pa
     assert (vault / ".git" / "worktrees" / "gone").is_dir()
 
 
+def test_a_colon_in_the_parent_folders_name_does_not_open_the_way_to_the_outer_repository(tmp_path: Path) -> None:
+    """git splits ``GIT_CEILING_DIRECTORIES`` on ``:``, so a parent folder with a colon in its name is no ceiling
+    at all. The vault must still be the top of the repository git finds."""
+    outer = tmp_path / "work: notes"
+    outer.mkdir()
+    _git(outer, "init", "-q", "-b", "main")
+    _git(outer, "config", "maintenance.auto", "false")
+    lock = _aged(_objects(outer) / "maintenance.lock", days=120)
+    stale = _aged(_objects(outer) / "ab" / "tmp_obj_old", days=3)
+    inner = outer / "vault"
+    inner.mkdir()
+
+    for dry_run in (True, False):
+        with pytest.raises(vm.MaintenanceError, match="not a git repository of its own") as refused:
+            vm.run(inner, dry_run=dry_run)
+        assert str(tmp_path) not in str(refused.value)
+
+    assert lock.exists() and stale.exists()
+
+
+def test_a_vault_with_an_empty_git_folder_inside_another_repository_is_refused(tmp_path: Path) -> None:
+    """A ``.git`` that is no repository (an empty folder) does not stop git either: it climbs past it."""
+    outer = tmp_path / "work: notes"
+    outer.mkdir()
+    _git(outer, "init", "-q", "-b", "main")
+    _git(outer, "config", "maintenance.auto", "false")
+    stale = _aged(_objects(outer) / "ab" / "tmp_obj_old", days=3)
+    inner = outer / "vault"
+    (inner / ".git").mkdir(parents=True)
+
+    with pytest.raises(vm.MaintenanceError, match="not a git repository of its own"):
+        vm.run(inner)
+
+    assert stale.exists()
+
+
+def test_a_top_folder_that_cannot_be_compared_with_the_vault_is_refused(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def gone(_a: object, _b: object) -> bool:
+        raise FileNotFoundError(errno.ENOENT, "No such file or directory", str(vault))
+
+    monkeypatch.setattr(os.path, "samefile", gone)
+    with pytest.raises(vm.MaintenanceError, match="not a git repository of its own") as refused:
+        vm.run(vault)
+    assert str(vault) not in str(refused.value)
+
+
 def test_a_vault_reached_through_a_symlink_is_still_its_own_repository(vault: Path) -> None:
     link = vault.parent / "link"
     link.symlink_to(vault, target_is_directory=True)
@@ -482,6 +530,12 @@ def test_gits_message_shows_a_path_inside_the_vault_from_its_top(vault: Path, mo
         "fatal: unable to write '/somewhere/else/objects/pack/tmp_pack_x'\n",
         "error: could not lock config file /somewhere/else/.gitconfig: Permission denied\n",
         "fatal: bad alternate: {vault}-old/.git/objects\n",  # a sibling whose name starts like the vault's
+        "fatal: unable to read from 'file:///somewhere/else/repo.git'\n",
+        "fatal: unable to read from file://host/somewhere/else/repo.git\n",
+        "warning: unable to access '~/somewhere/else/attributes': Permission denied\n",
+        "warning: unable to access ~alex/somewhere/else/attributes: Permission denied\n",
+        "fatal: bad alternate: ../vault-old/somewhere/else/.git/objects\n",
+        "fatal: unable to read from 'file://{vault}/../vault-old/somewhere/else'\n",
     ],
 )
 def test_gits_message_naming_a_path_outside_the_vault_is_not_repeated(

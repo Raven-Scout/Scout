@@ -109,6 +109,46 @@ C4Dynamic
     appends its own `usage-tracker.jsonl` row (`source=runner`, exit code),
     which is what the next tick and the heartbeat read.
 
+## The weekly vault maintenance
+
+One thing the tick starts is not a run. Scout commits to the vault many times a
+day, and a killed git process can leave behind a lock that switches git's own
+packing off for good (#923). So about once a week the tick starts
+`scoutctl vault maintenance --scheduled`: `git gc --auto`, `git worktree prune`,
+and the removal of temp objects and of a maintenance lock more than a day old.
+It is a git job in its own process. It launches no Claude Code session and
+spends no tokens, which is why it is a step of the tick and not a slot in
+`schedule.yaml`: a slot exists to launch a session, and takes the session lock,
+the budget gate and the network probe with it.
+
+- **When.** Only on a tick with no slot to fire, with no slot's time in the
+  next 30 minutes, and with no run holding the vault's session lock. Each of
+  those means "ask again on the next tick" and is not recorded as anything. A
+  week (`vault_maintenance.interval_days` in `scout-config.yaml`) must have
+  passed since the last good run; `vault_maintenance.enabled: false` switches
+  it off. A new install is due on its first quiet tick.
+- **Never in the tick's way.** The tick stamps the start in
+  `.scout-logs/vault-maintenance.json`, spawns the command detached and moves
+  on. The first pack of a store nothing ever packed can take minutes and is
+  stopped after 30, which is why it is never awaited under the tick lock.
+  No second one starts within an hour of a start, and the command holds its
+  own lock (`.scout-logs/vault-maintenance.lock`, dropped by the system with
+  the process), so two never run at once even when a Mac slept through one.
+- **Beside a run.** The command refuses while a run holds the session lock,
+  and the scheduled one records that as put off, not failed, and is tried
+  again within hours. It does not take the session lock itself: git's packing
+  is safe beside commits, so a run that starts mid-pack is only slower.
+- **When it fails.** A failed step, a pack stopped at its timeout, or a
+  process that never reported back counts as a failure. It is retried a day
+  later, then after two days, then four, and never further apart than the
+  interval. `scoutctl bootstrap doctor` shows the reason until a good run
+  clears it, the output of every scheduled run is appended to
+  `.scout-logs/vault-maintenance.log`, and the tick's event log carries
+  `vault_maintenance.started` (or `spawn_failed`).
+
+`scoutctl vault maintenance` run by hand is separate: it reads and writes none
+of this state.
+
 ## The opportunistic path
 
 The heartbeat (`com.scout.heartbeat`, every 30 minutes) is the second way a run
