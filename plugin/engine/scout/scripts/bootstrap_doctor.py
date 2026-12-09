@@ -1735,6 +1735,12 @@ def run_doctor(
     warnings.extend(_check_scout_tz(vault=vault))
     warnings.extend(_check_lab_migration(vault=vault, now=now))
     warnings.extend(_check_undo_leftovers(vault=vault))
+    try:  # the vault's git store and Scout's own state folders, each against a threshold (#923)
+        from scout import vault_maintenance
+
+        warnings.extend(vault_maintenance.doctor_warnings(vault, now=now))
+    except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+        notes.append(f"could not check the size of the vault's git store and Scout's state folders: {e}")
     meta: dict[str, WarningMeta] = {}
 
     def protection(found: list[str]) -> list[str]:
