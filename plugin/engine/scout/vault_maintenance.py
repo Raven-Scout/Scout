@@ -339,6 +339,20 @@ def _stop_group(proc: subprocess.Popen[str]) -> None:
         pipe.close()
 
 
+# A byte of git's output that is not UTF-8, as ``surrogateescape`` hands it over, and the seven of them that a
+# terminal not in UTF-8 takes for the start or the end of an escape code: "\x9b" is its "\x1b[".
+_NOT_UTF8 = re.compile(r"[\udc80-\udcff]")
+_ONE_BYTE_CODES = frozenset("\udc90\udc98\udc9b\udc9c\udc9d\udc9e\udc9f")
+
+
+def _as_text(decoded: str) -> str:
+    r"""Git's output with each byte that was not UTF-8 put right. One that starts or ends an escape code becomes
+    the control character it stands for, so :data:`_ESCAPES` sees the code: read as "\ufffd" like the rest,
+    "\x9b1m/…" was a "1m" glued to a path. Any other becomes "\ufffd", so a file name in another encoding
+    reads as it always did, and nothing is left that could not be written to a log."""
+    return _NOT_UTF8.sub(lambda m: chr(ord(m[0]) - 0xDC00) if m[0] in _ONE_BYTE_CODES else "\ufffd", decoded)
+
+
 def _git(vault: Path, *args: str, timeout: float = GIT_TIMEOUT_S) -> subprocess.CompletedProcess[str]:
     """Run git in the vault. A git that can't be started or doesn't finish comes back as a failed result."""
     argv = ["git", "-C", str(vault), *args]
@@ -349,7 +363,7 @@ def _git(vault: Path, *args: str, timeout: float = GIT_TIMEOUT_S) -> subprocess.
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            errors="replace",
+            errors="surrogateescape",  # which bytes were not UTF-8 is kept for `_as_text`
             env=_git_env(vault),
             start_new_session=True,  # its own process group, so stopping it stops what it started too
         )
@@ -364,7 +378,7 @@ def _git(vault: Path, *args: str, timeout: float = GIT_TIMEOUT_S) -> subprocess.
         # Ctrl-C reaches only this process (git leads its own group), so git would be left packing.
         _stop_group(proc)
         raise
-    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+    return subprocess.CompletedProcess(argv, proc.returncode, _as_text(out), _as_text(err))
 
 
 def _minutes(seconds: float) -> str:
@@ -385,8 +399,14 @@ def _os_reason(e: OSError) -> str:
 # like such a path ("https://…") is hidden too, which is the safe way to be wrong. One thing gets through: a path
 # glued to a word ("-L/usr/lib"), which reads the same as a relative one. Escape codes are out of the text before
 # this is asked of it (``_ESCAPES``).
+#
+# It is read after git has ended, where no timeout applies and the run's lock is still held, so the time it takes
+# must grow with the line and no faster: no part of a line is read from more than one start. That is why the name
+# after "~" stops at the next "~". Allowed to run on, each "~" of a line of them read to the end of the line: 20
+# seconds for 50,000. What it gives up is "~a~b/…", the home folder of a user with a "~" in the name, which user
+# names do not have.
 _OUTSIDE_PATH = re.compile(
-    r"""(?<![\w./-])(?:/+(?=[^\s/])|~[^\s/'"`]*/)|(?<![\w.-])\.\./""",
+    r"""(?<![\w./-])(?:/+(?=[^\s/])|~[^\s/'"`~]*/)|(?<![\w.-])\.\./""",
 )
 _PATH_GOES_ON = r"""(?![^\s'"`:;,)\]>])"""
 
@@ -402,7 +422,8 @@ _PATH_GOES_ON = r"""(?![^\s'"`:;,)\]>])"""
 #     standard lets a code hold one: "\x1b[1/s" and "\x1b[1~" would take the start off a path ("/somewhere/…",
 #     "~/…") and leave the rest to be shown as a relative one;
 #   - any control character left (a bell, a backspace). Tab stays: it is white space.
-# The two-character starts also have a one-character form ("\x9b" for "\x1b["), which some terminals act on.
+# The two-character starts also have a one-character form ("\x9b" for "\x1b["), which some terminals act on,
+# whether it came as the character in UTF-8 or as the bare byte (``_as_text``).
 _ESCAPES = re.compile(
     r"(?:\x1b\[|\x9b)[0-?]*[ -.]*[@-}]"
     r"|(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f]).*?(?:\x07|\x1b\\|\x9c|$)"

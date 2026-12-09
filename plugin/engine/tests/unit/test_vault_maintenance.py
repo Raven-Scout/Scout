@@ -113,6 +113,32 @@ def _git_failing(monkeypatch: pytest.MonkeyPatch, word: str, stderr: str, code: 
     monkeypatch.setattr(vm, "_git", failing)
 
 
+def _gc_failing_with_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stderr: bytes) -> None:
+    """Put a ``git`` first on PATH that is the real one except for ``gc``: there it writes these bytes to stderr
+    and exits 128. Unlike :func:`_git_failing`, the message reaches the report the way git's own does: as bytes
+    that maintenance has to turn into text."""
+    real = shutil.which("git")
+    assert real
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    said = tmp_path / "gc.stderr"
+    said.write_bytes(stderr)
+    script = bin_dir / "git"
+    script.write_text(
+        "#!/bin/sh\n"
+        'for a in "$@"; do\n'
+        '  if [ "$a" = gc ]; then\n'
+        f'    cat "{said}" >&2\n'
+        "    exit 128\n"
+        "  fi\n"
+        "done\n"
+        f'exec "{real}" "$@"\n',
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+
 def _no_path(report: vm.Report, *roots: Path) -> None:
     for text in (json.dumps(report.to_dict()), report.render()):
         for root in roots:
@@ -662,6 +688,101 @@ def test_escape_codes_are_left_out_of_a_message_that_is_repeated(
     summary = _action(report, "gc").summary
     assert summary == f"`git gc --auto` failed: {shown}"
     _no_path(report, vault)
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        # the one-byte form of "\x1b[", as a hook writes it to a terminal that is not in UTF-8: not valid UTF-8
+        b"x \x9b1m/somewhere/else/out\n",
+        b"hook: \x9b1m~/somewhere/else/out\x9bm\n",
+        b"hook: name\x9bm/somewhere/else/out\n",
+        b"hook: \x9d8;;file:///somewhere/else/out\x9c/somewhere/else/out\x9d8;;\x9c\n",
+        b"hook: caf\xe9 \x9b1m/somewhere/else/out\n",
+        b"hook: \xe2\x9b1m/somewhere/else/out\n",  # the byte as the end of a character that is cut short
+    ],
+)
+def test_an_escape_code_written_as_one_byte_does_not_get_a_path_outside_the_vault_repeated(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stderr: bytes
+) -> None:
+    _gc_failing_with_bytes(tmp_path, monkeypatch, stderr)
+
+    report = vm.run(vault)
+
+    summary = _action(report, "gc").summary
+    assert "`git gc --auto` failed: exit 128" in summary and "not repeated here" in summary
+    assert "/somewhere" not in summary and "/else" not in summary
+    _no_path(report, vault)
+
+
+@pytest.mark.parametrize(
+    ("stderr", "shown"),
+    [
+        (b"hook: \x9b31mcould not pack\x9bm\n", "hook: could not pack"),
+        (b"\x9d0;/somewhere/else/out\x9chook: could not pack\n", "hook: could not pack"),
+        (b"\x90/somewhere/else/out\x9chook: could not pack\n", "hook: could not pack"),
+        (b"hook: could not pack\x9c\n", "hook: could not pack"),
+        # any other byte that is no character stays one mark, as it was: only code starts and ends are read
+        (b"hook: could\x85 not\x93 pack\n", "hook: could\ufffd not\ufffd pack"),
+        # a file name that is not UTF-8 stays as readable as it was: one mark for each byte that is no character
+        (b"error: could not read notes/caf\xe9.md\n", "error: could not read notes/caf\ufffd.md"),
+        (b"error: could not read notes/\xff\xfe.md\n", "error: could not read notes/\ufffd\ufffd.md"),
+        (
+            "error: could not read notes/caf\u00e9 \u2615.md\n".encode(),
+            "error: could not read notes/caf\u00e9 \u2615.md",
+        ),
+    ],
+)
+def test_bytes_that_are_not_utf8_are_read_as_what_a_terminal_would_make_of_them(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stderr: bytes, shown: str
+) -> None:
+    _gc_failing_with_bytes(tmp_path, monkeypatch, stderr)
+
+    report = vm.run(vault)
+
+    assert _action(report, "gc").summary == f"`git gc --auto` failed: {shown}"
+    for text in (report.render(), json.dumps(report.to_dict(), ensure_ascii=False)):
+        text.encode("utf-8")  # nothing in it that cannot be written to a log
+    _no_path(report, vault)
+
+
+_LONG = 50_000
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "~" * _LONG,
+        "~:" * (_LONG // 2),
+        "x ~" * (_LONG // 3),
+        "~a" * (_LONG // 2),
+        "/" * _LONG,
+        " /" * (_LONG // 2),
+        "../" * (_LONG // 3),
+        "." * _LONG,
+        "a" * _LONG + "/x",
+        "\x1b[" + "1" * _LONG,
+        "\x1b[" * (_LONG // 2),
+        "\x9b" * _LONG,
+        "\x1b]" * (_LONG // 2),
+        "\x1b[1m" * (_LONG // 4),
+        "\x1b" + " " * _LONG,
+        "{vault} " * (_LONG // 50),
+        "{vault}" * (_LONG // 50),
+    ],
+    ids=lambda line: repr(line[:12]),
+)
+def test_a_very_long_line_is_read_in_time_that_grows_with_its_length(vault: Path, line: str) -> None:
+    """Reading the message comes after git has ended, so no timeout covers it, and the run's lock is held
+    throughout. Read one start at a time, 50,000 "~" took about 20 seconds; read once through, a line of this
+    length takes a few milliseconds. The bound is far from both, and it is on the time this process worked, not
+    the time that passed, so a slow or busy machine does not fail it."""
+    done = subprocess.CompletedProcess(["git", "gc"], 128, "", line.format(vault=vault) + "\n")
+
+    started = time.process_time()
+    vm._why(done, vault)
+
+    assert time.process_time() - started < 2.0
 
 
 def test_a_message_of_only_escape_codes_leaves_the_exit_code(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
