@@ -25,6 +25,7 @@ from typing import Any, Protocol, runtime_checkable
 from scout.errors import ConfigError
 from scout.kb.export_jsonl import HEADING_RE, PropertyGraph, build_property_graph, layer_of
 from scout.kb.lint_config import glob_match
+from scout.kb.name_resolution import EntityResolution, resolve_entity_name
 from scout.kb.ontology import KnowledgeGraph
 from scout.kb.privacy import normalize_rel, reads_any
 from scout.kb.read import Match, load_graph, query_rows, resolve, search, visible_files
@@ -144,6 +145,14 @@ class KBBackend(Protocol):
     ) -> list[dict[str, Any]]: ...
 
     def resolve(self, name: str) -> list[dict[str, Any]]: ...
+
+    def resolve_entity(self, name: str) -> EntityResolution:
+        """What a graph verb's name argument means: an exact name, alias, path, wikilink or partial name.
+
+        Every name-taking graph verb resolves its argument through this first (#968); see
+        :mod:`scout.kb.name_resolution`. Only the reader's own entities are candidates or suggestions.
+        """
+        ...
 
     def name_lookup(
         self,
@@ -588,6 +597,9 @@ class FilesBackend:
 
     def resolve(self, name: str) -> list[dict[str, Any]]:
         return resolve(self._vault, self._reader, self._ensure_graph(), name)
+
+    def resolve_entity(self, name: str) -> EntityResolution:
+        return resolve_entity_name(self._ensure_graph(), name)
 
     def name_lookup(
         self,

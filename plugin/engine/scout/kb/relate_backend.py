@@ -46,6 +46,7 @@ from scout.errors import ConfigError
 from scout.kb.backend import Capabilities, _matches_scope, check_snapshot_sha
 from scout.kb.export_jsonl import PropertyGraph, build_property_graph
 from scout.kb.file_walk import Scope, walk
+from scout.kb.name_resolution import NOT_FOUND, RESOLVED, EntityResolution, resolve_entity_name
 from scout.kb.ontology import KnowledgeGraph
 from scout.kb.privacy import (
     CLASSIFIER_VERSION,
@@ -692,6 +693,15 @@ class RelateBackend:
             return []
         g = load_graph(self._vault, self._reader, self._kb_root, self._schema)
         return resolve(self._vault, self._reader, g, name)
+
+    def resolve_entity(self, name: str) -> EntityResolution:
+        if not reads_any(self._reader):
+            return EntityResolution(name, NOT_FOUND)
+        # An exact name costs one indexed lookup, as before; any other spelling reads the reader's graph.
+        if name and self.entity(name) is not None:
+            return EntityResolution(name, RESOLVED, name=name, matched="exact")
+        g = load_graph(self._vault, self._reader, self._kb_root, self._schema)
+        return resolve_entity_name(g, name)
 
     def name_lookup(
         self,
