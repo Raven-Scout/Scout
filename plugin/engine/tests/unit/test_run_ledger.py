@@ -131,7 +131,8 @@ def test_every_key_is_always_present(tmp_path):
     assert set(run) == {
         "slot", "mode", "runner", "trigger", "started_at", "finished_at", "duration_s", "awake_s", "exit_code",
         "outcome", "failure_class", "resets_at", "sandbox", "sandbox_source", "integrity", "agent_runtime",
-        "model", "denied_actions", "log", "commits_in_window", "newest_commit",
+        "model", "denied_actions", "sign_in", "sign_in_reason", "claude_ai_tools", "claude_ai_servers", "log",
+        "commits_in_window", "newest_commit",
     }  # fmt: skip
 
 

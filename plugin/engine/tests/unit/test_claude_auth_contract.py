@@ -51,6 +51,9 @@ def _store(tmp_path: Path) -> claude_auth.KeychainTokenStore:
 def build(tmp_path: Path) -> dict:
     store = _store(tmp_path)
     docs: dict = {"status_login": claude_auth.status(store, now=NOW).to_dict()}
+    # The login's check runs with no MCP servers, so it counts no claude.ai connectors: null.
+    login_ok = si.VerifyResult(True, "ok", "Claude answered a test question with this sign-in.")
+    docs["verify_login_ok"] = si.verify_document(claude_auth.status(store, now=NOW), login_ok)
 
     claude_auth.save_token(store, FAKE, now=NOW - timedelta(days=10))
     token_status = claude_auth.status(store, now=NOW)
@@ -67,7 +70,10 @@ def build(tmp_path: Path) -> dict:
         on_event(si.SignInEvent("code_prompt"))
         return 0, f"Long-lived authentication token created\r\nYour OAuth token (valid for 1 year):\r\n{FAKE}\r\n"
 
-    ok = si.VerifyResult(True, "ok", "Claude answered a test question with this sign-in.")
+    # A token's check counts the claude.ai connectors it is offered: none.
+    ok = si.VerifyResult(
+        True, "ok", "Claude answered a test question with this sign-in.", si.ClaudeAIConnectors(servers=0, tools=0)
+    )
     rejected = si.VerifyResult(False, "rejected", "Invalid authentication credentials")
     result = si.sign_in(
         store, claude_bin="claude", on_event=events.append, setup=setup, verify=lambda *_a, **_k: ok, now=NOW
@@ -214,6 +220,11 @@ def test_the_shapes_the_app_relies_on(tmp_path: Path) -> None:
         "verifying",
     ]
     assert docs["sign_in_ok"]["ok"] is True and docs["sign_in_ok"]["status"]["mode"] == "token"
+    none = {"loaded": False, "servers": 0, "tools": 0}
+    assert docs["sign_in_ok"]["verify"]["claude_ai_connectors"] == none
+    assert docs["verify_ok"]["claude_ai_connectors"] == none
+    assert docs["verify_login_ok"]["claude_ai_connectors"] is None and docs["verify_login_ok"]["mode"] == "login"
+    assert docs["verify_rejected"]["claude_ai_connectors"] is None
     assert docs["sign_in_rejected"]["reason"] == "verify_rejected"
     assert docs["sign_in_rejected"]["status"]["mode"] == "token"  # the earlier token stays
     assert docs["sign_in_cancelled"]["reason"] == "cancelled"

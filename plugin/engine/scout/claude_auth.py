@@ -47,6 +47,17 @@ TOKEN_LIFETIME = timedelta(days=365)
 # Inside this window doctor and run health warn (yellow) that the token is about to lapse.
 EXPIRY_WARNING = timedelta(days=30)
 SETUP_COMMAND = "scoutctl auth setup-token"
+# Claude Code loads claude.ai connectors only for a subscription login, never for a token from
+# `claude setup-token` (Claude Code docs). Said before every switch to a token, until scheduled
+# runs can keep them another way; `scout.claude_ai_offer` measures it on each run.
+CONNECTORS_WARNING = (
+    "Heads up: scheduled runs that sign in with a long-lived token get none of your claude.ai "
+    "connectors (Granola, Slack, Gmail…). Claude Code loads those only for your interactive Claude "
+    "login. MCP servers you added yourself (claude mcp add) still work."
+)
+CONNECTORS_NOTE = (
+    "Runs that use this token get none of your claude.ai connectors; to get them back: scoutctl auth clear"
+)
 # `scoutctl auth status --json` and the `status` inside `auth sign-in` / `verify` / `clear --json` (#894).
 STATUS_SCHEMA_VERSION = 1
 KEYCHAIN_SERVICE = "scout-claude-oauth-token"
@@ -568,6 +579,7 @@ def store_pasted(store: TokenStore, pasted: str, *, say: Callable[[str], None], 
         return 2
     say(status(store, now=now).describe())
     say("Scheduled runs use it from the next run on. Go back to your Claude login with: scoutctl auth clear")
+    say(CONNECTORS_NOTE)
     return 0
 
 
@@ -579,9 +591,13 @@ def setup_token(
     run: Callable[[list[str]], int],
     read_secret: Callable[[str], str],
     say: Callable[[str], None],
+    confirm: Callable[[str], bool] | None = None,
     now: datetime | None = None,
 ) -> int:
-    """Run `claude setup-token`, then store the token the user pastes back. Returns the CLI's exit code."""
+    """Run `claude setup-token`, then store the token the user pastes back. Returns the CLI's exit code.
+
+    Says first that token runs lose the claude.ai connectors, and with ``confirm`` asks before going on.
+    """
     if not interactive:
         say(
             "scoutctl auth setup-token needs a terminal: `claude setup-token` signs you in through your browser. "
@@ -594,6 +610,10 @@ def setup_token(
         "your browser and prints a token that lasts a year."
     )
     say(f"Scout keeps it in {store.location}, outside your vault, for scheduled runs.")
+    say(CONNECTORS_WARNING)
+    if confirm is not None and not confirm("Switch scheduled runs to a long-lived token anyway?"):
+        say("Nothing changed; scheduled runs keep their current sign-in.")
+        return 1
     try:
         code = run([claude_bin, "setup-token"])
     except OSError as e:

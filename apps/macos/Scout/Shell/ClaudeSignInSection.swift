@@ -92,6 +92,8 @@ struct ClaudeSignInProgress: View {
 /// How the last sign-in, check or sign-out ended: a tick and a line, or the problem.
 struct ClaudeSignInResultRow: View {
     let result: ClaudeSignInService.Result
+    /// What the last fallback sign-in or check counted of the claude.ai connectors (#917).
+    var connectors: ClaudeSignIn.Connectors? = nil
 
     var body: some View {
         switch result {
@@ -101,7 +103,7 @@ struct ClaudeSignInResultRow: View {
         default:
             HStack(spacing: 8) {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(DS.Status.ok).accessibilityHidden(true)
-                Text(ClaudeSignInPanel.successText(result)).font(DS.font(.label)).foregroundStyle(DS.Ink.p2)
+                Text(ClaudeSignInPanel.successText(result, connectors: connectors)).font(DS.font(.label)).foregroundStyle(DS.Ink.p2)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.vertical, 12)
@@ -136,7 +138,7 @@ struct ClaudeLoginPanel: View {
                 }
             }
             if service.isSigningIn && mine { ClaudeSignInProgress(service: service) }
-            if mine, let result = service.result { ClaudeSignInResultRow(result: result) }
+            if mine, let result = service.result { ClaudeSignInResultRow(result: result, connectors: service.connectors) }
         }
         .task { if service.status == nil && service.phase == .idle { await service.refresh() } }
     }
@@ -200,7 +202,7 @@ struct ClaudeSignInPanel: View {
                 }
             }
             if service.isSigningIn && mine { ClaudeSignInProgress(service: service) }
-            if mine, let result = service.result { ClaudeSignInResultRow(result: result) }
+            if mine, let result = service.result { ClaudeSignInResultRow(result: result, connectors: service.connectors) }
             if service.status?.usesOwnSignIn == true && !service.isSigningIn { ownSignInActions }
         }
         .task { if service.status == nil && service.phase == .idle { await service.refresh() } }
@@ -220,11 +222,12 @@ struct ClaudeSignInPanel: View {
         return service.status?.usesOwnSignIn == true ? "Sign in again" : ClaudeSignIn.fallbackButtonTitle
     }
 
-    static func successText(_ result: ClaudeSignInService.Result) -> String {
+    static func successText(_ result: ClaudeSignInService.Result, connectors: ClaudeSignIn.Connectors? = nil) -> String {
+        let none = connectors?.loaded == false ? " It gets none of your claude.ai connectors (Granola, Slack, Gmail…)." : ""
         switch result {
-        case .signedIn: return "Signed in. Claude answered a test question, so the next scheduled run can start."
+        case .signedIn: return "Signed in. Claude answered a test question, so the next scheduled run can start.\(none)"
         case .signedInAgain(let outcome): return ClaudeSignIn.loginSuccessText(outcome)
-        case .checked: return "Scheduled runs can sign in: Claude answered a test question."
+        case .checked: return "Scheduled runs can sign in: Claude answered a test question.\(none)"
         case .signedOut: return "Scheduled runs use your Claude login again."
         case .failed: return ""
         }
@@ -300,6 +303,7 @@ struct ClaudeSignInSheet: View {
                  : "Scheduled runs keep a sign-in of their own for a year. They don't get your claude.ai connectors with it. Approve Scout once in your browser; nothing to copy or paste.")
                 .font(DS.font(.label)).foregroundStyle(DS.Ink.p2)
                 .fixedSize(horizontal: false, vertical: true)
+            if flow == .token { ConnectorsWarning() }
             SettingsCard {
                 if flow == .login {
                     ClaudeLoginPanel(service: service, showsButton: false)
@@ -355,6 +359,20 @@ struct ClaudeSignInSheet: View {
         }
         let who = login?.email.map { "Your browser will open to sign in as \($0)." } ?? "Your browser will open to sign in."
         return "\(first) \(who)"
+    }
+}
+
+/// Before the browser step: a run on the long-lived sign-in loses the user's claude.ai connectors.
+struct ConnectorsWarning: View {
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(DS.Status.warn).accessibilityHidden(true)
+            Text(ClaudeSignIn.connectorsWarning)
+                .font(DS.font(.label)).foregroundStyle(DS.Ink.p2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Warning: \(ClaudeSignIn.connectorsWarning)")
     }
 }
 

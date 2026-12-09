@@ -517,6 +517,7 @@
       "store": "keychain"
     },
     "verify": {
+      "claude_ai_connectors": null,
       "message": "Error: connect ECONNREFUSED 127.0.0.1:443",
       "ok": false,
       "reason": "network"
@@ -541,6 +542,11 @@
       "store": "keychain"
     },
     "verify": {
+      "claude_ai_connectors": {
+        "loaded": false,
+        "servers": 0,
+        "tools": 0
+      },
       "message": "Claude answered a test question with this sign-in.",
       "ok": true,
       "reason": "ok"
@@ -565,6 +571,7 @@
       "store": "keychain"
     },
     "verify": {
+      "claude_ai_connectors": null,
       "message": "Invalid authentication credentials",
       "ok": false,
       "reason": "rejected"
@@ -697,7 +704,32 @@
     "schema_version": 1,
     "store": "keychain"
   },
+  "verify_login_ok": {
+    "claude_ai_connectors": null,
+    "message": "Claude answered a test question with this sign-in.",
+    "mode": "login",
+    "ok": true,
+    "reason": "ok",
+    "schema_version": 1,
+    "status": {
+      "created_at": null,
+      "days_left": null,
+      "expires_at": null,
+      "expiring": false,
+      "location": "the macOS Keychain (item scout-claude-oauth-token)",
+      "login": null,
+      "mode": "login",
+      "problems": [],
+      "schema_version": 1,
+      "store": "keychain"
+    }
+  },
   "verify_ok": {
+    "claude_ai_connectors": {
+      "loaded": false,
+      "servers": 0,
+      "tools": 0
+    },
     "message": "Claude answered a test question with this sign-in.",
     "mode": "token",
     "ok": true,
@@ -717,6 +749,7 @@
     }
   },
   "verify_rejected": {
+    "claude_ai_connectors": null,
     "message": "Invalid authentication credentials",
     "mode": "token",
     "ok": false,

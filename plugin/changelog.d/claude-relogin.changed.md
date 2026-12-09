@@ -1,0 +1,1 @@
+- **Run health's "login ends" and "connectors unavailable" fixes name the app's "Sign in to Claude again"**, or `scoutctl auth login` without the app, instead of `claude auth login`: both also record the login's new end date, so the warning clears.

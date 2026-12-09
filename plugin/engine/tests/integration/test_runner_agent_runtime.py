@@ -430,8 +430,10 @@ def test_live_run_still_matches_exec_launched_claude(tmp_path: Path, name: str, 
     # An engine without `agent-runtime` can't resolve one either, so that run records the fallback (#652 S7).
     assert (x_env["SCOUT_AGENT_RUNTIME_FALLBACK"], d_env["SCOUT_AGENT_RUNTIME_FALLBACK"]) == ("", "resolve_failed")
     for env in (x_env, d_env):
+        # SCOUT_RUN_LOG is the run's log name (claude-with-retry.sh), per run like SCOUT_RUN_STARTED.
         for noise in (
-            "_", "SCOUT_RUN_STARTED", "SCOUT_RUN_AWAKE_STARTED", "SCOUT_TEST_OLD_ENGINE", "SCOUT_AGENT_RUNTIME_FALLBACK"
+            "_", "SCOUT_RUN_STARTED", "SCOUT_RUN_AWAKE_STARTED", "SCOUT_TEST_OLD_ENGINE",
+            "SCOUT_AGENT_RUNTIME_FALLBACK", "SCOUT_RUN_LOG",
         ):  # fmt: skip
             env.pop(noise, None)
         env.pop("CLAUDE_OUT")

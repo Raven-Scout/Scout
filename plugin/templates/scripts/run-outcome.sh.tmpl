@@ -258,6 +258,7 @@ cmd_record() {
     python3 -I - "$LEDGER" "$mode" "$code" "$started" "$finished" "$duration" "$klass" "$log" "$outcome" "$resets_at" \
         "$commits" "$newest" "$(run_trigger)" <<'PY' || true
 import json, os, re, sys
+from datetime import datetime
 (ledger, mode, code, started, finished, duration, klass, log, outcome, resets_at,
  commits, newest, trigger) = sys.argv[1:14]
 row = {
@@ -335,6 +336,39 @@ if git_config_pin in ("pinned", "preset", "xdg", "include", "home", "unknown"):
 model = os.environ.get("SCOUT_MODEL", "").strip().lower()
 if re.fullmatch(r"[a-z0-9][a-z0-9.\-]*", model):
     row["model"] = model
+# How the run signed in to Claude (claude-with-retry.sh's .claude-sign-in.json, written this run): login, token (a
+# stored long-lived token) or environment (CLAUDE_CODE_OAUTH_TOKEN set by the user), and why it isn't the login when
+# the wrapper says; and how many claude.ai connector tools and servers the run was offered (the Stop hook's count
+# from the transcript, kept under this run's log name in .scout-logs/claude-ai-offer.json; never their names). Each
+# left out when this run didn't write it.
+def _this_run(name):
+    try:
+        with open(os.path.join(os.path.dirname(ledger), name), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+sign_in = _this_run(".claude-sign-in.json")
+signed_at = sign_in.get("at") if sign_in else None
+if isinstance(signed_at, int) and not isinstance(signed_at, bool) and signed_at >= int(started):
+    how = {"login": "login", "keychain": "token", "file": "token", "environment": "environment"}.get(sign_in.get("source"))
+    if how:
+        row["sign_in"] = how
+        reason = sign_in.get("login_fallback_reason")
+        if isinstance(reason, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,40}", reason):
+            row["sign_in_reason"] = reason
+offers = _this_run("claude-ai-offer.json")
+runs = offers.get("runs") if offers and offers.get("schema_version") == 1 else None
+offer = runs.get(os.path.basename(log)) if isinstance(runs, dict) and log else None
+if isinstance(offer, dict) and offer.get("measured") is True:
+    tools, servers = offer.get("claude_ai_tools"), offer.get("claude_ai_servers")
+    try:
+        offered_at = datetime.fromisoformat(str(offer.get("at")).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        offered_at = 0
+    counts = [n for n in (tools, servers) if isinstance(n, int) and not isinstance(n, bool) and n >= 0]
+    if len(counts) == 2 and offered_at >= int(started):
+        row["claude_ai_tools"], row["claude_ai_servers"] = tools, servers
 with open(ledger, "a", encoding="utf-8") as fh:
     fh.write(json.dumps(row) + "\n")
 PY
