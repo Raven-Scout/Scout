@@ -1,0 +1,1 @@
+- Rewrite the knowledge-graph analysis in Field notes (`docs/writing/knowledge-graph-dynamics.html`) as a four-part narrative with drawings of the graph itself, directly labelled charts and a visual scorecard, and add `draw.py`, which lays the graph out for those drawings.
