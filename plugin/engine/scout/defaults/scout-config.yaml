@@ -64,12 +64,15 @@ auto_update:
 # starts `scoutctl vault maintenance --scheduled` in the background: it packs
 # the store (`git gc --auto`) and clears what interrupted git processes left
 # behind. A plain git job: no session, no tokens. It waits for a tick with no
-# slot due, none in the next half hour and no run in progress; a failed one is
-# tried again a day later, then less often, and `scoutctl bootstrap doctor`
-# says so. MUST equal Settings()'s defaults in scout/vault_maintenance.py;
-# tests/unit/test_vault_maintenance_schedule.py fails the build if they drift.
-#   enabled        true|false  false: never on its own (run it by hand)
-#   interval_days  1–365       days between good runs
+# slot due, none within the time it can take itself (about 37 minutes) and no
+# run in progress; a failed one is tried again a day later, then less often,
+# and `scoutctl bootstrap doctor` says so. MUST equal Settings()'s defaults in
+# scout/vault_maintenance.py; tests/unit/test_vault_maintenance_schedule.py
+# fails the build if they drift.
+#   enabled        true|false  false: never on its own (run it by hand). Any
+#                              other value ("false" in quotes, 0) also means
+#                              off, and the doctor names it
+#   interval_days  1–365       days between good runs; 7 for any other value
 vault_maintenance:
   enabled: true
   interval_days: 7

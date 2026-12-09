@@ -35,7 +35,8 @@
 # git store (`scoutctl vault maintenance --scheduled`) is a plain git job, not
 # a session, so it has no slot here: it is switched off or re-timed under
 # `vault_maintenance:` in scout-config.yaml, and it only ever starts on a tick
-# with no slot due and none in the next half hour.
+# with no slot due and none within the time one such job can take (about 37
+# minutes).
 
 schema_version: 1
 

@@ -6,11 +6,14 @@ detached process: the tick's spawn is a stand-in, and the command is run in this
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import fcntl
 import json
 import os
 import subprocess
 import time
+from collections.abc import Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -120,23 +123,50 @@ def test_switched_off_in_the_config_it_is_never_due(vault: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "block",
-    ["enabled: sometimes", "interval_days: 0", "interval_days: 400", "interval_days: weekly", "interval_days: true"],
+    "block", ["interval_days: 0", "interval_days: 400", "interval_days: weekly", "interval_days: true"]
 )
-def test_a_setting_that_makes_no_sense_falls_back_to_the_default_and_is_named(vault: Path, block: str) -> None:
+def test_an_interval_that_makes_no_sense_falls_back_to_the_default_and_is_named(vault: Path, block: str) -> None:
     _config(vault, f"vault_maintenance:\n  {block}\n")
     found = vm.settings(vault)
     assert (found.enabled, found.interval_days) == (True, 7)
-    assert found.problem and block.split(":")[0] in found.problem
-    assert block.split(": ")[1] not in found.problem  # the value itself is not repeated
+    assert found.problem and "interval_days" in found.problem and "7 days" in found.problem
+    assert block.split(": ")[1] not in found.problem.replace("7 days", "")  # the value itself is not repeated
+    assert any("vault_maintenance" in w and found.problem in w for w in vm.doctor_warnings(vault))
+    assert vm.due(vault, now=NOW)
+
+
+@pytest.mark.parametrize("value", ['"false"', "0", "sometimes", "'off'", "[false]", "null"])
+def test_a_mistyped_off_switch_means_off_and_is_named(vault: Path, value: str) -> None:
+    """Someone who wrote ``enabled:`` and got the value wrong was far more likely switching it off than on."""
+    _config(vault, f"vault_maintenance:\n  enabled: {value}\n  interval_days: 3\n")
+    found = vm.settings(vault)
+    assert (found.enabled, found.interval_days) == (False, 3)
+    assert found.problem and "enabled must be true or false" in found.problem and "off" in found.problem
+    assert value.strip("\"'[]") not in found.problem.replace("true or false", "").replace("off", "")
+    assert not vm.due(vault, now=NOW)
     assert any("vault_maintenance" in w and found.problem in w for w in vm.doctor_warnings(vault))
 
 
-def test_a_block_that_is_not_a_mapping_is_named_and_the_defaults_used(vault: Path) -> None:
-    _config(vault, "vault_maintenance: false\n")
+def test_both_settings_wrong_are_both_named(vault: Path) -> None:
+    _config(vault, "vault_maintenance:\n  enabled: nope\n  interval_days: 0\n")
     found = vm.settings(vault)
-    assert (found.enabled, found.interval_days) == (True, 7)
+    assert (found.enabled, found.interval_days) == (False, 7)
     assert found.problem and "enabled" in found.problem and "interval_days" in found.problem
+
+
+@pytest.mark.parametrize(
+    ("block", "on"), [("false", False), ("off", False), ("0", False), ("weekly", False), ("true", True)]
+)
+def test_a_block_that_is_not_a_mapping_is_named_and_only_a_plain_true_leaves_it_on(
+    vault: Path, block: str, on: bool
+) -> None:
+    _config(vault, f"vault_maintenance: {block}\n")
+    found = vm.settings(vault)
+    assert (found.enabled, found.interval_days) == (on, 7)
+    assert found.problem and "enabled" in found.problem and "interval_days" in found.problem
+    assert ("off" in found.problem) is not on
+    assert vm.due(vault, now=NOW) is on
+    assert any(found.problem in w for w in vm.doctor_warnings(vault))
 
 
 def test_a_config_that_does_not_load_means_the_defaults_and_no_noise_on_every_tick(
@@ -162,12 +192,36 @@ def test_it_never_starts_while_a_run_holds_the_vaults_lock(vault: Path) -> None:
     assert not (vault / vm.STATE_REL).exists()  # held back, not recorded: the next tick asks again
 
 
-def test_it_never_starts_within_half_an_hour_before_a_slot(vault: Path) -> None:
-    assert not vm.due(vault, now=NOW, slot_times=[NOW + 29 * 60])
+def _longest_git_call(timeout: float) -> float:
+    """Its timeout, then the two waits it gets when stopped (asked, then killed)."""
+    return timeout + 2 * vm.STOP_GRACE_S
+
+
+def test_it_never_starts_where_a_slot_would_find_it_still_running(vault: Path) -> None:
+    whole_run = vm.GIT_CALLS_BESIDE_GC * _longest_git_call(vm.GIT_TIMEOUT_S) + _longest_git_call(vm.GC_TIMEOUT_S)
+    assert vm.SLOT_GUARD_S > whole_run  # and Python has to start first
+    assert not vm.due(vault, now=NOW, slot_times=[NOW + whole_run])
+    assert not vm.due(vault, now=NOW, slot_times=[NOW + 31 * 60])  # the pack alone may take thirty minutes
     assert not vm.due(vault, now=NOW, slot_times=[NOW])
-    assert vm.due(vault, now=NOW, slot_times=[NOW + 31 * 60])
+    assert vm.due(vault, now=NOW, slot_times=[NOW + vm.SLOT_GUARD_S + 60])
     assert vm.due(vault, now=NOW, slot_times=[NOW - 60])  # a slot whose time has passed is the tick's to judge
-    assert vm.SLOT_GUARD_S >= vm.GC_TIMEOUT_S  # a pack that started has finished, or been stopped, by the slot
+
+
+def test_the_guard_before_a_slot_counts_every_git_call_of_a_run(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The guard is added up from the run's git calls, so a call added to the run has to be added to it too."""
+    called: list[tuple[str, ...]] = []
+    real = vm._git
+
+    def counting(v: Path, *args: str, timeout: float = vm.GIT_TIMEOUT_S) -> subprocess.CompletedProcess[str]:
+        called.append(args)
+        return real(v, *args, timeout=timeout)
+
+    monkeypatch.setattr(vm, "_git", counting)
+    assert vm.run(vault).ok
+
+    gc = [args for args in called if "gc" in args]
+    assert len(gc) == 1
+    assert len(called) - 1 == vm.GIT_CALLS_BESIDE_GC
 
 
 def test_a_run_that_just_started_is_not_started_again(vault: Path) -> None:
@@ -212,6 +266,82 @@ def test_a_run_that_was_killed_before_it_finished_counts_as_a_failure(vault: Pat
     record = vm.read_record(vault)
     assert record.failures == 1 and record.outcome == "failed" and record.summary == vm.STOPPED_EARLY
     assert any("stopped before it finished" in w for w in vm.doctor_warnings(vault, now=_dt(NOW + DAY + 2 * HOUR)))
+
+
+@contextlib.contextmanager
+def _a_scheduled_run_going(vault: Path) -> Iterator[None]:
+    """What a scheduled run holds for as long as it lives: its own lock."""
+    (vault / vm.RUN_LOCK_REL).parent.mkdir(parents=True, exist_ok=True)
+    with safe_write.open_lock(vault / vm.RUN_LOCK_REL) as held:
+        fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+        yield
+
+
+def _says_it_failed(vault: Path, at: float) -> bool:
+    return any("weekly maintenance" in w and "failed" in w for w in vm.doctor_warnings(vault, now=_dt(at)))
+
+
+def test_a_pack_still_going_hours_later_is_not_a_failure(vault: Path) -> None:
+    """The Mac slept mid-pack: hours later by the clock, the run that started is the one still packing."""
+    vm.mark_started(vault, now=NOW)
+    with _a_scheduled_run_going(vault):
+        for later in (2 * HOUR, DAY, 3 * DAY):
+            assert not _says_it_failed(vault, NOW + later)
+            assert not vm.due(vault, now=NOW + later)  # and no second one is started beside it
+    # with nothing holding the lock, a start with no end is the failure it always was
+    assert _says_it_failed(vault, NOW + 3 * DAY)
+    assert vm.due(vault, now=NOW + 3 * DAY)
+
+
+def test_asking_whether_one_is_still_going_makes_no_file_and_keeps_no_lock(vault: Path) -> None:
+    vm.mark_started(vault, now=NOW)
+    assert _says_it_failed(vault, NOW + 2 * HOUR) and not vm.due(vault, now=NOW + 2 * HOUR)
+    assert not (vault / vm.RUN_LOCK_REL).exists()
+
+    with _a_scheduled_run_going(vault):
+        assert not _says_it_failed(vault, NOW + 2 * HOUR)
+    assert _says_it_failed(vault, NOW + 2 * HOUR)
+    with safe_write.open_lock(vault / vm.RUN_LOCK_REL) as free:
+        fcntl.flock(free.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises if the question left it held
+
+
+def test_a_lock_that_is_a_link_is_held_by_nobody(vault: Path, tmp_path: Path) -> None:
+    """Whatever holds the file the link points at is not the weekly run."""
+    vm.mark_started(vault, now=NOW)
+    elsewhere = tmp_path / "elsewhere.lock"
+    elsewhere.touch()
+    (vault / vm.RUN_LOCK_REL).symlink_to(elsewhere)
+    with elsewhere.open("rb") as held:
+        fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+        assert _says_it_failed(vault, NOW + 2 * HOUR)
+
+
+def test_a_lock_that_is_a_folder_is_held_by_nobody(vault: Path) -> None:
+    vm.mark_started(vault, now=NOW)
+    (vault / vm.RUN_LOCK_REL).mkdir()
+    assert _says_it_failed(vault, NOW + 2 * HOUR)
+
+
+def test_a_lock_that_cannot_be_asked_about_is_held_by_nobody(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A file system with no locks: an error that is not "someone has it" must not read as a run still going,
+    or the start with no end would never count as failed and nothing would ever be started again."""
+    vm.mark_started(vault, now=NOW)
+    (vault / vm.RUN_LOCK_REL).touch()
+
+    def no_locks(_fd: int, _how: int) -> None:
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    monkeypatch.setattr(vm.fcntl, "flock", no_locks)
+    assert _says_it_failed(vault, NOW + 2 * HOUR)
+    assert vm.due(vault, now=NOW + DAY)
+
+
+def test_a_scheduled_run_counts_the_one_that_died_before_it(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """It holds the lock itself, so no other one is going: the earlier start with no end is a failure too."""
+    vm.mark_started(vault, now=time.time() - 2 * HOUR)
+    _failing_gc(monkeypatch, "fatal: could not write the pack\n")
+    assert vm.run_scheduled(vault, echo=lambda _line: None) == 1
+    assert vm.read_record(vault).failures == 2
 
 
 def test_a_run_held_back_by_a_live_scout_run_is_tried_again_within_hours(vault: Path) -> None:

@@ -121,12 +121,20 @@ spends no tokens, which is why it is a step of the tick and not a slot in
 `schedule.yaml`: a slot exists to launch a session, and takes the session lock,
 the budget gate and the network probe with it.
 
-- **When.** Only on a tick with no slot to fire, with no slot's time in the
-  next 30 minutes, and with no run holding the vault's session lock. Each of
-  those means "ask again on the next tick" and is not recorded as anything. A
-  week (`vault_maintenance.interval_days` in `scout-config.yaml`) must have
-  passed since the last good run; `vault_maintenance.enabled: false` switches
-  it off. A new install is due on its first quiet tick.
+- **When.** Only on a tick with no slot to fire, with no slot's time within
+  the longest one maintenance run can take, and with no run holding the
+  vault's session lock. That longest run is added up from the timeouts of its
+  git calls (`LONGEST_RUN_S` in `scout/vault_maintenance.py`, about 37
+  minutes), so a run that started has finished or been stopped when the slot
+  fires. The timeouts do not count time the Mac sleeps, so after a sleep a
+  slot can still fire beside a pack, which is safe (see "Beside a run"). Each
+  of those conditions means "ask again on the next tick" and is not recorded
+  as anything. A week (`vault_maintenance.interval_days` in
+  `scout-config.yaml`) must have passed since the last good run;
+  `vault_maintenance.enabled: false` switches it off, and so does an
+  `enabled` that is neither `true` nor `false` (a mistyped off switch such as
+  `"false"` or `0`), which `scoutctl bootstrap doctor` names. A new install
+  is due on its first quiet tick.
 - **Never in the tick's way.** The tick stamps the start in
   `.scout-logs/vault-maintenance.json`, spawns the command detached and moves
   on. The first pack of a store nothing ever packed can take minutes and is
@@ -139,7 +147,11 @@ the budget gate and the network probe with it.
   again within hours. It does not take the session lock itself: git's packing
   is safe beside commits, so a run that starts mid-pack is only slower.
 - **When it fails.** A failed step, a pack stopped at its timeout, or a
-  process that never reported back counts as a failure. It is retried a day
+  process that never reported back counts as a failure. "Never reported back"
+  is judged an hour after the start, and only when nothing holds the
+  command's own lock: a pack that is still running then (the Mac slept
+  through part of it) is left alone, and neither restarted nor called a
+  failure. It is retried a day
   later, then after two days, then four, and never further apart than the
   interval. `scoutctl bootstrap doctor` shows the reason until a good run
   clears it, the output of every scheduled run is appended to
