@@ -212,6 +212,107 @@ def test_a_malformed_alias_list_is_ignored(vault: Path) -> None:
     assert backend.resolve_entity("kim lee").name == "Kim Lee"
 
 
+@BACKENDS
+def test_a_stem_beats_an_alias_as_the_graphs_own_links_do(make: Make, vault: Path) -> None:
+    """``[[globex]]`` names the entity in globex.md even when another declares the alias "globex"."""
+    _write(vault, "knowledge-base/organizations/globex.md", "---\nname: Globex Group\ntype: organization\n---\n")
+    _write(
+        vault,
+        "knowledge-base/organizations/umbrella.md",
+        "---\nname: Umbrella Holdings\ntype: organization\naliases: [globex, Umbra]\n---\n",
+    )
+    _write(
+        vault,
+        "knowledge-base/people/sam.md",
+        "---\nname: Sam Rivera\ntype: person\nrelationships:\n  - type: employed_by\n    target: '[[globex]]'\n---\n",
+    )
+    graph = FilesBackend(vault, "owner")._ensure_graph()
+    linked = next(r["target"] for r in graph.related("Sam Rivera") if r["type"] == "employed_by")
+    assert linked == "Globex Group"
+    for text in ("[[globex]]", "globex", "organizations/globex", "[[organizations/globex|the group]]"):
+        res = _resolve(make, vault, text)
+        assert (res.status, res.name) == (RESOLVED, linked), text
+    umbra = _resolve(make, vault, "Umbra")
+    assert (umbra.name, umbra.matched) == ("Umbrella Holdings", "alias")
+
+
+def test_a_relationship_target_with_no_note_keeps_its_edges(vault: Path) -> None:
+    """``kb related "Globex"`` lists the edges to a target no note defines, as before #968."""
+    _write(
+        vault,
+        "knowledge-base/people/jane-smith.md",
+        "---\nname: Jane Smith\ntype: person\nrelationships:\n  - type: works_on\n    target: Globex\n---\n",
+    )
+    _write(
+        vault,
+        "knowledge-base/organizations/globex-industries.md",
+        "---\nname: Globex Industries\ntype: organization\n---\n",
+    )
+    dangling = _kb(vault, "related", "Globex", "--json")
+    assert dangling.exit_code == 0 and dangling.stderr == ""
+    assert [(r["type"], r["target"]) for r in json.loads(dangling.stdout)] == [("worked_on_by", "Jane Smith")]
+    assert _kb(vault, "related", "globex industries").stdout.startswith(
+        'resolved "globex industries" → Globex Industries\n'
+    )
+
+
+@BACKENDS
+def test_paths_through_a_symlinked_kb_folder_resolve(make: Make, vault: Path) -> None:
+    (vault / "knowledge_base").symlink_to("knowledge-base", target_is_directory=True)
+    for text in (
+        "knowledge_base/people/Jane-Doe.md",
+        str(vault / "knowledge_base" / "people" / "Jane-Doe.md"),
+        "knowledge_base/projects/acme-website-redesign/",
+    ):
+        res = _resolve(make, vault, text)
+        assert (res.status, res.matched) == (RESOLVED, "path"), text
+    assert _resolve(make, vault, "knowledge_base/people/jane-doe.md").name == "Jane Doe"
+
+
+@BACKENDS
+@pytest.mark.parametrize("text", ["people/jane-doe#Background", "jane-doe#Background", "jane doe#Background"])
+def test_a_bare_heading_is_dropped_when_the_whole_text_names_nothing(make: Make, vault: Path, text: str) -> None:
+    res = _resolve(make, vault, text)
+    assert (res.status, res.name, res.query) == (RESOLVED, "Jane Doe", text)
+
+
+def test_a_name_holding_a_hash_still_resolves_whole(vault: Path) -> None:
+    _write(vault, "knowledge-base/topics/csharp.md", "---\nname: C# Guild\ntype: topic\n---\n")
+    _write(vault, "knowledge-base/topics/c.md", "---\nname: C Guild\ntype: topic\n---\n")
+    assert FilesBackend(vault, "owner").resolve_entity("c# guild").name == "C# Guild"
+
+
+def test_the_spelling_index_is_built_once_per_loaded_graph(vault: Path) -> None:
+    from scout.kb import name_resolution
+
+    graph = FilesBackend(vault, "owner")._ensure_graph()
+    name_resolution.resolve_entity_name(graph, "jane doe")
+    built = name_resolution._INDEXES[graph]
+    name_resolution.resolve_entity_name(graph, "john")
+    assert name_resolution._INDEXES[graph] is built
+    graph.load()
+    name_resolution.resolve_entity_name(graph, "john")
+    assert name_resolution._INDEXES[graph] is not built
+
+
+def test_relate_reads_the_file_graph_once_per_backend(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.kb import relate_backend
+
+    loads: list[str] = []
+    real = relate_backend.load_graph
+
+    def counting(*args: object, **kwargs: object) -> object:
+        loads.append("load")
+        return real(*args, **kwargs)  # type: ignore[arg-type]
+
+    with RelateBackend(vault, "owner", driver=_FakeRelateDriver()) as backend:
+        assert backend.entity("Jane Doe") is not None  # builds the snapshot, which reads the files itself
+        monkeypatch.setattr(relate_backend, "load_graph", counting)
+        assert backend.resolve_entity("people/jane-doe.md").name == "Jane Doe"
+        assert backend.resolve_entity("john").name == "John Roe"
+    assert loads == ["load"]
+
+
 def test_helpers_fold_case_accents_and_separators() -> None:
     assert fold("  Zoë   ADAMS ") == "zoe adams"
     assert slug_fold("Jane_Doe ") == slug_fold("jane doe") == "jane-doe"

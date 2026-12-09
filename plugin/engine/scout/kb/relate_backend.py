@@ -248,6 +248,9 @@ class RelateBackend:
         self._pin_depth = 0
         self._pinned_store: Path | None = None
         self._conn: Any | None = None
+        # The reader's file graph resolve_entity reads names from: loaded once per backend, so
+        # ``kb paths`` resolving both ends reads the files once.
+        self._names_graph: KnowledgeGraph | None = None
 
     def __enter__(self) -> RelateBackend:
         self._pin_depth += 1
@@ -700,8 +703,9 @@ class RelateBackend:
         # An exact name costs one indexed lookup, as before; any other spelling reads the reader's graph.
         if name and self.entity(name) is not None:
             return EntityResolution(name, RESOLVED, name=name, matched="exact")
-        g = load_graph(self._vault, self._reader, self._kb_root, self._schema)
-        return resolve_entity_name(g, name)
+        if self._names_graph is None:
+            self._names_graph = load_graph(self._vault, self._reader, self._kb_root, self._schema)
+        return resolve_entity_name(self._names_graph, name)
 
     def name_lookup(
         self,

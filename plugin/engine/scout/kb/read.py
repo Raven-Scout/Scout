@@ -94,7 +94,7 @@ from scout.errors import KBError
 from scout.kb import timing
 from scout.kb.file_walk import Scope, walk
 from scout.kb.lint_config import glob_match
-from scout.kb.name_resolution import AMBIGUOUS, EntityResolution, resolve_entity_name
+from scout.kb.name_resolution import AMBIGUOUS, RESOLVED, EntityResolution, resolve_entity_name
 from scout.kb.ontology import PARSE_ERROR_KEY, KnowledgeGraph, find_vault, parse_lookup_types
 from scout.kb.privacy import (
     CEILING_LEVELS,
@@ -1271,8 +1271,18 @@ def resolved_name(res: EntityResolution) -> str:
 
 
 def _resolving(graph: KnowledgeGraph, names: Sequence[str]) -> tuple[list[str], list[str]]:
-    """``names`` resolved against ``graph`` (:func:`resolved_name`), and the lines saying so."""
-    results = [resolve_entity_name(graph, n) for n in names]
+    """``names`` resolved against ``graph`` (:func:`resolved_name`), and the lines saying so.
+
+    A name with edges of its own is kept as typed, as before #968: a relationship target no note
+    defines (``works_on: Globex``) still has its edges, and a partial match must not hide them.
+    """
+    linked: set[str] = set()
+    if any(n not in graph.entities for n in names):
+        linked = {end for r in graph.relationships for end in (r["source"], r["target"])}
+    results = [
+        EntityResolution(n, RESOLVED, name=n, matched="exact") if n in linked else resolve_entity_name(graph, n)
+        for n in names
+    ]
     return [resolved_name(r) for r in results], [line for r in results for line in r.lines()]
 
 
