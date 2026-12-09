@@ -204,3 +204,33 @@ def test_g0_across_three_vault_commits_and_all_readers(tmp_path: Path) -> None:
                     for row in raw_nodes:
                         assert row.get("name") != "sam"
                         assert row.get("target") not in ("sam", "Sammy", "people/sam")
+
+
+def test_via_chains_agree_on_real_relatedb(tmp_path: Path) -> None:
+    """``kb via`` (#970): every chain family returns the same members, evidence and dropped hubs from both."""
+    from scout.kb.chain import Chain, parse_steps
+    from tests.unit.test_kb_chain import build_chain_vault
+
+    vault = build_chain_vault(tmp_path / "vault")
+    git(vault, "init", "-q", "-b", "main")
+    git(vault, "add", "-A")
+    git(vault, "-c", "user.name=Alex", "-c", "user.email=alex@example.com", "commit", "-q", "-m", "seed")
+
+    def chain(start: str, *steps: str) -> Chain:
+        return Chain(start, tuple(parse_steps(list(steps))))
+
+    cases: list[tuple[list[Chain], dict[str, Any]]] = [
+        ([chain("Atlas Rollout", "any:person", "any:project")], {"exclude_hubs": True, "statuses": ["open"]}),
+        ([chain("Atlas Rollout", "any:person", "any:project")], {"exclude_hubs": 1}),
+        ([chain("Atlas Rollout", "any:person"), chain("Beacon Pilot", "any:person")], {"exclude_hubs": True}),
+        ([chain("Harbor Upgrade", "dependency_of,blocks+")], {"max_depth": 4, "statuses": ["open"]}),
+        ([chain("Atlas Rollout", "dependency_of+:task")], {"types": ["task"]}),
+        ([chain("Ghost task", "depends_on", "dependency_of")], {}),
+        ([chain("Atlas Rollout", "workson")], {}),
+    ]
+    for reader in ("owner", "elsewhere"):
+        clear_frontmatter_cache()
+        files_b = FilesBackend(vault, reader)
+        relate_b = RelateBackend(vault, reader)
+        for chains, opts in cases:
+            assert relate_b.via(chains, **opts) == files_b.via(chains, **opts), (reader, chains, opts)

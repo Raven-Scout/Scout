@@ -228,6 +228,7 @@ KB_READ_COMMANDS = {
     "path",
     "paths",
     "neighbors",
+    "via",
     "backlinks",
     "link-gaps",
 }

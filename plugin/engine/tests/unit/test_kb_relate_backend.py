@@ -179,6 +179,45 @@ class _FakeConnection:
                 )
             return _FakeResult(out_nb)
 
+        if "AND ((s:Entity AND s.name IN $names) OR (s:Unresolved AND s.target IN $names))" in q:
+            names = set(p["names"])
+            rels_c = set(p["rels"]) if p.get("rels") is not None else None
+            out_c = []
+            for e in self.edges:
+                if e["props"].get("origin") != "frontmatter":
+                    continue
+                s_node, t_node = self.nodes[e["src"]], self.nodes[e["dst"]]
+                if "Entity" in s_node["labels"]:
+                    src = s_node["props"].get("name")
+                elif "Unresolved" in s_node["labels"]:
+                    src = s_node["props"].get("target")
+                else:
+                    continue
+                if src not in names or (rels_c is not None and e["props"]["ontology_type"] not in rels_c):
+                    continue
+                tpr = t_node["props"]
+                out_c.append(
+                    {"source": src, "type": e["props"]["ontology_type"], "target": tpr.get("name") or tpr.get("target")}
+                )
+            return _FakeResult(out_c)
+
+        if "RETURN e.name AS name, e.entity_type AS type, e.status AS status, e._label_json AS lj" in q:
+            if "WHERE e.name IN $names" in q:
+                picked = [by_name[n] for n in p["names"] if n in by_name]
+            else:
+                picked = [n for n in entities if str(n["props"].get("entity_type") or "").lower() == "project"]
+            return _FakeResult(
+                [
+                    {
+                        "name": n["props"]["name"],
+                        "type": n["props"].get("entity_type"),
+                        "status": n["props"].get("status"),
+                        "lj": n["props"].get("_label_json"),
+                    }
+                    for n in picked
+                ]
+            )
+
         if "WHERE e.name IN $endpoints" in q:
             eps = set(p["endpoints"])
             return _FakeResult([{"n": name} for name in by_name if name in eps])
@@ -579,3 +618,38 @@ def test_relate_backend_queries_ranked_search_raw_cypher_and_agent_denial(sample
     assert ab.stats()["entities"] == 0
     assert ab.validate() == ([], [])
     assert fresh_driver.write_opens == 0 and fresh_driver.ro_opens == 0
+
+
+def test_via_matches_the_files_backend_through_each_hop_query(tmp_path: Path) -> None:
+    """``kb via`` (#970) on RelateBackend: one Cypher match per hop over ``r.ontology_type``, the same answers as
+    FilesBackend for every chain family and reader, and nothing, with no store opened, for one who sees nothing."""
+    from scout.kb.backend import FilesBackend
+    from scout.kb.chain import Chain, parse_steps
+    from tests.unit.test_kb_chain import build_chain_vault
+
+    vault = build_chain_vault(tmp_path / "vault")
+
+    def chain(start: str, *steps: str) -> Chain:
+        return Chain(start, tuple(parse_steps(list(steps))))
+
+    cases: list[tuple[list[Chain], dict[str, Any]]] = [
+        ([chain("Atlas Rollout", "any:person", "any:project")], {"exclude_hubs": True, "statuses": ["open"]}),
+        ([chain("Atlas Rollout", "any:person", "any:project")], {"exclude_hubs": 1}),
+        ([chain("Atlas Rollout", "any:person"), chain("Cedar Migration", "any:person")], {"exclude_hubs": True}),
+        ([chain("Harbor Upgrade", "dependency_of,blocks+")], {"max_depth": 4, "statuses": ["open"]}),
+        ([chain("Ghost task", "depends_on", "dependency_of")], {}),
+        ([chain("Atlas Rollout", "workson")], {}),
+    ]
+    for reader in ("owner", "elsewhere"):
+        clear_frontmatter_cache()
+        files_b = FilesBackend(vault, reader)
+        relate_b = RelateBackend(vault, reader, driver=_FakeRelateDriver())
+        for chains, opts in cases:
+            assert relate_b.via(chains, **opts) == files_b.via(chains, **opts), (reader, chains, opts)
+        ghost = relate_b.via(cases[4][0])
+        assert [m["entity"] for m in ghost["members"]] == (["Spec follow-up"] if reader == "owner" else [])
+    nobody_driver = _FakeRelateDriver()
+    nobody = RelateBackend(vault, "agent:person:priya@example.com", driver=nobody_driver)
+    res = nobody.via(cases[0][0], **cases[0][1])
+    assert res["members"] == [] and res["hubs"]["open_projects"] == 0
+    assert nobody_driver.write_opens == 0 and nobody_driver.ro_opens == 0

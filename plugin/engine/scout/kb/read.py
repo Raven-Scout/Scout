@@ -1468,6 +1468,138 @@ def _paths_output(backend: Any, source: str, target: str, found: list[list[tuple
     return Output(data=data, lines=lines, labels=labels)
 
 
+def resolve_entity_name(backend: Any, name: str) -> tuple[str, dict[str, Any]]:
+    """The one entity ``name`` stands for, through ``backend.resolve()``, and how it matched.
+
+    An exact match on an entity's own name wins; otherwise the exact (name, alias or slug) rows, then the
+    fuzzy ones, must agree on one entity. :class:`UsageError` names the candidates when they don't, and
+    says so when ``name`` finds only plain notes or nothing.
+    """
+    rows = [r for r in backend.resolve(name) if r.get("name")]
+    for r in rows:
+        if r.get("matched_field") == "name" and r.get("match_strength") == "exact" and r["name"] == name:
+            return str(r["name"]), {"input": name, "entity": r["name"], "matched": "name"}
+    exact = [r for r in rows if r.get("match_strength") == "exact"]
+    pool = exact or rows
+    names = list(dict.fromkeys(str(r["name"]) for r in pool))
+    if not names:
+        raise UsageError(f"no entity matches {name!r} (kb resolve lists notes too; kb via starts from an entity)")
+    if len(names) > 1:
+        shown = ", ".join(repr(n) for n in names[:8])
+        raise UsageError(f"{name!r} matches several entities: {shown}; use the exact name")
+    first = pool[0]
+    return names[0], {"input": name, "entity": names[0], "matched": first.get("matched_field") or ""}
+
+
+def split_via_args(tokens: Sequence[str]) -> tuple[list[list[str]], int | bool | None]:
+    """``START STEP... [--and START STEP...]`` and ``--exclude-hubs[=N]`` from ``kb via``'s free arguments."""
+    chains: list[list[str]] = [[]]
+    hubs: int | bool | None = None
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--and":
+            chains.append([])
+        elif tok == "--exclude-hubs" or tok.startswith("--exclude-hubs="):
+            value = tok.partition("=")[2]
+            if not value and i + 1 < len(tokens) and tokens[i + 1].isdigit():
+                i += 1
+                value = tokens[i]
+            if value and not value.isdigit():
+                raise UsageError("--exclude-hubs=N needs a whole number N")
+            hubs = int(value) if value else True
+        elif tok.startswith("--"):
+            raise UsageError(f"no such option: {tok}")
+        else:
+            chains[-1].append(tok)
+        i += 1
+    for chain in chains:
+        if len(chain) < 2:
+            raise UsageError("each chain is a start entity and at least one step: START STEP [STEP...]")
+    return chains, hubs
+
+
+def _via_evidence(ev: Mapping[str, Any]) -> str:
+    if ev["via"]:
+        return f"{ev['start']}: via {', '.join(ev['via'])}"
+    rels = sorted({p[-1]["type"] for p in ev["paths"] if p})
+    return f"{ev['start']}: {', '.join(rels)}"
+
+
+def cmd_via(
+    vault: Path,
+    reader: str,
+    tokens: Sequence[str],
+    *,
+    max_depth: int = 4,
+    status: str | None = None,
+    types: str | None = None,
+    kb_root: str | None = None,
+    schema: str | None = None,
+) -> Output:
+    from scout.kb.chain import Chain, ChainError, parse_steps
+
+    raw_chains, hubs = split_via_args(tokens)
+    backend = _open_cmd_backend(vault, reader, kb_root, schema)
+    try:
+        steps = [tuple(parse_steps(c[1:])) for c in raw_chains]
+        resolved = [resolve_entity_name(backend, c[0]) for c in raw_chains]
+        result = backend.via(
+            [Chain(start=name, steps=s) for (name, _), s in zip(resolved, steps, strict=True)],
+            max_depth=max_depth,
+            exclude_hubs=hubs,
+            statuses=status.split(",") if status else None,
+            types=types.split(",") if types else None,
+        )
+    except ChainError as e:
+        raise UsageError(str(e)) from e
+    label_map: Mapping[str, Any] = result.pop("labels")
+    members = [
+        {
+            **{k: v for k, v in m.items() if k != "evidence"},
+            "evidence": [
+                {**ev, "paths": [[{"type": t, "node": n} for t, n in p] for p in ev["paths"]]} for ev in m["evidence"]
+            ],
+        }
+        for m in result["members"]
+    ]
+    data = {**result, "members": members, "resolved": [r for _, r in resolved]}
+    lines: list[str] = []
+    for r in data["resolved"]:
+        if r["entity"] != r["input"]:
+            lines.append(f"'{r['input']}' is the entity '{r['entity']}' (by {r['matched']}).")
+    for m in members:
+        facts = ", ".join(x for x in (m["type"], m["status"]) if x)
+        lines.append(f"  {_mark(m['label'])}[{count(m['hops'], 'hop')}] {m['entity']} ({facts})")
+        for ev in m["evidence"]:
+            more = " (more paths)" if ev["more_paths"] else ""
+            lines.append(f"      {_via_evidence(ev)}{more}")
+    what = " and ".join(f"{' '.join(c)} from '{s}'" for c, s in zip(data["chains"], data["starts"], strict=True))
+    lines.append(f"\n{count(len(members), 'entity', 'entities')} at the end of {what}.")
+    hub_note = data["hubs"]
+    if hub_note is not None:
+        dropped = hub_note["dropped"]
+        if dropped:
+            names = ", ".join(f"{_mark(h['label'])}{h['entity']} ({h['open_projects']})" for h in dropped)
+            lines.append(
+                f"Left out {count(len(dropped), 'hub')} linked to more than {hub_note['cutoff']} "
+                f"of {hub_note['open_projects']} open projects: {names}."
+            )
+        else:
+            lines.append(f"No hub (more than {hub_note['cutoff']} open projects) was in the way.")
+    if data["unknown_rel_types"]:
+        lines.append(
+            "No relationship in this vault has the type "
+            + ", ".join(data["unknown_rel_types"])
+            + ": check the spelling (kb stats lists the types)."
+        )
+    seen: dict[str, Mapping[str, Any]] = {}
+    for lbl in [*(m["label"] for m in members), *label_map.values()]:
+        if isinstance(lbl, Mapping) and lbl.get("path"):
+            seen.setdefault(str(lbl["path"]), lbl)
+    return Output(data=data, lines=lines, labels=list(seen.values()))
+
+
 def cmd_backlinks(
     vault: Path,
     reader: str,
