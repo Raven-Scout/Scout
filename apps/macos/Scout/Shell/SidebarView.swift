@@ -37,8 +37,13 @@ struct SidebarView: View {
 
     var body: some View {
         List(selection: listSelection) {
-            Section("Scout") {
-                ForEach(SidebarItem.allCases, id: \.self) { item in
+            Section {
+                ForEach(SidebarItem.workPages, id: \.self) { item in
+                    row(item)
+                }
+            }
+            Section("Scout itself") {
+                ForEach(SidebarItem.systemPages, id: \.self) { item in
                     row(item)
                 }
             }

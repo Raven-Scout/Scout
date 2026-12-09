@@ -304,7 +304,7 @@ struct ControlCenterView: View {
         // `DayTick`: the date moves at midnight.
         Observing(DayTick.shared) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text("Today")
+                Text("Control Center")
                     .dsFont(.display, .serif, weight: .medium)
                     .foregroundStyle(DS.Ink.p1)
                 Text(Self.dateLine(Date()))

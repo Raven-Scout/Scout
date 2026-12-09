@@ -7,10 +7,10 @@ import SwiftUI
 nonisolated extension SidebarItem {
     var title: String {
         switch self {
-        case .controlCenter: return "Today"
+        case .controlCenter: return "Control Center"
         case .health:        return "Health"
         case .sessions:      return "Sessions"
-        case .actionItems:   return "Action Items"
+        case .actionItems:   return "Daily Briefing"
         case .schedules:     return "Schedules"
         case .changes:       return "Changes"
         case .lab:           return "Lab"
@@ -31,8 +31,8 @@ nonisolated extension SidebarItem {
         }
     }
 
-    /// The Go menu's ⌘-number: the page's place in the sidebar's Scout
-    /// section, so ⌘3 is the third row. Settings isn't a page: the App
+    /// The Go menu's ⌘-number: the page's place in the sidebar's two
+    /// page groups, so ⌘3 is the third row. Settings isn't a page: the App
     /// section's Settings row opens the ⌘, window (UI audit #10). Spelled
     /// out per page, not derived from the case order: there are only nine
     /// digits, so a new page has to be given
@@ -41,14 +41,14 @@ nonisolated extension SidebarItem {
     /// and in sidebar order.
     var goShortcutKey: Character? {
         switch self {
-        case .controlCenter: return "1"
-        case .health:        return "2"
-        case .sessions:      return "3"
-        case .actionItems:   return "4"
-        case .schedules:     return "5"
-        case .changes:       return "6"
-        case .lab:           return "7"
-        case .knowledgeBase: return "8"
+        case .controlCenter: return "5"
+        case .health:        return "6"
+        case .sessions:      return "2"
+        case .actionItems:   return "1"
+        case .schedules:     return "7"
+        case .changes:       return "8"
+        case .lab:           return "3"
+        case .knowledgeBase: return "4"
         }
     }
 

@@ -7,9 +7,12 @@ struct MainWindowView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
 
+    /// The page the app opens on.
+    nonisolated static let defaultPage: SidebarItem = .actionItems
+
     /// `initialSelection` lets the layout tests render the whole window on
-    /// any page; the app always opens on Control Center.
-    init(initialSelection: SidebarItem = .controlCenter) {
+    /// any page; the app always opens on the Daily Briefing.
+    init(initialSelection: SidebarItem = MainWindowView.defaultPage) {
         _selection = State(initialValue: initialSelection)
     }
 
@@ -183,7 +186,12 @@ struct MainWindowView: View {
 /// `nonisolated`: a plain value the pure dimming rule (`SidebarView.isDimmed`)
 /// compares off the main actor.
 nonisolated enum SidebarItem: Hashable, CaseIterable {
-    case controlCenter, health, sessions, actionItems, schedules, changes, lab, knowledgeBase
+    case actionItems, sessions, lab, knowledgeBase, controlCenter, health, schedules, changes
+
+    /// The sidebar's first group: the pages about the user's work.
+    static let workPages: [SidebarItem] = [.actionItems, .sessions, .lab, .knowledgeBase]
+    /// The sidebar's second group: the pages about Scout itself.
+    static let systemPages: [SidebarItem] = [.controlCenter, .health, .schedules, .changes]
 
     /// Short label shown in the bottom status bar's "view" cell.
     var statusLabel: String {
@@ -191,7 +199,7 @@ nonisolated enum SidebarItem: Hashable, CaseIterable {
         case .controlCenter: return "control"
         case .health:        return "health"
         case .sessions:      return "sessions"
-        case .actionItems:   return "actions"
+        case .actionItems:   return "briefing"
         case .schedules:     return "schedules"
         case .changes:       return "changes"
         case .lab:           return "lab"

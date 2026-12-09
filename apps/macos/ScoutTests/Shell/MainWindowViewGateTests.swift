@@ -45,4 +45,12 @@ struct MainWindowViewGateTests {
             #expect(MainWindowView.showsOnboarding(state: state, onboardingActive: true), "\(name)")
         }
     }
+
+    /// The app opens on the Daily Briefing, and a gated engine still shows
+    /// the gate there, as it does on every page.
+    @Test func gatedWindowOpeningOnDailyBriefingStillShowsTheGate() {
+        #expect(MainWindowView.defaultPage == .actionItems)
+        #expect(MainWindowView.defaultPage.title == "Daily Briefing")
+        #expect(MainWindowView.showsOnboarding(gatesTabs: true, onboardingActive: false))
+    }
 }
