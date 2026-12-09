@@ -9,7 +9,7 @@
   open projects (default a quarter of them, at least 4) and lists what it left out; `--status` (`open`
   for anything not done) and `--type` filter the end set. `--limit N` (default 50, `0` for all) caps the
   members, fewest hops first, and the output says when it cut; each member names up to 20 connecting
-  nodes and counts the rest. Start names go through `resolve()`. Both
+  nodes and counts the rest. Start names resolve like every graph verb's (#968). Both
   backends implement it (`FilesBackend` over `KnowledgeGraph.relationships`, `RelateBackend` with one
   Cypher match per hop over `r.ontology_type`), see only what the reader sees, and agree on every case
   in the tests.

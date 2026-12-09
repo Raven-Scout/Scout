@@ -1468,29 +1468,6 @@ def _paths_output(backend: Any, source: str, target: str, found: list[list[tuple
     return Output(data=data, lines=lines, labels=labels)
 
 
-def resolve_entity_name(backend: Any, name: str) -> tuple[str, dict[str, Any]]:
-    """The one entity ``name`` stands for, through ``backend.resolve()``, and how it matched.
-
-    An exact match on an entity's own name wins; otherwise the exact (name, alias or slug) rows, then the
-    fuzzy ones, must agree on one entity. :class:`UsageError` names the candidates when they don't, and
-    says so when ``name`` finds only plain notes or nothing.
-    """
-    rows = [r for r in backend.resolve(name) if r.get("name")]
-    for r in rows:
-        if r.get("matched_field") == "name" and r.get("match_strength") == "exact" and r["name"] == name:
-            return str(r["name"]), {"input": name, "entity": r["name"], "matched": "name"}
-    exact = [r for r in rows if r.get("match_strength") == "exact"]
-    pool = exact or rows
-    names = list(dict.fromkeys(str(r["name"]) for r in pool))
-    if not names:
-        raise UsageError(f"no entity matches {name!r} (kb resolve lists notes too; kb via starts from an entity)")
-    if len(names) > 1:
-        shown = ", ".join(repr(n) for n in names[:8])
-        raise UsageError(f"{name!r} matches several entities: {shown}; use the exact name")
-    first = pool[0]
-    return names[0], {"input": name, "entity": names[0], "matched": first.get("matched_field") or ""}
-
-
 def split_via_args(tokens: Sequence[str]) -> tuple[list[list[str]], int | bool | None]:
     """``START STEP... [--and START STEP...]`` and ``--exclude-hubs[=N]`` from ``kb via``'s free arguments."""
     chains: list[list[str]] = [[]]
@@ -1553,9 +1530,11 @@ def cmd_via(
     backend = _open_cmd_backend(vault, reader, kb_root, schema)
     try:
         steps = [tuple(parse_steps(c[1:])) for c in raw_chains]
-        resolved = [resolve_entity_name(backend, c[0]) for c in raw_chains]
+        # Starts resolve like every graph verb's name (#968); an ambiguous one is a usage error.
+        ends = [backend.resolve_entity(c[0]) for c in raw_chains]
+        starts = [resolved_name(r) for r in ends]
         result = backend.via(
-            [Chain(start=name, steps=s) for (name, _), s in zip(resolved, steps, strict=True)],
+            [Chain(start=name, steps=s) for name, s in zip(starts, steps, strict=True)],
             max_depth=max_depth,
             exclude_hubs=hubs,
             statuses=status.split(",") if status else None,
@@ -1574,11 +1553,8 @@ def cmd_via(
         }
         for m in result["members"]
     ]
-    data = {**result, "members": members, "resolved": [r for _, r in resolved]}
+    data = {**result, "members": members, "resolved": [r.to_json() for r in ends]}
     lines: list[str] = []
-    for r in data["resolved"]:
-        if r["entity"] != r["input"]:
-            lines.append(f"'{r['input']}' is the entity '{r['entity']}' (by {r['matched']}).")
     for m in members:
         facts = ", ".join(x for x in (m["type"], m["status"]) if x)
         lines.append(f"  {_mark(m['label'])}[{count(m['hops'], 'hop')}] {m['entity']} ({facts})")
@@ -1610,7 +1586,7 @@ def cmd_via(
     for lbl in [*(m["label"] for m in members), *label_map.values()]:
         if isinstance(lbl, Mapping) and lbl.get("path"):
             seen.setdefault(str(lbl["path"]), lbl)
-    return Output(data=data, lines=lines, labels=list(seen.values()))
+    return Output(data=data, lines=lines, labels=list(seen.values()), resolution=[x for r in ends for x in r.lines()])
 
 
 def cmd_backlinks(

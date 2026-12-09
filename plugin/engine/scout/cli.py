@@ -2654,7 +2654,7 @@ def kb_via(
     chain: list[str] | None = typer.Argument(
         None,
         metavar="START STEP... [--and START STEP...] [--exclude-hubs[=N]]",
-        help="A start entity (any name kb resolve takes), then one or more steps.",
+        help="A start entity (a name, alias, path, wikilink or partial name), then one or more steps.",
         show_default=False,
     ),
     max_depth: int = typer.Option(4, "--max-depth", help="Most hops a STEP+ closure takes (default 4)."),

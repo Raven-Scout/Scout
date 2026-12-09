@@ -33,7 +33,7 @@ from scout.kb.chain import (
 )
 from scout.kb.ontology import KnowledgeGraph, clear_frontmatter_cache
 from scout.kb.raw_read import raw_kb_read
-from scout.kb.read import UsageError, load_graph, resolve_entity_name, split_via_args
+from scout.kb.read import UsageError, load_graph, split_via_args
 
 ENGINE_SCHEMA = Path(__file__).resolve().parent.parent.parent / "scout" / "kb" / "schema.yaml"
 runner = CliRunner()
@@ -517,30 +517,38 @@ def test_a_narrow_reader_never_sees_a_hidden_connector(vault: Path, reader: str)
 # ----- name resolution and the CLI ----------------------------------------------------------------------
 
 
-def test_starts_resolve_through_the_backend(vault: Path) -> None:
-    b = FilesBackend(vault, "owner")
-    assert resolve_entity_name(b, "Atlas Rollout") == (
-        "Atlas Rollout",
-        {"input": "Atlas Rollout", "entity": "Atlas Rollout", "matched": "name"},
-    )
-    assert resolve_entity_name(b, "atlas")[0] == "Atlas Rollout"
-    assert resolve_entity_name(b, "noor haddad") == (
-        "Noor",
-        {"input": "noor haddad", "entity": "Noor", "matched": "alias"},
-    )
-    with pytest.raises(UsageError, match="no entity matches"):
-        resolve_entity_name(b, "zzz-nothing")
+def test_starts_resolve_like_every_graph_verb(vault: Path) -> None:
+    """Starts go through ``backend.resolve_entity`` (#968): the same "resolved" line and errors as kb neighbors."""
+    exact = _kb(vault, "via", "Atlas Rollout", "any:person")
+    assert exact.exit_code == 0 and exact.stderr == "" and not exact.stdout.startswith("resolved")
+    slug = _kb(vault, "via", "atlas", "any:person")
+    assert slug.stdout.splitlines()[0] == 'resolved "atlas" → Atlas Rollout'
+    alias = _kb(vault, "via", "noor haddad", "any:project", "--json")
+    assert alias.stderr.strip() == 'resolved "noor haddad" → Noor'
+    data = json.loads(alias.stdout)
+    assert data["starts"] == ["Noor"] and data["resolved"][0]["name"] == "Noor"
+    assert data["resolved"][0]["status"] == "resolved"
+    assert [m["entity"] for m in data["members"]] == ["Atlas Rollout", "Garnet Study"]
+    both = _kb(vault, "via", "atlas", "any:person", "--and", "projects/beacon/beacon.md", "any:person", "--json")
+    assert both.stderr.splitlines() == [
+        'resolved "atlas" → Atlas Rollout',
+        'resolved "projects/beacon/beacon.md" → Beacon Pilot',
+    ]
+    # Not an entity: walked as typed, like kb neighbors, so a full reader can start from a dangling name.
+    ghost = _kb(vault, "via", "Unwritten Spec", "dependency_of", "--json")
+    assert ghost.exit_code == 0
+    assert [m["entity"] for m in json.loads(ghost.stdout)["members"]] == ["Ghost task", "Spec follow-up"]
+    nothing = _kb(vault, "via", "zzz-nothing", "works_on")
+    assert nothing.exit_code == 0 and "0 entities" in nothing.stdout
 
 
-def test_ambiguous_names_list_the_candidates(tmp_path: Path) -> None:
-    v = tmp_path / "vault"
-    _write(v, "scout-config.yaml", "schema_version: 1\n")
-    _write(v, "knowledge-base/ontology/schema.yaml", ENGINE_SCHEMA.read_text(encoding="utf-8"))
-    clear_frontmatter_cache()
+def test_an_ambiguous_start_is_a_usage_error(tmp_path: Path) -> None:
+    v = _bare_vault(tmp_path / "vault")
     _write(v, "knowledge-base/projects/one.md", _note("Orbit One", "project", aliases="[Orbit]"))
     _write(v, "knowledge-base/projects/two.md", _note("Orbit Two", "project", aliases="[Orbit]"))
-    with pytest.raises(UsageError, match="several entities: 'Orbit One', 'Orbit Two'"):
-        resolve_entity_name(FilesBackend(v, "owner"), "orbit")
+    amb = _kb(v, "via", "orbit", "any")
+    assert amb.exit_code == 2 and amb.stdout == ""
+    assert '"orbit" matches 2 entities: Orbit One, Orbit Two' in amb.stderr
 
 
 def test_split_via_args() -> None:
@@ -572,7 +580,7 @@ def test_cli_returns_the_set_with_evidence(vault: Path) -> None:
     assert res.exit_code == 0, res.output
     data = json.loads(res.stdout)
     assert [m["entity"] for m in data["members"]] == ["Beacon Pilot", "Cedar Migration", "Garnet Study"]
-    assert data["resolved"] == [{"input": "atlas", "entity": "Atlas Rollout", "matched": "slug"}]
+    assert [r["name"] for r in data["resolved"]] == ["Atlas Rollout"]
     assert data["members"][0]["evidence"][0]["paths"][0] == [
         {"type": "worked_on_by", "node": "Priya"},
         {"type": "works_on", "node": "Beacon Pilot"},
@@ -604,7 +612,6 @@ def test_cli_returns_the_set_with_evidence(vault: Path) -> None:
 def test_cli_refuses_what_it_cannot_run(vault: Path) -> None:
     assert _kb(vault, "via", "Atlas Rollout").exit_code == 2
     assert _kb(vault, "via", "Atlas Rollout", "works on").exit_code == 2
-    assert _kb(vault, "via", "nothing-like-it", "works_on").exit_code == 2
     assert _kb(vault, "via", "Atlas Rollout", "works_on", "--max-depth", "0").exit_code == 2
     assert _kb(vault, "via", "Atlas Rollout", "works_on", "--exlude-hubs").exit_code == 2
     assert _kb(vault, "via", "Atlas Rollout", "works_on", "--exclude-hubs", "-1").exit_code == 2
