@@ -501,24 +501,41 @@ LAB_OWNER_FORM = "scoutctl lab owner verb"
 _LAB_OWNER_VERBS = {"approve", "reject", "pause", "resume", "close", "reopen", "veto"}
 
 
-def _python_module(args: list[str]) -> tuple[str, list[str]] | None:
-    """The module ``python [options] -m MODULE ARGS`` runs, and its arguments; None when it runs no module.
+# Python's own long options (3.12 and up): those that take no value, and the one that takes one. Any other long
+# option before ``-c``/``-m`` is one this parse doesn't know, so the launch is judged unknown (review of #976, round 3).
+_PYTHON_LONG_FLAGS = {"--help", "--help-env", "--help-xoptions", "--help-all", "--version"}
+_PYTHON_LONG_VALUED = "--check-hash-based-pycs"
+
+
+def _python_launch(args: list[str]) -> tuple[str, str, list[str]] | None:
+    """What ``python [options] -m MODULE ARGS``, ``-c CODE ARGS`` or ``- ARGS`` runs: ``("m", MODULE, ARGS)``,
+    ``("c", CODE, ARGS)`` or ``("-", "", ARGS)`` (its program on stdin); ``("?", OPTION, ARGS)`` for a long option
+    this parse doesn't know, before any of those (fail closed); None for a script or neither.
 
     Short options are read as Python reads them: ``-Pm scout``, ``-IPm scout``, ``-mscout``, ``-W ignore -m scout``.
-    A letter that takes a value (``c``, ``m``, ``W``, ``X``) takes the rest of its cluster, else the next word.
+    A letter that takes a value (``c``, ``m``, ``W``, ``X``) takes the rest of its cluster, else the next word. Long
+    options: ``--check-hash-based-pycs never`` (or ``=never``) takes a value, :data:`_PYTHON_LONG_FLAGS` none.
     """
     i = 0
     while i < len(args):
         a = args[i]
-        if a == "--" or not a.startswith("-") or a.startswith("--") or a == "-":
-            return None  # a script, stdin, or the end of python's own options
+        if a == "-":
+            return "-", "", args[i + 1 :]  # its program on stdin
+        if a == "--" or not a.startswith("-"):
+            return None  # a script, or the end of python's own options
+        if a.startswith("--"):
+            if a in _PYTHON_LONG_FLAGS or a.startswith(_PYTHON_LONG_VALUED + "="):
+                i += 1
+            elif a == _PYTHON_LONG_VALUED:
+                i += 2
+            else:
+                return "?", a, args[i + 1 :]
+            continue
         for at, letter in enumerate(a[1:], 1):
             if letter in "cmWX":
                 value, used = (a[at + 1 :], 1) if at + 1 < len(a) else (args[i + 1] if i + 1 < len(args) else "", 2)
-                if letter == "m":
-                    return value, args[i + used :]
-                if letter == "c":
-                    return None  # an inline program, not a module
+                if letter in "cm":
+                    return letter, value, args[i + used :]
                 i += used
                 break
         else:
@@ -526,17 +543,135 @@ def _python_module(args: list[str]) -> tuple[str, list[str]] | None:
     return None
 
 
+def _python_module(args: list[str]) -> tuple[str, list[str]] | None:
+    """The module ``python [options] -m MODULE ARGS`` runs, and its arguments; None when it runs no module
+    (:func:`_python_launch`)."""
+    launch = _python_launch(args)
+    return (launch[1], launch[2]) if launch is not None and launch[0] == "m" else None
+
+
+# A Python program that may start Scout's engine: it names `scout` where a module name can stand (`import sys,
+# scout.cli`, `"scout.cli"`, `'scout'`), not inside a path or word (`.scout-cache/`, `scout-plugin`, `/scout/`: a
+# dreaming run's `python3 - <<EOF` helper reading `.scout-cache/` is no launcher, replay of #976 round 2), or it runs
+# code it builds or loads at run time (exec, eval, compile, __import__, importlib, runpy, pkgutil), which can name
+# it in pieces (`import_module('sc'+'out.cli')`). Its argv may be scoutctl's (review of #976, round 2).
+_MAY_RUN_SCOUT = re.compile(
+    r"(?<![\w.\-/~])scout(?![\w\-])|(?<![\w.])(?:exec|eval|compile|__import__|getattr)\s*\("
+    r"|\b(?:importlib|import_module|runpy|run_path|run_module|pkgutil|resolve_name|builtins)\b|__builtins__"
+)
+
+
+def _may_run_scout(code: str) -> bool:
+    """Whether a ``python -c`` or stdin program may start Scout's engine (:data:`_MAY_RUN_SCOUT`): one the gate
+    can't read whole (a variable it can't fill in, a program piped from a command) counts."""
+    from scout.kb.program_reads import PIPED
+
+    return _MAY_RUN_SCOUT.search(code) is not None or "$" in code or PIPED in code
+
+
 def _scoutctl_args(name: str, args: list[str]) -> list[str] | None:
-    """The arguments a command gives scoutctl, by any path to scoutctl or as ``python -m scout``; else None."""
+    """The arguments a command gives scoutctl, by any path to scoutctl, as ``python -m`` any of Scout's modules
+    (``scout``, ``scout.cli``, ``scout.__main__``: what :mod:`scout.kb.program_reads` trusts as Scout's own, review
+    of #976), or as any ``python -c`` or ``python -`` program: one may load a helper that starts Scout's engine
+    (``sys.path.insert(0, 'tmp'); import h``, a ``sitecustomize`` on ``PYTHONPATH``, a link to Scout's package under
+    another name), which its text doesn't show (review of #976, round 3); else None."""
     if name == "scoutctl":
         return args
-    if (
-        name.startswith("python")
-        and (module := _python_module(args)) is not None
-        and module[0] in ("scout", "scout.cli")
-    ):
-        return module[1]
-    return None
+    if not name.startswith("python"):
+        return None
+    launch = _python_launch(args)
+    if launch is None:
+        return None
+    kind, value, rest = launch
+    if kind == "m":
+        return rest if value.split(".")[0] == "scout" else None
+    return rest if kind in ("c", "-") else None  # "?": python refuses the option, and _kb_read denies it
+
+
+def _unquoted_code(code: str) -> str:
+    """A ``-c`` program as the word the shell hands over spells it, its outer quotes gone."""
+    if len(code) >= 2 and code[0] == code[-1] and code[0] in "'\"":
+        return code[1:-1]
+    return code
+
+
+_LITERAL = re.compile(r"""(['"])((?:\\.|(?!\1).)*?)\1""")
+
+
+def _joined_literals(code: str) -> list[str]:
+    """A program's string literals, those written side by side or joined with ``+`` as one (``'knowledge-' +
+    'base/x.md'``)."""
+    out: list[str] = []
+    current: str | None = None
+    last = 0
+    for m in _LITERAL.finditer(code):
+        if current is not None and re.fullmatch(r"\s*(?:\+\s*)?", code[last : m.start()]):
+            current += m[2]
+        else:
+            if current:
+                out.append(current)
+            current = m[2]
+        last = m.end()
+    if current:
+        out.append(current)
+    return out
+
+
+# A string literal that may be a file's name: a path, or a note's or data file's name (`'people/p.md'`). Other
+# literals (`d.get('scout')`, `r'x$'`) aren't judged: in a run whose cwd is inside the KB every word would resolve
+# there (review of #976, round 3).
+_PATH_LIKE = re.compile(r"/|\.(?:md|txt|json|ya?ml)$", re.IGNORECASE)
+
+
+def _argv_files(rest: list[str]) -> list[str]:
+    """The words of a program's argv judged as files: every word, and the value of an ``--option=value``; an
+    option word on its own isn't a file's name."""
+    out: list[str] = []
+    for word in rest:
+        if not word.startswith("-"):
+            out.append(word)
+        elif word.startswith("--") and "=" in word:
+            out.append(word.split("=", 1)[1])
+    return out
+
+
+def _python_scout_reads(name: str, args: list[str], stdin: list[str]) -> list[str] | None:
+    """What a ``python -c`` or ``python -`` program may hand Scout's engine as a file.
+
+    Any such program: the value after a ``--file`` literal in its text (``sys.argv=[…, '--file', 'p.md']``), as a
+    helper it loads may start Scout (``sys.path.insert(0, 'tmp'); import h``, a ``sitecustomize``) where its text
+    doesn't show it (review of #976, round 4); _kb_read judges the ``--file`` options of its argv the same way
+    (:func:`_scoutctl_args`). Its other operands keep the generic rules: a KB note handed to it is recorded, and an
+    edit of one is a recorded edit.
+
+    One whose text may start Scout itself (:func:`_may_run_scout`), besides: every word of its argv (``… main()" lab
+    standing set t --file knowledge-base/x.md``, or a note it reads into an argv it builds from ``sys.argv[1]``; the
+    value of an ``--option=value`` too), and every string literal of it that may be a file's name (:data:`_PATH_LIKE`).
+
+    ``stdin``: the program a ``python -`` reads (here-documents, a pipe's text). None for any other command, and when
+    there is nothing to judge."""
+    if not name.startswith("python"):
+        return None
+    launch = _python_launch(args)
+    if launch is None or launch[0] not in ("c", "-"):
+        return None  # a script, a module (_scoutctl_args reads Scout's own), or an unknown option (_kb_read denies)
+    kind, value, rest = launch
+    if kind == "c":
+        codes = [_unquoted_code(v) for v in _substitute(value)]  # `C='…'; python3 -c "$C"`
+    else:
+        from scout.kb.program_reads import PIPED
+
+        codes = stdin or [PIPED]  # `python3 - … <<EOF`; nothing the gate can see is a program it can't read
+    from scout.kb.other_reads import scoutctl_reads
+
+    literals = [lit for code in codes for lit in _joined_literals(code)]
+    # An argv it builds for a helper that starts Scout (`import h; sys.argv=[…, '--file', 'p.md']; h.main()`): the
+    # value after a `--file` literal is judged whatever the text says, as the --file options of its argv are.
+    paths = [lit for lit in scoutctl_reads(literals) if lit != "-"]
+    if not any(_may_run_scout(code) for code in codes):
+        return [_shield_single(lit) for lit in paths] or None
+    paths += [lit for lit in literals if _PATH_LIKE.search(lit)]
+    return [*_argv_files(rest), *(_shield_single(lit) for lit in paths)]
 
 
 def _lab_owner_verb(name: str, args: list[str]) -> bool:
@@ -580,20 +715,10 @@ _ENGINE_OWNER = {"promote", "discard", "list", "inspect"}
 
 
 def _scoutctl_words(name: str, args: list[str]) -> list[str] | None:
-    """A scoutctl call's words (no options), by any path to scoutctl or as ``python -m scout`` / ``-m scout.cli``;
-    else None. Other launchers (``-c``, runpy, a copied scoutctl) are left to the write sandbox and the commands'
-    own owner check."""
-    if name == "scoutctl":
-        rest = args
-    elif (
-        name.startswith("python")
-        and (module := _python_module(args)) is not None
-        and module[0] in ("scout", "scout.cli")
-    ):
-        rest = module[1]
-    else:
-        return None
-    return [a for a in rest if not a.startswith("-")]
+    """A scoutctl call's words (no options), launched as :func:`_scoutctl_args` reads it; else None. Other launchers
+    (a script file, a copied scoutctl) are left to the write sandbox and the commands' own owner check."""
+    rest = _scoutctl_args(name, args)
+    return None if rest is None else [a for a in rest if not a.startswith("-")]
 
 
 def _engine_owner(name: str, args: list[str]) -> bool:
@@ -2384,6 +2509,16 @@ def _kb_read(
             where = cwd if stripped.chdir is None else _into(cwd, _substitute(stripped.chdir)[0])
             inputs, _lists = raw_read._archive_inputs(name, stripped.words[1:])
             targets += [(word, where, "covers") for word in inputs if word != raw_read._UNSEEN]
+        if name.startswith("python") and (_python_launch(stripped.words[1:]) or ("",))[0] == "?":
+            targets.append(("", cwd, "deny"))  # a long option the launch parse doesn't know (fail closed)
+        scoutctl = _scoutctl_args(name, stripped.words[1:])
+        loads = _python_scout_reads(name, stripped.words[1:], programs or [])
+        if scoutctl is not None or loads is not None:  # `scoutctl lab standing set t --file knowledge-base/x.md`
+            from scout.kb.other_reads import scoutctl_reads
+
+            where = cwd if stripped.chdir is None else _into(cwd, _substitute(stripped.chdir)[0])
+            words = [*scoutctl_reads(scoutctl or []), *(loads or [])]
+            targets += [(word, where, "file") for word in words]
     for word, where, how in [*targets, *roots]:
         if how == "deny":
             return KB_READ  # a program naming the KB where the scan can't judge it (_other_targets)
