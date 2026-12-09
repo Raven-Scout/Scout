@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Settings > Action Items: the default view plus the options of the toolbar's
+/// Settings > Action Items: the default view plus the options of the page's
 /// View menu, all kept in `scout-display.json` in the vault root (#52).
 struct ActionItemsDisplaySection: View {
     @EnvironmentObject var service: DisplayProfileService
@@ -10,13 +10,13 @@ struct ActionItemsDisplaySection: View {
             SettingsCard {
                 SettingsRow(
                     title: "Default view",
-                    help: "What Action Items opens in. The switch in the toolbar only changes the current view."
+                    help: "What Action Items opens in. The view switch on the page only changes the current view."
                 ) {
                     picker(\.defaultView, ActionItemsViewMode.allCases) { $0.displayName }
                 }
                 SettingsRow(
                     title: "Sort",
-                    help: "List and Board: order of tasks in each section and column. Topics keeps its own order."
+                    help: "List and Board: order of tasks in each section and column. Workstreams keeps its own order."
                 ) {
                     picker(\.sort, ActionItemsDisplay.Sort.allCases) { $0.displayName }
                 }
@@ -44,7 +44,7 @@ struct ActionItemsDisplaySection: View {
                 SettingsRow(title: "Planned time", help: "List: the /scout-plan block, estimate and actual time on a card.") {
                     SettingsToggle(isOn: service.binding(\.fields.plan))
                 }
-                SettingsRow(title: "Done range", help: "Topics: how far back the Done list goes. Clicking the range above the Done list changes it too.") {
+                SettingsRow(title: "Done range", help: "Workstreams: how far back the Done list goes. Clicking the range above the Done list changes it too.") {
                     Picker("", selection: service.binding(\.topics.doneRange)) {
                         ForEach(DoneRange.allCases, id: \.self) { Text($0.label.capitalizedFirst).tag($0) }
                     }

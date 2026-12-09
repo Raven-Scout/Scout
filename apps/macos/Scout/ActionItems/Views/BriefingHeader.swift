@@ -19,55 +19,44 @@ struct BriefingHeader: View {
     let isSelecting: Bool
     let revealInFinder: () -> Void
     /// Nil when there is no day file to open.
-    let openInKnowledgeBase: (() -> Void)?
+    let openInObsidian: (() -> Void)?
 
     static let searchPrompt = "Search action items, tickets, people"
 
     var body: some View {
-        Group {
-            if collapsed {
-                HStack(alignment: .center, spacing: 12) {
-                    titleLine
-                    if !activeFilters.isEmpty {
-                        Button(activeFilters.joined(separator: " · ")) { showFilters() }
-                            .buttonStyle(.dsChip(selected: false))
-                            .fixedSize()
-                            .help("Show the filters")
-                    }
-                    Spacer(minLength: 12)
-                    tools
-                }
-                .padding(.vertical, 9)
-            } else {
-                // One row when it fits; the controls go under the title on a narrow page.
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .bottom, spacing: 16) {
-                        titleBlock.fixedSize()
-                        Spacer(minLength: 16)
-                        tools
-                    }
-                    VStack(alignment: .leading, spacing: 12) {
-                        titleBlock
-                        tools
-                    }
-                }
-                .padding(.top, 22)
-                .padding(.bottom, 14)
-            }
+        // The title and the controls are the layout's two children in both states, so folding or
+        // unfolding the header, or a resize that moves the controls under the title, keeps the search
+        // field the same view: it keeps the keys and what is typed in it.
+        BriefingHeaderLayout(collapsed: collapsed) {
+            titleBlock
+            tools
         }
+        .padding(.top, collapsed ? 9 : 22)
+        .padding(.bottom, collapsed ? 9 : 14)
         .padding(.horizontal, 22)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(DS.Paper.base)
         .overlay(alignment: .bottom) { EditorialRule() }
     }
 
+    /// The title and the day, then the status line; collapsed, the filter chip instead of the status line.
     private var titleBlock: some View {
         VStack(alignment: .leading, spacing: 4) {
-            titleLine
-            Text(statusLine)
-                .dsFont(.label)
-                .foregroundStyle(DS.Ink.p3)
-                .lineLimit(1)
+            HStack(alignment: .center, spacing: 12) {
+                titleLine
+                if collapsed, !activeFilters.isEmpty {
+                    Button(activeFilters.joined(separator: " · ")) { showFilters() }
+                        .buttonStyle(.dsChip(selected: false))
+                        .fixedSize()
+                        .help("Show the filters")
+                }
+            }
+            if !collapsed {
+                Text(statusLine)
+                    .dsFont(.label)
+                    .foregroundStyle(DS.Ink.p3)
+                    .lineLimit(1)
+            }
         }
     }
 
@@ -103,12 +92,12 @@ struct BriefingHeader: View {
 
     private var searchField: some View {
         TextField(Self.searchPrompt, text: $search)
-            .focused(searchFocused)
             // Escape clears the search, as the system search field did.
             .onExitCommand { search = "" }
             .accessibilityLabel(Self.searchPrompt)
             .padding(.leading, 16)
-            .dsField()
+            // The page's focus binding is the field's only one: ⌘F sets it, and the well rings from it.
+            .dsField(focus: searchFocused)
             .overlay(alignment: .leading) {
                 Image(systemName: "magnifyingglass")
                     .font(DS.font(.caption))
@@ -125,8 +114,8 @@ struct BriefingHeader: View {
                 Button(isSelecting ? "Finish selecting" : "Select action items to copy", action: selectToCopy)
             }
             Button("Reveal in Finder", action: revealInFinder)
-            if let openInKnowledgeBase {
-                Button("Open in Knowledge Base", action: openInKnowledgeBase)
+            if let openInObsidian {
+                Button("Open in Obsidian", action: openInObsidian)
             }
         } label: {
             Image(systemName: "ellipsis")
@@ -137,6 +126,68 @@ struct BriefingHeader: View {
         .fixedSize()
         .help("More")
         .accessibilityLabel("More")
+    }
+}
+
+/// Places the header's title and controls: side by side when both fit (`BriefingHeaderModel.controlsBeside`),
+/// the controls under the title otherwise. A layout, not two stacks, so the controls keep their identity
+/// whichever way they are placed.
+private struct BriefingHeaderLayout: Layout {
+    let collapsed: Bool
+    let lineSpacing: CGFloat = 12
+
+    private struct Plan {
+        var beside: Bool
+        var title: CGSize
+        var tools: CGSize
+        var size: CGSize
+    }
+
+    private func plan(_ proposal: ProposedViewSize, _ subviews: Subviews) -> Plan {
+        let titleView = subviews[0], toolsView = subviews[1]
+        let titleIdeal = titleView.sizeThatFits(.unspecified)
+        let toolsIdeal = toolsView.sizeThatFits(.unspecified)
+        let gap = BriefingHeaderModel.rowSpacing
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? (titleIdeal.width + gap + toolsIdeal.width)
+        let beside = BriefingHeaderModel.controlsBeside(titleWidth: titleIdeal.width, controlsWidth: toolsIdeal.width,
+                                                        available: width, collapsed: collapsed)
+        if beside {
+            let tools = toolsView.sizeThatFits(ProposedViewSize(width: min(toolsIdeal.width, width), height: nil))
+            let title = titleView.sizeThatFits(ProposedViewSize(width: max(0, width - tools.width - gap), height: nil))
+            return Plan(beside: true, title: title, tools: tools,
+                        size: CGSize(width: max(width, title.width + gap + tools.width),
+                                     height: max(title.height, tools.height)))
+        }
+        let title = titleView.sizeThatFits(ProposedViewSize(width: width, height: nil))
+        let tools = toolsView.sizeThatFits(ProposedViewSize(width: width, height: nil))
+        return Plan(beside: false, title: title, tools: tools,
+                    size: CGSize(width: max(width, title.width, tools.width),
+                                 height: title.height + lineSpacing + tools.height))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard subviews.count == 2 else { return .zero }
+        let p = plan(proposal, subviews)
+        // Offered less than the narrowest it can be, it answers with that minimum, so a measurement at a
+        // tiny width reports what the header really needs.
+        if let w = proposal.width, w.isFinite, !p.beside { return CGSize(width: max(p.title.width, p.tools.width), height: p.size.height) }
+        return p.size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 2 else { return }
+        let p = plan(ProposedViewSize(width: bounds.width, height: bounds.height), subviews)
+        if p.beside {
+            // Expanded, the controls line up with the status line; collapsed, the row is centred.
+            let titleY = collapsed ? bounds.midY - p.title.height / 2 : bounds.maxY - p.title.height
+            let toolsY = collapsed ? bounds.midY - p.tools.height / 2 : bounds.maxY - p.tools.height
+            subviews[0].place(at: CGPoint(x: bounds.minX, y: titleY), proposal: ProposedViewSize(p.title))
+            subviews[1].place(at: CGPoint(x: bounds.maxX - p.tools.width, y: toolsY), proposal: ProposedViewSize(p.tools))
+        } else {
+            subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.minY), proposal: ProposedViewSize(p.title))
+            subviews[1].place(at: CGPoint(x: bounds.minX, y: bounds.minY + p.title.height + lineSpacing),
+                              proposal: ProposedViewSize(p.tools))
+        }
     }
 }
 

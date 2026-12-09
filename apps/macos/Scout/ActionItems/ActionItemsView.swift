@@ -179,8 +179,14 @@ struct ActionItemsView: View {
             selectToCopy: viewMode == .list && loaded ? { toggleSelectionMode() } : nil,
             isSelecting: isSelecting,
             revealInFinder: { NSWorkspace.shared.activateFileViewerSelecting([docServiceExpectedURL()]) },
-            openInKnowledgeBase: loaded ? { [openKBNote] in openKBNote?(BriefingHeaderModel.vaultPath(of: docServiceExpectedURL(), in: scoutDirectory)) } : nil
+            openInObsidian: loaded ? { openDayFileInObsidian() } : nil
         )
+    }
+
+    /// The day file in Obsidian, as the Knowledge Base page opens a note there (the KB's index lacks it).
+    private func openDayFileInObsidian() {
+        guard let url = BriefingHeaderModel.obsidianURL(of: docServiceExpectedURL(), in: scoutDirectory),
+              NSWorkspace.shared.open(url) else { return setToast("Couldn't open the day file in Obsidian.") }
     }
 
     // MARK: - Content
@@ -376,21 +382,22 @@ struct ActionItemsView: View {
             .padding(.bottom, 64)
             .frame(maxWidth: .infinity, alignment: .center)
         }
-        // The header folds from the list's offset. Only the boolean leaves the closure, so the action runs
-        // once per fold, never per pixel (#83). Collapsing gives the list the header's height; a list that
-        // would then stop scrolling past the threshold never collapses (`canCollapse`), so the clamped
-        // offset cannot open the header again and fold it again in a loop.
-        .onScrollGeometryChange(for: Bool.self) { [headerCollapsed] geometry in
-            let offset = geometry.contentOffset.y + geometry.contentInsets.top
-            if headerCollapsed { return BriefingHeaderModel.isCollapsed(was: true, offset: offset) }
-            return BriefingHeaderModel.canCollapse(contentHeight: geometry.contentSize.height,
-                                                   viewportHeight: geometry.containerSize.height)
-                && BriefingHeaderModel.isCollapsed(was: false, offset: offset)
+        // The header folds from the list's offset (`collapsedAfterScroll`: hysteresis, no fold of a list
+        // too short to stay scrolled after it, none while searching). Only the boolean leaves the closure,
+        // so the action runs once per fold, never per pixel (#83).
+        .onScrollGeometryChange(for: Bool.self) { [headerCollapsed, searching] geometry in
+            BriefingHeaderModel.collapsedAfterScroll(
+                was: headerCollapsed, offset: geometry.contentOffset.y + geometry.contentInsets.top,
+                contentHeight: geometry.contentSize.height, viewportHeight: geometry.containerSize.height,
+                searching: searching)
         } action: { _, collapsed in
-            guard collapsed != headerCollapsed else { return }
+            guard collapsed != headerCollapsed, !searching else { return }
             withMotion(.easeInOut(duration: 0.16)) { headerCollapsed = collapsed }
         }
     }
+
+    /// The search field has the keys or holds text: the header does not fold or unfold under the typing.
+    private var searching: Bool { searchFocused || !filter.searchText.isEmpty }
 
     /// The top of the list, which the header's filter chip scrolls to.
     private static let listTopID = "briefing-list-top"

@@ -37,15 +37,18 @@ extension DS {
 
 private struct DSField: ViewModifier {
     var error: Bool
+    /// The caller's focus binding, when it moves the focus itself (⌘F); the field's own otherwise.
+    var focus: FocusState<Bool>.Binding?
     @Environment(\.isEnabled) private var isEnabled
-    @FocusState private var focused: Bool
+    @FocusState private var ownFocus: Bool
 
     func body(content: Content) -> some View {
         let colors = DS.fieldColors(enabled: isEnabled, error: error)
         let shape = RoundedRectangle(cornerRadius: DS.fieldCornerRadius)
+        let focused = focus ?? $ownFocus
         content
             .textFieldStyle(.plain)
-            .focused($focused)
+            .focused(focused)
             .font(DS.font(.body, weight: .medium))
             .foregroundStyle(colors.text.color)
             .padding(.horizontal, 10)
@@ -55,14 +58,15 @@ private struct DSField: ViewModifier {
                 shape.fill(colors.fill.color)
                     .overlay(shape.strokeBorder(colors.stroke.color, lineWidth: error ? 1 : 0.5))
             )
-            .dsFocusRing(focused, cornerRadius: DS.fieldCornerRadius)
+            .dsFocusRing(focused.wrappedValue, cornerRadius: DS.fieldCornerRadius)
     }
 }
 
 extension View {
     /// The design system's text field: a recessed well that draws its own
-    /// focus, disabled and error states. Apply it to a `TextField`.
-    func dsField(error: Bool = false) -> some View {
-        modifier(DSField(error: error))
+    /// focus, disabled and error states. Apply it to a `TextField`. Pass `focus` to move the keys to the
+    /// field from elsewhere (a ⌘F): it is then the field's one focus binding, so there are never two.
+    func dsField(error: Bool = false, focus: FocusState<Bool>.Binding? = nil) -> some View {
+        modifier(DSField(error: error, focus: focus))
     }
 }

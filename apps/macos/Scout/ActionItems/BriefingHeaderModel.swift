@@ -10,9 +10,14 @@ nonisolated enum BriefingHeaderModel {
     static let collapseAfter: CGFloat = 70
     /// List scrolled back above this: expand.
     static let expandBefore: CGFloat = 8
-    /// The most height collapsing gives the list: the status line, the filter row and the smaller title,
-    /// with room for the largest text size. A bound, not a measurement, so it never feeds back into layout.
+    /// The most height collapsing gives the list: the open header plus the filter row, less the one-row
+    /// header. Measured (`PageLayoutTests.collapsingGivesBackNoMoreThanTheBound`): 81 pt on a 1059 pt page
+    /// and 123 pt on the 849 pt page at the minimum window (controls under the title) at the Standard text
+    /// size; 145 pt on both at Largest. 200 pt covers them with room for a longer day or status line. A
+    /// bound, not a measurement taken at run time, so it never feeds back into layout.
     static let headerGivesBack: CGFloat = 200
+    /// Space between the title and the controls when they share a row.
+    static let rowSpacing: CGFloat = 16
 
     static func isCollapsed(was: Bool, offset: CGFloat) -> Bool {
         was ? offset >= expandBefore : offset > collapseAfter
@@ -26,14 +31,28 @@ nonisolated enum BriefingHeaderModel {
         contentHeight - viewportHeight > collapseAfter + headerGivesBack
     }
 
+    /// The fold a scroll of the list leaves. While the reader is searching (the field has the keys, or holds
+    /// text) the header stays as it is: a search that shortens the list clamps its offset, and opening the
+    /// header then would move the field under the reader's typing.
+    static func collapsedAfterScroll(was: Bool, offset: CGFloat, contentHeight: CGFloat, viewportHeight: CGFloat,
+                                     searching: Bool) -> Bool {
+        if searching { return was }
+        if was { return isCollapsed(was: true, offset: offset) }
+        return canCollapse(contentHeight: contentHeight, viewportHeight: viewportHeight)
+            && isCollapsed(was: false, offset: offset)
+    }
+
+    /// Whether the controls sit beside the title, or under it on a page too narrow for both. Collapsed, they
+    /// always share the row and the day gives way.
+    static func controlsBeside(titleWidth: CGFloat, controlsWidth: CGFloat, available: CGFloat,
+                               collapsed: Bool) -> Bool {
+        collapsed || titleWidth + rowSpacing + controlsWidth <= available
+    }
+
     /// "Tuesday, December 8"
     static func dayTitle(_ day: Date, calendar: Calendar, locale: Locale) -> String {
-        let fmt = DateFormatter()
-        fmt.calendar = calendar
-        fmt.locale = locale
-        fmt.timeZone = calendar.timeZone
-        fmt.dateFormat = "EEEE, MMMM d"
-        return fmt.string(from: day)
+        day.formatted(Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
+            .weekday(.wide).month(.wide).day())
     }
 
     /// "Today · Week 50 · Q4 · updated 07:30" / "Earlier day · Week 50 · Q4 · updated 19:06"
@@ -46,16 +65,16 @@ nonisolated enum BriefingHeaderModel {
         }
         var iso = Calendar(identifier: .iso8601)
         iso.timeZone = calendar.timeZone
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = calendar.timeZone
         let week = iso.component(.weekOfYear, from: day)
-        let quarter = (calendar.component(.month, from: day) - 1) / 3 + 1
+        let quarter = (gregorian.component(.month, from: day) - 1) / 3 + 1
         var parts = [which, "Week \(week)", "Q\(quarter)"]
         if let fileModified {
-            let fmt = DateFormatter()
-            fmt.calendar = calendar
-            fmt.locale = locale
-            fmt.timeZone = calendar.timeZone
-            fmt.dateFormat = "HH:mm"
-            parts.append("updated \(fmt.string(from: fileModified))")
+            let time = Date.VerbatimFormatStyle(
+                format: "\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits)",
+                locale: locale, timeZone: calendar.timeZone, calendar: gregorian)
+            parts.append("updated \(fileModified.formatted(time))")
         }
         return parts.joined(separator: " · ")
     }
@@ -71,11 +90,12 @@ nonisolated enum BriefingHeaderModel {
         return names
     }
 
-    /// The day file's path inside the vault, for "Open in Knowledge Base"; the file name when it lies
-    /// outside the vault.
-    static func vaultPath(of file: URL, in vault: URL) -> String {
+    /// The `obsidian://` link that opens the day file at its path in the vault, as the Knowledge Base page's
+    /// "Open in Obsidian" does (`LinkSchemePolicy.obsidianOpenURL`).
+    static func obsidianURL(of file: URL, in vault: URL) -> URL? {
         let path = file.standardizedFileURL.path
         let root = vault.standardizedFileURL.path + "/"
-        return path.hasPrefix(root) ? String(path.dropFirst(root.count)) : file.lastPathComponent
+        return LinkSchemePolicy.obsidianOpenURL(
+            file: path.hasPrefix(root) ? String(path.dropFirst(root.count)) : file.lastPathComponent)
     }
 }

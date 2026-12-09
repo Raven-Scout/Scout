@@ -35,6 +35,40 @@ struct BriefingHeaderModelTests {
         #expect(!BriefingHeaderModel.canCollapse(contentHeight: 300, viewportHeight: 600))
     }
 
+    /// The fold a scroll leaves: the hysteresis and the short-list guard together, and nothing moves while
+    /// the reader is searching (focused field or text in it), so typing never moves the header.
+    @Test func scrollFoldsOnlyWhenNotSearching() {
+        func fold(was: Bool, offset: CGFloat, content: CGFloat = 3000, searching: Bool = false) -> Bool {
+            BriefingHeaderModel.collapsedAfterScroll(was: was, offset: offset, contentHeight: content,
+                                                     viewportHeight: 600, searching: searching)
+        }
+        #expect(fold(was: false, offset: 100))
+        #expect(!fold(was: false, offset: 100, content: 700))
+        #expect(fold(was: true, offset: 30))
+        #expect(!fold(was: true, offset: 0))
+        #expect(!fold(was: false, offset: 500, searching: true))
+        #expect(fold(was: true, offset: 0, searching: true))
+    }
+
+    /// The controls sit beside the title when both fit, under it otherwise; collapsed, always beside.
+    @Test func controlsGoUnderTheTitleOnlyWhenTheyDoNotFit() {
+        let gap = BriefingHeaderModel.rowSpacing
+        #expect(BriefingHeaderModel.controlsBeside(titleWidth: 500, controlsWidth: 400, available: 900 + gap,
+                                                   collapsed: false))
+        #expect(!BriefingHeaderModel.controlsBeside(titleWidth: 500, controlsWidth: 400, available: 899 + gap,
+                                                    collapsed: false))
+        #expect(BriefingHeaderModel.controlsBeside(titleWidth: 500, controlsWidth: 400, available: 600,
+                                                   collapsed: true))
+    }
+
+    /// "Open in Obsidian" opens the day file at its path in the vault.
+    @Test func obsidianURLNamesTheDayFileInTheVault() {
+        let vault = URL(fileURLWithPath: "/tmp/vault")
+        let file = vault.appendingPathComponent("action-items/action-items-2026-12-09.md")
+        #expect(BriefingHeaderModel.obsidianURL(of: file, in: vault)?.absoluteString
+                == "obsidian://open?vault=Scout&file=action-items/action-items-2026-12-09.md")
+    }
+
     @Test func dayTitleIsWeekdayMonthDay() {
         #expect(BriefingHeaderModel.dayTitle(Self.date(8), calendar: Self.calendar, locale: Self.locale)
                 == "Tuesday, December 8")

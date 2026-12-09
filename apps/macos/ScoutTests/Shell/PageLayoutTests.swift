@@ -272,7 +272,7 @@ struct PageLayoutTests {
                            search: .constant(""), searchFocused: $focused,
                            date: .constant(Date()), today: Date(),
                            activeFilters: ["Snoozed", "Board"], showFilters: {},
-                           selectToCopy: nil, isSelecting: false, revealInFinder: {}, openInKnowledgeBase: nil)
+                           selectToCopy: nil, isSelecting: false, revealInFinder: {}, openInObsidian: nil)
         }
         let collapsed = await AccessibilityTree.nodes(of: header(collapsed: true), size: CGSize(width: 900, height: 80))
         let dump = collapsed.map(\.description).joined(separator: "\n")
@@ -283,6 +283,41 @@ struct PageLayoutTests {
         let open = await AccessibilityTree.nodes(of: header(collapsed: false), size: CGSize(width: 900, height: 160))
         #expect(open.shows("Week 50"), "status line missing:\n\(open.map(\.description).joined(separator: "\n"))")
         #expect(!open.shows("Snoozed · Board"), "the chip is for the collapsed header only")
+    }
+
+    /// `BriefingHeaderModel.headerGivesBack` bounds what collapsing gives the list: the open header and the
+    /// filter row, less the collapsed header. Measured at the standard and the largest text size, on the
+    /// narrowest and a wide page.
+    @Test func collapsingGivesBackNoMoreThanTheBound() throws {
+        let vault = try SmokeVault(); defer { vault.tearDown() }
+        @FocusState var focused: Bool
+        var filter = ActionItemsFilter.default
+        var view = ActionItemsViewMode.list
+        func header(collapsed: Bool) -> some View {
+            BriefingHeader(collapsed: collapsed, dayTitle: "Wednesday, September 30",
+                           statusLine: "Earlier day · Week 40 · Q3 · updated 07:30",
+                           search: .constant(""), searchFocused: $focused,
+                           date: .constant(Date()), today: Date(),
+                           activeFilters: ["Snoozed", "Urgent", "Board"], showFilters: {},
+                           selectToCopy: nil, isSelecting: false, revealInFinder: {}, openInObsidian: nil)
+        }
+        let strip = BriefingFilterStrip(filter: Binding(get: { filter }, set: { filter = $0 }),
+                                        view: Binding(get: { view }, set: { view = $0 }))
+            .environmentObject(vault.state.displayProfileService)
+        let previous = TextScale.shared.size
+        defer { TextScale.shared.size = previous }
+        for scale in [TextScale.Size.standard, .largest] {
+            TextScale.shared.size = scale
+            for width in [LayoutSize.pageWidth(window: LayoutSize.windowWidths[0]), 1059] {
+                let proposal = CGSize(width: width, height: 2000)
+                let open = LayoutHarness.size(of: header(collapsed: false), proposing: proposal).height
+                    + LayoutHarness.size(of: strip, proposing: proposal).height
+                let folded = LayoutHarness.size(of: header(collapsed: true), proposing: proposal).height
+                #expect(open - folded <= BriefingHeaderModel.headerGivesBack,
+                        "collapsing gives \(open - folded) pt at \(scale), \(width) pt")
+                #expect(open - folded > 0)
+            }
+        }
     }
 
     /// Too narrow for the rail: its cards follow the list's last section, inside the list's scroll view.

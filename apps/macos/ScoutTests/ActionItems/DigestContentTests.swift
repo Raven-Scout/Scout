@@ -45,6 +45,23 @@ struct DigestContentTests {
         #expect(d.files[0].reason == "Alex changed the dates")
     }
 
+    /// Runs write `- **[[path|NAME]]**: reason`: a colon right after the link (or its closing `**`) separates
+    /// the reason, as the spaced dashes do. A colon further on is part of the reason.
+    @Test func colonAfterTheLinkSeparatesTheReason() throws {
+        let d = try digest("""
+        ### Files to Review
+        - **[[a/b|PROJ-1234]]**: moved to review
+        - [[c/d|PROJ-5678]]: Alex asked: is it done?
+        - **[[e/f|PROJ-9012]]** needs a note: see the thread
+        """)
+        #expect(d.files[0].name == "PROJ-1234")
+        #expect(d.files[0].note == "a/b")
+        #expect(d.files[0].reason == "moved to review")
+        #expect(d.files[1].name == "PROJ-5678")
+        #expect(d.files[1].reason == "Alex asked: is it done?")
+        #expect(d.files[2].reason == "needs a note: see the thread")
+    }
+
     @Test func digestWithoutHeadingsPutsEveryBulletInOther() throws {
         let d = try digest("""
         Scout ran 2 sessions.

@@ -66,9 +66,11 @@ nonisolated struct DigestContent: Equatable, Sendable {
             let after = String(text[link.range.upperBound...])
             let prefix = clean(before)
             let name = prefix.isEmpty ? linkName : prefix + " " + linkName
-            // The separator is only looked for after the link, past any closing `**`.
+            // The separator is only looked for after the link, past any closing `**`: a spaced dash, or a
+            // colon right there (`**[[path|NAME]]**: reason`). A colon further on belongs to the reason.
             let tail = String(after.drop { $0 == "*" })
-            let reasonSource = separators.first { tail.hasPrefix($0) }.map { String(tail.dropFirst($0.count)) } ?? tail
+            let reasonSource = separators.first { tail.hasPrefix($0) }.map { String(tail.dropFirst($0.count)) }
+                ?? (tail.hasPrefix(":") ? String(tail.dropFirst()) : tail)
             return FileLine(id: id, note: link.target, name: name, reason: clean(reasonSource))
         }
         if let range = firstSeparator(in: text) {
