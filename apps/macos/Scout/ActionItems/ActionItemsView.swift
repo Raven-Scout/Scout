@@ -372,8 +372,10 @@ struct ActionItemsView: View {
             preamble(doc.preamble)
         }
         let arranged = layout?.list ?? ActionItemsArrangement.Arranged(sections: listSections(doc), kinds: [:])
-        let (main, extra) = ExtraSections.split(arranged.sections)
-        let drawn = ListFolding.drawn(main)
+        // The extra block comes from the document as parsed; the filters and the arrangement only
+        // decide what the list draws.
+        let extra = ExtraSections.split(doc.sections).extra
+        let drawn = ListFolding.drawn(ExtraSections.removing(extra, from: arranged.sections))
         let ask = self.ask
         ForEach(drawn) { section in
             SectionView(

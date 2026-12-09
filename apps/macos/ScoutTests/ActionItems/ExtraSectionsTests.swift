@@ -78,4 +78,35 @@ struct ExtraSectionsTests {
         #expect(split.main == [urgent, parked])
         #expect(split.extra == [a, b])
     }
+
+    @Test func statusFilterEmptyingASectionDoesNotMakeItExtra() {
+        let doNow = Self.section(.neutral, title: "Do now", emoji: "🚨", tasks: [Self.task("Reply to Priya")])
+        let vendors = Self.section(.neutral, title: "Vendor follow-ups", bullets: ["Ask Alex"])
+        let document = [doNow, vendors]
+        let filter = ActionItemsFilter(kinds: [], status: .done, searchText: "")
+        let filtered = document.map(filter.applied(to:))
+        #expect(filtered[0].tasks.isEmpty)
+
+        let extra = ExtraSections.split(document).extra
+        #expect(extra == [vendors])
+        #expect(ExtraSections.removing(extra, from: filtered).map(\.id) == [doNow.id])
+    }
+
+    @Test func mergedOpenSectionIsNeverExtra() {
+        let urgent = Self.section(.urgent, title: "Urgent", tasks: [Self.task("Call Sam")], bullets: ["Note"])
+        let todo = Self.section(.todo, title: "To Do", tasks: [Self.task("Draft PROJ-1234")])
+        let vendors = Self.section(.neutral, title: "Vendor follow-ups", bullets: ["Ask Alex"])
+        let document = [urgent, todo, vendors]
+        let filter = ActionItemsFilter(kinds: [], status: .done, searchText: "")
+        let arranged = ActionItemsArrangement.arrange(
+            document.map(filter.applied(to:)), parents: [:], sort: .fileOrder, grouping: .none)
+        let merged = arranged.sections.first { $0.id == ActionItemsArrangement.mergedSectionID }
+        #expect(merged?.tasks.isEmpty == true)
+
+        let extra = ExtraSections.split(document).extra
+        #expect(extra == [vendors])
+        let main = ExtraSections.removing(extra, from: arranged.sections)
+        #expect(main.contains { $0.id == ActionItemsArrangement.mergedSectionID })
+        #expect(!main.contains { $0.id == vendors.id })
+    }
 }

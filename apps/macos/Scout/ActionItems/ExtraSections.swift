@@ -20,6 +20,14 @@ nonisolated enum ExtraSections {
         return (main, extra)
     }
 
+    /// `arranged` without the `extra` sections, matched by id. Classify the document as parsed, then use
+    /// this on what the page arranged: a status filter or search can empty a section's tasks, and the
+    /// merged "Open" section is built after parsing, so neither may be classified from the arranged list.
+    static func removing(_ extra: [ActionSection], from arranged: [ActionSection]) -> [ActionSection] {
+        let ids = Set(extra.map(\.id))
+        return arranged.filter { !ids.contains($0.id) }
+    }
+
     private static func isExtra(_ section: ActionSection) -> Bool {
         guard section.kind == .neutral, section.tasks.isEmpty, section.collapsed.isEmpty else { return false }
         let title = section.title.lowercased()

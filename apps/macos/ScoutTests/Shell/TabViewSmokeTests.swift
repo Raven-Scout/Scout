@@ -87,7 +87,7 @@ struct TabViewSmokeTests {
     }
 
     /// A heading the contract does not define, holding only bullets, is not dropped: it sits in one folded
-    /// block at the end of the page,.
+    /// block at the end of the page.
     @Test("a section outside the contract shows in the folded block")
     func extraSectionShowsInTheFoldedBlock() async throws {
         let vault = try SmokeVault(); defer { vault.tearDown() }
