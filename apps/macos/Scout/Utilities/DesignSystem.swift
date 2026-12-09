@@ -563,8 +563,14 @@ extension ButtonStyle where Self == DSCardButtonStyle {
 /// A single hairline rule, full width, for separating editorial sections.
 struct EditorialRule: View {
     var color: Color = DS.Rule.soft
+    /// `.vertical` draws a hairline between two columns.
+    var axis: Axis = .horizontal
     var body: some View {
-        Rectangle().fill(color).frame(height: 0.5)
+        if axis == .horizontal {
+            Rectangle().fill(color).frame(height: 0.5)
+        } else {
+            Rectangle().fill(color).frame(width: 0.5)
+        }
     }
 }
 

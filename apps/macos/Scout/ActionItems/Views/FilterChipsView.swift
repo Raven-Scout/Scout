@@ -66,7 +66,7 @@ extension ActionItemsFilter {
 /// Right: flat chip filters for section kinds, each with a kind marker
 /// and a small count badge.
 ///
-/// The full row (status segments plus eight chips) needs about 1,000 pt, more
+/// The full row (status segments plus every chip) needed about 1,000 pt, more
 /// than the page gets below a ~1,500 pt window (UI audit C6: at 1280 pt it
 /// ran off the left edge, at 1100 pt it clipped on both sides). So it steps
 /// down: first the chips fold into a "Sections" menu, then the status
@@ -78,14 +78,14 @@ struct FilterChipsView: View {
     /// No "Done" chip: the status filter's Done already shows the completed
     /// list (every finished task is gathered into the Done section), so the
     /// same word named two different controls side by side (UI audit T4).
+    /// No Meetings or Digest chip either: those are rail cards, not list
+    /// sections, so a chip for them would filter nothing.
     static let kindOptions: [(kind: ActionSection.Kind, label: String)] = [
         (.urgent,   "Urgent"),
         (.todo,     "To Do"),
         (.watching, "Watching"),
         (.personal, "Personal"),
         (.focus,    "Focus"),
-        (.meetings, "Meetings"),
-        (.digest,   "Digest"),
     ]
 
     var body: some View {

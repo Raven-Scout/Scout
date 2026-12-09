@@ -112,7 +112,7 @@ struct PageLayoutTests {
 
     @Test("the Action Items filter row fits beside its controls at every width")
     func actionItemsFilterRowFits() {
-        var filter = ActionItemsFilter(kinds: [.urgent, .watching, .digest], status: .snoozed, searchText: "")
+        var filter = ActionItemsFilter(kinds: [.urgent, .watching, .personal], status: .snoozed, searchText: "")
         let binding = Binding(get: { filter }, set: { filter = $0 })
         let minimum = LayoutHarness.minimumWidth(of: FilterChipsView(filter: binding), height: 40)
         // The view switch, View menu and Select beside it, plus the row's
@@ -129,7 +129,7 @@ struct PageLayoutTests {
         #expect(FilterChipsView.kindMenuTitle(for: []) == "Sections: All")
         #expect(FilterChipsView.kindMenuTitle(for: [.watching]) == "Sections: Watching")
         // Listed in chip order, not set order.
-        #expect(FilterChipsView.kindMenuTitle(for: [.digest, .urgent, .todo]) == "Sections: Urgent + 2")
+        #expect(FilterChipsView.kindMenuTitle(for: [.personal, .urgent, .todo]) == "Sections: Urgent + 2")
         #expect(FilterChipsView.statusTitle(.snoozed) == "Snoozed")
     }
 
@@ -139,6 +139,80 @@ struct PageLayoutTests {
         #expect(ActionItemsFilter.Status.allCases.map(FilterChipsView.statusTitle).contains("Done"))
         #expect(!FilterChipsView.kindOptions.map(\.label).contains("Done"))
         #expect(!FilterChipsView.kindOptions.map(\.kind).contains(.done))
+    }
+
+    // MARK: - Daily Briefing rail
+
+    /// A day with meetings and a digest, as the page reads it.
+    static let briefingDay = """
+        # Action Items — Wednesday, December 9, 2026
+
+        ## 🟡 To Do
+        - [ ] [#XI7391] Review the tracing job for Priya
+
+        ## 📅 Meetings
+        | Time | Meeting | Prep | Status |
+        |------|---------|------|--------|
+        | 09:00 | Planning with Alex | [[platform-standup/2026-12-09]] | confirmed |
+        | 14:00 | Review with Sam |  | tentative |
+
+        ## 📋 Scout Digest — Dec 9 (14:05)
+
+        **Scout ran 2 sessions today** (briefing, consolidation). Here is what needs your attention:
+
+        ### Files to Review
+        - **[[projects/the-demo]]** — Alex moved the PROJ-1234 launch
+
+        """
+
+    /// The Daily Briefing hosted at `width`, on a temp vault holding `briefingDay` as today's file.
+    static func briefingNodes(width: CGFloat) async throws -> [AccessibilityTree.Node] {
+        let vault = try SmokeVault(); defer { vault.tearDown() }
+        let today = ActionItemsDay.today()
+        try briefingDay.write(to: vault.state.actionItemsDirectory
+            .appendingPathComponent("action-items-\(ActionItemsDay.stem(for: today)).md"),
+                              atomically: true, encoding: .utf8)
+        await vault.state.actionItemsDocumentService.load(date: today)
+        return await AccessibilityTree.nodes(
+            of: ActionItemsView(scoutDirectory: vault.state.scoutDirectory,
+                                actionItemsDirectory: vault.state.actionItemsDirectory,
+                                startingOn: today)
+                .environmentObject(vault.state.actionItemsDocumentService)
+                .environmentObject(vault.state.actionItemsWriterBox)
+                .environmentObject(vault.state.actionItemsEnvState)
+                .environmentObject(vault.state.displayProfileService)
+                .environmentObject(vault.state.vaultUndo)
+                .environment(\.locale, Locale(identifier: "en_US")),
+            size: CGSize(width: width, height: 860))
+    }
+
+    /// Wide enough for both: the meetings and digest cards sit in their own column beside the list.
+    @Test func railBesideTheListAtFullWidth() async throws {
+        let nodes = try await Self.briefingNodes(width: 1280)
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        #expect(nodes.element("briefing-rail-beside") != nil, "rail not beside the list:\n\(dump)")
+        #expect(nodes.element("briefing-rail-below") == nil, "rail also below the list:\n\(dump)")
+        #expect(nodes.shows("Meetings today"), "meetings card missing:\n\(dump)")
+        #expect(nodes.shows("What Scout did"), "digest card missing:\n\(dump)")
+        #expect(nodes.shows("Needs your attention"), "files missing:\n\(dump)")
+        #expect(nodes.contains { $0.label == "Prep for Planning with Alex" }, "prep link missing:\n\(dump)")
+        #expect(nodes.shows("No prep file"), "row without prep missing:\n\(dump)")
+        // Drawn once, in the card: the list no longer has a Meetings section.
+        #expect(nodes.filter { $0.label.contains("Planning with Alex") || $0.value.contains("Planning with Alex") }
+                    .count == 2, "meeting drawn more than once:\n\(dump)")
+        #expect(!nodes.shows("📅"), "meetings still a list section:\n\(dump)")
+        // To Do never folds: its card is on the page without a click.
+        #expect(nodes.shows("Review the tracing job"), "To Do folded:\n\(dump)")
+    }
+
+    /// Too narrow for the rail: its cards follow the list's last section, inside the list's scroll view.
+    @Test func railBelowTheListWhenNarrow() async throws {
+        let nodes = try await Self.briefingNodes(width: 800)
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        #expect(nodes.element("briefing-rail-below") != nil, "rail not below the list:\n\(dump)")
+        #expect(nodes.element("briefing-rail-beside") == nil, "rail still beside the list:\n\(dump)")
+        #expect(nodes.shows("Meetings today"), "meetings card missing:\n\(dump)")
+        #expect(nodes.shows("What Scout did"), "digest card missing:\n\(dump)")
     }
 
     // MARK: - Sessions header and detail pane

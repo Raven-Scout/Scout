@@ -53,6 +53,10 @@ struct ActionItemsView: View {
     @State private var clickFocus = CardClickFocus()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.openKBNote) private var openKBNote
+    /// Whether the meetings and digest rail sits beside the list (`BriefingLayout`). Only this boolean
+    /// is kept, read from the page's own width, which the rail cannot change (#83).
+    @State private var railBeside = false
 
     /// `startingOn` opens the page on another day than today; tests use it to render an earlier day.
     init(scoutDirectory: URL, actionItemsDirectory: URL, startingOn: Date? = nil) {
@@ -216,8 +220,34 @@ struct ActionItemsView: View {
                 doneRange: displayProfile.binding(\.topics.doneRange)
             )
         } else {
-            listContent
+            HStack(alignment: .top, spacing: 0) {
+                listContent
+                if railBeside, case .loaded(let doc) = docService.state, let rail = rail(doc) {
+                    EditorialRule(axis: .vertical)
+                    ScrollView {
+                        rail
+                            .accessibilityElement(children: .contain)
+                            .accessibilityIdentifier("briefing-rail-beside")
+                            .padding(.leading, 16).padding(.trailing, 24).padding(.top, 28).padding(.bottom, 40)
+                    }
+                    .frame(width: BriefingLayout.railWidth)
+                }
+            }
+            // The page's width comes from the window, never from what the HStack holds, and only the
+            // boolean is stored, so flipping it cannot change the width it was read from.
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .onGeometryChange(for: Bool.self) { BriefingLayout.railBeside(pageWidth: $0.size.width) } action: {
+                railBeside = $0
+            }
         }
+    }
+
+    /// Today's meetings and the digest, from the document as parsed; nil when neither has anything to show.
+    private func rail(_ doc: ActionItemsDocument) -> BriefingRail? {
+        let sections = BriefingLayout.railSections(doc.sections)
+        guard BriefingRail.hasContent(meetings: sections.meetings, digest: sections.digest) else { return nil }
+        return BriefingRail(meetings: sections.meetings, digest: sections.digest, day: displayedDate,
+                            today: Self.today(), openNote: { [openKBNote] in openKBNote?($0) })
     }
 
     @ViewBuilder
@@ -354,14 +384,14 @@ struct ActionItemsView: View {
             .padding(.bottom, 64)
             .frame(maxWidth: .infinity, alignment: .center)
         }
-        .scrollIndicators(.visible)
     }
 
     /// Editorial reading page: dateline → preamble → filtered sections.
     ///
-    /// The page opens short (`ListFolding`): Focus and Urgent are drawn, every
-    /// other section is one header line that opens on a click, and a section
-    /// with nothing under its header is left out.
+    /// The page opens short (`ListFolding`): Focus, Urgent and To Do are drawn,
+    /// every other section is one header line that opens on a click, and a
+    /// section with nothing under its header is left out. Meetings and the
+    /// digest are rail cards (`BriefingRail`), never list sections.
     @ViewBuilder
     private func loadedContent(_ doc: ActionItemsDocument) -> some View {
         if !DayWriteRule.allowsWrites(displayed: displayedDate, today: Self.today()) {
@@ -375,7 +405,9 @@ struct ActionItemsView: View {
         // The extra block comes from the document as parsed; the filters and the arrangement only
         // decide what the list draws.
         let extra = ExtraSections.split(doc.sections).extra
-        let drawn = ListFolding.drawn(ExtraSections.removing(extra, from: arranged.sections))
+        let railSections = BriefingLayout.railSections(doc.sections)
+        let notListed = extra + [railSections.meetings, railSections.digest].compactMap { $0 }
+        let drawn = ListFolding.drawn(ExtraSections.removing(notListed, from: arranged.sections))
         let ask = self.ask
         ForEach(drawn) { section in
             SectionView(
@@ -400,6 +432,13 @@ struct ActionItemsView: View {
                 .dsFont(.body, .serif)
                 .foregroundStyle(DS.Ink.p3)
                 .padding(.top, 20)
+        }
+        // Too narrow for the rail beside the list: its cards follow the last section.
+        if !railBeside, let rail = rail(doc) {
+            rail
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("briefing-rail-below")
+                .padding(.top, 24)
         }
         if !ask.isSearching {
             ExtraSectionsView(sections: extra)

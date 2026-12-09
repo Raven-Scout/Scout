@@ -2,8 +2,8 @@ import Foundation
 
 /// Which sections of the Action Items List are open.
 ///
-/// The page opens short: Focus and Urgent are drawn, every other section is
-/// one header line with its count, and a click on that line opens it. A
+/// The page opens short: Focus, Urgent and To Do are drawn, every other
+/// section is one header line with its count, and a click on that line opens it. A
 /// section with nothing under its header is not drawn at all. What the reader
 /// asks for opens by itself: a search opens every section holding a match, a
 /// section chip opens the sections it names, and a link to a row opens the
@@ -31,11 +31,11 @@ nonisolated struct ListFolding: Equatable, Sendable {
 
     // MARK: - Rules
 
-    /// Focus and Urgent are the page itself and never fold. Nor does the one
-    /// list that "One list" grouping merges the open sections into, which
-    /// holds the urgent items.
+    /// Focus, Urgent and To Do are the page itself and never fold. Nor does
+    /// the one list that "One list" grouping merges the open sections into,
+    /// which holds the urgent items.
     static func neverFolds(_ section: ActionSection) -> Bool {
-        section.kind == .focus || section.kind == .urgent
+        section.kind == .focus || section.kind == .urgent || section.kind == .todo
             || section.id == ActionItemsArrangement.mergedSectionID
     }
 
