@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -140,6 +141,25 @@ def test_refresh_failure_still_reports(vault: Path, monkeypatch: pytest.MonkeyPa
     assert result.exit_code == 0
     assert "refresh failed: RuntimeError" in result.stderr
     assert "no index" not in result.stderr  # never the exception text: it can name a path
+    assert ATLAS in result.stdout
+
+
+def _raise_inside_the_engine(vault: Path) -> None:
+    from scout.kb.privacy import normalize_rel
+
+    normalize_rel(vault, vault.parent / "elsewhere" / "secret-name.md")  # ValueError, raised in kb/privacy.py
+
+
+def test_a_failed_refresh_or_backfill_says_where_it_failed(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The type alone ("refresh failed: ValueError") names nothing to look at.
+    The line now carries the engine frame that raised, and still never the text."""
+    monkeypatch.setattr(index, "run", lambda **kw: _raise_inside_the_engine(vault))
+    monkeypatch.setattr(collect, "backfill", lambda *a, **kw: _raise_inside_the_engine(vault))
+    result = usage(vault, "--backfill", env={"SCOUT_DATA_DIR": str(vault)})
+    assert result.exit_code == 0
+    for step in ("refresh", "backfill"):
+        assert re.search(rf"{step} failed: ValueError at kb/privacy\.py:\d+ in normalize_rel", result.stderr), step
+    assert "secret-name" not in result.stderr and str(vault.parent) not in result.stderr
     assert ATLAS in result.stdout
 
 

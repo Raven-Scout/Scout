@@ -16,11 +16,12 @@ def expand(raw: str) -> Path:
 
     A ``~name`` that is no user's home stays as typed: ``Path.expanduser`` raises RuntimeError for
     it, and a transcript is full of them (``head -n ~5``, an Office lock file ``~$report.docx``).
+    So does one with a NUL in the name, for which the lookup raises ValueError.
     """
     p = Path(raw)
     try:
         return p.expanduser()
-    except RuntimeError:
+    except (RuntimeError, ValueError):
         return p
 
 
@@ -35,7 +36,9 @@ def vault_rel(raw: object, cwd: Path, roots: Sequence[Path]) -> str | None:
     for root in roots:
         try:
             return normalize_rel(root, target)
-        except ValueError:
+        except (ValueError, RuntimeError):
+            # ValueError: outside this root, or no path at all (a NUL). RuntimeError: resolving
+            # it runs into a symlink loop (Python 3.12 and older raise). Either way no page here.
             continue
     return None
 

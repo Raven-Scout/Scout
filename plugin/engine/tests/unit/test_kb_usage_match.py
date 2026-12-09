@@ -28,6 +28,51 @@ def test_command_kb_paths_survives_tilde_tokens_that_are_no_home(tmp_path):
     assert command_kb_paths(cmd, tmp_path, [vault]) == []
 
 
+def test_a_tilde_token_with_a_null_byte_is_no_path(tmp_path):
+    """``~`` followed by a NUL makes the home lookup raise ValueError, not the
+    RuntimeError a missing user gives. A transcript can hold one (binary output
+    pasted into a command)."""
+    assert expand("~\x00x") == Path("~\x00x")
+    assert vault_rel("~\x00x", tmp_path, [tmp_path]) is None
+    assert vault_rel("~a\x00b/note.md", tmp_path, [tmp_path]) is None
+    vault = tmp_path / "v"
+    (vault / "knowledge-base").mkdir(parents=True)
+    cmd = "scoutctl kb read ~\x00x knowledge-base/a.md --repo ~\x00y"
+    assert command_kb_paths(cmd, vault, [vault]) == []
+    assert command_kb_paths("scoutctl kb read ~\x00x knowledge-base/a.md", vault, [vault]) == ["knowledge-base/a.md"]
+
+
+def test_a_path_through_a_symlink_loop_is_no_page(tmp_path):
+    """Resolving a path through a symlink loop raises RuntimeError on Python
+    3.12 and older. It names no page under that root; another root is still tried."""
+    looped, plain = tmp_path / "looped", tmp_path / "plain"
+    looped.mkdir()
+    (plain / "knowledge-base").mkdir(parents=True)
+    (looped / "a").symlink_to(looped / "b")
+    (looped / "b").symlink_to(looped / "a")
+    assert vault_rel("a/note.md", looped, [looped]) in (None, "a/note.md")  # newer Pythons don't raise
+    note = str(plain / "knowledge-base" / "n.md")
+    assert vault_rel(note, looped / "a", [looped, plain]) == "knowledge-base/n.md"
+
+
+def test_a_root_that_cannot_be_resolved_does_not_hide_the_next_one(tmp_path, monkeypatch):
+    from scout.kb import privacy
+
+    real = privacy.normalize_rel
+
+    def looping(root, target):
+        if root.name == "looped":
+            raise RuntimeError(f"Symlink loop from {target}")
+        return real(root, target)
+
+    monkeypatch.setattr(privacy, "normalize_rel", looping)
+    plain = tmp_path / "plain"
+    (plain / "knowledge-base").mkdir(parents=True)
+    note = str(plain / "knowledge-base" / "n.md")
+    assert vault_rel(note, tmp_path, [tmp_path / "looped"]) is None
+    assert vault_rel(note, tmp_path, [tmp_path / "looped", plain]) == "knowledge-base/n.md"
+
+
 def test_vault_rel_matches_worktree_root(tmp_path):
     vault, tree = tmp_path / "v", tmp_path / "wt"
     (vault / "knowledge-base").mkdir(parents=True)

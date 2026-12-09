@@ -17,7 +17,7 @@ import typer
 from typer.core import TyperGroup
 
 from scout import __version__
-from scout.errors import ConfigError, ScoutError
+from scout.errors import ConfigError, ScoutError, error_site
 from scout.plural import agree, count
 
 if TYPE_CHECKING:
@@ -2206,7 +2206,7 @@ def kb_usage(
                 try:
                     index.run(use_gh=False, render=False)
                 except Exception as e:
-                    print(f"scout: kb usage: refresh failed: {type(e).__name__}", file=sys.stderr)
+                    print(f"scout: kb usage: refresh failed: {error_site(e)}", file=sys.stderr)
             else:
                 print("scout: kb usage: refresh skipped: --repo is not the Scout data directory", file=sys.stderr)
         note: list[str] = []
@@ -2225,7 +2225,7 @@ def kb_usage(
                     + (f", {result.errors} errors" if result.errors else "")
                 )
             except Exception as e:
-                print(f"scout: kb usage: backfill failed: {type(e).__name__}", file=sys.stderr)
+                print(f"scout: kb usage: backfill failed: {error_site(e)}", file=sys.stderr)
         doc = usage_report(vault, who, since=start, now=now, page=rel)
         return Output(data=doc, lines=[*note, *render_text(doc)], labels=doc_labels(doc))
 
