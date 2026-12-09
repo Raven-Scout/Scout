@@ -1508,7 +1508,7 @@ def split_via_args(tokens: Sequence[str]) -> tuple[list[list[str]], int | bool |
             if value and not value.isdigit():
                 raise UsageError("--exclude-hubs=N needs a whole number N")
             hubs = int(value) if value else True
-        elif tok.startswith("--"):
+        elif tok.startswith("-"):  # a step or entity never starts with -, so this is a mistyped option
             raise UsageError(f"no such option: {tok}")
         else:
             chains[-1].append(tok)
@@ -1519,9 +1519,18 @@ def split_via_args(tokens: Sequence[str]) -> tuple[list[list[str]], int | bool |
     return chains, hubs
 
 
+VIA_TEXT_NAMES = 6  # connecting names one text line shows before "and N more"
+
+
+def _via_names(names: Sequence[str], total: int) -> str:
+    shown = ", ".join(names[:VIA_TEXT_NAMES])
+    rest = total - min(len(names), VIA_TEXT_NAMES)
+    return f"{shown} and {rest} more" if rest > 0 else shown
+
+
 def _via_evidence(ev: Mapping[str, Any]) -> str:
     if ev["via"]:
-        return f"{ev['start']}: via {', '.join(ev['via'])}"
+        return f"{ev['start']}: via {_via_names(ev['via'], ev['via_total'])}"
     rels = sorted({p[-1]["type"] for p in ev["paths"] if p})
     return f"{ev['start']}: {', '.join(rels)}"
 
@@ -1534,6 +1543,7 @@ def cmd_via(
     max_depth: int = 4,
     status: str | None = None,
     types: str | None = None,
+    limit: int = 50,
     kb_root: str | None = None,
     schema: str | None = None,
 ) -> Output:
@@ -1550,6 +1560,7 @@ def cmd_via(
             exclude_hubs=hubs,
             statuses=status.split(",") if status else None,
             types=types.split(",") if types else None,
+            limit=limit,
         )
     except ChainError as e:
         raise UsageError(str(e)) from e
@@ -1575,7 +1586,9 @@ def cmd_via(
             more = " (more paths)" if ev["more_paths"] else ""
             lines.append(f"      {_via_evidence(ev)}{more}")
     what = " and ".join(f"{' '.join(c)} from '{s}'" for c, s in zip(data["chains"], data["starts"], strict=True))
-    lines.append(f"\n{count(len(members), 'entity', 'entities')} at the end of {what}.")
+    lines.append(f"\n{count(data['total'], 'entity', 'entities')} at the end of {what}.")
+    if data["truncated"]:
+        lines.append(f"Showing the first {len(members)} (fewest hops first); --limit N shows more, --limit 0 all.")
     hub_note = data["hubs"]
     if hub_note is not None:
         dropped = hub_note["dropped"]

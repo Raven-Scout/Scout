@@ -44,7 +44,7 @@ from typing import Any
 from scout import __version__, safe_write
 from scout.errors import ConfigError
 from scout.kb.backend import Capabilities, _matches_scope, check_snapshot_sha
-from scout.kb.chain import DEFAULT_MAX_DEPTH, Chain, NodeInfo, run_chains
+from scout.kb.chain import DEFAULT_MAX_DEPTH, Chain, NodeInfo, run_chains, status_text
 from scout.kb.export_jsonl import PropertyGraph, build_property_graph
 from scout.kb.file_walk import Scope, walk
 from scout.kb.name_resolution import NOT_FOUND, RESOLVED, EntityResolution, resolve_entity_name
@@ -716,6 +716,7 @@ class RelateBackend:
         exclude_hubs: int | bool | None = None,
         statuses: Collection[str] | None = None,
         types: Collection[str] | None = None,
+        limit: int | None = None,
     ) -> dict[str, Any]:
         """:func:`~scout.kb.chain.run_chains` with each hop a Cypher match over ``r.ontology_type``."""
         with self:  # one snapshot and one connection for every hop of the walk
@@ -726,6 +727,7 @@ class RelateBackend:
                 exclude_hubs=exclude_hubs,
                 statuses=statuses,
                 types=types,
+                limit=limit,
             )
 
     def name_lookup(
@@ -804,7 +806,7 @@ class _RelateChainGraph:
             label = _decode_json_field(r.get("lj"))
             out[str(r["name"])] = NodeInfo(
                 type=str(r.get("type") or ""),
-                status=str(r.get("status") or ""),
+                status=status_text(r.get("status")),
                 label=label if isinstance(label, Mapping) else None,
             )
         return out

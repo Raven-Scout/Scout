@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from scout.errors import ConfigError
-from scout.kb.chain import DEFAULT_MAX_DEPTH, Chain, NodeInfo, run_chains
+from scout.kb.chain import DEFAULT_MAX_DEPTH, Chain, NodeInfo, run_chains, status_text
 from scout.kb.export_jsonl import HEADING_RE, PropertyGraph, build_property_graph, layer_of
 from scout.kb.lint_config import glob_match
 from scout.kb.name_resolution import EntityResolution, resolve_entity_name
@@ -163,6 +163,7 @@ class KBBackend(Protocol):
         exclude_hubs: int | bool | None = None,
         statuses: Collection[str] | None = None,
         types: Collection[str] | None = None,
+        limit: int | None = None,
     ) -> dict[str, Any]:
         """The entities at the end of typed relationship chains, intersected, with evidence (:mod:`scout.kb.chain`)."""
         ...
@@ -622,6 +623,7 @@ class FilesBackend:
         exclude_hubs: int | bool | None = None,
         statuses: Collection[str] | None = None,
         types: Collection[str] | None = None,
+        limit: int | None = None,
     ) -> dict[str, Any]:
         """:func:`~scout.kb.chain.run_chains` over :attr:`KnowledgeGraph.relationships` (inverses included)."""
         return run_chains(
@@ -631,6 +633,7 @@ class FilesBackend:
             exclude_hubs=exclude_hubs,
             statuses=statuses,
             types=types,
+            limit=limit,
         )
 
     def name_lookup(
@@ -666,13 +669,11 @@ class FilesBackend:
 
 
 def _entity_facts(ent: Mapping[str, Any]) -> NodeInfo:
-    """An entity's type, status and label as both backends store them (a non-scalar status is blank)."""
-    status = ent.get("status")
-    scalar = status is not None and not isinstance(status, (dict, list))
+    """An entity's type, status and label as both backends report them (:func:`~scout.kb.chain.status_text`)."""
     label = ent.get("_label")
     return NodeInfo(
         type=str(ent.get("type", "")).strip(),
-        status=str(status) if scalar else "",
+        status=status_text(ent.get("status")),
         label=label if isinstance(label, Mapping) else None,
     )
 

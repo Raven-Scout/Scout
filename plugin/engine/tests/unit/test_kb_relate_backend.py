@@ -625,7 +625,7 @@ def test_via_matches_the_files_backend_through_each_hop_query(tmp_path: Path) ->
     FilesBackend for every chain family and reader, and nothing, with no store opened, for one who sees nothing."""
     from scout.kb.backend import FilesBackend
     from scout.kb.chain import Chain, parse_steps
-    from tests.unit.test_kb_chain import build_chain_vault
+    from tests.unit.test_kb_chain import build_chain_vault, build_status_vault
 
     vault = build_chain_vault(tmp_path / "vault")
 
@@ -634,7 +634,7 @@ def test_via_matches_the_files_backend_through_each_hop_query(tmp_path: Path) ->
 
     cases: list[tuple[list[Chain], dict[str, Any]]] = [
         ([chain("Atlas Rollout", "any:person", "any:project")], {"exclude_hubs": True, "statuses": ["open"]}),
-        ([chain("Atlas Rollout", "any:person", "any:project")], {"exclude_hubs": 1}),
+        ([chain("Atlas Rollout", "any:person", "any:project")], {"exclude_hubs": 1, "limit": 1}),
         ([chain("Atlas Rollout", "any:person"), chain("Cedar Migration", "any:person")], {"exclude_hubs": True}),
         ([chain("Harbor Upgrade", "dependency_of,blocks+")], {"max_depth": 4, "statuses": ["open"]}),
         ([chain("Ghost task", "depends_on", "dependency_of")], {}),
@@ -648,6 +648,17 @@ def test_via_matches_the_files_backend_through_each_hop_query(tmp_path: Path) ->
             assert relate_b.via(chains, **opts) == files_b.via(chains, **opts), (reader, chains, opts)
         ghost = relate_b.via(cases[4][0])
         assert [m["entity"] for m in ghost["members"]] == (["Spec follow-up"] if reader == "owner" else [])
+    # A list, map or null status is blank in both: the store keeps the frontmatter text ("[active, paused]").
+    odd = build_status_vault(tmp_path / "odd")
+    clear_frontmatter_cache()
+    odd_files, odd_relate = FilesBackend(odd, "owner"), RelateBackend(odd, "owner", driver=_FakeRelateDriver())
+    for chains, opts in (
+        ([chain("Rin", "any:project")], {"statuses": ["open"]}),
+        ([chain("Rin", "any:project")], {"statuses": ["[active, paused]"]}),
+        ([chain("Tao", "any:project", "any:person")], {"exclude_hubs": 2}),
+    ):
+        assert odd_relate.via(chains, **opts) == odd_files.via(chains, **opts), (chains, opts)
+    assert odd_relate.via([chain("Rin", "any:project")], statuses=["[active, paused]"])["members"] == []
     nobody_driver = _FakeRelateDriver()
     nobody = RelateBackend(vault, "agent:person:priya@example.com", driver=nobody_driver)
     res = nobody.via(cases[0][0], **cases[0][1])

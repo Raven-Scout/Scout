@@ -2662,6 +2662,9 @@ def kb_via(
         None, "--status", help="Keep members with these statuses (comma-separated); 'open' = not done/archived/closed."
     ),
     type_: str | None = typer.Option(None, "--type", help="Keep members of these entity types (comma-separated)."),
+    limit: int = typer.Option(
+        50, "--limit", help="Most members returned, fewest hops first (default 50; 0 = all). Says when it cut."
+    ),
     reader: str | None = _R,
     as_json: bool = _J,
     repo: Path | None = _REPO,
@@ -2673,7 +2676,7 @@ def kb_via(
     Exact sets from typed relationship chains, with evidence. Use it for "which projects share a
     person with X", "who worked on both X and Y" and "what does a slip of X affect": it follows a
     chain of relationship types from START and returns every entity at the end, each with its hop
-    count and the nodes that connect it (no ranking, no cut-off).
+    count and the nodes that connect it (no ranking; --limit caps how many come back).
 
     \b
     STEP is REL[,REL...][+][:TYPE[,TYPE...]]:
@@ -2699,7 +2702,15 @@ def kb_via(
 
     def body(who: str, vault: Path) -> object:
         return cmd_via(
-            vault, who, chain or [], max_depth=max_depth, status=status, types=type_, kb_root=kb_root, schema=schema
+            vault,
+            who,
+            chain or [],
+            max_depth=max_depth,
+            status=status,
+            types=type_,
+            limit=limit,
+            kb_root=kb_root,
+            schema=schema,
         )
 
     _kb_run(args, reader, repo, as_json, body, kb_root)

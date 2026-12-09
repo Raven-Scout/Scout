@@ -32,10 +32,14 @@ ANY_REL = "any"
 DEFAULT_MAX_DEPTH = 4
 MAX_DEPTH_LIMIT = 50
 MAX_PATHS = 5
+MAX_VIA = 20  # connecting names kept per member and per evidence row; ``via_total`` counts them all
+DEFAULT_LIMIT = 50  # members ``kb via`` prints unless --limit says otherwise
 # A status that means the work is over. Everything else (blank included) is open.
 DONE_STATUS_RE = re.compile(r"(?i)\b(done|archived|complete|completed|closed|cancel+ed|retired)\b")
 OPEN_STATUS = "open"
-_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]*$")
+# Frontmatter text a YAML loader reads as null, a list or a map: no status, in both backends.
+_NULL_TEXT = frozenset({"", "null", "~"})
 
 
 class ChainError(ValueError):
@@ -61,7 +65,9 @@ def _names(raw: str, what: str, step: str) -> frozenset[str]:
         raise ChainError(f"step {step!r}: empty {what}")
     bad = [p for p in parts if not _NAME_RE.match(p)]
     if bad:
-        raise ChainError(f"step {step!r}: {what} {bad[0]!r} isn't a name (letters, digits, _ and -)")
+        raise ChainError(
+            f"step {step!r}: {what} {bad[0]!r} isn't a name (letters, digits, _ and -, not starting with -)"
+        )
     return frozenset(parts)
 
 
@@ -92,6 +98,21 @@ def parse_steps(texts: Sequence[str]) -> list[Step]:
     if not texts:
         raise ChainError("a chain needs at least one step, such as works_on or dependency_of+")
     return [parse_step(t) for t in texts]
+
+
+def status_text(value: Any) -> str:
+    """One entity status as both backends report it: blank for null, a list or a map.
+
+    :class:`~scout.kb.backend.FilesBackend` holds the parsed YAML value; RelateDB keeps the frontmatter
+    line's text when the parsed value isn't a scalar (``[a, b]``, ``null``). Both go through here, so a
+    status filter and the hub cutoff read the same status whichever backend answers.
+    """
+    if value is None or isinstance(value, (dict, list, tuple, set)):
+        return ""
+    text = str(value).strip()
+    if text.lower() in _NULL_TEXT or text[:1] in ("[", "{"):
+        return ""
+    return text
 
 
 def is_open(status: str) -> bool:
@@ -148,13 +169,16 @@ class _Reach:
     more: bool = False
 
     def add(self, hops: int, via: set[str], paths: Sequence[tuple[tuple[str, str], ...]], more: bool) -> None:
+        """Merge another way here; keep the :data:`MAX_PATHS` shortest paths (then by name), so a shortest
+        path is always among them and the first path is ``hops`` long."""
         self.hops = min(self.hops, hops)
         self.via |= via
-        for p in paths:  # distinct already: every path extends a distinct path by a distinct edge
-            if len(self.paths) >= MAX_PATHS:
-                self.more = True
-                break
-            self.paths.append(p)
+        # distinct already: every path extends a distinct path by a distinct edge
+        merged = sorted([*self.paths, *paths], key=lambda p: (len(p), p))
+        if len(merged) > MAX_PATHS:
+            self.more = True
+            merged = merged[:MAX_PATHS]
+        self.paths = merged
         self.more = self.more or more
 
 
@@ -257,17 +281,20 @@ class _Walker:
             fresh = sorted({t for n, _ in level for rel, t in out[n] if step.allows(rel) and t not in seen})
             self._prepare(fresh)
             nxt_level: list[tuple[str, tuple[tuple[str, str], ...]]] = []
+            entered: set[str] = set()  # reached at this depth: every edge to it here is a shortest one
             for node, path in level:
                 for rel, t in out[node]:
-                    if not step.allows(rel) or t in seen:
+                    if not step.allows(rel) or (t in seen and t not in entered):
                         continue
                     lands = self._lands(step, t)
                     # A single step never enters a node it can't land on, so only a hub it would enter counts.
                     if (not lands and not step.closure) or self.blocked(t):
                         continue
-                    seen.add(t)
                     step_path = (*path, (rel, t))
-                    nxt_level.append((t, step_path))
+                    if t not in entered:  # walk on from the first way in; the others are evidence only
+                        seen.add(t)
+                        entered.add(t)
+                        nxt_level.append((t, step_path))
                     if lands:
                         found.append((t, step_path))
             if not nxt_level:
@@ -290,8 +317,14 @@ def run_chains(
     exclude_hubs: int | bool | None = None,
     statuses: Collection[str] | None = None,
     types: Collection[str] | None = None,
+    limit: int | None = None,
 ) -> dict[str, Any]:
     """The entities at the end of every chain (an intersection when there are several), with evidence.
+
+    ``hops`` is the most any chain takes (each chain's own count is in ``evidence``), and members sort
+    by it, then by the chains' total, then by name. ``limit`` keeps the first ``limit`` members
+    (``None`` or 0: all); ``total`` and ``truncated`` say how many there were. Each ``via`` list keeps
+    :data:`MAX_VIA` names and ``via_total`` counts them all.
 
     ``exclude_hubs``: ``True`` drops hubs at :func:`default_hub_cutoff`, an int at that cutoff, ``None``
     or ``False`` keeps them. A hub is a non-project node with typed links to more than the cutoff of open
@@ -303,6 +336,8 @@ def run_chains(
         raise ChainError("no chain given")
     if not 1 <= max_depth <= MAX_DEPTH_LIMIT:
         raise ChainError(f"--max-depth must be between 1 and {MAX_DEPTH_LIMIT}")
+    if limit is not None and limit < 0:
+        raise ChainError("--limit needs 0 (all) or more")
     cutoff: int | None
     if exclude_hubs is None or exclude_hubs is False:
         cutoff = None
@@ -332,7 +367,7 @@ def run_chains(
             {
                 "start": c.start,
                 "hops": r[name].hops,
-                "via": sorted(r[name].via),
+                **_capped_via(r[name].via),
                 "paths": [list(p) for p in r[name].paths],
                 "more_paths": r[name].more,
             }
@@ -343,14 +378,22 @@ def run_chains(
                 "entity": name,
                 "type": info.type,
                 "status": info.status,
-                "hops": evidence[0]["hops"],
-                "via": sorted(set[str]().union(*(r[name].via for r in reaches))),
+                "hops": max(e["hops"] for e in evidence),
+                **_capped_via(set[str]().union(*(r[name].via for r in reaches))),
                 "evidence": evidence,
                 "label": info.label,
             }
         )
-    members.sort(key=lambda m: (m["hops"], m["entity"]))
-    mentioned = {v for m in members for v in m["via"]} | set(walker.dropped) | set(starts)
+    members.sort(key=lambda m: (m["hops"], sum(e["hops"] for e in m["evidence"]), m["entity"]))
+    total = len(members)
+    if limit:
+        members = members[:limit]
+    mentioned = (
+        {v for m in members for v in m["via"]}
+        | {v for m in members for e in m["evidence"] for v in e["via"]}
+        | set(walker.dropped)
+        | set(starts)
+    )
     walker._load_info(mentioned)
     known = graph.rel_types()
     named = {r for c in chains for s in c.steps for r in (s.rels or ())}
@@ -358,6 +401,8 @@ def run_chains(
         "starts": starts,
         "chains": [[s.text for s in c.steps] for c in chains],
         "members": members,
+        "total": total,
+        "truncated": len(members) < total,
         "hubs": None
         if cutoff is None
         else {
@@ -371,6 +416,10 @@ def run_chains(
         "unknown_rel_types": sorted(named - known),
         "labels": {n: _label(walker.info(n)) for n in sorted(mentioned)},
     }
+
+
+def _capped_via(names: Collection[str]) -> dict[str, Any]:
+    return {"via": sorted(names)[:MAX_VIA], "via_total": len(names)}
 
 
 def _label(info: NodeInfo | None) -> Mapping[str, Any] | None:

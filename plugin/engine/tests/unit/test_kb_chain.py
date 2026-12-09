@@ -29,6 +29,7 @@ from scout.kb.chain import (
     parse_step,
     parse_steps,
     status_matches,
+    status_text,
 )
 from scout.kb.ontology import KnowledgeGraph, clear_frontmatter_cache
 from scout.kb.raw_read import raw_kb_read
@@ -108,6 +109,30 @@ def build_chain_vault(vault: Path) -> Path:
 @pytest.fixture
 def vault(tmp_path: Path) -> Path:
     return build_chain_vault(tmp_path / "vault")
+
+
+def _bare_vault(vault: Path) -> Path:
+    clear_frontmatter_cache()
+    _write(vault, "scout-config.yaml", "schema_version: 1\n")
+    _write(vault, "knowledge-base/ontology/schema.yaml", ENGINE_SCHEMA.read_text(encoding="utf-8"))
+    return vault
+
+
+def build_status_vault(vault: Path) -> Path:
+    """Statuses YAML reads as a list, a map or null (blank in both backends), and Rin, who links to all of
+    them and so is a hub at any cutoff under 3: the three blank statuses count as open, Done Status doesn't."""
+    _bare_vault(vault)
+    for slug, name, status in (
+        ("list", "List Status", "[active, paused]"),
+        ("null", "Null Status", "null"),
+        ("map", "Map Status", "{phase: one}"),
+        ("done", "Done Status", "done"),
+    ):
+        _write(vault, f"knowledge-base/projects/{slug}/{slug}.md", _note(name, "project", status=status))
+    rin = [("works_on", p) for p in ("List Status", "Null Status", "Map Status", "Done Status")]
+    _write(vault, "knowledge-base/people/rin.md", _note("Rin", "person", rin))
+    _write(vault, "knowledge-base/people/tao.md", _note("Tao", "person", [("works_on", "List Status")]))
+    return vault
 
 
 # ----- the independent oracle (Track S's computed-family rules) ------------------------------------------
@@ -336,6 +361,7 @@ def test_unknown_types_are_reported_and_steps_validated(vault: Path) -> None:
         ("any,works_on", "already matches"),
         ("works_on:", "empty entity type"),
         (",", "empty relationship type"),
+        ("-1", "not starting with -"),
     ):
         with pytest.raises(ChainError, match=msg):
             parse_step(bad)
@@ -345,6 +371,27 @@ def test_unknown_types_are_reported_and_steps_validated(vault: Path) -> None:
         b.via([])
     with pytest.raises(ChainError, match="max-depth"):
         b.via([Chain("Atlas Rollout", (parse_step("works_on"),))], max_depth=0)
+
+
+def test_status_text_blanks_what_is_not_one_status() -> None:
+    for blank in (None, ["a", "b"], {"a": 1}, "", "null", "Null", "~", "[a, b]", "{a: b}"):
+        assert status_text(blank) == "", blank
+    assert status_text(" Active ") == "Active" and status_text(True) == "True" and status_text(3) == "3"
+
+
+def test_a_list_or_null_status_is_blank_and_counts_as_open(tmp_path: Path) -> None:
+    v = build_status_vault(tmp_path / "vault")
+    b = FilesBackend(v, "owner")
+    res = b.via([Chain("Rin", tuple(parse_steps(["any:project"])))])
+    assert {m["entity"]: m["status"] for m in res["members"]} == {
+        "Done Status": "done",
+        "List Status": "",
+        "Map Status": "",
+        "Null Status": "",
+    }
+    hub = b.via([Chain("Tao", tuple(parse_steps(["any:project", "any:person"])))], exclude_hubs=2)
+    assert hub["hubs"]["open_projects"] == 3 and hub["hubs"]["dropped"][0]["entity"] == "Rin"
+    assert hub["members"] == []
 
 
 def test_status_helpers() -> None:
@@ -371,6 +418,83 @@ def test_evidence_paths_are_capped_but_via_is_complete(tmp_path: Path) -> None:
     (bravo,) = [m for m in res["members"] if m["entity"] == "Bravo"]
     assert len(bravo["via"]) == 7
     assert len(bravo["evidence"][0]["paths"]) == 5 and bravo["evidence"][0]["more_paths"]
+
+
+def test_a_shortest_path_is_always_among_the_evidence(tmp_path: Path) -> None:
+    """Five 3-hop paths sort before the 2-hop one by name; the 2-hop one must still be shown, first."""
+    v = _bare_vault(tmp_path / "vault")
+    start = [("dependency_of", "Middle"), ("dependency_of", "Zulu")]
+    _write(v, "knowledge-base/projects/start.md", _note("Start", "project", start))
+    mid = [("dependency_of", f"Node {i}") for i in range(1, 6)]
+    _write(v, "knowledge-base/projects/middle.md", _note("Middle", "project", mid))
+    _write(v, "knowledge-base/projects/target.md", _note("Target", "project"))
+    for i in range(1, 6):
+        _write(v, f"knowledge-base/projects/n{i}.md", _note(f"Node {i}", "project", [("about", "Target")]))
+    _write(v, "knowledge-base/projects/zulu.md", _note("Zulu", "project", [("about", "Target")]))
+    res = FilesBackend(v, "owner").via([Chain("Start", tuple(parse_steps(["dependency_of+", "about"])))])
+    (target,) = [m for m in res["members"] if m["entity"] == "Target"]
+    ev = target["evidence"][0]
+    assert target["hops"] == ev["hops"] == 2
+    assert ev["paths"][0] == [("dependency_of", "Zulu"), ("about", "Target")]
+    assert [len(p) for p in ev["paths"]] == [2, 3, 3, 3, 3] and ev["more_paths"]
+
+
+def test_every_relationship_between_one_pair_is_evidence(tmp_path: Path) -> None:
+    v = _bare_vault(tmp_path / "vault")
+    _write(v, "knowledge-base/projects/alpha.md", _note("Alpha", "project"))
+    _write(v, "knowledge-base/people/kim.md", _note("Kim", "person", [("works_on", "Alpha"), ("owner_of", "Alpha")]))
+    res = FilesBackend(v, "owner").via([Chain("Alpha", tuple(parse_steps(["any:person"])))])
+    assert res["members"][0]["evidence"][0]["paths"] == [[("owned_by", "Kim")], [("worked_on_by", "Kim")]]
+    text = _kb(v, "via", "Alpha", "any:person")
+    assert "      Alpha: owned_by, worked_on_by" in text.stdout
+
+
+def test_with_and_a_member_is_as_far_as_its_longest_chain(tmp_path: Path) -> None:
+    """Zed is 1 hop from both starts, Ana 1 from Alpha but 2 from Bravo: Ana's hops are 2, so Zed comes first."""
+    v = _bare_vault(tmp_path / "vault")
+    _write(v, "knowledge-base/projects/alpha.md", _note("Alpha", "project"))
+    _write(v, "knowledge-base/projects/bravo.md", _note("Bravo", "project", [("depends_on", "Charlie")]))
+    _write(v, "knowledge-base/projects/charlie.md", _note("Charlie", "project"))
+    _write(v, "knowledge-base/people/zed.md", _note("Zed", "person", [("works_on", "Alpha"), ("works_on", "Bravo")]))
+    _write(v, "knowledge-base/people/ana.md", _note("Ana", "person", [("works_on", "Alpha"), ("works_on", "Charlie")]))
+    res = FilesBackend(v, "owner").via(
+        [Chain("Alpha", tuple(parse_steps(["any"]))), Chain("Bravo", tuple(parse_steps(["any+"])))], max_depth=2
+    )
+    assert [(m["entity"], m["hops"], [e["hops"] for e in m["evidence"]]) for m in res["members"]] == [
+        ("Zed", 1, [1, 1]),
+        ("Ana", 2, [1, 2]),
+    ]
+
+
+def test_output_is_bounded_and_says_so(tmp_path: Path) -> None:
+    v = _bare_vault(tmp_path / "vault")
+    _write(v, "knowledge-base/projects/alpha.md", _note("Alpha", "project"))
+    _write(v, "knowledge-base/projects/bravo.md", _note("Bravo", "project"))
+    for i in range(30):
+        rels = [("works_on", "Alpha"), ("works_on", "Bravo")]
+        _write(v, f"knowledge-base/people/p{i:02}.md", _note(f"Person {i:02}", "person", rels))
+    b = FilesBackend(v, "owner")
+    people = b.via([Chain("Alpha", tuple(parse_steps(["any"])))], limit=10)
+    assert len(people["members"]) == 10 and people["total"] == 30 and people["truncated"]
+    everyone = b.via([Chain("Alpha", tuple(parse_steps(["any"])))], limit=0)
+    assert len(everyone["members"]) == 30 and not everyone["truncated"]
+    with pytest.raises(ChainError, match="--limit"):
+        b.via([Chain("Alpha", tuple(parse_steps(["any"])))], limit=-1)
+    (bravo,) = b.via([Chain("Alpha", tuple(parse_steps(["any", "any"])))])["members"]
+    assert len(bravo["via"]) == 20 and bravo["via_total"] == 30
+    assert len(bravo["evidence"][0]["via"]) == 20 and bravo["evidence"][0]["via_total"] == 30
+
+    text = _kb(v, "via", "Alpha", "any", "any")
+    assert (
+        "      Alpha: via Person 00, Person 01, Person 02, Person 03, Person 04, Person 05 and 24 more" in text.stdout
+    )
+    cut = _kb(v, "via", "Alpha", "any", "--limit", "5")
+    assert "30 entities at the end of any from 'Alpha'." in cut.stdout
+    assert "Showing the first 5 (fewest hops first); --limit N shows more, --limit 0 all." in cut.stdout
+    assert cut.stdout.count("[1 hop]") == 5
+    data = json.loads(_kb(v, "via", "Alpha", "any", "--json").stdout)
+    assert len(data["members"]) == 30 and data["total"] == 30 and not data["truncated"]  # default limit 50
+    assert "Showing the first" not in _kb(v, "via", "Alpha", "any").stdout
 
 
 # ----- visibility ---------------------------------------------------------------------------------------
@@ -431,6 +555,8 @@ def test_split_via_args() -> None:
         (["A", "r", "--and"], "at least one step"),
         (["A", "r", "--exclude-hubs=x"], "whole number"),
         (["A", "r", "--bogus"], "no such option"),
+        (["A", "r", "-status", "open"], "no such option: -status"),
+        (["A", "r", "--exclude-hubs", "-1"], "no such option: -1"),
     ):
         with pytest.raises(UsageError, match=msg):
             split_via_args(bad)
@@ -481,6 +607,9 @@ def test_cli_refuses_what_it_cannot_run(vault: Path) -> None:
     assert _kb(vault, "via", "nothing-like-it", "works_on").exit_code == 2
     assert _kb(vault, "via", "Atlas Rollout", "works_on", "--max-depth", "0").exit_code == 2
     assert _kb(vault, "via", "Atlas Rollout", "works_on", "--exlude-hubs").exit_code == 2
+    assert _kb(vault, "via", "Atlas Rollout", "works_on", "--exclude-hubs", "-1").exit_code == 2
+    assert _kb(vault, "via", "Atlas Rollout", "works_on", "-status", "open").exit_code == 2
+    assert _kb(vault, "via", "Atlas Rollout", "works_on", "--limit", "-1").exit_code == 2
 
 
 def test_cli_help_tells_an_agent_when_to_use_it(vault: Path) -> None:
