@@ -663,13 +663,13 @@ See *Manual Reset* at the bottom of [`commands/scout-setup.md`](commands/scout-s
 - **Writes.** Files in your Scout folder (`~/Scout/` by default), committed to a local git repository on your machine.
 - **Sends to Claude.** What a session works on goes to Claude under your own Claude Code login, as with any Claude Code session.
 - **Contacts on its own.** GitHub (`github.com`, `api.github.com`, `raw.githubusercontent.com`) for the update check and release notes; `astral.sh` and PyPI when installing the engine. Only if you turn them on, with your own tokens: the Linear API (`api.linear.app`), Slack's search API (`slack.com`) for event triggers, the Telegram Bot API (`api.telegram.org`) for notifications and replies, and an Agnes server you name (see above).
-- **Sends to the Scout maintainers.** Nothing. There is no Scout server, account, analytics or telemetry.
+- **Sends to the Scout maintainers.** Nothing. There is no Scout server or account, and the plugin sends no analytics or telemetry.
 
 ## License & legal
 
 Scout is open-source under the [MIT License](../LICENSE).
 
-- **[Privacy Policy](../PRIVACY.md)** — Scout is local-first and collects nothing; your data stays on your machine. ([web version](https://raven-scout.github.io/Scout/privacy.html))
+- **[Privacy Policy](../PRIVACY.md)** — Scout is local-first, the plugin and apps collect nothing, and your data stays on your machine. ([web version](https://raven-scout.github.io/Scout/privacy.html))
 - **[Terms of Use](../TERMS.md)** — free, open-source, provided as-is. ([web version](https://raven-scout.github.io/Scout/terms.html))
 - **[Security Policy](https://github.com/Raven-Scout/.github/blob/main/SECURITY.md)** · **[Code of Conduct](https://github.com/Raven-Scout/.github/blob/main/CODE_OF_CONDUCT.md)**
 
