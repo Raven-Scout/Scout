@@ -61,8 +61,9 @@ nonisolated struct ActionSection: Identifiable, Equatable, Hashable, Sendable {
     /// task can tell which subhead it sits under (`subhead(above:)`).
     var subheadLines: [Int] = []
     /// `bullets` in file order, grouped under the `### ` heading above them
-    /// (`subhead` is nil for bullets before the first heading). Bullets only:
-    /// paragraphs are in `lead` or stay in `bullets`.
+    /// (`subhead` is nil for bullets before the first heading). Prose lines
+    /// under a heading are kept here too, in file order; prose before the first
+    /// heading is in `lead`.
     var bulletGroups: [BulletGroup] = []
     /// Paragraph text before the first `### ` (lines joined by a newline), or
     /// nil. The Scout Digest keeps its summary sentence here.

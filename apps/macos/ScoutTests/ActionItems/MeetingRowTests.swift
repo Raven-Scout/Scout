@@ -68,4 +68,25 @@ struct MeetingRowTests {
         ])))
         #expect(rows.map(\.name) == ["Design sync"])
     }
+
+    // MARK: - splitTableCells
+
+    @Test func unclosedLinkOpenerSplitsOnEveryPipe() {
+        #expect(splitTableCells(" 09:30 | Standup [[plat | upcoming ")
+            == [" 09:30 ", " Standup [[plat ", " upcoming "])
+    }
+
+    @Test func unaliasedLinkIsOneCell() {
+        #expect(splitTableCells(" 09:30 | Standup | [[note]] | upcoming ").count == 4)
+    }
+
+    @Test func aliasedLinksInTwoCellsOfOneRow() {
+        let cells = splitTableCells(" [[a|b]] | [[c/d|e]] | upcoming ")
+        #expect(cells == [" [[a|b]] ", " [[c/d|e]] ", " upcoming "])
+    }
+
+    @Test func escapedPipeStillSplits() {
+        // Pinned: an escaped pipe is not special today.
+        #expect(splitTableCells("a \\| b | c") == ["a \\", " b ", " c"])
+    }
 }

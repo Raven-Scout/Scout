@@ -40,28 +40,41 @@ nonisolated struct DigestContent: Equatable, Sendable {
 
     private static let separators = [" — ", " – ", " - "]
 
-    private static func fileLine(_ text: String, id: Int) -> FileLine {
-        if let link = FirstWikilink.first(in: text) {
-            let name = link.alias.flatMap { $0.isEmpty ? nil : $0 }
-                ?? link.target.split(separator: "/").last.map(String.init) ?? link.target
-            var rest = String(text[link.range.upperBound...])
-            rest = rest.drop { $0 == "*" || $0 == " " }.description
-            for sep in separators where rest.hasPrefix(sep.trimmingCharacters(in: .whitespaces)) {
-                rest = String(rest.dropFirst(sep.trimmingCharacters(in: .whitespaces).count))
-                break
+    private static func fileLine(_ raw: String, id: Int) -> FileLine {
+        var text = raw.trimmingCharacters(in: .whitespaces)
+        // A bold wrapper around the whole line is emphasis, not content.
+        if text.hasPrefix("**"), text.hasSuffix("**"), text.count > 4,
+           !text.dropFirst(2).dropLast(2).contains("**") {
+            text = String(text.dropFirst(2).dropLast(2))
+        }
+        func firstSeparator(in s: String) -> Range<String.Index>? {
+            separators.compactMap { s.range(of: $0) }.min { $0.lowerBound < $1.lowerBound }
+        }
+        func clean(_ s: String) -> String {
+            var t = s.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("**"), t.hasSuffix("**"), t.count > 4, !t.dropFirst(2).dropLast(2).contains("**") {
+                t = String(t.dropFirst(2).dropLast(2))
             }
-            return FileLine(id: id, note: link.target, name: name, reason: rest.trimmingCharacters(in: .whitespaces))
+            while t.hasPrefix("**") && !t.dropFirst(2).contains("**") { t = String(t.dropFirst(2)) }
+            while t.hasSuffix("**") && !t.dropLast(2).contains("**") { t = String(t.dropLast(2)) }
+            return t.trimmingCharacters(in: .whitespaces)
         }
-        var name = text
-        var reason = ""
-        let hit = separators.compactMap { sep in text.range(of: sep).map { ($0, sep) } }
-            .min { $0.0.lowerBound < $1.0.lowerBound }
-        if let (range, _) = hit {
-            name = String(text[..<range.lowerBound])
-            reason = String(text[range.upperBound...])
+        if let link = FirstWikilink.first(in: text) {
+            let linkName = link.alias.flatMap { $0.isEmpty ? nil : $0 }
+                ?? link.target.split(separator: "/").last.map(String.init) ?? link.target
+            let before = String(text[..<link.range.lowerBound])
+            let after = String(text[link.range.upperBound...])
+            let prefix = clean(before)
+            let name = prefix.isEmpty ? linkName : prefix + " " + linkName
+            // The separator is only looked for after the link, past any closing `**`.
+            let tail = String(after.drop { $0 == "*" })
+            let reasonSource = separators.first { tail.hasPrefix($0) }.map { String(tail.dropFirst($0.count)) } ?? tail
+            return FileLine(id: id, note: link.target, name: name, reason: clean(reasonSource))
         }
-        name = name.trimmingCharacters(in: .whitespaces)
-        if name.hasPrefix("**"), name.hasSuffix("**"), name.count >= 4 { name = String(name.dropFirst(2).dropLast(2)) }
-        return FileLine(id: id, note: nil, name: name, reason: reason.trimmingCharacters(in: .whitespaces))
+        if let range = firstSeparator(in: text) {
+            return FileLine(id: id, note: nil, name: clean(String(text[..<range.lowerBound])),
+                            reason: clean(String(text[range.upperBound...])))
+        }
+        return FileLine(id: id, note: nil, name: clean(text), reason: "")
     }
 }

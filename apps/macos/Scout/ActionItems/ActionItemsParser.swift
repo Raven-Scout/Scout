@@ -941,7 +941,15 @@ nonisolated extension ActionItemsParser {
             // Paragraph in a section
             if inSection && !stripped.isEmpty {
                 currentBullets.append(stripped)
-                if !inCollapsed && currentSubheads.isEmpty { currentLeadLines.append(stripped) }
+                if !inCollapsed {
+                    if currentSubheads.isEmpty {
+                        currentLeadLines.append(stripped)
+                    } else if let last = currentBulletGroups.last {
+                        // Prose under a heading is kept with that heading's lines.
+                        currentBulletGroups[currentBulletGroups.count - 1] =
+                            .init(subhead: last.subhead, bullets: last.bullets + [stripped])
+                    }
+                }
             }
             i += 1
         }
@@ -1142,22 +1150,31 @@ nonisolated extension ActionItemsParser {
 
 /// Splits a table row on `|`, except a pipe inside `[[...]]`: Obsidian writes
 /// an aliased link in a cell as `[[note|alias]]`, and cutting there would push
-/// every later cell one column to the right.
-nonisolated private func splitTableCells(_ inner: String) -> [String] {
+/// every later cell one column to the right. A `[[` with no `]]` after it in
+/// the row is plain text, so a hand-edited row still splits on every pipe.
+/// An escaped `\|` is not special: it splits like any other pipe.
+nonisolated func splitTableCells(_ inner: String) -> [String] {
+    let chars = Array(inner)
+    func closes(after index: Int) -> Bool {
+        var j = index + 1
+        while j + 1 < chars.count {
+            if chars[j] == "]" && chars[j + 1] == "]" { return true }
+            j += 1
+        }
+        return false
+    }
     var cells: [String] = []
     var current = ""
     var inLink = false
-    var previous: Character? = nil
-    for ch in inner {
-        if ch == "[", previous == "[" { inLink = true }
-        if ch == "]", previous == "]" { inLink = false }
+    for (i, ch) in chars.enumerated() {
+        if !inLink, ch == "[", i > 0, chars[i - 1] == "[", closes(after: i) { inLink = true }
+        if inLink, ch == "]", i > 0, chars[i - 1] == "]" { inLink = false }
         if ch == "|", !inLink {
             cells.append(current)
             current = ""
         } else {
             current.append(ch)
         }
-        previous = ch
     }
     cells.append(current)
     return cells

@@ -103,4 +103,50 @@ struct DigestContentTests {
         #expect(filtered.bulletGroups == section.bulletGroups)
         #expect(!filtered.bulletGroups.isEmpty)
     }
+
+    @Test func proseUnderAHeadingWithoutBulletsIsKeptInOther() throws {
+        let d = try digest("""
+        ### Notes
+        Nothing to review today.
+        - Sam is out Friday
+        """)
+        #expect(d.other == ["Nothing to review today.", "Sam is out Friday"])
+    }
+
+    @Test func hyphenWithoutSpacesIsNotASeparator() throws {
+        let d = try digest("""
+        ### Files to Review
+        - **[[a]]** -5 files
+        """)
+        #expect(d.files[0].name == "a")
+        #expect(d.files[0].reason == "-5 files")
+    }
+
+    @Test func boldWrapperAroundTheWholeLineLeavesNoStars() throws {
+        let d = try digest("""
+        ### Files to Review
+        - **[[a]] — why**
+        """)
+        #expect(d.files[0].note == "a")
+        #expect(d.files[0].reason == "why")
+    }
+
+    @Test func textBeforeTheWikilinkStaysInTheName() throws {
+        let d = try digest("""
+        ### Files to Review
+        - Plan for [[x]] — why
+        """)
+        #expect(d.files[0].name == "Plan for x")
+        #expect(d.files[0].note == "x")
+        #expect(d.files[0].reason == "why")
+    }
+
+    @Test func aliasBecomesTheNameAndTargetTheNote() throws {
+        let d = try digest("""
+        ### Files to Review
+        - **[[a/b|Alias]]** — why
+        """)
+        #expect(d.files[0].name == "Alias")
+        #expect(d.files[0].note == "a/b")
+    }
 }
