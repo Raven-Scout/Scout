@@ -6,12 +6,15 @@ Every repository here is made in a temp directory. Auto-maintenance is off in ea
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import errno
 import hashlib
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import time
 from datetime import UTC, datetime
@@ -85,6 +88,74 @@ def _action(report: vm.Report, action_id: str) -> vm.Action:
     return next(a for a in report.actions if a.id == action_id)
 
 
+def _refusing_unlink(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Make removing the file called ``name`` fail the way the system does: an error that carries the full path."""
+    real = Path.unlink
+
+    def unlink(self: Path, missing_ok: bool = False) -> None:
+        if self.name == name:
+            raise PermissionError(errno.EACCES, "Permission denied", str(self))
+        real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+
+
+def _git_failing(monkeypatch: pytest.MonkeyPatch, word: str, stderr: str, code: int = 128) -> None:
+    """Make the git call whose arguments include ``word`` fail with ``stderr``."""
+    real = vm._git
+
+    def failing(vault_: Path, *args: str, timeout: float = 60) -> subprocess.CompletedProcess[str]:
+        if word in args:
+            return subprocess.CompletedProcess(["git", *args], code, "", stderr)
+        return real(vault_, *args, timeout=timeout)
+
+    monkeypatch.setattr(vm, "_git", failing)
+
+
+def _no_path(report: vm.Report, *roots: Path) -> None:
+    for text in (json.dumps(report.to_dict()), report.render()):
+        for root in roots:
+            assert str(root) not in text, text
+
+
+def _hanging_gc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, ignores_term: bool = False) -> Path:
+    """Put a ``git`` first on PATH that is the real one except for ``gc``: there it starts a child, as a long pack
+    does, writes the child's pid to the returned file and never finishes. ``ignores_term``: neither it nor the
+    child ends when asked to."""
+    real = shutil.which("git")
+    assert real
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    pid_file = tmp_path / "child.pid"
+    script = bin_dir / "git"
+    script.write_text(
+        "#!/bin/sh\n"
+        'for a in "$@"; do\n'
+        '  if [ "$a" = gc ]; then\n' + ("    trap '' TERM\n" if ignores_term else "") + "    sleep 300 &\n"
+        f'    echo $! > "{pid_file}.new" && mv "{pid_file}.new" "{pid_file}"\n'
+        "    wait\n"
+        "    exit 0\n"
+        "  fi\n"
+        "done\n"
+        f'exec "{real}" "$@"\n',
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    return pid_file
+
+
+def _gone(pid: int, within_s: float = 10.0) -> bool:
+    deadline = time.monotonic() + within_s
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
 # ----- the session lock -----------------------------------------------------------------
 
 
@@ -112,13 +183,63 @@ def test_a_dead_runs_leftover_lock_does_not_refuse(vault: Path) -> None:
 def test_not_a_git_repository_is_refused(tmp_path: Path) -> None:
     plain = tmp_path / "plain"
     plain.mkdir()
-    with pytest.raises(vm.MaintenanceError, match="not a git repository"):
+    with pytest.raises(vm.MaintenanceError, match="not a git repository") as refused:
         vm.run(plain)
+    assert str(tmp_path) not in str(refused.value)
 
 
 def test_measure_refuses_a_folder_that_is_no_repository(tmp_path: Path) -> None:
-    with pytest.raises(vm.MaintenanceError, match="not a git repository"):
+    with pytest.raises(vm.MaintenanceError, match="not a git repository") as refused:
         vm.measure(tmp_path)
+    assert str(tmp_path) not in str(refused.value)
+
+
+def test_a_vault_inside_another_repository_never_reaches_the_outer_one(vault: Path) -> None:
+    """A vault with no ``.git`` of its own, in a folder some other repository tracks (dotfiles kept in the home
+    folder): git would climb to that repository, and every step would then run on it."""
+    lock = _aged(_objects(vault) / "maintenance.lock", days=120)
+    stale = _aged(_objects(vault) / "ab" / "tmp_obj_old", days=3)
+    gone = _worktree(vault, "gone")
+    shutil.rmtree(gone)
+    inner = vault / "notes"
+    inner.mkdir()
+
+    for dry_run in (True, False):
+        with pytest.raises(vm.MaintenanceError, match="not a git repository of its own"):
+            vm.run(inner, dry_run=dry_run)
+
+    assert lock.exists() and stale.exists()
+    assert (vault / ".git" / "worktrees" / "gone").is_dir()
+
+
+def test_a_vault_reached_through_a_symlink_is_still_its_own_repository(vault: Path) -> None:
+    link = vault.parent / "link"
+    link.symlink_to(vault, target_is_directory=True)
+    stale = _aged(_objects(vault) / "ab" / "tmp_obj_old", days=3)
+    assert vm.run(link).ok
+    assert not stale.exists()
+
+
+def test_git_takes_no_other_repository_or_settings_from_the_environment(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = tmp_path / "other"
+    other.mkdir()
+    _git(other, "init", "-q")
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_ALTERNATE_OBJECT_DIRECTORIES", str(other / ".git" / "objects"))
+    monkeypatch.setenv("GIT_NAMESPACE", "elsewhere")
+    monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'gc.auto=0'")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "gc.autoPackLimit")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "3")
+
+    env = vm._git_env(vault)
+
+    assert not [k for k in env if k in vm._REPO_ENV or k.startswith("GIT_CONFIG_")]
+    assert env["GIT_CEILING_DIRECTORIES"] == str(vault.resolve().parent)
+    assert vm._git_common_dir(vault) == vault / ".git"
+    assert vm._gc_thresholds(vault) == (vm.GC_AUTO_DEFAULT, vm.GC_AUTO_PACK_LIMIT_DEFAULT)
 
 
 def test_a_git_that_cannot_be_started_is_said_so(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -163,20 +284,28 @@ def test_an_object_is_never_taken_for_a_temp_file(vault: Path) -> None:
 def test_a_temp_file_that_cannot_be_removed_fails_the_run(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     stuck = _aged(_objects(vault) / "ab" / "tmp_obj_stuck", days=2)
     loose = _aged(_objects(vault) / "ab" / "tmp_obj_loose", days=2)
-    real = Path.unlink
-
-    def unlink(self: Path, missing_ok: bool = False) -> None:
-        if self.name == "tmp_obj_stuck":
-            raise PermissionError("no permission")
-        real(self, missing_ok=missing_ok)
-
-    monkeypatch.setattr(Path, "unlink", unlink)
+    _refusing_unlink(monkeypatch, "tmp_obj_stuck")
     report = vm.run(vault)
 
     action = _action(report, "temp_files")
     assert not report.ok and action.failed and action.changed
-    assert "removed 1 temp file" in action.summary and "could not remove 1 (no permission)" in action.summary
+    assert "removed 1 temp file" in action.summary and "could not remove 1 (Permission denied)" in action.summary
     assert stuck.exists() and not loose.exists()
+    _no_path(report, vault)
+
+
+def test_a_symlinked_object_folder_is_not_cleaned_through(vault: Path, tmp_path: Path) -> None:
+    """``objects/xx`` pointing out of the store: what is behind it is not this repository's to delete."""
+    outside = tmp_path / "outside"
+    theirs = _aged(outside / "tmp_obj_theirs", days=30)
+    free = next(n for n in (f"{i:02x}" for i in range(256)) if not (_objects(vault) / n).exists())
+    (_objects(vault) / free).symlink_to(outside, target_is_directory=True)
+
+    assert vm.measure(vault).temp_files == 0
+    report = vm.run(vault)
+
+    assert theirs.exists()
+    assert report.ok and not _action(report, "temp_files").changed
 
 
 # ----- worktrees ------------------------------------------------------------------------
@@ -219,14 +348,7 @@ def test_a_record_with_no_usable_pointer_counts_as_missing(vault: Path) -> None:
 
 
 def test_a_failed_worktree_prune_is_reported(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    real = vm._git
-
-    def failing(vault_: Path, *args: str, timeout: float = 60) -> subprocess.CompletedProcess[str]:
-        if "worktree" in args:
-            return subprocess.CompletedProcess(["git", *args], 1, "", "")
-        return real(vault_, *args, timeout=timeout)
-
-    monkeypatch.setattr(vm, "_git", failing)
+    _git_failing(monkeypatch, "worktree", "", code=1)
     report = vm.run(vault)
     assert not report.ok
     assert _action(report, "worktrees").summary == "git worktree prune failed: exit 1"
@@ -248,14 +370,11 @@ def test_clears_a_maintenance_lock_older_than_a_day(vault: Path) -> None:
 
 def test_a_maintenance_lock_that_cannot_be_removed_fails_the_run(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _aged(_objects(vault) / "maintenance.lock", days=120)
-
-    def unlink(self: Path, missing_ok: bool = False) -> None:
-        raise PermissionError("no permission")
-
-    monkeypatch.setattr(Path, "unlink", unlink)
+    _refusing_unlink(monkeypatch, "maintenance.lock")
     report = vm.run(vault)
     assert not report.ok
-    assert "could not remove the stale objects/maintenance.lock: no permission" in report.render()
+    assert "could not remove the stale objects/maintenance.lock: Permission denied" in report.render()
+    _no_path(report, vault)
 
 
 def test_leaves_a_fresh_maintenance_lock_alone(vault: Path) -> None:
@@ -308,13 +427,13 @@ def test_gc_runs_in_the_foreground_and_never_aggressive_or_prune_now(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls: list[list[str]] = []
-    real = subprocess.run
+    real = subprocess.Popen
 
     def recording(argv: list[str], *a: object, **k: object) -> object:
         calls.append(list(argv))
         return real(argv, *a, **k)  # type: ignore[call-overload]
 
-    monkeypatch.setattr(vm.subprocess, "run", recording)
+    monkeypatch.setattr(vm.subprocess, "Popen", recording)
     vm.run(vault)
 
     gc = [c for c in calls if "gc" in c]
@@ -336,14 +455,7 @@ def test_nothing_to_pack_is_not_a_change(vault: Path) -> None:
 
 def test_a_failed_gc_is_reported_and_the_rest_still_ran(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     stale = _aged(_objects(vault) / "ab" / "tmp_obj_old", days=2)
-    real = vm._git
-
-    def failing(vault_: Path, *args: str, timeout: float = 60) -> subprocess.CompletedProcess[str]:
-        if "gc" in args:
-            return subprocess.CompletedProcess(["git", *args], 128, "", "fatal: could not write the pack\n")
-        return real(vault_, *args, timeout=timeout)
-
-    monkeypatch.setattr(vm, "_git", failing)
+    _git_failing(monkeypatch, "gc", "fatal: could not write the pack\n")
     report = vm.run(vault)
 
     assert not report.ok
@@ -352,19 +464,100 @@ def test_a_failed_gc_is_reported_and_the_rest_still_ran(vault: Path, monkeypatch
     assert report.after is not None
 
 
-def test_a_gc_that_outlives_its_timeout_is_reported(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    real = subprocess.run
+def test_gits_message_shows_a_path_inside_the_vault_from_its_top(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    link = vault.parent / "link"
+    link.symlink_to(vault, target_is_directory=True)
+    # git names files by their real path, whichever way the vault was reached
+    _git_failing(monkeypatch, "gc", f"fatal: Unable to create '{vault.resolve()}/.git/gc.pid.lock': File exists.\n")
 
-    def slow(argv: list[str], *a: object, **k: object) -> object:
-        if "gc" in argv:
-            raise subprocess.TimeoutExpired(argv, 1)
-        return real(argv, *a, **k)  # type: ignore[call-overload]
+    report = vm.run(link)
 
-    monkeypatch.setattr(vm.subprocess, "run", slow)
-    report = vm.run(vault, gc_timeout_s=1)
+    assert "Unable to create '.git/gc.pid.lock': File exists." in _action(report, "gc").summary
+    _no_path(report, vault, vault.resolve(), link)
 
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "fatal: unable to write '/somewhere/else/objects/pack/tmp_pack_x'\n",
+        "error: could not lock config file /somewhere/else/.gitconfig: Permission denied\n",
+        "fatal: bad alternate: {vault}-old/.git/objects\n",  # a sibling whose name starts like the vault's
+    ],
+)
+def test_gits_message_naming_a_path_outside_the_vault_is_not_repeated(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, stderr: str
+) -> None:
+    _git_failing(monkeypatch, "gc", stderr.format(vault=vault))
+
+    report = vm.run(vault)
+
+    summary = _action(report, "gc").summary
     assert not report.ok
-    assert "did not finish" in _action(report, "gc").summary
+    assert "`git gc --auto` failed: exit 128" in summary and "not repeated here" in summary
+    assert "/somewhere" not in summary and "-old" not in summary
+    _no_path(report, vault)
+
+
+def test_a_gc_that_outlives_its_timeout_is_stopped_with_what_it_started(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gc's work is done by processes it starts (repack, pack-objects): stopping only gc would leave them packing."""
+    pid_file = _hanging_gc(tmp_path, monkeypatch)
+
+    report = vm.run(vault, gc_timeout_s=3)
+
+    child = int(pid_file.read_text(encoding="utf-8"))
+    try:
+        assert not report.ok
+        assert "did not finish" in _action(report, "gc").summary
+        assert _gone(child)
+    finally:
+        with contextlib.suppress(OSError):
+            os.kill(child, signal.SIGKILL)
+
+
+def test_a_gc_that_will_not_stop_when_asked_is_killed_with_what_it_started(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid_file = _hanging_gc(tmp_path, monkeypatch, ignores_term=True)
+    monkeypatch.setattr(vm, "STOP_GRACE_S", 0.5)
+
+    report = vm.run(vault, gc_timeout_s=3)
+
+    child = int(pid_file.read_text(encoding="utf-8"))
+    try:
+        assert not report.ok
+        assert _gone(child)
+    finally:
+        with contextlib.suppress(OSError):
+            os.kill(child, signal.SIGKILL)
+
+
+def test_an_interrupted_gc_is_stopped_with_what_it_started(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """git runs in its own process group, so Ctrl-C reaches only this command: it has to take git down itself."""
+    pid_file = _hanging_gc(tmp_path, monkeypatch)
+    real = subprocess.Popen.communicate
+
+    def interrupted(self: subprocess.Popen[str], *a: object, **k: object) -> object:
+        if "gc" not in self.args:  # type: ignore[operator]
+            return real(self, *a, **k)  # type: ignore[arg-type]
+        deadline = time.monotonic() + 10
+        while not pid_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        vm.run(vault)
+
+    child = int(pid_file.read_text(encoding="utf-8"))
+    try:
+        assert _gone(child)
+    finally:
+        with contextlib.suppress(OSError):
+            os.kill(child, signal.SIGKILL)
 
 
 # ----- dry run --------------------------------------------------------------------------
@@ -491,17 +684,21 @@ def test_cli_refuses_while_a_run_holds_the_lock(vault: Path) -> None:
 
 
 def test_cli_exits_1_when_gc_failed(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    real = vm._git
-
-    def failing(vault_: Path, *args: str, timeout: float = 60) -> subprocess.CompletedProcess[str]:
-        if "gc" in args:
-            return subprocess.CompletedProcess(["git", *args], 128, "", "fatal: no space left\n")
-        return real(vault_, *args, timeout=timeout)
-
-    monkeypatch.setattr(vm, "_git", failing)
+    _git_failing(monkeypatch, "gc", "fatal: no space left\n")
     result = runner.invoke(app, ["vault", "maintenance", "--vault", str(vault)])
     assert result.exit_code == 1
     assert "no space left" in result.output
+
+
+def test_cli_names_no_path_when_the_folder_is_no_repository(tmp_path: Path) -> None:
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    as_text = runner.invoke(app, ["vault", "maintenance", "--vault", str(plain)])
+    as_json = runner.invoke(app, ["vault", "maintenance", "--vault", str(plain), "--json"])
+    assert as_text.exit_code == 1 and as_json.exit_code == 1
+    assert "not a git repository" in as_text.stderr
+    assert "not a git repository" in json.loads(as_json.stdout)["error"]
+    assert str(tmp_path) not in as_text.output + as_json.output
 
 
 # ----- doctor ---------------------------------------------------------------------------
@@ -565,7 +762,13 @@ def test_doctor_warns_when_a_state_folder_outgrows_its_threshold(vault: Path, mo
     (found,) = vm.doctor_warnings(vault)
 
     # Sizes are what the files take on disk, which depends on the filesystem's block size: only the shape is fixed.
-    assert re.match(r"\.scout-cache holds more than \d+\.\d KB \(largest: sub\)\. ", found), found
+    assert re.match(r"\.scout-cache holds more than \d+\.\d KB\. ", found), found
+    assert "sub" not in found and "big" not in found  # no entry's name: it would change the text, and it is the owner's
+
+    # Which entry is the largest changes from day to day (a dated log); the text a review is matched by must not.
+    shutil.rmtree(vault / ".scout-cache" / "sub")
+    (vault / ".scout-cache" / "other.jsonl").write_bytes(os.urandom(5 * limit))
+    assert vm.doctor_warnings(vault) == [found]
 
 
 def test_doctor_warns_about_many_missing_worktrees(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:

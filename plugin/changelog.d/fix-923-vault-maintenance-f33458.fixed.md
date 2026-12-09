@@ -5,4 +5,6 @@
   objects with no `gc` setting anywhere. `scoutctl vault maintenance` removes a maintenance lock and `tmp_obj_*`
   files more than a day old, runs `git worktree prune` (only records whose folder is gone) and runs `git gc --auto`
   in the foreground, never `--prune=now` or `--aggressive`. It prints before and after counts, has `--dry-run` and
-  `--json`, and refuses while a run holds the vault's lock. Nothing runs it on a schedule yet.
+  `--json`, and refuses while a run holds the vault's lock. It works only on the vault's own repository, never
+  one that merely contains the vault's folder, and its output names no path outside the vault. Nothing runs it on
+  a schedule yet.

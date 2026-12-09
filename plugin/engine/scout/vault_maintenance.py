@@ -22,6 +22,12 @@ a pack of a few megabytes, with the lock some months old and no ``gc.*`` setting
 It refuses while a run holds the vault's session lock. It doesn't take that lock itself: git's packing is safe
 beside commits, and holding the lock for a first, long pack would make the scheduler skip a run.
 
+It works only on the vault's own repository. git is kept from climbing to a repository that merely contains the
+vault's folder (dotfiles tracked from the home folder) and from taking another one, or settings, from the
+environment; a fan-out folder that is a symlink is not cleaned through. Nothing it prints or puts in ``--json``
+names a path outside the vault: one inside it is shown from the vault's top, and a message of git's that names
+any other is replaced by the exit code.
+
 :func:`doctor_warnings` is the read-only half ``scoutctl bootstrap doctor`` calls: the stale lock, the loose
 object count, missing worktrees, and the size of ``.scout-logs``, ``.scout-cache`` and ``.scout-state``. It
 starts no process. A warning's text carries the doubling band a figure is in (``more than 20,000``), never the
@@ -32,6 +38,8 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
+import signal
 import subprocess
 import time
 from collections.abc import Iterator
@@ -55,8 +63,27 @@ _TIMED_OUT, _NOT_STARTED = 124, 127
 # git's own defaults (git-config(1)): it packs past about gc.auto loose objects or gc.autoPackLimit packs.
 GC_AUTO_DEFAULT = 6700
 GC_AUTO_PACK_LIMIT_DEFAULT = 50
-# What points a git call at some other repository than the folder it is run in (a hook's environment).
-_REPO_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")
+# How long a stopped git gets to remove its own lock and temp files before it is killed.
+STOP_GRACE_S = 10
+# What points a git call at some other repository, object store or ref namespace than the folder it is run in,
+# or hands it settings from outside the repository's own config (a hook's environment). The same names
+# scout.sandbox.integrity drops; its runner is not reused, since it also hides .git/shallow, which gc must see.
+_REPO_ENV = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
+)
+_CONFIG_ENV_PREFIXES = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
+NOT_A_REPOSITORY = (
+    "not a git repository of its own: the vault's folder has no .git (pass --vault, or set SCOUT_DATA_DIR, "
+    "if this is the wrong folder)"
+)
 
 # The doctor's thresholds. Loose objects: three times what git lets pile up when its packing works.
 LOOSE_OBJECTS_WARN = 20_000
@@ -184,7 +211,10 @@ def _temp_files(objects: Path) -> list[tuple[Path, float]]:
     """Every ``tmp_obj_*`` in the object store (its top folder and the 256 below it), with when it was written."""
     found: list[tuple[Path, float]] = []
     for entry in _entries(objects):
-        inner = _entries(Path(entry.path)) if _is_fanout(entry.name) else iter((entry,))
+        inner: Iterator[os.DirEntry[str]] = iter((entry,))
+        if _is_fanout(entry.name):
+            # Not through a symlink: what it points at is outside this store, and not this command's to delete.
+            inner = _entries(Path(entry.path)) if entry.is_dir(follow_symlinks=False) else iter(())
         for f in inner:
             if f.name.startswith(TEMP_PREFIX):
                 with contextlib.suppress(OSError):
@@ -247,7 +277,7 @@ def measure(vault: Path, *, now: float | None = None, git_dir: Path | None = Non
     """Count what is in the vault's git store. Read-only, and starts no process."""
     git_dir = git_dir or _plain_git_dir(vault)
     if git_dir is None:
-        raise MaintenanceError(f"not a git repository: {vault}")
+        raise MaintenanceError(NOT_A_REPOSITORY)
     clock = time.time() if now is None else now
     objects = git_dir / "objects"
     loose, loose_bytes = _loose(objects, sizes=sizes)
@@ -271,34 +301,94 @@ def measure(vault: Path, *, now: float | None = None, git_dir: Path | None = Non
 # ----- the command ----------------------------------------------------------------------
 
 
+def _git_env(vault: Path) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k not in _REPO_ENV and not k.startswith(_CONFIG_ENV_PREFIXES)}
+    env["LC_ALL"] = "C"  # the "Removing worktrees/…" lines are counted below
+    # Only the vault's own repository: git stops here instead of climbing to one that contains the vault's folder.
+    env["GIT_CEILING_DIRECTORIES"] = str(Path(os.path.realpath(vault)).parent)
+    return env
+
+
+def _stop_group(proc: subprocess.Popen[str]) -> None:
+    """Stop git and what it started (gc's repack and pack-objects). Asked first, so git removes its own lock and
+    temp files; killed after :data:`STOP_GRACE_S`."""
+    with contextlib.suppress(OSError):
+        os.killpg(proc.pid, signal.SIGTERM)
+    try:
+        proc.wait(timeout=STOP_GRACE_S)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=STOP_GRACE_S)
+    for pipe in filter(None, (proc.stdout, proc.stderr)):
+        pipe.close()
+
+
 def _git(vault: Path, *args: str, timeout: float = GIT_TIMEOUT_S) -> subprocess.CompletedProcess[str]:
     """Run git in the vault. A git that can't be started or doesn't finish comes back as a failed result."""
-    env = {k: v for k, v in os.environ.items() if k not in _REPO_ENV}
-    env["LC_ALL"] = "C"  # the "Removing worktrees/…" lines are counted below
     argv = ["git", "-C", str(vault), *args]
     try:
-        return subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=timeout, env=env)
-    except subprocess.TimeoutExpired:
-        return subprocess.CompletedProcess(argv, _TIMED_OUT, "", f"did not finish in {_minutes(timeout)}")
+        proc = subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors="replace",
+            env=_git_env(vault),
+            start_new_session=True,  # its own process group, so stopping it stops what it started too
+        )
     except OSError as e:
-        return subprocess.CompletedProcess(argv, _NOT_STARTED, "", str(e))
+        return subprocess.CompletedProcess(argv, _NOT_STARTED, "", _os_reason(e))
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _stop_group(proc)
+        return subprocess.CompletedProcess(argv, _TIMED_OUT, "", f"did not finish in {_minutes(timeout)}")
+    except BaseException:
+        # Ctrl-C reaches only this process (git leads its own group), so git would be left packing.
+        _stop_group(proc)
+        raise
+    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
 
 def _minutes(seconds: float) -> str:
     return count(max(1, round(seconds / 60)), "minute")
 
 
-def _why(done: subprocess.CompletedProcess[str]) -> str:
+def _os_reason(e: OSError) -> str:
+    """Why the system refused, without the path ``str(e)`` would add."""
+    return e.strerror or type(e).__name__
+
+
+# A "/" that starts a path: at the start of the text or after a space, a quote or other punctuation.
+_ABSOLUTE_PATH = re.compile(r"""(?:^|(?<=[\s'"`=:;,(\[<]))/(?=[^\s/])""")
+_PATH_GOES_ON = r"""(?![^\s'"`:;,)\]>])"""
+
+
+def _why(done: subprocess.CompletedProcess[str], vault: Path) -> str:
+    """The last line git printed, safe for the report: a path inside the vault is shown from the vault's top, and
+    a line that names any other absolute path is not repeated (the exit code stands in for it)."""
     lines = [line for line in (done.stderr or done.stdout or "").splitlines() if line.strip()]
-    return lines[-1].strip() if lines else f"exit {done.returncode}"
+    code = f"exit {done.returncode}"
+    if not lines:
+        return code
+    line = lines[-1].strip()
+    for root in sorted({str(vault), os.path.realpath(vault)}, key=len, reverse=True):
+        line = line.replace(root + os.sep, "")
+        line = re.sub(re.escape(root) + _PATH_GOES_ON, "the vault", line)
+    if _ABSOLUTE_PATH.search(line):
+        return f"{code} (git's own message names a folder outside the vault, so it is not repeated here)"
+    return line
 
 
 def _git_common_dir(vault: Path) -> Path:
     done = _git(vault, "rev-parse", "--git-common-dir")
     if done.returncode in (_NOT_STARTED, _TIMED_OUT):
-        raise MaintenanceError(f"git could not be run: {_why(done)}")
+        raise MaintenanceError(f"git could not be run: {_why(done, vault)}")
     if done.returncode != 0 or not done.stdout.strip():
-        raise MaintenanceError(f"not a git repository: {vault}")
+        raise MaintenanceError(NOT_A_REPOSITORY)
     path = Path(done.stdout.strip())
     return path if path.is_absolute() else vault / path
 
@@ -329,7 +419,7 @@ def _clear_maintenance_lock(objects: Path, now: float, dry_run: bool) -> Action:
     try:
         (objects / MAINTENANCE_LOCK).unlink(missing_ok=True)
     except OSError as e:
-        return Action("maintenance_lock", f"could not remove the stale {name}: {e}", False, failed=True)
+        return Action("maintenance_lock", f"could not remove the stale {name}: {_os_reason(e)}", False, failed=True)
     return Action("maintenance_lock", f"removed the stale {why}", True)
 
 
@@ -345,7 +435,7 @@ def _remove_temp_files(objects: Path, now: float, dry_run: bool) -> Action:
             path.unlink(missing_ok=True)
             removed += 1
         except OSError as e:
-            errors.append(str(e))
+            errors.append(_os_reason(e))
     summary = f"removed {count(removed, 'temp file')} older than a day"
     if errors:
         summary += f"; could not remove {len(errors)} ({errors[0]})"
@@ -355,7 +445,7 @@ def _remove_temp_files(objects: Path, now: float, dry_run: bool) -> Action:
 def _prune_worktrees(vault: Path, dry_run: bool) -> Action:
     done = _git(vault, "worktree", "prune", "--verbose", *(["--dry-run"] if dry_run else []))
     if done.returncode != 0:
-        return Action("worktrees", f"git worktree prune failed: {_why(done)}", False, failed=True)
+        return Action("worktrees", f"git worktree prune failed: {_why(done, vault)}", False, failed=True)
     n = sum(line.startswith("Removing ") for line in (done.stdout + done.stderr).splitlines())
     if not n:
         return Action("worktrees", "no worktree records point at a folder that is gone", False)
@@ -400,9 +490,9 @@ def _gc(vault: Path, timeout: float) -> subprocess.CompletedProcess[str]:
 
 def _gc_result(vault: Path, done: subprocess.CompletedProcess[str], before: StoreCounts, after: StoreCounts) -> Action:
     if done.returncode == _TIMED_OUT:
-        return Action("gc", f"`git gc --auto` {_why(done)}; run this again later", False, failed=True)
+        return Action("gc", f"`git gc --auto` {_why(done, vault)}; run this again later", False, failed=True)
     if done.returncode != 0:
-        return Action("gc", f"`git gc --auto` failed: {_why(done)}", False, failed=True)
+        return Action("gc", f"`git gc --auto` failed: {_why(done, vault)}", False, failed=True)
     packed = before.loose_objects - after.loose_objects
     if packed > 0 or after.packs != before.packs:
         return Action("gc", f"`git gc --auto` packed {count(max(packed, 0), 'loose object')}", True)
@@ -434,21 +524,16 @@ def run(vault: Path, *, dry_run: bool = False, now: float | None = None, gc_time
 # ----- doctor ---------------------------------------------------------------------------
 
 
-def _dir_size(folder: Path) -> tuple[int, str | None]:
-    """What ``folder`` takes on disk, and the name of the entry directly in it that takes the most."""
-    total, largest, largest_size = 0, None, -1
-    for top in _entries(folder):
-        size, pending = 0, [top]
-        while pending:
-            entry = pending.pop()
-            with contextlib.suppress(OSError):
-                size += _on_disk(entry.stat(follow_symlinks=False))
-                if entry.is_dir(follow_symlinks=False):
-                    pending.extend(_entries(Path(entry.path)))
-        total += size
-        if size > largest_size:
-            largest, largest_size = top.name, size
-    return total, largest
+def _dir_size(folder: Path) -> int:
+    """What everything in ``folder`` takes on disk."""
+    total, pending = 0, list(_entries(folder))
+    while pending:
+        entry = pending.pop()
+        with contextlib.suppress(OSError):
+            total += _on_disk(entry.stat(follow_symlinks=False))
+            if entry.is_dir(follow_symlinks=False):
+                pending.extend(_entries(Path(entry.path)))
+    return total
 
 
 FIX = "run `scoutctl vault maintenance` (add --dry-run to see what it would do first)"
@@ -475,10 +560,10 @@ def doctor_warnings(vault: Path, *, now: datetime | None = None) -> list[str]:
         if (past := band(counts.missing_worktrees, MISSING_WORKTREES_WARN)) is not None:
             out.append(f"more than {past:,} worktree records point at folders that are gone — {FIX}")
     for name, limit in STATE_DIR_WARN_BYTES.items():
-        size, largest = _dir_size(vault / name)
-        if (past := band(size, limit)) is not None:
+        if (past := band(_dir_size(vault / name), limit)) is not None:
+            # No entry's name here: the largest one changes from day to day (a dated log), and with it the text.
             out.append(
-                f"{name} holds more than {human_size(past)} (largest: {largest}). Nothing trims this folder on "
-                "its own: if that entry keeps growing, report it as a bug"
+                f"{name} holds more than {human_size(past)}. Nothing trims this folder on its own: "
+                f"`du -sh {name}/*` shows what takes the space, and one entry that keeps growing is a bug to report"
             )
     return out
