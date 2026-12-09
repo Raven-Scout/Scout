@@ -134,7 +134,7 @@ struct SchedulesTimelineView: View {
     }
 
     private var timeline: some View {
-        let sorted = Self.slots(slots, on: day, now: now).sorted { minutes($0.firesAtLocal) < minutes($1.firesAtLocal) }
+        let sorted = SchedulesOrder.byTimeOfDay(Self.slots(slots, on: day, now: now))
         let timeline = computeSegments(events: sorted.map { minutes($0.firesAtLocal) })
         let positioned = layoutCards(sorted: sorted, yFor: timeline.yForMinute)
 

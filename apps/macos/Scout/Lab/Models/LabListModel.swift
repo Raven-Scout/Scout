@@ -31,20 +31,26 @@ nonisolated struct LabRow: Identifiable, Equatable {
     let isBroken: Bool
     /// The thread's `visibility` is private: the row shows the Private pill.
     let isPrivate: Bool
-    /// "Latest: T3b — <headline> · 2 days ago"; nil when the thread has no result yet.
+    /// "Today · <headline>": the newest result, its day first; nil when the thread has no result yet.
     let latestLine: String?
+    /// "Proposed Nov 20 · starts with 4 questions" on a proposal; nil for every other thread.
+    let proposalLine: String?
 }
 
 /// Pure logic behind the Lab list: its groups, row text and markers, and the sidebar badge.
 nonisolated enum LabListModel {
-    /// Non-empty groups only, in `LabGroup` order, each keeping the engine's row order.
-    /// Each thread appears once; a row's reason is the first of proposed, close proposal, planned.
-    static func groups(_ list: LabListDocument, seen: LabSeenStore, now: Date = Date()) -> [(LabGroup, [LabRow])] {
+    /// Non-empty groups only, in `LabGroup` order, each with the thread whose result is newest
+    /// first (`newestResultFirst`). Each thread appears once; a row's reason is the first of
+    /// proposed, close proposal, planned. `proposedDays` is the day each proposal was made, by
+    /// slug (`LabService.proposedDays`); a proposal it doesn't name shows no day.
+    static func groups(_ list: LabListDocument, seen: LabSeenStore, proposedDays: [String: String] = [:],
+                       now: Date = Date()) -> [(LabGroup, [LabRow])] {
         var buckets: [LabGroup: [LabRow]] = [:]
-        for thread in list.threads {
+        for thread in newestResultFirst(list.threads) {
             let reason = needsYouReason(thread)
             let group = reason == nil ? group(for: thread.status) : .needsYou
-            buckets[group, default: []].append(row(thread, reason: reason, seen: seen, now: now))
+            buckets[group, default: []].append(
+                row(thread, reason: reason, seen: seen, proposedDay: proposedDays[thread.slug], now: now))
         }
         return LabGroup.allCases.compactMap { group in
             guard let rows = buckets[group], !rows.isEmpty else { return nil }
@@ -79,24 +85,63 @@ nonisolated enum LabListModel {
         return row.scoutReplies.filter { !$0.stamp.isEmpty && $0.stamp > newest }.count
     }
 
-    /// The row's newest result, named by its kind: "Latest: T3b — <headline> · 2 days ago" for
-    /// a study, experiment or prereg; "Latest: Q1 answered — …" for a question; "Latest:
-    /// research run — …" for a run (never its raw stamp). An empty headline drops " — <headline>";
-    /// an undated item, or one whose date can't be read, drops " · <day>". The headline is
-    /// shown as the engine gives it. nil for nil.
-    static func latestText(_ latest: LabLatest?, now: Date) -> String? {
+    /// The threads with the one whose result is newest first (`LabFindings.sortKey`). A thread
+    /// with no result, or one whose date can't be read, goes last; ties keep the engine's order.
+    static func newestResultFirst(_ threads: [LabThreadSummary]) -> [LabThreadSummary] {
+        threads.enumerated()
+            .map { (key: LabFindings.sortKey($0.element.latest?.date), offset: $0.offset, thread: $0.element) }
+            .sorted { a, b in
+                switch (a.key, b.key) {
+                case let (x?, y?) where x != y: return x > y
+                case (.some, nil): return true
+                case (nil, .some): return false
+                default: return a.offset < b.offset
+                }
+            }
+            .map(\.thread)
+    }
+
+    /// The row's newest result, its day first: "Today · <headline>", "3 days ago · <headline>".
+    /// The headline is shown as the engine gives it. A result with no headline is named by its
+    /// kind instead: "Research run", "Q1 answered", or its id for a study, experiment or prereg.
+    /// An undated result, or one whose date can't be read, shows no day. nil for nil.
+    static func latestText(_ latest: LabLatest?, now: Date, calendar: Calendar = .current) -> String? {
         guard let latest else { return nil }
-        let label = switch latest.kind {
-        case "question": "\(latest.id) answered"
-        case "run": "research run"
-        default: latest.id
+        let headline = latest.headline.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sentence: String
+        if !headline.isEmpty {
+            sentence = headline
+        } else {
+            switch latest.kind {
+            case "question": sentence = "\(latest.id) answered"
+            case "run": sentence = "Research run"
+            default: sentence = latest.id
+            }
         }
-        var text = "Latest: \(label)"
-        if !latest.headline.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            text += " — \(latest.headline)"
-        }
-        if let day = relativeDay(latest.date, now: now) { text += " · \(day)" }
+        guard let day = relativeDay(latest.date, now: now, calendar: calendar) else { return sentence }
+        return "\(capitalized(day)) · \(sentence)"
+    }
+
+    // MARK: - Proposals
+
+    /// A proposal's status line: "Proposed Nov 20 · starts with 4 questions". The day is left
+    /// out when it isn't known yet or can't be read, and the questions when there are none.
+    static func proposalLine(_ counts: LabCounts, proposedDay: String?, calendar: Calendar = .current) -> String {
+        var text = "Proposed"
+        if let day = monthDayText(proposedDay, calendar: calendar) { text += " \(day)" }
+        if counts.open > 0 { text += " · starts with \(counts.open) question\(counts.open == 1 ? "" : "s")" }
         return text
+    }
+
+    /// The threads still waiting for a yes or no, as slugs in the list's order.
+    static func proposalSlugs(_ list: LabListDocument) -> [String] {
+        list.threads.filter { $0.status == "proposed" }.map(\.slug)
+    }
+
+    /// The day a thread was proposed (`2026-11-20 13:05`), from its page's timeline; nil when
+    /// the timeline doesn't say.
+    static func proposedDay(_ doc: LabThreadDocument) -> String? {
+        doc.timeline.filter { $0.tag == "proposal" }.map(\.stamp).min()
     }
 
     // MARK: - Days
@@ -106,6 +151,25 @@ nonisolated enum LabListModel {
     /// in `calendar`'s zone. nil for nil or a date it can't read. A day after `now` shows as
     /// "MMM d", never "N days ago".
     static func relativeDay(_ iso: String?, now: Date, calendar: Calendar = .current) -> String? {
+        guard let date = calendarDay(iso, calendar: calendar) else { return nil }
+        let days = calendar.dateComponents([.day], from: date, to: calendar.startOfDay(for: now)).day ?? 0
+        switch days {
+        case ..<0: return monthDay(date, calendar)
+        case 0: return "today"
+        case 1: return "yesterday"
+        case 2...13: return "\(days) days ago"
+        default: return monthDay(date, calendar)
+        }
+    }
+
+    /// "Nov 7" for an engine date, whatever today is. nil for nil or a date it can't read.
+    static func monthDayText(_ iso: String?, calendar: Calendar = .current) -> String? {
+        calendarDay(iso, calendar: calendar).map { monthDay($0, calendar) }
+    }
+
+    /// The calendar day an engine date names (its first ten characters), in `calendar`'s zone.
+    /// nil for nil or a date it can't read.
+    static func calendarDay(_ iso: String?, calendar: Calendar = .current) -> Date? {
         guard let iso, iso.count >= 10 else { return nil }
         let parts = iso.prefix(10).split(separator: "-", omittingEmptySubsequences: false)
         guard parts.count == 3, parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
@@ -115,14 +179,11 @@ nonisolated enum LabListModel {
         // A day the calendar rolled over (2026-13-45) is unreadable, not a different day.
         let back = calendar.dateComponents([.year, .month, .day], from: date)
         guard back.year == year, back.month == month, back.day == day else { return nil }
-        let days = calendar.dateComponents([.day], from: date, to: calendar.startOfDay(for: now)).day ?? 0
-        switch days {
-        case ..<0: return monthDay(date, calendar)
-        case 0: return "today"
-        case 1: return "yesterday"
-        case 2...13: return "\(days) days ago"
-        default: return monthDay(date, calendar)
-        }
+        return date
+    }
+
+    private static func capitalized(_ text: String) -> String {
+        text.prefix(1).uppercased() + text.dropFirst()
     }
 
     private static func monthDay(_ date: Date, _ calendar: Calendar) -> String {
@@ -159,7 +220,8 @@ nonisolated enum LabListModel {
         }
     }
 
-    private static func row(_ thread: LabThreadSummary, reason: String?, seen: LabSeenStore, now: Date) -> LabRow {
+    private static func row(_ thread: LabThreadSummary, reason: String?, seen: LabSeenStore,
+                            proposedDay: String?, now: Date) -> LabRow {
         LabRow(
             id: thread.slug,
             title: thread.title,
@@ -171,7 +233,8 @@ nonisolated enum LabListModel {
             needsYouReason: reason,
             isBroken: thread.error != nil || thread.problems > 0,
             isPrivate: LabThreadModel.isPrivate(visibility: thread.visibility, path: thread.path),
-            latestLine: latestText(thread.latest, now: now)
+            latestLine: latestText(thread.latest, now: now),
+            proposalLine: thread.status == "proposed" ? proposalLine(thread.counts, proposedDay: proposedDay) : nil
         )
     }
 }
@@ -183,19 +246,16 @@ nonisolated enum LabWalkthroughPart {
     case thread, proposals, page, comments, experiments
 }
 
-/// One step of the first-visit walkthrough. `body` may carry inline Markdown emphasis.
+/// One step of the walkthrough. `body` may carry inline Markdown emphasis.
 nonisolated struct LabWalkthroughStep: Equatable {
     let title: String
     let body: String
     let part: LabWalkthroughPart
 }
 
-/// The Lab tab's first-visit walkthrough (spec §8): five steps in the right pane while no
-/// thread is chosen, until the owner dismisses it.
+/// The Lab tab's walkthrough: five steps in the right pane, opened from the header's
+/// "How the Lab works" link and shown until a thread is chosen or it is closed.
 nonisolated enum LabWalkthrough {
-    /// The `UserDefaults` flag "Done" and "Don't show again" set.
-    static let dismissedKey = "lab.walkthroughDismissed"
-
     /// The five steps, in the spec's order. Step 5 is worded from `lab list`'s
     /// `switches.experiments`; nil (an engine that doesn't report switches) reads as off.
     static func steps(experimentsOn: Bool?) -> [LabWalkthroughStep] {
@@ -232,11 +292,11 @@ nonisolated enum LabWalkthrough {
         ]
     }
 
-    /// Whether the right pane shows the panel: no thread chosen, and either "How the Lab
-    /// works" was clicked (`requested`) or it isn't dismissed. How many threads the Lab has
-    /// doesn't count: once dismissed, an empty Lab shows its empty text, not step 1 again.
-    static func showsPanel(selection: String?, dismissed: Bool, requested: Bool = false) -> Bool {
-        selection == nil && (requested || !dismissed)
+    /// Whether the right pane shows the panel: only once "How the Lab works" was clicked
+    /// (`requested`), and only while no thread is chosen. It never shows on its own: with no
+    /// thread chosen the pane shows findings (`LabFindingsPane`).
+    static func showsPanel(selection: String?, requested: Bool) -> Bool {
+        selection == nil && requested
     }
 
     /// "2 of 5" for the second of five steps.

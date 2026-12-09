@@ -1,0 +1,3 @@
+- **The newest week's bar in the Changes engagement chart no longer runs past the chart's edge** (`Scout/Changes/TrendModel.swift`). The time axis now ends at the end of the current week in all four ranges.
+- **"This verdict is wrong" no longer shows on a change that has no verdict** (`Scout/Changes/Views/ChangeDetailView.swift`).
+- **"Testing now" on the Changes page shows the real count** when only the soonest-ending trials are listed.

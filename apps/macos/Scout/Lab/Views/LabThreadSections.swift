@@ -178,8 +178,9 @@ struct LabFeedRow: View {
     let now: Date
     let open: (String) -> Void
 
-    private var tone: DS.PillTone {
-        switch item.verdict {
+    /// A verdict pill's tone, here and on the findings pane.
+    nonisolated static func tone(for verdict: String?) -> DS.PillTone {
+        switch verdict {
         case "PASS": return .ok
         case "FAIL", "KILL": return .err
         case "MIXED": return .warn
@@ -197,7 +198,7 @@ struct LabFeedRow: View {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     label
                     if let verdict = item.verdict {
-                        DSPill(verdict, tone: tone)
+                        DSPill(verdict, tone: Self.tone(for: verdict))
                     }
                 }
                 InlineMarkdownText(item.headline)

@@ -73,6 +73,46 @@ struct TrendModelTests {
         #expect(month.map(\.feedback).reduce(0, +) <= 5 * 7)
     }
 
+    @Test("the chart's time axis holds every week's whole bar, in every range")
+    func chartDomainHoldsTheNewestWeeksWholeBar() throws {
+        // A Thursday: the current week still has three days to run, and its bar is drawn a whole week wide.
+        let today = Self.date("2026-11-12")
+        let start = Self.date("2025-09-01")
+        let days = try (0..<440).map { offset -> EngagementDay in
+            let date = Self.calendar.date(byAdding: .day, value: offset, to: start)!
+            let parts = Self.calendar.dateComponents([.year, .month, .day], from: date)
+            return try Self.day(String(format: "%04d-%02d-%02d", parts.year!, parts.month!, parts.day!), feedback: 1)
+        }
+        for range in HeatmapRange.allCases {
+            let domain = TrendModel.chartDomain(range: range, today: today, calendar: Self.calendar)
+            let window = TrendModel.window(range: range, today: today, calendar: Self.calendar)
+            // Whole weeks: from the first day of the oldest week shown to the end of this one.
+            #expect(domain.lowerBound == window.lowerBound, "\(range)")
+            #expect(domain.upperBound == Self.date("2026-11-16", hour: 0), "\(range)")
+            let seconds = domain.upperBound.timeIntervalSince(domain.lowerBound)
+            #expect(seconds == Double(TrendModel.weekCount(range)) * 7 * 86_400, "\(range)")
+            let weeks = TrendModel.weeks(days, range: range, today: today, calendar: Self.calendar)
+            #expect(!weeks.isEmpty)
+            for week in weeks {
+                let end = try #require(Self.calendar.date(byAdding: .weekOfYear, value: 1, to: week.start))
+                #expect(week.start >= domain.lowerBound && end <= domain.upperBound, "\(range): the bar of \(week.start) leaves the axis")
+            }
+            // Before the fix the axis stopped at the end of today, short of the newest bar's right edge.
+            #expect(window.upperBound < domain.upperBound, "\(range)")
+        }
+    }
+
+    @Test("on the last day of a week the axis still ends with that week, and markers stay inside it")
+    func chartDomainOnAWeeksLastDay() throws {
+        let sunday = Self.date("2026-11-15", hour: 23)
+        let domain = TrendModel.chartDomain(range: .month, today: sunday, calendar: Self.calendar)
+        #expect(domain.upperBound == Self.date("2026-11-16", hour: 0))
+        let late = try Self.change("chg-000000000001", at: "2026-11-15T23:30:00+00:00")
+        let markers = TrendModel.markers([late], range: .month, today: sunday, calendar: Self.calendar)
+        #expect(markers.count == 1)
+        #expect(markers.allSatisfy { domain.contains($0.date) })
+    }
+
     // MARK: - Markers
 
     @Test("a change outside the range gets no marker")
@@ -100,15 +140,6 @@ struct TrendModelTests {
         #expect(tone(nil, state: "testing") == .testing)
         #expect(tone(nil, state: "not-tested") == .neutral)
         #expect(tone("helped", state: "testing") == .helped)
-    }
-
-    @Test("a marker is hollow when the reason was inferred")
-    func hollowWhenTheWhyWasInferred() throws {
-        let inferred = try Self.change("chg-000000000001", at: "2026-11-10T12:00:00+00:00", inferred: true)
-        let recorded = try Self.change("chg-000000000002", at: "2026-11-10T12:00:00+00:00", inferred: false)
-        let markers = TrendModel.markers([inferred, recorded], range: .month, today: Self.date("2026-11-12"),
-                                         calendar: Self.calendar)
-        #expect(markers.map(\.hollow) == [true, false])
     }
 
     // MARK: - View

@@ -1,11 +1,13 @@
 import SwiftUI
 import AppKit
 
-/// Knowledge Base tab: a file browser + editor + links/graph panel over
-/// `~/Scout/knowledge-base/`. Left is the tree (with full-text search and "New
-/// note"); center reads/edits the selected file (or shows an overview); right
-/// shows the note's links and local graph. All writes go through
-/// `KnowledgeBaseFileWriter` (atomic + git-committed).
+/// Knowledge Base tab: a place to read what Scout knows, over
+/// `~/Scout/knowledge-base/`. Left is the tree (with full-text search);
+/// center shows the selected note to read and comment on, or, with none
+/// open, what Scout wrote lately (`KBOverviewView`); right shows the note's
+/// links and local graph. Notes are edited in Obsidian: the page offers no
+/// new note, rename or delete. A comment or a small fix in place goes
+/// through `KnowledgeBaseFileWriter` (atomic + git-committed).
 struct KnowledgeBaseView: View {
     @EnvironmentObject var service: KnowledgeBaseService
     @EnvironmentObject var writerBox: KnowledgeBaseWriterBox
@@ -17,13 +19,22 @@ struct KnowledgeBaseView: View {
     /// Opens the Lab tab, from a Lab page's read-only notice (`KBLabPages`).
     var openLab: (() -> Void)? = nil
 
-    @State private var selectedPath: String? = nil
+    /// The open note. The service holds it (and the open folders), so
+    /// leaving the page and coming back shows what was left.
+    private var selectedPath: String? {
+        get { service.selectedPath }
+        nonmutating set { service.selectedPath = newValue }
+    }
     /// The note the overview map should select ("Show on full map").
     @State private var mapFocus: String? = nil
-    @State private var expanded: Set<String> = []
+    /// This visit to the page: the view is rebuilt each time the page is
+    /// picked, so a new one each time (`KBChangesService.look`).
+    @State private var visit = UUID()
     /// The sidebar search; its hits follow the tree as well as the query.
     @StateObject private var search = KBNoteSearch()
     @FocusState private var searchFocused: Bool
+    /// The New-note sheet. Nothing on the page opens it now (notes are made
+    /// in Obsidian); the sheet and `createFile` are left for a later cleanup.
     @State private var showNewFile = false
     @State private var errorMessage: String? = nil
     /// A rename that moved the note but couldn't commit it. Shown here, not in
@@ -165,6 +176,7 @@ struct KnowledgeBaseView: View {
                              onNavigate: { navigate(toPath: $0) },
                              onShowOnMap: { path in
                                  mapFocus = path
+                                 service.overviewPane = .map
                                  selectedPath = nil
                              })
                     .frame(width: Self.rightPanelWidth(stored: rightPanelWidth, pageWidth: pageWidth))
@@ -203,6 +215,9 @@ struct KnowledgeBaseView: View {
         .environment(\.kbTagHandler, { tag in search.query = "#\(tag)" })
         .onAppear {
             search.attach(service)
+            // With no note open the page starts on what changed, never the map.
+            service.pageOpened()
+            // A return to a tree already loaded and watched reads nothing.
             service.load()
             openPendingNote()
         }
@@ -236,7 +251,7 @@ struct KnowledgeBaseView: View {
                 Button(choice.title, role: choice.role) { finishLeaving(choice) }
             }
         } message: {
-            Text("Your edits stay as a draft: the note is marked in the list, and opening it again shows them. Nothing is saved until you press Save.")
+            Text("Your edits stay as a draft: the note is marked in the list, and opening it again shows them and offers to save or discard them.")
         }
         .alert(renameNotice?.title ?? "", isPresented: Binding(
             get: { renameNotice != nil }, set: { if !$0 { renameNotice = nil } }
@@ -246,8 +261,8 @@ struct KnowledgeBaseView: View {
     }
 
     /// Whether the tree shows its loading state: the first scan hasn't
-    /// landed yet. A rescan of a tree already on screen (every return to the
-    /// page calls `load()`) keeps the tree, so it never blanks (UI audit #76).
+    /// landed yet. A rescan of a tree already on screen keeps the tree, so
+    /// it never blanks (UI audit #76).
     nonisolated static func showsLoading(_ state: KnowledgeBaseService.State, treeIsEmpty: Bool) -> Bool {
         switch state {
         case .idle, .loading: return treeIsEmpty
@@ -288,12 +303,6 @@ struct KnowledgeBaseView: View {
                     .buttonStyle(.plainHit).help("Back to overview")
                     .accessibilityLabel("Back to overview")
                 }
-                Button { showNewFile = true } label: {
-                    Image(systemName: "plus").font(DS.font(.label, weight: .semibold))
-                        .foregroundStyle(DS.Accent.ink)
-                }
-                .buttonStyle(.plainHit).help("New note") // ds-guard: hit area (an icon button)
-                .accessibilityLabel("New note")
             }
             .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 8)
 
@@ -353,7 +362,7 @@ struct KnowledgeBaseView: View {
         case .loaded:
             if service.tree.isEmpty {
                 emptyState(icon: "doc.text", title: "Empty knowledge base",
-                           detail: "No notes yet. Use + to create the first one.")
+                           detail: "No notes yet. Scout adds them as it runs.")
             } else {
                 tree
             }
@@ -365,10 +374,10 @@ struct KnowledgeBaseView: View {
                      tree: service.tree) { draftPaths in
             if let privacy {
                 KBBadgedTreeView(service: service, privacy: privacy, draftPaths: draftPaths,
-                                 selectedPath: $selectedPath, expanded: $expanded)
+                                 selectedPath: $service.selectedPath, expanded: $service.expanded)
             } else {
-                KBTreeView(nodes: service.tree, selectedPath: $selectedPath, expanded: $expanded,
-                           draftPaths: draftPaths)
+                KBTreeView(nodes: service.browseTree, selectedPath: $service.selectedPath,
+                           expanded: $service.expanded, draftPaths: draftPaths)
             }
         }
     }
@@ -434,7 +443,8 @@ struct KnowledgeBaseView: View {
             )
             .id(node.id)
         } else {
-            KBOverviewView(service: service, onNavigate: { navigate(toPath: $0) }, mapFocus: mapFocus)
+            KBOverviewView(service: service, onNavigate: { navigate(toPath: $0) }, mapFocus: mapFocus,
+                           changes: privacy?.changes, visit: visit)
         }
     }
 
@@ -466,13 +476,10 @@ struct KnowledgeBaseView: View {
         pendingNote.wrappedValue = nil
     }
 
-    /// Select a note by path, expanding its ancestor folders and clearing search.
+    /// Select a note by path, opening the rows that hold it (its folders
+    /// and, for one of Scout's records, that group) and clearing search.
     private func navigate(toPath path: String) {
-        let parts = path.components(separatedBy: "/")
-        if parts.count > 1 {
-            for i in 1..<parts.count { expanded.insert(parts[0..<i].joined(separator: "/")) }
-        }
-        selectedPath = path
+        service.open(path)
         search.query = ""
         // A "Show on full map" request is spent once you move on to a note.
         mapFocus = nil
@@ -556,8 +563,11 @@ private struct KBBadgedTreeView: View {
     }
 
     var body: some View {
-        let visible = KBPrivacyLabelService.visibleFiles(in: service.tree, expanded: expanded)
-        KBTreeView(nodes: service.tree, selectedPath: $selectedPath, expanded: $expanded,
+        // The rows as drawn: notes inside the closed records group aren't
+        // on screen, so their labels aren't asked for.
+        let nodes = service.browseTree
+        let visible = KBPrivacyLabelService.visibleFiles(in: nodes, expanded: expanded)
+        KBTreeView(nodes: nodes, selectedPath: $selectedPath, expanded: $expanded,
                    privatePaths: privacy.privatePaths, draftPaths: draftPaths)
             .onReceive(service.$tree) { _ in reparses &+= 1 }
             .task(id: RefreshKey(paths: visible.map(\.relativePath), reparses: reparses)) {

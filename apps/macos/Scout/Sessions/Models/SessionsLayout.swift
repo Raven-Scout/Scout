@@ -82,6 +82,63 @@ nonisolated struct SessionRow: Identifiable, Equatable, Sendable {
     }
 }
 
+/// The page in two parts: the sessions worth a look now, and everything else
+/// behind one line. Built by `SessionsLayout.fold`.
+nonisolated struct SessionsFold: Equatable, Sendable {
+    /// Why the other sessions are showing.
+    enum Opened: Equatable, Sendable {
+        /// The reader chose "Show".
+        case byReader
+        /// The session in the detail pane is one of them.
+        case bySelection
+        /// The search matches some of them.
+        case bySearch
+        /// A chosen state chip is one of theirs.
+        case byStateFilter
+    }
+
+    /// Needs you, running or waiting, most urgent first.
+    let live: [AgentSession]
+    /// Every other session the filters let through, in the same order.
+    let tail: [AgentSession]
+    /// nil while the tail is folded behind its one line.
+    let opened: Opened?
+    /// What the page says where the live cards would be when there are none.
+    /// nil when there are some, when a search or state chip is the reason, or
+    /// when there is nothing at all (the empty state speaks then).
+    let nothingLiveSentence: String?
+
+    var tailOpen: Bool { opened != nil }
+
+    /// A search or state chip holds the tail open for as long as it is set,
+    /// so there is nothing to click then.
+    var offersToggle: Bool { opened != .bySearch && opened != .byStateFilter }
+
+    /// "12 other sessions". Not "other" when a search or chip left only these.
+    var tailLabel: String {
+        let noun = tail.count == 1 ? "session" : "sessions"
+        return live.isEmpty && !offersToggle ? "\(tail.count) \(noun)" : "\(tail.count) other \(noun)"
+    }
+
+    var toggleTitle: String { tailOpen ? "Hide" : "Show" }
+
+    /// Said beside the count when the reader can't fold the tail.
+    var heldOpenNote: String? {
+        switch opened {
+        case .bySearch: return "Shown while you search."
+        case .byStateFilter: return "Shown for the states you picked."
+        default: return nil
+        }
+    }
+
+    /// Folding the tail closes the detail pane when it shows one of the
+    /// sessions being folded away; otherwise the tail would open again at once.
+    func selectionAfterFolding(_ selectedID: String?) -> String? {
+        guard let selectedID, tail.contains(where: { $0.id == selectedID }) else { return selectedID }
+        return nil
+    }
+}
+
 /// A table row: the session plus the values its sortable columns compare.
 nonisolated struct SessionTableRow: Identifiable, Equatable, Sendable {
     let session: AgentSession
@@ -157,6 +214,44 @@ nonisolated enum SessionsLayout {
             showingRecentlyDone: filter.showRecentlyDone, doneHours: index.display.doneVisibleHours)
     }
 
+    // MARK: Fold
+
+    /// The states the page opens on. Everything else waits behind one line.
+    static let liveStates: Set<AgentSessionState> = [.needsYou, .running, .waiting]
+
+    /// Splits what the filters let through into the live sessions and the
+    /// rest, and says whether the rest is showing. It shows when the reader
+    /// asked for it, and whenever something points into it: the session in
+    /// the detail pane, a search hit, or a state chip that picks its states.
+    static func fold(index: SessionIndex, filter: SessionsFilter, now: Date,
+                     selectedID: String?, showsTail: Bool) -> SessionsFold {
+        let visible = visibleSessions(index: index, filter: filter, now: now).sorted(by: severityOrder)
+        let live = visible.filter { liveStates.contains($0.state) }
+        let tail = visible.filter { !liveStates.contains($0.state) }
+        let searching = !filter.search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let opened: SessionsFold.Opened?
+        if tail.isEmpty {
+            opened = nil
+        } else if searching {
+            opened = .bySearch
+        } else if !filter.states.isEmpty {
+            opened = .byStateFilter
+        } else if showsTail {
+            opened = .byReader
+        } else if let selectedID, tail.contains(where: { $0.id == selectedID }) {
+            opened = .bySelection
+        } else {
+            opened = nil
+        }
+        var sentence: String?
+        if live.isEmpty, !tail.isEmpty, !searching, filter.states.isEmpty {
+            sentence = filter.projectKey == nil
+                ? "Nothing needs you right now, and no session is working or waiting."
+                : "Nothing in this project needs you right now, and none of its sessions is working or waiting."
+        }
+        return SessionsFold(live: live, tail: tail, opened: opened, nothingLiveSentence: sentence)
+    }
+
     // MARK: Ordering
 
     /// Severity, then open before closed within parked, then most recent
@@ -186,7 +281,13 @@ nonisolated enum SessionsLayout {
     static func rows(index: SessionIndex, filter: SessionsFilter, now: Date) -> [SessionRow] {
         let inNow = Set(nowStrip(index: index, filter: filter, now: now).map(\.id))
         let visible = visibleSessions(index: index, filter: filter, now: now).filter { !inNow.contains($0.id) }
-        let grouped = Dictionary(grouping: visible, by: \.projectKey)
+        return rows(for: visible, in: index)
+    }
+
+    /// One lane per project for just these sessions, most recently active
+    /// first. The board passes a fold's tail, so no live card is in a lane.
+    static func rows(for sessions: [AgentSession], in index: SessionIndex) -> [SessionRow] {
+        let grouped = Dictionary(grouping: sessions, by: \.projectKey)
         let names = projectNames(in: index)
         let rows = grouped.map { key, sessions -> SessionRow in
             let sorted = sessions.sorted(by: severityOrder)
@@ -208,10 +309,22 @@ nonisolated enum SessionsLayout {
     }
 
     /// Whether a lane shows its stale or done cards open, with no toggle: the
-    /// state chips pick that state (T4 hand check). Otherwise they wait behind
-    /// the lane's "Stale (n)" / "Done (n)" toggle.
+    /// state chips pick that state (T4 hand check), or a search is on and
+    /// every card left is a hit. Otherwise they wait behind the lane's
+    /// "Stale (n)" / "Done (n)" toggle.
     static func opens(_ state: AgentSessionState, filter: SessionsFilter) -> Bool {
-        (state == .stale || state == .done) && filter.states.contains(state)
+        guard state == .stale || state == .done else { return false }
+        return filter.states.contains(state)
+            || !filter.search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// The lane (its project key) and the folded group, stale or done, that
+    /// holds this session's card. nil for no session, an unknown one, or one
+    /// whose card is never behind a lane's pill.
+    static func foldedGroup(of sessionID: String?, in index: SessionIndex) -> (lane: String, state: AgentSessionState)? {
+        guard let sessionID, let session = index.sessions.first(where: { $0.id == sessionID }),
+              session.state == .stale || session.state == .done else { return nil }
+        return (session.projectKey, session.state)
     }
 
     /// Needs-you cards, then running cards, across every project (spec §6.2).
@@ -239,8 +352,18 @@ nonisolated enum SessionsLayout {
     // MARK: Table
 
     static func tableRows(index: SessionIndex, filter: SessionsFilter, now: Date) -> [SessionTableRow] {
+        tableRows(for: visibleSessions(index: index, filter: filter, now: now), in: index)
+    }
+
+    /// The table's rows for a fold: the live sessions, and the rest once it
+    /// is showing.
+    static func tableRows(fold: SessionsFold, in index: SessionIndex) -> [SessionTableRow] {
+        tableRows(for: fold.tailOpen ? fold.live + fold.tail : fold.live, in: index)
+    }
+
+    static func tableRows(for sessions: [AgentSession], in index: SessionIndex) -> [SessionTableRow] {
         let names = projectNames(in: index)
-        return visibleSessions(index: index, filter: filter, now: now)
+        return sessions
             .sorted(by: severityOrder)
             .map { SessionTableRow(session: $0, projectName: names[$0.projectKey] ?? basename($0.projectKey)) }
     }

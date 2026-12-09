@@ -30,9 +30,49 @@ struct SessionsEmptyStateView: View {
     }
 }
 
-/// The board (spec §6.2): a Now strip of needs-you and running cards, then one
-/// swimlane per project with cards in severity order. Stale and done cards sit
-/// behind collapsed "Stale (n)" / "Done (n)" pills beside each lane's title.
+/// One line that stands for every session not shown: "12 other sessions",
+/// then Show or Hide. While a search or a state chip holds them open it says
+/// so and offers nothing to click.
+struct SessionsFoldLine: View {
+    let fold: SessionsFold
+    @Binding var showsTail: Bool
+    @Binding var selectedID: String?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if fold.offersToggle {
+                Text(fold.tailLabel)
+                    .foregroundStyle(DS.Ink.p2)
+                    .fixedSize()
+                Button(fold.toggleTitle, action: toggle)
+                    .buttonStyle(.dsLink)
+                    .fixedSize()
+                    .accessibilityLabel("\(fold.toggleTitle) \(fold.tailLabel)")
+            } else {
+                Text([fold.tailLabel + ".", fold.heldOpenNote].compactMap { $0 }.joined(separator: " "))
+                    .fixedSize()
+            }
+            EditorialRule(color: DS.Rule.soft)
+        }
+        .font(DS.font(.label))
+        .foregroundStyle(DS.Ink.p3)
+    }
+
+    private func toggle() {
+        if fold.tailOpen {
+            showsTail = false
+            selectedID = fold.selectionAfterFolding(selectedID)
+        } else {
+            showsTail = true
+        }
+    }
+}
+
+/// The board (spec §6.2): the sessions that need you, are running or are
+/// waiting, as cards from every project. Everything else sits behind one line,
+/// "N other sessions". Showing them adds one swimlane per project below the
+/// line, with stale and done cards behind each lane's "Stale (n)" / "Done (n)"
+/// pill as before.
 ///
 /// A lane wraps its cards onto as many rows as it needs, each row filled with
 /// whole cards (`SessionsLane`). It used to be one sideways-scrolling row,
@@ -42,6 +82,8 @@ struct SessionsBoardView: View {
     let filter: SessionsFilter
     let now: Date
     @Binding var selectedID: String?
+    /// The reader asked to see the other sessions.
+    @Binding var showsTail: Bool
     /// Clears the search, project and state filters (the empty state's button).
     var onClearFilters: (() -> Void)? = nil
 
@@ -50,23 +92,31 @@ struct SessionsBoardView: View {
     @State private var hoveredParentID: String?
 
     var body: some View {
-        let rows = SessionsLayout.rows(index: index, filter: filter, now: now)
-        let strip = SessionsLayout.nowStrip(index: index, filter: filter, now: now)
+        let fold = SessionsLayout.fold(index: index, filter: filter, now: now,
+                                       selectedID: selectedID, showsTail: showsTail)
+        let rows = fold.tailOpen ? SessionsLayout.rows(for: fold.tail, in: index) : []
         let titles = Dictionary(index.sessions.map { ($0.id, $0.displayTitle) }, uniquingKeysWith: { first, _ in first })
         let projectNames = SessionsLayout.projectNames(in: index)
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 22) {
-                // Now cards aren't repeated in the lanes below, so each one
-                // names its project.
-                if !strip.isEmpty {
-                    lane(title: "Now", counts: nil, chips: { EmptyView() }) {
-                        grid {
-                            ForEach(strip) {
-                                card($0, titles: titles,
-                                     projectName: projectNames[$0.projectKey] ?? SessionsLayout.basename($0.projectKey))
-                            }
+                // Live cards come from every project and aren't repeated in
+                // the lanes below, so each one names its project.
+                if !fold.live.isEmpty {
+                    grid {
+                        ForEach(fold.live) {
+                            card($0, titles: titles,
+                                 projectName: projectNames[$0.projectKey] ?? SessionsLayout.basename($0.projectKey))
                         }
                     }
+                } else if let sentence = fold.nothingLiveSentence {
+                    Text(sentence)
+                        .dsFont(.headline, .serif, weight: .medium)
+                        .foregroundStyle(DS.Ink.p2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 8)
+                }
+                if !fold.tail.isEmpty {
+                    SessionsFoldLine(fold: fold, showsTail: $showsTail, selectedID: $selectedID)
                 }
                 ForEach(rows) { row in
                     // A state chip that picks stale or done opens them: folded,
@@ -96,7 +146,7 @@ struct SessionsBoardView: View {
                         }
                     }
                 }
-                if rows.isEmpty && strip.isEmpty,
+                if fold.live.isEmpty && fold.tail.isEmpty,
                    let reason = SessionsLayout.emptyReason(index: index, filter: filter, now: now) {
                     SessionsEmptyStateView(reason: reason, onClearFilters: onClearFilters)
                         .padding(.top, 40)
@@ -105,6 +155,14 @@ struct SessionsBoardView: View {
             .padding(.horizontal, 24)
             .padding(.vertical, 16)
         }
+        // A picked session that sits behind a lane's "Stale" or "Done" pill
+        // opens that pill, so its card is on the page.
+        .onChange(of: selectedID, initial: true) { _, id in reveal(id) }
+    }
+
+    private func reveal(_ id: String?) {
+        guard let group = SessionsLayout.foldedGroup(of: id, in: index) else { return }
+        if group.state == .stale { expandedStale.insert(group.lane) } else { expandedDone.insert(group.lane) }
     }
 
     private func lane<Chips: View, Content: View>(

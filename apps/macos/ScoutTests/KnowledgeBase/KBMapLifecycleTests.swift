@@ -8,7 +8,9 @@ import WebKit
 /// The knowledge map is a web page in a `WKWebView`, so the only way to tell
 /// a blank map from a loaded one is to host the real page in a real window
 /// and ask it (`window.kbMapState()` in `kb-map.js`). UI audit T1: the map
-/// came back empty on a second visit to the page.
+/// came back empty on a second visit to the page. The page now opens on
+/// "New and changed"; the map is one click away (`overviewPane`), and its
+/// web page isn't made until then.
 @MainActor
 @Suite("KB map lifecycle", .serialized)
 struct KBMapLifecycleTests {
@@ -106,6 +108,19 @@ struct KBMapLifecycleTests {
         try? await Task.sleep(for: .seconds(seconds))
     }
 
+    /// How many map pages the window holds, loaded or not.
+    static func mapPages(in window: NSWindow) -> Int {
+        guard let root = window.contentView else { return 0 }
+        return webViews(in: root).filter { $0.url?.lastPathComponent == "kb-map.html" }.count
+    }
+
+    /// What the "Map" link does. After the page's own `onAppear`, which
+    /// starts every visit on "New and changed".
+    static func openMap(_ svc: KnowledgeBaseService) async {
+        await settle(0.3)
+        svc.overviewPane = .map
+    }
+
     /// How long a big vault's map takes to show (UI audit T1: 8–25 s at about
     /// 1,400 notes). Prints a timeline; asserts only that it loads. Local
     /// only: set `TEST_RUNNER_SCOUT_KB_MAP_TIMING=1`.
@@ -127,6 +142,7 @@ struct KBMapLifecycleTests {
         window.orderFrontRegardless()
         defer { window.orderOut(nil); window.contentView = nil }
 
+        await Self.openMap(svc)
         var timeline: [String] = []
         var sawTree = false, sawNodes = false
         let deadline = Date().addingTimeInterval(60)
@@ -144,13 +160,14 @@ struct KBMapLifecycleTests {
         // A second visit: the layout is cached.
         nav.onKB = false
         await Self.settle()
-        let again = Date()
         nav.onKB = true
+        await Self.openMap(svc)
+        let again = Date()
         _ = await Self.loadedVaultMap(in: window, timeout: 30)
         print("KB map timing (1,400 notes), second visit: first paint \(Int(Date().timeIntervalSince(again) * 1000)) ms")
     }
 
-    @Test("the vault map is drawn on every visit: open a note, keep a draft, back to the map, leave, come back")
+    @Test("the page opens without the map; asked for, the map is drawn, on every visit, and a note left open is open again with its draft")
     func mapSurvivesLeavingAndReturning() async throws {
         let vault = try SmokeVault(); defer { vault.tearDown() }
         let svc = vault.state.knowledgeBaseService
@@ -165,8 +182,14 @@ struct KBMapLifecycleTests {
         window.orderFrontRegardless()
         defer { window.orderOut(nil); window.contentView = nil }
 
-        // First visit.
-        #expect(await Self.loadedVaultMap(in: window) != nil, "first visit")
+        // First visit: "New and changed", and no map page behind it.
+        await Self.settle()
+        #expect(svc.overviewPane == .changes)
+        #expect(Self.mapPages(in: window) == 0, "the map's web page isn't made until it is asked for")
+
+        // The Map link.
+        svc.overviewPane = .map
+        #expect(await Self.loadedVaultMap(in: window) != nil, "first visit, map asked for")
 
         // A note with an unsaved draft opens in Read mode showing the draft.
         let alex = try #require(svc.tree.flatMap(\.allFiles).first { $0.displayName == "alex" })
@@ -179,16 +202,52 @@ struct KBMapLifecycleTests {
         let shown = await Self.readerText(in: window, containing: "An unsaved paragraph")
         #expect(shown, "Read mode shows the restored draft")
 
-        // Leave the page from the note, then come back: the overview again.
+        // Leave the page from the note, then come back: the note again,
+        // with its draft, where it was left.
         nav.onKB = false
         await Self.settle()
         nav.onKB = true
-        #expect(await Self.loadedVaultMap(in: window) != nil, "second visit")
+        #expect(svc.selectedPath == alex.relativePath)
+        let shownAgain = await Self.readerText(in: window, containing: "An unsaved paragraph")
+        #expect(shownAgain, "second visit shows the note that was left open")
 
-        // Leave from the map and come back once more.
+        // Back from the note: the page was picked afresh, so this is "New
+        // and changed" again, with no map page.
+        svc.selectedPath = nil
+        await Self.settle()
+        #expect(svc.overviewPane == .changes)
+        #expect(Self.mapPages(in: window) == 0)
+
+        // The map again: it is drawn.
+        svc.overviewPane = .map
+        #expect(await Self.loadedVaultMap(in: window) != nil, "second visit, map asked for")
+
+        // Leave from the map and come back once more: not the map.
         nav.onKB = false
         await Self.settle()
         nav.onKB = true
-        #expect(await Self.loadedVaultMap(in: window) != nil, "third visit")
+        await Self.settle()
+        #expect(svc.overviewPane == .changes, "every visit starts on what changed")
+        #expect(Self.mapPages(in: window) == 0)
+        svc.overviewPane = .map
+        #expect(await Self.loadedVaultMap(in: window) != nil, "third visit, map asked for")
+    }
+
+    @Test("from the map, a note and back returns to the map")
+    func backFromANoteReturnsToTheMap() async throws {
+        let vault = try SmokeVault(); defer { vault.tearDown() }
+        let svc = vault.state.knowledgeBaseService
+        svc.load()
+        await svc.reparseAndWait()
+        svc.overviewPane = .map
+        let alex = try #require(svc.tree.flatMap(\.allFiles).first { $0.displayName == "alex" })
+        // Opening a note and closing it doesn't change what is behind it.
+        svc.open(alex.relativePath)
+        #expect(svc.overviewPane == .map)
+        svc.selectedPath = nil
+        #expect(svc.overviewPane == .map)
+        // Picking the page again does.
+        svc.pageOpened()
+        #expect(svc.overviewPane == .changes)
     }
 }

@@ -14,6 +14,19 @@ nonisolated enum SessionsFormat {
         return "\(seconds / 86_400)d ago"
     }
 
+    /// The age a card shows beside its state, or nil when its reason line
+    /// already gives one ("last active 2h ago", "idle 6d"): one age per card.
+    static func cardAge(_ session: AgentSession, now: Date) -> String? {
+        if let reason = session.primaryReason, reasonGivesAge(reason) { return nil }
+        return ago(session.lastActivityAt, now: now)
+    }
+
+    /// Whether a reason already says how long ago the session was last active.
+    /// "awaiting review 5d" does not: that is how long the review has waited.
+    static func reasonGivesAge(_ reason: String) -> Bool {
+        reason.hasSuffix(" ago") || reason.range(of: #"\bidle \d"#, options: .regularExpression) != nil
+    }
+
     /// `#98 · changes requested · ✗`
     static func prChip(_ pr: SessionPR) -> String {
         ["#\(pr.number)", pr.reviewLabel, pr.checksSymbol].compactMap { $0 }.joined(separator: " · ")

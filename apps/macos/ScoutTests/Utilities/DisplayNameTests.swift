@@ -350,8 +350,8 @@ struct PlainLanguageSurfaceTests {
                        "section:rollback", "section:vault-git", "section:guardrails", "section:governance",
                        "term:approval", "term:safety", "term:not-known-yet", "config:not_known_yet", "config:kb_lint"]
         let shown = reasons.map(GovernanceBypass.words(for:)) + [
-            BypassedStrip.settingsNote, BypassedStrip.unknownNote, BypassedStrip.title(2),
-            DigestCard.bypassedLine(2), ChangeCard.bypassPill,
+            BypassedStrip.unknownNote, FlaggedEdits.title, ChangeCard.bypassPill,
+            FlaggedEdits.olderLine(count: 2, last: Date(timeIntervalSince1970: 0), now: Date(timeIntervalSince1970: 0)),
         ]
         for text in shown {
             for banned in ["_", ".yaml", ".md", "scout-config", "scoutctl", "config:", "section:", "term:", "SKILL"] {
