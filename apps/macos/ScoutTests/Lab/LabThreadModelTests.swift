@@ -337,4 +337,89 @@ struct LabThreadModelTests {
         #expect(LabThreadModel.verbs(for: doc.status) == [.pause, .close])
         #expect(LabThreadModel.verbs(for: "active") == [.pause, .close])
     }
+
+    // MARK: - Where it stands and the latest results
+
+    private static var utc: Calendar {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(secondsFromGMT: 0)!
+        return c
+    }
+
+    /// 2026-11-21 15:30 UTC.
+    private static var now: Date {
+        utc.date(from: DateComponents(year: 2026, month: 11, day: 21, hour: 15, minute: 30))!
+    }
+
+    private static func item(_ kind: String, _ id: String, title: String = "Title") -> LabFeedItem {
+        LabFeedItem(kind: kind, id: id, title: title, headline: "h", verdict: nil, date: nil, ref: nil)
+    }
+
+    @Test func standingLineCountsResultsSince() {
+        func line(_ asOf: String?, _ n: Int) -> String {
+            LabThreadModel.standingLine(LabStanding(text: "t", asOf: asOf, resultsSince: n),
+                                        now: Self.now, calendar: Self.utc)
+        }
+        #expect(line("2026-11-18", 0) == "written 3 days ago · no results since")
+        #expect(line("2026-11-18", 1) == "written 3 days ago · 1 result since")
+        #expect(line("2026-11-18", 2) == "written 3 days ago · 2 results since")
+        #expect(line("2026-11-21", 2) == "written today · 2 results since")
+        #expect(line("2026-11-18T09:00", 2) == "written 3 days ago · 2 results since")
+    }
+
+    @Test func standingLineWithoutADateIsUndated() {
+        func line(_ asOf: String?, _ n: Int) -> String {
+            LabThreadModel.standingLine(LabStanding(text: "t", asOf: asOf, resultsSince: n),
+                                        now: Self.now, calendar: Self.utc)
+        }
+        #expect(line(nil, 2) == "undated · 2 results since")
+        #expect(line(nil, 1) == "undated · 1 result since")
+        #expect(line(nil, 0) == "undated · no results since")
+        // An unreadable date reads the same way.
+        #expect(line("soon", 2) == "undated · 2 results since")
+    }
+
+    @Test func feedSplitShowsTheNewestEight() {
+        let items = (1...11).map { Self.item("study", "T\($0)") }
+        var doc = (try? Self.thread())!
+        doc.feed = items
+        let split = LabThreadModel.feedSplit(doc)
+        #expect(LabThreadModel.latestShown == 8)
+        #expect(split.shown == Array(items.prefix(8)))
+        #expect(split.older == Array(items.suffix(3)))
+
+        doc.feed = Array(items.prefix(3))
+        #expect(LabThreadModel.feedSplit(doc).shown.count == 3)
+        #expect(LabThreadModel.feedSplit(doc).older.isEmpty)
+        doc.feed = []
+        #expect(LabThreadModel.feedSplit(doc).shown.isEmpty)
+    }
+
+    @Test func feedLabelByKind() {
+        #expect(LabThreadModel.feedLabel(Self.item("study", "T3", title: "A study")) == "T3 · A study")
+        #expect(LabThreadModel.feedLabel(Self.item("experiment", "E2", title: "An experiment")) == "E2 · An experiment")
+        #expect(LabThreadModel.feedLabel(Self.item("question", "Q5", title: "Why?")) == "Q5 answered · Why?")
+        #expect(LabThreadModel.feedLabel(Self.item("run", "2026-11-21T01:11", title: "Looked")) == "Run · Looked")
+    }
+
+    @Test func noteNameDropsTheExtension() {
+        #expect(LabThreadModel.noteName("research/threads/a-thread/t3-study.md") == "t3-study")
+        #expect(LabThreadModel.noteName("t3-study.md") == "t3-study")
+        #expect(LabThreadModel.noteName("t3-study") == "t3-study")
+        #expect(LabThreadModel.noteName("dir/archive.md.md") == "archive.md")
+    }
+
+    @Test func startedLineReadsTheDay() {
+        #expect(LabThreadModel.startedLine("2026-11-21") == "started Nov 21")
+        #expect(LabThreadModel.startedLine("2026-11-21T13:05") == "started Nov 21")
+        #expect(LabThreadModel.startedLine(nil) == "started")
+        #expect(LabThreadModel.startedLine("soon") == "started")
+    }
+
+    @Test func latestCopy() {
+        #expect(LabThreadCopy.standing == "Where it stands")
+        #expect(LabThreadCopy.latest == "Latest results")
+        #expect(LabThreadCopy.running == "running")
+        #expect(LabThreadCopy.undated == "undated")
+    }
 }

@@ -151,10 +151,13 @@ CASE_RULES = (
     _W + r"(unzip|funzip|zipinfo|zipgrep|zip|bsdtar|gtar|7z|7za|7zz|7zr|ditto|cpio|bsdcpio|pax|gzip|gunzip"
     r"|bzip2|bunzip2|xz|unxz|lzma|unlzma|zstd|unzstd|lz4|unlz4|brotli|lzip|lunzip|compress|uncompress|pigz|unpigz"
     r"|pbzip2|lbzip2)([^A-Za-z0-9_./-]|$)",
+    _W + r"(link|g(mv|cp|ln|link|install))([^A-Za-z0-9_./-]|$)",  # a link maker the write rule doesn't name (#824)
     r"(^|[^A-Za-z0-9_./-]|\\[nt])(gstdbuf|xcrun|arch|caffeinate)([^A-Za-z0-9_./-]|$)",
     # the readers that reach the KB from a folder holding it (READER_ALTERNATIVES), as PAX, ZIP or DIFF too
     _W + r"(pax|zip|cpio|ditto|scp|gzip|zstd|lz4)([^A-Za-z0-9_.-]|$)",
     _W + r"g?diff[^;&|]* (-[A-Za-z]*r|--recursive)",
+    # a gh call that may change the GitHub CLI's own settings: its writers spell no path (GH_FORMS)
+    _W + r"gh[^A-Za-z0-9_.-].*(alias|config|auth|ext)",
     # Anything outside printable ASCII, or a JSON \u escape: the disk folds case the Unicode way (ﬁnd, xargſ, ßh).
     r"[^ -~]",
     r"\\u[0-9A-Fa-f]{4}",
@@ -174,13 +177,78 @@ ADDED_ALTERNATIVES = (
     r"(^|[^A-Za-z0-9_.-]|\\[nt])(unzip|funzip|zipinfo|zipgrep|zip|bsdtar|gtar|7z|7za|7zz|7zr|ditto|cpio|bsdcpio|pax|gzip|gunzip"
     r"|bzip2|bunzip2|xz|unxz|lzma|unlzma|zstd|unzstd|lz4|unlz4|brotli|lzip|lunzip|compress|uncompress|pigz|unpigz"
     r"|pbzip2|lbzip2)([^A-Za-z0-9_./-]|$)",
+    r"(^|[^A-Za-z0-9_.-]|\\[nt])(link|g(mv|cp|ln|link|install))([^A-Za-z0-9_./-]|$)",  # a link maker (#824)
     r"(^|[^A-Za-z0-9_./-]|\\[nt])(gstdbuf|xcrun|arch|caffeinate)([^A-Za-z0-9_./-]|$)",
     r"\\\\\\n",  # a backslash-newline, as JSON spells it
 )
 ADDED_PATTERN = "|".join(ADDED_ALTERNATIVES)
 ADDED_PATTERN_RE = re.compile(ADDED_PATTERN)
-# Everything appended to the old pattern, in prefilter.sh's order: the expansions, HOME, then the readers.
-NEW_ALTERNATIVES_PATTERN = f"{EXPANSION_PATTERN}|{ADDED_PATTERN}|{READER_PATTERN}"
+# Where the shell looks for a program (PR #840's security review): any mention of PATH, zsh's `path` as a word,
+# `hash`, `rehash` and `commands[…]` (the command table), and zsh's `emulate`, whose `-c` runs code. After a change a
+# bare command word may run a file of the run's own, so Python judges each one.
+# A builtin that reads a number, or a numeric test: with an `=` anywhere, a value may set PATH as arithmetic
+# (round 3 of #879: `x=PA''TH=1; let x; ls`).
+_ARITH = (
+    r"(^|[^A-Za-z0-9_.-]|\\[nt])(let|integer|float|repeat|break|continue|shift|return|exit|typeset|declare|local"
+    r"|readonly|export|printf)([^A-Za-z0-9_.-]|$)|(^|[^A-Za-z0-9_-]|\\[nt])-(eq|ne|lt|le|gt|ge)([^A-Za-z0-9_-]|$)"
+)
+PATH_ALTERNATIVES = (
+    r"(^|[^A-Za-z0-9_]|\\[nt])PATH([^A-Za-z0-9_]|$)",
+    r"(^|[^A-Za-z0-9_./-]|\\[nt])path([^A-Za-z0-9_./-]|$)",
+    r"(^|[^A-Za-z0-9_.-]|\\[nt])(hash|rehash|emulate)([^A-Za-z0-9_.-]|$)",
+    r"commands\[",
+    r"(^|[^A-Za-z0-9_.-]|\\[nt])commands([^A-Za-z0-9_.-]|$)",
+    f"=.*({_ARITH})|({_ARITH}).*=",
+)
+PATH_PATTERN = "|".join(PATH_ALTERNATIVES)
+# A run's commands that change where a program is found, or run code through emulate, and that no other rule
+# matched: each must now reach Python.
+PATH_FORMS = (
+    "PATH=tmp evil.sh",
+    "PATH=tmp ls",
+    "PATH= evil.sh",
+    "export PATH",
+    "path=tmp; evil.sh",
+    "path+=tmp; evil.sh",
+    "typeset -U path",
+    "hash ls=tmp/evil; ls",
+    "hash -p tmp/evil ls; ls",
+    "rehash; ls",
+    "emulate sh -c 'cat notes.md'",
+    "emulate -L zsh; ls",
+    "commands[ls]=tmp/evil; ls",
+    # review of #879: after a newline or a tab (JSON \n, \t), and the whole table
+    "true\n\tPATH=tmp evil.sh",
+    "echo a;\tPATH=tmp evil.sh",
+    "ls\nPATH=tmp\nls",
+    "commands=(ls tmp/ls); ls",
+    "commands+=(ls tmp/ls); ls",
+    "set -A commands ls tmp/ls; ls",
+    "read -A commands < f; ls",
+    # round 3 of #879: a value read as arithmetic, with PATH spelled apart
+    "x=PA''TH=1; let x; ls",
+    "x=PA''TH=1; [[ 1 -eq x ]]; ls",
+    "x=PA''TH=1; repeat x true; ls",
+    "x=PA''TH=1; for i in 1; do break x; done; ls",
+    "integer y; x=PAT; x+=H=1; y=x; ls",
+)
+# Their neighbours, which stay in the shell: a longer name, a path's part, a word that only holds the letters.
+NOT_PATH_FORMS = (
+    "echo MANPATH",
+    "ls docs/path",
+    "ls path/docs",
+    "ls my-path",
+    "echo pathway",
+    "echo rehashed",
+    "ls hash.txt",
+    "echo emulated",
+    "echo subcommands",
+    "ls commands.txt",
+    "exit 1",
+    "ls -lt",
+)
+# Everything appended to the old pattern, in prefilter.sh's order: the expansions, HOME, the readers, then PATH.
+NEW_ALTERNATIVES_PATTERN = f"{EXPANSION_PATTERN}|{ADDED_PATTERN}|{READER_PATTERN}|{PATH_PATTERN}"
 # What the last, case-sensitive match finds once quotes and backslashes are removed (\n and \t as spaces): the
 # names a run may not set, and, anywhere in the command, a builtin that sets or unsets what it names, its own name
 # perhaps quoted (`"read"`, `\export`), since its target may be built at run time (`read HOM?`, `export H$v=…`).
@@ -874,6 +942,41 @@ NOT_READERS = (
     # `find knowledge-base` does.)
 )
 
+# Interpreter one-liners that read a note, and moves and links out of the KB (scout.kb.program_reads, mv/ln in
+# scout.kb.other_reads). Each reads a note in a synthetic vault under zsh (tests/integration/test_kb_read_gate_zsh.py
+# runs them), and in a run every one must reach Python: python, ruby, node, php, deno, bun, perl, mv and ln are in the
+# pattern already (writers), and every other interpreter needs a `(` or a KB name (or a cd) to name a file.
+INTERPRETER_FORMS = (
+    """python3 -c 'print(open("knowledge-base/projects/a/a.md").read())'""",
+    "cd action-items; python3 -c 'print(open(\"context/x.md\").read())'",
+    'cd action-items; python3 -c \'from pathlib import Path; print(Path("context", "x.md").read_text())\'',
+    "cd action-items; python3 -c 'import sys; print(open(sys.argv[1]).read())' context/x.md",
+    'cd action-items; python3 -c \'import subprocess; subprocess.run(["cat", "context/x.md"])\'',
+    'python3 -c \'p = "kn" + "owledge-base/a.md"; print(open(p).read())\'',
+    "python3 -c 'import glob; [print(open(f).read()) for f in glob.glob(\"kn*/*.md\")]'",
+    "cd action-items; python3 - <<'EOF'\nprint(open('context/x.md').read())\nEOF",
+    "cd action-items; echo 'print(open(\"context/x.md\").read())' | python3",
+    "cd action-items; ruby -e 'puts File.read(\"context/x.md\")'",
+    "cd action-items; ruby -ne print context/x.md",
+    "cd action-items; ruby -pe '' con*/x.md",
+    'ruby -e \'puts File.read("kn" + "owledge-base/a.md")\'',
+    'cd action-items; node -e \'console.log(require("fs").readFileSync("context/x.md", "utf8"))\'',
+    'node -e \'console.log(require("fs").readFileSync("kn" + "owledge-base/a.md", "utf8"))\'',
+    "cd action-items; perl - context/x.md <<'EOF'\nprint while <>\nEOF",
+    # a loop over the operands, which names no file itself (tests/unit/test_kb_read_gate_argv_loops.py)
+    "cd action-items; python3 - context/x.md <<'EOF'\nimport sys\nfor p in sys.argv[1:]:\n    print(open(p).read())\n"
+    "EOF",
+    "cd action-items; python3 -c 'import sys\nfor p in sys.argv[1:]: print(open(p).read())' context/x.md",
+    "cd action-items; ruby -e 'ARGV.each { |p| puts File.read(p) }' context/x.md",
+    'cd action-items; node -e \'process.argv.slice(1).forEach(p => console.log(require("fs").readFileSync(p) + ""))\''
+    " context/x.md",
+    "cd action-items; perl -e 'while (my $p = shift) { open(F, \"<\", $p); print <F> }' context/x.md",
+    "cd action-items; mv context ../docs/c; cat ../docs/c/x.md",
+    "cd action-items; ln context/x.md ../docs/h.md; cat ../docs/h.md",
+    "cd action-items; ln -s ../action-items/context ../docs/l; cat ../docs/l/x.md",
+    "mv kn*/a.md docs/m.md; cat docs/m.md",
+)
+
 RUN = {"SCOUT_MODE": "briefing"}
 READERS: tuple[dict[str, str], ...] = (
     {},
@@ -1165,7 +1268,7 @@ def test_bash_corpus_matches_the_old_pattern_plus_the_expansions_exactly() -> No
     The new pattern matches what the old one did and what the expansions add, nothing else: no old match
     is lost, and nothing beyond the expansions is gained."""
     known = [form for form, _ in KNOWN_MISSED_FORMS]
-    extra = [*EXPANSION_FORMS, *NOT_EXPANSIONS, *READER_FORMS, *NOT_READERS]
+    extra = [*EXPANSION_FORMS, *NOT_EXPANSIONS, *READER_FORMS, *NOT_READERS, *INTERPRETER_FORMS]
     corpus = list(dict.fromkeys([*DESCRIBED_FORMS, *known, *extra, *_harvested()]))
     assert len(corpus) > 1000
     values = ['"command": ' + json.dumps(c) for c in corpus]
@@ -1201,6 +1304,7 @@ def test_bash_forms_under_every_reader_shell_and_failure(world: World) -> None:
         *COMMAND_WORDS,
         *READER_FORMS,
         *NOT_READERS,
+        *INTERPRETER_FORMS,
     )
     for i, command in enumerate(forms):
         for j, env in enumerate(readers):
@@ -1414,6 +1518,31 @@ def test_every_reader_form_reaches_python_in_a_run(world: World, shell: str) -> 
     assert [c for c in READER_FORMS if not _judged(world, c, shell)] == []
 
 
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_interpreter_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    assert [c for c in INTERPRETER_FORMS if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_path_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    assert [c for c in PATH_FORMS if not _judged(world, c, shell)] == []
+
+
+def test_the_path_alternatives_are_what_sends_the_path_forms() -> None:
+    """What this change is for: before it, none of these reached a gate."""
+    values = ['"command": ' + json.dumps(c) for c in PATH_FORMS]
+    assert len(_matching_lines(PATH_PATTERN, values)) == len(PATH_FORMS)
+    before = f"{_edited(_pattern(OLD['kb-read-gate']))}|{EXPANSION_PATTERN}|{ADDED_PATTERN}|{READER_PATTERN}"
+    unseen = ("PATH=tmp evil.sh", "PATH= evil.sh", "path=tmp; evil.sh", "hash ls=tmp/evil; ls", "rehash; ls")
+    assert set(unseen) <= set(PATH_FORMS)
+    assert _matching_lines(before, ['"command": ' + json.dumps(c) for c in unseen]) == set()
+    assert all(_balanced(a) for a in PATH_ALTERNATIVES)
+
+
+def test_harmless_path_neighbours_stay_in_the_shell(world: World) -> None:
+    assert [c for c in NOT_PATH_FORMS if _judged(world, c)] == []
+
+
 def test_the_reader_alternatives_are_what_sends_the_vault_root_forms(world: World) -> None:
     """Without READER_PATTERN the recursive forms from the vault root would stay in the shell: the alternatives
     are what this change adds, and no other line of the pattern matches them."""
@@ -1503,6 +1632,52 @@ CASE_FOLD_FORMS = tuple(
         for s in _spellings(m[1])
     )
 )
+# gh's writers of its own settings (aliases, config, sign-ins, extensions) name no path, so no other rule sends them
+# to Python: the case rule for gh does, in any letter case and through quotes (Python's command rules then judge).
+GH_FORMS = (
+    "gh alias set co 'pr checkout'",
+    "gh alias delete co",
+    "cat a.yml | gh alias import -",
+    "gh config set editor vim",
+    "gh auth login --with-token",
+    "gh auth setup-git",
+    "gh extension install example-org/gh-tool",
+    "gh ext upgrade --all",
+    "gh extensions remove tool",
+    "gh -R example-org/repo alias set co 'pr checkout'",
+    "GH_CONFIG_DIR=gh-local gh alias set co x",
+    "timeout 5 gh alias set co x",
+    "GH alias set co x",
+    "Gh Config set editor vim",
+    "g''h alias set co x",
+    "gh 'al'ias set co x",
+    "g\\h auth login",
+    "true\ngh auth switch",
+    "gh pr list; gh alias set co x",
+    # review of #910: a quoted `|` or `;` before the group, and a brace or glob in it
+    "gh --clobber 'a|b' alias import x.yml",
+    "gh --clobber 'x;y' alias import x.yml",
+    "gh --hostname 'a|b' auth setup-git --force",
+    "gh {alias,} set co x",
+    "gh {ext,} install example-org/gh-tool",
+    # round 2: a word that may split, as an option's value, supplies the group
+    "gh --hostname {github.com,auth} login",
+    "gh --pin {v1,extension} install example-org/gh-tool",
+    "gh --hostname $(echo github.com auth) login",
+    "V='github.com auth'; gh --hostname $V login",
+    "gh --hostname ${=V} login",
+    "GH_CONFIG_DIR=$HOME/scratch-gh gh alias set co x",
+)
+# gh's other calls, and words that only hold the letters, stay in the shell.
+GH_NEIGHBOURS = (
+    "gh pr view 12",
+    "gh pr list --state merged",
+    "gh run list --limit 5",
+    "gh issue view 3",
+    "echo ghost config",
+    "echo hello; echo config",
+    "gh pr list | sort",
+)
 # A word in another letter case that names no program the pattern knows, or only as part of a word.
 CASE_NEIGHBOURS = ("cat Find.md", "echo Hello", "ls Notes", "cat Rgb.txt", "wc -l Notes.md", "Make all")
 
@@ -1531,6 +1706,23 @@ def test_the_old_filter_let_a_program_in_upper_case_through() -> None:
 def test_a_program_in_any_letter_case_reaches_python_in_a_run(world: World, shell: str) -> None:
     assert len(CASE_FOLD_FORMS) > 300
     assert [c for c in CASE_FOLD_FORMS if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_gh_settings_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    assert [c for c in GH_FORMS if not _judged(world, c, shell)] == []
+
+
+def test_the_old_filter_let_gh_settings_writes_through() -> None:
+    """What the gh rule is for: before it, a plain `gh alias set` never left the shell. (`gh extension install`
+    did already: `install` is a program word of the write rule.)"""
+    plain = [c for c in GH_FORMS if c.startswith(("gh alias", "gh config", "gh auth", "gh ext upgrade"))]
+    values = ['"command": ' + json.dumps(c) for c in plain]
+    assert _matching_lines(_new_pattern(), values) == set()
+
+
+def test_gh_neighbours_stay_in_the_shell(world: World) -> None:
+    assert [c for c in GH_NEIGHBOURS if _judged(world, c)] == []
 
 
 def test_a_word_in_another_case_that_is_no_program_stays_in_the_shell(world: World) -> None:

@@ -58,12 +58,14 @@ def log_event(
     private_paths: int,
     blocked: bool,
     event: str | None = None,
+    agent: str | None = None,
 ) -> None:
     """Append one audit line, unless this is an unblocked ``owner`` call with no ``event``.
 
     ``event`` marks a row that records something other than a read, such as
     ``privacy.check_unavailable`` (an owner's commit the privacy check could not
-    look at); it is added to the row as ``event``. ``args=None`` logs a null hash.
+    look at); it is added to the row as ``event``. ``agent``, the agent a ``scoutctl query``
+    call names, is added as ``agent``. ``args=None`` logs a null hash.
     """
     if reader == "owner" and not blocked and event is None:
         return
@@ -81,6 +83,8 @@ def log_event(
     }
     if event is not None:
         row["event"] = event
+    if agent is not None:
+        row["agent"] = agent
     path = vault / ".scout-logs" / LOG_NAME
     try:
         path.parent.mkdir(parents=True, exist_ok=True)

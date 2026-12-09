@@ -10,6 +10,55 @@ struct ActionItemsFilter: Equatable {
     var searchText: String
 }
 
+extension ActionItemsFilter {
+    /// `section` with only the tasks the status filter and the search keep.
+    /// The kind chips pick whole sections and are applied by the page.
+    func applied(to section: ActionSection) -> ActionSection {
+        let needle = searchText.lowercased()
+        func matches(_ t: ActionTask) -> Bool {
+            let statusOK: Bool = {
+                switch status {
+                case .all:     return true
+                case .open:    return !t.done && t.snoozedUntil == nil
+                case .done:    return t.done && t.snoozedUntil == nil
+                case .snoozed: return t.snoozedUntil != nil
+                }
+            }()
+            guard statusOK else { return false }
+            return t.matchesSearch(needle)
+        }
+        let tasks = section.tasks.filter(matches)
+        // Archived rows are searchable too — a parked block can hold more rows
+        // than the live list, and a search that silently skipped it would look
+        // like the item was gone. When a search is running, a group with no
+        // surviving rows drops out rather than sitting there empty.
+        let collapsedGroups: [ActionSection.CollapsedGroup] = section.collapsed.compactMap { group in
+            let kept = group.tasks.filter(matches)
+            // A search that matched nothing in an archive drops it entirely
+            // rather than leaving a block that holds only its prose.
+            if !needle.isEmpty && kept.isEmpty { return nil }
+            return ActionSection.CollapsedGroup(
+                id: group.id,
+                summary: group.summary,
+                tasks: kept,
+                bullets: needle.isEmpty ? group.bullets : [],
+                tables: group.tables
+            )
+        }
+        return ActionSection(
+            id: section.id,
+            emoji: section.emoji,
+            title: section.title,
+            kind: section.kind,
+            tasks: tasks,
+            bullets: section.bullets,
+            tables: section.tables,
+            subheads: section.subheads,
+            collapsed: collapsedGroups
+        )
+    }
+}
+
 /// Editorial filter bar. Left: segmented All/Open/Done/Snoozed.
 /// Right: flat chip filters for section kinds, each with a kind marker
 /// and a small count badge.

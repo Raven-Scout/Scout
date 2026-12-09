@@ -393,6 +393,99 @@ def _as_naive(value: object, what: str) -> _dt.datetime:
     return as_datetime(value, _dt.UTC, what)
 
 
+# --- study notes (warnings) ---------------------------------------------------------------
+
+STUDY_CHECK = "lab-studies"
+PREREG_STALE_DAYS = 14
+
+
+def _warn(rel: str, message: str, line: int | None = None) -> Finding:
+    return Finding(rel, STUDY_CHECK, False, message, line)
+
+
+def _results(n: int) -> str:
+    return f"{n} result" if n == 1 else f"{n} results"
+
+
+def _thread_line(vault: Path, rel: str) -> int:
+    """1-based line of the ``thread:`` key in the note's frontmatter; 1 when it is absent or unreadable."""
+    try:
+        return _line_of((vault / rel).read_text(encoding="utf-8"), "thread:")
+    except (OSError, UnicodeDecodeError):
+        return 1
+
+
+def _stale_standing(vault: Path, thread: Thread, notes: list[Any]) -> list[Finding]:
+    from scout.lab import feed
+    from scout.lab.summary import _timeline_entries
+
+    rel = paths.front_page(vault, thread.slug).relative_to(vault).as_posix()
+    items = feed.build(vault, thread, _timeline_entries(vault, thread.slug), notes, lambda _rel: True).items
+    where = feed.standing(thread, items)
+    if where is None:
+        if not items:
+            return []
+        return [
+            _warn(rel, f"thread has {_results(len(items))} but no 'Where it stands'; write one with lab standing set")
+        ]
+    if where["results_since"] > 0:
+        return [
+            _warn(
+                rel,
+                f"'Where it stands' is older than {_results(where['results_since'])}; rewrite it with lab standing set",
+            )
+        ]
+    return []
+
+
+def study_findings(vault: Path, now: _dt.datetime) -> list[Finding]:
+    """Warnings about the study notes under ``knowledge-base/projects/*/research/`` and each active thread's
+    "Where it stands", read as a full reader. Every finding is a warning (never blocking)."""
+    from scout.lab import ops, studies
+
+    notes = studies.scan(vault)
+    threads = ops._threads(vault)
+    slugs = {t.slug for t in threads}
+    out: list[Finding] = []
+    seen: dict[tuple[str, str, str], str] = {}
+    started = {(n.thread, n.sid) for n in notes if n.type == studies.STUDY_TYPE and n.status in ("done", "running")}
+    for n in notes:
+        if n.thread not in slugs:
+            line = _thread_line(vault, n.rel)
+            if n.thread:
+                msg = f"study note links to thread '{n.thread}', which is not a Lab thread; "
+            else:
+                msg = "study note names no thread; "
+            out.append(_warn(n.rel, msg + "set thread: to the Lab slug it belongs to", line))
+        if n.type == studies.STUDY_TYPE and n.status == "done" and n.date is None:
+            if n.bad_date:
+                msg = f"done study's {n.bad_date} is not a valid date; it shows as undated"
+            else:
+                msg = "done study has none of completed, date or as_of; it shows as undated"
+            out.append(_warn(n.rel, msg))
+        if n.thread and n.sid:
+            key = (n.type, n.thread, n.sid)
+            if key in seen:
+                out.append(
+                    _warn(n.rel, f"{n.type} notes {seen[key]} and {n.rel} share id {n.sid} in thread {n.thread}")
+                )
+            else:
+                seen[key] = n.rel
+        if (
+            n.type == studies.PREREG_TYPE
+            and n.status == "registered"
+            and n.since is not None
+            and (n.thread, n.sid) not in started
+        ):
+            days = (now.date() - _dt.date.fromisoformat(n.since[:10])).days
+            if days > PREREG_STALE_DAYS:
+                out.append(_warn(n.rel, f"registered {days} days ago, no result: finished, abandoned, or still going?"))
+    for thread in threads:
+        if thread.status == "active":
+            out += _stale_standing(vault, thread, notes)
+    return out
+
+
 # --- lab.md ----------------------------------------------------------------------------
 
 

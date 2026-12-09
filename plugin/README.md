@@ -151,6 +151,8 @@ Or run interactive sessions in the current conversation:
 
 Ask about a project, person, meeting or decision in any Claude Code session on a machine with a Scout vault, in the vault or in another repository ("where are we on X?"), and the `scout-ask` skill answers from the knowledge base first, checking the live tools only when the record is stale. It finds the vault from Scout's configuration with `scoutctl kb vault` (never from the folder you are in), runs only read commands, which write nothing but Scout's own cache, and outside the vault treats what it reads as context: nothing from the knowledge base goes into that repository's commits, PRs, issues or files.
 
+Other agents (Codex, Gemini CLI, Antigravity, or any that can run a command) ask Scout with `scoutctl query search|get|related|info --as <agent>`, which prints JSON. Each agent sees only what Scout's privacy policy gives it: an agent listed under `privacy.delegates` sees what that delegate may, any other sees what `scout-ask` sees outside the vault. See [docs/query-cli.md](../docs/query-cli.md). A client that reaches tools only through a connector, such as a Claude chat, uses the same verbs from `scoutctl mcp serve`, a remote MCP server with one token per agent: see [docs/mcp-server.md](../docs/mcp-server.md).
+
 ## How It Works
 
 Six session types, split into **scheduled background sessions** (Briefing, Consolidation, Dreaming, Research) and **interactive conversation sessions** (Work, Meta Review):
@@ -661,13 +663,13 @@ See *Manual Reset* at the bottom of [`commands/scout-setup.md`](commands/scout-s
 - **Writes.** Files in your Scout folder (`~/Scout/` by default), committed to a local git repository on your machine.
 - **Sends to Claude.** What a session works on goes to Claude under your own Claude Code login, as with any Claude Code session.
 - **Contacts on its own.** GitHub (`github.com`, `api.github.com`, `raw.githubusercontent.com`) for the update check and release notes; `astral.sh` and PyPI when installing the engine. Only if you turn them on, with your own tokens: the Linear API (`api.linear.app`), Slack's search API (`slack.com`) for event triggers, the Telegram Bot API (`api.telegram.org`) for notifications and replies, and an Agnes server you name (see above).
-- **Sends to the Scout maintainers.** Nothing. There is no Scout server, account, analytics or telemetry.
+- **Sends to the Scout maintainers.** Nothing. There is no Scout server or account, and the plugin sends no analytics or telemetry.
 
 ## License & legal
 
 Scout is open-source under the [MIT License](../LICENSE).
 
-- **[Privacy Policy](../PRIVACY.md)** — Scout is local-first and collects nothing; your data stays on your machine. ([web version](https://raven-scout.github.io/Scout/privacy.html))
+- **[Privacy Policy](../PRIVACY.md)** — Scout is local-first, the plugin and apps collect nothing, and your data stays on your machine. ([web version](https://raven-scout.github.io/Scout/privacy.html))
 - **[Terms of Use](../TERMS.md)** — free, open-source, provided as-is. ([web version](https://raven-scout.github.io/Scout/terms.html))
 - **[Security Policy](https://github.com/Raven-Scout/.github/blob/main/SECURITY.md)** · **[Code of Conduct](https://github.com/Raven-Scout/.github/blob/main/CODE_OF_CONDUCT.md)**
 

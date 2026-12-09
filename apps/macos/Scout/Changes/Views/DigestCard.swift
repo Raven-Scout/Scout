@@ -2,11 +2,13 @@ import SwiftUI
 
 /// "What Scout is working on": the week's digest, pinned at the top of the Changes tab (spec §10).
 ///
-/// The engine assembles it deterministically (no model call) and has already glossed every
-/// identifier, so this view only lays the sections out. A change shows its one-sentence summary,
-/// never its `chg-…` id; empty sections are left out.
+/// The engine assembles it deterministically (no model call), so this view only lays the sections
+/// out. A change shows its one-sentence summary, never its `chg-…` id; empty sections are left out.
 struct DigestCard: View {
     let digest: ChangesDigest
+    /// How many changes are on trial (`testingCount(rows:listed:)`). The digest lists only the few that
+    /// end soonest, so the heading counts from the change list.
+    let testingCount: Int
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -21,15 +23,20 @@ struct DigestCard: View {
                 }
             }
             engagement
-            if Self.isQuiet(digest) {
+            if Self.isQuiet(digest, testingCount: testingCount) {
                 Text("Nothing to report yet this week.")
                     .font(DS.font(.label))
                     .foregroundStyle(DS.Ink.p2)
             }
-            if !digest.testing.isEmpty {
-                section("Testing now (\(digest.testing.count))") {
+            if testingCount > 0 {
+                section(Self.testingTitle(testingCount)) {
                     ForEach(digest.testing) { item in
                         row(item.summary, trailing: Self.daysLeft(item.daysLeft))
+                    }
+                    if let note = Self.testingNote(count: testingCount, listed: digest.testing.count) {
+                        Text(note)
+                            .font(DS.font(.caption))
+                            .foregroundStyle(DS.Ink.p3)
                     }
                 }
             }
@@ -42,21 +49,6 @@ struct DigestCard: View {
                 section("What it learned") {
                     ForEach(digest.learned) { item in learnedRow(item) }
                 }
-            }
-            if !digest.upNext.isEmpty {
-                section("Up next") {
-                    ForEach(digest.upNext) { item in row(item.title) }
-                }
-            }
-            if digest.needsOK > 0 {
-                Text(Self.needsOKLine(digest.needsOK))
-                    .font(DS.font(.label, weight: .semibold))
-                    .foregroundStyle(DS.Attention.you)
-            }
-            if let bypassed = digest.bypassed, bypassed > 0 {
-                Text(Self.bypassedLine(bypassed))
-                    .font(DS.font(.label, weight: .semibold))
-                    .foregroundStyle(DS.Attention.you)
             }
         }
         .editorialCard()
@@ -114,13 +106,13 @@ struct DigestCard: View {
 
     private func learnedRow(_ item: DigestLearned) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            DSPill(Self.verdictWords(item.verdict), tone: Self.verdictTone(item.verdict))
+            Text("•").foregroundStyle(DS.Ink.p3).accessibilityHidden(true)
             Text(item.summary)
                 .font(DS.font(.label))
                 .foregroundStyle(DS.Ink.p1)
                 .fixedSize(horizontal: false, vertical: true)
-            if item.suspect {
-                DSPill("Suspect", tone: .warn, symbol: "exclamationmark.triangle")
+            if let mark = Self.mark(item) {
+                DSPill(mark.words, tone: mark.tone)
             }
         }
     }
@@ -143,12 +135,30 @@ struct DigestCard: View {
         return "Your engagement: \(engagement.thisWeek) this week (\(versus)), noise \(noise.thisWeek) (\(noiseMove))"
     }
 
-    nonisolated static func needsOKLine(_ count: Int) -> String {
-        "Needs your OK (\(count)), shown below"
+    /// The changes on trial: the same rule the engine uses to pick the ones it lists.
+    nonisolated static func onTrial(_ rows: [ChangeRow]) -> [ChangeRow] {
+        rows.filter { $0.test.state == "testing" }
     }
 
-    nonisolated static func bypassedLine(_ count: Int) -> String {
-        "Changed its own rules without your OK (\(count)), shown below"
+    /// How many changes are on trial: the rows on trial in the change list, and never fewer than the
+    /// digest itself lists.
+    nonisolated static func testingCount(rows: [ChangeRow], listed: Int) -> Int {
+        max(onTrial(rows).count, listed)
+    }
+
+    nonisolated static func testingTitle(_ count: Int) -> String {
+        "Testing now (\(count))"
+    }
+
+    /// Said under the listed rows when more are on trial than the digest lists; nil otherwise.
+    nonisolated static func testingNote(count: Int, listed: Int) -> String? {
+        guard listed > 0, count > listed else { return nil }
+        return listed == 1 ? "Only the one ending soonest is listed." : "Only the \(listed) ending soonest are listed."
+    }
+
+    /// The pill on a finished test: helped, looks harmful or undone; nil for anything else.
+    nonisolated static func mark(_ item: DigestLearned) -> VerdictMark? {
+        VerdictMark.of(verdict: item.verdict, suspect: item.suspect, undone: false)
     }
 
     nonisolated static func daysLeft(_ days: Int) -> String {
@@ -172,27 +182,9 @@ struct DigestCard: View {
         return "Week of " + date.formatted(.dateTime.month(.abbreviated).day())
     }
 
-    nonisolated static func verdictWords(_ verdict: String?) -> String {
-        switch verdict {
-        case "helped": return "Helped"
-        case "hurt": return "Hurt"
-        case "no clear effect": return "No clear effect"
-        case "rolled back": return "Rolled back"
-        case "can't tell": return "Can't tell"
-        default: return "Not decided"
-        }
-    }
-
-    nonisolated static func verdictTone(_ verdict: String?) -> DS.PillTone {
-        switch verdict {
-        case "helped": return .ok
-        case "hurt", "rolled back": return .err
-        default: return .neutral
-        }
-    }
-
-    nonisolated static func isQuiet(_ digest: ChangesDigest) -> Bool {
-        digest.testing.isEmpty && digest.shipped.isEmpty && digest.learned.isEmpty
-            && digest.upNext.isEmpty && digest.needsOK == 0 && (digest.bypassed ?? 0) == 0
+    /// Nothing for the card to list, and nothing waiting in the cards under it either.
+    nonisolated static func isQuiet(_ digest: ChangesDigest, testingCount: Int) -> Bool {
+        testingCount == 0 && digest.shipped.isEmpty && digest.learned.isEmpty
+            && digest.needsOK == 0 && (digest.bypassed ?? 0) == 0
     }
 }

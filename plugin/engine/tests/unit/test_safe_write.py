@@ -552,6 +552,9 @@ REVIEWED: dict[str, str] = {
     "scout/delegate_inbox_sync.py::_op_result::write_text": _TMP,  # a fresh TemporaryDirectory, 0700
     "scout/delegate_inbox_sync.py::_op_result::shutil.copyfile": _TMP,
     "scout/agent_runtimes/gate_probe.py::probe::open": _TMP,
+    "scout/agent_runtimes/hook_probe.py::fixture_vault::write_text": _TMP,  # only probe()'s TemporaryDirectory
+    "scout/agent_runtimes/hook_probe.py::write_home::write_text": _TMP,  # only probe()'s TemporaryDirectory
+    "scout/agent_runtimes/hook_probe.py::probe::open": _TMP,
     "scout/changes/actions.py::_merge_in::open": _TMP,
     "scout/changes/governance.py::_replayed::open": _TMP,
     "scout/kb/paths.py::_packaged_schema_path::write_bytes": _TMP,
@@ -565,6 +568,9 @@ REVIEWED: dict[str, str] = {
     # source opened O_NOFOLLOW (engine_push.copy_git_dir).
     "scout/sandbox/engine_push.py::copy_git_dir.copy_file::open": _TMP,
     "scout/sandbox/engine_push.py::copy_git_dir::write_text": _TMP,
+    # An agy run's HOME (off macOS, where it isn't `cp -c`): a new folder named <pid>-<12 random hex> in the 0700
+    # runs folder, a protected tree no run can write; copytree refuses an existing dest and copies links as links.
+    "scout/agent_runtimes/run_home.py::_clone::shutil.copytree": "a new, unguessable run home in the 0700 runs folder",
     "scout/setup_wizard.py::TtyPrompter.open::os.open": "/dev/tty, the controlling terminal",
     "scout/lab/vouch.py::load::os.open": "O_RDONLY | O_NOFOLLOW | O_NONBLOCK: a read, never a write",
     "scout/scripts/changelog.py::assemble_changelogs::write_text": _RELEASE,

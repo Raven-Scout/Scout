@@ -171,6 +171,87 @@ struct LabExperimentRow: View {
     }
 }
 
+/// One finished result in "Latest results": its day, label, verdict and headline. With a
+/// `ref` the label opens that note in the Knowledge Base.
+struct LabFeedRow: View {
+    let item: LabFeedItem
+    let now: Date
+    let open: (String) -> Void
+
+    /// A verdict pill's tone, here and on the findings pane.
+    nonisolated static func tone(for verdict: String?) -> DS.PillTone {
+        switch verdict {
+        case "PASS": return .ok
+        case "FAIL", "KILL": return .err
+        case "MIXED": return .warn
+        default: return .neutral
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(LabListModel.relativeDay(item.date, now: now) ?? LabThreadCopy.undated)
+                .font(DS.font(.caption, .mono))
+                .foregroundStyle(DS.Ink.p4)
+                .frame(minWidth: 84, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    label
+                    if let verdict = item.verdict {
+                        DSPill(verdict, tone: Self.tone(for: verdict))
+                    }
+                }
+                InlineMarkdownText(item.headline)
+                    .font(DS.font(.label))
+                    .foregroundStyle(DS.Ink.p2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var label: some View {
+        let text = LabThreadModel.feedLabel(item)
+        if let ref = item.ref {
+            Button(text) { open(LabThreadModel.noteName(ref)) }
+                .buttonStyle(.ds(.link, size: .small))
+                .accessibilityLabel("Open \(text) in the Knowledge Base")
+        } else {
+            Text(text)
+                .font(DS.font(.body, weight: .medium))
+                .foregroundStyle(DS.Ink.p1)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// One running item in "Latest results": the running marker, its title and `started <day>`.
+struct LabRunningRow: View {
+    let item: LabRunningItem
+    let open: (String) -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            DSPill(LabThreadCopy.running, tone: .info)
+                .frame(minWidth: 84, alignment: .leading)
+            if let ref = item.ref {
+                Button("\(item.id) · \(item.title)") { open(LabThreadModel.noteName(ref)) }
+                    .buttonStyle(.ds(.link, size: .small))
+                    .accessibilityLabel("Open \(item.title) in the Knowledge Base")
+            } else {
+                Text("\(item.id) · \(item.title)")
+                    .font(DS.font(.body, weight: .medium))
+                    .foregroundStyle(DS.Ink.p1)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text(LabThreadModel.startedLine(item.since))
+                .font(DS.font(.caption))
+                .foregroundStyle(DS.Ink.p3)
+                .fixedSize()  // a long title wraps; "started Nov 21" never squeezes
+        }
+    }
+}
+
 /// One timeline entry: its stamp and "<tag> — <first bullet>".
 struct LabTimelineRow: View {
     let entry: LabTimelineEntry

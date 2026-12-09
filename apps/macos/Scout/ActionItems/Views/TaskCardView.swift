@@ -4,8 +4,8 @@ import AppKit
 /// A task in the Action Items List. Top-level tasks render as a collapsible
 /// card — a scannable header (priority stripe · prefix · title · source chips ·
 /// quick actions) with the dense detail (body, comments, full actions, comment
-/// composer) tucked behind a chevron. Urgent tasks start expanded; everything
-/// else starts collapsed. Nested sub-tasks render as light indented rows.
+/// composer) tucked behind a chevron. Every card starts collapsed
+/// (`startsExpanded`). Nested sub-tasks render as light indented rows.
 ///
 /// Inspired by the triage artifact's card + progressive-disclosure layout,
 /// keeping Scout's editorial palette.
@@ -41,6 +41,8 @@ struct TaskCardView: View {
     @Environment(\.actionItemsWritesEnabled) private var writesEnabled
     /// The List's keyboard model: which card is current, and its ⌘↵ (#50).
     @Environment(\.actionItemsKeyboard) private var keyboard
+    /// The row a cross-ref chip just jumped to; that card opens.
+    @Environment(\.highlightedTaskID) private var highlightedTaskID
 
     init(
         task: ActionTask,
@@ -68,10 +70,17 @@ struct TaskCardView: View {
             ?? Self.startsExpanded(kind: task.snoozedFromKind ?? kind, density: density))
     }
 
-    /// Urgent opens by default, since its detail is what you want right away.
-    /// Compact density starts every card collapsed.
+    /// Every card starts closed, Urgent included, at either density: a page of
+    /// opened cards pushed the list itself off the first screen. A click,
+    /// Return, or a link to the card opens it.
     static func startsExpanded(kind: ActionSection.Kind, density: ActionItemsDisplay.Density) -> Bool {
-        kind == .urgent && density == .comfortable
+        false
+    }
+
+    /// Whether a link that just jumped to `highlighted` opens this card: the
+    /// reader asked for that item, so its detail is shown, not only its line.
+    static func opensForLink(taskID: UUID, highlighted: UUID?, expanded: Bool) -> Bool {
+        highlighted == taskID && !expanded
     }
 
     /// The chips the profile lets the collapsed card show. With `refs` off only
@@ -126,6 +135,13 @@ struct TaskCardView: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: isSelected)
         .onChange(of: keyboard.toggleRequest) { _, request in
             if request?.id == task.id { toggle() }
+        }
+        // `initial`: a row built by the jump itself (its section was folded,
+        // or the row was past the window) opens as it appears.
+        .onChange(of: highlightedTaskID, initial: true) { _, highlighted in
+            if Self.opensForLink(taskID: task.id, highlighted: highlighted, expanded: expanded) {
+                withMotion(.easeInOut(duration: 0.15)) { expanded = true }
+            }
         }
         // Picking a density applies to the cards already on screen too, not
         // only to cards created after the change.

@@ -14,11 +14,11 @@ observes, rather than guessed here.
 from __future__ import annotations
 
 import enum
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Literal, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 
 class Capability(enum.StrEnum):
@@ -127,6 +127,9 @@ class RunRequest:
     reader: str
     binary: Path | None = None  # the CLI the runner names; None: the adapter's locate()
     timeout_s: int | None = None
+    # The run's own HOME (scout.agent_runtimes.run_home; the runner's SCOUT_AGENT_HOME), for a runtime that keeps its
+    # sessions under $HOME. None for every other runtime; an adapter that needs one refuses to launch without it.
+    home: Path | None = None
 
 
 # Environment variables that carry an Anthropic credential or Claude Code's own settings, such as the
@@ -200,10 +203,15 @@ class Failure:
 
 @dataclass(frozen=True)
 class ProcessMarkers:
-    """How ``live_run`` tells this runtime's run process: argv words that are all present, plus env to set."""
+    """How ``live_run`` tells this runtime's run process: argv words that are all present, plus env to set.
+
+    With ``program`` set, argv[0]'s basename must be it and each word must be a whole argv token, not a substring
+    of one: the Claude desktop app's ``--permission-prompt-tool`` must never count as ``-p``.
+    """
 
     argv_words: tuple[str, ...]
     env: Mapping[str, str]
+    program: str | None = None
 
 
 CostSource = Literal["reported", "priced", "unpriced"]
@@ -218,6 +226,40 @@ class Usage:
     model: str | None
 
 
+# What a headless run's output says, in Scout's terms (plan 2F.1): a closed set every runtime's parser maps onto.
+# ``unparsed`` is a line the parser couldn't read (spec §9, ``agent_runtime.unparsed``): counted, never fatal.
+RunEventType = Literal["init", "tool_call", "tool_result", "message", "usage", "final", "unparsed"]
+
+
+@dataclass(frozen=True)
+class RunEvent:
+    """One event of a headless run (:meth:`AgentRuntime.parse_events`). Each type sets only its own fields:
+
+    - ``init``: a session (an attempt) started.
+    - ``tool_call``: ``name`` (the runtime's own), ``tool_kind`` (:data:`ToolKind`) and ``input``.
+    - ``tool_result``: ``ok``, and ``denied`` when a pre-tool hook (Scout's gate) refused the call.
+    - ``message``: the model said something (no text kept).
+    - ``usage``: ``tokens`` (everything the model processed, as the runtime counts it) and ``model``; with
+      ``final_usage``, the attempt's own total, which stands in for the per-step ones before it.
+    - ``final``: ``ok``, ``reason`` (the runtime's status word) and ``denied`` (calls its permission engine refused).
+    - ``unparsed``: a line that wasn't one of the runtime's events.
+    """
+
+    type: RunEventType
+    name: str | None = None
+    tool_kind: ToolKind | None = None
+    input: Mapping[str, Any] | None = None
+    ok: bool | None = None
+    denied: int = 0
+    tokens: int | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cache_read_tokens: int | None = None
+    model: str | None = None
+    final_usage: bool = False
+    reason: str | None = None
+
+
 @dataclass(frozen=True)
 class RuntimeAuth:
     """Whether the runtime can sign in for a scheduled run. Never carries a credential."""
@@ -225,6 +267,54 @@ class RuntimeAuth:
     signed_in: bool | None  # None: can't tell without starting a session
     mode: str  # e.g. "token" / "login" for Claude Code
     detail: str
+
+
+# -- gates on another runtime (spec §8.5; plan 2026-11-24 task 2C.1) -------------------------------------------
+
+# What a tool call is, as Scout's gates judge it. A tool the runtime's translator doesn't class is "unknown";
+# one that starts further agents is "agent". Both are denied in a scheduled run.
+ToolKind = Literal["shell", "read", "search", "glob", "list", "write", "edit", "web", "mcp", "agent", "unknown"]
+
+
+@dataclass(frozen=True)
+class GatePayload:
+    """One runtime's pre-tool hook payload, put the way Claude Code's gates read it.
+
+    ``claude_payload`` is what ``decide()`` judges: ``{"tool_name", "tool_input", "cwd", "session_id"}`` in Claude
+    Code's names. ``extra_payloads`` holds more of them when one call is several in Claude's terms (a patch that
+    touches three files is three Edits): every one must pass.
+    """
+
+    tool_kind: ToolKind
+    tool_name: str  # the runtime's own name, for messages and audit
+    claude_payload: Mapping[str, Any]
+    cwd: Path
+    extra_payloads: tuple[Mapping[str, Any], ...] = ()
+
+    @property
+    def claude_payloads(self) -> tuple[Mapping[str, Any], ...]:
+        return (self.claude_payload, *self.extra_payloads)
+
+
+@dataclass(frozen=True)
+class HookReply:
+    """What the hook process prints and exits with, in the runtime's own terms."""
+
+    stdout: str
+    exit_code: int
+
+
+@dataclass(frozen=True)
+class GateContext:
+    scoutctl: Path  # the engine's launcher, as the hook command calls it
+    home: Path
+
+
+@dataclass(frozen=True)
+class GeneratedFile:
+    path: Path
+    marker: str  # the managed block's tag
+    content: str  # the block's body
 
 
 @runtime_checkable
@@ -240,6 +330,9 @@ class AgentRuntime(Protocol):
     # The skills' preamble runs inside this CLI's own interactive session, whose hooks are its own (G4),
     # so ``check`` has nothing to add for an interactive check.
     interactive_host: bool
+    # Its stdout is a stream of events that ``parse_events`` reads (plan 2F.1), so ``exec`` keeps a copy of it
+    # and ``budget record-run`` measures the run from that copy rather than from a transcript.
+    keeps_events: bool
 
     def locate(self, hint: Path | None) -> Path | None: ...
     def version(self, binary: Path) -> str | None: ...
@@ -254,6 +347,9 @@ class AgentRuntime(Protocol):
     def headless_argv(self, req: RunRequest) -> Launch: ...
     def classify_failure(self, log_tail: str, exit_code: int) -> Failure: ...
     def process_markers(self, req: RunRequest | None = None) -> ProcessMarkers: ...
+    # The run's stdout, line by line, as :class:`RunEvent` (plan 2F.1). A runtime whose accounting is elsewhere
+    # (Claude Code's Stop hook and transcripts) yields nothing.
+    def parse_events(self, lines: Iterable[str]) -> Iterator[RunEvent]: ...
 
 
 def caps_own_spend(runtime: AgentRuntime) -> bool:
@@ -273,12 +369,19 @@ __all__ = [
     "CostSource",
     "Failure",
     "FailureKind",
+    "GateContext",
+    "GatePayload",
+    "GeneratedFile",
+    "HookReply",
     "Launch",
     "ProcessMarkers",
+    "RunEvent",
+    "RunEventType",
     "RunRequest",
     "RuntimeAuth",
     "SandboxPaths",
     "Tier",
+    "ToolKind",
     "Usage",
     "caps_own_spend",
     "tier_for",

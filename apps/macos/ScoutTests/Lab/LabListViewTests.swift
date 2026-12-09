@@ -25,6 +25,24 @@ struct LabListViewTests {
         #expect(LabListCopy.failed("Error: lab lock busy") == "Couldn't read the lab: lab lock busy")
     }
 
+    @Test func walkthroughCopyIsPlain() {
+        #expect(LabListCopy.howItWorks == "How the Lab works")
+        #expect(LabListCopy.close == "Close")
+        #expect(LabListCopy.back == "Back")
+        #expect(LabListCopy.next == "Next")
+        #expect(LabListCopy.done == "Done")
+    }
+
+    /// Every step of the walkthrough draws, with experiments on, off and unreported.
+    @Test func rendersEachWalkthroughStep() {
+        for on in [true, false, nil] as [Bool?] {
+            let steps = LabWalkthrough.steps(experimentsOn: on)
+            for index in steps.indices {
+                ViewHost.render(LabWalkthroughPanel(steps: steps, index: .constant(index), onDismiss: {}))
+            }
+        }
+    }
+
     /// What the engine answers `lab list` with, and the availability that leaves.
     enum Answer: String, CaseIterable, CustomTestStringConvertible {
         case fixture, empty, engineTooOld, failed
@@ -258,9 +276,34 @@ struct LabListViewTests {
 
     // MARK: - Keyboard, retry, privacy
 
-    private static func row(_ id: String, _ title: String) -> LabRow {
-        LabRow(id: id, title: title, question: "?", progress: "", lastRun: nil, hasExperiment: false,
-               unseenReplies: 0, needsYouReason: nil, isBroken: false, isPrivate: false)
+    /// A finding's thread opens even when its row sits in a collapsed group: the pane looks
+    /// the group up to open it.
+    @Test func aFindingsThreadIsFoundInItsGroup() {
+        let groups: [(LabGroup, [LabRow])] = [
+            (.active, [Self.row("a1", "First active")]),
+            (.closedAndRejected, [Self.row("c", "Closed thread")]),
+        ]
+        #expect(LabListView.group(of: "c", in: groups) == .closedAndRejected)
+        #expect(LabListView.group(of: "a1", in: groups) == .active)
+        #expect(LabListView.group(of: "gone", in: groups) == nil)
+    }
+
+    private static func row(_ id: String, _ title: String, latestLine: String? = nil,
+                            proposalLine: String? = nil) -> LabRow {
+        LabRow(id: id, title: title, question: "?", progress: "2 of 4 open", lastRun: nil, hasExperiment: false,
+               unseenReplies: 0, needsYouReason: nil, isBroken: false, isPrivate: false, latestLine: latestLine,
+               proposalLine: proposalLine)
+    }
+
+    /// The row's third line is its newest result; on a proposal, when it was proposed and
+    /// what it starts with; else progress and last run. A finding wraps to three lines.
+    @Test func thirdLineShowsLatestElseProposalElseProgress() {
+        let withLatest = Self.row("a", "A", latestLine: "Today · it held")
+        #expect(LabListView.thirdLine(withLatest) == "Today · it held")
+        let proposal = Self.row("p", "P", proposalLine: "Proposed Nov 20 · starts with 4 questions")
+        #expect(LabListView.thirdLine(proposal) == "Proposed Nov 20 · starts with 4 questions")
+        #expect(LabListView.thirdLine(Self.row("b", "B")) == "2 of 4 open · No runs yet")
+        #expect(LabListView.thirdLineLimit == 3)
     }
 
     /// ↑ ↓ Home End walk the rows as drawn: groups in order, a collapsed group's rows

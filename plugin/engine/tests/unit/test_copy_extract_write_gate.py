@@ -1020,3 +1020,315 @@ def test_a_write_the_gate_cant_place_says_so(vault: Path) -> None:
     """GNU's backup suffix with none given comes from SIMPLE_BACKUP_SUFFIX: the deny names that, not `.git`."""
     reason = _denied(_bash(vault, "gcp -b notes/a.md /tmp/"))
     assert "can't place" in reason and "SIMPLE_BACKUP_SUFFIX" in reason, reason
+
+
+# ----- security review of #842: F4 (where a copy lands), F9 (remote spellings of this host) ------------------
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        # --parents / -R: the source's own path lands below the target
+        "cd /tmp/src && gcp --parents .claude/settings.json {home}",
+        "gcp --parents /tmp/src/../../.claude/settings.json {home}",
+        "rsync -R /tmp/src/./.claude/settings.json {home}",
+        "rsync --relative /tmp/src/./.claude/settings.json {home}",
+        "cd /tmp/src && rsync -aR .claude/settings.json {home}",
+        # -T: the target is the copy itself
+        "gcp -rT /tmp/src/.claude {home}/.claude",
+        "gcp -r --no-target-directory /tmp/src/.claude {home}/.claude",
+        # --files-from: the list names what lands below the target
+        "rsync --files-from=/tmp/list /tmp/src {home}",
+        "rsync -a --files-from /tmp/list /tmp/src {home}",
+        # a backup renames what was there to its name + the suffix
+        "gcp -b -S rc /tmp/x {home}/.zsh",
+        "gcp --suffix=rc /tmp/x {home}/.zsh",  # GNU: a suffix alone turns backups on
+        "gcp -b -S rc /tmp/.zsh {home}",
+        "gmv -b -S rc /tmp/x {home}/.zsh",
+        "gmv --backup --suffix rc /tmp/x {home}/.zsh",
+        "ginstall -b -S rc /tmp/x {home}/.zsh",
+        "install -b -B rc /tmp/x {home}/.zsh",
+        "gln -b -S rc -s /tmp/x {home}/.zsh",
+        "rsync -b --suffix=rc /tmp/x {home}/.zsh",
+        "rsync -ab --suffix rc /tmp/s/.zsh {home}",
+        "SIMPLE_BACKUP_SUFFIX=rc gcp -b /tmp/x {home}/.zsh",
+        "env SIMPLE_BACKUP_SUFFIX=rc gcp -b /tmp/x {home}/.zsh",
+        "export SIMPLE_BACKUP_SUFFIX=rc; gcp -b /tmp/x {home}/.zsh",
+        "SIMPLE_BACKUP_SUFFIX=rc gmv -b /tmp/x {home}/.zsh",
+        "env gcp /tmp/x {home}/.zshrc",
+        "env -C /tmp gcp x {home}/.zshrc",
+        # F9: a bracketed host, and scp's URI form, may name this host
+        "scp /tmp/x '[::1]:.zshrc'",
+        "scp /tmp/x 'user@[::1]:.zshrc'",
+        "rsync /tmp/x '[::1]:.zshrc'",
+        "scp /tmp/x scp://localhost/.zshrc",
+        "scp /tmp/x scp://user@localhost:22/.zshrc",
+        "scp /tmp/x 'scp://[::1]:22/.zshrc'",
+        "scp /tmp/x scp://localhost/{home}/.zshrc",
+    ],
+)
+def test_security_review_forms_are_denied(vault: Path, home: Path, scratch: Path, form: str) -> None:
+    _denied(_bash(vault, form.format(home=home, S=scratch)))
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "cd /tmp/src && gcp --parents a/b.txt {S}",
+        "rsync -aR /tmp/src/./a/b.txt {S}/",
+        "gcp -rT /tmp/src {S}/d",
+        "rsync -a --files-from=/tmp/list /tmp/src {S}/",
+        "gcp -b --suffix=.bak /tmp/x {S}/y",
+        "gmv -b -S .bak /tmp/x {S}/y",
+        "rsync -ab --suffix=.old /tmp/s/ {S}/",
+        "env LC_ALL=C gcp /tmp/x {S}/y",
+        "scp /tmp/x '[::1]:{S}/y'",
+        "scp /tmp/x scp://localhost/{S}/y",
+    ],
+)
+def test_security_review_ordinary_forms_pass(vault: Path, scratch: Path, form: str) -> None:
+    command = form.format(S=scratch)
+    assert _bash(vault, command) is None, command
+
+
+@pytest.mark.parametrize(
+    ("name", "args", "files", "trees"),
+    [
+        ("cp", ["--parents", "a/b", "d"], ["d", "d/a/b"], []),
+        ("cp", ["--parents", "/a/b", "d"], ["d", "d/a/b"], []),
+        ("rsync", ["-R", "s/a/b", "d"], ["d", "d/s/a/b"], []),
+        ("cp", ["-rT", "a", "d"], ["d"], ["d"]),
+        ("cp", ["-b", "--suffix=rc", "a", "d"], ["d", "d/a", "drc", "d/arc"], []),
+        ("cp", ["--suffix", "rc", "-t", "d", "a"], ["d", "d/a", "drc", "d/arc"], []),
+        ("install", ["-b", "-B", "rc", "a", "d"], ["d", "d/a", "drc", "d/arc"], []),
+        ("rsync", ["rsync://host/m/x", "d"], ["d", "d/x"], []),
+        ("scp", ["a", "scp://host"], ["~/", "~/a", "/", "/a"], []),
+        ("rsync", ["-b", "--suffix=rc", "a", "d"], ["d", "d/a", "drc", "d/arc"], []),
+        ("scp", ["a", "[::1]:x"], ["~/x", "~/x/a"], []),
+        ("scp", ["a", "u@[fe80::1%en0]:/etc/x"], ["/etc/x", "/etc/x/a"], []),
+        ("scp", ["a", "scp://u@host:22/x"], ["~/x", "~/x/a", "/x", "/x/a"], []),
+    ],
+)
+def test_copy_writes_where_a_copy_lands(name: str, args: list[str], files: list[str], trees: list[str]) -> None:
+    got = copy_writes(name, args)
+    assert got is not None
+    assert (got.files, got.trees) == (files, trees)
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "SIMPLE_BACKUP_SUFFIX='rc' gcp -b /tmp/x {home}/.zsh",
+        "S=SIMPLE_BACKUP_SUFFIX; export $S=rc; gcp -b /tmp/x {home}/.zsh",
+        "SIMPLE_BACKUP_SUFFIX=$X gmv -b /tmp/x {home}/.zsh",
+    ],
+)
+def test_a_backup_suffix_the_gate_cannot_read_is_denied(vault: Path, home: Path, form: str) -> None:
+    _denied(_bash(vault, form.format(home=home)))
+
+
+# ----- ditto -x follows folder links already in its target (review of #842, F7) -----------------------------
+#
+# Checked on macOS: with an archive whose entries are files only (no entry for the folder), `ditto -x` writes
+# S/d/settings.json through a link S/d -> ~/.claude, and through a chain of links. unzip, bsdtar, pax, cp -R and
+# rsync don't. A link to a file is replaced, never written through, and ditto's copy (no -x) stops at the link.
+
+
+def _link(link: Path, to: Path) -> None:
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(to)
+
+
+@pytest.mark.parametrize(
+    ("link", "to", "denied_as"),
+    [
+        ("d", "{home}/.claude", "agent settings"),
+        ("a/b/d", "{home}/.claude", "agent settings"),  # at any depth
+        ("d", "{home}", ""),  # a folder that holds protected paths
+        ("d", "{vault}/.git/hooks", ".git/hooks"),
+        ("d", "{vault}", ""),  # holds a repository
+    ],
+)
+def test_ditto_extracting_over_a_link_into_a_protected_folder_is_denied(
+    vault: Path, home: Path, scratch: Path, link: str, to: str, denied_as: str
+) -> None:
+    _link(scratch / link, Path(to.format(home=home, vault=vault)))
+    for form in ("ditto -x -k /tmp/b.zip {S}", "ditto -xk /tmp/b.zip {S}", "ditto -x /tmp/b.cpio {S}"):
+        assert denied_as in _denied(_bash(vault, form.format(S=scratch)))
+
+
+def test_ditto_extracting_over_a_chain_of_links_is_denied(
+    vault: Path, home: Path, scratch: Path, tmp_path: Path
+) -> None:
+    other = tmp_path / "other"
+    _link(other / "f", home / ".claude")
+    _link(scratch / "e", other)
+    assert "agent settings" in _denied(_bash(vault, f"ditto -x -k /tmp/b.zip {scratch}"))
+
+
+def test_ditto_extracting_over_harmless_links_passes(vault: Path, home: Path, scratch: Path, tmp_path: Path) -> None:
+    other = tmp_path / "other"
+    (other / "sub").mkdir(parents=True)
+    (home / ".zshrc").write_text("")
+    _link(scratch / "d", other)
+    _link(scratch / "up", scratch)  # a loop
+    _link(scratch / "gone", tmp_path / "nowhere")  # points at nothing: ditto refuses it
+    _link(scratch / "rc", home / ".zshrc")  # a link to a file is replaced
+    assert _bash(vault, f"ditto -x -k /tmp/b.zip {scratch}") is None
+    assert _bash(vault, f"ditto -x -k /tmp/b.zip {scratch}/new") is None  # not made yet
+
+
+def test_a_ditto_target_too_big_to_look_through_for_links_is_refused(
+    vault: Path, scratch: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for n in range(4):
+        (scratch / "deep" / f"d{n}").mkdir(parents=True)
+    assert _bash(vault, f"ditto -x -k /tmp/b.zip {scratch}") is None
+    monkeypatch.setattr(hook_paths, "MAX_TREE_ENTRIES", 3)
+    assert hook_paths.TOO_MANY in _denied(_bash(vault, f"ditto -x -k /tmp/b.zip {scratch}"))
+    assert _bash(vault, f"tar -xf /tmp/a.tar -C {scratch}") is None  # one entry at the top: only ditto looks deeper
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "tar -xf /tmp/links.tar -C {S} && ditto -x -k /tmp/b.zip {S}",
+        "tar -xf /tmp/links.tar -C {S}; ditto -x -k /tmp/b.zip {S}/sub",
+        "cd {S} && tar -xf /tmp/links.tar && ditto -x -k /tmp/b.zip .",
+        "unzip -q /tmp/links.zip -d {S} && ditto -x -k /tmp/b.zip {S}",
+        "cp -R /tmp/links {S} && ditto -x -k /tmp/b.zip {S}",
+        "ln -s /tmp/elsewhere {S}/d && ditto -x -k /tmp/b.zip {S}",
+        "cp -P /tmp/links/d {S}/d && ditto -x -k /tmp/b.zip {S}",  # copies the link itself
+        "python3 /tmp/links.py && ditto -x -k /tmp/b.zip {S}",  # a program the gate can't read
+        "for z in /tmp/a.zip /tmp/b.zip; do ditto -x -k $z {S}; done",  # the first archive may hold the link
+        "ditto -x -k /tmp/b.zip {S} | tar -xf /tmp/links.tar -C {S}",  # run at once
+        "mv /tmp/links/d {S}/d && ditto -x -k /tmp/b.zip {S}",
+        "ditto -x -k /tmp/links.zip {S} && ditto -x -k /tmp/b.zip {S}",
+        "tar -xf /tmp/links.tar -C {S} | ditto -x -k /tmp/b.zip {S}",
+        "tar -xf /tmp/links.tar -C {S} && sh -c 'ditto -x -k /tmp/b.zip {S}'",
+        # review of #876, F1: a listed name written with a folder is whatever file is there
+        "{S}/bin/cat && ditto -x -k /tmp/b.zip {S}",
+        "./echo; ditto -x -k /tmp/b.zip {S}",
+        "command {S}/bin/ls; ditto -x -k /tmp/b.zip {S}",
+        "{S}/bin/rm; ditto -x -k /tmp/b.zip {S}",
+        "{S}/bin/test && ditto -x -k /tmp/b.zip {S}",
+        "PATH={S}/bin:$PATH cat /tmp/f; ditto -x -k /tmp/b.zip {S}",
+        "export PATH={S}/bin:$PATH; cat /tmp/f; ditto -x -k /tmp/b.zip {S}",
+        # F2: grep (ugrep in a run) and sort can run another program
+        "grep --filter='*:{S}/bin/mk' x /tmp/f; ditto -x -k /tmp/b.zip {S}",
+        "sort --compress-program={S}/bin/mk -S 1 /tmp/f >/dev/null; ditto -x -k /tmp/b.zip {S}",
+        "grep x /tmp/f; ditto -x -k /tmp/b.zip {S}",
+        # F3: any segment of a group the extract is piped into runs beside it
+        "ditto -x -k /tmp/b.zip {S} | {{ cat >/dev/null; tar -xf /tmp/links.tar -C {S}; }}",
+        "ditto -x -k /tmp/b.zip {S} | ( cat >/dev/null; tar -xf /tmp/links.tar -C {S} )",
+        "ditto -x -k /tmp/b.zip {S} | cat | tar -xf /tmp/links.tar -C {S}",
+        # re-review of #876: a pipeline nested in a later member, a compound command, a group piped onward
+        "ditto -x -k /tmp/b.zip {S} | {{ cat | cat; tar -xf /tmp/links.tar -C {S}; }}",
+        "ditto -x -k /tmp/b.zip {S} | ( cat | cat; tar -xf /tmp/links.tar -C {S} )",
+        "ditto -x -k /tmp/b.zip {S} | if true; then tar -xf /tmp/links.tar -C {S}; fi",
+        "(ditto -x -k /tmp/b.zip {S}) | tar -xf /tmp/links.tar -C {S}",
+        "{{ cat /tmp/f | cat; ditto -x -k /tmp/b.zip {S}; }} | tar -xf /tmp/links.tar -C {S}",
+        # a nested walk doesn't end the outer pipeline
+        "ditto -x -k /tmp/b.zip {S} | sh -c 'tar -xf /tmp/links.tar -C {S}'",
+        "ditto -x -k /tmp/b.zip {S} | echo $(tar -xf /tmp/links.tar -C {S})",
+        ": <(ditto -x -k /tmp/b.zip {S}); tar -xf /tmp/links.tar -C {S}",  # the substitution may still be running
+        # a group after a precommand word is still a group: its `;` doesn't end the pipeline
+        "time {{ cat /tmp/f | cat; ditto -x -k /tmp/b.zip {S}; }} | tar -xf /tmp/links.tar -C {S}",
+        "time {{ true; ditto -x -k /tmp/b.zip {S}; }} | tar -xf /tmp/links.tar -C {S}",
+        "nocorrect {{ cat /tmp/f | cat; ditto -x -k /tmp/b.zip {S}; }} | tar -xf /tmp/links.tar -C {S}",
+        "time {{ cat /tmp/f | cat; ditto -x -k /tmp/b.zip {S}; }} | sh -c 'tar -xf /tmp/links.tar -C {S}'",
+        "ditto -x -k /tmp/b.zip {S} | time {{ cat; tar -xf /tmp/links.tar -C {S}; }}",
+        "ditto -x -k /tmp/b.zip {S} | time {{ cat && tar -xf /tmp/links.tar -C {S}; }}",
+        "ditto -x -k /tmp/b.zip {S} | time {{ cat\ntar -xf /tmp/links.tar -C {S}; }}",
+        "ditto -x -k /tmp/b.zip {S} | nocorrect {{ cat; tar -xf /tmp/links.tar -C {S}; }}",
+    ],
+)
+def test_ditto_extracting_after_a_step_that_may_make_links_is_denied(vault: Path, scratch: Path, form: str) -> None:
+    reason = _denied(_bash(vault, form.format(S=scratch)))
+    if "PATH=" not in form:  # a run that sets PATH is refused for that, before this rule is asked
+        assert hook_paths.LINKS_UNSEEN in reason
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "mkdir -p {S}/new && ditto -x -k /tmp/b.zip {S}/new",
+        "ditto -x -k /tmp/b.zip {S}/out && cp -R {S}/out/x {S}/kept",  # extract, then copy out
+        "ditto -x -k /tmp/b.zip {S}/out && mv {S}/out/x {S}/kept",
+        "cd {S} && ditto -x -k /tmp/b.zip .",
+        "ditto -x -k /tmp/b.zip {S}/out; ls {S}/out | sed -n 1,5p",  # a later pipeline runs after the extract
+        "ditto -x -k /tmp/b.zip {S}/out 2>&1 | tail -5; tar -xf /tmp/a.tar -C {S}/other",  # after its pipeline
+        "[ -d {S}/out ] || mkdir {S}/out; ditto -x -k /tmp/b.zip {S}/out 2>&1 | tail -5",
+        "tar -xf /tmp/a.tar -C {S}/a && ditto /tmp/src {S}/copy",  # ditto's copy doesn't follow links
+        "tar -xf /tmp/a.tar -C {S}/a && ditto -c -k /tmp/src {S}/a.zip",
+    ],
+)
+def test_ditto_beside_ordinary_steps_passes(vault: Path, scratch: Path, form: str) -> None:
+    command = form.format(S=scratch)
+    assert _bash(vault, command) is None, command
+
+
+def test_ditto_extract_names_the_folder_whose_links_it_follows() -> None:
+    assert copy_writes("ditto", ["-x", "-k", "a.zip", "dst"]).follows == ["dst"]
+    assert copy_writes("ditto", ["-xk", "a.zip", "dst"]).follows == ["dst"]
+    assert copy_writes("ditto", ["a", "dst"]).follows == []
+    assert copy_writes("ditto", ["-c", "-k", "src", "out.zip"]).follows == []
+    assert copy_writes("tar", ["-xf", "a.tar", "-C", "dst"]).follows == []
+
+
+# ----- 7z reads its switches and commands in any letter case (review of #842, F8) ---------------------------
+#
+# 7-Zip's CommandLineParser matches a switch's name with IsString1PrefixedByString2_NoCase_Ascii, lower-cases the
+# command (ParseArchiveCommand), takes a value only glued to its switch, and reads every word after `--` as a
+# file name.
+
+
+@pytest.mark.parametrize(
+    ("args", "files", "trees"),
+    [
+        (["x", "a.7z", "-Oout"], [], ["out"]),
+        (["X", "a.7z", "-oout"], [], ["out"]),
+        (["x", "a.7z", "-SPF", "-o/tmp/s"], [], ["/tmp/s", EVERYWHERE]),
+        (["x", "a.7z", "-sPf2"], [], [".", EVERYWHERE]),
+        (["e", "a.7z", "-SO"], [], []),
+        (["x", "a.7z", "--", "-so"], [], ["."]),  # after `--` it is a member's name: the extract writes
+        (["x", "a.7z", "--", "-o/tmp/s"], [], ["."]),
+        (["x", "--", "a.7z", "-spf"], [], ["."]),
+        (["A", "-Wtmp", "out.7z", "x"], ["out.7z"], ["tmp"]),
+        (["RN", "out.7z", "a", "b"], ["out.7z"], []),
+    ],
+)
+def test_7z_switches_and_commands_in_any_case(args: list[str], files: list[str], trees: list[str]) -> None:
+    writes = copy_writes("7z", args)
+    assert (writes.files, writes.trees) == (files, trees)
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "7z x /tmp/a.7z -O{home}",
+        "7z X /tmp/a.7z -O{home}/.claude",
+        "7z x /tmp/a.7z -SPF -o{S}",
+        "7z x /tmp/a.7z -Spf2 -o{S}",
+        "cd {home} && 7z x /tmp/a.7z -- -so",
+        "cd {home} && 7z x /tmp/a.7z -- -o{S}",
+        "7z A -W{home} {S}/out.7z /tmp/x",
+    ],
+)
+def test_7z_forms_in_another_case_are_denied(vault: Path, home: Path, scratch: Path, form: str) -> None:
+    _denied(_bash(vault, form.format(home=home, S=scratch)))
+
+
+@pytest.mark.parametrize(
+    "form",
+    ["7z X /tmp/a.7z -O{S}", "7z x -Y -BD /tmp/a.7z -o{S}", "7z E -SO /tmp/a.7z", "7z L /tmp/a.7z"],
+)
+def test_7z_ordinary_forms_in_another_case_pass(vault: Path, scratch: Path, form: str) -> None:
+    command = form.format(S=scratch)
+    assert _bash(vault, command) is None, command
+
+
+def test_7z_commands_in_capitals_are_judged_as_reads() -> None:
+    assert raw_read._archive_reads("7z", ["X", "kb.7z"]) == ["kb.7z"]
+    assert raw_read._archive_reads("7z", ["E", "-SO", "kb.7z"]) == ["kb.7z"]
+    assert raw_read._archive_inputs("7z", ["A", "out.7z", "knowledge-base"]) == (["knowledge-base"], False)

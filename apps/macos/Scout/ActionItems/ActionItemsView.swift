@@ -30,6 +30,9 @@ struct ActionItemsView: View {
     /// revealed; it includes the section's position, so an engine rewrite
     /// that adds or drops a section above resets the ones below. Reset per day.
     @State private var windows: [UUID: TaskWindow] = [:]
+    /// Which sections are open (`ListFolding`). Page state, so the page opens
+    /// short on every visit; reset per day like `windows`.
+    @State private var folding = ListFolding()
     /// The row a cross-ref chip just scrolled to, outlined for a moment.
     @State private var highlightedTaskID: UUID?
     @State private var highlightTask: Task<Void, Never>?
@@ -141,6 +144,7 @@ struct ActionItemsView: View {
         .onChange(of: displayedDate) { _, _ in
             endSelectionMode()
             windows = [:]
+            folding = ListFolding()
             load()
         }
         .onChange(of: viewMode) { _, newValue in
@@ -168,6 +172,12 @@ struct ActionItemsView: View {
             reconcileCursor()
         }
         .onChange(of: windows) { _, _ in reconcileCursor() }
+        // A folded section's rows are off screen: they leave the copy
+        // selection, and the keyboard's current card lets go if it was one.
+        .onChange(of: folding) { _, _ in
+            reconcileSelection()
+            reconcileCursor(lettingGoOfFolded: true)
+        }
     }
 
     // MARK: - Content
@@ -271,15 +281,34 @@ struct ActionItemsView: View {
 
     /// Keep the current card on screen after a write or a filter change: the
     /// same card if it's still drawn, else the one now in its place.
-    private func reconcileCursor() {
+    ///
+    /// The arrow keys walk the open sections only. When the reader folds the
+    /// section the current card is in (`lettingGoOfFolded`), no card is
+    /// current afterwards: the one "now in its place" would be a card they
+    /// never chose.
+    private func reconcileCursor(lettingGoOfFolded: Bool = false) {
         let previous = navigableRows
         guard case .loaded(let doc) = docService.state else {
             navigableRows = []
             cursorTaskID = nil
             return
         }
-        navigableRows = ActionItemsKeyboardContext.navigableRows(in: listSections(doc), windows: windows)
+        navigableRows = ActionItemsKeyboardContext.navigableRows(in: openSections(doc), windows: windows)
+        if lettingGoOfFolded, let cursor = cursorTaskID, !navigableRows.contains(where: { $0.id == cursor }) {
+            cursorTaskID = nil
+            return
+        }
         cursorTaskID = ActionItemsKeyboardContext.reconcile(cursor: cursorTaskID, previous: previous, rows: navigableRows)
+    }
+
+    /// What the reader is asking the list for: the search and the section chips.
+    private var ask: ListFolding.Ask {
+        ListFolding.Ask(search: filter.searchText, kinds: filter.kinds)
+    }
+
+    /// The sections whose rows are on screen: drawn, and open.
+    private func openSections(_ doc: ActionItemsDocument) -> [ActionSection] {
+        folding.openSections(in: listSections(doc), ask: ask)
     }
 
     @ViewBuilder
@@ -318,6 +347,10 @@ struct ActionItemsView: View {
     }
 
     /// Editorial reading page: dateline → preamble → filtered sections.
+    ///
+    /// The page opens short (`ListFolding`): Focus and Urgent are drawn, every
+    /// other section is one header line that opens on a click, and a section
+    /// with nothing under its header is left out.
     @ViewBuilder
     private func loadedContent(_ doc: ActionItemsDocument) -> some View {
         dateline
@@ -325,7 +358,9 @@ struct ActionItemsView: View {
             preamble(doc.preamble)
         }
         let arranged = layout?.list ?? ActionItemsArrangement.Arranged(sections: listSections(doc), kinds: [:])
-        ForEach(arranged.sections) { section in
+        let drawn = ListFolding.drawn(arranged.sections)
+        let ask = self.ask
+        ForEach(drawn) { section in
             SectionView(
                 section: section,
                 displayedDate: displayedDate,
@@ -337,8 +372,17 @@ struct ActionItemsView: View {
                 onOp: handleOp,
                 density: display.density,
                 fields: display.fields,
-                kinds: arranged.kinds
+                kinds: arranged.kinds,
+                isOpen: folding.isOpen(section, ask: ask),
+                onToggle: ListFolding.neverFolds(section) ? nil : { folding.toggle(section, ask: ask) },
+                ask: ask
             )
+        }
+        if ask.isSearching, !ListFolding.holdsTasks(drawn) {
+            Text("No action items match “\(ask.search)”.")
+                .dsFont(.body, .serif)
+                .foregroundStyle(DS.Ink.p3)
+                .padding(.top, 20)
         }
     }
 
@@ -371,14 +415,19 @@ struct ActionItemsView: View {
               let target = ActionItemsLayout.revealTarget(
                   in: listSections(doc), subject: subject, shortPrefix: shortPrefix)
         else { return }
+        // Its section may be a folded header line: open it, or the task
+        // would leave the Done list and show up nowhere.
+        folding.open(target.section)
         windows[target.section, default: TaskWindow()].reveal(target.index)
         reconcileSelection()
     }
 
-    /// A cross-ref chip (`#TAG`): page the tagged row in if its section's
-    /// window hasn't built it yet, scroll to it, and outline it for a moment
-    /// (Raven-Scout/Scout#295). A row the List doesn't show — done, archived,
-    /// hidden by the filter or search, or not in today's file — gets a toast.
+    /// A cross-ref chip (`#TAG`): open the tagged row's section if it is
+    /// folded, page the row in if the section's window hasn't built it yet,
+    /// scroll to it, and outline it for a moment (Raven-Scout/Scout#295); the
+    /// card opens too (`TaskCardView`). A row the List doesn't show — done,
+    /// archived, hidden by the filter or search, or not in today's file —
+    /// gets a toast.
     private func revealTagged(_ tag: String, proxy: ScrollViewProxy) {
         guard case .loaded(let doc) = docService.state,
               let found = CrossRefLocator.locate(tag: tag, in: listSections(doc)) else {
@@ -386,7 +435,12 @@ struct ActionItemsView: View {
             return
         }
         let section = listSections(doc).first { $0.id == found.sectionID }
-        let built = section.map { window(for: $0).visible($0.tasks).contains { $0.id == found.taskID } } ?? false
+        // Built means on screen now: in an open section, inside its window.
+        let built = section.map { section in
+            folding.isOpen(section, ask: ask)
+                && window(for: section).visible(section.tasks).contains { $0.id == found.taskID }
+        } ?? false
+        folding.open(found.sectionID)
         highlightedTaskID = found.taskID
         if built {
             scroll(to: found.taskID, proxy: proxy)
@@ -424,18 +478,7 @@ struct ActionItemsView: View {
             Text(longDate(displayedDate))
                 .dsFont(.display, .serif, weight: .medium)
                 .foregroundStyle(DS.Ink.p1)
-            Text(weekLabel(displayedDate))
-                .font(DS.font(.headline))
-                .foregroundStyle(DS.Ink.p3)
             Spacer(minLength: 0)
-            VStack(alignment: .trailing, spacing: 2) {
-                Text("repo ~/Scout")
-                    .font(DS.font(.label, .mono))
-                    .foregroundStyle(DS.Ink.p4)
-                Text(displayedDate, style: .date)
-                    .font(DS.font(.label, .mono))
-                    .foregroundStyle(DS.Ink.p4)
-            }
         }
         .padding(.bottom, 16)
         .overlay(alignment: .bottom) { EditorialRule() }
@@ -577,14 +620,6 @@ struct ActionItemsView: View {
         fmt.dateFormat = "EEEE, MMMM d"
         fmt.timeZone = .current
         return fmt.string(from: d)
-    }
-
-    private func weekLabel(_ d: Date) -> String {
-        let cal = Calendar(identifier: .iso8601)
-        let week = cal.component(.weekOfYear, from: d)
-        let month = cal.component(.month, from: d)
-        let quarter = ((month - 1) / 3) + 1
-        return "Week \(week) · Q\(quarter)"
     }
 
     private func shortDate(_ d: Date) -> String {
@@ -741,17 +776,18 @@ struct ActionItemsView: View {
     /// individually selectable via their own checkboxes in the drawer. For the
     /// same reason, rows past a section's window — never built, so never seen —
     /// are left out.
+    /// So are the rows of a folded section.
     private var visibleSelectableTasks: [ActionTask] {
         guard case .loaded(let doc) = docService.state else { return [] }
-        return ActionItemsLayout.selectableRows(in: listSections(doc), windows: windows)
+        return ActionItemsLayout.selectableRows(in: openSections(doc), windows: windows)
     }
 
-    /// Every task the current filter/search leaves visible, including the
-    /// Done drawer (which shows all its rows) — the widest set a selection is
-    /// allowed to reference.
+    /// Every task the current filter/search leaves visible in an open
+    /// section, including the Done list once it is opened (it shows all its
+    /// rows) — the widest set a selection is allowed to reference.
     private var visibleTaskIDs: Set<UUID> {
         guard case .loaded(let doc) = docService.state else { return [] }
-        return Set(ActionItemsLayout.shownRows(in: listSections(doc), windows: windows).map(\.id))
+        return Set(ActionItemsLayout.shownRows(in: openSections(doc), windows: windows).map(\.id))
     }
 
     private var selectedTasks: [ActionTask] {
@@ -946,48 +982,7 @@ struct ActionItemsView: View {
     }
 
     private func filtered(_ section: ActionSection) -> ActionSection {
-        let needle = filter.searchText.lowercased()
-        func matches(_ t: ActionTask) -> Bool {
-            let statusOK: Bool = {
-                switch filter.status {
-                case .all:     return true
-                case .open:    return !t.done && t.snoozedUntil == nil
-                case .done:    return t.done && t.snoozedUntil == nil
-                case .snoozed: return t.snoozedUntil != nil
-                }
-            }()
-            guard statusOK else { return false }
-            return t.matchesSearch(needle)
-        }
-        let tasks = section.tasks.filter(matches)
-        // Archived rows are searchable too — a parked block can hold more rows
-        // than the live list, and a search that silently skipped it would look
-        // like the item was gone. When a search is running, a group with no
-        // surviving rows drops out rather than sitting there empty.
-        let collapsedGroups: [ActionSection.CollapsedGroup] = section.collapsed.compactMap { group in
-            let kept = group.tasks.filter(matches)
-            // A search that matched nothing in an archive drops it entirely
-            // rather than leaving a block that holds only its prose.
-            if !needle.isEmpty && kept.isEmpty { return nil }
-            return ActionSection.CollapsedGroup(
-                id: group.id,
-                summary: group.summary,
-                tasks: kept,
-                bullets: needle.isEmpty ? group.bullets : [],
-                tables: group.tables
-            )
-        }
-        return ActionSection(
-            id: section.id,
-            emoji: section.emoji,
-            title: section.title,
-            kind: section.kind,
-            tasks: tasks,
-            bullets: section.bullets,
-            tables: section.tables,
-            subheads: section.subheads,
-            collapsed: collapsedGroups
-        )
+        filter.applied(to: section)
     }
 
     /// Start of *today* in the user's local timezone — matching the engine's

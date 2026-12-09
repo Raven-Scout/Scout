@@ -29,7 +29,7 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -39,6 +39,7 @@ from scout.agent_runtimes.base import (
     FailureKind,
     Launch,
     ProcessMarkers,
+    RunEvent,
     RunRequest,
     RuntimeAuth,
     SandboxPaths,
@@ -128,6 +129,7 @@ class Codex:
     provider = "openai"
     declared_capabilities = DECLARED_CAPABILITIES
     interactive_host = False  # Scout's skills don't run inside a codex session yet (spec §8.10)
+    keeps_events = False
 
     # -- where codex keeps things ---------------------------------------------
 
@@ -230,6 +232,10 @@ class Codex:
 
     def process_markers(self, req: RunRequest | None = None) -> ProcessMarkers:
         return ProcessMarkers(argv_words=MARKER_WORDS, env={})
+
+    def parse_events(self, lines: Iterable[str]) -> Iterator[RunEvent]:
+        """Nothing yet: Codex's events are parsed when it runs scheduled sessions (plan 2F.1 is agy's)."""
+        return iter(())
 
 
 def _run(binary: Path, args: list[str], timeout: float) -> tuple[int, str] | None:

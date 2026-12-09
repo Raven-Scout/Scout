@@ -28,9 +28,92 @@ nonisolated struct HealthPanelModel: Equatable, Sendable {
         /// The run's log file name under `.scout-logs/`.
         let log: String?
         let resetsAt: Date?
+        /// The run's failure class: a run that couldn't sign in offers the sign-in that fixes it
+        /// (`ClaudeSignIn.signInFlow(failureClass:mode:)`), none for `auth_race`.
+        var failureClass: String? = nil
     }
 
     enum Tone: Equatable, Sendable { case ok, skipped, warning, problem }
+
+    /// One card on the page: a run-health finding, one of the engine's own problems and warnings
+    /// (with the kind it is worded and grouped by, `HealthPlainWords.issueKind`), or several of
+    /// those that are about one event.
+    nonisolated enum Card: Equatable, Sendable, Identifiable {
+        case finding(RunHealth.Finding)
+        case issue(HealthSummary.Issue, kind: String? = nil)
+        case merged(Merge, [Card])
+
+        var id: String {
+            switch self {
+            case .finding(let finding): "finding:\(finding.id)"
+            case .issue(let issue, _): "issue:\(issue.id)"
+            case .merged(let merge, _): "merged:\(merge.rawValue)"
+            }
+        }
+
+        /// Broken until the owner acts: a red finding, or an engine error.
+        var isProblem: Bool {
+            switch self {
+            case .finding(let finding): finding.severity == "red"
+            case .issue(let issue, _): issue.severity == .problem
+            case .merged(_, let parts): parts.contains(where: \.isProblem)
+            }
+        }
+
+        /// The engine's kind for the card: a finding's id before any ":", an engine warning's kind.
+        /// nil for a merged card, and for a warning the engine gave no id.
+        var kind: String? {
+            switch self {
+            case .finding(let finding): HealthPlainWords.kind(finding.id)
+            case .issue(_, let kind): kind
+            case .merged: nil
+            }
+        }
+
+        /// The findings and warnings the card stands for: itself, or a merged card's parts.
+        var parts: [Card] {
+            if case .merged(_, let parts) = self { return parts }
+            return [self]
+        }
+    }
+
+    /// Cards that are about one event and are shown as one. Each names the engine kinds it joins;
+    /// only cards the page has already put in the same group are joined.
+    nonisolated enum Merge: String, CaseIterable, Sendable {
+        /// A usage-limit pause and the runs the same limit stopped before it.
+        case pause
+        /// Scout's own code: a change waiting for review and attempts to send one that were stopped.
+        case ownCode
+        /// Runs that ended without recording how.
+        case unrecorded
+        /// Helper scripts that read notes without privacy labels, whatever their risk.
+        case scripts
+
+        var kinds: [String] {
+            switch self {
+            case .pause: [HealthVerdict.pausedFindingID, "runs.recurring"]
+            case .ownCode: ["engine.review_pending", "engine.push_refused"]
+            case .unrecorded: ["slot.fired_silent"]
+            case .scripts: ["privacy.script-raw-kb-read", "privacy.script-raw-kb-read.internal"]
+            }
+        }
+
+        /// Whether a card of each kind has to be there (two different findings about one event),
+        /// or any two cards of these kinds will do (the same finding, raised more than once).
+        var needsEveryKind: Bool {
+            switch self {
+            case .pause, .ownCode: true
+            case .unrecorded, .scripts: false
+            }
+        }
+    }
+
+    /// The cards of one group, in the order the page lists them.
+    nonisolated struct CardGroup: Equatable, Sendable, Identifiable {
+        let group: HealthGroup
+        let cards: [Card]
+        var id: Int { group.rawValue }
+    }
 
     enum Filter: String, CaseIterable, Identifiable, Sendable {
         case all, problems
@@ -38,6 +121,11 @@ nonisolated struct HealthPanelModel: Equatable, Sendable {
         var title: String { self == .all ? "All runs" : "Needs attention" }
     }
 
+    /// The sentence at the top of the page.
+    let verdict: HealthVerdict
+    /// Every card, sorted by who has to act (`HealthGroup`): run findings worst first, then the
+    /// engine's own. A group with no cards is left out.
+    let cardGroups: [CardGroup]
     let severity: DoctorReport.Severity?
     let headline: String
     let summary: String
@@ -48,12 +136,16 @@ nonisolated struct HealthPanelModel: Equatable, Sendable {
     let engineIssues: [HealthSummary.Issue]
     /// Engine warnings the owner marked reviewed (UI audit R13): listed apart, counted nowhere.
     let reviewedIssues: [HealthSummary.Issue]
+    /// The same, as cards the page words like any other.
+    let reviewedCards: [Card]
     /// Run-health notes, then the doctor's informational notes.
     let everythingElse: [String]
     let runs: [RunLine]
 
     /// `doctor` adds the engine's own warnings and its notes; the run findings come from the ledger.
-    init(ledger: RunLedger?, doctor: DoctorReport? = nil, filter: Filter = .all) {
+    /// `doctorError` is why the engine's own check has no report (nil while it simply hasn't answered).
+    init(ledger: RunLedger?, doctor: DoctorReport? = nil, doctorError: String? = nil, filter: Filter = .all,
+         now: Date = Date()) {
         let health = ledger?.health
         let shared = HealthSummary(doctor: doctor, runHealth: .some(health))
         severity = health.map { _ in shared.severity }
@@ -72,6 +164,75 @@ nonisolated struct HealthPanelModel: Equatable, Sendable {
         runs = entries
             .filter { filter == .all || $0.needsAttention }
             .map(Self.line)
+
+        let engineIDs = Self.engineIDs(doctor)
+        let findingCards: [Card] = groups.flatMap { group in group.findings.map { Card.finding($0) } }
+        let issueCards: [Card] = engineIssues.map { issue in
+            Card.issue(issue, kind: HealthPlainWords.issueKind(engineID: engineIDs[issue.id], text: issue.title))
+        }
+        let cards = findingCards + issueCards
+        var sorted: [HealthGroup: [Card]] = [:]
+        for card in cards { sorted[Self.group(for: card, runs: entries, now: now), default: []].append(card) }
+        sorted = sorted.mapValues(Self.merged)
+        cardGroups = HealthGroup.allCases.compactMap { g in sorted[g].map { CardGroup(group: g, cards: $0) } }
+        reviewedCards = reviewedIssues.map { issue in
+            Card.issue(issue, kind: HealthPlainWords.issueKind(engineID: issue.review?.id, text: issue.title))
+        }
+        let needsYou = sorted[.needsYou] ?? []
+        verdict = HealthVerdict.compose(
+            ledger: ledger,
+            engineCheck: doctor != nil ? .done : doctorError != nil ? .failed : .pending,
+            needsYou: needsYou.count,
+            hasProblem: needsYou.contains(where: \.isProblem),
+            otherCards: sorted.values.reduce(0) { $0 + $1.count } - needsYou.count,
+            now: now)
+    }
+
+    /// Where a card goes: by its engine kind (`HealthGroup.group(forFindingID:)`), except that anything
+    /// broken until the owner acts is never folded away, whatever the table says. Failures that keep
+    /// coming back are left alone only when the run history shows a Claude usage limit stopped every
+    /// one of them (`runs`, the ledger rows): any other cause, or one that can't be told, needs a look.
+    static func group(for card: Card, runs: [RunLedgerEntry] = [], now: Date = Date()) -> HealthGroup {
+        if card.isProblem { return .needsYou }
+        switch card {
+        case .finding(let finding):
+            if finding.id == "runs.recurring", !HealthPlainWords.recurringIsUsageLimit(runs, now: now) { return .needsYou }
+            return HealthGroup.group(forFindingID: finding.id)
+        case .issue(let issue, let kind):
+            return HealthGroup.group(forFindingID: kind ?? issue.id)
+        case .merged(_, let parts):
+            return parts.first.map { group(for: $0, runs: runs, now: now) } ?? .needsYou
+        }
+    }
+
+    /// `cards` with those about one event joined into one (`Merge`), at the place of the first.
+    /// Called on the cards of one group, so a card that needs the owner is never joined to one
+    /// that doesn't.
+    static func merged(_ cards: [Card]) -> [Card] {
+        var out = cards
+        for merge in Merge.allCases {
+            let at = out.indices.filter { i in out[i].kind.map(merge.kinds.contains) ?? false }
+            guard at.count >= 2, let first = at.first else { continue }
+            if merge.needsEveryKind, Set(at.compactMap { out[$0].kind }).count < merge.kinds.count { continue }
+            out[first] = .merged(merge, at.map { out[$0] })
+            for i in at.dropFirst().reversed() { out.remove(at: i) }
+        }
+        return out
+    }
+
+    /// The engine's own id for each install warning, keyed by the id `HealthSummary` gives the issue
+    /// (`warning.<its place in the doctor's list>`): the id the engine ranks it under, else the kind
+    /// of the group it stands for. A warning with neither has no entry, so no table knows it.
+    static func engineIDs(_ doctor: DoctorReport?) -> [String: String] {
+        guard let doctor else { return [:] }
+        let ranked = Dictionary(doctor.warningTriage.filter { $0.reviewedAt == nil }.map { ($0.summary, $0.id) },
+                                uniquingKeysWith: { a, _ in a })
+        let grouped = Dictionary(doctor.warningGroups.map { ($0.summary, $0.kind) }, uniquingKeysWith: { a, _ in a })
+        var out: [String: String] = [:]
+        for (i, text) in doctor.warnings.enumerated() {
+            if let id = ranked[text] ?? grouped[text] { out["warning.\(i)"] = id }
+        }
+        return out
     }
 
     /// The runs' verdict, then the count every health surface shows: "Scheduled runs need a look · 2 warnings".
@@ -127,7 +288,8 @@ nonisolated struct HealthPanelModel: Equatable, Sendable {
             integrity: RunOutcomeDisplay.integrityIsConcern(e.integrity) ? RunOutcomeDisplay.integrity(e.integrity) : nil,
             tone: tone,
             log: e.log,
-            resetsAt: e.resetsAt
+            resetsAt: e.resetsAt,
+            failureClass: e.failureClass
         )
     }
 

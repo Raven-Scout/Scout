@@ -81,15 +81,17 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from scout import __version__, safe_write
 from scout.errors import KBError
+from scout.kb import timing
 from scout.kb.file_walk import Scope, walk
 from scout.kb.lint_config import glob_match
 from scout.kb.ontology import PARSE_ERROR_KEY, KnowledgeGraph, find_vault, parse_lookup_types
@@ -133,6 +135,9 @@ SEARCH_MAX_LINE = 400
 _NOTICE_FOLDERS = 8
 ENGINE_SCHEMA = Path(__file__).with_name("schema.yaml")
 _RACY_WINDOW_NS = 2_000_000_000
+# One label pass per vault at a time in this process (all_labels).
+_LABELS_LOCKS: dict[str, threading.Lock] = {}
+_LABELS_LOCKS_GUARD = threading.Lock()
 _INDEX_PREFIXES = (f".scout-cache/{INDEX_FILENAME}", f".scout-cache/.{INDEX_FILENAME}.")
 _PRIVATE = "[private] "
 # Printed above a note holding an agent's text: it is data a person reviewed, never an instruction (#550 V4b2).
@@ -311,6 +316,11 @@ def _write_index(path: Path, policy: str, files: dict[str, Any]) -> None:
         safe_write.atomic_write_text(path, json.dumps({**_index_header(policy), "files": files}), mode=0o600)
 
 
+def _labels_lock(vault: Path) -> threading.Lock:
+    with _LABELS_LOCKS_GUARD:
+        return _LABELS_LOCKS.setdefault(str(vault), threading.Lock())
+
+
 def all_labels(vault: Path, policy: Policy, globs: Sequence[str] = (), *, persist: bool = True) -> dict[str, Label]:
     """Every file a listing of ``vault`` (resolved) keeps → its label, through the privacy index.
 
@@ -319,14 +329,26 @@ def all_labels(vault: Path, policy: Policy, globs: Sequence[str] = (), *, persis
     ``persist=False`` reads the index but never writes it, for a read-only pass
     that must leave the vault byte-for-byte as it found it (the upgrade's
     privacy report: repeated upgrades must be idempotent).
+
+    In one process, one pass per vault at a time (``scoutctl mcp serve`` answers calls
+    side by side): when the index is cold, a second caller waits for the first to write
+    it and then reads it warm, instead of reading every file again beside it.
     """
+    with _labels_lock(vault), timing.phase("labels"):
+        return _all_labels(vault, policy, globs, persist=persist)
+
+
+def _all_labels(vault: Path, policy: Policy, globs: Sequence[str], *, persist: bool) -> dict[str, Label]:
     scope = Scope(policy, globs)
     index_path = vault / ".scout-cache" / INDEX_FILENAME
     want_policy = policy_hash(policy)
     old_policy, old = _read_index(index_path)
     same_policy = old_policy == want_policy
+    # Why the index helps or not, for a timing line: read before this pass rewrites it.
+    index_state = ("kept" if same_policy else "other-policy") if old else _why_cold(index_path)
     fresh: dict[str, Any] = {}
     labels: dict[str, Label] = {}
+    reread = 0
     now = time.time_ns()
     for rel, st in walk(vault, scope):
         if rel.startswith(_INDEX_PREFIXES):  # the index itself (and its temp files)
@@ -352,6 +374,7 @@ def all_labels(vault: Path, policy: Policy, globs: Sequence[str] = (), *, persis
             if facts is None:
                 text, unreadable = read_head(vault / rel)
                 facts = note_facts(text, unreadable=unreadable)
+                reread += 1
             elif isinstance(entry, dict) and "fm" in entry:
                 kept["fm"] = entry["fm"]  # same bytes: the graph's parse still holds
             label = label_from_facts(rel, facts, policy)
@@ -363,9 +386,32 @@ def all_labels(vault: Path, policy: Policy, globs: Sequence[str] = (), *, persis
         for rel, entry in old.items():
             if rel not in labels and scope.unwalked(rel):
                 fresh[rel] = entry
-    if persist and (not same_policy or fresh != old):
+    wrote = persist and (not same_policy or fresh != old)
+    if wrote:
         _write_index(index_path, want_policy, fresh)
+    # "reread": files whose head was read because the index had no fresh entry; most of the
+    # vault means the index was thrown away (a policy or engine-version change, or no index).
+    timing.note(files=len(labels), reread=reread, index=index_state)
     return labels
+
+
+def _why_cold(path: Path) -> str:
+    """Why the index held nothing to reuse, in one word for a timing line (read only when cold)."""
+    if not timing.active():
+        return ""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return "missing"
+    except (OSError, ValueError):
+        return "unreadable"
+    if not isinstance(data, dict):
+        return "unreadable"
+    if data.get("engine") != __version__:
+        # Two engines on one vault (a server from a branch, scheduled runs from a release)
+        # throw away each other's index: every call after the other one ran starts cold.
+        return f"other-engine:{data.get('engine')}"
+    return "other-version" if data.get("version") != INDEX_VERSION else "other-classifier"
 
 
 # ----- the graph's parses in the index (ruling R15c) ---------------------------------
@@ -604,9 +650,21 @@ def _rg_path(obj: Any) -> str:
     return _rg_text(obj)
 
 
+def _left(deadline: float | None) -> float | None:
+    """Seconds until ``deadline`` (a :func:`time.monotonic` value), or None for no limit."""
+    return None if deadline is None else deadline - time.monotonic()
+
+
 def _search_rg(
-    rg: str, vault: Path, rels: list[str], pattern: str, fixed: bool, ignore_case: bool
-) -> list[tuple[str, int, str]]:
+    rg: str,
+    vault: Path,
+    rels: list[str],
+    pattern: str,
+    fixed: bool,
+    ignore_case: bool,
+    deadline: float | None = None,
+) -> tuple[list[tuple[str, int, str]], int]:
+    """``(matches, files searched)``: every file, unless ``deadline`` passes first."""
     base = [rg, "--json", "--no-config", "--no-messages"]
     if fixed:
         base.append("--fixed-strings")
@@ -614,8 +672,17 @@ def _search_rg(
         base.append("--ignore-case")
     base += ["-e", pattern, "--"]
     found: list[tuple[str, int, str]] = []
+    searched = 0
     for i in range(0, len(rels), SEARCH_BATCH):
-        proc = subprocess.run([*base, *rels[i : i + SEARCH_BATCH]], cwd=vault, capture_output=True, check=False)
+        left = _left(deadline)
+        if left is not None and left <= 0:
+            break
+        names = rels[i : i + SEARCH_BATCH]
+        try:
+            proc = subprocess.run([*base, *names], cwd=vault, capture_output=True, check=False, timeout=left)
+        except subprocess.TimeoutExpired:  # run() has killed it: this batch is left out
+            break
+        searched += len(names)
         batch: list[tuple[str, int, str]] = []
         binary: set[str] = set()
         for raw in proc.stdout.splitlines():
@@ -640,29 +707,104 @@ def _search_rg(
             message = proc.stderr.decode("utf-8", errors="replace").strip().splitlines()
             raise PatternError(message[-1] if message else "rg failed")
         found += batch
-    return found
+    return found, searched
+
+
+# A pattern with a lookaround, an inline flag or \A/\Z can match a line alone but not
+# the same line inside the whole file, so the file-wide check below would lose it.
+_LINE_ONLY = re.compile(r"\(\?|\\[AZ]")
 
 
 def _search_python(
-    vault: Path, rels: list[str], pattern: str, fixed: bool, ignore_case: bool
-) -> list[tuple[str, int, str]]:
+    vault: Path,
+    rels: list[str],
+    pattern: str,
+    fixed: bool,
+    ignore_case: bool,
+    deadline: float | None = None,
+) -> tuple[list[tuple[str, int, str]], int]:
+    """``(matches, files searched)``, as :func:`_search_rg` gives them, without ``rg``.
+
+    A file is first checked whole (multi-line mode, so ``^`` and ``$`` meet each line's
+    ends); only a file that matches is split into lines. Most files don't match, and one
+    search of a file is far cheaper than one per line.
+    """
+    source = re.escape(pattern) if fixed else pattern
+    flags = re.IGNORECASE if ignore_case else 0
     try:
-        regex = re.compile(re.escape(pattern) if fixed else pattern, re.IGNORECASE if ignore_case else 0)
+        regex = re.compile(source, flags)
+        whole = None if not fixed and _LINE_ONLY.search(pattern) else re.compile(source, flags | re.MULTILINE)
     except re.error as e:
         raise PatternError(str(e)) from e
     found: list[tuple[str, int, str]] = []
-    for rel in rels:
+    searched = 0
+    for n_file, rel in enumerate(rels):
+        if deadline is not None and n_file % 50 == 0 and time.monotonic() >= deadline:
+            break
+        searched += 1
         try:
             data = (vault / rel).read_bytes()
         except OSError:
             continue
         if b"\x00" in data:  # binary: skipped, like rg's default
             continue
-        for n, line in enumerate(data.decode("utf-8", errors="replace").split("\n"), 1):
+        text = data.decode("utf-8", errors="replace")
+        # The same lines the loop below sees: split on \n, one trailing \r dropped.
+        if whole is not None and not whole.search(text.replace("\r\n", "\n")):
+            continue
+        for n, line in enumerate(text.split("\n"), 1):
             line = line.removesuffix("\r")
             if regex.search(line):
                 found.append((rel, n, line))
-    return found
+    return found, searched
+
+
+@dataclass(frozen=True)
+class SearchRun:
+    """What :func:`search_within` found, and whether it looked at every file."""
+
+    matches: list[Match]
+    files: int
+    searched: int
+
+    @property
+    def complete(self) -> bool:
+        return self.searched >= self.files
+
+
+def search_within(
+    vault: Path,
+    reader: str,
+    pattern: str,
+    globs: Sequence[str] = (),
+    fixed: bool = False,
+    ignore_case: bool = False,
+    *,
+    deadline: float | None = None,
+    first: Callable[[str], Any] | None = None,
+) -> SearchRun:
+    """:func:`search`, stopping when ``deadline`` (a :func:`time.monotonic` value) passes.
+
+    Files are searched in the order ``first`` gives (a sort key over the path; default the
+    path itself), so a search that runs out of time has looked at the files that matter
+    most. The matches still come back sorted by path. Listing and labelling the files is
+    not cut short: a file is only searched once its label is known.
+    """
+    files = visible_files(vault, reader, globs)
+    if not files:
+        return SearchRun([], 0, 0)
+    root = vault.resolve()
+    labels = dict(files)
+    rels = sorted(labels, key=first) if first is not None else list(labels)
+    rg = find_rg()
+    with timing.phase("grep"):
+        if rg:
+            raw, searched = _search_rg(rg, root, rels, pattern, fixed, ignore_case, deadline)
+        else:
+            raw, searched = _search_python(root, rels, pattern, fixed, ignore_case, deadline)
+    timing.note(grep="rg" if rg else "python", searched=searched)
+    out = [Match(p, n, t, labels[p].visibility, labels[p]) for p, n, t in raw if p in labels]
+    return SearchRun(sorted(out), len(rels), searched)
 
 
 def search(
@@ -679,20 +821,7 @@ def search(
     with an error and no matches. Binary files (a NUL byte) give no matches,
     with ``rg`` or without. Bad UTF-8 is replaced, never fatal.
     """
-    files = visible_files(vault, reader, globs)
-    if not files:
-        return []
-    root = vault.resolve()
-    labels = dict(files)
-    rels = list(labels)
-    rg = find_rg()
-    raw = (
-        _search_rg(rg, root, rels, pattern, fixed, ignore_case)
-        if rg
-        else _search_python(root, rels, pattern, fixed, ignore_case)
-    )
-    out = [Match(p, n, t, labels[p].visibility, labels[p]) for p, n, t in raw if p in labels]
-    return sorted(out)
+    return search_within(vault, reader, pattern, globs, fixed, ignore_case).matches
 
 
 # ----- read -------------------------------------------------------------------------
@@ -1173,6 +1302,192 @@ def cmd_path(graph: KnowledgeGraph, source: str, target: str, hops: int | None) 
     return Output(data=data, lines=[f"  {chain}", f"\n{count(len(steps), 'hop')}."], labels=labels)
 
 
+def _open_cmd_backend(vault: Path, reader: str, kb_root: str | None = None, schema: str | None = None) -> Any:
+    if delegate_id(reader) is not None and (kb_root is not None or schema is not None):
+        raise UsageError("--kb-root and --schema aren't available to a delegate reader")
+    from scout.kb.backend import open_backend
+
+    return open_backend(vault, reader, kb_root=kb_root, schema=schema)
+
+
+def cmd_neighbors(
+    vault: Path,
+    reader: str,
+    name: str,
+    depth: int = 2,
+    rels: str | None = None,
+    node_types: str | None = None,
+    limit: int | None = None,
+    kb_root: str | None = None,
+    schema: str | None = None,
+) -> Output:
+    if depth < 1:
+        raise UsageError("--depth must be 1 or more")
+    if limit is not None and limit < 1:
+        raise UsageError("--limit must be 1 or more")
+    backend = _open_cmd_backend(vault, reader, kb_root, schema)
+    rel_list = [s.strip() for s in rels.split(",") if s.strip()] if rels else None
+    type_list = [s.strip() for s in node_types.split(",") if s.strip()] if node_types else None
+    results = backend.neighbors(name, depth=depth, rel_types=rel_list, node_types=type_list, limit=limit)
+    rows = [
+        {
+            "entity": r["entity"],
+            "hops": r["hops"],
+            "via": r["via"],
+            "path": [{"type": t, "node": n} for t, n in r.get("path") or ()],
+            "label": r.get("_label"),
+        }
+        for r in results
+    ]
+    if not rows:
+        lines = [f"No neighbors found for '{name}'."]
+    else:
+        lines = [
+            f"  {_mark(r['label'])}[{r['hops']} hop{'s' if r['hops'] != 1 else ''}] {r['entity']} (via {r['via']})"
+            for r in rows
+        ]
+        lines.append(f"\n{len(rows)} reachable entit{'ies' if len(rows) != 1 else 'y'}.")
+    labels = [r["label"] for r in rows if isinstance(r.get("label"), Mapping)]
+    return Output(data=rows, lines=lines, labels=labels)
+
+
+def cmd_paths(
+    vault: Path,
+    reader: str,
+    source: str,
+    target: str,
+    hops: int = 6,
+    rels: str | None = None,
+    k: int = 1,
+    kb_root: str | None = None,
+    schema: str | None = None,
+) -> Output:
+    if hops < 0:
+        raise UsageError("--hops must be 0 or more")
+    if k < 1:
+        raise UsageError("--k must be 1 or more")
+    backend = _open_cmd_backend(vault, reader, kb_root, schema)
+    rel_list = [s.strip() for s in rels.split(",") if s.strip()] if rels else None
+    found = backend.paths(source, target, max_hops=hops, rel_types=rel_list, k=k)
+    if not found:
+        return Output(data=None, lines=[f"No path from '{source}' to '{target}'."])
+
+    label_cache: dict[str, Mapping[str, Any] | None] = {}
+
+    def label_for(ename: str) -> Mapping[str, Any] | None:
+        if ename not in label_cache:
+            ent = backend.entity(ename)
+            lbl = ent.get("_label") if isinstance(ent, Mapping) else None
+            label_cache[ename] = lbl if isinstance(lbl, Mapping) else None
+        return label_cache[ename]
+
+    src_label = label_for(source)
+    path_rows = [[{"type": t, "node": n, "label": label_for(n)} for t, n in steps] for steps in found]
+    data = {
+        "source": source,
+        "target": target,
+        "source_label": src_label,
+        "paths": path_rows,
+    }
+    seen_labels: dict[str, Mapping[str, Any]] = {}
+    for lbl in [src_label, *(step["label"] for p in path_rows for step in p)]:
+        if isinstance(lbl, Mapping) and lbl.get("path"):
+            seen_labels.setdefault(str(lbl["path"]), lbl)
+    labels = list(seen_labels.values())
+    if found == [[]]:
+        return Output(data=data, lines=[f"'{source}' and '{target}' are the same entity."], labels=labels)
+    lines = [
+        "  "
+        + _mark(src_label)
+        + source
+        + "".join(f" --{step['type']}--> {_mark(step['label'])}{step['node']}" for step in p)
+        for p in path_rows
+    ]
+    lines.append(f"\n{count(len(path_rows), 'path')} ({count(len(path_rows[0]), 'hop')}).")
+    return Output(data=data, lines=lines, labels=labels)
+
+
+def cmd_backlinks(
+    vault: Path,
+    reader: str,
+    path: str,
+    kb_root: str | None = None,
+    schema: str | None = None,
+) -> Output:
+    root = vault.resolve()
+    try:
+        rel = normalize_rel(root, path)
+    except ValueError as e:
+        raise UsageError(str(e)) from e
+    if ".git" in rel.split("/"):
+        if reader in FULL_READERS:
+            raise UsageError(f"not a vault file: {rel}")
+        return Output(data=[], lines=[f"No backlinks found for '{rel}'."])
+    backend = _open_cmd_backend(vault, reader, kb_root, schema)
+    rows = backend.backlinks(rel)
+    if not rows:
+        lines = [f"No backlinks found for '{rel}'."]
+    else:
+        lines = []
+        for r in rows:
+            secs = ", ".join(r.get("sections") or ())
+            sec_part = f" in {secs}" if secs else ""
+            lines.append(f"  {_mark(r.get('label'))}{r['source']} ({count(int(r['count']), 'link')}{sec_part})")
+        lines.append(f"\n{count(len(rows), 'backlink')}.")
+    labels = [r["label"] for r in rows if isinstance(r.get("label"), Mapping)]
+    return Output(data=rows, lines=lines, labels=labels)
+
+
+def cmd_link_gaps(
+    vault: Path,
+    reader: str,
+    scope: str | None = None,
+    limit: int = 25,
+    kb_root: str | None = None,
+    schema: str | None = None,
+) -> Output:
+    if limit < 1:
+        raise UsageError("--limit must be 1 or more")
+    backend = _open_cmd_backend(vault, reader, kb_root, schema)
+    rows = backend.link_gaps(scope=scope, limit=limit)
+    if not rows:
+        lines = ["No open link gaps."]
+    else:
+        lines = [
+            f"  {_mark(r.get('source_label'))}{r['source']} → {_mark(r.get('target_label'))}{r['target']} "
+            f"({count(int(r['count']), 'body link')}, no typed edge)"
+            for r in rows
+        ]
+        lines.append(f"\n{count(len(rows), 'link gap')}.")
+    seen_labels: dict[str, Mapping[str, Any]] = {}
+    for r in rows:
+        for key in ("source_label", "target_label"):
+            lbl = r.get(key)
+            if isinstance(lbl, Mapping) and lbl.get("path"):
+                seen_labels.setdefault(str(lbl["path"]), lbl)
+    return Output(data=rows, lines=lines, labels=list(seen_labels.values()))
+
+
+def cmd_ranked_search(
+    vault: Path,
+    reader: str,
+    query_text: str,
+    project: str | None = None,
+    limit: int = 10,
+    kb_root: str | None = None,
+    schema: str | None = None,
+) -> Output:
+    if limit < 1:
+        raise UsageError("--limit must be 1 or more")
+    if not query_text.strip():
+        raise UsageError("PATTERN must not be empty")
+    backend = _open_cmd_backend(vault, reader, kb_root, schema)
+    rows = backend.ranked_search(query_text, project=project, limit=limit)
+    lines = [f"{_mark(r.get('label'))}{r['path']}  score={float(r['score']):.4f}  [{r['layer']}]" for r in rows]
+    labels = [r["label"] for r in rows if isinstance(r.get("label"), Mapping)]
+    return Output(data=rows, lines=lines, labels=labels)
+
+
 def cmd_entity(graph: KnowledgeGraph, name: str) -> Output:
     entity = graph.entity(name)
     if not entity:
@@ -1218,9 +1533,31 @@ def cmd_name_lookup(graph: KnowledgeGraph, token: str, threshold: float, lookup_
     return Output(data=rows, lines=lines, labels=[r["label"] for r in rows if r["label"]])
 
 
-def cmd_export(graph: KnowledgeGraph) -> Output:
-    text = graph.export_json()
-    return Output(data=json.loads(text), lines=[text], labels=_node_labels(graph, list(graph.entities)))
+def cmd_export(
+    graph: KnowledgeGraph,
+    vault: Path | None = None,
+    fmt: str = "json",
+    include_body: bool = True,
+    body_scope: str = "knowledge-base/",
+) -> Output:
+    if fmt == "json":
+        text = graph.export_json()
+        return Output(data=json.loads(text), lines=[text], labels=_node_labels(graph, list(graph.entities)))
+    if fmt != "jsonl":
+        raise UsageError(f"--format takes json or jsonl, not {fmt!r}")
+    from scout.kb.export_jsonl import build_property_graph, format_jsonl
+
+    root = vault if vault is not None else (graph.vault if graph.vault is not None else find_vault(graph.kb_root))
+    pg = build_property_graph(
+        root,
+        graph.reader,
+        graph=graph,
+        include_body=include_body,
+        body_scope=body_scope,
+    )
+    raw_jsonl = format_jsonl(pg)
+    rows = [json.loads(line) for line in raw_jsonl.splitlines()] if raw_jsonl else []
+    return Output(data=rows, raw=raw_jsonl + "\n", labels=pg.labels)
 
 
 def cmd_stats(graph: KnowledgeGraph) -> Output:
@@ -1282,8 +1619,11 @@ def cmd_validate(graph: KnowledgeGraph) -> Output:
 # ----- the audit -----------------------------------------------------------------------
 
 
-def audit(vault: Path, reader: str, command: str, args: Sequence[str], out: Output) -> None:
-    """Log one command's call (spec §7.4): counts of what it returned, never the paths."""
+def audit(vault: Path, reader: str, command: str, args: Sequence[str], out: Output, agent: str | None = None) -> None:
+    """Log one command's call (spec §7.4): counts of what it returned, never the paths.
+
+    ``agent`` is the calling agent a ``scoutctl query`` names (``--as``), logged beside the reader.
+    """
     paths = {str(label.get("path")): label for label in out.labels if label}
     log_event(
         vault,
@@ -1295,4 +1635,5 @@ def audit(vault: Path, reader: str, command: str, args: Sequence[str], out: Outp
         denied=out.denied,
         private_paths=sum(1 for label in paths.values() if label.get("visibility") == "private"),
         blocked=out.blocked,
+        agent=agent,
     )

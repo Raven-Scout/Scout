@@ -26,16 +26,16 @@ struct MainWindowView: View {
         NavigationSplitView {
             SidebarView(selection: $selection,
                         sessionsBadge: appState.sessionsNeedsYouCount,
-                        changesBadge: ChangesView.needsYouCount(appState.changesService.state),
+                        changesBadge: appState.changesNeedsYouCount,
                         labBadge: appState.labBadge,
                         settingsBadge: updates.availableCount,
-                        settingsAttention: appState.engineHealth.needsAttention,
-                        healthAttention: appState.runLedgerService.needsAttention,
-                        tabsGated: appState.engineHealth.state.gatesTabs)
+                        settingsAttention: appState.engineNeedsAttention,
+                        healthAttention: appState.runHealthNeedsAttention,
+                        tabsGated: appState.engineGatesTabs)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 240)
         } detail: {
             Group {
-                if Self.showsOnboarding(state: appState.engineHealth.state,
+                if Self.showsOnboarding(gatesTabs: appState.engineGatesTabs,
                                         onboardingActive: appState.onboarding != nil) {
                     if let onboarding = appState.onboarding {
                         // Identity per flow, so a new flow's `.task` runs `start()`.
@@ -54,6 +54,11 @@ struct MainWindowView: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 AppUpdateBanner(updates: updates)
             }
+            // Nothing in the column, the page or the banner above it, may set
+            // its minimum height: either made the split view taller than the
+            // window, and the top of both columns slid under the title bar
+            // (`pageFitsWindowHeight`). After the banner's inset, so it counts.
+            .pageFitsWindowHeight()
             .background(PaperBackdrop())
             .environmentObject(appState.vaultUndo)
             .overlay(alignment: .bottomTrailing) {
@@ -68,6 +73,24 @@ struct MainWindowView: View {
                     isRunning: appState.isUpgradingEngine,
                     retry: { Task { await appState.runEngineUpgrade() } },
                     dismiss: { appState.dismissEngineUpgrade() })
+            }
+            // A sign-in from the health banner, the Health page, a failed run or the notification (#894).
+            .sheet(isPresented: $appState.showsClaudeSignIn) {
+                ClaudeSignInSheet(service: appState.claudeSignIn, flow: appState.claudeSignInFlow,
+                                  close: { appState.showsClaudeSignIn = false })
+            }
+            .environment(\.signInToClaude, StableAction { [appState] (flow: ClaudeSignIn.Flow) in
+                appState.requestClaudeSignIn(flow)
+            })
+            .environment(\.claudeSignInMode, appState.claudeSignInMode)
+            .environment(\.useClaudeLogin, StableAction { [appState] (_: Void) in
+                appState.confirmsUseClaudeLogin = true
+            })
+            .confirmationDialog(ClaudeSignIn.signOutQuestion, isPresented: $appState.confirmsUseClaudeLogin) {
+                Button(ClaudeSignIn.signOutTitle) { Task { await appState.claudeSignIn.signOut() } }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(ClaudeSignIn.signOutConfirmation)
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -106,7 +129,13 @@ struct MainWindowView: View {
     /// sheet. Static + pure so it can be unit-tested over every `EngineState`
     /// without a view.
     nonisolated static func showsOnboarding(state: EngineState, onboardingActive: Bool) -> Bool {
-        state.gatesTabs || onboardingActive
+        showsOnboarding(gatesTabs: state.gatesTabs, onboardingActive: onboardingActive)
+    }
+
+    /// The same decision from `AppState.engineGatesTabs`, which the window
+    /// observes instead of every engine health change.
+    nonisolated static func showsOnboarding(gatesTabs: Bool, onboardingActive: Bool) -> Bool {
+        gatesTabs || onboardingActive
     }
 
     @ViewBuilder

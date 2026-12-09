@@ -2,10 +2,19 @@ import SwiftUI
 import AppKit
 import Combine
 
-/// The center pane: views and edits a single knowledge-base file. Source editing
-/// for `.md`/`.yaml`, a rendered preview for markdown. Saves go through
-/// `KnowledgeBaseFileWriter` (atomic write + git commit) with a baseline-mtime
-/// conflict guard so a concurrent scout-plugin write is surfaced, not clobbered.
+/// The center pane: one knowledge-base file, to read. A note is shown
+/// rendered; select text to leave Scout a comment, or double-click a
+/// paragraph for a small fix. Both save themselves, through
+/// `KnowledgeBaseFileWriter` (atomic write + git commit) with a
+/// baseline-contents conflict guard, so a concurrent scout-plugin write is
+/// surfaced, not clobbered. Real editing is "Open in Obsidian". Other files
+/// (`.yaml`) are shown as plain text, read-only.
+///
+/// The page used to be an editor (Read / Rich / Source, Save, Reload,
+/// Rename, Delete). Those controls are out of the header; the code behind
+/// them is still here for a later cleanup (`Access.for`'s editable branch,
+/// the Rich and Source cases of `content`, the rename sheet and
+/// `performRename`, `performDelete`).
 struct KBEditorView: View {
     let node: KBNode
     @ObservedObject var service: KnowledgeBaseService
@@ -61,6 +70,15 @@ struct KBEditorView: View {
             }
             return Access(canEdit: true, showsLabNotice: false, modes: isMarkdown ? [.read, .rich, .source] : [.source])
         }
+
+        /// What the page offers now: a note is read rendered, and takes a
+        /// comment or a small fix in place (`canEdit`, so those save); any
+        /// other file is plain text, read-only. A Lab page is as before.
+        /// One mode each, so there is no mode switch.
+        static func reader(isLabPage: Bool, isMarkdown: Bool) -> Access {
+            if isLabPage { return .for(isLabPage: true, isMarkdown: isMarkdown) }
+            return Access(canEdit: isMarkdown, showsLabNotice: false, modes: [isMarkdown ? .read : .source])
+        }
     }
 
     @State private var draft: String = ""
@@ -77,6 +95,10 @@ struct KBEditorView: View {
     // loadFile() forces Source for non-markdown (YAML).
     @State private var mode: Mode = .read
     @State private var isSaving = false
+    /// A fix or comment was finished while an earlier save was still being
+    /// written: save again when that one lands, so nothing finished is left
+    /// unsaved (the header has no Save button).
+    @State private var saveWanted = false
     @State private var errorMessage: String? = nil
     @State private var showConflict = false
     /// File changed on disk while the user had unsaved edits.
@@ -106,6 +128,16 @@ struct KBEditorView: View {
     @State private var isUnreadable = false
     /// ⌘F in the open note, whichever mode it's in (UI audit #77).
     @StateObject private var find = KBFindController()
+    /// "Open in Obsidian" found nothing to open the link.
+    @State private var obsidianDidNotOpen = false
+
+    /// The link the header's "Open in Obsidian" button opens: the note at
+    /// its path in the vault. Nil for a file Obsidian doesn't show as a note
+    /// (the `.yaml` files), which gets no button.
+    nonisolated static func obsidianURL(forRelativePath relativePath: String) -> URL? {
+        guard relativePath.lowercased().hasSuffix(".md") else { return nil }
+        return LinkSchemePolicy.obsidianOpenURL(file: relativePath)
+    }
 
     private var isDirty: Bool { draft != originalText }
 
@@ -191,7 +223,7 @@ struct KBEditorView: View {
     /// The writer's own test (`KBLabPages`, through the service's cache), so
     /// a note shown editable is one that saves: a symlink into the Lab reads
     /// as a Lab page here too.
-    private var access: Access { .for(isLabPage: service.isLabPage(node.url), isMarkdown: isMarkdown) }
+    private var access: Access { .reader(isLabPage: service.isLabPage(node.url), isMarkdown: isMarkdown) }
     /// Read mode's web page is on screen (the others are text views).
     private var showsReader: Bool { isMarkdown && !isUnreadable && mode == .read }
 
@@ -262,6 +294,11 @@ struct KBEditorView: View {
             Button("OK", role: .cancel) { errorMessage = nil }
         } message: {
             Text(errorMessage ?? "")
+        }
+        .alert("Couldn't open Obsidian", isPresented: $obsidianDidNotOpen) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Nothing on this Mac opened the note. Obsidian may not be installed.")
         }
         .alert("Discard your edits to \(node.displayName)?", isPresented: $showReloadConfirm) {
             ForEach(ReloadChoice.allCases, id: \.self) { choice in
@@ -364,44 +401,27 @@ struct KBEditorView: View {
         }
     }
 
+    /// The header's controls: Open in Obsidian (the way to edit a note), the
+    /// Links panel's toggle, and Reveal in Finder. No mode switch, Save,
+    /// Reload, Rename or Delete: the page is for reading.
     private func controls(compact: Bool) -> some View {
         HStack(spacing: 8) {
-            if access.modes.count > 1 {
-                if compact {
-                    Picker("View", selection: Binding(get: { mode }, set: { mode = $0 })) {
-                        ForEach(Self.modeOptions, id: \.value) { Text($0.label).tag($0.value) }
+            if let obsidian = Self.obsidianURL(forRelativePath: node.relativePath) {
+                Button {
+                    if !NSWorkspace.shared.open(obsidian) { obsidianDidNotOpen = true }
+                } label: {
+                    // The narrowest header keeps the button, as its icon.
+                    if compact {
+                        Label("Open in Obsidian", systemImage: "arrow.up.forward.square").labelStyle(.iconOnly)
+                    } else {
+                        Label("Open in Obsidian", systemImage: "arrow.up.forward.square")
+                            .labelStyle(.titleAndIcon).lineLimit(1)
                     }
-                    .pickerStyle(.menu).labelsHidden()
-                    .font(DS.font(.label))
-                    .fixedSize()
-                    .accessibilityLabel("View")
-                } else {
-                    EditorialSegmentedControl(
-                        selection: Binding(get: { mode },
-                                           set: { mode = $0 }),
-                        options: Self.modeOptions,
-                        minSegmentWidth: 54
-                    )
-                    .fixedSize()
                 }
-            }
-
-            Button { requestReload() } label: {
-                Label("Reload", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
-            }
-            .buttonStyle(.dsQuiet)
-            .fixedSize()
-            .help(isDirty ? "Reload from disk (asks before discarding your unsaved edits)" : "Reload from disk")
-            .accessibilityLabel("Reload from disk")
-
-            if access.canEdit {
-                Button(action: save) {
-                    Label("Save", systemImage: "checkmark").lineLimit(1)
-                }
-                .buttonStyle(.dsPrimary)
+                .buttonStyle(.dsSecondary)
                 .fixedSize()
-                .disabled(!isDirty || isSaving || isUnreadable)
-                .keyboardShortcut("s", modifiers: .command)
+                .help("Edit this note in Obsidian")
+                .accessibilityLabel("Open in Obsidian")
             }
 
             if let onToggleLinksPanel {
@@ -416,21 +436,7 @@ struct KBEditorView: View {
             }
 
             Menu {
-                if access.canEdit {
-                    Button("Rename…") {
-                        renameText = node.displayName
-                        renameUpdatesLinks = true
-                        renameError = nil
-                        renameInbound = KBLinkRewrite.inboundNotes(to: node.relativePath, in: service.index)
-                        renameSelfLinks = KBLinkRewrite.selfLinks(of: node.relativePath, in: service.index)
-                        showRename = true
-                    }
-                }
                 Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([node.url]) }
-                if access.canEdit {
-                    Divider()
-                    Button("Delete…", role: .destructive) { showDeleteConfirm = true }
-                }
             } label: {
                 Image(systemName: "ellipsis.circle").font(DS.font(.headline)).foregroundStyle(DS.Ink.p3)
             }
@@ -577,11 +583,12 @@ struct KBEditorView: View {
             switch mode {
             case .read:
                 // Rendered, but editable in place: double-click a paragraph,
-                // heading, list item or table cell to edit just that piece.
-                // Select any text to leave Scout a comment about it; a
-                // comment inserts a marker and saves immediately.
+                // heading, list item or table cell to fix just that piece.
+                // Select any text to leave Scout a comment about it. A
+                // comment, a finished fix and a ticked task each save at once.
                 KBReaderWebView(source: $draft, resolve: { [service] in service.resolveWikilink($0) },
-                                onRequestSave: { save() }, find: find, editable: access.canEdit)
+                                onRequestSave: { save() }, onEditFinished: { save() },
+                                find: find, editable: access.canEdit)
             case .rich where access.canEdit:
                 KBLiveEditor(text: $draft, find: find)
             case .source:
@@ -699,7 +706,9 @@ struct KBEditorView: View {
     }
 
     private func save() {
-        guard access.canEdit, isDirty, !isSaving, !isUnreadable else { return }
+        guard access.canEdit, isDirty, !isUnreadable else { return }
+        // One save at a time; what was finished meanwhile is saved after it.
+        guard !isSaving else { saveWanted = true; return }
         performSave(baseline: baselineContents)
     }
 
@@ -722,9 +731,13 @@ struct KBEditorView: View {
                 await MainActor.run {
                     markSaved(contents)
                     registerUndo(change)
+                    if saveWanted {
+                        saveWanted = false
+                        save()
+                    }
                 }
             } catch KBWriterError.conflict {
-                await MainActor.run { isSaving = false; showConflict = true }
+                await MainActor.run { isSaving = false; saveWanted = false; showConflict = true }
             } catch {
                 await MainActor.run {
                     // A commit failure means the file itself was written —
@@ -734,6 +747,7 @@ struct KBEditorView: View {
                     } else {
                         isSaving = false
                     }
+                    saveWanted = false
                     errorMessage = WriteProblem.from(error, action: "change the note").message
                 }
             }

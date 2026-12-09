@@ -453,3 +453,58 @@ def test_run_detach_reaches_the_client(vault: Path, monkeypatch: pytest.MonkeyPa
     result = _run("experiment", "run", "summary-drift", "E2", "--detach", "--", "./run.sh")
     assert result.exit_code == 0, result.output
     assert seen == {"timeout_s": None, "detach": True}
+
+
+def _with_studies(vault: Path) -> None:
+    shutil.copytree(FIXTURES.parent / "lab-projects", vault / "knowledge-base" / "projects")
+    note = vault / "knowledge-base/projects/drift-studies/research/drift-T1-length-rule.md"
+    note.write_text(note.read_text().replace("thread: summary-drift", "thread: nowhere"))
+
+
+def test_lint_with_no_path_prints_study_warnings_and_exits_0(vault: Path) -> None:
+    _with_studies(vault)
+    result = _run("lint")
+    assert result.exit_code == 0, result.output  # warnings never fail the lint
+    assert (
+        "knowledge-base/projects/drift-studies/research/drift-T1-length-rule.md:3: lab-studies: "
+        "study note links to thread 'nowhere', which is not a Lab thread; set thread: to the Lab slug it belongs to"
+    ) in result.output.splitlines()
+
+
+def test_lint_with_a_path_prints_no_study_warnings(vault: Path) -> None:
+    _with_studies(vault)
+    result = _run("lint", "knowledge-base/lab/summary-drift/summary-drift.md")
+    assert result.exit_code == 0, result.output
+    assert "lab-studies" not in result.output
+
+
+def test_lint_on_a_vault_without_projects_prints_no_study_notes_warnings(vault: Path) -> None:
+    front = paths.front_page(vault, "summary-drift")
+    front.write_text(front.read_text().replace("standing_as_of: 2026-11-21T09:00", "standing_as_of: 2026-12-01"))
+    result = _run("lint")
+    assert result.exit_code == 0 and "lab-studies" not in result.output
+
+
+def test_standing_set_round_trip_and_missing_file(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    f = tmp_path / "s.txt"
+    f.write_text("Hashing the cited sections works.\nLength alone does not.\n", encoding="utf-8")
+    assert _run("standing", "set", "summary-drift", "--file", str(f)).stdout.strip() == "ok summary-drift standing"
+    assert "## Where it stands\nHashing the cited sections works.\nLength alone does not.\n" in _front(vault)
+    doc = json.loads(_run("show", "summary-drift", "--json").stdout)
+    assert doc["standing"]["text"].startswith("Hashing the cited sections works.")
+    assert doc["standing"]["results_since"] == 0
+    assert doc["frontmatter"]["standing_as_of"] == doc["standing"]["as_of"]
+    f.write_text("\n".join(f"line {n}" for n in range(6)), encoding="utf-8")
+    code, _out, err = _main(monkeypatch, capsys, "standing", "set", "summary-drift", "--file", str(f))
+    assert code == 2 and "limit is 5" in err
+    missing = tmp_path / "nope.txt"
+    code, _out, err = _main(monkeypatch, capsys, "standing", "set", "summary-drift", "--file", str(missing))
+    assert code == 2 and str(missing) in err
+
+
+def test_standing_set_help_names_the_limits() -> None:
+    result = _run("standing", "set", "--help")
+    assert result.exit_code == 0
+    assert "at most 5 lines, 800 characters" in " ".join(result.stdout.split())

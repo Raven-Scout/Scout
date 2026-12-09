@@ -18,7 +18,12 @@ struct SchedulesView: View {
     /// A Run now from this page that didn't start (UI audit #56): the
     /// engine's words go behind Details.
     @State private var fireNowProblem: Problem?
-    @State private var isInitialLoading = true
+    /// A load this page asked for is in flight: on opening, Retry, or Reload
+    /// now. A schedule the service already holds stays on screen meanwhile;
+    /// this only turns a failed load's error into the spinner while the page
+    /// tries again. It starts true so a page opened onto a failed load never
+    /// draws the old error first.
+    @State private var isRefreshing = true
     /// The page's width, for `DetailPaneLayout` (UI audit C6).
     @State private var pageWidth: CGFloat?
     /// The open slot form has unsaved edits: the pane must not close over it.
@@ -29,8 +34,8 @@ struct SchedulesView: View {
     @ObservedObject private var drafts = SlotDraftStore.shared
 
     /// Run health's `slot.*` findings ("hasn't run for 3 days"), by slot
-    /// key. `AppState` re-publishes the run ledger's changes, so this page
-    /// redraws when they arrive.
+    /// key. Read inside `Observing(appState.runLedgerService)`: `AppState`
+    /// re-publishes none of the ledger's changes.
     private var slotWarnings: [String: [RunOutcomeDisplay.SlotWarning]] {
         RunOutcomeDisplay.slotWarnings(appState.runLedgerService.health)
     }
@@ -87,7 +92,11 @@ struct SchedulesView: View {
             // A new slot added before leaving the page comes back with it.
             // (ScheduleEditService reconciles stored drafts on every load.)
             if newDraftSlot == nil { newDraftSlot = drafts.pendingNewSlot }
-            await reload()
+            // The model settings feed only the editor's Model field: fetched
+            // beside the schedule, so the list never waits on them.
+            async let models: Void = loadModelSettings()
+            await refresh()
+            await models
         }
     }
 
@@ -115,6 +124,7 @@ struct SchedulesView: View {
     private var masterPane: some View {
         VStack(alignment: .leading, spacing: 0) {
             SchedulesHeader(
+                isLoaded: service.loadState == .loaded,
                 slotCount: service.slots.count,
                 typeCount: typeCount,
                 viewMode: $viewMode,
@@ -138,11 +148,20 @@ struct SchedulesView: View {
                 droppedEditsBanner
             }
 
-            SchedulesFilterChips(filterMode: $filterMode, slots: service.slots)
-            Divider().background(DS.Rule.soft)
+            if Self.showsFilterChips(loadState: service.loadState, slotCount: service.slots.count) {
+                SchedulesFilterChips(filterMode: $filterMode, slots: service.slots)
+                Divider().background(DS.Rule.soft)
+            }
 
             content
         }
+    }
+
+    /// The filter chips count schedules ("All 3"), so they show only for a
+    /// loaded schedule with something in it: never "All 0" while the page
+    /// doesn't yet know what the schedule holds.
+    static func showsFilterChips(loadState: ScheduleLoadState, slotCount: Int) -> Bool {
+        loadState == .loaded && slotCount > 0
     }
 
     /// What the master pane shows. A failed load is its own state: showing the
@@ -155,23 +174,32 @@ struct SchedulesView: View {
         case slots
     }
 
+    /// The spinner is for a schedule that has never loaded. Once one has, the
+    /// page shows what the service holds at once, on every visit, while any
+    /// refresh runs behind it (`isRefreshing` is ignored then). After a
+    /// failed load the page shows the error, or the spinner while it is
+    /// trying again.
     static func contentState(
-        isInitialLoading: Bool,
         loadState: ScheduleLoadState,
+        isRefreshing: Bool,
         hasVisibleSlots: Bool,
         hasNewDraft: Bool
     ) -> ContentState {
-        if case .failed(let message) = loadState { return .loadFailed(message) }
-        if isInitialLoading || loadState == .notLoaded { return .loading }
-        if !hasVisibleSlots && !hasNewDraft { return .empty }
-        return .slots
+        switch loadState {
+        case .notLoaded:
+            return .loading
+        case .failed(let message):
+            return isRefreshing ? .loading : .loadFailed(message)
+        case .loaded:
+            return !hasVisibleSlots && !hasNewDraft ? .empty : .slots
+        }
     }
 
     @ViewBuilder
     private var content: some View {
         switch Self.contentState(
-            isInitialLoading: isInitialLoading,
             loadState: service.loadState,
+            isRefreshing: isRefreshing,
             hasVisibleSlots: !filteredSlots.isEmpty,
             hasNewDraft: newDraftSlot != nil
         ) {
@@ -190,13 +218,17 @@ struct SchedulesView: View {
             switch viewMode {
             case .table, .cards:
                 // One list around both, so the picker keeps its focus.
-                SchedulesMasterList(
-                    cards: viewMode == .cards,
-                    slots: filteredSlots,
-                    newDraftSlot: newDraftSlot,
-                    selectedSlotKey: $selectedSlotKey,
-                    warnings: slotWarnings
-                )
+                // Observing redraws only the list when the run ledger changes
+                // (slot warnings), not the whole page.
+                Observing(appState.runLedgerService) {
+                    SchedulesMasterList(
+                        cards: viewMode == .cards,
+                        slots: filteredSlots,
+                        newDraftSlot: newDraftSlot,
+                        selectedSlotKey: $selectedSlotKey,
+                        warnings: slotWarnings
+                    )
+                }
             case .timeline:
                 SchedulesTimelineView(
                     slots: filteredSlots,
@@ -215,7 +247,7 @@ struct SchedulesView: View {
                 .foregroundStyle(DS.Status.err)
             // scoutctl's own output goes behind Details (UI audit #56).
             ProblemView(problem: Self.loadFailedProblem(message),
-                        actions: [.retry { Task { await reload() } }],
+                        actions: [.retry { Task { await reloadNow() } }],
                         style: .inline)
                 .frame(maxWidth: 460)
             Spacer()
@@ -250,7 +282,7 @@ struct SchedulesView: View {
     private var staleBanner: some View {
         DSBanner(tone: .warning, title: "The schedule changed outside the app",
                  message: stalenessDetail,
-                 actions: [ProblemAction("Reload now") { Task { await reload(); staleBannerVisible = false } }],
+                 actions: [ProblemAction("Reload now") { Task { await reloadNow(); staleBannerVisible = false } }],
                  onDismiss: { staleBannerVisible = false })
             .padding(.horizontal, 24)
             .padding(.vertical, 8)
@@ -273,8 +305,15 @@ struct SchedulesView: View {
 
     // MARK: - Derived values
 
+    /// The schedules every view lists, in the order it lists them.
     private var filteredSlots: [Slot] {
-        filterMode.apply(to: service.slots)
+        Self.listedSlots(service.slots, filter: filterMode)
+    }
+
+    /// The chosen filter's schedules by time of day (`SchedulesOrder`), for
+    /// the Table, Cards and Timeline views and the arrow keys alike.
+    static func listedSlots(_ slots: [Slot], filter: SchedulesFilterMode) -> [Slot] {
+        SchedulesOrder.byTimeOfDay(filter.apply(to: slots))
     }
 
     private var typeCount: Int {
@@ -336,14 +375,37 @@ struct SchedulesView: View {
         selectedSlotKey = key
     }
 
-    private func reload() async {
-        // Best effort: an engine without `scoutctl model` leaves the settings
-        // nil and the model picker hidden. Never blocks the schedule load.
+    /// Bring the schedule up to date behind whatever the page is showing.
+    /// The service loads it at launch and reloads it whenever the file
+    /// changes, so on opening this is a check of the file against what was
+    /// last loaded: nothing runs when they match, and a schedule that never
+    /// loaded or failed to load is loaded now. `force` reloads regardless
+    /// (Retry, Reload now), which also takes the file's new date as the
+    /// baseline a save is checked against.
+    ///
+    /// A failure lands in `service.loadState`, which the master pane shows
+    /// as the load-failed state (with Retry) instead of a banner.
+    private func refresh(force: Bool = false) async {
+        isRefreshing = true
+        if force {
+            try? await service.loadAll()
+        } else {
+            await service.reloadIfChangedOnDisk()
+        }
+        isRefreshing = false
+    }
+
+    /// Retry and Reload now: read the schedule again whatever the file says,
+    /// then the model settings, which a failed first try may have missed.
+    private func reloadNow() async {
+        await refresh(force: true)
+        await loadModelSettings()
+    }
+
+    /// Best effort: an engine without `scoutctl model` leaves the settings
+    /// nil and the model picker hidden.
+    private func loadModelSettings() async {
         try? await modelSettings.load()
-        // A failure lands in `service.loadState`, which the master pane
-        // shows as the load-failed state (with Retry) instead of a banner.
-        try? await service.loadAll()
-        isInitialLoading = false
     }
 
     /// `baseline` is the slot as the form last saw it, which the edit was

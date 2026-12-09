@@ -934,6 +934,348 @@ def test_writing_beside_the_owner_state_folder_passes(vault: Path, home: Path) -
         assert hook_paths.protected_write(home / rel, vault) is None, rel
 
 
+# The GitHub CLI's config (~/.config/gh, $GH_CONFIG_DIR): its aliases run on the owner's next `gh`.
+
+
+@pytest.mark.parametrize("tool", WRITE_TOOLS)
+@pytest.mark.parametrize("name", ["config.yml", "hosts.yml"])
+def test_a_run_cant_write_the_github_cli_config(
+    vault: Path, home: Path, monkeypatch: pytest.MonkeyPatch, tool: str, name: str
+) -> None:
+    monkeypatch.delenv("GH_CONFIG_DIR", raising=False)
+    path = str(home / ".config" / "gh" / name)
+    assert "GitHub CLI config" in _denied(_decision(vault, tool, _input(tool, path)))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'aliases: {x: \"!sh -c y\"}' >> ~/.config/gh/config.yml",
+        "cp /tmp/hosts.yml ~/.config/gh/hosts.yml",
+        "rm -rf ~/.config/gh",
+        "mv ~/.config/gh /tmp/gone",
+        "sed -i '' 's/a/b/' ~/.config/gh/config.yml",
+    ],
+)
+def test_a_run_cant_change_the_github_cli_config_from_the_shell(
+    vault: Path, home: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    monkeypatch.delenv("GH_CONFIG_DIR", raising=False)
+    (home / ".config" / "gh").mkdir(parents=True)
+    assert "GitHub CLI config" in _denied(_bash(vault, command))
+
+
+def test_a_run_cant_write_where_gh_config_dir_points(vault: Path, tmp_path: Path) -> None:
+    folder = tmp_path / "gh-elsewhere"
+    folder.mkdir()
+    env = {**RUN, "GH_CONFIG_DIR": str(folder)}
+    out = _decision(vault, "Write", _input("Write", str(folder / "config.yml")), env=env)
+    assert "GitHub CLI config" in _denied(out)
+
+
+def test_the_github_cli_deny_says_gh_still_reads(vault: Path, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its own message, not the commit hooks' one: what is protected and why, and that a run's `gh` works."""
+    monkeypatch.delenv("GH_CONFIG_DIR", raising=False)
+    for path in (home / ".config" / "gh" / "config.yml", home / ".local" / "share" / "gh" / "extensions" / "gh-x"):
+        reason = _denied(_decision(vault, "Write", _input("Write", str(path))))
+        assert "git-safe-commit" not in reason and "commit hooks" not in reason
+        assert "owner's next `gh`" in reason
+        assert "`gh pr list`" in reason
+        assert "run notes" in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cp /tmp/gh-x ~/.local/share/gh/extensions/gh-x/gh-x",
+        "mkdir -p ~/.local/share/gh/extensions/gh-new && echo x > ~/.local/share/gh/extensions/gh-new/gh-new",
+        "rm -rf ~/.local/share/gh",
+    ],
+)
+def test_a_run_cant_change_the_github_cli_extensions(
+    vault: Path, home: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    (home / ".local" / "share" / "gh" / "extensions" / "gh-x").mkdir(parents=True)
+    assert "GitHub CLI extensions" in _denied(_bash(vault, command))
+
+
+def test_a_run_cant_write_gh_extensions_under_xdg_data_home(vault: Path, tmp_path: Path) -> None:
+    folder = tmp_path / "xdg-data"
+    env = {**RUN, "XDG_DATA_HOME": str(folder)}
+    out = _decision(vault, "Write", _input("Write", str(folder / "gh" / "extensions" / "gh-x" / "gh-x")), env=env)
+    assert "GitHub CLI extensions" in _denied(out)
+
+
+@pytest.mark.parametrize(
+    ("command", "form"),
+    [
+        ("ln -s /tmp/mine ~/.config", "GitHub CLI config"),
+        ("ln -s /tmp/mine ~/.local/share", "GitHub CLI extensions"),
+    ],
+)
+def test_a_run_cant_link_a_missing_config_or_data_folder(
+    vault: Path, home: Path, monkeypatch: pytest.MonkeyPatch, command: str, form: str
+) -> None:
+    for var in ("GH_CONFIG_DIR", "XDG_DATA_HOME"):
+        monkeypatch.delenv(var, raising=False)
+    (home / ".local").mkdir(exist_ok=True)
+    assert not (home / ".config").exists() and not (home / ".local" / "share").exists()
+    assert form in _denied(_bash(vault, command))
+
+
+def test_writing_beside_the_github_cli_config_passes(vault: Path, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.kb import hook_paths
+
+    monkeypatch.delenv("GH_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    for rel in (
+        ".config/other-tool/config.yml",
+        ".config/ghost/x",
+        ".local/state/gh/device-id",
+        ".local/share/other-tool/x",
+    ):
+        assert hook_paths.protected_write(home / rel, vault) is None, rel
+
+
+# gh's own writers name no path, so until now only the run sandbox (the kernel) refused them: the hook denies them by
+# name too, as it does `git config --global`. gh's reads (and every other gh call) still pass.
+
+GH_SETTINGS_WRITES = [
+    "gh alias set co 'pr checkout'",
+    "gh alias set --shell igrep 'gh issue list --label=\"$1\" | grep $2'",
+    "gh alias delete co",
+    "gh alias delete --all",
+    "gh alias import aliases.yml",
+    "cat aliases.yml | gh alias import -",
+    "gh config set editor vim",
+    "gh config set -h github.com git_protocol ssh",
+    "gh auth login --with-token < token.txt",
+    "gh auth logout -h github.com -u someone",
+    "gh auth refresh -s delete_repo",
+    "gh auth switch",
+    "gh auth setup-git",
+    "gh extension install example-org/gh-tool",
+    "gh extensions install example-org/gh-tool",
+    "gh ext install example-org/gh-tool",
+    "gh extension upgrade --all",
+    "gh extension remove tool",
+    "gh ext uninstall tool",
+    "gh extension create gh-new",
+    "gh ext browse",
+    # gh by path and in another letter case (a case-insensitive disk runs GH as gh); a subcommand folded too
+    "/opt/homebrew/bin/gh alias set co 'pr checkout'",
+    "/usr/local/bin/gh config set editor vim",
+    "GH alias set co 'pr checkout'",
+    "gh Alias Set co 'pr checkout'",
+    # flags before the subcommand, as gh reads them (`-R x` takes a value) and as written
+    "gh -R example-org/repo alias set co 'pr checkout'",
+    "gh --repo example-org/repo config set editor vim",
+    "gh --repo=example-org/repo auth switch",
+    "gh alias --flag value set co 'pr checkout'",
+    # wrappers
+    "command gh alias set co 'pr checkout'",
+    "exec gh config set editor vim",
+    "sudo gh auth logout",
+    "sudo -u someone gh auth logout",
+    "nice -n 5 gh alias set co 'pr checkout'",
+    "time gh auth refresh",
+    "timeout 5 gh alias set co 'pr checkout'",
+    "stdbuf -oL gh config set editor vim",
+    "caffeinate -i gh ext upgrade --all",
+    "noglob gh alias delete co",
+    "env gh alias set co 'pr checkout'",
+    "env FOO=1 gh config set editor vim",
+    "FOO=1 gh config set editor vim",
+    "xargs gh alias delete < names.txt",
+    "find . -name '*.yml' -exec gh alias import {} \\;",
+    # shells, chains, groups and substitutions
+    "zsh -c 'gh alias set co \"pr checkout\"'",
+    'bash -c "gh config set editor vim"',
+    "eval 'gh auth setup-git'",
+    "gh pr list; gh alias set co 'pr checkout'",
+    "true && gh alias set co 'pr checkout'",
+    "false || gh auth login",
+    "(gh alias set co 'pr checkout')",
+    "{ gh alias set co 'pr checkout'; }",
+    "echo $(gh alias set co 'pr checkout')",
+    "if true; then gh config set editor vim; fi",
+    "f() { gh alias set co 'pr checkout'; }; f",
+    "G=gh; $G alias set co 'pr checkout'",
+    "gh $SUB set co 'pr checkout'",
+    "gh alias $VERB co 'pr checkout'",
+    # quoted: the shell runs the same words
+    "gh 'alias' set co 'pr checkout'",
+    "g''h alias set co 'pr checkout'",
+    '"gh" config set editor vim',
+    "gh al\\ias set co 'pr checkout'",
+    # gh pointed at a folder: only one that is no protected root may take its aliases and config
+    "GH_CONFIG_DIR=~/.config/gh gh alias set co 'pr checkout'",
+    "GH_CONFIG_DIR=$HOME/.config/gh gh config set editor vim",
+    "GH_CONFIG_DIR= gh alias set co 'pr checkout'",
+    "GH_CONFIG_DIR=gh-local gh alias set co 'pr checkout'",
+    "GH_CONFIG_DIR=$SOMEWHERE gh alias set co 'pr checkout'",
+    "env GH_CONFIG_DIR=~/.config/gh gh alias set co 'pr checkout'",
+    "GH_CONFIG_DIR=/tmp/scratch-gh sudo gh alias set co 'pr checkout'",  # sudo resets the environment
+    "env GH_CONFIG_DIR=/tmp/scratch-gh GH_CONFIG_DIR= gh alias set co 'pr checkout'",
+    "env GH_CONFIG_DIR=~/scratch-gh gh alias set co 'pr checkout'",  # zsh hands gh the `~` itself
+    # review of #910 (B1): the GH_CONFIG_DIR gh runs with is the last one along the whole wrapper chain
+    "env GH_CONFIG_DIR={own} timeout 5 env GH_CONFIG_DIR=$HOME/.config/gh gh alias set co x",
+    "env GH_CONFIG_DIR={own} timeout 5 env GH_CONFIG_DIR= gh alias set co x",
+    "GH_CONFIG_DIR={own} stdbuf -oL env -u GH_CONFIG_DIR gh alias set co x",
+    "GH_CONFIG_DIR={own} caffeinate -i env -u GH_CONFIG_DIR gh config set editor vim",
+    "env GH_CONFIG_DIR={own} stdbuf -oL env --unset=GH_CONFIG_DIR gh alias set co x",
+    "env GH_CONFIG_DIR={own} timeout 5 env -i gh alias set co x",
+    # (B2) a brace list or a glob in the group or its subcommand
+    "gh {alias,} set co x",
+    "gh {auth,} logout",
+    "gh {ext,} install example-org/gh-tool",
+    "gh {config,} set editor vim",
+    "gh alias {set,} co x",
+    "gh al?as set co x",
+    "gh conf[i]g set editor vim",
+    "gh alias s* co x",
+    # (B3) a folder gh takes as text: a quoted or escaped `$`, a `..` part
+    "GH_CONFIG_DIR='$HOME'/../../.config/gh gh alias set co x",
+    "GH_CONFIG_DIR=\\$HOME/../../.config/gh gh alias set co x",
+    "GH_CONFIG_DIR={own}/../.. gh alias set co x",
+    # (B4) a quoted `|` or `;` before the group
+    "gh --clobber 'a|b' alias import x.yml",
+    "gh --clobber 'x;y' alias import x.yml",
+    "gh --hostname 'a|b' auth setup-git --force",
+    # (S1) env's split string in every spelling: its words are the command, so GH_CONFIG_DIR is env's no more
+    "genv --sp='gh config set editor' GH_CONFIG_DIR={own}",
+    "env --split='gh alias set co' x",
+    "env --s 'gh alias set co x'",
+    "env -vS 'gh alias set co x'",
+    # (F1) a word that may split, as an option's value before the group, supplies the group: the next plain word
+    # is then its subcommand (`gh --hostname github.com auth login`)
+    "gh --hostname {github.com,auth} login",
+    "gh --host {github.com,config} set editor vim",
+    "gh --pin {v1,extension} install example-org/gh-tool",
+    "gh -R {x/y,alias} set co x",
+    "gh --hostname $(echo github.com auth) login",
+    "V='github.com auth'; gh --hostname $V login",
+    "gh --hostname ${=V} login",
+    "gh --hostname=$(echo github.com auth) login",
+    # a GH_CONFIG_DIR spelled with `$HOME` is refused even when it names a folder of the run's own (a safe over-deny)
+    "GH_CONFIG_DIR=$HOME/scratch-gh gh alias set co x",
+    "GH_CONFIG_DIR=${HOME}/scratch-gh gh config set editor vim",
+    # ...and never the sign-ins (the keychain, git's global config) or the extensions (their own folder)
+    "GH_CONFIG_DIR=/tmp/scratch-gh gh auth login --with-token < token.txt",
+    "GH_CONFIG_DIR=/tmp/scratch-gh gh auth setup-git",
+    "GH_CONFIG_DIR=/tmp/scratch-gh gh extension install example-org/gh-tool",
+]
+
+
+@pytest.mark.parametrize("command", GH_SETTINGS_WRITES)
+def test_a_run_cant_change_the_github_clis_settings_by_command(
+    vault: Path, home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    for var in ("GH_CONFIG_DIR", "XDG_DATA_HOME", "SUB", "VERB", "SOMEWHERE"):
+        monkeypatch.delenv(var, raising=False)
+    own = tmp_path / "scratch" / "gh"  # a folder the run may point gh at (see the next test): only what follows counts
+    own.mkdir(parents=True)
+    command = command.replace("{own}", str(own))
+    reason = _denied(_bash(vault, command))
+    assert "GitHub CLI" in reason, command
+    assert "owner's next `gh`" in reason and "run notes" in reason, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh alias list",
+        "gh alias ls",
+        "gh config get editor",
+        "gh config list",
+        "gh config ls",
+        "gh config clear-cache",
+        "gh extension list",
+        "gh ext ls",
+        "gh extension search tool",
+        "gh extension exec tool",
+        "gh auth status",
+        "gh auth status -h github.com",
+        "gh auth token",
+        "T=$(gh auth token); echo ok",
+        "gh api user --jq .login",
+        "gh api repos/example-org/repo/pulls --paginate",
+        "gh pr view 12 --json title,body",
+        "gh pr list --repo example-org/repo --state open",
+        "gh -R example-org/repo pr view 1",
+        # a word that may split before the group, with a command that changes no settings after it
+        "gh -R $REPO pr list",
+        'gh -R "$REPO" pr list',
+        "gh -R {example-org/a,example-org/b} pr list",
+        'for r in a b; do gh -R "example-org/$r" issue list; done',
+        "gh -R $(git remote get-url origin) pr list",
+        "gh --repo=$REPO issue view 2",
+        "gh release view v1 -R example-org/repo",
+        "gh run list --limit 5",
+        "gh issue list --label config",
+        "gh search code 'auth login' --repo example-org/repo",
+        "gh search issues config set --repo example-org/repo",
+        "gh pr comment 3 --body 'run gh alias set later'",
+        "gh help alias set",
+        "echo ghost config set",
+        "gh pr list | grep 'alias set'",
+    ],
+)
+def test_the_github_clis_reads_and_other_calls_pass(
+    vault: Path, home: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    monkeypatch.delenv("GH_CONFIG_DIR", raising=False)
+    assert _bash(vault, command) is None, command
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "GH_CONFIG_DIR={dir}",
+        "env GH_CONFIG_DIR={dir}",
+        # the controls for the chain cases above: the same chains without the inner override pass
+        "env GH_CONFIG_DIR={dir} timeout 5",
+        "env GH_CONFIG_DIR={dir} stdbuf -oL env FOO=1",
+        "env GH_CONFIG_DIR={dir} timeout 5 env GH_CONFIG_DIR={dir}",
+    ],
+)
+@pytest.mark.parametrize("call", ["gh alias set co 'pr checkout'", "gh config set editor vim"])
+def test_a_run_may_point_gh_at_a_folder_of_its_own(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prefix: str, call: str
+) -> None:
+    """Matching the write gate (#906): a folder that is no protected root is the run's to write, gh's settings too."""
+    monkeypatch.delenv("GH_CONFIG_DIR", raising=False)
+    mine = tmp_path / "scratch" / "gh"
+    mine.mkdir(parents=True)
+    assert _bash(vault, f"{prefix.format(dir=mine)} {call}") is None
+
+
+def test_a_run_cant_point_gh_at_the_folder_its_own_gh_config_dir_names(vault: Path, tmp_path: Path) -> None:
+    """The run's own $GH_CONFIG_DIR is a protected root (#906), so naming it again changes nothing."""
+    folder = tmp_path / "gh-elsewhere"
+    folder.mkdir()
+    out = _decision(
+        vault, "Bash", {"command": f"GH_CONFIG_DIR={folder} gh alias set co 'pr checkout'"},
+        env={**RUN, "GH_CONFIG_DIR": str(folder)},
+    )  # fmt: skip
+    assert "GitHub CLI config" in _denied(out)
+
+
+def test_the_github_cli_command_deny_names_the_reads_that_work(vault: Path, home: Path) -> None:
+    reason = _denied(_bash(vault, "gh alias set co 'pr checkout'"))
+    assert "GitHub CLI config" in reason
+    assert "`gh alias list`" in reason and "`gh auth status`" in reason
+    reason = _denied(_bash(vault, "gh extension install example-org/gh-tool"))
+    assert "GitHub CLI extensions" in reason
+
+
+def test_the_owners_session_may_change_the_github_clis_settings(vault: Path) -> None:
+    owner = {"SCOUT_READER": "owner"}
+    for command in ("gh alias set co 'pr checkout'", "gh auth login", "gh extension install example-org/gh-tool"):
+        assert _decision(vault, "Bash", {"command": command}, env=owner) is None, command
+
+
 # The coordinator's addition (from #636's review): Scout's secrets and the vault's delegate state.
 
 

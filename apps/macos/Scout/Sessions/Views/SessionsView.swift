@@ -1,8 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// The Sessions page (spec §6): every local Claude Code session by project and
-/// state. Master (header + board or table), with a 380 pt detail pane beside it
+/// The Sessions page (spec §6): the local Claude Code sessions that need you,
+/// are running or are waiting, with every other one behind a single line.
+/// Master (header + board or table), with a 380 pt detail pane beside it
 /// once a session is picked. Watching runs only while this page is on screen.
 struct SessionsView: View {
     @EnvironmentObject var service: SessionIndexService
@@ -11,6 +12,8 @@ struct SessionsView: View {
     @SceneStorage("sessionsView") private var viewMode: SessionsViewMode = .board
     @State private var filter = SessionsFilter()
     @State private var selectedID: String?
+    /// The reader asked to see the sessions behind "N other sessions".
+    @State private var showsTail = false
     /// The page's own width, for `DetailPane.layout`. nil until first laid out.
     @State private var pageWidth: CGFloat?
 
@@ -79,7 +82,7 @@ struct SessionsView: View {
             switch viewMode {
             case .board:
                 SessionsBoardView(index: index, filter: filter, now: now, selectedID: $selectedID,
-                                  onClearFilters: clearFilters)
+                                  showsTail: $showsTail, onClearFilters: clearFilters)
             case .table:
                 if let reason = SessionsLayout.emptyReason(index: index, filter: filter, now: now) {
                     // An empty Table is a blank grid; say why instead (#37).
@@ -87,11 +90,7 @@ struct SessionsView: View {
                         .padding(.top, 56)
                         .frame(maxHeight: .infinity, alignment: .top)
                 } else {
-                    SessionsTableView(
-                        rows: SessionsLayout.tableRows(index: index, filter: filter, now: now),
-                        now: now,
-                        selectedID: $selectedID
-                    )
+                    table(index: index, now: now)
                 }
             }
         } else {
@@ -107,6 +106,34 @@ struct SessionsView: View {
             }
             .frame(maxWidth: .infinity)
         }
+    }
+
+    /// The table lists the live sessions; the line above it shows or hides
+    /// the rest. With nothing live and the rest hidden, a sentence says so
+    /// and no empty grid is drawn.
+    private func table(index: SessionIndex, now: Date) -> some View {
+        let fold = SessionsLayout.fold(index: index, filter: filter, now: now,
+                                       selectedID: selectedID, showsTail: showsTail)
+        let rows = SessionsLayout.tableRows(fold: fold, in: index)
+        return VStack(alignment: .leading, spacing: 0) {
+            if let sentence = fold.nothingLiveSentence {
+                Text(sentence)
+                    .dsFont(.headline, .serif, weight: .medium)
+                    .foregroundStyle(DS.Ink.p2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 24)
+                    .padding(.top, 24)
+            }
+            if !fold.tail.isEmpty {
+                SessionsFoldLine(fold: fold, showsTail: $showsTail, selectedID: $selectedID)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 10)
+            }
+            if !rows.isEmpty {
+                SessionsTableView(rows: rows, now: now, selectedID: $selectedID)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     /// The empty state's "Clear filters": the search, project and state

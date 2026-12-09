@@ -23,6 +23,16 @@ final class AppState: ObservableObject {
     /// A sidebar tab another view asked to switch to. MainWindowView applies
     /// it to its selection and clears it. (#43)
     @Published var requestedSidebar: SidebarItem? = nil
+    /// The sign-in sheet over the main window (#894): the health banner, the Health page, a failed run and
+    /// the login notification open it through `requestClaudeSignIn(_:)`.
+    @Published var showsClaudeSignIn = false
+    private var claudeLoginNotifier: ClaudeLoginNotifier?
+    /// Which sign-in the sheet runs: "Sign in to Claude again" or the fallback.
+    @Published var claudeSignInFlow: ClaudeSignIn.Flow = .login
+    /// "Use my Claude login instead" from a finding: the main window asks before the fallback is removed.
+    @Published var confirmsUseClaudeLogin = false
+    /// How scheduled runs sign in now (`auth status`'s mode), so every button picks the right flow.
+    @Published private(set) var claudeSignInMode: ClaudeSignIn.Status.Mode?
     /// A KB note another tab asked the Knowledge Base to open, by wikilink
     /// target; the KB clears it once handled (Raven-Scout/Scout#295).
     @Published var pendingKBNote: String? = nil
@@ -32,6 +42,24 @@ final class AppState: ObservableObject {
     /// `sessionIndexService.needsYouCount` alone, so the window does not
     /// re-render on every index refresh.
     @Published private(set) var sessionsNeedsYouCount: Int = 0
+    /// The few child-service values the shell itself shows: the Changes
+    /// badge, the Settings and Health dots, and the window gate (with
+    /// `sessionsNeedsYouCount` above and `labBadge` below, the other badges).
+    /// Each is derived from its service's published values and set only when
+    /// it changes. `AppState` re-publishes nothing else of its services: a
+    /// view that reads one wraps that part in `Observing`, so a usage refresh
+    /// or a ledger re-read redraws the cards that show it, not every view
+    /// holding `AppState` and every scene `ScoutApp.body` builds.
+    /// `ChangesView.needsYouCount(changesService.state)`: the Changes row's
+    /// badge, from a loaded snapshot only.
+    @Published private(set) var changesNeedsYouCount: Int = 0
+    /// `engineHealth.state.gatesTabs`: the window shows onboarding, and
+    /// Settings ▸ Engine leaves off the sections an engine must back.
+    @Published private(set) var engineGatesTabs: Bool = false
+    /// `engineHealth.needsAttention`: the Settings row's dot.
+    @Published private(set) var engineNeedsAttention: Bool = false
+    /// `runLedgerService.needsAttention`: the Health row's dot.
+    @Published private(set) var runHealthNeedsAttention: Bool = false
     /// The Lab sidebar badge: proposals, close proposals and Scout replies
     /// the owner hasn't seen (`LabListModel.badge`). Recomputed when the list
     /// changes and when a thread is marked seen, never forwarded wholesale.
@@ -81,6 +109,8 @@ final class AppState: ObservableObject {
     /// Settings ▸ Agent copies (#550): `scoutctl delegate status --json`, and the CLI's own
     /// Preview and Sync now for a delegate mirror. Nothing else about delegates runs from the app.
     let delegateStatus: DelegateStatusService
+    /// The Claude login and the fallback sign-in for scheduled runs (#894): `scoutctl auth … --json`, nothing else.
+    let claudeSignIn: ClaudeSignInService
     let inboxReview: InboxReviewService
     /// The run ledger (`scoutctl runs --json`): the Health page, and the
     /// Control Center's run statuses for runs the ledger records.
@@ -138,7 +168,9 @@ final class AppState: ObservableObject {
     /// Backing store for the user's settings. Held so main-actor reads (the
     /// inline-comment byline `refreshUrgentActionCount` hands the parser) use
     /// the same store the rest of the app does, and tests can substitute one.
-    private let defaults: UserDefaults
+    /// Readable by views that keep a small value of their own in it (the
+    /// Today page's last-looked time).
+    let defaults: UserDefaults
 
     // The Lab: Scout's research threads, read and written through `scoutctl lab`.
     let labService: LabService
@@ -214,6 +246,17 @@ final class AppState: ObservableObject {
             runner: gatedRunner,
             environment: ["SCOUT_DATA_DIR": scoutDir.path],
             scoutctl: gatedEngine
+        )
+        let resolveClaudePath = configuration.resolveClaude
+        let claudeSignIn = ClaudeSignInService(
+            runner: gatedRunner,
+            environment: ["SCOUT_DATA_DIR": scoutDir.path],
+            scoutctl: gatedEngine,
+            claudePath: { [defaults] in
+                // Settings ▸ Advanced's Claude program first, found off the main actor like the installer's.
+                let override = defaults.string(forKey: "claudeCLIPath") ?? ""
+                return await Task.detached { resolveClaudePath(override) }.value
+            }
         )
 
         let runLedger = RunLedgerService(
@@ -400,6 +443,7 @@ final class AppState: ObservableObject {
         self.engineHealth = engineHealth
         self.runProtection = runProtection
         self.delegateStatus = delegateStatus
+        self.claudeSignIn = claudeSignIn
         // Settings ▸ Agent copies ▸ Review (#550 V4b3) and the Changes tab: `gatedEngine` and `gatedRunner`, above.
         self.inboxReview = InboxReviewService(
             runner: gatedRunner,
@@ -429,34 +473,40 @@ final class AppState: ObservableObject {
         self.resolveClaude = configuration.resolveClaude
         self.fileDownloader = configuration.fileDownloader
 
-        // Forward the engine health service's changes through AppState's own
-        // objectWillChange — drives the window gate and the Settings sidebar
-        // badge (spec §5) without every observer also holding an
-        // @ObservedObject on engineHealth. DispatchQueue.main avoids badge lag
-        // that can occur with RunLoop.main during modal run-loop tracking.
-        engineHealth.objectWillChange
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.objectWillChange.send() }
+        // The shell's own badges, dots and gate, derived from each service's
+        // published values (which carry the new value) and set only when they
+        // change. Nothing else of these services reaches AppState's
+        // objectWillChange: the views that show a service observe it
+        // themselves (`Observing`), so its refreshes redraw only them.
+        // These four are synchronous, like `@ObservedObject`: no main-queue
+        // hop for a badge to lag behind (the services publish on the main
+        // actor). The sessions and Lab badges below keep their own
+        // `receive(on: DispatchQueue.main)`.
+        engineHealth.$state
+            .map(\.gatesTabs)
+            .removeDuplicates()
+            .sink { [weak self] gates in self?.engineGatesTabs = gates }
             .store(in: &cancellables)
-        // The status bar's cost cell and the usage card read the usage
-        // summary through AppState.
-        usage.objectWillChange
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.objectWillChange.send() }
+        engineHealth.$state.combineLatest(engineHealth.$doctor, engineHealth.$lastError)
+            .map { EngineHealthService.attentionNeeded(state: $0, doctor: $1, lastError: $2) }
+            .removeDuplicates()
+            .sink { [weak self] attention in self?.engineNeedsAttention = attention }
             .store(in: &cancellables)
-        // The onboarding gate, the unfinished-switch flag and the Action
-        // Items check follow the engine state. Every refresh publishes (no
-        // de-duplication): the switch flag reads the disk, which can change
-        // while the state value doesn't.
-        // The Health row's attention dot follows run health.
-        runLedger.objectWillChange
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.objectWillChange.send() }
+        runLedger.$state
+            .map { RunLedgerService.attentionNeeded($0) }
+            .removeDuplicates()
+            .sink { [weak self] attention in self?.runHealthNeedsAttention = attention }
+            .store(in: &cancellables)
+        claudeSignIn.$status
+            .map { $0?.mode }
+            .removeDuplicates()
+            .sink { [weak self] mode in self?.claudeSignInMode = mode }
             .store(in: &cancellables)
         // The Changes row's badge counts what a loaded snapshot says needs you.
-        changesService.objectWillChange
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.objectWillChange.send() }
+        changesService.$state
+            .map { ChangesView.needsYouCount($0) }
+            .removeDuplicates()
+            .sink { [weak self] count in self?.changesNeedsYouCount = count }
             .store(in: &cancellables)
         // Runs the ledger records take its status (a safety skip is a skip,
         // not a run that hung); the rest keep their log-derived status.
@@ -467,8 +517,8 @@ final class AppState: ObservableObject {
                 logs?.applyLedger(ledger.entriesByLog)
             }
             .store(in: &cancellables)
-        // Which ledger keys are schedules: the full schedule (loaded with the
-        // Schedules page) and the upcoming list (polled from launch). A
+        // Which ledger keys are schedules: the full schedule (loaded at
+        // launch) and the upcoming list (polled from launch). A
         // schedule the owner named `weekly-manual` is still a schedule in the
         // run list's name, badge and Type filter.
         sched.$upcoming.combineLatest(scheduleEditService.$slots)
@@ -477,6 +527,10 @@ final class AppState: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak logs] keys in logs?.applyScheduleKeys(keys) }
             .store(in: &cancellables)
+        // The onboarding gate, the unfinished-switch flag and the Action
+        // Items check follow the engine state. Every refresh publishes (no
+        // de-duplication): the switch flag reads the disk, which can change
+        // while the state value doesn't.
         engineHealth.$state
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.engineStateDidChange() }
@@ -497,12 +551,6 @@ final class AppState: ObservableObject {
         engineHealth.objectWillChange
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.recomputeStatus() }
-            .store(in: &cancellables)
-        // The Control Center's Today column shows the real daily budget.
-        budgetSettings.$settings
-            .removeDuplicates()
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
         sessionIndex.$needsYouCount
             .removeDuplicates()
@@ -564,6 +612,9 @@ final class AppState: ObservableObject {
         // schedule.yaml edited outside the app reloads the Schedules page
         // (UI audit #61), drafts kept.
         scheduleEditService.startWatching(events)
+        // The schedule itself, once at launch: the Schedules page opens on it
+        // at once, and the run list knows every schedule from the start.
+        Task { await scheduleEditService.reloadIfChangedOnDisk() }
 
         // A finished run adds a runner row to the usage tracker, and the
         // tracker service re-reads the file on every change to it, so re-read
@@ -632,6 +683,29 @@ final class AppState: ObservableObject {
         }
 
         startNotificationWatch()
+        startClaudeLoginWatch()
+    }
+
+    /// The Claude login's end date, read every few hours and on wake, and the 5-day notice it drives
+    /// (spec §6.1, §6.4). The notice keeps its last post in the app's own defaults.
+    private func startClaudeLoginWatch() {
+        let notifier = ClaudeLoginNotifier(defaults: defaults)
+        claudeLoginNotifier = notifier
+        let defaults = defaults
+        // Settings ▸ Notifications' "notify on failure", re-read when it changes, so turning it off takes a
+        // notice already shown back at once rather than at the next status read.
+        let notifyOnFailure = NotificationCenter.default
+            .publisher(for: UserDefaults.didChangeNotification, object: defaults)
+            .map { _ in () }
+            .prepend(())
+            .map { defaults.object(forKey: RunNotificationPolicy.failureKey) as? Bool ?? true }
+            .removeDuplicates()
+        claudeSignIn.$status
+            .combineLatest(notifyOnFailure)
+            .receive(on: DispatchQueue.main)
+            .sink { status, on in notifier.update(status: status, notifyOnFailure: on) }
+            .store(in: &cancellables)
+        claudeSignIn.startLoginWatch()
     }
 
     /// First engine refresh, then the 10-minute re-check, then `next` (the
@@ -1428,25 +1502,55 @@ final class AppState: ObservableObject {
         if next != status { status = next }
     }
 
+    /// Open the sign-in sheet for `flow` (#894): the fallback starts at once; "Sign in to Claude again"
+    /// says which account first.
+    func requestClaudeSignIn(_ flow: ClaudeSignIn.Flow) {
+        claudeSignInFlow = Self.sheetFlow(requested: flow, showing: showsClaudeSignIn ? claudeSignInFlow : nil,
+                                          running: claudeSignIn.isSigningIn ? claudeSignIn.flow : nil)
+        showsClaudeSignIn = true
+    }
+
+    /// Which sign-in the sheet shows after a request: a sign-in already running keeps its sheet, and a sheet
+    /// already open stays as it is (a notification click only brings it forward); otherwise the request's.
+    nonisolated static func sheetFlow(requested: ClaudeSignIn.Flow, showing: ClaudeSignIn.Flow?,
+                                      running: ClaudeSignIn.Flow?) -> ClaudeSignIn.Flow {
+        running ?? showing ?? requested
+    }
+
     /// Open a run in the Control Center, from a notification click: front
     /// the main window and let `ControlCenterView` open the run's detail.
     func openRun(id: Run.ID) {
         requestedSidebar = .controlCenter
         pendingRunToOpen = id
+        showMainWindow()
+    }
+
+    /// Front the main window, or create it: "Start in menu bar" launches
+    /// without one, and the user may have closed it. Used by notification
+    /// clicks and by a Dock-icon click (`AppDelegate`).
+    func showMainWindow() {
         NSApp.activate(ignoringOtherApps: true)
         if let openMainWindow {
+            // Fronts the existing window or creates the scene's window.
             openMainWindow()
-        } else if let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }) {
-            // No SwiftUI view has handed over its opener yet (the window
-            // started hidden and the panel was never opened). The run still
-            // opens the next time the window shows: `pendingRunToOpen` waits.
+        } else if let window = NSApp.windows.first(where: Self.isMainWindow) {
+            // No opener handed over yet. A pending run still opens the next
+            // time the window shows: `pendingRunToOpen` waits.
+            if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
         }
     }
 
+    /// The main `Window` scene's AppKit window: SwiftUI gives it the scene's
+    /// id, "main".
+    static func isMainWindow(_ window: NSWindow) -> Bool {
+        window.identifier?.rawValue.hasPrefix("main") == true
+    }
+
     /// The SwiftUI `openWindow(id: "main")` action, handed over by the first
-    /// view that has one (the main window or the menu-bar panel), so a
-    /// notification click can reopen a closed window.
+    /// thing that has one: the Go menu's commands at launch (so a Dock click
+    /// can create a window that "Start in menu bar" never opened), else the
+    /// main window or the menu-bar panel.
     var openMainWindow: (() -> Void)?
 
     /// False until the launch-time log load finishes, so runs already on

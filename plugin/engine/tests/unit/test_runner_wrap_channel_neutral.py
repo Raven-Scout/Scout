@@ -45,3 +45,11 @@ def test_runner_prompt_defers_to_skill_md_notification_section(name: str) -> Non
     prompt = _prompt(name)
     assert "SKILL.md's notification section" in prompt or "or SKILL.md's when" in prompt
     assert "send nothing and say so" in prompt, f"{name}: no channel configured must mean no send, not a guess"
+
+
+def test_a_research_run_without_the_channels_tool_skips_the_wrap() -> None:
+    """Plan 2C mode allowlist: research is the one kind another runtime may run, and it has no claude.ai connectors,
+    so its closing notification can't be sent. The run skips it and still succeeds."""
+    prompt = _prompt("run-research.sh.tmpl")
+    assert "If this session has no tool for a channel" in prompt
+    assert "a notification that can't be sent never fails the run" in prompt
