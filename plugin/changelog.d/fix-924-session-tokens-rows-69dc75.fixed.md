@@ -1,0 +1,6 @@
+- `.scout-logs/session-tokens.jsonl` now holds one row per session, not one per turn. The Stop hook runs after every turn of every Claude Code session and used to append the session's running total each time, so the file grew by a row per turn and a long session filled it with thousands of copies of itself.
+  - Each Stop replaces the session's row. The file is rewritten under a lock by an atomic write, so sessions that stop at the same moment don't lose each other's rows, and a crash mid-write leaves the old file.
+  - A file that already holds duplicate rows heals by itself on the next Stop of any session: each session's last row is kept. Nothing to run.
+  - The row's fields are unchanged, and the schedule's last-fire times read from this file are the same before and after.
+- The hook reads only what is new in the transcript since the session's last Stop, instead of the whole transcript after every turn. On a 66 MB transcript a Stop's own work drops from about 220 ms to about 40 ms. If the transcript was truncated, rewritten or replaced, the hook reads it in full again.
+  - What was counted is saved per session in `.scout-logs/session-tokens.offsets/`. It is a cache: deleting it costs one full read, and a session quiet for a week loses its entry.
