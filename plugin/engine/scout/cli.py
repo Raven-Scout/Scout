@@ -7052,6 +7052,7 @@ def _register_phases() -> None:
             plan_backport,
         )
 
+        today = _dt.date.today().isoformat()
         if date_opt:
             try:
                 if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_opt):
@@ -7063,8 +7064,12 @@ def _register_phases() -> None:
                     err=True,
                 )
                 raise typer.Exit(code=2) from None
+            # A section keeps its latest marker date, so a future one (a typo) would never move again.
+            if marker_date > today:
+                typer.echo(f"scoutctl phases backport: --date {marker_date} is after today ({today})", err=True)
+                raise typer.Exit(code=2)
         else:
-            marker_date = _dt.date.today().isoformat()
+            marker_date = today
         vault = Path(vault_opt).expanduser() if vault_opt else _paths.data_dir()
         plugin_root = Path(plugin_root_opt).expanduser() if plugin_root_opt else None
         if plugin_root is not None and not (plugin_root / "phases").is_dir():

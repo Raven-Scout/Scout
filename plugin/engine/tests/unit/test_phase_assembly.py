@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from scout.scripts.bootstrap import BootstrapConfig
 from scout.scripts.phase_assembly import (
     parse_phase_file,
     render_template,
@@ -403,14 +404,12 @@ def test_parse_keeps_other_comments_and_a_marker_below_the_first_line(tmp_path):
 def test_marking_every_shipped_section_leaves_every_brain_file_unchanged(tmp_path, kind):
     """A back-ported fragment assembles exactly as before: the brain-size pins, `bootstrap drift`
     and the upgrade's 3-way merge all read `_assemble`, so none of them ever sees a marker."""
-    import dataclasses
     import shutil
 
     from scout.scripts.bootstrap import _assemble
     from scout.scripts.phase_backport import mark_backported
-    from tests.unit.test_briefing_mode_layer import _config
 
-    cfg = _config(enabled_connectors={s for f in (PHASES_ROOT / "connectors").glob("*.md") for s in _requires(f)})
+    connectors = {s for f in (PHASES_ROOT / "connectors").glob("*.md") for s in _requires(f)}
     clone = tmp_path / "plugin"
     shutil.copytree(PHASES_ROOT, clone / "phases")
     marked = 0
@@ -426,8 +425,28 @@ def test_marking_every_shipped_section_leaves_every_brain_file_unchanged(tmp_pat
                 marked += 1
         pf.write_text(text, encoding="utf-8")
     assert marked > 50
-    assert _assemble(dataclasses.replace(cfg, plugin_root=clone), kind, custom={}) == _assemble(cfg, kind, custom={})
+    shipped = _assemble(_assembly_config(PHASES_ROOT.parent, connectors), kind, custom={})
+    assert _assemble(_assembly_config(clone, connectors), kind, custom={}) == shipped
 
 
 def _requires(pf: Path) -> set[str]:
     return {s.requires for s in parse_phase_file(pf) if s.requires}
+
+
+def _assembly_config(plugin_root: Path, connectors: set[str]) -> BootstrapConfig:
+    """A config assembling ``plugin_root``'s phases with ``connectors`` enabled."""
+
+    return BootstrapConfig(
+        vault=Path("/tmp/does-not-matter"),
+        plugin_root=plugin_root,
+        instance_name="TestScout",
+        instance_name_lower="testscout",
+        user_name="Test User",
+        user_email="test@example.com",
+        timezone="America/New_York",
+        platform="macos",
+        plugin_version="0.0.0",
+        enabled_connectors=connectors,
+        connector_inputs={},
+        skip_jobs=True,
+    )

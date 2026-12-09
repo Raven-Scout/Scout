@@ -25,7 +25,7 @@ from pathlib import Path
 import yaml
 
 from scout.custom_connectors import CustomConnector
-from scout.plural import noun
+from scout.plural import count, noun
 from scout.scripts.custom_assembly import render_custom_sections
 from scout.scripts.phase_assembly import (
     BACKPORT_MARKER_PATTERN,
@@ -288,6 +288,20 @@ def _follows(lines: list[str], anchor: str, added: list[str]) -> bool:
     return any(ln == anchor and lines[i + 1 : i + 1 + len(added)] == added for i, ln in enumerate(lines))
 
 
+def already_written(rendered: list[str], snapshot: list[str], anchor: str, added: list[str]) -> int:
+    """How many leading lines of ``added`` an earlier ``--apply`` already wrote.
+
+    They are the lines the section renders right after ``anchor`` (its first
+    occurrence) — unless the snapshot has them after the anchor as well, in
+    which case they are the vault's own text, not a back-port, and none count.
+    """
+    after = rendered[rendered.index(anchor) + 1 :]
+    n = 0
+    while n < len(added) and n < len(after) and after[n] == added[n]:
+        n += 1
+    return 0 if n and _follows(snapshot, anchor, added[:n]) else n
+
+
 def plan_backport(snapshot: str, live: str, sections: list[RenderedSection], vars_: dict[str, str]) -> list[HunkResult]:
     """Map each divergence hunk to a phase section and classify its outcome.
 
@@ -353,12 +367,11 @@ def plan_backport(snapshot: str, live: str, sections: list[RenderedSection], var
             )
             continue
 
-        if _follows(sec.rendered_body.splitlines(), hunk.anchor, hunk.added) and not _follows(
-            snapshot_lines, hunk.anchor, hunk.added
-        ):
-            # The fragment already renders these lines where the vault has them and the
-            # snapshot doesn't: an earlier --apply wrote them and /scout-update hasn't
-            # refreshed the snapshot yet. Writing them again would duplicate them.
+        # Lines an earlier --apply already wrote: the fragment renders them right after the
+        # anchor and the snapshot doesn't (/scout-update hasn't refreshed it yet). They are
+        # never written again; only the rest of the block is.
+        done = already_written(sec.rendered_body.splitlines(), snapshot_lines, hunk.anchor, hunk.added)
+        if done == len(hunk.added):
             results.append(
                 HunkResult(
                     "already",
@@ -370,16 +383,30 @@ def plan_backport(snapshot: str, live: str, sections: list[RenderedSection], var
                 )
             )
             continue
+        anchor, todo = (hunk.added[done - 1], hunk.added[done:]) if done else (hunk.anchor, hunk.added)
+        if _unique_anchor_index(anchor, sec.rendered_body) is None:
+            results.append(
+                HunkResult(
+                    "needs-review",
+                    todo,
+                    phase_file=sec.phase_file,
+                    section_name=sec.section_name,
+                    anchor=anchor,
+                    reason=f"{count(done, 'line')} of this block already in phases/, and the last of them "
+                    "isn't unique in the section — add the rest by hand",
+                )
+            )
+            continue
 
-        retempl, risky = retemplatize(hunk.added, vars_)
+        retempl, risky = retemplatize(todo, vars_)
         if risky:
             results.append(
                 HunkResult(
                     "needs-review",
-                    hunk.added,
+                    todo,
                     phase_file=sec.phase_file,
                     section_name=sec.section_name,
-                    anchor=hunk.anchor,
+                    anchor=anchor,
                     retemplatized=retempl,
                     risky_hits=risky,
                     reason=f"risky template {noun(len(risky), 'var')} in added text — genericize before writing",
@@ -387,27 +414,28 @@ def plan_backport(snapshot: str, live: str, sections: list[RenderedSection], var
             )
             continue
 
-        edited_raw = insert_after_anchor(sec.raw_body, sec.rendered_body, hunk.anchor, retempl)
-        if "\n".join(hunk.added) in render_template(edited_raw, vars_):
+        # Round-trip: the edited section must render the vault's whole block right after its anchor.
+        edited_raw = insert_after_anchor(sec.raw_body, sec.rendered_body, anchor, retempl)
+        if _follows(render_template(edited_raw, vars_).splitlines(), hunk.anchor, hunk.added):
             results.append(
                 HunkResult(
                     "applied",
-                    hunk.added,
+                    todo,
                     phase_file=sec.phase_file,
                     section_name=sec.section_name,
-                    anchor=hunk.anchor,
+                    anchor=anchor,
                     retemplatized=retempl,
-                    reason="round-trip ✓",
+                    reason=f"round-trip ✓ ({count(done, 'line')} already in phases/)" if done else "round-trip ✓",
                 )
             )
         else:
             results.append(
                 HunkResult(
                     "needs-review",
-                    hunk.added,
+                    todo,
                     phase_file=sec.phase_file,
                     section_name=sec.section_name,
-                    anchor=hunk.anchor,
+                    anchor=anchor,
                     retemplatized=retempl,
                     reason="round-trip mismatch — would not re-assemble to the vault line",
                 )

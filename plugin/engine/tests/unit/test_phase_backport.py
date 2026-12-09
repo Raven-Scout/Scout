@@ -15,6 +15,7 @@ from scout.scripts.phase_assembly import backport_marker
 from scout.scripts.phase_backport import (
     HunkResult,
     RenderedSection,
+    already_written,
     apply_section_edits,
     apply_to_phase_text,
     build_rendered_sections,
@@ -431,6 +432,57 @@ def test_re_running_apply_stacks_neither_lines_nor_markers(tmp_path):
     assert results[0].section_name == "KB"
     assert pf.read_text(encoding="utf-8") == once
     assert _assembled(phases) == live
+
+
+def test_re_running_after_the_vault_grew_writes_only_the_new_lines(tmp_path):
+    """Review of #950: the vault adds a line below one an earlier --apply wrote. The re-run sees
+    one block [written, new] after the anchor and must write only the new line, once."""
+    phases = tmp_path / "phases"
+    pf = _write_phase(phases, "core/kb.md", KB_FM, KB_BODY)
+    snapshot = _assembled(phases)
+    live = snapshot.replace(SCAN, f"{SCAN}\nNew guard rule.")
+    _backport(phases, snapshot, live, "2026-12-01")
+
+    live2 = live.replace("New guard rule.", "New guard rule.\nAnd the trash.")
+    results = _backport(phases, snapshot, live2, "2026-12-08")  # same snapshot: no /scout-update yet
+
+    (r,) = results
+    assert (r.status, r.added, r.anchor, r.retemplatized) == (
+        "applied",
+        ["And the trash."],
+        "New guard rule.",
+        ["And the trash."],
+    )
+    assert r.reason == "round-trip ✓ (1 line already in phases/)"
+    text = pf.read_text(encoding="utf-8")
+    assert text.count("New guard rule.") == 1 and text.count("And the trash.") == 1
+    assert "<!-- backported 2026-12-08 -->\n" in text and text.count("<!-- backported") == 1
+    assert _assembled(phases) == live2
+
+
+def test_a_partial_re_run_ending_on_a_repeated_line_needs_review():
+    """The already-written lines end on a line the section has twice: there is no safe place to
+    put the rest, so it is left to a person rather than guessed."""
+    raw = "### Step\nScan.\nSkip.\nScore.\nSkip."
+    snapshot = "### Step\nScan.\nScore.\nSkip."
+    live = "### Step\nScan.\nSkip.\nTrash.\nScore.\nSkip."
+    (r,) = plan_backport(snapshot, live, [_section(raw)], VARS)
+    assert r.status == "needs-review"
+    assert r.added == ["Trash."]
+    assert "1 line of this block already in phases/" in r.reason
+
+
+def test_already_written_counts_the_lines_the_section_renders_after_the_anchor():
+    rendered = ["### Step", "Scan.", "Skip.", "Score."]
+    assert already_written(rendered, ["### Step", "Scan.", "Score."], "Scan.", ["Skip.", "Trash."]) == 1
+    assert already_written(rendered, ["### Step", "Scan.", "Score."], "Scan.", ["Skip."]) == 1
+    assert already_written(rendered, ["### Step", "Scan.", "Score."], "Scan.", ["Trash."]) == 0
+
+
+def test_already_written_ignores_lines_the_snapshot_has_after_the_anchor_too():
+    """Then they are the vault's own text, not an earlier back-port: nothing counts as written."""
+    rendered = ["### Step", "Scan.", "Skip.", "Score."]
+    assert already_written(rendered, rendered, "Scan.", ["Skip.", "Trash."]) == 0
 
 
 def test_a_later_backport_replaces_the_marker_date(tmp_path):

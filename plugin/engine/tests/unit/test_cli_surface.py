@@ -1384,6 +1384,22 @@ def test_phases_backport_rejects_a_date_that_is_not_yyyy_mm_dd(vault: Path, bad:
     assert f"--date must be a calendar date as YYYY-MM-DD, got {bad!r}" in result.output
 
 
+def test_phases_backport_refuses_a_date_after_today(vault: Path, tmp_path: Path) -> None:
+    """A section keeps its latest marker date, so a future --date (a typo) would pin it for good."""
+    import datetime as _dt
+
+    clone, fragment = _backport_clone(vault, tmp_path)
+    before = fragment.read_text(encoding="utf-8")
+    today = _dt.date.today()
+    tomorrow = (today + _dt.timedelta(days=1)).isoformat()
+    result = runner.invoke(
+        cli.app, ["phases", "backport", "--kind", "SKILL", "--apply", "--plugin-root", str(clone), "--date", tomorrow]
+    )
+    assert result.exit_code == 2, result.output
+    assert f"--date {tomorrow} is after today ({today.isoformat()})" in result.output
+    assert fragment.read_text(encoding="utf-8") == before
+
+
 def _backport_clone(vault: Path, tmp_path: Path) -> tuple[Path, Path]:
     """A vault owing one SKILL edit, and a separate plugin clone whose one fragment it maps to."""
     _write_vault_config(vault)
