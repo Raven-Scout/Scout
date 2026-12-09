@@ -221,6 +221,11 @@ def cli_lint(
         for f in lint.lab_findings(vault, rel, _read_text(path)):
             typer.echo(f"{f.path}:{f.line or 1}: {f.check}: {f.message}")
             blocking = blocking or f.blocking
+    if not files:
+        from scout import config
+
+        for f in lint.study_findings(vault, config.now(vault)):
+            typer.echo(f"{f.path}:{f.line or 1}: {f.check}: {f.message}")
     if blocking:
         raise typer.Exit(1)
 

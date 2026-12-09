@@ -59,8 +59,14 @@ struct ClaudeSignInTests {
 
         let check = try #require(ClaudeSignIn.parseCheck(try Self.document("verify_ok")))
         #expect(check.ok && check.reason == "ok")
+        // The token check counts the claude.ai connectors it loaded: none. The login's check doesn't count them.
+        let none = ClaudeSignIn.Connectors(loaded: false, servers: 0, tools: 0)
+        #expect(check.connectors == none && ok.connectors == none)
+        let loginCheck = try #require(ClaudeSignIn.parseCheck(try Self.document("verify_login_ok")))
+        #expect(loginCheck.ok && loginCheck.connectors == nil)
         let refused = try #require(ClaudeSignIn.parseCheck(try Self.document("verify_rejected")))
         #expect(!refused.ok && refused.reason == "rejected")
+        #expect(refused.connectors == nil && r.connectors == nil)
         let clear = try #require(ClaudeSignIn.parseSignOut(try Self.document("clear")))
         #expect(clear.removed && clear.error == nil && clear.status?.mode == .login && !clear.busy)
         let clearBusy = try #require(ClaudeSignIn.parseSignOut(try Self.document("clear_busy")))
@@ -84,6 +90,17 @@ struct ClaudeSignInTests {
         guard case .done(let stuck)? = ClaudeSignIn.parseEvent(try Self.document("sign_in_stuck"))
         else { Issue.record("not a done line"); return }
         #expect(stuck.reason == "cli_stuck" && !stuck.ok)
+    }
+
+    /// The sheet and the result line say that runs on the long-lived sign-in get no claude.ai connectors.
+    @Test func saysRunsOnTheTokenGetNoClaudeAIConnectors() {
+        #expect(ClaudeSignIn.connectorsWarning.contains("none of your claude.ai connectors"))
+        let none = ClaudeSignIn.Connectors(loaded: false, servers: 0, tools: 0)
+        #expect(ClaudeSignInPanel.successText(.signedIn, connectors: none).contains("none of your claude.ai connectors"))
+        #expect(ClaudeSignInPanel.successText(.checked, connectors: none).contains("none of your claude.ai connectors"))
+        let some = ClaudeSignIn.Connectors(loaded: true, servers: 13, tools: 338)
+        #expect(!ClaudeSignInPanel.successText(.checked, connectors: some).contains("claude.ai"))
+        #expect(!ClaudeSignInPanel.successText(.signedIn).contains("claude.ai"))
     }
 
     /// A lock file Scout can't use fails every try the same way, so the copy points at the file instead

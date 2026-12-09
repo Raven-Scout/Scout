@@ -77,9 +77,19 @@ fi
 # so stamping it there would make two different runs look like one. session-tokens rows
 # share an id on purpose (they are deltas); they come from record_run_cost, not from here.
 # budget_check._window_cost() reads that id, so a session row written twice now counts once.
+# The agent runtime the runner chose (it exports SCOUT_AGENT_RUNTIME), when it isn't Claude Code.
+# budget_check.decide() counts a rate-limit or failed row only against its own runtime's slots,
+# and a row without the key is Claude Code's: without it a failed agy run whose `budget
+# record-run` failed would back off the Claude slots (plan 2F.2, #909 review S1). Only a plain
+# runtime id is written, so the line stays JSON.
+RUNTIME_FIELD=""
+if [[ "${SCOUT_AGENT_RUNTIME:-}" =~ ^[a-z0-9][a-z0-9-]*$ && "$SCOUT_AGENT_RUNTIME" != "claude-code" ]]; then
+    RUNTIME_FIELD=",\"agent_runtime\":\"$SCOUT_AGENT_RUNTIME\""
+fi
+
 SESSION_FIELD=""
 if [[ "$SOURCE" == "session" && "${CLAUDE_CODE_SESSION_ID:-}" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
     SESSION_FIELD=",\"session_id\":\"$CLAUDE_CODE_SESSION_ID\""
 fi
 
-echo "{\"ts\":\"$TIMESTAMP\",\"ts_local\":\"$TIMESTAMP_LOCAL\",\"type\":\"$TYPE\",\"budget_cap\":$BUDGET_CAP,\"budget_spent\":$BUDGET_SPENT,\"exit_code\":$EXIT_CODE,\"source\":\"$SOURCE\"$MODEL_FIELD$SESSION_FIELD}" >> "$TRACKER_FILE"
+echo "{\"ts\":\"$TIMESTAMP\",\"ts_local\":\"$TIMESTAMP_LOCAL\",\"type\":\"$TYPE\",\"budget_cap\":$BUDGET_CAP,\"budget_spent\":$BUDGET_SPENT,\"exit_code\":$EXIT_CODE,\"source\":\"$SOURCE\"$MODEL_FIELD$RUNTIME_FIELD$SESSION_FIELD}" >> "$TRACKER_FILE"

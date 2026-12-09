@@ -3317,11 +3317,18 @@ app.add_typer(budget_app, name="budget")
 @budget_app.command("check")
 def budget_check_cmd(
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Print the decision and config."),
+    slot: str | None = typer.Option(
+        None,
+        "--slot",
+        envvar="SCOUT_BUDGET_SLOT",
+        help="The run's slot: back off only on its runtime's usage limits and failures (the runners set "
+        "SCOUT_BUDGET_SLOT).",
+    ),
 ) -> None:
     """Decide whether the next session may proceed. Exit codes: 0=proceed, 1=skip, 2=backoff."""
     from scout.scripts.budget_check import run as budget_run
 
-    raise typer.Exit(budget_run(verbose=verbose))
+    raise typer.Exit(budget_run(verbose=verbose, slot=slot or None))
 
 
 @budget_app.command("record-run")
@@ -3340,16 +3347,21 @@ def budget_record_run_cmd(
     """
     from datetime import UTC, datetime
 
-    from scout.scripts.run_cost import record
+    from scout.scripts.run_cost import COST_KIND_UNPRICED, record
 
-    _row, cost = record(
+    row, cost = record(
         run_type,
         name=name,
         started=datetime.fromtimestamp(started, UTC),
         cap=cap,
         exit_code=exit_code,
     )
-    if cost.measured:
+    if row.get("cost_kind") == COST_KIND_UNPRICED:
+        # A runtime that reports tokens only (its events file, plan 2F.1).
+        tokens = row.get("tokens")
+        used = f"{tokens:,} tokens" if isinstance(tokens, int) else "no usage found in its events"
+        typer.echo(f"run usage: {used} — unpriced, recorded $0")
+    elif cost.measured:
         typer.echo(
             f"run cost: ${cost.usd:.2f} by claude's figure "
             f"({cost.measured} of {count(cost.attempts, 'attempt')} measured)"
@@ -4821,6 +4833,82 @@ def _register_agent_runtime() -> None:
         else:
             typer.echo(resolved.runtime)
 
+    @agent_runtime_app.command("events")
+    def cli_agent_runtime_events(
+        runtime: str = typer.Option(..., "--runtime", help="The run's runtime (the runner's SCOUT_AGENT_RUNTIME)."),
+        name: str = typer.Option(..., "--name", help="The run's --name."),
+        as_json: bool = typer.Option(False, "--json", help="Emit the summary as JSON."),
+    ) -> None:
+        """What a run's events file adds up to: attempts, tokens, tool calls, denied calls, unparsed lines.
+
+        The file is `.scout-logs/<name>.events.jsonl`, kept for a runtime that isn't Claude Code (plan 2F.1).
+        Exit 1 when the run has none (or the runtime is unknown).
+        """
+        from scout.agent_runtimes import registry
+        from scout.agent_runtimes.run_events import summarize_run
+
+        try:
+            adapter = registry.get(runtime)
+        except KeyError as e:
+            typer.echo(f"error: {e.args[0]}", err=True)
+            raise typer.Exit(1) from e
+        summary = summarize_run(adapter, None, name)
+        if summary is None:
+            typer.echo(f"no events file for {name}", err=True)
+            raise typer.Exit(1)
+        if as_json:
+            typer.echo(_json.dumps(summary.to_dict(), sort_keys=True))
+            return
+        tokens = f"{summary.tokens:,} tokens" if summary.tokens is not None else "no usage reported"
+        typer.echo(
+            f"{name}: {count(summary.attempts, 'attempt')}, {tokens}, {count(summary.tool_calls, 'tool call')}, "
+            f"{summary.denied} denied, {count(summary.unparsed, 'unparsed line')}"
+        )
+
+    @agent_runtime_app.command("classify")
+    def cli_agent_runtime_classify(
+        log: Path = typer.Argument(..., help="The run log."),
+        runtime: str = typer.Option(..., "--runtime", help="The run's runtime (the runner's SCOUT_AGENT_RUNTIME)."),
+        exit_code: int = typer.Option(1, "--exit-code", help="The run's exit code."),
+        write_tracker: bool = typer.Option(
+            False, "--write-tracker", help="On a usage limit, append its rate_limit row to usage-tracker.jsonl."
+        ),
+        as_json: bool = typer.Option(False, "--json", help='Emit {"kind", "resets_at", "detail"}.'),
+    ) -> None:
+        """Classify a failed run by its runtime's own rules: auth, usage_limit, transient or other.
+
+        Reads whole lines from the end of the log, never a line cut mid-way. With --write-tracker a usage limit
+        writes a rate_limit row carrying the runtime, so the budget check backs off that runtime's slots only
+        (plan 2F.2). Exit 0 for a usage limit, 1 for anything else, 2 for a log or runtime it can't read.
+        """
+        from datetime import UTC
+
+        from scout.agent_runtimes import registry
+        from scout.agent_runtimes.base import FailureKind
+        from scout.scripts.rate_limit_reset import log_tail_lines, write_runtime_limit_row
+
+        try:
+            adapter = registry.get(runtime)
+        except KeyError as e:
+            typer.echo(f"error: {e.args[0]}", err=True)
+            raise typer.Exit(2) from e
+        tail = log_tail_lines(log)
+        if tail is None:
+            typer.echo(f"error: can't read {log}", err=True)
+            raise typer.Exit(2)
+        failure = adapter.classify_failure(tail, exit_code)
+        resets = failure.resets_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if failure.resets_at else None
+        limited = failure.kind == FailureKind.USAGE_LIMIT
+        if limited and write_tracker:
+            write_runtime_limit_row(
+                None, runtime=adapter.id, log=log, detail=failure.detail, resets_at=failure.resets_at
+            )
+        if as_json:
+            typer.echo(_json.dumps({"kind": str(failure.kind), "resets_at": resets, "detail": failure.detail}))
+        else:
+            typer.echo(f"{failure.kind}{f' (resets {resets})' if resets else ''}: {failure.detail}")
+        raise typer.Exit(0 if limited else 1)
+
     @agent_runtime_app.command("check")
     def cli_agent_runtime_check(
         slot: str | None = typer.Option(None, "--slot", help="The run's slot key (the runners pass $MODE)."),
@@ -5819,8 +5907,15 @@ def _register_auth() -> None:
             False, "--stdin", help="Read a token made elsewhere from stdin instead of running `claude setup-token`."
         ),
         claude_bin: str = typer.Option("", "--claude-bin", help="The claude CLI. Default: auto-detect."),
+        yes: bool = typer.Option(
+            False, "--yes", "-y", help="Don't ask before switching (runs then lose the claude.ai connectors)."
+        ),
     ) -> None:
-        """Create a long-lived token with `claude setup-token` and store it for scheduled runs."""
+        """Create a long-lived token with `claude setup-token` and store it for scheduled runs.
+
+        Runs that sign in with it get none of your claude.ai connectors (Granola, Slack, Gmail…):
+        Claude Code loads those only for your interactive login. It asks before switching.
+        """
         import sys as _sys
 
         from scout import claude_auth as _ca
@@ -5844,6 +5939,7 @@ def _register_auth() -> None:
                     run=_ca._run_inherited,
                     read_secret=_ca._read_secret,
                     say=typer.echo,
+                    confirm=None if yes else (lambda q: typer.confirm(q, default=False)),
                 )
         raise typer.Exit(code=code)
 
@@ -5860,6 +5956,8 @@ def _register_auth() -> None:
             typer.echo(_json.dumps(st.to_dict()))
         else:
             typer.echo(st.describe())
+            if st.mode == "token":
+                typer.echo(f"note: {_ca.CONNECTORS_NOTE}")
             expiry = st.expiry_text()
             if st.expiring and expiry:
                 typer.echo(f"The token {expiry}; renew it: {_ca.SETUP_COMMAND}")
@@ -5949,6 +6047,8 @@ def _register_auth() -> None:
             elif ev.kind == "verifying":
                 typer.echo("Checking the new sign-in with one short Claude call…")
 
+        if not json_out:  # the app shows the same warning in its sheet before it starts this
+            typer.echo(_ca.CONNECTORS_WARNING)
         code_fd: int | None = None
         try:
             if not _sys.stdin.isatty():
@@ -5977,6 +6077,8 @@ def _register_auth() -> None:
                 typer.echo(result.message)
                 if result.ok:
                     typer.echo(result.status.describe())
+                    if result.verify is not None and result.verify.connectors is not None:
+                        typer.echo(result.verify.connectors.describe())
         raise typer.Exit(code=0 if result.ok else 2 if result.reason == "no_claude" else 1)
 
     @auth_app.command("verify")
@@ -5987,6 +6089,8 @@ def _register_auth() -> None:
         """Make one headless Claude call the way scheduled runs sign in. Exits 1 when it fails.
 
         With a stored token the call uses it; without one it uses your interactive Claude login.
+        For a token it also says whether that sign-in loads your claude.ai connectors (it doesn't:
+        Claude Code loads them only for the login), counted from the same call.
         """
         import json as _json
 
@@ -6010,10 +6114,52 @@ def _register_auth() -> None:
             typer.echo(_json.dumps(_si.verify_document(st, result)))
         else:
             typer.echo(("OK: " if result.ok else "Failed: ") + result.message)
+            if result.connectors is not None:
+                typer.echo(result.connectors.describe())
+            elif result.ok and st.mode == "login":
+                typer.echo(
+                    "claude.ai connectors: not counted (the check of your Claude login runs with no MCP servers)."
+                )
         raise typer.Exit(code=0 if result.ok else 1)
 
 
 _register_auth()
+
+
+def _register_auth_refresh_login() -> None:
+    """scoutctl auth refresh-login — refresh the interactive login before a scheduled run.
+
+    Registered on its own, after the `auth` group, so the group's other commands can change
+    without touching it.
+    """
+    auth_app = next((g.typer_instance for g in app.registered_groups if g.name == "auth"), None)
+    assert auth_app is not None, "the auth group is registered first"
+
+    @auth_app.command("refresh-login")
+    def cli_auth_refresh_login(
+        timeout: float = typer.Option(60.0, "--timeout", min=1.0, help="Seconds before the call is stopped."),
+        claude_bin: str = typer.Option("", "--claude-bin", help="The claude CLI. Default: auto-detect."),
+        json_out: bool = typer.Option(False, "--json", help="Emit JSON."),
+    ) -> None:
+        """Make one minimal Claude call with your login, so a scheduled run starts with a fresh one.
+
+        claude-with-retry.sh runs it outside the write sandbox before a run that uses your
+        interactive login (SCOUT_PRERUN_REFRESH=0 turns that off). Exits 0 when Claude answered,
+        1 when the call failed, 3 when it timed out, 4 when skipped (a token is in use), 5 when
+        Claude rejected the login (it's gone or expired: sign in again). Never
+        prints a credential or the CLI's output.
+        """
+        import json as _json
+
+        from scout import claude_sign_in as _si
+        from scout import run_login_refresh as _rlr
+
+        result = _rlr.refresh_login(claude_bin=_si.claude_bin_or_default(claude_bin), timeout=timeout)
+        typer.echo(_json.dumps(result.to_dict()) if json_out else _rlr.describe(result))
+        raise typer.Exit(code=result.exit_code)
+
+
+_register_auth_refresh_login()
 
 
 def _resolve_claude_bin_or_warn(explicit: str, resolve: Callable[[str], str]) -> str:

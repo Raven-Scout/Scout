@@ -25,6 +25,24 @@ struct LabListViewTests {
         #expect(LabListCopy.failed("Error: lab lock busy") == "Couldn't read the lab: lab lock busy")
     }
 
+    @Test func walkthroughCopyIsPlain() {
+        #expect(LabListCopy.howItWorks == "How the Lab works")
+        #expect(LabListCopy.dontShowAgain == "Don't show again")
+        #expect(LabListCopy.back == "Back")
+        #expect(LabListCopy.next == "Next")
+        #expect(LabListCopy.done == "Done")
+    }
+
+    /// Every step of the walkthrough draws, with experiments on, off and unreported.
+    @Test func rendersEachWalkthroughStep() {
+        for on in [true, false, nil] as [Bool?] {
+            let steps = LabWalkthrough.steps(experimentsOn: on)
+            for index in steps.indices {
+                ViewHost.render(LabWalkthroughPanel(steps: steps, index: .constant(index), onDismiss: {}))
+            }
+        }
+    }
+
     /// What the engine answers `lab list` with, and the availability that leaves.
     enum Answer: String, CaseIterable, CustomTestStringConvertible {
         case fixture, empty, engineTooOld, failed
@@ -258,9 +276,25 @@ struct LabListViewTests {
 
     // MARK: - Keyboard, retry, privacy
 
-    private static func row(_ id: String, _ title: String) -> LabRow {
-        LabRow(id: id, title: title, question: "?", progress: "", lastRun: nil, hasExperiment: false,
-               unseenReplies: 0, needsYouReason: nil, isBroken: false, isPrivate: false)
+    /// With the walkthrough dismissed and no thread chosen: an empty (read, zero-thread) Lab
+    /// shows no text in the right pane, since the list column already says it is empty;
+    /// otherwise, or while the list hasn't been read, it asks for a thread.
+    @Test func placeholderLeavesTheEmptyLabToTheList() {
+        #expect(LabListView.placeholderText(threadCount: 0) == nil)
+        #expect(LabListView.placeholderText(threadCount: 3) == LabListCopy.noSelection)
+        #expect(LabListView.placeholderText(threadCount: nil) == LabListCopy.noSelection)
+    }
+
+    private static func row(_ id: String, _ title: String, latestLine: String? = nil) -> LabRow {
+        LabRow(id: id, title: title, question: "?", progress: "2 of 4 open", lastRun: nil, hasExperiment: false,
+               unseenReplies: 0, needsYouReason: nil, isBroken: false, isPrivate: false, latestLine: latestLine)
+    }
+
+    /// The row's third line is its newest result, else progress and last run.
+    @Test func thirdLineShowsLatestElseProgress() {
+        let withLatest = Self.row("a", "A", latestLine: "Latest: T3b — it held · today")
+        #expect(LabListView.thirdLine(withLatest) == "Latest: T3b — it held · today")
+        #expect(LabListView.thirdLine(Self.row("b", "B")) == "2 of 4 open · No runs yet")
     }
 
     /// ↑ ↓ Home End walk the rows as drawn: groups in order, a collapsed group's rows
