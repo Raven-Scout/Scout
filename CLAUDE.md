@@ -54,10 +54,11 @@ first.** The two have different languages, test runners, and release flows.
   `## [X.Y.Z]` section main already has: `contract` runs
   `python -m scout.scripts.changelog check` and fails on a bad fragment or an
   `[Unreleased]` heading and, on PRs and in the merge queue (not on the push
-  to main), on a changed existing fragment or a changed versioned section. Two exceptions: a PR into `release/vX.Y.Z` edits
-  `[X.Y.Z]` directly and adds no fragment (one there would never reach X.Y.Z),
-  and a deliberate fix to a published entry ends a commit message with the
-  trailer `Changelog-Edit-Released: X.Y.Z <why>`.
+  to main), on a changed existing fragment or a changed versioned section.
+  Two exceptions: a PR into `release/vX.Y.Z` edits `[X.Y.Z]` directly and
+  adds no fragment (one there would never reach X.Y.Z), and a deliberate fix
+  to a published entry ends a commit message with the trailer
+  `Changelog-Edit-Released: X.Y.Z <why>`.
 - **Issue and PR numbers come from two repos.** This repo is the former
   `Raven-Scout/scout-plugin`, renamed `Raven-Scout/Scout` when the app moved in,
   so its own `#N` numbering is scout-plugin's. The old app repo is
