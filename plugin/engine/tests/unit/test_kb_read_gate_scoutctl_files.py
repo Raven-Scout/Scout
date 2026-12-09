@@ -92,6 +92,52 @@ def test_scoutctls_other_file_options_cant_read_a_kb_note(vault: Path, command: 
     assert _decide(vault, command) is not None
 
 
+# scoutctl by another launcher (review of #976): any of Scout's modules (`python -m scout.__main__`, as
+# scout.kb.program_reads trusts them), and a `python -c` program that loads the engine.
+_MAIN = '"from scout.cli import main; main()"'
+LAUNCHERS = [
+    f"python -m scout.__main__ lab standing set t1 --file {NOTE}",
+    f"python3 -mscout.__main__ lab understanding set t1 --file {NOTE}",
+    f".venv/bin/python -m scout.__main__ notify telegram --tier info --body-file {NOTE}",
+    f"python3 -c {_MAIN} lab standing set t1 --file {NOTE}",
+    f"python3 -c 'import scout.__main__' lab understanding set t1 --file {NOTE}",
+    f'python3 -c \'import runpy; runpy.run_module("scout", run_name="__main__")\' lab standing set t1 --file {NOTE}',
+    f"python3 -c '__import__(\"scout.cli\").cli.main()' lab standing set t1 --file {NOTE}",
+    # an argv the program builds itself
+    f'python3 -c \'import sys; sys.argv = ["x", "lab", "standing", "set", "t1", "--file", "{NOTE}"]; '
+    "from scout.cli import main; main()'",
+]
+
+
+@pytest.mark.parametrize("command", LAUNCHERS)
+def test_another_launcher_cant_read_a_kb_note(vault: Path, command: str) -> None:
+    assert _decide(vault, command) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python -m scout.__main__ lab approve t1 --author alex",
+        f"python3 -c {_MAIN} lab approve t1",
+        f"python3 -c {_MAIN} lab comment t1 --text x --author alex",
+    ],
+)
+def test_another_launcher_cant_act_as_the_owner_in_the_lab(vault: Path, command: str) -> None:
+    """The owner-verb check reads the same launchers (it shares live_run._scoutctl_args)."""
+    reason = _decide(vault, command)
+    assert reason is not None and "never acts as the owner" in reason
+
+
+def test_a_dash_is_stdin_only_where_scoutctl_reads_it_so(vault: Path) -> None:
+    """`lab … --file -` opens the file `./-` (Path.read_text), so a `-` linked to a note is that note; `notify
+    telegram --body-file -` reads stdin (review of #976)."""
+    (vault / "tmp" / "-").symlink_to(vault / NOTE)
+    assert _decide(vault, "scripts/scoutctl lab standing set t1 --file -", cwd=vault / "tmp") is not None
+    assert _decide(vault, "scripts/scoutctl lab understanding set t1 --file=-", cwd=vault / "tmp") is not None
+    body = "scripts/scoutctl notify telegram --tier info --body-file - <<'SCOUT_WRAP'\nDone.\nSCOUT_WRAP"
+    assert _decide(vault, body, cwd=vault / "tmp") is None
+
+
 def test_the_deny_points_at_scoutctl_kb(vault: Path) -> None:
     reason = _decide(vault, f"scripts/scoutctl lab standing set t1 --file {NOTE}")
     assert reason is not None and "scoutctl kb" in reason
@@ -121,6 +167,9 @@ ALLOWED = [
     "scripts/scoutctl lab standing set t1 --file tmp/prose.txt",
     "scripts/scoutctl lab standing set t1 --file=/tmp/standing.txt",
     "scripts/scoutctl lab experiment finish t1 E1 --result-file tmp/prose.txt --means-file tmp/prose.txt --one-line x",
+    "python -m scout.__main__ lab standing set t1 --file tmp/prose.txt",
+    f"python3 -c {_MAIN} lab standing set t1 --file tmp/prose.txt",
+    "python3 -c 'print(1)' --file x",
     "scoutctl notify telegram --tier info --parse-mode html --body-file - <<'SCOUT_WRAP'\nDone.\nSCOUT_WRAP",
     # A KB path that is text, not a file scoutctl opens.
     f"scripts/scoutctl lab comment t1 --text 'see {NOTE}' --author scout",
@@ -146,6 +195,10 @@ def test_ordinary_scoutctl_calls_are_allowed(vault: Path, command: str) -> None:
         (["lab", "experiment", "finish", "t", "E1", "--result-file", "r", "--means-file=m"], ["r", "m"]),
         (["notify", "telegram", "--body-file", "-"], []),  # stdin: the gate judges the redirect or the pipe
         (["notify", "telegram", "--body-file=-"], []),
+        (["--vault", ".", "notify", "telegram", "--tier", "info", "--body-file", "-"], []),
+        (["connectors", "custom", "add", "--file", "-"], []),
+        (["lab", "standing", "set", "t1", "--file", "-"], ["-"]),  # Path("-").read_text(): the file ./-
+        (["inbox", "propose", "note-edit", "x", "--edits-file", "-"], ["-"]),
         (["lab", "standing", "set", "t1", "--file"], []),  # no value: Typer refuses it
         (["lab", "comment", "t1", "--text", "--file", "a.md"], ["a.md"]),  # may be text: judged as a path anyway
         (["lab", "comment", "t1", "--text", "x", "--files", "a.md"], []),  # no such option

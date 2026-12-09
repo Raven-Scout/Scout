@@ -2449,6 +2449,8 @@ _MOVES = {"mv", "gmv", "ln", "gln", "link", "glink"}
 
 # A scoutctl option that names a file scoutctl opens: `--file` and every `--<what>-file`.
 _SCOUTCTL_FILE_OPTION = re.compile(r"--(?:[a-z][a-z0-9-]*-)?file")
+# The options that read stdin for `-` (scout.cli's _read_text_arg). Every other one opens a file named `./-`.
+_SCOUTCTL_STDIN_OPTIONS = {(("notify", "telegram"), "--body-file"), (("connectors", "custom"), "--file")}
 
 
 def scoutctl_reads(args: Sequence[str]) -> list[str]:
@@ -2462,17 +2464,31 @@ def scoutctl_reads(args: Sequence[str]) -> list[str]:
     experiment call --prompt-file`` sends it to a model, ``notify telegram --body-file`` sends it off the
     machine. So a run handing one a KB note reads that note raw, as ``cat`` would (review of #913). Every
     spelling counts: an option that takes a value swallows the next word even when it looks like an option,
-    so ``--text --file`` may be text; reading it as a file only judges one more path. ``-`` is stdin (``notify
-    telegram --body-file - <<EOF``), which the gate judges as a redirect or a pipe."""
+    so ``--text --file`` may be text; reading it as a file only judges one more path. ``-`` is stdin, which the
+    gate judges as a redirect or a pipe, only where scoutctl reads it so (``notify telegram --body-file - <<EOF``,
+    ``connectors custom add --file -``); elsewhere it is the file ``./-`` (review of #976)."""
+    words: list[str] = []
+    i = 0
+    while i < len(args):  # the command's words, for which options read stdin; `--vault` takes the next one
+        if args[i] == "--vault":
+            i += 2
+            continue
+        if not args[i].startswith("-"):
+            words.append(args[i])
+        i += 1
+    command = tuple(words[:2])
     out: list[str] = []
     for i, word in enumerate(args):
         option, eq, value = word.partition("=")
         if not _SCOUTCTL_FILE_OPTION.fullmatch(option):
             continue
         if not eq:
-            value = args[i + 1] if i + 1 < len(args) else "-"
-        if value != "-":
-            out.append(value)
+            if i + 1 >= len(args):
+                continue  # no value: Typer refuses it
+            value = args[i + 1]
+        if value == "-" and (command, option) in _SCOUTCTL_STDIN_OPTIONS:
+            continue
+        out.append(value)
     return out
 
 

@@ -282,10 +282,11 @@ def test_standing(vault: Path) -> None:
     assert got == {"text": "It holds on short tasks.", "as_of": "2026-11-20T10:00", "results_since": 2}
 
     # What standing_set writes: a digest per item, which counts the same as the key #913 wrote.
-    digests = [feed.cover_digest(thread.slug, k) for k in ("experiment:E1", "question:Q1")]
+    by_key = {i.key: i for i in f.items}
+    digests = [feed.cover_digest(thread.slug, by_key[k]) for k in ("experiment:E1", "question:Q1")]
     thread.frontmatter["standing_covers"] = digests
     assert feed.standing(thread, f.items) == got
-    thread.frontmatter["standing_covers"] = [feed.cover_digest("another-thread", "experiment:E1")]
+    thread.frontmatter["standing_covers"] = [feed.cover_digest("another-thread", by_key["experiment:E1"])]
     assert feed.standing(thread, f.items)["results_since"] == 4  # another thread's digest covers nothing here
 
     thread.frontmatter["standing_covers"] = "experiment:E1"  # not a list: ignored

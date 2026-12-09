@@ -186,11 +186,14 @@ def results_since(items: list[FeedItem], as_of: str | None, covers: Collection[s
     return count
 
 
-def cover_digest(slug: str, key: str) -> str:
-    """What ``standing_covers`` records for an item: an opaque digest of the thread and the item's key, so the
-    front page, which readers who may not see a private study read raw (a delegate, an indexer), never names one
-    (review of #913). Bound to the thread, so the same study covered by two threads reads differently on each."""
-    return hashlib.sha256(f"{slug}\0{key}".encode()).hexdigest()[:16]
+def cover_digest(slug: str, item: FeedItem) -> str:
+    """What ``standing_covers`` records for an item: an opaque digest of the thread, the item's key and its title,
+    so the front page, which readers who may not see a private study read raw (a delegate, an indexer), doesn't
+    name one (review of #913). The title is the secret part: study and experiment ids are short counters a reader
+    could guess and check against a digest of the key alone (review of #976), but a private study's title is in the
+    study note, which that reader can't open. Bound to the thread, so the same item reads differently on each. An
+    item retitled later the same day reads as new again, which only over-counts ``results_since``."""
+    return hashlib.sha256(f"{slug}\0{item.key}\0{item.title}".encode()).hexdigest()[:16]
 
 
 def covered_keys(thread: Thread, items: list[FeedItem]) -> set[str]:
@@ -200,7 +203,7 @@ def covered_keys(thread: Thread, items: list[FeedItem]) -> set[str]:
     if not isinstance(raw, list) or not all(isinstance(c, str) for c in raw):
         return set()
     recorded = set(raw)
-    return {i.key for i in items if i.key in recorded or cover_digest(thread.slug, i.key) in recorded}
+    return {i.key for i in items if i.key in recorded or cover_digest(thread.slug, i) in recorded}
 
 
 def standing(thread: Thread, items: list[FeedItem]) -> dict[str, Any] | None:
