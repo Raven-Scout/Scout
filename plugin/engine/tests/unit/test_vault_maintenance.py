@@ -17,6 +17,7 @@ import shutil
 import signal
 import subprocess
 import time
+import unicodedata
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -580,6 +581,95 @@ def test_gits_message_naming_only_paths_inside_the_vault_is_repeated(
 
     assert stderr.format(vault=vault).replace(f"{vault}/", "") in _action(report, "gc").summary
     _no_path(report, vault)
+
+
+def _control_characters(text: str) -> list[str]:
+    return [c for c in text if unicodedata.category(c) == "Cc"]
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        # a hook that prints in bold or colour: the code's last letter must not read as a word the path carries on
+        "hook: \x1b[1m/somewhere/else/out\x1b[0m\n",
+        "hook: \x1b[38;5;196m/somewhere/else/out\x1b[m\n",
+        "hook: \x1b[?25l/somewhere/else/out\n",
+        "hook: \x1b[1m~/somewhere/else/out\x1b[0m\n",
+        "hook: \x1b[1m../vault-old/somewhere/else/out\x1b[0m\n",
+        "hook: \x1b[1m{vault}\x1b[0m-old/somewhere/else/out\n",
+        "hook: \x1b[1m/some\x1b[0mwhere/else/out\n",
+        "hook: \x1b(B\x1b[m/somewhere/else/out\n",  # what `tput sgr0` prints
+        "hook: \x1bM/somewhere/else/out\n",
+        "hook: \x9b1m/somewhere/else/out\x9bm\n",  # the one-character form of "\x1b["
+        # a code is a break in the text, so what stands before it is not the start of a relative path
+        "hook: name\x1b[0m/somewhere/else/out\n",
+        "hook: name\x1b[0m~/somewhere/else/out\n",
+        # a terminal link shows its text, not its target: here the text is the path
+        "hook: \x1b]8;;file:///somewhere/else/out\x1b\\/somewhere/else/out\x1b]8;;\x1b\\\n",
+        "hook: \x1b]8;;file:///somewhere/else/out\x07/somewhere/else/out\x1b]8;;\x07\n",
+        "hook: \x1b]0;packing\x07/somewhere/else/out\n",
+        "hook: \x9d0;packing\x9c/somewhere/else/out\n",
+    ],
+)
+def test_an_escape_code_does_not_get_a_path_outside_the_vault_repeated(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, stderr: str
+) -> None:
+    _git_failing(monkeypatch, "gc", stderr.format(vault=vault))
+
+    report = vm.run(vault)
+
+    summary = _action(report, "gc").summary
+    assert "`git gc --auto` failed: exit 128" in summary and "not repeated here" in summary
+    assert "/somewhere" not in summary and "/else" not in summary and "-old" not in summary
+    assert _control_characters(summary) == []
+    _no_path(report, vault)
+
+
+@pytest.mark.parametrize(
+    ("stderr", "shown"),
+    [
+        ("\x1b[31merror:\x1b[0m could not write the pack\n", "error: could not write the pack"),
+        ("\x1b[1;31merror\x1b[m: \x1b[4m{vault}/notes/a.md\x1b[24m is bad\n", "error: notes/a.md is bad"),
+        ("error: \x1b[1m{vault}\x1b[0m is locked\n", "error: the vault is locked"),
+        ("hook: \x1b[34mnotes/\x1b[0ma.md is bad\n", "hook: notes/a.md is bad"),
+        ("hook: \x1b(B\x1b[mcould not pack\n", "hook: could not pack"),
+        # a link's target and a window title are not text: neither is repeated, wherever it points
+        ("hook: see \x1b]8;;file:///somewhere/else/out\x1b\\the log\x1b]8;;\x1b\\\n", "hook: see the log"),
+        ("hook: see \x1b]8;;file:///somewhere/else/out\x07the log\x1b]8;;\x07\n", "hook: see the log"),
+        ("\x1b]0;/somewhere/else/out\x07hook: could not pack\n", "hook: could not pack"),
+        ("\x1bP/somewhere/else/out\x1b\\hook: could not pack\n", "hook: could not pack"),
+        ("hook: could not pack\x1b]8;;file:///somewhere/else/out\n", "hook: could not pack"),  # never closed
+        ("hook: could\x07 not\x08 pack\x1b\n", "hook: could not pack"),
+        # a code that is cut short, or is no code at all: nothing can say where it ends, so the rest goes with it
+        ("hook: could not pack \x1b[1/somewhere/else/out\n", "hook: could not pack"),
+        ("hook: could not pack \x1b/somewhere/else/out\n", "hook: could not pack"),
+        ("hook: could not pack \x1b[1 /somewhere/else/out\n", "hook: could not pack"),
+        ("hook: could not pack \x1b[1;~alex/somewhere/else/out\n", "hook: could not pack"),
+        ("hook: could not pack \x1b(~/somewhere/else/out\n", "hook: could not pack"),
+        ("hook: could not pack \x1b[1../vault-old/somewhere/else/out\n", "hook: could not pack"),
+        # the reset on a line of its own is not the last thing git said
+        ("fatal: could not write the pack\n\x1b[0m\n", "fatal: could not write the pack"),
+        ("fatal: could not write the pack\n\x1b[0m \x1b(B\n\n", "fatal: could not write the pack"),
+    ],
+)
+def test_escape_codes_are_left_out_of_a_message_that_is_repeated(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, stderr: str, shown: str
+) -> None:
+    _git_failing(monkeypatch, "gc", stderr.format(vault=vault))
+
+    report = vm.run(vault)
+
+    summary = _action(report, "gc").summary
+    assert summary == f"`git gc --auto` failed: {shown}"
+    _no_path(report, vault)
+
+
+def test_a_message_of_only_escape_codes_leaves_the_exit_code(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _git_failing(monkeypatch, "gc", "\x1b[1m\x1b[0m\n\x1b]0;/somewhere/else/out\x07\n")
+
+    report = vm.run(vault)
+
+    assert _action(report, "gc").summary == "`git gc --auto` failed: exit 128"
 
 
 def test_a_gc_that_outlives_its_timeout_is_stopped_with_what_it_started(

@@ -383,27 +383,59 @@ def _os_reason(e: OSError) -> str:
 # assumed about what else stands before it: git's own messages put a space or a quote there, but `git gc --auto`
 # also runs the user's pre-auto-gc hook, and its output can be anything ("x >/…", "x|~/…"). Text that only looks
 # like such a path ("https://…") is hidden too, which is the safe way to be wrong. One thing gets through: a path
-# glued to a word ("-L/usr/lib"), which reads the same as a relative one.
+# glued to a word ("-L/usr/lib"), which reads the same as a relative one. Escape codes are out of the text before
+# this is asked of it (``_ESCAPES``).
 _OUTSIDE_PATH = re.compile(
     r"""(?<![\w./-])(?:/+(?=[^\s/])|~[^\s/'"`]*/)|(?<![\w.-])\.\./""",
 )
 _PATH_GOES_ON = r"""(?![^\s'"`:;,)\]>])"""
 
+# What a terminal acts on and does not show, which a hook that prints in colour puts around its paths: in
+# "\x1b[1m/…" the "m" would otherwise read as a word the path carries on. Tried in this order:
+#   - a control sequence ("\x1b[1m", "\x1b[38;5;196m", "\x1b[?25l"): colour, bold, moving the cursor;
+#   - a string with all it carries, up to the bell or "\x1b\\" that ends it, or to the end of the line when
+#     nothing does: a window title ("\x1b]0;…"), a link's target ("\x1b]8;;file:///…", shown as the text after
+#     it), and the device, privacy and application strings;
+#   - any other escape ("\x1b(B", which `tput sgr0` prints; "\x1bM");
+#   - an escape that is none of these, so cut short or no code at all ("\x1b[1/…"), with the rest of the line:
+#     nothing can say where it ends. For the same reason "/" and "~" never count as part of a code, though the
+#     standard lets a code hold one: "\x1b[1/s" and "\x1b[1~" would take the start off a path ("/somewhere/…",
+#     "~/…") and leave the rest to be shown as a relative one;
+#   - any control character left (a bell, a backspace). Tab stays: it is white space.
+# The two-character starts also have a one-character form ("\x9b" for "\x1b["), which some terminals act on.
+_ESCAPES = re.compile(
+    r"(?:\x1b\[|\x9b)[0-?]*[ -.]*[@-}]"
+    r"|(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f]).*?(?:\x07|\x1b\\|\x9c|$)"
+    r"|\x1b[ -.]*[0-OQ-WYZ\\`-}]"
+    r"|[\x1b\x90\x98\x9b\x9d-\x9f].*"
+    r"|[\x00-\x08\x0b-\x1f\x7f-\x9f]"
+)
+_NAMES_AN_OUTSIDE_PATH = "git's own message names a folder outside the vault, so it is not repeated here"
 
-def _why(done: subprocess.CompletedProcess[str], vault: Path) -> str:
-    """The last line git printed, safe for the report: a path inside the vault is shown from the vault's top, and
-    a line that names any other path (absolute, a ``file://`` URL, under ``~`` or reached with ``../``) is not
-    repeated: the exit code stands in for it."""
-    lines = [line for line in (done.stderr or done.stdout or "").splitlines() if line.strip()]
-    code = f"exit {done.returncode}"
-    if not lines:
-        return code
-    line = lines[-1].strip()
+
+def _from_the_vaults_top(line: str, vault: Path) -> str:
     for root in sorted({str(vault), os.path.realpath(vault)}, key=len, reverse=True):
         line = line.replace(root + os.sep, "")
         line = re.sub(re.escape(root) + _PATH_GOES_ON, "the vault", line)
-    if _OUTSIDE_PATH.search(line):
-        return f"{code} (git's own message names a folder outside the vault, so it is not repeated here)"
+    return line
+
+
+def _why(done: subprocess.CompletedProcess[str], vault: Path) -> str:
+    """The last line git printed, safe for the report: escape codes are left out, a path inside the vault is shown
+    from the vault's top, and a line that names any other path (absolute, a ``file://`` URL, under ``~`` or
+    reached with ``../``) is not repeated: the exit code stands in for it."""
+    code = f"exit {done.returncode}"
+    # Codes go before the last line is picked: a hook's closing "\x1b[0m" often has a line to itself.
+    said = [line for line in (done.stderr or done.stdout or "").splitlines() if _ESCAPES.sub("", line).strip()]
+    if not said:
+        return code
+    # Read twice. Without its codes, which is what is repeated and what a terminal shows: a code in the middle
+    # of a path does not split it. And with a gap where each code stood: what stands before a code is not the
+    # start of a relative path ("name\x1b[0m/…"). The second costs a coloured folder name before its "/"
+    # ("\x1b[34mnotes\x1b[0m/a.md"), which is not repeated either.
+    line, apart = (_from_the_vaults_top(_ESCAPES.sub(gap, said[-1]).strip(), vault) for gap in ("", " "))
+    if _OUTSIDE_PATH.search(line) or _OUTSIDE_PATH.search(apart):
+        return f"{code} ({_NAMES_AN_OUTSIDE_PATH})"
     return line
 
 
