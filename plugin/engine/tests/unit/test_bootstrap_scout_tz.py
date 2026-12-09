@@ -9,6 +9,7 @@ script actually resolves/validates/falls back the way its contract says.
 
 from __future__ import annotations
 
+import json
 import stat
 import subprocess
 from pathlib import Path
@@ -96,6 +97,43 @@ def test_scout_tz_date_runs_date_in_the_resolved_zone(installed_vault, tmp_path)
     assert result.returncode == 0, result.stderr
     zone, year = result.stdout.strip().split("|")
     assert zone in ("CET", "CEST") and year.isdigit()
+
+
+@pytest.mark.parametrize(
+    ("instant", "expected"),
+    [
+        ("2026-04-18T13:05:00Z", "2026-04-18 15:05 CEST"),
+        ("2026-01-18T23:30Z", "2026-01-19 00:30 CET"),
+        ("2026-01-18 13:05:00.123456-05:00", "2026-01-18 19:05 CET"),
+    ],
+)
+def test_scout_tz_local_converts_an_instant_to_the_resolved_zone(installed_vault, tmp_path, instant, expected):
+    """`scripts/scout-tz.sh local <iso>` replaces `TZ="$(scripts/scout-tz.sh)" python3 -c …` in the brain (#545):
+    one plain command an allowlist can grant."""
+    script = installed_vault / "scripts" / "scout-tz.sh"
+    result = _run(script, "local", instant, env_overrides={"SCOUT_CONFIG": _write_prague_config(tmp_path), "TZ": "UTC"})
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == expected
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("local",),
+        ("local", "2026-04-18T13:05:00"),  # no zone: it can't be told
+        ("local", "2026-04-18T13:05:00+0200"),  # an offset Python 3.9 can't read
+        ("local", "2026-04-18T13:05Z", "extra"),
+        ("local", "2026-04-18T13:05Z; touch x"),
+        ("local", "-c"),
+    ],
+    ids=["none", "naive", "offset-no-colon", "two-args", "shell", "option"],
+)
+def test_scout_tz_local_refuses_anything_but_one_zoned_instant(installed_vault, tmp_path, args):
+    script = installed_vault / "scripts" / "scout-tz.sh"
+    result = _run(script, *args, env_overrides={"SCOUT_CONFIG": _write_prague_config(tmp_path)})
+    assert result.returncode == 2, (result.stdout, result.stderr)
+    assert result.stdout == ""
+    assert "usage: scout-tz.sh local" in result.stderr
 
 
 _SECRET = "SCOUT-TZ-CANARY-7f3a"
@@ -334,6 +372,23 @@ def test_write_session_cost_renders_localized_timestamp(installed_vault, tmp_pat
     assert ("CEST" in last_row) or ("CET" in last_row), (
         f"expected Prague zone abbreviation in tracker row, got: {last_row}"
     )
+
+
+@pytest.mark.parametrize(("session_type", "expected"), [("respond", "respond"), (None, "unknown")])
+def test_write_session_cost_takes_its_type_from_the_runner(installed_vault, session_type, expected):
+    """The brain's cost step is `write-session-cost.sh` with no arguments, no `"$SESSION_TYPE"` (#545)."""
+    import os
+
+    script = installed_vault / "scripts" / "write-session-cost.sh"
+    env = {k: v for k, v in os.environ.items() if k != "SESSION_TYPE"}
+    if session_type:
+        env["SESSION_TYPE"] = session_type
+    result = subprocess.run(["bash", str(script)], capture_output=True, text=True, env=env, timeout=30)
+    assert result.returncode == 0, result.stderr
+    tracker = installed_vault / ".scout-logs" / "usage-tracker.jsonl"
+    row = json.loads(tracker.read_text(encoding="utf-8").strip().splitlines()[-1])
+    assert row["type"] == expected
+    assert row["budget_cap"] == 0 and row["budget_spent"] == 0
 
 
 def _write_prague_config(tmp_path: Path) -> str:
