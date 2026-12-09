@@ -46,30 +46,44 @@ struct TabViewSmokeTests {
                 .environmentObject(vault.state.vaultUndo))
     }
 
-    @Test("an earlier day renders with its banner and writes off")
+    /// Reads the rendered page: an earlier day shows the banner and its cards' quick Done is off; today shows
+    /// neither, and the card's "Mark done" is disabled only on the earlier day.
+    @Test("an earlier day shows the banner and no writable Done; today shows neither")
     func earlierDayShowsBannerAndNoWriteControls() async throws {
         let vault = try SmokeVault(); defer { vault.tearDown() }
-        await vault.state.actionItemsDocumentService.load(date: Self.fixtureDay)
-        guard case .loaded = vault.state.actionItemsDocumentService.state else {
-            Issue.record("fixture day did not load: \(vault.state.actionItemsDocumentService.state)")
-            return
-        }
-        // The render cannot read text, so the rule that switches the controls off and the banner's
-        // words are asserted next to it; the render proves the banner branch lays out beside a loaded day.
         let today = ActionItemsDay.today()
-        #expect(!ActionItemsView.writesEnabled(.okResult, displayed: Self.fixtureDay, today: today))
-        #expect(EarlierDayBanner.message(for: Self.fixtureDay).contains("Action items can be changed only on today."))
+        let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: today)!
+        let body = "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Review the tracing job for Priya\n"
+        for day in [today, yesterday] {
+            try body.write(to: vault.state.actionItemsDirectory
+                .appendingPathComponent("action-items-\(ActionItemsDay.stem(for: day)).md"),
+                           atomically: true, encoding: .utf8)
+        }
 
-        ViewHost.render(
-            ActionItemsView(
-                scoutDirectory: vault.state.scoutDirectory,
-                actionItemsDirectory: vault.state.actionItemsDirectory,
-                startingOn: Self.fixtureDay)
-                .environmentObject(vault.state.actionItemsDocumentService)
-                .environmentObject(vault.state.actionItemsWriterBox)
-                .environmentObject(vault.state.actionItemsEnvState)
-                .environmentObject(vault.state.displayProfileService)
-                .environmentObject(vault.state.vaultUndo))
+        for (day, isEarlier) in [(yesterday, true), (today, false)] {
+            await vault.state.actionItemsDocumentService.load(date: day)
+            let nodes = await AccessibilityTree.nodes(
+                of: ActionItemsView(scoutDirectory: vault.state.scoutDirectory,
+                                    actionItemsDirectory: vault.state.actionItemsDirectory,
+                                    startingOn: day)
+                    .environmentObject(vault.state.actionItemsDocumentService)
+                    .environmentObject(vault.state.actionItemsWriterBox)
+                    .environmentObject(vault.state.actionItemsEnvState)
+                    .environmentObject(vault.state.displayProfileService)
+                    .environmentObject(vault.state.vaultUndo),
+                size: CGSize(width: 1280, height: 860))
+            let dump = nodes.map(\.description).joined(separator: "\n")
+            #expect(nodes.contains { $0.value.contains("Review the tracing job") }, "card missing:\n\(dump)")
+            let banner = nodes.contains { $0.label.contains("Action items can be changed only on today.")
+                || $0.value.contains("Action items can be changed only on today.") }
+            let goToToday = nodes.contains { $0.label == "Go to today" }
+            #expect(banner == isEarlier, "banner (earlier=\(isEarlier)):\n\(dump)")
+            #expect(goToToday == isEarlier, "Go to today (earlier=\(isEarlier)):\n\(dump)")
+            let markDone = nodes.first { $0.label == "Mark done" }
+            #expect(markDone != nil, "Mark done missing:\n\(dump)")
+            #expect(markDone?.isEnabled == !isEarlier, "Mark done (earlier=\(isEarlier)):\n\(dump)")
+            #expect(ActionItemsView.writesEnabled(.okResult, displayed: day, today: today) == !isEarlier)
+        }
     }
 
     @Test("the action items tab renders its missing-day state")

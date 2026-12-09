@@ -189,6 +189,7 @@ struct TopicBoardView: View {
         engineSupports && writesEnabled
     }
 
+    /// Rename and Dismiss are off on an earlier day on purpose: the page's write switch covers the whole page.
     private var boardWritesAllowed: Bool {
         Self.boardWritesAllowed(engineSupports: canWrite, writesEnabled: writesEnabled)
     }

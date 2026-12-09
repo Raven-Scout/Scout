@@ -20,9 +20,12 @@ enum AccessibilityTree {
         let value: String
         let identifier: String
         let isSelected: Bool
+        /// False for a disabled control (`.disabled(true)`); true when the element does not say.
+        var isEnabled: Bool = true
 
         var description: String {
             "\(role) label=\"\(label)\" value=\"\(value)\" id=\"\(identifier)\" selected=\(isSelected)"
+                + (isEnabled ? "" : " disabled")
         }
     }
 
@@ -132,7 +135,9 @@ enum AccessibilityTree {
         out.append(Node(role: text(value("accessibilityRole", .role)), label: label,
                         value: text(value("accessibilityValue", .value)),
                         identifier: text(value("accessibilityIdentifier", .identifier)),
-                        isSelected: selected))
+                        isSelected: selected,
+                        isEnabled: (value("isAccessibilityEnabled", .enabled) as? Bool)
+                            ?? (value("isAccessibilityEnabled", .enabled) as? NSNumber)?.boolValue ?? true))
         let children = (value("accessibilityChildren", .children) as? [Any]) ?? []
         for child in children {
             collect(child, into: &out, depth: depth + 1)

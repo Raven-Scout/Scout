@@ -24,8 +24,15 @@ struct ActionItemsEnvironmentResult: Equatable, Sendable {
 /// path that still reaches a write (undo, redo, a missed control) from
 /// running `scoutctl action-items` anyway.
 struct ActionItemsWritesOffError: Error, LocalizedError, Equatable {
+    /// Why writes are off: the engine check failed, or the page shows a day before today.
+    enum Reason: Equatable { case engine, earlierDay }
+    var reason: Reason = .engine
+
     var errorDescription: String? {
-        "Action Items writes are off because the engine check failed."
+        switch reason {
+        case .engine: "Action Items writes are off because the engine check failed."
+        case .earlierDay: "This day is read only. Go to today to change action items."
+        }
     }
 }
 

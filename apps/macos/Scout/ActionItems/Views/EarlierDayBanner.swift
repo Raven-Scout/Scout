@@ -6,15 +6,8 @@ struct EarlierDayBanner: View {
     let goToToday: () -> Void
 
     /// "Tuesday, December 8", the form the dateline uses.
-    static func dayLabel(_ day: Date) -> String {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "EEEE, MMMM d"
-        fmt.timeZone = .current
-        return fmt.string(from: day)
-    }
-
-    static func message(for day: Date) -> String {
-        "You are looking at \(dayLabel(day)), as the file stood at the end of that day. "
+    static func message(for day: Date, locale: Locale = .current) -> String {
+        "You are looking at \(ActionItemsDay.longLabel(day, locale: locale)), as the file stood at the end of that day. "
             + "Action items can be changed only on today."
     }
 

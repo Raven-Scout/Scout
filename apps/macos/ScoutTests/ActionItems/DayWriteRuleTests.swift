@@ -47,9 +47,25 @@ struct DayWriteRuleTests {
         #expect(!ActionItemsView.writesEnabled(failed, displayed: today, today: today))
     }
 
+    @Test func aRefusedWriteNamesItsCause() {
+        let today = Self.date(9, 0, 0), yesterday = Self.date(8, 0, 0)
+        let failed = ActionItemsEnvironmentResult(ok: false, message: "scoutctl not found")
+        let earlier = ActionItemsView.refusal(.okResult, displayed: yesterday, today: today)
+        #expect(earlier.reason == .earlierDay)
+        #expect(earlier.errorDescription == "This day is read only. Go to today to change action items.")
+        #expect(WriteProblem.from(earlier, action: "mark done").message
+                == "This day is read only. Go to today to change action items.")
+        // A failed engine check keeps its own wording, even on an earlier day.
+        for displayed in [today, yesterday] {
+            let engine = ActionItemsView.refusal(failed, displayed: displayed, today: today)
+            #expect(engine == ActionItemsWritesOffError())
+            #expect(WriteProblem.from(engine, action: "mark done").message.contains("engine check"))
+        }
+    }
+
     @Test func bannerNamesTheDayAndTheRule() {
         let day = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 8, hour: 12))!
-        let text = EarlierDayBanner.message(for: day)
+        let text = EarlierDayBanner.message(for: day, locale: Locale(identifier: "en_US"))
         #expect(text.contains("Tuesday, December 8"))
         #expect(text.contains("Action items can be changed only on today."))
     }

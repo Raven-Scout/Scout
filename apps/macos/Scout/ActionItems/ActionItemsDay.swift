@@ -31,6 +31,15 @@ nonisolated enum ActionItemsDay {
         return cal.startOfDay(for: Date())
     }
 
+    /// "Tuesday, December 8": the page's dateline and the earlier-day banner.
+    static func longLabel(_ date: Date, locale: Locale = .current, timeZone: TimeZone = .current) -> String {
+        let fmt = DateFormatter()
+        fmt.locale = locale
+        fmt.dateFormat = "EEEE, MMMM d"
+        fmt.timeZone = timeZone
+        return fmt.string(from: date)
+    }
+
     private static func formatter(_ timeZone: TimeZone) -> DateFormatter {
         let fmt = DateFormatter()
         fmt.calendar = Calendar(identifier: .iso8601)

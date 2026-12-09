@@ -12,13 +12,9 @@ struct ActionItemsView: View {
     let actionItemsDirectory: URL
 
     @State private var displayedDate: Date
-
-    /// `startingOn` opens the page on another day than today; tests use it to render an earlier day.
-    init(scoutDirectory: URL, actionItemsDirectory: URL, startingOn: Date? = nil) {
-        self.scoutDirectory = scoutDirectory
-        self.actionItemsDirectory = actionItemsDirectory
-        _displayedDate = State(initialValue: startingOn ?? Self.today())
-    }
+    /// Redraws the page at midnight: the day it shows may have just become an earlier one, and its banner
+    /// and read-only controls follow. The page stays on that day, so nothing typed in a card is lost.
+    @ObservedObject private var dayTick = DayTick.shared
     @State private var filter = ActionItemsFilter(kinds: [], status: .all, searchText: "")
     /// Sort and grouping for the current document, filter and profile, rebuilt
     /// only when one of them changes (#83/#88). `nil` with the default profile.
@@ -57,6 +53,13 @@ struct ActionItemsView: View {
     @State private var clickFocus = CardClickFocus()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openSettings) private var openSettings
+
+    /// `startingOn` opens the page on another day than today; tests use it to render an earlier day.
+    init(scoutDirectory: URL, actionItemsDirectory: URL, startingOn: Date? = nil) {
+        self.scoutDirectory = scoutDirectory
+        self.actionItemsDirectory = actionItemsDirectory
+        _displayedDate = State(initialValue: startingOn ?? Self.today())
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -591,6 +594,13 @@ struct ActionItemsView: View {
         result.ok && DayWriteRule.allowsWrites(displayed: displayed, today: today)
     }
 
+    /// The error for a refused write: the day rule when the engine check passed, so the message names the
+    /// day; otherwise the engine's.
+    static func refusal(_ result: ActionItemsEnvironmentResult, displayed: Date, today: Date) -> ActionItemsWritesOffError {
+        let earlier = result.ok && !DayWriteRule.allowsWrites(displayed: displayed, today: today)
+        return ActionItemsWritesOffError(reason: earlier ? .earlierDay : .engine)
+    }
+
     private func missingState(url: URL) -> some View {
         let isFuture = displayedDate > Self.today()
         return VStack(spacing: 14) {
@@ -630,12 +640,7 @@ struct ActionItemsView: View {
 
     // MARK: - Date formatting
 
-    private func longDate(_ d: Date) -> String {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "EEEE, MMMM d"
-        fmt.timeZone = .current
-        return fmt.string(from: d)
-    }
+    private func longDate(_ d: Date) -> String { ActionItemsDay.longLabel(d) }
 
     private func shortDate(_ d: Date) -> String {
         let fmt = DateFormatter(); fmt.dateStyle = .medium
@@ -652,7 +657,7 @@ struct ActionItemsView: View {
         // that has just become an earlier one is refused too.
         let date = displayedDate
         guard Self.writesEnabled(envCheck.result, displayed: date, today: Self.today()) else {
-            throw ActionItemsWritesOffError()
+            throw Self.refusal(envCheck.result, displayed: date, today: Self.today())
         }
         let writer = writerBox.writer
         do {
@@ -664,6 +669,9 @@ struct ActionItemsView: View {
             if let step = Self.undoStep(for: op, result: result, writer: writer, date: date,
                                         writesEnabled: { [envCheck] in
                                             Self.writesEnabled(envCheck.result, displayed: date, today: Self.today())
+                                        },
+                                        refusal: { [envCheck] in
+                                            Self.refusal(envCheck.result, displayed: date, today: Self.today())
                                         }) {
                 vaultUndo.register(step, with: undoManager) { [docService] in
                     await docService.reparseCurrent()
@@ -690,16 +698,17 @@ struct ActionItemsView: View {
     /// while the engine check fails (R2). A byte restore doesn't run the
     /// engine and isn't gated.
     static func undoStep(for op: WriteOp, result: WriteResult, writer: ActionItemsWriter, date: Date,
-                         writesEnabled: @escaping @MainActor () -> Bool = { true }) -> UndoStep? {
+                         writesEnabled: @escaping @MainActor () -> Bool = { true },
+                         refusal: @escaping @MainActor () -> ActionItemsWritesOffError = { ActionItemsWritesOffError() }) -> UndoStep? {
         if let inverse = op.inverse {
             return UndoStep(
                 actionName: op.actionName,
                 undo: {
-                    guard writesEnabled() else { throw ActionItemsWritesOffError() }
+                    guard writesEnabled() else { throw refusal() }
                     _ = try await writer.submit(inverse, displayedDate: date)
                 },
                 redo: {
-                    guard writesEnabled() else { throw ActionItemsWritesOffError() }
+                    guard writesEnabled() else { throw refusal() }
                     _ = try await writer.submit(op, displayedDate: date)
                 }
             )
