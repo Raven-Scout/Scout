@@ -536,6 +536,17 @@ def test_gits_message_shows_a_path_inside_the_vault_from_its_top(vault: Path, mo
         "warning: unable to access ~alex/somewhere/else/attributes: Permission denied\n",
         "fatal: bad alternate: ../vault-old/somewhere/else/.git/objects\n",
         "fatal: unable to read from 'file://{vault}/../vault-old/somewhere/else'\n",
+        # `git gc --auto` runs the user's pre-auto-gc hook, whose output is not git's: no space or quote comes first
+        "hook: wrote >/somewhere/else/out\n",
+        "hook: sent |/somewhere/else/out\n",
+        "hook: alex@/somewhere/else/out\n",
+        "hook: {{/somewhere/else/out}}\n",
+        "hook: a+/somewhere/else/out\n",
+        "hook: */somewhere/else/out\n",
+        "hook: !/somewhere/else/out\n",
+        "hook: one&/somewhere/else/out\n",
+        "hook: wrote >~/somewhere/else/out\n",
+        "hook: sent |../vault-old/somewhere/else/out\n",
     ],
 )
 def test_gits_message_naming_a_path_outside_the_vault_is_not_repeated(
@@ -549,6 +560,25 @@ def test_gits_message_naming_a_path_outside_the_vault_is_not_repeated(
     assert not report.ok
     assert "`git gc --auto` failed: exit 128" in summary and "not repeated here" in summary
     assert "/somewhere" not in summary and "-old" not in summary
+    _no_path(report, vault)
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "error: unable to write objects/pack/tmp_pack_x and/or notes-old/a.md",
+        "fatal: bad object in ./.git/objects/ab/cd // 1/2 packed",
+        "error: could not read {vault}/notes/a.b/c_d/e.md",
+    ],
+)
+def test_gits_message_naming_only_paths_inside_the_vault_is_repeated(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, stderr: str
+) -> None:
+    _git_failing(monkeypatch, "gc", stderr.format(vault=vault) + "\n")
+
+    report = vm.run(vault)
+
+    assert stderr.format(vault=vault).replace(f"{vault}/", "") in _action(report, "gc").summary
     _no_path(report, vault)
 
 

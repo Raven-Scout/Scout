@@ -376,13 +376,16 @@ def _os_reason(e: OSError) -> str:
     return e.strerror or type(e).__name__
 
 
-# Where a path can start: at the start of the text or after a space, a quote or other punctuation.
-_PATH_START = r"""(?:^|(?<=[\s'"`=:;,(\[<]))"""
 # A path that is not inside the vault, once the vault's own root has been taken out of the text: one that starts
 # with "/" (any number of them, so "file:///…" and "file://host/…" count), one under a home folder ("~/…",
-# "~name/…"), or one that climbs out with "../".
+# "~name/…"), or one that climbs out with "../". Each counts wherever it does not carry on a relative path, which
+# is all a letter, digit, "_", "." or "-" before it can mean (".git/objects", "notes-old/a.md"). Nothing is
+# assumed about what else stands before it: git's own messages put a space or a quote there, but `git gc --auto`
+# also runs the user's pre-auto-gc hook, and its output can be anything ("x >/…", "x|~/…"). Text that only looks
+# like such a path ("https://…") is hidden too, which is the safe way to be wrong. One thing gets through: a path
+# glued to a word ("-L/usr/lib"), which reads the same as a relative one.
 _OUTSIDE_PATH = re.compile(
-    _PATH_START + r"""(?:/+(?=[^\s/])|~[^\s/'"`]*/)|(?:^|(?<=[\s'"`=:;,(\[</]))\.\./""",
+    r"""(?<![\w./-])(?:/+(?=[^\s/])|~[^\s/'"`]*/)|(?<![\w.-])\.\./""",
 )
 _PATH_GOES_ON = r"""(?![^\s'"`:;,)\]>])"""
 
@@ -573,16 +576,29 @@ MAX_INTERVAL_DAYS = 365
 MIN_GAP_S = 3600
 # After a failure: a day, then two, then four… and never further apart than the interval itself.
 RETRY_AFTER_S = 24 * 3600
-# Not started this close before a slot's time, so a pack that did start has finished, or been stopped, when the
-# slot fires. (A run the heartbeat or a person starts meanwhile is safe beside it, only slower.)
-SLOT_GUARD_S = GC_TIMEOUT_S
+# The longest a scheduled run takes, from the tick that starts it to its last git call. Each git call gets its
+# timeout and then, when it is stopped, the two waits of _stop_group. Beside the gc there are four: rev-parse,
+# worktree prune, and gc.auto and gc.autoPackLimit read for the report (a test counts them). The allowance is
+# for Python starting and the store being counted twice; nothing enforces it.
+GIT_CALLS_BESIDE_GC = 4
+START_ALLOWANCE_S = 60
+LONGEST_RUN_S = (
+    START_ALLOWANCE_S + GIT_CALLS_BESIDE_GC * (GIT_TIMEOUT_S + 2 * STOP_GRACE_S) + GC_TIMEOUT_S + 2 * STOP_GRACE_S
+)
+# Not started this close before a slot's time, so a run that did start has finished, or been stopped, when the
+# slot fires. That holds while the Mac stays awake: the timeouts are counted on a clock that stands still while
+# it sleeps, so a run that slept part of the way can still be packing when a slot fires after the wake. That
+# is no worse than a run the heartbeat or a person starts meanwhile: safe beside the pack, only slower.
+SLOT_GUARD_S = LONGEST_RUN_S
+_OFF_UNTIL_FIXED = "the weekly run is off until that is fixed"
 STOPPED_EARLY = "it never started, or was stopped before it finished (the Mac shut down, or it was killed)"
 _SUMMARY_MAX = 300
 
 
 @dataclass(frozen=True)
 class Settings:
-    """``vault_maintenance:`` in scout-config.yaml. ``problem`` names a value that was ignored."""
+    """``vault_maintenance:`` in scout-config.yaml. ``problem`` names a value that could not be used, and what
+    is done instead."""
 
     enabled: bool = True
     interval_days: int = DEFAULT_INTERVAL_DAYS
@@ -597,15 +613,23 @@ def settings(vault: Path) -> Settings:
 
     raw = scout_config.user_value("vault_maintenance", vault)
     if raw is not None and not isinstance(raw, dict):
-        return Settings(problem="it must be a mapping with enabled and interval_days under it")
+        # `vault_maintenance: false` is the off switch written one level too high; only a plain `true` stays on.
+        shape = "it must be a mapping with enabled and interval_days under it"
+        if raw is True:
+            return Settings(problem=f"{shape}; the defaults are used instead")
+        return Settings(enabled=False, problem=f"{shape}; {_OFF_UNTIL_FIXED}")
     block = raw or {}
     enabled, days = block.get("enabled", True), block.get("interval_days", DEFAULT_INTERVAL_DAYS)
     wrong = []
     if not isinstance(enabled, bool):
-        wrong.append("enabled must be true or false")
-        enabled = True
+        # Off, not the default: whoever wrote `enabled: "false"` or `enabled: 0` was switching it off.
+        wrong.append(f"enabled must be true or false; {_OFF_UNTIL_FIXED}")
+        enabled = False
     if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= MAX_INTERVAL_DAYS:
-        wrong.append(f"interval_days must be a whole number from 1 to {MAX_INTERVAL_DAYS}")
+        wrong.append(
+            f"interval_days must be a whole number from 1 to {MAX_INTERVAL_DAYS}; "
+            f"{DEFAULT_INTERVAL_DAYS} days is used instead"
+        )
         days = DEFAULT_INTERVAL_DAYS
     return Settings(enabled=enabled, interval_days=days, problem="; ".join(wrong) or None)
 
@@ -674,11 +698,46 @@ def _write_record(vault: Path, record: Record) -> None:
     safe_write.atomic_write_text(path, json.dumps(data, indent=2) + "\n")
 
 
-def _settled(record: Record, now: float) -> Record:
-    """``record`` with a start that never reported back counted as the failure it was. A start less than
-    :data:`MIN_GAP_S` old may still be running and is left as it is."""
+def _unfinished(record: Record) -> bool:
+    """Whether the last start has no end recorded."""
     started, finished = record.last_started, record.last_finished
-    if started is None or (finished is not None and finished >= started) or 0 <= now - started < MIN_GAP_S:
+    return started is not None and (finished is None or finished < started)
+
+
+def _run_lock_held(vault: Path) -> bool:
+    """Whether a scheduled run holds its lock (:func:`_only_one`) right now. Read-only: makes no file, and a lock
+    that is missing, a link or not a plain file is held by nobody. Only asked about a start more than
+    :data:`MIN_GAP_S` old, so never while a run the tick just started is on its way to taking the lock; and with
+    a shared lock, so two who ask at once do not see each other."""
+    try:
+        fd = os.open(vault / RUN_LOCK_REL, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return False
+    try:
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        pass  # a file system with no locks: no run can hold one there either
+    finally:
+        os.close(fd)  # which also gives the shared lock back
+    return False
+
+
+def _settled(vault: Path, record: Record, now: float, *, holds_lock: bool = False) -> Record:
+    """``record`` with a start that never recorded its end counted as the failure it was (the Mac shut down
+    mid-pack, the process was killed, or it could not be started at all), so it is retried with the same backoff
+    as any other failure and the doctor can say so.
+
+    Not while it may still be going: for :data:`MIN_GAP_S` after the start, and after that for as long as a
+    scheduled run holds its lock. A pack's timeout does not count the time the Mac sleeps, so one can be running
+    many hours after it started by the clock. ``holds_lock`` is for the scheduled run asking about itself: the
+    lock is its own, so whatever started before it is gone."""
+    started = record.last_started
+    if not _unfinished(record) or started is None or 0 <= now - started < MIN_GAP_S:
+        return record
+    if not holds_lock and _run_lock_held(vault):
         return record
     return replace(
         record,
@@ -700,16 +759,18 @@ def due(vault: Path, *, now: float | None = None, slot_times: Iterable[float] = 
     """Whether the schedule tick should start the weekly run now. Read-only, and starts no process.
 
     Not within :data:`SLOT_GUARD_S` before a slot's time (``slot_times``), not within :data:`MIN_GAP_S` of the
-    last start, not in a folder with no ``.git``, not when switched off, and not while a Scout run holds the
-    vault's lock: each of those is "ask again on the next tick", and none is recorded. Otherwise it is due a
-    week (``vault_maintenance.interval_days``) after the last good run, or, after a failure, a day later, then
-    two, then four, up to the interval.
+    last start, not while the one last started is still going, not in a folder with no ``.git``, not when
+    switched off, and not while a Scout run holds the vault's lock: each of those is "ask again on the next
+    tick", and none is recorded. Otherwise it is due a week (``vault_maintenance.interval_days``) after the last
+    good run, or, after a failure, a day later, then two, then four, up to the interval.
     """
     clock = time.time() if now is None else now
     if any(clock <= at <= clock + SLOT_GUARD_S for at in slot_times):
         return False
-    record = _settled(read_record(vault), clock)
-    if not _since(record.last_started, clock, MIN_GAP_S) or not os.path.lexists(vault / ".git"):
+    record = _settled(vault, read_record(vault), clock)
+    if _unfinished(record) or not _since(record.last_started, clock, MIN_GAP_S):
+        return False  # what was started may still be going, or only just ended
+    if not os.path.lexists(vault / ".git"):
         return False
     conf = settings(vault)
     if not conf.enabled:
@@ -722,10 +783,12 @@ def due(vault: Path, *, now: float | None = None, slot_times: Iterable[float] = 
     return waited and not is_lock_held_by_live_pid(vault / SESSION_LOCK)
 
 
-def mark_started(vault: Path, *, now: float | None = None) -> None:
-    """Note that the weekly run is being started, so the next ticks leave it alone."""
+def mark_started(vault: Path, *, now: float | None = None, holds_lock: bool = False) -> None:
+    """Note that the weekly run is being started, so the next ticks leave it alone. ``holds_lock``: see
+    :func:`_settled`."""
     clock = time.time() if now is None else now
-    _write_record(vault, replace(_settled(read_record(vault), clock), last_started=clock))
+    record = _settled(vault, read_record(vault), clock, holds_lock=holds_lock)
+    _write_record(vault, replace(record, last_started=clock))
 
 
 @contextlib.contextmanager
@@ -768,7 +831,7 @@ def run_scheduled(vault: Path, *, echo: Callable[[str], object] = print) -> int:
         if not mine:
             echo("vault maintenance: a scheduled one is already running here; nothing done")
             return 0
-        mark_started(vault)
+        mark_started(vault, holds_lock=True)
         try:
             report = run(vault)
         except RunInProgress:
@@ -791,8 +854,8 @@ def _weekly_run_warnings(vault: Path, now: float) -> list[str]:
     out: list[str] = []
     conf = settings(vault)
     if conf.problem:
-        out.append(f"scout-config.yaml: vault_maintenance: {conf.problem}; the default is used instead")
-    record = _settled(read_record(vault), now)
+        out.append(f"scout-config.yaml: vault_maintenance: {conf.problem}")
+    record = _settled(vault, read_record(vault), now)
     if conf.enabled and record.failures:
         out.append(
             "the weekly maintenance of the vault's git store failed on its last try: "
