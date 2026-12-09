@@ -362,14 +362,21 @@ def _os_reason(e: OSError) -> str:
     return e.strerror or type(e).__name__
 
 
-# A "/" that starts a path: at the start of the text or after a space, a quote or other punctuation.
-_ABSOLUTE_PATH = re.compile(r"""(?:^|(?<=[\s'"`=:;,(\[<]))/(?=[^\s/])""")
+# Where a path can start: at the start of the text or after a space, a quote or other punctuation.
+_PATH_START = r"""(?:^|(?<=[\s'"`=:;,(\[<]))"""
+# A path that is not inside the vault, once the vault's own root has been taken out of the text: one that starts
+# with "/" (any number of them, so "file:///…" and "file://host/…" count), one under a home folder ("~/…",
+# "~name/…"), or one that climbs out with "../".
+_OUTSIDE_PATH = re.compile(
+    _PATH_START + r"""(?:/+(?=[^\s/])|~[^\s/'"`]*/)|(?:^|(?<=[\s'"`=:;,(\[</]))\.\./""",
+)
 _PATH_GOES_ON = r"""(?![^\s'"`:;,)\]>])"""
 
 
 def _why(done: subprocess.CompletedProcess[str], vault: Path) -> str:
     """The last line git printed, safe for the report: a path inside the vault is shown from the vault's top, and
-    a line that names any other absolute path is not repeated (the exit code stands in for it)."""
+    a line that names any other path (absolute, a ``file://`` URL, under ``~`` or reached with ``../``) is not
+    repeated: the exit code stands in for it."""
     lines = [line for line in (done.stderr or done.stdout or "").splitlines() if line.strip()]
     code = f"exit {done.returncode}"
     if not lines:
@@ -378,18 +385,28 @@ def _why(done: subprocess.CompletedProcess[str], vault: Path) -> str:
     for root in sorted({str(vault), os.path.realpath(vault)}, key=len, reverse=True):
         line = line.replace(root + os.sep, "")
         line = re.sub(re.escape(root) + _PATH_GOES_ON, "the vault", line)
-    if _ABSOLUTE_PATH.search(line):
+    if _OUTSIDE_PATH.search(line):
         return f"{code} (git's own message names a folder outside the vault, so it is not repeated here)"
     return line
 
 
 def _git_common_dir(vault: Path) -> Path:
-    done = _git(vault, "rev-parse", "--git-common-dir")
+    """The git folder of the repository whose top is the vault. The first git call of a run, and the one that
+    refuses any other repository: git splits ``GIT_CEILING_DIRECTORIES`` on ``:``, so under a parent folder with a
+    colon in its name the ceiling stops nothing, and git climbs to a repository that contains the vault."""
+    done = _git(vault, "rev-parse", "--show-toplevel", "--git-common-dir")
     if done.returncode in (_NOT_STARTED, _TIMED_OUT):
         raise MaintenanceError(f"git could not be run: {_why(done, vault)}")
-    if done.returncode != 0 or not done.stdout.strip():
+    found = done.stdout.splitlines()
+    if done.returncode != 0 or len(found) != 2 or not all(found):
         raise MaintenanceError(NOT_A_REPOSITORY)
-    path = Path(done.stdout.strip())
+    try:
+        own = os.path.samefile(found[0], vault)
+    except OSError:
+        own = False
+    if not own:
+        raise MaintenanceError(NOT_A_REPOSITORY)
+    path = Path(found[1])
     return path if path.is_absolute() else vault / path
 
 
