@@ -374,17 +374,55 @@ def _save_state(state_path: Path, st: os.stat_result, f: IO[bytes], offset: int,
         safe_write.atomic_write_text(state_path, json.dumps(doc, separators=(",", ":")), fsync=False)
 
 
-def _remove_older(folder: Path, now: float, keep_for: Callable[[str], float | None]) -> None:
-    """Unlink the regular files in ``folder`` older than ``keep_for(name)`` seconds; None leaves a name alone."""
-    with suppress(OSError), os.scandir(folder) as entries:
-        for entry in entries:
-            keep_s = keep_for(entry.name)
-            if keep_s is None:
-                continue
-            with suppress(OSError):
-                found = entry.stat(follow_symlinks=False)
-                if stat.S_ISREG(found.st_mode) and now - found.st_mtime > keep_s:
-                    os.unlink(entry.path)
+def _is_own_folder(path: Path) -> bool:
+    """Whether ``path`` is a real folder, or not there yet.
+
+    Any run can write `.scout-logs`, so it can plant a link where the offsets
+    folder goes. A link (or anything else that is not a folder) is never used:
+    nothing is saved through it and nothing is swept behind it.
+    """
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
+def _remove_older(
+    folder: Path, now: float, keep_for: Callable[[str], float | None], *, follow_link: bool = False
+) -> None:
+    """Unlink the regular files in ``folder`` older than ``keep_for(name)`` seconds; None leaves a name alone.
+
+    The folder is opened once and everything is done through that descriptor.
+    Unless ``follow_link``, a link at ``folder`` itself is refused by the open,
+    so no check made earlier can be raced into deleting behind one.
+    """
+    try:
+        if follow_link:
+            dir_fd = os.open(folder, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0))
+        else:
+            dir_fd = os.open(
+                folder,
+                os.O_RDONLY
+                | getattr(os, "O_DIRECTORY", 0)
+                | getattr(os, "O_CLOEXEC", 0)
+                | getattr(os, "O_NOFOLLOW", 0),
+            )
+    except OSError:
+        return
+    try:
+        with suppress(OSError), os.scandir(dir_fd) as entries:
+            for entry in entries:
+                keep_s = keep_for(entry.name)
+                if keep_s is None:
+                    continue
+                with suppress(OSError):
+                    found = entry.stat(follow_symlinks=False)
+                    if stat.S_ISREG(found.st_mode) and now - found.st_mtime > keep_s:
+                        os.unlink(entry.name, dir_fd=dir_fd)
+    finally:
+        os.close(dir_fd)
 
 
 def _sweep(tracker: Path) -> None:
@@ -395,6 +433,8 @@ def _sweep(tracker: Path) -> None:
     beside the tracker only those named for the tracker itself.
     """
     state_dir = _state_dir(tracker)
+    if not _is_own_folder(state_dir):
+        return
     now = time.time()
     stamp = state_dir / _SWEEP_STAMP
     try:
@@ -419,7 +459,8 @@ def _sweep(tracker: Path) -> None:
         return _TMP_KEEP_S if temp and temp.group(1) == tracker.name else None
 
     _remove_older(state_dir, now, in_state_dir)
-    _remove_older(tracker.parent, now, beside_tracker)
+    # The tracker's own folder is followed as every write of the tracker follows it.
+    _remove_older(tracker.parent, now, beside_tracker, follow_link=True)
 
 
 def _read_usage(transcript_path: Path, state_path: Path | None) -> _Usage:
@@ -569,6 +610,9 @@ _LOCK_WAIT_S = 2.0
 _LOCK_POLL_S = 0.01
 # Rebuilds before giving up on a file that a writer with no lock (an older engine) keeps appending to.
 _REWRITE_TRIES = 3
+# How long a rewrite waits for a writer with no lock to finish a row it had half written to the file just
+# replaced. Between two writes of one row there are microseconds; this is only reached when it never finishes.
+_LATE_WAIT_S = 0.25
 
 
 def _lock_path(tracker: Path) -> Path:
@@ -682,19 +726,43 @@ def _pread(fd: int, end: int, start: int = 0) -> bytes:
     return b"".join(chunks)
 
 
-def _carry_over(dir_fd: int, name: str, late: bytes) -> None:
-    """Append ``late``, rows a writer added to the file just replaced, to the file that replaced it.
+def _append_bytes(dir_fd: int, name: str, data: bytes) -> None:
+    with safe_write.open_append_at(dir_fd, name) as f:
+        while data:  # the bytes as they are: they need not be UTF-8
+            data = data[os.write(f.fileno(), data) :]
 
-    Best-effort: the session's own row is already in place, and these rows were
-    lost before this existed. They may repeat a session; the next Stop tidies.
+
+def _carry_over(old_fd: int, start: int, dir_fd: int, name: str) -> None:
+    """Append what a writer added to the file just replaced, from byte ``start`` on, to the file that replaced it.
+
+    Whole lines go over at once. A last line with no newline is a row its
+    writer is still putting down, and the rest of it will land in the old file
+    too, so it is waited for, up to ``_LATE_WAIT_S``; if it never ends it goes
+    over as it is, with a newline so the next append is not glued to it.
+
+    Never raises. The session's own row is in place by now, so a failure here
+    must not send the Stop to the append fallback and write that row twice;
+    these rows were lost before this existed. They may repeat a session; the
+    next Stop tidies.
     """
-    if not late.strip():
-        return
-    if not late.endswith(b"\n"):
-        late += b"\n"  # or the next append would be glued to it
-    with suppress(OSError), safe_write.open_append_at(dir_fd, name) as f:
-        while late:  # the bytes as they are: they need not be UTF-8
-            late = late[os.write(f.fileno(), late) :]
+    try:
+        at, unfinished = start, b""
+        deadline = time.monotonic() + _LATE_WAIT_S
+        while True:
+            more = _pread(old_fd, os.fstat(old_fd).st_size, at)
+            at += len(more)
+            unfinished += more
+            whole = unfinished.rfind(b"\n") + 1
+            if unfinished[:whole].strip():
+                _append_bytes(dir_fd, name, unfinished[:whole])
+            unfinished = unfinished[whole:]
+            if not unfinished.strip() or time.monotonic() >= deadline:
+                break
+            time.sleep(_LOCK_POLL_S)
+        if unfinished.strip():
+            _append_bytes(dir_fd, name, unfinished + b"\n")
+    except Exception:  # noqa: BLE001, S110 - best-effort, see above
+        pass
 
 
 def _replace_row(tracker: Path, record: dict[str, Any]) -> dict[str, Any]:
@@ -709,10 +777,12 @@ def _replace_row(tracker: Path, record: dict[str, Any]) -> dict[str, Any]:
     busy) can append while this runs. Rows it adds before the size is checked
     again cause a rebuild; if the file keeps growing the row is appended
     instead. Rows it adds to the old file after that check are read from the
-    old file once it is replaced, and appended to the new one. What is left is
-    a writer that opened the old file before the rename and writes after that
-    last read: its row is lost.
-    Raises OSError when the file can't be opened or replaced.
+    old file once it is replaced, and appended to the new one (``_carry_over``,
+    which also waits a moment for a row left half written). What is left is a
+    writer that opened the old file before the rename and starts its row after
+    that last read: its row is lost.
+    Raises OSError when the file can't be opened or replaced; nothing after the
+    rename raises.
     """
     dir_fd = os.open(tracker.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0))
     try:
@@ -724,7 +794,7 @@ def _replace_row(tracker: Path, record: dict[str, Any]) -> dict[str, Any]:
                 if os.fstat(fd).st_size != size:
                     continue
                 safe_write.atomic_write_bytes(tracker, content)
-                _carry_over(dir_fd, tracker.name, _pread(fd, os.fstat(fd).st_size, size))
+                _carry_over(fd, size, dir_fd, tracker.name)
                 return written
             f.write(_dumped(record) + "\n")
             return record
@@ -875,6 +945,8 @@ def _record_tokens(payload: dict[str, Any], transcript_path: Path | None, ctx: r
     # File exists but may still be flushing; poll up to ~3s for usage turns.
     tracker = _tracker_path(ctx.vault)
     state_path = _state_path(tracker, session_id)
+    if state_path is not None and not _is_own_folder(state_path.parent):
+        state_path = None  # a link where the offsets folder goes: read in full, save nothing, sweep nothing
     turns = _poll_for_usage_turns(transcript_path, state_path)
     if state_path is not None:
         _sweep(tracker)

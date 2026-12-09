@@ -9,6 +9,7 @@ bytes are read, with a full read whenever the saved offset no longer fits the fi
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import io
 import json
@@ -613,6 +614,220 @@ def test_a_row_appended_between_the_size_check_and_the_rename_is_carried_over(
     assert tracker.read_bytes().endswith(b"}\n")  # so the next append starts its own line
     _stop(tmp_path / "t.jsonl")
     assert len(_rows(tracker)) == 4
+
+
+def test_a_late_row_written_in_two_parts_is_carried_over_whole(
+    tracker: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A writer with the old file open puts down half a row before the rename and the rest just after it."""
+    tracker.parent.mkdir(parents=True)
+    tracker.write_text(_old_row("old-1", 0), encoding="utf-8")
+    row = _old_row("late-1", 3, turns=9).encode("utf-8")
+    first, rest = row[:60], row[60:]
+    writer = os.open(tracker, os.O_WRONLY | os.O_APPEND)  # opened before the file is replaced: it stays on the old one
+    real_write, real_sleep = safe_write.atomic_write_bytes, time.sleep
+    done: list[str] = []
+
+    def racing(path, data, **kwargs):  # noqa: ANN001, ANN003, ANN202
+        if Path(path) == tracker and not done:
+            os.write(writer, first)  # after the size was checked again
+            real_write(path, data, **kwargs)
+            done.append("renamed")
+            return
+        real_write(path, data, **kwargs)
+
+    def finishing(seconds: float) -> None:
+        if done == ["renamed"]:
+            os.write(writer, rest)  # the writer finishes its row while the Stop waits for it
+            done.append("finished")
+        real_sleep(seconds)
+
+    monkeypatch.setattr(safe_write, "atomic_write_bytes", racing)
+    monkeypatch.setattr(session_tokens.time, "sleep", finishing)
+    try:
+        _stop(_write(tmp_path / "t.jsonl", range(1)))
+        if done == ["renamed"]:
+            os.write(writer, rest)  # a Stop that did not wait: the rest still goes to the old file
+    finally:
+        os.close(writer)
+
+    lines = tracker.read_text(encoding="utf-8").splitlines()
+    assert {r["session_id"]: r["num_turns"] for r in _rows_tolerant(lines)} == {"old-1": 1, "sess-a": 1, "late-1": 9}
+    assert len(lines) == 3  # and no half row beside them
+
+
+def test_a_late_half_row_nobody_finishes_is_kept_as_it_is_and_ends_its_line(
+    tracker: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tracker.parent.mkdir(parents=True)
+    tracker.write_text(_old_row("old-1", 0), encoding="utf-8")
+    half = _old_row("late-1", 3, turns=9)[:60]
+    real = safe_write.atomic_write_bytes
+    late = [half]
+
+    def racing(path, data, **kwargs):  # noqa: ANN001, ANN003, ANN202
+        if Path(path) == tracker and late:
+            with tracker.open("a", encoding="utf-8") as f:
+                f.write(late.pop())
+        return real(path, data, **kwargs)
+
+    monkeypatch.setattr(safe_write, "atomic_write_bytes", racing)
+    monkeypatch.setattr(session_tokens, "_LATE_WAIT_S", 0.05)
+    started = time.monotonic()
+    _stop(_write(tmp_path / "t.jsonl", range(1)))
+
+    assert time.monotonic() - started < 2.0  # the wait for the writer is short and has an end
+    lines = tracker.read_text(encoding="utf-8").splitlines()
+    assert lines.count(half) == 1 and tracker.read_bytes().endswith(b"\n")
+    assert [r["session_id"] for r in _rows_tolerant(lines)] == ["old-1", "sess-a"]
+
+
+@pytest.mark.parametrize("failing", ["fstat", "pread"])
+def test_a_failure_after_the_rename_does_not_write_the_row_twice(
+    tracker: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    """The row is in place once the file is replaced: looking for late rows must not send it to the append."""
+    tracker.parent.mkdir(parents=True)
+    tracker.write_text(_old_row("old-1", 0) + _old_row("old-1", 1, turns=2), encoding="utf-8")
+    old_inode = tracker.stat().st_ino
+    real_write, real_fstat, real_pread = safe_write.atomic_write_bytes, os.fstat, os.pread
+    renamed: list[bool] = []
+
+    def racing(path, data, **kwargs):  # noqa: ANN001, ANN003, ANN202
+        if Path(path) == tracker and not renamed:
+            with tracker.open("a", encoding="utf-8") as f:  # a late row, so there is something to read
+                f.write(_old_row("late-1", 3, turns=9))
+            real_write(path, data, **kwargs)
+            renamed.append(True)
+            return
+        real_write(path, data, **kwargs)
+
+    def fstat(fd: int) -> os.stat_result:
+        found = real_fstat(fd)
+        if renamed and failing == "fstat" and found.st_ino == old_inode:
+            raise OSError(errno.EIO, "Input/output error")
+        return found
+
+    def pread(fd: int, length: int, offset: int) -> bytes:
+        if renamed and failing == "pread" and real_fstat(fd).st_ino == old_inode:
+            raise OSError(errno.EIO, "Input/output error")
+        return real_pread(fd, length, offset)
+
+    monkeypatch.setattr(safe_write, "atomic_write_bytes", racing)
+    monkeypatch.setattr(session_tokens.os, "fstat", fstat)
+    monkeypatch.setattr(session_tokens.os, "pread", pread)
+    event = _stop(_write(tmp_path / "t.jsonl", range(1)))
+    monkeypatch.undo()
+
+    assert event is not None and renamed
+    assert [r["session_id"] for r in _rows(tracker)] == ["old-1", "sess-a"]  # once; the late row could not be read
+
+
+def test_a_linked_offsets_folder_is_neither_swept_nor_written(tracker: Path, tmp_path: Path, parsed: list[int]) -> None:
+    """Any run can write `.scout-logs`, so it can plant a link where the offsets folder goes."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    theirs = [elsewhere / "someone.offset.json", elsewhere / ".notes.md.0123456789ab.tmp"]
+    long_ago = time.time() - session_tokens._STATE_KEEP_S - 60
+    for path in theirs:
+        path.write_text("not this hook's", encoding="utf-8")
+        os.utime(path, (long_ago, long_ago))
+    tracker.parent.mkdir(parents=True)
+    session_tokens._state_dir(tracker).symlink_to(elsewhere, target_is_directory=True)
+
+    transcript = _write(tmp_path / "t.jsonl", range(3))
+    _stop(transcript)
+    _append(transcript, _message(3))
+    _stop(transcript)
+
+    assert sorted(p.name for p in elsewhere.iterdir()) == sorted(p.name for p in theirs)  # nothing removed or added
+    assert parsed == [12, 16]  # a full read each time
+    assert _rows(tracker)[0]["num_turns"] == 4
+
+
+def test_the_sweep_does_not_follow_a_link_swapped_in_for_the_offsets_folder(tracker: Path, tmp_path: Path) -> None:
+    """The check before a Stop and the sweep are two steps: the sweep itself must refuse the link."""
+    _stop(_write(tmp_path / "t.jsonl", range(1)))
+    state_dir = session_tokens._state_dir(tracker)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    theirs = elsewhere / "someone.offset.json"
+    theirs.write_text("not this hook's", encoding="utf-8")
+    long_ago = time.time() - session_tokens._STATE_KEEP_S - 60
+    os.utime(theirs, (long_ago, long_ago))
+    os.utime(state_dir / session_tokens._SWEEP_STAMP, (long_ago, long_ago))  # a sweep is due
+    state_dir.rename(tmp_path / "moved-away")
+    state_dir.symlink_to(elsewhere, target_is_directory=True)
+
+    session_tokens._sweep(tracker)
+
+    assert theirs.exists()
+    assert [p.name for p in elsewhere.iterdir()] == [theirs.name]
+
+
+def test_an_offsets_folder_that_cannot_be_examined_is_not_used(
+    tracker: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, parsed: list[int]
+) -> None:
+    state_dir = session_tokens._state_dir(tracker)
+    real = os.lstat
+
+    def lstat(path, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        if Path(path) == state_dir:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(session_tokens.os, "lstat", lstat)
+    transcript = _write(tmp_path / "t.jsonl", range(3))
+    _stop(transcript)
+    _append(transcript, _message(3))
+    _stop(transcript)
+    monkeypatch.undo()
+
+    assert parsed == [12, 16]  # a full read each time
+    assert not state_dir.exists() and _rows(tracker)[0]["num_turns"] == 4
+
+
+def test_a_sweep_stamp_that_cannot_be_read_means_no_sweep(
+    tracker: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stop(_write(tmp_path / "t.jsonl", range(1)))
+    state_dir = session_tokens._state_dir(tracker)
+    stamp = state_dir / session_tokens._SWEEP_STAMP
+    old = state_dir / "sess-old.offset.json"
+    old.write_text("{}", encoding="utf-8")
+    long_ago = time.time() - session_tokens._STATE_KEEP_S - 60
+    for path in (old, stamp):
+        os.utime(path, (long_ago, long_ago))
+    real = os.stat
+
+    def stat(path, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        if not isinstance(path, int) and Path(path) == stamp:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(session_tokens.os, "stat", stat)
+    session_tokens._sweep(tracker)
+    monkeypatch.undo()
+
+    assert old.exists()
+    session_tokens._sweep(tracker)  # and once the stamp can be read, the sweep that was due runs
+    assert not old.exists()
+
+
+def test_removing_old_files_refuses_a_link_at_the_folder_unless_told_to_follow_it(tmp_path: Path) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    theirs = elsewhere / "someone.offset.json"
+    theirs.write_text("not this hook's", encoding="utf-8")
+    os.utime(theirs, (1_000_000, 1_000_000))
+    link = tmp_path / "link"
+    link.symlink_to(elsewhere, target_is_directory=True)
+
+    session_tokens._remove_older(link, time.time(), lambda name: 0.0)
+    assert theirs.exists()
+
+    session_tokens._remove_older(link, time.time(), lambda name: 0.0, follow_link=True)  # the tracker's own folder
+    assert not theirs.exists()
 
 
 def test_temp_files_a_crashed_write_left_behind_are_removed(
