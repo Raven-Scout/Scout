@@ -1,6 +1,6 @@
 [project]
 name = "scout-engine"
-version = "0.18.17"
+version = "0.18.30"
 description = "Scout engine: CLI, hooks, runners, and Python library for the Scout productivity system."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -22,6 +22,9 @@ dependencies = [
 [project.optional-dependencies]
 full = [
     "textual>=0.63",
+]
+relate = [
+    "relate-db>=1.3,<1.4",
 ]
 dev = [
     "pytest>=8.0",
@@ -55,6 +58,8 @@ select = ["E", "F", "W", "I", "B", "UP"]
 # CLI files use typer.Argument/typer.Option in function defaults — standard Typer idiom, B008 is a false positive here
 "scout/action_items/cli.py" = ["B008"]
 "scout/cli.py" = ["B008"]
+"scout/wishlist/cli.py" = ["B008"]
+"scout/lab/cli.py" = ["B008"]
 
 [tool.mypy]
 python_version = "3.11"
@@ -83,6 +88,12 @@ ignore_missing_imports = true
 module = ["requests", "requests.*"]
 ignore_missing_imports = true
 
+# relate-db is in the optional [relate] extra, not [dev]. CI lint runs in a
+# [dev]-only environment without optional extras installed.
+[[tool.mypy.overrides]]
+module = ["relate", "relate.*"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
@@ -91,6 +102,7 @@ markers = [
     "perf: performance tests (may be skipped in fast CI runs)",
     "concurrency: tests involving multiple processes/threads",
     "slow: tests taking > 1 second",
+    "real_git_config: in-process gate decisions run the real hook_paths.git_config_files (tests/conftest.py)",
     "flaky(reruns, issue): quarantined known flake — rerun a failed call up to `reruns` times (tests/conftest.py); `issue` is the tracking issue URL",
 ]
 

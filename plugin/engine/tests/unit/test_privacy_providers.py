@@ -89,13 +89,13 @@ def test_a_corrupt_record_is_no_consent(home: Path, vault: Path) -> None:
 
 def test_check_refuses_unconsented_provider(home: Path, vault: Path) -> None:
     dummy = DummyRuntime("dummy", provider="openai", caps=TIER_F_REQUIRES, binary=Path("/bin/true"))
-    r = rt_check.check(vault, dummy, reader="autonomous", mode="dreaming", interactive=False)
+    r = rt_check.check(vault, dummy, reader="autonomous", mode="research", interactive=False)
     assert r is not None and r.code == "provider_not_consented"
     assert "scoutctl privacy consent-provider openai" in r.reason
     assert r.exit_code == rt_check.EXIT_REFUSE
     # Consent doesn't lift the local-only exclusion, which the read gate learns in Phase 2.
     consent.consent(vault, "openai")
-    r = rt_check.check(vault, dummy, reader="autonomous", mode="dreaming", interactive=False)
+    r = rt_check.check(vault, dummy, reader="autonomous", mode="research", interactive=False)
     assert r is not None and r.code == "local_only_unenforced"
 
 
@@ -144,7 +144,7 @@ def test_the_consent_record_is_protected_in_both_layers(tmp_path: Path) -> None:
     hook_paths._ROOTS_CACHE.clear()
     record = consent.record_path(env)
     assert record.name == hook_paths.PROVIDER_CONSENT_NAME
-    assert hook_paths.protected_write(record, v, env) == hook_paths.ENGINE
+    assert hook_paths.protected_write(record, v, env) == hook_paths.OWNER_STATE
     assert sbx.decide(sbx.build_rules(v, env), str(record)) == "deny"
     assert hook_paths.protected_token(f"open('{record}', 'w')") is not None
     hook_paths._ROOTS_CACHE.clear()
@@ -165,7 +165,7 @@ def test_the_owners_run_limits_are_protected_in_both_layers(tmp_path: Path) -> N
     hook_paths._ROOTS_CACHE.clear()
     record = limits.run_limits_path(env)
     assert record.name == hook_paths.RUN_LIMITS_NAME
-    assert hook_paths.protected_write(record, v, env) == hook_paths.ENGINE
+    assert hook_paths.protected_write(record, v, env) == hook_paths.OWNER_STATE
     assert sbx.decide(sbx.build_rules(v, env), str(record)) == "deny"
     assert hook_paths.protected_token(f"open('{record}', 'w')") is not None
     hook_paths._ROOTS_CACHE.clear()

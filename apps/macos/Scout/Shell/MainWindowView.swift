@@ -3,9 +3,9 @@ import SwiftUI
 struct MainWindowView: View {
     @State private var selection: SidebarItem
     @EnvironmentObject var appState: AppState
-    @EnvironmentObject var proposalsService: ProposalsDocumentService
     @EnvironmentObject var updates: UpdateService
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
 
     /// `initialSelection` lets the layout tests render the whole window on
     /// any page; the app always opens on Control Center.
@@ -26,17 +26,16 @@ struct MainWindowView: View {
         NavigationSplitView {
             SidebarView(selection: $selection,
                         sessionsBadge: appState.sessionsNeedsYouCount,
-                        proposalsBadge: proposalsService.pendingCount,
-                        wishlistBadge: appState.wishlistDocumentService.activeCount,
-                        researchBadge: appState.researchDocumentService.activeCount,
+                        changesBadge: appState.changesNeedsYouCount,
+                        labBadge: appState.labBadge,
                         settingsBadge: updates.availableCount,
-                        settingsAttention: appState.engineHealth.needsAttention,
-                        healthAttention: appState.runLedgerService.needsAttention,
-                        tabsGated: appState.engineHealth.state.gatesTabs)
+                        settingsAttention: appState.engineNeedsAttention,
+                        healthAttention: appState.runHealthNeedsAttention,
+                        tabsGated: appState.engineGatesTabs)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 240)
         } detail: {
             Group {
-                if Self.showsOnboarding(state: appState.engineHealth.state, selection: selection,
+                if Self.showsOnboarding(gatesTabs: appState.engineGatesTabs,
                                         onboardingActive: appState.onboarding != nil) {
                     if let onboarding = appState.onboarding {
                         // Identity per flow, so a new flow's `.task` runs `start()`.
@@ -50,6 +49,16 @@ struct MainWindowView: View {
                     detail
                 }
             }
+            // Every page, onboarding included: a new version is worth
+            // seeing wherever you are (Settings ▸ Updates has the detail).
+            .safeAreaInset(edge: .top, spacing: 0) {
+                AppUpdateBanner(updates: updates)
+            }
+            // Nothing in the column, the page or the banner above it, may set
+            // its minimum height: either made the split view taller than the
+            // window, and the top of both columns slid under the title bar
+            // (`pageFitsWindowHeight`). After the banner's inset, so it counts.
+            .pageFitsWindowHeight()
             .background(PaperBackdrop())
             .environmentObject(appState.vaultUndo)
             .overlay(alignment: .bottomTrailing) {
@@ -64,6 +73,24 @@ struct MainWindowView: View {
                     isRunning: appState.isUpgradingEngine,
                     retry: { Task { await appState.runEngineUpgrade() } },
                     dismiss: { appState.dismissEngineUpgrade() })
+            }
+            // A sign-in from the health banner, the Health page, a failed run or the notification (#894).
+            .sheet(isPresented: $appState.showsClaudeSignIn) {
+                ClaudeSignInSheet(service: appState.claudeSignIn, flow: appState.claudeSignInFlow,
+                                  close: { appState.showsClaudeSignIn = false })
+            }
+            .environment(\.signInToClaude, StableAction { [appState] (flow: ClaudeSignIn.Flow) in
+                appState.requestClaudeSignIn(flow)
+            })
+            .environment(\.claudeSignInMode, appState.claudeSignInMode)
+            .environment(\.useClaudeLogin, StableAction { [appState] (_: Void) in
+                appState.confirmsUseClaudeLogin = true
+            })
+            .confirmationDialog(ClaudeSignIn.signOutQuestion, isPresented: $appState.confirmsUseClaudeLogin) {
+                Button(ClaudeSignIn.signOutTitle) { Task { await appState.claudeSignIn.signOut() } }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(ClaudeSignIn.signOutConfirmation)
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -97,11 +124,18 @@ struct MainWindowView: View {
 
     /// Pure gate decision (spec §5, Ruling 41): the detail pane shows the
     /// onboarding flow whenever the engine can't back the tabs — or while a
-    /// flow `AppState` keeps is still finishing — except on Settings, which
-    /// stays reachable and offers the same flow in a sheet. Static + pure so
-    /// it can be unit-tested over every `EngineState` without a view.
-    nonisolated static func showsOnboarding(state: EngineState, selection: SidebarItem, onboardingActive: Bool) -> Bool {
-        selection != .settings && (state.gatesTabs || onboardingActive)
+    /// flow `AppState` keeps is still finishing. Settings stays reachable as
+    /// its own window (⌘,, UI audit #10), which offers the same flow in a
+    /// sheet. Static + pure so it can be unit-tested over every `EngineState`
+    /// without a view.
+    nonisolated static func showsOnboarding(state: EngineState, onboardingActive: Bool) -> Bool {
+        showsOnboarding(gatesTabs: state.gatesTabs, onboardingActive: onboardingActive)
+    }
+
+    /// The same decision from `AppState.engineGatesTabs`, which the window
+    /// observes instead of every engine health change.
+    nonisolated static func showsOnboarding(gatesTabs: Bool, onboardingActive: Bool) -> Bool {
+        gatesTabs || onboardingActive
     }
 
     @ViewBuilder
@@ -110,7 +144,7 @@ struct MainWindowView: View {
         case .controlCenter:
             ControlCenterView()
         case .health:
-            HealthView(openSettings: { HelpActions.showEngineSettings { appState.requestedSidebar = .settings } },
+            HealthView(openSettings: { HelpActions.showEngineSettings(openSettings) },
                        logsDirectory: appState.scoutDirectory.appendingPathComponent(".scout-logs"))
                 .environmentObject(appState.runLedgerService)
                 .environmentObject(appState.engineHealth)
@@ -131,32 +165,30 @@ struct MainWindowView: View {
             SchedulesView()
                 .environmentObject(appState.scheduleEditService)
                 .environmentObject(appState.modelSettingsService)
-        case .proposals:
-            ProposalsView()
-                .environmentObject(appState.proposalsDocumentService)
-                .environmentObject(appState.proposalsWriterBox)
-        case .wishlist:
-            PerFileListView(config: .wishlist)
-                .environmentObject(appState.wishlistDocumentService)
-                .environmentObject(appState.perFileWriterBox)
-        case .research:
-            PerFileListView(config: .research)
-                .environmentObject(appState.researchDocumentService)
-                .environmentObject(appState.perFileWriterBox)
+        case .changes:
+            ChangesView(vaultDirectory: appState.scoutDirectory)
+                .environmentObject(appState.changesService)
+                .environmentObject(appState.changesDecisions)
+                .environment(\.openKBNote, StableAction { [appState] in appState.requestOpenKBNote($0) })
+        case .lab:
+            LabListView()
+                .environmentObject(appState.labService)
+                .environment(\.openKBNote, StableAction { [appState] in appState.requestOpenKBNote($0) })
         case .knowledgeBase:
-            KnowledgeBaseView(pendingNote: $appState.pendingKBNote, privacy: appState.knowledgeBasePrivacy)
+            KnowledgeBaseView(pendingNote: $appState.pendingKBNote, privacy: appState.knowledgeBasePrivacy,
+                              openLab: { [appState] in appState.requestedSidebar = .lab })
                 .environmentObject(appState.knowledgeBaseService)
                 .environmentObject(appState.knowledgeBaseWriterBox)
-        case .settings:
-            SettingsView()
         }
     }
 }
 
-/// `nonisolated`: a plain value the pure gate/dimming rules
-/// (`showsOnboarding`, `SidebarView.isDimmed`) compare off the main actor.
+/// The main window's pages. Settings isn't one: it is the ⌘, window
+/// (UI audit #10), which the sidebar's Settings row opens.
+/// `nonisolated`: a plain value the pure dimming rule (`SidebarView.isDimmed`)
+/// compares off the main actor.
 nonisolated enum SidebarItem: Hashable, CaseIterable {
-    case controlCenter, health, sessions, actionItems, schedules, proposals, wishlist, research, knowledgeBase, settings
+    case controlCenter, health, sessions, actionItems, schedules, changes, lab, knowledgeBase
 
     /// Short label shown in the bottom status bar's "view" cell.
     var statusLabel: String {
@@ -166,11 +198,9 @@ nonisolated enum SidebarItem: Hashable, CaseIterable {
         case .sessions:      return "sessions"
         case .actionItems:   return "actions"
         case .schedules:     return "schedules"
-        case .proposals:     return "proposals"
-        case .wishlist:      return "wishlist"
-        case .research:      return "research"
+        case .changes:       return "changes"
+        case .lab:           return "lab"
         case .knowledgeBase: return "knowledge"
-        case .settings:      return "settings"
         }
     }
 }

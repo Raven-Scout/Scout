@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import time
 from collections.abc import Callable, Coroutine
 from pathlib import Path
 from typing import Any, TypeVar
@@ -103,6 +104,24 @@ def _status(screen: DashboardScreen) -> str:
 
 def _detail(screen: DashboardScreen) -> str:
     return _text(screen.query_one("#detail-panel", Static))
+
+
+async def _detail_showing(pilot: Any, screen: DashboardScreen, expected: str) -> str:
+    """The detail panel's text, once it holds `expected`.
+
+    Highlighting a row posts a message that goes from the list up to the screen, which then fills the panel.
+    `pilot.pause()` is no wait for that: it returns once the process has used almost no CPU for 20 ms, and a
+    process kept off the CPU on a busy runner looks just like that with the message still on its way. The
+    panel then read empty (#921). So this waits for the text itself.
+    """
+    deadline = time.monotonic() + 30
+    while True:
+        await pilot.pause()
+        text = _detail(screen)
+        if expected in text:
+            return text
+        assert time.monotonic() < deadline, f"the detail panel never showed {expected!r}: {text!r}"
+        await asyncio.sleep(0.01)
 
 
 def _highlight(screen: DashboardScreen, title: str) -> None:
@@ -359,8 +378,7 @@ def test_detail_panel_shows_details_and_links_for_the_highlighted_item(daily: Pa
             screen = pilot.app.screen
             assert isinstance(screen, DashboardScreen)
             _highlight(screen, "Land the parser fix")
-            await pilot.pause()
-            detail = _detail(screen)
+            detail = await _detail_showing(pilot, screen, "Source: https://example.com/thread")
             assert "Source: https://example.com/thread" in detail
             assert "Links: https://example.com/thread" in detail
             assert "kb://knowledge-base/rollout-plan" in detail
@@ -374,8 +392,7 @@ def test_detail_panel_says_no_details_for_a_bare_item(daily: Path) -> None:
             screen = pilot.app.screen
             assert isinstance(screen, DashboardScreen)
             _highlight(screen, "Reply to Priya")
-            await pilot.pause()
-            assert _detail(screen) == "No details"
+            assert await _detail_showing(pilot, screen, "No details") == "No details"
 
     _run(body)
 
@@ -393,8 +410,7 @@ def test_detail_panel_reports_a_note_count(tmp_path: Path, monkeypatch: pytest.M
             screen = pilot.app.screen
             assert isinstance(screen, DashboardScreen)
             _highlight(screen, "Land the fix")
-            await pilot.pause()
-            assert "Notes: 1" in _detail(screen)
+            assert "Notes: 1" in await _detail_showing(pilot, screen, "Notes: 1")
 
     _run(body)
 

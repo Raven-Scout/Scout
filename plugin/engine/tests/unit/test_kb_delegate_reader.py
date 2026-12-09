@@ -197,6 +197,35 @@ def test_bad_delegate_entries_are_dropped_with_a_warning(overlay: dict[str, Any]
     assert "privacy-overlay-invalid" in policy.warnings
 
 
+def test_ignore_sync_only_counts_only_written_as_a_plain_true() -> None:
+    """Like include_private: a YAML 1.1 ``yes`` or a quoted ``"true"`` widens nothing, with a warning."""
+    text = (
+        "privacy:\n  delegates:\n"
+        "    duet:\n      ignore_sync_only: true\n"
+        "    yes-flag:\n      ignore_sync_only: yes\n"
+        '    quoted:\n      ignore_sync_only: "true"\n'
+        "    on-flag:\n      ignore_sync_only: on\n"
+        "    one:\n      ignore_sync_only: 1\n"
+        "    plain: {}\n"
+    )
+    policy = policy_from_config_text(text)
+    assert {d.id: d.ignore_sync_only for d in policy.delegates} == {
+        "duet": True,
+        "yes-flag": False,
+        "quoted": False,
+        "on-flag": False,
+        "one": False,
+        "plain": False,
+    }
+    assert {d.id: d.include_private for d in policy.delegates} == dict.fromkeys(
+        ("duet", "yes-flag", "quoted", "on-flag", "one", "plain"), False
+    )
+    assert "privacy-overlay-invalid" in policy.warnings
+    delegates = policy.to_json()["delegates"]
+    assert delegates["duet"] == {"include_private": False, "ignore_sync_only": True}
+    assert delegates["plain"] == {"include_private": False}  # absent when off: other vaults' policy hash stays
+
+
 def test_the_policy_json_names_delegates_only_when_set() -> None:
     assert "delegates" not in policy_from_overlay(None).to_json()
     data = policy_from_overlay({"delegates": {"duet": {"include_private": True}, "grok": {}}}).to_json()
@@ -249,10 +278,12 @@ def test_a_plain_true_widens_and_false_is_quiet() -> None:
     assert policy.warnings == ()
 
 
-def test_a_later_duplicate_key_decides_as_loading_does() -> None:
+def test_a_duplicate_delegate_id_is_dropped_with_a_warning() -> None:
+    """Loading keeps the later key, which could widen silently (review of #888): an id written twice sees nothing."""
     text = "privacy:\n  delegates:\n    duet:\n      include_private: true\n    duet:\n      include_private: yes\n"
-    (duet,) = policy_from_config_text(text).delegates
-    assert duet.include_private is False
+    policy = policy_from_config_text(text)
+    assert policy.delegates == ()
+    assert "privacy-overlay-invalid" in policy.warnings
 
 
 def test_an_id_with_a_trailing_newline_is_dropped() -> None:

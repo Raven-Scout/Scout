@@ -15,7 +15,15 @@ struct SchedulesView: View {
     @State private var staleBannerVisible = false
     @State private var stalenessDetail: String?
     @State private var errorProblem: Problem?
-    @State private var isInitialLoading = true
+    /// A Run now from this page that didn't start (UI audit #56): the
+    /// engine's words go behind Details.
+    @State private var fireNowProblem: Problem?
+    /// A load this page asked for is in flight: on opening, Retry, or Reload
+    /// now. A schedule the service already holds stays on screen meanwhile;
+    /// this only turns a failed load's error into the spinner while the page
+    /// tries again. It starts true so a page opened onto a failed load never
+    /// draws the old error first.
+    @State private var isRefreshing = true
     /// The page's width, for `DetailPaneLayout` (UI audit C6).
     @State private var pageWidth: CGFloat?
     /// The open slot form has unsaved edits: the pane must not close over it.
@@ -26,8 +34,8 @@ struct SchedulesView: View {
     @ObservedObject private var drafts = SlotDraftStore.shared
 
     /// Run health's `slot.*` findings ("hasn't run for 3 days"), by slot
-    /// key. `AppState` re-publishes the run ledger's changes, so this page
-    /// redraws when they arrive.
+    /// key. Read inside `Observing(appState.runLedgerService)`: `AppState`
+    /// re-publishes none of the ledger's changes.
     private var slotWarnings: [String: [RunOutcomeDisplay.SlotWarning]] {
         RunOutcomeDisplay.slotWarnings(appState.runLedgerService.health)
     }
@@ -56,7 +64,9 @@ struct SchedulesView: View {
                     onFireNow: handleFireNow,
                     onRevertNewDraft: detailIsNewDraft ? { finishNewDraft(key: newDraftSlot?.key); selectedSlotKey = nil } : nil,
                     defaultModel: modelSettings.settings?.default.model,
-                    onDirtyChange: { detailIsDirty = $0 }
+                    onDirtyChange: { detailIsDirty = $0 },
+                    existingKeys: Set(service.slots.map(\.key)),
+                    firingKeys: appState.firingSlotKeys
                 )
                 .frame(width: width)
                 .overlay(alignment: .topTrailing) {
@@ -82,8 +92,21 @@ struct SchedulesView: View {
             // A new slot added before leaving the page comes back with it.
             // (ScheduleEditService reconciles stored drafts on every load.)
             if newDraftSlot == nil { newDraftSlot = drafts.pendingNewSlot }
-            await reload()
+            // The model settings feed only the editor's Model field: fetched
+            // beside the schedule, so the list never waits on them.
+            async let models: Void = loadModelSettings()
+            await refresh()
+            await models
         }
+    }
+
+    /// The page's load-failed state: plain words, the engine's output under
+    /// Details.
+    static func loadFailedProblem(_ message: String) -> Problem {
+        Problem(severity: .error, title: "Couldn't load the schedule",
+                impact: "Scout won't change the schedule until it can read it.",
+                fix: "Try again. If it keeps failing, open Settings ▸ Engine and choose Check now.",
+                details: message)
     }
 
     /// The notice for edits a reload dropped because their slot left the
@@ -101,6 +124,7 @@ struct SchedulesView: View {
     private var masterPane: some View {
         VStack(alignment: .leading, spacing: 0) {
             SchedulesHeader(
+                isLoaded: service.loadState == .loaded,
                 slotCount: service.slots.count,
                 typeCount: typeCount,
                 viewMode: $viewMode,
@@ -115,15 +139,29 @@ struct SchedulesView: View {
             if let problem = errorProblem {
                 errorBanner(problem)
             }
+            if let problem = fireNowProblem {
+                ProblemView(problem: problem, onDismiss: { fireNowProblem = nil })
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 8)
+            }
             if !drafts.droppedSlotNames.isEmpty {
                 droppedEditsBanner
             }
 
-            SchedulesFilterChips(filterMode: $filterMode, slots: service.slots)
-            Divider().background(DS.Rule.soft)
+            if Self.showsFilterChips(loadState: service.loadState, slotCount: service.slots.count) {
+                SchedulesFilterChips(filterMode: $filterMode, slots: service.slots)
+                Divider().background(DS.Rule.soft)
+            }
 
             content
         }
+    }
+
+    /// The filter chips count schedules ("All 3"), so they show only for a
+    /// loaded schedule with something in it: never "All 0" while the page
+    /// doesn't yet know what the schedule holds.
+    static func showsFilterChips(loadState: ScheduleLoadState, slotCount: Int) -> Bool {
+        loadState == .loaded && slotCount > 0
     }
 
     /// What the master pane shows. A failed load is its own state: showing the
@@ -136,23 +174,32 @@ struct SchedulesView: View {
         case slots
     }
 
+    /// The spinner is for a schedule that has never loaded. Once one has, the
+    /// page shows what the service holds at once, on every visit, while any
+    /// refresh runs behind it (`isRefreshing` is ignored then). After a
+    /// failed load the page shows the error, or the spinner while it is
+    /// trying again.
     static func contentState(
-        isInitialLoading: Bool,
         loadState: ScheduleLoadState,
+        isRefreshing: Bool,
         hasVisibleSlots: Bool,
         hasNewDraft: Bool
     ) -> ContentState {
-        if case .failed(let message) = loadState { return .loadFailed(message) }
-        if isInitialLoading || loadState == .notLoaded { return .loading }
-        if !hasVisibleSlots && !hasNewDraft { return .empty }
-        return .slots
+        switch loadState {
+        case .notLoaded:
+            return .loading
+        case .failed(let message):
+            return isRefreshing ? .loading : .loadFailed(message)
+        case .loaded:
+            return !hasVisibleSlots && !hasNewDraft ? .empty : .slots
+        }
     }
 
     @ViewBuilder
     private var content: some View {
         switch Self.contentState(
-            isInitialLoading: isInitialLoading,
             loadState: service.loadState,
+            isRefreshing: isRefreshing,
             hasVisibleSlots: !filteredSlots.isEmpty,
             hasNewDraft: newDraftSlot != nil
         ) {
@@ -169,20 +216,19 @@ struct SchedulesView: View {
             emptyState
         case .slots:
             switch viewMode {
-            case .table:
-                SchedulesMasterTable(
-                    slots: filteredSlots,
-                    newDraftSlot: newDraftSlot,
-                    selectedSlotKey: $selectedSlotKey,
-                    warnings: slotWarnings
-                )
-            case .cards:
-                SchedulesMasterCards(
-                    slots: filteredSlots,
-                    newDraftSlot: newDraftSlot,
-                    selectedSlotKey: $selectedSlotKey,
-                    warnings: slotWarnings
-                )
+            case .table, .cards:
+                // One list around both, so the picker keeps its focus.
+                // Observing redraws only the list when the run ledger changes
+                // (slot warnings), not the whole page.
+                Observing(appState.runLedgerService) {
+                    SchedulesMasterList(
+                        cards: viewMode == .cards,
+                        slots: filteredSlots,
+                        newDraftSlot: newDraftSlot,
+                        selectedSlotKey: $selectedSlotKey,
+                        warnings: slotWarnings
+                    )
+                }
             case .timeline:
                 SchedulesTimelineView(
                     slots: filteredSlots,
@@ -197,24 +243,13 @@ struct SchedulesView: View {
         VStack(spacing: 16) {
             Spacer()
             Image(systemName: "exclamationmark.triangle")
-                .font(DS.sans(36))
+                .font(DS.symbol(36))
                 .foregroundStyle(DS.Status.err)
-            Text("Couldn't load the schedule")
-                .font(DS.serif(20, weight: .medium))
-                .foregroundStyle(DS.Ink.p2)
-            Text("Scout won't change the schedule until it can read it.")
-                .font(DS.sans(13))
-                .foregroundStyle(DS.Ink.p3)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 420)
-            Text(message)
-                .font(DS.mono(11))
-                .foregroundStyle(DS.Ink.p3)
-                .lineLimit(6)
-                .textSelection(.enabled)
-                .frame(maxWidth: 420)
-            Button("Retry") { Task { await reload() } }
-                .buttonStyle(.dsPrimary)
+            // scoutctl's own output goes behind Details (UI audit #56).
+            ProblemView(problem: Self.loadFailedProblem(message),
+                        actions: [.retry { Task { await reloadNow() } }],
+                        style: .inline)
+                .frame(maxWidth: 460)
             Spacer()
         }
         .frame(maxWidth: .infinity)
@@ -225,13 +260,13 @@ struct SchedulesView: View {
         VStack(spacing: 16) {
             Spacer()
             Image(systemName: "calendar.badge.plus")
-                .font(DS.sans(36))
+                .font(DS.symbol(36))
                 .foregroundStyle(DS.Ink.p4)
             Text("No schedules yet")
-                .font(DS.serif(20, weight: .medium))
+                .dsFont(.title, .serif, weight: .medium)
                 .foregroundStyle(DS.Ink.p2)
             Text("A schedule tells Scout when to run by itself, such as a briefing every weekday morning. Add one to get started.")
-                .font(DS.sans(13))
+                .font(DS.font(.body))
                 .foregroundStyle(DS.Ink.p3)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 420)
@@ -244,45 +279,20 @@ struct SchedulesView: View {
 
     // MARK: - Banners
 
-    @ViewBuilder
     private var staleBanner: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(DS.Status.warn)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("The schedule changed outside the app")
-                    .font(DS.sans(13, weight: .medium))
-                    .foregroundStyle(DS.Ink.p1)
-                if let detail = stalenessDetail {
-                    Text(detail).font(DS.sans(11)).foregroundStyle(DS.Ink.p3)
-                }
-            }
-            Spacer()
-            Button("Reload now") {
-                Task { await reload(); staleBannerVisible = false }
-            }
-            .buttonStyle(.dsPrimary)
-            Button("Dismiss") { staleBannerVisible = false }
-                .buttonStyle(.dsSecondary)
-        }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 10)
-        .background(DS.Status.warn.opacity(0.15))
+        DSBanner(tone: .warning, title: "The schedule changed outside the app",
+                 message: stalenessDetail,
+                 actions: [ProblemAction("Reload now") { Task { await reloadNow(); staleBannerVisible = false } }],
+                 onDismiss: { staleBannerVisible = false })
+            .padding(.horizontal, 24)
+            .padding(.vertical, 8)
     }
 
     private var droppedEditsBanner: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(DS.Status.warn)
-            Text(Self.droppedEditsText(drafts.droppedSlotNames))
-                .font(DS.sans(13))
-                .foregroundStyle(DS.Ink.p1)
-            Spacer()
-            Button("Dismiss") { drafts.clearDropped() }
-                .buttonStyle(.plainHit)
-                .foregroundStyle(DS.Ink.p3)
-        }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 10)
-        .background(DS.Status.warn.opacity(0.15))
+        DSBanner(tone: .warning, title: Self.droppedEditsText(drafts.droppedSlotNames),
+                 onDismiss: { drafts.clearDropped() })
+            .padding(.horizontal, 24)
+            .padding(.vertical, 8)
     }
 
     /// A failed write: the plain title and what to do, with the engine's own
@@ -295,8 +305,15 @@ struct SchedulesView: View {
 
     // MARK: - Derived values
 
+    /// The schedules every view lists, in the order it lists them.
     private var filteredSlots: [Slot] {
-        filterMode.apply(to: service.slots)
+        Self.listedSlots(service.slots, filter: filterMode)
+    }
+
+    /// The chosen filter's schedules by time of day (`SchedulesOrder`), for
+    /// the Table, Cards and Timeline views and the arrow keys alike.
+    static func listedSlots(_ slots: [Slot], filter: SchedulesFilterMode) -> [Slot] {
+        SchedulesOrder.byTimeOfDay(filter.apply(to: slots))
     }
 
     private var typeCount: Int {
@@ -358,23 +375,46 @@ struct SchedulesView: View {
         selectedSlotKey = key
     }
 
-    private func reload() async {
-        // Best effort: an engine without `scoutctl model` leaves the settings
-        // nil and the model picker hidden. Never blocks the schedule load.
-        try? await modelSettings.load()
-        // A failure lands in `service.loadState`, which the master pane
-        // shows as the load-failed state (with Retry) instead of a banner.
-        try? await service.loadAll()
-        isInitialLoading = false
+    /// Bring the schedule up to date behind whatever the page is showing.
+    /// The service loads it at launch and reloads it whenever the file
+    /// changes, so on opening this is a check of the file against what was
+    /// last loaded: nothing runs when they match, and a schedule that never
+    /// loaded or failed to load is loaded now. `force` reloads regardless
+    /// (Retry, Reload now), which also takes the file's new date as the
+    /// baseline a save is checked against.
+    ///
+    /// A failure lands in `service.loadState`, which the master pane shows
+    /// as the load-failed state (with Retry) instead of a banner.
+    private func refresh(force: Bool = false) async {
+        isRefreshing = true
+        if force {
+            try? await service.loadAll()
+        } else {
+            await service.reloadIfChangedOnDisk()
+        }
+        isRefreshing = false
     }
 
-    private func handleSave(_ saved: Slot) async {
+    /// Retry and Reload now: read the schedule again whatever the file says,
+    /// then the model settings, which a failed first try may have missed.
+    private func reloadNow() async {
+        await refresh(force: true)
+        await loadModelSettings()
+    }
+
+    /// Best effort: an engine without `scoutctl model` leaves the settings
+    /// nil and the model picker hidden.
+    private func loadModelSettings() async {
+        try? await modelSettings.load()
+    }
+
+    /// `baseline` is the slot as the form last saw it, which the edit was
+    /// typed against (not `service.slots` now: a reload may have landed).
+    private func handleSave(_ saved: Slot, baseline: Slot) async {
         if detailIsNewDraft {
             await saveNewDraft(saved)
         } else {
-            guard let key = selectedSlotKey,
-                  let original = service.slots.first(where: { $0.key == key }) else { return }
-            await saveExistingSlot(saved, original: original)
+            await saveExistingSlot(saved, baseline: baseline)
         }
     }
 
@@ -391,6 +431,7 @@ struct SchedulesView: View {
         let draftKey = newDraftSlot?.key
         do {
             let change = try await service.update(actionName: "Add Schedule") { $0 + [slot] }
+            clearStaleNotice()
             finishNewDraft(key: draftKey)
             selectedSlotKey = slot.key
             registerUndo(change)
@@ -408,6 +449,18 @@ struct SchedulesView: View {
         }
     }
 
+    private func clearStaleNotice() {
+        staleBannerVisible = false
+        stalenessDetail = nil
+    }
+
+    /// A save to a schedule that was removed outside the app.
+    static func removedSlotProblem(_ key: String) -> Problem {
+        Problem(severity: .warning,
+                title: "\(DisplayName.slotKey(key)) was removed outside the app",
+                impact: "Your edits to it weren't saved: that schedule no longer exists.")
+    }
+
     /// Shared write-problem wording (C10) for the error banner. The details
     /// stay in `Problem.details`, which `ProblemView` shows only behind
     /// "Details", never on a visible line under the title.
@@ -417,18 +470,23 @@ struct SchedulesView: View {
                        title: write.title, impact: write.message, details: write.details)
     }
 
-    private func saveExistingSlot(_ saved: Slot, original: Slot) async {
+    private func saveExistingSlot(_ saved: Slot, baseline: Slot) async {
         do {
-            registerUndo(try await service.update(actionName: "Edit Schedule") { slots in
-                slots.map { $0.key == original.key ? saved : $0 }
-            })
+            registerUndo(try await service.saveSlot(saved, baseline: baseline))
+            // The save went through, so a "not saved" notice is settled.
+            clearStaleNotice()
         } catch let written as ScheduleReloadAfterWriteError {
             // Saved; the next successful load settles the form's draft.
             registerUndo(written.change)
             errorProblem = Self.problem(written, action: "save the schedule")
         } catch let stale as StaleScheduleError {
-            staleBannerVisible = true
-            stalenessDetail = stale.errorDescription
+            if let key = stale.removedSlot {
+                // Nothing to reload into: say so, without "Reload now".
+                errorProblem = Self.removedSlotProblem(key)
+            } else {
+                staleBannerVisible = true
+                stalenessDetail = stale.errorDescription
+            }
         } catch {
             errorProblem = Self.problem(error, action: "save the schedule")
         }
@@ -484,6 +542,24 @@ struct SchedulesView: View {
     }
 
     private func handleFireNow(_ key: String) async {
+        fireNowProblem = nil
         await appState.fireNow(slotKey: key)
+        fireNowProblem = Self.fireNowProblem(appState.fireNowError, slotKey: key)
+    }
+
+    /// The banner for a Run now that didn't start, or nil when it did.
+    /// `AppState.fireNowError` carries scoutctl's own words, which go
+    /// behind Details, never on a visible line.
+    static func fireNowProblem(_ error: String?, slotKey: String) -> Problem? {
+        guard let error, !error.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let name = DisplayName.slotKey(slotKey)
+        if error.contains("already being started") {
+            return Problem(severity: .info, title: "\(name) is already starting",
+                           impact: "Scout ignored the second Run now.", details: error)
+        }
+        return Problem(severity: .error, title: "Couldn't start \(name)",
+                       impact: "Scout's engine didn't start the run.",
+                       fix: "Try again in a minute. If it keeps failing, open Settings ▸ Engine and choose Check now.",
+                       details: error)
     }
 }

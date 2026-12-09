@@ -1,10 +1,14 @@
 import SwiftUI
 
-/// The Health page: are scheduled runs happening, and did they do what they
-/// should? Lists every run-health finding with how to fix it, then the recent
-/// runs from the run ledger in plain words — skips and why, timeouts, runs
-/// without write protection, and protected files Scout had to put back.
-/// Run protection's settings live in Settings ▸ Engine (card C9).
+/// The Health page: are scheduled runs happening, and is there anything the
+/// owner has to do? One sentence says so (`HealthVerdict`), then every
+/// run-health finding and engine warning in three groups by who has to act
+/// (`HealthGroup`): "Needs you" open, the other two closed behind a count.
+/// Each is a card in plain words (`HealthCardView`), with the engine's own
+/// behind "Technical details".
+/// Then the recent runs from the run ledger in plain words — skips and why,
+/// timeouts, runs without write protection, and protected files Scout had to
+/// put back. Run protection's settings live in Settings ▸ Engine (card C9).
 struct HealthView: View {
     @EnvironmentObject var ledgerService: RunLedgerService
     @EnvironmentObject var engineHealth: EngineHealthService
@@ -15,20 +19,26 @@ struct HealthView: View {
 
     @State private var filter: HealthPanelModel.Filter = .all
     @State private var everythingElseExpanded = false
+    @State private var reviewedExpanded = false
+    /// The closed groups the owner has opened. "Needs you" is always open.
+    @State private var openGroups: Set<HealthGroup> = []
 
     private var model: HealthPanelModel {
-        HealthPanelModel(ledger: ledgerService.ledger, doctor: engineHealth.doctor, filter: filter)
+        HealthPanelModel(ledger: ledgerService.ledger, doctor: engineHealth.doctor,
+                         doctorError: engineHealth.lastError, filter: filter)
     }
 
     var body: some View {
-        ScrollView {
-            // A plain VStack, like ProposalsView (#83): every row is materialised anyway.
+        // Built once per render: the header and the body read the same one.
+        let model = self.model
+        return ScrollView {
+            // A plain VStack (#83): every row is materialised anyway.
             VStack(alignment: .leading, spacing: 18) {
-                header
+                header(model.verdict)
                 switch ledgerService.state {
                 case .loading:
-                    ProgressView("Reading the run history…")
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    // The header's sentence says the page is still reading.
+                    EmptyView()
                 case .unsupported(let message):
                     notice(message, buttonTitle: "Open Settings", action: openSettings)
                 case .failed(let message):
@@ -51,30 +61,37 @@ struct HealthView: View {
 
     // MARK: Header
 
-    private var header: some View {
+    private func header(_ verdict: HealthVerdict) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 14) {
                 Text("Health")
-                    .font(DS.serif(28, weight: .medium))
+                    .dsFont(.display, .serif, weight: .medium)
                     .foregroundStyle(DS.Ink.p1)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
                 if let checked = ledgerService.lastChecked {
                     Text("Checked \(checked.formatted(date: .omitted, time: .shortened))")
-                        .font(DS.sans(12))
+                        .font(DS.font(.label))
                         .foregroundStyle(DS.Ink.p3)
                 }
                 Button("Check now") { Task { await ledgerService.refresh() } }
-                    .buttonStyle(.plainHit)
-                    .font(DS.sans(12))
+                    .buttonStyle(.ds(.secondary, size: .small))
             }
-            if ledgerService.ledger != nil {
-                HStack(spacing: 8) {
-                    Circle().fill(color(for: model.severity)).frame(width: 8, height: 8)
-                        .accessibilityHidden(true)
-                    Text(model.headline).font(DS.sans(14, weight: .medium)).foregroundStyle(DS.Ink.p1)
+            // The engine's notice stands alone when the run history can't be read at all.
+            if showsVerdict {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if verdict.level == .loading {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Circle().fill(color(for: verdict.level)).frame(width: 8, height: 8)
+                            .accessibilityHidden(true)
+                    }
+                    Text(verdict.sentence).font(DS.font(.headline, weight: .medium)).foregroundStyle(DS.Ink.p1)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Text(model.summary).font(DS.sans(13)).foregroundStyle(DS.Ink.p3)
+                if let detail = verdict.detail {
+                    Text(detail).font(DS.font(.body)).foregroundStyle(DS.Ink.p3)
+                }
             }
         }
         .padding(.bottom, 6)
@@ -83,33 +100,66 @@ struct HealthView: View {
 
     // MARK: Loaded
 
+    /// The verdict is drawn while the run history is loading or loaded; a history that can't be read
+    /// shows the engine's notice instead.
+    private var showsVerdict: Bool {
+        switch ledgerService.state {
+        case .loading, .loaded: true
+        case .unsupported, .failed: false
+        }
+    }
+
     @ViewBuilder
     private func loaded(_ model: HealthPanelModel) -> some View {
-        if model.groups.isEmpty && model.engineIssues.isEmpty {
-            Text("Nothing needs fixing.")
-                .font(DS.sans(13))
-                .foregroundStyle(DS.Ink.p2)
-        }
-        ForEach(model.groups) { group in
-            VStack(alignment: .leading, spacing: 8) {
-                sectionLabel(group.group.title)
-                ForEach(group.findings, id: \.id) { finding in
-                    FindingRow(finding: finding, tone: group.group == .red ? DS.Status.err : DS.Status.warn,
-                               vaultDirectory: logsDirectory?.deletingLastPathComponent())
+        // A group with no cards isn't in `cardGroups`, so it isn't drawn; with none at all the
+        // sentence above is the whole answer.
+        ForEach(model.cardGroups) { group in
+            if group.group == .needsYou {
+                VStack(alignment: .leading, spacing: 8) {
+                    sectionLabel(Self.groupLabel(group))
+                    cards(group)
+                }
+            } else {
+                DisclosureGroup(isExpanded: isOpen(group.group)) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if let caption = group.group.note {
+                            Text(caption).font(DS.font(.label)).foregroundStyle(DS.Ink.p3)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        cards(group)
+                    }
+                    .padding(.top, 6)
+                } label: {
+                    Text(Self.groupLabel(group))
+                        .font(DS.font(.body, weight: .medium))
+                        .foregroundStyle(DS.Ink.p2)
                 }
             }
         }
-        if !model.engineIssues.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                sectionLabel("Scout's engine")
-                ForEach(model.engineIssues) { EngineIssueRow(issue: $0) }
+        if !model.reviewedIssues.isEmpty {
+            DisclosureGroup(isExpanded: $reviewedExpanded) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("You looked at these and marked them reviewed. Each comes back on its own if what it's about changes.")
+                        .font(DS.font(.label)).foregroundStyle(DS.Ink.p3)
+                        .fixedSize(horizontal: false, vertical: true)
+                    ForEach(model.reviewedCards) { card in
+                        HealthCardView(card: card, group: .upkeep,
+                                       vaultDirectory: logsDirectory?.deletingLastPathComponent(),
+                                       openSettings: openSettings, setReviewed: setReviewed)
+                    }
+                }
+                .padding(.top, 6)
+            } label: {
+                Text("Reviewed (\(model.reviewedIssues.count))")
+                    .font(DS.font(.body, weight: .medium))
+                    .foregroundStyle(DS.Ink.p2)
             }
         }
         if !model.everythingElse.isEmpty {
             DisclosureGroup(isExpanded: $everythingElseExpanded) {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(Array(model.everythingElse.enumerated()), id: \.offset) { _, note in
-                        Text(note).font(DS.sans(12)).foregroundStyle(DS.Ink.p2)
+                        Text(PlainText.codeSpans(note)).font(DS.font(.label)).foregroundStyle(DS.Ink.p2)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .textSelection(.enabled)
                     }
@@ -117,14 +167,14 @@ struct HealthView: View {
                 .padding(.top, 6)
             } label: {
                 Text("Everything else (\(model.everythingElse.count))")
-                    .font(DS.sans(13, weight: .medium))
+                    .font(DS.font(.body, weight: .medium))
                     .foregroundStyle(DS.Ink.p2)
             }
         }
         HStack(spacing: 10) {
             Text("Write protection and privacy checks are set in Settings ▸ Engine.")
-                .font(DS.sans(12)).foregroundStyle(DS.Ink.p3)
-            Button("Open Settings", action: openSettings).buttonStyle(.plainHit).font(DS.sans(12))
+                .font(DS.font(.label)).foregroundStyle(DS.Ink.p3)
+            Button("Open Settings", action: openSettings).buttonStyle(.dsLink)
         }
         runsSection(model)
     }
@@ -140,26 +190,60 @@ struct HealthView: View {
                 .pickerStyle(.segmented)
                 .fixedSize()
             }
+            Text(PlainText.codeSpans(model.summary)).font(DS.font(.body)).foregroundStyle(DS.Ink.p3)
             if model.runs.isEmpty {
                 Text(filter == .all ? "No scheduled runs in the last two weeks." : "No runs need attention.")
-                    .font(DS.sans(13)).foregroundStyle(DS.Ink.p3)
+                    .font(DS.font(.body)).foregroundStyle(DS.Ink.p3)
             }
             ForEach(model.runs) { line in
                 RunLedgerRow(line: line, logsDirectory: logsDirectory)
                 Rectangle().fill(DS.Rule.soft).frame(height: 0.5)
             }
             if ledgerService.ledger?.truncated == true {
-                Text("Older runs aren't shown.").font(DS.sans(11)).foregroundStyle(DS.Ink.p4)
+                Text("Older runs aren't shown.").font(DS.font(.caption)).foregroundStyle(DS.Ink.p4)
             }
         }
     }
 
 
+    private func setReviewed(_ review: HealthSummary.Review, _ reviewed: Bool) async -> String? {
+        await engineHealth.setReviewed(review, reviewed: reviewed)
+    }
+
+    // MARK: Groups
+
+    /// "Needs you (2)": a group's name and how many cards it holds.
+    nonisolated static func groupLabel(_ group: HealthPanelModel.CardGroup) -> String {
+        "\(group.group.title) (\(group.cards.count))"
+    }
+
+    private func isOpen(_ group: HealthGroup) -> Binding<Bool> {
+        Binding(get: { openGroups.contains(group) },
+                set: { open in
+                    if open { openGroups.insert(group) } else { openGroups.remove(group) }
+                })
+    }
+
+    private func cards(_ group: HealthPanelModel.CardGroup) -> some View {
+        ForEach(group.cards) { card in
+            HealthCardView(card: card, group: group.group,
+                           vaultDirectory: logsDirectory?.deletingLastPathComponent(),
+                           runs: ledgerService.ledger?.runs ?? [],
+                           openSettings: openSettings, checkAgain: checkAgain, setReviewed: setReviewed)
+        }
+    }
+
+    /// A card's "Check again": the run history and the engine's own check, both read anew.
+    private func checkAgain() async {
+        await ledgerService.refresh()
+        await engineHealth.refresh()
+    }
+
     // MARK: Pieces
 
     private func sectionLabel(_ text: String) -> some View {
         Text(text.uppercased())
-            .font(DS.sans(11, weight: .medium))
+            .font(DS.font(.caption, weight: .medium))
             .tracking(0.08 * 11)
             .foregroundStyle(DS.Ink.p3)
             .accessibilityAddTraits(.isHeader)
@@ -167,88 +251,20 @@ struct HealthView: View {
 
     private func notice(_ message: String, buttonTitle: String, action: @escaping () -> Void) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(message).font(DS.sans(13)).foregroundStyle(DS.Ink.p2)
-            Button(buttonTitle, action: action).buttonStyle(.plainHit).font(DS.sans(13))
+            Text(message).font(DS.font(.body)).foregroundStyle(DS.Ink.p2)
+            Button(buttonTitle, action: action).buttonStyle(.dsLink)
         }
     }
 
-    private func color(for severity: DoctorReport.Severity?) -> Color {
-        switch severity {
-        case .green: return DS.Status.ok
-        case .yellow: return DS.Status.warn
-        case .red: return DS.Status.err
-        case nil: return DS.Ink.p4
+    /// Green when all is well, amber when runs are paused or something waits for the owner, red
+    /// only when something is broken until the owner acts.
+    private func color(for level: HealthVerdict.Level) -> Color {
+        switch level {
+        case .ok: return DS.Status.ok
+        case .paused, .needsYou: return DS.Status.warn
+        case .problem: return DS.Status.err
+        case .loading, .unknown: return DS.Ink.p4
         }
-    }
-}
-
-/// One run-health finding: what's wrong, the run's own error line, and the fix.
-struct FindingRow: View {
-    let finding: RunHealth.Finding
-    let tone: Color
-    /// The vault root: `scoutctl runs --json` gives a finding's log vault-relative (`.scout-logs/<name>`).
-    var vaultDirectory: URL? = nil
-
-    var body: some View {
-        // C4's one way to show a problem: what happened, what to do, and the
-        // run's own error line behind "Details" with "Copy details".
-        ProblemView(problem: Problem(finding: finding), actions: actions, style: .inline)
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 8).fill(DS.Paper.sunk))
-            .overlay(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 1.5).fill(tone).frame(width: 3).accessibilityHidden(true)
-            }
-    }
-
-    private var actions: [ProblemAction] {
-        guard let url = Self.logURL(finding.log, vault: vaultDirectory) else { return [] }
-        return [ProblemAction("Show log") { NSWorkspace.shared.activateFileViewerSelecting([url]) }]
-    }
-
-    /// A finding's log on disk: vault-relative from the run ledger, absolute from older engines'
-    /// doctor output. nil when it can't be placed inside the vault or isn't there.
-    nonisolated static func logURL(_ log: String?, vault: URL?) -> URL? {
-        guard let log, !log.isEmpty else { return nil }
-        let url: URL
-        if log.hasPrefix("/") {
-            url = URL(fileURLWithPath: log)
-        } else {
-            guard let vault, !log.split(separator: "/").contains("..") else { return nil }
-            url = vault.appendingPathComponent(log)
-        }
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
-    }
-}
-
-/// One of the engine's own warnings or problems (the doctor's install checks), with its
-/// fix and, for a grouped warning, its files behind a disclosure (UI audit R1).
-struct EngineIssueRow: View {
-    let issue: HealthSummary.Issue
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(issue.title).font(DS.sans(13, weight: .medium)).foregroundStyle(DS.Ink.p1)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-            if let fix = issue.fix {
-                (Text("What to do: ").fontWeight(.semibold) + Text(fix))
-                    .font(DS.sans(12)).foregroundStyle(DS.Ink.p2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if !issue.items.isEmpty {
-                IssueFilesDisclosure(files: issue.items)
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8).fill(DS.Paper.sunk))
-        .overlay(alignment: .leading) {
-            RoundedRectangle(cornerRadius: 1.5).fill(issue.severity == .problem ? DS.Status.err : DS.Status.warn)
-                .frame(width: 3).accessibilityHidden(true)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(issue.severity.singular.capitalized): \(issue.title)")
     }
 }
 
@@ -257,6 +273,8 @@ struct EngineIssueRow: View {
 struct RunLedgerRow: View {
     let line: HealthPanelModel.RunLine
     let logsDirectory: URL?
+    @Environment(\.signInToClaude) private var signInToClaude
+    @Environment(\.claudeSignInMode) private var mode
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -266,36 +284,40 @@ struct RunLedgerRow: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(line.title).font(DS.sans(13, weight: .medium)).foregroundStyle(DS.Ink.p1)
-                    Text(line.outcome).font(DS.sans(13)).foregroundStyle(color == DS.Status.ok ? DS.Ink.p2 : color)
+                    Text(line.title).font(DS.font(.body, weight: .medium)).foregroundStyle(DS.Ink.p1)
+                    Text(line.outcome).font(DS.font(.body)).foregroundStyle(color == DS.Status.ok ? DS.Ink.p2 : color)
                     Spacer(minLength: 0)
                     Text(line.finished.formatted(date: .abbreviated, time: .shortened))
-                        .font(DS.sans(12)).foregroundStyle(DS.Ink.p3)
+                        .font(DS.font(.label)).foregroundStyle(DS.Ink.p3)
                 }
                 if let reason = line.reason {
-                    Text(reason).font(DS.sans(12)).foregroundStyle(DS.Ink.p2)
+                    Text(PlainText.codeSpans(reason)).font(DS.font(.label)).foregroundStyle(DS.Ink.p2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let fix = line.fix {
-                    (Text("What to do: ").fontWeight(.semibold) + Text(fix))
-                        .font(DS.sans(12)).foregroundStyle(DS.Ink.p2)
+                    (Text("What to do: ").fontWeight(.semibold) + Text(PlainText.codeSpans(fix)))
+                        .font(DS.font(.label)).foregroundStyle(DS.Ink.p2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let resets = line.resetsAt {
                     Text("Usage limit resets \(resets.formatted(date: .abbreviated, time: .shortened))")
-                        .font(DS.sans(12)).foregroundStyle(DS.Ink.p3)
+                        .font(DS.font(.label)).foregroundStyle(DS.Ink.p3)
                 }
                 ForEach([line.protection, line.integrity].compactMap { $0 }, id: \.self) { concern in
-                    Label(concern, systemImage: "shield.lefthalf.filled.slash")
-                        .font(DS.sans(12)).foregroundStyle(DS.Status.warn)
+                    Label { Text(PlainText.codeSpans(concern)) } icon: { Image(systemName: "shield.lefthalf.filled.slash") }
+                        .font(DS.font(.label)).foregroundStyle(DS.Status.warn)
                 }
                 HStack(spacing: 10) {
+                    if let flow = ClaudeSignIn.signInFlow(failureClass: line.failureClass, mode: mode),
+                       let signInToClaude {
+                        Button(ClaudeSignIn.buttonTitle(flow)) { signInToClaude(flow) }
+                            .buttonStyle(.ds(.primary, size: .small))
+                    }
                     if let length = line.length { meta(length) }
                     if let agent = line.agent { meta(agent) }
                     if let url = logURL {
                         Button("Show log") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-                            .buttonStyle(.plainHit)
-                            .font(DS.sans(11))
+                            .buttonStyle(.ds(.link, size: .small))
                     }
                 }
             }
@@ -311,7 +333,7 @@ struct RunLedgerRow: View {
     }
 
     private func meta(_ text: String) -> some View {
-        Text(text).font(DS.sans(11)).foregroundStyle(DS.Ink.p3)
+        Text(text).font(DS.font(.caption)).foregroundStyle(DS.Ink.p3)
     }
 
     private var icon: String {

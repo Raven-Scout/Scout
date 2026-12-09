@@ -11,7 +11,7 @@
         "severity": "red",
         "since": "2026-11-16T08:30:00Z",
         "source": "ledger",
-        "summary": "The last 1 scheduled run(s) were skipped: Scout couldn't check its privacy hooks safely, because a Claude setting names an endpoint the check can't keep on this machine.",
+        "summary": "The last scheduled run was skipped: Scout couldn't check its privacy hooks safely, because a Claude setting names an endpoint the check can't keep on this machine.",
         "until": null
       },
       {
@@ -22,7 +22,18 @@
         "severity": "red",
         "since": "2026-11-14T09:00:00Z",
         "source": "ledger",
-        "summary": "1 scheduled run(s) in the last 7 days changed a protected file (a runner script, agent settings or Scout's schedule) in git. Scout put it back in a new commit.",
+        "summary": "1 scheduled run in the last 7 days changed a protected file (a runner script, agent settings or Scout's schedule) in git. Scout put it back in a new commit.",
+        "until": null
+      },
+      {
+        "detail": null,
+        "fix": "Look in the run's log for the denied calls. If a phase keeps needing something the gate refuses, run `scoutctl agent-runtime check --slot evening-consolidation`; if the denials kept private files private, there is nothing to do.",
+        "id": "agent_runtime.denied_calls",
+        "log": ".scout-logs/scout-2026-11-13_17-57.log",
+        "severity": "yellow",
+        "since": "2026-11-13T18:00:00Z",
+        "source": "ledger",
+        "summary": "Slot evening-consolidation's last run had 3 tool calls denied, by Scout's privacy gate or the agent runtime's own permissions. The run carried on without them, so it may have missed something.",
         "until": null
       },
       {
@@ -44,7 +55,7 @@
         "severity": "note",
         "since": null,
         "source": "ledger",
-        "summary": "1 run(s) skipped in the last 24 h because Agnes held the repository writer lease (an Agnes-hosted run): evening-consolidation.",
+        "summary": "1 run skipped in the last 24 h because Agnes held the repository writer lease (an Agnes-hosted run): evening-consolidation.",
         "until": null
       }
     ],
@@ -87,7 +98,10 @@
     {
       "agent_runtime": null,
       "awake_s": null,
+      "claude_ai_servers": null,
+      "claude_ai_tools": null,
       "commits_in_window": 0,
+      "denied_actions": null,
       "duration_s": 0,
       "exit_code": 0,
       "failure_class": "gates_unsafe_endpoint",
@@ -102,6 +116,8 @@
       "runner": "scout",
       "sandbox": null,
       "sandbox_source": null,
+      "sign_in": null,
+      "sign_in_reason": null,
       "slot": "morning-briefing",
       "started_at": "2026-11-16T08:30:00Z",
       "trigger": null
@@ -109,7 +125,10 @@
     {
       "agent_runtime": "claude-code",
       "awake_s": 300,
+      "claude_ai_servers": 2,
+      "claude_ai_tools": 335,
       "commits_in_window": 1,
+      "denied_actions": null,
       "duration_s": 300,
       "exit_code": 0,
       "failure_class": "ok",
@@ -124,6 +143,8 @@
       "runner": "scout",
       "sandbox": "off",
       "sandbox_source": "switch",
+      "sign_in": "login",
+      "sign_in_reason": null,
       "slot": "morning-briefing",
       "started_at": "2026-11-16T07:55:00Z",
       "trigger": "schedule"
@@ -131,7 +152,10 @@
     {
       "agent_runtime": null,
       "awake_s": null,
+      "claude_ai_servers": null,
+      "claude_ai_tools": null,
       "commits_in_window": 0,
+      "denied_actions": null,
       "duration_s": 0,
       "exit_code": 0,
       "failure_class": "ok",
@@ -146,6 +170,8 @@
       "runner": "scout",
       "sandbox": "failed",
       "sandbox_source": null,
+      "sign_in": null,
+      "sign_in_reason": null,
       "slot": "evening-consolidation",
       "started_at": "2026-11-16T07:00:00Z",
       "trigger": null
@@ -153,7 +179,10 @@
     {
       "agent_runtime": null,
       "awake_s": null,
+      "claude_ai_servers": null,
+      "claude_ai_tools": null,
       "commits_in_window": 0,
+      "denied_actions": null,
       "duration_s": 0,
       "exit_code": 0,
       "failure_class": "ok",
@@ -168,6 +197,8 @@
       "runner": "scout",
       "sandbox": null,
       "sandbox_source": null,
+      "sign_in": null,
+      "sign_in_reason": null,
       "slot": "evening-consolidation",
       "started_at": "2026-11-16T06:00:00Z",
       "trigger": null
@@ -175,7 +206,10 @@
     {
       "agent_runtime": "claude-code",
       "awake_s": 120,
+      "claude_ai_servers": 0,
+      "claude_ai_tools": 0,
       "commits_in_window": 0,
+      "denied_actions": null,
       "duration_s": 120,
       "exit_code": 1,
       "failure_class": "network",
@@ -190,6 +224,8 @@
       "runner": "research",
       "sandbox": "enforced",
       "sandbox_source": null,
+      "sign_in": "token",
+      "sign_in_reason": null,
       "slot": "weekly-research",
       "started_at": "2026-11-16T04:58:00Z",
       "trigger": "schedule"
@@ -197,7 +233,10 @@
     {
       "agent_runtime": null,
       "awake_s": null,
+      "claude_ai_servers": null,
+      "claude_ai_tools": null,
       "commits_in_window": 0,
+      "denied_actions": null,
       "duration_s": 0,
       "exit_code": 0,
       "failure_class": "lease_held",
@@ -212,6 +251,8 @@
       "runner": "scout",
       "sandbox": null,
       "sandbox_source": null,
+      "sign_in": null,
+      "sign_in_reason": null,
       "slot": "evening-consolidation",
       "started_at": "2026-11-16T04:00:00Z",
       "trigger": null
@@ -219,7 +260,10 @@
     {
       "agent_runtime": null,
       "awake_s": null,
+      "claude_ai_servers": null,
+      "claude_ai_tools": null,
       "commits_in_window": 0,
+      "denied_actions": null,
       "duration_s": 0,
       "exit_code": 0,
       "failure_class": "ok",
@@ -234,6 +278,8 @@
       "runner": "scout",
       "sandbox": null,
       "sandbox_source": null,
+      "sign_in": null,
+      "sign_in_reason": null,
       "slot": "evening-consolidation",
       "started_at": "2026-11-16T03:00:00Z",
       "trigger": null
@@ -241,7 +287,10 @@
     {
       "agent_runtime": null,
       "awake_s": null,
+      "claude_ai_servers": null,
+      "claude_ai_tools": null,
       "commits_in_window": 0,
+      "denied_actions": null,
       "duration_s": 0,
       "exit_code": 0,
       "failure_class": "ok",
@@ -256,6 +305,8 @@
       "runner": "scout",
       "sandbox": null,
       "sandbox_source": null,
+      "sign_in": null,
+      "sign_in_reason": null,
       "slot": "evening-consolidation",
       "started_at": "2026-11-15T18:00:00Z",
       "trigger": null
@@ -263,7 +314,10 @@
     {
       "agent_runtime": "claude-code",
       "awake_s": 120,
+      "claude_ai_servers": null,
+      "claude_ai_tools": null,
       "commits_in_window": 0,
+      "denied_actions": null,
       "duration_s": 120,
       "exit_code": 1,
       "failure_class": "rate_limited",
@@ -278,6 +332,8 @@
       "runner": "scout",
       "sandbox": "enforced",
       "sandbox_source": null,
+      "sign_in": null,
+      "sign_in_reason": null,
       "slot": "morning-briefing",
       "started_at": "2026-11-15T08:58:00Z",
       "trigger": "schedule"
@@ -285,7 +341,10 @@
     {
       "agent_runtime": null,
       "awake_s": null,
+      "claude_ai_servers": null,
+      "claude_ai_tools": null,
       "commits_in_window": 0,
+      "denied_actions": null,
       "duration_s": 0,
       "exit_code": 0,
       "failure_class": "ok",
@@ -300,6 +359,8 @@
       "runner": "scout",
       "sandbox": null,
       "sandbox_source": null,
+      "sign_in": null,
+      "sign_in_reason": null,
       "slot": "evening-consolidation",
       "started_at": "2026-11-14T18:00:00Z",
       "trigger": null
@@ -307,7 +368,10 @@
     {
       "agent_runtime": "claude-code",
       "awake_s": 0,
+      "claude_ai_servers": null,
+      "claude_ai_tools": null,
       "commits_in_window": 0,
+      "denied_actions": null,
       "duration_s": 0,
       "exit_code": 1,
       "failure_class": "auth_race",
@@ -322,6 +386,8 @@
       "runner": "scout",
       "sandbox": "enforced",
       "sandbox_source": null,
+      "sign_in": null,
+      "sign_in_reason": null,
       "slot": "morning-briefing",
       "started_at": "2026-11-14T15:00:00Z",
       "trigger": "schedule"
@@ -329,7 +395,10 @@
     {
       "agent_runtime": "claude-code",
       "awake_s": 240,
+      "claude_ai_servers": null,
+      "claude_ai_tools": null,
       "commits_in_window": 1,
+      "denied_actions": null,
       "duration_s": 240,
       "exit_code": 0,
       "failure_class": "ok",
@@ -344,14 +413,19 @@
       "runner": "scout",
       "sandbox": "enforced",
       "sandbox_source": null,
+      "sign_in": null,
+      "sign_in_reason": null,
       "slot": "morning-briefing",
       "started_at": "2026-11-14T08:56:00Z",
       "trigger": "schedule"
     },
     {
-      "agent_runtime": "claude-code",
+      "agent_runtime": "antigravity",
       "awake_s": 180,
+      "claude_ai_servers": null,
+      "claude_ai_tools": null,
       "commits_in_window": 1,
+      "denied_actions": 3,
       "duration_s": 180,
       "exit_code": 0,
       "failure_class": "ok",
@@ -359,13 +433,15 @@
       "integrity": "clean",
       "log": "scout-2026-11-13_17-57.log",
       "mode": "scout",
-      "model": "sonnet",
+      "model": "gemini-4-neon-medium",
       "newest_commit": "a1b2c3d",
       "outcome": "ok",
       "resets_at": null,
       "runner": "scout",
       "sandbox": "enforced",
       "sandbox_source": null,
+      "sign_in": null,
+      "sign_in_reason": null,
       "slot": "evening-consolidation",
       "started_at": "2026-11-13T17:57:00Z",
       "trigger": "schedule"
@@ -373,7 +449,10 @@
     {
       "agent_runtime": null,
       "awake_s": null,
+      "claude_ai_servers": null,
+      "claude_ai_tools": null,
       "commits_in_window": 0,
+      "denied_actions": null,
       "duration_s": 0,
       "exit_code": 0,
       "failure_class": "ok",
@@ -388,6 +467,8 @@
       "runner": "scout",
       "sandbox": null,
       "sandbox_source": null,
+      "sign_in": null,
+      "sign_in_reason": null,
       "slot": "evening-consolidation",
       "started_at": "2026-11-13T17:57:30Z",
       "trigger": null
@@ -395,7 +476,10 @@
     {
       "agent_runtime": "claude-code",
       "awake_s": 5400,
+      "claude_ai_servers": null,
+      "claude_ai_tools": null,
       "commits_in_window": 0,
+      "denied_actions": null,
       "duration_s": 5400,
       "exit_code": 124,
       "failure_class": "timeout",
@@ -410,6 +494,8 @@
       "runner": "research",
       "sandbox": "enforced",
       "sandbox_source": null,
+      "sign_in": null,
+      "sign_in_reason": null,
       "slot": "weekly-research",
       "started_at": "2026-11-13T12:00:00Z",
       "trigger": "schedule"
@@ -417,7 +503,10 @@
     {
       "agent_runtime": "claude-code",
       "awake_s": 360,
+      "claude_ai_servers": null,
+      "claude_ai_tools": null,
       "commits_in_window": 1,
+      "denied_actions": null,
       "duration_s": 360,
       "exit_code": 0,
       "failure_class": "ok",
@@ -432,6 +521,8 @@
       "runner": "scout",
       "sandbox": "enforced",
       "sandbox_source": null,
+      "sign_in": null,
+      "sign_in_reason": null,
       "slot": "morning-briefing",
       "started_at": "2026-11-13T08:54:00Z",
       "trigger": "schedule"

@@ -31,11 +31,13 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from scout import connector_calls, paths
+from scout import claude_ai_offer, connector_calls, paths, safe_write
 from scout.config import resolve_timezone
 from scout.connectors import Capability, Connector, ConnectorRegistry, load_registry
 from scout.events import Event, now_iso
+from scout.health import read_outcomes
 from scout.ids import new_ulid
+from scout.plural import count
 from scout.schedule import SlotType
 from scout.sessions._atomic import atomic_write_text
 
@@ -121,14 +123,9 @@ def _read_index(path: Path) -> dict[str, dict[str, Any]]:
 
 def _write_index(path: Path, files: dict[str, dict[str, Any]]) -> None:
     """Replace the index atomically; a failure only costs the next run a re-read."""
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    try:
+    with contextlib.suppress(OSError):
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_text(json.dumps({"version": INDEX_VERSION, "files": files}, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, path)
-    except OSError:
-        with contextlib.suppress(OSError):
-            tmp.unlink()
+        safe_write.atomic_write_text(path, json.dumps({"version": INDEX_VERSION, "files": files}, sort_keys=True))
 
 
 def _all_before(entry: dict[str, Any] | None, key: _StatKey, cutoff: datetime) -> bool:
@@ -456,7 +453,7 @@ def compute_critical_alerts(
         # called and failed"; when curr_err is also 0 nothing was called at all, and
         # the alert rests on the run gap rather than on any observed failure.
         observed = (
-            f"{curr_err} failed call(s) in `{current_mode}` run"
+            f"{count(curr_err, 'failed call')} in `{current_mode}` run"
             if curr_err
             else (
                 f"NOT CALLED in `{current_mode}` run (no successes, no errors — "
@@ -466,7 +463,7 @@ def compute_critical_alerts(
         reason = (
             f"{observed}; "
             f"{healthy}/{samples} prior `{current_mode}` runs were healthy; "
-            f"dark for {gap} run(s) total; last healthy {fmt_ts(last_ok)}"
+            f"dark for {count(gap, 'run')} total; last healthy {fmt_ts(last_ok)}"
         )
         alerts.append(
             Alert(
@@ -528,6 +525,19 @@ def _matrix_cell(stats: StatsMap, c: str, sid: str) -> str:
     return f"✅ {s['ok']}"
 
 
+_HELD_BACK = {
+    claude_ai_offer.UNAVAILABLE: "the newest run signed in with your Claude login but was offered none of them.",
+    claude_ai_offer.OFF_BY_TOKEN: "scheduled runs sign in with a long-lived token, which gets none of them.",
+}
+
+
+def hold_back_claude_ai(alerts: list[Alert], loss: claude_ai_offer.ConnectorLoss | None) -> list[Alert]:
+    """``alerts`` without the claude.ai connectors' own while the newest run was offered none of them."""
+    if loss is None:
+        return alerts
+    return [a for a in alerts if not a.connector_key.startswith(claude_ai_offer.CONNECTOR_KEY_PREFIX)]
+
+
 def render_health_md(
     *,
     now: datetime,
@@ -540,6 +550,7 @@ def render_health_md(
     records: list[dict[str, Any]],
     lint_overrides: int | None = None,
     cap_markers: list[dict[str, Any]] | None = None,
+    held_back: str | None = None,
 ) -> str:
     recent = session_list[-DEFAULT_MATRIX_DEPTH:]
     recent_ids = [sid for sid, _ in recent]
@@ -558,6 +569,7 @@ def render_health_md(
             "so that day's counts are low."
             for m in cap_markers or []
         ],
+        *([f"**claude.ai connectors not alerted:** {held_back} See `scoutctl health`."] if held_back else []),
         "",
     ]
 
@@ -640,6 +652,9 @@ def render_health_md(
         "- **Pattern #54:** if a connector was healthy in any mode within the last 4h and the "
         "current run had 0 error calls, the CRITICAL is suppressed (alive but unused this mode).",
         "- **Warning:** any connector with ≥3 calls this run and >50% errors.",
+        "- **No claude.ai connectors:** while the newest run was offered none (a long-lived token never "
+        "gets them, counted from its transcript), the claude.ai connectors raise no alerts of their own: "
+        "`scoutctl health` raises one finding for the cause.",
         "",
         "Alerts are written to `.scout-logs/connector-alerts.log` and surfaced as a macOS "
         "notification. Raw call records live in `.scout-logs/connector-calls-*.jsonl` for 30 days.",
@@ -901,10 +916,15 @@ def _run(*, data_dir: Path | None, now: datetime | None, cleanup: bool) -> Event
     critical_keys = {a.connector_key for a in critical_alerts}
     warning_alerts = compute_warning_alerts(stats, current_sid, alertable, records, critical_keys)
     alerts = critical_alerts + warning_alerts
+    # One cause, one message (spec 2026-12-08 §7): a run offered no claude.ai connector would otherwise
+    # raise one alert per claude.ai connector and send the user to reconnect connectors that are fine.
+    loss = claude_ai_offer.connector_loss(read_outcomes(target_data), vault=target_data, now=n)
+    alerts = hold_back_claude_ai(alerts, loss)
 
     # Render connector-health.md.
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(
+    safe_write.atomic_write_text(
+        out_path,
         render_health_md(
             now=n,
             session_list=session_list,
@@ -916,13 +936,16 @@ def _run(*, data_dir: Path | None, now: datetime | None, cleanup: bool) -> Event
             records=records,
             lint_overrides=_lint_override_count(log_dir, n),
             cap_markers=cap_markers,
+            held_back=_HELD_BACK.get(loss.kind) if loss else None,
         ),
-        encoding="utf-8",
     )
 
     # The app's alert state: every run rewrites it, so an alert a run clears
     # leaves the app's banner, and a persisting alert keeps first_seen.
     uncalled = {c for c in alertable if _ok_count(stats, c, current_sid) + _err_count(stats, c, current_sid) == 0}
+    if loss is not None:
+        # Their earlier alerts end too, rather than carry over while the cause stands.
+        uncalled = {c for c in uncalled if not c.startswith(claude_ai_offer.CONNECTOR_KEY_PREFIX)}
     try:
         atomic_write_text(
             alerts_state_path,
@@ -945,16 +968,16 @@ def _run(*, data_dir: Path | None, now: datetime | None, cleanup: bool) -> Event
     if alerts:
         ts_str = n.astimezone(_zone()).strftime("%Y-%m-%d %H:%M:%S %Z")
         try:
-            with alerts_path.open("a", encoding="utf-8") as f:
+            with safe_write.open_append(alerts_path) as f:
                 for a in alerts:
                     f.write(f"{ts_str} [{a.level}] run={current_mode} {a.name}: {a.reason}\n")
         except OSError:
             pass
 
         try:
-            pending_path.write_text(
+            safe_write.atomic_write_text(
+                pending_path,
                 render_pending_alerts_md(alerts, current_mode=current_mode, now=n, registry=registry),
-                encoding="utf-8",
             )
         except OSError:
             pass
@@ -1008,7 +1031,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         n_alerts = len(event.payload.get("alerts", []))
         n_sessions = event.payload.get("sessions_in_window", 0)
-        print(f"connector-health: {n_sessions} sessions in window, {n_alerts} alert(s)")
+        print(f"connector-health: {count(n_sessions, 'session')} in window, {count(n_alerts, 'alert')}")
         return 0
     except Exception as e:  # pragma: no cover — defensive
         print(f"connector-health: fatal error: {type(e).__name__}: {e}")

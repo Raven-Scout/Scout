@@ -18,6 +18,8 @@ import AppKit
 /// stays correct no matter where the window sits.
 struct KBLiveEditor: NSViewRepresentable {
     @Binding var text: String
+    /// ⌘F opens this text view's find bar (UI audit #77).
+    var find: KBFindController? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -31,6 +33,8 @@ struct KBLiveEditor: NSViewRepresentable {
         tv.delegate = context.coordinator
         tv.isRichText = false
         tv.allowsUndo = true
+        tv.usesFindBar = true
+        tv.isIncrementalSearchingEnabled = true
         tv.isAutomaticQuoteSubstitutionEnabled = false
         tv.isAutomaticDashSubstitutionEnabled = false
         tv.isAutomaticTextReplacementEnabled = false
@@ -40,6 +44,7 @@ struct KBLiveEditor: NSViewRepresentable {
         tv.typingAttributes = Coordinator.baseAttributes
         tv.string = text
         context.coordinator.textView = tv
+        find?.textView = tv
 
         // Restyle newly revealed text when the user scrolls.
         scroll.contentView.postsBoundsChangedNotifications = true
@@ -62,6 +67,7 @@ struct KBLiveEditor: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let tv = scroll.documentView as? NSTextView else { return }
+        find?.textView = tv
         if tv.string != text {
             context.coordinator.isProgrammatic = true
             let sel = tv.selectedRange()
@@ -125,22 +131,37 @@ struct KBLiveEditor: NSViewRepresentable {
         // (`TextScale`), applied on the next restyle.
         static var bodyFont: NSFont { serif(14) }
         static var baseAttributes: [NSAttributedString.Key: Any] {
-            [.font: bodyFont, .foregroundColor: NSColor(DS.Ink.p1)]
+            [.font: bodyFont, .foregroundColor: NSColor(DS.Ink.p1), .paragraphStyle: bodyParagraph]
         }
 
+        /// The bundled Newsreader is set tighter than the system serif, so
+        /// the editor adds the same leading `dsFont(_:.serif)` does.
+        static var bodyParagraph: NSParagraphStyle {
+            let style = NSMutableParagraphStyle()
+            if DS.BrandFont.available { style.lineSpacing = (bodyFont.pointSize * DS.serifExtraLeading).rounded() }
+            return style
+        }
+
+        /// The bundled brand faces by PostScript name (their family is
+        /// "Newsreader 16pt", so the name "Newsreader" finds nothing).
         static func serif(_ size: CGFloat) -> NSFont {
             let size = DS.scaled(size)
-            return NSFont(name: "Newsreader", size: size)
-                ?? NSFont(name: "New York", size: size)
-                ?? NSFont.systemFont(ofSize: size)
+            if DS.BrandFont.available, let font = NSFont(name: DS.BrandFont.newsreader(.regular), size: size) { return font }
+            return NSFont(name: "New York", size: size) ?? NSFont.systemFont(ofSize: size)
         }
         static func mono(_ size: CGFloat) -> NSFont {
             let size = DS.scaled(size)
-            return NSFont(name: "JetBrains Mono", size: size)
-                ?? NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+            if DS.BrandFont.available, let font = NSFont(name: DS.BrandFont.jetBrainsMono(.regular), size: size) { return font }
+            return NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
         }
+        /// No bundled brand face sets a bold style bit (the heaviest is
+        /// SemiBold), so trait conversion can't find one; take the SemiBold
+        /// face by name instead.
         static func bold(_ font: NSFont) -> NSFont {
-            NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
+            if let name = DS.BrandFont.boldFace(of: font.fontName), let face = NSFont(name: name, size: font.pointSize) {
+                return face
+            }
+            return NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
         }
         static func italic(_ font: NSFont) -> NSFont {
             NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)

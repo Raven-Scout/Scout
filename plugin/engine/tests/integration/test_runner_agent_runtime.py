@@ -92,7 +92,14 @@ def _outcomes(scout_dir: Path) -> list[dict[str, object]]:
 # -- stub scoutctl ------------------------------------------------------------------------------------------
 
 
-def _stub_scoutctl(tmp_path: Path, *, resolve: str | None = "claude-code", check_rc: int = 0) -> tuple[Path, Path]:
+def _stub_scoutctl(
+    tmp_path: Path,
+    *,
+    resolve: str | None = "claude-code",
+    check_rc: int = 0,
+    home: str = "exit 0",
+    sandbox: str = "exit 0",
+) -> tuple[Path, Path]:
     calls = tmp_path / "scoutctl.calls"
     script = tmp_path / "bin" / "scoutctl"
     script.parent.mkdir(parents=True, exist_ok=True)
@@ -101,13 +108,25 @@ def _stub_scoutctl(tmp_path: Path, *, resolve: str | None = "claude-code", check
         "#!/bin/bash\n"
         f'echo "$*" >> "{calls}"\n'
         f'if [ "$1 $2" = "agent-runtime resolve" ]; then {answer}; fi\n'
+        f'if [ "$1 $2 $3" = "agent-runtime home prepare" ]; then {home}; fi\n'
         f'if [ "$1 $2" = "agent-runtime check" ]; then echo "[scout:agent-runtime] stub"; exit {check_rc}; fi\n'
         'if [ "$1 $2" = "model resolve" ]; then echo sonnet; exit 0; fi\n'
+        f'if [ "$1 $2" = "sandbox profile" ]; then {sandbox}; fi\n'
         "exit 0\n",
         encoding="utf-8",
     )
     script.chmod(0o755)
     return script, calls
+
+
+# An enforced write sandbox: another runtime runs only under one (#900 review, N3).
+ENFORCED = "printf '(version 1)\\n(allow default)\\n'; exit 0"
+
+
+def _sandboxed_env(slot_key: str) -> dict[str, str]:
+    env = _env(slot_key)
+    env.pop("SCOUT_RUN_SANDBOX")
+    return env
 
 
 def _stub_wrapper(scout_dir: Path) -> Path:
@@ -119,6 +138,7 @@ def _stub_wrapper(scout_dir: Path) -> Path:
         f'printf \'%s\\n\' "$@" > "{argv_file}"\n'
         f'printf \'%s\\n\' "${{SCOUT_AGENT_BIN-<unset>}}" "${{SCOUT_AGENT_RUNTIME-<unset>}}" '
         f'"${{SCOUT_RUN_AWAKE_STARTED-<unset>}}" > "{argv_file}.env"\n'
+        f'printf \'%s\\n\' "${{SCOUT_AGENT_HOME-<unset>}}" > "{argv_file}.home"\n'
         "exit 0\n",
         encoding="utf-8",
     )
@@ -163,14 +183,44 @@ def test_runner_launches_through_exec(tmp_path: Path, name: str, slot_key: str) 
     log_calls = calls.read_text(encoding="utf-8")
     assert f"agent-runtime resolve --slot {slot_key}" in log_calls
     assert f"agent-runtime check --slot {slot_key} --runtime claude-code --bin /opt/claude/bin/claude" in log_calls
-    # The runtime is checked after the gate probe, and the model for claude-code is resolved as before.
+    # The runtime is resolved before the gate probe and checked after it, and the model for claude-code is
+    # resolved as before. Claude Code's probe is the same call as before #652 (no --runtime).
+    assert log_calls.index("agent-runtime resolve") < log_calls.index("gates probe")
     assert log_calls.index("gates probe") < log_calls.index("agent-runtime check")
+    assert f"gates probe --cached --vault {scout_dir} --claude-bin /opt/claude/bin/claude\n" in log_calls
     assert f"model resolve --slot {slot_key}\n" in log_calls
     assert "=== agent runtime: claude-code ===" in _log(scout_dir)
     # The run-outcome row names the runtime and the run's awake length (spec §8.2, §8.6).
     row = _outcomes(scout_dir)[-1]
     assert row["agent_runtime"] == "claude-code"
+    assert "agent_runtime_fallback" not in row
     assert isinstance(row["awake_s"], int) and 0 <= row["awake_s"] < 120
+
+
+@pytest.mark.parametrize(("name", "slot_key"), [*RUNNERS, ("run-respond.sh.tmpl", "respond")])
+def test_runner_names_another_runtime_to_the_gate_probe_and_the_sandbox(
+    tmp_path: Path, name: str, slot_key: str
+) -> None:
+    """#652 S6: the probe and the sandbox profile are the run's runtime's, not claude's."""
+    scout_dir, script, calls, _argv = _setup(tmp_path, name, resolve="antigravity")
+    env = _env(slot_key)
+    env.pop("SCOUT_RUN_SANDBOX")  # so the runner asks for a profile (the stub's empty one is then a skip)
+    result = subprocess.run([str(script)], env=env, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    log_calls = calls.read_text(encoding="utf-8")
+    probe = f"gates probe --cached --vault {scout_dir} --claude-bin /opt/claude/bin/claude --runtime antigravity\n"
+    assert probe in log_calls, log_calls
+    assert f"sandbox profile --vault {scout_dir} --runtime antigravity\n" in log_calls, log_calls
+
+
+@pytest.mark.parametrize(("name", "slot_key"), [*RUNNERS, ("run-respond.sh.tmpl", "respond")])
+def test_runner_asks_for_claude_codes_sandbox_as_before(tmp_path: Path, name: str, slot_key: str) -> None:
+    scout_dir, script, calls, _argv = _setup(tmp_path, name)
+    env = _env(slot_key)
+    env.pop("SCOUT_RUN_SANDBOX")
+    result = subprocess.run([str(script)], env=env, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert f"sandbox profile --vault {scout_dir}\n" in calls.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(("name", "slot_key"), RUNNERS)
@@ -183,6 +233,9 @@ def test_runner_resolve_failure_falls_back_to_claude_code(tmp_path: Path, name: 
     assert "error: bad config" in log
     assert "--runtime claude-code" in calls.read_text(encoding="utf-8")
     assert argv_file.exists()
+    # #652 S7: the row says so, for run health, not only the log.
+    row = _outcomes(scout_dir)[-1]
+    assert (row["agent_runtime"], row["agent_runtime_fallback"]) == ("claude-code", "resolve_failed")
 
 
 def test_a_resolve_answer_that_isnt_a_runtime_id_falls_back_to_claude_code(tmp_path: Path) -> None:
@@ -192,6 +245,7 @@ def test_a_resolve_answer_that_isnt_a_runtime_id_falls_back_to_claude_code(tmp_p
     assert "gave no runtime id" in _log(scout_dir)
     assert "--runtime claude-code --bin" in calls.read_text(encoding="utf-8")
     assert argv_file.exists()
+    assert _outcomes(scout_dir)[-1]["agent_runtime_fallback"] == "resolve_failed"
 
 
 @pytest.mark.parametrize(("name", "slot_key"), RUNNERS)
@@ -227,9 +281,56 @@ def test_an_engine_without_the_command_launches_claude_directly(tmp_path: Path, 
     assert "this engine has no agent-runtime command" in _log(scout_dir)
 
 
+@pytest.mark.parametrize(("name", "slot_key"), [*RUNNERS, ("run-respond.sh.tmpl", "respond")])
+def test_an_agy_run_gets_its_own_home_and_the_runner_removes_it(tmp_path: Path, name: str, slot_key: str) -> None:
+    """Findings §7.4.5: the runner makes the run's HOME before the profile, names it to the profile and to exec,
+    and removes it on exit. Claude runs never ask for one (test_runner_launches_through_exec)."""
+    home = "/accounts/alex/.scout-agent-homes/antigravity/runs/1-0123456789ab"
+    scout_dir, script, calls, argv_file = _setup(tmp_path, name, resolve="antigravity", home=f'echo "{home}"; exit 0')
+    env = _env(slot_key)
+    env.pop("SCOUT_RUN_SANDBOX")
+    result = subprocess.run([str(script)], env=env, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    log_calls = calls.read_text(encoding="utf-8")
+    prepare = log_calls.index("agent-runtime home prepare --runtime antigravity --owner-pid ")
+    profile = log_calls.index(f"sandbox profile --vault {scout_dir} --runtime antigravity --agent-home {home}\n")
+    assert prepare < profile
+    assert f"agent-runtime home remove --runtime antigravity {home}\n" in log_calls[profile:]
+
+
+@pytest.mark.parametrize(("name", "slot_key"), RUNNERS)
+def test_an_agy_run_whose_home_cant_be_made_is_skipped(tmp_path: Path, name: str, slot_key: str) -> None:
+    scout_dir, script, calls, argv_file = _setup(
+        tmp_path, name, resolve="antigravity", home='echo "[scout:agent-runtime] run_home_failed: x" >&2; exit 3'
+    )
+    result = subprocess.run([str(script)], env=_env(slot_key), capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert not argv_file.exists()
+    log_calls = calls.read_text(encoding="utf-8")
+    assert "sandbox profile" not in log_calls and "home remove" not in log_calls
+    assert "per-run HOME couldn't be made (exit 3" in _log(scout_dir)
+    assert _outcomes(scout_dir)[-1]["outcome"] == "skipped_runtime"
+
+
+def test_an_agy_runs_home_reaches_exec(tmp_path: Path) -> None:
+    home = "/accounts/alex/.scout-agent-homes/antigravity/runs/1-0123456789ab"
+    _scout_dir, script, _calls, argv_file = _setup(
+        tmp_path, "run-dreaming.sh.tmpl", resolve="antigravity", home=f'echo "{home}"; exit 0', sandbox=ENFORCED
+    )
+    result = subprocess.run(
+        [str(script)], env=_sandboxed_env("dreaming-nightly"), capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stderr
+    assert Path(f"{argv_file}.home").read_text(encoding="utf-8").splitlines() == [home]
+
+
 def test_another_runtime_whose_check_says_2_is_refused_not_launched_as_claude(tmp_path: Path) -> None:
-    scout_dir, script, _calls, argv_file = _setup(tmp_path, "run-dreaming.sh.tmpl", resolve="antigravity", check_rc=2)
-    result = subprocess.run([str(script)], env=_env("dreaming-nightly"), capture_output=True, text=True, timeout=60)
+    scout_dir, script, _calls, argv_file = _setup(
+        tmp_path, "run-dreaming.sh.tmpl", resolve="antigravity", check_rc=2, sandbox=ENFORCED
+    )
+    result = subprocess.run(
+        [str(script)], env=_sandboxed_env("dreaming-nightly"), capture_output=True, text=True, timeout=60
+    )
     assert result.returncode == 0, result.stderr
     assert not argv_file.exists()
     assert _outcomes(scout_dir)[-1]["outcome"] == "skipped_runtime"
@@ -326,8 +427,14 @@ def test_live_run_still_matches_exec_launched_claude(tmp_path: Path, name: str, 
     assert x_argv == d_argv
     assert d_argv[:2] == ["--permission-mode", "auto"]  # bash's "$@": argv[0] is the stub itself
     assert x_cwd == d_cwd == str(scout_dir)
+    # An engine without `agent-runtime` can't resolve one either, so that run records the fallback (#652 S7).
+    assert (x_env["SCOUT_AGENT_RUNTIME_FALLBACK"], d_env["SCOUT_AGENT_RUNTIME_FALLBACK"]) == ("", "resolve_failed")
     for env in (x_env, d_env):
-        for noise in ("_", "SCOUT_RUN_STARTED", "SCOUT_RUN_AWAKE_STARTED", "SCOUT_TEST_OLD_ENGINE"):
+        # SCOUT_RUN_LOG is the run's log name (claude-with-retry.sh), per run like SCOUT_RUN_STARTED.
+        for noise in (
+            "_", "SCOUT_RUN_STARTED", "SCOUT_RUN_AWAKE_STARTED", "SCOUT_TEST_OLD_ENGINE",
+            "SCOUT_AGENT_RUNTIME_FALLBACK", "SCOUT_RUN_LOG",
+        ):  # fmt: skip
             env.pop(noise, None)
         env.pop("CLAUDE_OUT")
     assert x_env == d_env

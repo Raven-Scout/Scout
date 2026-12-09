@@ -18,6 +18,16 @@ struct SectionView: View {
     /// Source kind of tasks merged into a "One list" section, so each card
     /// keeps its priority stripe and snooze's `--from-kind`.
     var kinds: [UUID: ActionSection.Kind] = [:]
+    /// Whether what is under the header is drawn. A folded section is its
+    /// header line alone. Owned by `ActionItemsView` (`ListFolding`), which
+    /// also needs it to keep the arrow keys and Select all to rows on screen.
+    var isOpen = true
+    /// Opens or folds the section: the whole header line is the button.
+    /// `nil` for a section that never folds (Focus, Urgent).
+    var onToggle: (() -> Void)? = nil
+    /// The search and section chips in force, which open an archive block
+    /// holding a match.
+    var ask = ListFolding.Ask()
 
     /// Per-archive windows. Local: archive rows are never selectable, so
     /// nothing outside this view needs to know how many are shown.
@@ -26,75 +36,82 @@ struct SectionView: View {
     /// (#52). Task ids survive the reparse after a write, so a card stays open
     /// while its new comment saves.
     @State private var openDoneIDs: Set<UUID> = []
-    /// Recently Completed open or shut. Held here, not by the DisclosureGroup,
-    /// so the whole header line toggles it: on macOS a DisclosureGroup label
-    /// does not react to clicks, only its small arrow does.
-    @State private var completedExpanded = false
     /// Archive groups that are open, by group id (stable across reparses).
-    /// Held here for the same reason as `completedExpanded`.
-    @State private var openArchiveIDs: Set<UUID> = []
+    /// Held here, not by the DisclosureGroup, so the whole line toggles it: on
+    /// macOS a DisclosureGroup label does not react to clicks, only its small
+    /// arrow does.
+    @State private var archiveFolding = ListFolding()
     @Environment(\.highlightedTaskID) private var highlightedTaskID
     @Environment(\.taskRowAppeared) private var taskRowAppeared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-            switch section.kind {
-            case .focus:
-                focus
-            case .meetings:
-                MeetingsTableView(tables: section.tables)
-                    .padding(.top, 4)
-            case .done:
-                completedList
-            case .digest:
-                DigestView(section: section)
-            default:
-                // Deliberately VStack, not LazyVStack (#83, second occurrence).
-                // #84's four-way matrix cleared this inner stack on a 21-task
-                // file, but heavier real content re-enters the same
-                // non-convergent height-estimation loop — measured on macOS 26:
-                // scrolling a 298-task day wedges the lazy build at 100% CPU,
-                // never the VStack build. Sections are bounded and fully
-                // materialized by the parser, so laziness buys nothing here.
-                // The frame alignment below must stay .topLeading: a plain
-                // VStack hugs its widest child, so horizontal alignment is
-                // load-bearing where the width-greedy LazyVStack made it moot.
-                // Eager means every row costs layout time, so only a window of
-                // them is built — see `TaskWindow`.
-                VStack(alignment: .leading, spacing: 0) {
-                    WindowSummaryRow(window: window, tasks: section.tasks, action: onShowMore, showAll: onShowAll)
-                    ForEach(window.visible(section.tasks)) { task in
-                        TaskCardView(
-                            task: task,
-                            kind: kinds[task.id] ?? section.kind,
-                            displayedDate: displayedDate,
-                            scoutDirectory: scoutDirectory,
-                            selection: selection,
-                            density: density,
-                            fields: fields,
-                            onOp: onOp
-                        )
-                        // A cross-ref chip scrolls here by id and outlines the
-                        // row for a moment (Raven-Scout/Scout#295).
-                        .id(task.id)
-                        .onAppear { taskRowAppeared?(task.id) }
-                        .overlay {
-                            if highlightedTaskID == task.id {
-                                RoundedRectangle(cornerRadius: 8)
-                                    .strokeBorder(DS.Accent.fill, lineWidth: 1.5)
-                                    .allowsHitTesting(false)
-                            }
+            if isOpen {
+                content
+                archive
+            }
+        }
+        .padding(.bottom, isOpen ? 12 : 0)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch section.kind {
+        case .focus:
+            focus
+        case .meetings:
+            MeetingsTableView(tables: section.tables)
+                .padding(.top, 4)
+        case .done:
+            completedList
+        case .digest:
+            DigestView(section: section)
+        default:
+            // Deliberately VStack, not LazyVStack (#83, second occurrence).
+            // #84's four-way matrix cleared this inner stack on a 21-task
+            // file, but heavier real content re-enters the same
+            // non-convergent height-estimation loop — measured on macOS 26:
+            // scrolling a 298-task day wedges the lazy build at 100% CPU,
+            // never the VStack build. Sections are bounded and fully
+            // materialized by the parser, so laziness buys nothing here.
+            // The frame alignment below must stay .topLeading: a plain
+            // VStack hugs its widest child, so horizontal alignment is
+            // load-bearing where the width-greedy LazyVStack made it moot.
+            // Eager means every row costs layout time, so only a window of
+            // them is built — see `TaskWindow`.
+            VStack(alignment: .leading, spacing: 0) {
+                WindowSummaryRow(window: window, tasks: section.tasks, action: onShowMore, showAll: onShowAll)
+                ForEach(window.visible(section.tasks)) { task in
+                    TaskCardView(
+                        task: task,
+                        kind: kinds[task.id] ?? section.kind,
+                        displayedDate: displayedDate,
+                        scoutDirectory: scoutDirectory,
+                        selection: selection,
+                        density: density,
+                        fields: fields,
+                        onOp: onOp
+                    )
+                    // A cross-ref chip scrolls here by id and outlines the
+                    // row for a moment (Raven-Scout/Scout#295).
+                    .id(task.id)
+                    .onAppear { taskRowAppeared?(task.id) }
+                    .overlay {
+                        if highlightedTaskID == task.id {
+                            // The task card's own radius (it was 8 on a 10 card).
+                            RoundedRectangle(cornerRadius: 10)
+                                .strokeBorder(DS.Accent.fill, lineWidth: 1.5)
+                                .padding(.bottom, 10)
+                                .allowsHitTesting(false)
                         }
                     }
-                    ShowMoreRow(window: window, tasks: section.tasks, action: onShowMore, showAll: onShowAll)
                 }
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-                .padding(.top, 12)
+                ShowMoreRow(window: window, tasks: section.tasks, action: onShowMore, showAll: onShowAll)
             }
-            archive
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .padding(.top, 12)
         }
-        .padding(.bottom, 12)
     }
 
     // MARK: - Archive (`<details>` regions)
@@ -118,10 +135,12 @@ struct SectionView: View {
 
     private func archiveGroup(_ group: ActionSection.CollapsedGroup) -> some View {
         let groupWindow = archiveWindows[group.id] ?? TaskWindow()
+        // Shut until clicked; a search with a match inside opens it, so the
+        // match is not left behind a closed line.
         let isOpen = Binding(
-            get: { openArchiveIDs.contains(group.id) },
+            get: { archiveFolding.isOpen(group, ask: ask) },
             set: { open in
-                if open { openArchiveIDs.insert(group.id) } else { openArchiveIDs.remove(group.id) }
+                if open != archiveFolding.isOpen(group, ask: ask) { archiveFolding.toggle(group, ask: ask) }
             }
         )
         return DisclosureGroup(isExpanded: isOpen) {
@@ -153,7 +172,7 @@ struct SectionView: View {
                 )
                 ForEach(Array(group.bullets.enumerated()), id: \.offset) { _, bullet in
                     InlineMarkdownText(bullet)
-                        .font(DS.serif(13))
+                        .dsFont(.body, .serif)
                         .foregroundStyle(DS.Ink.p3)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -169,12 +188,12 @@ struct SectionView: View {
             } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     InlineMarkdownText(group.summary.isEmpty ? "Archived" : group.summary)
-                        .font(DS.sans(11))
+                        .font(DS.font(.caption))
                         .foregroundStyle(DS.Ink.p4)
                         .fixedSize(horizontal: false, vertical: true)
                     if !group.tasks.isEmpty {
                         Text("\(group.tasks.count)")
-                            .font(DS.mono(11, weight: .medium))
+                            .font(DS.font(.caption, .mono, weight: .medium))
                             .foregroundStyle(DS.Ink.p4)
                     }
                     Spacer(minLength: 0)
@@ -182,6 +201,7 @@ struct SectionView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plainHit)
+            .glossaryHelp(.archived)
         }
         .padding(.vertical, 4)
     }
@@ -190,40 +210,70 @@ struct SectionView: View {
 
     /// Section header styled after the handoff bundle: kind marker, uppercase
     /// sans label, monospaced count, optional hint on the right, sitting on a
-    /// hairline rule.
+    /// hairline rule. For a section that folds, the whole line is the button
+    /// that opens and shuts it, with the cards' own arrow at the right.
+    @ViewBuilder
     private var header: some View {
+        if let onToggle {
+            Button {
+                withMotion(.easeInOut(duration: 0.15)) { onToggle() }
+            } label: {
+                headerLine(folds: true)
+            }
+            .buttonStyle(.plainHit)
+            .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
+        } else {
+            headerLine(folds: false)
+        }
+    }
+
+    private func headerLine(folds: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             KindMarker(kind: section.kind, size: 14)
                 .frame(width: 15, alignment: .leading)
                 .alignmentGuide(.firstTextBaseline) { d in d[VerticalAlignment.center] + 4 }
             Text(section.title.uppercased())
-                .font(DS.sans(12, weight: .medium))
+                .font(DS.font(.label, weight: .medium))
                 .tracking(0.05 * 12)   // letter-spacing: 0.04em → 0.48
                 .foregroundStyle(DS.Ink.p2)
-            if showCount {
-                Text("\(section.tasks.count)")
-                    .font(DS.mono(11, weight: .medium))
+                .glossaryHelp(ifAny: Self.glossaryTerm(for: section))
+            if let count = ListFolding.count(in: section) {
+                Text("\(count)")
+                    .font(DS.font(.caption, .mono, weight: .medium))
                     .foregroundStyle(DS.Ink.p4)
             }
             Spacer(minLength: 0)
             if let hint {
                 Text(hint)
-                    .font(DS.sans(11))
+                    .font(DS.font(.caption))
                     .foregroundStyle(DS.Ink.p4)
             }
+            if folds {
+                Image(systemName: isOpen ? "chevron.up" : "chevron.down")
+                    .font(DS.font(.caption, weight: .medium))
+                    .foregroundStyle(DS.Ink.p4)
+                    .frame(width: 22)
+                    .accessibilityHidden(true)
+            }
         }
-        .padding(.top, 28)
+        // Folded lines sit close together, like a list of contents; an open
+        // section keeps the air a section had.
+        .padding(.top, isOpen ? 28 : 12)
         .padding(.bottom, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .bottom) {
             EditorialRule()
         }
     }
 
-    private var showCount: Bool {
-        !section.tasks.isEmpty && section.kind != .focus && section.kind != .digest && section.kind != .meetings
+    /// The glossary word a section header explains on hover (audit #51).
+    nonisolated static func glossaryTerm(for section: ActionSection) -> GlossaryTerm? {
+        if BoardState.isParked(section) { return .parked }
+        return section.kind == .done ? .done : nil
     }
 
     private var hint: String? {
+        if BoardState.isParked(section) { return "set aside" }
         switch section.kind {
         case .urgent:   return "act today"
         case .todo:     return "this week"
@@ -269,12 +319,12 @@ struct SectionView: View {
         }()
         return HStack(alignment: .top, spacing: 10) {
             Text("\(n)")
-                .font(DS.mono(11, weight: .medium))
+                .font(DS.font(.caption, .mono, weight: .medium))
                 .foregroundStyle(DS.Ink.p4)
                 .frame(width: 22, alignment: .trailing)
                 .padding(.top, 3)
             InlineMarkdownText(text)
-                .font(DS.serif(14))
+                .dsFont(.headline, .serif)
                 .foregroundStyle(DS.Ink.p1)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -296,7 +346,7 @@ struct SectionView: View {
     /// no number and no card.
     private func focusProse(_ text: String) -> some View {
         InlineMarkdownText(text)
-            .font(DS.serif(13))
+            .dsFont(.body, .serif)
             .foregroundStyle(DS.Ink.p2)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -305,60 +355,44 @@ struct SectionView: View {
 
     // MARK: - Recently completed
 
+    /// The finished tasks, one line each, under the section's own header line
+    /// (which opens and shuts it like any other section).
     private var completedList: some View {
-        DisclosureGroup(isExpanded: $completedExpanded) {
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(section.tasks) { t in
-                    if openDoneIDs.contains(t.id) {
-                        TaskCardView(
-                            task: t,
-                            kind: section.kind,
-                            displayedDate: displayedDate,
-                            scoutDirectory: scoutDirectory,
-                            selection: selection,
-                            startsExpanded: true,
-                            onCollapse: { openDoneIDs.remove(t.id) },
-                            density: density,
-                            fields: fields,
-                            onOp: onOp
-                        )
-                    } else if selection != nil {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(section.tasks) { t in
+                if openDoneIDs.contains(t.id) {
+                    TaskCardView(
+                        task: t,
+                        kind: section.kind,
+                        displayedDate: displayedDate,
+                        scoutDirectory: scoutDirectory,
+                        selection: selection,
+                        startsExpanded: true,
+                        onCollapse: { openDoneIDs.remove(t.id) },
+                        density: density,
+                        fields: fields,
+                        onOp: onOp
+                    )
+                } else if selection != nil {
+                    completedRow(t)
+                        .padding(.vertical, 4)
+                } else {
+                    // A Button, not a tap gesture, so the row also opens
+                    // from the keyboard and VoiceOver.
+                    Button {
+                        openDoneIDs.insert(t.id)
+                    } label: {
                         completedRow(t)
                             .padding(.vertical, 4)
-                    } else {
-                        // A Button, not a tap gesture, so the row also opens
-                        // from the keyboard and VoiceOver.
-                        Button {
-                            openDoneIDs.insert(t.id)
-                        } label: {
-                            completedRow(t)
-                                .padding(.vertical, 4)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plainHit)
-                        .help("Open to read and add comments")
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plainHit)
+                    .help("Open to read and add comments")
                 }
             }
-            .padding(.top, 6)
-        } label: {
-            Button {
-                withMotion(.easeInOut(duration: 0.15)) { completedExpanded.toggle() }
-            } label: {
-                HStack(spacing: 8) {
-                    Text("RECENTLY COMPLETED")
-                        .font(DS.sans(12, weight: .medium))
-                        .tracking(0.05 * 12)
-                        .foregroundStyle(DS.Ink.p3)
-                    Text("\(section.tasks.count)")
-                        .font(DS.mono(11, weight: .medium))
-                        .foregroundStyle(DS.Ink.p4)
-                    Spacer()
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plainHit)
         }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .padding(.top, 10)
     }
 
     private func completedRow(_ t: ActionTask) -> some View {
@@ -367,10 +401,10 @@ struct SectionView: View {
                 completedSelectionButton(t)
             }
             Image(systemName: "checkmark")
-                .font(DS.sans(10, weight: .medium))
+                .font(DS.font(.caption2, weight: .medium))
                 .foregroundStyle(DS.Priority.done)
             InlineMarkdownText(t.subject)
-                .font(DS.serif(13))
+                .dsFont(.body, .serif)
                 .strikethrough(color: DS.Ink.decorative)
                 .foregroundStyle(DS.Ink.p3)
                 .fixedSize(horizontal: false, vertical: true)
@@ -378,9 +412,9 @@ struct SectionView: View {
             if !t.comments.isEmpty {
                 HStack(spacing: 3) {
                     Image(systemName: "text.bubble")
-                        .font(DS.sans(9))
+                        .font(DS.font(.micro))
                     Text("\(t.comments.count)")
-                        .font(DS.mono(10.5))
+                        .font(DS.font(.caption2, .mono))
                 }
                 .foregroundStyle(DS.Ink.p4)
                 .padding(.top, 2)
@@ -400,7 +434,7 @@ struct SectionView: View {
             }
         } label: {
             Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                .font(DS.sans(14, weight: .medium))
+                .font(DS.font(.headline, weight: .medium))
                 .foregroundStyle(selected ? DS.Accent.ink : DS.Ink.p4)
                 .frame(width: 26, height: 24)
                 .contentShape(Rectangle())

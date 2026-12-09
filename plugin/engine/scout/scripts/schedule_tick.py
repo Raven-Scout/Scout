@@ -8,7 +8,10 @@ design spec at
   1. Load the vault ``schedule.yaml`` (or plugin defaults).
   2. Read ``usage-tracker.jsonl`` to build per-slot ``last_fire_ts`` index.
   3. Compute due slots: weekday match + target time passed + last fire older
-     than today's target + not within cooldown.
+     than the target + not within cooldown. The target is today's, or
+     yesterday's while its missed window is open. A slot already fired for
+     its target is due again when the run ledger says that run did not happen
+     (``REOFFER_SKIPS``, ``REOFFER_FAILURES``), twice at most.
   4. Apply per-slot ``on_miss`` policy (fire / skip / collapse-within-type).
   5. Pre-spawn TCP probe of ``api.anthropic.com:443`` to guard against
      wake-from-sleep races where Wi-Fi has not reconnected yet.
@@ -18,6 +21,9 @@ design spec at
   7. Spawn the runner with ``SCOUT_FORCE_MODE=<slot_key>``; record fire
      timestamp; emit ``slot.fired``.
   8. Emit ``schedule.tick.completed`` summarizing the tick.
+
+A tick with no slot to fire may also start the vault's weekly git upkeep
+(``_maintain_vault``): a detached git job, never a session.
 
 Concurrency is guarded by an ``fcntl.flock`` on
 ``.scout-state/.schedule-tick.lock``. A held lock causes the second
@@ -39,11 +45,11 @@ import traceback
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from scout import config as scout_config
-from scout import paths
+from scout import events, paths, safe_write
 from scout.errors import ConfigError
 from scout.events import Event, now_iso
 from scout.ids import new_ulid
@@ -57,6 +63,9 @@ from scout.schedule import (
     load_default_schedule,
     load_schedule,
 )
+
+if TYPE_CHECKING:
+    from scout.health import OutcomeRow
 
 # ----- module-level constants ---------------------------------------------
 
@@ -77,6 +86,19 @@ EVENT_LOG_PREFIX = "schedule-events-"
 # source file; full JSONL scan rebuilds and rewrites the cache on miss.
 LAST_FIRE_CACHE_FILENAME = "last-fire.json"
 _LAST_FIRE_CACHE_SCHEMA_VERSION = 1
+
+# A slot is spent when its run is spawned. It is offered again, inside its missed window, when the
+# run ledger says that run did not happen for a reason that can clear by itself: it lost the wait
+# for the session lock or the Repository Writer Lease, or it failed before a session started (the
+# sign-in race, the organization's settings not loaded yet, no session inside the start timeout).
+# Nothing was spent on such a run. A run that did start a session, or that only a person or the
+# next day can unblock (budget, an expired login, the gates, the sandbox), is not offered again.
+REOFFER_SKIPS = frozenset({"skipped_lock", "skipped_lease"})
+REOFFER_FAILURES = frozenset({"auth_race", "org_settings", "start_timeout"})
+REOFFER_MAX = 2  # times a slot is offered again for one target: three runs at most
+REOFFER_GAP = _dt.timedelta(minutes=10)  # from the end of the run that did not happen
+_DAY = _dt.timedelta(days=1)
+FIRE_MATCH_SLACK = _dt.timedelta(seconds=120)  # health.FIRE_MATCH_SLACK: a fire and its run's row
 
 # Mode-name rename map applied when reading legacy session-tokens.jsonl rows.
 # Ships in Plan 5 to bridge pre-rename JSONL data through to post-rename slot
@@ -101,12 +123,13 @@ _LEGACY_MODE_RENAME: dict[str, str] = {
 
 @dataclass(frozen=True)
 class SlotCandidate:
-    """A slot whose target time has passed today (pre-policy classification)."""
+    """A slot whose target time has passed (pre-policy classification)."""
 
     slot_key: str
     slot: Slot
-    target: _dt.datetime  # today's target as tz-aware datetime
+    target: _dt.datetime  # tz-aware: today's target, or yesterday's while its missed window is open
     last_fire: _dt.datetime | None  # tz-aware; None if never fired
+    attempt: int = 1  # 2 or 3 when the slot already fired for this target and is offered again
 
 
 @dataclass(frozen=True)
@@ -313,20 +336,14 @@ def _write_last_fire_cache(
     """Atomically write the last-fire index cache. Best-effort — never raises."""
     state_dir.mkdir(parents=True, exist_ok=True)
     cache_path = state_dir / LAST_FIRE_CACHE_FILENAME
-    tmp_path = cache_path.with_suffix(".json.tmp")
     payload = {
         "schema_version": _LAST_FIRE_CACHE_SCHEMA_VERSION,
         "tracker_mtime_ns": _file_mtime_ns(tracker_path),
         "session_tokens_mtime_ns": _file_mtime_ns(session_tokens_path),
         "last_fire": {key: ts.astimezone(_dt.UTC).isoformat().replace("+00:00", "Z") for key, ts in index.items()},
     }
-    try:
-        with tmp_path.open("w", encoding="utf-8") as f:
-            json.dump(payload, f)
-        os.replace(tmp_path, cache_path)
-    except OSError:
-        with contextlib.suppress(OSError):
-            tmp_path.unlink()
+    with contextlib.suppress(OSError):
+        safe_write.atomic_write_text(cache_path, json.dumps(payload))
 
 
 def _get_last_fire_index(state_dir: Path, tracker_path: Path) -> dict[str, _dt.datetime]:
@@ -363,7 +380,7 @@ def _record_fire(tracker_path: Path, slot_key: str, slot: Slot, now: _dt.datetim
         "scout_mode": slot_key,
         "source": "schedule.tick",
     }
-    with tracker_path.open("a", encoding="utf-8") as f:
+    with safe_write.open_append(tracker_path, on_unsafe=_on_unsafe(tracker_path.parent)) as f:
         f.write(json.dumps(row) + "\n")
 
 
@@ -374,30 +391,125 @@ def _weekday_name(dt: _dt.datetime) -> str:
     return ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][dt.weekday()]
 
 
+def _due_target(slot: Slot, now: _dt.datetime) -> _dt.datetime | None:
+    """The target to judge at ``now``: today's once it has passed, else yesterday's while its
+    missed window is still open (a 22:00 slot with a six-hour window is due until 04:00).
+
+    None when neither applies. Yesterday's target outside its window is not returned: it went
+    stale, and was reported stale, yesterday.
+
+    A window of a day or more does not reach back past midnight. Yesterday's target would stay
+    due right up to today's, so a Mac that slept through yesterday would run the slot when it
+    woke and again at today's target.
+    """
+    today = slot.target_today(now=now)
+    if today is not None and today <= now:
+        return today
+    window = _dt.timedelta(hours=slot.missed_window_hours)
+    if window >= _DAY:
+        return None
+    yesterday = slot.target_on(now=now, days_ago=1)
+    # Both carry the slot's zone, so this is wall-clock time, as everywhere a window is measured:
+    # on the night the clocks change, a six-hour window is seven real hours, or five.
+    if yesterday is not None and now - yesterday <= window:
+        return yesterday
+    return None
+
+
+def _can_clear(row: OutcomeRow) -> bool:
+    """Whether ``row`` ended a run that did not happen, for a reason that can clear by itself."""
+    if row.outcome in REOFFER_SKIPS:
+        return True
+    return row.outcome == "failed" and row.failure_class in REOFFER_FAILURES
+
+
+def _next_attempt(
+    rows: Iterable[OutcomeRow], slot_key: str, *, target: _dt.datetime, fired: _dt.datetime, now: _dt.datetime
+) -> int | None:
+    """The attempt to make now (2 or 3) for a slot already fired for ``target``, or None to leave it.
+
+    The fire is recorded when the run is spawned, so by itself it says nothing about whether the
+    run happened. The run ledger does: the slot is offered again when the run of its latest fire
+    ended without a session for a reason that can clear by itself (``_can_clear``), at least
+    ``REOFFER_GAP`` ago, and it has not been offered again ``REOFFER_MAX`` times for this target.
+    A fire whose run has no row yet is still running, or left none: it is not offered again.
+
+    Every run since the target counts, Run now included: it records its fire and its row under
+    the slot's key. One of them that happened, or that stopped for a reason that does not clear
+    by itself, ends the offers for this target. So a slot that ran is not run again because a
+    later Run now failed early.
+    """
+    attempts = [r for r in rows if r.slot == slot_key and r.finished_at >= target]
+    if not attempts or len(attempts) > REOFFER_MAX or not all(_can_clear(r) for r in attempts):
+        return None
+    last = max(attempts, key=lambda r: r.finished_at)
+    # The index holds the dispatch or the session's end, a moment before the row's finished_at
+    # (health._schedule_findings matches them the same way).
+    if last.finished_at < fired - FIRE_MATCH_SLACK:
+        return None
+    if now - last.finished_at < REOFFER_GAP:
+        return None
+    return len(attempts) + 1
+
+
 def _compute_due_slots(
     schedule: Schedule,
     last_fire: dict[str, _dt.datetime],
     now: _dt.datetime,
+    *,
+    outcomes: Callable[[], Iterable[OutcomeRow]] | None = None,
 ) -> list[SlotCandidate]:
-    """Return slots whose target has passed today and aren't blocked by cooldown."""
+    """Return slots whose target has passed and that are not blocked by a cooldown.
+
+    A slot's target is today's, or yesterday's while its missed window is open (``_due_target``).
+    A slot already fired for that target is a candidate again only when ``outcomes`` (the run
+    ledger's rows; read once, and only if such a slot exists) says its run did not happen
+    (``_next_attempt``). Without ``outcomes`` a fired slot stays fired.
+    """
     candidates: list[SlotCandidate] = []
+    rows: list[OutcomeRow] | None = None
     for key, slot in schedule.items():
-        target = slot.target_today(now=now)
+        target = _due_target(slot, now)
         if target is None:
-            continue  # weekday excluded
-        if target > now:
-            continue  # target in the future
+            continue  # weekday excluded, target in the future, or yesterday's window closed
         prev_fire = last_fire.get(key)
+        if prev_fire is not None and prev_fire >= target:
+            # Already fired for this target. Offered again only inside the missed window, so a
+            # slot that fired never turns into a stale skip. The cooldown does not apply: it
+            # spaces runs that happened.
+            if outcomes is None or now - target > _dt.timedelta(hours=slot.missed_window_hours):
+                continue
+            if rows is None:
+                rows = list(outcomes())
+            attempt = _next_attempt(rows, key, target=target, fired=prev_fire, now=now)
+            if attempt is None:
+                continue
+            candidates.append(
+                SlotCandidate(slot_key=key, slot=slot, target=target, last_fire=prev_fire, attempt=attempt)
+            )
+            continue
         # Cooldown: don't fire if last fire is within cooldown_minutes.
         if prev_fire is not None and slot.cooldown_minutes > 0:
             cooldown = _dt.timedelta(minutes=slot.cooldown_minutes)
             if now - prev_fire < cooldown:
                 continue
-        # Already fired today (last_fire >= today's target) → not a candidate.
-        if prev_fire is not None and prev_fire >= target:
-            continue
         candidates.append(SlotCandidate(slot_key=key, slot=slot, target=target, last_fire=prev_fire))
     return candidates
+
+
+def _run_outcomes(vault: Path) -> list[OutcomeRow]:
+    """The run ledger's rows, in file order. Empty when it can't be read: every fired slot then
+    stays fired, as it did before slots were offered again.
+
+    Imported here: only a tick that finds a fired slot still inside its missed window reads it.
+    """
+    try:
+        from scout.health import read_outcomes
+
+        return read_outcomes(vault)
+    except Exception as exc:  # noqa: BLE001 - a ledger the tick can't read must not stop the schedule
+        print(f"scout: schedule tick: run ledger not read: {type(exc).__name__}", file=sys.stderr)
+        return []
 
 
 def candidates_by_key(
@@ -529,8 +641,13 @@ def _network_ready(
 # ----- runner spawn -------------------------------------------------------
 
 
-def _spawn_runner(vault: Path, slot_key: str, slot: Slot) -> int:
+def _spawn_runner(vault: Path, slot_key: str, slot: Slot, *, trigger: str | None = None) -> int:
     """Spawn the runner for ``slot_key``. Returns the child PID.
+
+    ``trigger`` goes to the run as ``SCOUT_TRIGGER``, which the run ledger's
+    ``trigger`` records (``run_trigger`` in run-outcome.sh). ``fire_now``
+    passes ``manual``: a person pressed Run now. The tick passes nothing, so
+    the runner records ``schedule`` from ``SCOUT_FORCE_MODE``.
 
     Raises ``FileNotFoundError`` if the runner script is missing — that
     propagates from ``subprocess.Popen`` when the file does not exist on
@@ -557,6 +674,8 @@ def _spawn_runner(vault: Path, slot_key: str, slot: Slot) -> int:
     # The run reads the vault as the owner's unattended reader (#453, spec §6.2),
     # whatever runner the slot names (a vault-local one may not export it).
     env["SCOUT_READER"] = "autonomous"
+    if trigger is not None:
+        env["SCOUT_TRIGGER"] = trigger
     proc = subprocess.Popen(
         [str(runner_path)],
         cwd=str(vault),
@@ -609,24 +728,32 @@ def _emit_event(
         "source": ev.source,
         "payload": ev.payload,
     }
-    with log_path.open("a", encoding="utf-8") as f:
+    with safe_write.open_append(log_path, on_unsafe=_on_unsafe(log_dir)) as f:
         f.write(json.dumps(row) + "\n")
     return ev
+
+
+def _on_unsafe(log_dir: Path) -> safe_write.OnUnsafe:
+    """A link, hard link or non-file a run put at the tick's lock or logs is removed and made again, never
+    followed, and recorded: a refusal there would stop every tick (and every scheduled run) until someone looked."""
+    return events.unsafe_file_recorder(log_dir, kind="schedule.tick.unsafe_file_replaced", source="cli:schedule_tick")
 
 
 # ----- concurrency lock ---------------------------------------------------
 
 
 @contextlib.contextmanager
-def _try_lock(lock_path: Path) -> Iterator[bool]:
+def _try_lock(lock_path: Path, *, log_dir: Path | None = None) -> Iterator[bool]:
     """Acquire an exclusive non-blocking flock on ``lock_path``.
 
     Yields ``True`` if the lock was acquired (and releases it on exit),
-    ``False`` if another process is holding it.
+    ``False`` if another process is holding it. Never through a link a run put
+    there; with ``log_dir``, such a link is replaced and recorded rather than refused.
     """
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
-    try:
+    on_unsafe = _on_unsafe(log_dir) if log_dir is not None else None
+    with safe_write.open_lock(lock_path, mode=0o644, on_unsafe=on_unsafe) as fh:
+        fd = fh.fileno()
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
@@ -637,9 +764,6 @@ def _try_lock(lock_path: Path) -> Iterator[bool]:
         finally:
             with contextlib.suppress(OSError):
                 fcntl.flock(fd, fcntl.LOCK_UN)
-    finally:
-        with contextlib.suppress(OSError):
-            os.close(fd)
 
 
 # ----- main entry points --------------------------------------------------
@@ -692,7 +816,7 @@ def run() -> Event:
     lock_path = state / LOCK_FILENAME
     tracker_path = log_dir / TRACKER_FILENAME
 
-    with _try_lock(lock_path) as acquired:
+    with _try_lock(lock_path, log_dir=log_dir) as acquired:
         if not acquired:
             return _emit_event(
                 log_dir,
@@ -722,7 +846,7 @@ def _spawn_delegate_sync(vault: Path, log_dir: Path) -> int:
     log_dir.mkdir(parents=True, exist_ok=True)
     from scout._spawn import python_module_argv
 
-    with (log_dir / _DELEGATE_LOG).open("a", encoding="utf-8") as log:
+    with safe_write.open_append(log_dir / _DELEGATE_LOG, on_unsafe=_on_unsafe(log_dir)) as log:
         proc = subprocess.Popen(
             python_module_argv("scout", "delegate", "sync", "--all", "--if-moved"),
             cwd=str(Path.home()),  # never the vault, on top of -P: the vault reaches it as SCOUT_DATA_DIR
@@ -741,7 +865,7 @@ def _sync_delegates(*, vault: Path, log_dir: Path, spawn: Callable[[Path, Path],
     So hand edits (Obsidian) reach the owner's agents between scheduled runs,
     which sync at their own end. A vault with no delegate links costs one stat.
     """
-    if not (vault / _DELEGATE_STATE).exists():
+    if not (vault / _DELEGATE_STATE).exists() or _in_a_run():
         return
     try:
         from scout import delegate_mirror
@@ -760,6 +884,71 @@ def _sync_delegates(*, vault: Path, log_dir: Path, spawn: Callable[[Path, Path],
         )
 
 
+# The delegates' inboxes (#550 V4b1): pulled and applied between runs, as the owner, never inside a run.
+_INBOX_STATE = ".scout-state/delegate-inbox/state.json"
+_INBOX_LOG = "delegate-inbox-sync.log"
+
+
+def _in_a_run() -> bool:
+    """Whether this tick runs inside a scheduled run (#517's rule): it then starts no step that acts as the owner
+    (the mirror sync, the inbox sync), since those drop SCOUT_MODE and SCOUT_READER for their child."""
+    from scout.kb.reader import is_scheduled
+
+    return is_scheduled(os.environ)
+
+
+def _spawn_inbox_sync(vault: Path, log_dir: Path) -> int:
+    """Start ``scoutctl inbox sync`` detached. ``SCOUT_MODE`` and ``SCOUT_READER`` are both removed: the sync is
+    the owner's (apply refuses a run's reader by design), and it holds the session lock only briefly."""
+    env = os.environ.copy()
+    env["SCOUT_DATA_DIR"] = str(vault)
+    env.pop("SCOUT_MODE", None)
+    env.pop("SCOUT_READER", None)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    from scout._spawn import python_module_argv
+
+    with safe_write.open_append(log_dir / _INBOX_LOG, on_unsafe=_on_unsafe(log_dir)) as log:
+        proc = subprocess.Popen(
+            python_module_argv("scout", "inbox", "sync"),
+            cwd=str(Path.home()),  # never the vault: the vault reaches it as SCOUT_DATA_DIR
+            env=env,
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        )
+    return proc.pid
+
+
+def _sync_inboxes(
+    *, vault: Path, log_dir: Path, now: _dt.datetime, spawn: Callable[[Path, Path], int] | None = None
+) -> None:
+    """Start an inbox sync when an inbox is linked, none started for 15 minutes, and no slot fires within the next
+    5 minutes (a sync never stands in a run's way). Never raises; a vault with no inbox costs one stat."""
+    if not (vault / _INBOX_STATE).exists() or _in_a_run():
+        return
+    try:
+        from scout import delegate_inbox_sync
+
+        schedule = _load_or_default(vault)
+        soon = now + delegate_inbox_sync.SLOT_GUARD  # tomorrow's first slot counts too, across midnight
+        targets = [
+            t for slot in schedule.values() for t in (slot.target_today(now=now), slot.target_today(now=soon)) if t
+        ]
+        if not delegate_inbox_sync.due(vault, now=now, slot_times=targets):
+            return
+        delegate_inbox_sync.mark_started(vault)
+        pid = (spawn or _spawn_inbox_sync)(vault, log_dir)
+        _emit_event(log_dir, kind="delegate_inbox.sync_started", source="cli:schedule_tick", payload={"pid": pid})
+    except Exception as exc:
+        _emit_event(
+            log_dir,
+            kind="delegate_inbox.spawn_failed",
+            source="cli:schedule_tick",
+            payload={"error": f"{type(exc).__name__}: {exc}"},
+        )
+
+
 # The run brokers' queue (Phase 1d, scout.sandbox.broker): what a run asked for while its broker didn't answer.
 _BROKER_QUEUE = ".scout-state/broker-queue"
 _BROKER_LOG = "broker-drain.log"
@@ -773,7 +962,7 @@ def _spawn_broker_drain(vault: Path, log_dir: Path) -> int:
     log_dir.mkdir(parents=True, exist_ok=True)
     from scout._spawn import python_module_argv
 
-    with (log_dir / _BROKER_LOG).open("a", encoding="utf-8") as log:
+    with safe_write.open_append(log_dir / _BROKER_LOG, on_unsafe=_on_unsafe(log_dir)) as log:
         proc = subprocess.Popen(
             python_module_argv("scout", "broker", "drain", "--vault", str(vault)),
             cwd=str(Path.home()),
@@ -801,6 +990,70 @@ def _drain_brokers(*, vault: Path, log_dir: Path, spawn: Callable[[Path, Path], 
         _emit_event(
             log_dir,
             kind="broker.drain_spawn_failed",
+            source="cli:schedule_tick",
+            payload={"error": f"{type(exc).__name__}: {exc}"},
+        )
+
+
+# The vault's own git store (#923, scout.vault_maintenance): packed about once a week. A git job, never a session.
+_MAINTENANCE_LOG = "vault-maintenance.log"
+
+
+def _spawn_vault_maintenance(vault: Path, log_dir: Path) -> int:
+    """Start ``scoutctl vault maintenance --scheduled`` detached: a first pack of a large store takes minutes,
+    and the tick, which holds the tick lock, comes again in five."""
+    env = os.environ.copy()
+    env["SCOUT_DATA_DIR"] = str(vault)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    from scout._spawn import python_module_argv
+
+    with safe_write.open_append(log_dir / _MAINTENANCE_LOG, on_unsafe=_on_unsafe(log_dir)) as log:
+        proc = subprocess.Popen(
+            python_module_argv("scout", "vault", "maintenance", "--scheduled", "--vault", str(vault)),
+            cwd=str(Path.home()),  # never the vault, on top of -P
+            env=env,
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        )
+    return proc.pid
+
+
+def _maintain_vault(
+    *,
+    vault: Path,
+    log_dir: Path,
+    now: _dt.datetime,
+    schedule: Schedule,
+    spawn: Callable[[Path, Path], int] | None = None,
+) -> None:
+    """Start the vault's weekly git upkeep when it is due (``vault_maintenance.due``). Never raises.
+
+    The caller asks only on a tick with no slot to fire. ``due`` also holds it back before a slot's time and
+    while a run holds the vault's lock; held back is not failed, and the next tick asks again. A tick inside a
+    run starts none (#517's rule). The start is stamped before the spawn, so one that can't be started is
+    retried a day later, not every tick.
+    """
+    try:
+        from scout import vault_maintenance
+
+        soon = now + _dt.timedelta(seconds=vault_maintenance.SLOT_GUARD_S)  # tomorrow's first slot counts too
+        targets = [
+            t.timestamp()
+            for slot in schedule.values()
+            for t in (slot.target_today(now=now), slot.target_today(now=soon))
+            if t
+        ]
+        if not vault_maintenance.due(vault, now=now.timestamp(), slot_times=targets) or _in_a_run():
+            return
+        vault_maintenance.mark_started(vault, now=now.timestamp())
+        pid = (spawn or _spawn_vault_maintenance)(vault, log_dir)
+        _emit_event(log_dir, kind="vault_maintenance.started", source="cli:schedule_tick", payload={"pid": pid})
+    except Exception as exc:
+        _emit_event(
+            log_dir,
+            kind="vault_maintenance.spawn_failed",
             source="cli:schedule_tick",
             payload={"error": f"{type(exc).__name__}: {exc}"},
         )
@@ -840,13 +1093,14 @@ def _do_tick(
     # Event triggers evaluate first (spec: docs/specs/event-triggers.md §Event flow).
     _evaluate_triggers(vault=vault, log_dir=log_dir)
     _sync_delegates(vault=vault, log_dir=log_dir)
+    _sync_inboxes(vault=vault, log_dir=log_dir, now=_now())
     _drain_brokers(vault=vault, log_dir=log_dir)
 
     schedule = _load_or_default(vault)
     last_fire = _get_last_fire_index(state_dir, tracker_path)
     now = _now()
 
-    candidates = _compute_due_slots(schedule, last_fire, now)
+    candidates = _compute_due_slots(schedule, last_fire, now, outcomes=lambda: _run_outcomes(vault))
     cand_index = candidates_by_key(candidates)
     decisions = _apply_miss_rules(candidates, now=now)
 
@@ -856,6 +1110,8 @@ def _do_tick(
     # Use a reduced retry budget (2) so worst-case lock hold is ~10s, not ~48s
     # (6 retries × 5s sleep). Two attempts: 1 sleep gap + 2 timeouts ≈ 11s max.
     fire_keys_pre = [k for k, d in decisions.items() if d.action == "fire"]
+    if not fire_keys_pre:  # the weekly git upkeep never starts on a tick that has a slot to fire
+        _maintain_vault(vault=vault, log_dir=log_dir, now=now, schedule=schedule)
     if fire_keys_pre and not _network_ready(retries=2):
         for k in fire_keys_pre:
             _emit_event(
@@ -881,6 +1137,7 @@ def _do_tick(
     if winner_key is not None:
         winner_slot = schedule[winner_key]
         winner_target = cand_index[winner_key].target
+        winner_attempt = cand_index[winner_key].attempt
         try:
             pid = _spawn_runner(vault, winner_key, winner_slot)
         except (FileNotFoundError, OSError, ConfigError) as exc:
@@ -919,6 +1176,8 @@ def _do_tick(
                     "target_utc": _target_utc_iso(winner_target),
                     "runner": winner_slot.runner,
                     "pid_spawned": pid,
+                    # Only when the slot is offered again: its earlier run for this target did not happen.
+                    **({"attempt": winner_attempt} if winner_attempt > 1 else {}),
                 },
             )
             result.fired.append(winner_key)
@@ -1003,7 +1262,7 @@ def fire_now(slot_key: str) -> Event:
     lock_path = state / LOCK_FILENAME
     tracker_path = log_dir / TRACKER_FILENAME
 
-    with _try_lock(lock_path) as acquired:
+    with _try_lock(lock_path, log_dir=log_dir) as acquired:
         if not acquired:
             return _emit_event(
                 log_dir,
@@ -1033,7 +1292,9 @@ def fire_now(slot_key: str) -> Event:
         target_local = now.isoformat()
         target_utc = _target_utc_iso(now)
         try:
-            pid = _spawn_runner(vault, slot_key, slot)
+            # A person started it: the ledger says `trigger: manual` while the
+            # slot names the schedule, so the app can mark it "Started by you".
+            pid = _spawn_runner(vault, slot_key, slot, trigger="manual")
         except (FileNotFoundError, OSError, ConfigError) as exc:
             return _emit_event(
                 log_dir,

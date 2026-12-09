@@ -14,7 +14,7 @@ from scout.agent_runtimes.claude_code import ClaudeCode
 
 TEMPLATES = Path(__file__).resolve().parents[3] / "templates"
 WRAPPER = TEMPLATES / "scripts" / "claude-with-retry.sh.tmpl"
-RUNNERS = ("run-scout.sh.tmpl", "run-dreaming.sh.tmpl", "run-research.sh.tmpl")
+RUNNERS = ("run-scout.sh.tmpl", "run-dreaming.sh.tmpl", "run-research.sh.tmpl", "run-respond.sh.tmpl")
 
 
 def _req(**over: object) -> RunRequest:
@@ -144,6 +144,22 @@ def test_patterns_are_the_wrappers_own() -> None:
             FailureKind.TRANSIENT,
         ),
         ("Claude Code couldn't confirm it: its sign-in token was still being refreshed", FailureKind.TRANSIENT),
+        # The managed-settings gate (synthetic lines; the real ones name the organization).
+        (
+            "Claude Code is still loading your organization's settings. Acme Co requires them before a session "
+            "can start; this usually takes a few seconds.",
+            FailureKind.TRANSIENT,
+        ),
+        ("Claude Code couldn't load your organization's settings (timed out). Acme Co …", FailureKind.TRANSIENT),
+        (
+            "Claude Code couldn't reach Anthropic to load your organization's settings (could not connect).",
+            FailureKind.TRANSIENT,
+        ),
+        # exec's stop banner without its exit code (this test passes exit 1) is not transient.
+        ("=== Scout session start timeout: Claude Code started no session in 300 s ===", FailureKind.OTHER),
+        # The gate's endings a retry can't fix, and a quote of the message, are not transient.
+        ("Claude Code couldn't apply your organization's managed settings: none of …", FailureKind.OTHER),
+        ("Note: Claude Code is still loading your organization's settings", FailureKind.OTHER),
         # The session quoting the race mid-line is not one.
         ("Summary: Claude Code couldn't verify your sign-in with Anthropic yet", FailureKind.OTHER),
         ("Failed to authenticate. API Error: 401", FailureKind.AUTH),
@@ -227,3 +243,15 @@ def test_models_are_claudes_rule() -> None:
     assert c.validate_model(" Sonnet ", where="x") == "sonnet"
     assert c.default_model() == "opus"
     assert c.known_models() == ("opus", "sonnet", "haiku")
+
+
+def test_the_session_start_stop_is_transient_only_with_its_exit_code() -> None:
+    banner = "=== Scout session start timeout: Claude Code started no session in 300 s of awake time ==="
+    adapter = claude_code.ClaudeCode()
+
+    assert adapter.classify_failure(banner, 75).kind is FailureKind.TRANSIENT
+    assert adapter.classify_failure(banner, 1).kind is FailureKind.OTHER
+    assert claude_code.START_TIMEOUT_PATTERN == _template_value("START_TIMEOUT_PATTERN")
+    assert str(claude_code.START_TIMEOUT_EXIT) == re.search(
+        r"^START_TIMEOUT_EXIT=(\d+)$", WRAPPER.read_text(encoding="utf-8"), re.MULTILINE
+    ).group(1)

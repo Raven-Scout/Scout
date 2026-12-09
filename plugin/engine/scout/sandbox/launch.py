@@ -26,6 +26,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from scout.agent_runtimes.base import SandboxPaths
 from scout.kb.hook_paths import SANDBOX_SWITCH_NAME
 from scout.sandbox import profile as sbx
 
@@ -123,14 +124,23 @@ def prepare(
     available: Callable[[], bool] = sbx.available,
     self_test: Callable[[str], str | None] = sbx.self_test,
     platform: str | None = None,
+    runtime_paths: SandboxPaths | None = None,
+    runtime_id: str | None = None,
+    run_home: Path | None = None,
 ) -> Prepared:
-    """Decide the run's sandbox status and, when it's ``enforced``, build and self-test the profile."""
+    """Decide the run's sandbox status and, when it's ``enforced``, build and self-test the profile.
+
+    ``runtime_paths`` is what the run's agent runtime adds to the profile (its adapter's ``sandbox_paths``), and
+    ``runtime_id`` the registered id it was asked for by (:func:`scout.sandbox.profile.build_rules`). ``run_home``
+    is the run's own ``HOME`` (:mod:`scout.agent_runtimes.run_home`): the switch and Claude's settings are still read
+    from ``env``, and the profile is built for ``env`` with ``HOME`` set to it, as the run will see it."""
     env = os.environ if env is None else env
     decided = precheck(vault, env, available=available, platform=platform)
     if decided is not None:
         return decided
+    build_env = env if run_home is None else {**env, "HOME": str(run_home)}
     try:
-        text = sbx.build_profile(vault, env)
+        text = sbx.build_profile(vault, build_env, runtime_paths=runtime_paths, runtime_id=runtime_id)
     except sbx.ProfileError as e:
         return Prepared("failed", str(e))
     problem = self_test(text)

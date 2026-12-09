@@ -263,7 +263,9 @@ def test_ages_read_in_minutes_hours_then_days() -> None:
 # ----- the runners --------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", ["run-scout.sh.tmpl", "run-dreaming.sh.tmpl", "run-research.sh.tmpl"])
+@pytest.mark.parametrize(
+    "name", ["run-scout.sh.tmpl", "run-dreaming.sh.tmpl", "run-research.sh.tmpl", "run-respond.sh.tmpl"]
+)
 def test_every_runner_syncs_the_mirrors_when_it_finishes_and_never_fails_for_it(name: str) -> None:
     text = (TEMPLATES / name).read_text(encoding="utf-8")
     guard = 'if [ -x "$SCOUTCTL_BIN" ] && [ -f "$SCOUT_DIR/.scout-state/delegate-mirrors.json" ]; then'
@@ -625,11 +627,12 @@ def test_the_shared_reads_ledger_feeds_both_fingerprints(vault: Path) -> None:  
     from scout.kb.shared_reads import LEDGER_DIR
 
     policy = load_policy(vault)
-    before = dm.sync_inputs(vault), dm.scan_fingerprint(vault, policy, [], [])
+    scan = dm.Scanner(terms_of([]))
+    before = dm.sync_inputs(vault), dm.scan_fingerprint(vault, policy, scan)
     ledger = vault / LEDGER_DIR
     ledger.mkdir(parents=True, exist_ok=True)
     (ledger / "2026-11.jsonl").write_text("{}\n", encoding="utf-8")
-    after = dm.sync_inputs(vault), dm.scan_fingerprint(vault, policy, [], [])
+    after = dm.sync_inputs(vault), dm.scan_fingerprint(vault, policy, scan)
     assert before[0] != after[0] and before[1] != after[1]
     assert dm._stat_key(vault / "no-such-note.md") == "-"
 
@@ -1053,8 +1056,13 @@ def test_a_config_that_cant_be_regenerated_is_refused(vault: Path) -> None:  # n
 
     terms = terms_of([note_from_text("people/sam-lee.md", "---\nname: Sam Lee\n---\n")])
     policy = dataclasses.replace(load_policy(vault), delegates=(DelegateRule(id="d"),))
-    source = b"privacy:\n  surfaces: {owner_only: [Sam Lee]}\n"
-    assert not dm._config_regenerates(b"x", source, "d", policy, [], dm.Scanner(terms))
+    source = b'privacy:\n  local_only_add: ["x/Sam Lee/**"]\n'  # a kept key that names a hidden note
+    tree = ["x/Sam Lee/a.md"]
+    for privacy_only in (False, True):
+        with pytest.raises(rs.RepoSyncError) as e:
+            dm.mirror_config(source.decode(), "d", False, tree, dm.Scanner(terms), privacy_only=privacy_only)
+        assert e.value.code == "config_names_hidden"
+        assert not dm._config_regenerates(b"x", source, "d", policy, tree, dm.Scanner(terms), privacy_only=privacy_only)
 
 
 def test_key_lookups_on_github(github_link: Path) -> None:  # noqa: F811

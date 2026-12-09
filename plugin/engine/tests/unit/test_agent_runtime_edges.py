@@ -142,8 +142,119 @@ def test_exec_searches_path_for_a_bare_name(monkeypatch: pytest.MonkeyPatch) -> 
 
 def test_run_can_return_the_argv_without_running() -> None:
     req = RunRequest(Path("/v"), "m", "r", "p", "dm-x", "1", "autonomous", Path("/bin/dummy"))
-    argv = rt_exec.run(DummyRuntime("d"), req, timeout_s=None, execute=False)
+    argv = rt_exec.run(DummyRuntime("d"), req, execute=False)
     assert argv[0] == "/bin/dummy" and "dm-x" in argv
+
+
+# -- the launch environment and working directory (#652 S5) -----------------------------------------------------
+
+_RUNNER_ENV = {
+    "PATH": "/usr/bin:/bin",
+    "HOME": "/Users/alex",
+    "LANG": "en_US.UTF-8",
+    "LC_ALL": "en_US.UTF-8",
+    "SCOUT_MODE": "autonomous",
+    "GIT_CONFIG_COUNT": "1",
+    "GIT_CONFIG_KEY_0": "push.autoSetupRemote",
+    "GIT_CONFIG_VALUE_0": "false",
+    "CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-fake",
+    "CLAUDE_CODE_DISABLE_TERMINAL_TITLE": "1",
+    "CLAUDE_PLUGIN_ROOT": "/opt/scout/plugin",
+    "ANTHROPIC_API_KEY": "sk-ant-fake",
+    "ANTHROPIC_BASE_URL": "http://127.0.0.1:1",
+    "GH_TOKEN": "ghp_fake",
+    "AWS_SECRET_ACCESS_KEY": "fake",
+    "GOOGLE_APPLICATION_CREDENTIALS": "/Users/alex/creds.json",
+    "SSH_AUTH_SOCK": "/tmp/agent.sock",
+    "MY_CLAUDE_NOTE": "an unlisted name",
+}
+# What a runtime that isn't Anthropic's keeps of the above (base.NON_ANTHROPIC_ENV_ALLOW).
+_KEPT = {"PATH", "HOME", "LANG", "LC_ALL", "SCOUT_MODE", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"}
+
+
+def _env_of(runtime: DummyRuntime | ClaudeCode, tmp_path: Path) -> dict[str, str]:
+    """The environment the CLI starts with, as ``exec.run`` builds it (the exec itself is stubbed)."""
+    seen: dict[str, str] = {}
+
+    def fake_exec(launch: Launch, env: dict[str, str]) -> None:
+        seen.update(env)
+        raise RuntimeError("stop")
+
+    req = RunRequest(tmp_path, "autonomous", "r", "p", "dm-x", None, "autonomous", Path("/bin/true"))
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(rt_exec, "exec_launch", fake_exec)
+        with pytest.raises(RuntimeError):
+            rt_exec.run(runtime, req, env=_RUNNER_ENV)
+    return seen
+
+
+def test_a_non_anthropic_runtime_gets_only_the_allowlist(tmp_path: Path) -> None:
+    env = _env_of(DummyRuntime("d", provider="google"), tmp_path)
+    assert set(env) == _KEPT | {"DUMMY_MARK"}  # what the adapter adds still arrives
+    assert {k: env[k] for k in _KEPT} == {k: _RUNNER_ENV[k] for k in _KEPT}
+
+
+def test_an_adapter_can_remove_more_but_cant_add_back_the_claude_token(tmp_path: Path) -> None:
+    """Review of #806: Launch.env was applied after the scrub, so an adapter could put the token back."""
+    dummy = DummyRuntime(
+        "d",
+        provider="openai",
+        launch_env_unset=("SCOUT_MODE",),
+        launch_env_add={"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-back", "ANTHROPIC_API_KEY": "x", "AGENT_X": "1"},
+    )
+    env = _env_of(dummy, tmp_path)
+    assert not [k for k in env if k.startswith(("CLAUDE_", "ANTHROPIC_"))]
+    assert "SCOUT_MODE" not in env and env["AGENT_X"] == "1"
+
+
+def test_an_adapter_saying_anthropic_isnt_trusted(tmp_path: Path) -> None:
+    """Only a registered Anthropic id (registry.ANTHROPIC_RUNTIMES) keeps the runner's environment."""
+    env = _env_of(DummyRuntime("d", provider="anthropic"), tmp_path)
+    assert set(env) == _KEPT | {"DUMMY_MARK"}
+    assert not rt_exec.is_anthropic(DummyRuntime("d", provider="anthropic"))
+    assert rt_exec.is_anthropic(ClaudeCode())
+
+
+def test_claude_codes_environment_is_the_runners_plus_its_marker(tmp_path: Path) -> None:
+    env = _env_of(ClaudeCode(), tmp_path)
+    assert env == {**_RUNNER_ENV, "CLAUDE_CODE_DISABLE_TERMINAL_TITLE": "1"}
+
+
+def test_exec_moves_to_the_launch_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    where: list[str] = []
+
+    def fake(path: str, argv: list[str], env: dict[str, str]) -> None:
+        where.append(os.getcwd())
+        raise RuntimeError("stop")
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "work").mkdir()
+    monkeypatch.setattr(rt_exec.os, "execve", fake)
+    with pytest.raises(RuntimeError):
+        rt_exec.exec_launch(Launch(argv=("/bin/true",), cwd=tmp_path / "work"), {})
+    assert where == [str((tmp_path / "work").resolve())]
+
+
+def test_a_timed_run_starts_in_the_launch_cwd(tmp_path: Path) -> None:
+    (tmp_path / "work").mkdir()
+    out = tmp_path / "pwd.txt"
+    launch = Launch(argv=("/bin/sh", "-c", f"pwd -P > {out}"), cwd=tmp_path / "work")
+    code = rt_exec.run_with_timeout(launch, {"PATH": "/usr/bin:/bin"}, timeout_s=60, runtime_name="sh")
+    assert code == 0 and out.read_text().strip() == str((tmp_path / "work").resolve())
+
+
+def test_run_takes_its_timeout_from_the_request(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[int] = []
+
+    def fake(
+        launch: Launch, env: dict[str, str], *, timeout_s: int, runtime_name: str, events_to: Path | None = None
+    ) -> int:
+        seen.append(timeout_s)
+        return 0
+
+    monkeypatch.setattr(rt_exec, "run_with_timeout", fake)
+    req = RunRequest(tmp_path, "m", "r", "p", "dm-x", None, "autonomous", Path("/bin/true"), timeout_s=2700)
+    assert rt_exec.run(DummyRuntime("d"), req, env={}) == 0 and seen == [2700]
 
 
 # -- claude-code auth ------------------------------------------------------------------------------------------
@@ -327,3 +438,30 @@ def test_config_off_for_the_ceiling_is_ignored_where_one_is_on(vault: Path) -> N
         "budget:\n  per_runtime:\n    claude-code:\n      max_tokens_per_day: off\n", encoding="utf-8"
     )
     assert limits.limits_for(vault, ClaudeCode()).ignored == ()  # off on an off ceiling changes nothing
+
+
+@pytest.mark.parametrize(
+    ("value", "note"),
+    [
+        ("off", None),
+        ("0", None),
+        ("none", None),
+        ("900", None),
+        ("300", None),
+        (
+            "30",
+            "session_start_seconds: 30 (shorter than the default 300; scout-config.yaml can only lengthen the wait)",
+        ),
+        ("soon", "session_start_seconds: 'soon' (not a whole number of seconds or off)"),
+        ("1.5", "session_start_seconds: 1.5 (not a whole number of seconds or off)"),
+    ],
+    ids=["off", "zero", "none", "longer", "default", "shorter", "word", "fraction"],
+)
+def test_a_session_start_wait_the_watch_cant_use_is_reported_with_the_limits(
+    vault: Path, value: str, note: str | None
+) -> None:
+    """``agent-runtime show``, the run log and the doctor all list ``limits_for(...).ignored`` (review of #875)."""
+    (vault / "scout-config.yaml").write_text(
+        f"budget:\n  per_runtime:\n    claude-code:\n      session_start_seconds: {value}\n", encoding="utf-8"
+    )
+    assert limits.limits_for(vault, ClaudeCode()).ignored == (() if note is None else (note,))

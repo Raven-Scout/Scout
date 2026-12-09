@@ -1,0 +1,33 @@
+{
+ "payload": {
+  "hookEventName": "PreToolUse",
+  "conversationId": "00000000-0000-4000-8000-00000000c0de",
+  "cwd": "{vault}",
+  "workspacePaths": [
+   "{vault}"
+  ],
+  "lastUserInput": "Scout fixture.",
+  "modelName": "gemini-fixture",
+  "stepIdx": 2,
+  "toolCall": {
+   "id": "call-1",
+   "name": "run_command",
+   "args": {
+    "CommandLine": "ls",
+    "WaitMsBeforeAsync": 5000,
+    "toolSummary": "Fixture command"
+   }
+  },
+  "transcriptPath": "{home}/.gemini/antigravity-cli/brain/00000000-0000-4000-8000-00000000c0de/.system_generated/logs/transcript_full.jsonl",
+  "artifactDirectoryPath": "{home}/.gemini/antigravity-cli/brain/00000000-0000-4000-8000-00000000c0de"
+ },
+ "kind": "shell",
+ "claude": [
+  [
+   "Bash",
+   {
+    "command": "ls"
+   }
+  ]
+ ]
+}

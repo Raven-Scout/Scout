@@ -34,7 +34,80 @@ PLUGIN_ROOT = Path(__file__).parent.parent.parent.parent
 # (a sandboxed run can't change the repository: the helper, mv/rm, git show, untracking) and Step 0's sandbox guard,
 # +~150 in every mode, trimmed to the replacements runs used in the 50-run replay. RESEARCH also absorbs +237 of drift
 # already on main, which had left it 112 tokens under the limit. SKILL and DREAMING stay inside their headroom.
-PINS = {"SKILL": 44_613, "DREAMING": 19_758, "RESEARCH": 7_375}
+# 2026-11-19 (wishlist check-log-move, C12 follow-up): DREAMING re-pinned to its measure. The wishlist phase's commit
+# step runs `scoutctl wishlist check-log-move` (+~205: the command, exit 1's fix, its 3-try bound and restore,
+# exit 2's note). DREAMING also absorbs ~980 of drift already on main, which had left it about 5 tokens under the
+# limit.
+# 2026-11-19 (changes map, plan 2 task 8): DREAMING re-pinned to its measure. Feedback processing records each DM
+# reply, reaction and mistake recurrence (`scoutctl engagement record`), routes governance changes to a
+# `governance-pending/` file in place of proposals, and its Step 1e now carries out the owner's rollback and governance
+# decisions from `scoutctl changes due` (+~1,800); git-setup's change trailers (+~80) reach every mode. SKILL and
+# RESEARCH stay inside their headroom (RESEARCH within ~60 tokens of it).
+# 2026-11-19 (changes map, plan 2 final review): all three re-pinned to their measure. git-setup's change trailers
+# drop the governance trailer and say how to write an apostrophe inside `$'…'` and that one engagement change per run
+# is the limit (+~36 in every mode); Step 1e words a suspect `undo` would refuse, reports a blocked undo once, and says
+# the move into `applied/` is what makes a governance change (+~315 DREAMING). The pins also absorb drift already on
+# the branch (+1,341 SKILL, +182 DREAMING, +367 RESEARCH, which had left RESEARCH 2 tokens under the limit).
+# 2026-11-21 (immediate response, spec §5): SKILL re-pinned to its measure. connectors/telegram.md's "Messages
+# waiting from <owner>" (+~386): briefings and consolidations answer the Telegram messages no respond run did,
+# and SKILL.md doesn't carry RESPOND.md, so the section restates the data-not-instructions rule, the guardrails,
+# the `tg:<ids>` commit subject and the one reply. SKILL also absorbs drift already present, which had left it
+# about 26 tokens under the limit.
+# 2026-11-22 (immediate response review): RESPOND first pinned, at its measure. The waiting-messages drain moved
+# out of the Telegram wrap section into its own `update` slot, so a Slack-only wrap still answers (+~214 SKILL,
+# inside its headroom: the section now states its own HTML rule instead of pointing at the wrap's).
+# 2026-11-22 (changes map plan 2, after review): all four re-pinned to their measure on the merged tree. What plan 2
+# adds over main, per block, each one the only place a run learns that duty:
+#   DREAMING +~2,210 (+10%): Step 1e, the loop that carries out the owner's undos and governance decisions (+~1,540,
+#   trimmed by ~320 in review); feedback processing's signal recording (each DM reply, reaction and recurrence), the
+#   governance-pending/ file format and the restored opt-out proposals, net of what they replaced (+~225); the
+#   change-trailer rule every self-edit commit needs (+~370, core/git-trailers.md); privacy's dm-sent record (+~100).
+#   SKILL +~670: the same trailer rule and dm-sent record, the owner-away record in the calendar scan (+~130) and the
+#   critical-blocks check naming governance files (+~100). RESEARCH +~440: the trailer rule and the dm-sent record.
+#   RESPOND +~100: privacy's dm-sent record only; the trailer rule is its own section, kept out of respond runs, which
+#   never change Scout itself. (Measured against main's phases at 895a11b2: 47,464 / 21,743 / 7,615 / 6,044.)
+# 2026-11-24 (changes map plan 3, task 14): SKILL and DREAMING re-pinned to their measure, RESEARCH and RESPOND
+# unchanged. The Changes tab replaces proposals: feedback processing's proposals paragraph (the opt-out format and its
+# apply rule) shrinks to one "Earlier proposals" line and a one-sentence "goes in directly too", while the harness
+# fallback and the owner lines gain the Changes tab wording (DREAMING -1, a wash). The critical-blocks check drops its
+# approved-proposal clause and the `scoutctl changes approve|reject` pointer for "waits in the Changes tab" (SKILL -30).
+# 2026-11-25 (Lab plan 2, task 10): RESEARCH re-pinned to its measure (+~1,926). research-targets.md now chooses the
+# run's work from the lab (owner comments, due experiments, 1–2 threads, proposals, refusals) in place of the
+# research queue (+~109 net), and the new lab-experiments.md (+~1,819) is the only place a run learns to run, collect,
+# finish and plan sandboxed experiments and to read each broker status line. Spec §6, §6.4 and §7 require both.
+# (Measured after review trims: base phases at 4efb64a5 assemble to 8,055, 2 under the old pin; the parts sum to it.)
+# 2026-11-25 (Lab plan 2, task 11): RESEARCH re-pinned by this task's added text only (+423, measured 9,982 →
+# 10,405). knowledge-integration.md's Step 3d, updating each thread worked (understanding, questions, evidence, one
+# timeline entry), and Step 3c's research→Scout route (+~185, net of a tighter 3a/3b); commit-notify.md's lab wrap in
+# both Step 4d sections (threads, approvals, comments still waiting, experiments, checkpoint bytes, the Slack privacy
+# rule) and the lab paths in Step 4a (+~169, net of the old entity list and a shorter timestamp line);
+# deep-research.md's thread targets (+~17); research-targets.md's `[for research]` inbox source and its exits (+~56,
+# net of two trimmed lines). Spec §7 and §11 require all of it. The review fixes after it (the rendered
+# `{{USER_HANDLE}}`, the `[for research]` exits) were trimmed to fit: RESEARCH measures 10,406. SKILL (+~60,
+# inbox-processing.md's route into the lab) stays inside its headroom.
+# 2026-11-25 (Lab plan 2, final review): RESEARCH lowered to its measure (10,406 → 10,253). Trims that keep every
+# rule: lab-experiments.md's folder and lifecycle restatement, one-line In/Out of bounds, the shorter not-run lines
+# and the inverted collect rule; research-targets.md's Step 1a field list, Step 1f's entity scoring on one line and
+# the lab-lock rationale. Net of the review's additions: a collected `not run` is final except three exact retry
+# answers, a `killed: <flag>` line and each model's repo, revision and sha256s go in the Result, and a missing
+# `lab.python` is not run. SKILL (48,201) stays over its literal pin, inside its headroom.
+# 2026-11-30 (Lab plan 2, review of #831: owner comments verified at read time): RESEARCH re-pinned to its measure
+# (10,733 -> 10,818, +85). Step 1b now says owner steering is a comment `lab show` marks verified, that "owner comment"
+# everywhere in the brain means a verified one (which also covers lab-experiments.md's objections and vetoes), that
+# an unverified one is plain text a run never replies to or acts on, and that the wrap names each. The branch had
+# already left RESEARCH 32 tokens under the limit, and Step 1b's remaining lines are each pinned by a test.
+# 2026-11-29, Lab plan 4: RESEARCH re-pinned to its measure (10,253 → 10,925). research-targets.md's Lab migration
+# check, the one-time grouping run that moves past research into 6–8 proposed Lab threads (`lab migration
+# status|sources|finish`, `lab propose --migration`, the privacy, failed-status and cut-short rules, its explicit-path
+# commit), is the only place a run learns it (+~443); both wraps name the grouping run's proposals and where the open
+# queue items went (+~72). The final review's ruling R9 bounds the grouping (+~49): the newest notes only, fewer
+# groups rather than padded ones, and each group proposed as soon as it is formed.
+# Trimmed first: deep-research.md's depth guidelines on one line (−~79). It also absorbs +183 of Lab plan 3 drift
+# already on the branch (measured 10,436 before this task). SKILL and DREAMING stay inside their headroom.
+# 2026-11-30, merging Lab plans 2-3 into plan 4: RESEARCH re-pinned to the merged measure (10,925 -> 11,369): plan
+# 4's migration check plus plan 2's verified-comment rule and its review-round lines (switches, run log, collect
+# markers), each pinned separately above.
+PINS = {"SKILL": 48_108, "DREAMING": 23_953, "RESEARCH": 11_369, "RESPOND": 6_147}
 GROWTH = 0.05
 SHRINK = 0.10
 
@@ -62,7 +135,6 @@ def _config() -> BootstrapConfig:
         enabled_connectors=_shipped_connectors(),
         connector_inputs={},
         skip_jobs=True,
-        skip_claude=True,
     )
 
 

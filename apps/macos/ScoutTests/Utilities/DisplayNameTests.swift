@@ -139,7 +139,7 @@ struct DisplayNameTests {
         let e = DisplayName.failureClass("disk_full")
         #expect(e.title == "Disk full")
         #expect(e.fix?.contains("log") == true)
-        #expect(DisplayName.failureClass("oauth_expired").title == "Signed out of Claude")
+        #expect(DisplayName.failureClass("oauth_expired").title == "Couldn't sign in to Claude")
     }
 
     // MARK: - Schedules
@@ -286,7 +286,7 @@ struct ProblemTests {
         #expect(Problem(failureClass: "network").severity == .warning)
         // The sign-in race is retried and the login is fine: never "an error Scout doesn't recognise".
         #expect(Problem(failureClass: "auth_race").severity == .warning)
-        #expect(Problem(failureClass: "auth_race").title == "Claude login was busy")
+        #expect(Problem(failureClass: "auth_race").title == "Couldn't sign in to Claude")
         #expect(Problem(failureClass: "rate_limited").title == "Usage limit reached")
     }
 
@@ -343,6 +343,22 @@ struct ProblemTests {
 @Suite("Plain-language surfaces")
 @MainActor
 struct PlainLanguageSurfaceTests {
+
+    @Test("a change Scout made to its own rules is described without file names or settings keys")
+    func governanceBypassWords() {
+        let reasons = ["section:privacy", "section:engine-changes", "section:self-change-commits", "section:autonomy",
+                       "section:rollback", "section:vault-git", "section:guardrails", "section:governance",
+                       "term:approval", "term:safety", "term:not-known-yet", "config:not_known_yet", "config:kb_lint"]
+        let shown = reasons.map(GovernanceBypass.words(for:)) + [
+            BypassedStrip.unknownNote, FlaggedEdits.title, ChangeCard.bypassPill,
+            FlaggedEdits.olderLine(count: 2, last: Date(timeIntervalSince1970: 0), now: Date(timeIntervalSince1970: 0)),
+        ]
+        for text in shown {
+            for banned in ["_", ".yaml", ".md", "scout-config", "scoutctl", "config:", "section:", "term:", "SKILL"] {
+                #expect(!text.contains(banned), "\(text) shows \(banned)")
+            }
+        }
+    }
 
     @Test("the Sessions banner speaks plainly and keeps the engine message in details")
     func sessionsBanner() throws {
@@ -430,9 +446,21 @@ struct GlossaryTests {
         ("slot", .schedule),
         ("delegate", .delegate),
         ("scoutctl", .engine),
+        // Audit #51: the action-item states are explained too.
+        ("done", .done),
+        ("recently completed", .done),
+        ("on hold", .onHold),
+        ("snoozed", .onHold),
+        ("parked", .parked),
+        ("archived", .archived),
     ])
     func findsTerm(query: String, term: GlossaryTerm) {
         #expect(GlossaryTerm.matching(query).contains(term))
+    }
+
+    @Test("a search for an unrelated word doesn't turn up Archived")
+    func archivedHasNoStrayAlias() {
+        #expect(!GlossaryTerm.matching("details").contains(.archived))
     }
 
     @Test("definitions are plain sentences without engine words")

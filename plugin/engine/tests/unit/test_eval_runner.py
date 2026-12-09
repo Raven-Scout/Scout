@@ -19,6 +19,8 @@ from tests.eval.harness.runner import run_sample
 from tests.eval.harness.scenario import SCENARIOS_DIR, load_scenario
 from tests.eval.harness.verdicts import hit_limit
 
+# The runner uses this machine's git, not /usr/bin's xcrun shim, on macOS (tests/conftest.py).
+pytestmark = pytest.mark.usefixtures("eval_runner_git_off_xcrun")
 MONDAY = date(2026, 10, 12)
 
 
@@ -278,11 +280,26 @@ def test_allowlist_covers_the_shell_steps_phases_use_but_not_destructive_ones(tm
         "Bash(python *)",
         "Bash(git *)",
         "Bash(gh *)",
+        "Bash(scripts/*)",  # the brain's `scripts/scout-tz.sh date …`: a `TZ="$(…)"` form no rule can admit
         "mcp__claude_ai_Slack",
     ):
         assert needed in tools
     assert f"Read(/{tmp_path / 'vault'}/**)" in tools
     assert not any(t.startswith(("Bash(rm", "Bash(mv", "Bash(cp", "Bash(curl")) for t in tools)
+
+
+def test_allowlist_admits_a_leading_cd_into_the_vault_and_no_other_cd(tmp_path: Path) -> None:
+    """#615: a session's first command, `cd <vault>` then allowed commands, was refused and the session gave up.
+    The session already runs in the vault, so that cd is a no-op; a cd anywhere else stays unlisted."""
+    from tests.eval.harness.runner import allowed_tools
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    cds = [t for t in allowed_tools(vault, set()) if t.startswith("Bash(cd")]
+    real = vault.resolve()  # macOS: /private/var/… behind /var/…
+    want = {f"Bash(cd {p})" for p in (vault, real)} | {f'Bash(cd "{p}")' for p in (vault, real)}
+    assert set(cds) == want and len(cds) == len(want)
+    assert not any("*" in t for t in cds)
 
 
 def _gone(pid: int) -> bool:

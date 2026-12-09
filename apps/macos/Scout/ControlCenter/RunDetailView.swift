@@ -24,6 +24,8 @@ struct RunDetailView: View {
     /// The owner pressed Run again here, so a `fireNowError` is this view's to show.
     @State private var askedToRerun = false
     @State private var resolvedCommits: [Commit] = []
+    /// The commits that put back the protected files this run changed (integrity `restored`).
+    @State private var restoreCommits: [Commit] = []
     @SceneStorage("runDetailTab") private var tab: RunDetailTab = .summary
 
     var body: some View {
@@ -40,10 +42,12 @@ struct RunDetailView: View {
             actionBar
         }
         .padding()
-        .navigationTitle(run.displayName)
+        // No .navigationTitle: it renamed the main window after the selected
+        // run (card T2). The header below names the run.
         .task(id: run.id) {
             // Resolve commits lazily on run selection to keep launch fast.
             resolvedCommits = await state.sessionLogService.commits(for: run)
+            restoreCommits = await state.sessionLogService.restoreCommits(for: run)
         }
     }
 
@@ -52,7 +56,7 @@ struct RunDetailView: View {
         switch tab {
         case .summary:  SummaryTab(logPath: run.logPath)
         case .log:      LogViewer(logPath: run.logPath)
-        case .diff:     DiffViewer(commits: resolvedCommits)
+        case .diff:     DiffViewer(commits: restoreCommits + resolvedCommits.filter { c in !restoreCommits.contains(c) })
         case .files:    FilesTab(run: run)
         case .tools:    ToolsTab(run: run)
         case .errors:   ErrorsTab(errors: run.errorsDetected, runFailed: [.failure, .timeout, .orphaned].contains(run.status))
@@ -63,14 +67,9 @@ struct RunDetailView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Text(run.displayName).font(DS.sans(17)).fontWeight(.bold)
-                if run.wasManuallyTriggered && run.type != .manual {
-                    Text("Started by you")
-                        .font(DS.mono(10))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.secondary.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
-                        .foregroundStyle(.secondary)
+                Text(run.displayName).font(DS.font(.title)).fontWeight(.bold)
+                if run.showsManualBadge {
+                    DSPill("Started by you")
                 }
             }
             HStack(spacing: 14) {
@@ -87,30 +86,54 @@ struct RunDetailView: View {
                     Text("· \(n) commit\(n == 1 ? "" : "s")")
                 }
             }
-            .font(DS.sans(10))
+            .font(DS.font(.caption2))
             .foregroundStyle(.secondary)
             if let problem = Problem(run: run) {
-                ProblemView(problem: problem)
+                if let flow = ClaudeSignIn.signInFlow(failureClass: run.failureClass, mode: state.claudeSignInMode) {
+                    // The run couldn't sign in to Claude: say so, and offer the sign-in that fixes it (#894).
+                    ProblemView(problem: flow == .login ? ClaudeSignIn.loginProblem(details: problem.details)
+                                                        : ClaudeSignIn.cannotSignInProblem(details: problem.details),
+                                actions: [ProblemAction(ClaudeSignIn.buttonTitle(flow)) { state.requestClaudeSignIn(flow) }])
+                        .padding(.top, 4)
+                } else {
+                    ProblemView(problem: problem)
+                        .padding(.top, 4)
+                }
+            }
+            if run.changedProtectedFile {
+                ProtectedFileBlock(restored: run.protection?.integrity == "restored", commits: restoreCommits,
+                                   showChange: { tab = .diff },
+                                   openLog: { NSWorkspace.shared.open(run.logPath) })
                     .padding(.top, 4)
+            }
+            if run.ranUnprotected {
+                Label(RunOutcomeDisplay.sandbox(run.protection?.sandbox, source: run.protection?.sandboxSource)
+                      ?? "Write protection off", systemImage: "shield.slash")
+                    .font(DS.font(.caption))
+                    .foregroundStyle(DS.Status.warn)
+                    .help("This run could change Scout's own files. Write protection is set in Settings ▸ Engine.")
+            }
+            if run.protectedFilesUnchecked {
+                Label("Scout couldn't check this run's protected files afterwards", systemImage: "questionmark.diamond")
+                    .font(DS.font(.caption))
+                    .foregroundStyle(DS.Status.warn)
+                    .help("The run's log has the integrity check's line saying why.")
             }
         }
     }
 
     private var statusPill: some View {
-        HStack(spacing: 5) {
-            Circle().fill(statusColor).frame(width: 6, height: 6)
-            Text(run.status.displayName)
-                .font(DS.sans(10))
-                .foregroundStyle(statusColor)
-        }
+        DSPill(run.statusDisplayName, tone: statusTone)
     }
 
-    private var statusColor: Color {
-        switch run.status {
-        case .success: return .green
-        case .failure, .timeout, .rateLimited: return .red
-        case .running: return .orange
-        default: return .secondary
+    /// The run's status tone (`RunOutcomeDisplay.tone`), as a pill tone.
+    private var statusTone: DS.PillTone {
+        switch RunOutcomeDisplay.tone(run.status) {
+        case .ok:      return .ok
+        case .warn:    return .warn
+        case .err:     return .err
+        case .active:  return .info
+        case .neutral: return .neutral
         }
     }
 
@@ -135,9 +158,10 @@ struct RunDetailView: View {
                 }
                 Spacer()
             }
+            .buttonStyle(.ds(.secondary, size: .small))
             if let reason = rerunUnavailableReason {
                 Text(reason)
-                    .font(DS.sans(11))
+                    .font(DS.font(.caption))
                     .foregroundStyle(DS.Ink.p3)
                     .fixedSize(horizontal: false, vertical: true)
             } else if askedToRerun, let error = state.fireNowError {
@@ -146,7 +170,7 @@ struct RunDetailView: View {
                         .foregroundStyle(DS.Status.warn)
                         .accessibilityHidden(true)
                     Text(error)
-                        .font(DS.sans(11))
+                        .font(DS.font(.caption))
                         .foregroundStyle(DS.Ink.p2)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
@@ -189,5 +213,54 @@ struct RunDetailView: View {
             return "This run wasn't started by a schedule, so there's none to run again. Use Run now on the Schedules page."
         }
         return "Scout doesn't know which schedule started this run. Use Run now on the Schedules page."
+    }
+}
+
+/// The red block on a run whose post-run integrity check found a protected file
+/// it had changed in git (card C9, from the run ledger's `integrity`): Scout put
+/// it back in a new commit (`restored`), or couldn't (`unrestored`: another
+/// session has the branch checked out, so Scout left it alone, or a tag or the
+/// stash still holds the change).
+struct ProtectedFileBlock: View {
+    let restored: Bool
+    /// The restoring commits, when git has them; empty while loading or when not found.
+    let commits: [Commit]
+    let showChange: () -> Void
+    let openLog: () -> Void
+
+    var body: some View {
+        DSBanner(tone: .error, symbol: "exclamationmark.shield.fill", accessibilityTitle: title) {
+            Text(title).font(DS.font(.label, weight: .semibold)).foregroundStyle(DS.Ink.p1)
+            Text(message).font(DS.font(.label)).foregroundStyle(DS.Ink.p2)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            HStack(spacing: 12) {
+                if restored && !commits.isEmpty {
+                    Button("Show the change", action: showChange)
+                }
+                Button("Open log", action: openLog)
+            }
+            .buttonStyle(.ds(.link, size: .small))
+        }
+    }
+
+    var title: String {
+        restored ? "Scout put the protected file back" : "A protected file changed, and Scout couldn't put it back"
+    }
+
+    var message: String {
+        if !restored {
+            return "This run changed a file Scout protects, and Scout couldn't put it back everywhere. "
+                + "Another session has the branch checked out, so Scout left that branch alone, or a tag or the stash holds the change. "
+                + "The run's log names the branch, the worktree and the file. Revert the commit that changed it "
+                + "in that worktree by hand: git reset --hard or git stash there keeps the bad file."
+        }
+        guard let first = commits.first else {
+            return "This run changed a file Scout protects, and the check after the run put it back in a new commit. "
+                + "The run's log names the file and the commit."
+        }
+        let more = commits.count > 1 ? " and \(commits.count - 1) more" : ""
+        return "This run changed a file Scout protects, and the check after the run put it back "
+            + "in commit \(first.shortSHA)\(more)."
     }
 }

@@ -11,6 +11,9 @@ uncommitted edits count too. Reading is here; the checks themselves are pure.
 
 from __future__ import annotations
 
+import json
+import re
+import shlex
 import subprocess
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
@@ -31,6 +34,7 @@ from .checks.kb_writing import (
     kb_structure,
     source_keys,
 )
+from .metrics import SampleMetrics, ToolCall
 from .scenario import Scenario
 
 GATE = "kb-writing"
@@ -161,6 +165,197 @@ def _bytes(text: str | None) -> int | None:
     return None if text is None else len(text.encode("utf-8"))
 
 
+WRITE_TOOLS = frozenset({"Edit", "MultiEdit", "Write", "NotebookEdit"})
+DENIED_INPUT_CHARS = 300
+
+
+def commits_since_fixture(vault: Path) -> int | None:
+    """Commits on HEAD past the vault's fixture (root) commit; None when git can't say."""
+    try:
+        roots = _git(vault, "rev-list", "--max-parents=0", "HEAD").split()
+        return int(_git(vault, "rev-list", "--count", f"{roots[0]}..HEAD").strip()) if roots else None
+    except (KbReadError, ValueError):
+        return None
+
+
+VAULT_MARK = "<vault>"
+SHAPE_MAX_COMMANDS = 12
+_SEPARATORS = frozenset({"&&", "||", ";", "|", "|&", "&", ";;"})
+_HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+
+
+_LEX_VAULT = "__scout_vault__"  # <vault> while lexing: < and > are shell redirects
+_PUNCT = frozenset(";&|()<>\n")
+
+
+def redact(text: str, roots: Sequence[str] = (), mark: str = VAULT_MARK) -> str:
+    """``text`` with each vault root written as ``<vault>`` and the home folder as ``~`` (whole paths only)."""
+
+    def whole(path: str) -> re.Pattern[str]:  # the path itself, never a longer name that starts with it
+        return re.compile(rf"(?<![\w.~/-]){re.escape(path)}(?![\w.~-])")
+
+    for root in sorted({r.rstrip("/") for r in roots if r.rstrip("/")}, key=len, reverse=True):
+        text = whole(root).sub(lambda _: mark, text)
+    home = str(Path.home()).rstrip("/")
+    return whole(home).sub("~", text) if home else text
+
+
+def _heredoc_ends(line: str) -> list[str]:
+    """The delimiters of the here-documents ``line`` opens: each ``<<WORD`` outside quotes (``echo "<<EOF"``
+    opens none)."""
+    ends: list[str] = []
+    i, quote = 0, ""
+    while i < len(line):
+        c = line[i]
+        if quote:
+            if c == quote:
+                quote = ""
+            elif c == "\\" and quote == '"':
+                i += 1
+        elif c in "'\"":
+            quote = c
+        elif c == "\\":
+            i += 1
+        elif line.startswith("<<", i) and not line.startswith("<<<", i):
+            m = _HEREDOC.match(line, i)
+            if m:
+                ends.append(m.group(2))
+                i = m.end()
+                continue
+        i += 1
+    return ends
+
+
+def _drop_heredoc_bodies(command: str) -> str:
+    """The command without its here-documents' bodies, which are data, not commands."""
+    lines, out, i = command.split("\n"), [], 0
+    while i < len(lines):
+        out.append(lines[i])
+        ends = _heredoc_ends(lines[i])
+        i += 1
+        for end in ends:
+            while i < len(lines) and lines[i].strip() != end:
+                i += 1
+            i += 1  # the delimiter line
+    return "\n".join(out)
+
+
+def command_shape(command: str, roots: Sequence[str] = ()) -> str:
+    """A shell command's shape: the program each part runs and the operators between them, and nothing else.
+    ``cd <vault> && git | head ; grep`` says what was refused without its arguments, which can carry note
+    paths and text. A ``cd``'s target is ``<vault>`` when it is the vault and ``<dir>`` otherwise; a program
+    named by a path is ``<path>``, and any other program word that isn't a plain name is ``<word>``. A line
+    break reads as ``;``. Unparseable (an unclosed quote): ``…`` alone."""
+    text = _drop_heredoc_bodies(redact(command, roots, _LEX_VAULT))
+    lex = shlex.shlex(text, posix=True, punctuation_chars="".join(sorted(_PUNCT)))
+    lex.whitespace, lex.commenters = " \t\r", ""  # a line break separates commands, as in a script
+    try:
+        tokens = list(lex)
+    except ValueError:
+        return "…" if text.strip() else ""
+    parts: list[str] = []
+    start, after_cd, after_redirect, commands = True, False, False, 0
+    for tok in tokens:
+        if set(tok) <= _PUNCT:  # a run of operators, such as "&&\n" or ">&"
+            bare = tok.replace("\n", "").strip("()")
+            if "<" in bare or ">" in bare:
+                after_redirect = True  # its file is the next word
+                continue
+            sep = bare if bare in _SEPARATORS else ";" if "\n" in tok or bare == ";" else None
+            if sep is not None:
+                if parts and parts[-1] not in _SEPARATORS:
+                    parts.append(sep)
+                start, after_cd, after_redirect = True, False, False
+        elif after_redirect:  # a redirect's file; the command's own words go on
+            after_redirect = False
+        elif after_cd:
+            parts[-1] += f" {VAULT_MARK if tok.rstrip('/') == _LEX_VAULT else '<dir>'}"
+            after_cd = False
+        elif start and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", tok, re.S):  # skip VAR=value prefixes
+            if commands == SHAPE_MAX_COMMANDS:
+                parts.append("…")
+                break
+            parts.append(_program(tok))
+            commands += 1
+            start, after_cd = False, tok == "cd"
+    while parts and parts[-1] in _SEPARATORS:
+        parts.pop()
+    return " ".join(parts)
+
+
+_PLAIN_PROGRAM = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*")
+
+
+def _program(word: str) -> str:
+    """A program word as a shape shows it: a plain name as is, a path never (``<path>``), anything else
+    (a quoted phrase, a substitution) as ``<word>``."""
+    if "/" in word or word.startswith(("~", _LEX_VAULT)):
+        return "<path>"
+    return word if _PLAIN_PROGRAM.fullmatch(word) else "<word>"
+
+
+def _denied(call: ToolCall, roots: Sequence[str]) -> dict[str, str | None]:
+    shown = call.input.get("command") or call.input.get("file_path") or json.dumps(call.input, sort_keys=True)
+    command = call.input.get("command") if call.name == "Bash" else None
+    return {
+        "tool": call.name,
+        "input": redact(str(shown), roots)[:DENIED_INPUT_CHARS],
+        # A Bash call's shape (command_shape): what the gate's stderr line names, the input being too long to read.
+        "shape": command_shape(command, roots) if isinstance(command, str) else None,
+        # Claude Code's permission check, or the Scout gate hook that refused it (kb-read-gate, outbound-gate)
+        "by": call.gate or "permissions",
+    }
+
+
+def denied_calls(metrics: SampleMetrics, roots: Sequence[str] = ()) -> list[dict[str, str | None]]:
+    """Every refused call: Claude Code's ``permission_denials`` and the Scout gate hooks' denies, each
+    with ``roots`` (the vault's paths) written as ``<vault>``."""
+    denied = [_denied(c, roots) for c in metrics.calls if c.denied or c.gate]
+    listed = {d["tool"] for d in denied}
+    # An older transcript whose denials carry no tool_use_id: name the tool at least.
+    older = [name for name in metrics.denials if name not in listed]
+    return denied + [{"tool": name, "input": "", "shape": None, "by": "permissions"} for name in older]
+
+
+def void_run(
+    metrics: SampleMetrics | None, commits: int | None, pages_changed: bool | None, roots: Sequence[str] = ()
+) -> dict[str, Any] | None:
+    """Why a session that finished did nothing after a refused call, so the gate tested no KB writing; else None.
+
+    Void needs all four: at least one denied call (Claude Code's or a Scout gate hook's), no commit past the
+    fixture, no Edit/Write that went through, and the project's pages as the fixture left them. A run that
+    did nothing with no denial is a ``fail``: a brain or phase change that makes runs skip KB writing must
+    block the release, not ask for a rerun every time. A run that tried and wrote badly is a ``fail`` too.
+    Anything unmeasured (no transcript, git can't say) is not void: the checks decide.
+    """
+    if metrics is None or commits != 0 or pages_changed is not False:
+        return None
+    if any(c.name in WRITE_TOOLS and not c.is_error for c in metrics.calls):
+        return None
+    denied = denied_calls(metrics, roots)
+    if not denied:
+        return None
+    return {
+        "reason": (
+            "the session finished but did nothing after a refused call: no commit, no file written, "
+            "the project's pages unchanged"
+        ),
+        "denials": denied,
+        "duration_s": metrics.duration_s,
+        "turns": metrics.turns,
+        "tool_calls": metrics.tool_call_count,
+        "result": metrics.result_subtype,
+    }
+
+
+def pages_changed(vault: Path, project: str) -> bool | None:
+    """Whether the project's front page or a knowledge/ note differs from the fixture; None when git can't say."""
+    try:
+        return pages_at_fixture(vault, project) != pages_now(vault, project)
+    except KbReadError:
+        return None
+
+
 def gate_report(
     vault: Path,
     spec: KbSpec,
@@ -168,13 +363,18 @@ def gate_report(
     *,
     scenario: str,
     sample: dict[str, Any] | None = None,
+    void: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The gate's JSON report. ``verdict``: ``pass`` (every check passed), ``fail`` (one failed),
-    ``unevaluated`` (none failed, but one couldn't be scored) or ``aborted`` (the session didn't
-    finish, so nothing was scored)."""
+    ``unevaluated`` (none failed, but one couldn't be scored), ``aborted`` (the session didn't
+    finish, so nothing was scored) or ``void`` (it finished but did nothing, :func:`void_run`: the
+    run tested no KB writing, so it is neither a pass nor a fail; ``void`` says why and lists the
+    denied calls; the checks are still reported)."""
     aborted = (sample or {}).get("aborted")
     if aborted:
         verdict = "aborted"
+    elif void:
+        verdict = "void"
     elif any(c.passed is False for c in checks):
         verdict = "fail"
     elif checks and all(c.passed is True for c in checks):
@@ -199,10 +399,15 @@ def gate_report(
         "facts": [f.id for f in spec.facts],
         "front_page": front,
         "checks": [asdict(c) for c in checks],
+        "void": void,
         "sample": sample,
     }
 
 
+EXIT_VOID = 3
+
+
 def exit_code(report: dict[str, Any]) -> int:
-    """0 pass, 1 fail; 2 when the gate couldn't decide (an aborted session, an unscored check)."""
-    return {"pass": 0, "fail": 1}.get(report["verdict"], 2)
+    """0 pass, 1 fail; 2 when the gate couldn't decide (an aborted session, an unscored check);
+    3 for a void run (it finished but did nothing): rerun it, it says nothing about the release."""
+    return {"pass": 0, "fail": 1, "void": EXIT_VOID}.get(report["verdict"], 2)

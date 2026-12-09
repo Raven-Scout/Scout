@@ -21,7 +21,7 @@ struct WriteFeedbackOverlay: View {
             }
             if let notice = controller.notice {
                 Text(notice)
-                    .font(DS.sans(12))
+                    .font(DS.font(.label))
                     .foregroundStyle(DS.Ink.p1)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
@@ -54,13 +54,13 @@ struct WriteFeedbackOverlay: View {
     private func undoToast(_ latest: VaultUndoController.Registered) -> some View {
         HStack(spacing: 10) {
             Text(Self.doneLine(for: latest.actionName))
-                .font(DS.sans(12))
+                .font(DS.font(.label))
                 .foregroundStyle(DS.Ink.p1)
             Button("Undo") { controller.undoLatest(with: undoManager) }
                 .buttonStyle(.ds(.link, size: .small))
-                .help("Undo (⌘Z)")
+                .help(ShortcutLabel.help("Undo", AppShortcut.undo))
             Button { controller.dismissLatest() } label: {
-                Image(systemName: "xmark").font(DS.sans(10, weight: .semibold))
+                Image(systemName: "xmark").font(DS.font(.caption2, weight: .semibold))
             }
             .buttonStyle(.plainHit)
             .foregroundStyle(DS.Ink.p3)
@@ -85,18 +85,23 @@ struct WriteFeedbackOverlay: View {
         case "Edit Comment":    return "Comment edited"
         case "Dismiss Entry":   return "Entry dismissed"
         case "Rename Topic":    return "Topic renamed"
-        case "Approve":         return "Proposal approved"
-        case "Decline":         return "Proposal declined"
-        case "Drop":            return "Dropped"
-        case "Start":           return "Started"
-        case "Change Priority": return "Priority changed"
-        case "Change Status":   return "Status changed"
         case "Edit Note":       return "Note saved"
         case "Delete Note":     return "Note deleted"
         case "Rename Note":     return "Note renamed"
         case "Add Schedule":    return "Schedule added"
         case "Edit Schedule":   return "Schedule saved"
         case "Delete Schedule": return "Schedule deleted"
+        // The Lab's owner verbs (`LabOp.actionName`).
+        case "Approve Thread":  return "Thread approved"
+        case "Reject Thread":   return "Thread rejected"
+        case "Pause Thread":    return "Thread paused"
+        case "Resume Thread":   return "Thread resumed"
+        case "Close Thread":    return "Thread closed"
+        case "Reopen Thread":   return "Thread reopened"
+        case "Comment":         return "Comment added"
+        case "Veto Experiment": return "Experiment vetoed"
+        // A stop can still be pending when the write returns.
+        case "Stop Experiment": return "Stop requested"
         default:                return actionName
         }
     }
@@ -109,6 +114,7 @@ struct WriteProblemBanner: View {
     let problem: WriteProblem
     var onRetry: (() -> Void)? = nil
     let onDismiss: () -> Void
+    @Environment(\.openSettings) private var openSettings
 
     init(problem: WriteProblem, onRetry: (() -> Void)? = nil, onDismiss: @escaping () -> Void) {
         self.problem = problem
@@ -124,10 +130,10 @@ struct WriteProblemBanner: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(problem.title)
-                    .font(DS.sans(13, weight: .semibold))
+                    .font(DS.font(.body, weight: .semibold))
                     .foregroundStyle(DS.Ink.p1)
                 Text(problem.message)
-                    .font(DS.sans(12))
+                    .font(DS.font(.label))
                     .foregroundStyle(DS.Ink.p2)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 12) {
@@ -135,21 +141,26 @@ struct WriteProblemBanner: View {
                         Button("Try again", action: onRetry)
                             .buttonStyle(.ds(.link, size: .small))
                     }
+                    if let anchor = problem.settingsAnchor {
+                        Button("Open Settings…") {
+                            HelpActions.showSettings(openSettings, at: anchor)
+                        }
+                        .buttonStyle(.ds(.link, size: .small))
+                        .accessibilityHint("Opens Settings at the section that fixes this")
+                    }
                     if let details = problem.details {
                         Button("Copy details") {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString("\(problem.title)\n\(problem.message)\n\n\(details)", forType: .string)
                         }
-                        .buttonStyle(.plainHit)
-                        .font(DS.sans(12))
-                        .foregroundStyle(DS.Ink.p3)
+                        .buttonStyle(.dsQuiet)
                     }
                 }
                 .padding(.top, 2)
             }
             Spacer(minLength: 0)
             Button(action: onDismiss) {
-                Image(systemName: "xmark").font(DS.sans(10, weight: .semibold))
+                Image(systemName: "xmark").font(DS.font(.caption2, weight: .semibold))
             }
             .buttonStyle(.plainHit)
             .foregroundStyle(DS.Ink.p3)

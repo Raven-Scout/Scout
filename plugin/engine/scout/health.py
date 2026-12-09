@@ -15,6 +15,7 @@ import platform
 import re
 import subprocess
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, time, timedelta, tzinfo
 from itertools import takewhile
@@ -23,6 +24,7 @@ from pathlib import Path
 from scout.config import config_load_problem, resolve_timezone
 from scout.engine_checkout import WORKTREES_HINT, checkout_state
 from scout.errors import ConfigError
+from scout.plural import count, have, last_runs_were_skipped, noun, the_last, were
 from scout.schedule import Schedule, SlotRuntime, SlotType, load_schedule
 from scout.scripts.bootstrap_lock import is_lock_held_by_live_pid
 from scout.scripts.rate_limit_reset import LOG_TAIL_BYTES, reset_from_log
@@ -71,10 +73,15 @@ PAUSED_FINDING_ID = "runs.paused"
 # (runs.failing) clears on any later success, so a failed morning briefing followed by a clean
 # consolidation read "healthy" all day; this keeps it yellow until that schedule itself finishes.
 FAILED_TODAY_FINDING_ID = "runs.failed_today"
+# The newest run exited 0 in under a minute with nothing committed in its window. Exit 0 only says the session
+# ended: one that stopped before doing its work (the v0.18.19 KB gate's took one denied Bash call to mean "Bash is
+# off" and quit after 28 s) is green under every other finding. Every scheduled run commits its session-log row.
+HOLLOW_FINDING_ID = "runs.hollow_ok"
+HOLLOW_MAX_S = 60
 
-# Runner log filename prefixes written under <vault>/.scout-logs/ by the three
-# cat-1b runners (run-scout.sh / run-dreaming.sh / run-research.sh).
-_RUN_LOG_GLOBS = ("scout-*.log", "dreaming-*.log", "research-*.log")
+# Runner log filename prefixes written under <vault>/.scout-logs/ by the cat-1b
+# runners (run-scout.sh / run-dreaming.sh / run-research.sh / run-respond.sh).
+_RUN_LOG_GLOBS = ("scout-*.log", "dreaming-*.log", "research-*.log", "respond-*.log")
 
 # The Claude CLI's own auth-error phrasing, anchored at the start of a line, so a
 # session that merely *writes about* a 401 or quotes one of these errors can't
@@ -123,6 +130,16 @@ FAILURE_LINE_RES: dict[str, tuple[re.Pattern[str], ...]] = {
         re.compile(
             _ERR + r"(?:(?:Claude Code )?couldn.{1,3}t verify your sign-in with Anthropic yet"
             r"|Claude Code .{0,80}?sign-in token was still being refreshed)"
+        ),
+    ),
+    # Claude Code's managed-settings gate (run-outcome.sh's ORG_SETTINGS_RE). The line goes on to name the
+    # organization, so failure_line() quotes only what is matched here (_MATCH_ONLY_CLASSES).
+    "org_settings": (
+        re.compile(
+            _ERR + r"Claude Code (?:is still loading your organization.{1,3}s settings"
+            r"|couldn.{1,3}t load your organization.{1,3}s settings"
+            r"(?: \(timed out\)|: Anthropic (?:returned an error|asked it to retry shortly))"
+            r"|couldn.{1,3}t reach Anthropic to load your organization.{1,3}s settings)"
         ),
     ),
     "network": (
@@ -190,12 +207,25 @@ class OutcomeRow:
     awake_s: int | None = None
     # The agent runtime that ran the session (spec 2026-11-13 §8.2), e.g. "claude-code".
     agent_runtime: str | None = None
+    # Why the run is on claude-code instead of the runtime it was set to: "resolve_failed"; None when it isn't.
+    agent_runtime_fallback: str | None = None
+    # Tool calls the runtime denied in this run (its events file, plan 2F.1): Scout's pre-tool gate and the runtime's
+    # own permission engine together. None when there were none, and for Claude Code, which keeps no events file.
+    denied_actions: int | None = None
     # The model the runner passed to the agent (scoutctl model resolve).
     model: str | None = None
     # Which runner wrote the row (scout | dreaming | research) and what started it
     # (schedule | heartbeat | manual | event: a connector-event trigger).
     runner: str | None = None
     trigger: str | None = None
+    # How the run signed in to Claude: login | token (a stored long-lived token) | environment (the user's
+    # CLAUDE_CODE_OAUTH_TOKEN); why it isn't the login, when the wrapper says (spec 2026-12-08 §6.1); and how many
+    # claude.ai connector tools it was offered, and claude.ai servers still connecting or needing auth (counted
+    # from its transcript). None for rows from older runners.
+    sign_in: str | None = None
+    sign_in_reason: str | None = None
+    claude_ai_tools: int | None = None
+    claude_ai_servers: int | None = None
 
 
 @dataclass(frozen=True)
@@ -315,11 +345,11 @@ def _parse_row(obj: object) -> OutcomeRow | None:
         started_at=started,
         finished_at=finished,
         exit_code=exit_code,
-        failure_class=str(obj.get("failure_class") or ""),
+        failure_class=_failure_class(obj.get("failure_class")),
         outcome=outcome,
-        log=str(log) if log else None,
+        log=_log_name(log),
         commits_in_window=_opt_int(obj.get("commits_in_window")),
-        newest_commit=str(commit) if commit else None,
+        newest_commit=_opt_token(commit, _COMMIT_RE),
         resets_at=_opt_epoch(obj.get("resets_at")),
         sandbox=str(obj["sandbox"]) if isinstance(obj.get("sandbox"), str) else None,
         sandbox_source=str(obj["sandbox_source"]) if isinstance(obj.get("sandbox_source"), str) else None,
@@ -327,17 +357,50 @@ def _parse_row(obj: object) -> OutcomeRow | None:
         duration_s=_opt_nonneg(obj.get("duration_s")),
         awake_s=_opt_nonneg(obj.get("awake_s")),
         agent_runtime=_opt_token(obj.get("agent_runtime"), _RUNTIME_RE),
+        agent_runtime_fallback=obj["agent_runtime_fallback"]
+        if obj.get("agent_runtime_fallback") in _RUNTIME_FALLBACKS
+        else None,
+        denied_actions=_opt_nonneg(obj.get("denied_actions")) or None,
         model=_opt_token(obj.get("model"), _MODEL_RE),
         runner=obj["runner"] if obj.get("runner") in _RUNNERS else None,
         trigger=obj["trigger"] if obj.get("trigger") in _TRIGGERS else None,
+        sign_in=obj["sign_in"] if obj.get("sign_in") in _SIGN_INS else None,
+        sign_in_reason=_opt_token(obj.get("sign_in_reason"), _FAILURE_CLASS_RE),
+        claude_ai_tools=_opt_nonneg(obj.get("claude_ai_tools")),
+        claude_ai_servers=_opt_nonneg(obj.get("claude_ai_servers")),
     )
 
 
 # The same shapes run-outcome.sh writes, so a hand-edited row can't carry free text into a client.
 _RUNTIME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
+_RUNTIME_FALLBACKS = ("resolve_failed",)
 _MODEL_RE = re.compile(r"[a-z0-9][a-z0-9.\-]{0,80}")
-_RUNNERS = frozenset({"scout", "dreaming", "research"})
+_RUNNERS = frozenset({"scout", "dreaming", "research", "respond"})
 _TRIGGERS = frozenset({"schedule", "heartbeat", "manual", "event"})
+_SIGN_INS = frozenset({"login", "token", "environment"})
+# A failure class is a snake_case code; a run log is a bare file name under .scout-logs/; a commit is hex.
+_FAILURE_CLASS_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+_LOG_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.log")
+_COMMIT_RE = re.compile(r"[0-9a-f]{7,40}")
+
+
+# A failure class that isn't a code (a forged or hand-edited row): never free text, and never a class the code acts
+# on. run_ledger's and diagnostics' own allow-lists both read it as odd (null / "<other>").
+OTHER_FAILURE_CLASS = "<other>"
+
+
+def _failure_class(value: object) -> str:
+    """The row's failure class; "" when it has none, ``OTHER_FAILURE_CLASS`` when it isn't a code."""
+    if value is None or value == "":
+        return ""
+    return value if isinstance(value, str) and _FAILURE_CLASS_RE.fullmatch(value) else OTHER_FAILURE_CLASS
+
+
+def _log_name(value: object) -> str | None:
+    """The row's run log as a bare file name under .scout-logs/ (the runner writes its basename), or None."""
+    if not isinstance(value, str) or not value:
+        return None
+    return _opt_token(Path(value).name, _LOG_NAME_RE)
 
 
 def _opt_nonneg(value: object) -> int | None:
@@ -384,6 +447,10 @@ def _tail_text(path: Path, *, max_bytes: int = 65536) -> str:
     return data.decode("utf-8", errors="replace")
 
 
+# Classes whose line carries a name after the error itself (the organization's): only the match is quoted.
+_MATCH_ONLY_CLASSES = frozenset({"org_settings"})
+
+
 def failure_line(log: Path, failure_class: str) -> str | None:
     """The newest line in ``log``'s tail that names its ``failure_class`` error, or None.
 
@@ -400,6 +467,8 @@ def failure_line(log: Path, failure_class: str) -> str | None:
         # match(), not search(): the error shape must open the line (see FAILURE_LINE_RES).
         hit = next((ln for ln in reversed(lines) if pattern.match(ln)), None)
         if hit:
+            if failure_class in _MATCH_ONLY_CLASSES and (m := pattern.match(hit)):
+                hit = m.group(0)
             hit = _EMAIL_RE.sub("<email>", _home_relative(hit))
             return hit if len(hit) <= FAILURE_LINE_MAX else hit[: FAILURE_LINE_MAX - 1] + "…"
     return None
@@ -524,7 +593,7 @@ def _window_text(row: OutcomeRow) -> str:
     if row.commits_in_window == 0:
         return " No commits in that run's window."
     newest = f" (newest {row.newest_commit})" if row.newest_commit else ""
-    return f" {row.commits_in_window} commit(s) in that run's window{newest}."
+    return f" {count(row.commits_in_window, 'commit')} in that run's window{newest}."
 
 
 # The sign-in race (failure_class auth_race): the login is fine, and the retry wrapper already retried it.
@@ -535,13 +604,38 @@ _AUTH_RACE_FIX = (
     "you usually have Claude Code open, or store a long-lived token for scheduled runs: scoutctl auth setup-token"
 )
 
+# Claude Code's managed-settings gate (failure_class org_settings): no session started, nothing was spent.
+_ORG_SETTINGS_FIX = (
+    "Claude Code hadn't finished loading your organization's managed settings when these runs started, and the "
+    "organization requires them before a session can start. No session ran and nothing was spent. It usually "
+    "clears in seconds, and the retry wrapper retries it after a short wait (SCOUT_RETRY_MAX attempts in all). "
+    "If it keeps happening, check that this computer can reach api.anthropic.com, then run "
+    "claude -p hello in Terminal: it prints the same message while the settings can't be loaded"
+)
+# `agent-runtime exec` stopped an attempt that started no session (failure_class start_timeout).
+_START_TIMEOUT_FIX = (
+    "Claude Code wrote no session transcript within the session-start wait (300 s of awake time by default), "
+    "so each attempt was stopped and retried. This stop is on because the runner's environment has "
+    "SCOUT_SESSION_START_ACTION=stop. Run claude -p hello in Terminal to see what it waits on (sign-in, your "
+    "organization's settings, the network), and read the newest run log. If the stopped runs were working, "
+    "remove that variable, or turn the watch off: budget.per_runtime.claude-code.session_start_seconds: off "
+    "in scout-config.yaml"
+)
+# Failure classes where no session started and nothing needs repair: a streak of only these stays yellow
+# until it has cost as many runs as a recurring failure does, and its fix says what happened.
+_SELF_CLEARING_FIX = {
+    "auth_race": _AUTH_RACE_FIX,
+    "org_settings": _ORG_SETTINGS_FIX,
+    "start_timeout": _START_TIMEOUT_FIX,
+}
+
 _RECURRING_FIX = {
     "budget": (
         "These runs reached the per-session cap (claude --max-budget-usd, set by connectors.inputs.max_budget "
         "in scout-config.yaml). Compare what the runs cost with that cap, then raise it or move those slots "
         "to a cheaper model (the slot's model: in .scout-state/schedule.yaml)."
     ),
-    "auth_race": _AUTH_RACE_FIX,
+    **_SELF_CLEARING_FIX,
 }
 
 
@@ -633,9 +727,11 @@ def open_failures_today(
 
     "Today" is the vault's day (``user.timezone``, else the host's zone), the same day the usage
     summary counts. A scheduled slot recovers when it next finishes a run: a success of another
-    slot doesn't count, which is the case the trailing streak misses. A run no schedule runs
-    (trigger ``manual``, or a slot the schedule doesn't name, such as a trigger's skill) has no
-    next scheduled run, so any later finished run clears it; one that nothing has followed is in
+    slot doesn't count, which is the case the trailing streak misses. A schedule someone started
+    with Run now (``fire-now``: trigger ``manual``, the schedule's slot) is still that schedule's
+    run, so its failure waits for that slot's next run too. A run no schedule runs (a slot the
+    schedule doesn't name: a hand-started ``manual`` or ``dreaming-manual`` run, a trigger's
+    skill) has no next scheduled run, so any later finished run clears it; one that nothing has followed is in
     the trailing streak, which runs.failing, auth.expired or runs.paused already report, so this
     never names one. Skips clear nothing.
     """
@@ -644,7 +740,11 @@ def open_failures_today(
     loaded = _load_schedule(vault)
 
     def is_scheduled(r: OutcomeRow) -> bool:
-        return r.trigger != "manual" and (loaded is None or r.slot in loaded[0])
+        # The slot decides, not the trigger: fire-now records `manual` for a real schedule.
+        # Without a readable schedule, only a hand-run trigger is known not to be one.
+        if loaded is None:
+            return r.trigger != "manual"
+        return r.slot in loaded[0]
 
     in_streak = {r.slot for r in _trailing_failures(rows)}
     open_: dict[str, list[OutcomeRow]] = {}
@@ -711,6 +811,36 @@ def failed_today(rows: list[OutcomeRow], *, vault: Path, now: datetime, tz: tzin
     return failed_today_finding(found, rows=rows, vault=vault, zone=zone)
 
 
+def hollow_ok(rows: list[OutcomeRow], *, vault: Path) -> Finding | None:
+    """runs.hollow_ok: the newest run (skips aside) exited ok in under :data:`HOLLOW_MAX_S` with zero commits.
+
+    Only a measured window counts: a row whose commits or length weren't measured (an older runner, no git)
+    says nothing. It clears when the next run finishes with a commit, fails, or takes longer.
+    """
+    newest = next((r for r in reversed(rows) if r.outcome not in SKIP_OUTCOMES), None)
+    if newest is None or newest.outcome != "ok" or newest.commits_in_window != 0:
+        return None
+    if newest.duration_s is None or newest.duration_s >= HOLLOW_MAX_S:
+        return None
+    log = _run_log(vault, newest)
+    log_hint = f" (.scout-logs/{newest.log})" if newest.log else ""
+    return Finding(
+        id=HOLLOW_FINDING_ID,
+        severity="yellow",
+        since=newest.finished_at,
+        summary=(
+            f"The last run ({newest.slot}) ended ok after {newest.duration_s} s with no commits in its window: "
+            "it probably stopped before doing its work."
+        ),
+        fix=(
+            f"Read the end of its log{log_hint}: a session that stops early says why, e.g. a denied tool call it "
+            "took to mean the run can't go on. This clears when the next run commits."
+        ),
+        source="ledger",
+        log=str(log) if log else None,
+    )
+
+
 def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> list[Finding]:
     """Findings derived from the ledger (or the newest log when there is no ledger)."""
     if not rows:
@@ -737,7 +867,7 @@ def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> li
                     since=last_ok,
                     summary=(
                         "Scout can't run: your Claude login expired. "
-                        f"{streak} failed run(s) since the last success ({when})."
+                        f"{count(streak, 'failed run')} since the last success ({when})."
                     ),
                     fix=_AUTH_FIX,
                     source="ledger",
@@ -756,7 +886,7 @@ def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> li
                     since=last_ok,
                     summary=(
                         f"Claude usage limit — runs paused until {iso_z(pause.lifts)}. "
-                        f"The last {pause.failed_runs} scheduled run(s) failed on the limit."
+                        f"{the_last(pause.failed_runs, 'scheduled run')} failed on the limit."
                     ),
                     fix="Nothing to fix: the first scheduled run after the reset picks up.",
                     source="ledger",
@@ -767,9 +897,10 @@ def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> li
             )
         else:
             log_hint = f": .scout-logs/{newest.log}" if newest.log else ""
-            # A streak of sign-in races only: nothing to repair, so it stays yellow until it has cost as many
-            # runs as a recurring failure does, and says what it is rather than sending anyone to the doctor.
-            races = all(r.failure_class == "auth_race" for r in failed)
+            # A streak of sign-in races, or of runs that never got a session (_SELF_CLEARING_FIX), only: nothing
+            # to repair, so it stays yellow until it has cost as many runs as a recurring failure does, and says
+            # what it is rather than sending anyone to the doctor.
+            races = all(r.failure_class in _SELF_CLEARING_FIX for r in failed)
             red_at = RECURRING_FAILURE_THRESHOLD if races else 2
             findings.append(
                 Finding(
@@ -777,9 +908,13 @@ def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> li
                     severity="red" if streak >= red_at else "yellow",
                     since=last_ok,
                     summary=(
-                        f"The last {streak} scheduled run(s) failed ({newest.failure_class})." + _window_text(newest)
+                        f"{the_last(streak, 'scheduled run')} failed ({newest.failure_class})." + _window_text(newest)
                     ),
-                    fix=_AUTH_RACE_FIX if races else f"Run scoutctl bootstrap doctor and read the newest log{log_hint}",
+                    fix=(
+                        _SELF_CLEARING_FIX[newest.failure_class]
+                        if races
+                        else f"Run scoutctl bootstrap doctor and read the newest log{log_hint}"
+                    ),
                     source="ledger",
                     detail=detail,
                     log=log_path,
@@ -799,6 +934,9 @@ def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> li
     failed_today_ = failed_today_finding(today, rows=rows, vault=vault, zone=zone)
     if failed_today_ is not None:
         findings.append(failed_today_)
+    hollow = hollow_ok(rows, vault=vault)
+    if hollow is not None:
+        findings.append(hollow)
 
     cutoff = now - LOCK_SKIP_WINDOW
     findings.extend(lease_findings(rows, vault=vault, cutoff=cutoff))
@@ -807,6 +945,8 @@ def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> li
     findings.extend(sandbox_findings(rows, vault=vault))
     findings.extend(integrity_findings(rows, vault=vault, now=now))
     findings.extend(broker_findings(rows, vault=vault))
+    findings.extend(unbrokered_attribution_findings(vault=vault, now=now))
+    findings.extend(shallow_vault_findings(vault=vault))
     lock_skips = [r for r in rows if r.outcome == "skipped_lock" and r.finished_at >= cutoff]
     if len(lock_skips) >= LOCK_SKIP_THRESHOLD:
         findings.append(
@@ -885,7 +1025,7 @@ def gates_findings(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
                 severity="red",
                 since=streak[0].finished_at,
                 summary=(
-                    f"The last {len(streak)} scheduled run(s) were skipped: Scout couldn't check its privacy hooks "
+                    f"{last_runs_were_skipped(len(streak))}: Scout couldn't check its privacy hooks "
                     f"safely, because {cause}."
                 ),
                 fix=f"{fix} Runs resume on their own once `scoutctl gates probe` passes.",
@@ -899,7 +1039,7 @@ def gates_findings(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
             severity="red",
             since=streak[0].finished_at,
             summary=(
-                f"The last {len(streak)} scheduled run(s) were skipped: the claude the runners use didn't load "
+                f"{last_runs_were_skipped(len(streak))}: the claude the runners use didn't load "
                 "Scout's privacy hooks (for example in bare mode), so no run may read the vault."
             ),
             fix=(
@@ -914,7 +1054,86 @@ def gates_findings(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
 
 
 def runtime_findings(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
-    """Runs skipped because their agent runtime was refused (spec 2026-11-13 §8.3 rule 5: agent_runtime.refused)."""
+    """Runs skipped because their agent runtime was refused (spec 2026-11-13 §8.3 rule 5: agent_runtime.refused),
+    slots whose newest run fell back to claude-code (agent_runtime.fallback), and slots whose newest run had tool
+    calls denied (agent_runtime.denied_calls)."""
+    return [
+        *_refused_runtime(rows, vault=vault),
+        *_fallback_runtime(rows, vault=vault),
+        *_denied_calls(rows, vault=vault),
+    ]
+
+
+def _denied_calls(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
+    """Slots whose newest run had tool calls denied (plan 2F.1). A run going on after a denial is how the gates are
+    meant to work, so this is yellow: it says a phase may have missed something, not that anything leaked. Only
+    rows that name a runtime count, as for the fallback."""
+    newest: dict[str, OutcomeRow] = {}
+    for r in rows:
+        if r.agent_runtime is not None:
+            newest[r.slot] = r
+    denied = sorted((r for r in newest.values() if r.denied_actions), key=lambda r: r.finished_at)
+    if not denied:
+        return []
+    total = sum(r.denied_actions or 0 for r in denied)
+    slots = ", ".join(sorted({r.slot for r in denied}))
+    which = f"Slot {slots}'s last run" if len(denied) == 1 else f"The last run of slots {slots}"
+    log = _run_log(vault, denied[-1])
+    check = " or ".join(f"`scoutctl agent-runtime check --slot {slot}`" for slot in sorted({r.slot for r in denied}))
+    return [
+        Finding(
+            id="agent_runtime.denied_calls",
+            severity="yellow",
+            since=denied[0].finished_at,
+            summary=(
+                f"{which} had {count(total, 'tool call')} denied, by Scout's privacy gate or the agent runtime's "
+                "own permissions. The run carried on without them, so it may have missed something."
+            ),
+            fix=(
+                "Look in the run's log for the denied calls. If a phase keeps needing something the gate refuses, "
+                f"run {check}; if the denials kept private files private, there is nothing to do."
+            ),
+            source="ledger",
+            log=str(log) if log else None,
+        )
+    ]
+
+
+def _fallback_runtime(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
+    """Slots whose newest run is on claude-code because the runner couldn't resolve the runtime set for them
+    (#652 S7). Before this, only the run's log said so. Only rows that name a runtime count: a run skipped
+    before the runner resolved one says nothing either way."""
+    newest: dict[str, OutcomeRow] = {}
+    for r in rows:
+        if r.agent_runtime is not None:
+            newest[r.slot] = r
+    fell = sorted((r for r in newest.values() if r.agent_runtime_fallback), key=lambda r: r.finished_at)
+    if not fell:
+        return []
+    slots = ", ".join(sorted({r.slot for r in fell}))
+    which = f"slot {slots}'s last run" if len(fell) == 1 else f"the last run of slots {slots}"
+    log = _run_log(vault, fell[-1])
+    return [
+        Finding(
+            id="agent_runtime.fallback",
+            severity="yellow",
+            since=fell[0].finished_at,
+            summary=(
+                f"{which[0].upper()}{which[1:]} ran on Claude Code, because Scout couldn't work out the agent "
+                "runtime set for it (an id it doesn't know, or a settings file it couldn't read)."
+            ),
+            fix=(
+                "Run `scoutctl agent-runtime resolve --slot <slot>` to see the error. Then fix the slot's "
+                "`agent_runtime:` in .scout-state/schedule.yaml, `agent_runtimes.default` in scout-config.yaml, "
+                "or SCOUT_AGENT_RUNTIME."
+            ),
+            source="ledger",
+            log=str(log) if log else None,
+        )
+    ]
+
+
+def _refused_runtime(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
     streak: list[OutcomeRow] = []
     for r in reversed(rows):
         if r.outcome in SKIP_OUTCOMES and r.outcome != RUNTIME_SKIP:
@@ -932,9 +1151,10 @@ def runtime_findings(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
             severity="red",
             since=streak[0].finished_at,
             summary=(
-                f"The last {len(streak)} scheduled run(s) were skipped: Scout refused the agent runtime they were "
-                "set to use here (its privacy gates aren't proven, its provider isn't consented, or the check "
-                "couldn't run). Scout never falls back to another runtime on its own."
+                f"{last_runs_were_skipped(len(streak))}: Scout refused the agent runtime "
+                f"{'it was' if len(streak) == 1 else 'they were'} set to use here (its privacy gates aren't "
+                "proven, its provider isn't consented, or the check couldn't run). Scout never falls back to "
+                "another runtime on its own."
             ),
             fix=(
                 "Run `scoutctl agent-runtime check --slot <slot>` to see why. Fix that, or set the slot back to "
@@ -989,7 +1209,7 @@ def sandbox_findings(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
                 severity="red",
                 since=streak[0].finished_at,
                 summary=(
-                    f"The last {len(streak)} scheduled run(s) were skipped: the write sandbox that keeps a run from "
+                    f"{last_runs_were_skipped(len(streak))}: the write sandbox that keeps a run from "
                     "switching off Scout's gates couldn't be set up on this machine."
                 ),
                 fix=(
@@ -1047,14 +1267,28 @@ def integrity_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) ->
                 severity="red",
                 since=recent[0].finished_at,
                 summary=(
-                    f"{len(recent)} scheduled run(s) in the last {INTEGRITY_WINDOW.days} days changed a protected "
-                    "file (a runner script, agent settings or Scout's schedule) in git. Scout put it back in a new "
-                    "commit" + ("; a tag or the stash still holds the change." if still else ".")
+                    f"{count(len(recent), 'scheduled run')} in the last {INTEGRITY_WINDOW.days} days changed a "
+                    "protected file (a runner script, agent settings or Scout's schedule) in git. Scout put it "
+                    "back in a new commit"
+                    + (
+                        " where it could, but the change is still there on a branch another session has checked out "
+                        "(Scout leaves that branch alone so it never rewrites it under that session), a tag or the "
+                        "stash."
+                        if still
+                        else "."
+                    )
                 ),
                 fix=(
                     "Read that run's log (the `integrity check:` lines name the files and the restoring commit) and "
                     "its session, to see what made it change them."
-                    + (" Then delete the tag or drop the stash entry it names." if still else "")
+                    + (
+                        " Then, for each `still holds the change` line: for a branch checked out in a worktree, in "
+                        "that worktree run `git log -p -n 5 <branch> -- <file>` to find the commit and `git revert` "
+                        "it if nobody approved it. `git reset --hard` or `git stash` there keeps the bad file, "
+                        "because the change is committed. For a tag, delete it; for the stash, drop the entry."
+                        if still
+                        else ""
+                    )
                 ),
                 source="ledger",
                 log=str(log) if log else None,
@@ -1075,6 +1309,75 @@ def integrity_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) ->
             )
         ]
     return []
+
+
+def shallow_vault_findings(*, vault: Path) -> list[Finding]:
+    """A shallow vault (a `git clone --depth` checkout): the changes map's and integrity check's history walks
+    ignore `.git/shallow` so a run can't hide commits with it, and on a shallow vault those walks fail. Say so,
+    rather than let attribution stop quietly. A planted `.git/shallow` only makes this show, never hides anything."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(vault), "rev-parse", "--is-shallow-repository"],
+            capture_output=True, text=True, check=False, timeout=10,
+        )  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if proc.returncode != 0 or proc.stdout.strip() != "true":
+        return []
+    return [
+        Finding(
+            id="changes.shallow_vault",
+            severity="yellow",
+            since=None,
+            summary=(
+                "This vault is a shallow git clone, so the changes map can't walk its history: it can't work out "
+                "which commits were Scout's runs', and those changes aren't tested or offered for undo."
+            ),
+            fix="In the vault, run `git fetch --unshallow` (or clone it again without --depth).",
+            source="git",
+        )
+    ]
+
+
+def unbrokered_attribution_findings(*, vault: Path, now: datetime) -> list[Finding]:
+    """Runs in the last week whose commits the changes map had to work out from git, without the run broker's exact
+    record (scout.changes.run_commits): best effort, not sound against a run that rewrites the vault's git dir.
+    A run whose broker was on but couldn't name a commit (usually an old git-safe-commit.sh) is told apart."""
+    from scout.changes import run_commits
+
+    rows = run_commits.unbrokered_since(vault, now - INTEGRITY_WINDOW)
+    if not rows:
+        return []
+    days = INTEGRITY_WINDOW.days
+    gap = [ts for ts, why in rows if why == "broker-gap"]
+    if len(gap) == len(rows):
+        summary = (
+            f"{count(len(gap), 'run')} in the last {days} days had the commit broker on, but it couldn't name every "
+            "commit it made, so the changes map worked out which commits were Scout's from git instead (best "
+            "effort). Automatic rollback never acts on those."
+        )
+        fix = "Run /scout-update: an old scripts/git-safe-commit.sh doesn't name the commits it makes."
+    else:
+        summary = (
+            f"{count(len(rows), 'run')} in the last {days} days committed without the commit broker, so the "
+            "changes map worked out which commits were Scout's from git. A run that can write the git dir can "
+            "hide its own commits there, so those runs' changes may not all be tested, and automatic rollback "
+            "never acts on them."
+        )
+        fix = (
+            "See `runs.broker_unavailable` (or why the sandbox was off) for why the broker didn't run; "
+            "/scout-update brings an old git-safe-commit.sh up to date."
+        )
+    return [
+        Finding(
+            id="changes.unbrokered_attribution",
+            severity="yellow",
+            since=rows[0][0],
+            summary=summary,
+            fix=fix,
+            source="state",
+        )
+    ]
 
 
 def broker_findings(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
@@ -1136,8 +1439,8 @@ def broker_findings(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
                 severity="yellow",
                 since=None,
                 summary=(
-                    f"{len(failed)} commit or Telegram request(s) a run queued couldn't be applied after the session "
-                    "(refused, older than 24 h, or out of retries)."
+                    f"{count(len(failed), 'commit or Telegram request')} a run queued couldn't be applied after the "
+                    "session (refused, older than 24 h, or out of retries)."
                 ),
                 fix=(
                     "Look in .scout-state/broker-queue/failed/: commit the paths yourself or delete the entry. The "
@@ -1161,7 +1464,7 @@ def lease_findings(rows: list[OutcomeRow], *, vault: Path, cutoff: datetime) -> 
                 severity="red" if len(streak) >= LEASE_UNAVAILABLE_RED else "yellow",
                 since=streak[0].finished_at,
                 summary=(
-                    f"The last {len(streak)} scheduled run(s) were skipped: Agnes couldn't grant the repository "
+                    f"{last_runs_were_skipped(len(streak))}: Agnes couldn't grant the repository "
                     "writer lease, so Scout didn't write the vault."
                 ),
                 fix=(
@@ -1181,14 +1484,189 @@ def lease_findings(rows: list[OutcomeRow], *, vault: Path, cutoff: datetime) -> 
                 severity="note",
                 since=None,
                 summary=(
-                    f"{len(held)} run(s) skipped in the last 24 h because Agnes held the repository writer lease "
-                    f"(an Agnes-hosted run): {slots}."
+                    f"{count(len(held), 'run')} skipped in the last 24 h because Agnes held the repository writer "
+                    f"lease (an Agnes-hosted run): {slots}."
                 ),
                 fix="Nothing to fix if Agnes runs that work. To stop the overlap, give each slot one place to run.",
                 source="ledger",
             )
         )
     return findings
+
+
+# A scheduled run's python (or other interpreter) program that edits a KB note: the read gate is to record it as
+# a `kb_read_gate.kb_edit` event (once per command, {"mode", "targets", "non_kb_targets"}, no paths) and allow it while
+# DENY_INTERPRETER_KB_EDITS is off (follow-up to #824). `scoutctl kb edit` replaces it; this finding counts the
+# records per run, so the owner can see when runs have stopped and the switch can go on.
+KB_EDIT_EVENT = "kb_read_gate.kb_edit"
+KB_EDIT_RUNS = 10  # the runs counted
+KB_EDIT_QUIET = timedelta(days=14)  # how long the line stays once the runs have stopped
+
+
+def kb_edit_times(vault: Path, *, since: datetime) -> list[datetime]:
+    """When each `kb_edit` record at or after ``since`` was written, oldest first (event logs, by file date)."""
+    first = since.astimezone(UTC).date().isoformat()
+    found: list[datetime] = []
+    for path in sorted((vault / ".scout-logs").glob("schedule-events-*.jsonl"), key=lambda p: p.name):
+        if path.name[len("schedule-events-") : -len(".jsonl")] < first:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:  # pragma: no cover - unreadable log
+            continue
+        for line in text.splitlines():
+            if "kb_edit" not in line:
+                continue
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            ts = _parse_ts(obj.get("ts")) if isinstance(obj, dict) else None
+            if ts is not None and ts >= since and obj.get("kind") == KB_EDIT_EVENT:
+                found.append(ts)
+    return sorted(found)
+
+
+def kb_edit_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> list[Finding]:
+    """A note while runs' interpreter KB edits are recorded and not denied: how many in each of the last runs."""
+    times = kb_edit_times(vault, since=now - KB_EDIT_QUIET)
+    if not times:
+        return []
+    from scout.hooks import kb_read_gate
+
+    if getattr(kb_read_gate, "DENY_INTERPRETER_KB_EDITS", False):
+        return []  # denied now: there is nothing left to watch
+    ran = [r for r in rows if r.outcome not in SKIP_OUTCOMES][-KB_EDIT_RUNS:]
+    per_run = [sum(1 for t in times if r.started_at <= t <= r.finished_at) for r in ran]
+    total = sum(per_run)
+    fix = (
+        "Nothing to do: these edits are recorded, not refused. Runs are told to use `scoutctl kb edit`; once they "
+        "make none, Scout's read gate can refuse them (DENY_INTERPRETER_KB_EDITS)."
+    )
+    runs = "the last run" if len(ran) == 1 else f"the last {count(len(ran), 'run')}"
+    if not ran:
+        summary = (
+            f"Scheduled runs edited KB notes with interpreter scripts {count(len(times), 'time')} in "
+            f"{KB_EDIT_QUIET.days} days."
+        )
+    elif total:
+        summary = (
+            f"Scheduled runs still edit KB notes with interpreter scripts: {count(total, 'edit')} in {runs} "
+            f"({sum(1 for n in per_run if n)} with any; per run, newest last: {', '.join(map(str, per_run))})."
+        )
+    else:
+        summary = (
+            f"No interpreter KB edits in {runs}; the last was {_age(now - times[-1])} ago. "
+            "Runs have moved to `scoutctl kb edit`."
+        )
+    return [
+        Finding(id="kb.interpreter_edits", severity="note", since=times[-1], summary=summary, fix=fix, source="events")
+    ]
+
+
+# The run broker's engine pushes (scout.sandbox.engine_push). A run never reaches Scout's repository: the broker
+# stages a checked branch for the owner, who promotes it. Each attempt is an `engine_push` row in the broker's own
+# log (the run can't edit it, unlike .scout-logs), and each staged branch has a review record there.
+
+
+def engine_push_findings(*, home: Path | None, now: datetime) -> list[Finding]:
+    """Branches waiting for the owner's review, and refused or failed stages in the last week."""
+    from scout.sandbox import engine_push
+
+    env = {"HOME": str(home or Path.home())}
+    findings: list[Finding] = []
+    pending = [r for r in engine_push.reviews(env) if r.get("status") == "pending"]
+    if pending:
+        findings.append(
+            Finding(
+                id="engine.review_pending",
+                severity="yellow",
+                since=_parse_ts(pending[0].get("at")),
+                summary=(
+                    f"{count(len(pending), 'engine branch', 'engine branches')} a run made "
+                    f"{'waits' if len(pending) == 1 else 'wait'} for your review: "
+                    + ", ".join(
+                        f"{r['branch']} ({count(int(r.get('commits', 0)), 'commit')}, "
+                        f"+{(r.get('diffstat') or {}).get('insertions', 0)} lines)"
+                        for r in pending
+                    )
+                    + ". Nothing reaches Scout's repository until you promote it."
+                ),
+                fix=(
+                    "`scoutctl engine promote <name>` shows the branch and how to read its diff; read it, then run "
+                    "it again with --yes to push it and open the draft PR. `scoutctl engine discard <name>` drops it."
+                ),
+                source="state",
+            )
+        )
+    days = INTEGRITY_WINDOW.days
+    rows = engine_push.read_events(env, since=now - INTEGRITY_WINDOW)
+    bad = [r for r in rows if r.get("status") in ("refused", "failed")]
+    if bad:
+        by_check = engine_push.describe(bad)
+        checks = ", ".join(f"{k} {n}" for k, n in sorted(by_check.items()))
+        alarming = sum(
+            by_check.get(c, 0) for c in (engine_push.CHECK_VAULT, engine_push.CHECK_NAMES, engine_push.CHECK_SECRETS)
+        )
+        findings.append(
+            Finding(
+                id="engine.push_refused",
+                severity="red" if alarming else "yellow",
+                since=bad[-1]["ts"],
+                summary=(
+                    f"{count(len(bad), 'engine push', 'engine pushes')} a run asked for in the last {days} days "
+                    f"{'was' if len(bad) == 1 else 'were'} refused or failed (by check: {checks})."
+                    + (
+                        " A vault_content, names or secrets refusal means the branch held the vault's words or a "
+                        "credential."
+                        if alarming
+                        else ""
+                    )
+                ),
+                fix=(
+                    "The run's clone stays under ~/.scout-worktrees/<name>, and its wrap names it; nothing of it was "
+                    "staged or sent. Read its commits with `scoutctl engine inspect <name>`, which reads a copy the "
+                    "broker makes. Never run git in the clone itself: the run wrote its config, so git there can run "
+                    "the run's commands as you. The broker's engine-push/events.jsonl holds each attempt's counts."
+                ),
+                source="state",
+            )
+        )
+    return findings
+
+
+def engine_clone_findings(*, home: Path | None, now: datetime) -> list[Finding]:
+    """The clones the run broker made and hasn't pruned: their count and size, from its own log (never a walk of
+    ~/.scout-worktrees), and how many the prune rules would remove now."""
+    from scout.sandbox import engine_prune
+
+    env = {"HOME": str(home or Path.home())}
+    s = engine_prune.summary(env, now=now)
+    if not s.count:
+        return []
+    mb = round(s.bytes / (1 << 20))
+    due = (
+        f" {count(s.prunable, 'is', 'are')} due to be pruned ({round(s.prunable_bytes / (1 << 20))} MB)."
+        if s.prunable
+        else ""
+    )
+    return [
+        Finding(
+            id="engine.clones",
+            severity="note",
+            since=s.oldest,
+            summary=(
+                f"Runs' engine clones in ~/.scout-worktrees: {count(s.count, 'clone')}, about {mb} MB as made." + due
+            ),
+            fix=(
+                "Each run's broker prunes, as it starts, the clones whose branch was promoted or discarded, and "
+                "those with nothing staged after the owner's engine_push.prune_after_days (7 by default). "
+                "`scoutctl engine prune` lists them, `--yes` removes them now. A clone whose branch waits for review "
+                "is kept."
+            ),
+            source="state",
+        )
+    ]
 
 
 def build_report(
@@ -1377,7 +1855,111 @@ def _load_schedule(vault: Path) -> tuple[Schedule, datetime] | None:
         return None
 
 
-def delegate_findings(vault: Path, *, now: datetime | None = None) -> list[Finding]:
+def delegate_state_unchecked(env: Mapping[str, str] | None = None) -> bool:
+    """Whether the delegate state can't be checked here: a scheduled run (#517's rule) that can't read the state's
+    signing key (the run's sandbox denies ~/.scout-secrets). Such a check would report every signed state as
+    forged on every run; the owner's terminal, the doctor and the app check it instead."""
+    from scout.delegate_mirror import STATE_KEY, secrets_dir
+    from scout.kb.reader import is_scheduled
+
+    if not is_scheduled(os.environ if env is None else env):
+        return False
+    try:
+        (secrets_dir() / STATE_KEY).read_bytes()
+    except FileNotFoundError:
+        return False  # gone, not hidden: that is reported, wherever the check runs
+    except OSError:
+        return True  # denied (the run's sandbox): this place can't check it
+    return False
+
+
+def delegate_inbox_findings(
+    vault: Path, *, now: datetime | None = None, env: Mapping[str, str] | None = None
+) -> list[Finding]:
+    """Yellow for a delegate inbox whose last pull failed, that no pull has reached for a day, whose copies
+    folder holds files no pull took (#550 V4b1), or whose proposals have waited a week for review (V4b2).
+    Nothing for a vault with no inbox, nor in a run that can't read the state's key
+    (:func:`delegate_state_unchecked`)."""
+    if not (vault / ".scout-state" / "delegate-inbox" / "state.json").exists() or delegate_state_unchecked(env):
+        return []
+    from scout.delegate_inbox_sync import summary
+    from scout.repo_sync import RepoSyncError
+
+    try:
+        inboxes = summary(vault, now=now)
+    except RepoSyncError as e:
+        return [
+            Finding(
+                id="delegate.inbox_state",
+                severity="yellow",
+                since=None,
+                summary=f"The delegate inbox state can't be trusted ({e.code}), so no agent's proposals are taken "
+                "or applied",
+                fix="Check it from a terminal with: scoutctl bootstrap doctor. Don't move or delete "
+                ".scout-state/delegate-inbox/: its signed records are what inbox revert needs, and if the state key "
+                "(~/.scout-secrets/delegate-mirrors/state.key) went missing, restore it from a backup",
+                source="state",
+            )
+        ]
+    now = now or datetime.now(UTC)
+    found = []
+    for key, box in inboxes.items():
+        if box["last_error"]:
+            found.append(
+                Finding(
+                    id="delegate.inbox_failed",
+                    severity="yellow",
+                    since=None,
+                    summary=f"Delegate inbox {key}: the last pull failed ({box['last_error']}); its agent's "
+                    "proposals wait",
+                    fix=f"See why with: scoutctl inbox pull {key}",
+                    source="state",
+                )
+            )
+            continue
+        pulled = _parse_ts(box["last_pull"]) or _parse_ts(box["linked_at"])
+        if pulled is not None and now - pulled > timedelta(days=1):
+            found.append(
+                Finding(
+                    id="delegate.inbox_stalled",
+                    severity="yellow",
+                    since=pulled,
+                    summary=f"Delegate inbox {key} hasn't been pulled for over a day; is the schedule tick running?",
+                    fix="Pull now with: scoutctl inbox sync (and check scoutctl bootstrap doctor)",
+                    source="state",
+                )
+            )
+        reviewed = _parse_ts(box.get("oldest_review"))
+        if box.get("review") and reviewed is not None and now - reviewed > timedelta(days=7):
+            found.append(
+                Finding(
+                    id="delegate.inbox_waiting",
+                    severity="yellow",
+                    since=reviewed,
+                    summary=f"Delegate inbox {key}: {count(box['review'], 'proposal')} {have(box['review'])} "
+                    "waited over a week for your review (observations and comments)",
+                    fix="Look at them with: scoutctl inbox review",
+                    source="state",
+                )
+            )
+        if box["untaken"]:
+            found.append(
+                Finding(
+                    id="delegate.inbox_untaken",
+                    severity="yellow",
+                    since=None,
+                    summary=f"Delegate inbox {key}: {count(box['untaken'], 'file')} in .scout-inbox/agents/{key}/ "
+                    f"{were(box['untaken'])} never taken by a pull (something else put them there); they are ignored",
+                    fix=f"Look at them, then delete them: .scout-inbox/agents/{key}/",
+                    source="state",
+                )
+            )
+    return found
+
+
+def delegate_findings(
+    vault: Path, *, now: datetime | None = None, env: Mapping[str, str] | None = None
+) -> list[Finding]:
     """Yellow for a delegate mirror whose last sync failed, or that is behind and no sync has tried for an hour
     (#550 V2c): its agent reads an older copy until one works.
 
@@ -1385,8 +1967,8 @@ def delegate_findings(vault: Path, *, now: datetime | None = None) -> list[Findi
     this is where it shows. "No sync tried" covers what records nothing itself: a tick
     that stopped, a sync that couldn't start, or one that died before it began.
     """
-    if not (vault / ".scout-state" / "delegate-mirrors.json").exists():
-        return []
+    if not (vault / ".scout-state" / "delegate-mirrors.json").exists() or delegate_state_unchecked(env):
+        return []  # nothing to check, or a run that can't read the signing key: checked outside runs
     from scout.delegate_mirror import load_links
     from scout.repo_sync import RepoSyncError
 
@@ -1449,6 +2031,59 @@ def delegate_findings(vault: Path, *, now: datetime | None = None) -> list[Findi
                     source="state",
                 )
             )
+    return found
+
+
+def runtime_auth_findings(vault: Path) -> list[Finding]:
+    """Red while slots resolve to a runtime whose runs start in a HOME of their own (``run_home``) and that home
+    isn't signed in (plan 2C.4, A3): each of their runs is refused (``signed_out``). From the schedule and the
+    sign-in the doctor or ``agent-runtime install --check`` last recorded (``auth_cache.cached``): health starts
+    nothing, and says nothing while there is no fresh record. Never a token or an account name. Claude Code's
+    sign-in is :func:`token_findings`'s. Unreadable runtime settings are ``agent_runtime.fallback``'s and the
+    doctor's, so they are nothing here."""
+    from scout.agent_runtimes import auth_cache, registry, run_home
+    from scout.agent_runtimes.resolve import default_runtime, slot_runtimes
+
+    try:
+        fallback = default_runtime(vault).runtime
+        used: dict[str, list[str]] = {}
+        for key, rid in sorted(slot_runtimes(vault).items()):
+            used.setdefault(rid or fallback, []).append(key)
+    except Exception:  # noqa: BLE001 - run health never breaks on a setting it can't read
+        return []
+    found: list[Finding] = []
+    for rid, slots in sorted(used.items()):
+        if not run_home.uses_run_home(rid):
+            continue
+        try:
+            adapter = registry.get(rid)
+            if adapter.locate(None) is None:
+                continue  # not installed: the runs are refused, agent_runtime.refused says so
+            auth = auth_cache.cached(rid)
+        except Exception:  # noqa: BLE001
+            continue
+        if auth is None or auth.signed_in is not False:
+            continue
+        name = adapter.display_name
+        which = f"slot {slots[0]}" if len(slots) == 1 else f"slots {', '.join(slots)}"
+        found.append(
+            Finding(
+                id="agent_runtime.signed_out",
+                severity="red",
+                since=None,
+                summary=(
+                    f"{name} isn't signed in for scheduled runs, so the runs of {which} on it are refused. Each run "
+                    f"starts in a HOME of its own, cloned from Scout's {name} template; signing in to your own {name} "
+                    "doesn't reach it."
+                ),
+                fix=(
+                    f"Scout can't sign that home in yet. Until it can, set {which} back to claude-code "
+                    "(`agent_runtime:` in .scout-state/schedule.yaml, or agent_runtimes.default in "
+                    "scout-config.yaml)."
+                ),
+                source="config",
+            )
+        )
     return found
 
 
@@ -2009,6 +2644,114 @@ def update_findings(vault: Path, rows: list[UpdateOutcome], *, now: datetime) ->
 _TOKEN_FIX = "Open Terminal and run: scoutctl auth setup-token"
 
 
+# How the per-connector alerts' one cause is fixed (spec 2026-12-08 §7). Before runs choose their sign-in
+# (``scoutctl auth prepare-run``, P1), a stored token outranks the login, so signing in alone doesn't move runs.
+_CONNECTORS_TOKEN_FIX = "Sign in to Claude again so runs get your connectors{ends}."
+_CONNECTORS_TOKEN_FIX_PRE_P1 = (
+    _CONNECTORS_TOKEN_FIX + " Runs keep using the stored token until you remove it with scoutctl auth clear; "
+    "after that they have no fallback if the sign-in lapses."
+)
+_CONNECTORS_ENV_FIX = "Remove CLAUDE_CODE_OAUTH_TOKEN from the scheduler's environment so runs use your Claude login"
+# Signing in again is the Mac app's "Sign in to Claude again", or `scoutctl auth login` without the app (#956):
+# both renew the login and record its new end date, which `claude auth login` alone doesn't.
+_SIGN_IN_AGAIN = 'choose "Sign in to Claude again" in the Scout app, or run: scoutctl auth login'
+_CONNECTORS_UNAVAILABLE_FIX = f"Check your connectors at claude.ai (Settings > Connectors), then {_SIGN_IN_AGAIN}"
+LOGIN_ENDING_AHEAD = timedelta(days=5)
+_LOGIN_FIX = _SIGN_IN_AGAIN[0].upper() + _SIGN_IN_AGAIN[1:]
+
+
+def _login_ends_at(home: Path | None) -> datetime | None:
+    """When the Claude login's sign-in ends, from the owner's login record (never the CLI). None without one.
+
+    The record and its reader belong to the re-login work (``claude_auth.read_login_record(home=None) ->
+    LoginRecord | None``, spec 2026-12-08 sign-in-again §4.3); until that lands there is no reader, and
+    nothing here warns. The seam is by name, so a different name, signature or ``method`` value would
+    also stay silent: ``test_the_login_record_seam_matches_the_reader`` writes a record the reader's way
+    and fails once the reader exists and disagrees.
+    """
+    from scout import claude_auth
+
+    reader = getattr(claude_auth, "read_login_record", None)
+    if reader is None:
+        return None
+    try:
+        record = reader(home=home)
+    except Exception:  # noqa: BLE001 - another card's reader: a failure is "no record", never a crash in health
+        return None
+    ends = getattr(record, "ends_at", None) if getattr(record, "method", None) == "claude.ai" else None
+    return ends if isinstance(ends, datetime) and ends.tzinfo is not None else None
+
+
+def _day(dt: datetime, zone: tzinfo) -> str:
+    return f"{dt.astimezone(zone):%Y-%m-%d}"
+
+
+def connector_findings(
+    rows: list[OutcomeRow], *, vault: Path, home: Path | None, now: datetime, tz: tzinfo | None = None
+) -> list[Finding]:
+    """``connectors.unavailable``, ``connectors.off_by_token`` and ``auth.login_ending`` (spec 2026-12-08 §7).
+
+    One finding for a run that got no claude.ai connector, from what its ledger row measured
+    (``scout.claude_ai_offer.connector_loss``); the connector report holds back the per-connector alerts
+    while either holds. ``auth.login_ending`` warns before the Claude login's sign-in ends, unless runs
+    are on the token, whose finding names the date already.
+    """
+    from scout import claude_ai_offer
+
+    zone = tz or resolve_timezone(vault)
+    ends = _login_ends_at(home)
+    on = f" (your sign-in ends on {_day(ends, zone)})" if ends else ""
+    loss = claude_ai_offer.connector_loss(rows, vault=vault, now=now)
+    found: list[Finding] = []
+    if loss is not None and loss.kind == claude_ai_offer.UNAVAILABLE:
+        found.append(
+            Finding(
+                id=claude_ai_offer.UNAVAILABLE,
+                severity="red",
+                since=loss.row.finished_at,
+                summary=(
+                    f"The last {loss.row.slot} run signed in with your Claude login but was offered none of your "
+                    "claude.ai connectors (Granola, Slack, Gmail…)."
+                ),
+                fix=_CONNECTORS_UNAVAILABLE_FIX,
+                source="ledger",
+            )
+        )
+    elif loss is not None:
+        env = loss.row.sign_in == "environment"
+        prepared = loss.row.sign_in_reason is not None  # only `auth prepare-run` (P1) names a reason
+        fix = _CONNECTORS_TOKEN_FIX if prepared else _CONNECTORS_TOKEN_FIX_PRE_P1
+        found.append(
+            Finding(
+                id=claude_ai_offer.OFF_BY_TOKEN,
+                severity="yellow",
+                since=loss.row.finished_at,
+                summary=(
+                    "Scheduled runs sign in with a long-lived token"
+                    + (" (CLAUDE_CODE_OAUTH_TOKEN in their environment)" if env else "")
+                    + ", so they get none of your claude.ai connectors (Granola, Slack, Gmail…)."
+                ),
+                fix=_CONNECTORS_ENV_FIX if env else fix.format(ends=on),
+                source="ledger",
+            )
+        )
+    if ends is not None and (loss is None or loss.kind != claude_ai_offer.OFF_BY_TOKEN):
+        today, last = now.astimezone(zone).date(), ends.astimezone(zone).date()
+        if today >= last or ends - now <= LOGIN_ENDING_AHEAD:
+            verb = "ended" if ends <= now else "ends"
+            found.append(
+                Finding(
+                    id="auth.login_ending",
+                    severity="red" if today >= last else "yellow",
+                    since=None,
+                    summary=f"Your Claude sign-in for runs {verb} on {_day(ends, zone)}.",
+                    fix=_LOGIN_FIX,
+                    source="token",
+                )
+            )
+    return found
+
+
 def token_findings(found: list[Finding], *, vault: Path, home: Path | None, now: datetime) -> list[Finding]:
     """Adjust for a stored long-lived token (#267, run-health P6).
 
@@ -2078,6 +2821,8 @@ def engine_findings(*, home: Path | None) -> list[Finding]:
     found = []
     if st.changes:
         named = st.changes[0] if len(st.changes) == 1 else f"e.g. {st.changes[0]}"
+        it = "it runs" if len(st.changes) == 1 else "they run"
+        blocks = "blocks" if len(st.changes) == 1 else "block"
         found.append(
             Finding(
                 id="engine.dirty",
@@ -2085,7 +2830,8 @@ def engine_findings(*, home: Path | None) -> list[Finding]:
                 since=None,
                 summary=(
                     f"The engine checkout scheduled runs use ({st.root}) has {len(st.changes)} uncommitted "
-                    f"change(s) ({named}): they run in every scheduled run, unreviewed, and block upgrades."
+                    f"{noun(len(st.changes), 'change')} ({named}): {it} in every scheduled run, unreviewed, "
+                    f"and {blocks} upgrades."
                 ),
                 fix=(
                     f"Save the work as a branch or PR from a clone under {WORKTREES_HINT}, then in Terminal: "
@@ -2115,11 +2861,58 @@ def engine_findings(*, home: Path | None) -> list[Finding]:
     return found
 
 
+def progress_findings(vault: Path, *, now: datetime, env: Mapping[str, str] | None = None) -> list[Finding]:
+    """``session.no_progress``: the live lock holder's watcher saw no progress past the reaper's ceiling.
+
+    The same line and the same ceiling (``SCOUT_LOCK_MAX_AGE_SECS``, awake time)
+    the lock reaper reads (``scout.run_progress``), so health calls a session
+    stuck exactly when the next run would reap it, and a run whose log only the
+    lease keepalive writes is not mistaken for one that works. Nothing without
+    a fresh line: no watcher (an older runner), a dead one, or no live holder.
+
+    The ceiling is ``SCOUT_LOCK_MAX_AGE_SECS`` from *this* process's environment
+    (default 7200 s). The reaper reads it from the runner's, i.e. the launchd
+    job's: set it in both places, or health and the reaper disagree on when.
+    """
+    from scout import run_progress
+
+    lock = vault / ".scout-logs" / run_progress.LOCK_NAME
+    beat = run_progress.read_fresh(run_progress.heartbeat_path(vault), now=now.timestamp())
+    if beat is None or not is_lock_held_by_live_pid(lock) or run_progress.lock_pid(lock) != beat.runner_pid:
+        return []
+    ceiling = run_progress.env_secs(
+        run_progress.MAX_AGE_SECS_ENV,
+        run_progress.DEFAULT_MAX_AGE_SECS,
+        os.environ if env is None else env,
+        allow_zero=True,
+    )
+    if beat.stalled_s <= ceiling:
+        return []
+    return [
+        Finding(
+            id="session.no_progress",
+            severity="yellow",
+            since=datetime.fromtimestamp(beat.progress_at, UTC),
+            summary=(
+                f"The run holding the vault lock (PID {beat.runner_pid}) has made no progress for "
+                f"{beat.stalled_s // 60} min of awake time: its agent burns no CPU and starts no tools."
+            ),
+            fix=(
+                "The next scheduled run reaps it. To end it now, stop that PID's process group; its log is " + beat.log
+            ),
+            source="state",
+            log=beat.log,
+        )
+    ]
+
+
 def evaluate(vault: Path, *, now: datetime | None = None, home: Path | None = None) -> RunHealth:
     """``home`` locates the stored Claude token and the engine pointer (default: the real home)."""
     now = now or datetime.now(UTC)
     rows = with_log_reset(read_outcomes(vault), vault)
     found = token_findings(ledger_findings(rows, vault=vault, now=now), vault=vault, home=home, now=now)
+    found += connector_findings(rows, vault=vault, home=home, now=now)
+    found += progress_findings(vault, now=now)
     loaded = _load_schedule(vault)
     fires = read_last_fires(vault)
     sched, slots = _schedule_findings(vault, loaded, rows, fires, now=now)
@@ -2129,10 +2922,12 @@ def evaluate(vault: Path, *, now: datetime | None = None, home: Path | None = No
     )
     updates = update_findings(vault, read_updates(vault), now=now)
     engine = engine_findings(home=home)
-    config = config_findings(vault)
-    delegates = delegate_findings(vault)
+    config = config_findings(vault) + runtime_auth_findings(vault)
+    delegates = delegate_findings(vault) + delegate_inbox_findings(vault)
+    edits = kb_edit_findings(rows, vault=vault, now=now)
+    pushes = engine_push_findings(home=home, now=now) + engine_clone_findings(home=home, now=now)
     return build_report(
-        found + sched + lanes + updates + engine + config + delegates,
+        found + sched + lanes + updates + engine + config + delegates + edits + pushes,
         now=now,
         last_ok_at=_last_ok_at(rows),
         slots=slots,

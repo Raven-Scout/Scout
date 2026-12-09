@@ -10,11 +10,60 @@ struct ActionItemsFilter: Equatable {
     var searchText: String
 }
 
+extension ActionItemsFilter {
+    /// `section` with only the tasks the status filter and the search keep.
+    /// The kind chips pick whole sections and are applied by the page.
+    func applied(to section: ActionSection) -> ActionSection {
+        let needle = searchText.lowercased()
+        func matches(_ t: ActionTask) -> Bool {
+            let statusOK: Bool = {
+                switch status {
+                case .all:     return true
+                case .open:    return !t.done && t.snoozedUntil == nil
+                case .done:    return t.done && t.snoozedUntil == nil
+                case .snoozed: return t.snoozedUntil != nil
+                }
+            }()
+            guard statusOK else { return false }
+            return t.matchesSearch(needle)
+        }
+        let tasks = section.tasks.filter(matches)
+        // Archived rows are searchable too — a parked block can hold more rows
+        // than the live list, and a search that silently skipped it would look
+        // like the item was gone. When a search is running, a group with no
+        // surviving rows drops out rather than sitting there empty.
+        let collapsedGroups: [ActionSection.CollapsedGroup] = section.collapsed.compactMap { group in
+            let kept = group.tasks.filter(matches)
+            // A search that matched nothing in an archive drops it entirely
+            // rather than leaving a block that holds only its prose.
+            if !needle.isEmpty && kept.isEmpty { return nil }
+            return ActionSection.CollapsedGroup(
+                id: group.id,
+                summary: group.summary,
+                tasks: kept,
+                bullets: needle.isEmpty ? group.bullets : [],
+                tables: group.tables
+            )
+        }
+        return ActionSection(
+            id: section.id,
+            emoji: section.emoji,
+            title: section.title,
+            kind: section.kind,
+            tasks: tasks,
+            bullets: section.bullets,
+            tables: section.tables,
+            subheads: section.subheads,
+            collapsed: collapsedGroups
+        )
+    }
+}
+
 /// Editorial filter bar. Left: segmented All/Open/Done/Snoozed.
 /// Right: flat chip filters for section kinds, each with a kind marker
 /// and a small count badge.
 ///
-/// The full row (status segments plus nine chips) needs about 1,000 pt, more
+/// The full row (status segments plus eight chips) needs about 1,000 pt, more
 /// than the page gets below a ~1,500 pt window (UI audit C6: at 1280 pt it
 /// ran off the left edge, at 1100 pt it clipped on both sides). So it steps
 /// down: first the chips fold into a "Sections" menu, then the status
@@ -23,6 +72,9 @@ struct ActionItemsFilter: Equatable {
 struct FilterChipsView: View {
     @Binding var filter: ActionItemsFilter
 
+    /// No "Done" chip: the status filter's Done already shows the completed
+    /// list (every finished task is gathered into the Done section), so the
+    /// same word named two different controls side by side (UI audit T4).
     static let kindOptions: [(kind: ActionSection.Kind, label: String)] = [
         (.urgent,   "Urgent"),
         (.todo,     "To Do"),
@@ -30,7 +82,6 @@ struct FilterChipsView: View {
         (.personal, "Personal"),
         (.focus,    "Focus"),
         (.meetings, "Meetings"),
-        (.done,     "Done"),
         (.digest,   "Digest"),
     ]
 
@@ -94,7 +145,7 @@ struct FilterChipsView: View {
             }
         } label: {
             Text(Self.kindMenuTitle(for: filter.kinds))
-                .font(DS.sans(12, weight: .medium))
+                .font(DS.font(.label, weight: .medium))
                 .lineLimit(1)
         }
         .menuStyle(.borderlessButton)
@@ -112,7 +163,7 @@ struct FilterChipsView: View {
             .pickerStyle(.inline)
         } label: {
             Text("Show: \(Self.statusTitle(filter.status))")
-                .font(DS.sans(12, weight: .medium))
+                .font(DS.font(.label, weight: .medium))
                 .lineLimit(1)
         }
         .menuStyle(.borderlessButton)
@@ -144,7 +195,7 @@ struct FilterChipsView: View {
             filter.status = s
         } label: {
             Text(Self.statusTitle(s))
-                .font(DS.sans(12, weight: .medium))
+                .font(DS.font(.label, weight: .medium))
                 .lineLimit(1)
                 .fixedSize()
                 .foregroundStyle(on ? DS.Ink.p1 : DS.Ink.p2)
@@ -206,29 +257,13 @@ struct FilterChipsView: View {
                         .accessibilityHidden(true)
                 }
                 Text(label)
-                    .font(DS.sans(12, weight: .medium))
-                    .lineLimit(1)
                     .fixedSize()
                 if let count {
-                    Text("\(count)")
-                        .font(DS.mono(10.5, weight: .medium))
-                        .foregroundStyle(DS.Ink.p4)
-                }
-            }
-            .foregroundStyle(selected ? DS.Ink.p1 : DS.Ink.p3)
-            .padding(.horizontal, 10)
-            .frame(height: 26)
-            .background {
-                if selected {
-                    // Selected chip uses a recessed paper fill — visually maps to the
-                    // neumorphic-pressed state from the design tokens.
-                    RoundedRectangle(cornerRadius: 6).fill(DS.Paper.sunk)
-                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DS.Rule.soft, lineWidth: 0.5))
+                    DSChipCount(count)
                 }
             }
         }
-        .buttonStyle(.plainHit)
-        .accessibilitySelected(selected)
+        .buttonStyle(.dsChip(selected: selected))
     }
 
     // MARK: - Toggle logic

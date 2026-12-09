@@ -34,17 +34,22 @@ nonisolated struct Problem: Equatable, Hashable, Sendable, Identifiable {
     /// The engine's own words: stderr, a log path, a command. Shown only
     /// behind "Details" and copied by "Copy details".
     var details: String?
+    /// What "Resolve with Claude" can investigate, when this problem has one: set only by
+    /// `init(finding:)`, `init(connectorAlert:)` and, at `.error` or `.warning`, `init?(run:)`.
+    /// Not part of `id`.
+    var resolveSubject: ResolveSubject?
 
     var id: String { "\(severity.rawValue)|\(title)|\(details ?? "")" }
 
     init(severity: Severity, title: String, impact: String? = nil,
-         fix: String? = nil, details: String? = nil) {
+         fix: String? = nil, details: String? = nil, resolveSubject: ResolveSubject? = nil) {
         self.severity = severity
         self.title = title
         self.impact = impact
         self.fix = fix
         let trimmed = details?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.details = (trimmed?.isEmpty ?? true) ? nil : trimmed
+        self.resolveSubject = resolveSubject
     }
 
     /// The text "Copy details" puts on the pasteboard: every field, so a
@@ -60,10 +65,18 @@ nonisolated struct Problem: Equatable, Hashable, Sendable, Identifiable {
 
 extension Problem {
     /// A run that failed with a run-ledger `failure_class`.
+    /// Failure classes that clear by themselves (a usage limit, a busy
+    /// login, the network, a busy folder): a warning, not an error. Keys are
+    /// `DisplayName.normalized`.
+    static let softFailureClasses: Set<String> = ["ratelimited", "authrace", "network", "gitlock", "leaseheld"]
+
+    static func isSoftFailureClass(_ raw: String) -> Bool {
+        softFailureClasses.contains(DisplayName.normalized(raw))
+    }
+
     init(failureClass: String, details: String? = nil) {
         let e = DisplayName.failureClass(failureClass)
-        let soft = ["ratelimited", "authrace", "network", "gitlock", "leaseheld"]
-            .contains(DisplayName.normalized(failureClass))
+        let soft = Self.isSoftFailureClass(failureClass)
         let combined = [details, e.details].compactMap { $0 }.joined(separator: "\n")
         self.init(severity: soft ? .warning : .error, title: e.title,
                   impact: e.why, fix: e.fix, details: combined)
@@ -78,7 +91,8 @@ extension Problem {
         self.init(severity: alert.level == .critical ? .error : .warning,
                   title: alert.level == .critical ? "\(name) isn't working" : "\(name) has a problem",
                   impact: alert.reason.replacingOccurrences(of: "`", with: ""),
-                  fix: fix.fix, details: detail)
+                  fix: fix.fix, details: detail,
+                  resolveSubject: .connector(alert.connectorKey ?? alert.connector))
     }
 
     /// The app couldn't read the engine's connector roster and fell back to
@@ -97,6 +111,7 @@ extension Problem {
     init?(run: Run) {
         let details = "Log: \(run.logPath.path)" + (run.exitCode.map { "\nExit code: \($0)" } ?? "")
         self.init(runStatus: run.status.rawValue, runName: run.displayName, details: details)
+        if severity >= .warning { resolveSubject = .run(logName: run.logPath.lastPathComponent) }
     }
 
     /// Same as `init?(run:)` from a raw status or run-ledger outcome, so a
@@ -111,10 +126,10 @@ extension Problem {
         switch key {
         case "skippedgates", "skippedsandbox":
             severity = .error
-            fix = "Open Settings ▸ Engine to see what needs fixing."
+            fix = "Open Settings ▸ Engine to see what needs attention."
         case "skippedruntime", "skippedlease":
             severity = .warning
-            fix = "Open Settings ▸ Engine to see what needs fixing."
+            fix = "Open Settings ▸ Engine to see what needs attention."
         case let k where k.hasPrefix("skipped"):
             severity = .info
             fix = nil
@@ -123,7 +138,9 @@ extension Problem {
             fix = nil
         case "orphaned":
             severity = .warning
-            fix = "Open the run's log to see how far it got."
+            // The app gives up on a run at its type's cutoff (20 min to 2 h); the engine
+            // waits 2 h without progress before stopping one, so say both.
+            fix = "Open the run's log to see how far it got. If it is stuck, the next scheduled run stops it once it has gone 2 hours without progress."
         default:
             severity = .error
             fix = "Open the run's log for details, or run it again."
@@ -142,7 +159,8 @@ extension Problem {
         let detail = [finding.detail, finding.log.map { "Log: \($0)" }, "Finding: \(finding.id)"]
             .compactMap { $0 }.joined(separator: "\n")
         self.init(severity: severity, title: finding.summary,
-                  fix: finding.fix.isEmpty ? nil : finding.fix, details: detail)
+                  fix: finding.fix.isEmpty ? nil : finding.fix, details: detail,
+                  resolveSubject: .finding(finding.id))
     }
 
     /// The app couldn't run the engine, or couldn't read what it said.

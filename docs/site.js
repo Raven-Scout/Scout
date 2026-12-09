@@ -335,22 +335,36 @@
     btn.addEventListener('click', function () { pv.take(); set(c.getAttribute('data-state') !== 'fixed'); });
   })();
 
-  /* ---------- proposal ---------- */
+  /* ---------- a Changes-tab card: one change needs your OK, one can be undone ---------- */
   (function () {
-    var p = $('prop'); if (!p) return;
-    var acts = $('pr-acts'), timer = $('pr-timer');
-    var pending = acts.innerHTML;
-    function act(a, byHand) {
-      if (a === 'approve') { p.setAttribute('data-state', 'applied'); timer.textContent = 'applied ✓'; }
-      else if (a === 'reject') { p.setAttribute('data-state', 'rejected'); timer.textContent = 'rejected, not applied'; }
-      else { p.setAttribute('data-state', 'pending'); timer.textContent = 'applies in 3 days'; acts.innerHTML = pending; if (byHand) acts.querySelector('button').focus(); return; }
-      acts.innerHTML = '<button class="mini" type="button" data-act="reset">↻ Try again</button>';
+    var c = $('chg'); if (!c) return;
+    var govPill = $('chg-gov-pill'), govActs = $('chg-gov-acts');
+    var pill = $('chg-pill'), why = $('chg-why'), acts = $('chg-acts');
+    var whyKept = why.innerHTML;
+    function btn(act, label, cls) { return '<button class="mini' + (cls ? ' ' + cls : '') + '" type="button" data-act="' + act + '">' + label + '</button>'; }
+    function gov(s, byHand) {
+      c.setAttribute('data-gov', s);
+      if (s === 'approved') { govPill.className = 'pill ok'; govPill.textContent = 'approved'; govActs.innerHTML = btn('reset', '↻ Try again'); }
+      else if (s === 'rejected') { govPill.className = 'pill off'; govPill.textContent = 'rejected'; govActs.innerHTML = btn('reset', '↻ Try again'); }
+      else { govPill.className = 'pill warn'; govPill.textContent = 'waiting for you'; govActs.innerHTML = btn('approve', '✓ Approve', 'ok') + btn('reject', '✕ Reject'); }
+      if (byHand) govActs.querySelector('button').focus();
+    }
+    function change(s, byHand) {
+      c.setAttribute('data-state', s);
+      if (s === 'undone') { pill.className = 'pill off'; pill.textContent = 'undo queued'; why.innerHTML = 'Undo queued for Scout’s next run. <span>The change and its undo both stay in git history.</span>'; acts.innerHTML = btn('keep', '↻ Keep it after all'); }
+      else { pill.className = 'pill ok'; pill.textContent = 'helped'; why.innerHTML = whyKept; acts.innerHTML = btn('undo', '↩ Undo'); }
       if (byHand) acts.querySelector('button').focus();
     }
-    var pv = playInView(p, function () { act('approve'); }, function () { act('reset'); }, 1100);
+    gov('waiting'); change('kept');
+    var pv = playInView(c, function () { gov('approved'); }, function () { gov('waiting'); change('kept'); }, 1100);
+    govActs.addEventListener('click', function (e) {
+      var b = e.target.closest('button'); if (!b) return;
+      pv.take(); var a = b.getAttribute('data-act');
+      gov(a === 'approve' ? 'approved' : a === 'reject' ? 'rejected' : 'waiting', true);
+    });
     acts.addEventListener('click', function (e) {
       var b = e.target.closest('button'); if (!b) return;
-      pv.take(); act(b.getAttribute('data-act'), true);
+      pv.take(); change(b.getAttribute('data-act') === 'undo' ? 'undone' : 'kept', true);
     });
   })();
 
@@ -496,29 +510,32 @@
     });
   })();
 
-  /* ---------- research queue ---------- */
+  /* ---------- the Lab: approve a proposed thread, then comment on a question ---------- */
   (function () {
-    var run = $('rq-run'), list = $('rq-list'), box = $('rq'); if (!run || !list || !box) return;
-    var original = list.innerHTML, runs = 0, busy = false, g = guard(box);
-    function restart() { list.innerHTML = original; run.textContent = '▸ Run next'; runs = 0; }
-    function runNext() {
-      var row = list.querySelector('li:not(.done):not(.running)');
-      if (!row) { restart(); return; }
-      var age = row.querySelector('span');
-      row.classList.add('running'); age.textContent = 'researching…'; run.disabled = true; busy = true;
-      setTimeout(function () {
-        row.classList.remove('running'); row.classList.add('done'); age.textContent = 'done ✓';
-        list.appendChild(row); run.disabled = false; busy = false; runs++;
-        if (!list.querySelector('li:not(.done)')) run.textContent = '↻ Start over';
-        queueFrame();
-      }, reduce ? 0 : 1100);
+    var lab = $('lab-demo'); if (!lab) return;
+    var pill = $('lab-pill'), acts = $('lab-acts'), g = guard(lab);
+    var order = ['proposed', 'active', 'commented'];
+    var view = {
+      proposed: ['warn', 'proposed', '<button class="mini ok" type="button" data-act="active">✓ Approve</button><button class="mini" type="button" data-act="rejected">✕ Reject</button>'],
+      active: ['ok', 'active', '<button class="mini act" type="button" data-act="commented">💬 Comment on Q2</button>'],
+      commented: ['ok', 'active · 1 reply', '<button class="mini" type="button" data-act="proposed">↻ Replay</button>'],
+      rejected: ['off', 'rejected', '<button class="mini" type="button" data-act="proposed">↻ Try again</button>']
+    };
+    function set(s, byHand) {
+      var v = view[s];
+      lab.setAttribute('data-state', s);
+      pill.className = 'pill ' + v[0]; pill.textContent = v[1]; acts.innerHTML = v[2];
+      if (byHand) acts.querySelector('button').focus();
     }
-    run.addEventListener('click', function () { g.user = true; runNext(); });
+    set('proposed');
+    acts.addEventListener('click', function (e) {
+      var b = e.target.closest('button'); if (!b) return;
+      g.user = true; set(b.getAttribute('data-act'), true);
+    });
     onScrollFrame(function () {
-      if (busy) return;
-      if (box.getBoundingClientRect().top > innerHeight) { if (runs) restart(); return; } /* back above it: start over */
       if (g.user) return;
-      if (Math.floor(progressOf(box, 0.85, 0.3) * 4) > runs) runNext();
+      var s = order[Math.min(2, Math.floor(progressOf(lab, 0.85, 0.3) * 3))];
+      if (s !== lab.getAttribute('data-state')) set(s);
     });
   })();
 
@@ -600,6 +617,7 @@
     function hide() { pal.hidden = true; if (lastFocus && lastFocus.focus) lastFocus.focus(); }
     function go(l) {
       var h = l.getAttribute('data-href'); pal.hidden = true;
+      if (h.charAt(0) !== '#') { location.href = h; return; }
       var t = d.querySelector(h);
       if (t) {
         t.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });

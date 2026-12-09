@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
 import subprocess
-from collections.abc import Iterator
+import tempfile
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,6 +25,27 @@ from _pytest.runner import runtestprotocol
 # reruns" in the terminal summary with its issue, so a quarantined test that
 # starts failing more often stays visible. Remove the marker when the issue is
 # fixed; never add one without an issue.
+
+# ---- SCOUT_TEST_NO_KERNEL: the ubuntu legs' view of the macOS sandbox, on a Mac --------
+#
+# The kernel tests (the lab's and the run sandbox's) are gated on
+# ``scout.sandbox.profile.available()``, which is False off macOS; the gate
+# probe's sandbox tests on ``sys.platform == "darwin"`` and
+# ``gate_probe.SANDBOX_EXEC`` existing. With SCOUT_TEST_NO_KERNEL=1 both say no
+# here too, before any test module is imported, so a Mac runs the suite as the
+# ubuntu coverage leg does: every sandbox-exec test skips, and the code under
+# test sees no sandbox-exec. Read once at import; the per-test SCOUT_* scrub
+# below doesn't undo it. Not covered: tests gated on other macOS facts (a
+# case-insensitive disk, /dev/ttys*, launchd's branch, Homebrew git), which still
+# run on a Mac.
+if os.environ.get("SCOUT_TEST_NO_KERNEL") == "1":
+    from pathlib import Path as _Path
+
+    from scout.agent_runtimes import gate_probe as _gate_probe
+    from scout.sandbox import profile as _sandbox_profile
+
+    _sandbox_profile.available = lambda: False
+    _gate_probe.SANDBOX_EXEC = _Path("/nonexistent/sandbox-exec")
 
 _FLAKY_RERUN_PROPERTY = "quarantined-flaky-rerun"
 # This session's rerun lines. pytest_runtest_logreport gets no config to stash
@@ -83,6 +107,30 @@ def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter, config: p
             terminalreporter.line(f"RERUN {line}")
 
 
+# ---- nothing left in the shared /tmp -------------------------------------------
+#
+# The run sandbox's kernel tests once staged their attacks in /tmp/scout-sbx-*-$$
+# and never removed them. A leftover /tmp/<x>/.git makes the scheduled-run write
+# gate see /tmp as a parent of repositories, so every later run command that
+# extracts or deletes in /tmp is denied on that machine. Stage in tmp_path, or a
+# mkdtemp the test removes. Only names that appeared during this session count:
+# leftovers from before stay someone else's to clear.
+_SHARED_TMP = Path("/private/tmp") if Path("/private/tmp").is_dir() else Path("/tmp")
+_LEAK_PATTERNS = ("scout-sbx-*",)
+
+
+def _shared_tmp_entries() -> set[str]:
+    return {p.name for pattern in _LEAK_PATTERNS for p in _SHARED_TMP.glob(pattern)}
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _no_leftovers_in_shared_tmp() -> Iterator[None]:
+    before = _shared_tmp_entries()
+    yield
+    new = sorted(_shared_tmp_entries() - before)
+    assert not new, f"tests left these in {_SHARED_TMP} (stage in tmp_path and remove them): {new}"
+
+
 @pytest.fixture(autouse=True)
 def _hermetic_env(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
     """Isolate every test from the developer's live vault.
@@ -112,6 +160,133 @@ def _hermetic_env(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.
     # no-op engine (/usr/bin/true) for scoutctl, which can't print a profile. The sandbox's own tests
     # (test_run_sandbox_*) delete this to turn it on.
     monkeypatch.setenv("SCOUT_RUN_SANDBOX", "off")
+
+
+@pytest.fixture(autouse=True)
+def _owner_store_follows_home(monkeypatch: pytest.MonkeyPatch, _hermetic_env: None) -> Callable[[], Path]:
+    """The owner stores (the changes map's, the Lab's comment record) live under the account's home from the
+    account database, never ``$HOME`` (a run sets its own environment), and the run sandbox protects every per-user
+    path under both (hook_paths.homes). Tests keep the account's home at the per-test HOME, read when it is used, so
+    a test that re-points HOME moves the stores with it and no protected list names the real home. The same folder
+    goes in the environment (hook_paths.ACCOUNT_HOME_OVERRIDE), so a process a test starts (a spawned worker, a
+    ``scoutctl`` child) inherits it and never reaches the real stores either. Returns the real lookup
+    (hook_paths.account_home_from_pwd) for the tests that exercise it."""
+    from scout.kb import hook_paths
+
+    monkeypatch.setenv(hook_paths.ACCOUNT_HOME_OVERRIDE, os.environ["HOME"])
+    monkeypatch.setattr(hook_paths, "account_home", lambda: Path(os.environ["HOME"]))
+    return hook_paths.account_home_from_pwd
+
+
+# The developer's real owner stores that only the owner's own acts write (never a scheduled run, never Scout's
+# background jobs): no test may change them. The rest of run-brokers/ (runs/, telegram-sent.jsonl) is left out on
+# purpose: a live Scout on the same Mac writes it while the suite runs.
+_GUARDED_OWNER_FILES = ("lab-owner-acts.jsonl", "lab-vetoes.jsonl")
+
+
+def _owner_files_state(folder: Path) -> dict[str, tuple[int, int, int] | None]:
+    out: dict[str, tuple[int, int, int] | None] = {}
+    for name in _GUARDED_OWNER_FILES:
+        try:
+            st = os.lstat(folder / name)
+        except OSError:
+            out[name] = None
+            continue
+        out[name] = (st.st_size, st.st_mtime_ns, st.st_ino)
+    return out
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _real_owner_stores_untouched() -> Iterator[None]:
+    """Fail the session when a test (or a process one started) changed the real account's Lab owner stores, as
+    test_lab_ops's spawned writers once did (review of #831): those rows would vouch for test comments."""
+    from scout.kb import hook_paths
+
+    real = hook_paths.account_home_from_pwd()
+    folder = real / ".local" / "state" / "scout" / hook_paths.RUN_BROKERS_NAME
+    before = _owner_files_state(folder)
+    yield
+    after = _owner_files_state(folder)
+    changed = [name for name in _GUARDED_OWNER_FILES if before[name] != after[name]]
+    assert not changed, f"the test session changed the real owner store(s) {changed} in {folder}"
+
+
+# ---- protected roots: the machine's git config, asked once per process ---------
+#
+# Every gate decision builds the protected roots (scout.kb.hook_paths), and
+# git_config_files asks every git on PATH for its system and global config, from
+# no cwd and again from the vault: 8 git runs on a Mac with Homebrew's git and
+# Apple's /usr/bin/git (an xcrun shim). A hook is one process, so production
+# builds the list once per call; in tests every test has its own HOME and PATH,
+# so hook_paths' per-process cache never hits, and each in-process decision paid
+# ~0.4 s on macOS CI (test_hooks_write_gate: 295 tests, median 0.42 s vs 0.04 s
+# on Ubuntu). Only HOME and the vault differ between tests, and a test's HOME
+# and vault are empty temp dirs, so the answer is the machine's system configs.
+
+_SESSION_PATH = os.environ.get("PATH", "")
+_MACHINE_GIT_CONFIG: list[tuple[str, bool]] = []
+_MACHINE_GIT_CONFIG_READ = False
+
+
+def _machine_git_config(real: Callable[..., list[tuple[str, bool]]]) -> list[tuple[str, bool]]:
+    """What the real ``git_config_files`` names for an empty HOME and no vault: each git's system config."""
+    global _MACHINE_GIT_CONFIG_READ
+    if not _MACHINE_GIT_CONFIG_READ:
+        with tempfile.TemporaryDirectory() as home:
+            found = real({"PATH": _SESSION_PATH, "HOME": home})
+            roots = {home, os.path.realpath(home)}
+            _MACHINE_GIT_CONFIG[:] = [
+                (p, tree) for p, tree in found if not any(p == r or p.startswith(r + os.sep) for r in roots)
+            ]
+        _MACHINE_GIT_CONFIG_READ = True
+    return _MACHINE_GIT_CONFIG
+
+
+@pytest.fixture(autouse=True)
+def _machine_git_config_once(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """In-process gate decisions get the machine's git config list asked once per process, not 8 gits per test.
+
+    ``$GIT_CONFIG_SYSTEM`` is still honoured (the real function names that file in place of the system ones).
+    What this leaves out: ``include.path`` / ``includeIf`` entries a test writes into its own ``~/.gitconfig``,
+    a fake ``git`` a test puts on PATH, and the deadline. A test about any of those is marked
+    ``@pytest.mark.real_git_config`` and gets the real function. Hooks run as subprocesses always do.
+    """
+    if request.node.get_closest_marker("real_git_config"):
+        return
+    from scout.kb import hook_paths
+
+    real = hook_paths.git_config_files
+
+    def git_config_files(
+        env: Mapping[str, str], *, deadline: float | None = None, vault: Path | None = None
+    ) -> list[tuple[str, bool]]:
+        if env.get("GIT_CONFIG_SYSTEM"):
+            return [(env["GIT_CONFIG_SYSTEM"], False)]
+        return list(_machine_git_config(real))
+
+    monkeypatch.setattr(hook_paths, "git_config_files", git_config_files)
+
+
+@pytest.fixture
+def eval_runner_git_off_xcrun(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The eval harness's runner gets this machine's own git first on its system PATH, on macOS.
+
+    A sample runs the real runner with ``PATH`` ending in ``/usr/bin`` (tests/eval/harness/runner_env.py), and
+    on macOS ``/usr/bin/git`` is an xcrun shim that finds the Command Line Tools' git on every call; a sample
+    runs git ~90 times. When the test session's PATH has another git (Homebrew's, on CI), a folder holding
+    just that one goes ahead of ``/usr/bin``; nothing else on the runner's PATH changes. Elsewhere: no-op.
+    """
+    import shutil
+    import sys
+
+    git = shutil.which("git", path=_SESSION_PATH)
+    if sys.platform != "darwin" or not git or os.path.realpath(git) == os.path.realpath("/usr/bin/git"):
+        return
+    import tests.eval.harness.runner_env as runner_env
+
+    bin_dir = tmp_path_factory.mktemp("eval-git")
+    (bin_dir / "git").symlink_to(git)
+    monkeypatch.setattr(runner_env, "SYSTEM_PATH", [str(bin_dir), *runner_env.SYSTEM_PATH])
 
 
 _REFUSING_LAUNCHCTL = """#!/bin/sh
@@ -382,16 +557,47 @@ class KbRepo:
         self.git("commit", "-q", "--no-verify", "-m", msg)
 
 
+_KB_REPO_TEMPLATE: list[Path] = []
+
+
+def _kb_repo_template() -> Path:
+    """The kb_repo vault, built once per process: git init, four config lines and a commit are six git runs."""
+    if not _KB_REPO_TEMPLATE or not _KB_REPO_TEMPLATE[0].is_dir():
+        repo = KbRepo(Path(tempfile.mkdtemp(prefix="scout-kb-repo-")) / "vault")
+        (repo.root / "knowledge-base").mkdir(parents=True)
+        (repo.root / "action-items").mkdir()
+        repo.git("init", "-q", "-b", "main")
+        repo.git("config", "user.email", "t@example.com")
+        repo.git("config", "user.name", "T")
+        repo.git("config", "commit.gpgsign", "false")
+        repo.git("config", "core.quotepath", "false")
+        repo.write("README.md", "vault\n")
+        # No detached `git maintenance run --auto` (git 2.47+) left running in the template while tests copy it.
+        no_auto = ("-c", "maintenance.auto=false", "-c", "gc.auto=0")
+        repo.git(*no_auto, "add", "--", "README.md")
+        repo.git(*no_auto, "commit", "-q", "--no-verify", "-m", "init")
+        atexit.register(shutil.rmtree, repo.root.parent, True)
+        _KB_REPO_TEMPLATE[:] = [repo.root]
+    return _KB_REPO_TEMPLATE[0]
+
+
 @pytest.fixture
 def kb_repo(tmp_path: Path) -> KbRepo:
+    """A git vault with an empty knowledge-base/ and action-items/ and one commit (a README), copied from a
+    per-process template. The index is refreshed for the copy's new inodes, as a fresh clone would be."""
     repo = KbRepo(tmp_path / "vault")
-    (repo.root / "knowledge-base").mkdir(parents=True)
-    (repo.root / "action-items").mkdir()
-    repo.git("init", "-q", "-b", "main")
-    repo.git("config", "user.email", "t@example.com")
-    repo.git("config", "user.name", "T")
-    repo.git("config", "commit.gpgsign", "false")
-    repo.git("config", "core.quotepath", "false")
-    repo.stage("README.md", "vault\n")
-    repo.commit("init")
+    shutil.copytree(_kb_repo_template(), repo.root, symlinks=True)
+    repo.git("update-index", "-q", "--refresh")
     return repo
+
+
+@pytest.fixture(autouse=True)
+def _plenty_of_free_disk(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The lab and broker tests don't depend on this machine's free disk: the owner's default floor is 15 GB, so a
+    nearly full test machine would fail runs that have nothing to do with the floor. The floor tests set their own
+    ``free_bytes`` over this one."""
+    name = request.module.__name__
+    if "lab" in name or "broker" in name:
+        from scout.lab import runner
+
+        monkeypatch.setattr(runner, "free_bytes", lambda _vault: 1 << 50)

@@ -28,7 +28,6 @@ def _config(vault: Path, *, plugin_root: Path) -> BootstrapConfig:
         enabled_connectors=set(),
         connector_inputs={},
         skip_jobs=True,  # don't touch ~/Library/LaunchAgents in tests
-        skip_claude=True,  # don't run a real Claude session
     )
 
 
@@ -56,6 +55,15 @@ def test_install_creates_layered_kb_dirs_and_seeds(tmp_path):
     log_index = (vault / "knowledge-base/session-log.md").read_text()
     assert "## Shards" in log_index
     assert "{{" not in log_index
+
+
+def test_install_seeds_no_dreaming_proposals(tmp_path):
+    """The Changes tab replaced proposals: a fresh vault no longer gets dreaming-proposals.md."""
+    plugin = Path(__file__).parent.parent.parent.parent
+    vault = tmp_path / "Scout"
+    install(_config(vault, plugin_root=plugin))
+    assert not (vault / "dreaming-proposals.md").exists()
+    assert not (plugin / "templates" / "dreaming-proposals.md.tmpl").exists()
 
 
 def test_install_never_overwrites_layered_kb_seeds(tmp_path, monkeypatch):
@@ -115,7 +123,7 @@ def test_install_writes_assembled_files_and_snapshots(tmp_path):
     plugin = Path(__file__).parent.parent.parent.parent
     vault = tmp_path / "Scout"
     install(_config(vault, plugin_root=plugin))
-    for name in ("SKILL", "DREAMING", "RESEARCH"):
+    for name in ("SKILL", "DREAMING", "RESEARCH", "RESPOND"):
         assert (vault / f"{name}.md").exists()
         assert (vault / ".scout-state" / "last-assembled" / f"{name}.md").exists()
 

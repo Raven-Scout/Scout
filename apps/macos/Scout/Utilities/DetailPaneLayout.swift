@@ -14,7 +14,17 @@ nonisolated enum DetailPaneLayout: Equatable, Sendable {
     static let compactWidth: CGFloat = 340
 
     /// `pageWidth` nil (not laid out yet) keeps the regular pane.
-    static func layout(pageWidth: CGFloat?, hasSelection: Bool) -> DetailPaneLayout {
+    ///
+    /// `hidesWhenEmpty` (Sessions) steps the pane aside whenever nothing is
+    /// selected, at any width, and lets a shown pane always be closed: its
+    /// empty "Pick a session" took about a quarter of the window at 1280 and
+    /// 1600 pt (UI audit T4). Schedules keeps the rule above.
+    static func layout(pageWidth: CGFloat?, hasSelection: Bool, hidesWhenEmpty: Bool = false) -> DetailPaneLayout {
+        if hidesWhenEmpty {
+            guard hasSelection else { return .hidden }
+            let compact = pageWidth.map { $0 < compactBelow } ?? false
+            return .shown(width: compact ? compactWidth : regularWidth, closable: true)
+        }
         guard let pageWidth, pageWidth < compactBelow else {
             return .shown(width: regularWidth, closable: false)
         }
@@ -30,7 +40,7 @@ struct DetailPaneCloseButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: "xmark")
-                .font(DS.sans(11, weight: .semibold))
+                .font(DS.font(.caption, weight: .semibold))
                 .foregroundStyle(DS.Ink.p3)
                 .frame(width: 24, height: 24)
         }

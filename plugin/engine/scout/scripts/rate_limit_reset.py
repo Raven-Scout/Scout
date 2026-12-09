@@ -137,4 +137,66 @@ def reset_from_log(log: Path, *, now: datetime) -> datetime | None:
     return find_reset(text, now=now)
 
 
-__all__ = ["LOG_TAIL_BYTES", "find_reset", "reset_from_log"]
+def log_tail_lines(log: Path, *, limit: int = LOG_TAIL_BYTES) -> str | None:
+    """The whole lines in the last ``limit`` bytes of a run log (a line the cut falls inside is dropped); None when
+    it can't be read. An adapter's ``classify_failure`` reads lines whole: half an event must not pass for the
+    runtime's own text."""
+    try:
+        with log.open("rb") as fh:
+            size = log.stat().st_size
+            start = max(0, size - limit)
+            fh.seek(start)
+            data = fh.read()
+    except OSError:
+        return None
+    if start > 0:
+        cut = data.find(b"\n")
+        data = data[cut + 1 :] if cut >= 0 else b""
+    return data.decode("utf-8", errors="replace")
+
+
+def write_runtime_limit_row(
+    vault: Path | None,
+    *,
+    runtime: str,
+    log: Path,
+    detail: str,
+    resets_at: datetime | None,
+    now: datetime | None = None,
+) -> dict:
+    """Append a ``rate_limit`` row for a runtime that isn't Claude Code to ``usage-tracker.jsonl``.
+
+    The shape ``rate-limit-detect.sh`` writes, plus the runtime (``agent_runtime``, ``provider``), so the budget
+    check backs off only that runtime's slots (plan 2F.2).
+    """
+    import json
+
+    from scout import paths, safe_write
+    from scout.agent_runtimes import registry
+    from scout.config import resolve_timezone
+
+    target = vault or paths.data_dir()
+    now = now or datetime.now(UTC)
+    local = now.astimezone(resolve_timezone(target))
+    row: dict = {
+        "ts": now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "ts_et": local.strftime("%Y-%m-%d %H:%M %Z"),
+        "type": "rate_limit",
+        "signal": detail[:200],
+        "log_file": log.name,
+        "agent_runtime": runtime,
+    }
+    try:
+        row["provider"] = registry.get(runtime).provider
+    except KeyError:
+        pass
+    if resets_at is not None:
+        row["resets_at"] = resets_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    tracker = paths.logs_dir(target) / "usage-tracker.jsonl"
+    tracker.parent.mkdir(parents=True, exist_ok=True)
+    with safe_write.open_append(tracker) as f:
+        f.write(json.dumps(row, separators=(",", ":")) + "\n")
+    return row
+
+
+__all__ = ["LOG_TAIL_BYTES", "find_reset", "log_tail_lines", "reset_from_log", "write_runtime_limit_row"]

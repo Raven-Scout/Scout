@@ -7,7 +7,8 @@ import SwiftUI
 struct SchedulesDetailPane: View {
     let slot: Slot?
     let isNewDraft: Bool
-    let onSave: (Slot) async -> Void
+    /// The edited slot, and the slot the edit was typed against.
+    let onSave: (Slot, Slot) async -> Void
     let onDelete: () async -> Void
     let onFireNow: (String) async -> Void
     let onRevertNewDraft: (() -> Void)?
@@ -16,6 +17,10 @@ struct SchedulesDetailPane: View {
     var defaultModel: String? = nil
     /// Whether the open form has unsaved edits (see `SlotEditForm`).
     var onDirtyChange: (Bool) -> Void = { _ in }
+    /// Keys already in the schedule, so a new one can't reuse a name.
+    var existingKeys: Set<String> = []
+    /// Keys whose Run now is being started.
+    var firingKeys: Set<String> = []
 
     var body: some View {
         if let slot {
@@ -39,7 +44,9 @@ struct SchedulesDetailPane: View {
                     onFireNow: onFireNow,
                     onRevertNewDraft: onRevertNewDraft,
                     defaultModel: defaultModel,
-                    onDirtyChange: onDirtyChange
+                    onDirtyChange: onDirtyChange,
+                    existingKeys: existingKeys,
+                    isFiring: firingKeys.contains(slot.key)
                 )
                 .id(slot.key)
             }
@@ -49,7 +56,7 @@ struct SchedulesDetailPane: View {
     private func header(for slot: Slot) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(slot.displayName)
-                .font(DS.sans(15, weight: .semibold))
+                .font(DS.font(.headline, weight: .semibold))
                 .help(slot.key)
                 .foregroundStyle(DS.Ink.p1)
             TypePill(type: slot.type)
@@ -63,13 +70,13 @@ struct SchedulesDetailPane: View {
     private var emptyState: some View {
         VStack(spacing: 12) {
             Image(systemName: "cursorarrow.click")
-                .font(DS.sans(36))
+                .font(DS.symbol(36))
                 .foregroundStyle(DS.Ink.p4)
             Text("Pick a schedule to edit")
-                .font(DS.serif(18, weight: .medium))
+                .dsFont(.title, .serif, weight: .medium)
                 .foregroundStyle(DS.Ink.p2)
             Text("Click a row in the list to edit its time, weekdays, cooldown, and other settings.")
-                .font(DS.sans(13))
+                .font(DS.font(.body))
                 .foregroundStyle(DS.Ink.p3)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 320)

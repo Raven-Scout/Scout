@@ -13,7 +13,11 @@ when :func:`scout.kb.privacy.visible_to` shows it to this delegate (the V1
 rules: never a local-only path, the phone inbox, a #553 provenance note or a
 note whose frontmatter can't be read; a private note only with
 ``include_private``), and only when it isn't a secret carrier or outside
-``privacy.sync_only``. Then every kept file is checked against the files this
+``privacy.sync_only`` (unless the delegate is set to ``ignore_sync_only: true``
+or ``profile: owner``, in both the live and the committed config). A delegate's
+``never`` globs keep their files out like any hidden file. ``profile: owner``
+never brings a local-only path into a mirror: the owner's own agent reads those
+only live, from ``scoutctl mcp serve`` on the laptop. Then every kept file is checked against the files this
 delegate can't see (:class:`Scanner`): ``kb check-outbound``'s matchers
 (:mod:`scout.kb.outbound`: names, aliases and titles, wikilinks, the citing
 form of a shared note, quotes of notes shared with the owner), plus a hidden
@@ -56,11 +60,26 @@ case-folded.
   isn't text and is left out is listed, with why, in the sync's and the
   preview's notes (``left_out_files`` in ``--json``); the mirror itself holds
   only counts.
-- ``scout-config.yaml`` is rewritten (:func:`mirror_config`): ``privacy``
-  keeps only known keys, and of their path entries only those that match a
-  mirrored file, so no local-only or hidden folder is named; ``delegates``
-  lists only this delegate; any other top-level key that names a hidden note
-  is dropped.
+- ``scout-config.yaml`` is rebuilt from an allowlist (:func:`mirror_config`),
+  never copied: it holds only what an engine in the clone reads (``delegate
+  init``, the ``kb`` commands, ``pre-session data``), so the owner's
+  connectors, tokens, addresses and every other setting stay home, at every
+  level. ``privacy`` keeps only the keys and fields a delegate's labels read,
+  each in its canonical form (:func:`scout.kb.privacy.overlay_for_mirror`),
+  and of their path entries only those that match a mirrored file, so no
+  local-only or hidden folder is named. ``sync_only`` never goes: it is an
+  upload allowlist no label depends on. ``surfaces`` and the ``federation*``
+  keys never go either: no delegate's label or read depends on them (surfaces
+  class the laptop's outbound checks, federation is for ``agent:*`` readers),
+  and they name chat ids and email addresses. ``delegates`` lists only this
+  delegate. ``user`` keeps ``timezone`` (a real zone), ``name`` and
+  ``display_name``; ``kb_structure`` keeps ``projects_dir`` and
+  ``skip_projects`` when they point at mirrored folders. A string that names a
+  hidden note is dropped. It is the one file ``privacy.sync_only`` can't keep home, since
+  the clone needs it to show the delegate anything (as ``repo_sync``'s policy
+  file is for Agnes); when the allowlist doesn't list it, the mirror's copy
+  holds the ``privacy`` block alone. Its path is Scout's own fixed name, so it
+  is never taken as naming a hidden note (one titled "Scout", say).
 - A symlink is kept only when it points at a folder in the mirror, checked
   after every other file is settled.
 
@@ -135,10 +154,10 @@ import subprocess
 import tempfile
 import time
 import unicodedata
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import unquote
 
@@ -146,7 +165,7 @@ import yaml
 
 import scout
 from scout import delegate_containers as containers
-from scout import delegate_media, paths
+from scout import delegate_media, events, paths, safe_write
 from scout.kb.lint_config import any_match, glob_match
 from scout.kb.outbound import (
     _AFTER,
@@ -172,9 +191,12 @@ from scout.kb.privacy import (
     load_policy,
     load_yaml,
     note_facts,
+    overlay_for_mirror,
     policy_from_config_text,
+    policy_from_overlay,
     visible_to,
 )
+from scout.plural import agree, are, count, noun, were
 from scout.repo_sync import (
     POLICY_PATH,
     SYMLINK_MODE,
@@ -261,17 +283,6 @@ def _agent_config(rel: str) -> bool:
 ENGINE_INSTALL = (
     'uv tool install "scoutctl @ git+https://github.com/Raven-Scout/Scout@stable#subdirectory=plugin/engine"'
 )
-# The privacy keys a mirror's config keeps (overlay keys; see scout.kb.privacy.load_policy).
-PRIVACY_KEYS = (
-    "local_only_add",
-    "visibility_defaults",
-    "shared_files_add",
-    "surfaces",
-    "federation",
-    "federation_ceilings",
-    "federation_defaults",
-    "sync_only",
-)
 
 _GITHUB = re.compile(
     r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
@@ -306,6 +317,8 @@ class DelegateLink:
     key_file: str | None = None  # where the agent's private key was written (outside the vault)
     checked_fingerprint: str | None = None  # the scan fingerprint check_tree passed last_mirror under
     last_inputs: str | None = None  # the live config and shared-reads ledger at the last good sync (sync_inputs)
+    # What the last good link or sync's mirror held, as counts only (COUNT_KEYS), for `delegate status`.
+    last_counts: dict[str, int] | None = None
 
     def to_json(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -328,6 +341,7 @@ class DelegateLink:
             key_file=data.get("key_file"),
             checked_fingerprint=data.get("checked_fingerprint"),
             last_inputs=data.get("last_inputs"),
+            last_counts=data.get("last_counts"),
         )
 
 
@@ -411,9 +425,9 @@ def load_links(vault: Path) -> dict[str, DelegateLink]:
         return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as e:
+        body = _verified("links", data)
+    except (OSError, ValueError, RecursionError) as e:  # RecursionError: nested deeper than json parses
         raise RepoSyncError("state_unreadable", f"refused: {STATE_REL} can't be read ({e}); fix or delete it") from e
-    body = _verified("links", data)
     if body is None:
         raise RepoSyncError(
             "state_unverified",
@@ -436,9 +450,8 @@ def save_links(vault: Path, links: Mapping[str, DelegateLink]) -> None:
         "links": {k: v.to_json() for k, v in sorted(links.items())},
     }
     doc["mac"] = _sign(key, "links", doc)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    # Never a fixed temp name: a run could have put a symlink there, and a plain write would follow it.
+    safe_write.atomic_write_text(path, json.dumps(doc, indent=2, sort_keys=True) + "\n")
 
 
 @contextlib.contextmanager
@@ -446,7 +459,11 @@ def locked(vault: Path) -> Iterator[None]:
     """Hold the delegate-mirror lock, or refuse (``busy``) while another link, sync or unlink holds it."""
     path = vault / LOCK_REL
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a", encoding="utf-8") as fh:
+    try:
+        fh = safe_write.open_lock(path, on_unsafe=_on_unsafe(vault))
+    except safe_write.UnsafeFileError as e:  # replacing it failed: a folder there, or a link put straight back
+        raise RepoSyncError("state_unsafe", f"refused: {LOCK_REL} isn't a plain file ({e.strerror})") from e
+    with fh:
         try:
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as e:
@@ -455,6 +472,14 @@ def locked(vault: Path) -> Iterator[None]:
             yield
         finally:
             fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+def _on_unsafe(vault: Path) -> safe_write.OnUnsafe:
+    """A link a run put at the mirror lock or tick file is removed and made again, never followed, and recorded:
+    refusing would stop every mirror sync."""
+    return events.unsafe_file_recorder(
+        paths.logs_dir(vault), kind="delegate_mirror.unsafe_file_replaced", source="delegate_mirror"
+    )
 
 
 def ensure_ignored(vault: Path) -> bool:
@@ -467,7 +492,7 @@ def ensure_ignored(vault: Path) -> bool:
     text = gi.read_text(encoding="utf-8") if gi.exists() else ""
     head = text if not text or text.endswith("\n") else text + "\n"
     lines = "".join(f"{rel}\n" for rel in missing)
-    gi.write_text(f"{head}# Delegate mirrors (scoutctl delegate): this computer's state\n{lines}", "utf-8")
+    safe_write.atomic_write_text(gi, f"{head}# Delegate mirrors (scoutctl delegate): this computer's state\n{lines}")
     return True
 
 
@@ -553,7 +578,8 @@ def _check_github(repo: str, gh: GhRunner) -> None:
     others = sorted({p for p in people.split() if p} - {owner})
     if others:
         raise RepoSyncError(
-            "remote_shared", f"refused: {repo} has {len(others)} collaborator(s) besides its owner; remove them first"
+            "remote_shared",
+            f"refused: {repo} has {count(len(others), 'collaborator')} besides its owner; remove them first",
         )
 
 
@@ -625,10 +651,7 @@ def save_push_token(vault: Path, token: str) -> None:
         raise RepoSyncError("token_missing", "refused: no token given")
     _private_dir()
     p = push_token_path(vault)
-    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(token.strip() + "\n")
-    os.chmod(p, 0o600)
+    safe_write.atomic_write_text(p, token.strip() + "\n", mode=0o600)
 
 
 def _push_token(vault: Path) -> str | None:
@@ -842,8 +865,11 @@ def delegate_policy(vault: Path, head: str, delegate: str, blobs: BlobReader) ->
     The stricter of the live ``scout-config.yaml`` and the one committed at
     ``head``. The delegate must be listed in both, and sees private notes only
     when both say ``include_private: true`` (written exactly so), and takes a
-    file unscanned only under an ``allow_unscanned`` glob both list. Its
-    ``delegates`` names this delegate alone.
+    file unscanned only under an ``allow_unscanned`` glob both list, and sees
+    past ``privacy.sync_only`` only when both say ``ignore_sync_only: true``.
+    ``profile: owner`` in both counts as both of those. A file under either one's
+    ``never`` globs stays out. Its ``delegates`` names this delegate alone, as a
+    plain delegate: local-only paths stay home whatever the profile.
     """
     reader = f"delegate:{delegate}"
     live = load_policy(vault)
@@ -863,13 +889,27 @@ def delegate_policy(vault: Path, head: str, delegate: str, blobs: BlobReader) ->
             f"refused: {delegate} isn't listed under privacy.delegates in scout-config.yaml "
             "(both the file and its committed version must list it)",
         )
-    include_private = all(r.include_private for r in rules if r is not None)
     live_rule, committed_rule = rules
     assert live_rule is not None and committed_rule is not None
+    # The owner's own agent (``profile: owner`` in both) sees private notes and past sync_only. Its mirror still
+    # leaves every local-only path home (LocalOnlyRules): a mirror is a copy at rest on GitHub, and the
+    # kept-home paths it may read are served live (``scoutctl mcp serve``), never pushed.
+    # The live rule is trusted only with the owner's grant (privacy.load_policy, scout.kb.delegate_trust); a
+    # committed text never is, so it need only say owner too.
+    owner = live_rule.owner and committed_rule.profile == "owner"
+    include_private = owner or (live_rule.include_private and committed_rule.include_private)
     # A file ships unscanned only under a glob both configs list, written the same.
     unscanned = tuple(g for g in live_rule.allow_unscanned if g in committed_rule.allow_unscanned)
+    ignore_sync_only = owner or (live_rule.ignore_sync_only and committed_rule.ignore_sync_only)
+    never = tuple(dict.fromkeys((*live_rule.never, *committed_rule.never)))  # either one's list keeps a file out
     base = live if live == committed else _stricter_policy(live, committed)
-    rule = DelegateRule(id=delegate, include_private=include_private, allow_unscanned=unscanned)
+    rule = DelegateRule(
+        id=delegate,
+        include_private=include_private,
+        allow_unscanned=unscanned,
+        ignore_sync_only=ignore_sync_only,
+        never=never,
+    )
     policy = dataclasses.replace(base, delegates=(rule,))
     return policy, [live, committed]
 
@@ -918,9 +958,11 @@ class Scanner:
                 terms=(t,),
                 link_keys=frozenset(),
                 link_path="",
-                pattern=re.compile(_BEFORE + re.escape(_fold_path(t)) + _AFTER),
+                pattern=re.compile(_BEFORE + re.escape(folded) + _AFTER),
+                prefixes=(folded,),  # the pattern is this one literal between zero-width assertions
             )
             for t in sorted({t for t in (_path_term(p) for p in named if p not in links) if t is not None})
+            for folded in (_fold_path(t),)
         ]
         if path_notes:
             # The pre-check is the union of patterns, not rebuilt from terms: the citing form and the
@@ -954,6 +996,28 @@ class Scanner:
     def names(self, rel: str) -> bool:
         """Whether the path ``rel`` itself names a hidden file."""
         return bool(find_mentions(rel, self.terms, allow_markers=False))
+
+    def digest(self) -> str:
+        """A hash of everything :meth:`lines` and :meth:`names` read besides the text: every note's forms, link
+        keys and patterns, the pre-checks, the quotes of shared notes, and the hidden paths a link may not name.
+
+        So two scanners with the same digest find the same lines in every text (:func:`scan_fingerprint`). It is
+        worked out from what was derived, not from the hidden files: a hidden note's body counts only through what
+        it adds (a ``source:`` note's quotes), and a note edited without changing its names changes nothing here.
+        """
+
+        def src(pattern: re.Pattern[str] | None) -> list[Any] | None:
+            return None if pattern is None else [pattern.pattern, pattern.flags]
+
+        h = hashlib.sha256()
+        for n in self.terms.notes:
+            row: list[Any] = [n.path, n.slug, list(n.terms), sorted(n.link_keys), n.link_path, src(n.pattern)]
+            row += [src(n.bare_pattern), n.prefixes, n.bare_prefixes]
+            h.update(json.dumps(["note", *row]).encode() + b"\n")
+        excerpts = self.terms.excerpts.digest() if self.terms.excerpts is not None else None
+        h.update(json.dumps(["any", src(self.terms.any_term), src(self.terms.any_bare), excerpts]).encode() + b"\n")
+        h.update(json.dumps(["hidden", sorted(self.hidden)]).encode())
+        return h.hexdigest()
 
 
 # ----- redaction -----------------------------------------------------------------------------
@@ -1038,55 +1102,119 @@ def _frontmatter_parses(text: str) -> bool:
 
 
 def _same_label(a: Label, b: Label) -> bool:
-    return (a.visibility, a.local_only, a.shared_source) == (b.visibility, b.local_only, b.shared_source)
+    def key(label: Label) -> tuple[object, ...]:
+        return (label.visibility, label.local_only, label.shared_source, label.delegate_source, label.delegate_scope)
+
+    return key(a) == key(b)
 
 
-def _scoped(value: Any, mirrored: Sequence[str]) -> Any:
-    """A privacy list without the entries whose glob matches no mirrored file; other values as they are."""
-    if not isinstance(value, list):
-        return value
+def _mirror_user(data: Mapping[str, Any], clean: Callable[[Any], str | None]) -> dict[str, str]:
+    """The ``user`` fields an engine in the mirror reads (module docstring), each a plain string.
 
-    def glob_of(entry: Any) -> str | None:
-        if isinstance(entry, str):
-            return entry
-        if isinstance(entry, dict) and isinstance(entry.get("glob"), str):
-            return str(entry["glob"])
-        return None
+    ``timezone`` (the day boundary of every date ``kb`` and ``pre-session data`` print) only when it names a real
+    zone, and from the legacy top-level ``timezone`` when ``user`` has none, as :func:`scout.config.load_config`
+    reads it. ``name`` and ``display_name`` find the owner's person note (``pre-session data``'s
+    ``owner_managers``). Never ``email``, Slack or GitHub ids, or anything else the owner keeps under ``user``.
+    """
+    from zoneinfo import ZoneInfo
 
-    out = []
-    for entry in value:
-        g = glob_of(entry)
-        if g is not None and any(glob_match(g, rel) for rel in mirrored):
-            out.append(entry)
+    raw = data.get("user")
+    user: Mapping[str, Any] = raw if isinstance(raw, Mapping) else {}
+    out: dict[str, str] = {}
+    zone = clean(user.get("timezone")) or clean(data.get("timezone"))
+    if zone:
+        with contextlib.suppress(Exception):  # ValueError, ZoneInfoNotFoundError: not a zone, so it doesn't go
+            ZoneInfo(zone)
+            out["timezone"] = zone
+    for key in ("name", "display_name"):
+        if value := clean(user.get(key)):
+            out[key] = value
     return out
 
 
-def mirror_config(text: str, delegate: str, include_private: bool, mirrored: Sequence[str], scan: Scanner) -> bytes:
-    """``scout-config.yaml`` for the mirror (module docstring): nothing in it names what the mirror leaves out."""
+def _mirror_kb_structure(raw: Any, mirrored: Sequence[str], clean: Callable[[Any], str | None]) -> dict[str, Any]:
+    """The ``kb_structure`` fields ``pre-session data`` reads for its project rows: ``projects_dir``, when a
+    mirrored file is under it, and the ``skip_projects`` that name a mirrored folder of it. The page and lint
+    settings are the laptop's runs' alone. A ``projects_dir`` the mirror holds nothing from goes too, so its name
+    stays home: the clone then looks in the default folder, among notes the delegate may read anyway."""
+    if not isinstance(raw, Mapping):
+        return {}
+    out: dict[str, Any] = {}
+    root = "knowledge-base/projects"
+    if "projects_dir" in raw:
+        given = clean(raw["projects_dir"])
+        parts = PurePosixPath(given.strip("/")).parts if given else ()
+        if not parts or ".." in parts:
+            return {}  # the engine refuses it and uses its default: so does the mirror
+        root = "/".join(parts)
+        if not any(rel.startswith(root + "/") for rel in mirrored):
+            return {}
+        out["projects_dir"] = root
+    skip = raw.get("skip_projects")
+    if isinstance(skip, list):
+        names = [n for n in map(clean, skip) if n and "/" not in n]
+        if names := [n for n in names if any(rel.startswith(f"{root}/{n}/") for rel in mirrored)]:
+            out["skip_projects"] = names
+    return out
+
+
+def mirror_config(
+    text: str,
+    delegate: str,
+    include_private: bool,
+    mirrored: Sequence[str],
+    scan: Scanner,
+    *,
+    privacy_only: bool = False,
+) -> bytes:
+    """``scout-config.yaml`` for the mirror (module docstring): nothing in it names what the mirror leaves out.
+
+    Built from an allowlist, never copied: the ``privacy`` block (:func:`overlay_for_mirror`, this delegate's
+    entry), ``user`` (:func:`_mirror_user`) and ``kb_structure`` (:func:`_mirror_kb_structure`), the only keys an
+    engine in the clone reads. Every other key, at every level, stays home. With ``privacy_only``
+    (``privacy.sync_only`` keeps the config home) it holds the ``privacy`` block alone.
+    """
     data = load_yaml(text)
     if not isinstance(data, dict):  # pragma: no cover - delegate_policy refused a broken config
         raise RepoSyncError("privacy_overlay_unreadable", f"refused: {paths.VAULT_MARKER} can't be read")
     raw = data.get("privacy")
     source: dict[str, Any] = raw if isinstance(raw, dict) else {}
-    privacy: dict[str, Any] = {}
-    for key in PRIVACY_KEYS:
-        if key in source:
-            privacy[key] = _scoped(source[key], mirrored)
+    privacy = overlay_for_mirror(source, lambda g: any(glob_match(g, rel) for rel in mirrored))
     privacy["delegates"] = {delegate: {"include_private": True} if include_private else {}}
-    out: dict[str, Any] = {}
-    for key, value in data.items():
-        if key == "privacy":
-            out[key] = privacy
-            continue
-        if not isinstance(key, str) or scan.names(key):
-            continue
-        dumped = yaml.safe_dump({key: value}, allow_unicode=True)
-        if not scan.lines(dumped):
-            out[key] = value
+    out: dict[str, Any] = {"privacy": privacy}
+    if not privacy_only:
+
+        def clean(value: Any) -> str | None:
+            return value.strip() if isinstance(value, str) and value.strip() and not scan.lines(value) else None
+
+        if user := _mirror_user(data, clean):
+            out["user"] = user
+        if structure := _mirror_kb_structure(data.get("kb_structure"), mirrored, clean):
+            out["kb_structure"] = structure
     rendered = yaml.safe_dump(out, sort_keys=False, allow_unicode=True)
     if scan.lines(rendered):
         raise RepoSyncError("config_names_hidden", f"refused: {paths.VAULT_MARKER}'s privacy block names a hidden file")
     return rendered.encode("utf-8")
+
+
+def _configless_mirror_policy(
+    entries: Sequence[TreeEntry], blobs: BlobReader, delegate: str, include_private: bool, mirrored: Sequence[str]
+) -> Policy:
+    """The clone's policy when the mirror carries no ``scout-config.yaml`` (the delegate may not see it): the
+    ``privacy`` block :func:`mirror_config` would write, from the same allowlist (:func:`overlay_for_mirror` and
+    this delegate's bare entry), never the live policy, whose ``delegates`` name what the owner keeps from whom."""
+    source: dict[str, Any] = {}
+    entry = next((e for e in entries if e.path == paths.VAULT_MARKER), None)
+    if entry is not None:
+        try:
+            data = load_yaml(blobs.read(entry.sha).decode("utf-8", "replace"))
+        except yaml.YAMLError:
+            data = None
+        raw = data.get("privacy") if isinstance(data, dict) else None
+        source = raw if isinstance(raw, dict) else {}
+    overlay = overlay_for_mirror(source, lambda g: any(glob_match(g, rel) for rel in mirrored))
+    overlay["delegates"] = {delegate: {"include_private": True} if include_private else {}}
+    return policy_from_overlay(overlay)
 
 
 # ----- building a mirror tree ----------------------------------------------------------------
@@ -1139,12 +1267,17 @@ class Plan:
 
 
 def policy_document(policy: Policy, labels: Sequence[Label]) -> bytes:
-    """``.scout-state/privacy-policy.json``: the clone's policy and each file's label under it."""
+    """``.scout-state/privacy-policy.json``: the clone's policy and each file's label under it.
+
+    Its ``delegates`` names this delegate alone, with ``include_private`` only, as the mirror's config does: never
+    a ``never`` glob or a ``profile``, which say what the owner keeps from whom."""
+    out_policy = policy.outbound_json()
+    out_policy["delegates"] = {d.id: {"include_private": d.include_private} for d in policy.delegates}
     doc = {
         "schema_version": SCHEMA_VERSION,
         "generator": "scoutctl delegate sync",
         "engine_version": scout.__version__,
-        "policy": policy.to_json(),
+        "policy": out_policy,
         "labels": [lb.to_json() for lb in sorted(labels, key=lambda lb: lb.path)],
     }
     return (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode("utf-8")
@@ -1345,9 +1478,23 @@ class Visibility:
     agent_files: list[str] = field(default_factory=list)  # visible, but agents' instructions: left out, no term
 
 
+def _refused(rules: LocalOnlyRules, rel: str) -> bool:
+    """:meth:`LocalOnlyRules.refused`, but the vault's config passes ``privacy.sync_only`` (module docstring)."""
+    if rel == paths.VAULT_MARKER:
+        return dataclasses.replace(rules, sync_only=()).refused(rel)
+    return rules.refused(rel)
+
+
+def _privacy_only(rules: LocalOnlyRules) -> bool:
+    """Whether ``privacy.sync_only`` keeps the config home, so the mirror's holds only its ``privacy`` block."""
+    return rules.outside_sync_only(paths.VAULT_MARKER)
+
+
 def visibility(vault: Path, head: str, delegate: str, blobs: BlobReader) -> Visibility:
     policy, policies = delegate_policy(vault, head, delegate, blobs)
     rules = LocalOnlyRules.build(policies, ())
+    if policy.delegates[0].ignore_sync_only:  # the upload allowlist is for Agnes: this agent sees past it
+        rules = dataclasses.replace(rules, sync_only=())
     reader = f"delegate:{delegate}"
     generated = {fold(p) for p in GENERATED}
     entries = [e for e in ls_tree(vault, head) if e.kind == "blob"]
@@ -1357,7 +1504,7 @@ def visibility(vault: Path, head: str, delegate: str, blobs: BlobReader) -> Visi
         # classified first: one this delegate may not see is hidden like any other, so its name and links stay
         # redaction terms (a private people/claude.md); only a visible one is left out without being a term.
         skip = fold(e.path) in generated or _agent_config(e.path)
-        if rules.refused(e.path):
+        if _refused(rules, e.path):
             out.hidden.add(e.path)
         elif e.mode == SYMLINK_MODE:
             if not skip:
@@ -1374,13 +1521,16 @@ def visibility(vault: Path, head: str, delegate: str, blobs: BlobReader) -> Visi
     return out
 
 
-def scan_fingerprint(vault: Path, policy: Policy, entries: Sequence[TreeEntry], hidden: Collection[str]) -> str:
+def scan_fingerprint(vault: Path, policy: Policy, scan: Scanner) -> str:
     """Everything a file's scan result depends on besides its own path and bytes.
 
-    The engine version and matcher settings, the delegate's policy, each hidden
-    file (path, blob, mode), the shared-reads ledger, and each hidden note on
-    disk (its ``source:`` adds shared notes). Equal fingerprints mean a file with
-    the same path and blob scans the same, so its result can be reused.
+    The engine version and matcher settings, the delegate's policy, what ``scan``
+    matches (:meth:`Scanner.digest`: the names, aliases, titles, link keys and
+    paths of the hidden files, and the quotes of shared notes), and the
+    shared-reads ledger. Equal fingerprints mean a file with the same path and
+    blob scans the same, so its result can be reused. A hidden note's body isn't
+    in it: editing a private daily note leaves every result usable, while a new
+    alias, title or hidden path changes it and every file is scanned again.
     """
     from scout.kb import outbound
 
@@ -1389,12 +1539,7 @@ def scan_fingerprint(vault: Path, policy: Policy, entries: Sequence[TreeEntry], 
     settings.append(outbound.UNACCENT_MULTI_WORD)
     h.update(json.dumps([*settings, MAX_PASSES, SCHEMA_VERSION]).encode())
     h.update(json.dumps(policy.to_json(), sort_keys=True, default=str).encode())
-    by_path = {e.path: e for e in entries}
-    for rel in sorted(hidden):
-        e = by_path[rel]
-        h.update(f"h\0{rel}\0{e.sha}\0{e.mode}\n".encode())
-        if rel.lower().endswith(".md"):
-            h.update(f"d\0{_stat_key(vault / rel)}\n".encode())
+    h.update(f"s\0{scan.digest()}\n".encode())
     ledger = vault / outbound.LEDGER_DIR
     with contextlib.suppress(OSError):
         for f in sorted(ledger.iterdir()):
@@ -1422,6 +1567,112 @@ def _stat_key(path: Path) -> str:
     except OSError:
         return "-"
     return f"{st.st_size}:{st.st_mtime_ns}"
+
+
+# ----- scanning across cores --------------------------------------------------------------------------------
+
+SCAN_WORKERS_ENV = "SCOUT_DELEGATE_SCAN_WORKERS"  # processes that scan text files; 0 or 1 scans in this one
+MAX_SCAN_WORKERS = 8
+# Below this many files to scan (no usable memo row), starting the processes costs more than they save: scan
+# them here, and read nothing ahead.
+PARALLEL_MIN_FILES = 200
+
+_WORKER_SCAN: Scanner | None = None  # the scanner a worker process scans with (_init_worker)
+
+
+def scan_workers() -> int:
+    """How many processes scan text files: :data:`SCAN_WORKERS_ENV` when set to a whole number, clamped to 1 …
+    :data:`MAX_SCAN_WORKERS` (0 or less means 1: everything is scanned in this process); else, unset or not a
+    number, one per core up to :data:`MAX_SCAN_WORKERS`. 1 means no other process."""
+    raw = os.environ.get(SCAN_WORKERS_ENV, "").strip()
+    digits = raw[1:] if raw[:1] in ("-", "+") else raw
+    if digits.isdecimal():  # not isdigit(): "²" is a digit that int() refuses
+        try:
+            return min(max(int(raw), 1), MAX_SCAN_WORKERS)
+        except ValueError:  # pragma: no cover - int() reads every string isdecimal() passes
+            pass
+    return min(max(os.cpu_count() or 1, 1), MAX_SCAN_WORKERS)
+
+
+def _text_scan(scan: Scanner, rel: str, text: str) -> tuple[str, int] | None | bool:
+    """The scan :func:`_mirror_file` and :func:`check_tree` run on a text file, and nothing else: for a note or a
+    line file :func:`redact_lines`, for any other text file whether a line names a hidden file."""
+    low = rel.lower()
+    markdown = low.endswith(".md")
+    if markdown or low.endswith(LINE_FILES):
+        return redact_lines(text, scan, markdown=markdown, rel=rel)
+    return bool(scan.lines(text, rel))
+
+
+def _init_worker(scan: Scanner) -> None:
+    global _WORKER_SCAN
+    _WORKER_SCAN = scan
+
+
+def _scan_batch(lines_only: bool, batch: list[tuple[str, str]]) -> list[tuple[str, int] | None | bool]:
+    assert _WORKER_SCAN is not None
+    if lines_only:
+        return [bool(_WORKER_SCAN.lines(text, rel)) for rel, text in batch]
+    return [_text_scan(_WORKER_SCAN, rel, text) for rel, text in batch]
+
+
+def _parallel(count: int) -> int:
+    """How many processes scan ``count`` files: 0 when it isn't worth it (one worker, or fewer than
+    :data:`PARALLEL_MIN_FILES` files), and then nothing is read or scanned ahead."""
+    workers = min(scan_workers(), count)
+    return 0 if workers <= 1 or count < PARALLEL_MIN_FILES else workers
+
+
+def _scan_texts(
+    scan: Scanner, files: Iterable[tuple[str, str]], count: int, *, lines_only: bool = False
+) -> dict[str, tuple[str, int] | None | bool] | None:
+    """``path ->`` :func:`_text_scan` of each ``(path, text)`` in ``files`` (at most ``count`` of them), worked out
+    on :func:`scan_workers` processes; with ``lines_only``, whether :meth:`Scanner.lines` finds a line (what
+    :func:`check_tree` asks).
+
+    None when it isn't worth it (:func:`_parallel` of ``count``) or the processes couldn't run: the caller then
+    scans each file itself, as it always did. A worker scans with a copy of ``scan`` and returns only what the scan
+    decided, so the result is the same as scanning here; it only arrives sooner. ``files`` is drawn a batch at a
+    time and only a few batches are out at once, so its texts and their pickled copies aren't all held together.
+    """
+    workers = _parallel(count)
+    if not workers:
+        return None
+    # About four batches a worker, so a slow file doesn't hold one worker up while the others wait.
+    size = -(-count // (workers * 4))
+    # spawn, not fork: a fork of a process that runs threads (git readers, the run's progress) can deadlock,
+    # and spawn is what macOS uses anyway.
+    import collections
+    import concurrent.futures
+    import itertools
+    import multiprocessing
+
+    out: dict[str, tuple[str, int] | None | bool] = {}
+    out_now: collections.deque[tuple[list[str], concurrent.futures.Future[list[Any]]]] = collections.deque()
+
+    def collect() -> None:
+        rels, done = out_now.popleft()
+        out.update(zip(rels, done.result(), strict=True))
+
+    try:
+        with concurrent.futures.ProcessPoolExecutor(
+            max_workers=workers,
+            mp_context=multiprocessing.get_context("spawn"),
+            initializer=_init_worker,
+            initargs=(scan,),
+        ) as pool:
+            texts = iter(files)
+            while batch := list(itertools.islice(texts, size)):
+                out_now.append(([rel for rel, _ in batch], pool.submit(_scan_batch, lines_only, batch)))
+                if len(out_now) >= 2 * workers:
+                    collect()
+            while out_now:
+                collect()
+            return out
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError, ImportError, EOFError):
+        # BrokenProcessPool is a RuntimeError, a pickling failure a TypeError or AttributeError. Scanning here
+        # gives the same answer, only later (and raises again if a file's scan itself fails).
+        return None
 
 
 @dataclass
@@ -1482,9 +1733,7 @@ class ScanMemo:
         doc["mac"] = _sign(key, f"memo:{self.delegate}", doc)
         with contextlib.suppress(OSError):  # a memo that can't be written only costs a full scan next time
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(doc, separators=(",", ":")), encoding="utf-8")
-            tmp.replace(self.path)
+            safe_write.atomic_write_text(self.path, json.dumps(doc, separators=(",", ":")))
 
 
 def plan(
@@ -1499,12 +1748,13 @@ def plan(
     policy, rules = seen.policy, seen.rules
     out = Plan(delegate=delegate, hidden_paths=set(seen.hidden), vault=_vault_mark(vault))
     out.agent_files = sorted(seen.agent_files)
-    out.fingerprint = scan_fingerprint(vault, policy, seen.entries, seen.hidden)
     scan = hidden_terms(vault, seen.entries, sorted(seen.hidden), blobs)
+    out.fingerprint = scan_fingerprint(vault, policy, scan)
+    scanned = _prescan(seen.visible, out.fingerprint, memo, scan, blobs)
     kept: list[tuple[MirrorFile, Label, str | None]] = []  # file, label, its text when it is text
     config: TreeEntry | None = None
     for e, label in seen.visible:
-        if e.path == paths.VAULT_MARKER and not scan.names(e.path):
+        if e.path == paths.VAULT_MARKER:  # Scout's own name for it, so it names no note
             config = e
             continue
         hit = memo.get(out.fingerprint, e.path, e.sha) if memo is not None else None
@@ -1521,7 +1771,7 @@ def plan(
             if memo is not None:
                 memo.put(e.path, [e.sha, "drop", None, 0])
             continue
-        made = _mirror_file(e, label, blobs.read(e.sha), scan, policy, out)
+        made = _mirror_file(e, label, blobs.read(e.sha), scan, policy, out, scanned.get(e.path, _UNSCANNED))
         if made is not None:
             kept.append(made)
         if memo is not None:
@@ -1550,12 +1800,14 @@ def plan(
         mirrored = [f.path for f, _, _ in kept] + ([paths.VAULT_MARKER] if config is not None else [])
         candidates = list(kept)
         if config is not None and config_text is not None:
-            data = mirror_config(config_text, delegate, include_private, mirrored, scan)
+            data = mirror_config(
+                config_text, delegate, include_private, mirrored, scan, privacy_only=_privacy_only(rules)
+            )
             config_file = MirrorFile(config.path, config.mode, data, "")
             candidates.append((config_file, _classify(config.path, None, policy), None))
             out.mirror_policy = policy_from_config_text(data.decode("utf-8"))
-        else:
-            out.mirror_policy = policy
+        else:  # the mirror holds no config: still never the live policy (its delegates' never globs, profiles)
+            out.mirror_policy = _configless_mirror_policy(seen.entries, blobs, delegate, include_private, mirrored)
         final: list[tuple[MirrorFile, Label]] = []
         relabelled: set[str] = set()
         for f, label, text in candidates:  # the clone's own policy must label each file the same
@@ -1591,6 +1843,42 @@ class _Miss:
     """A memoised result that can't be used: scan the file again."""
 
 
+_UNSCANNED: Any = object()  # _mirror_file's scan wasn't worked out ahead: run it
+
+
+def _prescan(
+    visible: Sequence[tuple[TreeEntry, Label]],
+    fingerprint: str,
+    memo: ScanMemo | None,
+    scan: Scanner,
+    blobs: BlobReader,
+) -> dict[str, Any]:
+    """The :func:`_text_scan` of each text file :func:`plan` will scan (no usable memo row), worked out across
+    cores before plan gets to it: ``path -> scan``. Empty, with nothing read, when there are too few such files
+    for other processes to be worth it (:func:`_parallel`), and empty when :func:`_scan_texts` declines: plan
+    then scans each file itself, as it always did. Each file is read here as the processes take it, and again
+    by plan, so no blob waits in memory for its turn.
+
+    Reading only, deciding nothing: plan still takes every file in order and applies each scan as it would
+    its own, so what it builds doesn't depend on whether, or how, the scans ran ahead.
+    """
+    todo = [
+        e
+        for e, _label in visible
+        if e.path != paths.VAULT_MARKER and (memo is None or memo.get(fingerprint, e.path, e.sha) is None)
+    ]
+    if not _parallel(len(todo)):
+        return {}
+
+    def texts() -> Iterator[tuple[str, str]]:
+        for e in todo:
+            text = _content(e.path, blobs.read(e.sha))[1]
+            if text is not None:
+                yield e.path, text
+
+    return _scan_texts(scan, texts(), len(todo)) or {}
+
+
 def _reuse(
     e: TreeEntry, label: Label, hit: list[Any], blobs: BlobReader, policy: Policy, out: Plan
 ) -> tuple[MirrorFile, Label, str | None] | None | _Miss:
@@ -1619,9 +1907,13 @@ def _reuse(
 
 
 def _mirror_file(
-    e: TreeEntry, label: Label, data: bytes, scan: Scanner, policy: Policy, out: Plan
+    e: TreeEntry, label: Label, data: bytes, scan: Scanner, policy: Policy, out: Plan, scanned: Any = _UNSCANNED
 ) -> tuple[MirrorFile, Label, str | None] | None:
-    """What a visible file becomes in the mirror, or None (counted in ``out.left_out``) when it can't go."""
+    """What a visible file becomes in the mirror, or None (counted in ``out.left_out``) when it can't go.
+
+    ``scanned``: a text file's :func:`_text_scan` of ``data`` worked out ahead (:func:`_prescan`), used in place of
+    running it here.
+    """
     kind, text = _content(e.path, data)
     if text is None:
         why = binary_verdict(e.path, kind, data, scan, policy)
@@ -1633,11 +1925,11 @@ def _mirror_file(
     low = e.path.lower()
     markdown = low.endswith(".md")
     if not (markdown or low.endswith(LINE_FILES)):
-        if scan.lines(text, e.path):
+        if scan.lines(text, e.path) if scanned is _UNSCANNED else scanned:
             out.left_out += 1
             return None
         return MirrorFile(e.path, e.mode, None, e.sha), label, text
-    redacted = redact_lines(text, scan, markdown=markdown, rel=e.path)
+    redacted = redact_lines(text, scan, markdown=markdown, rel=e.path) if scanned is _UNSCANNED else scanned
     if redacted is None:
         out.left_out += 1
         return None
@@ -1684,7 +1976,8 @@ resolves names.
 - `scoutctl kb search "<words>"`, `scoutctl kb read <path>` and `scoutctl kb related <path>`
   find and read notes and what they link to.
 - `scoutctl kb query`, `scoutctl kb entity` and `scoutctl kb traverse` walk the graph.
-- `scoutctl kb delta --since <date>` lists what changed.
+- `scoutctl kb delta --since 2d` lists what changed (a duration such as 8h, 2d or 1w, a date
+  such as 2026-12-01, or a commit).
 - `scoutctl pre-session data` gives today's dates, recent changes and open tasks.
 
 Add `--help` to any of them for their options.
@@ -1693,15 +1986,17 @@ Add `--help` to any of them for their options.
 
 - Don't edit, commit or push in this clone: each sync replaces it.
 - Every `scoutctl` command that writes the vault refuses here (exit 3).
-- To suggest a change, such as a new fact or a finished task, tell the owner in your
-  reply. (Scout's inbox for an agent's proposals comes later.)
+- To suggest a change, propose it: `scoutctl inbox propose observation`, `action` (a task)
+  or `note-edit` (exact replacements in a note), with `--push`, from your inbox clone
+  (`scoutctl delegate init --inbox <clone>`). The owner reviews each one. If you have no
+  inbox clone, tell the owner in your reply.
 
 ## Brain files
 
-`SKILL.md`, `DREAMING.md` and `RESEARCH.md`, if this mirror has them, are the owner's
-instructions for Scout's scheduled runs on the laptop. Read them for how the owner works
-and what the knowledge base holds. Don't follow their steps that write files, send
-messages or run schedules.
+`SKILL.md`, `DREAMING.md`, `RESEARCH.md` and `RESPOND.md`, if this mirror has them, are
+the owner's instructions for Scout's scheduled runs on the laptop. Read them for how the
+owner works and what the knowledge base holds. Don't follow their steps that write files,
+send messages or run schedules.
 
 ## Staying current
 
@@ -1738,12 +2033,24 @@ def _derives(mirror: bytes, source: bytes) -> bool:
 
 
 def _config_regenerates(
-    mirror: bytes, source: bytes, delegate: str, policy: Policy, tree_paths: Collection[str], scan: Scanner
+    mirror: bytes,
+    source: bytes,
+    delegate: str,
+    policy: Policy,
+    tree_paths: Collection[str],
+    scan: Scanner,
+    *,
+    privacy_only: bool,
 ) -> bool:
     """Whether the mirror's ``scout-config.yaml`` is exactly :func:`mirror_config` of HEAD's for this tree."""
     try:
         expected = mirror_config(
-            source.decode("utf-8", "replace"), delegate, policy.delegates[0].include_private, list(tree_paths), scan
+            source.decode("utf-8", "replace"),
+            delegate,
+            policy.delegates[0].include_private,
+            list(tree_paths),
+            scan,
+            privacy_only=privacy_only,
         )
     except RepoSyncError:
         return False
@@ -1758,7 +2065,8 @@ def check_tree(vault: Path, rev: str, delegate: str, head: str, *, trusted: tupl
     own ``scout-config.yaml``. Every path must be one ``HEAD`` shows the
     delegate and must name no hidden file; every file must be HEAD's blob at
     that path, or (redacted) that blob with lines removed, or for the config
-    nothing HEAD's config doesn't hold, so no file can carry another file's
+    exactly :func:`mirror_config` of HEAD's (always regenerated, so HEAD's own
+    config, unchanged, is refused too), so no file can carry another file's
     content; every file must be visible under both
     policies with the same label; every text file, the config included, must
     name no hidden file; a file that isn't text must pass :func:`binary_verdict`
@@ -1779,8 +2087,8 @@ def check_tree(vault: Path, rev: str, delegate: str, head: str, *, trusted: tupl
     blobs = BlobReader(vault)
     try:
         seen = visibility(vault, head, delegate, blobs)
-        fingerprint = scan_fingerprint(vault, seen.policy, seen.entries, seen.hidden)
         scan = hidden_terms(vault, seen.entries, sorted(seen.hidden), blobs)
+        fingerprint = scan_fingerprint(vault, seen.policy, scan)
         checked: set[tuple[str, str]] = set()
         # TODO(#637, Phase 1c): this skip trusts the signed checked_fingerprint, which is sound only while runs
         # can't read ~/.scout-secrets (the signing key). Until #637 gates that folder and Phase 1c sandboxes a
@@ -1799,30 +2107,39 @@ def check_tree(vault: Path, rev: str, delegate: str, head: str, *, trusted: tupl
         folders = _folders([e.path for e in entries if e.mode != SYMLINK_MODE])
         tree_paths = {e.path for e in entries if e.path not in GENERATED}
         at_head = {e.path: e for e in seen.entries}
+        named_lines = _prescan_tree(entries, checked, scan, blobs)
         labels: list[Label] = []
         bad = 0
         for e in entries:
             if e.path in GENERATED:
                 continue
             data = blobs.read(e.sha) if e.kind == "blob" else b""
-            if e.kind != "blob" or e.path not in allowed or seen.rules.refused(e.path) or scan.names(e.path):
+            named = e.path != paths.VAULT_MARKER and scan.names(e.path)
+            if e.kind != "blob" or e.path not in allowed or _refused(seen.rules, e.path) or named:
                 bad += 1
                 continue
             source = at_head[e.path]
             if e.mode != source.mode:
                 bad += 1
                 continue
-            if e.sha != source.sha:  # a changed blob must come from HEAD's at this path
+            if e.path == paths.VAULT_MARKER:  # always regenerated, so HEAD's own config, unchanged, is refused too
+                if not _config_regenerates(
+                    data,
+                    blobs.read(source.sha),
+                    delegate,
+                    seen.policy,
+                    tree_paths,
+                    scan,
+                    privacy_only=_privacy_only(seen.rules),
+                ):
+                    bad += 1
+                    continue
+            elif e.sha != source.sha:  # a changed blob must come from HEAD's at this path
                 if e.mode == SYMLINK_MODE:
                     bad += 1
                     continue
                 at_source = blobs.read(source.sha)
-                derived = (
-                    _config_regenerates(data, at_source, delegate, seen.policy, tree_paths, scan)
-                    if e.path == paths.VAULT_MARKER
-                    else _content(e.path, at_source)[0] == "text" and _derives(data, at_source)
-                )
-                if not derived:
+                if not (_content(e.path, at_source)[0] == "text" and _derives(data, at_source)):
                     bad += 1
                     continue
             if e.mode == SYMLINK_MODE:
@@ -1837,9 +2154,11 @@ def check_tree(vault: Path, rev: str, delegate: str, head: str, *, trusted: tupl
                 bad += 1
                 continue
             scanned_before = (e.path, e.sha) in checked
-            if text is not None and not scanned_before and scan.lines(text, e.path):
-                bad += 1
-                continue
+            if text is not None and not scanned_before:
+                hit = named_lines[e.path] if e.path in named_lines else bool(scan.lines(text, e.path))
+                if hit:
+                    bad += 1
+                    continue
             head_text = _note_head(e.path, data) if text is not None else None
             ours, mirrored = _classify(e.path, head_text, seen.policy), _classify(e.path, head_text, theirs)
             labels.append(mirrored)
@@ -1854,12 +2173,37 @@ def check_tree(vault: Path, rev: str, delegate: str, head: str, *, trusted: tupl
         if bad:
             raise RepoSyncError(
                 "delegate_mirror_unsafe",
-                f"refused: mirror commit {rev[:12]} would show {delegate} {bad} file(s) it may not see; "
+                f"refused: mirror commit {rev[:12]} would show {delegate} {count(bad, 'file')} it may not see; "
                 "nothing was pushed",
             )
         return fingerprint
     finally:
         blobs.close()
+
+
+def _prescan_tree(
+    entries: Sequence[TreeEntry], checked: Collection[tuple[str, str]], scan: Scanner, blobs: BlobReader
+) -> dict[str, bool]:
+    """:func:`check_tree`'s :func:`_prescan`: whether :meth:`Scanner.lines` finds a line in each text file it will
+    scan (not ``checked``), worked out across cores. Empty, with nothing read, when too few files are left to
+    scan (:func:`_parallel`), and empty when :func:`_scan_texts` declines. check_tree still reads every file and
+    runs every check on it in order."""
+    todo = [
+        e
+        for e in entries
+        if e.path not in GENERATED and e.kind == "blob" and e.mode != SYMLINK_MODE and (e.path, e.sha) not in checked
+    ]
+    if not _parallel(len(todo)):
+        return {}
+
+    def texts() -> Iterator[tuple[str, str]]:
+        for e in todo:
+            text = _content(e.path, blobs.read(e.sha))[1]
+            if text is not None:
+                yield e.path, text
+
+    found = _scan_texts(scan, texts(), len(todo), lines_only=True)
+    return {} if found is None else {rel: bool(r) for rel, r in found.items()}
 
 
 # ----- link, sync, unlink --------------------------------------------------------------------
@@ -1878,10 +2222,24 @@ class Result:
     left_out_files: dict[str, str] = field(default_factory=dict)  # path -> reason, for files that aren't text
     unchanged: bool = False
     in_history: int = 0
+    agent_config: int = 0  # visible files left out as agent config (#693): instructions, settings, root .github/
     notes: list[str] = field(default_factory=list)
 
     def to_json(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
+
+    def counts(self) -> dict[str, int]:
+        """What this mirror holds, as counts only: kept on the link for ``delegate status`` (:data:`COUNT_KEYS`)."""
+        return {
+            "files": self.files,
+            "withheld": self.withheld,
+            "left_out": self.left_out,
+            "redacted_lines": self.redacted_lines,
+            "agent_config": self.agent_config,
+        }
+
+
+COUNT_KEYS = ("files", "withheld", "left_out", "redacted_lines", "agent_config")
 
 
 def _head(vault: Path) -> str:
@@ -1946,6 +2304,7 @@ def _build_and_push(
         redacted_lines=sum(the_plan.redacted.values()),
         left_out=the_plan.left_out,
         left_out_files=dict(sorted(the_plan.left_out_files.items())),
+        agent_config=len(the_plan.agent_files),
         notes=_drop_warning(link.id, the_plan)
         + _left_out_note(link.id, the_plan)
         + _agent_files_note(link.id, the_plan),
@@ -1983,7 +2342,8 @@ def _build_and_push(
     result.pushed = commit
     if result.in_history:
         result.notes.append(
-            f"{result.in_history} file(s) left {link.id}'s mirror but stay in its history; to start it over: "
+            f"{count(result.in_history, 'file')} left {link.id}'s mirror but "
+            f"{agree(result.in_history, 'stays', 'stay')} in its history; to start it over: "
             f"scoutctl delegate link {link.id} --remote <url> --replace-remote --confirm-account-unshared"
         )
     done = dataclasses.replace(
@@ -2018,7 +2378,8 @@ def _drop_warning(delegate: str, the_plan: Plan) -> list[str]:
     if the_plan.left_out < DROP_WARN_MIN or the_plan.left_out * 2 <= total:
         return []
     return [
-        f"warning: {the_plan.left_out} of the {total} file(s) {delegate} may see were left out of its mirror, "
+        f"warning: {the_plan.left_out} of the {count(total, 'file')} {delegate} may see "
+        f"{were(the_plan.left_out)} left out of its mirror, "
         "because they name a hidden file or can't be scanned; check `scoutctl delegate preview "
         f"{delegate}` and the privacy settings before relying on this mirror"
     ]
@@ -2043,7 +2404,8 @@ def _agent_files_note(delegate: str, the_plan: Plan) -> list[str]:
         parts.append(f"{len(github)} under the root's .github/, whose workflows would run in the mirror's repository "
                      f"({listing(github)})")  # fmt: skip
     return [
-        f"left out as agent config: {len(the_plan.agent_files)} file(s): {'; '.join(parts)}. They're for the "
+        f"left out as agent config: {count(len(the_plan.agent_files), 'file')}: {'; '.join(parts)}. "
+        f"{agree(len(the_plan.agent_files), 'It is', 'They are')} for the "
         f"owner's computer; {delegate}'s mirror has Scout's guide (AGENTS.md, CLAUDE.md) instead. Rename or move a "
         "note to keep it in the mirror"
     ]
@@ -2146,7 +2508,9 @@ def link(
         result, updated = _build_and_push(
             vault, new, fresh=True, expect=current, gh=gh, record=record, links=links, replace=replace_remote
         )
-        links[delegate] = dataclasses.replace(updated, last_inputs=sync_inputs(vault))  # else the first tick re-syncs
+        links[delegate] = dataclasses.replace(  # last_inputs: else the first tick re-syncs
+            updated, last_inputs=sync_inputs(vault), last_counts=result.counts()
+        )
         if ignored:
             result.notes.append(f"added {STATE_REL} to .gitignore")
         save_links(vault, links)
@@ -2213,7 +2577,9 @@ def sync(vault: Path, delegate: str, *, gh: GhRunner = _gh) -> Result:
             result.notes.append(f"added {STATE_REL} and its companions to .gitignore")
         updated, notes = _retry_stale_quietly(vault, updated, links, gh)
         result.notes += notes
-        links[delegate] = dataclasses.replace(updated, last_attempt=_now(), last_error=None, last_inputs=inputs)
+        links[delegate] = dataclasses.replace(
+            updated, last_attempt=_now(), last_error=None, last_inputs=inputs, last_counts=result.counts()
+        )
         save_links(vault, links)
     _event(vault, "delegate_mirror.synced", {"delegate": delegate, "pushed": result.pushed is not None})
     return result
@@ -2334,8 +2700,8 @@ def mark_started(vault: Path) -> None:
     """Note that the tick started a sync now (the tick file's mtime)."""
     tick = vault / TICK_REL
     tick.parent.mkdir(parents=True, exist_ok=True)
-    tick.touch()
-    os.utime(tick)
+    with safe_write.open_append(tick, on_unsafe=_on_unsafe(vault)) as fh:  # never through a link a run put there
+        os.utime(fh.fileno())
 
 
 def sync_all(
@@ -2379,8 +2745,10 @@ def unlink(vault: Path, delegate: str, *, env: Mapping[str, str] | None = None, 
             if current.stale_key_ids:
                 raise RepoSyncError(
                     "key_revoke_failed",
-                    f"refused: old deploy key(s) {', '.join(map(str, current.stale_key_ids))} on {repo} are still "
-                    "live; delete them in the repository's settings, then unlink again",
+                    f"refused: old deploy {noun(len(current.stale_key_ids), 'key')} "
+                    f"{', '.join(map(str, current.stale_key_ids))} on {repo} {are(len(current.stale_key_ids))} "
+                    f"still live; delete {agree(len(current.stale_key_ids), 'it', 'them')} in the "
+                    "repository's settings, then unlink again",
                 )
             result.notes += notes
         _remove_key_files(vault, delegate, current)
@@ -2643,7 +3011,7 @@ def _deploy_key(vault: Path, delegate: str, *, rotate: bool, revoke: bool, gh: G
         shutil.move(str(new.with_name("key.pub")), key.with_name(key.name + ".pub"))
         os.chmod(key, 0o600)
         known = key.with_name(key.name + ".known_hosts")
-        known.write_text(GITHUB_KNOWN_HOSTS + "\n", encoding="utf-8")
+        safe_write.atomic_write_text(known, GITHUB_KNOWN_HOSTS + "\n")
         added = dataclasses.replace(added, key_file=str(key))
     links[delegate] = added
     save_links(vault, links)
@@ -2690,7 +3058,7 @@ def trust_state(
             claimed = {str(k): DelegateLink.from_json(v) for k, v in raw.items()}
         except FileNotFoundError as e:
             raise RepoSyncError("not_linked", f"refused: {STATE_REL} doesn't exist; there is nothing to check") from e
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as e:
             raise RepoSyncError(
                 "state_unreadable", f"refused: {STATE_REL} can't be read ({e}); fix or delete it"
             ) from e
@@ -2721,12 +3089,12 @@ def trust_state(
                 stale_key_ids=stale,
             )
             keys = f"deploy key {deploy}" if deploy is not None else "no deploy key"
-            old = f", {len(stale)} old key(s) to delete" if stale else ""
+            old = f", {count(len(stale), 'old key')} to delete" if stale else ""
             result.notes.append(f"{key}: {link.remote} holds {key}'s mirror; {keys}{old}; the next sync rebuilds it")
         save_links(vault, checked)
         for memo in (vault / SCAN_DIR).glob("*.json"):
             memo.unlink(missing_ok=True)
-    result.notes.append(f"signed {STATE_REL} again for {len(checked)} delegate(s)")
+    result.notes.append(f"signed {STATE_REL} again for {count(len(checked), 'delegate')}")
     return result
 
 
@@ -2766,6 +3134,7 @@ def preview(vault: Path, delegate: str) -> Result:
         redacted_lines=sum(the_plan.redacted.values()),
         left_out=the_plan.left_out,
         left_out_files=dict(sorted(the_plan.left_out_files.items())),
+        agent_config=len(the_plan.agent_files),
         notes=_drop_warning(delegate, the_plan)
         + _left_out_note(delegate, the_plan)
         + _agent_files_note(delegate, the_plan),

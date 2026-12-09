@@ -29,6 +29,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from scout.agent_runtimes.base import SandboxPaths
 from scout.kb import hook_paths
 
 SANDBOX_EXEC = Path("/usr/bin/sandbox-exec")
@@ -74,6 +75,27 @@ GIT_REDENY: tuple[str, ...] = (
     "commondir",
     "gitdir",
 )
+# The engine-change flow's clones (phases/core/git-setup.md): the run broker makes ~/.scout-worktrees/<name>
+# (scout.sandbox.engine_clone), and the run edits its work tree, runs `git switch -c scout/<name>` and `git commit`.
+# In the clone's .git a run writes only what those two write (measured with git 2.52 under sandbox-exec: loose
+# objects, the new ref and its reflog, HEAD, the index, the commit message, and the AUTO_MERGE and packed-refs locks
+# `switch` takes to delete AUTO_MERGE) and `git commit <paths>`'s next index. Never the config, hooks, info/,
+# objects/info/ (alternates), packed-refs itself, a linked worktree's pointers or a shallow file: the base deny
+# keeps every other name. The folder of clones, a whole clone and any .git in one can't be made, moved or removed,
+# so no prepared git dir is moved in. #817's write gate refuses a run's shell writes in the same places.
+WORKTREES_DIR = ".scout-worktrees"
+ENGINE_GIT_CARVE_DIRS: tuple[str, ...] = ("objects", "refs", "logs")
+ENGINE_GIT_CARVE_FILES: tuple[str, ...] = (
+    "HEAD",
+    "HEAD.lock",
+    "index",
+    "index.lock",
+    "COMMIT_EDITMSG",
+    "AUTO_MERGE.lock",
+    "packed-refs.lock",
+)
+ENGINE_GIT_CARVE_REGEXES: tuple[str, ...] = (r"next-index-[0-9]+\.lock",)
+ENGINE_GIT_REDENY_DIRS: tuple[str, ...] = ("objects/info",)
 # Claude Code's CLAUDE_PLUGIN_DATA: plugins and their MCP servers keep their state here (Q4, Jordan 2026-11-15).
 PLUGIN_DATA = "data"
 # ~/.claude (and $CLAUDE_CONFIG_DIR) is denied as a whole, like the git dir, and only what Claude Code writes for a
@@ -103,6 +125,45 @@ ANYWHERE_SUFFIXES: tuple[str, ...] = (
     r"/\.claude/settings\.json$",
     r"/\.claude/settings\.local\.json$",
     r"/\.mcp\.json$",
+)
+# Another agent CLI's home folder (hook_paths.AGENT_DIRS) is protected whole and holds its hooks and config. A
+# runtime may carve out only these exact data folders there, by its registered id, each relative to every home
+# (review of #806): its adapter can't choose, or a carve-out could re-open ~/.codex/hooks or ~/.gemini/settings.json.
+AGENT_DATA_DIRS: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini/antigravity-cli",)}
+# What a per-run-home runtime's runs can't read under the account's own home, by registered id: all of the account's
+# ~/.gemini, not only agy's data folder (#900 review, N1). The IDE keeps its conversations in ~/.gemini/antigravity,
+# and agy itself reads only its run home's ~/.gemini ($HOME), never the account's.
+ACCOUNT_READ_DENY: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini",)}
+# A runtime that runs in a per-run HOME (scout.agent_runtimes.run_home) gets its data-folder carve-out under that
+# home only, never under the account's: a profile built with HOME set to anything else carves out nothing, so the
+# adapter's writable path is refused and the run is skipped (findings §7.4.5). Its runs also can't read the
+# account's own data folder (the owner's conversations and transcripts) or any other run's home.
+# No loopback TCP for the whole run, agy included (b2, findings §7.4.3): agy's local server, its `agentapi` client
+# and a discovery-file token all go through a loopback port. `localhost` doesn't cover an IPv4-mapped IPv6 address
+# (`::ffff:127.0.0.1`, `::ffff:7f00:1`), and no host filter in SBPL does, so outbound IPv6 TCP is denied whole: agy
+# reaches its model over IPv4 (#900 review). The IPv4 half must say `tcp4`: beside a `tcp6` deny, `(remote tcp
+# "localhost:*")` stopped matching 127.0.0.1 (macOS 26). test_agy_run_cant_reach_loopback holds every spelling.
+# Unix sockets stay as the base profile has them: denying them cut agy off from mDNSResponder, so DNS failed. UDP to
+# loopback stays open too: agy's local server, its client and the token exchange are TCP only. With IPv6 TCP denied
+# whole, an IPv6-only network (NAT64 included) can't reach agy's model. Claude runs' profile is
+# unchanged.
+NO_LOOPBACK_RUNTIMES: frozenset[str] = frozenset({"antigravity"})
+NO_LOOPBACK = '(deny network-outbound\n  (remote tcp4 "localhost:*"))\n(deny network-outbound\n  (remote tcp6 "*:*"))'
+# Folders inside a runtime's data dir that a run still can't write, by registered id, each relative to every home.
+# agy unpacks its built-in skills and plugins into builtin/ at first start and loads them into every later session's
+# prompt (findings §7.1), so a run's edit there would reach the owner's own sessions. That is vendor content outside
+# review: Scout's skills reach agy through the vault and the plugin's reviewed path, generated at install time
+# outside any run (Jordan, 2026-11-25). A warm start writes nothing there.
+AGENT_DATA_REDENY: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini/antigravity-cli/builtin",)}
+# Under such a carve-out but still denied, at any depth below an agent CLI's home folder: its hook and config files.
+# Only what a case-insensitive match widens (spec §5.4): `[^/]` stays `[^/]`.
+AGENT_CONFIG_REDENY: tuple[str, ...] = (
+    r"settings[^/]*\.json$",
+    r"config\.toml$",
+    r"hooks\.json$",
+    r"mcp[^/]*\.json$",
+    r"hooks/",
+    r"hooks$",
 )
 # ~/.ssh is protected (hook_paths); ssh itself records a new host's key here.
 SSH_WRITABLE: tuple[str, ...] = ("known_hosts", "known_hosts.old")
@@ -150,11 +211,8 @@ def _git_dirs(vault: Path) -> list[Path]:
 
 
 def _claude_dirs(env: Mapping[str, str]) -> list[Path]:
-    home = Path(env.get("HOME") or Path.home())
-    dirs = [home / ".claude"]
-    if env.get("CLAUDE_CONFIG_DIR"):
-        dirs.append(Path(env["CLAUDE_CONFIG_DIR"]))
-    return dirs
+    """~/.claude under $HOME and the account's home (:func:`scout.kb.hook_paths.homes`), and ``$CLAUDE_CONFIG_DIR``."""
+    return hook_paths.claude_dirs(env)
 
 
 def secrets_dirs(env: Mapping[str, str]) -> list[Path]:
@@ -190,14 +248,138 @@ def carve_outs(vault: Path | None, env: Mapping[str, str]) -> list[tuple[str, st
     for base in _claude_dirs(env):
         for name in CLAUDE_HOME_CARVE_DIRS:
             out.append(("subpath", str(base / name)))
-    for name in SSH_WRITABLE:
-        out.append(("literal", str(hook_paths.ssh_dir(env) / name)))
+    for ssh in hook_paths.ssh_dirs(env):
+        for name in SSH_WRITABLE:
+            out.append(("literal", str(ssh / name)))
     return out
 
 
-def build_rules(vault: Path | None, env: Mapping[str, str] | None = None) -> list[Rule]:
-    """The file rules, in profile order (last match wins). Raises :class:`ProfileError`."""
+def _agent_homes(env: Mapping[str, str]) -> list[str]:
+    """Every form of each other agent CLI's home folder (``hook_paths.AGENT_DIRS`` under each of ``homes``)."""
+    return [
+        form
+        for home in hook_paths.homes(env)
+        for name in hook_paths.AGENT_DIRS
+        for form in _forms(str(home / name), env)
+    ]
+
+
+def _run_home(runtime_id: str, env: Mapping[str, str]) -> Path | None:
+    """``$HOME`` when it is one of ``runtime_id``'s run homes (callers check the runtime uses one), else None."""
+    from scout.agent_runtimes import run_home
+
+    try:
+        return run_home.check(env.get("HOME", ""), runtime_id)
+    except run_home.RunHomeError:
+        return None
+
+
+def _data_dir_homes(runtime_id: str | None, env: Mapping[str, str]) -> list[Path]:
+    """Where the runtime's :data:`AGENT_DATA_DIRS` apply: under its run home alone for a per-run-home runtime (none
+    when ``$HOME`` isn't one), else under each of ``homes``."""
+    from scout.agent_runtimes import run_home
+
+    if runtime_id and run_home.uses_run_home(runtime_id):
+        home = _run_home(runtime_id, env)
+        return [home] if home is not None else []
+    return hook_paths.homes(env)
+
+
+def _agent_data_dirs(runtime_id: str | None, env: Mapping[str, str]) -> set[str]:
+    """The runtime's :data:`AGENT_DATA_DIRS`, under each form of each home it applies under (:func:`_data_dir_homes`).
+    Only the home is resolved: a data dir that is itself a symlink resolves elsewhere, so it matches none of these
+    and is refused."""
+    rels = AGENT_DATA_DIRS.get(runtime_id or "", ())
+    return {
+        os.path.join(home, rel).casefold()
+        for h in _data_dir_homes(runtime_id, env)
+        for home in _forms(str(h), env)
+        for rel in rels
+    }
+
+
+def run_home_read_rules(runtime_id: str | None, env: Mapping[str, str]) -> list[Rule]:
+    """For a per-run-home runtime: no reads in any other run's home, its own excepted, and none in the account's own
+    agent folders (:data:`ACCOUNT_READ_DENY` under the account home: the owner's conversations and transcripts, the
+    CLI's and the IDE's). Empty for every other runtime."""
+    from scout.agent_runtimes import run_home
+
+    account = hook_paths.account_home()
+    if not runtime_id or not run_home.uses_run_home(runtime_id) or account == hook_paths.NO_ACCOUNT_HOME:
+        return []  # with no account home there is no run home either, so the carve-out check refuses the profile
+    rules = [Rule("deny", "file-read-data", "subpath", f) for f in _forms(str(run_home.runs_dir(runtime_id)), env)]
+    own = _run_home(runtime_id, env)
+    if own is not None:
+        rules += [Rule("allow", "file-read-data", "subpath", f) for f in _forms(str(own), env)]
+    rules += [
+        Rule("deny", "file-read-data", "subpath", f)
+        for rel in ACCOUNT_READ_DENY.get(runtime_id, ())
+        for f in _forms(str(account / rel), env)
+    ]
+    return rules
+
+
+def _check_runtime_paths(
+    extra: SandboxPaths, base: Sequence[str], env: Mapping[str, str], runtime_id: str | None = None
+) -> None:
+    """Refuse (:class:`ProfileError`) a runtime's paths that could re-open what Scout protects (review of #806).
+
+    Every path must be absolute and normalised, and a writable one must not be a file. Inside another agent
+    CLI's home folder (``hook_paths.AGENT_DIRS``) a writable folder must be exactly one of the runtime's
+    :data:`AGENT_DATA_DIRS`, whatever the adapter says. Anywhere else it must lie strictly under one of the
+    runtime's own protected trees and outside Scout's protected paths. No writable folder may hold (or be) one
+    of Scout's protected paths or secrets dirs. Each check holds for the path both as spelled and resolved.
+    """
+    for path in (*extra.protected, *extra.writable):
+        text = str(path)
+        if not os.path.isabs(text) or os.path.normpath(text) != text:
+            raise ProfileError(f"the runtime's sandbox path {text!r} isn't absolute and normalised")
+    agent_homes = _agent_homes(env)
+    data_dirs = _agent_data_dirs(runtime_id, env)
+    owned = _owned(extra, env)
+    for path in extra.writable:
+        for form in _forms(str(path), env):
+            if os.path.lexists(form) and not os.path.isdir(form):
+                raise ProfileError(f"the runtime's writable path {form!r} is a file, not a folder")
+            for root in base:
+                if _under(root, form):
+                    raise ProfileError(f"the runtime's writable path {form!r} would re-open {root!r}")
+            if any(_under(form, a) for a in agent_homes):
+                if form.casefold() not in data_dirs:
+                    raise ProfileError(
+                        f"the runtime's writable path {form!r} is inside another agent CLI's home folder and isn't "
+                        f"one of the {runtime_id or 'claude-code'!r} runtime's data folders (profile.AGENT_DATA_DIRS)"
+                    )
+                continue
+            if not any(_under(form, own) and form.casefold() != own.casefold() for own in owned):
+                raise ProfileError(f"the runtime's writable path {form!r} isn't under one of its own protected trees")
+            for root in base:
+                if _under(form, root):
+                    raise ProfileError(f"the runtime's writable path {form!r} is inside Scout's protected {root!r}")
+
+
+def _owned(extra: SandboxPaths, env: Mapping[str, str]) -> list[str]:
+    return [form for tree in extra.protected for form in _forms(str(tree), env)]
+
+
+def build_rules(
+    vault: Path | None,
+    env: Mapping[str, str] | None = None,
+    *,
+    runtime_paths: SandboxPaths | None = None,
+    runtime_id: str | None = None,
+) -> list[Rule]:
+    """The file rules, in profile order (last match wins). Raises :class:`ProfileError`.
+
+    ``runtime_paths`` is what the run's agent runtime adds (its adapter's ``sandbox_paths``, #652 S6): its
+    protected trees join the kernel's own, and its writable folders join the carve-outs, so a protected tree
+    of either kind under one of them is denied again. :func:`_check_runtime_paths` refuses any that could
+    re-open one of Scout's own, judging a carve-out in another agent CLI's home folder by ``runtime_id`` (the
+    registered id the run asked for, never the adapter's own). With any carve-out, every agent CLI's hook and
+    config files (:data:`AGENT_CONFIG_REDENY`) and the runtime's :data:`AGENT_DATA_REDENY` folders are denied
+    again after it."""
     env = os.environ if env is None else env
+    extra = runtime_paths or SandboxPaths()
     try:
         specs = hook_paths.protected_specs(vault, env)
     except Exception as e:  # noqa: BLE001 - no list, no profile: the run is skipped, never run unprotected
@@ -226,10 +408,25 @@ def build_rules(vault: Path | None, env: Mapping[str, str] | None = None) -> lis
             readable += [Rule("allow", "file-read-data", "literal", f"{form}/{name}") for name in SECRETS_READABLE]
             # Listing the folder shows names, not secrets: runs check `ls ~/.scout-secrets/ | grep telegram`.
             readable.append(Rule("allow", "file-read-data", "literal", form))
-    rules += protected + secrets
+    for token in hook_paths.hf_token_files(env):
+        # The owner's Hugging Face login (review of #831): the Lab's weights fetch reads it outside every run.
+        # Writes are denied above (a protected spec); this adds the kernel's read deny.
+        for form in _forms(str(token), env):
+            secrets.append(Rule("deny", "file-read-data", "literal", form))
+    if vault is not None:
+        # What the owner's agents proposed (#550 V4b): untrusted text a run never reads (spec §7.1b). Writes are
+        # already denied above (hook_paths.AGENT_TEXT is a protected tree); this adds the kernel's read deny.
+        for form in _forms(str(vault.joinpath(*hook_paths.AGENT_TEXT_DIR)), env):
+            secrets.append(Rule("deny", "file-read-data", "subpath", form))
+    _check_runtime_paths(extra, [r.path for r in (*protected, *secrets)], env, runtime_id)
+    for tree in extra.protected:
+        for form in _forms(str(tree), env):
+            protected.append(Rule("deny", "file-write*", "subpath", form))
+    # A per-run-home runtime's read rules go before the secrets', so a run home's own ~/.scout-secrets stays denied.
+    rules += protected + run_home_read_rules(runtime_id, env) + secrets
     # 2. the carve-outs
     allows: list[Rule] = []
-    for kind, path in carve_outs(vault, env):
+    for kind, path in [*carve_outs(vault, env), *(("subpath", str(p)) for p in extra.writable)]:
         for form in [path] if kind == "regex" else _forms(path, env):
             allows.append(Rule("allow", "file-write*", kind, form))
     rules += allows
@@ -244,6 +441,18 @@ def build_rules(vault: Path | None, env: Mapping[str, str] | None = None) -> lis
             for form in _forms(str(gitdir / "objects" / "info"), env):
                 redeny.append(Rule("deny", "file-write-unlink", "literal", form))
     redeny += [Rule("deny", "file-write*", "regex", rx) for rx in ANYWHERE_SUFFIXES]
+    if extra.writable:
+        redeny += [
+            Rule("deny", "file-write*", "regex", f"^{_rx_escape(home)}/(.*/)?{rx}")
+            for home in _agent_homes(env)
+            for rx in AGENT_CONFIG_REDENY
+        ]
+        redeny += [
+            Rule("deny", "file-write*", "subpath", form)
+            for h in hook_paths.homes(env)
+            for rel in AGENT_DATA_REDENY.get(runtime_id or "", ())
+            for form in _forms(str(h / rel), env)
+        ]
     for rule in protected:
         if any(
             a.kind != "regex"
@@ -252,7 +461,7 @@ def build_rules(vault: Path | None, env: Mapping[str, str] | None = None) -> lis
             for a in allows
         ):
             redeny.append(rule)
-    rules += redeny + readable
+    rules += redeny + engine_clone_rules(env) + readable
     # 4. ancestors: no rename or unlink of a folder that holds a protected root (or the secrets)
     ancestors: list[str] = []
     for rule in [*protected, *secrets]:
@@ -278,6 +487,32 @@ def build_rules(vault: Path | None, env: Mapping[str, str] | None = None) -> lis
             seen.add(rule)
             ordered.append(rule)
     return ordered[::-1]
+
+
+def engine_clone_rules(env: Mapping[str, str]) -> list[Rule]:
+    """The engine-change clones' rules (:data:`ENGINE_GIT_CARVE_FILES`), in order, for every form of each home's
+    ``~/.scout-worktrees``: deny the folder of clones, a whole clone and any ``.git`` in one (at any depth, the
+    folder or file itself and all inside it); allow back what ``switch -c`` and ``commit`` write in a clone's own
+    ``.git`` (inside the carved folders, never the folders themselves); deny ``objects/info`` again. A clone's name
+    is ``[^/]+`` here: the profile is built before the run picks one."""
+    files = "|".join([*(_rx_escape(f) for f in ENGINE_GIT_CARVE_FILES), *ENGINE_GIT_CARVE_REGEXES])
+    dirs = "|".join(_rx_escape(d) for d in ENGINE_GIT_CARVE_DIRS)
+    denies: list[Rule] = []
+    allows: list[Rule] = []
+    redeny: list[Rule] = []
+    for h in hook_paths.homes(env):
+        for form in _forms(str(h / WORKTREES_DIR), env):
+            w = _rx_escape(form)
+            denies.append(Rule("deny", "file-write*", "literal", form))
+            denies.append(Rule("deny", "file-write*", "regex", f"^{w}/[^/]+$"))
+            denies.append(Rule("deny", "file-write*", "regex", f"^{w}/[^/]+/(.*/)?\\.git(/|$)"))
+            allows.append(Rule("allow", "file-write*", "regex", f"^{w}/[^/]+/\\.git/({dirs})/"))
+            allows.append(Rule("allow", "file-write*", "regex", f"^{w}/[^/]+/\\.git/({files})$"))
+            redeny += [
+                Rule("deny", "file-write*", "regex", f"^{w}/[^/]+/\\.git/{_rx_escape(d)}(/|$)")
+                for d in ENGINE_GIT_REDENY_DIRS
+            ]
+    return denies + allows + redeny
 
 
 def _device(path: str) -> bool:
@@ -345,14 +580,23 @@ def render(rules: Sequence[Rule], *, network: str = "") -> str:
     return "\n".join(lines) + "\n"
 
 
-def build_profile(vault: Path | None, env: Mapping[str, str] | None = None, *, network: str = "") -> str:
-    return render(build_rules(vault, env), network=network)
+def build_profile(
+    vault: Path | None,
+    env: Mapping[str, str] | None = None,
+    *,
+    network: str = "",
+    runtime_paths: SandboxPaths | None = None,
+    runtime_id: str | None = None,
+) -> str:
+    if runtime_id in NO_LOOPBACK_RUNTIMES:
+        network = "\n".join(part for part in (network, NO_LOOPBACK) if part)
+    return render(build_rules(vault, env, runtime_paths=runtime_paths, runtime_id=runtime_id), network=network)
 
 
 def broker_rules(vault: Path, broker_dir: Path, env: Mapping[str, str] | None = None) -> list[Rule]:
     """What a run's profile adds while its brokers run (Phase 1d, spec 2026-11-16 §5.4), to go after the rest.
 
-    The broker commits for the run, so every write in the vault's git dir(s) is denied, the 1c carve-outs
+    The broker commits for the run, so every write in the vault's git dirs is denied, the 1c carve-outs
     included; it sends the Telegram wrap, so every read in the secrets dirs is denied, the Telegram files and the
     folder listing included; and the broker's own folder (its socket) can't be changed.
     """

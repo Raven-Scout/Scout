@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import SwiftUI
 import Combine
+import os
 
 @MainActor
 final class AppState: ObservableObject {
@@ -15,13 +16,23 @@ final class AppState: ObservableObject {
     /// cleared on the next successful fire (issue #45 — previously swallowed).
     @Published var fireNowError: String? = nil
 
-    /// A run another tab asked to open (the Wishlist/Research history pane).
+    /// A run a notification asked to open (`openRun(id:)`).
     /// ControlCenterView opens its detail and clears this. (#43)
     @Published var pendingRunToOpen: Run.ID? = nil
 
     /// A sidebar tab another view asked to switch to. MainWindowView applies
     /// it to its selection and clears it. (#43)
     @Published var requestedSidebar: SidebarItem? = nil
+    /// The sign-in sheet over the main window (#894): the health banner, the Health page, a failed run and
+    /// the login notification open it through `requestClaudeSignIn(_:)`.
+    @Published var showsClaudeSignIn = false
+    private var claudeLoginNotifier: ClaudeLoginNotifier?
+    /// Which sign-in the sheet runs: "Sign in to Claude again" or the fallback.
+    @Published var claudeSignInFlow: ClaudeSignIn.Flow = .login
+    /// "Use my Claude login instead" from a finding: the main window asks before the fallback is removed.
+    @Published var confirmsUseClaudeLogin = false
+    /// How scheduled runs sign in now (`auth status`'s mode), so every button picks the right flow.
+    @Published private(set) var claudeSignInMode: ClaudeSignIn.Status.Mode?
     /// A KB note another tab asked the Knowledge Base to open, by wikilink
     /// target; the KB clears it once handled (Raven-Scout/Scout#295).
     @Published var pendingKBNote: String? = nil
@@ -31,6 +42,28 @@ final class AppState: ObservableObject {
     /// `sessionIndexService.needsYouCount` alone, so the window does not
     /// re-render on every index refresh.
     @Published private(set) var sessionsNeedsYouCount: Int = 0
+    /// The few child-service values the shell itself shows: the Changes
+    /// badge, the Settings and Health dots, and the window gate (with
+    /// `sessionsNeedsYouCount` above and `labBadge` below, the other badges).
+    /// Each is derived from its service's published values and set only when
+    /// it changes. `AppState` re-publishes nothing else of its services: a
+    /// view that reads one wraps that part in `Observing`, so a usage refresh
+    /// or a ledger re-read redraws the cards that show it, not every view
+    /// holding `AppState` and every scene `ScoutApp.body` builds.
+    /// `ChangesView.needsYouCount(changesService.state)`: the Changes row's
+    /// badge, from a loaded snapshot only.
+    @Published private(set) var changesNeedsYouCount: Int = 0
+    /// `engineHealth.state.gatesTabs`: the window shows onboarding, and
+    /// Settings ▸ Engine leaves off the sections an engine must back.
+    @Published private(set) var engineGatesTabs: Bool = false
+    /// `engineHealth.needsAttention`: the Settings row's dot.
+    @Published private(set) var engineNeedsAttention: Bool = false
+    /// `runLedgerService.needsAttention`: the Health row's dot.
+    @Published private(set) var runHealthNeedsAttention: Bool = false
+    /// The Lab sidebar badge: proposals, close proposals and Scout replies
+    /// the owner hasn't seen (`LabListModel.badge`). Recomputed when the list
+    /// changes and when a thread is marked seen, never forwarded wholesale.
+    @Published private(set) var labBadge: Int = 0
 
     // Existing Control Center services
     /// The FSEvents source every document service watches through. Production
@@ -49,7 +82,9 @@ final class AppState: ObservableObject {
     /// Action Items display options from `scout-display.json` in the vault root (#52).
     let displayProfileService: DisplayProfileService
     let gitService: GitService
-    let notificationService: NotificationService
+    let notificationService: any RunNotificationPosting
+    /// Which runs' notifications to post, replace or take back.
+    let runNotifications: RunNotificationTracker
     let claudeSessionService: ClaudeSessionService
     /// The Sessions page's `scoutctl session index` driver.
     let sessionIndexService: SessionIndexService
@@ -71,9 +106,22 @@ final class AppState: ObservableObject {
     /// Settings ▸ Engine ▸ Run protection (card C9): `scoutctl protection status`, the privacy-check
     /// re-check and the owner's write-protection switch.
     let runProtection: RunProtectionService
+    /// Settings ▸ Agent copies (#550): `scoutctl delegate status --json`, and the CLI's own
+    /// Preview and Sync now for a delegate mirror. Nothing else about delegates runs from the app.
+    let delegateStatus: DelegateStatusService
+    /// The Claude login and the fallback sign-in for scheduled runs (#894): `scoutctl auth … --json`, nothing else.
+    let claudeSignIn: ClaudeSignInService
+    let inboxReview: InboxReviewService
     /// The run ledger (`scoutctl runs --json`): the Health page, and the
     /// Control Center's run statuses for runs the ledger records.
     let runLedgerService: RunLedgerService
+    /// The Changes tab: the changes map read through `scoutctl` (read-only), and the owner's decisions on it,
+    /// which are `scoutctl` calls too (`--surface app`).
+    let changesService: ChangesService
+    let changesDecisions: ChangesDecisions
+    /// "Resolve with Claude" (`scoutctl health resolve-prompt`): the engine-built investigation
+    /// prompt behind health, connector and run banners. Views read it from the environment.
+    let resolvePromptService: ResolvePromptService
 
     // Engine install + upgrade (spec §5)
     /// The engine this build ships; nil only when the resource is missing
@@ -120,16 +168,21 @@ final class AppState: ObservableObject {
     /// Backing store for the user's settings. Held so main-actor reads (the
     /// inline-comment byline `refreshUrgentActionCount` hands the parser) use
     /// the same store the rest of the app does, and tests can substitute one.
-    private let defaults: UserDefaults
+    /// Readable by views that keep a small value of their own in it (the
+    /// Today page's last-looked time).
+    let defaults: UserDefaults
 
-    // Proposals (dreaming-proposals.md review)
-    let proposalsDocumentService: ProposalsDocumentService
-    let proposalsWriterBox: ProposalsWriterBox
-
-    // Per-file Wishlist + Research tabs
-    let wishlistDocumentService: PerFileDocumentService
-    let researchDocumentService: PerFileDocumentService
-    let perFileWriterBox: PerFileItemWriterBox
+    // The Lab: Scout's research threads, read and written through `scoutctl lab`.
+    let labService: LabService
+    let labWriter: LabWriter
+    /// The newest Scout reply the owner has seen, per thread. Views mark a
+    /// thread seen through `markLabSeen`, which keeps the badge in step.
+    let labSeen: LabSeenStore
+    /// The `scoutctl` the engine-gated services run (the Lab, the Changes tab, Agent copies ▸ Review):
+    /// nil while setup gates the tabs or the engine is broken.
+    private let gatedEngine: @MainActor @Sendable () -> URL?
+    /// Whether the last engine state seen could run the Lab.
+    private var lastLabEngineReady: Bool
 
     // Knowledge Base (browse + edit ~/Scout/knowledge-base/)
     let knowledgeBaseService: KnowledgeBaseService
@@ -137,7 +190,6 @@ final class AppState: ObservableObject {
     /// Privacy labels for the KB tree's lock badge, via `scoutctl kb classify`.
     let knowledgeBasePrivacy: KBPrivacyLabelService
 
-    private var previousStatus: [Run.ID: RunStatus] = [:]
     private var cancellables: Set<AnyCancellable> = []
 
     /// Production entry point — the vault root resolves per spec §4.4 (the
@@ -173,14 +225,37 @@ final class AppState: ObservableObject {
             initialState: configuration.initialEngineState
         )
 
-        // Asks the engine health for scoutctl each time, so it follows the engine that's found; none while setup gates the tabs.
+        // One engine gate for every service that follows the found engine and runs nothing while setup gates the
+        // tabs or the engine is broken: Run protection, Settings ▸ Agent copies and its Review (#550), the Changes
+        // tab and the Lab. It asks the engine health each time, so it follows the engine that's found.
+        let gatedEngine: @MainActor @Sendable () -> URL? = { [weak engineHealth] in engineHealth?.state.gatedScoutctl }
+        // The health state is as old as the last check, and an engine upgrade swaps the checkout or venv under
+        // it. These services launch through `gatedRunner`, which looks for the engine again under the same gate
+        // when the path they were handed can't be started, and retries only then (`EngineRelaunchingRunner`).
+        let gatedRunner = EngineRelaunchingRunner(
+            base: runner,
+            recovery: Self.engineRecovery(
+                layout: configuration.engineLayout, fallback: scoutctlResolved.executable, health: engineHealth)
+        )
         let runProtection = RunProtectionService(
-            runner: runner,
+            runner: gatedRunner,
             environment: ["SCOUT_DATA_DIR": scoutDir.path],
-            scoutctl: { [weak engineHealth] in
-                guard let state = engineHealth?.state, !state.gatesTabs else { return nil }
-                if case .broken = state { return nil }
-                return state.scoutctl
+            scoutctl: gatedEngine
+        )
+        let delegateStatus = DelegateStatusService(
+            runner: gatedRunner,
+            environment: ["SCOUT_DATA_DIR": scoutDir.path],
+            scoutctl: gatedEngine
+        )
+        let resolveClaudePath = configuration.resolveClaude
+        let claudeSignIn = ClaudeSignInService(
+            runner: gatedRunner,
+            environment: ["SCOUT_DATA_DIR": scoutDir.path],
+            scoutctl: gatedEngine,
+            claudePath: { [defaults] in
+                // Settings ▸ Advanced's Claude program first, found off the main actor like the installer's.
+                let override = defaults.string(forKey: "claudeCLIPath") ?? ""
+                return await Task.detached { resolveClaudePath(override) }.value
             }
         )
 
@@ -192,8 +267,19 @@ final class AppState: ObservableObject {
             logsDirectory: scoutDir.appendingPathComponent(".scout-logs"),
             fileEvents: events
         )
+        let resolvePrompt = ResolvePromptService(
+            scoutctl: scoutctlResolved.executable,
+            argumentsPrefix: scoutctlResolved.argsPrefix,
+            runner: runner,
+            environment: ["SCOUT_DATA_DIR": scoutDir.path],
+            scoutDirectory: scoutDir
+        )
 
         let git = GitService(repoURL: scoutDir, runner: runner)
+        // The git the app's writers commit through. Each successful commit counts as one app edit
+        // (engagement); `changesDecisions` is built further down, so the recorder is bound to it there.
+        let engagement = EngagementRecorder()
+        let appEditGit = EngagementRecordingGit(base: git, record: { await engagement.record() })
         let tracker = UsageTrackerService(
             trackerURL: scoutDir.appendingPathComponent(".scout-logs/usage-tracker.jsonl"),
             fileEvents: events
@@ -252,7 +338,7 @@ final class AppState: ObservableObject {
             runner: runner,
             argumentsPrefix: scoutctlArgsPrefix
         )
-        let notif = NotificationService()
+        let notif = configuration.notifications ?? NotificationService()
         let ccSessions = ClaudeSessionService(
             projectsDirectory: configuration.claudeSessionsDirectory
         )
@@ -276,7 +362,7 @@ final class AppState: ObservableObject {
             actionItemsDirectory: actionItemsDir,
             scoutDirectory: scoutDir,
             runner: runner,
-            gitService: git
+            gitService: appEditGit
         )
         let boardWriter = BoardWriter(
             scoutctl: scoutctlExe,
@@ -284,55 +370,40 @@ final class AppState: ObservableObject {
             actionItemsDirectory: actionItemsDir,
             scoutDirectory: scoutDir,
             runner: runner,
-            git: git
+            git: appEditGit
         )
         let writerBox = ActionItemsWriterBox(writer: writerActor, boardWriter: boardWriter)
         let envState = ActionItemsEnvironmentState()
 
-        // Per-file proposals live in `dreaming-proposals/` (the sibling
-        // `dreaming-proposals.md` is just an index). The folder is overridable
-        // via the `dreamingProposalsPath` setting; takes effect on next launch.
-        let proposalsDirURL: URL = {
-            let override = defaults
-                .string(forKey: "dreamingProposalsPath")?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if let override, !override.isEmpty {
-                return URL(fileURLWithPath: (override as NSString).expandingTildeInPath)
-            }
-            return scoutDir.appendingPathComponent("dreaming-proposals")
-        }()
-        let proposalsDoc = ProposalsDocumentService(directoryURL: proposalsDirURL, fileEvents: events)
-        let proposalsWriter = ProposalsWriter(
-            scoutDirectory: scoutDir,
-            gitService: git
-        )
-        let proposalsWriterBox = ProposalsWriterBox(writer: proposalsWriter)
-
-        // Per-file Wishlist + Research: resolve directory (override key or default
-        // relative path under scoutDir), matching the dreamingProposalsPath pattern.
-        func perFileDir(_ config: PerFileTabConfig) -> URL {
-            let override = defaults
-                .string(forKey: config.pathOverrideKey)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if let override, !override.isEmpty {
-                return URL(fileURLWithPath: (override as NSString).expandingTildeInPath)
-            }
-            return scoutDir.appendingPathComponent(config.directoryDefaultRelative)
-        }
-        let wishlistDoc = PerFileDocumentService(directoryURL: perFileDir(.wishlist), fileEvents: events)
-        let researchDoc = PerFileDocumentService(directoryURL: perFileDir(.research), fileEvents: events)
-        let perFileWriter = PerFileItemWriter(scoutDirectory: scoutDir, gitService: git)
-        let perFileWriterBox = PerFileItemWriterBox(writer: perFileWriter)
-
         // Knowledge Base: tree service over `knowledge-base/` + whole-file writer.
         let kbService = KnowledgeBaseService(scoutDirectory: scoutDir, fileEvents: events)
-        let kbWriter = KnowledgeBaseFileWriter(scoutDirectory: scoutDir, gitService: git)
+        let kbWriter = KnowledgeBaseFileWriter(scoutDirectory: scoutDir, gitService: appEditGit)
         let kbWriterBox = KnowledgeBaseWriterBox(writer: kbWriter)
         let kbPrivacy = KBPrivacyLabelService(
             scoutctl: scoutctlExe,
             runner: runner,
             argumentsPrefix: scoutctlArgsPrefix,
             vault: kbService.scoutDirectory
+        )
+
+        // The Lab: read and written through `scoutctl lab`, through the same engine gate and relaunching runner as
+        // the Changes tab (`gatedEngine`, `gatedRunner`, above), so its page says the engine isn't ready instead of
+        // an error. Its writer commits through `appEditGit`, so an owner's lab verb counts as an app edit like every
+        // other writer's.
+        let labService = LabService(
+            scoutctl: gatedEngine,
+            argumentsPrefix: scoutctlArgsPrefix,
+            runner: gatedRunner,
+            vault: scoutDir,
+            fileEvents: events
+        )
+        let labWriter = LabWriter(
+            scoutctl: gatedEngine,
+            argumentsPrefix: scoutctlArgsPrefix,
+            vault: scoutDir,
+            runner: gatedRunner,
+            git: appEditGit,
+            authorName: { CommentAuthor.configuredName(defaults) }
         )
 
         self.fileEvents = events
@@ -348,16 +419,17 @@ final class AppState: ObservableObject {
         self.modelSettingsService = modelSettings
         self.displayProfileService = displayProfile
         self.notificationService = notif
+        self.runNotifications = RunNotificationTracker(poster: notif)
         self.claudeSessionService = ccSessions
         self.sessionIndexService = sessionIndex
         self.actionItemsDocumentService = docService
         self.actionItemsWriterBox = writerBox
         self.actionItemsEnvState = envState
-        self.proposalsDocumentService = proposalsDoc
-        self.proposalsWriterBox = proposalsWriterBox
-        self.wishlistDocumentService = wishlistDoc
-        self.researchDocumentService = researchDoc
-        self.perFileWriterBox = perFileWriterBox
+        self.labService = labService
+        self.labWriter = labWriter
+        self.labSeen = LabSeenStore(defaults: defaults)
+        self.gatedEngine = gatedEngine
+        self.lastLabEngineReady = gatedEngine() != nil
         self.knowledgeBaseService = kbService
         self.knowledgeBaseWriterBox = kbWriterBox
         self.knowledgeBasePrivacy = kbPrivacy
@@ -370,46 +442,71 @@ final class AppState: ObservableObject {
         self.engineLayout = configuration.engineLayout
         self.engineHealth = engineHealth
         self.runProtection = runProtection
+        self.delegateStatus = delegateStatus
+        self.claudeSignIn = claudeSignIn
+        // Settings ▸ Agent copies ▸ Review (#550 V4b3) and the Changes tab: `gatedEngine` and `gatedRunner`, above.
+        self.inboxReview = InboxReviewService(
+            runner: gatedRunner,
+            environment: ["SCOUT_DATA_DIR": scoutDir.path],
+            scoutctl: gatedEngine
+        )
         self.runLedgerService = runLedger
+        let changesService = ChangesService(
+            scoutctl: gatedEngine,
+            runner: gatedRunner,
+            environment: ["SCOUT_DATA_DIR": scoutDir.path],
+            logsDirectory: scoutDir.appendingPathComponent(".scout-logs"),
+            pendingDirectory: scoutDir.appendingPathComponent("governance-pending"),
+            fileEvents: events
+        )
+        self.changesService = changesService
+        let changesDecisions = ChangesDecisions(
+            runner: gatedRunner,
+            environment: ["SCOUT_DATA_DIR": scoutDir.path],
+            scoutctl: gatedEngine
+        )
+        self.changesDecisions = changesDecisions
+        engagement.bind(changesDecisions)
+        self.resolvePromptService = resolvePrompt
         self.engineRelease = configuration.engineRelease
         self.engineTarballURL = configuration.engineTarballURL
         self.resolveClaude = configuration.resolveClaude
         self.fileDownloader = configuration.fileDownloader
 
-        // Forward child-service changes so AppState.objectWillChange fires when
-        // wishlist/research item counts update (drives sidebar badge reactivity).
-        // DispatchQueue.main avoids badge lag that can occur with RunLoop.main
-        // during modal run-loop tracking.
-        wishlistDoc.objectWillChange
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.objectWillChange.send() }
+        // The shell's own badges, dots and gate, derived from each service's
+        // published values (which carry the new value) and set only when they
+        // change. Nothing else of these services reaches AppState's
+        // objectWillChange: the views that show a service observe it
+        // themselves (`Observing`), so its refreshes redraw only them.
+        // These four are synchronous, like `@ObservedObject`: no main-queue
+        // hop for a badge to lag behind (the services publish on the main
+        // actor). The sessions and Lab badges below keep their own
+        // `receive(on: DispatchQueue.main)`.
+        engineHealth.$state
+            .map(\.gatesTabs)
+            .removeDuplicates()
+            .sink { [weak self] gates in self?.engineGatesTabs = gates }
             .store(in: &cancellables)
-        researchDoc.objectWillChange
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.objectWillChange.send() }
+        engineHealth.$state.combineLatest(engineHealth.$doctor, engineHealth.$lastError)
+            .map { EngineHealthService.attentionNeeded(state: $0, doctor: $1, lastError: $2) }
+            .removeDuplicates()
+            .sink { [weak self] attention in self?.engineNeedsAttention = attention }
             .store(in: &cancellables)
-        // Same forwarding for the engine health service — drives the window
-        // gate and the Settings sidebar badge (spec §5) through AppState's
-        // own objectWillChange rather than requiring every observer to also
-        // hold an @ObservedObject on engineHealth directly.
-        engineHealth.objectWillChange
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.objectWillChange.send() }
+        runLedger.$state
+            .map { RunLedgerService.attentionNeeded($0) }
+            .removeDuplicates()
+            .sink { [weak self] attention in self?.runHealthNeedsAttention = attention }
             .store(in: &cancellables)
-        // The status bar's cost cell and the usage card read the usage
-        // summary through AppState.
-        usage.objectWillChange
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.objectWillChange.send() }
+        claudeSignIn.$status
+            .map { $0?.mode }
+            .removeDuplicates()
+            .sink { [weak self] mode in self?.claudeSignInMode = mode }
             .store(in: &cancellables)
-        // The onboarding gate, the unfinished-switch flag and the Action
-        // Items check follow the engine state. Every refresh publishes (no
-        // de-duplication): the switch flag reads the disk, which can change
-        // while the state value doesn't.
-        // The Health row's attention dot follows run health.
-        runLedger.objectWillChange
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.objectWillChange.send() }
+        // The Changes row's badge counts what a loaded snapshot says needs you.
+        changesService.$state
+            .map { ChangesView.needsYouCount($0) }
+            .removeDuplicates()
+            .sink { [weak self] count in self?.changesNeedsYouCount = count }
             .store(in: &cancellables)
         // Runs the ledger records take its status (a safety skip is a skip,
         // not a run that hung); the rest keep their log-derived status.
@@ -420,6 +517,20 @@ final class AppState: ObservableObject {
                 logs?.applyLedger(ledger.entriesByLog)
             }
             .store(in: &cancellables)
+        // Which ledger keys are schedules: the full schedule (loaded at
+        // launch) and the upcoming list (polled from launch). A
+        // schedule the owner named `weekly-manual` is still a schedule in the
+        // run list's name, badge and Type filter.
+        sched.$upcoming.combineLatest(scheduleEditService.$slots)
+            .map { upcoming, slots in Set(upcoming.map(\.slotKey)).union(slots.map(\.key)) }
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak logs] keys in logs?.applyScheduleKeys(keys) }
+            .store(in: &cancellables)
+        // The onboarding gate, the unfinished-switch flag and the Action
+        // Items check follow the engine state. Every refresh publishes (no
+        // de-duplication): the switch flag reads the disk, which can change
+        // while the state value doesn't.
         engineHealth.$state
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.engineStateDidChange() }
@@ -441,16 +552,16 @@ final class AppState: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.recomputeStatus() }
             .store(in: &cancellables)
-        // The Control Center's Today column shows the real daily budget.
-        budgetSettings.$settings
-            .removeDuplicates()
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &cancellables)
         sessionIndex.$needsYouCount
             .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] count in self?.sessionsNeedsYouCount = count }
+            .store(in: &cancellables)
+        // The Lab badge, from the list the service just published (the value
+        // itself: `$list` fires before the property is set).
+        labService.$list
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] list in self?.updateLabBadge(list) }
             .store(in: &cancellables)
         // Keep the menu-bar urgent badge live off the document the app has
         // already parsed (and re-parses on every write / watched change),
@@ -480,10 +591,30 @@ final class AppState: ObservableObject {
         // so a rendered view can't reach the filesystem or the network.
         guard configuration.startsBackgroundWork else { return }
 
+        // The knowledge map reopens on its last settled layout after a
+        // relaunch (UI audit T1). Only production names a file: a test graph
+        // with background work on must not point the shared cache at the
+        // real caches folder for every test after it.
+        if let mapLayoutCacheURL = configuration.mapLayoutCacheURL {
+            KBMapLayoutCache.file = mapLayoutCacheURL
+        }
+
         // Loads the last index from disk, then keeps it current: the sidebar
         // badge needs it before the Sessions page is ever opened.
         sessionIndex.start()
+        // The Lab badge needs the list before the Lab page is ever opened, and
+        // a research run's writes land while it is closed.
+        labService.start()
         displayProfile.startWatching()
+        // A Done range the Topics board kept in UserDefaults moves into
+        // scout-display.json once (UI audit #46).
+        displayProfile.migrateLegacyDoneRange(from: defaults)
+        // schedule.yaml edited outside the app reloads the Schedules page
+        // (UI audit #61), drafts kept.
+        scheduleEditService.startWatching(events)
+        // The schedule itself, once at launch: the Schedules page opens on it
+        // at once, and the run list knows every schedule from the start.
+        Task { await scheduleEditService.reloadIfChangedOnDisk() }
 
         // A finished run adds a runner row to the usage tracker, and the
         // tracker service re-reads the file on every change to it, so re-read
@@ -509,19 +640,17 @@ final class AppState: ObservableObject {
             _ = try? await connectorHealth.loadInitial()
             _ = try? await logs.loadInitial()
             await runLedger.refresh()
+            // The Changes reads can take a while on a big vault: they run on their own, so the scheduler,
+            // the run ledger and run notifications never wait on them.
+            Task { await changesService.refresh() }
             await MainActor.run {
                 runLedger.start()
+                changesService.start()
                 // Runs already on disk at launch never notify; only runs
                 // that finish (or first appear) from here on do.
                 self?.runNotificationsArmed = true
                 sched.start()
                 power.start()
-                // Load proposals at launch so the sidebar badge is populated
-                // before the user opens the Proposals section.
-                proposalsDoc.load()
-                // Load wishlist + research so their badges are ready on launch.
-                wishlistDoc.load()
-                researchDoc.load()
             }
             await self?.recomputeStatus()
             await self?.refreshUrgentActionCount()
@@ -554,6 +683,29 @@ final class AppState: ObservableObject {
         }
 
         startNotificationWatch()
+        startClaudeLoginWatch()
+    }
+
+    /// The Claude login's end date, read every few hours and on wake, and the 5-day notice it drives
+    /// (spec §6.1, §6.4). The notice keeps its last post in the app's own defaults.
+    private func startClaudeLoginWatch() {
+        let notifier = ClaudeLoginNotifier(defaults: defaults)
+        claudeLoginNotifier = notifier
+        let defaults = defaults
+        // Settings ▸ Notifications' "notify on failure", re-read when it changes, so turning it off takes a
+        // notice already shown back at once rather than at the next status read.
+        let notifyOnFailure = NotificationCenter.default
+            .publisher(for: UserDefaults.didChangeNotification, object: defaults)
+            .map { _ in () }
+            .prepend(())
+            .map { defaults.object(forKey: RunNotificationPolicy.failureKey) as? Bool ?? true }
+            .removeDuplicates()
+        claudeSignIn.$status
+            .combineLatest(notifyOnFailure)
+            .receive(on: DispatchQueue.main)
+            .sink { status, on in notifier.update(status: status, notifyOnFailure: on) }
+            .store(in: &cancellables)
+        claudeSignIn.startLoginWatch()
     }
 
     /// First engine refresh, then the 10-minute re-check, then `next` (the
@@ -599,6 +751,27 @@ final class AppState: ObservableObject {
         return layout.shimURL
     }
 
+    /// How a gated service finds the engine again after the scoutctl it was handed couldn't be started: a fresh
+    /// `EngineLocator.locate()` off the main actor, then `fallback` (the scoutctl every other service runs).
+    /// When what it ends on differs from what the health service holds, the health service re-checks, so
+    /// `gatedEngine` hands out the new path from then on, or nothing while the pointer stays broken (the
+    /// next call then says the engine isn't set up, without the wait, and Settings ▸ Engine offers Repair).
+    nonisolated static func engineRecovery(layout: EngineLayout, fallback: URL?, health: EngineHealthService,
+                                           pause: Duration = .milliseconds(500)) -> EngineRecovery {
+        let locator = EngineLocator(layout: layout)
+        return EngineRecovery(
+            locate: { await Task.detached { locator.locate() }.value },
+            fallback: fallback,
+            settled: { [weak health] state in
+                await MainActor.run {
+                    guard let health, health.state != state else { return }
+                    Task { await health.refresh() }
+                }
+            },
+            pause: pause
+        )
+    }
+
     /// Probes `scoutctl action-items --help` and publishes the result to the
     /// Action Items banner.
     func recheckActionItemsEnvironment() async {
@@ -619,6 +792,35 @@ final class AppState: ObservableObject {
         let becameUsable = lastGatesTabs && !gates
         lastGatesTabs = gates
         if becameUsable { Task { [weak self] in await self?.recheckActionItemsEnvironment() } }
+        syncLabEngine()
+    }
+
+    // MARK: - Lab
+
+    /// Follows the engine: the Lab asks `gatedEngine` for its scoutctl at
+    /// each call, so it comes and goes with the engine; a Lab that already
+    /// read "unavailable" (or failed) reads again once the engine is ready,
+    /// rather than waiting for a lab file to change. A Lab not read yet
+    /// (`.loading`) needs nothing: its first read sees the engine as it is then.
+    private func syncLabEngine() {
+        let ready = gatedEngine() != nil
+        let cameBack = ready && !lastLabEngineReady
+        lastLabEngineReady = ready
+        if cameBack && labService.availability != .loading {
+            Task { [weak self] in await self?.labService.refresh() }
+        }
+    }
+
+    /// Records that the owner has seen `slug`'s Scout replies up to `newest`,
+    /// and updates the badge. The only way a view marks a thread seen.
+    func markLabSeen(_ slug: String, newest: String?) {
+        labSeen.markSeen(slug, newest: newest)
+        updateLabBadge(labService.list)
+    }
+
+    private func updateLabBadge(_ list: LabListDocument?) {
+        let count = LabListModel.badge(list, seen: labSeen)
+        if count != labBadge { labBadge = count }
     }
 
     private func refreshEngineSwitchState() {
@@ -657,6 +859,7 @@ final class AppState: ObservableObject {
                                                resolveClaude: resolveClaude),
             makeInstaller: { [weak self] sink in await self?.makeInstaller(progress: sink) },
             appVault: scoutDirectory,
+            authorDefaults: defaults,
             onFinished: { [weak self] in
                 Task { @MainActor in
                     await self?.engineHealth.refresh()
@@ -870,6 +1073,14 @@ final class AppState: ObservableObject {
         var resolveClaude: @Sendable (String) -> String? = { _ in nil }
         /// Downloads uv when no copy exists yet (installer only).
         var fileDownloader: any FileDownloader = URLSessionDownloader()
+        /// Where run notifications go; nil is `NotificationService`, the
+        /// real Notification Center. Tests pass a fake.
+        var notifications: (any RunNotificationPosting)? = nil
+        /// Where the knowledge map keeps its last settled layout
+        /// (`~/Library/Caches/Scout/kb-map/<bundle id>/<vault key>.json` in
+        /// production). nil keeps it in memory only, the default for every
+        /// test graph, for the same reason as `parseCacheURL`.
+        var mapLayoutCacheURL: URL? = nil
 
         static func production() -> Configuration {
             let layout = EngineLayout.live
@@ -889,7 +1100,7 @@ final class AppState: ObservableObject {
             #else
             let sessionsFile: FileSessionIndexSource? = nil
             #endif
-            return Configuration(
+            var configuration = Configuration(
                 scoutDirectory: vault,
                 // Every scoutctl/git call must see the vault the app is
                 // looking at (the engine defaults to ~/Scout otherwise) —
@@ -919,6 +1130,8 @@ final class AppState: ObservableObject {
                 resolveClaude: PrerequisiteChecker.defaultResolveClaude,
                 fileDownloader: URLSessionDownloader()
             )
+            configuration.mapLayoutCacheURL = KBMapLayoutCache.defaultFile(scoutDirectory: vault)
+            return configuration
         }
 
         /// What `ScoutApp` boots with. Under `xcodebuild test` this process is
@@ -975,12 +1188,6 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Switch to Control Center and open `id`'s run detail. (#43)
-    func requestOpenRun(_ id: Run.ID) {
-        pendingRunToOpen = id
-        requestedSidebar = .controlCenter
-    }
-
     /// Switch to the Knowledge Base and open the note `target` resolves to
     /// (an action item's entity chip, Raven-Scout/Scout#295).
     func requestOpenKBNote(_ target: String) {
@@ -999,16 +1206,20 @@ final class AppState: ObservableObject {
     /// After the dispatch returns, immediately refresh `ScheduleService` so
     /// the heartbeat strip drops the just-fired slot instead of sitting on
     /// the past `scheduled_at` until the next 60 s poll tick.
-    func fireNow(slotKey: String) async {
+    ///
+    /// Returns `fireNowError` as this call left it: nil when the run started.
+    @discardableResult
+    func fireNow(slotKey: String) async -> String? {
         guard firingSlotKeys.insert(slotKey).inserted else {
             // Surface the drop: several UI surfaces can fire the same slot
             // (upcoming strip, RunDetailView's Run again, menu panel), and a
             // silently discarded request looks like it was dispatched.
             fireNowError = "\(slotKey) is already being started — request ignored."
-            return
+            return fireNowError
         }
         defer { firingSlotKeys.remove(slotKey) }
         let args = Self.fireNowArguments(argumentsPrefix: scoutctlArgumentsPrefix, slotKey: slotKey)
+        var error: String?
         do {
             let result = try await runner.run(
                 executable: scoutctlExecutable,
@@ -1019,15 +1230,175 @@ final class AppState: ObservableObject {
             if result.exitCode != 0 {
                 let stderr = String(data: result.stderr, encoding: .utf8) ?? ""
                 let detail = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-                fireNowError = "Run now failed (exit \(result.exitCode))"
+                error = "Run now failed (exit \(result.exitCode))"
                     + (detail.isEmpty ? "" : ": \(detail)")
-            } else {
-                fireNowError = nil
             }
-        } catch {
-            fireNowError = "Run now failed: \(error.localizedDescription)"
+        } catch let launch {
+            error = "Run now failed: \(launch.localizedDescription)"
         }
+        fireNowError = error
         await scheduleService.refresh()
+        return error
+    }
+
+    /// What the last "Install wake schedule" did, shown in the menu-bar panel
+    /// until dismissed: `.info` when it worked. It used to run under `try?`
+    /// and report nothing either way (UI audit #4).
+    @Published var wakeScheduleResult: WakeScheduleResult? = nil
+    @Published private(set) var installingWakeSchedule = false
+
+    /// What "Install wake schedule" did, and the command to run by hand when
+    /// macOS needs an administrator (shown on its own line, with Copy).
+    nonisolated struct WakeScheduleResult: Equatable, Sendable {
+        var problem: Problem
+        /// `sudo pmset repeat wakeorpoweron MTWRF 07:55:00`; nil unless the
+        /// install was refused and the dry run named the command.
+        var sudoCommand: String? = nil
+    }
+
+    /// `scoutctl schedule install-wake-schedule`: a `pmset repeat` rule that
+    /// wakes the Mac at the earliest weekday run's time, on that run's days.
+    /// A dry run first names the exact `pmset` command, so when macOS refuses
+    /// it (it needs an administrator) the panel can say what to run instead;
+    /// after a clean exit `pmset -g sched` (read-only) confirms the rule is
+    /// there before the panel says "installed".
+    ///
+    /// `checkLimit` is how long that check may take before the panel says
+    /// Scout couldn't check: `SystemProcessRunner` has no timeout of its own.
+    func installWakeSchedule(checkLimit: Duration = .seconds(5)) async {
+        guard !installingWakeSchedule else { return }
+        installingWakeSchedule = true
+        defer { installingWakeSchedule = false }
+        let base = scoutctlArgumentsPrefix + ["schedule", "install-wake-schedule"]
+        func run(_ extra: [String]) async throws -> ProcessResult {
+            try await runner.run(executable: scoutctlExecutable, arguments: base + extra,
+                                 environment: [:], workingDirectory: scoutDirectory)
+        }
+        let dryRun = try? await run(["--dry-run"])
+        do {
+            let result = try await run([])
+            var check: ProcessResult?
+            if result.exitCode == 0 {
+                let runner = self.runner
+                check = await Self.withinTimeLimit(checkLimit) {
+                    try? await runner.run(executable: URL(fileURLWithPath: "/usr/bin/pmset"),
+                                          arguments: ["-g", "sched"], environment: [:], workingDirectory: nil)
+                }
+            }
+            wakeScheduleResult = Self.wakeScheduleResult(result, dryRun: dryRun, check: check)
+        } catch {
+            wakeScheduleResult = Self.wakeScheduleResult(nil, dryRun: dryRun, check: nil,
+                                                         launchError: error.localizedDescription)
+        }
+    }
+
+    /// `operation`'s result, or nil once `limit` passes first. The operation
+    /// is cancelled then; a child process it started that ignores that is
+    /// left to finish on its own, but nothing waits for it.
+    ///
+    /// Both tasks are detached: under approachable concurrency this function
+    /// runs on its caller's actor, and the timer must not need that actor
+    /// (the main one, for `installWakeSchedule`) free to fire. The caller
+    /// itself still resumes only once its actor is free.
+    nonisolated static func withinTimeLimit<T: Sendable>(
+        _ limit: Duration, _ operation: @escaping @Sendable () async -> T?
+    ) async -> T? {
+        let settled = OSAllocatedUnfairLock(initialState: false)
+        @Sendable func first() -> Bool {
+            settled.withLock { done in
+                defer { done = true }
+                return !done
+            }
+        }
+        return await withCheckedContinuation { (cont: CheckedContinuation<T?, Never>) in
+            let work = Task.detached {
+                let value = await operation()
+                if first() { cont.resume(returning: value) }
+            }
+            Task.detached {
+                try? await Task.sleep(for: limit)
+                if first() {
+                    work.cancel()
+                    cont.resume(returning: nil)
+                }
+            }
+        }
+    }
+
+    /// The `pmset` command a dry run names: "[dry-run] would run: pmset …". Pure.
+    nonisolated static func wakeCommand(fromDryRun dryRun: ProcessResult?) -> String? {
+        guard let dryRun, dryRun.exitCode == 0,
+              let out = String(data: dryRun.stdout, encoding: .utf8) else { return nil }
+        let marker = "would run: "
+        return out.components(separatedBy: "\n")
+            .first { $0.contains(marker) }
+            .map { String($0[$0.range(of: marker)!.upperBound...]).trimmingCharacters(in: .whitespaces) }
+            .flatMap { $0.hasPrefix("pmset ") ? $0 : nil }
+    }
+
+    /// Whether `pmset -g sched` lists the repeating wake `command` sets:
+    /// "wakepoweron at 7:55AM" for `… wakeorpoweron MTWRF 07:55:00`. Without
+    /// a command (or one with no time in it) nothing counts: a wake set
+    /// earlier, by Scout or anyone else, proves nothing about this one. Pure.
+    nonisolated static func wakeScheduleConfirmed(sched: String, command: String?) -> Bool {
+        let lines = sched.components(separatedBy: "\n")
+        guard let start = lines.firstIndex(where: { $0.hasPrefix("Repeating power events") }) else { return false }
+        let repeating = lines[(start + 1)...].prefix { $0.hasPrefix(" ") }.map { $0.lowercased() }
+        let wakes = repeating.filter { $0.contains("wake") }
+        guard let time = command?.split(separator: " ").last.map(String.init) else { return false }
+        let parts = time.split(separator: ":").compactMap { Int($0) }
+        guard parts.count >= 2 else { return false }
+        let hour12 = parts[0] % 12 == 0 ? 12 : parts[0] % 12
+        let label = String(format: "%d:%02d%@", hour12, parts[1], parts[0] < 12 ? "am" : "pm")
+        return wakes.contains { $0.contains("at \(label)") }
+    }
+
+    /// The panel's words for an install-wake-schedule result. Pure.
+    nonisolated static func wakeScheduleResult(_ result: ProcessResult?, dryRun: ProcessResult?,
+                                               check: ProcessResult?, launchError: String? = nil) -> WakeScheduleResult {
+        func text(_ data: Data?) -> String {
+            data.flatMap { String(data: $0, encoding: .utf8) }?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        }
+        let out = text(result?.stdout), err = text(result?.stderr)
+        let command = wakeCommand(fromDryRun: dryRun)
+        let details = [out, err, launchError].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+        if let result, result.exitCode == 0 {
+            // nil `check`: `pmset -g sched` didn't start, or ran out of time.
+            let checked = check?.exitCode == 0
+            let sched = text(checked ? check?.stdout : nil)
+            guard checked, wakeScheduleConfirmed(sched: sched, command: command) else {
+                let impact = !checked
+                    ? "Scout set it, but couldn't check macOS's list of this Mac's repeating wake times."
+                    : command == nil
+                        ? "Scout set it, but couldn't tell which wake time to look for in macOS's list."
+                        : "Scout set it, but macOS doesn't list it among this Mac's repeating wake times."
+                return WakeScheduleResult(problem: Problem(
+                    severity: .warning, title: "Couldn't confirm the wake schedule",
+                    impact: impact,
+                    fix: "Check with `pmset -g sched` in Terminal, or try again.",
+                    details: [details, sched.isEmpty ? nil : "pmset -g sched:\n\(sched)"]
+                        .compactMap { $0 }.joined(separator: "\n")))
+            }
+            return WakeScheduleResult(problem: Problem(
+                severity: .info, title: "Wake schedule installed",
+                impact: "Your Mac wakes at the time of the earliest weekday run, on that run's days, while it's plugged in. It replaced any repeating wake time set before.",
+                details: details))
+        }
+        if (err + out).contains("no weekday slot") {
+            return WakeScheduleResult(problem: Problem(
+                severity: .warning, title: "Nothing to wake for",
+                impact: "No schedule runs on a weekday, so there's no time to wake the Mac.",
+                fix: "Add a weekday time on the Schedules page, then try again.", details: details))
+        }
+        let fix = command == nil
+            ? "macOS needs an administrator for this. Copy the details when asking for help."
+            : "macOS needs an administrator for this. Run this command in Terminal. It replaces any repeating wake time already set on this Mac."
+        return WakeScheduleResult(
+            problem: Problem(severity: .error, title: "Couldn't install the wake schedule",
+                             impact: "Scheduled runs only start while the Mac is awake.",
+                             fix: fix, details: details),
+            sudoCommand: command.map { "sudo \($0)" })
     }
 
     /// Recompute the menu-bar urgent badge for today.
@@ -1131,30 +1502,76 @@ final class AppState: ObservableObject {
         if next != status { status = next }
     }
 
+    /// Open the sign-in sheet for `flow` (#894): the fallback starts at once; "Sign in to Claude again"
+    /// says which account first.
+    func requestClaudeSignIn(_ flow: ClaudeSignIn.Flow) {
+        claudeSignInFlow = Self.sheetFlow(requested: flow, showing: showsClaudeSignIn ? claudeSignInFlow : nil,
+                                          running: claudeSignIn.isSigningIn ? claudeSignIn.flow : nil)
+        showsClaudeSignIn = true
+    }
+
+    /// Which sign-in the sheet shows after a request: a sign-in already running keeps its sheet, and a sheet
+    /// already open stays as it is (a notification click only brings it forward); otherwise the request's.
+    nonisolated static func sheetFlow(requested: ClaudeSignIn.Flow, showing: ClaudeSignIn.Flow?,
+                                      running: ClaudeSignIn.Flow?) -> ClaudeSignIn.Flow {
+        running ?? showing ?? requested
+    }
+
     /// Open a run in the Control Center, from a notification click: front
     /// the main window and let `ControlCenterView` open the run's detail.
     func openRun(id: Run.ID) {
         requestedSidebar = .controlCenter
         pendingRunToOpen = id
+        showMainWindow()
+    }
+
+    /// Front the main window, or create it: "Start in menu bar" launches
+    /// without one, and the user may have closed it. Used by notification
+    /// clicks and by a Dock-icon click (`AppDelegate`).
+    func showMainWindow() {
         NSApp.activate(ignoringOtherApps: true)
         if let openMainWindow {
+            // Fronts the existing window or creates the scene's window.
             openMainWindow()
-        } else if let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }) {
-            // No SwiftUI view has handed over its opener yet (the window
-            // started hidden and the panel was never opened). The run still
-            // opens the next time the window shows: `pendingRunToOpen` waits.
+        } else if let window = NSApp.windows.first(where: Self.isMainWindow) {
+            // No opener handed over yet. A pending run still opens the next
+            // time the window shows: `pendingRunToOpen` waits.
+            if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
         }
     }
 
+    /// The main `Window` scene's AppKit window: SwiftUI gives it the scene's
+    /// id, "main".
+    static func isMainWindow(_ window: NSWindow) -> Bool {
+        window.identifier?.rawValue.hasPrefix("main") == true
+    }
+
     /// The SwiftUI `openWindow(id: "main")` action, handed over by the first
-    /// view that has one (the main window or the menu-bar panel), so a
-    /// notification click can reopen a closed window.
+    /// thing that has one: the Go menu's commands at launch (so a Dock click
+    /// can create a window that "Start in menu bar" never opened), else the
+    /// main window or the menu-bar panel.
     var openMainWindow: (() -> Void)?
 
     /// False until the launch-time log load finishes, so runs already on
     /// disk never notify.
     private var runNotificationsArmed = false
+
+    /// A notification's "Run again": fire the schedule the failed run ran for,
+    /// as Run again in its detail does. The notification only offers it for a
+    /// run with a schedule of its own (`NotificationService.retrySlotKey`).
+    func retryFromNotification(slotKey: String) {
+        Task { await runAgainFromNotification(slotKey: slotKey) }
+    }
+
+    /// `retryFromNotification`'s work. The owner pressed it outside the app,
+    /// where `fireNowError` shows nowhere, so a refusal (an unknown schedule,
+    /// another run starting at that moment) comes back as a notification too.
+    func runAgainFromNotification(slotKey: String) async {
+        if let error = await fireNow(slotKey: slotKey) {
+            notificationService.postRunAgainRefused(slotKey: slotKey, error: error)
+        }
+    }
 
     private func startNotificationWatch() {
         sessionLogService.$runs.sink { [weak self] runs in
@@ -1164,13 +1581,7 @@ final class AppState: ObservableObject {
                 let prefs = RunNotificationPolicy.Preferences(
                     onFailure: defaults.object(forKey: RunNotificationPolicy.failureKey) as? Bool ?? true,
                     onRateLimit: defaults.object(forKey: RunNotificationPolicy.rateLimitKey) as? Bool ?? true)
-                for r in runs {
-                    if RunNotificationPolicy.shouldNotify(previous: self.previousStatus[r.id], run: r,
-                                                          armed: self.runNotificationsArmed, preferences: prefs) {
-                        self.notificationService.notify(run: r)
-                    }
-                    self.previousStatus[r.id] = r.status
-                }
+                self.runNotifications.update(runs: runs, armed: self.runNotificationsArmed, preferences: prefs)
                 self.recomputeStatus()
             }
         }.store(in: &cancellables)

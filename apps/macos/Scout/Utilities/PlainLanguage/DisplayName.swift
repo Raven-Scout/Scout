@@ -75,6 +75,7 @@ nonisolated enum DisplayName {
         "consolidation":   "Consolidation",
         "dreaming":        "Dreaming",
         "research":        "Research",
+        "respond":         "Telegram reply",
         "manual":          "Manual run",
     ]
 
@@ -92,6 +93,71 @@ nonisolated enum DisplayName {
 
     private static let defaultSlotNames = Set(slotKeys.values)
 
+    /// A run's name from its run-ledger row (`scoutctl runs --json`): its
+    /// schedule's name from `slot` (`overnight-research` → "Overnight
+    /// research"), or from `mode` when the slot is missing, `unknown`, or not
+    /// shaped like a key the engine writes. A run started by hand reads
+    /// "Dreaming (manual)" (`dreaming-manual`, or a bare `manual` from the
+    /// dreaming runner). A bare `manual` from run-scout.sh (`/scout-briefing`,
+    /// `/scout-consolidation`) is a briefing or a consolidation by the day and
+    /// hour, as the session itself decides, so it is named from `startedAt`
+    /// the same way the log-name guess does ("Consolidation (manual)"), or
+    /// "Manual run" without one. nil when the row names nothing, so the caller
+    /// falls back to its own guess. Control Center and the Health page both
+    /// name runs with this (card T2).
+    ///
+    /// `schedules` holds the schedule's slot keys: a key in it is named as
+    /// its schedule is everywhere else (`slotKey`), even when the owner gave
+    /// it a hand-run shape (`weekly-manual` reads "Weekly manual", as in the
+    /// Upcoming strip, not "Weekly (manual)").
+    static func ledgerRun(slot: String?, mode: String?, runner: String? = nil, startedAt: Date? = nil,
+                          schedules: Set<String> = []) -> String? {
+        guard let key = ledgerRunKey(slot: slot, mode: mode) else { return nil }
+        if schedules.contains(key) { return slotKey(key) }
+        if key == "manual" {
+            switch runner {
+            case "dreaming": return "Dreaming (manual)"
+            case "research": return "Research (manual)"
+            case nil, "scout":
+                guard let startedAt else { return "Manual run" }
+                return "\(runType(SessionLogService.deriveType(runner: "scout", date: startedAt))) (manual)"
+            default:         return "Manual run"
+            }
+        }
+        if isHandRunKey(key) {
+            let family = String(key.dropLast("-manual".count))
+            return family.isEmpty ? "Manual run" : "\(humanize(family)) (manual)"
+        }
+        return slotKey(key)
+    }
+
+    /// The key a run-ledger row names its run by: `slot`, or `mode` when the
+    /// slot is missing, `unknown`, or not shaped like a key the engine writes;
+    /// nil when neither names anything. `ledgerRun` names the run from it,
+    /// and the run's "Started by you" badge, Type filter and search read the
+    /// same key, so they never disagree about what kind of run it was.
+    static func ledgerRunKey(slot: String?, mode: String?) -> String? {
+        [slot, mode]
+            .compactMap { $0?.trimmingCharacters(in: .whitespaces) }
+            .first { $0 != "unknown" && isLedgerKey($0) }
+    }
+
+    /// A key for a run started by hand outside any schedule (`manual`,
+    /// `dreaming-manual`, `research-manual`), whose name already says
+    /// "(manual)".
+    static func isHandRunKey(_ key: String) -> Bool {
+        key == "manual" || key.hasSuffix("-manual")
+    }
+
+    /// The engine's slot/mode shape, `[A-Za-z0-9][A-Za-z0-9._-]{0,80}`. A
+    /// ledger value outside it is not named from (defence in depth: the
+    /// engine already refuses such keys).
+    static func isLedgerKey(_ s: String) -> Bool {
+        guard let first = s.unicodeScalars.first, s.unicodeScalars.count <= 81 else { return false }
+        let alnum: (Unicode.Scalar) -> Bool = { $0.isASCII && CharacterSet.alphanumerics.contains($0) }
+        return alnum(first) && s.unicodeScalars.allSatisfy { alnum($0) || $0 == "." || $0 == "_" || $0 == "-" }
+    }
+
     private static let slotKeys: [String: String] = [
         "morningbriefing":        "Morning briefing",
         "weekendbriefing":        "Weekend briefing",
@@ -103,6 +169,11 @@ nonisolated enum DisplayName {
         "dreamingnightly":        "Nightly dreaming",
         "dreamingweekendmorning": "Weekend morning dreaming",
         "research":               "Research",
+        // Not schedules: the run-ledger slot of a Telegram reply, started by
+        // the inbound trigger (`scout-respond`, the skill it runs) or by hand
+        // (`respond`). Listed so the run reads "Telegram reply" either way.
+        "respond":                "Telegram reply",
+        "scoutrespond":           "Telegram reply",
     ]
 
     static func slotType(_ type: SlotType) -> String {
@@ -150,6 +221,10 @@ nonisolated enum DisplayName {
         runStatus(status.rawValue)
     }
 
+    /// Not a `RunStatus`: a `.running` run still queued for the session lock
+    /// (`Run.isWaitingForLock`) is named and explained under this key.
+    static let waitingForLockKey = "waitingForLock"
+
     /// The reason half of a skip's name, as a phrase that stands alone:
     /// `skippedBudget` → "Over budget" (its name is "Skipped: over budget").
     /// nil for anything that isn't a skip.
@@ -176,6 +251,7 @@ nonisolated enum DisplayName {
     static let runStatuses: [String: String] = [
         "scheduled":           "Scheduled",
         "running":             "Running",
+        "waitingforlock":      "Waiting for another run",
         "success":             "Finished",
         "ok":                  "Finished",
         "failure":             "Failed",
@@ -194,8 +270,9 @@ nonisolated enum DisplayName {
     ]
 
     private static let runStatusReasons: [String: String] = [
+        "waitingforlock":      "Another Scout run is still going, so this one is waiting its turn. It starts when that run ends, or skips if it is still going after the wait.",
         "timeout":             "The run reached its time limit and Scout stopped it.",
-        "orphaned":            "The run stopped without writing its last line, so Scout can't tell how it ended.",
+        "orphaned":            "The run never wrote its last line, so Scout can't tell how it ended. It stopped showing signs of work, or a later run of the same kind has started since.",
         "ratelimited":         "Your Claude plan's usage limit was reached. Scout tries again after it resets.",
         "skippedbudget":       "Running it would have gone over the budget you set, or the agent's daily usage cap.",
         "skippedconcurrency":  "Another Scout run was still going, so this one waited for the next time.",
@@ -217,14 +294,16 @@ nonisolated enum DisplayName {
     }
 
     private static let failureClasses: [String: PlainExplanation] = [
+        // An expired login is fixed by "Sign in to Claude again", which the run's row and the banner
+        // offer. A login a run couldn't refresh is not: no button, and the words say so (2026-12-08).
         "oauthexpired": PlainExplanation(
-            title: "Signed out of Claude",
-            why: "Scheduled runs can't start until Claude Code is signed in again.",
-            fix: "Open Claude Code in a terminal and sign in."),
+            title: "Couldn't sign in to Claude",
+            why: "Scheduled runs can't sign in to Claude: the sign-in they use has expired or was signed out.",
+            fix: "Choose Sign in to Claude again and approve in your browser."),
         "authrace": PlainExplanation(
-            title: "Claude login was busy",
-            why: "Another Claude Code window was refreshing your login when the run started. Your login is fine.",
-            fix: "Nothing to do: Scout tries again a minute later, and at the next scheduled time."),
+            title: "Couldn't sign in to Claude",
+            why: "Scheduled runs can't sign in to Claude: your Claude login needed renewing, and a run that starts on its own couldn't renew it.",
+            fix: "Signing in again doesn't fix this one; a fix is coming in a Scout update. Until then, Scout tries again at the next scheduled time."),
         "network": PlainExplanation(
             title: "Network problem",
             why: "The run couldn't reach Claude or a connected service.",

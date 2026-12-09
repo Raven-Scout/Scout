@@ -1,12 +1,33 @@
 """Stop-hook port — sums message.usage across a session transcript.
 
-Direct port of ~/Scout/scripts/sum-session-tokens.sh. Reads a Stop-hook JSON
-payload on stdin (session_id / transcript_path / cwd), opens the transcript
-JSONL, sums per-turn token counts, computes per-turn cost against each turn's
-model, and appends one row to .scout-logs/session-tokens.jsonl.
+Port of ~/Scout/scripts/sum-session-tokens.sh. Reads a Stop-hook JSON payload
+on stdin (session_id / transcript_path / cwd), sums the transcript's per-turn
+token counts, prices each turn against its own model, and keeps the session's
+row in .scout-logs/session-tokens.jsonl.
 
-The Swift `SessionTokenEntry` decoder (scout-app/Scout/Models/SessionTokenEntry.swift)
+The Swift `SessionTokenEntry` decoder (apps/macos/Scout/Models/SessionTokenEntry.swift)
 consumes this JSONL — schema MUST stay byte-stable on field names and types.
+
+One row per session (#924). Stop fires after every turn, and the row holds the
+session's running total, so each Stop replaces the session's row instead of
+appending another: the file is rewritten whole, under a lock, by an atomic
+write (``_replace_row``). The same rewrite keeps only the last row of every
+other session, so a file full of rows from older engines heals on the next
+Stop. A session that ran under two modes keeps a row for each: the schedule
+reads the newest ``ts`` per ``scout_mode`` from this file
+(``schedule_tick._read_last_fire_index``), and that must not move.
+
+The transcript is read from where the last Stop left off. What was counted, and
+up to which byte, is saved per session in
+.scout-logs/session-tokens.offsets/<session_id>.offset.json; when that no
+longer describes the file (truncated, rewritten, replaced, another file) the
+whole transcript is read again. The saved file is a cache: losing it costs one
+full read.
+
+Which sessions are counted: every Claude Code session on the machine that has
+the plugin's hooks, wherever it runs. One outside any vault, with no
+SCOUT_DATA_DIR, is written to the default vault (~/Scout) with mode "manual".
+That is how the hook has always behaved and #924 did not change it.
 
 Phase 1 of the usage-and-connector-health design. Pricing is a static table
 (see MODEL_PRICING_USD_PER_M_TOKENS); Phase 2 will replace dollar display with
@@ -32,16 +53,23 @@ Hooks must NEVER raise — main() catches all exceptions and returns 0.
 
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import json
 import os
+import re
+import stat
 import sys
 import time
 from collections import Counter
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
+from operator import itemgetter
 from pathlib import Path
 from typing import IO, Any
 
-from scout import paths
+from scout import paths, safe_write
 from scout.config import resolve_timezone
 from scout.events import Event, now_iso
 from scout.hooks import run_context
@@ -190,8 +218,17 @@ def _zero_row(
     }
 
 
-def _read_usage_turns(transcript_path: Path) -> list[dict[str, Any]]:
-    """Read the transcript JSONL and return one turn per API message that has message.usage.
+_USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+_ONE_HOUR_KEY = "ephemeral_1h_input_tokens"
+_ENTRY_LEN = 2 + len(_USAGE_KEYS) + 1
+
+
+def _count(value: object) -> int | float:
+    return value if isinstance(value, int | float) and not isinstance(value, bool) else 0
+
+
+class _Usage:
+    """What a transcript's usage rows come to: one entry per API message, in the order each first appeared.
 
     Claude Code writes a transcript row per content block (thinking, text,
     tool_use), and every row of one API message repeats that message's usage.
@@ -199,30 +236,235 @@ def _read_usage_turns(transcript_path: Path) -> list[dict[str, Any]]:
     in the position of its first — or summing them counts each message once per
     block (2-4x on real runs). A row without an id is its own turn.
 
-    Lines that fail JSON parsing are silently skipped (jq `fromjson?` equivalent
-    — see bash line 62). Same for blank lines.
+    An entry is ``[id or None, model or None, input, output, cache_read,
+    cache_creation, cache_creation_1h]``: all a row's price and totals need, and
+    small enough to save between Stops (``_save_state``), so the next Stop can
+    add the new rows to it and get what a full read would.
     """
-    turns: dict[object, dict[str, Any]] = {}
+
+    __slots__ = ("entries", "index")
+
+    def __init__(self, entries: list[list[Any]] | None = None) -> None:
+        self.entries: list[list[Any]] = entries if entries is not None else []
+        self.index: dict[str, int] = {e[0]: n for n, e in enumerate(self.entries) if e[0] is not None}
+
+    def add_line(self, raw: bytes) -> None:
+        """Count one transcript line. Blank and malformed lines are skipped (jq `fromjson?`, bash line 62)."""
+        if b'"usage"' not in raw:  # most of a transcript is tool output: don't parse a row that can't count
+            return
+        try:
+            obj = json.loads(raw)
+        except ValueError:
+            return
+        msg = obj.get("message") if isinstance(obj, dict) else None
+        if not isinstance(msg, dict) or msg.get("usage") is None:
+            return
+        usage = msg["usage"] if isinstance(msg["usage"], dict) else {}
+        split = usage.get("cache_creation")
+        mid = msg.get("id")
+        mid = mid if isinstance(mid, str) and mid else None
+        model = msg.get("model")
+        entry = [
+            mid,
+            model if isinstance(model, str) else None,
+            *(_count(usage.get(key)) for key in _USAGE_KEYS),
+            _count(split.get(_ONE_HOUR_KEY)) if isinstance(split, dict) else 0,
+        ]
+        at = self.index.get(mid) if mid is not None else None
+        if at is not None:
+            self.entries[at] = entry
+            return
+        if mid is not None:
+            self.index[mid] = len(self.entries)
+        self.entries.append(entry)
+
+    def turns(self) -> list[dict[str, Any]]:
+        """The entries as the transcript rows the summing helpers read: ``message.model`` and ``message.usage``."""
+        return [
+            {
+                "message": {
+                    "id": e[0],
+                    "model": e[1],
+                    "usage": {**dict(zip(_USAGE_KEYS, e[2:6], strict=True)), "cache_creation": {_ONE_HOUR_KEY: e[6]}},
+                }
+            }
+            for e in self.entries
+        ]
+
+
+# What a Stop saves so the next one reads only the transcript's new bytes.
+_STATE_VERSION = 1
+_STATE_DIR_SUFFIX = ".offsets"  # session-tokens.jsonl -> session-tokens.offsets/
+_STATE_SUFFIX = ".offset.json"  # never a name that means something elsewhere (safe_write's rule for .scout-logs)
+_SESSION_ID_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+_HEAD_CHECK_BYTES = 4096  # as scout.kb.usage.extract and scout.sessions.transcript check a resumed file
+_TAIL_CHECK_BYTES = 256
+# A session quiet this long loses its saved offset (its next Stop reads the transcript in full), so the
+# folder holds the sessions of the last week and not every session there ever was.
+_STATE_KEEP_S = 7 * 24 * 3600
+_SWEEP_EVERY_S = 24 * 3600
+_SWEEP_STAMP = ".swept"
+# A temp file as safe_write names it for an atomic write of <name>: gone within milliseconds unless the write died.
+_TEMP_NAME = re.compile(r"\.(.+)\.[0-9a-f]{12}\.tmp")
+_TMP_KEEP_S = 3600
+
+
+def _state_dir(tracker: Path) -> Path:
+    return tracker.with_name(tracker.name.removesuffix(".jsonl") + _STATE_DIR_SUFFIX)
+
+
+def _state_path(tracker: Path, session_id: str) -> Path | None:
+    """Where the session's offset is saved, beside the tracker. None when its id can't safely name a file."""
+    if not _SESSION_ID_NAME.fullmatch(session_id):
+        return None
+    return _state_dir(tracker) / f"{session_id}{_STATE_SUFFIX}"
+
+
+def _marks(f: IO[bytes], offset: int) -> tuple[str, str]:
+    """SHA-1 of the file's first bytes and of the bytes just before ``offset``: what was read is still there."""
+    f.seek(0)
+    head = f.read(min(_HEAD_CHECK_BYTES, offset))
+    f.seek(max(0, offset - _TAIL_CHECK_BYTES))
+    tail = f.read(min(_TAIL_CHECK_BYTES, offset))
+    return hashlib.sha1(head).hexdigest(), hashlib.sha1(tail).hexdigest()
+
+
+def _load_state(state_path: Path) -> dict[str, Any] | None:
+    """The session's saved offset, or None: missing, damaged, or another version's.
+
+    Which file it describes is in ``dev`` and ``ino``, not a path: a session that
+    moves to another transcript has another file, and ``_read_usage`` reads it in full.
+    """
     try:
-        with transcript_path.open("r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    obj = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                msg = obj.get("message")
-                if isinstance(msg, dict) and msg.get("usage") is not None:
-                    turns[msg.get("id") or len(turns)] = obj
+        doc = json.loads(state_path.read_bytes())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(doc, dict) or doc.get("v") != _STATE_VERSION:
+        return None
+    if not all(type(doc.get(key)) is int for key in ("dev", "ino", "offset")) or doc["offset"] < 0:
+        return None
+    if not isinstance(doc.get("head"), str) or not isinstance(doc.get("tail"), str):
+        return None
+    turns = doc.get("turns")
+    if not isinstance(turns, list) or not set(map(type, turns)) <= {list} or not set(map(len, turns)) <= {_ENTRY_LEN}:
+        return None
+    # Column by column, in C: a long session has thousands of entries and this runs on every Stop.
+    for column in range(_ENTRY_LEN):
+        allowed = {str, type(None)} if column < 2 else {int, float}  # bool is its own type, so it is refused
+        if not set(map(type, map(itemgetter(column), turns))) <= allowed:
+            return None
+    return doc
+
+
+def _save_state(state_path: Path, st: os.stat_result, f: IO[bytes], offset: int, usage: _Usage) -> None:
+    """Best-effort: a Stop that can't save its offset is only slower next time."""
+    head, tail = _marks(f, offset)
+    doc = {
+        "v": _STATE_VERSION,
+        "dev": st.st_dev,
+        "ino": st.st_ino,
+        "offset": offset,
+        "head": head,
+        "tail": tail,
+        "turns": usage.entries,
+    }
+    with suppress(OSError):
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        # No fsync: after a power cut a missing or torn file reads as "no offset", which is a full read.
+        safe_write.atomic_write_text(state_path, json.dumps(doc, separators=(",", ":")), fsync=False)
+
+
+def _remove_older(folder: Path, now: float, keep_for: Callable[[str], float | None]) -> None:
+    """Unlink the regular files in ``folder`` older than ``keep_for(name)`` seconds; None leaves a name alone."""
+    with suppress(OSError), os.scandir(folder) as entries:
+        for entry in entries:
+            keep_s = keep_for(entry.name)
+            if keep_s is None:
+                continue
+            with suppress(OSError):
+                found = entry.stat(follow_symlinks=False)
+                if stat.S_ISREG(found.st_mode) and now - found.st_mtime > keep_s:
+                    os.unlink(entry.path)
+
+
+def _sweep(tracker: Path) -> None:
+    """Once a day, remove what this hook left and no longer needs.
+
+    The saved offsets of sessions quiet for ``_STATE_KEEP_S``, and the temp
+    files of writes that died before their rename: in the offsets folder, and
+    beside the tracker only those named for the tracker itself.
+    """
+    state_dir = _state_dir(tracker)
+    now = time.time()
+    stamp = state_dir / _SWEEP_STAMP
+    try:
+        if now - os.stat(stamp, follow_symlinks=False).st_mtime < _SWEEP_EVERY_S:
+            return
+    except FileNotFoundError:
+        pass
     except OSError:
-        # Treated upstream as transcript_not_found; here we just return empty.
-        return []
-    return list(turns.values())
+        return
+    try:
+        safe_write.atomic_write_bytes(stamp, b"", fsync=False)  # first, so Stops landing together sweep once
+    except OSError:
+        return
+
+    def in_state_dir(name: str) -> float | None:
+        if name.endswith(_STATE_SUFFIX):
+            return _STATE_KEEP_S
+        return _TMP_KEEP_S if _TEMP_NAME.fullmatch(name) else None
+
+    def beside_tracker(name: str) -> float | None:
+        temp = _TEMP_NAME.fullmatch(name)
+        return _TMP_KEEP_S if temp and temp.group(1) == tracker.name else None
+
+    _remove_older(state_dir, now, in_state_dir)
+    _remove_older(tracker.parent, now, beside_tracker)
 
 
-def _poll_for_usage_turns(transcript_path: Path) -> list[dict[str, Any]]:
+def _read_usage(transcript_path: Path, state_path: Path | None) -> _Usage:
+    """The transcript's usage: the saved entries plus the rows after the saved offset, else every row.
+
+    Only whole lines move the offset. Bytes after the last newline (a row Claude
+    Code is still writing, or a file that doesn't end in one) are counted for
+    this Stop and read again by the next.
+    """
+    saved = _load_state(state_path) if state_path is not None else None
+    try:
+        with transcript_path.open("rb") as f:
+            st = os.fstat(f.fileno())
+            usage, start = _Usage(), 0
+            if (
+                saved is not None
+                and (saved["dev"], saved["ino"]) == (st.st_dev, st.st_ino)
+                and st.st_size >= saved["offset"]
+                and _marks(f, saved["offset"]) == (saved["head"], saved["tail"])
+            ):
+                usage, start = _Usage(saved["turns"]), saved["offset"]
+            f.seek(start)
+            offset, rest = start, b""
+            for raw in f:
+                if not raw.endswith(b"\n"):
+                    rest = raw
+                    break
+                offset += len(raw)
+                usage.add_line(raw)
+            if state_path is not None and (start == 0 or offset != start):
+                _save_state(state_path, st, f, offset, usage)
+    except OSError:
+        # Treated upstream as no usage turns; here we just return empty.
+        return _Usage()
+    if rest:
+        usage.add_line(rest)
+    return usage
+
+
+def _read_usage_turns(transcript_path: Path, state_path: Path | None = None) -> list[dict[str, Any]]:
+    """One turn per API message that has message.usage (see ``_Usage``), reading on from ``state_path`` if given."""
+    return _read_usage(transcript_path, state_path).turns()
+
+
+def _poll_for_usage_turns(transcript_path: Path, state_path: Path | None = None) -> list[dict[str, Any]]:
     """Poll up to _POLL_ATTEMPTS × _POLL_INTERVAL_S for usage turns to appear.
 
     Bash lines 60-65: on very short sessions Claude Code can fire Stop before
@@ -230,7 +472,7 @@ def _poll_for_usage_turns(transcript_path: Path) -> list[dict[str, Any]]:
     Zero latency on the happy path (first attempt finds usage and returns).
     """
     for attempt in range(_POLL_ATTEMPTS):
-        turns = _read_usage_turns(transcript_path)
+        turns = _read_usage_turns(transcript_path, state_path)
         if turns:
             return turns
         if attempt < _POLL_ATTEMPTS - 1 and _POLL_INTERVAL_S > 0:
@@ -248,10 +490,12 @@ def _compute_cost_usd(turns: list[dict[str, Any]]) -> float:
     cache writes split by TTL.
     """
     total = 0.0
+    rates_of: dict[str | None, dict[str, float]] = {}  # a session uses a handful of models over thousands of turns
     for t in turns:
         msg = t.get("message") or {}
         usage = msg.get("usage") or {}
-        rates = _model_rates(msg.get("model"))
+        model = msg.get("model")
+        rates = rates_of.get(model) or rates_of.setdefault(model, _model_rates(model))
         i = usage.get("input_tokens") or 0
         o = usage.get("output_tokens") or 0
         cr = usage.get("cache_read_input_tokens") or 0
@@ -292,23 +536,219 @@ def _first_unknown_model(turns: list[dict[str, Any]]) -> str:
     jq selects all unknowns then takes `.[0]` — so iteration order = transcript
     order. Returns "" if all turns use known models.
     """
+    known: set[str] = set()
     for t in turns:
         model = (t.get("message") or {}).get("model") or ""
+        if model in known:
+            continue
         if not _is_known_model(model):
             return model
+        known.add(model)
     return ""
 
 
 def _append_row(record: dict[str, Any], vault: Path | None = None) -> None:
-    """Append one compact JSON line to the tracker. Best-effort — never raises."""
+    """Append one compact JSON line to the tracker. Best-effort — never raises.
+
+    What every engine before #924 did on each Stop, and still the fallback when
+    the row can't be replaced (``_write_row``): a session's extra rows are
+    dropped by the next Stop that can.
+    """
     tracker = _tracker_path(vault)
     try:
         tracker.parent.mkdir(parents=True, exist_ok=True)
-        with tracker.open("a", encoding="utf-8") as f:
-            # Compact output to match `jq -nc` (bash line 41 etc.).
-            f.write(json.dumps(record, separators=(",", ":")) + "\n")
+        with safe_write.open_append(tracker) as f:
+            f.write(_dumped(record) + "\n")
     except OSError:
         pass
+
+
+# How long a Stop waits for the tracker's lock before it appends instead. Each holder has it for one read and
+# one write of the file (milliseconds), so this is only reached when a holder is stuck.
+_LOCK_WAIT_S = 2.0
+_LOCK_POLL_S = 0.01
+# Rebuilds before giving up on a file that a writer with no lock (an older engine) keeps appending to.
+_REWRITE_TRIES = 3
+
+
+def _lock_path(tracker: Path) -> Path:
+    return tracker.with_name(tracker.name + ".lock")
+
+
+@contextmanager
+def _rows_lock(tracker: Path) -> Iterator[bool]:
+    """Hold the tracker's flock for the block; False, holding nothing, when it isn't free within ``_LOCK_WAIT_S``.
+
+    Raises OSError when the lock file can't be opened. Never waits without limit:
+    a hook that hangs would hang every session's Stop.
+    """
+    with safe_write.open_lock(_lock_path(tracker)) as fh:
+        deadline = time.monotonic() + _LOCK_WAIT_S
+        held = False
+        while not held:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held = True
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(_LOCK_POLL_S)
+        yield held  # closing the file releases the lock
+
+
+def _row_key(row: object) -> tuple[str, str | None] | None:
+    """What makes two rows the same session's: its id and mode. None for a row with no session id.
+
+    The mode is part of the key because the schedule reads the newest ``ts`` per
+    ``scout_mode`` from this file (``schedule_tick._read_last_fire_index``): each
+    mode's last row has to stay. The cost: a session whose mode changes part-way
+    (its cwd leaves the vault, say) keeps two rows, and each holds the session's
+    running total at that row's last Stop, so a reader that adds rows up counts
+    the earlier part twice. A reader that wants one figure per session takes the
+    last row per ``session_id``.
+    """
+    if not isinstance(row, dict):
+        return None
+    session_id, mode = row.get("session_id"), row.get("scout_mode")
+    if not isinstance(session_id, str) or not session_id:
+        return None
+    return session_id, mode if isinstance(mode, str) else None
+
+
+def _dumped(record: dict[str, Any]) -> str:
+    # Compact output to match `jq -nc` (bash line 41 etc.).
+    return json.dumps(record, separators=(",", ":"))
+
+
+def _settled(row: dict[str, Any], earlier: dict[str, Any] | None) -> dict[str, Any]:
+    """``row``, the session's newer row, unless it has no turns and ``earlier`` has some.
+
+    A Stop that found nothing to count (the transcript was missing, or had no
+    usage yet) says nothing about what the session used before. Then ``earlier``
+    stands, with the newer row's clock, so the newest ``ts`` per mode is what a
+    plain append gave.
+    """
+    if earlier is None or row.get("num_turns") or not earlier.get("num_turns"):
+        return row
+    return {**earlier, **{key: row[key] for key in ("ts", "ts_et") if key in row}}
+
+
+def _merged_rows(data: bytes, record: dict[str, Any]) -> tuple[bytes, dict[str, Any]]:
+    """The tracker's new content, and ``record`` as it goes in: last at the end, one row per session and mode.
+
+    Of several rows for one session and mode the last in the file wins, where it
+    stands, and ``record`` wins over all of them; a row with no turns never
+    wins over one that has some (``_settled``), whether it is ``record`` or was
+    appended to the file by an older engine or a Stop that could not get the
+    lock. A line that isn't a row, and a row with no session id, are kept as
+    they are.
+    """
+    lines: dict[object, bytes] = {}
+    rows: dict[object, dict[str, Any]] = {}
+    for n, line in enumerate(data.split(b"\n")):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):  # RecursionError: a line nested too deep, which is not a ValueError
+            row = None
+        key = _row_key(row)
+        if key is None:
+            lines[n] = line
+            continue
+        lines.pop(key, None)
+        settled = _settled(row, rows.get(key))
+        lines[key] = line if settled is row else _dumped(settled).encode("utf-8")
+        rows[key] = settled
+    own = _row_key(record)
+    written = record
+    if own is not None:
+        lines.pop(own, None)
+        written = _settled(record, rows.get(own))
+    lines[own if own is not None else -1] = _dumped(written).encode("utf-8")
+    return b"\n".join(lines.values()) + b"\n", written
+
+
+def _pread(fd: int, end: int, start: int = 0) -> bytes:
+    """Bytes ``start`` to ``end`` of ``fd``, without moving its position."""
+    chunks: list[bytes] = []
+    at = start
+    while at < end:
+        chunk = os.pread(fd, end - at, at)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        at += len(chunk)
+    return b"".join(chunks)
+
+
+def _carry_over(dir_fd: int, name: str, late: bytes) -> None:
+    """Append ``late``, rows a writer added to the file just replaced, to the file that replaced it.
+
+    Best-effort: the session's own row is already in place, and these rows were
+    lost before this existed. They may repeat a session; the next Stop tidies.
+    """
+    if not late.strip():
+        return
+    if not late.endswith(b"\n"):
+        late += b"\n"  # or the next append would be glued to it
+    with suppress(OSError), safe_write.open_append_at(dir_fd, name) as f:
+        while late:  # the bytes as they are: they need not be UTF-8
+            late = late[os.write(f.fileno(), late) :]
+
+
+def _replace_row(tracker: Path, record: dict[str, Any]) -> dict[str, Any]:
+    """Rewrite the tracker with ``record`` in place of the session's last row; return the row written.
+
+    Call with the tracker's lock held. The file is opened as an append is (no
+    symlink, hard link or non-file: ``safe_write``), read whole, and replaced by
+    a temp file renamed over it, so a reader sees the old file or the new one
+    and a crash before the rename leaves the old one.
+
+    A writer that takes no lock (an older engine, or this one when the lock was
+    busy) can append while this runs. Rows it adds before the size is checked
+    again cause a rebuild; if the file keeps growing the row is appended
+    instead. Rows it adds to the old file after that check are read from the
+    old file once it is replaced, and appended to the new one. What is left is
+    a writer that opened the old file before the rename and writes after that
+    last read: its row is lost.
+    Raises OSError when the file can't be opened or replaced.
+    """
+    dir_fd = os.open(tracker.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0))
+    try:
+        with safe_write.open_append_at(dir_fd, tracker.name) as f:
+            fd = f.fileno()
+            for _ in range(_REWRITE_TRIES):
+                size = os.fstat(fd).st_size
+                content, written = _merged_rows(_pread(fd, size), record)
+                if os.fstat(fd).st_size != size:
+                    continue
+                safe_write.atomic_write_bytes(tracker, content)
+                _carry_over(dir_fd, tracker.name, _pread(fd, os.fstat(fd).st_size, size))
+                return written
+            f.write(_dumped(record) + "\n")
+            return record
+    finally:
+        os.close(dir_fd)
+
+
+def _write_row(record: dict[str, Any], vault: Path | None = None) -> dict[str, Any]:
+    """Keep ``record`` as the session's one row in the tracker; return the row as written.
+
+    Best-effort — never raises. When the row can't be replaced (the lock is
+    held too long, the rewrite fails for any reason at all) it is appended, as
+    before #924: whatever is in the file, a Stop must leave its row.
+    """
+    tracker = _tracker_path(vault)
+    try:
+        tracker.parent.mkdir(parents=True, exist_ok=True)
+        with _rows_lock(tracker) as held:
+            if held:
+                return _replace_row(tracker, record)
+    except Exception:  # noqa: BLE001, S110 - anything the file's content can raise: fall back to the append
+        pass
+    _append_row(record, vault)
+    return record
 
 
 # usage-tracker.jsonl rows this hook writes carry this source (write-session-cost.sh writes
@@ -359,7 +799,7 @@ def record_run_cost(vault: Path, *, mode: str, session_id: str, cost_usd: float,
         row["model"] = model
     try:
         tracker.parent.mkdir(parents=True, exist_ok=True)
-        with tracker.open("a", encoding="utf-8") as f:
+        with safe_write.open_append(tracker) as f:
             f.write(json.dumps(row, separators=(",", ":")) + "\n")
     except OSError:
         return 0.0
@@ -376,8 +816,18 @@ def _make_event(record: dict[str, Any]) -> Event:
     )
 
 
+def _record_reliance(payload: dict[str, Any], transcript_path: Path | None, ctx: run_context.RunContext) -> None:
+    """Count which Scout surfaces an owner session used. A side effect: nothing it raises escapes the hook."""
+    try:
+        from scout.changes import reliance
+
+        reliance.record_reliance(payload, transcript_path, ctx, os.environ, now=datetime.now(UTC))
+    except Exception:
+        pass
+
+
 def run(*, stdin: IO[str] | None = None) -> Event | None:
-    """Read Stop-hook payload, sum transcript usage, append one row, return Event.
+    """Read Stop-hook payload, sum transcript usage, keep the session's row, return Event.
 
     Returns:
         - Event in all success and recoverable-error paths (transcript_not_found,
@@ -393,13 +843,22 @@ def run(*, stdin: IO[str] | None = None) -> Event | None:
     if not isinstance(payload, dict):
         return None
 
-    session_id = str(payload.get("session_id") or "")
     transcript_path_str = str(payload.get("transcript_path") or "")
-    cwd = str(payload.get("cwd") or "")
     transcript_path = Path(transcript_path_str).expanduser() if transcript_path_str else None
     if transcript_path is not None and not transcript_path.is_file():
         transcript_path = None
     ctx = run_context.resolve(payload, transcript_path)
+    try:
+        return _record_tokens(payload, transcript_path, ctx)
+    finally:
+        # After the token row is on disk, so a slow reliance pass can't cost the session its row.
+        _record_reliance(payload, transcript_path, ctx)
+
+
+def _record_tokens(payload: dict[str, Any], transcript_path: Path | None, ctx: run_context.RunContext) -> Event:
+    """Sum the transcript's usage, keep the session's tracker row (and a prompt-named run's cost), return the Event."""
+    session_id = str(payload.get("session_id") or "")
+    cwd = str(payload.get("cwd") or "")
     scout_mode = ctx.mode or "manual"
 
     # Guard 1 + 2: missing / empty transcript path (bash line 40 `[ -z ... ]`), or no such
@@ -411,11 +870,14 @@ def run(*, stdin: IO[str] | None = None) -> Event | None:
             cwd=cwd,
             error="transcript_not_found",
         )
-        _append_row(record, ctx.vault)
-        return _make_event(record)
+        return _make_event(_write_row(record, ctx.vault))
 
     # File exists but may still be flushing; poll up to ~3s for usage turns.
-    turns = _poll_for_usage_turns(transcript_path)
+    tracker = _tracker_path(ctx.vault)
+    state_path = _state_path(tracker, session_id)
+    turns = _poll_for_usage_turns(transcript_path, state_path)
+    if state_path is not None:
+        _sweep(tracker)
     if not turns:
         record = _zero_row(
             session_id=session_id,
@@ -423,8 +885,7 @@ def run(*, stdin: IO[str] | None = None) -> Event | None:
             cwd=cwd,
             error="no_usage_turns",
         )
-        _append_row(record, ctx.vault)
-        return _make_event(record)
+        return _make_event(_write_row(record, ctx.vault))
 
     # Vectorize the four token sums in a single pass.
     input_tokens = 0
@@ -459,7 +920,7 @@ def run(*, stdin: IO[str] | None = None) -> Event | None:
         "duration_ms": 0,  # reserved; bash always writes 0
         "error": error,
     }
-    _append_row(record, ctx.vault)
+    record = _write_row(record, ctx.vault)
     if ctx.mode and ctx.mode_source == run_context.SOURCE_PROMPT and session_id:
         record_run_cost(ctx.vault, mode=ctx.mode, session_id=session_id, cost_usd=cost_usd, model=primary)
     return _make_event(record)

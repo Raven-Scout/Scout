@@ -66,7 +66,21 @@ RUNS: list[tuple[float, int, str, str, dict]] = [
     ),
     # Started 30 s into the minute the next row's run started in, while it held the lock.
     (66 + 2.5 / 60, 0, "evening-consolidation", "scout", {"outcome": "skipped_lock", "log_pid": 48213}),
-    (66, 3, "evening-consolidation", "scout", {"outcome": "ok", "model": "sonnet", **PROTECTED}),
+    # On Antigravity, which keeps an events file: Scout's gate denied three of its tool calls (plan 2F.1). It is
+    # the slot's newest run that names a runtime, so health shows agent_runtime.denied_calls.
+    (
+        66,
+        3,
+        "evening-consolidation",
+        "scout",
+        {
+            "outcome": "ok",
+            "model": "gemini-4-neon-medium",
+            **PROTECTED,
+            "agent_runtime": "antigravity",
+            "denied_actions": 3,
+        },
+    ),
     (
         51,
         4,
@@ -104,6 +118,10 @@ RUNS: list[tuple[float, int, str, str, dict]] = [
             "exit_code": 1,
             "failure_class": "network",
             "model": "opus",
+            # Signed in with the stored token: none of the claude.ai connectors (spec 2026-12-08 §7).
+            "sign_in": "token",
+            "claude_ai_tools": 0,
+            "claude_ai_servers": 0,
             **PROTECTED,
         },
     ),
@@ -114,7 +132,16 @@ RUNS: list[tuple[float, int, str, str, dict]] = [
         5,
         "morning-briefing",
         "scout",
-        {"outcome": "ok", "model": "sonnet", **PROTECTED, "sandbox": "off", "sandbox_source": "switch"},
+        {
+            "outcome": "ok",
+            "model": "sonnet",
+            **PROTECTED,
+            "sandbox": "off",
+            "sandbox_source": "switch",
+            "sign_in": "login",
+            "claude_ai_tools": 335,
+            "claude_ai_servers": 2,
+        },
     ),
     (3.5, 0, "morning-briefing", "scout", {"outcome": "skipped_gates", "failure_class": "gates_unsafe_endpoint"}),
 ]
@@ -205,6 +232,10 @@ def test_the_fixture_covers_every_outcome_the_app_names(tmp_path, monkeypatch):
     assert {r["sandbox"] for r in runs} >= {"enforced", "off", "failed", None}
     assert {r["integrity"] for r in runs} >= {"clean", "restored", None}
     assert any(r["resets_at"] for r in runs) and any(r["awake_s"] for r in runs)
+    # How each run signed in and how many claude.ai connector tools it got; null for older runners.
+    signed = {(r["sign_in"], r["claude_ai_tools"], r["claude_ai_servers"]) for r in runs}
+    assert signed == {("login", 335, 2), ("token", 0, 0), (None, None, None)}
+    assert all(r["sign_in_reason"] is None for r in runs)
     finished = [r["finished_at"] for r in runs]
     assert finished == sorted(finished, reverse=True)
     # Two runs started in one minute, each with its own log.
@@ -225,6 +256,17 @@ def test_the_fixture_carries_findings_with_fixes(tmp_path, monkeypatch):
     assert today["severity"] == "yellow" and today["summary"].startswith("weekly-research (at 05:00, network)")
     assert all(f["fix"] for f in rh["findings"] if f["severity"] != "note")
     assert all({"detail", "log", "until"} <= set(f) for f in rh["findings"])
+
+
+def test_the_fixture_carries_an_agy_run_with_denied_calls(tmp_path, monkeypatch):
+    doc = json.loads(_render(tmp_path, monkeypatch))
+    (agy,) = [r for r in doc["runs"] if r["agent_runtime"] == "antigravity"]
+    assert agy["denied_actions"] == 3
+    # Every other run is Claude Code's or a skip: null, never 0.
+    assert all(r["denied_actions"] is None for r in doc["runs"] if r is not agy)
+    denied = next(f for f in doc["health"]["findings"] if f["id"] == "agent_runtime.denied_calls")
+    assert denied["severity"] == "yellow" and "3 tool calls denied" in denied["summary"]
+    assert denied["log"] == f".scout-logs/{agy['log']}"
 
 
 def test_no_machine_or_vault_content_leaks(tmp_path, monkeypatch):

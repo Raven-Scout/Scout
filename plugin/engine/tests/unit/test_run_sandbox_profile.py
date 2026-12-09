@@ -75,7 +75,7 @@ def test_the_switch_file_and_the_pointer_venv_are_protected_in_both_layers(world
     (state / "engine.json").write_text(json.dumps({"python": str(venv / "bin" / "python")}))
     hook_paths._ROOTS_CACHE.clear()
     switch = state / hook_paths.SANDBOX_SWITCH_NAME
-    assert hook_paths.protected_write(switch, vault, env) == hook_paths.ENGINE
+    assert hook_paths.protected_write(switch, vault, env) == hook_paths.OWNER_STATE
     assert hook_paths.protected_write(venv / "lib" / "x.py", vault, env) == hook_paths.ENGINE
     rules = _rules(vault, env)
     assert sbx.decide(rules, str(switch)) == "deny"
@@ -208,7 +208,7 @@ def test_run_work_in_the_vault_is_allowed(world, rel: str) -> None:
         ".claude/todos/t.json",
         ".claude/shell-snapshots/s",
         ".claude/session-env/e",
-        ".config/gh/hosts.yml",
+        ".local/state/gh/device-id",  # gh's own state (update checks): its config folder is protected
         ".local/state/scout/self-update.json",
     ],
 )
@@ -308,6 +308,99 @@ def test_ssh_is_denied_except_known_hosts(world) -> None:
         assert sbx.decide(rules, str(ssh / rel)) == "deny", rel
     for rel in sbx.SSH_WRITABLE:
         assert sbx.decide(rules, str(ssh / rel)) == "allow", rel
+
+
+def test_the_github_cli_config_is_denied_to_writes_but_stays_readable(world) -> None:
+    """`gh alias set --shell x '…'` (or an edited config.yml / hosts.yml) would run on the owner's next `gh`. Every
+    `gh` call reads hosts.yml, so reads stay allowed."""
+    home, vault, env = world
+    env.pop("GH_CONFIG_DIR", None)
+    gh = home / ".config" / "gh"
+    assert hook_paths.protected_write(gh / "config.yml", vault, env) == hook_paths.GH_CONFIG
+    rules = _rules(vault, env)
+    for rel in ("config.yml", "hosts.yml", "new-file", "sub/dir/x"):
+        assert sbx.decide(rules, str(gh / rel)) == "deny", rel
+        assert sbx.decide(rules, str(gh / rel), "read") == "allow", rel
+    assert sbx.decide(rules, str(gh), "unlink") == "deny"
+    # Only gh's own folder: the rest of ~/.config, and gh's state folder (device-id, update checks), stay writable.
+    assert sbx.decide(rules, str(home / ".config" / "other-tool" / "x")) == "allow"
+    assert sbx.decide(rules, str(home / ".local" / "state" / "gh" / "device-id")) == "allow"
+
+
+def test_gh_config_dir_and_xdg_config_home_are_protected_resolved_and_as_spelled(world, tmp_path: Path) -> None:
+    home, vault, env = world
+    real = tmp_path / "real-gh"
+    real.mkdir()
+    link = tmp_path / "gh-link"
+    link.symlink_to(real)
+    env["GH_CONFIG_DIR"] = str(link)
+    env["XDG_CONFIG_HOME"] = str(tmp_path / "xdg")
+    hook_paths._ROOTS_CACHE.clear()
+    assert hook_paths.gh_config_dirs(env)[:2] == [link, tmp_path / "xdg" / "gh"]
+    for path in (link / "hosts.yml", real / "config.yml", tmp_path / "xdg" / "gh" / "config.yml"):
+        assert hook_paths.protected_write(path, vault, env) == hook_paths.GH_CONFIG, path
+    rules = _rules(vault, env)
+    for path in (real / "config.yml", tmp_path / "xdg" / "gh" / "hosts.yml", home / ".config" / "gh" / "config.yml"):
+        assert sbx.decide(rules, str(path)) == "deny", path
+        assert sbx.decide(rules, str(path), "read") == "allow", path
+
+
+def test_the_roots_cache_follows_gh_config_dir(world, tmp_path: Path) -> None:
+    _, vault, env = world
+    env.pop("GH_CONFIG_DIR", None)
+    target = tmp_path / "elsewhere" / "config.yml"
+    assert hook_paths.protected_write(target, vault, env) is None
+    env["GH_CONFIG_DIR"] = str(target.parent)
+    assert hook_paths.protected_write(target, vault, env) == hook_paths.GH_CONFIG
+
+
+def test_gh_extensions_are_denied_to_writes_but_stay_readable(world, tmp_path: Path) -> None:
+    """A run that overwrote an installed extension's executable, or planted a new one, would run on the owner's next
+    `gh <extension>`. Both the default folder and $XDG_DATA_HOME/gh."""
+    home, vault, env = world
+    env["XDG_DATA_HOME"] = str(tmp_path / "xdg-data")
+    hook_paths._ROOTS_CACHE.clear()
+    rules = _rules(vault, env)
+    for base in (home / ".local" / "share" / "gh", tmp_path / "xdg-data" / "gh"):
+        for rel in ("extensions/gh-x/gh-x", "extensions/gh-new/gh-new", "extensions/gh-x/manifest.yml"):
+            assert hook_paths.protected_write(base / rel, vault, env) == hook_paths.GH_EXTENSIONS, (base, rel)
+            assert sbx.decide(rules, str(base / rel)) == "deny", (base, rel)
+            assert sbx.decide(rules, str(base / rel), "read") == "allow", (base, rel)
+    assert sbx.decide(rules, str(home / ".local" / "share" / "other-tool" / "x")) == "allow"
+
+
+def test_the_roots_cache_follows_xdg_data_home(world, tmp_path: Path) -> None:
+    _, vault, env = world
+    env.pop("XDG_DATA_HOME", None)
+    target = tmp_path / "data" / "gh" / "extensions" / "gh-x" / "gh-x"
+    assert hook_paths.protected_write(target, vault, env) is None
+    env["XDG_DATA_HOME"] = str(tmp_path / "data")
+    assert hook_paths.protected_write(target, vault, env) == hook_paths.GH_EXTENSIONS
+
+
+def test_a_missing_config_or_data_folder_cant_be_made_a_link(world, tmp_path: Path) -> None:
+    """With ~/.config (or ~/.local/share) missing, a run could `ln -s <its folder> ~/.config` and plant gh/ or git/
+    config through it. The folders are protected by name: made, linked or removed only by the owner; what else sits
+    in them stays a run's to write."""
+    home, vault, env = world
+    env["XDG_CONFIG_HOME"] = str(tmp_path / "xdg-config")
+    env["XDG_DATA_HOME"] = str(tmp_path / "xdg-data")
+    hook_paths._ROOTS_CACHE.clear()
+    rules = _rules(vault, env)
+    cases = {
+        home / ".config": hook_paths.GH_CONFIG,
+        tmp_path / "xdg-config": hook_paths.GH_CONFIG,
+        home / ".local" / "share": hook_paths.GH_EXTENSIONS,
+        tmp_path / "xdg-data": hook_paths.GH_EXTENSIONS,
+    }
+    for folder, form in cases.items():
+        assert not folder.exists(), folder
+        assert hook_paths.protected_write(folder, vault, env) == form, folder
+        for op in ("write", "unlink"):
+            assert sbx.decide(rules, str(folder), op) == "deny", (folder, op)
+        assert sbx.decide(rules, str(folder / "other-tool" / "x")) == "allow", folder
+        assert hook_paths.protected_write(folder / "other-tool" / "x", vault, env) is None, folder
+    assert (home / ".config", hook_paths.GH_CONFIG) in hook_paths.config_parent_folders(env)
 
 
 def test_local_bin_is_protected_in_both_layers(world) -> None:
@@ -487,3 +580,280 @@ def test_status_failed_on_a_bad_list_or_self_test(world, monkeypatch) -> None:
     assert (result.status, result.exit_code, result.profile) == ("failed", 3, "")
     monkeypatch.setattr(hook_paths, "protected_specs", lambda *_a, **_k: [])
     assert _prepare(vault, env).status == "failed"
+
+
+def test_the_kernel_denies_runs_the_agents_inbox_copies(tmp_path: Path) -> None:
+    """#550 V4b1: what agents proposed is untrusted text a run never reads (and never writes)."""
+    from scout.sandbox import profile
+
+    vault = tmp_path / "vault"
+    (vault / ".scout-inbox" / "agents").mkdir(parents=True)
+    rules = profile.build_rules(vault, {"HOME": str(tmp_path / "home")})
+    for op in ("file-read-data", "file-write*"):
+        assert any(r.action == "deny" and r.op == op and r.path.endswith("/.scout-inbox/agents") for r in rules), op
+
+
+# -- HOME and the account's home -------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def account(world, monkeypatch, _owner_store_follows_home) -> Path:
+    """The account database names a home other than the run's HOME (a custom launch, a harness, ``sudo -E``)."""
+    import pwd
+    import types
+
+    home, _, _ = world
+    folder = home.parent / "account"
+    folder.mkdir()
+    monkeypatch.setattr(hook_paths, "account_home", _owner_store_follows_home)  # the real lookup
+    monkeypatch.setattr(pwd, "getpwuid", lambda _uid: types.SimpleNamespace(pw_dir=str(folder)))
+    hook_paths._ROOTS_CACHE.clear()
+    return folder
+
+
+def test_homes_is_home_then_the_accounts_when_they_differ(world, account) -> None:
+    home, _, env = world
+    assert hook_paths.homes(env) == [home, account]
+    assert hook_paths.homes({**env, "HOME": str(account)}) == [account]
+    link = account.parent / "home-link"
+    link.symlink_to(account)
+    assert hook_paths.homes({**env, "HOME": str(link)}) == [link]  # the same folder: one home
+
+
+def test_a_home_spelled_in_another_case_is_the_same_home_on_a_case_insensitive_disk(
+    world, account, monkeypatch
+) -> None:
+    """``HOME=/users/x`` for an account home ``/Users/x`` is one folder on APFS: one home, and the account home
+    adds no rule to what ``$HOME`` alone gives (no per-user path written twice, once per spelling)."""
+    _, vault, env = world
+    variant = {**env, "HOME": str(account).swapcase()}
+    if not os.path.isdir(variant["HOME"]):
+        pytest.skip("case-sensitive disk: another case is another folder")
+    assert hook_paths.homes(variant) == [Path(variant["HOME"])]
+    with_account = set(_rules(vault, variant))
+    monkeypatch.setattr(hook_paths, "account_home", lambda: hook_paths.NO_ACCOUNT_HOME)
+    hook_paths._ROOTS_CACHE.clear()
+    assert with_account == set(_rules(vault, variant))
+
+
+def test_a_missing_home_is_compared_case_folded(world, account, monkeypatch) -> None:
+    """When a home doesn't exist (nothing to stat), the two are compared as the roots are: real path, case-folded."""
+    _, _, env = world
+    gone = account.parent / "Gone"
+    monkeypatch.setattr(hook_paths, "account_home", lambda: gone)
+    assert hook_paths.homes({**env, "HOME": str(gone).swapcase()}) == [Path(str(gone).swapcase())]
+    assert hook_paths.homes({**env, "HOME": str(account)}) == [account, gone]
+
+
+def test_the_roots_cache_follows_the_account_home(world, account, monkeypatch) -> None:
+    """The account's home isn't in the environment, so it is part of the roots cache's key: one process asked
+    again after it changes (a test that patches it) gets the new home's roots, not the old ones."""
+    _, vault, env = world
+    store = hook_paths.CHANGES_OWNER_NAME
+    first = account / ".local" / "state" / "scout" / store / "run-commits.jsonl"
+    assert hook_paths.protected_write(first, vault, env) == hook_paths.OWNER_STATE
+    other = account.parent / "other-account"
+    other.mkdir()
+    monkeypatch.setattr(hook_paths, "account_home", lambda: other)
+    second = other / ".local" / "state" / "scout" / store / "run-commits.jsonl"
+    assert hook_paths.protected_write(second, vault, env) == hook_paths.OWNER_STATE
+    assert hook_paths.protected_write(first, vault, env) is None  # no longer a home of this process
+
+
+def test_homes_ignores_an_account_with_no_home(world, monkeypatch, _owner_store_follows_home) -> None:
+    import pwd
+
+    home, _, env = world
+    monkeypatch.setattr(hook_paths, "account_home", _owner_store_follows_home)
+
+    def missing(_uid):
+        raise KeyError("no such user")
+
+    monkeypatch.setattr(pwd, "getpwuid", missing)
+    assert hook_paths.account_home() == hook_paths.NO_ACCOUNT_HOME
+    assert hook_paths.homes(env) == [home]
+
+
+@pytest.mark.parametrize("name", hook_paths.OWNER_STATE_NAMES)
+def test_an_owner_store_under_the_account_home_is_denied_when_home_is_elsewhere(world, account, name) -> None:
+    """A run whose HOME is a temp dir can't write the owner stores under the account's home, from either layer,
+    and the copies under its HOME stay protected too."""
+    home, vault, env = world
+    rules = _rules(vault, env)
+    for base in (account, home):
+        target = base / ".local" / "state" / "scout" / name
+        for path in [target, *([] if target.suffix else [target / "run-commits.jsonl"])]:  # a folder: all of it
+            assert hook_paths.protected_write(path, vault, env) == hook_paths.OWNER_STATE, path
+            assert sbx.decide(rules, str(path)) == "deny", path
+
+
+def test_the_changes_owner_store_the_engine_writes_is_the_one_denied(world, account) -> None:
+    """The store scout.changes.store reads and writes (the account's home, whatever HOME says) is in the deny list
+    of a run whose HOME is a temp dir: a run can't add rows to the run-commit ledger or the engagement rows."""
+    from scout.changes import store
+
+    home, vault, env = world
+    owner = store.owner_dir(env)
+    assert owner == account / ".local" / "state" / "scout" / hook_paths.CHANGES_OWNER_NAME
+    assert not owner.is_relative_to(home)
+    rules = _rules(vault, env)
+    for rel in ("run-commits.jsonl", "engagement.jsonl", "settings.json"):
+        assert hook_paths.protected_write(owner / rel, vault, env) == hook_paths.OWNER_STATE, rel
+        assert sbx.decide(rules, str(owner / rel)) == "deny", rel
+
+
+def test_the_lab_veto_store_is_denied_under_both_homes(world, account) -> None:
+    """The run brokers' owner folder (its limits, counts and the Lab's vetoes) is protected as a tree."""
+    home, vault, env = world
+    rules = _rules(vault, env)
+    for base in (account, home):
+        vetoes = base / ".local" / "state" / "scout" / hook_paths.RUN_BROKERS_NAME / "lab-vetoes.jsonl"
+        assert hook_paths.protected_write(vetoes, vault, env) == hook_paths.OWNER_STATE
+        assert sbx.decide(rules, str(vetoes)) == "deny"
+
+
+def test_the_owners_comment_record_is_denied_under_both_homes(world, account) -> None:
+    """The record scout.lab.vouch reads (the account's home, whatever HOME says) and the copy under a run's own HOME
+    are both denied in the kernel profile: a run can't vouch for a comment it wrote by hand (review of #831)."""
+    from scout.lab import vouch
+
+    home, vault, env = world
+    assert vouch.store_path().is_relative_to(account)
+    rules = _rules(vault, env)
+    for base in (account, home):
+        store = base / ".local" / "state" / "scout" / hook_paths.RUN_BROKERS_NAME / vouch.STORE_NAME
+        assert hook_paths.protected_write(store, vault, env) == hook_paths.OWNER_STATE
+        assert sbx.decide(rules, str(store)) == "deny"
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        ".gitconfig",
+        ".config/git/config",
+        ".zshrc",
+        "Library/LaunchAgents/x.plist",
+        ".claude/settings.json",
+        ".claude/CLAUDE.md",
+        ".claude.json",
+        ".codex/config.toml",
+        ".scout-secrets/linear-api-key",
+        ".ssh/config",
+        ".config/gh/config.yml",
+        ".config/gh/hosts.yml",
+        ".local/share/gh/extensions/gh-x/gh-x",
+        ".local/state/scout/engine.json",
+    ],
+)
+def test_every_per_user_path_is_denied_under_the_account_home_too(world, account, rel) -> None:
+    _, vault, env = world
+    assert sbx.decide(_rules(vault, env), str(account / rel)) == "deny", rel
+
+
+def test_the_account_homes_claude_and_ssh_carve_outs_stay_writable(world, account) -> None:
+    """ssh adds to the account's known_hosts whatever HOME says, and claude may keep its sessions there."""
+    _, vault, env = world
+    rules = _rules(vault, env)
+    for rel in sbx.SSH_WRITABLE:
+        assert sbx.decide(rules, str(account / ".ssh" / rel)) == "allow", rel
+    for name in sbx.CLAUDE_HOME_CARVE_DIRS:
+        assert sbx.decide(rules, str(account / ".claude" / name / "x")) == "allow", name
+    assert sbx.decide(rules, str(account / "Documents" / "x.txt")) == "allow"
+
+
+def test_the_owners_hugging_face_login_is_a_secret_under_both_homes(world, account) -> None:
+    """Review of #831: the Lab's weights fetch reads the owner's Hugging Face login outside every run; a run neither
+    reads nor writes it (the token file and huggingface_hub's every-login stored_tokens), nor removes its folder."""
+    home, vault, env = world
+    rules = _rules(vault, env)
+    for base in (home, account):
+        folder = base / ".cache" / "huggingface"
+        for name in hook_paths.HF_TOKEN_NAMES:
+            assert sbx.decide(rules, str(folder / name), "read") == "deny", (base, name)
+            assert sbx.decide(rules, str(folder / name), "write") == "deny", (base, name)
+            assert hook_paths.secret_read(folder / name, env) == hook_paths.SECRETS
+            assert hook_paths.protected_write(folder / name, vault, env) == hook_paths.SECRETS
+        assert sbx.decide(rules, str(folder), "unlink") == "deny"
+        # The rest of the Hub's cache stays a run's: its downloaded files, its own cache folders.
+        assert sbx.decide(rules, str(folder / "hub" / "models--org--m" / "x"), "read") == "allow"
+        assert sbx.decide(rules, str(folder / "hub" / "models--org--m" / "x"), "write") == "allow"
+        assert hook_paths.secret_read(folder / "hub" / "x", env) is None
+
+
+def test_hf_home_and_the_token_path_from_the_environment_are_secrets(world) -> None:
+    home, vault, env = world
+    env.update(HF_HOME=str(home / "hf"), XDG_CACHE_HOME=str(home / "xdg"), HF_TOKEN_PATH=str(home / "tok" / "t"))
+    hook_paths._ROOTS_CACHE.clear()
+    rules = _rules(vault, env)
+    for path in (home / "hf" / "token", home / "hf" / "stored_tokens", home / "xdg" / "huggingface" / "token",
+                 home / "tok" / "t", home / ".cache" / "huggingface" / "token"):  # fmt: skip
+        assert sbx.decide(rules, str(path), "read") == "deny", path
+        assert hook_paths.secret_read(path, env) == hook_paths.SECRETS, path
+
+
+def test_the_lab_weights_cache_is_read_only_to_a_run_under_both_homes(world, account) -> None:
+    """Review of #831: the supervisor fetches into the cache unsandboxed, as the owner. A run writes none of it (a
+    planted link aimed that fetch at the owner's agent settings; an edited index.json swaps recorded weights), and
+    can't put a link at a missing Scout folder above it; it may still read it, and write the Scout folder's other
+    entries."""
+    home, vault, env = world
+    rules = _rules(vault, env)
+    text = sbx.render(rules)
+    rev = "1" * 40
+    for base in (home, account):
+        cache = base.joinpath(*hook_paths.LAB_WEIGHTS_REL)
+        assert cache in hook_paths.lab_weights_dirs(env)
+        for rel in ("", "index.json", ".index.json.part", ".lock", "evilorg", f"evilorg/model/{rev}",
+                    f"org/m/{rev}/model.safetensors", f"org/m/{rev}/sub/config.json"):  # fmt: skip
+            target = cache / rel if rel else cache
+            assert hook_paths.protected_write(target, vault, env) == hook_paths.LAB_WEIGHTS, rel
+            assert sbx.decide(rules, str(target)) == "deny", rel
+            assert sbx.decide(rules, str(target), "unlink") == "deny", rel
+            assert sbx.decide(rules, str(target), "read") == "allow", rel
+        # The kernel's own rule, as rendered: a subpath deny of the whole cache.
+        assert sbx.Rule("deny", "file-write*", "subpath", str(cache)) in rules
+        assert f"(subpath {sbx._quote(str(cache))})" in text
+        # The Scout folder above it: that one name (no link in its place, no rename), not what else it holds.
+        assert hook_paths.protected_write(cache.parent, vault, env) == hook_paths.LAB_WEIGHTS
+        assert hook_paths.removes_protected(cache.parent, vault, env) == hook_paths.LAB_WEIGHTS
+        assert sbx.decide(rules, str(cache.parent)) == "deny"
+        assert sbx.decide(rules, str(cache.parent), "unlink") == "deny"
+        assert sbx.decide(rules, str(cache.parent / "other" / "x")) == "allow"
+        assert hook_paths.protected_write(cache.parent / "other" / "x", vault, env) is None
+
+
+def test_the_owner_state_folder_and_the_folders_above_it_cant_be_planted_under_both_homes(world, account) -> None:
+    """Round 3 of #831: with ``~/.local/state/scout`` missing, a run could make it (or ``~/.local/state``, or
+    ``~/.local``) a link to a folder of its own, and every owner store's next write (the Lab's comment record, the
+    vetoes, the changes map) would land there. Each of those names is denied as itself (no make, no link, no rename,
+    no removal); what else sits in ``~/.local`` and ``~/.local/state`` stays a run's to write."""
+    home, vault, env = world
+    rules = _rules(vault, env)
+    text = sbx.render(rules)
+    for base in (home, account):
+        for rel in (".local", ".local/state", ".local/state/scout"):
+            target = base / rel
+            assert target in hook_paths.owner_state_folders(env), rel
+            assert hook_paths.protected_write(target, vault, env) == hook_paths.OWNER_STATE, rel
+            assert sbx.decide(rules, str(target)) == "deny", rel
+            assert sbx.decide(rules, str(target), "unlink") == "deny", rel
+            assert sbx.decide(rules, str(target), "read") == "allow", rel
+            assert sbx.Rule("deny", "file-write*", "literal", str(target)) in rules, rel
+            assert f"(literal {sbx._quote(str(target))})" in text, rel
+        for rel in (".local/share/tool/x", ".local/state/other-tool/history", ".local/bin-not/x"):
+            assert sbx.decide(rules, str(base / rel)) == "allow", rel
+            assert hook_paths.protected_write(base / rel, vault, env) is None, rel
+
+
+def test_the_weights_module_and_both_sandboxes_share_one_cache_path(world) -> None:
+    from scout.lab import weights
+
+    home, _, env = world
+    assert weights.cache_root(env) == hook_paths.lab_weights_dirs(env)[0] == home / "Library/Caches/Scout/lab-weights"
+
+
+def test_secrets_under_the_account_home_are_unreadable(world, account) -> None:
+    _, vault, env = world
+    secret = account / ".scout-secrets" / "linear-api-key"
+    assert sbx.decide(_rules(vault, env), str(secret), "read") == "deny"
+    assert hook_paths.secret_read(secret, env) == hook_paths.SECRETS

@@ -48,13 +48,18 @@ struct DoctorPresentation: Equatable {
         // The same issues and count as Settings, the Health page and the status bar (UI audit R1).
         let summary = HealthSummary(doctor: doctor)
         let count = summary.attentionLabel.map { " · \($0)" } ?? ""
-        switch (doctor.severity, summary.severity) {
+        // The worse of the two verdicts sets the tone (T4): a yellow install beside a failing
+        // run used to read "works, with warnings" in amber.
+        switch (doctor.severity, summary.overall(doctor: doctor.severity)) {
         case (.red, _): headline = "Scout's engine has problems\(count)"; tone = .error
+        case (_, .red):
+            headline = summary.issues.first?.source == .install
+                ? "Scout's engine has problems\(count)" : "Scheduled runs need attention\(count)"
+            tone = .error
         case (.yellow, _): headline = "Scout's engine works, with warnings\(count)"; tone = .warn
-        case (.green, .green): headline = "Scout's engine is healthy"; tone = .ok
         // A healthy install whose runs aren't: say so, rather than "healthy" beside a warning.
-        case (.green, .red): headline = "Scheduled runs need fixing\(count)"; tone = .error
-        case (.green, .yellow): headline = "Scheduled runs need a look\(count)"; tone = .warn
+        case (_, .yellow): headline = "Scheduled runs need a look\(count)"; tone = .warn
+        case (_, .green): headline = "Scout's engine is healthy"; tone = .ok
         }
         func item(_ issue: HealthSummary.Issue) -> Item { Item(text: issue.title, fix: issue.fix, files: issue.items) }
         var groups: [Group] = []
@@ -96,7 +101,7 @@ struct DoctorView: View {
                         groupView(group)
                     }
                     if presentation.groups.isEmpty && !running {
-                        Text("Nothing to report.").font(DS.sans(13)).foregroundStyle(DS.Ink.p3)
+                        Text("Nothing to report.").font(DS.font(.body)).foregroundStyle(DS.Ink.p3)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -115,14 +120,15 @@ struct DoctorView: View {
             Circle().fill(color(presentation.tone)).frame(width: 10, height: 10).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(running ? "Running doctor…" : presentation.headline)
-                    .font(DS.sans(15, weight: .semibold)).foregroundStyle(DS.Ink.p1)
+                    .font(DS.font(.headline, weight: .semibold)).foregroundStyle(DS.Ink.p1)
                 Text(health.lastChecked.map { "Checked \($0.formatted(date: .omitted, time: .shortened))" } ?? "Not checked yet")
-                    .font(DS.sans(11)).foregroundStyle(DS.Ink.p3)
+                    .font(DS.font(.caption)).foregroundStyle(DS.Ink.p3)
             }
             .accessibilityElement(children: .combine)
             Spacer()
             if running { ProgressView().controlSize(.small) }
             Button("Run Again") { Task { await run() } }
+                .buttonStyle(.dsSecondary)
                 .disabled(running || !presentation.canRun)
                 .help(presentation.canRun ? "Run the doctor again" : "Set up or repair the engine in Settings first")
         }
@@ -135,19 +141,20 @@ struct DoctorView: View {
             Spacer()
             Button("Export Diagnostics…") { openWindow(id: HelpWindow.diagnostics) }
         }
+        .buttonStyle(.dsSecondary)
         .padding(.horizontal, 20).padding(.vertical, 12)
     }
 
     private func groupView(_ group: DoctorPresentation.Group) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(group.title.uppercased())
-                .font(DS.sans(11, weight: .semibold)).foregroundStyle(color(group.tone))
+                .font(DS.font(.caption, weight: .semibold)).foregroundStyle(color(group.tone))
                 .accessibilityAddTraits(.isHeader)
             ForEach(Array(group.items.enumerated()), id: \.offset) { _, item in
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(item.text).font(DS.sans(13)).foregroundStyle(DS.Ink.p1).textSelection(.enabled)
+                    Text(item.text).font(DS.font(.body)).foregroundStyle(DS.Ink.p1).textSelection(.enabled)
                     if let fix = item.fix {
-                        Text("How to fix: \(fix)").font(DS.sans(12)).foregroundStyle(DS.Ink.p2).textSelection(.enabled)
+                        Text("How to fix: \(fix)").font(DS.font(.label)).foregroundStyle(DS.Ink.p2).textSelection(.enabled)
                     }
                     if !item.files.isEmpty {
                         IssueFilesDisclosure(files: item.files)

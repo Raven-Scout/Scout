@@ -32,9 +32,19 @@ struct AccessibilityFoundationTests {
     func settingsInputIsLabelled() async {
         var text = ""
         let binding = Binding(get: { text }, set: { text = $0 })
-        let nodes = await AccessibilityTree.nodes(of: SettingsField(label: "Linear workspace", help: "Your workspace.") {
-            SettingsInput(text: binding, placeholder: "e.g. acme-co")
-        })
+        // A loaded CI runner can settle the tree before the field takes its
+        // label from the environment (it flaked at 7.5–10 s), so read again
+        // until the label shows or a generous deadline passes. Each read is a
+        // fresh host, so a slow first one doesn't poison the next.
+        let deadline = Date().addingTimeInterval(30)
+        var nodes: [AccessibilityTree.Node] = []
+        repeat {
+            nodes = await AccessibilityTree.nodes(of: SettingsField(label: "Linear workspace", help: "Your workspace.") {
+                SettingsInput(text: binding, placeholder: "e.g. acme-co")
+            })
+            if nodes.contains(where: { $0.label == "Linear workspace" }) { break }
+            try? await Task.sleep(for: .milliseconds(250))
+        } while Date() < deadline
         #expect(nodes.contains { $0.label == "Linear workspace" },
                 "\(nodes.map(\.description).joined(separator: "\n"))")
     }
@@ -57,37 +67,47 @@ struct AccessibilityFoundationTests {
         var selection = SidebarItem.schedules
         let binding = Binding(get: { selection }, set: { selection = $0 })
         let nodes = await AccessibilityTree.nodes(
-            of: SidebarView(selection: binding, proposalsBadge: 2, settingsAttention: true),
+            of: SidebarView(selection: binding, changesBadge: 2, settingsBadge: 1, settingsAttention: true),
             size: CGSize(width: 240, height: 700))
         let ids = Set(nodes.map(\.identifier))
         for item in SidebarItem.allCases {
             #expect(ids.contains(item.accessibilityIdentifier),
                     "missing \(item.accessibilityIdentifier) in:\n\(nodes.map(\.description).joined(separator: "\n"))")
         }
-        let proposals = nodes.first { $0.identifier == SidebarItem.proposals.accessibilityIdentifier }
-        #expect(proposals?.label == "Proposals")
-        #expect(proposals?.value == "2 awaiting a decision")
-        let settings = nodes.first { $0.identifier == SidebarItem.settings.accessibilityIdentifier }
-        #expect(settings?.value == "needs attention")
+        let changes = nodes.first { $0.identifier == SidebarItem.changes.accessibilityIdentifier }
+        #expect(changes?.label == "Changes")
+        #expect(changes?.value == "2 need you")
+        #expect(SidebarItem.changes.accessibilityIdentifier == "sidebar-changes")
+        // Settings isn't a page (UI audit #10): its row opens the ⌘, window,
+        // and still says why it needs a look.
+        let settings = nodes.first { $0.identifier == SidebarView.settingsRowIdentifier }
+        #expect(settings?.label == "Settings")
+        #expect(settings?.value == "1 update available, needs attention")
         // The system badge must not be a second element saying "2" on top of
-        // the row's own "2 awaiting a decision".
+        // the row's own "2 need you".
         let strayBadges = nodes.filter { $0.label == "2" || $0.value == "2" }
         #expect(strayBadges.isEmpty, "badge read twice:\n\(nodes.map(\.description).joined(separator: "\n"))")
     }
 
     // MARK: - Sidebar and Go menu metadata
 
-    @Test("Go menu shortcuts are unique digits, ⌘1 Control Center to ⌘9 Settings")
-    func goShortcutsAreUnique() {
+    @Test("Go menu numbers count down the sidebar: ⌘N is the Nth row")
+    func goShortcutsFollowTheSidebar() {
         let keys = SidebarItem.allCases.compactMap(\.goShortcutKey)
         #expect(Set(keys).count == keys.count, "two pages share a Go shortcut")
-        #expect(keys.allSatisfy { "123456789".contains($0) })
-        #expect(SidebarItem.controlCenter.goShortcutKey == "1")
-        #expect(SidebarItem.settings.goShortcutKey == "9")
-        // Health (C8) came after the nine digits were given out: menu item only.
-        #expect(SidebarItem.health.goShortcutKey == nil)
-        // In sidebar order, so ⌘-numbers count down the list.
-        #expect(keys == keys.sorted())
+        // The sidebar's Scout section, in the order it draws them.
+        for (index, item) in SidebarItem.allCases.enumerated() {
+            #expect(item.goShortcutKey == Character(String(index + 1)), "\(item.title) is row \(index + 1)")
+        }
+        // Settings isn't a page: it is the ⌘, window only (UI audit #10).
+        #expect(!SidebarItem.allCases.map(\.title).contains("Settings"))
+        // Eight pages, keys 1…8; Changes sits at ⌘6, the Lab at ⌘7.
+        #expect(SidebarItem.allCases.count == 8)
+        #expect(SidebarItem.changes.goShortcutKey == "6")
+        #expect(SidebarItem.lab.goShortcutKey == "7")
+        #expect(SidebarItem.knowledgeBase.goShortcutKey == "8")
+        #expect(SidebarItem.changes.title == "Changes")
+        #expect(SidebarItem.changes.systemImage == "chart.xyaxis.line")
     }
 
     @Test("page titles and identifiers are unique and non-empty")
@@ -99,15 +119,35 @@ struct AccessibilityFoundationTests {
         #expect(SidebarItem.allCases.allSatisfy { NSImage(systemSymbolName: $0.systemImage, accessibilityDescription: nil) != nil })
     }
 
+    @Test("the Lab row replaces Research at ⌘7")
+    func labRowReplacesResearch() {
+        #expect(SidebarItem.lab.title == "Lab")
+        #expect(SidebarItem.lab.accessibilityIdentifier == "sidebar-lab")
+        #expect(SidebarItem.lab.goShortcutKey == "7")
+        #expect(SidebarItem.lab.badgeDescription(3) == "3 need you")
+        #expect(SidebarItem.lab.badgeDescription(1) == "1 needs you")
+        #expect(SidebarItem.lab.statusLabel == "lab")
+        // Exhaustive on purpose: this stops compiling if a Research page comes back.
+        for item in SidebarItem.allCases {
+            switch item {
+            case .controlCenter, .health, .sessions, .actionItems, .schedules, .changes, .lab, .knowledgeBase:
+                break
+            }
+        }
+    }
+
     @Test("a sidebar row's spoken value combines badge, attention and the gate")
     func sidebarAccessibilityValue() {
         #expect(SidebarView.accessibilityValue(for: .sessions, badge: 0, attention: false, tabsGated: false) == "")
         #expect(SidebarView.accessibilityValue(for: .sessions, badge: 1, attention: false, tabsGated: false) == "1 needs you")
         #expect(SidebarView.accessibilityValue(for: .sessions, badge: 3, attention: false, tabsGated: false) == "3 need you")
-        #expect(SidebarView.accessibilityValue(for: .settings, badge: 2, attention: true, tabsGated: true)
-                == "2 updates available, needs attention")
-        #expect(SidebarView.accessibilityValue(for: .wishlist, badge: 0, attention: false, tabsGated: true)
+        #expect(SidebarView.accessibilityValue(for: .health, badge: 0, attention: true, tabsGated: true)
+                == "needs attention, unavailable until Scout is set up")
+        #expect(SidebarView.settingsAccessibilityValue(updates: 2, attention: true) == "2 updates available, needs attention")
+        #expect(SidebarView.settingsAccessibilityValue(updates: 0, attention: false) == "")
+        #expect(SidebarView.accessibilityValue(for: .lab, badge: 0, attention: false, tabsGated: true)
                 == "unavailable until Scout is set up")
+        #expect(SidebarView.accessibilityValue(for: .changes, badge: 3, attention: false, tabsGated: false) == "3 need you")
     }
 
     @Test("the sidebar renders with the native list at every selection and while gated")
@@ -116,7 +156,7 @@ struct AccessibilityFoundationTests {
             var selection = item
             let binding = Binding(get: { selection }, set: { selection = $0 })
             ViewHost.render(SidebarView(selection: binding, sessionsBadge: 4, settingsBadge: 1,
-                                        settingsAttention: true, tabsGated: item == .wishlist),
+                                        settingsAttention: true, tabsGated: item == .lab),
                             size: CGSize(width: 240, height: 700))
         }
     }

@@ -33,7 +33,7 @@ from scout.yaml_safe import load_yaml
 # The only scripts a slot or a trigger may start (review of #642). schedule.yaml and triggers.yaml live in the
 # vault's .scout-state/, and the tick runs the named file outside any run's sandbox, from launchd: a free-form
 # runner would let a run's write to either file choose what runs unsandboxed next.
-RUNNERS: tuple[str, ...] = ("run-scout.sh", "run-dreaming.sh", "run-research.sh")
+RUNNERS: tuple[str, ...] = ("run-scout.sh", "run-dreaming.sh", "run-research.sh", "run-respond.sh")
 
 
 def check_runner(runner: object, where: str) -> str:
@@ -111,15 +111,27 @@ class Slot:
 
         `now` must be tz-aware. Slot's tz override (or system local) is honored.
         """
+        return self.target_on(now=now)
+
+    def target_on(self, *, now: datetime, days_ago: int = 0) -> datetime | None:
+        """The slot's target on the local day ``days_ago`` days before today, or None if that
+        weekday is excluded. The same wall-clock time on that day, whatever the UTC offset was.
+
+        `now` must be tz-aware. Slot's tz override (or system local) is honored.
+        """
         if now.tzinfo is None:
             raise ValueError("now must be timezone-aware")
         slot_tz = ZoneInfo(self.tz) if self.tz else now.tzinfo
+        hh, mm = self.fires_at_local.split(":")
         local_today = now.astimezone(slot_tz)
-        weekday_name = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][local_today.weekday()]
+        target = local_today.replace(hour=int(hh), minute=int(mm), second=0, microsecond=0)
+        if days_ago:
+            # Subtracting days from an aware datetime moves the wall clock, not elapsed time.
+            target -= timedelta(days=days_ago)
+        weekday_name = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][target.weekday()]
         if weekday_name not in self.weekdays:
             return None
-        hh, mm = self.fires_at_local.split(":")
-        return local_today.replace(hour=int(hh), minute=int(mm), second=0, microsecond=0)
+        return target
 
 
 _PRIORITY_BY_TYPE: dict[SlotType, SlotPriority] = {

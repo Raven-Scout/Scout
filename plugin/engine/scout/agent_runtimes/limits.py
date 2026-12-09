@@ -23,6 +23,14 @@ Three layers, per runtime, each a value or ``off`` (``auto`` for the ceiling, me
            <runtime id>:
              run_timeout_minutes: 30     # applies only below the limit above
              max_tokens_per_day: 2000000 # likewise; `auto` applies where it is lower
+             session_start_seconds: 600  # the session-start watch's wait; `off` turns the watch off
+
+   ``session_start_seconds`` is for the session-start watch of ``agent-runtime exec``
+   (``scout.agent_runtimes.exec``), which today only records: each attempt's log gets
+   ``=== Scout session start: … within N s`` or ``=== Scout session start watch: … would have stopped this
+   attempt``, and the run's ledger row ``session_start_s`` / ``session_start_late``. ``off`` (or ``0`` /
+   ``none``) turns it off, as ``SCOUT_SESSION_START_TIMEOUT_S=off`` does in the runner's environment; a
+   number may only lengthen the default 300 seconds. It isn't a limit in this module's sense.
 
    A value that would loosen a limit, turn one on, or go below its floor, or isn't a whole number (``0.5``,
    ``"5m"``, ``"²"``), is ignored, and says so in
@@ -61,7 +69,8 @@ from pathlib import Path
 from typing import Any, Literal
 
 from scout import paths
-from scout.agent_runtimes.base import AgentRuntime
+from scout.agent_runtimes.base import AgentRuntime, caps_own_spend
+from scout.agent_runtimes.registry import BUILTIN_DEFAULT
 
 DEFAULT_RUN_TIMEOUT_MINUTES = 45
 # A slot kind whose runs usually take longer starts higher (spec §8.6, Q6 as amended 2026-11-16: Claude research runs'
@@ -82,7 +91,28 @@ FLOOR_TOKENS = 10_000_000
 FORMULA_WINDOW = timedelta(days=14)
 OWN_ROWS_AFTER = timedelta(days=7)
 PCTL = 0.90
-SLOT_KINDS = ("dreaming", "research", "briefing", "consolidation")
+
+
+@dataclass(frozen=True)
+class RunKind:
+    runner: str  # the runner that starts a run of this kind (scout.schedule.RUNNERS)
+    reads_connectors: bool  # whether it reads claude.ai connectors (Gmail, Calendar, Slack…)
+
+
+# Each kind of scheduled run. A run that reads claude.ai connectors needs Claude Code: no other runtime has a bridge
+# to them, and Scout doesn't build one, so the refusal rule keeps every other runtime to the kinds that don't
+# (`mode_needs_connectors`, plan 2C). Which kinds read them is the coordinator's count over the last 50 scheduled
+# runs (the replay corpus, 2026-12-08): every consolidation and dreaming run, and most briefings, called connectors
+# (dreaming reads Linear about ten times a run); research runs called none but the closing Slack DM, which a run on
+# another runtime skips. A new kind reads them until a count says otherwise.
+RUN_KINDS: Mapping[str, RunKind] = {
+    "dreaming": RunKind("run-dreaming.sh", reads_connectors=True),
+    "research": RunKind("run-research.sh", reads_connectors=False),
+    "briefing": RunKind("run-scout.sh", reads_connectors=True),
+    "consolidation": RunKind("run-scout.sh", reads_connectors=True),
+}
+SLOT_KINDS = tuple(RUN_KINDS)
+CONNECTOR_FREE_KINDS = frozenset(kind for kind, spec in RUN_KINDS.items() if not spec.reads_connectors)
 
 Source = Literal["config", "default", "off", "owner"]
 RUN_LIMITS_SCHEMA = 1
@@ -150,7 +180,7 @@ def default_daily_token_ceiling(data_dir: Path | None, runtime_id: str, *, now: 
                 if ts is None or ts < since or ts > now + CLOCK_SKEW:
                     continue
                 kind = kind_of(row.get("type"))
-                if row.get("agent_runtime") == runtime_id and runtime_id != "claude-code":
+                if row.get("agent_runtime") == runtime_id and runtime_id != BUILTIN_DEFAULT:
                     if (n := _row_tokens(row)) > 0:
                         own.setdefault(kind, []).append(float(n))
                         oldest_own = ts if oldest_own is None or ts < oldest_own else oldest_own
@@ -203,6 +233,30 @@ def _positive_int(value: Any) -> int | None:
     return None
 
 
+SESSION_START_KEY = "session_start_seconds"
+SESSION_START_DEFAULT_S = 300
+
+
+def session_start_config(value: Any) -> tuple[Literal["off"] | int | None, str | None]:
+    """scout-config.yaml's ``session_start_seconds`` for the session-start watch of ``agent-runtime exec``:
+    ``("off", None)`` for anything ``_off`` takes (``off``, ``0``, ``none``, false), ``(seconds, None)`` for a
+    whole number at or above the default, else ``(None, note)`` (the default applies; *note* says why) or
+    ``(None, None)`` when unset. A run can write this file, so it may only lengthen the wait (review of #875)."""
+    if value is None:
+        return None, None
+    if _off(value):
+        return "off", None
+    n = _positive_int(value)
+    if n is None:
+        return None, f"{SESSION_START_KEY}: {_shown(value, quote=True)} (not a whole number of seconds or off)"
+    if n < SESSION_START_DEFAULT_S:
+        return None, (
+            f"{SESSION_START_KEY}: {n} (shorter than the default {SESSION_START_DEFAULT_S}; "
+            "scout-config.yaml can only lengthen the wait)"
+        )
+    return n, None
+
+
 def _auto(value: Any) -> bool:
     return isinstance(value, str) and value.strip().lower() == "auto"
 
@@ -238,6 +292,29 @@ def slot_kind(data_dir: Path | None, slot: str | None, run_type: str | None = No
     except Exception:  # noqa: BLE001 - fall back to the key's words
         pass
     return kind_of(slot)
+
+
+def proven_kind(data_dir: Path | None, slot: str | None, run_type: str | None = None) -> str | None:
+    """The kind of the run for the connector rule, stricter than :func:`slot_kind`: it never guesses.
+
+    A slot in the schedule is its ``type``, but only when its runner is that kind's runner (a ``type: research``
+    slot that starts ``run-scout.sh`` is a Scout run, whatever its type says). Otherwise ``SCOUT_RUN_TYPE`` when it
+    is exactly a kind (run-dreaming and run-research pass theirs), else a slot key that names exactly one kind
+    (``research-manual``, run-research's own manual mode). None when it can't be told: ``manual``, a key naming no
+    kind or two, a slot whose runner doesn't match. Raises when the schedule can't be read (the check refuses).
+    """
+    from scout.schedule import load_default_schedule, load_schedule
+
+    vault_schedule = paths.state_dir(data_dir) / "schedule.yaml"
+    schedule = load_schedule(vault_schedule) if vault_schedule.exists() else load_default_schedule()
+    if slot and slot in schedule:
+        entry = schedule[slot]
+        spec = RUN_KINDS.get(entry.type.value)
+        return entry.type.value if spec is not None and entry.runner == spec.runner else None
+    if run_type in RUN_KINDS:
+        return run_type
+    named = [kind for kind in RUN_KINDS if slot and kind in slot.split("-")]
+    return named[0] if len(named) == 1 else None
 
 
 def default_timeout_minutes(kind: str | None) -> int:
@@ -382,7 +459,7 @@ def _limits_for(
     env: Mapping[str, str] | None,
     use_config: bool,
 ) -> RuntimeLimits:
-    self_capped = adapter.caps_own_spend
+    self_capped = caps_own_spend(adapter)
     owner = owner_limits(data_dir, adapter.id, env=env)
     config = _block(data_dir, adapter.id) if use_config else {}
     ignored: list[str] = []
@@ -449,6 +526,10 @@ def _limits_for(
             ceiling, c_src = wanted, "config"
         elif wanted > ceiling:
             ignored.append(f"max_tokens_per_day: {_shown(raw)} (looser than {ceiling:,})")
+    # The session-start watch's wait isn't a limit here, but a bad value is reported with the rest.
+    _start, note = session_start_config(config.get(SESSION_START_KEY))
+    if note:
+        ignored.append(note)
     return RuntimeLimits(adapter.id, timeout_s, t_src, ceiling, c_src, tuple(ignored))
 
 
@@ -479,7 +560,7 @@ def tokens_used(data_dir: Path | None, runtime_id: str, *, now: datetime | None 
     since, until = now - CEILING_WINDOW, now + CLOCK_SKEW
     total = 0
     for row in iter_tracker_rows(tracker):
-        if not isinstance(row, dict) or (row.get("agent_runtime") or "claude-code") != runtime_id:
+        if not isinstance(row, dict) or (row.get("agent_runtime") or BUILTIN_DEFAULT) != runtime_id:
             continue
         ts = row_ts(row)
         if ts is None or ts < since or ts > until:  # a future-dated row would never age out
@@ -545,7 +626,12 @@ __all__ = [
     "CONFIG_FLOOR_TIMEOUT_MINUTES",
     "DEFAULT_TIMEOUT_BY_KIND",
     "default_timeout_minutes",
+    "CONNECTOR_FREE_KINDS",
+    "RUN_KINDS",
+    "RunKind",
+    "SLOT_KINDS",
     "kind_of",
+    "proven_kind",
     "slot_kind",
     "FLOOR_TOKENS",
     "H_HEADROOM",

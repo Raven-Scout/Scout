@@ -22,9 +22,12 @@ import json
 import os
 import socket
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
+from scout import safe_write
+from scout.health import OutcomeRow
 from scout.schedule import OnMissPolicy, Schedule, SlotType, load_default_schedule
 from scout.scripts import schedule_tick as st
 from scout.scripts.schedule_tick import Decision, SlotCandidate
@@ -367,14 +370,11 @@ def test_a_failed_cache_write_leaves_no_tempfile(tmp_path: Path, logs: Path, mon
     state = tmp_path / ".scout-state"
     state.mkdir()
     tracker = _tracker(logs, json.dumps({"ts": "2026-05-28T08:30:00Z", "slot_key": "b"}))
-    real_open = Path.open
 
-    def maybe_boom(self: Path, *a: object, **k: object):
-        if self.name.endswith(".json.tmp"):
-            raise OSError("read-only filesystem")
-        return real_open(self, *a, **k)  # type: ignore[arg-type]
+    def boom(*a: object, **k: object) -> None:
+        raise OSError("read-only filesystem")
 
-    monkeypatch.setattr(Path, "open", maybe_boom)
+    monkeypatch.setattr(safe_write.os, "replace", boom)  # fails once the temp file is written
     st._write_last_fire_cache(state, {"b": NOW}, tracker, logs / st.SESSION_TOKENS_FILENAME)
 
     assert not (state / st.LAST_FIRE_CACHE_FILENAME).exists()
@@ -432,6 +432,273 @@ def test_a_weekday_excluded_slot_is_not_a_candidate() -> None:
     # NOW is a Thursday.
     sched = Schedule({"b": _slot("b", fires_at_local="08:30", weekdays=("Sat", "Sun"))})
     assert st._compute_due_slots(sched, {}, NOW) == []
+
+
+# ---------------------------------------------------------------------------
+# _compute_due_slots: a window that crosses midnight
+# ---------------------------------------------------------------------------
+
+LATE = {"fires_at_local": "22:00", "missed_window_hours": 6, "cooldown_minutes": 0}
+AFTER_MIDNIGHT = _dt.datetime(2026, 5, 29, 0, 30, tzinfo=_dt.UTC)  # Friday; NOW's Thursday was yesterday
+LAST_NIGHT = _dt.datetime(2026, 5, 28, 22, 0, tzinfo=_dt.UTC)
+
+
+def test_target_on_is_the_same_wall_time_on_an_earlier_day() -> None:
+    slot = _slot("b", fires_at_local="22:00", tz="Europe/Prague")
+    now = _dt.datetime(2026, 5, 29, 0, 30, tzinfo=ZoneInfo("Europe/Prague"))
+    assert slot.target_on(now=now) == slot.target_today(now=now)
+    assert slot.target_on(now=now, days_ago=1) == _dt.datetime(2026, 5, 28, 22, 0, tzinfo=ZoneInfo("Europe/Prague"))
+    # The weekday judged is that day's, not today's.
+    assert _slot("b", weekdays=("Fri",)).target_on(now=now, days_ago=1) is None
+    assert _slot("b", weekdays=("Thu",)).target_on(now=now, days_ago=1) is not None
+    with pytest.raises(ValueError):
+        slot.target_on(now=_dt.datetime(2026, 5, 29, 0, 30), days_ago=1)
+
+
+def test_last_nights_slot_is_still_due_after_midnight_inside_its_window() -> None:
+    """A 22:00 slot with a six-hour window used to stop being due at 00:00:
+    only today's target was judged, and today's is still ahead (#919)."""
+    sched = Schedule({"b": _slot("b", **LATE)})
+    candidates = st._compute_due_slots(sched, {}, AFTER_MIDNIGHT)
+    assert [(c.slot_key, c.target) for c in candidates] == [("b", LAST_NIGHT)]
+    assert st._apply_miss_rules(candidates, now=AFTER_MIDNIGHT)["b"] == Decision(action="fire")
+
+
+def test_last_nights_slot_that_fired_is_not_due_again() -> None:
+    sched = Schedule({"b": _slot("b", **LATE)})
+    fired = {"b": LAST_NIGHT + _dt.timedelta(minutes=5)}
+    assert st._compute_due_slots(sched, fired, AFTER_MIDNIGHT) == []
+
+
+def test_last_nights_slot_past_its_window_is_dropped_without_a_stale_skip() -> None:
+    """Yesterday's target outside its window was reported stale yesterday. It
+    is not a candidate today, so no tick reports it again."""
+    sched = Schedule({"b": _slot("b", **LATE)})
+    assert st._compute_due_slots(sched, {}, LAST_NIGHT + _dt.timedelta(hours=6, minutes=5)) == []
+
+
+def test_yesterdays_target_counts_only_on_a_day_the_slot_runs() -> None:
+    weekdays_only = Schedule({"b": _slot("b", **LATE, weekdays=("Mon", "Tue", "Wed", "Thu", "Fri"))})
+    saturday = _dt.datetime(2026, 5, 30, 0, 30, tzinfo=_dt.UTC)  # yesterday was Friday: it runs
+    monday = _dt.datetime(2026, 6, 1, 0, 30, tzinfo=_dt.UTC)  # yesterday was Sunday: it doesn't
+    assert [c.target.day for c in st._compute_due_slots(weekdays_only, {}, saturday)] == [29]
+    assert st._compute_due_slots(weekdays_only, {}, monday) == []
+
+
+def test_a_window_of_a_day_or_more_does_not_reach_back_past_midnight() -> None:
+    """With a window of 24 hours or more yesterday's target would stay due right
+    up to today's. A Mac asleep all of yesterday would then run the slot when it
+    woke and again at today's target. Today's target takes over at midnight, as
+    it always did for such a window."""
+    before_todays_target = _dt.datetime(2026, 5, 29, 7, 0, tzinfo=_dt.UTC)
+    for hours, due in ((23, [28]), (24, []), (30, [])):
+        sched = Schedule({"b": _slot("b", fires_at_local="08:30", missed_window_hours=hours, cooldown_minutes=0)})
+        assert [c.target.day for c in st._compute_due_slots(sched, {}, before_todays_target)] == due, hours
+
+
+def test_todays_target_wins_once_it_has_passed() -> None:
+    sched = Schedule({"b": _slot("b", fires_at_local="00:10", missed_window_hours=30, cooldown_minutes=0)})
+    candidates = st._compute_due_slots(sched, {}, AFTER_MIDNIGHT)
+    assert [c.target for c in candidates] == [_dt.datetime(2026, 5, 29, 0, 10, tzinfo=_dt.UTC)]
+
+
+# ---------------------------------------------------------------------------
+# _compute_due_slots: a fired slot whose run did not happen is offered again
+# ---------------------------------------------------------------------------
+
+TARGET = _dt.datetime(2026, 5, 28, 8, 30, tzinfo=_dt.UTC)
+FIRED = TARGET + _dt.timedelta(minutes=2)
+MORNING = {"fires_at_local": "08:30", "missed_window_hours": 6, "cooldown_minutes": 600}
+
+
+def _ended(at: _dt.datetime, outcome: str = "failed", failure_class: str = "auth_race", slot: str = "b") -> OutcomeRow:
+    return OutcomeRow(
+        slot=slot,
+        mode=slot,
+        started_at=at - _dt.timedelta(minutes=1),
+        finished_at=at,
+        exit_code=0 if outcome.startswith("skipped") or outcome == "ok" else 1,
+        failure_class=failure_class,
+        outcome=outcome,
+        log=None,
+        commits_in_window=None,
+        newest_commit=None,
+    )
+
+
+def _due(rows: list[OutcomeRow], *, now: _dt.datetime, fired: _dt.datetime = FIRED, **slot_kwargs):
+    sched = Schedule({"b": _slot("b", **{**MORNING, **slot_kwargs})})
+    return st._compute_due_slots(sched, {"b": fired}, now, outcomes=lambda: rows)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "failure_class"),
+    [
+        ("skipped_lock", ""),
+        ("skipped_lease", "lease_held"),
+        ("skipped_lease", "lease_unavailable"),
+        ("failed", "auth_race"),
+        ("failed", "org_settings"),
+        ("failed", "start_timeout"),
+    ],
+)
+def test_a_run_that_did_not_happen_is_offered_again(outcome: str, failure_class: str) -> None:
+    """The fire is recorded when the run is spawned. A run that then lost the
+    wait for the lock or the lease, or failed before a session started, used
+    to leave the slot spent for the day (#919)."""
+    ended = FIRED + _dt.timedelta(minutes=3)
+    candidates = _due([_ended(ended, outcome, failure_class)], now=ended + st.REOFFER_GAP)
+    assert [(c.slot_key, c.target, c.attempt) for c in candidates] == [("b", TARGET, 2)]
+    # Inside the slot's cooldown (600 min): the cooldown spaces runs that happened.
+    assert st._apply_miss_rules(candidates, now=ended + st.REOFFER_GAP)["b"] == Decision(action="fire")
+
+
+@pytest.mark.parametrize(
+    ("outcome", "failure_class"),
+    [
+        ("ok", "ok"),
+        ("failed", "budget"),
+        ("failed", "rate_limited"),
+        ("failed", "oauth_expired"),
+        ("failed", "network"),
+        ("failed", "timeout"),
+        ("failed", "unknown"),
+        ("failed", ""),
+        ("skipped_budget", ""),
+        ("skipped_redundant", ""),
+        ("skipped_gates", ""),
+        ("skipped_sandbox", ""),
+        ("skipped_runtime", ""),
+    ],
+)
+def test_a_run_that_happened_or_cannot_clear_by_itself_is_not_offered_again(outcome: str, failure_class: str) -> None:
+    ended = FIRED + _dt.timedelta(minutes=3)
+    assert _due([_ended(ended, outcome, failure_class)], now=ended + _dt.timedelta(hours=1)) == []
+
+
+def test_a_slot_is_not_offered_again_before_the_gap_has_passed() -> None:
+    ended = FIRED + _dt.timedelta(minutes=3)
+    assert _due([_ended(ended)], now=ended + st.REOFFER_GAP - _dt.timedelta(seconds=1)) == []
+
+
+def test_a_fired_slot_with_no_outcome_yet_is_still_running() -> None:
+    # Yesterday's failure of the same slot says nothing about today's fire.
+    old = _ended(TARGET - _dt.timedelta(hours=23))
+    assert _due([], now=FIRED + _dt.timedelta(hours=1)) == []
+    assert _due([old], now=FIRED + _dt.timedelta(hours=1)) == []
+    assert _due([_ended(FIRED + _dt.timedelta(minutes=3), slot="other")], now=FIRED + _dt.timedelta(hours=1)) == []
+
+
+def test_a_slot_offered_again_waits_for_that_run_to_end() -> None:
+    """After the second fire the newest outcome is still the first run's: the
+    second run is in flight, not failed."""
+    first = _ended(FIRED + _dt.timedelta(minutes=3))
+    refired = FIRED + _dt.timedelta(minutes=20)
+    assert _due([first], now=refired + _dt.timedelta(minutes=30), fired=refired) == []
+    # The index often holds the session's end, a second or two before the row's finished_at.
+    second = _ended(refired + _dt.timedelta(minutes=5))
+    late = _due(
+        [first, second], now=refired + _dt.timedelta(minutes=30), fired=second.finished_at + st.FIRE_MATCH_SLACK
+    )
+    assert [c.attempt for c in late] == [3]
+
+
+def test_a_slot_is_offered_again_at_most_twice() -> None:
+    ends = [FIRED + _dt.timedelta(minutes=m) for m in (3, 23, 43)]
+    rows = [_ended(at) for at in ends]
+    assert [c.attempt for c in _due(rows[:2], now=ends[1] + st.REOFFER_GAP, fired=ends[1])] == [3]
+    assert st.REOFFER_MAX == 2
+    assert _due(rows, now=ends[2] + _dt.timedelta(hours=1), fired=ends[2]) == []
+
+
+def test_a_slot_that_ran_is_not_offered_again_when_a_later_run_now_fails() -> None:
+    """The scheduled run finished. A person then pressed Run now, which records a
+    fire under the same slot, and that run failed before a session started. The
+    slot ran for this target: the failed extra run is not a reason to run it a
+    third time."""
+    ran = _ended(FIRED + _dt.timedelta(minutes=10), "ok", "ok")
+    run_now = FIRED + _dt.timedelta(minutes=30)
+    failed = _ended(run_now + _dt.timedelta(minutes=1))
+    assert _due([ran, failed], now=failed.finished_at + _dt.timedelta(minutes=11), fired=run_now) == []
+
+
+@pytest.mark.parametrize(
+    ("outcome", "failure_class"),
+    [("failed", "budget"), ("failed", "rate_limited"), ("failed", "timeout"), ("skipped_gates", "")],
+)
+def test_one_run_that_cannot_clear_by_itself_ends_the_offers_for_that_target(outcome: str, failure_class: str) -> None:
+    """Whatever stopped the first run still holds, or the run did start a session.
+    A later Run now that fails early does not reopen the slot."""
+    first = _ended(FIRED + _dt.timedelta(minutes=3), outcome, failure_class)
+    run_now = FIRED + _dt.timedelta(minutes=30)
+    second = _ended(run_now + _dt.timedelta(minutes=1), "skipped_lock", "")
+    assert _due([first, second], now=second.finished_at + _dt.timedelta(minutes=11), fired=run_now) == []
+
+
+def test_a_slot_is_not_offered_again_past_its_missed_window() -> None:
+    """Past the window a late run is worse than none, and a slot that did fire
+    must not turn into a stale skip on every later tick."""
+    ended = FIRED + _dt.timedelta(minutes=3)
+    assert _due([_ended(ended)], now=TARGET + _dt.timedelta(hours=6, minutes=1)) == []
+
+
+def test_the_ledger_is_read_only_for_a_slot_that_fired_inside_its_window() -> None:
+    def unread() -> list[OutcomeRow]:
+        raise AssertionError("the run ledger was read")
+
+    never = Schedule({"b": _slot("b", **MORNING)})
+    assert [c.attempt for c in st._compute_due_slots(never, {}, NOW, outcomes=unread)] == [1]
+    stale = Schedule({"b": _slot("b", **{**MORNING, "missed_window_hours": 1})})
+    assert st._compute_due_slots(stale, {"b": FIRED}, NOW, outcomes=unread) == []
+    # Without a ledger reader a fired slot stays fired, as before.
+    assert st._compute_due_slots(never, {"b": FIRED}, NOW) == []
+
+
+def test_the_ledger_is_read_once_for_all_the_slots_of_a_tick() -> None:
+    reads: list[int] = []
+    ended = FIRED + _dt.timedelta(minutes=3)
+    rows = [_ended(ended, slot="a"), _ended(ended, "skipped_lock", "", slot="b")]
+
+    def outcomes() -> list[OutcomeRow]:
+        reads.append(1)
+        return rows
+
+    sched = Schedule({key: _slot(key, **MORNING) for key in ("a", "b")})
+    candidates = st._compute_due_slots(sched, {"a": FIRED, "b": FIRED}, ended + st.REOFFER_GAP, outcomes=outcomes)
+    assert [(c.slot_key, c.attempt) for c in candidates] == [("a", 2), ("b", 2)] and reads == [1]
+
+
+def test_a_fire_and_its_row_are_matched_as_run_health_matches_them() -> None:
+    from scout import health
+
+    assert st.FIRE_MATCH_SLACK == health.FIRE_MATCH_SLACK
+    # Every outcome the tick acts on is one the ledger can hold.
+    assert st.REOFFER_SKIPS <= health.SKIP_OUTCOMES
+
+
+def test_run_outcomes_reads_the_vaults_ledger(tmp_path: Path) -> None:
+    logs = tmp_path / ".scout-logs"
+    logs.mkdir()
+    row = {"slot": "b", "started_at": 1780000000, "finished_at": 1780000060, "exit_code": 1}
+    (logs / "run-outcomes.jsonl").write_text(json.dumps({**row, "failure_class": "auth_race"}) + "\n")
+    assert [(r.slot, r.outcome, r.failure_class) for r in st._run_outcomes(tmp_path)] == [("b", "failed", "auth_race")]
+    assert st._run_outcomes(tmp_path / "no-such-vault") == []
+
+
+def test_a_ledger_that_cannot_be_read_leaves_fired_slots_fired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The tick runs every scheduled session: a broken ledger reader must cost
+    the second chance, never the tick."""
+    from scout import health
+
+    def boom(_vault: Path) -> list[OutcomeRow]:
+        raise RuntimeError(f"cannot parse {tmp_path}")
+
+    monkeypatch.setattr(health, "read_outcomes", boom)
+    assert st._run_outcomes(tmp_path) == []
+    err = capsys.readouterr().err
+    assert "run ledger not read: RuntimeError" in err and str(tmp_path) not in err
 
 
 def test_candidates_by_key_indexes_by_slot_key() -> None:

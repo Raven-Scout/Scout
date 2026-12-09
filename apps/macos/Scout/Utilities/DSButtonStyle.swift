@@ -17,12 +17,18 @@ import SwiftUI
 //                                 Re-detect, What's new, Show more).
 //   .buttonStyle(.dsDestructive)  an action that discards or removes
 //                                 something. Shaped like secondary, red label.
+//   .buttonStyle(.dsQuiet)        a low-key action that shouldn't draw the
+//                                 eye: Dismiss, Hide, Clear, an icon-and-text
+//                                 action in a row. Grey text, no chrome,
+//                                 darker on hover. Not accent, so it never
+//                                 reads as a link.
 //
 // Each takes a size, `.ds(.secondary, size: .small)`, for dense rows. The
 // style sets the font and colours itself, so callers don't add `.font` or
-// `.foregroundStyle`. Disabled, pressed and keyboard-focus states are drawn
-// for every role. `.plainHit` stays for hit areas that aren't actions in this
-// sense: chips, segments, rows, disclosure headers, icon buttons.
+// `.foregroundStyle`. Disabled and pressed states are drawn for every role;
+// keyboard focus is the system ring (see "Focus ring" below). `.plainHit`
+// stays for hit areas that aren't actions in this sense: chips, segments,
+// rows, disclosure headers, icon buttons.
 //
 // The colours are palette swatches (`DS.buttonColors`), so
 // `ContrastPairsTests` checks every label against its fill, enabled and
@@ -33,7 +39,7 @@ extension DS {
 
     /// What a button is for. See the overview above.
     nonisolated enum ButtonRole: CaseIterable, Sendable {
-        case primary, secondary, link, destructive
+        case primary, secondary, link, destructive, quiet
     }
 
     /// Regular for forms and footers, small for dense rows and cards.
@@ -60,7 +66,7 @@ extension DS {
     nonisolated static func buttonColors(_ role: ButtonRole, enabled: Bool) -> ButtonColors {
         let P = Palette.self
         guard enabled else {
-            if role == .link { return ButtonColors(label: P.inkP4, fill: nil, stroke: nil) }
+            if role == .link || role == .quiet { return ButtonColors(label: P.inkP4, fill: nil, stroke: nil) }
             return ButtonColors(label: P.inkP4, fill: P.paperSunk, stroke: P.ruleSoft)
         }
         switch role {
@@ -68,8 +74,13 @@ extension DS {
         case .secondary:   return ButtonColors(label: P.inkP1, fill: P.paperRaised, stroke: P.ruleHard)
         case .link:        return ButtonColors(label: P.accentInk, fill: nil, stroke: nil)
         case .destructive: return ButtonColors(label: P.statusErr, fill: P.paperRaised, stroke: P.ruleHard)
+        case .quiet:       return ButtonColors(label: P.inkP3, fill: nil, stroke: nil)
         }
     }
+
+    /// A quiet button's label under the pointer: one step darker, so it
+    /// shows it can be clicked without looking like a link.
+    nonisolated static let quietHoverLabel = Palette.inkP2
 
     /// Corner radius of every chromed button.
     static let buttonCornerRadius: CGFloat = 6
@@ -91,11 +102,11 @@ private struct DSButtonBody: View {
     let role: DS.ButtonRole
     let size: DS.ButtonSize
     @Environment(\.isEnabled) private var isEnabled
-    /// Inside a button style this is the button's own focus.
-    @Environment(\.isFocused) private var isFocused
+    @State private var isHovering = false
 
     var body: some View {
         let colors = DS.buttonColors(role, enabled: isEnabled)
+        let label = role == .quiet && isEnabled && isHovering ? DS.quietHoverLabel : colors.label
         let shape = RoundedRectangle(cornerRadius: DS.buttonCornerRadius)
         let chromed = colors.fill != nil
         configuration.label
@@ -105,7 +116,7 @@ private struct DSButtonBody: View {
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.vertical, chromed ? 4 : 0)
-            .foregroundStyle(colors.label.color)
+            .foregroundStyle(label.color)
             .padding(.horizontal, chromed ? size.horizontalPadding : 0)
             .frame(minHeight: chromed ? size.height : nil)
             .background {
@@ -127,7 +138,7 @@ private struct DSButtonBody: View {
             }
             .opacity(!chromed && configuration.isPressed ? 0.7 : 1)
             .contentShape(shape)
-            .dsFocusRing(isFocused, cornerRadius: DS.buttonCornerRadius)
+            .onHover { hovering in if role == .quiet { isHovering = hovering } }
     }
 }
 
@@ -140,6 +151,8 @@ extension ButtonStyle where Self == DSButtonStyle {
     static var dsLink: DSButtonStyle { DSButtonStyle(role: .link) }
     /// Discards or removes something.
     static var dsDestructive: DSButtonStyle { DSButtonStyle(role: .destructive) }
+    /// A low-key action (Dismiss, Hide, Clear): grey text, no chrome.
+    static var dsQuiet: DSButtonStyle { DSButtonStyle(role: .quiet) }
     /// Any role at either size.
     static func ds(_ role: DS.ButtonRole, size: DS.ButtonSize = .regular) -> DSButtonStyle {
         DSButtonStyle(role: role, size: size)
@@ -148,18 +161,102 @@ extension ButtonStyle where Self == DSButtonStyle {
 
 // MARK: - Focus ring
 
+// What SwiftUI reports, measured with Keyboard navigation on (UI audit T4):
+//
+// - A button style's `@Environment(\.isFocused)` is never the button's own
+//   focus: it is the nearest focusable view *around* the button. So a style
+//   that rang `isFocused` rang every button in a list the moment the list
+//   had the focus, and never the one Tab was on.
+// - A focused button gets the system focus ring, unless a view around it set
+//   `.focusEffectDisabled()`.
+// - `@FocusState` on a `.focusable()` view stays true while a control inside
+//   it has the focus.
+//
+// So DS styles draw no ring of their own, and a list that takes the arrow
+// keys is focusable through a sink behind its content (`dsFocusContainer`),
+// never around it.
+
+extension EnvironmentValues {
+    /// A focusable container around this view holds the keyboard focus
+    /// itself, not a control inside it: its current item draws the ring
+    /// (`dsCursorRing`). See `dsFocusContainer(_:showsCursor:)`.
+    @Entry var dsFocusContainerShowsCursor: Bool = false
+}
+
 extension View {
-    /// The keyboard focus ring custom-styled controls draw for themselves
-    /// (they get no system focus indicator). Shared by `.plainHit` and the DS
-    /// button styles so focus looks the same on every control.
-    func dsFocusRing(_ isFocused: Bool, cornerRadius: CGFloat = 6) -> some View {
+    /// Makes a list or grid that takes the arrow keys focusable: a Tab stop
+    /// of its own, whose current item draws the ring (`dsCursorRing`).
+    /// Every focusable list needs one (`FocusContainerGuardTests`).
+    ///
+    /// The focus sits on a sink behind the content, not on a view around it,
+    /// so `focus` is the list's own (false while Tab is on a button inside),
+    /// no button inside inherits it, and the buttons keep their system focus
+    /// ring. Key handlers on this view also hear keys a focused button inside
+    /// didn't use: gate them on `focus` (`keyboardListNavigation(when:)`).
+    /// Pass `showsCursor: false` while a field inside has the keys.
+    ///
+    /// The sink is an AppKit view (`DSFocusSink`): a SwiftUI `.focusable()`
+    /// one ignored `focus = true` on a freshly shown page until Tab had
+    /// focused it once, so a click from the sidebar gave the list no keys.
+    func dsFocusContainer(_ focus: FocusState<Bool>.Binding, showsCursor: Bool = true) -> some View {
+        background {
+            DSFocusSink()
+                .focused(focus)
+                .accessibilityHidden(true)
+        }
+        .environment(\.dsFocusContainerShowsCursor, focus.wrappedValue && showsCursor)
+    }
+
+    /// The ring on a focusable container's current item (its cursor or
+    /// selection) while the container holds the keyboard focus itself.
+    /// `outset` is how far outside the item the ring sits; a row that runs
+    /// edge to edge in a scroll view passes a negative one, so the ring is
+    /// drawn inside it rather than clipped at the edges (UI audit T4).
+    func dsCursorRing(_ isCurrent: Bool, cornerRadius: CGFloat = 6, outset: CGFloat = 2) -> some View {
+        modifier(DSCursorRing(isCurrent: isCurrent, cornerRadius: cornerRadius, outset: outset))
+    }
+
+    /// One item of a focusable container that is a button of its own (a
+    /// Schedules row or card, a KB tree row): not a Tab stop of its own. The
+    /// container's stop and its arrow keys reach every item, as in a Mac
+    /// list. With Keyboard navigation on, each item was a stop too, so Tab
+    /// walked the whole list, and the Table's first row came before the
+    /// list's own stop (UI audit T4). Buttons inside an item that do
+    /// something else (Done, a link) stay Tab stops.
+    func dsContainerItem() -> some View {
+        focusable(false)
+    }
+
+    /// Takes a control out of the Tab loop when `skips`: for a second copy
+    /// of a control that is already a Tab stop elsewhere on the same item,
+    /// so Tab doesn't stop twice for one link (UI audit T4). The pointer and
+    /// VoiceOver still reach it.
+    @ViewBuilder
+    func dsSkipsTab(_ skips: Bool) -> some View {
+        if skips { focusable(false) } else { self }
+    }
+
+    /// The keyboard focus ring Scout draws itself: on a `dsField` and on a
+    /// focusable container's current item. Buttons get the system's.
+    func dsFocusRing(_ isFocused: Bool, cornerRadius: CGFloat = 6, outset: CGFloat = 2) -> some View {
         overlay {
             if isFocused {
                 RoundedRectangle(cornerRadius: cornerRadius)
                     .strokeBorder(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 2)
-                    .padding(-2)
+                    .padding(-outset)
                     .allowsHitTesting(false)
             }
         }
+    }
+}
+
+private struct DSCursorRing: ViewModifier {
+    let isCurrent: Bool
+    let cornerRadius: CGFloat
+    let outset: CGFloat
+    @Environment(\.dsFocusContainerShowsCursor) private var showsCursor
+
+    func body(content: Content) -> some View {
+        content.dsFocusRing(isCurrent && showsCursor, cornerRadius: cornerRadius, outset: outset)
     }
 }
