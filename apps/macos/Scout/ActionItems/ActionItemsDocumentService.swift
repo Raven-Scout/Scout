@@ -45,14 +45,19 @@ final class ActionItemsDocumentService: ObservableObject {
     }
 
     /// What one off-actor read + parse produced.
+    /// Both carry the file's modification time, read off the main actor with the bytes.
     nonisolated enum ParseOutcome: Sendable {
         /// The bytes hash to the fingerprint of the document already on
-        /// screen. Nothing was parsed and nothing is published.
-        case unchanged
-        case parsed(ActionItemsDocument, SourceFingerprint)
+        /// screen. Nothing was parsed and nothing is published but the time.
+        case unchanged(modified: Date?)
+        case parsed(ActionItemsDocument, SourceFingerprint, modified: Date?)
     }
 
     @Published private(set) var state: State = .idle
+
+    /// When the day file on screen was last written, for the header's "updated HH:mm"; nil whenever no
+    /// document is shown. Read with the file's bytes in the parse task, never on the main actor.
+    @Published private(set) var fileModified: Date?
 
     /// How long a burst of FSEvents for one write is collected before the
     /// file is reparsed. scoutctl rewrites the whole day per edit, which trips
@@ -187,6 +192,7 @@ final class ActionItemsDocumentService: ObservableObject {
         // `nonisolated`, so only value types cross.
         let task = Task.detached(priority: .userInitiated) { () throws -> ParseOutcome in
             let data = try Data(contentsOf: url)
+            let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
             let fingerprint = SourceFingerprint(
                 url: url,
                 byline: byline,
@@ -195,7 +201,7 @@ final class ActionItemsDocumentService: ObservableObject {
             // Hashing 1.8 MB costs single-digit milliseconds against the
             // hundreds the parse costs, so the redundant reparse after every
             // write becomes a read and a hash.
-            guard fingerprint != onScreen else { return .unchanged }
+            guard fingerprint != onScreen else { return .unchanged(modified: modified) }
             try Task.checkCancellation()
             let text = String(data: data, encoding: .utf8) ?? ""
             let document = try ActionItemsParser.parse(
@@ -204,7 +210,7 @@ final class ActionItemsDocumentService: ObservableObject {
                 sourceBytes: data.count,
                 inlineCommentAuthor: byline
             )
-            return .parsed(document, fingerprint)
+            return .parsed(document, fingerprint, modified: modified)
         }
         parseTask = task
         let result = await task.result
@@ -214,12 +220,13 @@ final class ActionItemsDocumentService: ObservableObject {
         guard mine == generation else { return }
 
         switch result {
-        case .success(.unchanged):
-            // The document on screen already is this file. Nothing to do.
-            break
-        case .success(.parsed(let document, let fingerprint)):
+        case .success(.unchanged(let modified)):
+            // The document on screen already is this file; only its time may have moved.
+            setFileModified(modified)
+        case .success(.parsed(let document, let fingerprint, let modified)):
             publishedFingerprint = fingerprint
             publish(.loaded(document))
+            setFileModified(modified)
         case .failure(is CancellationError):
             // Superseded mid-parse. The generation guard above normally
             // catches this first; this covers teardown.
@@ -240,7 +247,9 @@ final class ActionItemsDocumentService: ObservableObject {
         // next request parses.
         switch next {
         case .loaded: break
-        default: publishedFingerprint = nil
+        default:
+            publishedFingerprint = nil
+            setFileModified(nil)
         }
 
         // `State ==` treats any two failures as equal (it exists for
@@ -253,6 +262,12 @@ final class ActionItemsDocumentService: ObservableObject {
         }
         guard state != next else { return }
         state = next
+    }
+
+    /// Assign only a change, as `publish(_:)` does, so an equal time redraws nothing.
+    private func setFileModified(_ date: Date?) {
+        guard fileModified != date else { return }
+        fileModified = date
     }
 
     private func startWatching() {

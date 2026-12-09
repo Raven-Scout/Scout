@@ -17,7 +17,7 @@ struct ViewModeEnumTests {
         #expect(ActionItemsViewMode.board.id == "board")
         #expect(ActionItemsViewMode.list.displayName == "List")
         #expect(ActionItemsViewMode.board.displayName == "Board")
-        #expect(ActionItemsViewMode.topics.displayName == "Topics")
+        #expect(ActionItemsViewMode.topics.displayName == "Workstreams")
     }
 
     @Test("Schedules view modes persist as table/cards/timeline and default to table")

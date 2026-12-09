@@ -241,6 +241,50 @@ struct PageLayoutTests {
         #expect(!nodes.shows("Show all"), "growth lines behind a link:\n\(dump)")
     }
 
+    /// The page's own header: the title and the day once, the status line, the search field and the day
+    /// controls, where the window toolbar and the big date line used to be.
+    @Test func headerShowsTitleDayStatusSearchAndDayNavigation() async throws {
+        for width: CGFloat in [1280, LayoutSize.pageWidth(window: LayoutSize.windowWidths[0])] {
+            let nodes = try await Self.briefingNodes(width: width)
+            let dump = nodes.map(\.description).joined(separator: "\n")
+            let day = BriefingHeaderModel.dayTitle(ActionItemsDay.today(), calendar: .current,
+                                                   locale: Locale(identifier: "en_US"))
+            #expect(nodes.shows("Daily Briefing"), "title missing at \(width):\n\(dump)")
+            let dayNodes = nodes.filter { $0.label.contains(day) || $0.value.contains(day) }
+            #expect(dayNodes.count == 1, "the day should show once, in the header, at \(width):\n\(dump)")
+            #expect(nodes.shows("Today · Week "), "status line missing at \(width):\n\(dump)")
+            #expect(nodes.shows(" · updated "), "file time missing at \(width):\n\(dump)")
+            #expect(nodes.contains { $0.label == BriefingHeader.searchPrompt }, "search missing at \(width):\n\(dump)")
+            for control in ["Previous day", "Pick a day", "Next day", "More"] {
+                #expect(nodes.contains { $0.label == control && $0.isEnabled }, "\(control) missing at \(width):\n\(dump)")
+            }
+            // The filter row is under the header while it is open.
+            #expect(nodes.contains { $0.label == "Status" }, "filters missing at \(width):\n\(dump)")
+        }
+    }
+
+    /// Collapsed: one row, no status line, and a chip naming the filters that are not at their default.
+    @Test func collapsedHeaderNamesTheActiveFilters() async throws {
+        @FocusState var focused: Bool
+        func header(collapsed: Bool) -> some View {
+            BriefingHeader(collapsed: collapsed, dayTitle: "Tuesday, December 8",
+                           statusLine: "Today · Week 50 · Q4 · updated 07:30",
+                           search: .constant(""), searchFocused: $focused,
+                           date: .constant(Date()), today: Date(),
+                           activeFilters: ["Snoozed", "Board"], showFilters: {},
+                           selectToCopy: nil, isSelecting: false, revealInFinder: {}, openInKnowledgeBase: nil)
+        }
+        let collapsed = await AccessibilityTree.nodes(of: header(collapsed: true), size: CGSize(width: 900, height: 80))
+        let dump = collapsed.map(\.description).joined(separator: "\n")
+        #expect(collapsed.shows("Daily Briefing"), "title missing:\n\(dump)")
+        #expect(collapsed.shows("Snoozed · Board"), "filter chip missing:\n\(dump)")
+        #expect(!collapsed.shows("Week 50"), "status line still shown:\n\(dump)")
+        #expect(collapsed.contains { $0.label == "Previous day" }, "day controls missing:\n\(dump)")
+        let open = await AccessibilityTree.nodes(of: header(collapsed: false), size: CGSize(width: 900, height: 160))
+        #expect(open.shows("Week 50"), "status line missing:\n\(open.map(\.description).joined(separator: "\n"))")
+        #expect(!open.shows("Snoozed · Board"), "the chip is for the collapsed header only")
+    }
+
     /// Too narrow for the rail: its cards follow the list's last section, inside the list's scroll view.
     @Test func railBelowTheListWhenNarrow() async throws {
         let nodes = try await Self.briefingNodes(width: 800)

@@ -15,7 +15,7 @@ struct ActionItemsView: View {
     /// Redraws the page at midnight: the day it shows may have just become an earlier one, and its banner
     /// and read-only controls follow. The page stays on that day, so nothing typed in a card is lost.
     @ObservedObject private var dayTick = DayTick.shared
-    @State private var filter = ActionItemsFilter(kinds: [], status: .all, searchText: "")
+    @State private var filter = ActionItemsFilter.default
     /// Sort and grouping for the current document, filter and profile, rebuilt
     /// only when one of them changes (#83/#88). `nil` with the default profile.
     @State private var layout: ActionItemsLayout?
@@ -57,6 +57,12 @@ struct ActionItemsView: View {
     /// Whether the meetings and digest rail sits beside the list (`BriefingLayout`). Only this boolean
     /// is kept, read from the page's own width, which the rail cannot change (#83).
     @State private var railBeside = false
+    /// Whether the header is folded to one row: set only from the list's scroll offset, as a boolean
+    /// (`BriefingHeaderModel.isCollapsed`), so scrolling redraws the page once per fold and not per pixel.
+    @State private var headerCollapsed = false
+    /// Bumped by the header's filter chip; the list scrolls to its top, where the filters are.
+    @State private var scrollToTopRequest = 0
+    @Environment(\.locale) private var locale
 
     /// `startingOn` opens the page on another day than today; tests use it to render an earlier day.
     init(scoutDirectory: URL, actionItemsDirectory: URL, startingOn: Date? = nil) {
@@ -70,67 +76,22 @@ struct ActionItemsView: View {
             if !envCheck.result.ok {
                 environmentBanner
             }
-            // The view switch, View menu and Select keep their size; the
-            // filters take what is left and step down into menus to fit it
-            // (`FilterChipsView`), so nothing is pushed off either edge.
-            HStack(spacing: 10) {
-                if viewMode == .topics {
-                    Spacer(minLength: 0)
-                } else {
-                    FilterChipsView(filter: $filter)
-                }
-                HStack(spacing: 10) {
-                    EditorialSegmentedControl(
-                        selection: $displayProfile.currentView,
-                        options: ActionItemsViewMode.allCases.map { ($0.displayName, $0) }
-                    )
-                    if !ActionItemsDisplayMenu.options(for: viewMode).isEmpty {
-                        ActionItemsDisplayMenu(mode: viewMode)
-                    }
-                    if viewMode == .list, case .loaded = docService.state {
-                        Button {
-                            toggleSelectionMode()
-                        } label: {
-                            Label(isSelecting ? "Done" : "Select", systemImage: isSelecting ? "checkmark" : "checkmark.circle")
-                                .font(DS.font(.caption, weight: .medium))
-                        }
-                        .buttonStyle(.borderless)
-                        .help(isSelecting ? "Finish selecting action items" : "Select multiple action items to copy")
-                    }
-                }
-                .fixedSize()
+            header
+            if !headerCollapsed {
+                BriefingFilterStrip(filter: $filter, view: $displayProfile.currentView)
             }
-            .padding(.horizontal, 22)
-            .padding(.vertical, 8)
-            .background(DS.Paper.base.opacity(0.94))
-            .overlay(alignment: .bottom) { EditorialRule() }
             content
                 .environment(\.actionItemsWritesEnabled,
                              Self.writesEnabled(envCheck.result, displayed: displayedDate, today: Self.today()))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(DS.Paper.base)
-        .searchable(text: $filter.searchText, placement: .toolbar, prompt: "Search tasks, tickets, people…")
-        .searchFocused($searchFocused)
+        // ⌘F focuses the header's search field.
         .background {
             Button("Find") { searchFocused = true }
                 .keyboardShortcut(AppShortcut.find)
                 .frame(width: 0, height: 0)
                 .opacity(0)
-        }
-        .toolbar {
-            ToolbarItemGroup(placement: .navigation) {
-                DatePickerToolbarItem(date: $displayedDate, today: Self.today())
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    NSWorkspace.shared.activateFileViewerSelecting([docServiceExpectedURL()])
-                } label: {
-                    Image(systemName: "folder")
-                }
-                .help("Reveal in Finder")
-                .accessibilityLabel("Reveal in Finder")
-            }
         }
         .overlay(alignment: .top) {
             if let t = toast {
@@ -160,10 +121,13 @@ struct ActionItemsView: View {
             endSelectionMode()
             windows = [:]
             folding = ListFolding()
+            headerCollapsed = false
             load()
         }
         .onChange(of: viewMode) { _, newValue in
             if newValue != .list { endSelectionMode() }
+            // Only the List scrolls under the header; the other views open it.
+            headerCollapsed = false
         }
         // Selection may only reference tasks that still exist and are still
         // visible: parser stableIDs are index-derived, so any reparse (every
@@ -193,6 +157,30 @@ struct ActionItemsView: View {
             reconcileSelection()
             reconcileCursor(lettingGoOfFolded: true)
         }
+    }
+
+    // MARK: - Header
+
+    private var header: some View {
+        let today = Self.today()
+        let loaded: Bool = { if case .loaded = docService.state { return true } else { return false } }()
+        return BriefingHeader(
+            collapsed: headerCollapsed,
+            dayTitle: BriefingHeaderModel.dayTitle(displayedDate, calendar: .current, locale: locale),
+            statusLine: BriefingHeaderModel.statusLine(day: displayedDate, today: today,
+                                                       fileModified: loaded ? docService.fileModified : nil,
+                                                       calendar: .current, locale: locale),
+            search: $filter.searchText,
+            searchFocused: $searchFocused,
+            date: $displayedDate,
+            today: today,
+            activeFilters: BriefingHeaderModel.activeFilters(filter, view: viewMode),
+            showFilters: { scrollToTopRequest += 1 },
+            selectToCopy: viewMode == .list && loaded ? { toggleSelectionMode() } : nil,
+            isSelecting: isSelecting,
+            revealInFinder: { NSWorkspace.shared.activateFileViewerSelecting([docServiceExpectedURL()]) },
+            openInKnowledgeBase: loaded ? { [openKBNote] in openKBNote?(BriefingHeaderModel.vaultPath(of: docServiceExpectedURL(), in: scoutDirectory)) } : nil
+        )
     }
 
     // MARK: - Content
@@ -263,6 +251,9 @@ struct ActionItemsView: View {
                 .environment(\.highlightedTaskID, highlightedTaskID)
                 .environment(\.actionItemsKeyboard, keyboardContext)
                 .environment(\.cardClickFocus, clickFocus)
+                .onChange(of: scrollToTopRequest) { _, _ in
+                    withMotion(.easeInOut(duration: 0.25)) { proxy.scrollTo(Self.listTopID, anchor: .top) }
+                }
                 .onAppear { clickFocus.start() }
                 .onDisappear { clickFocus.stop() }
                 .onPreferenceChange(CommentEditorFocusedKey.self) { focused in
@@ -363,6 +354,7 @@ struct ActionItemsView: View {
             // day's action items is a bounded list the parser has already fully
             // materialized, so laziness bought nothing here anyway.
             VStack(alignment: .leading, spacing: 0) {
+                Color.clear.frame(height: 0).id(Self.listTopID)
                 switch docService.state {
                 case .idle, .loading:
                     ProgressView()
@@ -384,9 +376,26 @@ struct ActionItemsView: View {
             .padding(.bottom, 64)
             .frame(maxWidth: .infinity, alignment: .center)
         }
+        // The header folds from the list's offset. Only the boolean leaves the closure, so the action runs
+        // once per fold, never per pixel (#83). Collapsing gives the list the header's height; a list that
+        // would then stop scrolling past the threshold never collapses (`canCollapse`), so the clamped
+        // offset cannot open the header again and fold it again in a loop.
+        .onScrollGeometryChange(for: Bool.self) { [headerCollapsed] geometry in
+            let offset = geometry.contentOffset.y + geometry.contentInsets.top
+            if headerCollapsed { return BriefingHeaderModel.isCollapsed(was: true, offset: offset) }
+            return BriefingHeaderModel.canCollapse(contentHeight: geometry.contentSize.height,
+                                                   viewportHeight: geometry.containerSize.height)
+                && BriefingHeaderModel.isCollapsed(was: false, offset: offset)
+        } action: { _, collapsed in
+            guard collapsed != headerCollapsed else { return }
+            withMotion(.easeInOut(duration: 0.16)) { headerCollapsed = collapsed }
+        }
     }
 
-    /// Editorial reading page: dateline → preamble → filtered sections.
+    /// The top of the list, which the header's filter chip scrolls to.
+    private static let listTopID = "briefing-list-top"
+
+    /// Editorial reading page: preamble → filtered sections, under the header.
     ///
     /// The page opens short (`ListFolding`): Focus, Urgent and To Do are drawn,
     /// every other section is one header line that opens on a click, and a
@@ -397,7 +406,6 @@ struct ActionItemsView: View {
         if !DayWriteRule.allowsWrites(displayed: displayedDate, today: Self.today()) {
             EarlierDayBanner(day: displayedDate) { displayedDate = Self.today() }
         }
-        dateline
         if !doc.preamble.isEmpty {
             preamble(doc.preamble)
         }
@@ -529,20 +537,6 @@ struct ActionItemsView: View {
                 withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(id, anchor: anchor) }
             }
         }
-    }
-
-    // MARK: - Dateline (big serif header + meta on the right)
-
-    private var dateline: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 14) {
-            Text(longDate(displayedDate))
-                .dsFont(.display, .serif, weight: .medium)
-                .foregroundStyle(DS.Ink.p1)
-            Spacer(minLength: 0)
-        }
-        .padding(.bottom, 16)
-        .overlay(alignment: .bottom) { EditorialRule() }
-        .padding(.bottom, 22)
     }
 
     /// Preamble — Scout writes 2–3 dense paragraphs at the top of every
@@ -685,8 +679,6 @@ struct ActionItemsView: View {
     }
 
     // MARK: - Date formatting
-
-    private func longDate(_ d: Date) -> String { ActionItemsDay.longLabel(d) }
 
     private func shortDate(_ d: Date) -> String {
         let fmt = DateFormatter(); fmt.dateStyle = .medium
@@ -947,7 +939,7 @@ struct ActionItemsView: View {
 
     private var display: ActionItemsDisplay { displayProfile.profile.actionItems }
 
-    /// The session's List/Board choice. The toolbar switch sets it; the tab
+    /// The session's List/Board choice. The view switch sets it; the tab
     /// opens in the profile's default view.
     private var viewMode: ActionItemsViewMode { displayProfile.currentView }
 

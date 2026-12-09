@@ -17,7 +17,7 @@ nonisolated enum ActionItemsViewMode: String, CaseIterable, Identifiable, Hashab
         switch self {
         case .list:  return "List"
         case .board: return "Board"
-        case .topics: return "Topics"
+        case .topics: return "Workstreams"
         }
     }
 }

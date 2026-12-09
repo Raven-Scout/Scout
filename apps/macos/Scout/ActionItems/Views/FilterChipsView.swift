@@ -1,16 +1,36 @@
 import SwiftUI
 
-struct ActionItemsFilter: Equatable {
-    enum Status: String, CaseIterable, Identifiable {
+nonisolated struct ActionItemsFilter: Equatable, Sendable {
+    enum Status: String, CaseIterable, Identifiable, Sendable {
         case all, open, done, snoozed
         var id: String { rawValue }
+
+        /// "Open", "Snoozed": the status filter's own word for it.
+        var title: String { rawValue.capitalized }
     }
     var kinds: Set<ActionSection.Kind>   // empty = all
     var status: Status
     var searchText: String
+
+    /// What the page opens with: the open action items of every section, no search.
+    static let `default` = ActionItemsFilter(kinds: [], status: .open, searchText: "")
+
+    /// The section chips, in the order the filter row draws them.
+    /// No "Done" chip: the status filter's Done already shows the completed
+    /// list (every finished task is gathered into the Done section), so the
+    /// same word named two different controls side by side (UI audit T4).
+    /// No Meetings or Digest chip either: those are rail cards, not list
+    /// sections, so a chip for them would filter nothing.
+    static let kindOptions: [(kind: ActionSection.Kind, label: String)] = [
+        (.urgent,   "Urgent"),
+        (.todo,     "To Do"),
+        (.watching, "Watching"),
+        (.personal, "Personal"),
+        (.focus,    "Focus"),
+    ]
 }
 
-extension ActionItemsFilter {
+nonisolated extension ActionItemsFilter {
     /// `section` with only the tasks the status filter and the search keep.
     /// The kind chips pick whole sections and are applied by the page.
     func applied(to section: ActionSection) -> ActionSection {
@@ -75,18 +95,8 @@ extension ActionItemsFilter {
 struct FilterChipsView: View {
     @Binding var filter: ActionItemsFilter
 
-    /// No "Done" chip: the status filter's Done already shows the completed
-    /// list (every finished task is gathered into the Done section), so the
-    /// same word named two different controls side by side (UI audit T4).
-    /// No Meetings or Digest chip either: those are rail cards, not list
-    /// sections, so a chip for them would filter nothing.
-    static let kindOptions: [(kind: ActionSection.Kind, label: String)] = [
-        (.urgent,   "Urgent"),
-        (.todo,     "To Do"),
-        (.watching, "Watching"),
-        (.personal, "Personal"),
-        (.focus,    "Focus"),
-    ]
+    /// The section chips (`ActionItemsFilter.kindOptions`).
+    static let kindOptions = ActionItemsFilter.kindOptions
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -123,7 +133,7 @@ struct FilterChipsView: View {
     }
 
     static func statusTitle(_ status: ActionItemsFilter.Status) -> String {
-        status.rawValue.capitalized
+        status.title
     }
 
     private var kindMenu: some View {
