@@ -394,8 +394,9 @@ struct PlainLanguageSurfaceTests {
     func actionItemsWritesFollowTheBanner() {
         let failed = ActionItemsEnvironmentResult(ok: false, message: "scoutctl not found")
         #expect(ActionItemsView.environmentProblem(failed).impact?.contains("turned off") == true)
-        #expect(!ActionItemsView.writesEnabled(failed))
-        #expect(ActionItemsView.writesEnabled(.okResult))
+        let today = ActionItemsDay.today()
+        #expect(!ActionItemsView.writesEnabled(failed, displayed: today, today: today))
+        #expect(ActionItemsView.writesEnabled(.okResult, displayed: today, today: today))
     }
 
     @Test("run search matches the words on screen, not only the engine key")

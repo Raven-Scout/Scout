@@ -11,7 +11,14 @@ struct ActionItemsView: View {
     let scoutDirectory: URL
     let actionItemsDirectory: URL
 
-    @State private var displayedDate: Date = Self.today()
+    @State private var displayedDate: Date
+
+    /// `startingOn` opens the page on another day than today; tests use it to render an earlier day.
+    init(scoutDirectory: URL, actionItemsDirectory: URL, startingOn: Date? = nil) {
+        self.scoutDirectory = scoutDirectory
+        self.actionItemsDirectory = actionItemsDirectory
+        _displayedDate = State(initialValue: startingOn ?? Self.today())
+    }
     @State private var filter = ActionItemsFilter(kinds: [], status: .all, searchText: "")
     /// Sort and grouping for the current document, filter and profile, rebuilt
     /// only when one of them changes (#83/#88). `nil` with the default profile.
@@ -91,7 +98,8 @@ struct ActionItemsView: View {
             .background(DS.Paper.base.opacity(0.94))
             .overlay(alignment: .bottom) { EditorialRule() }
             content
-                .environment(\.actionItemsWritesEnabled, Self.writesEnabled(envCheck.result))
+                .environment(\.actionItemsWritesEnabled,
+                             Self.writesEnabled(envCheck.result, displayed: displayedDate, today: Self.today()))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(DS.Paper.base)
@@ -353,6 +361,9 @@ struct ActionItemsView: View {
     /// with nothing under its header is left out.
     @ViewBuilder
     private func loadedContent(_ doc: ActionItemsDocument) -> some View {
+        if !DayWriteRule.allowsWrites(displayed: displayedDate, today: Self.today()) {
+            EarlierDayBanner(day: displayedDate) { displayedDate = Self.today() }
+        }
         dateline
         if !doc.preamble.isEmpty {
             preamble(doc.preamble)
@@ -573,8 +584,12 @@ struct ActionItemsView: View {
     }
 
     /// Whether the card controls that save (Done, Snooze, Reopen, comments)
-    /// are on. Off exactly when the banner above says they are.
-    static func writesEnabled(_ result: ActionItemsEnvironmentResult) -> Bool { result.ok }
+    /// are on: the engine check passed and the displayed day is today or
+    /// later (`DayWriteRule`). Off for the engine check exactly when the
+    /// banner above says so; off for an earlier day when its own banner does.
+    static func writesEnabled(_ result: ActionItemsEnvironmentResult, displayed: Date, today: Date) -> Bool {
+        result.ok && DayWriteRule.allowsWrites(displayed: displayed, today: today)
+    }
 
     private func missingState(url: URL) -> some View {
         let isFuture = displayedDate > Self.today()
@@ -633,9 +648,13 @@ struct ActionItemsView: View {
     private func handleOp(_ op: WriteOp, lineNumber: Int?) async throws {
         // The cards' controls are off already; this catches any path that
         // still reaches a write while the check fails.
-        guard Self.writesEnabled(envCheck.result) else { throw ActionItemsWritesOffError() }
-        let writer = writerBox.writer
+        // `today` is read now, so a Done that arrives after midnight on a day
+        // that has just become an earlier one is refused too.
         let date = displayedDate
+        guard Self.writesEnabled(envCheck.result, displayed: date, today: Self.today()) else {
+            throw ActionItemsWritesOffError()
+        }
+        let writer = writerBox.writer
         do {
             let result = try await writer.submit(op, displayedDate: date, shownDigest: docService.shownDigest)
             await docService.reparseCurrent()
@@ -643,7 +662,9 @@ struct ActionItemsView: View {
                 revealReopened(subject: subject, shortPrefix: shortPrefix)
             }
             if let step = Self.undoStep(for: op, result: result, writer: writer, date: date,
-                                        writesEnabled: { [envCheck] in Self.writesEnabled(envCheck.result) }) {
+                                        writesEnabled: { [envCheck] in
+                                            Self.writesEnabled(envCheck.result, displayed: date, today: Self.today())
+                                        }) {
                 vaultUndo.register(step, with: undoManager) { [docService] in
                     await docService.reparseCurrent()
                 }

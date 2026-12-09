@@ -46,6 +46,32 @@ struct TabViewSmokeTests {
                 .environmentObject(vault.state.vaultUndo))
     }
 
+    @Test("an earlier day renders with its banner and writes off")
+    func earlierDayShowsBannerAndNoWriteControls() async throws {
+        let vault = try SmokeVault(); defer { vault.tearDown() }
+        await vault.state.actionItemsDocumentService.load(date: Self.fixtureDay)
+        guard case .loaded = vault.state.actionItemsDocumentService.state else {
+            Issue.record("fixture day did not load: \(vault.state.actionItemsDocumentService.state)")
+            return
+        }
+        // The render cannot read text, so the rule that switches the controls off and the banner's
+        // words are asserted next to it; the render proves the banner branch lays out beside a loaded day.
+        let today = ActionItemsDay.today()
+        #expect(!ActionItemsView.writesEnabled(.okResult, displayed: Self.fixtureDay, today: today))
+        #expect(EarlierDayBanner.message(for: Self.fixtureDay).contains("Action items can be changed only on today."))
+
+        ViewHost.render(
+            ActionItemsView(
+                scoutDirectory: vault.state.scoutDirectory,
+                actionItemsDirectory: vault.state.actionItemsDirectory,
+                startingOn: Self.fixtureDay)
+                .environmentObject(vault.state.actionItemsDocumentService)
+                .environmentObject(vault.state.actionItemsWriterBox)
+                .environmentObject(vault.state.actionItemsEnvState)
+                .environmentObject(vault.state.displayProfileService)
+                .environmentObject(vault.state.vaultUndo))
+    }
+
     @Test("the action items tab renders its missing-day state")
     func actionItemsRendersMissingDay() async throws {
         let vault = try SmokeVault(); defer { vault.tearDown() }
