@@ -45,7 +45,7 @@ nonisolated enum ParseGateFixtures {
 /// The redundant second parse of every write, and the parse nobody is waiting
 /// for.
 ///
-/// One checkbox click parses the same bytes twice: `handleOp` reparses
+/// One checkbox click parses the same bytes twice: `ActionItemWrites.submit` reparses
 /// explicitly so the change shows immediately, and scoutctl's own write trips
 /// FSEvents ~250 ms later. #103 moved both off the main actor and stopped the
 /// second one republishing, but both still ran to completion. These cover the

@@ -164,7 +164,7 @@ struct PerfHarnessTests {
         let loadMS = try await Self.msAsync { try await service.load(date: date) }
         let afterLoad = publishCount
 
-        // This is exactly what handleOp does after a successful CLI write.
+        // This is exactly what `ActionItemWrites.submit` does after a successful CLI write.
         let reparseMS = try await Self.msAsync { await service.reparseCurrent() }
         let afterReparse = publishCount
 
