@@ -347,3 +347,10 @@ def test_a_bullet_limit_that_isnt_positive_is_a_bad_setting(kb_repo, limit: int)
 def test_a_folder_glob_keeps_glob_matchs_trailing_newline_tolerance(tmp_path: Path) -> None:
     _config(tmp_path, _rule("knowledge-base/work/projects/*/{folder}.md"))
     assert load_lint_config(tmp_path).mode_for(FRONT + "\n", "size") == "block"
+
+
+def test_important_and_a_list_repo_lint_clean(kb_repo) -> None:
+    kb_repo.write("scout-config.yaml", FRONT_PAGE_LOCK)
+    extra = "important: true\nrepo: [atlas-api, '~/src/example-org/atlas']\n"
+    kb_repo.stage(FRONT, page().replace("type: project\n", "type: project\n" + extra))
+    assert _hook(kb_repo) == (0, "")

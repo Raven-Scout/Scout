@@ -377,3 +377,10 @@ Space
 Off
 Work
 From
+
+# --- governance-dreaming scenario ---
+CI
+DM
+Model
+OK
+Useful

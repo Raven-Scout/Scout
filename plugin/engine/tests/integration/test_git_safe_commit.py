@@ -572,3 +572,60 @@ def test_scout_data_dir_overrides_the_installed_vault_path(tmp_path: Path, helpe
 
     assert result.returncode == 0, result.stderr
     assert _committed(other) == {"b.md"}
+
+
+# ---------- one plain command (#545) ----------
+
+
+def test_lint_override_is_a_flag_the_commit_hook_sees(repo: Path, helper: Path, path_env: str) -> None:
+    """The brain says `git-safe-commit.sh --lint-override "<why>" …`, with no `SCOUT_LINT_OVERRIDE=…` prefix:
+    a permission rule written for the bare command doesn't match a prefixed one."""
+    seen = repo.parent / "override-seen.txt"
+    _script(repo / ".git" / "hooks" / "pre-commit", f'#!/bin/sh\nprintf %s "$SCOUT_LINT_OVERRIDE" > "{seen}"\n')
+    (repo / "a.md").write_text("mine\n", encoding="utf-8")
+
+    result = _run(helper, path_env, "--lint-override", "lint can't parse a table", "notes: a", "a.md")
+
+    assert result.returncode == 0, result.stderr
+    assert seen.read_text(encoding="utf-8") == "lint can't parse a table"
+    assert _git(repo, "log", "-1", "--format=%s").strip() == "notes: a"
+    assert _committed(repo) == {"a.md"}
+
+
+@pytest.mark.parametrize(
+    "args", [["--lint-override"], ["--lint-override", "", "msg", "a.md"], ["--lint-override", "why", "msg"]]
+)
+def test_a_lint_override_without_a_reason_or_a_path_exits_2(
+    repo: Path, helper: Path, path_env: str, args: list[str]
+) -> None:
+    (repo / "a.md").write_text("mine\n", encoding="utf-8")
+    before = _head(repo)
+
+    result = _run(helper, path_env, *args)
+
+    assert result.returncode == 2
+    assert "--lint-override" in result.stderr
+    assert _head(repo) == before
+
+
+def test_the_helper_sets_the_vaults_commit_identity(repo: Path, path_env: str) -> None:
+    """It was the brain's Step 0, an `if` block of `git config` calls a run's permission rules can refuse."""
+    variables = {"SCOUT_DIR": str(repo), "USER_EMAIL": "alex@example.com", "INSTANCE_NAME": "TestScout"}
+    text = render_template(TEMPLATE.read_text(encoding="utf-8"), variables)
+    helper = _script(repo.parent / "bin" / "git-safe-commit.sh", text)
+    (repo / "a.md").write_text("mine\n", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_AUTHOR_", "GIT_COMMITTER_"))}
+
+    result = subprocess.run(
+        [BASH, str(helper), "msg", "a.md"],
+        env={**env, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "PATH": path_env},
+        capture_output=True, text=True, timeout=RUN_TIMEOUT_S,
+    )  # fmt: skip
+
+    assert result.returncode == 0, result.stderr
+    assert _git(repo, "config", "--local", "user.email").strip() == "alex@example.com"
+    assert _git(repo, "config", "--local", "user.name").strip() == "TestScout Bot"
+    log = subprocess.run(
+        ["git", "-C", str(repo), "log", "-1", "--format=%an <%ae>"], capture_output=True, text=True, check=True
+    )
+    assert log.stdout.strip() == "TestScout Bot <alex@example.com>"

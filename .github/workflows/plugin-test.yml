@@ -8,13 +8,17 @@ on:
       - ".claude-plugin/**"
       - ".github/workflows/plugin-test.yml"
   pull_request:
-  workflow_call:
+
+# Read-only token: checkout, install, test. upload-artifact uses the runner's
+# own artifact token, not GITHUB_TOKEN.
+permissions:
+  contents: read
 
 # A new push to a PR cancels the run for its previous head. The org gets five
 # macOS runners at once on GitHub's free plan, shared by every workflow and
 # repo, and a superseded run's ~20-minute macOS leg held one of them while the
-# current head queued behind it. Pushes to main and workflow_call runs each get
-# their own group (the run id), so nothing on main is ever cancelled or held.
+# current head queued behind it. Each push to main gets its own group (the run
+# id), so nothing on main is ever cancelled or held.
 concurrency:
   group: plugin-test-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -24,9 +28,9 @@ jobs:
   # this workflow can be a required status check (ruling R30): a check
   # skipped by `paths:` filtering is stuck "Pending" forever and blocks
   # merging, while a job skipped by an `if:` conditional reports "Success".
-  # This job decides, and every other job gates on its output. A
-  # workflow_call (release-plugin tagging a release) or workflow_dispatch is
-  # not a pull_request event, so changed-paths.sh always runs it.
+  # This job decides, and every other job gates on its output. A push is not
+  # a pull_request event, so changed-paths.sh always runs it (the push
+  # trigger's own `paths:` already scoped it).
   #
   # A release PR (`scripts/release.sh prepare`: version lines and CHANGELOGs
   # only) skips the suite too — see version-bump-only.sh. plugin-lint and
@@ -38,9 +42,10 @@ jobs:
     outputs:
       run: ${{ steps.match.outputs.run == 'true' && steps.release.outputs.version_only != 'true' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - id: match
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -107,15 +112,19 @@ jobs:
     runs-on: ${{ matrix.os }}
     # The cap is there to stop a hung job, not to bound a healthy one. At 25
     # the macOS leg (23.8-24.9 min over six runs on 2026-11-22) was cancelled
-    # on healthy runs and had to be rerun in full on a scarce runner. 35 is
-    # about ten minutes over the slowest leg seen.
-    timeout-minutes: 35
+    # on healthy runs and had to be rerun in full on a scarce runner. At 35 it
+    # happened again on 2026-12-01: main's leg took 30.7 min and three pull
+    # requests passed every test at 34-35 min and were cancelled. 50 is about
+    # twenty minutes over main's leg; the gate suites keep growing.
+    timeout-minutes: 50
     defaults:
       run:
         working-directory: plugin/engine
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           cache-dependency-glob: plugin/engine/pyproject.toml
@@ -148,7 +157,7 @@ jobs:
         run: .venv/bin/pytest tests/ -m perf -p no:xdist -rP --basetemp="$RUNNER_TEMP/pytest-perf" --junitxml="$RUNNER_TEMP/junit/perf.xml" ${{ matrix.coverage && '--cov --cov-append --cov-report= --cov-fail-under=0' || '' }}
       - name: Keep test timings
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: junit-${{ matrix.os }}-${{ matrix.python }}
           path: ${{ runner.temp }}/junit/

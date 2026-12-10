@@ -119,6 +119,36 @@ export SCOUT_READER=autonomous
 # owner's, whatever their environment says (#595; engine/scout/kb/live_run.py).
 export CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1
 
+# git reads its global config from ~/.gitconfig and ~/.config/git/config wherever HOME points, so a session
+# command that pointed HOME elsewhere could hand git a config that turns the commit hook off. GIT_CONFIG_GLOBAL
+# pins this account's own ~/.gitconfig for the whole run, the file git reads anyway, so nothing else changes.
+# Left unpinned, and the reason recorded in the run log and run-outcomes.jsonl (git_config_pin), when
+# GIT_CONFIG_GLOBAL is already set (preset), when the account has an XDG git config too (xdg: git reads both,
+# and one pin can't), when ~/.gitconfig includes another file, whose own `~` paths follow HOME even when
+# pinned (include), when HOME isn't the account's home (home), or when that can't be told (unknown).
+SCOUT_GIT_CONFIG_PIN=pinned
+_scout_user=$(id -un 2>/dev/null || true)
+_scout_account_home=
+case "$_scout_user" in
+    "" | [-+]* | *[!A-Za-z0-9._-]*) ;;
+    *) eval "_scout_account_home=~$_scout_user" ;;
+esac
+if [ -n "${GIT_CONFIG_GLOBAL+set}" ]; then
+    SCOUT_GIT_CONFIG_PIN=preset
+elif [ "${_scout_account_home#/}" = "$_scout_account_home" ]; then
+    SCOUT_GIT_CONFIG_PIN=unknown
+elif [ "${HOME:-}" != "$_scout_account_home" ]; then
+    SCOUT_GIT_CONFIG_PIN=home
+elif [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/git/config" ] || [ -e "$HOME/.config/git/config" ]; then
+    SCOUT_GIT_CONFIG_PIN=xdg
+elif [ -f "$HOME/.gitconfig" ] && grep -Eiq '^[[:space:]]*\[[[:space:]]*include' "$HOME/.gitconfig"; then
+    SCOUT_GIT_CONFIG_PIN=include
+else
+    export GIT_CONFIG_GLOBAL="$HOME/.gitconfig"
+fi
+export SCOUT_GIT_CONFIG_PIN
+echo "=== git config: $SCOUT_GIT_CONFIG_PIN ===" >> "$LOG_FILE"
+
 # Pre-session hooks — gather data before Claude starts (saves tool calls inside the session).
 # These write to .scout-cache/ for scout/brain/DREAMING.md to consume.
 PRE_FILTER="$SCOUT_DIR/scout/hooks/kb-pre-filter.sh"
@@ -144,7 +174,9 @@ fi
 # Budget check — skip if we're over the spending threshold
 BUDGET_CHECK="$SCOUT_DIR/scout/scripts/budget-check.sh"
 if [ -x "$BUDGET_CHECK" ]; then
-    if ! "$BUDGET_CHECK" --verbose >> "$LOG_FILE" 2>&1; then
+    # SCOUT_BUDGET_SLOT: the back-offs read this slot's runtime's rows only (plan 2F.2), so a quota one
+    # provider hit doesn't pause another's slots. An env var, not a flag, so an older engine just ignores it.
+    if ! SCOUT_BUDGET_SLOT="$MODE" "$BUDGET_CHECK" --verbose >> "$LOG_FILE" 2>&1; then
         echo "=== Budget check: skipping this run ===" >> "$LOG_FILE"
         scout_record_skip skipped_budget
         exit 0
@@ -212,6 +244,27 @@ elif [ "$GATE_RC" -ne 0 ]; then
     exit 0
 fi
 
+# A runtime that keeps its sessions under $HOME (antigravity) runs in a HOME of its own
+# (scout/agent_runtimes/run_home.py; findings §7.4.5): a clone of a template that holds
+# none of the owner's conversations, made here outside the sandbox and removed by the
+# lock's EXIT trap. A clone that fails skips the run; it never starts with this HOME.
+# claude-code has none, and this step doesn't run for it.
+SANDBOX_HOME_ARGS=()
+if [ "$SCOUT_AGENT_RUNTIME" != claude-code ]; then
+    HOME_RC=0
+    SCOUT_AGENT_HOME="$("$SCOUTCTL_BIN" agent-runtime home prepare --runtime "$SCOUT_AGENT_RUNTIME" --owner-pid "$$" 2>>"$LOG_FILE")" || HOME_RC=$?
+    if [ "$HOME_RC" -ne 0 ]; then
+        SCOUT_AGENT_HOME=""
+        echo "=== agent runtime $SCOUT_AGENT_RUNTIME: its per-run HOME couldn't be made (exit $HOME_RC; see above) — skipping this run ===" >> "$LOG_FILE"
+        scout_record_skip skipped_runtime
+        exit 0
+    fi
+    if [ -n "$SCOUT_AGENT_HOME" ]; then
+        export SCOUT_AGENT_HOME
+        SANDBOX_HOME_ARGS=(--agent-home "$SCOUT_AGENT_HOME")
+    fi
+fi
+
 # Write sandbox (Phase 1c, spec 2026-11-15): the session, and every process it
 # starts, runs under a sandbox-exec profile that denies writes to what decides
 # whether Scout's gates run (the vault's git hooks and config, agent settings,
@@ -234,7 +287,7 @@ if [ "$SANDBOX_RC" -ne 7 ] && [ -x "$SCOUTCTL_BIN" ]; then
     SANDBOX_RC=0
     # SCOUT_CLAUDE_BIN: the claude this runner starts, whose install the profile protects even when it isn't on
     # the scheduler's PATH (nvm, npm-global, connectors.inputs.claude_bin).
-    SCOUT_SANDBOX_PROFILE="$(SCOUT_CLAUDE_BIN="$CLAUDE_BIN" "$SCOUTCTL_BIN" sandbox profile --vault "$SCOUT_DIR" ${RUNTIME_ARGS[@]+"${RUNTIME_ARGS[@]}"} 2>>"$LOG_FILE")" || SANDBOX_RC=$?
+    SCOUT_SANDBOX_PROFILE="$(SCOUT_CLAUDE_BIN="$CLAUDE_BIN" "$SCOUTCTL_BIN" sandbox profile --vault "$SCOUT_DIR" ${RUNTIME_ARGS[@]+"${RUNTIME_ARGS[@]}"} ${SANDBOX_HOME_ARGS[@]+"${SANDBOX_HOME_ARGS[@]}"} 2>>"$LOG_FILE")" || SANDBOX_RC=$?
 fi
 case "$SANDBOX_RC" in
     0) SCOUT_SANDBOX_STATUS=enforced ;;
@@ -257,6 +310,13 @@ fi
 export SCOUT_SANDBOX_STATUS SCOUT_SANDBOX_SOURCE
 if [ "$SCOUT_SANDBOX_STATUS" = failed ]; then
     echo "=== Write sandbox: couldn't be set up here (exit $SANDBOX_RC; see scoutctl sandbox status) — skipping this run ===" >> "$LOG_FILE"
+    scout_record_skip skipped_sandbox
+    exit 0
+fi
+# Another runtime's isolation (no reads of the owner's agy data or other runs' homes, no loopback) lives only in
+# the profile, so it runs sandboxed or not at all, whatever the switch says (#900 review, N3).
+if [ "$SCOUT_SANDBOX_STATUS" != enforced ] && [ "$SCOUT_AGENT_RUNTIME" != claude-code ]; then
+    echo "=== Write sandbox: $SCOUT_SANDBOX_STATUS — the $SCOUT_AGENT_RUNTIME runtime runs only sandboxed; skipping this run ===" >> "$LOG_FILE"
     scout_record_skip skipped_sandbox
     exit 0
 fi
@@ -336,8 +396,9 @@ export SCOUT_RUN_AWAKE_STARTED
 # and gives a retry only what this run has left of its cap (#561).
 EXIT_CODE=0
 if [ "$AGENT_EXEC" -eq 1 ]; then
-    # Through `scoutctl agent-runtime exec`, which replaces itself with the runtime's CLI, inside the
-    # same sandbox. For claude-code that CLI is claude with the else branch's argv, word for word
+    # Through `scoutctl agent-runtime exec`, inside the same sandbox. It replaces itself with the
+    # runtime's CLI, unless the run has a timeout or the runtime keeps an events file (agy): then it
+    # stays the CLI's parent, waits on it and passes its exit code back (plan 2F.1). For claude-code that CLI is claude with the else branch's argv, word for word
     # (tests/unit/test_agent_runtime_cli.py). SCOUT_AGENT_BIN is only for the wrapper's messages.
     cd "$SCOUT_DIR" && SCOUTCTL_BIN="$SCOUTCTL_BIN" SCOUT_SANDBOX_PROFILE="$SCOUT_SANDBOX_PROFILE" SCOUT_RUN_TYPE=dreaming SCOUT_RUN_STARTED="$START_TIME" SCOUT_AGENT_BIN="$CLAUDE_BIN" \
         "$SCOUT_DIR/scout/scripts/claude-with-retry.sh" \
@@ -407,7 +468,7 @@ if [ $EXIT_CODE -ne 0 ]; then
     echo "{{INSTANCE_NAME}} Dreaming run FAILED with exit code $EXIT_CODE at $(date)" >> "$LOG_DIR/failures.log"
     RATE_DETECT="$SCOUT_DIR/scout/scripts/rate-limit-detect.sh"
     if [ -x "$RATE_DETECT" ]; then
-        if "$RATE_DETECT" "$LOG_FILE" --write-tracker 2>/dev/null; then
+        if "$RATE_DETECT" "$LOG_FILE" --write-tracker --exit-code "$EXIT_CODE" 2>/dev/null; then
             echo "Rate limit detected — logged to usage tracker" >> "$LOG_FILE"
         fi
     fi
@@ -426,6 +487,8 @@ fi
 # (and with it the failure alerting) leaves a trace.
 OUTCOME="$SCOUT_DIR/scout/scripts/run-outcome.sh"
 if [ -x "$OUTCOME" ]; then
+    # SCOUT_RUN_NAME: the run's events file, for a runtime that keeps one (its denied calls, plan 2F.1).
+    export SCOUT_RUN_NAME="$RUN_NAME"
     "$OUTCOME" record "$MODE" "$EXIT_CODE" "$START_TIME" "$LOG_FILE" >> "$LOG_FILE" 2>&1 || true
 fi
 

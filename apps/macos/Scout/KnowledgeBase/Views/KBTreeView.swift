@@ -48,7 +48,9 @@ struct KBTreeView: View {
                 guard out.changed else { return .ignored }
                 expanded = out.expanded
                 if out.cursor != cursor, let row = out.cursor {
-                    ListCursorAnnouncement.post(URL(fileURLWithPath: row).deletingPathExtension().lastPathComponent)
+                    ListCursorAnnouncement.post(row == KBTreeGrouping.recordsPath
+                        ? KBTreeGrouping.recordsTitle
+                        : URL(fileURLWithPath: row).deletingPathExtension().lastPathComponent)
                 }
                 cursor = out.cursor
                 if let open = out.open { selectedPath = open }
@@ -121,10 +123,14 @@ nonisolated enum KBTreeKeyboard {
         }
     }
 
-    /// The folders in the tree that hold `path`, outermost first.
+    /// The rows in the tree that hold `path`, outermost first: its folders,
+    /// and a row that holds it without being part of its path (the records
+    /// group, or the folder an index page is listed in: `KBTreeGrouping`).
     static func ancestors(of path: String, in nodes: [KBNode]) -> [String] {
-        for node in nodes where node.isDirectory && path.hasPrefix(node.relativePath + "/") {
-            return [node.relativePath] + ancestors(of: path, in: node.children)
+        for node in nodes where node.isDirectory {
+            if path.hasPrefix(node.relativePath + "/") || KBTreeGrouping.holds(path, in: node) {
+                return [node.relativePath] + ancestors(of: path, in: node.children)
+            }
         }
         return []
     }
@@ -183,6 +189,8 @@ private struct KBTreeRow: View {
     let onClick: (String) -> Void
 
     private var isExpanded: Bool { expanded.contains(node.relativePath) }
+    /// The one row that is a group of folders and notes, not a folder.
+    private var isRecordsGroup: Bool { KBTreeGrouping.isRecordsGroup(node) }
     private var isSelected: Bool { selectedPath == node.relativePath }
     private var isCursor: Bool { cursor == node.relativePath }
 
@@ -219,13 +227,15 @@ private struct KBTreeRow: View {
                 .font(DS.font(.micro, weight: .semibold))
                 .foregroundStyle(DS.Ink.p4)
                 .frame(width: 10)
-            Image(systemName: isExpanded ? "folder.fill" : "folder")
+            Image(systemName: isRecordsGroup ? (isExpanded ? "archivebox.fill" : "archivebox")
+                              : (isExpanded ? "folder.fill" : "folder"))
                 .font(DS.font(.caption)).foregroundStyle(DS.Ink.p3)
-            Text(node.name).font(DS.font(.label, weight: .medium)).foregroundStyle(DS.Ink.p2)
+            Text(node.name).font(DS.font(.label, weight: .medium))
+                .foregroundStyle(isRecordsGroup ? DS.Ink.p3 : DS.Ink.p2)
                 .lineLimit(1)
             Spacer(minLength: 0)
             // A closed folder still says it holds a draft.
-            if !isExpanded, KBDraftStore.containsDraft(under: node.relativePath, in: draftPaths) {
+            if !isExpanded, KBTreeGrouping.containsDraft(under: node, in: draftPaths) {
                 Circle().fill(DS.Accent.fill).frame(width: 6, height: 6)
                     .help("A note in this folder has an unsaved draft")
                     .accessibilityLabel("Holds an unsaved draft")

@@ -189,9 +189,11 @@ nonisolated enum DisplayName {
     ]
 
     /// What a schedule does when the Mac was asleep at its time. Mirrors
-    /// `_apply_miss_rules` in `plugin/engine/scout/scripts/schedule_tick.py`:
-    /// since #193 `skip` fires late inside the catch-up window exactly like
-    /// `fire`, and `collapse` runs only the latest missed schedule of its kind.
+    /// `_asleep_skips` and `_apply_miss_rules` in
+    /// `plugin/engine/scout/scripts/schedule_tick.py`: `skip` drops a run the
+    /// Mac was asleep or off for (a run that is only late because Scout was
+    /// busy still runs), `fire` runs it late inside the catch-up window, and
+    /// `collapse` runs only the latest missed schedule of its kind.
     static func onMiss(_ policy: OnMissPolicy) -> PlainExplanation {
         switch policy {
         case .fire:
@@ -201,7 +203,7 @@ nonisolated enum DisplayName {
         case .skip:
             return PlainExplanation(
                 title: "Skip",
-                why: "Runs late if the Mac wakes within the catch-up window; otherwise waits for the next time. Today this works the same as Run late.")
+                why: "Runs only on time. If the Mac was asleep or off at its time, that run is skipped and the schedule waits for its next time. If Scout was only busy with another run, it still runs when that one ends.")
         case .collapse:
             return PlainExplanation(
                 title: "Latest only",
@@ -294,14 +296,16 @@ nonisolated enum DisplayName {
     }
 
     private static let failureClasses: [String: PlainExplanation] = [
+        // An expired login is fixed by "Sign in to Claude again", which the run's row and the banner
+        // offer. A login a run couldn't refresh is not: no button, and the words say so (2026-12-08).
         "oauthexpired": PlainExplanation(
-            title: "Signed out of Claude",
-            why: "Scheduled runs can't start until Claude Code is signed in again.",
-            fix: "Open Claude Code in a terminal and sign in."),
+            title: "Couldn't sign in to Claude",
+            why: "Scheduled runs can't sign in to Claude: the sign-in they use has expired or was signed out.",
+            fix: "Choose Sign in to Claude again and approve in your browser."),
         "authrace": PlainExplanation(
-            title: "Claude login was busy",
-            why: "Another Claude Code window was refreshing your login when the run started. Your login is fine.",
-            fix: "Nothing to do: Scout tries again a minute later, and at the next scheduled time."),
+            title: "Couldn't sign in to Claude",
+            why: "Scheduled runs can't sign in to Claude: your Claude login needed renewing, and a run that starts on its own couldn't renew it.",
+            fix: "Signing in again doesn't fix this one; a fix is coming in a Scout update. Until then, Scout tries again at the next scheduled time."),
         "network": PlainExplanation(
             title: "Network problem",
             why: "The run couldn't reach Claude or a connected service.",

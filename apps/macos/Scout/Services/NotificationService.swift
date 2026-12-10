@@ -19,12 +19,15 @@ final class NotificationService: @unchecked Sendable {
     static let runCategory = "scout.run"
     nonisolated static let retryActionID = "scout.run.retry"
 
-    /// Registers the two run categories. Call once at launch.
+    /// Registers the two run categories and the Claude login notice's. Call once at launch.
     static func registerCategories(on center: UNUserNotificationCenter = .current()) {
         let retry = UNNotificationAction(identifier: retryActionID, title: "Run again", options: [])
+        let signIn = UNNotificationAction(identifier: ClaudeLoginNotifier.actionID, title: "Sign in again",
+                                          options: [.foreground])
         center.setNotificationCategories([
             UNNotificationCategory(identifier: retryableRunCategory, actions: [retry], intentIdentifiers: []),
             UNNotificationCategory(identifier: runCategory, actions: [], intentIdentifiers: []),
+            UNNotificationCategory(identifier: ClaudeLoginNotifier.category, actions: [signIn], intentIdentifiers: []),
         ])
     }
 
@@ -144,7 +147,7 @@ final class NotificationService: @unchecked Sendable {
     }
 
     /// One line on why, then where to look. A failure's reason is its
-    /// run-ledger failure class ("Claude login was busy"), never a line
+    /// run-ledger failure class ("Couldn't sign in to Claude"), never a line
     /// quoted from the log, which can hold the session's own output.
     nonisolated static func body(for run: Run) -> String {
         if let reason = run.status.skipReason { return "\(reason). Click to see the run." }

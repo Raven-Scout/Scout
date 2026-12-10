@@ -288,6 +288,20 @@ def test_allowlist_covers_the_shell_steps_phases_use_but_not_destructive_ones(tm
     assert not any(t.startswith(("Bash(rm", "Bash(mv", "Bash(cp", "Bash(curl")) for t in tools)
 
 
+def test_allowlist_admits_a_leading_cd_into_the_vault_and_no_other_cd(tmp_path: Path) -> None:
+    """#615: a session's first command, `cd <vault>` then allowed commands, was refused and the session gave up.
+    The session already runs in the vault, so that cd is a no-op; a cd anywhere else stays unlisted."""
+    from tests.eval.harness.runner import allowed_tools
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    cds = [t for t in allowed_tools(vault, set()) if t.startswith("Bash(cd")]
+    real = vault.resolve()  # macOS: /private/var/… behind /var/…
+    want = {f"Bash(cd {p})" for p in (vault, real)} | {f'Bash(cd "{p}")' for p in (vault, real)}
+    assert set(cds) == want and len(cds) == len(want)
+    assert not any("*" in t for t in cds)
+
+
 def _gone(pid: int) -> bool:
     """True if ``pid`` no longer runs. A killed child whose parent died too can linger
     as a zombie until something reaps it (common on Linux CI), and kill(pid, 0) still

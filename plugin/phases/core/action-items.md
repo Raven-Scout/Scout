@@ -17,13 +17,13 @@ mkdir -p {{SCOUT_DIR}}/action-items/archive
 
 ## Step 0.5: Critical Blocks Check
 
-Before building the list, read the mistake audit with `scout/scripts/scoutctl kb read scout/records/scout-mistake-audit.md`. For every pattern with status **Open** that carries a {{USER_NAME}}-facing blocker — a setup task {{USER_NAME}} must do, an unanswered question {{INSTANCE_NAME}} asked him, or an approved-but-unapplied proposal (`scout/records/dreaming-proposals.md`) or governance change (a `governance-pending/<slug>.md` file; `scout/scripts/scoutctl changes --json` lists its `gov-<slug>` id under `needs_ok` with `state: approved`):
+Before building the list, read the mistake audit with `scout/scripts/scoutctl kb read scout/records/scout-mistake-audit.md`. For every pattern with status **Open** that carries a {{USER_NAME}}-facing blocker — a setup task {{USER_NAME}} must do, an unanswered question {{INSTANCE_NAME}} asked him, or a governance change (a `governance-pending/<slug>.md` file; `scout/scripts/scoutctl changes --json` lists its `gov-<slug>` id under `needs_ok` with `state: approved`):
 
 1. Check whether it's been resolved since last run (search messaging, verify files/state).
-2. If still unresolved and >24h old, surface it today. When {{USER_NAME}} has to act, make it a **🔴** item: "**Still blocked:** [pattern] — [what {{USER_NAME}} needs to do]". An approved proposal or governance change still waiting to be applied is Scout's own move: the next dreaming run applies it (`phases/modes/feedback-processing.md`, Steps 1d and 1e), so it is a 🟢 Watching item until then. A governance change still waiting for {{USER_NAME}}'s OK is not a blocker: the wrap already told {{USER_NAME}} how to decide it (`scoutctl changes approve` or `reject`).
+2. If still unresolved and >24h old, surface it today. When {{USER_NAME}} has to act, make it a **🔴** item: "**Still blocked:** [pattern] — [what {{USER_NAME}} needs to do]". An approved governance change still waiting to be applied is Scout's own move: the next dreaming run applies it (`phases/modes/feedback-processing.md`, Steps 1d and 1e), so it is a 🟢 Watching item until then. A governance change still waiting for {{USER_NAME}}'s OK is not a blocker: it waits in the Changes tab, and the wrap already said so.
 3. If stuck 48h+, call it out explicitly in the run summary/notification so it isn't lost.
 
-This makes the mistake audit an active tracker, not a passive log — {{USER_NAME}} expects every run type (not just dreaming) to keep pushing critical blocks toward resolution. Track specifically: unresolved setup/integration tasks, open questions awaiting {{USER_NAME}}'s answer, and approved proposals or governance changes not yet applied.
+This makes the mistake audit an active tracker, not a passive log — {{USER_NAME}} expects every run type (not just dreaming) to keep pushing critical blocks toward resolution. Track specifically: unresolved setup/integration tasks, open questions awaiting {{USER_NAME}}'s answer, and approved governance changes not yet applied.
 
 ## Action Item Categories
 
@@ -138,12 +138,7 @@ All action items files must include `[[wikilinks]]` to any KB files referenced b
 
 **Every new task line you write MUST start with a stable `[#TAG]` identifier** — 2–8 uppercase letters/digits with at least one letter (e.g. `[#PLANREV]`, `[#XI7391]`, `[#NTX]`). The tag is the structural identifier scout-app uses to mark tasks done, snooze them, and attach comments — without it, the app falls back to brittle markdown-substring matching that fails on emoji, italics, em-dashes, embedded links, or any non-ASCII drift. Issue #10 of scout-app catalogs the failure modes.
 
-**Prefer a short, meaningful mnemonic** that hints at the task and is easy to cross-reference from other lines (e.g. `[#PLANREV]`, `[#IOTA]`, `[#XI7391]`). When nothing meaningful fits, mint a random one:
-
-```bash
-PFX=$(scout/scripts/scoutctl action-items new-prefix)   # random 4-char fallback id
-echo "- [ ] [#${PFX}] **${SUBJECT}** ${BODY}" >> "$DAILY_FILE"
-```
+**Prefer a short, meaningful mnemonic** that hints at the task and is easy to cross-reference from other lines (e.g. `[#PLANREV]`, `[#IOTA]`, `[#XI7391]`). When nothing meaningful fits, `scout/scripts/scoutctl action-items new-prefix` prints a random 4-character one; write the line with Edit.
 
 **Canonical task line shape:**
 ```
@@ -298,25 +293,7 @@ To apply the rule to a file that already exists (e.g. after a manual cleanup), r
 
 **Compose-time count-guard (run before commit):** count the unique open `[#XXXX]` tags in today's file and the working `backlog.md`. That count MUST be ≥ the unique open tags in the prior day's file and the committed backlog (`git show HEAD:action-items/backlog.md`), minus any items closed this run (`- [x]`), auto-archived as stale today, or dropped on an explicit {{USER_NAME}} directive. If today's count is lower, items were collapsed/omitted — expand them back into individual rows before committing.
 
-```bash
-# Compose-time count-guard
-PREV=$(ls -t {{SCOUT_DIR}}/action-items/action-items-*.md | sed -n 2p)
-TODAY=$(basename "$DAILY_FILE" .md | sed 's/^action-items-//')
-# Unique open tags; the backlog counts on both sides (*The Backlog and the Budget*).
-open_tags() { grep -oE '^[[:space:]]*- \[ \] \[#[A-Z0-9]{2,8}\]' | sed -E 's/.*\[#([A-Z0-9]+)\]$/\1/' | sort -u; }
-prev_tags=$({ cat "$PREV"; git -C {{SCOUT_DIR}} show HEAD:action-items/backlog.md 2>/dev/null; } | open_tags)
-today_tags=$({ cat "$DAILY_FILE"; cat {{SCOUT_DIR}}/action-items/backlog.md 2>/dev/null; } | open_tags)
-prev_open=$(printf '%s\n' "$prev_tags" | grep -c .)
-today_open=$(printf '%s\n' "$today_tags" | grep -c .)
-closed_today=$(grep -cE '^\s*- \[x\] ' "$DAILY_FILE")
-# Open rows (nested ones included) under today's heading in the stale-items archive.
-archived_today=$(cat {{SCOUT_DIR}}/action-items/archive/stale-items-*.md 2>/dev/null | \
-    awk -v d="## $TODAY " 'index($0, d) == 1 { on = 1; next } /^## / { on = 0 } on && /^[ \t]*- \[ \] / { n++ } END { print n + 0 }')
-[ "$today_open" -lt $((prev_open - closed_today - archived_today)) ] && \
-    echo "ERROR: open-row count dropped ($prev_open→$today_open, only $closed_today closed + $archived_today auto-archived) — items were collapsed; expand them before commit" >&2
-# The ids the dropoff audit below must account for:
-comm -23 <(printf '%s\n' "$prev_tags") <(printf '%s\n' "$today_tags")
-```
+Run `scout/scripts/scoutctl action-items check-continuity --data-dir {{SCOUT_DIR}}`: exit 1 means the count dropped. Its last line lists the ids the dropoff audit below must account for.
 
 ### Hard Rule — Continuity-Dropoff Audit (ID-level, pre-commit)
 

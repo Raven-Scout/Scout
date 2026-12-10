@@ -54,21 +54,43 @@ what the gate denies and what the eval counts are one definition.
 
 from __future__ import annotations
 
+import dataclasses
+import fnmatch
 import glob
 import json
 import os
+import posixpath
 import re
 import signal
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import IO, Any
+from typing import IO, TYPE_CHECKING, Any
 
 from scout import paths
-from scout.kb.live_run import _DIGIT_PARAMS, _PARAM, _SUBST_NAME, _VAR
+from scout.kb.live_run import (
+    _DIGIT_PARAMS,
+    _PARAM,
+    _SUBST_NAME,
+    _VAR,
+    FOLLOWS,
+    MATCH,
+    MATCH_FOLDER,
+    MATCH_NAME,
+    PREFIX,
+    TREE,
+    FoundWrite,
+    WriteKind,
+)
 from scout.kb.raw_read import KB_DIRS, filter_reaches_kb, is_kb_note_path, is_kb_path, raw_kb_read
+from scout.kb.shell_syntax import python_glob
+
+if TYPE_CHECKING:
+    from scout.kb.git_read import GitRead
 
 GATE = "kb-read-gate"
+# The most of a run script's text the gate reads to judge it as the program it is (live_run.SCRIPT_TEXT).
+MAX_SCRIPT_TEXT = 256 * 1024
 MARK = f"[scout:{GATE}]"
 # Claude Code's file-writing tools: a run's write into hook or agent config is denied (scout.kb.hook_paths).
 WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
@@ -129,7 +151,11 @@ def _deny_bash() -> str:
         f"{MARK} Scheduled runs don't read knowledge-base/ or action-items/context/ with shell commands "
         f"(cat, grep, ls, find, head, tail, sed, awk, wc, git show …), directly or through a variable, a loop, "
         f"xargs or a recursive search from the vault: that skips the privacy labels. {_REPLACEMENT} "
-        "To change a note, Read it and Edit it. To search other folders, name one outside the KB "
+        "To change a note, Read it and Edit it, or change it by rule with "
+        "`scout/scripts/scoutctl kb edit <path> --ops -`. "
+        "To check a note's line lengths and the rest of the KB's rules, stage it and run "
+        "`scout/scripts/scoutctl kb lint --staged`. "
+        "To search other folders, name one outside the KB "
         "(e.g. `rg x scripts/`)."
     )
 
@@ -160,8 +186,9 @@ def _deny_home() -> str:
 
 def _deny_agy_server() -> str:
     return (
-        f"{MARK} A scheduled run doesn't use the ANTIGRAVITY_* variables (the agent CLI's local server address, "
-        "token and helpers): that server isn't proven to go through Scout's checks. Use the session's own tools."
+        f"{MARK} A scheduled run doesn't use the ANTIGRAVITY_* variables or agentapi (the agent CLI's local server "
+        "address, token and client): that server isn't proven to go through Scout's checks. Use the session's own "
+        "tools."
     )
 
 
@@ -176,19 +203,38 @@ def _deny_detach() -> str:
 def _deny_delegate_write() -> str:
     return (
         f"{MARK} A scheduled run doesn't link, unlink or re-trust the owner's agents' mirrors, change their deploy "
-        "keys (`scoutctl delegate link|unlink|key|trust-state`), or pull, apply, revert or review their "
+        "keys or which may read as the owner (`scoutctl delegate link|unlink|key|trust-state|trust|untrust`), "
+        "or pull, apply, revert or review their "
         "inboxes (`scoutctl inbox pull|apply|revert|sync|review`): those are the owner's, or the schedule "
         "tick's own step between runs. `scoutctl delegate sync` and `status` are fine. If one of these is "
         "needed, say so in the run notes."
     )
 
 
+def _deny_lab_owner_verb() -> str:
+    return (
+        f"{MARK} A scheduled run never acts as the owner in the Lab: `scoutctl lab approve|reject|pause|resume|close|"
+        "reopen|veto` and `lab experiment stop` are the owner's, and a run's comments are Scout's own "
+        "(`scoutctl lab comment … --author scout`; relaying an inbox line, add `--relayed-from inbox/inbox.md`)."
+    )
+
+
+def _deny_engine_owner() -> str:
+    return (
+        f"{MARK} A scheduled run doesn't promote, discard, list or inspect staged engine branches "
+        "(`scoutctl engine promote|discard|list|inspect`): sending a branch to Scout's public repository is the "
+        "owner's step. "
+        "Stage it with `scout/scripts/scoutctl engine push <name>` and name the branch in your wrap notification."
+    )
+
+
 def _deny_hook_skip(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't skip or redirect git's commit hooks ({form}): their checks are what keep "
-        "private and shared notes apart. Commit the normal way: `scout/scripts/git-safe-commit.sh` in the vault, plain "
-        "`git commit` in any other repo. If a hook refuses the commit, fix what it reports; if you can't, leave the "
-        "file uncommitted and say so in the run notes."
+        "private and shared notes apart. Commit with `scout/scripts/git-safe-commit.sh` in the vault, and with a plain "
+        "`git commit -m` only in an engine-change clone in `~/.scout-worktrees` (git-setup's flow; else describe the "
+        "change in the wrap notification). If a hook refuses the commit, fix what it reports; if you can't, leave "
+        "the file uncommitted and say so in the run notes."
     )
 
 
@@ -215,10 +261,37 @@ def _deny_git_dir(form: str) -> str:
     )
 
 
+def _deny_built_command(form: str) -> str:
+    return (
+        f"{MARK} In a scheduled run, a program doesn't start {form} (an argument list from variables, joins or its "
+        "operands) when the command names git, a knowledge-base/ path or a file that decides Scout's checks: the gate "
+        "can't tell what it runs. Spell the command out as a list of literals, or run it from the shell."
+    )
+
+
+def _deny_python_startup(form: str) -> str:
+    return (
+        f"{MARK} A scheduled run doesn't write {form} (Python's user site-packages: a usercustomize.py or .pth file "
+        "there runs in every python3, outside Scout's checks). Install nothing there; say in the run notes what you "
+        "need."
+    )
+
+
 def _deny_startup(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't write {form} (the shell's login and rc files, LaunchAgents): they run "
         "outside Scout's checks. If one needs a change, say so in the run notes for the owner."
+    )
+
+
+def _deny_gh(form: str) -> str:
+    return (
+        f"{MARK} A scheduled run doesn't change {form} (~/.config/gh or $GH_CONFIG_DIR: the owner's aliases and "
+        "accounts; ~/.local/share/gh: extensions; or the ~/.config or ~/.local/share folder holding them): what's "
+        "there runs on the owner's next `gh`. `gh` still reads them, so `gh pr list`, `gh api`, `gh alias list`, "
+        "`gh config get`, `gh auth status` and the rest work as usual; a run doesn't change them with `gh alias "
+        "set|delete|import`, `gh config set`, `gh auth login|logout|refresh|switch|setup-git` or `gh extension "
+        "install|upgrade|remove|uninstall|create|browse`. If one needs a change, say so in the run notes for the owner."
     )
 
 
@@ -236,6 +309,27 @@ def _deny_too_many(form: str) -> str:
     )
 
 
+def _deny_links_unseen(form: str) -> str:
+    return (
+        f"{MARK} In a scheduled run, `ditto -x` runs as a command of its own ({form}): it writes through the folder "
+        "symlinks already in its target, and Scout's gate can't see the ones an earlier step of the same command "
+        "may make. Run the earlier steps first and `ditto -x` in a separate command, or extract with `unzip` or "
+        "`tar`, which don't follow them."
+    )
+
+
+def _deny_unpacked(form: str) -> str:
+    from scout.kb import hook_paths as hp
+
+    folder = form[len(hp.UNPACKED) :].strip(" ()") or "a folder"
+    return (
+        f"{MARK} In a scheduled run, a shell command doesn't write inside a folder it unpacked an archive into (or "
+        f"copied from another host) earlier in the same command: this one unpacked into {folder}, and what lands "
+        "there, links included, can't be checked first. Write inside it in a separate command; removing a file "
+        "directly in that folder (`rm out/a.tgz`) is fine."
+    )
+
+
 def _deny_unresolved(form: str) -> str:
     return (
         f"{MARK} In a scheduled run, a shell command writes only paths Scout's gate can read: this one writes "
@@ -250,9 +344,49 @@ def _deny_unresolved(form: str) -> str:
 # allowed and recorded as a `kb_read_gate.unresolved_read` event with its categories (UNRESOLVED_CATEGORIES)
 # until there's data to decide on. The KB reads the gate can work out are denied either way.
 DENY_UNRESOLVED_READS = False
-# What made a read unresolved, by the placeholder live_run left in its word.
-# program_path: a file a program's text opens by a path it builds at run time (awk, perl; scout.kb.other_reads).
-UNRESOLVED_CATEGORIES = ("xargs_input", "command_output", "unset_variable", "program_path")
+# A run's interpreter program (python, ruby, node, php, perl…) that reads a KB note and writes only into the KB: an
+# edit in place (read the note, change it, write it back; `ruby -i -pe`, `perl -pi -e`). True denies it as the read
+# it also is. Off for now (Jordan's call, #824's review): a replay of real runs found about one per run, keeping the
+# KB up to date, and runs have no sanctioned edit path yet. So each is allowed and recorded as a
+# `kb_read_gate.kb_edit` event, once per command: {"mode": <SCOUT_MODE>, "targets": <how many KB files it
+# writes>, "non_kb_targets": <how many files outside the KB it rewrites in place alongside them>}, counts only, no
+# paths. A program that edits a KB note and a vault file in place (each file it reads it writes back, each file it
+# writes outside the KB it read) is one too: non_kb_targets > 0 tells it apart, since what it read in the KB may
+# now be in that file. What the program does with what it read isn't followed: a file name, an exit code or an
+# exception carries data, so the record is the safety net until runs get a sanctioned edit command. Neither switch
+# touches the other's reads. Every other interpreter read of a KB note is denied either way: read-only, or read
+# there and written outside the KB (a copy out).
+DENY_INTERPRETER_KB_EDITS = False
+# A run's git call that prints file contents from a folder, a repository or a path the gate can't work out (a
+# variable or substitution in -C, --git-dir, --work-tree or a path). True denies it; off, like
+# DENY_UNRESOLVED_READS, until a replay of real runs says how often it happens: recorded as `git_unresolved`.
+DENY_UNRESOLVED_GIT_READS = False
+# A run's git call in the vault's repository that prints file contents with no path to bound it (`git show HEAD`,
+# `git diff`, `git log -p`, `git stash show -p`, `git format-patch --stdout`): it prints the KB's changes too. True
+# denies it. Off: runs may do it before a commit. Recorded as `git_whole_repo`, with each subcommand in the
+# event's `git_whole_repo` list. A call that prints names only (`--stat`, `--name-only`, `status`) is never counted.
+DENY_GIT_WHOLE_REPO_READS = False
+# What made a read unresolved, by the placeholder live_run left in its word; and the two git kinds above.
+# program_path: a file a program's text opens by a path it builds at run time (awk, perl; scout.kb.other_reads), or a
+# script or module run from outside the vault that isn't Scout's own. program_path:vault_script: a script in the vault
+# that isn't Scout's own (scout.kb.trusted_scripts; a run may have written it). program_path:trusted_script: a script
+# of Scout's own, allowed as scoutctl is but still recorded (what a script reads isn't in the command). Each script is
+# recorded once per run, as long as its content stays the same (_first_in_run).
+VAULT_SCRIPT = "program_path:vault_script"
+# A script outside the vault and the plugin (a run's scratch file): recorded once per run, as vault scripts are.
+RUN_SCRIPT = "program_path:run_script"
+# A KB note handed to a script that isn't Scout's own (`python3 /tmp/x.py knowledge-base/a.md`): what it does with it
+# isn't in the command. Recorded every time, not denied, unless DENY_UNRESOLVED_READS or DENY_INTERPRETER_KB_EDITS.
+SCRIPT_KB_OPERAND = "script_kb_operand"
+# A script of Scout's own run bare after one of the vault's own scripts in the same command: trusted, though what that
+# script wrote first can't be seen. Recorded every time; DENY_UNRESOLVED_READS denies it.
+TRUSTED_AFTER_VAULT_SCRIPT = "program_path:trusted_after_vault_script"
+TRUSTED_SCRIPT_RUN = "program_path:trusted_script"
+UNRESOLVED_CATEGORIES = (
+    "xargs_input", "command_output", "unset_variable", "program_path", "git_unresolved", "git_whole_repo",
+    "git_pickaxe", VAULT_SCRIPT, TRUSTED_SCRIPT_RUN, RUN_SCRIPT, SCRIPT_KB_OPERAND, TRUSTED_AFTER_VAULT_SCRIPT,
+)  # fmt: skip
+_SCRIPTS_SEEN_RUNS = 64
 
 
 def _unresolved_category(raw: str) -> str:
@@ -278,6 +412,25 @@ def _deny_unresolved_read() -> str:
     )
 
 
+# A run's command word the gate can't name as written but can see the shape of (live_run.COMMAND_WORD_KINDS: a `for`
+# loop over words that aren't plain, a variable assigned a substitution or other variables, `$@` or `$1` as a
+# function body's program, whose calls are judged with their arguments put in). True denies it, as every other
+# command word built at run time is. Off for now: in 288 scheduled runs these were the only such command words, in
+# 12 runs, so each is allowed and recorded as a `kb_read_gate.unresolved_command_word` event with its kinds until a
+# replay shows what denying them would cost.
+DENY_UNRESOLVED_COMMAND_WORDS = False
+
+
+def _deny_command_word(form: str) -> str:
+    return (
+        f"{MARK} In a scheduled run, a shell command names its program in plain text: this one's is {form}, a glob, "
+        "a command substitution or backtick, or a variable that isn't set to a plain word once earlier in the same "
+        "command, so Scout's gate can't tell what runs. Write the program out (`git status`, "
+        "`scout/scripts/scoutctl kb …`), or set the variable to it in the same command "
+        "(`S=scout/scripts/scoutctl; $S kb …`)."
+    )
+
+
 def _deny_inline_write(form: str) -> str:
     return (
         f"{MARK} This command runs {form}: a program that writes files and names a file that decides which of "
@@ -286,10 +439,21 @@ def _deny_inline_write(form: str) -> str:
     )
 
 
+def _deny_anywhere(form: str) -> str:
+    return (
+        f"{MARK} This copy, extract or backup makes {form}: an option or a variable the gate can't see (a backup "
+        "suffix from SIMPLE_BACKUP_SUFFIX, an option it doesn't know, absolute member paths) decides where it "
+        "writes. Spell the option out (`--suffix=.bak`), drop it, or say in the run notes what the run needs."
+    )
+
+
 def _deny_secrets(form: str) -> str:
     return (
-        f"{MARK} A scheduled run doesn't read or change {form} (~/.scout-secrets): API keys and tokens. The "
-        "scoutctl commands that need a key read it themselves; Telegram's token and chat id are the exception."
+        f"{MARK} A scheduled run doesn't read or change {form} (~/.scout-secrets, the owner's Hugging Face login): "
+        "API keys and tokens. The "
+        "scoutctl commands that need a key read it themselves; Telegram's token and chat id are the exception. A "
+        "search, archive or recursive read of a folder that holds them (~, /) reads them too: search a narrower "
+        "folder."
     )
 
 
@@ -333,13 +497,81 @@ def _deny_title_rewrites(form: str) -> str:
     )
 
 
+# `log -S/-G/--pickaxe-all` that may search the KB's text (review of #817, round 7: an oracle on a note).
+PICKAXE_FORM = "git form not allowed in a run (log -S/-G over the KB)"
+
+
+def _pickaxe_scope() -> str:
+    """The pathspecs that keep a pickaxe search outside the KB, as a run can paste them."""
+    return " ".join(f"':!{d}'" for d in (*KB_DIRS, "knowledge-base.md"))
+
+
+def _deny_git_form(form: str) -> str:
+    from scout.kb import git_allow
+    from scout.kb.live_run import GIT_FORM
+
+    if form.startswith(f"{GIT_FORM} (git push"):
+        return (
+            f"{MARK} A scheduled run doesn't push ({form}): commit on `scout/<name>` in `~/.scout-worktrees/<name>`, "
+            "then run `scout/scripts/scoutctl engine push <name>`; the run broker checks the branch and stages it for "
+            "the owner to promote. Name the branch in your wrap notification."
+        )
+    if form == PICKAXE_FORM:
+        return (
+            f"{MARK} A scheduled run's `git log -S`/`-G` may not search the KB's notes: it picks commits by their "
+            f"text. To search outside the KB, add `-- {_pickaxe_scope()}` (or a non-KB path such as `-- docs`). "
+            "To find something in KB notes, use `scoutctl kb search …`."
+        )
+
+    # The engine-change flow (phases/core/git-setup.md: clone, branch and commit in ~/.scout-worktrees, then
+    # `scoutctl engine push`, which the run broker checks and stages for the owner, #837).
+    engine = (
+        any(f"(git {sub}" in form for sub in ("clone", "switch", "checkout", "commit", "push"))
+        or "(branch a name" in form
+    )
+    return (
+        f"{MARK} A scheduled run uses git only in a few read forms, and this isn't one ({form}). The forms: "
+        f"{git_allow.forms()}. Commit with `scout/scripts/git-safe-commit.sh` in the vault; read KB notes with "
+        "`scoutctl kb …`. "
+        + (
+            "To change the engine or plugin, follow git-setup's flow exactly: clone Scout's own remote into "
+            "`~/.scout-worktrees/<name>`, then `switch -c scout/<name>` and `commit -m` there, then run "
+            "`scout/scripts/scoutctl engine push <name>`; the run broker checks the branch and stages it for the "
+            "owner, so name the branch and the push's last line in the wrap notification. If that can't work, describe "
+            "the change you would make, and why, in the wrap notification. "
+            if engine
+            else ""
+        )
+        + "If the run needs another git form, say so in the run notes."
+    )
+
+
+def _deny_path_word(form: str) -> str:
+    return (
+        f"{MARK} A scheduled run doesn't run a program by a bare name after changing where the shell looks for it "
+        f"({form}): PATH, zsh's `path` or `hash` then decide which file runs, and the gate can't read it. Leave "
+        "PATH as it is, or only add a folder after `$PATH`, and call a program outside it by its full path. If the "
+        "run needs a tool that isn't on PATH, say so in the run notes."
+    )
+
+
 def _deny_skip_form(form: str) -> str:
     from scout.kb import hook_paths as hp
+    from scout.kb.live_run import BUILT_COMMAND, GIT_FORM, PATH_FORM
+
+    if form.startswith(GIT_FORM):
+        return _deny_git_form(form)
+    if form == PATH_FORM:
+        return _deny_path_word(form)
+    if form.startswith(hp.UNPACKED):
+        return _deny_unpacked(form)
 
     by_form = {
         hp.TOO_MANY: _deny_too_many,
         hp.UNRESOLVED: _deny_unresolved,
+        hp.LINKS_UNSEEN: _deny_links_unseen,
         hp.INLINE_WRITE: _deny_inline_write,
+        hp.ANYWHERE: _deny_anywhere,
         hp.SECRETS: _deny_secrets,
         hp.DELEGATE_STATE: _deny_delegate_state,
         hp.TELEGRAM_INBOUND: _deny_telegram_inbound,
@@ -349,8 +581,13 @@ def _deny_skip_form(form: str) -> str:
         hp.AGENT_SETTINGS: _deny_agent_settings,
         hp.ENGINE: _deny_engine,
         hp.RUNNER_SCRIPTS: _deny_engine,
+        hp.INSTALLED_SCRIPTS: _deny_engine,
+        BUILT_COMMAND: _deny_built_command,
+        hp.PYTHON_STARTUP: _deny_python_startup,
         hp.STARTUP: _deny_startup,
         hp.HARD_LINK: _deny_hard_link,
+        hp.GH_CONFIG: _deny_gh,
+        hp.GH_EXTENSIONS: _deny_gh,
         hp.GIT_DIR: _deny_git_dir,
     }
     return by_form.get(form, _deny_hook_skip)(form)
@@ -365,10 +602,91 @@ def _record_hook_skip(vault: Path, form: str, mode: str | None) -> None:
     _PENDING_AUDIT.append((vault, "kb_read_gate.hook_skip", {"form": form, "mode": mode}))
 
 
-def _record_unresolved_read(vault: Path, categories: list[str], mode: str | None) -> None:
+def _record_unresolved_read(
+    vault: Path, categories: list[str], mode: str | None, git_whole_repo: list[str] | None = None
+) -> None:
     """Queue an allowed read the gate couldn't work out: what kind of word it was and the run's mode, never the
-    command or the path (see :data:`DENY_UNRESOLVED_READS`)."""
-    _PENDING_AUDIT.append((vault, "kb_read_gate.unresolved_read", {"categories": categories, "mode": mode}))
+    command or the path (see :data:`DENY_UNRESOLVED_READS`); and the git subcommands that read the whole
+    repository (:data:`DENY_GIT_WHOLE_REPO_READS`)."""
+    payload: dict[str, Any] = {"categories": categories, "mode": mode}
+    if git_whole_repo:
+        payload["git_whole_repo"] = git_whole_repo
+    _PENDING_AUDIT.append((vault, "kb_read_gate.unresolved_read", payload))
+
+
+def _first_in_run(
+    env: Mapping[str, str], run: object, scripts: dict[str, set[str]], vault: Path | None = None
+) -> set[str]:
+    """The categories in ``scripts`` (category -> the scripts' resolved paths) with a script this run hasn't had
+    recorded yet, as it is now: keyed on the script's path and a hash of its content, so a script the run edits
+    after its first record is recorded again. Kept as hashes, never names, in the owner's store
+    (:func:`scout.kb.hook_paths.kb_gate_scripts_path`: ``~/.local/state/scout/``, or ``$SCOUT_STATE_DIR``;
+    protected, so a run can't poison it), for the last :data:`_SCRIPTS_SEEN_RUNS` runs. Fails toward recording:
+    without a run id, a file it can't read, a script it can't hash, a store it can't write, or one in the vault
+    (where a run could write it), every category is recorded. It only ever skips a record, never a decision."""
+    import hashlib
+
+    from scout.kb.hook_paths import kb_gate_scripts_path
+
+    path = kb_gate_scripts_path(env)
+    if not isinstance(run, str) or not run or (vault is not None and _vault_rel(vault, path) is not None):
+        return set(scripts)
+    keys: dict[str, set[str]] = {}
+    always: set[str] = set()
+    for category, found in scripts.items():
+        for script in found:
+            try:
+                content = hashlib.sha256(Path(script).read_bytes()).hexdigest()
+            except OSError:
+                always.add(category)  # one it can't hash: recorded every time
+                continue
+            key = hashlib.sha256(f"{category}\0{script}\0{content}".encode("utf-8", "surrogateescape"))
+            keys.setdefault(category, set()).add(key.hexdigest()[:24])
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8")) if path.is_file() and not path.is_symlink() else {}
+    except (OSError, ValueError):
+        loaded = {}
+    runs = loaded.get("runs", {}) if isinstance(loaded, dict) else {}
+    if not isinstance(runs, dict):
+        runs = {}
+    seen = set(runs.get(run) or [])
+    fresh = {category for category, ks in keys.items() if not ks <= seen}
+    every = set().union(*keys.values()) if keys else set()
+    if every - seen:
+        runs.pop(run, None)
+        runs[run] = sorted(seen | every)
+        runs = dict(list(runs.items())[-_SCRIPTS_SEEN_RUNS:])
+        try:
+            from scout import safe_write
+
+            path.parent.mkdir(parents=True, exist_ok=True)
+            safe_write.atomic_write_text(path, json.dumps({"runs": runs}, sort_keys=True) + "\n", fsync=False)
+        except Exception:  # noqa: BLE001 - it can't keep what it recorded: record every one this time and next
+            return set(scripts)
+    return fresh | always
+
+
+def _record_kb_edit(
+    vault: Path, targets: int, non_kb_targets: int, mode: str | None, *, unplaced: int = 0, prints: int = 0
+) -> None:
+    """Queue an allowed interpreter edit of KB notes (see :data:`DENY_INTERPRETER_KB_EDITS`): how many KB files the
+    command writes, how many files outside the KB it rewrites in place alongside them, how many it writes where the
+    gate can't place, whether it also prints (stdout or stderr: 1, what it read may be in the transcript), and the
+    run's mode, never the command or a path."""
+    payload = {
+        "mode": mode,
+        "targets": targets,
+        "non_kb_targets": non_kb_targets,
+        "unplaced_targets": unplaced,
+        "prints": prints,
+    }
+    _PENDING_AUDIT.append((vault, "kb_read_gate.kb_edit", payload))
+
+
+def _record_unresolved_command_word(vault: Path, kinds: list[str], mode: str | None) -> None:
+    """Queue an allowed command word the gate couldn't name: its kinds and the run's mode, never the command (see
+    :data:`DENY_UNRESOLVED_COMMAND_WORDS`)."""
+    _PENDING_AUDIT.append((vault, "kb_read_gate.unresolved_command_word", {"kinds": kinds, "mode": mode}))
 
 
 def flush_audit() -> None:
@@ -389,6 +707,599 @@ def _deny_delegate_read() -> str:
 
 def _deny_read() -> str:
     return f"{MARK} This session's reader may not read knowledge-base/ or action-items/context/ files. {_REPLACEMENT}"
+
+
+# How deep a command git runs may nest another (`git rebase -x "git rebase -x …"`) before it counts as too complex.
+EMBEDDED_DEPTH = 3
+
+
+def _decide_bash(
+    command: str,
+    cwd: Path,
+    vault: Path,
+    env: Mapping[str, str],
+    mode: str | None,
+    depth: int = 0,
+    reader: str = "autonomous",
+    run: object = None,
+) -> str | None:
+    """The deny reason for a run's shell command in the vault, or None: the path checks, the KB read checks and the
+    commands git runs for it (each judged the same way, ``depth`` deep)."""
+    from scout.kb import hook_paths
+    from scout.kb.live_run import (
+        ARCHIVE,
+        COMMAND_WORD_FORM,
+        DELEGATE_FORM,
+        ENGINE_OWNER_FORM,
+        GIT_FORM,
+        HOME_FORM,
+        IS_DIR,
+        KB_READ,
+        LAB_OWNER_FORM,
+        MODULE,
+        PLANTED,
+        RESOLVED,
+        RUN_SCRIPT_RUN,
+        SCRIPT,
+        SCRIPT_AFTER,
+        SCRIPT_OPERAND,
+        SCRIPT_PLAIN,
+        SCRIPT_TEXT,
+        TRUSTED_SCRIPT,
+        UNRESOLVED_READ,
+        VAULT_SCRIPT_RUN,
+        denied_word,
+        even_dollar_escape,
+        expansion_escape,
+        run_escape,
+    )
+
+    if hook_paths.names_agy_server_env(command) and hook_paths.agy_server_deny_applies(env):
+        return _deny_agy_server()  # before the path checks (runtime-agnostic Phase 2A.3); not in a Claude run
+
+    def text_of(raw: str) -> str | None:
+        """A word with the environment's variables put in; None when the shell fills in part of it the gate
+        can't know (a substitution, a variable neither the command nor the run sets)."""
+        text = _PARAM.sub(lambda m: _env_param(m, env), raw)
+        text = _DIGIT_PARAMS.sub("0", _VAR.sub(lambda m: _env_value(m, env), text))
+        return None if _LEFT_VAR.search(text) or "`" in text else text
+
+    def resolve(raw: str) -> str | None:
+        """The path a word names (see text_of), from the session's folder."""
+        text = text_of(raw)
+        if text is None:
+            return None
+        expanded = hook_paths._expand(text, env)
+        joined = expanded if os.path.isabs(expanded) else str(cwd / expanded)
+        # `*/` is folders only: keep the slash a join drops, or the glob would match files too.
+        return joined + "/" if text.endswith("/") and not joined.endswith("/") else joined
+
+    found_memo: dict[tuple[str, object, str], list[tuple[str, str]] | None] = {}
+    protected_names: list[str] = []
+
+    def made_names(write: FoundWrite) -> tuple[Callable[[str], bool], list[str], bool]:
+        """What names a path ``write`` makes can have, folded: ``(could, added, open)``. ``could(name)``: the path
+        made from a match can be named so (the match's own name fitting the find's ``-name``/``-iname`` tests and
+        a ``-path`` test's literal last part, with the template's suffix; any name for the folder holding a match).
+        ``added``: the names the template adds below it (``{}/hooks/pre-commit``). ``open``: a name the gate knows
+        nothing of can fit (no test it reads), so a folder's unknown contents are reached. A test the gate doesn't
+        read lets any name by."""
+        spec = write.spec
+        lasts: list[str] = []
+        for pattern in (*spec.paths, *spec.ipaths):
+            last = pattern.rsplit("/", 1)[-1] if "/" in pattern else ""
+            if not last or any(c in last for c in "*?["):
+                lasts = []
+                break
+            lasts.append(last.casefold())
+        patterns = [p.casefold() for p in (*spec.names, *spec.inames)]
+
+        def fits(name: str) -> bool:
+            return all(fnmatch.fnmatchcase(name, p) for p in patterns) and all(name == last for last in lasts)
+
+        at = max(write.template.rfind(m) for m in (MATCH, MATCH_FOLDER, MATCH_NAME))
+        if at < 0 or write.template[at] == MATCH_FOLDER:  # the folder holding a match: any folder one may be in
+            return (lambda _name: True), [], True
+        suffix, *later = write.template[at + 1 :].split("/")
+        added = [part.casefold() for part in later if part not in ("", ".")]
+        suffix = suffix.casefold()
+
+        def could(name: str) -> bool:
+            return name.endswith(suffix) and fits(name[: len(name) - len(suffix)])
+
+        return could, added, not patterns and not lasts
+
+    def names_reach(write: FoundWrite) -> bool:
+        """Whether a path ``write`` makes could be (or hold) a protected path, by name only (:func:`made_names`):
+        any part of a protected path's (removing or writing below a folder reaches what it holds) or a git dir's
+        name (scout.kb.hook_paths.GIT_NAMES)."""
+        if not protected_names:
+            parts = {p for root in hook_paths.protected_roots(vault, env) for p in root.key.split("/") if p}
+            protected_names.extend(n.casefold() for n in parts | set(hook_paths.GIT_NAMES))
+        could, added, _open = made_names(write)
+        return any(name in protected_names for name in added) or any(could(name) for name in protected_names)
+
+    def past_walk(root: str, write: FoundWrite) -> str | None:
+        """A find's start point the gate can't walk (too big, or not there yet), judged by the protected paths its
+        tests could reach (:func:`made_names`), each named by its own form: the start point itself in one; one
+        below it with a part of its path below the start point a made name can be (the file, or a folder holding
+        it); a folder below it whose contents a made name can fit (any, with no test the gate reads; git's own
+        names inside a git dir). A write also reaches any repository's git dir when a made name can be git's
+        (scout.kb.hook_paths.tree_write_protected's repository rule)."""
+        found = hook_paths.protected_write(root, vault, env)
+        if found is not None:
+            return found
+        could, added, open_ = made_names(write)
+        # The names that take a git dir with them: git's own for a write below one; for a removal, those `rm` is
+        # judged by (scout.kb.hook_paths.removes_git_dir).
+        names = [n.casefold() for n in (hook_paths.GIT_REMOVAL_NAMES if write.removes else hook_paths.GIT_NAMES)]
+        git = open_ or any(could(n) for n in names) or any(name in names for name in added)
+        keys = {hook_paths.canon(root, env), hook_paths.spelled(root, env)}
+        for protected in hook_paths.protected_roots(vault, env):
+            below = next((k for k in keys if hook_paths._under(protected.key, k) and protected.key != k), None)
+            if below is None:
+                continue
+            parts = [p.casefold() for p in protected.key[len(below) :].split("/") if p]
+            named = any(could(part) for part in parts) or (bool(added) and parts[-len(added) :] == added)
+            in_git = protected.form in (hook_paths.GIT_DIR, hook_paths.GIT_HOOKS, hook_paths.GIT_CONFIG_FILE)
+            if named or (protected.tree and (open_ or (in_git and git))):
+                return protected.form
+        if write.removes:
+            found = hook_paths.removes_git_dir(root, env)  # the start point in a git dir, or one
+            spec = write.spec
+            tests = spec.names or spec.inames or spec.paths or spec.ipaths or spec.unread
+            if found is not None or not (tests and git):
+                # With no test, a find removes all it walks, as `rm -rf` of the start point does: a whole
+                # repository goes, which is allowed.
+                return found
+            # A removal whose names can be a git dir's, its hooks' or its config's, below a folder the gate can't
+            # walk: where the repositories are in it is unknown, so it is judged as taking one.
+            if open_ or could(".git") or ".git" in added:
+                return hook_paths.GIT_DIR
+            hooks = ("hooks", *hook_paths.GIT_REMOVAL_NAMES[4:])
+            if any(could(n.casefold()) or n.casefold() in added for n in hooks):
+                return hook_paths.GIT_HOOKS
+            return hook_paths.GIT_CONFIG_FILE
+        if git:
+            for key in keys:
+                found = hook_paths._git_component(key)
+                if found is not None:
+                    return found
+            expanded = hook_paths._expand(root, env)
+            for folder in dict.fromkeys([os.path.realpath(expanded), os.path.normpath(os.path.abspath(expanded))]):
+                found = hook_paths._holds_a_repository(folder)
+                if found is not None:
+                    return found
+        return None
+
+    def found_protected(root: str, raw: str, write: FoundWrite) -> str | None:
+        """Each path a find's command makes from what it matches below ``root`` (walked as find would): a removal
+        judged as one, a write as a folder written below (a match inside any repository's .git counts, not only
+        the vault's). Where the gate can't walk (too many paths, or a starting point not there yet: one the same
+        command makes), only a template whose names could reach a protected path is judged, by the protected paths
+        its tests could reach (:func:`past_walk`); a starting point not there is otherwise unresolved."""
+
+        def removal(path: str, vault: Path | None, env: Mapping[str, str]) -> str | None:
+            # A removal judged as `rm` is: the protected paths it takes, and any repository's git dir, hooks or
+            # config (not git's housekeeping files, nor a whole repository).
+            return hook_paths.removes_protected(path, vault, env) or hook_paths.removes_git_dir(path, env)
+
+        check = removal if write.removes else hook_paths.tree_write_protected
+        spec = write.spec
+        # What find prints for the starting point (its -path tests and -execdir folder see that): as written.
+        shown = text_of(raw) or root
+        if not spec.root.startswith(("/", "~", "$")) and spec.cwd and shown.startswith(spec.cwd):
+            shown = shown[len(spec.cwd) :]
+        shown = hook_paths._expand(shown, env)
+        if _glob_targets(resolve(raw) or root) != [root]:
+            shown = root  # a glob's match: printed as the shell expanded it
+        here = resolve(spec.cwd) or str(cwd)
+
+        def folder_of(match: str, printed: str) -> str:
+            # find runs -execdir's command in the folder itself, its links followed (bfs and macOS find chdir into
+            # it), so a `..` in the command climbs from where the link leads, not from its spelling.
+            if match != root:
+                return os.path.realpath(os.path.dirname(match))
+            # The starting point itself: the folder of the path as printed (`.`, `..` and `x/.` in the folder it
+            # names).
+            folder = os.path.dirname(printed.rstrip("/")) if printed not in (".", "..") else ""
+            return os.path.realpath(os.path.join(here, folder) if folder else here)
+
+        if not os.path.lexists(root):
+            if not names_reach(write):
+                return None
+            return past_walk(root, write) or hook_paths.UNRESOLVED
+        if write.removes and spec.whole and write.template == MATCH:
+            # `find R -delete` with nothing to narrow it takes R and all below it: judged as `rm -rf R` is (a whole
+            # repository may go), as past_walk judges one it can't walk (review of #855, round 3).
+            return removal(root, vault, env)
+        key = (root, spec, shown)
+        if key not in found_memo:
+            found_memo[key] = hook_paths.find_matches(root, spec, shown=shown)
+        matches = found_memo[key]
+        if matches is None:
+            # More than the gate walks in time: judge the protected paths its tests could reach below the starting
+            # point (and below the folder holding it, for an -execdir command's).
+            if not names_reach(write):
+                return None
+            return past_walk(root, write) or (
+                past_walk(folder_of(root, shown), write) if MATCH_FOLDER in write.template else None
+            )
+        for match, printed in matches:
+            made = (
+                write.template.replace(MATCH_FOLDER, folder_of(match, printed))
+                .replace(MATCH_NAME, os.path.basename(printed.rstrip("/")) or printed)
+                .replace(MATCH, match)
+            )
+            # As spelled, and as the system resolves it: a `..` after a linked folder climbs from where the link
+            # leads (realpath follows each link before it applies a `..`). Not the last part: removing a link
+            # removes the link, and a write's own judge follows one.
+            parent, last = os.path.split(made.rstrip("/") or "/")
+            if last in ("", ".", ".."):
+                resolved = os.path.realpath(made)
+            else:
+                resolved = os.path.join(os.path.realpath(parent), last)
+            for path in dict.fromkeys([os.path.normpath(made), resolved]):
+                found = check(path, vault, env)
+                if found is not None:
+                    return found
+        return None
+
+    def removal_of(path: str, vault: Path | None, env: Mapping[str, str]) -> str | None:
+        return hook_paths.removes_protected(path, vault, env) or hook_paths.removes_git_dir(path, env)
+
+    def protect(raw: str, removes: WriteKind) -> str | None:
+        target = resolve(raw)
+        if target is None:
+            return hook_paths.UNRESOLVED  # round 3, must-fix 1: a run writes only paths the gate can read
+        if isinstance(removes, FoundWrite):  # a find's `{}`: each path it matches below this starting point
+            roots = _glob_targets(target)
+            if roots is None:
+                return hook_paths.TOO_MANY
+            for root in roots:
+                found = found_protected(root, raw, removes)
+                if found is not None:
+                    return found
+            return None
+        # live_run's kinds: a folder written below (an extract), a name split extends, a removal, a write. A
+        # removal is also judged as taking any repository's git dir, hooks or config (not only the vault's): by
+        # each path a glob matches and as normalised (`rm -rf R/.git/`, `R/.git//hooks`, `R/.g*`, `R/.git/hook?`:
+        # review of #855, round 3).
+        check = {
+            TREE: hook_paths.tree_write_protected,
+            FOLLOWS: hook_paths.follows_links_protected,
+            PREFIX: hook_paths.prefix_write_protected,
+        }.get(str(removes), removal_of if removes else hook_paths.protected_write)
+        # A glob writes (or removes) whatever it matches: judge each match, and the literal spelling.
+        targets = _glob_targets(target)
+        if targets is None:
+            return hook_paths.TOO_MANY  # fail closed: a hook that times out allows the call
+        for one in targets:
+            found = check(one, vault, env)
+            if found is not None:
+                return found
+        return None
+
+    def secret(raw: str, covers: bool) -> str | None:
+        """A read of one of Scout's secrets at ``raw``; with ``covers``, of every file below it too (``grep -r``, an
+        archive's input, an xargs lister's root), so a folder holding them (``~``, ``/``) counts."""
+        target = resolve(raw)
+        if target is None:
+            return None
+        # A glob reads whatever it matches: judge each match, and the literal spelling (`.scout-in*/agents/*`).
+        targets = globs(target)
+        if targets is None:
+            return hook_paths.TOO_MANY  # fail closed: a hook that times out allows the call
+        for one in targets:
+            found = hook_paths.secret_read(one, env) or hook_paths.agent_text_read(one, vault, env)
+            if found is None and covers and hook_paths.holds_secrets(one, env):
+                found = hook_paths.SECRETS
+            if found is not None:
+                return found
+        # And as a pattern: a secret the disk doesn't have yet, or a bracket Python's glob reads otherwise than the
+        # shell (`[^x]`), is still one the shell could hand the program (security re-check of #831).
+        return hook_paths.secret_glob(_escaped(target), env, options=options, covers=covers)
+
+    options = hook_paths.glob_options(command)  # read fail-closed: may the command change the glob options?
+
+    def kb_read(raw: str, how: str) -> str | None:
+        """A reading command's file, as the shell hands it over: a KB note (after its glob, if any), or a path
+        the gate can't work out (a substitution, a variable the command doesn't set, unseen xargs input).
+        ``how`` (live_run.KB_READ_HOW): a "file" reader never reads a KB folder it's given (``cat action-items/*``
+        only prints an error for ``context/``), a "folder" reader does, and for "covers" (an xargs lister's root)
+        a folder holding the KB counts too. "dest" is no read: KB_READ when a copy's target is in the KB, and
+        None for one outside it or one the gate can't work out (nothing is recorded)."""
+        target = resolve(raw)
+        if how == "dest":
+            if target is None:
+                return None
+            rels = (_vault_rel(vault, paths.resolve_path(one)) for one in globs(target) or [target])
+            return KB_READ if any(rel is not None and rel != "." and is_kb_path(rel) for rel in rels) else None
+        if how == IS_DIR:  # whether a word names a folder (live_run.IS_DIR)
+            return IS_DIR if target is not None and os.path.isdir(target) else None
+        if how == TREE:  # a folder a command copies or links whole (live_run.TREE)
+            return _judge_tree(target)
+        if how == ARCHIVE:  # an archive a command extracts, and where (live_run.ARCHIVE)
+            return _judge_archive(raw)
+        if how == SCRIPT_OPERAND:  # handed to a script that isn't Scout's own (live_run.SCRIPT_OPERAND)
+            found = kb_read(raw, "file")
+            if found != KB_READ:
+                return found
+            if DENY_UNRESOLVED_READS or DENY_INTERPRETER_KB_EDITS:
+                return KB_READ
+            unresolved.add(SCRIPT_KB_OPERAND)
+            return None
+        if how == SCRIPT_TEXT:  # a run script's text, to judge as the program it is (live_run.SCRIPT_TEXT)
+            return _script_text(target)
+        if how == MODULE:  # a module a Python program imports, in a folder Python looks in (live_run.MODULE)
+            return _module_here(target)
+        if how in (SCRIPT, SCRIPT_PLAIN, SCRIPT_AFTER):  # the script file an interpreter runs (live_run.SCRIPT)
+            return _judge_script(target, trustable=how != SCRIPT_PLAIN, after=how == SCRIPT_AFTER)
+        if how == "kb_edit":  # an interpreter's edit of KB notes (live_run.KB_EDIT); ``raw``: how many it writes
+            if DENY_INTERPRETER_KB_EDITS:
+                return KB_READ
+            parts = raw.split(":") + ["0", "0", "0"]
+            kb, outside, unplaced, prints = (int(p) if p.isdigit() else 0 for p in parts[:4])
+            edits.append((kb if parts[0].isdigit() else 1, outside, unplaced, prints))
+            return None
+        if target is None:
+            if DENY_UNRESOLVED_READS:
+                return UNRESOLVED_READ
+            unresolved.add(_unresolved_category(raw))
+            return None
+        targets = globs(target)
+        if targets is None:
+            # Too many matches to judge: refused wherever the glob starts, since a match past the cap may be a
+            # symlink into the vault (`/tmp/x/*/*/*` behind decoys).
+            return hook_paths.TOO_MANY
+        for one in targets:
+            here = paths.resolve_path(one)
+            rel = _vault_rel(vault, here)
+            if rel is None:
+                if how == "covers" and vault.resolve().is_relative_to(here):
+                    return KB_READ  # a folder above the vault
+            elif rel != "." and is_kb_path(rel):
+                if how != "file" or not os.path.isdir(here):
+                    return KB_READ
+            elif how == "covers" and (rel == "." or any(d.startswith(rel + "/") for d in KB_DIRS)):
+                return KB_READ
+        return None
+
+    def _script_text(target: str | None) -> str | None:
+        """A run script's text (live_run._SCRIPT_TEXT_MARK first), or None when it isn't a regular file of at most
+        MAX_SCRIPT_TEXT bytes of UTF-8 text: the run of it is recorded instead."""
+        from scout.kb.live_run import _SCRIPT_TEXT_MARK
+
+        if target is None:
+            return None
+        try:
+            here = paths.resolve_path(target)
+            if not here.is_file() or here.stat().st_size > MAX_SCRIPT_TEXT:
+                return None
+            return _SCRIPT_TEXT_MARK + here.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError, ValueError):
+            return None
+
+    def _module_here(target: str | None) -> str | None:
+        """KB_READ when a module of that name is in that folder (``x.py``, a package ``x/``, ``x.pyc``, an extension
+        ``x.*.so``): a program handed a KB note imports code the run may have written; else None."""
+        if target is None:
+            return None
+        base = str(paths.resolve_path(target))
+        found = any(os.path.exists(base + ext) for ext in (".py", ".pyc", ".pyw")) or os.path.isdir(base)
+        return KB_READ if found or glob.glob(glob.escape(base) + ".*so") else None
+
+    walked: dict[Path, bool | None] = {}  # each folder _judge_tree looks through, once per command
+
+    def _judge_tree(target: str | None) -> str | None:
+        """KB_READ for a copy or link of a folder that holds a link into or above a KB folder
+        (scout.kb.planted_links), or one too big to walk (past MAX_ENTRIES, or a folder it can't list): what it
+        holds lands where a later command's read never reaches the gate, so not knowing is a deny. PLANTED when
+        the gate can't work out the folder at all (the rest of the command reads nothing below where it lands);
+        else None."""
+        from scout.kb.planted_links import tree_reaches_kb
+
+        if target is None:
+            return PLANTED
+        root = paths.resolve_path(target)
+        if root not in walked:  # 64 copies of one wide folder walk it once (#856's scan budget)
+            walked[root] = tree_reaches_kb(root, vault)
+        found = walked[root]
+        return KB_READ if found or found is None else None
+
+    def _judge_archive(raw: str) -> str | None:
+        """As _judge_tree, for an archive extracted into a folder (``raw``: the archive, NUL, the folder)."""
+        from scout.kb.planted_links import archive_reaches_kb
+
+        word, _, dest = raw.partition("\0")
+        target = resolve(word)
+        if target is None or word.rstrip("/").endswith("/-") or not dest:
+            return PLANTED
+        found = archive_reaches_kb(paths.resolve_path(target), Path(dest), vault)
+        return KB_READ if found else PLANTED if found is None else None
+
+    def _judge_script(target: str | None, *, trustable: bool, after: bool = False) -> str | None:
+        """TRUSTED_SCRIPT for Scout's own script run bare (``trustable``: live_run._bare_run;
+        scout.kb.trusted_scripts), noted as a trusted run; else None, noting the run of it: one in the vault (not a
+        KB file: that one's read is judged as a file) as a vault script (VAULT_SCRIPT_RUN, so a script of Scout's
+        own run after it is still trusted, ``after``, and recorded), any other as a run script, or a program_path
+        when the gate can't work it out. DENY_UNRESOLVED_READS denies one that isn't Scout's own, and one ``after``."""
+        from scout.kb.trusted_scripts import plugin_roots, trusted_script
+
+        here = None if target is None else paths.resolve_path(target)
+        if here is not None and trustable and trusted_script(here, vault, env):
+            if after and DENY_UNRESOLVED_READS:
+                return UNRESOLVED_READ
+            if after:
+                unresolved.add(TRUSTED_AFTER_VAULT_SCRIPT)
+            scripts.setdefault(TRUSTED_SCRIPT_RUN, set()).add(str(here))
+            return TRUSTED_SCRIPT
+        if DENY_UNRESOLVED_READS:
+            return UNRESOLVED_READ
+        rel = None if here is None else _vault_rel(vault, here)
+        if here is None or (rel is None and any(here.is_relative_to(root) for root in plugin_roots(env))):
+            unresolved.add("program_path")  # a script path the gate can't work out, or the plugin's run another way
+        elif rel is None:  # a run's own script: what it reads isn't in the command
+            scripts.setdefault(RUN_SCRIPT, set()).add(str(here))
+            return RUN_SCRIPT_RUN
+        elif rel != "." and not is_kb_path(rel):
+            scripts.setdefault(VAULT_SCRIPT, set()).add(str(here))
+            return VAULT_SCRIPT_RUN
+        return None
+
+    def folder(raw: str) -> bool | None:
+        """Whether the folder a ``cd`` names is there (a glob: any match that is one), so the walk knows a ``cd``
+        the shell refuses from one that lands; None for a path the gate can't work out."""
+        target = resolve(raw)
+        found = None if target is None else globs(target)
+        return None if found is None else any(os.path.isdir(one) for one in found)
+
+    def makes(raw: str, parents: bool) -> bool | None:
+        """Whether ``mkdir`` (``-p``: ``parents``) leaves a folder at the path a word names: it is one already, or
+        nothing is there and the folder it goes in (with ``-p``, the nearest one that is there) is a folder the run
+        may write in. None for a path the gate can't work out."""
+        target = resolve(raw)
+        if target is None:
+            return None
+        path = os.path.normpath(target)
+        if os.path.isdir(path):
+            return True
+        if os.path.lexists(path):
+            return False
+        parent = os.path.dirname(path)
+        while parents and not os.path.lexists(parent) and parent != os.path.dirname(parent):
+            parent = os.path.dirname(parent)
+        return os.path.isdir(parent) and os.access(parent, os.W_OK | os.X_OK)
+
+    def git_read(read: GitRead, where: str) -> str | None:
+        """A git call's reads (:func:`_git_reads_kb`), from the folder ``where`` it runs in."""
+        found = _git_reads_kb(read, where, vault, env, resolve, text_of, names_vault)
+        if found == "outside":
+            return f"{GIT_FORM} (git {read.sub} outside the vault's repository)"
+        if found is not None and found.startswith("engine:"):
+            return f"{GIT_FORM} (git {read.sub}: {found[7:]})"
+        if found is not None and found.startswith("config:"):
+            return f"{GIT_FORM} (a repository whose config runs commands: {found[7:]})"
+        if found == "holds:":
+            return f"{GIT_FORM} (a repository holding the vault's history)"
+        if read.strict and found in ("unresolved", "whole", "kb"):
+            # `log -S/-G` over the KB, or paths the gate can't bound: it picks commits by a note's text. A full reader
+            # (a run's, the owner's) may read every note through `scoutctl kb read` anyway: what the search skips is
+            # that labelled read, so it is recorded (review of #817, round 8). Any other reader is refused.
+            from scout.kb.privacy import FULL_READERS
+
+            if reader not in FULL_READERS or DENY_GIT_WHOLE_REPO_READS:
+                return PICKAXE_FORM
+            unresolved.add("git_pickaxe")
+            return None
+        if found == "unresolved":
+            if DENY_UNRESOLVED_GIT_READS:
+                return UNRESOLVED_READ
+            unresolved.add("git_unresolved")
+            return None
+        if found == "whole":
+            if DENY_GIT_WHOLE_REPO_READS:
+                return KB_READ
+            unresolved.add("git_whole_repo")
+            whole_repo.add(read.sub)
+            return None
+        return KB_READ if found == "kb" else None
+
+    memo: dict[str, list[str] | None] = {}
+    unresolved: set[str] = set()
+    whole_repo: set[str] = set()
+    scripts: dict[str, set[str]] = {}  # category -> the scripts it runs, resolved (_judge_script)
+    # each interpreter edit of KB notes the command runs: how many KB files it writes, and how many files outside
+    # the KB it rewrites in place alongside them
+    edits: list[tuple[int, int, int, int]] = []
+    unresolved_words: set[str] = set()
+
+    def command_word(kind: str) -> str | None:
+        if DENY_UNRESOLVED_COMMAND_WORDS:
+            return denied_word(kind)
+        unresolved_words.add(kind)
+        return None
+
+    names_vault = _names_vault(command, vault, env)
+
+    def globs(target: str) -> list[str] | None:
+        if target not in memo:
+            memo[target] = _literal_globs(target)
+        return memo[target]
+
+    embedded: list[str] = []  # the commands git runs for this one (`git rebase -x 'cmd'`): judged below
+    escape = (
+        expansion_escape(command)
+        or run_escape(
+            command,
+            protect=protect,
+            secret=secret,
+            kb_read=kb_read,
+            git_read=git_read,
+            embedded=embedded,
+            home=env.get("HOME"),
+            session_cwd=str(cwd),
+            place=resolve,
+            command_word=command_word,
+            run_path=env.get("PATH"),
+            folder=folder,
+            makes=makes,
+        )
+        or even_dollar_escape(command)
+    )
+    if escape == "env":
+        return _deny_run_env()
+    if escape == HOME_FORM:
+        return _deny_home()
+    if escape == KB_READ:
+        return _deny_bash()
+    if escape == UNRESOLVED_READ:
+        return _deny_unresolved_read()
+    if escape == DELEGATE_FORM:
+        return _deny_delegate_write()
+    if escape == LAB_OWNER_FORM:
+        return _deny_lab_owner_verb()
+    if escape == ENGINE_OWNER_FORM:
+        return _deny_engine_owner()
+    if escape == "detach":
+        return _deny_detach()
+    if escape is not None and escape.startswith(COMMAND_WORD_FORM):
+        _record_hook_skip(vault, escape, mode)
+        return _deny_command_word(escape)
+    if escape is not None:
+        _record_hook_skip(vault, escape, mode)
+        return _deny_skip_form(escape)
+    flagged = raw_kb_read(command, in_kb=_in_kb(cwd, vault), cwd=str(cwd), vault=str(vault), env=env) or any(
+        raw_kb_read(text, in_kb=_in_kb(cwd, vault), cwd=str(cwd), vault=str(vault), env=env)
+        for text in list(RESOLVED)  # a program named at run time, as the gate filled it in
+    )
+    if flagged:
+        return _deny_bash()
+    # A command git runs (rebase -x, bisect run, --upload-pack, …) is judged as the same command run directly
+    # would be, from git's folder: every check above, not a part of them (review of #817, round 3).
+    for program in embedded:
+        if depth >= EMBEDDED_DEPTH:
+            _record_hook_skip(vault, hook_paths.TOO_MANY, mode)
+            return _deny_skip_form(hook_paths.TOO_MANY)
+        reason = _decide_bash(program, cwd, vault, env, mode, depth + 1, reader, run)
+        if reason is not None:
+            return reason
+    if scripts:
+        unresolved |= _first_in_run(env, run, scripts, vault)
+    if unresolved:
+        _record_unresolved_read(vault, sorted(unresolved), mode, sorted(whole_repo))
+    if edits:
+        _record_kb_edit(
+            vault,
+            sum(e[0] for e in edits),
+            sum(e[1] for e in edits),
+            mode,
+            unplaced=sum(e[2] for e in edits),
+            prints=max(e[3] for e in edits),
+        )
+    if unresolved_words:
+        _record_unresolved_command_word(vault, sorted(unresolved_words), mode)
+    return None
 
 
 def decide(
@@ -420,131 +1331,10 @@ def decide(
         command = tool_input.get("command")
         if not isinstance(command, str):
             raise ValueError("Bash call without a command")
-        from scout.kb import hook_paths
-        from scout.kb.live_run import (
-            DELEGATE_FORM,
-            HOME_FORM,
-            KB_READ,
-            UNRESOLVED_READ,
-            even_dollar_escape,
-            expansion_escape,
-            run_escape,
-        )
-
-        if hook_paths.names_agy_server_env(command):
-            return _deny_agy_server()  # before the path checks (runtime-agnostic Phase 2A.3)
-
-        def resolve(raw: str) -> str | None:
-            """The path a word names, with the environment's variables put in; None when the shell fills in
-            part of it the gate can't know (a substitution, a variable neither the command nor the run sets)."""
-            text = _PARAM.sub(lambda m: _env_param(m, env), raw)
-            text = _DIGIT_PARAMS.sub("0", _VAR.sub(lambda m: _env_value(m, env), text))
-            if _LEFT_VAR.search(text) or "`" in text:
-                return None
-            expanded = hook_paths._expand(text, env)
-            joined = expanded if os.path.isabs(expanded) else str(cwd / expanded)
-            # `*/` is folders only: keep the slash a join drops, or the glob would match files too.
-            return joined + "/" if text.endswith("/") and not joined.endswith("/") else joined
-
-        def protect(raw: str, removes: bool) -> str | None:
-            target = resolve(raw)
-            if target is None:
-                return hook_paths.UNRESOLVED  # round 3, must-fix 1: a run writes only paths the gate can read
-            check = hook_paths.removes_protected if removes else hook_paths.protected_write
-            # A glob writes (or removes) whatever it matches: judge each match, and the literal spelling.
-            targets = _glob_targets(target)
-            if targets is None:
-                return hook_paths.TOO_MANY  # fail closed: a hook that times out allows the call
-            for one in targets:
-                found = check(one, vault, env)
-                if found is not None:
-                    return found
-            return None
-
-        def secret(raw: str) -> str | None:
-            target = resolve(raw)
-            if target is None:
-                return None
-            # A glob reads whatever it matches: judge each match, and the literal spelling (`.scout-in*/agents/*`).
-            targets = globs(target)
-            if targets is None:
-                return hook_paths.TOO_MANY  # fail closed: a hook that times out allows the call
-            for one in targets:
-                found = hook_paths.secret_read(one, env) or hook_paths.agent_text_read(one, vault, env)
-                if found is not None:
-                    return found
-            return None
-
-        def kb_read(raw: str, how: str) -> str | None:
-            """A reading command's file, as the shell hands it over: a KB note (after its glob, if any), or a path
-            the gate can't work out (a substitution, a variable the command doesn't set, unseen xargs input).
-            ``how`` (live_run.KB_READ_HOW): a "file" reader never reads a KB folder it's given (``cat action-items/*``
-            only prints an error for ``context/``), a "folder" reader does, and for "covers" (an xargs lister's root)
-            a folder holding the KB counts too. "dest" is no read: KB_READ when a copy's target is in the KB, and
-            None for one outside it or one the gate can't work out (nothing is recorded)."""
-            target = resolve(raw)
-            if how == "dest":
-                if target is None:
-                    return None
-                rels = (_vault_rel(vault, paths.resolve_path(one)) for one in globs(target) or [target])
-                return KB_READ if any(rel is not None and rel != "." and is_kb_path(rel) for rel in rels) else None
-            if target is None:
-                if DENY_UNRESOLVED_READS:
-                    return UNRESOLVED_READ
-                unresolved.add(_unresolved_category(raw))
-                return None
-            targets = globs(target)
-            if targets is None:
-                # Too many matches to judge: refused wherever the glob starts, since a match past the cap may be a
-                # symlink into the vault (`/tmp/x/*/*/*` behind decoys).
-                return hook_paths.TOO_MANY
-            for one in targets:
-                here = paths.resolve_path(one)
-                rel = _vault_rel(vault, here)
-                if rel is None:
-                    if how == "covers" and vault.resolve().is_relative_to(here):
-                        return KB_READ  # a folder above the vault
-                elif rel != "." and is_kb_path(rel):
-                    if how != "file" or not os.path.isdir(here):
-                        return KB_READ
-                elif how == "covers" and (rel == "." or any(d.startswith(rel + "/") for d in KB_DIRS)):
-                    return KB_READ
-            return None
-
-        memo: dict[str, list[str] | None] = {}
-        unresolved: set[str] = set()
-
-        def globs(target: str) -> list[str] | None:
-            if target not in memo:
-                memo[target] = _literal_globs(target)
-            return memo[target]
-
-        escape = (
-            expansion_escape(command)
-            or run_escape(command, protect=protect, secret=secret, kb_read=kb_read)
-            or even_dollar_escape(command)
-        )
-        if escape == "env":
-            return _deny_run_env()
-        if escape == HOME_FORM:
-            return _deny_home()
-        if escape == KB_READ:
-            return _deny_bash()
-        if escape == UNRESOLVED_READ:
-            return _deny_unresolved_read()
-        if escape == DELEGATE_FORM:
-            return _deny_delegate_write()
-        if escape == "detach":
-            return _deny_detach()
-        if escape is not None:
-            _record_hook_skip(vault, escape, mode)
-            return _deny_skip_form(escape)
-        flagged = raw_kb_read(command, in_kb=_in_kb(cwd, vault), cwd=str(cwd), vault=str(vault), env=env)
-        if flagged:
-            return _deny_bash()
-        if unresolved:
-            _record_unresolved_read(vault, sorted(unresolved), mode)
-        return None
+        blank = _word_blank(command)
+        if blank is not None:
+            return _deny_word_blank(blank)
+        return _decide_bash(command, cwd, vault, env, mode, reader=reader, run=payload.get("session_id"))
     if tool in ("Grep", "Glob"):
         raw = tool_input.get("path")
         root = _target(raw, cwd) if isinstance(raw, str) and raw else cwd
@@ -570,6 +1360,495 @@ def decide(
     return None if reader in FULL_READERS else _deny_read()
 
 
+def _git_reads_kb(
+    read: GitRead,
+    where: str,
+    vault: Path,
+    env: Mapping[str, str],
+    resolve: Callable[[str], str | None],
+    text_of: Callable[[str], str | None],
+    names_vault: bool = False,
+) -> str | None:
+    """:func:`_git_tree_reads_kb`, for folders the gate can't be sure of: when an earlier part of the command moved,
+    linked or copied folders (``ln -s``, ``mv``, ``cp``, ``git worktree add``, ``git clone``), or the folder git runs
+    in (or its ``--git-dir``) isn't on disk yet, what git reads there is unknown unless it is plainly the KB already.
+    Then the read is "unresolved", or "kb" when the command names the vault or a KB folder (``names_vault``), or
+    copied the repository it runs in, the vault's (``git worktree add``, ``git clone .``)."""
+    if read.engine:
+        if read.vault_ok:
+            in_vault = dataclasses.replace(read, engine="", vault_only=True, vault_ok=False)
+            if _git_tree_reads_kb(in_vault, where, vault, env, resolve, text_of) is None:
+                return None  # the vault's repository allows it too
+        return _engine_repo(read, resolve(where or "."), vault, env)
+    found = _git_tree_reads_kb(read, where, vault, env, resolve, text_of)
+    if read.vault_only:
+        return None if found is None else "outside"  # None: the vault's repository, for sure
+    if found in ("kb", "holds:") or (found or "").startswith("config:"):
+        return found
+    if not read.reads:
+        return None
+    folder = resolve(where or ".")
+    missing = folder is None or not os.path.lexists(folder)
+    if read.git_dir is not None and not missing:
+        place = resolve(read.git_dir)
+        missing = place is None or not os.path.lexists(place)
+    if not (read.fs_changed or missing):
+        return found
+    if names_vault or read.fs_changed == "vault-copy" or _links_to_vault(read.links, vault, resolve):
+        return "kb"
+    return "unresolved"
+
+
+def _links_to_vault(links: list[str], vault: Path, resolve: Callable[[str], str | None]) -> bool:
+    """Whether a link the command made points at the vault, or into or above it (by file identity)."""
+    from scout.kb import git_read
+
+    home = paths.resolve_path(vault)
+    for word in links:
+        place = resolve(word)
+        if place is None or git_read.WILD.search(word):
+            return True  # a target the gate can't work out, or a glob (`ln -s ~/V*t`), may be the vault
+        target = paths.resolve_path(place)
+        if git_read.rel_to(home, target) is not None or git_read.rel_to(target, home) is not None:
+            return True
+    return False
+
+
+# What Python's str.split (and `\s`, and shlex for `\r`) splits on but zsh keeps inside a word; a test pins it to
+# every str.isspace() character but a space, tab or newline.
+_WORD_BLANKS = re.compile("[\x0b\x0c\r\x1c\x1d\x1e\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]")
+_BLANK_NAMES = {"\x0b": "vertical tab", "\x0c": "form feed", "\r": "carriage return", "\x85": "next line"}
+
+
+def _word_blank(command: str) -> str | None:
+    """The first of :data:`_WORD_BLANKS` in ``command`` outside the here-document bodies it only reads as data
+    (a body a program may run counts), or None. zsh keeps such a character inside a word (`cut<CR>/../bin/sh` is
+    one program, `k<CR>` one file name, `k[<CR>-z]` one glob), where the gate's readers would split."""
+    if not _WORD_BLANKS.search(command):
+        return None
+    from scout.kb.raw_read import _heredoc_parts
+
+    outer, run_bodies = _heredoc_parts(command)
+    for text in (outer, *run_bodies):
+        m = _WORD_BLANKS.search(text)
+        if m:
+            return m.group()
+    return None
+
+
+def _deny_word_blank(blank: str) -> str:
+    import unicodedata
+
+    name = _BLANK_NAMES.get(blank) or unicodedata.name(blank, "").lower() or "an unnamed blank"
+    return (
+        f"{MARK} A scheduled run's command separates its words with plain spaces, tabs and newlines. This one holds "
+        f"a {name} (U+{ord(blank):04X}) outside a here-document's text, which the shell keeps inside a word, so the "
+        "command can't be judged as it would run. Retype it without that character."
+    )
+
+
+# A command names the vault's KB folders: one spelled out, or action-items/ itself (which holds context/).
+_NAMES_KB_FOLDER = re.compile(r"(?:^|[\s'\"=/])action-items/?(?=$|[\s'\";&|)])", re.IGNORECASE)
+
+
+def _names_vault(command: str, vault: Path, env: Mapping[str, str]) -> bool:
+    """Whether ``command`` spells the vault (its path, or ``~/…``, ``$HOME/…``, ``${HOME}/…``) or a KB folder."""
+    text = command.casefold()
+    if is_kb_path(text) or _NAMES_KB_FOLDER.search(command):
+        return True
+    spellings = {str(vault), str(paths.resolve_path(vault))}
+    home = env.get("HOME")
+    if home:
+        try:
+            rel = paths.resolve_path(vault).relative_to(paths.resolve_path(home)).as_posix()
+        except ValueError:
+            rel = None
+        if rel:
+            spellings |= {f"~/{rel}", f"$HOME/{rel}", f"${{HOME}}/{rel}"}
+    return any(sp.casefold() in text for sp in spellings)
+
+
+def _expand_home(text: str, env: Mapping[str, str]) -> str:
+    """``text`` with a leading ``~``, ``$HOME`` or ``${HOME}`` as the run's HOME (``env``), not the hook's own."""
+    from scout.kb import hook_paths
+
+    return hook_paths._expand(text, env)
+
+
+def _engine_repo(read: GitRead, folder: str | None, vault: Path, env: Mapping[str, str]) -> str | None:
+    """Whether a form of the engine-change flow (``read.engine``) runs where it may: in a repository whose top is
+    under ~/.scout-worktrees and has no tie to the vault's (not it, not in or above the vault), whose config runs no
+    command, and whose origin is Scout's remote. A folder not on disk yet counts only below a clone the
+    same command made first. "engine:<why>" or "config:<key>" when it doesn't, else None."""
+    from scout.kb import git_allow, git_read
+
+    home = env.get("HOME")
+    if not home or folder is None:
+        return "engine:a folder the gate can't work out"
+    root = paths.resolve_path(Path(home) / git_allow.WORKTREES)
+    here = paths.resolve_path(folder)
+    if not os.path.lexists(folder):
+        clones = [paths.resolve_path(Path(c)) for c in read.cloned]
+        made = any(here == c or c in here.parents for c in clones)
+        return None if made and root in here.parents else "engine:a folder that isn't a clone in ~/.scout-worktrees"
+    repo = git_read.find_repo(here, None, None)
+    if repo is None or git_read.rel_to(root, repo[0]) in (None, ""):
+        return "engine:a repository outside ~/.scout-worktrees"
+    home_vault = paths.resolve_path(vault)
+    ours = git_read.find_repo(home_vault, None, None)
+    if (
+        (ours is not None and git_read.same_folder(repo[1], ours[1]))
+        or git_read.rel_to(home_vault, repo[0]) is not None
+        or git_read.rel_to(repo[0], home_vault) is not None
+    ):
+        return "engine:the vault's repository"
+    # Its own .git folder (no .git file naming one elsewhere, no link, no linked worktree), as `git clone` makes it,
+    # reached through no link below ~/.scout-worktrees (review of #817, round 8: is_dir() follows a link).
+    dotgit = repo[0] / ".git"
+    if dotgit.is_symlink() or not dotgit.is_dir() or not git_read.same_folder(repo[1], dotgit):
+        return "engine:a repository whose .git isn't its own folder"
+    spelled_root = Path(os.path.normpath(Path(home) / git_allow.WORKTREES))
+    spelled = Path(os.path.normpath(folder))
+    if spelled_root.is_symlink() or any(
+        p.is_symlink() for p in (spelled, *spelled.parents) if p != spelled_root and spelled_root in p.parents
+    ):
+        return "engine:a clone reached through a link"
+    if any((repo[1] / name).exists() for name in ("config.worktree", "worktrees", "commondir")):
+        return "engine:a repository with linked worktrees"
+    entries = git_read.read_config(repo[1] / "config")
+    if entries is None:
+        return "engine:an unreadable config"
+    odd = _engine_config_odd(entries)
+    if odd is not None:
+        return f"engine:a config key a clone doesn't write ({odd})"
+    if not any(k == "remote.origin.url" for k, _ in entries):
+        return "engine:a repository whose origin isn't Scout's"
+    hook = git_read.hooks_run(repo[1], repo[0], read.sub, entries, strict=True)
+    if hook is not None:
+        return f"engine:a repository with {hook}"
+    if ours is not None and git_read.holds_history(repo[1], ours[1]):
+        return "engine:a repository holding the vault's history"
+    return None
+
+
+# What `git clone` writes into a repository's config (and `push -u` adds): any other key is no clone of Scout's.
+_CLONE_CONFIG = {
+    "core.repositoryformatversion", "core.filemode", "core.bare", "core.logallrefupdates", "core.ignorecase",
+    "core.precomposeunicode", "core.symlinks",
+}  # fmt: skip
+
+
+def _engine_config_odd(entries: list[tuple[str, str]]) -> str | None:
+    """The first key of an engine clone's config that `git clone` and `git push -u` don't write, or that holds
+    another value than theirs (review of #817, round 7: no push refspec, pushurl, url rewrite or hooksPath)."""
+    from scout.kb import git_allow
+
+    for key, value in entries:
+        if key in _CLONE_CONFIG:
+            if key == "core.bare" and value.lower() not in ("false", "no", "off", "0"):
+                return key
+            continue
+        if key == "remote.origin.url":
+            if value not in git_allow.SCOUT_REMOTES:
+                return key
+            continue
+        if key == "remote.origin.fetch":
+            if value != "+refs/heads/*:refs/remotes/origin/*":
+                return key
+            continue
+        m = re.fullmatch(r"branch\.(.+)\.(remote|merge)", key)
+        if m is not None:
+            want = "origin" if m[2] == "remote" else f"refs/heads/{m[1]}"
+            if value.lower() != want.lower():
+                return key
+            continue
+        return key
+    return None
+
+
+def _git_tree_reads_kb(
+    read: GitRead,
+    where: str,
+    vault: Path,
+    env: Mapping[str, str],
+    resolve: Callable[[str], str | None],
+    text_of: Callable[[str], str | None],
+) -> str | None:
+    """What a run's git call reads (scout.kb.git_read), judged by the repository paths git reads: "kb" (a KB
+    note or folder, or a pathspec that covers one), "whole" (the vault's repository with no path to bound it),
+    "unresolved" (a folder, repository or path the gate can't work out), else None.
+
+    The folder git runs in is ``where`` (live_run's, -C applied). The repository is found as git finds it
+    (``--git-dir``/``GIT_DIR``, ``--work-tree``/``GIT_WORK_TREE``, else the nearest ``.git`` above), and only the
+    vault's own repository (the same common git folder, by file identity: a linked worktree of it counts) holds
+    the KB. A tree path is the folder's place below the repository's top plus a ``./``/``../`` path, or a path
+    from the top; it is judged against the vault's place in its repository, ignoring letter case. A path before
+    ``--`` that is no file on disk (and no wildcard) is git's rev, not a path."""
+    from scout.kb import git_read
+
+    folder = resolve(where or ".")
+    if folder is None:
+        return "unresolved"
+    here = paths.resolve_path(folder)
+
+    def at(word: str | None, name: str) -> Path | None | str:
+        """``--git-dir``/``--work-tree`` as live_run placed it (from the session's folder), else the run's
+        ``GIT_DIR``/``GIT_WORK_TREE``, which git takes from the folder it runs in."""
+        if word is not None:
+            found = resolve(word)
+            return "unresolved" if found is None else paths.resolve_path(found)
+        raw = env.get(name)
+        if not raw:
+            return None
+        expanded = Path(os.path.expanduser(raw))
+        return paths.resolve_path(expanded if expanded.is_absolute() else here / expanded)
+
+    git_dir, work_tree = at(read.git_dir, "GIT_DIR"), at(read.work_tree, "GIT_WORK_TREE")
+    if isinstance(git_dir, str) or isinstance(work_tree, str):
+        return "unresolved"
+    repo = git_read.find_repo(here, git_dir, work_tree)
+
+    def disk_diff() -> str | None:
+        """``git diff <a> <b>`` outside a repository, or with a path outside its work tree, compares the files on
+        disk, as ``--no-index`` does (review of #817, round 7): each path is judged as a folder reader's."""
+        for word in [*read.maybe_paths, *read.pathspecs]:
+            text = text_of(word)
+            if text is None:
+                return "unresolved"
+            target = paths.resolve_path(here / _expand_home(text, env))
+            rel = _vault_rel(vault, target)
+            if rel is None:
+                if vault.resolve().is_relative_to(target):
+                    return "kb"  # a folder above the vault
+            elif rel == "." or is_kb_path(rel) or any(d.startswith(rel + "/") for d in KB_DIRS):
+                return "kb"
+        return None
+
+    if repo is None:
+        if read.vault_only:  # git refuses a write with no repository; the vault's folder is fine (and isn't one yet)
+            return None if git_read.rel_to(paths.resolve_path(vault), here) is not None else "outside"
+        return disk_diff() if read.sub == "diff" else None  # else not a repository: git reads nothing of a tree
+    if read.sub == "diff" and read.reads:
+        for word in [*read.maybe_paths, *read.pathspecs]:
+            text = text_of(word)
+            target = None if text is None else paths.resolve_path(here / _expand_home(text, env))
+            if target is not None and os.path.lexists(target) and git_read.rel_to(repo[0], target) is None:
+                found = disk_diff()  # a path outside the work tree: git compares the files
+                if found is not None:
+                    return found
+                break
+    home = paths.resolve_path(vault)
+    ours = git_read.find_repo(home, None, None)
+    vault_at: str | None  # the vault's place below the repository's top, "" when it is the top
+    top_in: str | None = None  # or the top's place in the vault, when the top is inside it
+    foreign = False  # a repository with no tie to the vault's: judged by the paths it names, as if laid out so
+    if ours is not None and git_read.same_folder(repo[1], ours[1]):
+        vault_at = git_read.rel_to(ours[0], home) or ""
+    else:
+        if read.vault_only:
+            return "outside"
+        runs = git_read.config_runs(repo[1], read.sub, repo[0])
+        if runs is not None:
+            return f"config:{runs}"
+        if ours is not None and git_read.holds_history(repo[1], ours[1]):
+            return "holds:"  # an alternate into the vault's objects, or a copy of them (review of #817, round 7)
+        if ours is not None and read.reads and read.sub in ("show", "diff", "log"):
+            # An object of the vault's, by content (round 8: a fingerprint alone is beatable): any rev the call
+            # names, or HEAD for a bare `show`, that the vault's own store holds too.
+            revs = [*read.objects, *read.maybe_paths] or (["HEAD"] if read.sub == "show" else [])
+            for word in revs:
+                text = text_of(word)
+                if text is None or os.path.lexists(here / _expand_home(text, env)):
+                    continue
+                oid = git_read.git_out(repo[1], ["rev-parse", "--verify", "-q", f"{text}^{{object}}"])
+                if not oid or git_read.git_out(ours[1], ["cat-file", "-e", oid]) is None:
+                    continue
+                kind = git_read.git_out(repo[1], ["cat-file", "-t", oid])
+                if kind in ("commit", "tag") and read.pathspecs:
+                    continue  # a commit whose output its pathspecs bound: those are judged by name below
+                return "holds:"
+        # Another repository whose work tree is the vault, or in or above it (`core.worktree`, `--work-tree`):
+        # its index and history hold the vault's files at the same places (review of #817, round 5).
+        vault_at = git_read.rel_to(repo[0], home)
+        top_in = None if vault_at is not None else git_read.rel_to(home, repo[0])
+        if vault_at is None and top_in is None:
+            if repo[2]:
+                return "unresolved"  # its config includes a file that may move its work tree
+            if not read.reads:
+                return None
+            # It may still hold the vault's history (a fetch from it, an alternate, objects copied in): a tree path
+            # or pathspec that names a KB path is refused there too (review of #817, round 6). Only one that names
+            # it: a folder above the KB, a wildcard or no path at all is any repository's ordinary use.
+            foreign, vault_at = True, ""
+    if not read.reads:
+        return None  # the call reads no tree (`git status`): only its repository's config was in question
+    vault_at = (vault_at or "").casefold()
+    top_in = None if top_in is None else top_in.casefold()
+
+    def to_vault(tree: str) -> str | None:
+        """A tree path's place in the vault ("" for the vault itself), or None outside it."""
+        tree = tree.casefold()
+        if top_in is not None:
+            joined = posixpath.normpath(posixpath.join(top_in or ".", tree or "."))
+            return "" if joined == "." else joined
+        if not vault_at or tree == vault_at:
+            return tree if not vault_at else ""
+        return tree[len(vault_at) + 1 :] if tree.startswith(vault_at + "/") else None
+
+    def tree_of(rel: str) -> str | None:
+        """A vault path's tree path, or None when the repository's tree doesn't hold it."""
+        if top_in is not None:
+            if not top_in:
+                return rel
+            return "" if rel == top_in else (rel[len(top_in) + 1 :] if rel.startswith(top_in + "/") else None)
+        return posixpath.join(vault_at, rel) if vault_at else rel
+
+    kb_dirs = [t for t in (tree_of(d) for d in KB_DIRS) if t is not None]
+    kb_index = tree_of("knowledge-base.md")
+    prefix = git_read.rel_to(repo[0], here) or ""
+    in_git_dir = git_read.rel_to(repo[1], here) is not None or ".git" in prefix.casefold().split("/")
+    if in_git_dir:
+        prefix = ""  # inside the git folder git works from the top (`git -C .git grep x HEAD` reads it all)
+
+    def in_kb(tree: str) -> bool:
+        rest = to_vault(tree)
+        return rest is not None and rest != "" and is_kb_path(rest)
+
+    def covers(tree: str) -> bool:  # a pathspec matches every path below it
+        if foreign:
+            return in_kb(tree)
+        tree = tree.casefold()
+        if top_in is None and vault_at and (tree == "" or vault_at.startswith(tree + "/")):
+            return True  # a folder above the vault
+        rest = to_vault(tree)
+        return rest is not None and (rest == "" or is_kb_path(rest) or any(d.startswith(rest + "/") for d in KB_DIRS))
+
+    def reaches(spec: str) -> bool:
+        """A pathspec matches a KB path: it is one, or a folder above one, or a wildcard (whose ``*`` crosses
+        folders, as git's does) that matches a KB folder or a note on disk."""
+        fixed = git_read.fixed_part(spec)
+        if foreign:
+            return in_kb(fixed)
+        if fixed == spec:
+            return covers(spec)
+        if in_kb(fixed):
+            return True
+        if not covers(fixed):
+            return False  # the wildcard starts below a folder outside the KB
+        pattern = python_glob(spec.casefold())  # git negates a bracket with `^` too
+        if any(fnmatch.fnmatchcase(d, pattern) for d in kb_dirs):
+            return True
+        return _kb_file_matches(vault, tree_of, pattern)
+
+    def left_in(root: str, excluded: list[str]) -> bool:
+        """Whether everything below ``root`` but the ``excluded`` paths still holds a KB path (a wildcard
+        exclusion is taken as excluding nothing)."""
+        if foreign:
+            return False
+        root = root.casefold()
+
+        def out(path: str) -> bool:
+            return any(e == "" or path == e or path.startswith(e + "/") for e in excluded)
+
+        if in_kb(root):
+            return not out(root)
+        targets = [*kb_dirs, *([kb_index] if kb_index is not None else [])]
+        if root == "" and to_vault("") and is_kb_path(to_vault("") or ""):
+            return not out("")  # the whole tree is inside the KB
+        return any((root == "" or t.startswith(root + "/")) and not out(t) for t in targets)
+
+    bounded, unresolved = False, False
+    whole_trees = read.sub in git_read.TREE_READERS  # `git grep x HEAD:dir` reads all below dir
+    for word in read.trees:
+        text = text_of(word)
+        if text is None:
+            unresolved = True
+            continue
+        tree = git_read.tree_path(text, prefix, pathspec=False)
+        bounded = True
+        if tree is not None and (covers(tree) if whole_trees else in_kb(tree)):
+            return "kb"
+    for word in read.objects:  # a names-only show: a blob among its revs prints the blob (review of #817, round 7)
+        text = text_of(word) or word  # its revs hold no `$` (parse records a show with one as whole-repo)
+        if not in_git_dir and os.path.lexists(here / _expand_home(text, env)):
+            continue  # a path: names only
+        if git_read.object_type(repo[1], text) == "blob":
+            if foreign:
+                return "kb"  # another repository's blob: no tree of the vault's to place it in
+            oid = git_read.git_out(repo[1], ["rev-parse", "--verify", "-q", f"{text}^{{blob}}"]) or ""
+            places = git_read.blob_paths(repo[1], oid) if oid else None
+            # The vault's own blob prints a file: refused when it is a KB note's (anywhere in the history), or when
+            # git can't say whose it is; a blob only ever at other paths prints nothing of the KB.
+            if not places or any(in_kb(place) for place in places):
+                return "kb"
+    excluded: list[str] = []
+    included = False
+    for word in read.pathspecs:  # the exclusions first: `-- . ':!knowledge-base' …` reads what they leave
+        text = text_of(word)
+        if text is not None and _is_exclusion(text):
+            left = git_read.exclusion(text, prefix)
+            if left is not None and not git_read.WILD.search(left):
+                excluded.append(left.casefold())
+    for word, sure in [*((w, True) for w in read.pathspecs), *((w, False) for w in read.maybe_paths)]:
+        text = text_of(word)
+        if text is None:
+            unresolved = True
+            continue
+        if sure and _is_exclusion(text):
+            continue  # an exclusion reads nothing itself
+        on_disk = not in_git_dir and os.path.lexists(here / _expand_home(text, env))  # .git/HEAD is no path
+        if not sure and not (git_read.WILD.search(text) or on_disk):
+            continue  # a rev (`HEAD~3`, `main`), as git takes a word that names no file
+        tree = git_read.tree_path(text, prefix, pathspec=True)
+        bounded = included = True
+        if tree is not None and reaches(tree):
+            if excluded and not foreign and not git_read.WILD.search(tree) and not left_in(tree, excluded):
+                continue  # every KB path below it is excluded
+            return "kb"
+    if not included and any(_is_exclusion(w) for w in read.pathspecs):
+        # Only exclusions: git reads everything else, below its folder (grep, archive) or in the whole tree.
+        if left_in(prefix if read.sub in git_read.PREFER_CWD else "", excluded):
+            return "kb"
+        bounded = True
+    if foreign:
+        return None
+    if unresolved:
+        return "unresolved"
+    if bounded or read.unbounded is None:
+        return None
+    if read.unbounded == "cwd":
+        return "kb" if covers(prefix) else None
+    return "whole"
+
+
+def _is_exclusion(word: str) -> bool:
+    from scout.kb import git_read
+
+    return git_read.is_exclusion(word)
+
+
+GIT_GLOB_CAP = 20000  # KB files a git pathspec's wildcard is matched against; more counts as a match
+
+
+def _kb_file_matches(vault: Path, tree_of: Callable[[str], str | None], pattern: str) -> bool:
+    """Whether a git wildcard pathspec (casefolded, from the repository's top) matches a KB note on disk; ``tree_of``
+    gives a vault path's tree path."""
+    seen = 0
+    for kb_dir in KB_DIRS:
+        root = vault / kb_dir
+        for folder, _dirs, files in os.walk(root):
+            for name in files:
+                seen += 1
+                if seen > GIT_GLOB_CAP:
+                    return True  # fail closed: too many to look through in time
+                rel = (Path(folder) / name).relative_to(vault).as_posix().casefold()
+                tree = tree_of(rel)
+                if tree is not None and fnmatch.fnmatchcase(tree, pattern):
+                    return True
+    index = tree_of("knowledge-base.md")
+    return index is not None and fnmatch.fnmatchcase(index, pattern)
+
+
 def _literal_globs(target: str) -> list[str] | None:
     """:func:`_glob_targets` for a path whose quoted characters live_run marked (``UNSHIELD``): each is matched as
     itself, and the spelling judged is the literal one."""
@@ -583,6 +1862,65 @@ def _literal_globs(target: str) -> list[str] | None:
     escaped = "".join(glob.escape(UNSHIELD[c]) if c in UNSHIELD else c for c in target)
     found = _glob_targets(escaped)
     return None if found is None else [literal, *found[1:]]
+
+
+def _escaped(target: str) -> str:
+    """``target`` with each character live_run marked quoted (``UNSHIELD``) written as a backslash escape, the
+    form :func:`scout.kb.hook_paths.secret_glob` reads as literal."""
+    from scout.kb.live_run import UNSHIELD
+
+    return "".join("\\" + UNSHIELD[c] if c in UNSHIELD else c for c in target)
+
+
+# POSIX classes in a bracket, as ranges Python's glob reads. Any other class makes the bracket any one character.
+_GLOB_CLASSES = {
+    "upper": "A-Z", "lower": "a-z", "alpha": "A-Za-z", "digit": "0-9", "alnum": "A-Za-z0-9", "word": "A-Za-z0-9_",
+    "xdigit": "0-9A-Fa-f",
+}  # fmt: skip
+
+
+def _shell_brackets(target: str) -> str:
+    """``target`` with each bracket written as Python's glob must read it to match what the shell does: ``[^x]``
+    is ``[!x]`` ("not x", where Python reads ``^`` or ``x``) and a POSIX class is its ranges (review of #861, B6;
+    #873 adds a fuller translation on its branch)."""
+    out: list[str] = []
+    i = 0
+    while i < len(target):
+        if target[i] != "[":
+            out.append(target[i])
+            i += 1
+            continue
+        j = i + 1
+        negate = j < len(target) and target[j] in "^!"
+        j += negate
+        body: list[str] = []
+        if j < len(target) and target[j] == "]":
+            body.append("]")
+            j += 1
+        unknown = False
+        while j < len(target) and target[j] != "]":
+            if target.startswith("[:", j) and (k := target.find(":]", j + 2)) > 0:
+                name = target[j + 2 : k]
+                unknown = unknown or name not in _GLOB_CLASSES
+                body.append(_GLOB_CLASSES.get(name, ""))
+                j = k + 2
+                continue
+            body.append(target[j])
+            j += 1
+        if j >= len(target) and negate and target[i + 2 : i + 3] == "]":  # `[!]` never closing: zsh's any one
+            out.append("?")
+            i += 3
+            continue
+        if j >= len(target):  # never closes: the shell reads a `[` (and Python's glob a literal one too)
+            out.append(target[i])
+            i += 1
+            continue
+        if unknown or not body:
+            out.append("?")  # a class the gate doesn't spell: any one character, a superset
+        else:
+            out.append("[" + ("!" if negate else "") + "".join(body) + "]")
+        i = j + 1
+    return "".join(out)
 
 
 GLOB_BUDGET_S = 2.0  # how long a glob in a command may take to expand; the hook itself times out at 15 s
@@ -599,6 +1937,7 @@ def _glob_targets(target: str) -> list[str] | None:
         return [target]
     if sum(1 for part in target.split("/") if glob.has_magic(part)) > GLOB_WILD_PARTS:
         return None
+    pattern = _shell_brackets(target)
     import itertools
     import threading
 
@@ -606,7 +1945,9 @@ def _glob_targets(target: str) -> list[str] | None:
     over = threading.Event()
 
     def expand() -> None:
-        for match in itertools.islice(glob.iglob(target, recursive=True), GLOB_CAP + 1):  # zsh: `**/` recurses
+        # `pattern` is #861's bracket translation (`^` negation, POSIX classes as ranges), which covers what
+        # shell_syntax.python_glob does for the matchers and is exact where that one widens to `?`.
+        for match in itertools.islice(glob.iglob(pattern, recursive=True), GLOB_CAP + 1):  # zsh: `**/` recurses
             found.append(match)
         if len(found) > GLOB_CAP:
             over.set()
@@ -657,10 +1998,45 @@ def _secret_tool_read(tool: str, tool_input: Mapping[str, Any], cwd: Path, env: 
     root = full(raw) if isinstance(raw, str) and raw else str(cwd)
     if hook_paths.secret_read(root, env) is not None:
         return hook_paths.SECRETS
-    filters = " ".join(str(tool_input.get(k) or "") for k in ("glob", "pattern"))
-    if hook_paths.holds_secrets(root, env) and "scout-secrets" in filters.casefold():
-        return hook_paths.SECRETS
+    # The filter, matched as a pattern against every secrets path (not by its spelling: `~/.scout-secr*/**`).
+    # Grep reads every file its filter lets through; Glob lists names, which a pattern naming the secrets folder,
+    # or anything below it, lists. Either may match a leading `.`: Claude Code's search takes in dot files.
+    text = str(tool_input.get("pattern" if tool == "Glob" else "glob") or "").strip()
+    included = [g for g in _filter_pieces(text) if not g.startswith("!")]
+    if not included:  # no filter, or only exclusions: every file below the path
+        return hook_paths.SECRETS if hook_paths.holds_secrets(root, env) else None
+    for one in included:
+        for form in _filter_forms(one, root):
+            found = hook_paths.secret_pattern(form, env, options=True, covers=tool == "Grep")
+            if found is not None:
+                return found
     return None
+
+
+def _filter_pieces(text: str) -> list[str]:
+    """A Grep/Glob filter's globs: brace lists expanded (Claude Code's search expands them), each whole and split
+    at whitespace and commas (several globs in one filter), so a split the tool makes is one judged here too."""
+    pieces: list[str] = []
+    for one in _braces(text):
+        pieces += [one.strip(), *re.split(r"[\s,]+", one)]
+    return [p for p in dict.fromkeys(pieces) if p]
+
+
+def _filter_forms(glob: str, root: str) -> list[str]:
+    """The paths a Grep/Glob filter ``glob`` names below the search's ``root``, as patterns: an absolute one (``/``,
+    ``~``) as itself; one with a folder in it anchored at the root (ripgrep's rule, a leading ``/`` too); a bare
+    name at any depth, and at the top for a glob that reads it that way."""
+    from scout.kb.hook_paths import glob_escape
+
+    out = [glob] if glob.startswith(("/", "~")) else []
+    if glob.startswith("~"):
+        return out
+    base = glob_escape(root.rstrip("/"))
+    rel = glob.lstrip("/")
+    out.append(f"{base}/{rel}")
+    if "/" not in rel.rstrip("/"):
+        out.append(f"{base}/**/{rel}")
+    return out
 
 
 # What a Grep/Glob filter must not be able to match: a copy, its crash-temp, or a ledger, as paths under the
@@ -683,7 +2059,7 @@ def _filter_reaches_copies(pattern: str) -> bool:
 
     if re.search(r"inbox|agents", pattern, re.IGNORECASE):
         return True
-    for one in _braces(pattern):  # `*.{json,ledger}`: Claude Code's Glob expands braces
+    for one in map(python_glob, _braces(pattern)):  # `*.{json,ledger}`: Claude Code's Glob expands braces
         for sample in _AGENT_TEXT_SAMPLES:
             name = sample.rsplit("/", 1)[-1]
             if fnmatch.fnmatch(sample, one) or fnmatch.fnmatch(name, one) or glob_match(one, sample):

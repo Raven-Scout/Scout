@@ -157,13 +157,13 @@ def _promote(path: Path, *, version: str, date: str) -> None:
 
 
 def promote_changelog(root: Path = PLUGIN_ROOT, *, version: str, date: str) -> None:
-    """Plugin changelog only. Kept for release-plugin.sh until it is retired."""
+    """Plugin changelog only. Its one caller, release-plugin.sh, is retired; only its tests call it now."""
     _promote(root / "CHANGELOG.md", version=version, date=date)
 
 
 def promote_changelogs(repo_root: Path, *, version: str, date: str) -> None:
-    """Write `## [version] - date` into both the plugin and the app changelog: each one's `[Unreleased]`
-    entries plus its changelog.d/ fragments, which are deleted (scout.scripts.changelog)."""
+    """Write `## [version] - date` into both the plugin and the app changelog from each one's changelog.d/
+    fragments, which are deleted (scout.scripts.changelog)."""
     changelog.assemble_changelogs(repo_root, version=version, date=date)
 
 

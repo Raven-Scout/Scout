@@ -46,7 +46,15 @@ C4Dynamic
 2. **The last-fire index is derived, not stored.** It is rebuilt from
    `usage-tracker.jsonl` and `session-tokens.jsonl` and cached in
    `.scout-state/last-fire.json`, keyed on their mtimes, so a fire is never
-   double-counted and a missing cache is harmless.
+   double-counted and a missing cache is harmless. A fire is recorded when the
+   run is spawned, so it does not say the run happened. The run ledger
+   (`run-outcomes.jsonl`) does: inside the slot's missed window, a slot whose
+   run lost the wait for the session lock or the writer lease, or failed before
+   a session started (`auth_race`, `org_settings`, `start_timeout`), is offered
+   again 10 minutes after that run ended, twice at most. A missed window also
+   runs past midnight: a 22:00 slot with a 6-hour window stays due until 04:00.
+   A window of 24 hours or more does not, or the slot would run at wake and again
+   at today's target. A run that happened, Run now included, ends the offers.
 3. **Offline means skip, not fail.** A 3-second TCP probe of
    `api.anthropic.com:443` (2 retries) precedes any spawn. If it fails the slot
    is skipped with `reason=network-offline` and nothing is recorded, so the slot
@@ -100,6 +108,58 @@ C4Dynamic
     refreshes even after a run that died before its phases. The runner then
     appends its own `usage-tracker.jsonl` row (`source=runner`, exit code),
     which is what the next tick and the heartbeat read.
+
+## The weekly vault maintenance
+
+One thing the tick starts is not a run. Scout commits to the vault many times a
+day, and a killed git process can leave behind a lock that switches git's own
+packing off for good (#923). So about once a week the tick starts
+`scoutctl vault maintenance --scheduled`: `git gc --auto`, `git worktree prune`,
+and the removal of temp objects and of a maintenance lock more than a day old.
+It is a git job in its own process. It launches no Claude Code session and
+spends no tokens, which is why it is a step of the tick and not a slot in
+`schedule.yaml`: a slot exists to launch a session, and takes the session lock,
+the budget gate and the network probe with it.
+
+- **When.** Only on a tick with no slot to fire, with no slot's time within
+  the longest one maintenance run can take, and with no run holding the
+  vault's session lock. That longest run is added up from the timeouts of its
+  git calls (`LONGEST_RUN_S` in `scout/vault_maintenance.py`, about 37
+  minutes), so a run that started has finished or been stopped when the slot
+  fires. The timeouts do not count time the Mac sleeps, so after a sleep a
+  slot can still fire beside a pack, which is safe (see "Beside a run"). Each
+  of those conditions means "ask again on the next tick" and is not recorded
+  as anything. A week (`vault_maintenance.interval_days` in
+  `scout-config.yaml`) must have passed since the last good run;
+  `vault_maintenance.enabled: false` switches it off, and so does an
+  `enabled` that is neither `true` nor `false` (a mistyped off switch such as
+  `"false"` or `0`), which `scoutctl bootstrap doctor` names. A new install
+  is due on its first quiet tick.
+- **Never in the tick's way.** The tick stamps the start in
+  `.scout-logs/vault-maintenance.json`, spawns the command detached and moves
+  on. The first pack of a store nothing ever packed can take minutes and is
+  stopped after 30, which is why it is never awaited under the tick lock.
+  No second one starts within an hour of a start, and the command holds its
+  own lock (`.scout-logs/vault-maintenance.lock`, dropped by the system with
+  the process), so two never run at once even when a Mac slept through one.
+- **Beside a run.** The command refuses while a run holds the session lock,
+  and the scheduled one records that as put off, not failed, and is tried
+  again within hours. It does not take the session lock itself: git's packing
+  is safe beside commits, so a run that starts mid-pack is only slower.
+- **When it fails.** A failed step, a pack stopped at its timeout, or a
+  process that never reported back counts as a failure. "Never reported back"
+  is judged an hour after the start, and only when nothing holds the
+  command's own lock: a pack that is still running then (the Mac slept
+  through part of it) is left alone, and neither restarted nor called a
+  failure. It is retried a day
+  later, then after two days, then four, and never further apart than the
+  interval. `scoutctl bootstrap doctor` shows the reason until a good run
+  clears it, the output of every scheduled run is appended to
+  `.scout-logs/vault-maintenance.log`, and the tick's event log carries
+  `vault_maintenance.started` (or `spawn_failed`).
+
+`scoutctl vault maintenance` run by hand is separate: it reads and writes none
+of this state.
 
 ## The opportunistic path
 

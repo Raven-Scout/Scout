@@ -34,6 +34,11 @@ AUTH_RACE_LINE = (
     "for alex@example.com."
 )
 
+ORG_SETTINGS_LINE = (
+    "Claude Code is still loading your organization's settings. Acme Co requires them before a session can "
+    "start; this usually takes a few seconds."
+)
+
 SCOUTCTL_STUB = """#!/usr/bin/env python3
 import json, sys
 with open({calls!r}, "a") as fh:
@@ -172,6 +177,89 @@ def test_the_row_records_the_model_the_runner_used(vault: Path, outcome: Path) -
 
     (row,) = _ledger(vault)
     assert row["model"] == "sonnet"
+
+
+def _this_run_files(vault: Path, *, sign_in: dict | None, offer: dict | None) -> None:
+    logs = vault / ".scout-logs"
+    if sign_in is not None:
+        (logs / ".claude-sign-in.json").write_text(json.dumps(sign_in), encoding="utf-8")
+    if offer is not None:
+        (logs / "claude-ai-offer.json").write_text(json.dumps(offer), encoding="utf-8")
+
+
+RUN_LOG = "scout-2026-01-05_08-00.log"  # _log's default name: the run being recorded
+
+
+def _offer(
+    tools: object, *, at: str | None = None, measured: object = True, servers: object = 0, run_log: str = RUN_LOG
+) -> dict:
+    """The Stop hook's file with one run's entry, kept under that run's log name."""
+    stamp = at or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    entry = {
+        "session_id": "s",
+        "mode": "m",
+        "at": stamp,
+        "measured": measured,
+        "claude_ai_tools": tools,
+        "claude_ai_servers": servers,
+    }
+    return {"schema_version": 1, "runs": {run_log: entry}}
+
+
+@pytest.mark.parametrize(
+    ("source", "sign_in"),
+    [("keychain", "token"), ("file", "token"), ("environment", "environment"), ("login", "login")],
+)
+def test_the_row_records_how_the_run_signed_in_and_its_claude_ai_tools(
+    vault: Path, outcome: Path, source: str, sign_in: str
+) -> None:
+    """Spec 2026-12-08 §7: the wrapper's sign-in and the Stop hook's count, written this run, reach the row."""
+    now = int(time.time())
+    _this_run_files(vault, sign_in={"at": now, "source": source, "token_unreadable": False}, offer=_offer(0))
+    _record(outcome, "morning-briefing", 0, _log(vault, ""))
+    (row,) = _ledger(vault)
+    assert (row["sign_in"], row["claude_ai_tools"], row["claude_ai_servers"]) == (sign_in, 0, 0)
+    assert "sign_in_reason" not in row
+
+
+def test_the_row_records_the_wrappers_reason_when_it_names_one(vault: Path, outcome: Path) -> None:
+    now = int(time.time())
+    good = {"at": now, "source": "keychain", "login_fallback_reason": "login_expired"}
+    _this_run_files(vault, sign_in=good, offer=_offer(335, servers=4))
+    _record(outcome, "morning-briefing", 0, _log(vault, ""))
+    _this_run_files(vault, sign_in={**good, "login_fallback_reason": "Not A Code"}, offer=None)
+    _record(outcome, "morning-briefing", 0, _log(vault, ""))
+    first, second = _ledger(vault)
+    assert (first["sign_in_reason"], first["claude_ai_tools"], first["claude_ai_servers"]) == ("login_expired", 335, 4)
+    assert second["sign_in"] == "token" and "sign_in_reason" not in second
+
+
+@pytest.mark.parametrize(
+    ("sign_in", "offer"),
+    [
+        (None, None),  # neither file
+        ({"at": 1_000_000_000, "source": "keychain"}, _offer(0, at="2001-09-09T01:46:40Z")),  # an earlier run's
+        ({"at": "now", "source": "keychain"}, _offer("0")),  # not numbers
+        ({"at": True, "source": "carrier-pigeon"}, _offer(0, measured=False)),  # odd source, unmeasured
+        ({"source": "keychain"}, _offer(-1)),
+        ([], _offer(0, at="not a time")),
+        (None, _offer(0, run_log="respond-2026-01-05_08-01.log")),  # another run's count: never this run's
+        (None, _offer(0, servers="2")),
+        (None, {"schema_version": 1, "runs": ["not", "a", "map"]}),
+        (None, {"schema_version": 2, "runs": {}}),
+    ],
+)
+def test_sign_in_and_tools_are_left_out_unless_this_run_wrote_them(
+    vault: Path, outcome: Path, sign_in: object, offer: dict | None
+) -> None:
+    logs = vault / ".scout-logs"
+    if sign_in is not None:
+        (logs / ".claude-sign-in.json").write_text(json.dumps(sign_in), encoding="utf-8")
+    if offer is not None:
+        (logs / "claude-ai-offer.json").write_text(json.dumps(offer), encoding="utf-8")
+    _record(outcome, "morning-briefing", 0, _log(vault, ""))
+    (row,) = _ledger(vault)
+    assert not {"sign_in", "sign_in_reason", "claude_ai_tools", "claude_ai_servers"} & set(row)
 
 
 def test_the_row_records_awake_length_and_agent_runtime(vault: Path, outcome: Path) -> None:
@@ -332,6 +420,36 @@ def test_scout_data_dir_overrides_the_installed_vault_path(vault: Path, outcome:
             "auth_race",
             id="network-then-auth-race",
         ),
+        # Claude Code's managed-settings gate (synthetic lines; the real ones name the organization where
+        # these say Acme Co): no session started, and nothing is wrong with the login.
+        pytest.param(f"{ORG_SETTINGS_LINE}\n", "org_settings", id="org-settings-still-loading"),
+        pytest.param(
+            "Claude Code couldn't load your organization's settings (timed out). Acme Co requires them before "
+            "a session can start. Try again; check https://status.anthropic.com if this persists.\n",
+            "org_settings",
+            id="org-settings-timed-out",
+        ),
+        pytest.param(
+            f"{ORG_SETTINGS_LINE}\n=== Claude retry attempt 2/2 ===\nAPI Error: Connection closed mid-response.\n",
+            "network",
+            id="org-settings-then-network",
+        ),
+        pytest.param(
+            f"Briefing: yesterday's run said {ORG_SETTINGS_LINE}\n", "unknown", id="quoted-org-settings-is-not-one"
+        ),
+        # The gate's endings a retry can't fix are not this class.
+        pytest.param(
+            "Claude Code couldn't apply your organization's managed settings: none of the settings the server "
+            "returned could be applied as written.\n",
+            "unknown",
+            id="org-settings-unusable-is-not-transient",
+        ),
+        # The session-start banner without its exit code (a session quoting it) is not a start timeout.
+        pytest.param(
+            "=== Scout session start timeout: Claude Code started no session in 300 s of awake time ===\n",
+            "unknown",
+            id="start-timeout-banner-needs-exit-75",
+        ),
         pytest.param("Claude Code couldn't verify your sign-in with Anthropic.\n", "unknown", id="no-race-wording"),
         pytest.param(
             "Briefing: two runs stopped because Claude Code couldn't verify your sign-in with Anthropic yet.\n",
@@ -377,6 +495,53 @@ def test_the_failure_class_is_named_from_the_log(vault: Path, outcome: Path, log
     _record(outcome, "dreaming-nightly", 1, log)
 
     assert _ledger(vault)[-1]["failure_class"] == klass
+
+
+def test_an_attempt_stopped_for_starting_no_session_is_a_start_timeout(vault: Path, outcome: Path) -> None:
+    """`agent-runtime exec` stops an attempt that starts no session with exit 75 and its own banner."""
+    banner = (
+        "=== Scout session start timeout: Claude Code started no session in 300 s of awake time "
+        "(SCOUT_SESSION_START_TIMEOUT_S) — stopping this attempt ===\n"
+    )
+    log = _log(
+        vault,
+        f"{banner}=== Transient API error detected — sleeping 60s before retry ===\n"
+        f"=== Claude retry attempt 2/2 ===\n{banner}=== Retry exhausted: 2 attempts, last exit 75 ===\n",
+    )
+
+    _record(outcome, "morning-briefing", 75, log)
+
+    row = _ledger(vault)[-1]
+    assert (row["outcome"], row["failure_class"], row["exit_code"]) == ("failed", "start_timeout", 75)
+
+
+def test_the_row_records_what_the_session_start_watch_saw(vault: Path, outcome: Path) -> None:
+    """exec's record-only lines for the LAST attempt: seconds to the first transcript, and a missed wait."""
+    log = _log(
+        vault,
+        "=== Scout session start: Claude Code wrote a transcript within 4 s of awake time ===\n"
+        "API Error: Connection closed mid-response.\n"
+        "=== Claude retry attempt 2/2 ===\n"
+        "=== Scout session start watch: Claude Code started no session in 300 s of awake time — would have "
+        "stopped this attempt (record-only; SCOUT_SESSION_START_ACTION=stop turns the stop on) ===\n"
+        "=== Scout session start: Claude Code wrote a transcript within 412 s of awake time, after the wait ===\n"
+        "session complete\n",
+    )
+
+    _record(outcome, "morning-briefing", 0, log)
+
+    row = _ledger(vault)[-1]
+    assert row["session_start_s"] == 412 and row["session_start_late"] is True
+    assert row["failure_class"] == "ok"
+
+
+def test_a_row_without_the_watchs_lines_has_neither_key(vault: Path, outcome: Path) -> None:
+    log = _log(vault, "Summary: yesterday's log said === Scout session start: within 9 s of awake time\n")
+
+    _record(outcome, "morning-briefing", 0, log)
+
+    row = _ledger(vault)[-1]
+    assert "session_start_s" not in row and "session_start_late" not in row
 
 
 @pytest.mark.parametrize(("exit_code", "expected"), [(0, "ok"), (1, "failed")])
@@ -780,3 +945,67 @@ def test_a_row_names_its_runner_kind_when_the_runner_says(
     _record(outcome, "manual", 0, _log(vault, ""), **env)
 
     assert _ledger(vault)[-1].get("runner") == expected
+
+
+# ---------- denied calls from an agy run's events (plan 2F.1) ----------
+
+# Answers `agent-runtime events` with the summary it was given; records every call.
+SCOUTCTL_EVENTS_STUB = """#!/usr/bin/env python3
+import json, sys
+with open({calls!r}, "a") as fh:
+    fh.write(json.dumps(sys.argv[1:]) + "\\n")
+if sys.argv[1:3] == ["agent-runtime", "events"]:
+    print({summary!r})
+"""
+
+
+def _events_outcome(vault: Path, calls: Path, summary: str) -> Path:
+    stub = _script(vault / "bin" / "scoutctl", SCOUTCTL_EVENTS_STUB.format(calls=str(calls), summary=summary))
+    return _install(vault, scoutctl=stub)
+
+
+AGY_RUN = {"SCOUT_AGENT_RUNTIME": "antigravity", "SCOUT_RUN_NAME": "scout-evening-20261208-1800"}
+
+
+def test_an_agy_runs_denied_calls_reach_the_row(vault: Path, calls: Path) -> None:
+    outcome = _events_outcome(vault, calls, json.dumps({"denied": 2, "tokens": 100}))
+
+    result = _record(outcome, "evening-consolidation", 0, _log(vault, ""), **AGY_RUN)
+
+    assert result.returncode == 0, result.stderr
+    (row,) = _ledger(vault)
+    assert row["denied_actions"] == 2 and row["agent_runtime"] == "antigravity"
+    assert ["agent-runtime", "events", "--runtime", "antigravity", "--name", AGY_RUN["SCOUT_RUN_NAME"], "--json"] in (
+        _notices(calls)
+    )
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        pytest.param(json.dumps({"denied": 0}), id="none-denied"),
+        pytest.param(json.dumps({"denied": "2"}), id="not-a-number"),
+        pytest.param(json.dumps({"denied": True}), id="a-bool"),
+        pytest.param("no events file", id="not-json"),
+        pytest.param("", id="empty"),
+    ],
+)
+def test_no_count_leaves_the_key_out(vault: Path, calls: Path, summary: str) -> None:
+    outcome = _events_outcome(vault, calls, summary)
+    _record(outcome, "evening-consolidation", 0, _log(vault, ""), **AGY_RUN)
+    assert "denied_actions" not in _ledger(vault)[-1]
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        pytest.param({"SCOUT_AGENT_RUNTIME": "claude-code", "SCOUT_RUN_NAME": "x"}, id="claude-code"),
+        pytest.param({"SCOUT_AGENT_RUNTIME": "antigravity"}, id="no-run-name"),
+        pytest.param({"SCOUT_RUN_NAME": "x"}, id="no-runtime"),
+    ],
+)
+def test_events_are_read_only_for_a_named_run_on_another_runtime(vault: Path, calls: Path, env: dict) -> None:
+    outcome = _events_outcome(vault, calls, json.dumps({"denied": 2}))
+    _record(outcome, "evening-consolidation", 0, _log(vault, ""), **env)
+    assert "denied_actions" not in _ledger(vault)[-1]
+    assert not any(argv[:2] == ["agent-runtime", "events"] for argv in _notices(calls))

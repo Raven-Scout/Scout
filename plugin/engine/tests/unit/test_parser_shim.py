@@ -28,6 +28,7 @@ from typing import Any
 import pytest
 
 from scout.plural import count
+from tests.unit.legacy_parser_order import SORTED_RGLOB_RUNNER, sorted_rglob
 from tests.unit.privacy_vault_helpers import CANARIES, build_privacy_vault
 
 PLUGIN = Path(__file__).resolve().parents[3]
@@ -319,7 +320,8 @@ def test_python_api_matches_the_pre_shim_class(
     assert graph.reader == ("autonomous" if env else "owner")
     assert graph.entity("sam")["_label"]["visibility"] == "private"
     assert all("_label" in e for e in graph.entities.values())
-    old = _load_module(LEGACY, "vault_parser_pre_shim").KnowledgeGraph(schema_path=schema, kb_root=kb_root).load()
+    with sorted_rglob():  # the engine's walk order (tests/unit/legacy_parser_order.py)
+        old = _load_module(LEGACY, "vault_parser_pre_shim").KnowledgeGraph(schema_path=schema, kb_root=kb_root).load()
     new = _strip_labels(_api_results(graph))
     # Deliberate additions since the pre-shim parser: each candidate's `type`, and
     # validate() reporting the malformed note it used to drop silently.
@@ -438,7 +440,7 @@ def test_shim_output_matches_the_pre_shim_parser(vault: Path, args: list[str]) -
     schema = str(vault / "knowledge-base" / "ontology" / "schema.yaml")
     env = {k: v for k, v in os.environ.items() if not k.startswith("SCOUT_")}
     old = subprocess.run(
-        [sys.executable, str(LEGACY), *args, "--kb-root", kb_root, "--schema", schema],
+        [sys.executable, "-c", SORTED_RGLOB_RUNNER, str(LEGACY), *args, "--kb-root", kb_root, "--schema", schema],
         capture_output=True,
         text=True,
         env=env,

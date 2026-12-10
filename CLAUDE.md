@@ -47,9 +47,9 @@ first.** The two have different languages, test runners, and release flows.
   `plugin/engine/scout/__init__.py`, and every `MARKETING_VERSION` in `apps/macos/Scout.xcodeproj`;
   `versioning check` (CI: `contract`) fails on drift. From v0.16.0 every release is ONE tag `vX.Y.Z`, cut
   with `scripts/release.sh prepare` then `finalize`; release candidates are `vX.Y.Z-rc.N`, cut with `rc` from
-  `release/vX.Y.Z`. Never create `app/v*` or `plugin/v*` tags (sole exception before v0.16.0: an urgent
-  `plugin/v0.15.x` patch via `plugin/scripts/release-plugin.sh`); the existing ones (`app/v0.1.0`–`app/v0.14.0`,
-  `plugin/v0.14.0`, `plugin/v0.15.0`) are history. The app was never released as 0.15.0. Bare `v0.4.0`–`v0.13.0` are the plugin's pre-monorepo releases. Agents never
+  `release/vX.Y.Z`. Never create `app/v*` or `plugin/v*` tags; the existing ones (`app/v0.1.0`–`app/v0.14.0`,
+  `plugin/v0.14.0`, `plugin/v0.15.0`) are history, and no workflow runs on them any more (`release-plugin.yml`
+  and `plugin/scripts/release-plugin.sh` were retired after v0.16.0). The app was never released as 0.15.0. Bare `v0.4.0`–`v0.13.0` are the plugin's pre-monorepo releases. Agents never
   run `finalize`/`rc` for real.
 - **A changelog entry is a fragment file, never an edit to a CHANGELOG.** Add
   `plugin/changelog.d/<branch-slug>.<section>.md` (plugin and engine) and/or
@@ -60,15 +60,15 @@ first.** The two have different languages, test runners, and release flows.
   (format: `plugin/changelog.d/README.md`). `scripts/release.sh prepare`
   assembles them into `## [X.Y.Z]` and deletes them. If the slug is generic or
   reused, add a short random suffix, and never edit a fragment main already
-  has. Never add to `## [Unreleased]` (it is kept only for PRs opened before
-  fragments, and goes once they merge) and never touch a `## [X.Y.Z]` section
-  main already has: `contract` runs `python -m scout.scripts.changelog check`
-  and fails on a bad fragment and, on PRs and in the merge queue (not on the
-  push to main), on a changed existing fragment or a changed versioned
-  section. Two exceptions: a PR into `release/vX.Y.Z` edits
-  `[X.Y.Z]` directly and adds no fragment (one there would never reach X.Y.Z),
-  and a deliberate fix to a published entry ends a commit message with the
-  trailer `Changelog-Edit-Released: X.Y.Z <why>`.
+  has. There is no `## [Unreleased]` section; never add one, and never touch a
+  `## [X.Y.Z]` section main already has: `contract` runs
+  `python -m scout.scripts.changelog check` and fails on a bad fragment or an
+  `[Unreleased]` heading and, on PRs and in the merge queue (not on the push
+  to main), on a changed existing fragment or a changed versioned section.
+  Two exceptions: a PR into `release/vX.Y.Z` edits `[X.Y.Z]` directly and
+  adds no fragment (one there would never reach X.Y.Z), and a deliberate fix
+  to a published entry ends a commit message with the trailer
+  `Changelog-Edit-Released: X.Y.Z <why>`.
 - **Issue and PR numbers come from two repos.** This repo is the former
   `Raven-Scout/scout-plugin`, renamed `Raven-Scout/Scout` when the app moved in,
   so its own `#N` numbering is scout-plugin's. The old app repo is
@@ -144,17 +144,25 @@ first.** The two have different languages, test runners, and release flows.
   `apps/macos/ScoutTests/Health/RunLedgerContractTests.swift` — all in one
   commit. A new ledger field or outcome goes into the test's vault builder, not
   the JSON.
-- **The changes map has two canonical copies:**
-  `plugin/engine/tests/fixtures/contract/changes.json` and `engagement.json`, the output of
-  `scoutctl changes --json` and `scoutctl engagement --json` (`scout/changes/report.py`, versioned by
-  `schema_version`). Generate them from `plugin/engine`:
+- **The changes map has three canonical copies:**
+  `plugin/engine/tests/fixtures/contract/changes.json`, `engagement.json` and `changes-digest.json`, the
+  output of `scoutctl changes --json`, `scoutctl engagement --json` and `scoutctl changes digest --json`
+  (`scout/changes/report.py` and `digest.py`, versioned by `schema_version`). Generate them from
+  `plugin/engine`:
   `env SCOUT_REGEN_CONTRACT=1 .venv/bin/python -m pytest tests/unit/test_changes_contract.py`.
-  The app's byte copies and the `contract.yml` comparison land with the first client (Plan 3).
+  The app's byte copies (`apps/macos/ScoutTests/Fixtures/`, read by `ChangesContractTests`) and the
+  `contract.yml` comparison have landed. The app reads all three through `scoutctl changes snapshot --json`,
+  which is those three documents under `changes`, `engagement` and `digest`: it has no fixture of its own.
 - **The lab has two canonical copies:**
   `plugin/engine/tests/fixtures/contract/lab-list.json` and `lab-thread.json`, the output of
   `scoutctl lab list --json` and `scoutctl lab show --json` (`scout/lab/summary.py`, versioned by
   `schema_version`). Generate them from `plugin/engine`:
   `env SCOUT_REGEN_CONTRACT=1 .venv/bin/python -m pytest tests/unit/test_lab_contract.py`.
+- **The KB usage report has one canonical copy:**
+  `plugin/engine/tests/fixtures/contract/kb-usage.json`, the output of `scoutctl kb usage --json`
+  (`scout/kb/usage/report.py`, versioned by `schema_version`). Generate it from `plugin/engine`:
+  `env SCOUT_REGEN_CONTRACT=1 .venv/bin/python -m pytest tests/unit/test_kb_usage_contract.py`.
+  The app's byte copy and the `contract.yml` comparison land with the first client.
 - **The delegate status has one canonical copy too:**
   `plugin/engine/tests/fixtures/contract/delegate-status.json`, the output of
   `scoutctl delegate status --json` (`scout/delegate_status.py`, #550), which
@@ -176,6 +184,18 @@ first.** The two have different languages, test runners, and release flows.
   `apps/macos/ScoutTests/Engine/VaultLayoutContractTests.swift` — all in one
   commit. A vault path the app hardcodes goes in `Shell/VaultLayout.swift`
   and gets a pin there; a new layout key goes in `scout/layout.py`, never the JSON.
+- **The Claude sign-in documents have one canonical copy too:**
+  `plugin/engine/tests/fixtures/contract/claude-auth.json`, the output of
+  `scoutctl auth status | sign-in | verify | clear --json`
+  (`scout/claude_sign_in.py`, every document versioned by `schema_version`),
+  which the app's "Sign in with Claude" reads (`ClaudeSignIn`, #894). Generate
+  it from `plugin/engine`:
+  `env SCOUT_REGEN_CONTRACT=1 .venv/bin/python -m pytest tests/unit/test_claude_auth_contract.py`,
+  then from the repo root `cp` it to
+  `apps/macos/ScoutTests/Fixtures/claude-auth.json` and update the pins in
+  `apps/macos/ScoutTests/Engine/ClaudeSignInTests.swift` — all in one commit.
+  It never carries the sign-in's secret: tests use fake tokens and a fake
+  keychain.
 - **The resolve prompt has one canonical copy too:**
   `plugin/engine/tests/fixtures/contract/resolve-prompt.json`, one document per
   kind from `scoutctl health resolve-prompt <kind> <key> --json`

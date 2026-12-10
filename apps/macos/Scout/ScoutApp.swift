@@ -32,6 +32,14 @@ struct ScoutApp: App {
         // A clicked run notification opens that run (card C3).
         AppDelegate.openRun = { [weak state] id in state?.openRun(id: id) }
         AppDelegate.retrySlot = { [weak state] slot in state?.retryFromNotification(slotKey: slot) }
+        // A clicked "Claude sign-in ends" notice opens the "Sign in to Claude again" sheet.
+        AppDelegate.signInToClaude = { [weak state] in
+            state?.showMainWindow()
+            state?.requestClaudeSignIn(.login)
+        }
+        // A Dock-icon click with no main window on screen opens it, also
+        // after "Start in menu bar" suppressed it at launch.
+        AppDelegate.showMainWindow = { [weak state] in state?.showMainWindow() }
         // A clicked "Scout X is ready" brings up Sparkle's alert for it.
         AppDelegate.showAppUpdate = { [weak updates] in
             NSApp.activate()
@@ -49,7 +57,6 @@ struct ScoutApp: App {
             MainWindowView()
                 .environmentObject(appState)
                 .environment(\.resolvePromptService, appState.resolvePromptService)
-                .environmentObject(appState.proposalsDocumentService)
                 .environmentObject(updates)
                 .frame(minWidth: MainWindowSize.minWidth, minHeight: MainWindowSize.minHeight)
         }
@@ -58,7 +65,7 @@ struct ScoutApp: App {
             CommandGroup(after: .appInfo) {        // app menu ▸ Check for Updates… (under About Scout)
                 CheckForUpdatesView(updates: updates)
             }
-            GoCommands(appState: appState)         // Go ▸ each page, ⌘1–⌘9
+            GoCommands(appState: appState)         // Go ▸ each page, ⌘1–⌘8
             CommandGroup(replacing: .help) {       // Help ▸ docs, doctor, logs, diagnostics (audit C11)
                 HelpCommands(vault: appState.scoutDirectory)
             }
@@ -68,7 +75,9 @@ struct ScoutApp: App {
         }
         // "Start in menu bar": suppress the window at launch instead of
         // creating it and hiding it a run-loop later (which raced scene
-        // creation and flashed the window when it won).
+        // creation and flashed the window when it won). SwiftUI then never
+        // creates the window on a Dock-icon click either, so
+        // `AppDelegate.applicationShouldHandleReopen` opens it.
         .defaultLaunchBehavior(launchMinimized ? .suppressed : .automatic)
         .restorationBehavior(launchMinimized ? .disabled : .automatic)
 

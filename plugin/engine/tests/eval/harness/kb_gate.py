@@ -12,6 +12,8 @@ uncommitted edits count too. Reading is here; the checks themselves are pure.
 from __future__ import annotations
 
 import json
+import re
+import shlex
 import subprocess
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
@@ -183,21 +185,148 @@ def commits_since_fixture(vault: Path) -> int | None:
         return None
 
 
-def _denied(call: ToolCall) -> dict[str, str | None]:
+VAULT_MARK = "<vault>"
+SHAPE_MAX_COMMANDS = 12
+_SEPARATORS = frozenset({"&&", "||", ";", "|", "|&", "&", ";;"})
+_HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+
+
+_LEX_VAULT = "__scout_vault__"  # <vault> while lexing: < and > are shell redirects
+_PUNCT = frozenset(";&|()<>\n")
+
+
+def redact(text: str, roots: Sequence[str] = (), mark: str = VAULT_MARK) -> str:
+    """``text`` with each vault root written as ``<vault>`` and the home folder as ``~`` (whole paths only)."""
+
+    def whole(path: str) -> re.Pattern[str]:  # the path itself, never a longer name that starts with it
+        return re.compile(rf"(?<![\w.~/-]){re.escape(path)}(?![\w.~-])")
+
+    for root in sorted({r.rstrip("/") for r in roots if r.rstrip("/")}, key=len, reverse=True):
+        text = whole(root).sub(lambda _: mark, text)
+    home = str(Path.home()).rstrip("/")
+    return whole(home).sub("~", text) if home else text
+
+
+def _heredoc_ends(line: str) -> list[str]:
+    """The delimiters of the here-documents ``line`` opens: each ``<<WORD`` outside quotes (``echo "<<EOF"``
+    opens none)."""
+    ends: list[str] = []
+    i, quote = 0, ""
+    while i < len(line):
+        c = line[i]
+        if quote:
+            if c == quote:
+                quote = ""
+            elif c == "\\" and quote == '"':
+                i += 1
+        elif c in "'\"":
+            quote = c
+        elif c == "\\":
+            i += 1
+        elif line.startswith("<<", i) and not line.startswith("<<<", i):
+            m = _HEREDOC.match(line, i)
+            if m:
+                ends.append(m.group(2))
+                i = m.end()
+                continue
+        i += 1
+    return ends
+
+
+def _drop_heredoc_bodies(command: str) -> str:
+    """The command without its here-documents' bodies, which are data, not commands."""
+    lines, out, i = command.split("\n"), [], 0
+    while i < len(lines):
+        out.append(lines[i])
+        ends = _heredoc_ends(lines[i])
+        i += 1
+        for end in ends:
+            while i < len(lines) and lines[i].strip() != end:
+                i += 1
+            i += 1  # the delimiter line
+    return "\n".join(out)
+
+
+def command_shape(command: str, roots: Sequence[str] = ()) -> str:
+    """A shell command's shape: the program each part runs and the operators between them, and nothing else.
+    ``cd <vault> && git | head ; grep`` says what was refused without its arguments, which can carry note
+    paths and text. A ``cd``'s target is ``<vault>`` when it is the vault and ``<dir>`` otherwise; a program
+    named by a path is ``<path>``, and any other program word that isn't a plain name is ``<word>``. A line
+    break reads as ``;``. Unparseable (an unclosed quote): ``…`` alone."""
+    text = _drop_heredoc_bodies(redact(command, roots, _LEX_VAULT))
+    lex = shlex.shlex(text, posix=True, punctuation_chars="".join(sorted(_PUNCT)))
+    lex.whitespace, lex.commenters = " \t\r", ""  # a line break separates commands, as in a script
+    try:
+        tokens = list(lex)
+    except ValueError:
+        return "…" if text.strip() else ""
+    parts: list[str] = []
+    start, after_cd, after_redirect, commands = True, False, False, 0
+    for tok in tokens:
+        if set(tok) <= _PUNCT:  # a run of operators, such as "&&\n" or ">&"
+            bare = tok.replace("\n", "").strip("()")
+            if "<" in bare or ">" in bare:
+                after_redirect = True  # its file is the next word
+                continue
+            sep = bare if bare in _SEPARATORS else ";" if "\n" in tok or bare == ";" else None
+            if sep is not None:
+                if parts and parts[-1] not in _SEPARATORS:
+                    parts.append(sep)
+                start, after_cd, after_redirect = True, False, False
+        elif after_redirect:  # a redirect's file; the command's own words go on
+            after_redirect = False
+        elif after_cd:
+            parts[-1] += f" {VAULT_MARK if tok.rstrip('/') == _LEX_VAULT else '<dir>'}"
+            after_cd = False
+        elif start and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", tok, re.S):  # skip VAR=value prefixes
+            if commands == SHAPE_MAX_COMMANDS:
+                parts.append("…")
+                break
+            parts.append(_program(tok))
+            commands += 1
+            start, after_cd = False, tok == "cd"
+    while parts and parts[-1] in _SEPARATORS:
+        parts.pop()
+    return " ".join(parts)
+
+
+_PLAIN_PROGRAM = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*")
+
+
+def _program(word: str) -> str:
+    """A program word as a shape shows it: a plain name as is, a path never (``<path>``), anything else
+    (a quoted phrase, a substitution) as ``<word>``."""
+    if "/" in word or word.startswith(("~", _LEX_VAULT)):
+        return "<path>"
+    return word if _PLAIN_PROGRAM.fullmatch(word) else "<word>"
+
+
+def _denied(call: ToolCall, roots: Sequence[str]) -> dict[str, str | None]:
     shown = call.input.get("command") or call.input.get("file_path") or json.dumps(call.input, sort_keys=True)
-    # by: Claude Code's permission check, or the Scout gate hook that refused it (kb-read-gate, outbound-gate)
-    return {"tool": call.name, "input": str(shown)[:DENIED_INPUT_CHARS], "by": call.gate or "permissions"}
+    command = call.input.get("command") if call.name == "Bash" else None
+    return {
+        "tool": call.name,
+        "input": redact(str(shown), roots)[:DENIED_INPUT_CHARS],
+        # A Bash call's shape (command_shape): what the gate's stderr line names, the input being too long to read.
+        "shape": command_shape(command, roots) if isinstance(command, str) else None,
+        # Claude Code's permission check, or the Scout gate hook that refused it (kb-read-gate, outbound-gate)
+        "by": call.gate or "permissions",
+    }
 
 
-def denied_calls(metrics: SampleMetrics) -> list[dict[str, str | None]]:
-    """Every refused call: Claude Code's ``permission_denials`` and the Scout gate hooks' denies."""
-    denied = [_denied(c) for c in metrics.calls if c.denied or c.gate]
+def denied_calls(metrics: SampleMetrics, roots: Sequence[str] = ()) -> list[dict[str, str | None]]:
+    """Every refused call: Claude Code's ``permission_denials`` and the Scout gate hooks' denies, each
+    with ``roots`` (the vault's paths) written as ``<vault>``."""
+    denied = [_denied(c, roots) for c in metrics.calls if c.denied or c.gate]
     listed = {d["tool"] for d in denied}
     # An older transcript whose denials carry no tool_use_id: name the tool at least.
-    return denied + [{"tool": name, "input": "", "by": "permissions"} for name in metrics.denials if name not in listed]
+    older = [name for name in metrics.denials if name not in listed]
+    return denied + [{"tool": name, "input": "", "shape": None, "by": "permissions"} for name in older]
 
 
-def void_run(metrics: SampleMetrics | None, commits: int | None, pages_changed: bool | None) -> dict[str, Any] | None:
+def void_run(
+    metrics: SampleMetrics | None, commits: int | None, pages_changed: bool | None, roots: Sequence[str] = ()
+) -> dict[str, Any] | None:
     """Why a session that finished did nothing after a refused call, so the gate tested no KB writing; else None.
 
     Void needs all four: at least one denied call (Claude Code's or a Scout gate hook's), no commit past the
@@ -210,7 +339,7 @@ def void_run(metrics: SampleMetrics | None, commits: int | None, pages_changed: 
         return None
     if any(c.name in WRITE_TOOLS and not c.is_error for c in metrics.calls):
         return None
-    denied = denied_calls(metrics)
+    denied = denied_calls(metrics, roots)
     if not denied:
         return None
     return {

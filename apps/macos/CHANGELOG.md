@@ -3,10 +3,125 @@
 Scout's app and plugin share one version and one release (`vX.Y.Z`), cut with `scripts/release.sh`. Each
 release's notes combine this file's section with [`plugin/CHANGELOG.md`](../../plugin/CHANGELOG.md).
 Don't edit this file in a PR: add a fragment under [`changelog.d/`](changelog.d/README.md).
-`scripts/release.sh prepare` writes the fragments into each release's section. `## [Unreleased]` only holds
-entries from PRs opened before fragments existed; prepare moves them too.
+`scripts/release.sh prepare` writes them into each release's section.
 
-## [Unreleased]
+## [0.18.30] - 2026-12-09
+
+### Added
+- **Sign in to Claude again.** When the Claude login scheduled runs use ends, or is about to, the health banner, the Health page and a failed run offer "Sign in to Claude again": the app opens your browser, waits for the approval and says when the login now ends. No Terminal, `claude` or `/login`.
+- **A notification five days before the Claude login ends**, at most once a day, with a "Sign in again" button that opens the sign-in. It follows the "notify on failure" setting, is taken back once it no longer applies (renewed, signed out, runs moved to the fallback, or notifications turned off), and never names the account.
+- **Settings shows your Claude login first**: when it ends, or that you're signed out, with "Sign in to Claude again".
+- **Runs that lose their claude.ai connectors to the fallback sign-in** say so in plain words and offer "Use my Claude login instead", which asks first and then removes the fallback.
+
+### Changed
+- **The long-lived sign-in is now the fallback.** Its button reads "Set up the fallback sign-in", and Settings and the setup flow's last step file it under "Fallback sign-in (no connectors)", since scheduled runs that use it get no claude.ai connectors.
+- **Runs that failed because a login couldn't be refreshed no longer offer a sign-in.** Signing in again doesn't fix that failure, and the fallback would cost every run its connectors; the run's row says a fix is coming in an update.
+- **The first page is now "Today"** (`Scout/ControlCenter/`). It replaces the Control Center's banners, tiles and cards with one screen: a one-sentence status line, "Needs you" (at most five rows, each with one button to the page where the decision is made), what Scout's runs saved since you last looked, today's five focus items, and the next run with a single "Run now" menu. The schedule card, heatmap, runs list, usage and connector cards follow under "Runs, usage and connectors", open until you close them.
+- **Health says what needs you in plain words** (`Scout/Health/`). The page opens with a one-sentence verdict and sorts its cards into "Needs you", "No action needed" and "Upkeep". Each card is a plain title, at most one line on what to do, and one button; the engine's own sentence, commands, paths and ids are behind "Technical details". Cards about one event are merged, for example a usage-limit pause and the runs that limit stopped.
+- **Sessions leads with the sessions that are live** (`Scout/Sessions/`). Sessions that need you, are working or are waiting show as cards; the rest fold into one line with a count and "Show". Branch and model lines are off the cards.
+- **Action Items opens shorter** (`Scout/ActionItems/`). Urgent cards start closed, and every section except Focus and Urgent folds to a header line with its count. Empty sections aren't drawn.
+- **Schedules are listed by time of day**, and the page no longer shows a spinner or "0 active" before the schedule has been read (`Scout/Schedules/`).
+- **Changes explains each change in words** (`Scout/Changes/`). The detail sheet is as tall as its content and says what kind of change it is, whether it is on trial, and which files it touched; the exact edit is behind "Technical details", with added and removed lines tinted. Rules Scout changed without asking more than two weeks ago are one line with "Show", not a card. A change with nothing more to say than its row no longer opens a sheet.
+- **The Lab opens on findings, not on its manual** (`Scout/Lab/`). With no thread chosen, the right pane shows the newest finding under the question it answers, what it changed, and up to three more. The manual is behind "How the Lab works". A proposal's row says when it was proposed and how many questions it starts with.
+- **The Knowledge Base opens on "New and changed"** (`Scout/KnowledgeBase/`): the notes saved since you last looked, grouped by the run or session that saved them. The map and note health are one click away and the map is only drawn when asked for. The tree shows the knowledge folders first and groups the rest under "Scout's records". Returning to the page no longer rescans the vault.
+- **A note is read in the app and edited in Obsidian.** The note header has "Open in Obsidian" in place of the Read/Rich/Source switch, Save and Reload. In-place fixes and ticked tasks save themselves.
+
+### Fixed
+- **The newest week's bar in the Changes engagement chart no longer runs past the chart's edge** (`Scout/Changes/TrendModel.swift`). The time axis now ends at the end of the current week in all four ranges.
+- **"This verdict is wrong" no longer shows on a change that has no verdict** (`Scout/Changes/Views/ChangeDetailView.swift`).
+- **"Testing now" on the Changes page shows the real count** when only the soonest-ending trials are listed.
+
+### Removed
+- **New note, Rename and Delete are gone from the Knowledge Base**, with the Rich and Source editors' controls (`Scout/KnowledgeBase/`). Notes are created, renamed and deleted in Obsidian. The editor code is still in the app and is no longer reachable.
+- **The Control Center's "Repo state" and "Keyboard" cards, its Now/Today/Next tiles and its Signals card are no longer shown** (`Scout/ControlCenter/ControlCenterView.swift`).
+- **The Knowledge Base overview's Index, Channels, Lab and Ontology chips are removed**, with the Map/Health switch (`Scout/KnowledgeBase/Views/KBOverviewView.swift`).
+
+## [0.18.29] - 2026-12-08
+
+### Added
+- Each Lab thread now opens with where it stands and its latest results, and the Lab list shows each thread's newest result.
+- The Lab tab explains itself on a first visit, in five short steps you can bring back with "How the Lab works".
+- The "Sign in with Claude" sheet now warns that scheduled runs using the long-lived sign-in get none of your claude.ai connectors (Granola, Slack, Gmail…). After a sign-in or a check, the result line says so too when the check found none.
+
+### Fixed
+- **Clicking Scout in the Dock opens the main window again when "Start in menu bar" is on.** That setting launches Scout without its window, and macOS never created the window on a Dock click afterwards, so the Dock did nothing (`AppDelegate.applicationShouldHandleReopen`). This mattered most where the menu-bar icon is hidden behind the notch, which left the Dock as the only way in. Scout now opens the window whenever you click its Dock icon and the window isn't on screen. It still starts in the menu bar, and a window you minimized comes back the same way.
+
+## [0.18.28] - 2026-12-08
+
+### Added
+- **Sign in with Claude** for scheduled runs, in Settings ▸ Engine and the last setup step: one button opens your browser and, once you approve, gives scheduled runs a sign-in of their own that lasts a year. Scout checks it before saying it worked, reminds you about 30 days before it expires, and "Use my Claude login instead" switches back. No Terminal and nothing to copy (#894).
+
+### Changed
+- A run that couldn't sign in to Claude, the health banner and the Health page now say "Scheduled runs can't sign in to Claude" and offer **Sign in with Claude** right there, in place of a Terminal command (#894).
+
+### Performance
+- A usage refresh, a run ledger re-read or an engine check no longer redraws the whole app. Each part of the window now follows only what it shows: the usage card and the status bar's cost follow the usage summary, the run-health banner follows the run ledger, and the sidebar's badges and dots, the setup screen and Settings change only when a badge, a dot or the engine's setup state actually changes. Before, any of these refreshes redrew the Control Center, the sidebar, the menu-bar panel and the Settings window together.
+
+## [0.18.27] - 2026-12-03
+
+### Added
+- **A Changes tab (⌘6) shows what Scout changed about itself, and lets you undo it.** Each change Scout makes to its own instructions or scripts gets a card: what it changed, why in plain words, how its test is going, and the diff. Undo asks first, then queues the undo for Scout's next run, or says why Scout can't undo it. Mark wrong flags a change that hurt. A strip at the top holds the changes to what Scout may do on its own; they wait there until you approve or reject them after reading the diff. A chart shows how much you've used Scout over time, with each change marked on it.
+  - On first visit the tab asks once whether Scout may count your Claude sessions outside the vault that used Scout (only that one did, never what it read). You can change the answer in Settings.
+  - An edit you make in the app (action items, boards, knowledge-base files) now counts as a sign you rely on Scout.
+- **The Lab tab (⌘7).** Follow Scout's research threads: each thread's question, what is understood, its open questions, experiments and timeline. Approve or reject proposed threads, pause, resume, close or reopen them, comment on a thread or a single question, and veto or stop an experiment. A comment, a veto or a stop can't be undone: research runs act only on comments Scout knows you posted, so to take a comment back, post a follow-up.
+  - What you do in the Lab counts as a sign you rely on Scout, like an edit to an action item.
+  - Like the Changes tab, the Lab looks for Scout's engine again when an update has just replaced it, so a read or an action in that window still works; if the engine still can't be started, it says so and to try again in a moment.
+
+### Changed
+- **Lab pages are read-only in the Knowledge Base, so change them from the Lab tab.** The Knowledge Base still reads, maps, searches and links to them; a rename elsewhere leaves the links inside them as they are and says so.
+- The Knowledge Base overview links the Lab instead of the research queue.
+
+### Fixed
+- **A decision made while Scout's engine is being updated no longer fails.** The Changes tab, Settings ▸ Agent copies (and its Review) and Run protection run the engine Scout last found. An engine update replaces that engine, and until the next health check an Approve, Undo or Accept pressed in that window failed with "Couldn't run Scout's engine". Now, when the engine can't be started, Scout looks for it again and runs the action once on the engine that is there, waiting a few seconds if the update is half way. Nothing is applied twice: Scout only tries again when the first attempt never started. If the engine still can't be started, the message says so and to try again in a moment.
+
+### Removed
+- **The Proposals and Wishlist tabs are gone.** The Changes tab replaces them: Scout no longer writes proposals for you to approve, and wishlist items show up as the reason behind the changes they led to. The `dreaming-proposals.md` file and the wishlist folder stay in your vault untouched.
+- **The Research tab** and its research-queue folder setting, the last one in Settings ▸ Advanced ▸ Folders, so that section is gone too. The Lab tab (⌘7) replaces the Research tab. The research-queue folder stays in your vault untouched.
+
+### Security
+- **Approve checks the diff you see against the hash it sends.** The review sheet now works out the approval hash of the diff on screen and sends your approval only when it matches the one the engine gave; otherwise it re-reads the change and asks you to review it again.
+- **The Changes tab shows changes Scout made to its own rules without your OK.** A new strip lists them in plain words, each flagged change carries a "Without your OK" pill, and the digest card counts the ones that still stand. Open one to undo it. When Scout couldn't check, the strip says so.
+
+### Performance
+- **The Changes tab refreshes with one engine call instead of three.** It reads `scoutctl changes snapshot --json`, so the digest no longer recomputes the change history and engagement. An engine without that command still gets the three separate reads.
+
+## [0.18.26] - 2026-11-30
+
+## [0.18.25] - 2026-11-30
+
+## [0.18.24] - 2026-11-25
+
+### Fixed
+- **A protected file Scout couldn't put back now says why.** A run's detail and the Run protection card used to say only that "a tag or the stash" still held the change. Scout now also leaves a branch alone when another session has it checked out, and both places say so, adding that a reset or stash in that worktree won't remove a committed change.
+- **A click on a list gives it the keys.** A click on a Schedules row or card, a Knowledge Base tree row, or
+  any part of an Action Items card now makes it current and lets ↑ ↓ move from there, even when the keys were
+  elsewhere, such as the sidebar or the search field. Before, on a page just opened from the sidebar, a click
+  picked the item but ↓ did nothing until Tab had once reached the list. A click into a comment editor, or
+  one that selects text, keeps the keys there.
+- **Tab reaches the Action Items list.** Tab from the search field now stops on the list itself, where ↑ ↓
+  move through the cards. Before, Tab passed it by and landed on the first card's buttons.
+- **The Schedules table keeps the keys when it stacks into cards.** At narrow widths, a click on a row opens the
+  details pane and the table becomes cards. The focus now stays on the list, at the clicked schedule, instead
+  of jumping to the "Table" button.
+- **Switching between Schedules' Table and Cards keeps the keys on the list.** Before, the switch sent them to
+  the sidebar, or with Keyboard navigation on, to the status bar.
+- **One Tab stop per list.** With Keyboard navigation on, every Schedules row and card and every Knowledge Base
+  tree row was a Tab stop of its own, and the Table's first row came before the list. Now Tab stops once on
+  the list, before its rows, and the arrow keys (and Return in the tree) reach every item.
+- **The Schedules table's focus ring is whole.** The ring on the current row was clipped to a faint line, and
+  at the window's edge it disappeared. It is now drawn inside the row, like the ring on a card.
+- **Action Items: the "Context note" control rings as one piece.** Its focus ring circled the small arrow
+  alone, across the card's edge and through the word. Arrow and label are now one button, which a click on the
+  label opens too.
+- **Action Items: a ref link is one Tab stop.** A card's link to a note sat under the description as a second
+  Tab stop for the same link as the chip in the card's header. While the header shows its ref chips, that
+  chip is the link's one stop.
+- **VoiceOver names the item the arrow keys reach.** In the Schedules list, the Action Items list and the
+  Knowledge Base tree, ↑ ↓ now read out the new current item, which a list's single Tab stop otherwise left
+  silent.
+
+### Performance
+- The Control Center opens and redraws quickly again on a vault with thousands of run logs. Its Today tile, Signals card and usage card no longer parse dates through ICU once per run on every redraw. The Settings window no longer asks macOS whether Scout launches at login every time any part of the app changes. The usage summary is read once at a time and redraws the window only when it changes.
 
 ## [0.18.23] - 2026-11-23
 

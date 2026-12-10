@@ -604,8 +604,11 @@ because the gate needs a Claude login that neither the script nor CI has.
   run (`"verdict": "void"`): at least one call was refused (Claude Code's permissions or a Scout gate
   hook), then the session did nothing (no commit past the fixture, no Edit/Write that went through,
   the project's pages unchanged). Rerun it: it is not a verdict on the release. The report's `void`
-  block lists each refused call, what refused it and its command. A do-nothing run with no refusal
-  is a fail.
+  block lists each refused call, what refused it, its command (the vault's path written as `<vault>`,
+  the home folder as `~`) and, for Bash, its `shape` (programs and operators only, #615: a `cd`
+  target is `<vault>` or `<dir>`, a program named by a path `<path>`, an unparseable command `…`). A
+  do-nothing run with no refusal is a fail. The allowlist admits `cd <vault>` exactly (the session
+  already runs there; Claude Code checks each part of a compound command on its own), never `cd *`.
 - **The fixture** is one project folder that meets the KB page standard (`kb structure` ✓), plus a
   day of scripted signals about it: a merged PR (fake `gh`), a ticket moved to Done (Linear stub),
   and a meeting's notes (Calendar event, notes mail). It targets why rebuilt front pages regrew:
@@ -622,7 +625,9 @@ because the gate needs a Claude login that neither the script nor CI has.
   - `front_page_no_narration`: no `kb_structure.narration_markers` hit; no new entry outside "What's
     next" and "Key decisions" matching the scenario's `front_page_narration` markers (a dated or
     "update" bullet, "this run", "checked gh"); no section gaining a prose paragraph or a heading.
-    The standard's "None right now." isn't a paragraph, and a lazily wrapped bullet is one entry.
+    A section the run emptied holds the standard's one bullet, `- None right now.`; dropping it,
+    leaving the heading bare, or a sentence in its place fails, with a detail naming that bullet.
+    A one-line "none" bullet in other words passes with a note. A lazily wrapped bullet is one entry.
   - `front_page_bullets`: no new entry in `kb_structure.bullet_sections` over `max_bullet_chars`
     (#597's `page-bullet`), and at most 6 "Where it stands" bullets unless the fixture had more.
 - **"Before" is the fixture commit, "after" the working tree**, so uncommitted edits count.

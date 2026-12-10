@@ -17,6 +17,7 @@ assembly, file writes, and reporting.
 from __future__ import annotations
 
 import difflib
+import re
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,9 +25,18 @@ from pathlib import Path
 import yaml
 
 from scout.custom_connectors import CustomConnector
-from scout.plural import noun
+from scout.plural import count, noun
 from scout.scripts.custom_assembly import render_custom_sections
-from scout.scripts.phase_assembly import parse_phase_file, render_template, select_sections
+from scout.scripts.phase_assembly import (
+    BACKPORT_MARKER_PATTERN,
+    backport_marker,
+    parse_phase_file,
+    render_template,
+    select_sections,
+)
+
+# A marker line sitting directly above a section body (blank lines between allowed).
+_MARKER_ABOVE_RE = re.compile(f"^{BACKPORT_MARKER_PATTERN}\\n\\s*\\Z", re.MULTILINE)
 
 # Assembly source dirs + consumed-modes per brain file — mirrors
 # bootstrap._assemble so back-port selection matches what assembly produced.
@@ -45,6 +55,9 @@ SAFE_VARS: tuple[str, ...] = (
     "GITHUB_USERNAME",
     "SCOUT_DIR",
     "SCOUTCTL_BIN",
+    # The owner's comment handle (`Alex-Example`): the USER_NAME check misses it, since the name isn't a substring
+    # of its fold. See `_reversible`: never its fallback `user`, nor a one-word name that is its own handle.
+    "USER_HANDLE",
 )
 
 # Short/common values (an instance name, a user's first name, a date, a
@@ -63,7 +76,25 @@ RISKY_VARS: tuple[str, ...] = (
     "MAX_BUDGET",
     "AUTO_UPDATE_ENABLED",
     "GITHUB_REPOS",
+    # Also safe (above): reported only when it was left unreversed, so such a hunk is never auto-applied.
+    "USER_HANDLE",
 )
+
+# Values a var takes that are ordinary words, never instance data: the handle's fallback is the word "user".
+_GENERIC_VALUES: dict[str, frozenset[str]] = {"USER_HANDLE": frozenset({"user"})}
+
+
+def _present(name: str, vars_: dict[str, str]) -> bool:
+    """Whether ``name`` has a value worth matching: set, and not one of its generic words."""
+    value = vars_.get(name)
+    return bool(value) and value not in _GENERIC_VALUES.get(name, frozenset())
+
+
+def _reversible(name: str, vars_: dict[str, str]) -> bool:
+    """A safe var is reversed unless it is generic, or it is the (risky, prose-common) user name itself."""
+    if not _present(name, vars_):
+        return False
+    return not (name == "USER_HANDLE" and vars_[name] == vars_.get("USER_NAME"))
 
 
 @dataclass
@@ -73,6 +104,9 @@ class Hunk:
     added: list[str]
     anchor: str | None  # nearest non-empty preceding line — the insertion anchor
     is_replace: bool = False  # True if the diff opcode was 'replace' (a modified line), not a pure 'insert'
+    lead: list[str] = field(default_factory=list)  # the blank lines between the anchor and ``added``
+    at: int = 0  # index in the snapshot's lines where ``added`` goes (snapshot[at:] follows it)
+    next_line: str | None = None  # the vault's line right after ``added`` (None at the end of the file)
 
 
 @dataclass
@@ -90,7 +124,7 @@ class RenderedSection:
 class HunkResult:
     """Outcome of trying to back-port one hunk."""
 
-    status: str  # "applied" | "needs-review" | "unmapped"
+    status: str  # "applied" | "already" | "needs-review" | "unmapped"
     added: list[str]
     phase_file: Path | None = None
     section_name: str | None = None
@@ -98,6 +132,7 @@ class HunkResult:
     retemplatized: list[str] | None = None
     risky_hits: list[str] = field(default_factory=list)
     reason: str = ""
+    offset: int = 0  # lines between the anchor and where ``retemplatized`` goes, in the section
 
 
 def retemplatize(
@@ -113,7 +148,7 @@ def retemplatize(
     get partially clobbered.
     """
     safe_pairs = sorted(
-        ((k, vars_[k]) for k in safe if vars_.get(k)),
+        ((k, vars_[k]) for k in safe if _reversible(k, vars_)),
         key=lambda kv: len(kv[1]),
         reverse=True,
     )
@@ -122,7 +157,7 @@ def retemplatize(
         for name, value in safe_pairs:
             line = line.replace(value, f"{{{{{name}}}}}")
         out.append(line)
-    risky_hits = [k for k in risky if vars_.get(k) and any(vars_[k] in ln for ln in out)]
+    risky_hits = [k for k in risky if _present(k, vars_) and any(vars_[k] in ln for ln in out)]
     return out, risky_hits
 
 
@@ -194,6 +229,24 @@ def apply_to_phase_text(file_text: str, old_body: str, new_body: str) -> str:
     return file_text.replace(old_body, new_body, 1)
 
 
+def mark_backported(file_text: str, body: str, date: str) -> str:
+    """Put ``<!-- backported {date} -->`` on the line above a section's ``body`` in a phase file's text.
+
+    A marker already there is replaced, not stacked, and keeps the later of the
+    two dates: it says when the section last took a back-port. The parser drops
+    the line (``phase_assembly``), so it never reaches an assembled brain file.
+    Raises ``ValueError`` if ``body`` isn't present verbatim.
+    """
+    start = file_text.find(body)
+    if start < 0:
+        raise ValueError("section body not found verbatim in phase file — refusing to mark it")
+    head = file_text[:start]
+    if m := _MARKER_ABOVE_RE.search(head):
+        date = max(date, m.group(1))
+        head = head[: m.start()]
+    return f"{head}{backport_marker(date)}\n{file_text[start:]}"
+
+
 def diff_hunks(snapshot: str, live: str) -> list[Hunk]:
     """Return the added/changed line blocks in ``live`` relative to ``snapshot``.
 
@@ -206,11 +259,20 @@ def diff_hunks(snapshot: str, live: str) -> list[Hunk]:
     b = live.splitlines()
     sm = difflib.SequenceMatcher(a=a, b=b, autojunk=False)
     hunks: list[Hunk] = []
-    for tag, _i1, _i2, j1, j2 in sm.get_opcodes():
+    for tag, i1, _i2, j1, j2 in sm.get_opcodes():
         if tag not in ("insert", "replace"):
             continue
-        anchor = next((ln for ln in reversed(b[:j1]) if ln.strip()), None)
-        hunks.append(Hunk(added=b[j1:j2], anchor=anchor, is_replace=(tag == "replace")))
+        pos = next((k for k in range(j1 - 1, -1, -1) if b[k].strip()), None)
+        hunks.append(
+            Hunk(
+                added=b[j1:j2],
+                anchor=b[pos] if pos is not None else None,
+                is_replace=(tag == "replace"),
+                lead=b[pos + 1 : j1] if pos is not None else b[:j1],
+                at=i1,
+                next_line=b[j2] if j2 < len(b) else None,
+            )
+        )
     return hunks
 
 
@@ -221,8 +283,10 @@ def _unique_anchor_index(anchor: str, body: str) -> int | None:
     return hits[0] if len(hits) == 1 else None
 
 
-def insert_after_anchor(raw_body: str, rendered_body: str, anchor: str, new_lines: list[str]) -> str:
-    """Insert ``new_lines`` into ``raw_body`` after the line matching ``anchor``.
+def insert_after_anchor(
+    raw_body: str, rendered_body: str, anchor: str, new_lines: list[str], *, offset: int = 0
+) -> str:
+    """Insert ``new_lines`` into ``raw_body`` ``offset`` lines below the line matching ``anchor``.
 
     The anchor is located in the *rendered* body; because ``render_template``
     substitutes single-line values it preserves a 1:1 line correspondence, so
@@ -230,8 +294,37 @@ def insert_after_anchor(raw_body: str, rendered_body: str, anchor: str, new_line
     """
     rendered_lines = rendered_body.splitlines()
     raw_lines = raw_body.splitlines()
-    idx = rendered_lines.index(anchor)
-    return "\n".join(raw_lines[: idx + 1] + new_lines + raw_lines[idx + 1 :])
+    at = rendered_lines.index(anchor) + 1 + offset
+    return "\n".join(raw_lines[:at] + new_lines + raw_lines[at:])
+
+
+def already_written(after: list[str], lead: list[str], added: list[str], snapshot_rest: list[str]) -> int | None:
+    """How many leading lines of ``added`` an earlier ``--apply`` already wrote, or None.
+
+    ``after`` is what the section renders below the anchor now; at the last
+    assembly it began ``lead + snapshot_rest[0]`` (the vault's next unchanged
+    line). It still does → 0. It begins ``lead + added[:k] + snapshot_rest[0]``
+    (an earlier back-port, before /scout-update refreshed the snapshot) → k.
+    Anything else — the fragment changed some other way here, or the vault has
+    since moved, removed or reworded a back-ported line — is None: no insertion
+    point is safe, so the hunk goes to a person. Lines below the next unchanged
+    one are not compared, so another edit lower in the section doesn't matter.
+    """
+
+    def begins(k: int) -> bool:
+        expected = lead + added[:k] + snapshot_rest[:1]
+        n = min(len(after), len(expected))
+        return after[:n] == expected[:n]
+
+    if begins(0):
+        return 0
+    if after[: len(lead)] != lead:
+        return None
+    body = after[len(lead) :]
+    k = 0
+    while k < len(added) and k < len(body) and body[k] == added[k]:
+        k += 1
+    return k if k and begins(k) else None
 
 
 def plan_backport(snapshot: str, live: str, sections: list[RenderedSection], vars_: dict[str, str]) -> list[HunkResult]:
@@ -239,10 +332,12 @@ def plan_backport(snapshot: str, live: str, sections: list[RenderedSection], var
 
     Status:
       - ``applied``      — pure insertion, mapped to one section, no risky vars, round-trip ✓
+      - ``already``      — the section already renders the lines after the anchor (an earlier back-port)
       - ``needs-review`` — modified line (diff 'replace'), ambiguous anchor, risky var present, or round-trip miss
       - ``unmapped``     — anchor in no phase section (vault-only drift)
     """
     results: list[HunkResult] = []
+    snapshot_lines = snapshot.splitlines()
     for hunk in diff_hunks(snapshot, live):
         if not hunk.anchor:
             results.append(HunkResult("needs-review", hunk.added, reason="no anchor (insertion at section start)"))
@@ -297,8 +392,13 @@ def plan_backport(snapshot: str, live: str, sections: list[RenderedSection], var
             )
             continue
 
-        retempl, risky = retemplatize(hunk.added, vars_)
-        if risky:
+        # The section below the anchor must still be what the snapshot shows, or that plus
+        # the block's first lines (an earlier --apply, before /scout-update refreshed the
+        # snapshot). Those lines are never written again; only the rest of the block is.
+        rendered = sec.rendered_body.splitlines()
+        at = rendered.index(hunk.anchor)
+        done = already_written(rendered[at + 1 :], hunk.lead, hunk.added, snapshot_lines[hunk.at :])
+        if done is None:
             results.append(
                 HunkResult(
                     "needs-review",
@@ -306,6 +406,41 @@ def plan_backport(snapshot: str, live: str, sections: list[RenderedSection], var
                     phase_file=sec.phase_file,
                     section_name=sec.section_name,
                     anchor=hunk.anchor,
+                    reason="the fragment below this anchor no longer matches the last assembly (an earlier "
+                    "back-port the vault has since changed, or an edit to phases/) — back-port it by hand",
+                )
+            )
+            continue
+        left = len(rendered) - at - 1  # section lines below the anchor
+        offset = len(hunk.lead) + done
+        # At the section's end the parser drops trailing blank lines, so a block's own trailing
+        # blank (a new paragraph before the next heading) is never in the fragment: once only
+        # blank lines are left to write there, the block is already in.
+        rest_blank = offset >= left and not any(ln.strip() for ln in hunk.added[done:])
+        if done == len(hunk.added) or (done and rest_blank):
+            results.append(
+                HunkResult(
+                    "already",
+                    hunk.added,
+                    phase_file=sec.phase_file,
+                    section_name=sec.section_name,
+                    anchor=hunk.anchor,
+                    reason="already in phases/ (the snapshot catches up at the next /scout-update)",
+                )
+            )
+            continue
+        todo = hunk.added[done:]
+        anchor = hunk.anchor
+
+        retempl, risky = retemplatize(todo, vars_)
+        if risky:
+            results.append(
+                HunkResult(
+                    "needs-review",
+                    todo,
+                    phase_file=sec.phase_file,
+                    section_name=sec.section_name,
+                    anchor=anchor,
                     retemplatized=retempl,
                     risky_hits=risky,
                     reason=f"risky template {noun(len(risky), 'var')} in added text — genericize before writing",
@@ -313,27 +448,45 @@ def plan_backport(snapshot: str, live: str, sections: list[RenderedSection], var
             )
             continue
 
-        edited_raw = insert_after_anchor(sec.raw_body, sec.rendered_body, hunk.anchor, retempl)
-        if "\n".join(hunk.added) in render_template(edited_raw, vars_):
+        if offset > left:
+            # The block starts past the section's last line (a new paragraph at its end): put
+            # the blank lines the section lacks in front of it. Trailing blank lines go, since
+            # the parser drops them and assembly puts one between sections.
+            retempl = hunk.lead[left:] + retempl
+            while retempl and not retempl[-1].strip():
+                retempl.pop()
+            offset = left
+
+        # Round-trip: below the anchor, the edited section must render what the vault has — its
+        # blank lead, the whole block, then the vault's next line — for as far as the section goes.
+        # Where the section ends first, the vault must go on with exactly the one blank line that
+        # assembly puts between sections.
+        edited_raw = insert_after_anchor(sec.raw_body, sec.rendered_body, anchor, retempl, offset=offset)
+        below = render_template(edited_raw, vars_).splitlines()[at + 1 :]
+        want = hunk.lead + hunk.added + ([hunk.next_line] if hunk.next_line is not None else [])
+        rest = want[len(below) :]
+        one_blank = not rest or (not rest[0].strip() and all(ln.strip() for ln in rest[1:2]))
+        if below[: len(want)] == want[: len(below)] and one_blank:
             results.append(
                 HunkResult(
                     "applied",
-                    hunk.added,
+                    todo,
                     phase_file=sec.phase_file,
                     section_name=sec.section_name,
-                    anchor=hunk.anchor,
+                    anchor=anchor,
                     retemplatized=retempl,
-                    reason="round-trip ✓",
+                    reason=f"round-trip ✓ ({count(done, 'line')} already in phases/)" if done else "round-trip ✓",
+                    offset=offset,
                 )
             )
         else:
             results.append(
                 HunkResult(
                     "needs-review",
-                    hunk.added,
+                    todo,
                     phase_file=sec.phase_file,
                     section_name=sec.section_name,
-                    anchor=hunk.anchor,
+                    anchor=anchor,
                     retemplatized=retempl,
                     reason="round-trip mismatch — would not re-assemble to the vault line",
                 )
@@ -348,21 +501,24 @@ def combine_applied(per_kind: list[list[HunkResult]]) -> list[HunkResult]:
     vault edit can be planned once per kind: same fragment, section, anchor
     and lines. Applying it twice would duplicate the lines.
     """
-    seen: set[tuple[Path | None, str | None, str | None, tuple[str, ...]]] = set()
+    seen: set[tuple[Path | None, str | None, str | None, int, tuple[str, ...]]] = set()
     out: list[HunkResult] = []
     for results in per_kind:
         for r in results:
-            key = (r.phase_file, r.section_name, r.anchor, tuple(r.retemplatized or ()))
+            key = (r.phase_file, r.section_name, r.anchor, r.offset, tuple(r.retemplatized or ()))
             if key not in seen:
                 seen.add(key)
                 out.append(r)
     return out
 
 
-def bundle_files(applied: list[HunkResult], sections: list[RenderedSection]) -> dict[Path, tuple[str, str]]:
+def bundle_files(
+    applied: list[HunkResult], sections: list[RenderedSection], *, date: str | None = None
+) -> dict[Path, tuple[str, str]]:
     """The back-port bundle: each phase file the ``applied`` hunks edit → ``(current text, text to write)``.
 
-    Exactly what ``--apply`` writes. Reads each phase file once.
+    Exactly what ``--apply`` writes. Reads each phase file once. With ``date``,
+    each edited section gets its ``<!-- backported {date} -->`` line (``mark_backported``).
     """
     sec_by_key = {(s.phase_file, s.section_name): s for s in sections}
     by_file: dict[Path, dict[str, list[HunkResult]]] = {}
@@ -375,8 +531,15 @@ def bundle_files(applied: list[HunkResult], sections: list[RenderedSection]) -> 
         old = text = pf.read_text(encoding="utf-8")
         for section_name, rs in by_section.items():
             sec = sec_by_key[(pf, section_name)]
-            edits = [(r.anchor, r.retemplatized) for r in rs if r.anchor is not None and r.retemplatized is not None]
-            text = apply_to_phase_text(text, sec.raw_body, apply_section_edits(sec.raw_body, sec.rendered_body, edits))
+            edits = [
+                (r.anchor, r.retemplatized, r.offset)
+                for r in rs
+                if r.anchor is not None and r.retemplatized is not None
+            ]
+            new_body = apply_section_edits(sec.raw_body, sec.rendered_body, edits)
+            text = apply_to_phase_text(text, sec.raw_body, new_body)
+            if date is not None:
+                text = mark_backported(text, new_body, date)
         bundle[pf] = (old, text)
     return bundle
 
@@ -401,19 +564,20 @@ def bundle_privacy_hits(vault: Path, bundle: dict[Path, tuple[str, str]]) -> lis
     return hits
 
 
-def apply_section_edits(raw_body: str, rendered_body: str, edits: list[tuple[str, list[str]]]) -> str:
-    """Apply multiple ``(anchor, new_lines)`` inserts to one section's raw body.
+def apply_section_edits(raw_body: str, rendered_body: str, edits: list[tuple[str, list[str], int]]) -> str:
+    """Apply multiple ``(anchor, new_lines, offset)`` inserts to one section's raw body.
 
-    Inserts are applied in descending anchor-index order so each insertion does
-    not shift the indices of edits still to be applied.
+    Each goes ``offset`` lines below its anchor's line. Inserts are applied in
+    descending position order so each insertion does not shift the positions
+    of edits still to be applied.
     """
     rendered_lines = rendered_body.splitlines()
     raw_lines = raw_body.splitlines()
     resolved = sorted(
-        ((rendered_lines.index(anchor), new_lines) for anchor, new_lines in edits),
+        ((rendered_lines.index(anchor) + 1 + offset, new_lines) for anchor, new_lines, offset in edits),
         key=lambda t: t[0],
         reverse=True,
     )
-    for idx, new_lines in resolved:
-        raw_lines[idx + 1 : idx + 1] = new_lines
+    for at, new_lines in resolved:
+        raw_lines[at:at] = new_lines
     return "\n".join(raw_lines)

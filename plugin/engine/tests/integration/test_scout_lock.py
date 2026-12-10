@@ -88,10 +88,12 @@ def _ledger(vault: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
-def _witness_row(*, runner: str | None, finished_at: int, outcome: str = "ok", code: int = 0) -> str:
+def _witness_row(
+    *, runner: str | None, finished_at: int, outcome: str = "ok", code: int = 0, slot: str = "dreaming-manual"
+) -> str:
     row = {
-        "slot": "dreaming-manual",
-        "mode": "dreaming-manual",
+        "slot": slot,
+        "mode": slot,
         "started_at": finished_at - 600,
         "finished_at": finished_at,
         "exit_code": code,
@@ -266,6 +268,8 @@ def test_a_waiter_behind_a_same_kind_run_that_finished_ok_is_skipped(vault: Path
         ("failed holder", _witness_row(runner="dreaming", finished_at=0, outcome="failed", code=1)),
         ("other kind", _witness_row(runner="research", finished_at=0)),
         ("row without a runner", _witness_row(runner=None, finished_at=0)),
+        # A one-off (`scoutctl schedule run-once dreaming`) belongs to no schedule: the scheduled run behind it runs.
+        ("one-off holder", _witness_row(runner="dreaming", finished_at=0, slot="dreaming-oneoff")),
     ],
 )
 def test_a_waiter_behind_a_run_that_did_not_do_its_work_runs(vault: Path, case: str, row: str) -> None:

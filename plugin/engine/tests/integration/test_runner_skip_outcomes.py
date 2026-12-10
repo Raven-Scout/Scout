@@ -384,6 +384,50 @@ def test_no_sandbox_here_runs_as_before_and_says_so(vault: Path, runner: str, co
     assert (row["outcome"], row["sandbox"]) == ("ok", status)
 
 
+_AGY_SANDBOX_STUB = """#!/bin/bash
+case "$1 $2" in
+    "agent-runtime resolve") echo antigravity ;;
+    "model resolve") echo gemini-4-neon-medium ;;
+    "sandbox profile") {action} ;;
+esac
+exit 0
+"""
+
+
+@pytest.mark.parametrize("runner", RUNNERS)
+@pytest.mark.parametrize(("code", "status"), [(6, "unavailable"), (7, "off"), (8, "conflict")])
+def test_another_runtime_never_runs_unsandboxed(vault: Path, runner: str, code: int, status: str) -> None:
+    """#900 review, N3: agy's isolation lives only in the profile, so with the sandbox off, unavailable or in
+    conflict its run is skipped (skipped_sandbox), never started; a Claude run goes ahead as before (above)."""
+    _script(vault / "bin" / "scoutctl", _AGY_SANDBOX_STUB.format(action=f"exit {code}"))
+
+    result = _run(vault, runner, SCOUT_FORCE_MODE=SLOT, SCOUT_RUN_SANDBOX="")
+
+    assert result.returncode == 0, result.stderr
+    assert not (vault / "session-ran").exists()
+    (row,) = _ledger(vault)
+    assert (row["outcome"], row["sandbox"]) == ("skipped_sandbox", status)
+    assert "runs only sandboxed" in (vault / ".scout-logs").joinpath(*_log_name(vault)).read_text()
+
+
+def _log_name(vault: Path) -> tuple[str, ...]:
+    logs = sorted(p.name for p in (vault / ".scout-logs").glob("*.log"))
+    assert logs, list((vault / ".scout-logs").iterdir())
+    return (logs[-1],)
+
+
+@pytest.mark.parametrize("runner", RUNNERS)
+def test_another_runtime_runs_when_the_sandbox_is_enforced(vault: Path, runner: str) -> None:
+    _script(vault / "bin" / "scoutctl", _AGY_SANDBOX_STUB.format(action="printf '(version 1)\\n(allow default)\\n'"))
+    seen = _capture_wrapper_env(vault)
+
+    result = _run(vault, runner, SCOUT_FORCE_MODE=SLOT, SCOUT_RUN_SANDBOX="")
+
+    assert result.returncode == 0, result.stderr
+    assert seen.exists(), (vault / ".scout-logs").joinpath(*_log_name(vault)).read_text()[-1500:]
+    assert seen.read_text().strip() == "enforced|(version 1)"
+
+
 @pytest.mark.parametrize("runner", RUNNERS)
 def test_an_enforced_sandbox_hands_the_profile_to_the_wrapper(vault: Path, runner: str) -> None:
     _sandbox_scoutctl(vault, "printf '(version 1)\\n(allow default)\\n'; exit 0")

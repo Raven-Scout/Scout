@@ -126,6 +126,9 @@ bash_pattern() {
     # -- Recursive reads, which reach the KB from any directory above it.
     alt "$word"'(rg|find|tree|du|ag|ack|ack-grep|fd|fdfind|ugrep|ug)([^A-Za-z0-9_./-]|$)'
     alt "$word"'[ef]?grep[^;&|]* (-[A-Za-z]*[rR]|--(dereference-)?recursive|-d *recurse|--directories=recurse)'
+    # A run's bare grep is Claude Code's ugrep (its shell snapshot's function), which reads a folder it's given
+    # without -r and turns -r on for -NUM, --depth, --index or a glob with a `/`: every grep goes to Python.
+    alt "$word"'[ef]?grep([^A-Za-z0-9_./-]|$)'
     alt 'git[^;&|]* grep'
 
     # -- ... or `scoutctl kb` inside a command substitution.
@@ -162,7 +165,7 @@ bash_pattern() {
     alt '\.(zsh|bash|profile|mcp)'
 
     # -- Programs that write, move or delete files, fetch, or run an inline program (#637).
-    alt '(^|[^A-Za-z0-9_.-])(tee|rm|rmdir|unlink|mv|cp|ln|install|rsync|touch|truncate|chmod|chown|chflags|shred|dd|sed|perl|curl|wget|tar|python[0-9.]*|pypy[0-9.]*|node|nodejs|ruby|php|deno|bun)([^A-Za-z0-9_.-]|$)'
+    alt '(^|[^A-Za-z0-9_.-])g?(tee|rm|rmdir|unlink|mv|cp|ln|install|rsync|split|csplit|touch|truncate|chmod|chown|chflags|shred|dd|sed|perl|curl|wget|tar|python[0-9.]*|pypy[0-9.]*|node|nodejs|ruby|php|deno|bun)([^A-Za-z0-9_.-]|$)'
 
     # -- More protected paths: the user's git config, agent settings and plugin store, other agent CLIs.
     alt '\.[Gg][Ii][Tt][Cc][Oo][Nn][Ff][Ii][Gg]'
@@ -212,6 +215,14 @@ bash_pattern() {
     # -- Any `(`: zsh reads a group glued to a word as alternation, so `cat kn(o|)wledge-base/a.md` and
     #    `cat (a|b)(c|d)/x.md` name a note with no glob character in them.
     alt '\('
+    # -- A git call that picks its repository or top itself: `git --git-dir=~/V/.git --work-tree=/tmp/w -C
+    #    /tmp/w/a show HEAD:./context/x.md` reads a note from the vault's history without naming the KB.
+    alt '--git-dir|--work-tree|GIT_DIR|GIT_WORK_TREE'
+    #    And any git call at all: in a run git is judged by an allowlist of subcommands and options (Python's
+    #    scout.kb.git_allow, review of #817, round 6), so every call goes to Python. `git` as a word or a
+    #    path's last part (`/usr/bin/git`), and the dashed forms (`git-upload-pack`); not `.git/`, `digit`.
+    git_word='(^|[^A-Za-z0-9_.-])git($|[^A-Za-z0-9_])'
+    alt "$git_word"
     # -- HOME. The gates expand `~` and `$HOME` with the run's own HOME, so a command that points HOME
     #    elsewhere first (`HOME=x cmd`, `unset HOME`, `export HOME=…`) names files they never check.
     #    Every mention goes to Python, which denies a change and lets `HOME=$HOME` or a read through.
@@ -232,6 +243,8 @@ bash_pattern() {
     # -- A program that reads an archive's members (unzip -p, bsdtar -xO, 7z e -so, cpio -i, ditto -x) or a
     #    file whole (gzip and kin). tar is the write rule's above.
     alt "$word"'(unzip|funzip|zipinfo|zipgrep|zip|bsdtar|gtar|7z|7za|7zz|7zr|ditto|cpio|bsdcpio|pax|gzip|gunzip|bzip2|bunzip2|xz|unxz|lzma|unlzma|zstd|unzstd|lz4|unlz4|brotli|lzip|lunzip|compress|uncompress|pigz|unpigz|pbzip2|lbzip2)([^A-Za-z0-9_./-]|$)'
+    # -- A link maker the write rule doesn't name (link, GNU's gln and kin): a link into the KB is a later read.
+    alt "$word"'(link|g(mv|cp|ln|link|install))([^A-Za-z0-9_./-]|$)'
     # -- A launcher that runs the word after it (xcrun, arch, gstdbuf, caffeinate): Python strips it.
     alt "$word_or_path"'(gstdbuf|xcrun|arch|caffeinate)([^A-Za-z0-9_./-]|$)'
     # -- A backslash-newline (JSON \\\n): zsh joins the words around it (`gr\<NL>ep`), so no rule above need
@@ -243,6 +256,21 @@ bash_pattern() {
     #    sed, perl and dd are matched above; any other reader needs a KB name, a glob, a `$` or a cd.)
     alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4)([^A-Za-z0-9_.-]|$)'
     alt "$word"'g?diff[^;&|]* (-[A-Za-z]*r|--recursive)'
+
+    # -- Where the shell looks for a program: PATH, zsh's `path`, and the table `hash`, `rehash` or
+    #    `commands[…]` fill. After a change a bare word may run a file of the run's own, so Python judges
+    #    each command word (`PATH=tmp evil.sh`, `path=tmp; x`, `hash ls=tmp/evil; ls`). And zsh's
+    #    `emulate … -c 'code'`, which runs its code as `eval` does. PATH may follow a JSON \n or \t
+    #    (`ls\nPATH=tmp\nls`), and `commands` be set whole (`commands=(…)`, `set -A commands …`).
+    #    A value read as arithmetic sets PATH too (`x=PA''TH=1; let x`): an `=` beside a builtin that
+    #    reads a number, or a numeric test (`[[ 1 -eq x ]]`).
+    alt '(^|[^A-Za-z0-9_]|\\[nt])PATH([^A-Za-z0-9_]|$)'
+    alt "$word_or_path"'path([^A-Za-z0-9_./-]|$)'
+    alt "$word"'(hash|rehash|emulate)([^A-Za-z0-9_.-]|$)'
+    alt 'commands\['
+    alt "$word"'commands([^A-Za-z0-9_.-]|$)'
+    arith="$word"'(let|integer|float|repeat|break|continue|shift|return|exit|typeset|declare|local|readonly|export|printf)([^A-Za-z0-9_.-]|$)|(^|[^A-Za-z0-9_-]|\\[nt])-(eq|ne|lt|le|gt|ge)([^A-Za-z0-9_-]|$)'
+    alt "=.*($arith)|($arith).*="
 }
 
 # Sets $re: the rules bash_needs_python also applies ignoring letter case (grep -i). On a case-insensitive
@@ -262,16 +290,23 @@ case_pattern() {
     alt "$word"'[ef]?grep[^;&|]* (-[A-Za-z]*[rR]|--(dereference-)?recursive|-d *recurse|--directories=recurse)'
     alt "$word"'ls[^;&|]* -[A-Za-z]*R'
     alt "$word_or_path"'(env|nohup|setsid|disown|launchctl|osascript|open|tmux|screen|script|at|batch|ssh|mosh|systemd-run)([^A-Za-z0-9_./-]|$)'
-    alt "$word"'(tee|rm|rmdir|unlink|mv|cp|ln|install|rsync|touch|truncate|chmod|chown|chflags|shred|dd|sed|perl|curl|wget|tar|python[0-9.]*|pypy[0-9.]*|node|nodejs|ruby|php|deno|bun)([^A-Za-z0-9_.-]|$)'
+    alt "$word"'g?(tee|rm|rmdir|unlink|mv|cp|ln|install|rsync|split|csplit|touch|truncate|chmod|chown|chflags|shred|dd|sed|perl|curl|wget|tar|python[0-9.]*|pypy[0-9.]*|node|nodejs|ruby|php|deno|bun)([^A-Za-z0-9_.-]|$)'
     alt "$word"'((ba|z|da|k)?sh)([^A-Za-z0-9_.-]|$)'
     alt "$word"'git[^;&|]* (grep|-c )'
     alt "$word"'git[^;&|]*(commit|am).*([^A-Za-z0-9_-]|\\[nt])-[A-Za-z]*n'
     alt "$word"'((z|bz|xz|lz|lz4|zstd)[ef]?grep|(z|gz|bz|xz|lz|lz4|zstd)cat|(z|bz|xz)(less|more|diff|cmp))([^A-Za-z0-9_./-]|$)'
     alt "$word"'[ef]?grep[^;&|]* (-[A-Za-z]*[zZ]|--decompress)'
     alt "$word"'(unzip|funzip|zipinfo|zipgrep|zip|bsdtar|gtar|7z|7za|7zz|7zr|ditto|cpio|bsdcpio|pax|gzip|gunzip|bzip2|bunzip2|xz|unxz|lzma|unlzma|zstd|unzstd|lz4|unlz4|brotli|lzip|lunzip|compress|uncompress|pigz|unpigz|pbzip2|lbzip2)([^A-Za-z0-9_./-]|$)'
+    # -- A link maker the write rule doesn't name (link, GNU's gln and kin): a link into the KB is a later read.
+    alt "$word"'(link|g(mv|cp|ln|link|install))([^A-Za-z0-9_./-]|$)'
     alt "$word_or_path"'(gstdbuf|xcrun|arch|caffeinate)([^A-Za-z0-9_./-]|$)'
     alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4)([^A-Za-z0-9_.-]|$)'
     alt "$word"'g?diff[^;&|]* (-[A-Za-z]*r|--recursive)'
+    # -- A gh call that may change the GitHub CLI's own settings (`gh alias set`, `gh config set`, `gh auth
+    #    login`, `gh extension install`): they spell no path, so only Python's command rules see them. Any
+    #    case (GH runs gh), and once quotes and backslashes are gone (`g''h alias`, `gh 'alias' set`). `.*`,
+    #    not `[^;&|]*`: a quoted `|` or `;` may sit between (`gh --clobber 'a|b' alias import`).
+    alt "$word"'gh[^A-Za-z0-9_.-].*(alias|config|auth|ext)'
     # -- Any byte outside printable ASCII, or a JSON \u escape. The disk folds case the Unicode way, and grep
     #    cannot: ﬁnd (the ﬁ ligature), xargſ and ſh (long s) and ßh run find, xargs, sh and ssh. Python folds them.
     alt '[^ -~]'
@@ -353,9 +388,13 @@ bash_needs_python() {
     tool sed
     # shellcheck disable=SC1003 # the set is ', " and \ (one backslash after the shell's escaping)
     v=$(printf '%s' "$raw" | "$t" -e 's/\\\\//g' -e 's/\\[nt]/ /g' | "$tr" -d "'\"\\\\") || return 0
-    # HOME, SCOUT_MODE and SCOUT_READER spelled with quotes or backslashes (`HO''ME=x`,
-    # `export SCOUT_MO\DE=x`).
-    matches 'HOME|SCOUT_(MODE|READER)'
+    # HOME, SCOUT_MODE, SCOUT_READER and git's GIT_CONFIG_* variables spelled with quotes or
+    # backslashes (`HO''ME=x`, `export SCOUT_MO\DE=x`, `GIT_CONF''IG_GLOBAL=x git commit`).
+    matches 'HOME|SCOUT_(MODE|READER)|GIT_CONFIG'
+    [ "$?" -ne 1 ] && return 0
+    # A git call in any letter case (`GIT log` runs git on a case-insensitive disk) and spelled through quotes
+    # or backslashes (`g''it`, `g\it`, `"git"`): Python judges it.
+    matches_i "$git_word"
     [ "$?" -ne 1 ] && return 0
     # A builtin that sets or unsets the variables it names, anywhere in the command, its own name perhaps
     # quoted or escaped (`"read" HOM?`, `\export`, `r''ead`): its target need not spell HOME (`export
@@ -364,7 +403,104 @@ bash_needs_python() {
     # `strftime -s`, `getln`, the module builtins), and `repeat N`, a keyword the command follows.
     # print's option may be built too (`print -$x NAME`), so a $ or backtick in it counts as -v.
     matches '(^|[^A-Za-z0-9_.-])(export|declare|typeset|local|readonly|integer|float|unset|read|select|getopts|vared|mapfile|readarray|let|for|repeat|zstyle|zformat|strftime|getln|zparseopts|zstat|sysread|sysopen|zselect|zpty|zregexparse)([^A-Za-z0-9_.-]|$)|print(f)?[^;&|]* -[A-Za-z]*[v$`]'
+    [ "$?" -ne 1 ] && return 0
+    names_a_link
+}
+
+# Returns 0 when the command, read from $v with its quotes and backslashes gone, may name a symbolic link
+# in the directory it runs from. `cat kk/top.md` spells no KB path, but with `kk -> knowledge-base` on
+# disk (an earlier call can make one) it reads a note, and only Python resolves links. Every command
+# that gets this far is plain words (a glob, a `$`, an absolute path or a non-ASCII byte went to Python
+# above), so a link it goes through is spelled in it: any link's name anywhere in the command counts,
+# in any letter case (the disk may fold it). Only the run's own folder is looked at; a link further
+# down (`docs/kk`, or after `cd docs`) is not seen here; the folders above it are, when the command
+# holds `..` (add_links), up to the root, whose own links (`etc`, `tmp`, `var` on macOS) then count too.
+# A link in a folder the command moves to some other way is not seen either: a bare `cd` goes to HOME,
+# so `cd; cat hk/top.md` with `~/hk -> knowledge-base` does not start Python. That is the same
+# "reached after a cd" gap, and making such a link is the planting rule's to deny.
+#
+# The folder is the payload's top-level "cwd", which Python judges relative paths from. Claude Code's
+# own payload shape is read by builtins (claude_code_cwd). For any other shape the shell does not work
+# out which "cwd" key is the top-level one: it looks in the folder of every "cwd" key the payload holds,
+# and in this process's own (Python's when there is no such key), so the real one is among them.
+# Unknown stays closed (add_links).
+# Cost: no new process for Claude Code's shape in a folder with no link, the usual case, but the shell
+# does test every entry of the folder (about 8 ms per thousand); one grep more when the folder holds a
+# link, or for another payload shape.
+names_a_link() {
+    links=
+    nlinks=0
+    if claude_code_cwd; then
+        add_links || return 0
+    else
+        cw=$PWD
+        add_links || return 0
+        case "$p" in
+        *'"cwd"'*)
+            cws=$(printf '%s' "$p" | LC_ALL=C "$GREP" -oE '"cwd"[[:space:]]*:[[:space:]]*("([^"\\]|\\.)*"|.)')
+            case "$?" in
+            0)
+                while IFS= read -r cw; do
+                    [ "${#cw}" -le 4096 ] || return 0
+                    cw="${cw#*:}"
+                    cw="${cw#"${cw%%[![:space:]]*}"}"
+                    case "$cw" in \"*\") ;; *) return 0 ;; esac
+                    cw="${cw#\"}"
+                    cw="${cw%\"}"
+                    add_links || return 0
+                done <<EOF
+$cws
+EOF
+                ;;
+            1) ;; # "cwd" is not a key anywhere
+            *) return 0 ;;
+            esac
+            ;;
+        esac
+    fi
+    [ -n "$links" ] || return 1
+    printf '%s' "$v" | LC_ALL=C "$GREP" -qiF -e "$links"
     [ "$?" -ne 1 ]
+}
+
+# Adds the name of each symbolic link in directory $cw to $links, one per line (grep reads a pattern's
+# lines as alternatives). When the command holds `..` (`cat ../kk/top.md`, `cd ..; cat kk/top.md`), the
+# links in every directory above $cw are added too. Fails, for the caller to start Python, when the shell
+# cannot tell for certain: a $cw that is not absolute, holds a JSON escape or is over 4096 bytes; a link
+# whose name has a character outside the plain set below, which a command could spell in ways the match
+# does not follow; with `..` in the command, a directory above $cw that is itself a link (the
+# kernel's `..` and the shell's then differ); or more than 128 links in all (scan_links).
+add_links() {
+    case "$cw" in /*) ;; *) return 1 ;; esac
+    case "$cw" in *\\*) return 1 ;; esac
+    [ "${#cw}" -le 4096 ] || return 1
+    d=${cw%/}
+    scan_links || return 1
+    case "$v" in *..*) ;; *) return 0 ;; esac
+    while [ -n "$d" ]; do
+        [ -L "$d" ] && return 1
+        d=${d%/*}
+        scan_links || return 1
+    done
+}
+
+# The links in directory $d ("" is the root), for add_links. Fails past 128 links in all ($nlinks counts
+# them over every folder names_a_link looks in): bash 3.2 copies $links whole for each name it adds, so the
+# cost grows with the square of their number (4000 links took 3 s), and a folder with a few thousand more
+# (pytest's worker folder, a bin folder, one a run filled) would take the filter past the hook's 15 s
+# timeout, which allows the call. Python resolves the command's own paths instead of listing folders.
+scan_links() {
+    for e in "$d"/* "$d"/.*; do
+        [ -L "$e" ] || continue
+        e="${e##*/}"
+        case "$e" in
+        *[!A-Za-z0-9_.,+=@%:' '-]*) return 1 ;;
+        esac
+        nlinks=$((nlinks + 1))
+        [ "$nlinks" -le 128 ] || return 1
+        links="${links:+$links
+}$e"
+    done
 }
 
 # Sets $w to the nearest directory at or above $1 that holds scout-config.yaml; fails when there is

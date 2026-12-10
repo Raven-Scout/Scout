@@ -29,6 +29,7 @@
 #
 # Usage:
 #   scout/scripts/scout-tz.sh date '+%H:%M %Z'             # the intended call site: `date` in the resolved zone
+#   scout/scripts/scout-tz.sh local 2026-04-18T13:05:00Z   # an ISO instant with its offset, as '%Y-%m-%d %H:%M %Z' here
 #   scout/scripts/scout-tz.sh                              # prints the resolved tz name
 #   scout/scripts/scout-tz.sh --self-test                  # assertions, exit 0 = pass
 #
@@ -40,7 +41,9 @@
 # BSD `-j -f`) or set the clock (`-s`), and an allowlist admits every
 # `scout/scripts/*` call. Anything else, including any argument but these, exits 2
 # with nothing on stdout, so a typo or a caller that expects an older script
-# fails loudly instead of reading a zone name as a date.
+# fails loudly instead of reading a zone name as a date. `local` takes one ISO 8601
+# instant that carries its zone (`Z` or `±HH:MM`; a bare time is refused, since
+# its zone can't be told) and runs only `python3 -I` on it (#545).
 #
 # Connector-free, deterministic, no network. Safe to call from any run.
 
@@ -227,11 +230,17 @@ self_test() {
 
 case "${1:-}" in
     --self-test) self_test ;;
-    -h|--help)   sed -n '2,45p' "${BASH_SOURCE[0]}" ;;
+    -h|--help)   sed -n '2,48p' "${BASH_SOURCE[0]}" ;;
     date)
         [[ $# -eq 2 && "$2" == +* ]] || { echo "usage: scout-tz.sh date '+FORMAT'" >&2; exit 2; }
         TZ="$(resolve_tz)" exec date "$2" ;;
+    local)
+        [[ $# -eq 2 && "$2" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}[T\ ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]{3}|\.[0-9]{6})?)?(Z|[+-][0-9]{2}:[0-9]{2})$ ]] \
+            || { echo "usage: scout-tz.sh local <ISO 8601 instant with Z or ±HH:MM>" >&2; exit 2; }
+        TZ="$(resolve_tz)" exec python3 -I -c 'import sys, datetime as d
+t = d.datetime.fromisoformat(sys.argv[1].replace("Z", "+00:00"))
+print(t.astimezone().strftime("%Y-%m-%d %H:%M %Z"))' "$2" ;;
     *)
-        [[ $# -eq 0 ]] || { echo "usage: scout-tz.sh [date '+FORMAT' | --self-test | --help]" >&2; exit 2; }
+        [[ $# -eq 0 ]] || { echo "usage: scout-tz.sh [date '+FORMAT' | local <ISO> | --self-test | --help]" >&2; exit 2; }
         resolve_tz ;;
 esac

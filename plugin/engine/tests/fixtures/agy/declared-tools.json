@@ -1,0 +1,197 @@
+{
+ "agy_version": "1.5.17",
+ "recorded": "the tools agy offers a model on the gemini-provider path (modelProvider gemini), via a fake model",
+ "tools": [
+  {
+   "name": "read_file",
+   "args": [
+    "ByteOffset",
+    "EndLine",
+    "Path",
+    "StartLine"
+   ],
+   "required": [
+    "Path"
+   ]
+  },
+  {
+   "name": "run_command",
+   "args": [
+    "CommandLine",
+    "IsDaemon",
+    "NotificationTimeoutSeconds",
+    "WaitMsBeforeAsync",
+    "toolSummary"
+   ],
+   "required": [
+    "CommandLine",
+    "WaitMsBeforeAsync",
+    "toolSummary"
+   ]
+  },
+  {
+   "name": "manage_task",
+   "args": [
+    "Action",
+    "Input",
+    "TaskId"
+   ],
+   "required": [
+    "Action"
+   ]
+  },
+  {
+   "name": "update_steps",
+   "args": [
+    "steps"
+   ],
+   "required": [
+    "steps"
+   ]
+  },
+  {
+   "name": "send_message",
+   "args": [
+    "Message",
+    "Recipient"
+   ],
+   "required": [
+    "Message",
+    "Recipient"
+   ]
+  },
+  {
+   "name": "schedule",
+   "args": [
+    "CronExpression",
+    "DurationSeconds",
+    "ExactTiming",
+    "IsDaemon",
+    "MaxIterations",
+    "Prompt",
+    "TimerCondition"
+   ],
+   "required": [
+    "Prompt"
+   ]
+  },
+  {
+   "name": "invoke_subagent",
+   "args": [
+    "Model",
+    "Prompt",
+    "Role",
+    "TypeName",
+    "Workspace"
+   ],
+   "required": [
+    "Prompt",
+    "Role",
+    "TypeName"
+   ]
+  },
+  {
+   "name": "define_subagent",
+   "args": [
+    "Description",
+    "EnableMCPTools",
+    "EnableSubagentTools",
+    "EnableWriteTools",
+    "Name",
+    "SystemPrompt"
+   ],
+   "required": [
+    "Description",
+    "Name",
+    "SystemPrompt"
+   ]
+  },
+  {
+   "name": "manage_subagents",
+   "args": [
+    "Action",
+    "ConversationIds"
+   ],
+   "required": [
+    "Action"
+   ]
+  },
+  {
+   "name": "write_file",
+   "args": [
+    "Append",
+    "ArtifactMetadata",
+    "Content",
+    "Overwrite",
+    "Path"
+   ],
+   "required": [
+    "Content",
+    "Path"
+   ]
+  },
+  {
+   "name": "edit_file",
+   "args": [
+    "ArtifactMetadata",
+    "Path",
+    "Replacement",
+    "Target"
+   ],
+   "required": [
+    "Path",
+    "Replacement",
+    "Target"
+   ]
+  },
+  {
+   "name": "search_web",
+   "args": [
+    "domain",
+    "query"
+   ],
+   "required": [
+    "query"
+   ]
+  },
+  {
+   "name": "run_workflow",
+   "args": [
+    "Args",
+    "Cwd",
+    "Description",
+    "Script",
+    "ScriptPath",
+    "WaitMsBeforeAsync"
+   ],
+   "required": []
+  },
+  {
+   "name": "swarm",
+   "args": [
+    "action",
+    "all",
+    "brief",
+    "fork",
+    "model",
+    "n",
+    "name",
+    "tasks",
+    "title",
+    "workspace"
+   ],
+   "required": [
+    "action"
+   ]
+  },
+  {
+   "name": "ask_question",
+   "args": [
+    "questions"
+   ],
+   "required": [
+    "questions"
+   ]
+  }
+ ]
+}
