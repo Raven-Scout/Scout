@@ -61,7 +61,10 @@ from scout.changes.models import Signal
 if TYPE_CHECKING:
     from scout.changes.scan import _Runs
 
-BRAIN_FILES = ("DREAMING.md", "RESEARCH.md", "RESPOND.md", "SKILL.md")
+# Brain skills at their layout v2 paths (scout/brain/) and, for older commits and vaults, at the vault root.
+BRAIN_FILES = tuple(
+    f"{prefix}{kind}.md" for prefix in ("", "scout/brain/") for kind in ("DREAMING", "RESEARCH", "RESPOND", "SKILL")
+)
 CONFIG_FILE = "scout-config.yaml"
 PATHS = (*BRAIN_FILES, CONFIG_FILE)
 

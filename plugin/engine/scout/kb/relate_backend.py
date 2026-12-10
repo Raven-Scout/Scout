@@ -44,8 +44,10 @@ from typing import Any
 from scout import __version__, safe_write
 from scout.errors import ConfigError
 from scout.kb.backend import Capabilities, _matches_scope, check_snapshot_sha
+from scout.kb.chain import DEFAULT_MAX_DEPTH, Chain, NodeInfo, run_chains, status_text
 from scout.kb.export_jsonl import PropertyGraph, build_property_graph
 from scout.kb.file_walk import Scope, walk
+from scout.kb.name_resolution import NOT_FOUND, RESOLVED, EntityResolution, resolve_entity_name
 from scout.kb.ontology import KnowledgeGraph
 from scout.kb.privacy import (
     CLASSIFIER_VERSION,
@@ -54,6 +56,15 @@ from scout.kb.privacy import (
     load_policy,
     normalize_rel,
     reads_any,
+)
+from scout.kb.ranked_walk import (
+    DEFAULT_LIMIT,
+    WalkEdge,
+    WalkGraph,
+    WalkNode,
+    kb_prefix,
+    resolve_seeds,
+    seed_notes,
 )
 from scout.kb.read import Match, _dec, _enc, _NotJSON, load_graph, policy_hash, resolve, search
 from scout.kb.reader import ELSEWHERE_READER, delegate_id
@@ -247,6 +258,11 @@ class RelateBackend:
         self._pin_depth = 0
         self._pinned_store: Path | None = None
         self._conn: Any | None = None
+        # The reader's file graph resolve_entity reads names from: loaded once per backend, so
+        # ``kb paths`` resolving both ends reads the files once.
+        self._names_graph: KnowledgeGraph | None = None
+        # The ranked walk's adjacency per (snapshot store, typed_walk); a store file is content-addressed.
+        self._walks: dict[tuple[str, bool], WalkGraph] = {}
 
     def __enter__(self) -> RelateBackend:
         self._pin_depth += 1
@@ -535,6 +551,74 @@ class RelateBackend:
                 break
         return out
 
+    def ranked_neighbors(
+        self,
+        names: str | Sequence[str],
+        *,
+        limit: int = DEFAULT_LIMIT,
+        layers: Collection[str] | None = None,
+        typed_walk: bool = False,
+        all_notes: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Pull the snapshot's notes and edges and rank them in Python, like :class:`FilesBackend`.
+
+        The walk's adjacency is kept per snapshot, so later calls on the same snapshot skip the reads.
+        """
+        if limit <= 0 or not reads_any(self._reader):
+            return []
+        walk = self._walk_graph(typed_walk)
+        wanted = [names] if isinstance(names, str) else list(names)
+        seeds = resolve_seeds(self.resolve_entity, self.resolve, wanted, walk)
+        root = kb_prefix(self._vault, self._kb_root)
+        return walk.rank(seeds, limit=limit, layers=layers, within=None if all_notes else root, kb_root=root)
+
+    def ranked_seeds(self, names: Sequence[str]) -> dict[str, list[str]]:
+        if not reads_any(self._reader):
+            return {name: [] for name in names}
+        return seed_notes(self.resolve_entity, self.resolve, names, self._walk_graph(False))
+
+    def _walk_graph(self, typed_walk: bool) -> WalkGraph:
+        """The ranked walk's adjacency for the current snapshot, kept per snapshot store."""
+        with self:  # one pinned snapshot for the three reads
+            if self._pinned_store is None:
+                self._pinned_store, _ = self._ensure_snapshot(force=False)
+            key = (str(self._pinned_store), typed_walk)
+            walk = self._walks.get(key)
+            if walk is None:
+                walk = self._read_walk_graph(typed_walk)
+                self._walks = {k: v for k, v in self._walks.items() if k[0] == key[0]}
+                self._walks[key] = walk
+        return walk
+
+    def _read_walk_graph(self, typed_walk: bool) -> WalkGraph:
+        """The ranked walk's adjacency from the pinned snapshot's notes and edges."""
+        node_rows = self._query_ro(
+            "MATCH (n:Note) RETURN n.key AS key, n.name AS name, n.layer AS layer, n._label_json AS lj"
+        )
+        typed_rows = self._query_ro(
+            "MATCH (s:Note)-[r]->(t:Note) WHERE r.origin = 'frontmatter' "
+            "RETURN s.key AS src, t.key AS dst, r.ontology_type AS rtype"
+        )
+        link_rows = (
+            []
+            if typed_walk
+            else self._query_ro(
+                "MATCH (s:Note)-[l:LINKS_TO]->(t:Note) RETURN s.key AS src, t.key AS dst, l.count AS count"
+            )
+        )
+        nodes = [
+            WalkNode(
+                key=str(r["key"]),
+                name=r.get("name"),
+                layer=str(r.get("layer") or ""),
+                label=_decode_json_field(r.get("lj")),
+            )
+            for r in node_rows
+        ]
+        edges = [WalkEdge(str(r["src"]), str(r["dst"]), rel_type=str(r["rtype"])) for r in typed_rows]
+        edges += [WalkEdge(str(r["src"]), str(r["dst"]), count=int(r.get("count") or 1)) for r in link_rows]
+        return WalkGraph(nodes, edges, typed_walk=typed_walk)
+
     def paths(
         self,
         source: str,
@@ -693,6 +777,38 @@ class RelateBackend:
         g = load_graph(self._vault, self._reader, self._kb_root, self._schema)
         return resolve(self._vault, self._reader, g, name)
 
+    def resolve_entity(self, name: str) -> EntityResolution:
+        if not reads_any(self._reader):
+            return EntityResolution(name, NOT_FOUND)
+        # An exact name costs one indexed lookup, as before; any other spelling reads the reader's graph.
+        if name and self.entity(name) is not None:
+            return EntityResolution(name, RESOLVED, name=name, matched="exact")
+        if self._names_graph is None:
+            self._names_graph = load_graph(self._vault, self._reader, self._kb_root, self._schema)
+        return resolve_entity_name(self._names_graph, name)
+
+    def via(
+        self,
+        chains: Sequence[Chain],
+        *,
+        max_depth: int = DEFAULT_MAX_DEPTH,
+        exclude_hubs: int | bool | None = None,
+        statuses: Collection[str] | None = None,
+        types: Collection[str] | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """:func:`~scout.kb.chain.run_chains` with each hop a Cypher match over ``r.ontology_type``."""
+        with self:  # one snapshot and one connection for every hop of the walk
+            return run_chains(
+                _RelateChainGraph(self),
+                chains,
+                max_depth=max_depth,
+                exclude_hubs=exclude_hubs,
+                statuses=statuses,
+                types=types,
+                limit=limit,
+            )
+
     def name_lookup(
         self,
         token: str,
@@ -737,3 +853,61 @@ class RelateBackend:
         if self._reader != "owner":
             raise PermissionError("raw_cypher is restricted to reader='owner' interactive sessions")
         return self._query_ro(query, params)
+
+
+_CHAIN_EXPAND_CYPHER = (
+    "MATCH (s)-[r]->(t) "
+    "WHERE r.origin = 'frontmatter' "
+    "  AND ((s:Entity AND s.name IN $names) OR (s:Unresolved AND s.target IN $names)) "
+    "  AND ($rels IS NULL OR r.ontology_type IN $rels) "
+    "RETURN coalesce(s.name, s.target) AS source, r.ontology_type AS type, coalesce(t.name, t.target) AS target"
+)
+_CHAIN_INFO_CYPHER = (
+    "MATCH (e:Entity) WHERE e.name IN $names "
+    "RETURN e.name AS name, e.entity_type AS type, e.status AS status, e._label_json AS lj"
+)
+_CHAIN_PROJECTS_CYPHER = (
+    "MATCH (e:Entity) WHERE toLower(coalesce(e.entity_type, '')) = 'project' "
+    "RETURN e.name AS name, e.entity_type AS type, e.status AS status, e._label_json AS lj"
+)
+
+
+class _RelateChainGraph:
+    """:class:`~scout.kb.chain.ChainGraph` over one reader's RelateDB snapshot."""
+
+    def __init__(self, backend: RelateBackend) -> None:
+        self._b = backend
+        self._reads = reads_any(backend.reader)
+
+    def _facts(self, rows: list[dict[str, Any]]) -> dict[str, NodeInfo]:
+        out: dict[str, NodeInfo] = {}
+        for r in rows:
+            label = _decode_json_field(r.get("lj"))
+            out[str(r["name"])] = NodeInfo(
+                type=str(r.get("type") or ""),
+                status=status_text(r.get("status")),
+                label=label if isinstance(label, Mapping) else None,
+            )
+        return out
+
+    def expand(self, nodes: Collection[str], rels: frozenset[str] | None) -> dict[str, list[tuple[str, str]]]:
+        out: dict[str, list[tuple[str, str]]] = {n: [] for n in nodes}
+        if not self._reads or not nodes:
+            return out
+        params = {"names": sorted(nodes), "rels": sorted(rels) if rels is not None else None}
+        for r in self._b._query_ro(_CHAIN_EXPAND_CYPHER, params):
+            out.setdefault(str(r["source"]), []).append((str(r["type"]), str(r["target"])))
+        return out
+
+    def info(self, names: Collection[str]) -> dict[str, NodeInfo]:
+        if not self._reads or not names:
+            return {}
+        return self._facts(self._b._query_ro(_CHAIN_INFO_CYPHER, {"names": sorted(names)}))
+
+    def projects(self) -> dict[str, NodeInfo]:
+        if not self._reads:
+            return {}
+        return self._facts(self._b._query_ro(_CHAIN_PROJECTS_CYPHER))
+
+    def rel_types(self) -> set[str]:
+        return set(self._b.stats()["by_rel_type"])

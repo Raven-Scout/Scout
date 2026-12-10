@@ -3,10 +3,38 @@
 Scout's app and plugin share one version and one release (`vX.Y.Z`), cut with `scripts/release.sh`. Each
 release's notes combine this file's section with [`plugin/CHANGELOG.md`](../../plugin/CHANGELOG.md).
 Don't edit this file in a PR: add a fragment under [`changelog.d/`](changelog.d/README.md).
-`scripts/release.sh prepare` writes the fragments into each release's section. `## [Unreleased]` only holds
-entries from PRs opened before fragments existed; prepare moves them too.
+`scripts/release.sh prepare` writes them into each release's section.
 
-## [Unreleased]
+## [0.18.30] - 2026-12-09
+
+### Added
+- **Sign in to Claude again.** When the Claude login scheduled runs use ends, or is about to, the health banner, the Health page and a failed run offer "Sign in to Claude again": the app opens your browser, waits for the approval and says when the login now ends. No Terminal, `claude` or `/login`.
+- **A notification five days before the Claude login ends**, at most once a day, with a "Sign in again" button that opens the sign-in. It follows the "notify on failure" setting, is taken back once it no longer applies (renewed, signed out, runs moved to the fallback, or notifications turned off), and never names the account.
+- **Settings shows your Claude login first**: when it ends, or that you're signed out, with "Sign in to Claude again".
+- **Runs that lose their claude.ai connectors to the fallback sign-in** say so in plain words and offer "Use my Claude login instead", which asks first and then removes the fallback.
+
+### Changed
+- **The long-lived sign-in is now the fallback.** Its button reads "Set up the fallback sign-in", and Settings and the setup flow's last step file it under "Fallback sign-in (no connectors)", since scheduled runs that use it get no claude.ai connectors.
+- **Runs that failed because a login couldn't be refreshed no longer offer a sign-in.** Signing in again doesn't fix that failure, and the fallback would cost every run its connectors; the run's row says a fix is coming in an update.
+- **The first page is now "Today"** (`Scout/ControlCenter/`). It replaces the Control Center's banners, tiles and cards with one screen: a one-sentence status line, "Needs you" (at most five rows, each with one button to the page where the decision is made), what Scout's runs saved since you last looked, today's five focus items, and the next run with a single "Run now" menu. The schedule card, heatmap, runs list, usage and connector cards follow under "Runs, usage and connectors", open until you close them.
+- **Health says what needs you in plain words** (`Scout/Health/`). The page opens with a one-sentence verdict and sorts its cards into "Needs you", "No action needed" and "Upkeep". Each card is a plain title, at most one line on what to do, and one button; the engine's own sentence, commands, paths and ids are behind "Technical details". Cards about one event are merged, for example a usage-limit pause and the runs that limit stopped.
+- **Sessions leads with the sessions that are live** (`Scout/Sessions/`). Sessions that need you, are working or are waiting show as cards; the rest fold into one line with a count and "Show". Branch and model lines are off the cards.
+- **Action Items opens shorter** (`Scout/ActionItems/`). Urgent cards start closed, and every section except Focus and Urgent folds to a header line with its count. Empty sections aren't drawn.
+- **Schedules are listed by time of day**, and the page no longer shows a spinner or "0 active" before the schedule has been read (`Scout/Schedules/`).
+- **Changes explains each change in words** (`Scout/Changes/`). The detail sheet is as tall as its content and says what kind of change it is, whether it is on trial, and which files it touched; the exact edit is behind "Technical details", with added and removed lines tinted. Rules Scout changed without asking more than two weeks ago are one line with "Show", not a card. A change with nothing more to say than its row no longer opens a sheet.
+- **The Lab opens on findings, not on its manual** (`Scout/Lab/`). With no thread chosen, the right pane shows the newest finding under the question it answers, what it changed, and up to three more. The manual is behind "How the Lab works". A proposal's row says when it was proposed and how many questions it starts with.
+- **The Knowledge Base opens on "New and changed"** (`Scout/KnowledgeBase/`): the notes saved since you last looked, grouped by the run or session that saved them. The map and note health are one click away and the map is only drawn when asked for. The tree shows the knowledge folders first and groups the rest under "Scout's records". Returning to the page no longer rescans the vault.
+- **A note is read in the app and edited in Obsidian.** The note header has "Open in Obsidian" in place of the Read/Rich/Source switch, Save and Reload. In-place fixes and ticked tasks save themselves.
+
+### Fixed
+- **The newest week's bar in the Changes engagement chart no longer runs past the chart's edge** (`Scout/Changes/TrendModel.swift`). The time axis now ends at the end of the current week in all four ranges.
+- **"This verdict is wrong" no longer shows on a change that has no verdict** (`Scout/Changes/Views/ChangeDetailView.swift`).
+- **"Testing now" on the Changes page shows the real count** when only the soonest-ending trials are listed.
+
+### Removed
+- **New note, Rename and Delete are gone from the Knowledge Base**, with the Rich and Source editors' controls (`Scout/KnowledgeBase/`). Notes are created, renamed and deleted in Obsidian. The editor code is still in the app and is no longer reachable.
+- **The Control Center's "Repo state" and "Keyboard" cards, its Now/Today/Next tiles and its Signals card are no longer shown** (`Scout/ControlCenter/ControlCenterView.swift`).
+- **The Knowledge Base overview's Index, Channels, Lab and Ontology chips are removed**, with the Map/Health switch (`Scout/KnowledgeBase/Views/KBOverviewView.swift`).
 
 ## [0.18.29] - 2026-12-08
 

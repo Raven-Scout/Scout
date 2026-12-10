@@ -187,10 +187,11 @@ nonisolated enum ChangeDescription {
         var settings = false, actionItems = false, other = 0
         var instructions = Set<String>()
         for path in paths {
-            if instructionNames[path] != nil { instructions.insert(path) }
+            // Layout v2 paths (scout/brain, scout/scripts, scout/records/wishlist) and, for older commits, v1.
+            if let file = instructionFile(path) { instructions.insert(file) }
             else if path == "scout-config.yaml" { settings = true }
-            else if path.hasPrefix("scripts/") { scripts.append(path) }
-            else if path.hasPrefix("docs/wishlist/") { wishes.append(path) }
+            else if path.hasPrefix("scripts/") || path.hasPrefix(VaultLayout.scriptsDir + "/") { scripts.append(path) }
+            else if path.hasPrefix("docs/wishlist/") || path.hasPrefix(VaultLayout.wishlistDir + "/") { wishes.append(path) }
             else if path.hasPrefix("knowledge-base/") || path.hasPrefix("knowledge_base/") { notes.append(path) }
             else if path.hasPrefix("action-items/") { actionItems = true }
             else { other += 1 }
@@ -213,6 +214,13 @@ nonisolated enum ChangeDescription {
         "RESEARCH.md": "the research instructions",
         "RESPOND.md": "the instructions for replying to messages",
     ]
+
+    /// The brain skill a path names (`SKILL.md` at the vault root on layout v1, under `scout/brain/` on v2), or nil.
+    private static func instructionFile(_ path: String) -> String? {
+        let prefix = VaultLayout.brainDir + "/"
+        let file = path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : path
+        return instructionNames[file] != nil ? file : nil
+    }
 
     /// One file is named; several are counted.
     private static func group(_ paths: [String], one: String, many: String, name: (String) -> String) -> String? {

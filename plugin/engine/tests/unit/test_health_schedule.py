@@ -352,6 +352,67 @@ def test_remote_runtime_slots_are_not_judged(vault):
     assert _ids(vault) == {}
 
 
+def _asleep_skip(v: Path, slot: str, at: datetime, target: datetime) -> None:
+    """A slot.skipped event as the tick writes it for a Skip schedule the Mac slept through."""
+    path = v / ".scout-logs" / f"schedule-events-{at.date().isoformat()}.jsonl"
+    with path.open("a") as fh:
+        fh.write(
+            json.dumps(
+                {
+                    "id": "x",
+                    "ts": at.isoformat().replace("+00:00", "Z"),
+                    "kind": "slot.skipped",
+                    "source": "cli:schedule_tick",
+                    "payload": {
+                        "slot_key": slot,
+                        "reason": "mac-asleep",
+                        "slot_type": "research",
+                        "target_local": target.isoformat(),
+                    },
+                }
+            )
+            + "\n"
+        )
+
+
+def test_a_run_dropped_because_the_mac_was_asleep_is_a_note_not_a_warning(vault):
+    _healthy(vault)
+    _asleep_skip(vault, "weekly-research", NOW - _h(2), NOW - _h(4))
+    report = health.evaluate(vault, now=NOW)
+    assert _ids(vault) == {"slot.asleep_skipped:weekly-research": "note"}
+    assert report.severity == "green"
+    note = next(f for f in report.findings if f.id == "slot.asleep_skipped:weekly-research")
+    assert note.summary == (
+        "weekly-research did not run at 2026-10-11T08:00:00Z: the Mac was asleep or off then, "
+        "and the schedule is set to Skip."
+    )
+    assert "Run late" in note.fix
+
+
+def test_the_asleep_note_clears_once_the_slot_runs_again_or_a_day_passes(vault):
+    _healthy(vault)
+    # Dropped before the slot's last fire: it has run since.
+    _asleep_skip(vault, "weekly-research", NOW - timedelta(days=5), NOW - timedelta(days=5, hours=1))
+    assert _ids(vault) == {}
+    # Dropped after the last fire, but more than a day ago.
+    _asleep_skip(vault, "weekly-research", NOW - _h(25), NOW - _h(26))
+    assert _ids(vault) == {}
+
+
+def test_a_stale_skip_slot_says_its_runs_were_dropped_because_the_mac_was_asleep(vault):
+    _fires(vault, morning_briefing=NOW - _h(4), weekly_research=NOW - timedelta(days=30))
+    _asleep_skip(vault, "weekly-research", NOW - timedelta(days=4), NOW - timedelta(days=4, hours=1))
+    f = {f.id: f for f in health.evaluate(vault, now=NOW).findings}
+    stale = f["slot.stale:weekly-research"]
+    assert stale.summary == (
+        "weekly-research last fired 30 d ago. Its runs since were skipped: "
+        "the Mac was asleep or off at their time, and it is set to Skip."
+    )
+    assert "Run late" in stale.fix
+    # Older than a day: no separate note.
+    assert "slot.asleep_skipped:weekly-research" not in f
+
+
 def test_vault_birth_uses_the_root_commit(tmp_path):
     real = REAL_BIRTH
     v = tmp_path / "repo"

@@ -275,7 +275,7 @@ struct PageLiveUpdateTests {
         vault.script.slots = LiveVault.slotList(["morning-briefing"])
         let tree = await LiveAccessibilityTree(vault.window(.schedules)); defer { tree.close() }
         try await service.loadAll()
-        // The name the list draws, in its table rows and its stacked cards alike.
+        // The name the list draws.
         let morning = try #require(service.slots.first { $0.key == "morning-briefing" }).displayName
         let first = await tree.nodes { $0.shows(morning) }
         #expect(first.shows(morning),
@@ -290,9 +290,8 @@ struct PageLiveUpdateTests {
         #expect(after.shows(evening), "no \"\(evening)\" on screen")
     }
 
-    @Test("Schedules shows a slot's run-health warning, in the table and in cards",
-          arguments: [(width: 2600.0, table: true), (width: 1280.0, table: false)])
-    func schedulesSlotWarning(_ layout: (width: Double, table: Bool)) async throws {
+    @Test("Schedules shows a slot's run-health warning, wide and narrow", arguments: [2600.0, 1280.0])
+    func schedulesSlotWarning(_ width: Double) async throws {
         let vault = try LiveVault(); defer { vault.tearDown() }
         let ledger = try LiveVault.ledgerWithSlotFinding("slot.never_fired:weekly-research")
         let health = try RunLedger.parse(Data(ledger.utf8)).get().health
@@ -301,15 +300,13 @@ struct PageLiveUpdateTests {
         let warning = try #require(warnings.first).text
         vault.script.slots = LiveVault.slotList([key])
         let tree = await LiveAccessibilityTree(vault.window(.schedules),
-                                               size: CGSize(width: layout.width, height: 900))
+                                               size: CGSize(width: width, height: 900))
         defer { tree.close() }
         try await vault.state.scheduleEditService.loadAll()
         let name = try #require(vault.state.scheduleEditService.slots.first).displayName
         let before = await tree.nodes { $0.shows(name) }
         #expect(before.shows(name))
-        // Table rows carry an identifier; stacked cards don't.
-        #expect((before.element("schedules-row-\(key)") != nil) == layout.table,
-                "expected the \(layout.table ? "table" : "cards") at \(layout.width) pt")
+        #expect(before.element("schedules-row-\(key)") != nil, "no row for \(key) at \(width) pt")
         #expect(!before.shows(warning))
 
         vault.script.ledger = ledger

@@ -34,6 +34,9 @@ struct TaskCardView: View {
     @State private var inlineError: String?
     @State private var expanded: Bool
     @State private var showingQuickSnooze = false
+    /// The "What should Claude do?" box under the header is open.
+    @State private var asking = false
+    @Environment(\.cardClickFocus) private var clickFocus
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openKBNote) private var openKBNote
     @Environment(\.revealTaggedTask) private var revealTaggedTask
@@ -111,6 +114,10 @@ struct TaskCardView: View {
     private var card: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
+            if asking {
+                PromptBox(context: askContext, session: task.fields.session,
+                          scoutDirectory: scoutDirectory, isOpen: $asking)
+            }
             if expanded {
                 detail
                     .padding(.horizontal, 14)
@@ -339,6 +346,45 @@ struct TaskCardView: View {
     // MARK: - Quick actions (collapsed only)
 
     private var quickActions: some View {
+        HStack(spacing: 4) {
+            if !task.done {
+                // Not a save: it stays on while the engine check fails.
+                iconButton("sparkles", help: "Tell Claude what to do about this") { ask() }
+            }
+            writeActions
+        }
+    }
+
+    /// Opens the box that sends a note about this item to Claude. The box's
+    /// field takes the keys, so the click must not hand them to the list.
+    private func ask() {
+        clickFocus?.claimKeys()
+        asking = true
+    }
+
+    private func askContext() -> String {
+        BoardPrompt.step(
+            task, state: Self.plainState(task, kind: effectiveKind),
+            contextNote: TaskContextNote.load(tag: task.shortPrefix, scoutDirectory: scoutDirectory))
+    }
+
+    /// Where an item stands going by its own row alone, for the note to
+    /// Claude: the card has not read the rest of the file (a blocker is
+    /// another row).
+    static func plainState(_ task: ActionTask, kind: ActionSection.Kind) -> BoardState {
+        if task.done || kind == .done { return .done }
+        if task.snoozedUntil != nil { return .hold }
+        switch task.fields.state {
+        case .mine?:    return .mine
+        case .doing?:   return .doing
+        case .waiting?: return .waiting
+        case .blocked?: return .blocked
+        case .hold?:    return .hold
+        case nil:       return kind == .watching ? .waiting : .mine
+        }
+    }
+
+    private var writeActions: some View {
         HStack(spacing: 4) {
             if task.done {
                 iconButton("arrow.uturn.backward", help: "Reopen") {

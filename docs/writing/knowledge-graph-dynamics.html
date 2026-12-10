@@ -127,9 +127,9 @@
   .netwrap .says { margin: 12px 0 0; font-size: 15px !important; line-height: 1.5 !important; color: var(--ink-2); min-height: 3em; }
   .netwrap .says span { display: none; }
   .netwrap:not([data-show]) .says .all, .netwrap[data-show="all"] .says .all, .netwrap[data-show="world"] .says .world, .netwrap[data-show="self"] .says .self { display: inline; }
-  .seg { display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 4px; margin: 0 0 14px; background: var(--sunk); border-radius: 10px; }
-  .seg button { font: inherit; font-size: 14px; padding: 7px 12px; border: 0; border-radius: 7px; background: none; color: var(--ink-2); cursor: pointer; }
-  .seg button[aria-pressed="true"] { background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: 0 0 0 1px var(--line-2); }
+  .picker { display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 4px; margin: 0 0 14px; background: var(--sunk); border-radius: 10px; }
+  .picker button { font: inherit; font-size: 14px; padding: 7px 12px; border: 0; border-radius: 7px; background: none; color: var(--ink-2); cursor: pointer; }
+  .picker button[aria-pressed="true"] { background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: 0 0 0 1px var(--line-2); }
   .panels { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin: 0 0 20px; }
   .panels .panel { border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 8px 8px 2px; }
   .panels .net .e { stroke-width: 2; stroke-opacity: .2; }
@@ -222,7 +222,7 @@
     <h3>The vault on 24 November</h3>
     <p class="sub">Each dot is a note, sized by how many other notes link to it. Each line is a link. Notes that link to each other are pulled together. Nothing is labelled because the vault is private.</p>
     <div class="netwrap" data-show="all">
-      <div class="seg" role="group" aria-label="Which notes to show">
+      <div class="picker" role="group" aria-label="Which notes to show">
         <button type="button" data-show="all" aria-pressed="true">Everything</button>
         <button type="button" data-show="world" aria-pressed="false">Only notes about my world</button>
         <button type="button" data-show="self" aria-pressed="false">Only the agent's own notes</button>
@@ -1131,7 +1131,7 @@
   <p>Scout is open source (MIT) and runs on your own Claude Code login. The <a href="https://github.com/Raven-Scout/Scout/tree/main/docs/writing/kg-network-dynamics">replay and analysis scripts</a> behind every number here are on GitHub, and they work on any git-tracked Obsidian vault. More write-ups like this one are under <a href="./">Field notes</a>.</p>
 </article></div></main>
 <script>
-  document.querySelectorAll('.seg button').forEach(function (b) {
+  document.querySelectorAll('.picker button').forEach(function (b) {
     b.addEventListener('click', function () {
       b.closest('.netwrap').setAttribute('data-show', b.getAttribute('data-show'));
       b.parentNode.querySelectorAll('button').forEach(function (o) { o.setAttribute('aria-pressed', o === b ? 'true' : 'false'); });

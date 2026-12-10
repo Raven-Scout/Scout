@@ -389,7 +389,7 @@ def research_wanted(vault: Path) -> bool:
         from scout.lab import ops, summary
 
         doc = summary.lab_list(vault, None, full=True)
-        limit = int(ops._lab_settings(vault).get("max_open_proposals", 5))
+        limit = int(ops._lab_settings(vault).get("max_open_proposals", ops.DEFAULT_MAX_OPEN_PROPOSALS))
     except Exception as exc:  # noqa: BLE001 - any failure reading the lab allows research
         print(f"heartbeat: lab unreadable ({type(exc).__name__}); research allowed", file=sys.stderr)
         return True
@@ -607,8 +607,15 @@ def run(
     n = now or datetime.now(UTC)
     stats = read_tracker_stats(tracker_path, now=n)
 
-    research_runner = target / "run-research.sh"
-    dreaming_runner = target / "run-dreaming.sh"
+    from scout import layout
+
+    if layout.move_in_progress(target):
+        # Runs wait for the layout move to finish; heartbeat.sh still starts self-update, which recovers it.
+        _log_line(log_path, "skipped: layout move in progress", tz_name=log_tz)
+        return EXIT_SKIPPED
+    lay = layout.for_vault(target)
+    research_runner = target / lay.runner("run-research.sh")
+    dreaming_runner = target / lay.runner("run-dreaming.sh")
 
     decision = decide(
         stats=stats,

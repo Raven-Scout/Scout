@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from scout import layout
 from scout.changes.models import RUN_KINDS, SURFACES
 from scout.cli import app as scoutctl
 from scout.scripts.bootstrap import BootstrapConfig, _assemble
@@ -101,7 +102,9 @@ def test_step_1d_writes_no_new_proposals() -> None:
     assert len(mentions) == 1 and mentions[0].startswith("**Earlier proposals.**"), mentions
     earlier = mentions[0]
     # Every path main committed an apply with, so a per-file proposal and the archive move together.
-    assert "`<the brain file> dreaming-proposals.md dreaming-proposals/ dreaming-proposals-archive.md`" in earlier
+    proposals = layout.record_path("dreaming_proposals")
+    proposals_dir = layout.record_path("dreaming_proposals_dir")
+    assert f"`<the brain file> {proposals} {proposals_dir}/ scout/records/dreaming-proposals-archive.md`" in earlier
     assert "`Approved`" in earlier and "not `Rejected`" in earlier and "Applied — [today's date]" in earlier
     assert "Write no new proposals" in earlier
     assert "as an opt-out proposal" not in step_1d
@@ -151,7 +154,7 @@ def test_step_1e_acts_on_due() -> None:
     assert "`governance: false`" in step_1e and "deleted instead of moved" in step_1e
     assert "scoutctl changes announced" in step_1e
     assert "engagement_tests_running" in step_1e
-    assert "calibration_report_due" in step_1e and "docs/changes-calibration-report.md" in step_1e
+    assert "calibration_report_due" in step_1e and "reports/changes-calibration-report.md" in step_1e
     assert "governance-pending/" in step_1e
     assert "`verified` is false" in step_1e
     assert "Engine back-port" in step_1e and "dreaming-proposals.md" in step_1e

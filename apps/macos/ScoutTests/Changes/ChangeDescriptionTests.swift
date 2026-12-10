@@ -187,6 +187,10 @@ struct ChangeDescriptionTests {
         #expect(ChangeDescription.filesPhrase(["scripts/check-clock.py"]) == "the script \u{201C}Check clock\u{201D}")
         #expect(ChangeDescription.filesPhrase(["scripts/a.py", "scripts/b.sh"]) == "2 scripts")
         #expect(ChangeDescription.filesPhrase(["docs/wishlist/red-carry.md"]) == "the wish-list item \u{201C}Red carry\u{201D}")
+        // Layout v2 keeps the same files under scout/.
+        #expect(ChangeDescription.filesPhrase(["scout/brain/SKILL.md"]) == "the main instructions")
+        #expect(ChangeDescription.filesPhrase(["scout/scripts/check-clock.py"]) == "the script \u{201C}Check clock\u{201D}")
+        #expect(ChangeDescription.filesPhrase(["scout/records/wishlist/red-carry.md"]) == "the wish-list item \u{201C}Red carry\u{201D}")
         #expect(ChangeDescription.filesPhrase(["knowledge-base/topics/a.md"]) == "the note \u{201C}a\u{201D}")
         #expect(ChangeDescription.filesPhrase(["knowledge-base/topics/a.md", "knowledge-base/topics/b.md", "knowledge-base/people/c.md"]) == "3 notes")
         #expect(ChangeDescription.filesPhrase(["scout-config.yaml", "action-items/action-items-2026-11-16.md", "README.md", "SKILL.md"])

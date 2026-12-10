@@ -12,6 +12,16 @@ Working notes for AI agents in the Scout monorepo.
 **Work in the subtree that owns the change, and read that subtree's `CLAUDE.md`
 first.** The two have different languages, test runners, and release flows.
 
+## Vocabulary and decisions
+
+- **`CONTEXT.md`** (repo root) is the glossary for both subtrees: one canonical word per concept, with the
+  words to avoid. Use its terms in code, docs, issues and PRs. A word listed under _Avoid_ that still appears
+  in code or UI is a rename waiting to happen, not a second meaning. A change that renames a term updates
+  `CONTEXT.md` in the same PR.
+- **`docs/adr/`** holds the decisions that are hard to reverse, surprising without context and a real
+  trade-off, one per file. Read the ones touching your area; a change that reverses one adds a new ADR that
+  supersedes it rather than editing the old one.
+
 ## Rules that span both subtrees
 
 - **`.claude-plugin/marketplace.json` lives at the REPO ROOT**, not in `plugin/`.
@@ -50,15 +60,15 @@ first.** The two have different languages, test runners, and release flows.
   (format: `plugin/changelog.d/README.md`). `scripts/release.sh prepare`
   assembles them into `## [X.Y.Z]` and deletes them. If the slug is generic or
   reused, add a short random suffix, and never edit a fragment main already
-  has. Never add to `## [Unreleased]` (it is kept only for PRs opened before
-  fragments, and goes once they merge) and never touch a `## [X.Y.Z]` section
-  main already has: `contract` runs `python -m scout.scripts.changelog check`
-  and fails on a bad fragment and, on PRs and in the merge queue (not on the
-  push to main), on a changed existing fragment or a changed versioned
-  section. Two exceptions: a PR into `release/vX.Y.Z` edits
-  `[X.Y.Z]` directly and adds no fragment (one there would never reach X.Y.Z),
-  and a deliberate fix to a published entry ends a commit message with the
-  trailer `Changelog-Edit-Released: X.Y.Z <why>`.
+  has. There is no `## [Unreleased]` section; never add one, and never touch a
+  `## [X.Y.Z]` section main already has: `contract` runs
+  `python -m scout.scripts.changelog check` and fails on a bad fragment or an
+  `[Unreleased]` heading and, on PRs and in the merge queue (not on the push
+  to main), on a changed existing fragment or a changed versioned section.
+  Two exceptions: a PR into `release/vX.Y.Z` edits `[X.Y.Z]` directly and
+  adds no fragment (one there would never reach X.Y.Z), and a deliberate fix
+  to a published entry ends a commit message with the trailer
+  `Changelog-Edit-Released: X.Y.Z <why>`.
 - **Issue and PR numbers come from two repos.** This repo is the former
   `Raven-Scout/scout-plugin`, renamed `Raven-Scout/Scout` when the app moved in,
   so its own `#N` numbering is scout-plugin's. The old app repo is
@@ -163,6 +173,17 @@ first.** The two have different languages, test runners, and release flows.
   `apps/macos/ScoutTests/Fixtures/delegate-status.json` and update the pins in
   `apps/macos/ScoutTests/Engine/DelegateStatusTests.swift` — all in one commit.
   It never carries a key, token, vault path or note name.
+- **The vault layout has one canonical copy too:**
+  `plugin/engine/tests/fixtures/contract/vault-layout.json`, the output of
+  `scoutctl vault layout --json` (`scout/layout.py`, layout v2, ADR 0011,
+  versioned by `schema_version`), whose paths the app's `VaultLayout`
+  constants are pinned to. Generate it from `plugin/engine`:
+  `env SCOUT_REGEN_CONTRACT=1 .venv/bin/python -m pytest tests/unit/test_vault_layout_contract.py`,
+  then from the repo root `cp` it to
+  `apps/macos/ScoutTests/Fixtures/vault-layout.json` and check the pins in
+  `apps/macos/ScoutTests/Engine/VaultLayoutContractTests.swift` — all in one
+  commit. A vault path the app hardcodes goes in `Shell/VaultLayout.swift`
+  and gets a pin there; a new layout key goes in `scout/layout.py`, never the JSON.
 - **The Claude sign-in documents have one canonical copy too:**
   `plugin/engine/tests/fixtures/contract/claude-auth.json`, the output of
   `scoutctl auth status | sign-in | verify | clear --json`
@@ -210,3 +231,20 @@ A change touching both subtrees (a new `scoutctl` subcommand the app calls, a
 snapshot schema change) lands as ONE commit, and `contract.yml` is the gate.
 That is the entire reason these repos were merged — do not split such a change
 across two PRs out of habit.
+
+## Agent skills
+
+### Issue tracker
+
+Scout Next (`de-scout-next`) tickets are draft items on the "Scout Next" project board for now; everything else
+is GitHub issues in `Raven-Scout/Scout`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default roles, each label named after its role (`needs-triage`, `needs-info`, `ready-for-agent`,
+`ready-for-human`, `wontfix`); only `wontfix` exists yet, the rest are created on first use. See
+`docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context. See "Vocabulary and decisions" above and `docs/agents/domain.md`.

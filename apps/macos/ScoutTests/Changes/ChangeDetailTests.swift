@@ -136,20 +136,20 @@ struct ChangeDetailTests {
     @Test func patternLinkOpensTheMistakeAudit() throws {
         let why = ChangeWhy(type: "pattern", ref: "pattern-288", gloss: "g", inferred: false)
         let links = DetailModel.links(for: why, vault: nil)
-        #expect(links == [.note(label: "Open the mistake audit", path: "knowledge-base/scout-mistake-audit.md")])
+        #expect(links == [.note(label: "Open the mistake audit", path: "scout/records/scout-mistake-audit.md")])
 
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("ChangeDetail-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tmp) }
         let state = AppState(configuration: .testing(scoutDirectory: tmp))
         var opened: URL?
         links[0].perform(openNote: { state.requestOpenKBNote($0) }, openFile: { opened = $0 })
-        #expect(state.pendingKBNote == "knowledge-base/scout-mistake-audit.md")
+        #expect(state.pendingKBNote == "scout/records/scout-mistake-audit.md")
         #expect(opened == nil)
     }
 
     @Test func wishlistLinkOnlyForAWellFormedSlugInsideTheVault() throws {
         let vault = FileManager.default.temporaryDirectory.appendingPathComponent("ChangeDetailVault-\(UUID().uuidString)")
-        let wishlist = vault.appendingPathComponent("docs/wishlist")
+        let wishlist = vault.appendingPathComponent("scout/records/wishlist")
         try FileManager.default.createDirectory(at: wishlist, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: vault) }
         try "x".write(to: wishlist.appendingPathComponent("red-carry.md"), atomically: true, encoding: .utf8)
@@ -163,7 +163,7 @@ struct ChangeDetailTests {
         #expect(good.count == 1)
         if case .file(_, let url) = try #require(good.first) {
             #expect(url.lastPathComponent == "red-carry.md")
-            #expect(url.resolvingSymlinksInPath().path.hasPrefix(vault.resolvingSymlinksInPath().path + "/docs/wishlist/"))
+            #expect(url.resolvingSymlinksInPath().path.hasPrefix(vault.resolvingSymlinksInPath().path + "/scout/records/wishlist/"))
         } else {
             Issue.record("expected a file link")
         }

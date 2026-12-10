@@ -379,14 +379,8 @@ struct PageLayoutTests {
         let vault = try await Self.loadedVault(); defer { vault.tearDown() }
         let service = vault.state.sessionIndexService
         let index = try #require(service.index)
-        var mode = SessionsViewMode.board
-        // The longest project name chosen: the menu label is at its widest.
-        var filter = SessionsFilter()
-        filter.projectKey = index.projects.max { $0.name.count < $1.name.count }?.key
-        let header = SessionsHeader(
-            viewMode: Binding(get: { mode }, set: { mode = $0 }),
-            filter: Binding(get: { filter }, set: { filter = $0 }),
-            counts: [:], projects: SessionsLayout.menuProjects(index: index), service: service)
+        // The counts line at its longest: every section has sessions.
+        let header = SessionsHeader(summary: SessionsPage(index: index).summary, service: service)
 
         let minimum = LayoutHarness.minimumWidth(of: header, height: 400)
         let title = LayoutHarness.size(of: Text("Sessions").font(DS.font(.display, .serif, weight: .medium)),

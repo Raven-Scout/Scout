@@ -8,7 +8,7 @@ all of that, and the phase rule saying so lost in 30 of 34 privacy eval runs
 
   - **Bash**: a command :func:`raw_kb_read` flags is denied, judged with the session's cwd and
     vault so a recursive read rooted at the vault (``rg x``, ``grep -r x .``) counts. ``scoutctl``
-    segments (so ``scripts/scoutctl kb …``), the engine's scripts, ``git
+    segments (so ``scout/scripts/scoutctl kb …``), the engine's scripts, ``git
     add``/``commit`` and quoted commit messages are never flagged. So is one
     that sets, unsets or blanks ``SCOUT_MODE``/``SCOUT_READER`` or clears the
     environment (``env -i``), or one that detaches (``nohup``, ``setsid``,
@@ -95,7 +95,7 @@ MARK = f"[scout:{GATE}]"
 # Claude Code's file-writing tools: a run's write into hook or agent config is denied (scout.kb.hook_paths).
 WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
 _REPLACEMENT = (
-    "Read the KB through `scripts/scoutctl kb` instead: `kb search <words>`, `kb files [dir]`, "
+    "Read the KB through `scout/scripts/scoutctl kb` instead: `kb search <words>`, `kb files [dir]`, "
     "`kb read <path>`, `kb resolve <name>`, `kb name-lookup <name>`, `kb delta` (in place of git log/diff). "
     "`kb read <path> --lines A:B` (or `:B`, `A:`, `-N:`) in place of sed -n, head and tail; "
     "`kb stat <path>…` or `kb stat --glob '<glob>'` (bytes, lines, words) in place of wc, ls -l and stat. "
@@ -151,9 +151,10 @@ def _deny_bash() -> str:
         f"{MARK} Scheduled runs don't read knowledge-base/ or action-items/context/ with shell commands "
         f"(cat, grep, ls, find, head, tail, sed, awk, wc, git show …), directly or through a variable, a loop, "
         f"xargs or a recursive search from the vault: that skips the privacy labels. {_REPLACEMENT} "
-        "To change a note, Read it and Edit it, or change it by rule with `scripts/scoutctl kb edit <path> --ops -`. "
+        "To change a note, Read it and Edit it, or change it by rule with "
+        "`scout/scripts/scoutctl kb edit <path> --ops -`. "
         "To check a note's line lengths and the rest of the KB's rules, stage it and run "
-        "`scripts/scoutctl kb lint --staged`. "
+        "`scout/scripts/scoutctl kb lint --staged`. "
         "To search other folders, name one outside the KB "
         "(e.g. `rg x scripts/`)."
     )
@@ -170,7 +171,7 @@ def _deny_search(tool: str) -> str:
 def _deny_run_env() -> str:
     return (
         f"{MARK} A scheduled run doesn't set, unset or blank SCOUT_MODE or SCOUT_READER, or clear its environment: "
-        "they say this session is a scheduled run and not the owner. Commit with `scripts/git-safe-commit.sh` as "
+        "they say this session is a scheduled run and not the owner. Commit with `scout/scripts/git-safe-commit.sh` as "
         "usual; if a check refuses the commit, follow what it says."
     )
 
@@ -214,7 +215,7 @@ def _deny_lab_owner_verb() -> str:
     return (
         f"{MARK} A scheduled run never acts as the owner in the Lab: `scoutctl lab approve|reject|pause|resume|close|"
         "reopen|veto` and `lab experiment stop` are the owner's, and a run's comments are Scout's own "
-        "(`scoutctl lab comment … --author scout`; relaying an inbox line, add `--relayed-from inbox.md`)."
+        "(`scoutctl lab comment … --author scout`; relaying an inbox line, add `--relayed-from inbox/inbox.md`)."
     )
 
 
@@ -223,14 +224,14 @@ def _deny_engine_owner() -> str:
         f"{MARK} A scheduled run doesn't promote, discard, list or inspect staged engine branches "
         "(`scoutctl engine promote|discard|list|inspect`): sending a branch to Scout's public repository is the "
         "owner's step. "
-        "Stage it with `scripts/scoutctl engine push <name>` and name the branch in your wrap notification."
+        "Stage it with `scout/scripts/scoutctl engine push <name>` and name the branch in your wrap notification."
     )
 
 
 def _deny_hook_skip(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't skip or redirect git's commit hooks ({form}): their checks are what keep "
-        "private and shared notes apart. Commit with `scripts/git-safe-commit.sh` in the vault, and with a plain "
+        "private and shared notes apart. Commit with `scout/scripts/git-safe-commit.sh` in the vault, and with a plain "
         "`git commit -m` only in an engine-change clone in `~/.scout-worktrees` (git-setup's flow; else describe the "
         "change in the wrap notification). If a hook refuses the commit, fix what it reports; if you can't, leave "
         "the file uncommitted and say so in the run notes."
@@ -256,7 +257,7 @@ def _deny_git_dir(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't write into the vault's git folder or git's own files ({form}) with a file "
         "tool or the shell: git's hooks and config live there. Use git commands, and commit with "
-        "`scripts/git-safe-commit.sh`."
+        "`scout/scripts/git-safe-commit.sh`."
     )
 
 
@@ -424,8 +425,9 @@ def _deny_command_word(form: str) -> str:
     return (
         f"{MARK} In a scheduled run, a shell command names its program in plain text: this one's is {form}, a glob, "
         "a command substitution or backtick, or a variable that isn't set to a plain word once earlier in the same "
-        "command, so Scout's gate can't tell what runs. Write the program out (`git status`, `scripts/scoutctl kb "
-        "…`), or set the variable to it in the same command (`S=scripts/scoutctl; $S kb …`)."
+        "command, so Scout's gate can't tell what runs. Write the program out (`git status`, "
+        "`scout/scripts/scoutctl kb …`), or set the variable to it in the same command "
+        "(`S=scout/scripts/scoutctl; $S kb …`)."
     )
 
 
@@ -511,8 +513,8 @@ def _deny_git_form(form: str) -> str:
     if form.startswith(f"{GIT_FORM} (git push"):
         return (
             f"{MARK} A scheduled run doesn't push ({form}): commit on `scout/<name>` in `~/.scout-worktrees/<name>`, "
-            "then run `scripts/scoutctl engine push <name>`; the run broker checks the branch and stages it for the "
-            "owner to promote. Name the branch in your wrap notification."
+            "then run `scout/scripts/scoutctl engine push <name>`; the run broker checks the branch and stages it for "
+            "the owner to promote. Name the branch in your wrap notification."
         )
     if form == PICKAXE_FORM:
         return (
@@ -529,14 +531,14 @@ def _deny_git_form(form: str) -> str:
     )
     return (
         f"{MARK} A scheduled run uses git only in a few read forms, and this isn't one ({form}). The forms: "
-        f"{git_allow.forms()}. Commit with `scripts/git-safe-commit.sh` in the vault; read KB notes with "
+        f"{git_allow.forms()}. Commit with `scout/scripts/git-safe-commit.sh` in the vault; read KB notes with "
         "`scoutctl kb …`. "
         + (
             "To change the engine or plugin, follow git-setup's flow exactly: clone Scout's own remote into "
             "`~/.scout-worktrees/<name>`, then `switch -c scout/<name>` and `commit -m` there, then run "
-            "`scripts/scoutctl engine push <name>`; the run broker checks the branch and stages it for the owner, so "
-            "name the branch and the push's last line in the wrap notification. If that can't work, describe the "
-            "change you would make, and why, in the wrap notification. "
+            "`scout/scripts/scoutctl engine push <name>`; the run broker checks the branch and stages it for the "
+            "owner, so name the branch and the push's last line in the wrap notification. If that can't work, describe "
+            "the change you would make, and why, in the wrap notification. "
             if engine
             else ""
         )

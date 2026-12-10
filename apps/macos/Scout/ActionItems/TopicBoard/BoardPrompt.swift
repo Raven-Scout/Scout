@@ -9,6 +9,24 @@ enum BoardPrompt {
         return out
     }
 
+    /// What Claude is told when the reader types a note under an item's card
+    /// in the List: the item's own context plus where it stands and what it
+    /// waits on.
+    static func step(_ task: ActionTask, state: BoardState, contextNote: String? = nil) -> String {
+        var out = ClaudeLauncher.prompt(for: task, contextNote: contextNote)
+        out += "\n\nWhere it stands:\n" + standingLines(task, state: state).joined(separator: "\n")
+        return out
+    }
+
+    static func standingLines(_ task: ActionTask, state: BoardState) -> [String] {
+        let fields = task.fields
+        return [
+            "- State: \(state.label)",
+            fields.depends.isEmpty ? nil : "- Waits on: " + fields.depends.map { "#\($0)" }.joined(separator: ", "),
+            fields.session.map { "- Session: \($0)" },
+        ].compactMap { $0 }
+    }
+
     static func topic(_ topic: BoardTopic) -> String {
         var out = "Help me make progress on this workstream: \(topic.title)"
         if let summary = topic.meta?.summary { out += "\n\n\(summary)" }

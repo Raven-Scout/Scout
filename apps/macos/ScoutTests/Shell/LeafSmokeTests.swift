@@ -107,95 +107,36 @@ struct LeafSmokeTests {
         ViewHost.render(BoardView(sections: [], scoutDirectory: Self.vault), size: CGSize(width: 1200, height: 400))
     }
 
-    // MARK: - Schedules master views
+    // MARK: - Schedules list
 
-    @Test("the schedules table renders, with and without a draft row")
-    func schedulesMasterTableRenders() {
+    @Test("the schedules list renders, with and without a new unsaved schedule, and with none")
+    func schedulesListRenders() {
         var selected: String? = "morning-briefing"
         let binding = Binding(get: { selected }, set: { selected = $0 })
-
+        let now = Date()
+        let agenda = SchedulesAgenda.compose(slots: SmokeFixtures.slots, now: now)
         ViewHost.render(
-            SchedulesMasterTable(slots: SmokeFixtures.slots, newDraftSlot: nil,
-                                 selectedSlotKey: binding),
+            SchedulesList(agenda: agenda, newDraftSlot: nil, selectedSlotKey: binding, now: now),
             size: CGSize(width: 900, height: 500))
         ViewHost.render(
-            SchedulesMasterTable(slots: SmokeFixtures.slots,
-                                 newDraftSlot: SmokeFixtures.slot(key: "new-slot-1"),
-                                 selectedSlotKey: binding),
-            size: CGSize(width: 900, height: 500))
+            SchedulesList(agenda: agenda, newDraftSlot: SmokeFixtures.slot(key: "new-slot-1"),
+                          selectedSlotKey: binding, now: now),
+            size: CGSize(width: 520, height: 500))
         ViewHost.render(
-            SchedulesMasterTable(slots: [], newDraftSlot: nil, selectedSlotKey: binding),
+            SchedulesList(agenda: SchedulesAgenda.compose(slots: [], now: now), newDraftSlot: nil,
+                          selectedSlotKey: binding, now: now),
             size: CGSize(width: 900, height: 200))
     }
 
-    @Test("the schedules card grid renders")
-    func schedulesMasterCardsRenders() {
-        var selected: String? = nil
-        let binding = Binding(get: { selected }, set: { selected = $0 })
-        ViewHost.render(
-            SchedulesMasterCards(slots: SmokeFixtures.slots, newDraftSlot: nil,
-                                 selectedSlotKey: binding),
-            size: CGSize(width: 900, height: 600))
-        ViewHost.render(
-            SchedulesMasterCards(slots: [],
-                                 newDraftSlot: SmokeFixtures.slot(key: "new-slot-1"),
-                                 selectedSlotKey: binding),
-            size: CGSize(width: 900, height: 300))
-    }
-
-    @Test("a slot card renders for every type, selected and not")
-    func slotCardRendersEveryType() {
+    @Test("a schedule row renders for every type, next, selected and narrow")
+    func schedulesListRowRendersEveryType() {
         for type in [SlotType.briefing, .consolidation, .dreaming, .research, .manual] {
-            for selected in [false, true] {
-                ViewHost.render(
-                    SlotCard(slot: SmokeFixtures.slot(type: type), isSelected: selected),
-                    size: CGSize(width: 300, height: 180))
-            }
-        }
-    }
-
-    @Test("a slot table row renders for every type")
-    func slotTableRowRendersEveryType() {
-        for type in [SlotType.briefing, .consolidation, .dreaming, .research, .manual] {
+            let row = SchedulesAgenda.Row(slot: SmokeFixtures.slot(type: type), nextStart: Date().addingTimeInterval(1800))
+            ViewHost.render(SchedulesListRow(row: row, isNext: true, note: "in 30 min"),
+                            size: CGSize(width: 900, height: 40))
             ViewHost.render(
-                SlotTableRow(slot: SmokeFixtures.slot(type: type), isSelected: false,
-                             nameWidth: 220),
-                size: CGSize(width: 900, height: 40))
-        }
-        ViewHost.render(
-            SlotTableRow(slot: SmokeFixtures.slot(), isSelected: true, nameWidth: 160),
-            size: CGSize(width: 700, height: 40))
-    }
-
-    // MARK: - Schedule pills
-
-    @Test("the weekday strip renders across weekday sets")
-    func dayCircleStripRenders() {
-        let sets: [Set<String>] = [
-            [],
-            ["Mon", "Tue", "Wed", "Thu", "Fri"],
-            ["Sat", "Sun"],
-            ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
-        ]
-        for days in sets {
-            ViewHost.render(
-                DayCircleStrip(activeDays: days, typeColor: DS.SlotType.briefing,
-                               diameter: 14),
-                size: CGSize(width: 200, height: 24))
-        }
-    }
-
-    @Test("the on-miss pill renders for every policy")
-    func onMissPillRendersEveryPolicy() {
-        for policy in [OnMissPolicy.fire, .skip] {
-            ViewHost.render(OnMissPill(policy: policy), size: CGSize(width: 90, height: 22))
-        }
-    }
-
-    @Test("the type pill renders for every slot type")
-    func typePillRendersEveryType() {
-        for type in [SlotType.briefing, .consolidation, .dreaming, .research, .manual] {
-            ViewHost.render(TypePill(type: type), size: CGSize(width: 120, height: 22))
+                SchedulesListRow(row: row, isSelected: true, layout: SchedulesRowLayout(available: 480)),
+                size: CGSize(width: 480, height: 40))
         }
     }
 

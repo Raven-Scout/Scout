@@ -22,7 +22,7 @@ TEMPLATES = REPO_ROOT / "templates"
 RUNNERS = ("run-scout.sh.tmpl", "run-dreaming.sh.tmpl", "run-research.sh.tmpl", "run-respond.sh.tmpl")
 START = "# git reads its global config from ~/.gitconfig"
 END = 'echo "=== git config: $SCOUT_GIT_CONFIG_PIN ===" >> "$LOG_FILE"\n'
-CLAUDE_LAUNCH = '"$SCOUT_DIR/scripts/claude-with-retry.sh"'
+CLAUDE_LAUNCH = '"$SCOUT_DIR/scout/scripts/claude-with-retry.sh"'
 ACCOUNT_HOME = pwd.getpwuid(os.getuid()).pw_dir
 
 

@@ -383,5 +383,5 @@ def test_a_denied_interpreter_read_points_at_kb_lint_for_line_lengths(home: Path
     assert out is not None
     reason = out["hookSpecificOutput"]["permissionDecisionReason"]
     assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
-    assert "`scripts/scoutctl kb lint --staged`" in reason
+    assert "`scout/scripts/scoutctl kb lint --staged`" in reason
     assert "line lengths" in reason

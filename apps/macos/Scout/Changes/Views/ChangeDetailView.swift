@@ -35,7 +35,7 @@ nonisolated struct DetailMultiple: Equatable, Sendable {
 
 /// The words and numbers behind the change list and the change detail. Pure.
 nonisolated enum DetailModel {
-    static let mistakeAuditPath = "knowledge-base/scout-mistake-audit.md"
+    static let mistakeAuditPath = VaultLayout.mistakeAudit
     static let undoQueuedMessage = "Undo queued: the next dreaming run takes back the lines this change made."
     static let wrongRecordedMessage = "Noted: this verdict is marked wrong."
     static let invalidMessage = "Scout can't do that for this change."
@@ -134,13 +134,13 @@ nonisolated enum DetailModel {
         return alnum(bytes[0]) && bytes.dropFirst().allSatisfy { alnum($0) || $0 == UInt8(ascii: "-") }
     }
 
-    /// `docs/wishlist/<slug>.md` under the vault, when the slug is well formed and the file is really
+    /// `<VaultLayout.wishlistDir>/<slug>.md` under the vault, when the slug is well formed and the file is really
     /// inside the vault's wishlist folder once symlinks are followed. The slug is engine input.
     static func wishlistURL(slug: String, vault: URL?, exists: (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path) }) -> URL? {
         guard isWishlistSlug(slug), let vault else { return nil }
         let root = vault.resolvingSymlinksInPath().standardizedFileURL
-        let file = root.appendingPathComponent("docs/wishlist/\(slug).md").resolvingSymlinksInPath().standardizedFileURL
-        guard file.path.hasPrefix(root.path + "/docs/wishlist/"), exists(file) else { return nil }
+        let file = root.appendingPathComponent("\(VaultLayout.wishlistDir)/\(slug).md").resolvingSymlinksInPath().standardizedFileURL
+        guard file.path.hasPrefix(root.path + "/\(VaultLayout.wishlistDir)/"), exists(file) else { return nil }
         return file
     }
 

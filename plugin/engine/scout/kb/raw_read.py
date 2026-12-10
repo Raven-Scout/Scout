@@ -123,7 +123,7 @@ _READ_VALUE_FLAGS = {
 # (`kb read` prints a note's labelled text: reading that through a pipe or a variable is fine.)
 _KB_SOURCE = re.compile(
     r"(?:knowledge-base|knowledge_base|action-items/context)"
-    r"|\b(?i:scoutctl)\s+kb\s+(?:files|search|resolve|name-lookup|delta|structure|query|related|traverse|path|paths|neighbors|backlinks|link-gaps|stat)\b"
+    r"|\b(?i:scoutctl)\s+kb\s+(?:files|search|resolve|name-lookup|delta|structure|query|related|traverse|path|paths|neighbors|via|backlinks|link-gaps|stat)\b"
     r"|\b(?i:scoutctl)\s+query\s+(?:search|related)\b"
 )
 # knowledge-base/ontology/schema.yaml and parser.py are tooling, not notes: reading them is fine.
@@ -1795,6 +1795,14 @@ def _fed_sender_reads(name: str, raw: list[str], args: list[str]) -> bool:
     return found is not None and any(_names_kb(w) for w in [*(w for w, _ in found.reads), *found.literal])
 
 
+def _scoutctl_reads_kb(args: list[str]) -> bool:
+    """A scoutctl call whose ``--file``/``--<what>-file`` names the KB (:func:`scout.kb.other_reads.scoutctl_reads`):
+    scoutctl reads that path raw, past ``scoutctl kb``'s labels (review of #913)."""
+    from scout.kb.other_reads import scoutctl_reads
+
+    return any(_names_kb(word) for word in scoutctl_reads(args))
+
+
 def _judge(command: str, in_kb: bool, cwd: str | None, vault: str | None, env: Mapping[str, str]) -> bool:
     """Every rule but the recursive-read one, on main's split (which also splits inside quotes, so
     every command main denied is still denied)."""
@@ -1807,6 +1815,8 @@ def _judge(command: str, in_kb: bool, cwd: str | None, vault: str | None, env: M
             for segment in _SEGMENTS.split(piece):
                 raw = segment.split()
                 if raw and raw[0].rsplit("/", 1)[-1] == "scoutctl":
+                    if _scoutctl_reads_kb(raw[1:]):
+                        return True
                     continue
                 if _KB_REDIRECT.search(segment):
                     return True
@@ -1817,6 +1827,8 @@ def _judge(command: str, in_kb: bool, cwd: str | None, vault: str | None, env: M
                 name, args = _command_name(words[0]), words[1:]
                 rest = " ".join(args)
                 if name == "scoutctl":
+                    if _scoutctl_reads_kb(args):
+                        return True
                     continue
                 seg_in_kb = in_kb if stripped.chdir is None else _names_kb(stripped.chdir)
                 if name in ("cd", "pushd"):

@@ -1,5 +1,8 @@
 import SwiftUI
 
+/// The Schedules page: what Scout is going to run and when, as one list of
+/// what is still to come, each schedule one row that opens its editor beside
+/// the list. How earlier runs went is the Health page's.
 struct SchedulesView: View {
     @EnvironmentObject var service: ScheduleEditService
     @EnvironmentObject var appState: AppState
@@ -7,17 +10,14 @@ struct SchedulesView: View {
     @EnvironmentObject var vaultUndo: VaultUndoController
     @Environment(\.undoManager) private var undoManager
 
-    @SceneStorage("schedulesView") private var viewMode: SchedulesViewMode = .table
-    @State private var filterMode: SchedulesFilterMode = .all
     @State private var selectedSlotKey: String?
     @State private var newDraftSlot: Slot?
 
     @State private var staleBannerVisible = false
     @State private var stalenessDetail: String?
     @State private var errorProblem: Problem?
-    /// A Run now from this page that didn't start (UI audit #56): the
-    /// engine's words go behind Details.
-    @State private var fireNowProblem: Problem?
+    /// Where a click on a one-off run button has got to (`OneOffRuns`).
+    @State private var oneOff: OneOffRuns.Phase = .idle
     /// A load this page asked for is in flight: on opening, Retry, or Reload
     /// now. A schedule the service already holds stays on screen meanwhile;
     /// this only turns a failed load's error into the spinner while the page
@@ -40,38 +40,35 @@ struct SchedulesView: View {
         RunOutcomeDisplay.slotWarnings(appState.runLedgerService.health)
     }
 
-    /// Whether the close button or Esc may hide the detail pane. Only a
-    /// compact pane closes, and never over a new slot or unsaved edits:
-    /// `SlotDraftStore` would keep them, but a pane that vanishes over them
-    /// leaves no sign they exist.
+    /// Whether the close button or Esc may hide the detail pane: never over
+    /// a new schedule or unsaved edits, which Save or Revert settle first.
     nonisolated static func canCloseDetail(pane: DetailPaneLayout, isNewDraft: Bool, isDirty: Bool) -> Bool {
         guard case .shown(_, closable: true) = pane else { return false }
         return !isNewDraft && !isDirty
     }
 
     var body: some View {
-        let pane = DetailPaneLayout.layout(pageWidth: pageWidth, hasSelection: detailSlot != nil)
+        // The editor takes room only while a row is open.
+        let pane = DetailPaneLayout.layout(pageWidth: pageWidth, hasSelection: detailSlot != nil, hidesWhenEmpty: true)
         HStack(spacing: 0) {
             masterPane
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            if case .shown(let width, let closable) = pane {
+            if case .shown(let width, _) = pane, let slot = detailSlot {
                 Divider()
                 SchedulesDetailPane(
-                    slot: detailSlot,
+                    slot: slot,
                     isNewDraft: detailIsNewDraft,
                     onSave: handleSave,
                     onDelete: handleDelete,
-                    onFireNow: handleFireNow,
                     onRevertNewDraft: detailIsNewDraft ? { finishNewDraft(key: newDraftSlot?.key); selectedSlotKey = nil } : nil,
                     defaultModel: modelSettings.settings?.default.model,
                     onDirtyChange: { detailIsDirty = $0 },
-                    existingKeys: Set(service.slots.map(\.key)),
-                    firingKeys: appState.firingSlotKeys
+                    existingKeys: Set(service.slots.map(\.key))
                 )
                 .frame(width: width)
                 .overlay(alignment: .topTrailing) {
-                    if closable && Self.canCloseDetail(pane: pane, isNewDraft: detailIsNewDraft, isDirty: detailIsDirty) {
-                        DetailPaneCloseButton(help: "Close schedule details") { selectedSlotKey = nil }
+                    if Self.canCloseDetail(pane: pane, isNewDraft: detailIsNewDraft, isDirty: detailIsDirty) {
+                        DetailPaneCloseButton(help: "Close schedule settings") { selectedSlotKey = nil }
                     }
                 }
             }
@@ -120,53 +117,111 @@ struct SchedulesView: View {
 
     // MARK: - Master pane
 
-    @ViewBuilder
+    /// What the header and the list both go by, read once per draw.
+    private struct Moment {
+        let now: Date
+        let hold: SchedulesAgenda.Hold
+        let agenda: SchedulesAgenda
+    }
+
+    /// Whether a usage limit is holding the runs. Unknown until the run
+    /// history has been read: the page promises no start before then.
+    private func hold(now: Date) -> SchedulesAgenda.Hold {
+        guard appState.runLedgerService.state != .loading else { return .unknown }
+        guard let pause = TodayNextLine.pause(appState, now: now) else { return .none }
+        return .held(until: pause.until)
+    }
+
     private var masterPane: some View {
+        // Redrawn when the run history changes (a usage limit, a schedule's
+        // warning, a run starting) and each minute (the countdown): `AppState`
+        // re-publishes none of those.
+        Observing(appState.runLedgerService, appState.sessionLogService, MinuteTick.shared) {
+            let now = Date()
+            let held = hold(now: now)
+            masterPane(Moment(now: now, hold: held,
+                              agenda: SchedulesAgenda.compose(slots: service.slots, now: now, hold: held)))
+        }
+    }
+
+    @ViewBuilder
+    private func masterPane(_ moment: Moment) -> some View {
+        let isLoaded = service.loadState == .loaded
         VStack(alignment: .leading, spacing: 0) {
             SchedulesHeader(
-                isLoaded: service.loadState == .loaded,
-                slotCount: service.slots.count,
-                typeCount: typeCount,
-                viewMode: $viewMode,
+                subtitle: SchedulesHeader.subtitle(
+                    isLoaded: isLoaded,
+                    slotCount: service.slots.count,
+                    historyLoaded: moment.hold != .unknown,
+                    held: SchedulesAgenda.heldSentence(moment.hold, now: moment.now),
+                    next: SchedulesAgenda.nextSentence(moment.agenda.next, now: moment.now)),
                 onAddSlot: addDraftSlot,
-                canAddSlot: service.loadState == .loaded
+                canAddSlot: isLoaded
             )
             Divider().background(DS.Rule.hard)
 
+            if Self.showsOneOffRuns(loadState: service.loadState) {
+                oneOffRuns(moment)
+                Divider().background(DS.Rule.soft)
+            }
             if staleBannerVisible {
                 staleBanner
             }
             if let problem = errorProblem {
                 errorBanner(problem)
             }
-            if let problem = fireNowProblem {
-                ProblemView(problem: problem, onDismiss: { fireNowProblem = nil })
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 8)
-            }
             if !drafts.droppedSlotNames.isEmpty {
                 droppedEditsBanner
             }
 
-            if Self.showsFilterChips(loadState: service.loadState, slotCount: service.slots.count) {
-                SchedulesFilterChips(filterMode: $filterMode, slots: service.slots)
-                Divider().background(DS.Rule.soft)
-            }
-
-            content
+            content(moment)
         }
     }
 
-    /// The filter chips count schedules ("All 3"), so they show only for a
-    /// loaded schedule with something in it: never "All 0" while the page
-    /// doesn't yet know what the schedule holds.
-    static func showsFilterChips(loadState: ScheduleLoadState, slotCount: Int) -> Bool {
-        loadState == .loaded && slotCount > 0
+    // MARK: - One-off runs
+
+    /// The one-off run buttons show once the engine can start such a run
+    /// (`OneOffRuns.engineCanStartThem`), on a schedule that has loaded.
+    static func showsOneOffRuns(loadState: ScheduleLoadState, engineCanStartThem: Bool = OneOffRuns.engineCanStartThem) -> Bool {
+        engineCanStartThem && loadState == .loaded
     }
 
+    @ViewBuilder
+    private func oneOffRuns(_ moment: Moment) -> some View {
+        let running = appState.sessionLogService.runs.first { $0.status == .running }?.displayName
+        VStack(alignment: .leading, spacing: 8) {
+            OneOffRunBar(
+                phase: oneOff,
+                blockedReason: OneOffRuns.blockedReason(
+                    held: SchedulesAgenda.heldSentence(moment.hold, now: moment.now), runningName: running),
+                onStart: startOneOff)
+            if let problem = OneOffRuns.failedProblem(oneOff) {
+                ProblemView(problem: problem, onDismiss: { oneOff = .idle })
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 10)
+    }
+
+    private func startOneOff(_ kind: OneOffRunKind) {
+        guard OneOffRuns.engineCanStartThem, !oneOff.isStarting else { return }
+        oneOff = .starting(kind)
+        Task {
+            let failure = await OneOffRuns.start(
+                kind, runner: appState.runner, scoutctl: appState.scoutctlExecutable,
+                argumentsPrefix: appState.scoutctlArgumentsPrefix, workingDirectory: appState.scoutDirectory)
+            oneOff = failure.map { .failed(kind, details: $0) } ?? .started(kind)
+            // "Started" is news for a minute, not a standing fact.
+            try? await Task.sleep(for: .seconds(60))
+            if oneOff == .started(kind) { oneOff = .idle }
+        }
+    }
+
+    // MARK: - Content
+
     /// What the master pane shows. A failed load is its own state: showing the
-    /// empty state there would offer "+ Add slot" on a page that doesn't know
-    /// what schedule.yaml holds.
+    /// empty state there would offer "Add schedule" on a page that doesn't
+    /// know what the schedule holds.
     enum ContentState: Equatable {
         case loading
         case loadFailed(String)
@@ -196,11 +251,11 @@ struct SchedulesView: View {
     }
 
     @ViewBuilder
-    private var content: some View {
+    private func content(_ moment: Moment) -> some View {
         switch Self.contentState(
             loadState: service.loadState,
             isRefreshing: isRefreshing,
-            hasVisibleSlots: !filteredSlots.isEmpty,
+            hasVisibleSlots: !service.slots.isEmpty,
             hasNewDraft: newDraftSlot != nil
         ) {
         case .loading:
@@ -215,27 +270,23 @@ struct SchedulesView: View {
         case .empty:
             emptyState
         case .slots:
-            switch viewMode {
-            case .table, .cards:
-                // One list around both, so the picker keeps its focus.
-                // Observing redraws only the list when the run ledger changes
-                // (slot warnings), not the whole page.
-                Observing(appState.runLedgerService) {
-                    SchedulesMasterList(
-                        cards: viewMode == .cards,
-                        slots: filteredSlots,
-                        newDraftSlot: newDraftSlot,
-                        selectedSlotKey: $selectedSlotKey,
-                        warnings: slotWarnings
-                    )
-                }
-            case .timeline:
-                SchedulesTimelineView(
-                    slots: filteredSlots,
-                    selectedSlotKey: $selectedSlotKey
-                )
-            }
+            SchedulesList(
+                agenda: moment.agenda,
+                newDraftSlot: newDraftSlot,
+                selectedSlotKey: $selectedSlotKey,
+                warnings: slotWarnings,
+                unsavedKeys: Self.unsavedKeys(service.slots, drafts: drafts),
+                now: moment.now,
+                hold: moment.hold,
+                onOpenHealth: { appState.requestedSidebar = .health }
+            )
         }
+    }
+
+    /// The saved schedules holding edits that aren't saved yet, which the
+    /// list marks so a closed editor doesn't hide them.
+    static func unsavedKeys(_ slots: [Slot], drafts: SlotDraftStore) -> Set<String> {
+        Set(slots.map(\.key).filter { drafts.hasDraft(for: $0) })
     }
 
     @ViewBuilder
@@ -270,7 +321,7 @@ struct SchedulesView: View {
                 .foregroundStyle(DS.Ink.p3)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 420)
-            Button("+ Add schedule") { addDraftSlot() }
+            Button("Add schedule") { addDraftSlot() }
                 .buttonStyle(.dsPrimary)
             Spacer()
         }
@@ -304,21 +355,6 @@ struct SchedulesView: View {
     }
 
     // MARK: - Derived values
-
-    /// The schedules every view lists, in the order it lists them.
-    private var filteredSlots: [Slot] {
-        Self.listedSlots(service.slots, filter: filterMode)
-    }
-
-    /// The chosen filter's schedules by time of day (`SchedulesOrder`), for
-    /// the Table, Cards and Timeline views and the arrow keys alike.
-    static func listedSlots(_ slots: [Slot], filter: SchedulesFilterMode) -> [Slot] {
-        SchedulesOrder.byTimeOfDay(filter.apply(to: slots))
-    }
-
-    private var typeCount: Int {
-        Set(service.slots.map(\.type)).count
-    }
 
     private var detailSlot: Slot? {
         if let key = selectedSlotKey {
@@ -539,27 +575,5 @@ struct SchedulesView: View {
             .restoring(change) { change, direction in try await service.restore(change, direction) },
             with: undoManager
         ) {}
-    }
-
-    private func handleFireNow(_ key: String) async {
-        fireNowProblem = nil
-        await appState.fireNow(slotKey: key)
-        fireNowProblem = Self.fireNowProblem(appState.fireNowError, slotKey: key)
-    }
-
-    /// The banner for a Run now that didn't start, or nil when it did.
-    /// `AppState.fireNowError` carries scoutctl's own words, which go
-    /// behind Details, never on a visible line.
-    static func fireNowProblem(_ error: String?, slotKey: String) -> Problem? {
-        guard let error, !error.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        let name = DisplayName.slotKey(slotKey)
-        if error.contains("already being started") {
-            return Problem(severity: .info, title: "\(name) is already starting",
-                           impact: "Scout ignored the second Run now.", details: error)
-        }
-        return Problem(severity: .error, title: "Couldn't start \(name)",
-                       impact: "Scout's engine didn't start the run.",
-                       fix: "Try again in a minute. If it keeps failing, open Settings ▸ Engine and choose Check now.",
-                       details: error)
     }
 }

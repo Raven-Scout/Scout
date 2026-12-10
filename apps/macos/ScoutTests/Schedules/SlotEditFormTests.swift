@@ -73,5 +73,100 @@ struct SlotEditFormTests {
         #expect(SlotEditForm.requiresTypeChangeConfirmation(draft: draft, live: Self.sampleSlot) == false)
         draft.type = .consolidation
         #expect(SlotEditForm.requiresTypeChangeConfirmation(draft: draft, live: Self.sampleSlot) == true)
+        // A new schedule has no kind to change from: picking one is part of adding it.
+        #expect(!SlotEditForm.requiresTypeChangeConfirmation(draft: draft, live: Self.sampleSlot, isNewDraft: true))
+    }
+
+    // MARK: - A new schedule's name
+
+    @Test("a typed name becomes the file's name: lowercase, one dash for anything else",
+          arguments: [("Evening research", "evening-research"), ("  Friday  wrap-up! ", "friday-wrap-up"),
+                      ("Café run", "cafe-run"), ("Tidy_notes (late)", "tidy-notes-late"),
+                      ("morning-briefing", "morning-briefing"), ("7am check", "7am-check"),
+                      ("!!!", ""), ("", "")])
+    func nameBecomesKey(_ name: String, _ key: String) {
+        #expect(SlotDraft.key(fromName: name) == key)
+    }
+
+    @Test("every name the form can make from letters is one the schedule file accepts")
+    func derivedKeysAreValid() {
+        for name in ["Evening research", "Café run", "A", "Tidy_notes (late)", "Weekly  review — long"] {
+            #expect(SlotDraft.validateSlotKey(SlotDraft.key(fromName: name)) == nil, "\(name)")
+        }
+    }
+
+    @Test("a name the file can't hold says why, in words about the name")
+    func nameErrors() {
+        // Nothing typed is not an error under the field; Save says "Enter a name".
+        #expect(SlotEditForm.nameError(name: "", key: "", takenKeys: []) == nil)
+        #expect(SlotEditForm.nameError(name: "   ", key: "", takenKeys: []) == nil)
+        #expect(SlotEditForm.nameError(name: "!!!", key: "", takenKeys: []) == SlotValidationMessage.unusableName)
+        #expect(SlotEditForm.nameError(name: "7am check", key: "7am-check", takenKeys: [])
+                == SlotValidationMessage.badName)
+        #expect(SlotEditForm.nameError(name: "Research", key: "research", takenKeys: ["research"])
+                == SlotValidationMessage.duplicateName("research"))
+        #expect(SlotEditForm.nameError(name: "Yes", key: "yes", takenKeys: []) == SlotValidationMessage.reservedName("yes"))
+        #expect(SlotEditForm.nameError(name: "Evening research", key: "evening-research", takenKeys: ["research"]) == nil)
+        for message in [SlotValidationMessage.badName, SlotValidationMessage.unusableName] {
+            for jargon in ["lowercase", "dash", "kebab", "key"] {
+                #expect(!message.contains(jargon), "\(message) still says \(jargon)")
+            }
+        }
+    }
+
+    @Test("the hint shows how the list will name it only when that differs from what was typed")
+    func nameHint() {
+        let fixed = "You can't rename a schedule after you save it."
+        #expect(SlotEditForm.nameHint(name: "", key: "") == fixed)
+        #expect(SlotEditForm.nameHint(name: "Evening research", key: "evening-research") == fixed)
+        #expect(SlotEditForm.nameHint(name: "EVENING research!", key: "evening-research")
+                == "It will be listed as Evening research. \(fixed)")
+    }
+
+    @Test("a new schedule opens with no name; one typed earlier comes back as the list will show it")
+    func newScheduleOpensUnnamed() {
+        let placeholder = SchedulesView.makeNewDraftSlot(key: "new-slot-1")
+        let fresh = SlotEditForm.openingDraft(SlotDraft(from: placeholder), live: placeholder, isNewDraft: true)
+        #expect(fresh.key.isEmpty)
+        #expect(SlotEditForm.openingName(fresh, isNewDraft: true).isEmpty)
+        // So Save stays off until a name is typed.
+        #expect(SlotEditForm.saveBlockedReason(draft: fresh, live: placeholder, isNewDraft: true, existingKeys: [])
+                == SlotValidationMessage.emptyName)
+
+        var typed = SlotDraft(from: placeholder)
+        typed.key = "evening-research"
+        let reopened = SlotEditForm.openingDraft(typed, live: placeholder, isNewDraft: true)
+        #expect(reopened.key == "evening-research")
+        #expect(SlotEditForm.openingName(reopened, isNewDraft: true) == "Evening research")
+
+        // A saved schedule keeps its key and shows no name field.
+        let saved = SlotEditForm.openingDraft(SlotDraft(from: Self.sampleSlot), live: Self.sampleSlot, isNewDraft: false)
+        #expect(saved.key == "morning-briefing")
+        #expect(SlotEditForm.openingName(saved, isNewDraft: false).isEmpty)
+    }
+
+    // MARK: - Kind of work and its script
+
+    @Test("choosing a kind of work moves the script with it")
+    func kindMovesTheScript() {
+        var draft = SlotDraft(from: Self.sampleSlot)
+        draft.setKind(.research)
+        #expect(draft.type == .research)
+        #expect(draft.runner == "run-research.sh")
+        draft.setKind(.dreaming)
+        #expect(draft.runner == "run-dreaming.sh")
+        draft.setKind(.consolidation)
+        #expect(draft.runner == "run-scout.sh")
+        draft.setKind(.briefing)
+        #expect(draft.runner == "run-scout.sh")
+    }
+
+    @Test("a script the user set stays when the kind changes")
+    func ownScriptStays() {
+        var draft = SlotDraft(from: Self.sampleSlot)
+        draft.runner = "run-respond.sh"
+        draft.setKind(.research)
+        #expect(draft.type == .research)
+        #expect(draft.runner == "run-respond.sh")
     }
 }

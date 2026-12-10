@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from scout import layout
 from scout.changes.models import SUMMARY_MAX, Why
 from scout.yaml_safe import load_yaml
 
@@ -19,9 +20,6 @@ VERDICT = "A test found the earlier change hurt"
 RESEARCH = "From research"
 ENGAGEMENT = "How much you use Scout"
 TITLE_MAX = SUMMARY_MAX
-AUDIT_FILE = "knowledge-base/scout-mistake-audit.md"
-AUDIT_DIR = "knowledge-base/scout-mistake-audit"
-WISHLIST_DIR = "docs/wishlist"
 _MAX_BYTES = 4 * 1024 * 1024
 _FIXED = {"owner-ask": OWNER_ASK, "verdict": VERDICT, "research": RESEARCH}
 _PATTERN_REF_RE = re.compile(r"^pattern[-:]#?(\d+)$")
@@ -82,18 +80,21 @@ class Glossary:
 
     def __init__(self, vault: Path) -> None:
         self._vault = vault
+        self._layout = layout.for_vault(vault)  # the mistake audit and the wishlist where this vault keeps them
         self._patterns: dict[str, str] | None = None
 
     def _load_patterns(self) -> dict[str, str]:
         found: dict[str, str] = {}
-        text = read_note(self._vault / AUDIT_FILE) or ""
+        text = read_note(self._vault / self._layout["mistake_audit"]) or ""
         # Headings first: a summary-table row only fills in a pattern no heading named; list lines are evidence.
         for regex in (_HEADING_RE, _ROW_RE):
             for hit in regex.finditer(text):
                 title = _clean(hit.group(2))
                 if title:
                     found.setdefault(hit.group(1), title)
-        for path in sorted((self._vault / AUDIT_DIR).glob("*.md")):  # a pattern's own file names it best
+        for path in sorted(
+            (self._vault / self._layout["mistake_audit_dir"]).glob("*.md")
+        ):  # a pattern's own file names it best
             named = _FILE_RE.match(path.stem)
             body = read_note(path) if named else None
             title = _title_of_file(body) if body else None
@@ -109,7 +110,7 @@ class Glossary:
     def wishlist(self, slug: str) -> str | None:
         if not _SLUG_RE.match(slug) or ".." in slug:
             return None
-        text = read_note(self._vault / WISHLIST_DIR / f"{slug.removesuffix('.md')}.md")
+        text = read_note(self._vault / self._layout["wishlist_dir"] / f"{slug.removesuffix('.md')}.md")
         meta = _frontmatter(text) if text else None
         title = meta.get("title") if meta else None
         return _clean(title) if isinstance(title, str) else None

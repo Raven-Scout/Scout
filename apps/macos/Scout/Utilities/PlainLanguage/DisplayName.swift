@@ -189,9 +189,11 @@ nonisolated enum DisplayName {
     ]
 
     /// What a schedule does when the Mac was asleep at its time. Mirrors
-    /// `_apply_miss_rules` in `plugin/engine/scout/scripts/schedule_tick.py`:
-    /// since #193 `skip` fires late inside the catch-up window exactly like
-    /// `fire`, and `collapse` runs only the latest missed schedule of its kind.
+    /// `_asleep_skips` and `_apply_miss_rules` in
+    /// `plugin/engine/scout/scripts/schedule_tick.py`: `skip` drops a run the
+    /// Mac was asleep or off for (a run that is only late because Scout was
+    /// busy still runs), `fire` runs it late inside the catch-up window, and
+    /// `collapse` runs only the latest missed schedule of its kind.
     static func onMiss(_ policy: OnMissPolicy) -> PlainExplanation {
         switch policy {
         case .fire:
@@ -201,7 +203,7 @@ nonisolated enum DisplayName {
         case .skip:
             return PlainExplanation(
                 title: "Skip",
-                why: "Runs late if the Mac wakes within the catch-up window; otherwise waits for the next time. Today this works the same as Run late.")
+                why: "Runs only on time. If the Mac was asleep or off at its time, that run is skipped and the schedule waits for its next time. If Scout was only busy with another run, it still runs when that one ends.")
         case .collapse:
             return PlainExplanation(
                 title: "Latest only",

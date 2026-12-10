@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
+from scout import layout
 from scout.changes.gloss import read_note
 from scout.changes.models import SCHEMA_VERSION
 from scout.changes.report import changes_report, engagement_report
@@ -37,10 +38,10 @@ def _local_start(day: date, tz: ZoneInfo) -> datetime:
 
 
 def _wishlist(vault: Path) -> list[dict[str, str]]:
-    """Open or in-progress items of ``docs/wishlist/*.md``, high priority first, then oldest; a file that doesn't parse,
-    a symlink or an oversized file is skipped."""
+    """Open or in-progress items of the wishlist (``scout/records/wishlist/*.md``, ``docs/wishlist/`` before layout
+    v2), high priority first, then oldest; a file that doesn't parse, a symlink or an oversized file is skipped."""
     items: list[tuple[int, str, str, str]] = []
-    folder = vault / "docs" / "wishlist"
+    folder = vault / layout.for_vault(vault)["wishlist_dir"]
     for path in sorted(folder.glob("*.md")):
         text = read_note(path)  # never a symlink, a huge file or one that isn't UTF-8
         if text is None:

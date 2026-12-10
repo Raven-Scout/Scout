@@ -35,6 +35,7 @@ from typing import Any
 
 import yaml
 
+from scout import layout
 from scout.kb.frontmatter import frontmatter_block
 from scout.kb.privacy import Label, load_frontmatter_yaml, load_policy
 from scout.kb.reader import ELSEWHERE_READER, delegate_id, is_delegate_id, resolve_reader
@@ -47,26 +48,31 @@ AGENT_ENV = "SCOUT_AGENT"
 
 VERBS = ("info", "search", "get", "related", "changes", "list", "links")
 
-# Where `query search` looks, by --in. "kb" is the default: the KB's notes, not drafts or raw files.
+# Where `query search` looks, by --in. "kb" is the default: the KB's notes, not drafts or raw files. The per-space
+# kinds (projects, topics, sources, meetings) are written for layout v2 (every space's folder of that kind) and
+# resolved for the vault's own layout by _scope_globs.
 SCOPES: dict[str, tuple[str, ...]] = {
     "kb": ("knowledge-base/**/*.md",),
-    "projects": ("knowledge-base/projects/**/*.md",),
-    "people": ("knowledge-base/people/**/*.md",),
-    "topics": ("knowledge-base/topics/**/*.md",),
-    "sources": ("knowledge-base/sources/**/*.md",),
-    "meetings": ("meetings/**/*.md",),
+    "projects": (layout.SPACE_PATHS["projects"].format(space="*") + "/**/*.md",),
+    "people": ("knowledge-base/people/**/*.md", layout.SPACE_PATHS["people"].format(space="*") + "/**/*.md"),
+    "topics": (layout.SPACE_PATHS["topics"].format(space="*") + "/**/*.md",),
+    "sources": (layout.SPACE_PATHS["sources"].format(space="*") + "/**/*.md",),
+    "meetings": (layout.SPACE_PATHS["meetings"].format(space="*") + "/**/*.md",),
     "action-items": ("action-items/**/*.md",),
     "all": ("**/*.md",),
 }
-# A hit in a canonical folder outranks the same hit in a log or an archive.
-_FOLDER_WEIGHT = (
-    ("knowledge-base/projects/", 3.0),
-    ("knowledge-base/people/", 2.0),
-    ("knowledge-base/topics/", 2.0),
-    ("knowledge-base/ontology/entities/", 2.0),
-    ("knowledge-base/sources/", 1.0),
+_SPACE_SCOPES = ("projects", "topics", "sources", "meetings")
+# A hit in a canonical folder outranks the same hit in a log or an archive. A folder kind counts whether it sits
+# right under knowledge-base/ (layout v1, or the identity notes) or in a space (layout v2).
+_KIND_WEIGHT = {"projects": 3.0, "people": 2.0, "topics": 2.0, "organizations": 2.0, "sources": 1.0}
+_ENTITIES_PREFIX = layout.V2["entities_dir"] + "/"
+_DEMOTED = (
+    "/archive/",
+    "/archived/",
+    layout.V1["session_log_dir"] + "/",
+    layout.V2["session_log_dir"] + "/",
+    layout.V2["kb_index"],
 )
-_DEMOTED = ("/archive/", "/archived/", "knowledge-base/session-log/", "knowledge-base/knowledge-base.md")
 # The dated daily lists (``action-items/action-items-YYYY-MM-DD.md``, a thousand and more of
 # them) repeat the same task day after day: outside ``--in action-items`` they rank below a note.
 _DAILY_LISTS = "action-items/"
@@ -305,7 +311,20 @@ def _terms(text: str) -> list[str]:
 def _folder_weight(rel: str) -> float:
     if any(d in rel for d in _DEMOTED) or rel.startswith(_DAILY_LISTS):
         return -2.0
-    return next((w for prefix, w in _FOLDER_WEIGHT if rel.startswith(prefix)), 0.0)
+    if rel.startswith(_ENTITIES_PREFIX):
+        return 2.0
+    parts = rel.split("/")
+    if parts[0] != layout.V2["knowledge_base"]:
+        return 0.0
+    # knowledge-base/<kind>/… or knowledge-base/<space>/<kind>/…
+    return next((_KIND_WEIGHT[p] for p in parts[1:3] if p in _KIND_WEIGHT), 0.0)
+
+
+def _scope_globs(vault: Path, scope: str) -> tuple[str, ...]:
+    """``SCOPES[scope]`` for the layout ``vault`` has on disk (a v1 vault keeps one folder per kind, no spaces)."""
+    if scope in _SPACE_SCOPES and layout.for_vault(vault).version == 1:
+        return (layout.V1_SPACE_PATHS[scope] + "/**/*.md",)
+    return SCOPES[scope]
 
 
 def _search_order(rel: str) -> tuple[float, str]:
@@ -346,7 +365,9 @@ def search(
     if not terms:
         raise QueryError("bad_query", "the search has no words in it", 2)
     pattern = "|".join(re.escape(t) for t in terms)
-    run = search_within(vault, reader, pattern, SCOPES[scope], ignore_case=True, deadline=deadline, first=_search_order)
+    run = search_within(
+        vault, reader, pattern, _scope_globs(vault, scope), ignore_case=True, deadline=deadline, first=_search_order
+    )
     if run.files and not run.searched:  # most often the time went on a cold privacy index: not "nothing found"
         raise QueryError(
             "timed_out",

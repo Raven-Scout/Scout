@@ -147,8 +147,9 @@ def _proposal(vault: Path, slug: str, *, status: str = "proposed", visibility: s
         front.write_text(front.read_text(encoding="utf-8").replace("status: proposed", f"status: {status}", 1))
 
 
-def _five_proposals(vault: Path) -> None:
-    for n in range(5):
+def _full_proposal_queue(vault: Path) -> None:
+    """As many open proposals as the default ``lab.max_open_proposals`` allows."""
+    for n in range(ops.DEFAULT_MAX_OPEN_PROPOSALS):
         _proposal(vault, f"idea-{n}")
 
 
@@ -156,25 +157,25 @@ def test_research_wanted_without_a_lab_dir(tmp_path: Path) -> None:
     assert research_wanted(tmp_path) is True
 
 
-def test_research_not_wanted_with_five_open_proposals_and_nothing_else(tmp_path: Path) -> None:
-    _five_proposals(tmp_path)
+def test_research_not_wanted_with_a_full_proposal_queue_and_nothing_else(tmp_path: Path) -> None:
+    _full_proposal_queue(tmp_path)
     assert research_wanted(tmp_path) is False
 
 
 def test_research_wanted_below_the_proposal_limit(tmp_path: Path) -> None:
-    for n in range(4):
+    for n in range(ops.DEFAULT_MAX_OPEN_PROPOSALS - 1):
         _proposal(tmp_path, f"idea-{n}")
     assert research_wanted(tmp_path) is True
 
 
 def test_research_wanted_for_a_normal_active_thread(tmp_path: Path) -> None:
     _proposal(tmp_path, "running", status="active")
-    _five_proposals(tmp_path)
+    _full_proposal_queue(tmp_path)
     assert research_wanted(tmp_path) is True
 
 
 def test_research_wanted_for_an_unanswered_comment_in_a_private_paused_thread(tmp_path: Path) -> None:
-    _five_proposals(tmp_path)
+    _full_proposal_queue(tmp_path)
     shutil.copytree(LAB_FIXTURES / "summary-drift", paths.thread_dir(tmp_path, "summary-drift"))
     front = paths.front_page(tmp_path, "summary-drift")
     text = front.read_text(encoding="utf-8")
@@ -188,7 +189,7 @@ def test_research_wanted_for_an_unanswered_comment_in_a_private_paused_thread(tm
 
 def test_a_comment_attributed_to_the_owner_by_hand_does_not_want_research(tmp_path: Path) -> None:
     """A line a run wrote into a front page can't make the heartbeat start another run (review of #831)."""
-    _five_proposals(tmp_path)
+    _full_proposal_queue(tmp_path)
     shutil.copytree(LAB_FIXTURES / "summary-drift", paths.thread_dir(tmp_path, "summary-drift"))
     front = paths.front_page(tmp_path, "summary-drift")
     front.write_text(front.read_text(encoding="utf-8").replace("status: active", "status: paused", 1))
@@ -199,13 +200,13 @@ def test_a_comment_attributed_to_the_owner_by_hand_does_not_want_research(tmp_pa
 
 def test_private_active_thread_alone_does_not_want_research(tmp_path: Path) -> None:
     _proposal(tmp_path, "quiet", status="active", visibility="private")
-    _five_proposals(tmp_path)
+    _full_proposal_queue(tmp_path)
     assert research_wanted(tmp_path) is False
 
 
 def test_research_wanted_honours_the_configured_proposal_limit(tmp_path: Path) -> None:
-    _five_proposals(tmp_path)
-    (tmp_path / "scout-config.yaml").write_text("lab:\n  max_open_proposals: 6\n")
+    _full_proposal_queue(tmp_path)
+    (tmp_path / "scout-config.yaml").write_text(f"lab:\n  max_open_proposals: {ops.DEFAULT_MAX_OPEN_PROPOSALS + 1}\n")
     assert research_wanted(tmp_path) is True
 
 
@@ -361,20 +362,20 @@ def _marker(vault: Path, state: migration.State) -> None:
 
 
 def test_research_is_wanted_while_the_grouping_is_pending(tmp_path: Path) -> None:
-    _five_proposals(tmp_path)
+    _full_proposal_queue(tmp_path)
     assert research_wanted(tmp_path) is False
     _marker(tmp_path, "grouping-pending")
     assert research_wanted(tmp_path) is True
 
 
 def test_a_finished_migration_leaves_the_lab_rules_alone(tmp_path: Path) -> None:
-    _five_proposals(tmp_path)
+    _full_proposal_queue(tmp_path)
     _marker(tmp_path, "done")
     assert research_wanted(tmp_path) is False
 
 
 def test_a_corrupt_migration_marker_allows_research(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    _five_proposals(tmp_path)
+    _full_proposal_queue(tmp_path)
     marker = tmp_path / migration.MARKER
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text("{not json", encoding="utf-8")

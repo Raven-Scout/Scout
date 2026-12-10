@@ -289,7 +289,7 @@ def test_what_the_parser_splits_is_no_program(command: str) -> None:
 
 def test_the_deny_says_what_to_do_instead(vault: Path) -> None:  # noqa: F811
     reason = _denied(_decision(vault, "Bash", {"command": "rea? x"}))
-    assert BUILT in reason and "S=scripts/scoutctl; $S kb" in reason
+    assert BUILT in reason and "S=scout/scripts/scoutctl; $S kb" in reason
 
 
 def _decide(where: Path, command: str) -> str | None:

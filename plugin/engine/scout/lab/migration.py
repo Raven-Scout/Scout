@@ -35,7 +35,8 @@ MAX_LISTED_QUEUE_ITEMS = 40
 
 QUEUE_DIR = "knowledge-base/research-queue"
 QUEUE_FILE = "knowledge-base/research-queue.md"
-TOPICS_PREFIX = "knowledge-base/topics/"
+# A topic note: in a space (layout v2) or in the one topics folder (layout v1), as the history names it.
+TOPICS_RE = re.compile(r"^knowledge-base/(?:[^/]+/)?topics/")
 OPEN_STATUSES = ("open", "in-progress", "in_progress", "")
 # A research run's commit subject: ``research [HH:MM]: …``, or the older ``research: …``.
 RESEARCH_SUBJECT_RE = re.compile(r"^research(?: \[[^\]]*\])?:")
@@ -199,7 +200,7 @@ def _research_topic_note_times(vault: Path) -> dict[str, int]:
             when = int(stamp) if RESEARCH_SUBJECT_RE.match(subject) else None
         elif (
             when is not None
-            and line.startswith(TOPICS_PREFIX)
+            and TOPICS_RE.match(line)
             and line.endswith(".md")
             and not _is_index_page(line)
             and when > latest.get(line, -1)
@@ -211,7 +212,8 @@ def _research_topic_note_times(vault: Path) -> dict[str, int]:
 
 
 def research_topic_notes(vault: Path) -> list[str]:
-    """``knowledge-base/topics/**.md`` notes still in the tree that some research run's commit touched, sorted.
+    """Topic notes (``knowledge-base/topics/**.md``, or a space's ``topics/`` on layout v2) still in the tree that
+    some research run's commit touched, sorted.
 
     Folder-index pages are left out. Empty when the vault is not a git repository of its own or has no commits
     yet. Any other git failure raises ``LabError``: "couldn't read the history" must never pass for "no history",

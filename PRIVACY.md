@@ -1,6 +1,6 @@
 # Privacy Policy
 
-**Last updated: November 24, 2026**
+**Last updated: December 9, 2026**
 
 This Privacy Policy explains how the **Scout** project ("Scout", "we", "us", or "the
 project" — the maintainers who publish the [Raven Scout](https://github.com/Raven-Scout)
@@ -9,8 +9,8 @@ apps for macOS, iOS, and Android, as well as this project's website.
 
 ## The short version
 
-**Scout is local-first, and we collect nothing.** There is no Scout account, no Scout
-server, no analytics, and no telemetry. The plugin runs as scheduled
+**Scout is local-first, and the plugin and apps collect nothing.** There is no Scout account
+and no Scout server, and the plugin and apps send no analytics and no telemetry. The plugin runs as scheduled
 [Claude Code](https://claude.com/claude-code) sessions on *your own* computer, and everything
 it produces — your knowledge base, action items, logs, and configuration — is written to
 files on *your* machine (by default, the `~/Scout/` folder) and to *your* own git history.

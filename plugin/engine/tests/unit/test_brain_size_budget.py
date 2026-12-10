@@ -107,7 +107,14 @@ PLUGIN_ROOT = Path(__file__).parent.parent.parent.parent
 # 2026-11-30, merging Lab plans 2-3 into plan 4: RESEARCH re-pinned to the merged measure (10,925 -> 11,369): plan
 # 4's migration check plus plan 2's verified-comment rule and its review-round lines (switches, run log, collect
 # markers), each pinned separately above.
-PINS = {"SKILL": 48_108, "DREAMING": 23_953, "RESEARCH": 11_369, "RESPOND": 6_147}
+# 2026-11-26 (layout v2, ADR 0011): RESEARCH and RESPOND re-pinned to their measure. Every vault path the phases
+# name moved under scout/ (scout/scripts/scoutctl, scout/brain/<KIND>.md, scout/records/...) or into a space
+# (knowledge-base/<space>/...), and the write protocol says where each kind of file lives: +~446 RESEARCH (+5.5%),
+# +~416 RESPOND (+6.8%), measured against the phases at 6b49ac79^. SKILL and DREAMING stay inside their headroom.
+# 2026-12-07, merging main into de-scout-next: every kind re-pinned to the merged measure. Layout v2's longer paths
+# (above) now apply to main's Lab, Changes tab and kb-edit text too (scout/scripts/scoutctl, scout/brain/...,
+# scout/records/...), on top of each side's own growth: SKILL 49,371, DREAMING 25,133, RESEARCH 11,834, RESPOND 6,763.
+PINS = {"SKILL": 49_371, "DREAMING": 25_133, "RESEARCH": 11_834, "RESPOND": 6_763}
 GROWTH = 0.05
 SHRINK = 0.10
 

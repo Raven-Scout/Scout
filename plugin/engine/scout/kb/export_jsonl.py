@@ -15,7 +15,8 @@ expansion, or convention-aware ``[[wikilink]]`` resolution:
   ``props.origin == "frontmatter"`` (inverses materialised by
   :class:`~scout.kb.ontology.KnowledgeGraph`) and body wikilinks aggregated per
   ``(src, dst)`` as ``LINKS_TO`` (plus ``CITES`` when ``dst`` is under
-  ``knowledge-base/sources/``) with ``props.origin == "body"``.
+  ``knowledge-base/<space>/sources/``, or ``knowledge-base/sources/`` on a layout v1 vault)
+  with ``props.origin == "body"``.
 
 **Privacy invariants:**
 
@@ -43,6 +44,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +65,9 @@ _FM_LIST_ITEM_RE = re.compile(r"^\s*-\s+(.+?)\s*$")
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 _REL_TYPE_RE = re.compile(r"[^A-Za-z0-9]+")
 
+# A source note: in a space (layout v2) or in the one sources folder (layout v1).
+_SOURCES_RE = re.compile(r"^knowledge-base/(?:[^/]+/)?sources/")
+
 
 @dataclass
 class PropertyGraph:
@@ -75,8 +80,12 @@ class PropertyGraph:
     entity_keys: dict[str, str]
 
 
+@lru_cache(maxsize=65536)
 def norm_target(value: str) -> str:
-    """Normalized lookup key matching Scout's dangling-link convention."""
+    """Normalized lookup key matching Scout's dangling-link convention.
+
+    Cached: a compile asks for the same link targets and stems tens of thousands of times.
+    """
     decomposed = unicodedata.normalize("NFKD", value.strip().lower())
     stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
     return _NON_ALNUM_RE.sub("-", stripped).strip("-")
@@ -454,7 +463,7 @@ def build_property_graph(
             }
         )
         body_edge_count += 1
-        if dst_key.startswith("knowledge-base/sources/"):
+        if _SOURCES_RE.match(dst_key):
             edges.append(
                 {
                     "kind": "edge",

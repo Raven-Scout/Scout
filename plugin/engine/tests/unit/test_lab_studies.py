@@ -201,3 +201,16 @@ def test_frontmatter_id_may_be_a_bare_number(tmp_path, raw, sid):
     put(tmp_path, "a.md", f"---\ntype: lab-experiment\nid: {raw}\nthread: t\nstatus: done\n---\n# A\n")
     [note] = scan(tmp_path)
     assert note.sid == sid
+
+
+def test_layout_v2_scans_every_spaces_projects_folder(tmp_path):
+    """Layout v2 keeps projects in a space (knowledge-base/<space>/projects/), one folder per space."""
+    (tmp_path / "scout" / "brain").mkdir(parents=True)  # what makes a vault layout v2 (scout.layout.layout_version)
+    rel = "knowledge-base/work/projects/p/research/a.md"
+    path = tmp_path / rel
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        "---\ntype: lab-experiment\nid: T1\nthread: t\nstatus: done\ncompleted: 2026-12-01\n---\n# A study\n",
+        encoding="utf-8",
+    )
+    assert [note.rel for note in scan(tmp_path)] == [rel]

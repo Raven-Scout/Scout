@@ -42,7 +42,7 @@ struct KBOverviewView: View {
     /// Hubs that resolve to nothing on disk are hidden.
     static let quickLinks: [(stem: String, fallbackPath: String, label: String, icon: String)] = [
         ("people",          "knowledge-base/people.md",            "People",   "person.2"),
-        ("projects",        "knowledge-base/projects/projects.md", "Projects", "folder"),
+        ("projects",        VaultLayout.defaultProjectsIndex,      "Projects", "folder"),
         ("issues",          "knowledge-base/issues.md",            "Issues",   "exclamationmark.triangle"),
         ("review-queue",    "knowledge-base/review-queue.md",      "Review",   "checkmark.circle"),
     ]

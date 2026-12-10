@@ -18,9 +18,9 @@ the feed, a running study or pre-registration in ``in_progress``) is left out fo
 ``normal``, and so is the experiment note behind a feed item. ``lab show`` counts what it left out in
 ``private_results`` (0 for a full reader), and the "where it stands" count (``standing.results_since``) runs over
 the items that reader can see, so it never gives away a private result. For the same reason the front page's
-``standing_covers`` (the keys of every item, private ones included, that the standing was written over) is withheld
-from ``lab show``'s ``frontmatter`` for a reader who isn't full. ``lab list``'s ``latest`` is the first visible feed
-item, and its ``in_progress`` counts the visible running lines.
+``standing_covers`` (a digest of every item, private ones included, that the standing was written over, never its
+key) is withheld from ``lab show``'s ``frontmatter`` for a reader who isn't full: its length still counts them.
+``lab list``'s ``latest`` is the first visible feed item, and its ``in_progress`` counts the visible running lines.
 
 ``lab list`` gives each thread ``checkpoint_bytes``: the bytes under the ``checkpoints/`` folders of the experiments
 the reader may see (those folders are never committed). A left-out experiment's checkpoints don't count.
@@ -485,7 +485,8 @@ def _problem(p: Problem) -> dict[str, Any]:
 
 
 def _reader_frontmatter(thread: Thread, full: bool) -> Any:
-    """The page's frontmatter as JSON. ``standing_covers`` names study notes by key, so only a full reader sees it."""
+    """The page's frontmatter as JSON. ``standing_covers`` counts private study notes (and on a page #913 wrote,
+    names them by key), so only a full reader sees it."""
     fm = _json(thread.frontmatter)
     if not full and isinstance(fm, dict):
         fm.pop("standing_covers", None)

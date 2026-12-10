@@ -231,10 +231,16 @@ def _note(vault: Path, path: Path) -> StudyNote | None:
 
 
 def scan(vault: Path) -> list[StudyNote]:
-    """Every study note under ``knowledge-base/projects/*/research/``, sorted by path. A linked project folder,
-    research folder or note is skipped: ``glob`` follows linked folders, and a link can point outside the vault."""
+    """Every study note under a projects folder's ``*/research/`` (each space's ``knowledge-base/<space>/projects``
+    on layout v2, ``knowledge-base/projects`` on layout v1), sorted by path. A linked project folder, research
+    folder or note is skipped: ``glob`` follows linked folders, and a link can point outside the vault."""
+    from scout.kb.structure import _space_defaults
+
     try:
-        paths = sorted((vault / "knowledge-base" / "projects").glob("*/research/*.md"))
+        default, every, _linked = _space_defaults(vault)
+        paths = sorted(
+            path for projects in (every or (default,)) for path in (vault / projects).glob("*/research/*.md")
+        )
     except OSError:
         return []
     notes: list[StudyNote] = []

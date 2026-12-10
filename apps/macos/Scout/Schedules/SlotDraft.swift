@@ -16,7 +16,7 @@ struct SlotDraft: Equatable {
     var tz: String?
     var runtime: SlotRuntime
     var model: String?
-    /// Carried through unchanged; the form shows it read-only (Phase 2 adds a picker).
+    /// Carried through unchanged: the form has no field for it.
     var agentRuntime: String?
 
     init(from slot: Slot) {
@@ -57,6 +57,45 @@ struct SlotDraft: Equatable {
             model: model,
             agentRuntime: agentRuntime
         )
+    }
+
+    // MARK: - Name and kind
+
+    /// The file's name for a schedule called `name`: lowercase letters and
+    /// digits, each run of anything else one dash ("Evening research!" →
+    /// "evening-research", "Café run" → "cafe-run"). Empty when the name has
+    /// no letter or digit the file can hold. `validateSlotKey` still decides
+    /// whether the result can be saved (it must start with a letter).
+    static func key(fromName name: String) -> String {
+        let plain = name.folding(options: [.diacriticInsensitive, .widthInsensitive],
+                                 locale: Locale(identifier: "en_US_POSIX")).lowercased()
+        var key = ""
+        for scalar in plain.unicodeScalars {
+            if ("a"..."z").contains(scalar) || ("0"..."9").contains(scalar) {
+                key.unicodeScalars.append(scalar)
+            } else if !key.isEmpty, !key.hasSuffix("-") {
+                key.append("-")
+            }
+        }
+        while key.hasSuffix("-") { key.removeLast() }
+        return key
+    }
+
+    /// The script a kind of work starts unless the schedule names another.
+    static func defaultScript(for type: SlotType) -> String {
+        switch type {
+        case .briefing, .consolidation, .manual: "run-scout.sh"
+        case .dreaming: "run-dreaming.sh"
+        case .research: "run-research.sh"
+        }
+    }
+
+    /// Choose the kind of work. The script follows while it is still the one
+    /// the old kind starts by default, so a research schedule doesn't keep
+    /// starting the briefing script; a script the user set stays.
+    mutating func setKind(_ kind: SlotType) {
+        if runner == Self.defaultScript(for: type) { runner = Self.defaultScript(for: kind) }
+        type = kind
     }
 
     /// Whether the draft differs from `live`. Compared as drafts, so weekdays
@@ -222,7 +261,9 @@ struct SlotDraft: Equatable {
 /// see (UI audit #55).
 nonisolated enum SlotValidationMessage {
     static let emptyName = "Enter a name"
-    static let badName = "Use lowercase letters, digits and dashes, starting with a letter, like evening-research"
+    static let badName = "Start the name with a letter, then use letters and digits, like Evening research"
+    /// A typed name with nothing in it the schedule file can hold.
+    static let unusableName = "Use the letters a to z or digits in the name"
     static func duplicateName(_ key: String) -> String {
         "There's already a schedule called \(DisplayName.slotKey(key)). Pick another name."
     }
@@ -230,8 +271,8 @@ nonisolated enum SlotValidationMessage {
     static func reservedName(_ key: String) -> String {
         "“\(key)” can't be a schedule name: the schedule file would read it as yes, no or empty. Pick another name."
     }
-    static let noWeekdays = "Pick at least one weekday"
-    static let emptyScript = "\(SlotFieldLabel.script) can't be empty. Open Advanced and enter the script to start, usually run-scout.sh."
+    static let noWeekdays = "Pick at least one day"
+    static let emptyScript = "\(SlotFieldLabel.script) can't be empty. Open More and enter the script to start, usually run-scout.sh."
     static let negativeWait = "\(SlotFieldLabel.waitBetweenRuns) can't be less than 0 minutes"
     static let catchUpTooShort = "\(SlotFieldLabel.catchUpWindow) must be at least 1 hour"
 }
@@ -242,10 +283,11 @@ nonisolated enum SlotValidationMessage {
 nonisolated enum SlotFieldLabel {
     static let name = "Name"
     static let time = "Time"
-    static let weekdays = "Weekdays"
+    static let weekdays = "Days"
     static let ifAsleep = "If the Mac was asleep"
     static let waitBetweenRuns = "Wait between runs"
     static let model = "Model"
+    /// Not shown in the form; named only if it ever conflicts.
     static let agent = "Agent"
     static let script = "Script"
     static let catchUpWindow = "Catch-up window"
