@@ -13,6 +13,9 @@ design spec at
      its target is due again when the run ledger says that run did not happen
      (``REOFFER_SKIPS``, ``REOFFER_FAILURES``), twice at most.
   4. Apply per-slot ``on_miss`` policy (fire / skip / collapse-within-type).
+     A ``skip`` slot whose time fell while the Mac was asleep or off is dropped
+     for that target first (``_asleep_skips``): every tick stamps the time it
+     ran, so a long gap between two stamps is time the Mac was not running.
   5. Pre-spawn TCP probe of ``api.anthropic.com:443`` to guard against
      wake-from-sleep races where Wi-Fi has not reconnected yet.
   6. Single-fire-per-tick (priority-ordered): briefing > consolidation >
@@ -98,6 +101,20 @@ REOFFER_FAILURES = frozenset({"auth_race", "org_settings", "start_timeout"})
 REOFFER_MAX = 2  # times a slot is offered again for one target: three runs at most
 REOFFER_GAP = _dt.timedelta(minutes=10)  # from the end of the run that did not happen
 _DAY = _dt.timedelta(days=1)
+
+# `on_miss: skip` drops a run the Mac slept through (or was off for). Every tick, even one that finds the lock
+# held, stamps the time it ran in TICK_SEEN_FILENAME; the tick runs every five minutes while the Mac is awake,
+# whatever Scout is doing. So a gap of more than ASLEEP_GAP between two stamps is time the Mac was asleep or off
+# (or Scout's tick job was not loaded), and a `skip` slot whose time fell inside that gap is dropped for that
+# target. ON_TIME is the lateness that still counts as on time: the tick is five minutes apart and the first one
+# after a wake can land a few minutes past the slot's time (#193), so a slot reached within it runs.
+# A slot busy work delayed (another run, the wait between runs, a usage pause) never sits in a gap, so it runs
+# late inside its missed window exactly as before.
+TICK_SEEN_FILENAME = "schedule-tick-seen.json"
+ASLEEP_SKIPS_FILENAME = "schedule-asleep-skips.json"
+ASLEEP_GAP = _dt.timedelta(minutes=15)
+ON_TIME = _dt.timedelta(minutes=15)
+ASLEEP_REASON = "mac-asleep"
 FIRE_MATCH_SLACK = _dt.timedelta(seconds=120)  # health.FIRE_MATCH_SLACK: a fire and its run's row
 
 # Mode-name rename map applied when reading legacy session-tokens.jsonl rows.
@@ -138,6 +155,17 @@ class Decision:
 
     action: str  # "fire" | "skip"
     reason: str = ""  # populated on skip
+    # Extra fields for the skip's ``slot.skipped`` payload (the gap a ``mac-asleep`` skip fell in).
+    detail: dict[str, str] = field(default_factory=dict, compare=False)
+
+
+@dataclass(frozen=True)
+class AsleepGap:
+    """The time between the last tick stamp before this tick and this tick's start, when longer than
+    ``ASLEEP_GAP``: the Mac was asleep or off for it. Both tz-aware."""
+
+    since: _dt.datetime
+    until: _dt.datetime
 
 
 # ----- clock / locale seams -----------------------------------------------
@@ -519,6 +547,124 @@ def candidates_by_key(
     return {c.slot_key: c for c in candidates}
 
 
+# ----- asleep or off: `on_miss: skip` -------------------------------------
+
+
+def _read_json_object(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_json_object(path: Path, data: dict[str, Any]) -> None:
+    """Best-effort atomic write: a tick that can't record its state still dispatches."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        safe_write.atomic_write_text(path, json.dumps(data, sort_keys=True) + "\n", fsync=False)
+    except OSError as exc:
+        print(f"scout: schedule tick: {path.name} not written: {type(exc).__name__}", file=sys.stderr)
+
+
+def _utc_iso(dt: _dt.datetime) -> str:
+    return dt.astimezone(_dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _read_tick_seen(state_dir: Path) -> _dt.datetime | None:
+    """When a tick last ran, or None when none has recorded it (a new install, or an engine before this file)."""
+    raw = _read_json_object(state_dir / TICK_SEEN_FILENAME).get("seen")
+    if not isinstance(raw, str):
+        return None
+    try:
+        return _parse_iso_z(raw)
+    except ValueError:
+        return None
+
+
+def _stamp_tick_seen(state_dir: Path, now: _dt.datetime) -> _dt.datetime | None:
+    """Record that a tick ran at ``now`` and return the stamp it replaces.
+
+    Called first thing by every tick, the ones that find the lock held included, so a tick that runs long
+    (or hangs in a sync step) does not turn into a gap for the next one. Wall-clock UTC: a change of time
+    zone moves no stamp.
+    """
+    previous = _read_tick_seen(state_dir)
+    _write_json_object(state_dir / TICK_SEEN_FILENAME, {"seen": _utc_iso(now)})
+    return previous
+
+
+def _asleep_gap(previous: _dt.datetime | None, tick_start: _dt.datetime) -> AsleepGap | None:
+    """The gap before this tick, if it is long enough to mean the Mac was asleep or off.
+
+    None with no earlier stamp (the first tick after an install drops nothing) and when the clock went
+    backwards (the earlier stamp is in the future): neither proves the Mac was asleep.
+    """
+    if previous is None or tick_start - previous <= ASLEEP_GAP:
+        return None
+    return AsleepGap(since=previous, until=tick_start)
+
+
+def _read_asleep_skips(state_dir: Path) -> dict[str, str]:
+    """{slot key: the target already dropped for it}, as ``_asleep_skips`` keys them."""
+    data = _read_json_object(state_dir / ASLEEP_SKIPS_FILENAME).get("skipped")
+    if not isinstance(data, dict):
+        return {}
+    return {str(k): v for k, v in data.items() if isinstance(v, str)}
+
+
+def _target_key(target: _dt.datetime) -> str:
+    return _utc_iso(target)
+
+
+def _asleep_skips(
+    candidates: list[SlotCandidate],
+    *,
+    gap: AsleepGap | None,
+    now: _dt.datetime,
+    already: dict[str, str],
+) -> tuple[list[SlotCandidate], dict[str, Decision]]:
+    """Drop the ``on_miss: skip`` candidates whose time the Mac slept through.
+
+    Returns the candidates left for ``_apply_miss_rules`` and a ``skip`` decision (reason ``ASLEEP_REASON``)
+    for each slot dropped on this tick. A candidate is dropped when its slot is set to ``skip``, it was not
+    run for this target yet, its target falls inside ``gap``, and ``now`` is more than ``ON_TIME`` past it.
+    A candidate whose target was dropped on an earlier tick (``already``) is left out silently: it is
+    reported once, and never runs late that day.
+
+    Nothing else is dropped: a slot made late by Scout being busy has no gap before its target, a slot
+    reached within ``ON_TIME`` runs, and ``fire`` and ``collapse`` slots are not looked at.
+    """
+    kept: list[SlotCandidate] = []
+    dropped: dict[str, Decision] = {}
+    for c in candidates:
+        if c.slot.on_miss is not OnMissPolicy.SKIP or c.attempt > 1:
+            kept.append(c)
+            continue
+        if already.get(c.slot_key) == _target_key(c.target):
+            continue
+        if gap is not None and gap.since < c.target <= gap.until and now - c.target > ON_TIME:
+            dropped[c.slot_key] = Decision(
+                action="skip",
+                reason=ASLEEP_REASON,
+                detail={"asleep_since_utc": _utc_iso(gap.since), "asleep_until_utc": _utc_iso(gap.until)},
+            )
+            continue
+        kept.append(c)
+    return kept, dropped
+
+
+def _record_asleep_skips(
+    state_dir: Path, already: dict[str, str], dropped: dict[str, Decision], cand_index: dict[str, SlotCandidate]
+) -> None:
+    if not dropped:
+        return
+    skipped = dict(already)
+    for key in dropped:
+        skipped[key] = _target_key(cand_index[key].target)
+    _write_json_object(state_dir / ASLEEP_SKIPS_FILENAME, {"skipped": skipped})
+
+
 # ----- on_miss / collapse policy ------------------------------------------
 
 
@@ -557,7 +703,9 @@ def _apply_miss_rules(candidates: list[SlotCandidate], *, now: _dt.datetime) -> 
             # code path by which a skip-policy slot could ever fire, silently
             # disabling all dreaming and research sessions (#193). The per-slot
             # missed_window_hours is what bounds "late"; beyond it the slot goes
-            # stale exactly as it does under `fire`.
+            # stale exactly as it does under `fire`. A run the Mac slept through
+            # never gets here: `_asleep_skips` dropped it first. What reaches
+            # this branch was late only because Scout was busy, so it runs.
             if within_window:
                 decisions[c.slot_key] = Decision(action="fire")
             else:
@@ -815,6 +963,9 @@ def run() -> Event:
     log_dir = paths.logs_dir(vault)
     lock_path = state / LOCK_FILENAME
     tracker_path = log_dir / TRACKER_FILENAME
+    # Before the lock: a tick that finds it held still proves the Mac was awake.
+    tick_start = _now()
+    previous_seen = _stamp_tick_seen(state, tick_start)
 
     with _try_lock(lock_path, log_dir=log_dir) as acquired:
         if not acquired:
@@ -830,6 +981,7 @@ def run() -> Event:
             log_dir=log_dir,
             tracker_path=tracker_path,
             started_at=started_at,
+            gap=_asleep_gap(previous_seen, tick_start),
         )
 
 
@@ -1089,6 +1241,7 @@ def _do_tick(
     log_dir: Path,
     tracker_path: Path,
     started_at: float,
+    gap: AsleepGap | None = None,
 ) -> Event:
     # Event triggers evaluate first (spec: docs/specs/event-triggers.md §Event flow).
     _evaluate_triggers(vault=vault, log_dir=log_dir)
@@ -1102,7 +1255,11 @@ def _do_tick(
 
     candidates = _compute_due_slots(schedule, last_fire, now, outcomes=lambda: _run_outcomes(vault))
     cand_index = candidates_by_key(candidates)
+    asleep_already = _read_asleep_skips(state_dir)
+    candidates, asleep = _asleep_skips(candidates, gap=gap, now=now, already=asleep_already)
+    _record_asleep_skips(state_dir, asleep_already, asleep, cand_index)
     decisions = _apply_miss_rules(candidates, now=now)
+    decisions.update(asleep)
 
     result = _TickResult()
 
@@ -1229,7 +1386,7 @@ def _emit_skip_decisions(
             log_dir,
             kind="slot.skipped",
             source="cli:schedule_tick",
-            payload=_skipped_payload(cand_index, k, d.reason),
+            payload={**_skipped_payload(cand_index, k, d.reason), **d.detail},
         )
         result.skipped.append({"slot_key": k, "reason": d.reason})
 
@@ -1351,10 +1508,13 @@ def main(argv: list[str] | None = None) -> int:
 
 
 __all__ = [
+    "AsleepGap",
     "Decision",
     "SlotCandidate",
     "SlotPriority",
     "_apply_miss_rules",
+    "_asleep_gap",
+    "_asleep_skips",
     "_compute_due_slots",
     "_filter_winner_by_priority",
     "_get_last_fire_index",
