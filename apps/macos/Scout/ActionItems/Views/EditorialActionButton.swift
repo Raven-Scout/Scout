@@ -56,7 +56,8 @@ struct EditorialActionButton: View {
                 if let shown = keyboardShortcut ?? keycap {
                     Text(ShortcutLabel.text(shown))
                         .font(DS.font(.caption2, .mono, weight: .medium))
-                        .foregroundStyle(DS.Ink.p4)
+                        // The prototype's `.kbd`: ink3, readable beside the label.
+                        .foregroundStyle(DS.Ink.p3)
                         .padding(.horizontal, 3)
                         .padding(.vertical, 1)
                         .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(DS.Rule.soft, lineWidth: 0.5))

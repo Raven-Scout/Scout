@@ -16,6 +16,8 @@ import SwiftUI
 struct BriefingNotePage: View {
     /// The wikilink target, as linked ("people/priya"); for a prep page, its note.
     let target: String
+    /// The header's title: a prep page's meeting, as its crumb names it. Nil: the note's name.
+    var title: String? = nil
     let scoutDirectory: URL
     let crumbs: [BriefingBreadcrumb.Crumb]
     let onBack: () -> Void
@@ -35,6 +37,9 @@ struct BriefingNotePage: View {
 
     /// The last read: what it was for, and the file's text (nil: the read failed).
     @State private var read: (key: ReadKey, text: String?)?
+    /// The note's kind and updated day from the index, worked out with each read, not on every body pass;
+    /// both at once, so the header's meta appears in one piece.
+    @State private var indexed: Indexed?
     /// The height the note's box has to fill (`mainColumn`).
     @State private var noteRoom: CGFloat = 0
     @FocusState private var pageFocused: Bool
@@ -53,6 +58,13 @@ struct BriefingNotePage: View {
     private struct ReadKey: Equatable {
         let path: String
         let generation: Int
+    }
+
+    private struct Indexed {
+        let path: String
+        let kind: String?
+        /// "December 8, 2026".
+        let updated: String?
     }
 
     /// The note's text for the page: the file as read, else the index's copy of it.
@@ -76,7 +88,9 @@ struct BriefingNotePage: View {
         .readOnlyPageKeys($pageFocused, byTab: $keysByTab, onBack: onBack)
         .onAppear { if loadsIndex { knowledgeBase.load() } }
         .task(id: readKey) {
-            guard let key = readKey else { read = nil; return }
+            guard let key = readKey else { read = nil; indexed = nil; return }
+            indexed = Indexed(path: key.path, kind: knowledgeBase.index.typeByFile[key.path],
+                              updated: updatedDay(key.path))
             read = (key, knowledgeBase.readFile(scoutDirectory.appendingPathComponent(key.path)))
         }
         // A link in the note opens on the stack here, never on the Knowledge Base page.
@@ -103,7 +117,7 @@ struct BriefingNotePage: View {
 
     private var header: some View {
         BriefingPageHeader(dot: DS.Ink.p3, ringed: pageFocused && keysByTab) {
-            Text(BriefingBreadcrumb.noteName(target))
+            Text(title ?? BriefingBreadcrumb.noteName(target))
                 .foregroundStyle(DS.Ink.p1)
         } meta: {
             if let path = openPath {
@@ -113,14 +127,16 @@ struct BriefingNotePage: View {
     }
 
     /// "person note", "updated December 8, 2026": both from the index, so they appear together.
+    @ViewBuilder
     private func meta(_ path: String) -> some View {
-        let updated = updatedDay(path)
-        return HStack(spacing: 8) {
-            if let kind = knowledgeBase.index.typeByFile[path] {
-                Text("\(kind) note").dsTag(.mono)
-            }
-            if let updated {
-                Text("updated \(updated)").dsTag(.mono)
+        if let indexed, indexed.path == path {
+            HStack(spacing: 8) {
+                if let kind = indexed.kind {
+                    Text("\(kind) note").dsTag(.mono)
+                }
+                if let updated = indexed.updated {
+                    Text("updated \(updated)").dsTag(.mono)
+                }
             }
         }
     }
@@ -245,10 +261,11 @@ struct BriefingNotePage: View {
     /// Kind (the frontmatter's `type:`) and Updated, when the note has them.
     private func facts(_ path: String) -> [ActionItemPage.Fact] {
         var facts: [ActionItemPage.Fact] = []
-        if let kind = knowledgeBase.index.typeByFile[path] {
+        guard let indexed, indexed.path == path else { return facts }
+        if let kind = indexed.kind {
             facts.append(.init(label: "Kind", value: kind.prefix(1).uppercased() + kind.dropFirst()))
         }
-        if let updated = updatedDay(path) {
+        if let updated = indexed.updated {
             facts.append(.init(label: "Updated", value: updated))
         }
         return facts

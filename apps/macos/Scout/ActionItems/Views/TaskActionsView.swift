@@ -8,13 +8,13 @@ struct TaskActionsView: View {
     let displayedDate: Date
     let scoutDirectory: URL
     let onOp: @MainActor (WriteOp) async -> Void
-    /// On a day that takes writes: a "Start an agent session" button. The launch menu shows as an icon
-    /// either way.
+    /// A "Start an agent session" button, on an earlier day too (it writes no file). The launch menu shows
+    /// as an icon either way.
     var startAgent: (() -> Void)? = nil
     /// Whether Snooze's popover is open, so the page's S key opens the same popover.
     let snoozeShown: Binding<Bool>
-    /// Off on an earlier day: no write controls, only the agent and Copy, after the page's own read-only
-    /// line (the prototype's `.pastnote`).
+    /// Off on an earlier day: no write controls, only what writes no file (the agent, the launch menu and
+    /// Copy), after the page's own read-only line (the prototype's `.pastnote`).
     var writeControls = true
 
     @State private var launchError: String?
@@ -26,7 +26,8 @@ struct TaskActionsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 4) {
+            // The prototype's `.bar { gap: 8px }`.
+            HStack(spacing: 8) {
                 if !writeControls {
                     EmptyView()
                 } else if task.done {

@@ -107,7 +107,8 @@ struct BriefingPageRenderTests {
         // an earlier day's card.
         #expect(nodes.contains { $0.role == "AXButton" && $0.label.contains("Copy") }, "no Copy:\n\(dump)")
         #expect(nodes.contains { $0.label == "Launch in Claude" }, "no launch menu:\n\(dump)")
-        #expect(button("Start an agent session", in: nodes) == nil, "\(dump)")
+        // The agent writes no file: it is offered on an earlier day's page, as on its row.
+        #expect(button("Start an agent session", in: nodes) != nil, "no agent on an earlier day:\n\(dump)")
         // The prototype has no comment box on an earlier day.
         #expect(!nodes.contains { $0.role == "AXTextArea" }, "an earlier day offers a comment box:\n\(dump)")
     }
@@ -175,6 +176,8 @@ struct BriefingPageRenderTests {
         let dump = nodes.map(\.description).joined(separator: "\n")
         #expect(button("Reopen", in: nodes)?.isEnabled == true, "\(dump)")
         #expect(button("Done", in: nodes) == nil, "\(dump)")
+        // The bar marks it with the row's stamp, as the prototype does.
+        #expect(nodes.shows("DONE"), "no DONE stamp in the bar:\n\(dump)")
     }
 
     @Test func noContextNoteSaysSo() async throws {
@@ -258,6 +261,8 @@ struct BriefingPageRenderTests {
         let daily = try #require(crumbs.firstIndex(of: "Daily Briefing"), "\(dump)")
         let meetings = try #require(crumbs[daily...].firstIndex(of: "Meetings today"), "\(dump)")
         #expect(crumbs[meetings...].contains("Platform standup"), "\(dump)")
+        // The header names the meeting, as its crumb does, not the note's file name.
+        #expect(nodes.contains { $0.role == "AXHeading" && $0.label == "Platform standup" }, "\(dump)")
         #expect(linkRow("Open in Knowledge Base", in: nodes) != nil, "\(dump)")
         #expect(nodes.contains { $0.label == "Note" }, "no rendered note:\n\(dump)")
     }
