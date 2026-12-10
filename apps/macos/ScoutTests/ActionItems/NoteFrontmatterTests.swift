@@ -89,4 +89,12 @@ struct NoteFrontmatterTests {
         let note = NoteFrontmatter(text: "---\nupdated: 2026-12-08\nBody", timeZone: zone)
         #expect(note.updated == nil)
     }
+
+    @Test func anOffsetDifferentFromTheZoneIsHonoured() {
+        let note = NoteFrontmatter(text: "---\nupdated: 2026-12-09T02:00:00+09:00\n---\n",
+                                   timeZone: TimeZone(identifier: "America/Los_Angeles")!)
+        #expect(iso(note.updated, in: "America/Los_Angeles") == "December 8, 2026")
+        #expect(iso(note.updated, in: "UTC") == "December 8, 2026")
+        #expect(note.updated == ISO8601DateFormatter().date(from: "2026-12-08T17:00:00Z"))
+    }
 }

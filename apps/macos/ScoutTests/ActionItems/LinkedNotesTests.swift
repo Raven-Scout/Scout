@@ -85,4 +85,26 @@ struct LinkedNotesTests {
     @Test func aHeadingOnlyTargetIsNotANote() {
         #expect(LinkedNotes.collect(task: task(subject: "[[#Role]]"), contextNote: nil).isEmpty)
     }
+
+    @Test func aDotInANameIsStillANote() {
+        let entries = LinkedNotes.collect(
+            task: task(subject: "[[people/j.novak]] [[v1.2]] [[v1.2 release notes]] [[node.js]] [[Q3.2026]]"),
+            contextNote: nil)
+        #expect(entries.map(\.target) == ["people/j.novak", "v1.2", "v1.2 release notes", "node.js", "Q3.2026"])
+    }
+
+    @Test func attachmentsAreNotNotesWhateverTheCase() {
+        let entries = LinkedNotes.collect(task: task(subject: "[[diagram.png]] [[Report.PDF]] [[board.canvas]]"),
+                                          contextNote: nil)
+        #expect(entries.isEmpty)
+    }
+
+    @Test func aTicketWithAHeadingIsNotANote() {
+        #expect(LinkedNotes.collect(task: task(subject: "[[PROJ-1234#x]] [[PROJ-1234.md]]"), contextNote: nil).isEmpty)
+    }
+
+    @Test func aLinkInsideACodeSpanIsKept() {
+        let entries = LinkedNotes.collect(task: task(subject: "Use `[[platform-auth]]`"), contextNote: nil)
+        #expect(entries.map(\.target) == ["platform-auth"])
+    }
 }

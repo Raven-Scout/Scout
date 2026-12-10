@@ -29,7 +29,7 @@ nonisolated enum LinkedNotes {
                 }
                 let target = match.target.trimmingCharacters(in: .whitespacesAndNewlines)
                 let key = noteKey(target)
-                guard !target.hasPrefix("#"), !key.isEmpty, !KBIndex.isTicketID(target), !isFile(key),
+                guard !target.hasPrefix("#"), !key.isEmpty, !KBIndex.isTicketID(notePart(target)), !isFile(key),
                       seen.insert(key).inserted else { continue }
                 let alias = match.alias?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let name = (alias?.isEmpty == false ? alias : nil) ?? BriefingBreadcrumb.noteName(target)
@@ -43,15 +43,28 @@ nonisolated enum LinkedNotes {
 
     /// The note a target names: no `#heading`, no `.md`, trimmed, lower case.
     static func noteKey(_ target: String) -> String {
-        var key = target.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let hash = key.firstIndex(of: "#") { key = String(key[..<hash]) }
-        key = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var key = notePart(target).lowercased()
         if key.hasSuffix(".md") { key = String(key.dropLast(3)) }
         return key
     }
 
-    /// A key that still ends in an extension is an attachment (`diagram.png`), not a note.
+    /// The target without its `#heading`, trimmed, case kept.
+    private static func notePart(_ target: String) -> String {
+        var part = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let hash = part.firstIndex(of: "#") { part = String(part[..<hash]) }
+        part = part.trimmingCharacters(in: .whitespacesAndNewlines)
+        if part.lowercased().hasSuffix(".md") { part = String(part.dropLast(3)) }
+        return part
+    }
+
+    private static let attachmentExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "gif", "svg", "webp", "heic", "pdf", "mp3", "m4a", "wav", "mp4", "mov",
+        "csv", "xlsx", "docx", "pptx", "zip", "canvas", "base",
+    ]
+
+    /// A key ending in an attachment extension (`diagram.png`) is a file, not a note; any other dot is part of a name.
     private static func isFile(_ key: String) -> Bool {
-        key.range(of: #"\.[a-z0-9]{1,5}$"#, options: .regularExpression) != nil
+        guard let dot = key.lastIndex(of: ".") else { return false }
+        return attachmentExtensions.contains(String(key[key.index(after: dot)...]))
     }
 }
