@@ -1,4 +1,4 @@
 - Three leftovers in how the Stop hook keeps `.scout-logs/session-tokens.jsonl` (follow-up to #962):
-  - A row another writer was still putting down while the file was replaced is now carried over whole. The hook waits up to a quarter of a second for the rest of it; before, the first half was kept as a broken line and the rest was lost.
+  - Fewer rows from other writers are lost while the file is rewritten. A row another writer is halfway through is waited for, up to a quarter of a second, and finished in the file before it is replaced. The check for new rows now runs just before the replacement. Rows that still arrive late are never glued onto another row.
   - A read error right after the file was replaced no longer writes the session's row a second time.
-  - A symlink planted where the `session-tokens.offsets` folder goes is no longer used. Nothing is saved through it, and the daily clean-up no longer deletes old files in the folder it points to. The session's transcript is read in full instead.
+  - A symlink planted where the `session-tokens.offsets` folder goes is never written through or cleaned behind, even when it appears partway through a Stop. The session's transcript is read in full instead.
