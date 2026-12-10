@@ -25,7 +25,7 @@ from scout.config import config_load_problem, resolve_timezone
 from scout.engine_checkout import WORKTREES_HINT, checkout_state
 from scout.errors import ConfigError
 from scout.plural import count, have, last_runs_were_skipped, noun, the_last, were
-from scout.schedule import Schedule, SlotRuntime, SlotType, load_schedule
+from scout.schedule import OnMissPolicy, Schedule, SlotRuntime, SlotType, load_schedule
 from scout.scripts.bootstrap_lock import is_lock_held_by_live_pid
 from scout.scripts.rate_limit_reset import LOG_TAIL_BYTES, reset_from_log
 from scout.update_outcomes import UpdateOutcome
@@ -1688,6 +1688,8 @@ TICK_STALL = timedelta(hours=2)
 FIRE_MATCH_SLACK = timedelta(seconds=120)
 _MIN_SANE_EPOCH = 1_000_000_000
 _STALE_FIX = "Check that the Mac was awake and the schedule-tick job is loaded: scoutctl bootstrap doctor"
+_ASLEEP_FIX = "Nothing to fix. To have it run when the Mac wakes instead, set the schedule to Run late."
+_ASLEEP_STALE_FIX = "Keep the Mac awake at this schedule's time, or set the schedule to Run late."
 # Runners record their lock and budget skips (#401), so a fire with no row is a
 # run killed before it could record, or a vault whose runners predate that.
 _SILENT_FIX = (
@@ -1756,6 +1758,51 @@ def last_tick_completed(vault: Path) -> datetime | None:
             ts = _parse_ts(obj.get("ts"))
             if ts is not None and (newest is None or ts > newest):
                 newest = ts
+    return newest
+
+
+# The tick's reason for a run of an `on_miss: skip` schedule it dropped because the Mac was asleep or off at
+# the run's time (schedule_tick.ASLEEP_REASON). Recorded as a slot.skipped event, never as a ledger row: no
+# run started.
+ASLEEP_SKIP_REASON = "mac-asleep"
+# How many daily event logs to look back through for those skips (a slot goes stale after two of its gaps).
+ASLEEP_SKIP_LOGS = 8
+# A dropped run is listed for this long after it was dropped.
+ASLEEP_SKIP_NOTE_WINDOW = timedelta(hours=24)
+
+
+@dataclass(frozen=True)
+class AsleepSkip:
+    at: datetime  # when the tick dropped it
+    target: datetime | None  # the run's scheduled time
+
+
+def read_asleep_skips(vault: Path, *, logs: int = ASLEEP_SKIP_LOGS) -> dict[str, AsleepSkip]:
+    """{slot key: its newest run dropped because the Mac was asleep}, from the newest ``logs`` event logs."""
+    files = sorted((vault / ".scout-logs").glob("schedule-events-*.jsonl"), key=lambda p: p.name)[-logs:]
+    newest: dict[str, AsleepSkip] = {}
+    for path in files:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:  # pragma: no cover - unreadable log
+            continue
+        for line in text.splitlines():
+            if ASLEEP_SKIP_REASON not in line:
+                continue
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(obj, dict) or obj.get("kind") != "slot.skipped":
+                continue
+            payload = obj.get("payload")
+            if not isinstance(payload, dict) or payload.get("reason") != ASLEEP_SKIP_REASON:
+                continue
+            key, ts = payload.get("slot_key"), _parse_ts(obj.get("ts"))
+            if not isinstance(key, str) or ts is None:
+                continue
+            if key not in newest or ts > newest[key].at:
+                newest[key] = AsleepSkip(at=ts, target=_parse_ts(payload.get("target_local")))
     return newest
 
 
@@ -2155,6 +2202,7 @@ def _schedule_findings(
     stale: list[Finding] = []
     never_fired = 0
     judged = 0
+    asleep = read_asleep_skips(vault) if any(s.on_miss is OnMissPolicy.SKIP for s in schedule.values()) else {}
     for slot in schedule.values():
         if slot.type is SlotType.MANUAL or slot.runtime is not SlotRuntime.LOCAL:
             continue
@@ -2167,6 +2215,11 @@ def _schedule_findings(
         statuses.append(
             SlotStatus(key=key, type=slot.type.value, last_fire=fire, last_outcome=mine[-1] if mine else None)
         )
+        skip = asleep.get(key)
+        if skip is not None and fire is not None and skip.at <= fire:
+            skip = None  # the slot has run since
+        if skip is not None and now - skip.at <= ASLEEP_SKIP_NOTE_WINDOW:
+            slot_findings.append(_asleep_skip_finding(key, skip))
         if fire is None:
             if ref is not None and now - ref > timedelta(hours=gap + mw):
                 never_fired += 1
@@ -2187,8 +2240,13 @@ def _schedule_findings(
                     id=f"slot.stale:{key}",
                     severity="yellow",
                     since=fire,
-                    summary=f"{key} last fired {_age(now - fire)} ago.",
-                    fix=_STALE_FIX,
+                    summary=f"{key} last fired {_age(now - fire)} ago."
+                    + (
+                        " Its runs since were skipped: the Mac was asleep or off at their time, and it is set to Skip."
+                        if skip is not None
+                        else ""
+                    ),
+                    fix=_ASLEEP_STALE_FIX if skip is not None else _STALE_FIX,
                     source="schedule",
                 )
             )
@@ -2217,6 +2275,22 @@ def _schedule_findings(
         stale = [replace(f, severity="red") for f in stale]
     stalled = _scheduler_stalled(vault, now=now, ref=ref) if judged else None
     return ([stalled] if stalled else []) + slot_findings + stale, tuple(statuses)
+
+
+def _asleep_skip_finding(key: str, skip: AsleepSkip) -> Finding:
+    """A note: a run of a Skip schedule was dropped because the Mac was asleep or off at its time.
+
+    A note, not a warning: it is what Skip is for. It says so, so the run doesn't read as failed or missing.
+    """
+    when = f" at {iso_z(skip.target)}" if skip.target is not None else ""
+    return Finding(
+        id=f"slot.asleep_skipped:{key}",
+        severity="note",
+        since=skip.at,
+        summary=f"{key} did not run{when}: the Mac was asleep or off then, and the schedule is set to Skip.",
+        fix=_ASLEEP_FIX,
+        source="events",
+    )
 
 
 def _scheduler_stalled(vault: Path, *, now: datetime, ref: datetime | None) -> Finding | None:
