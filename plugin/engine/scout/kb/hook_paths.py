@@ -17,7 +17,10 @@ Protected (each with the form name a deny and the audit row use):
 - ``.git`` (forms ``.git/hooks``, ``.git/config``, ``.git``): the vault's git dir, all of
   it, a worktree's real and common git dir and its ``gitdir:`` file, and git's own hooks
   dir (``git rev-parse --git-path hooks``, which honours ``core.hooksPath``); the vault's
-  ``.gitattributes`` and ``.gitmodules``;
+  ``.gitattributes`` and ``.gitmodules``; the git dir a ``.git`` file names, and its common dir, for the engine's
+  checkout and each folder in ``~/.scout-worktrees`` (:func:`linked_git_dirs`: a linked worktree's git dir is a
+  bare repository's or ``<main>/.git/worktrees/<name>``, with no ``.git`` in its path); and, for the hooks only,
+  any folder that looks like a git dir (:func:`looks_like_git_dir`), wherever it is;
 - ``git config``: ``~/.gitconfig``, ``$GIT_CONFIG_GLOBAL``, ``$XDG_CONFIG_HOME/git/``;
 - ``agent settings``: ``settings.json`` / ``settings.local.json``, ``.claude.json`` and the
   plugin store under ``~/.claude`` and ``$CLAUDE_CONFIG_DIR``; the vault's
@@ -193,6 +196,8 @@ AGENT_NOTES = "agents' accepted notes"
 AGENT_NOTES_DIR = ("knowledge-base", "from-agents")
 TITLE_REWRITES = "Scout's title-rewrite records"
 TOO_MANY = "too many paths to check"
+# A removed or moved folder whose levels below are more than the call's walk budget reads (_holds_a_bare_repository).
+TOO_BIG = "a folder too big to look through"
 UNRESOLVED = "a path the gate can't resolve"
 # `ditto -x` after a step of the same command that may have made a folder link in its target (follows_links_protected).
 LINKS_UNSEEN = "an extract that follows folder links an earlier step may have made"
@@ -302,6 +307,94 @@ def git_dirs(vault: Path) -> list[Path]:
     if common:
         dirs.append(Path(common) if Path(common).is_absolute() else gitdir / common)
     return dirs
+
+
+# The engine-change flow's clones and the owner's own worktrees (scout.kb.git_allow.WORKTREES), under each home.
+WORKTREES_DIRNAME = ".scout-worktrees"
+
+
+def _engine_checkout_top() -> Path | None:
+    """The checkout the running engine is in: the plugin folder or up to two above it (``plugin/`` sits one below
+    the monorepo's top), the first with a ``.git``; None for an install that is no checkout."""
+    import scout
+
+    plugin = Path(scout.__file__).resolve().parents[2]
+    for folder in (plugin, *list(plugin.parents)[:2]):
+        if os.path.lexists(folder / ".git"):
+            return folder
+    return None
+
+
+def checkout_tops(env: Mapping[str, str]) -> list[Path]:
+    """The checkouts, besides the vault, whose git dirs no run writes: the one the running engine is in (the
+    plugin folder or up to two above it: ``plugin/`` sits one below the monorepo's top) and each folder in
+    ``~/.scout-worktrees`` under each of :func:`homes`, the first :data:`MAX_TREE_ENTRIES` of them."""
+    engine = _engine_checkout_top()
+    tops: list[Path] = [engine] if engine is not None else []
+    for home in homes(env):
+        try:
+            with os.scandir(home / WORKTREES_DIRNAME) as entries:
+                tops += sorted(Path(e.path) for n, e in enumerate(entries) if n < MAX_TREE_ENTRIES)
+        except OSError:
+            continue
+    return tops
+
+
+def linked_git_dirs(env: Mapping[str, str], vault: Path | None = None) -> list[Path]:
+    """The git dir each of :func:`checkout_tops`' ``.git`` *files* names, and that git dir's common dir.
+
+    A linked worktree's ``.git`` is a file (``gitdir: <path>``) naming a git dir somewhere else: a bare
+    repository, or ``<main>/.git/worktrees/<name>`` whose ``commondir`` names ``<main>/.git``. A write there
+    plants a hook or a config for the checkout as surely as one in a ``.git`` folder, and nothing in the path
+    need say ``.git`` (security review of #842, round 3). A checkout with its own ``.git`` folder adds nothing
+    here: the engine-change flow's clones are those, and git itself writes in them.
+
+    Each one is a whole protected tree for both layers, so a stale or hand-made ``.git`` file must not name a
+    broad folder (review of #985, item 3): a target counts only when it :func:`looks_like_git_dir`, and never
+    when it is the vault, a home, or a folder holding either. Each is listed once, by its resolved path (a
+    ``commondir`` of ``../..`` spells the same folder many ways: review of #985, item 6)."""
+    avoid = [os.path.realpath(p) for p in [*homes(env), *([vault] if vault is not None else [])]]
+    out: list[Path] = []
+    seen: set[str] = set()
+    for top in checkout_tops(env):
+        if (top / ".git").is_dir():
+            continue
+        for gitdir in git_dirs(top):
+            real = os.path.realpath(gitdir)
+            if real in seen or not looks_like_git_dir(real):
+                continue
+            if any(a == real or a.startswith(real.rstrip("/") + "/") for a in avoid):
+                continue
+            seen.add(real)
+            out.append(Path(os.path.normpath(os.path.abspath(gitdir))))
+    return out
+
+
+def looks_like_git_dir(folder: str | Path) -> bool:
+    """Whether ``folder`` has a git dir's shape: a ``HEAD`` beside ``objects`` and ``refs`` (a bare repository,
+    or any checkout's ``.git``), or beside a ``commondir`` file (a linked worktree's git dir)."""
+    folder = str(folder)
+    if not os.path.lexists(os.path.join(folder, "HEAD")):
+        return False
+    if os.path.isfile(os.path.join(folder, "commondir")):
+        return True
+    return os.path.isdir(os.path.join(folder, "objects")) and os.path.isdir(os.path.join(folder, "refs"))
+
+
+def _git_dir_write(target: str | Path, env: Mapping[str, str]) -> str | None:
+    """The form of a write to a folder that looks like a git dir, or to anything below one, by the resolved and
+    the normalised path: ``bare.git/hooks/pre-commit``, ``bare.git/HEAD``, ``bare.git`` itself. Else None."""
+    expanded = _expand(target, env)
+    for path in dict.fromkeys([os.path.realpath(expanded), os.path.normpath(os.path.abspath(expanded))]):
+        folder = path
+        while True:
+            if looks_like_git_dir(folder):
+                return _git_form(_norm(path[len(folder) :].lstrip("/")))
+            parent = os.path.dirname(folder)
+            if parent == folder:
+                break
+            folder = parent
+    return None
 
 
 def _remaining(deadline: float | None, cap: float) -> float:
@@ -645,6 +738,9 @@ def protected_specs(
         engine = _precommit_engine(vault, hooks)
         if engine is not None:
             add(engine, ENGINE, tree=True)
+    # A linked worktree's git dir is somewhere else (linked_git_dirs): the engine checkout's, ~/.scout-worktrees'.
+    for gitdir in linked_git_dirs(env, vault):
+        add(gitdir, GIT_DIR, tree=True)
     # Each per-user path under every home (homes): $HOME's, and the account's when a run starts with another HOME.
     user_homes = homes(env)
     for home in user_homes:
@@ -923,6 +1019,8 @@ def protected_write(
     found = _match({canon(target, env), spelled(target, env)}, protected_roots(vault, env))
     if found is None:
         found = _engine_git_write(target, env)
+    if found is None:
+        found = _git_dir_write(target, env)
     if found is None and file_tool:
         try:
             st = os.stat(_expand(target, env))
@@ -933,8 +1031,12 @@ def protected_write(
     return found
 
 
-def removes_protected(target: str | Path, vault: Path | None, env: Mapping[str, str] | None = None) -> str | None:
-    """The form name when removing or moving ``target`` (a folder) takes a protected file or folder with it."""
+def removes_protected(
+    target: str | Path, vault: Path | None, env: Mapping[str, str] | None = None, *, walk: bool = True
+) -> str | None:
+    """The form name when removing or moving ``target`` (a folder) takes a protected file or folder with it, or a
+    git dir up to :data:`BARE_REPO_DEPTH` levels down (:func:`holds_bare_repository`). ``walk=False`` leaves that
+    walk out (the broker's commit check: a commit moves nothing away, review of #985, round 3, F4)."""
     env = os.environ if env is None else env
     direct = protected_write(target, vault, env)
     if direct is not None:
@@ -943,7 +1045,143 @@ def removes_protected(target: str | Path, vault: Path | None, env: Mapping[str, 
     for root in protected_roots(vault, env):
         if any(_under(root.key, k) and root.key != k for k in keys):
             return root.form
+    return _walk_for_git_dirs(target, env) if walk else None
+
+
+def holds_bare_repository(target: str | Path, env: Mapping[str, str] | None = None) -> str | None:
+    """The form when ``target`` is or is in a git dir, or holds one up to :data:`BARE_REPO_DEPTH` levels down: how a
+    path an inline program names is judged when the program removes or moves something and the gate can't tell
+    what (review of #985, round 3, F2). Unlike :func:`removes_protected` it never asks whether the path holds a
+    protected root, so a program that names the vault's top and removes a file in it passes."""
+    env = os.environ if env is None else env
+    return removes_git_dir(target, env) or _git_dir_write(target, env) or _walk_for_git_dirs(target, env)
+
+
+def names_linked_git_dir(
+    target: str | Path, env: Mapping[str, str] | None = None, vault: Path | None = None
+) -> str | None:
+    """:data:`GIT_DIR` (or its hooks' or config's form) when ``target`` is or is in a git dir, or holds one that a
+    worktree's ``.git`` file names (:func:`linked_git_dirs`); else None. No walk: how a string a removing program
+    names is judged when it isn't what a removing call takes, only a join base or a ``dir=`` (``/tmp``, whose
+    tools' scratch folders may be shaped like git dirs: review of #985, round 4). A bare repository no checkout
+    links to, named only so, is a known gap."""
+    env = os.environ if env is None else env
+    found = removes_git_dir(target, env) or _git_dir_write(target, env)
+    if found is not None:
+        return found
+    # Compared canonical (resolved or as spelled, case-folded): the disk may ignore case, so `par/CODE` names
+    # `par/code` (review of #985, round 4, 4a; the same class as #818).
+    linked: dict[str, list[str]] = _this_calls_walks()["linked"]
+    key = str(vault)
+    if key not in linked:
+        linked[key] = list(
+            dict.fromkeys(k for p in linked_git_dirs(env, vault) for k in (canon(p, env), spelled(p, env)))
+        )
+    for folder in dict.fromkeys([canon(target, env), spelled(target, env)]):
+        if any(_under(d, folder) for d in linked[key]):
+            return GIT_DIR
     return None
+
+
+def _walk_for_git_dirs(target: str | Path, env: Mapping[str, str]) -> str | None:
+    expanded = _expand(target, env)
+    for folder in dict.fromkeys([os.path.realpath(expanded), os.path.normpath(os.path.abspath(expanded))]):
+        found = _holds_a_bare_repository(folder)
+        if found is not None:
+            return found
+    return None
+
+
+# How many folder levels below a removed or moved folder are looked through for a git dir (_holds_a_bare_repository):
+# children, grandchildren and their children (review of #985, round 2, item 3).
+BARE_REPO_DEPTH = 3
+# What those walks may cost in one hook call, all paths together: entries read (files too: a folder of a million
+# files costs its reading whether or not they count) and seconds. Past either the removal is refused as too big to
+# look through (TOO_BIG), well inside the hook's timeout, which would allow the call (review of #985, round 3,
+# F1). A vault reads ~6,000 entries in 25 ms; a folder of 5,000 notes passes.
+MAX_REMOVAL_ENTRIES = 50_000
+REMOVAL_WALK_SECONDS = 2.0
+# One hook call's walks: when it began, entries read and seconds spent walking so far (the walks' own time only:
+# a call slow for other reasons, a loaded machine, is no reason to refuse a removal: #985's round-3 CI), and each
+# folder's answer (a path's spellings and repeats cost one walk). begin_removal_walks() starts a call; a caller
+# that never does (a direct call) gets a fresh budget once the last one is older than a hook call can be.
+_WALKS: dict[str, Any] = {"start": None, "entries": 0, "spent": 0.0, "cache": {}, "linked": {}}
+_WALK_CALL_SECONDS = 15.0
+
+
+def begin_removal_walks() -> None:
+    """Start one hook call's budget and cache for :func:`_holds_a_bare_repository`."""
+    _WALKS.update(start=time.monotonic(), entries=0, spent=0.0, cache={}, linked={})
+
+
+def _this_calls_walks() -> dict[str, Any]:
+    """:data:`_WALKS`, started afresh for a caller that never called :func:`begin_removal_walks` (a direct call)
+    once the last call is older than a hook call can be."""
+    if _WALKS["start"] is None or time.monotonic() - _WALKS["start"] > _WALK_CALL_SECONDS:
+        begin_removal_walks()
+    return _WALKS
+
+
+def _holds_a_bare_repository(folder: str) -> str | None:
+    """:data:`GIT_DIR` when a folder up to :data:`BARE_REPO_DEPTH` levels below ``folder`` looks like a git dir and
+    isn't named ``.git``; :data:`TOO_BIG` past the call's budget (:data:`MAX_REMOVAL_ENTRIES`,
+    :data:`REMOVAL_WALK_SECONDS`); else None.
+
+    Moving such a folder away and making it again with only some of the repository copied back plants a hook in
+    a working repository whose path says nothing of git (``mv C /tmp/x``, ``mkdir -p C/bare.git/hooks``, a hook,
+    then the rest copied back: review of #985, item 1; ``G/proj/bare.git`` the same way through ``mv G``: round 2,
+    item 3). A folder named ``.git`` is neither entered nor looked at: removing a whole checkout stays allowed
+    (:func:`removes_git_dir`), and a write into a ``.git`` is denied by its name. Links aren't followed. A git dir
+    deeper than :data:`BARE_REPO_DEPTH` levels is not looked for: a known gap."""
+    cache: dict[str, str | None] = _this_calls_walks()["cache"]
+    if folder in cache:
+        return cache[folder]
+    began = time.monotonic()
+    try:
+        found = _walk_levels(folder, began + REMOVAL_WALK_SECONDS - _WALKS["spent"])
+    finally:
+        _WALKS["spent"] += time.monotonic() - began
+    cache[folder] = found
+    return found
+
+
+def _walk_levels(folder: str, deadline: float) -> str | None:
+    found: str | None = None
+    level = [folder]
+    for _ in range(BARE_REPO_DEPTH):
+        below: list[str] = []
+        for parent in level:
+            if time.monotonic() > deadline:  # per folder too: many empty ones read no entries (round 4, item 3)
+                return TOO_BIG
+            try:
+                with os.scandir(parent) as entries:
+                    for entry in entries:
+                        _WALKS["entries"] += 1
+                        if _WALKS["entries"] > MAX_REMOVAL_ENTRIES or (
+                            _WALKS["entries"] % 256 == 0 and time.monotonic() > deadline
+                        ):
+                            return TOO_BIG
+                        if _norm(entry.name) == ".git":
+                            continue
+                        try:
+                            if not entry.is_dir(follow_symlinks=False):
+                                continue
+                        except OSError:
+                            continue
+                        if looks_like_git_dir(entry.path):
+                            found = GIT_DIR
+                            break
+                        below.append(entry.path)
+            except OSError:
+                continue  # not a folder, or gone: nothing below it to judge
+            if found is not None:
+                break
+        if found is not None:
+            break
+        level = below
+    if time.monotonic() > deadline:
+        found = found or TOO_BIG
+    return found
 
 
 def removes_git_dir(target: str | Path, env: Mapping[str, str] | None = None) -> str | None:
@@ -1005,7 +1243,8 @@ def tree_write_protected(target: str | Path, vault: Path | None, env: Mapping[st
 
 
 def _holds_a_repository(folder: str) -> str | None:
-    """:data:`GIT_DIR` when ``folder`` or a direct child of it holds a ``.git``, :data:`TOO_MANY` past
+    """:data:`GIT_DIR` when ``folder`` or a direct child of it holds a ``.git`` or a direct child looks like a git
+    dir (a bare repository), :data:`TOO_MANY` past
     :data:`MAX_TREE_ENTRIES` entries, else None (a folder not made yet holds nothing)."""
     if os.path.lexists(os.path.join(folder, ".git")):
         return GIT_DIR
@@ -1014,7 +1253,7 @@ def _holds_a_repository(folder: str) -> str | None:
             for n, entry in enumerate(entries):
                 if n >= MAX_TREE_ENTRIES:
                     return TOO_MANY
-                if os.path.lexists(os.path.join(entry.path, ".git")):
+                if os.path.lexists(os.path.join(entry.path, ".git")) or looks_like_git_dir(entry.path):
                     return GIT_DIR
     except OSError:
         pass  # not a folder yet: the extract makes it, and only what is above it was there to judge
