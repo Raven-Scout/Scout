@@ -7,6 +7,8 @@ struct PromptBox: View {
     let session: String?
     let scoutDirectory: URL
     @Binding var isOpen: Bool
+    /// Where the box starts from the left edge: a board row's text column by default, a list row passes its own.
+    var leadingInset: CGFloat = 20
 
     @AppStorage("claudeCLIPath")       private var claudeCLIPath: String = ""
     @AppStorage("cliTerminal")         private var cliTerminal: String = CLITerminal.auto.rawValue
@@ -52,7 +54,7 @@ struct PromptBox: View {
             }
         }
         .font(DS.font(.body))
-        .padding(.leading, 20)
+        .padding(.leading, leadingInset)
         .padding(.trailing, 14)
         .padding(.top, 6)
         .padding(.bottom, 10)

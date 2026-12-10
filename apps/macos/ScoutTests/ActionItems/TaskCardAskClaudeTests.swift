@@ -5,7 +5,7 @@ import Testing
 /// The card's "Tell Claude what to do about this" button: what Claude is told
 /// when the reader types a note under a card in the List.
 @MainActor
-@Suite("Action Items card — tell Claude")
+@Suite("Action Items card: tell Claude")
 struct TaskCardAskClaudeTests {
     private func rows(_ lines: [String]) throws -> [ActionTask] {
         let text = (["# Action Items — 2026-07-20", "", "## 🔴 Urgent"] + lines).joined(separator: "\n")

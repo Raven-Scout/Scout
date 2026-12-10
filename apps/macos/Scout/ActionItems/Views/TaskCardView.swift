@@ -116,7 +116,7 @@ struct TaskCardView: View {
             header
             if asking {
                 PromptBox(context: askContext, session: task.fields.session,
-                          scoutDirectory: scoutDirectory, isOpen: $asking)
+                          scoutDirectory: scoutDirectory, isOpen: $asking, leadingInset: 14)
             }
             if expanded {
                 detail

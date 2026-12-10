@@ -371,4 +371,14 @@ struct ComponentSmokeTests {
                 size: CGSize(width: 520, height: 900))
         }
     }
+
+    @Test("the prompt box renders at the default and a row's inset")
+    func promptBoxInsets() async {
+        for inset: CGFloat in [20, 14] {
+            let nodes = await AccessibilityTree.nodes(of: PromptBox(
+                context: { "ctx" }, session: nil, scoutDirectory: URL(fileURLWithPath: "/tmp"),
+                isOpen: .constant(true), leadingInset: inset))
+            #expect(nodes.contains { $0.label == "Send" })
+        }
+    }
 }
