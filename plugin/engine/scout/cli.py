@@ -4265,6 +4265,23 @@ def _register_schedule() -> None:
             raise typer.Exit(code=1)
         typer.echo(f"fired: {slot_key}")
 
+    @schedule_app.command("run-once")
+    def cli_schedule_run_once(
+        kind: str = typer.Argument(..., help="briefing, consolidation, dreaming or research."),
+    ) -> None:
+        """Start one run of KIND now that belongs to no schedule: no schedule's timing changes.
+
+        Refused, not queued, while a run is going or a usage limit holds the runs.
+        """
+        from scout.scripts.schedule_tick import run_once as _run_once
+
+        ev = _run_once(kind)
+        if ev.kind == "oneoff.failed":
+            typer.echo(f"failed: {(ev.payload or {}).get('error', 'unknown')}", err=True)
+            raise typer.Exit(code=1)
+        payload = ev.payload or {}
+        typer.echo(f"started: {payload.get('mode', kind)} (pid {payload.get('pid_spawned', '?')})")
+
     @schedule_app.command("install-plist")
     def cli_schedule_install_plist(
         force: bool = typer.Option(False, "--force", "-f"),

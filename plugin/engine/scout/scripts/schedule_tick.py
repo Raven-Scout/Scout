@@ -665,11 +665,16 @@ def _spawn_runner(vault: Path, slot_key: str, slot: Slot, *, trigger: str | None
             f"Edit ~/Scout/.scout-state/schedule.yaml and set runtime: local, "
             f"or delete the slot."
         )
+    return _spawn(vault, slot.runner, slot_key, where=f"slot {slot_key}", trigger=trigger)
+
+
+def _spawn(vault: Path, runner: str, mode: str, *, where: str, trigger: str | None = None) -> int:
+    """Start ``runner`` detached with ``SCOUT_FORCE_MODE=<mode>``. Returns the child PID."""
     from scout.schedule import check_runner
 
-    runner_path = vault / check_runner(slot.runner, f"slot {slot_key}")  # again: a Slot can be built in code
+    runner_path = vault / check_runner(runner, where)  # again: a Slot can be built in code
     env = os.environ.copy()
-    env["SCOUT_FORCE_MODE"] = slot_key
+    env["SCOUT_FORCE_MODE"] = mode
     env["SCOUT_DATA_DIR"] = str(vault)
     # The run reads the vault as the owner's unattended reader (#453, spec §6.2),
     # whatever runner the slot names (a vault-local one may not export it).
@@ -1335,6 +1340,108 @@ def fire_now(slot_key: str) -> Event:
         )
 
 
+_RUN_ONCE_SOURCE = "cli:schedule_run_once"
+_SESSION_LOCK = Path(".scout-logs") / ".scout-session.lock"
+
+
+def _run_once_refused(log_dir: Path, kind: str, reason: str, error: str) -> Event:
+    return _emit_event(
+        log_dir, kind="oneoff.failed", source=_RUN_ONCE_SOURCE, payload={"kind": kind, "reason": reason, "error": error}
+    )
+
+
+def _live_run_mode(vault: Path) -> str | None:
+    """The mode of the run holding the vault's session lock (its run marker), "" when the marker can't be
+    read, or None when no live process holds the lock. bootstrap and other scoutctl work take it too."""
+    from scout.scripts.bootstrap_lock import is_lock_held_by_live_pid
+
+    lock = vault / _SESSION_LOCK
+    if not is_lock_held_by_live_pid(lock):
+        return None
+    try:
+        parts = lock.with_name(lock.name + ".run").read_text(encoding="utf-8").split()
+    except OSError:
+        return ""
+    return parts[1] if len(parts) == 2 and parts[1].replace("-", "").isalnum() else ""
+
+
+def _usage_hold_until(vault: Path, now: _dt.datetime) -> _dt.datetime | None:
+    """When the Claude usage limit holding the runs lifts, or None when none does (or the ledger can't be read)."""
+    try:
+        from scout.health import read_outcomes, usage_pause
+
+        pause = usage_pause(read_outcomes(vault), now=now)
+    except Exception as exc:  # noqa: BLE001 - a ledger that can't be read holds nothing; the runner checks again
+        print(f"scout: run-once: run ledger not read: {type(exc).__name__}", file=sys.stderr)
+        return None
+    return pause.lifts if pause is not None else None
+
+
+def run_once(kind: str) -> Event:
+    """Start one run of ``kind`` (briefing, consolidation, dreaming or research) that belongs to no schedule.
+
+    Scout.app's one-off buttons call it through ``scoutctl schedule run-once <kind>``. Unlike ``fire_now`` it
+    names no slot and records no fire: no slot's cooldown, next start or last run moves, because neither the
+    usage tracker nor the last-fire cache the tick reads gets a row. The run starts its kind's runner under the
+    kind's reserved mode (``schedule.ONE_OFF_RUNS``: ``briefing-oneoff`` and so on, names no slot may take) with
+    trigger ``manual``, so the run ledger shows a hand-started run of that kind, and the mode, not the clock,
+    makes a briefing or a consolidation of it.
+
+    It takes the tick lock, as ``fire_now`` does, and is refused, never queued, when the run couldn't start now:
+    the tick lock is held, a live process holds the session lock (a run, or scoutctl work such as an upgrade), or
+    a Claude usage limit holds the runs. Returns ``oneoff.started``, or ``oneoff.failed`` whose ``reason`` is
+    ``unknown_kind``, ``lock_held``, ``run_live``, ``usage_limit`` or ``spawn_failed`` and whose ``error`` says
+    it in words. Neither is a ``slot.*`` event: health reads those as the schedule's.
+    """
+    from scout.schedule import ONE_OFF_RUNS
+
+    vault = paths.data_dir()
+    state = paths.state_dir(vault)
+    log_dir = paths.logs_dir(vault)
+    run = ONE_OFF_RUNS.get(kind)
+    if run is None:
+        return _run_once_refused(
+            log_dir, kind, "unknown_kind", f"unknown kind of run {kind!r}: use one of {', '.join(ONE_OFF_RUNS)}"
+        )
+
+    with _try_lock(state / LOCK_FILENAME, log_dir=log_dir) as acquired:
+        if not acquired:
+            return _run_once_refused(
+                log_dir, kind, "lock_held", "the scheduler is starting a run right now; try again in a minute"
+            )
+        live = _live_run_mode(vault)
+        if live is not None:
+            what = f"a {live} run is" if live else "another run is"
+            return _run_once_refused(log_dir, kind, "run_live", f"{what} going; Scout runs one at a time")
+        now = _now()
+        lifts = _usage_hold_until(vault, now)
+        if lifts is not None:
+            until = lifts.astimezone(now.tzinfo).strftime("%H:%M %Z").strip()
+            return _run_once_refused(
+                log_dir, kind, "usage_limit", f"a Claude usage limit is holding Scout's runs until {until}"
+            )
+        try:
+            pid = _spawn(vault, run.runner, run.mode, where=f"one-off {kind}", trigger="manual")
+        except (FileNotFoundError, OSError, ConfigError) as exc:
+            return _run_once_refused(
+                log_dir, kind, "spawn_failed", f"couldn't start {run.runner}: {type(exc).__name__}: {exc}"
+            )
+        # No _record_fire and no _write_last_fire_cache here, on purpose: either would make this run a slot's.
+        return _emit_event(
+            log_dir,
+            kind="oneoff.started",
+            source=_RUN_ONCE_SOURCE,
+            payload={
+                "kind": kind,
+                "mode": run.mode,
+                "runner": run.runner,
+                "started_local": now.isoformat(),
+                "pid_spawned": pid,
+                "manual": True,
+            },
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point. Returns 0 on success, 1 on unhandled error.
 
@@ -1366,4 +1473,5 @@ __all__ = [
     "fire_now",
     "main",
     "run",
+    "run_once",
 ]
