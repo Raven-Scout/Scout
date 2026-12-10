@@ -2,11 +2,11 @@ import Foundation
 import Testing
 @testable import Scout
 
-/// The card's "Tell Claude what to do about this" button: what Claude is told
-/// when the reader types a note under a card in the List.
+/// A row's "Start an agent session" quick action: what Claude is told when the reader types a note under
+/// a row in the List.
 @MainActor
-@Suite("Action Items card: tell Claude")
-struct TaskCardAskClaudeTests {
+@Suite("Action item row: start an agent session")
+struct ActionItemRowAgentTests {
     private func rows(_ lines: [String]) throws -> [ActionTask] {
         let text = (["# Action Items — 2026-07-20", "", "## 🔴 Urgent"] + lines).joined(separator: "\n")
         let doc = try ActionItemsParser.parse(
@@ -18,7 +18,7 @@ struct TaskCardAskClaudeTests {
         try #require(try rows(lines).first)
     }
 
-    @Test func aCardGoesByWhatItsRowSays() throws {
+    @Test func aRowGoesByWhatItsLineSays() throws {
         let all = try rows([
             "- [ ] [#AAAA] **Plain**",
             "- [ ] [#BBBB] **Says doing**",
@@ -27,9 +27,9 @@ struct TaskCardAskClaudeTests {
             "  - snoozed-until: 2099-01-01",
             "- [x] [#DDDD] **Ticked**",
         ])
-        #expect(all.map { TaskCardView.plainState($0, kind: .urgent) } == [.mine, .doing, .hold, .done])
-        #expect(TaskCardView.plainState(all[0], kind: .watching) == .waiting)
-        #expect(TaskCardView.plainState(all[0], kind: .done) == .done)
+        #expect(all.map { ActionItemRow.plainState($0, kind: .urgent) } == [.mine, .doing, .hold, .done])
+        #expect(ActionItemRow.plainState(all[0], kind: .watching) == .waiting)
+        #expect(ActionItemRow.plainState(all[0], kind: .done) == .done)
     }
 
     @Test func theNoteToClaudeCarriesWhereTheItemStands() throws {

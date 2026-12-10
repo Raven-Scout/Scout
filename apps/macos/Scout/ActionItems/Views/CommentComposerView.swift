@@ -17,59 +17,29 @@ nonisolated enum CommentRules {
     }
 }
 
-/// Collapsed-by-default composer. Most task cards don't need an editor
-/// allocated — LazyVGrid ends up instantiating a ``TextEditor`` (NSTextView
-/// under the hood) per open task, which stalls scroll on a full day. The
-/// button is cheap; only once the user clicks does the editor materialize.
-///
-/// `expanded`: the box is always open (the action item page's, the
-/// prototype's `.cbox`), its button reads "Comment", and Esc only gives the
-/// keys back to the page around it.
+/// The action item page's comment box (the prototype's `.cbox`): always open, its button "Comment". Esc lets
+/// go of the keys, back to the page around it, and keeps the draft.
 struct CommentComposerView: View {
     let task: ActionTask
     let displayedDate: Date
-    var expanded = false
     /// Writes the comment; returns whether it landed. On false the composer
     /// keeps the text so a failed write never eats what the user typed.
     let onSubmit: (String) async -> Bool
 
-    init(task: ActionTask, displayedDate: Date, expanded: Bool = false,
-         onSubmit: @escaping (String) async -> Bool) {
-        self.task = task
-        self.displayedDate = displayedDate
-        self.expanded = expanded
-        self.onSubmit = onSubmit
-    }
-
     @State private var state = CommentDraftState()
     @FocusState private var editorFocused: Bool
     @Environment(\.openSettings) private var openSettings
-    @Environment(\.cardClickFocus) private var clickFocus
     /// Read so the "Set your name" link goes away as soon as one is set.
     @AppStorage(CommentAuthor.defaultsKey) private var authorName: String = ""
 
     var body: some View {
-        if expanded || state.expanded {
-            expandedEditor
-        } else {
-            EditorialActionButton("Add comment", systemImage: "text.bubble") {
-                // The editor takes the keys, not the list the click is on.
-                clickFocus?.claimKeys()
-                state.expanded = true
-                DispatchQueue.main.async { editorFocused = true }
-            }
-        }
-    }
-
-    private var expandedEditor: some View {
         VStack(alignment: .leading, spacing: 6) {
             CommentTextEditor(text: $state.text, focus: $editorFocused, minHeight: 32)
                 .preference(key: CommentDraftPendingKey.self,
                             value: !state.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                // Esc closes the box and keeps the draft for the next time it opens; an always-open box
-                // only lets go of the keys. Either way Esc is not a key for the page around it.
+                // Esc is not a key for the page around it: it only lets go of the keys.
                 .onKeyPress(.escape) {
-                    if expanded { editorFocused = false } else { state.close() }
+                    editorFocused = false
                     return .handled
                 }
             HStack(spacing: 4) {
@@ -83,14 +53,13 @@ struct CommentComposerView: View {
                     .accessibilityHint("Opens Settings at Your name")
                 }
                 Spacer()
-                if !expanded || !state.text.isEmpty {
+                if !state.text.isEmpty {
                     EditorialActionButton("Cancel") { cancel() }
                 }
-                // ⌘↵ sends only while this editor has focus: another card's
-                // composer, or Done on the keyboard-current card, owns it
-                // otherwise (`commentEditorFocused`).
+                // ⌘↵ sends only while this editor has focus: Done on the cursor row owns it otherwise
+                // (`commentEditorFocused`).
                 EditorialActionButton(
-                    expanded ? "Comment" : "Send", style: .primary,
+                    "Comment", style: .primary,
                     keyboardShortcut: editorFocused ? AppShortcut.commit : nil
                 ) { submit() }
                     .disabled(!state.canSubmit)
@@ -144,11 +113,6 @@ struct CommentDraftState: Equatable {
 
     mutating func cancel() {
         text = ""
-        expanded = false
-    }
-
-    /// Closes the box and keeps the text, for the next time it opens (Esc).
-    mutating func close() {
         expanded = false
     }
 }

@@ -16,32 +16,32 @@ struct ActionItemsDisplaySection: View {
                 }
                 SettingsRow(
                     title: "Sort",
-                    help: "List and Board: order of tasks in each section and column. Workstreams keeps its own order."
+                    help: "List and Board: order of action items in each section and column. Workstreams keeps its own order."
                 ) {
                     picker(\.sort, ActionItemsDisplay.Sort.allCases) { $0.displayName }
                 }
                 SettingsRow(
                     title: "Group",
-                    help: "List: by section, or one list of open tasks. Each card keeps its priority stripe."
+                    help: "List: by section, or one list of open action items. Each row keeps its priority dot."
                 ) {
                     picker(\.grouping, ActionItemsDisplay.Grouping.allCases) { $0.displayName }
                 }
                 SettingsRow(
                     title: "Density",
-                    help: "List and Board: Compact hides the body preview and starts every card collapsed."
+                    help: "List and Board: Compact hides the summary line under each action item."
                 ) {
                     picker(\.density, ActionItemsDisplay.Density.allCases) { $0.displayName }
                 }
-                SettingsRow(title: "References", help: "List and Board: Linear, GitHub, Slack and other links on collapsed cards.") {
+                SettingsRow(title: "References", help: "List and Board: Linear, GitHub, Slack and other links on action item rows.") {
                     SettingsToggle(isOn: service.binding(\.fields.refs))
                 }
-                SettingsRow(title: "Snooze date", help: "List and Board: the snooze date on collapsed cards.") {
+                SettingsRow(title: "Snooze date", help: "List and Board: the snooze date on action item rows.") {
                     SettingsToggle(isOn: service.binding(\.fields.snooze))
                 }
-                SettingsRow(title: "Comment count", help: "List and Board: how many comments a task has, on collapsed cards.") {
+                SettingsRow(title: "Comment count", help: "List and Board: how many comments an action item has, on its row.") {
                     SettingsToggle(isOn: service.binding(\.fields.comments))
                 }
-                SettingsRow(title: "Planned time", help: "List: the /scout-plan block, estimate and actual time on a card.") {
+                SettingsRow(title: "Planned time", help: "List: the /scout-plan block, estimate and actual time on a row.") {
                     SettingsToggle(isOn: service.binding(\.fields.plan))
                 }
                 SettingsRow(title: "Done range", help: "Workstreams: how far back the Done list goes. Clicking the range above the Done list changes it too.") {

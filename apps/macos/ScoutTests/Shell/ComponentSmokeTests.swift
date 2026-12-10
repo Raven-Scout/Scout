@@ -123,6 +123,25 @@ enum SmokeFixtures {
         DetectedError(line: 120, pattern: "429", snippet: "429 Too Many Requests", kind: .api),
     ]
 
+    /// A List row for `task`, with no write path behind it unless `onOp` gives one.
+    static func row(_ task: ActionTask, kind: ActionSection.Kind = .urgent,
+                    density: ActionItemsDisplay.Density = .comfortable, fields: ActionItemsDisplay.Fields = .init(),
+                    onOp: @escaping @MainActor (WriteOp, Int?) async throws -> Void = { _, _ in }) -> ActionItemRow {
+        ActionItemRow(task: task, kind: kind, displayedDate: day, scoutDirectory: URL(fileURLWithPath: "/tmp/scout"),
+                      selection: nil, density: density, fields: fields, onOp: onOp, open: {})
+    }
+
+    /// The action item page for `task`, alone in a section of `kind`, on `day` with today being `day`.
+    static func page(_ task: ActionTask, kind: ActionSection.Kind = .urgent,
+                     scoutDirectory: URL = URL(fileURLWithPath: "/tmp/scout"),
+                     onOp: @escaping @MainActor (WriteOp, Int?) async throws -> Void = { _, _ in }) -> ActionItemPage {
+        ActionItemPage(
+            task: task, section: section(kind: kind, tasks: [task]), displayedDate: day, today: day,
+            scoutDirectory: scoutDirectory, actionItemsDirectory: scoutDirectory.appendingPathComponent("action-items"),
+            crumbs: [], pager: nil, onOp: onOp, onBack: {}, onCrumb: { _ in }, onPage: { _ in },
+            openNote: { _ in }, openCrossRef: { _ in }, openOnToday: {})
+    }
+
     static func kbNode(name: String = "alex.md") -> KBNode {
         KBNode(kind: .file,
                url: URL(fileURLWithPath: "/tmp/knowledge-base/people/\(name)"),
@@ -142,8 +161,8 @@ struct ComponentSmokeTests {
 
     // MARK: - Action item rows
 
-    @Test("a task card renders across its states")
-    func taskCardRendersEveryState() {
+    @Test("an action item row renders across its states")
+    func rowRendersEveryState() {
         let variants: [ActionTask] = [
             SmokeFixtures.task(),
             SmokeFixtures.task(done: true),
@@ -159,12 +178,7 @@ struct ComponentSmokeTests {
         ]
         for task in variants {
             for kind in [ActionSection.Kind.urgent, .todo, .watching, .personal, .done] {
-                ViewHost.render(
-                    TaskCardView(
-                        task: task, kind: kind, displayedDate: SmokeFixtures.day,
-                        scoutDirectory: URL(fileURLWithPath: "/tmp/scout"),
-                        onOp: { _, _ in }),
-                    size: cardSize)
+                ViewHost.render(SmokeFixtures.row(task, kind: kind), size: cardSize)
             }
         }
     }
@@ -188,8 +202,8 @@ struct ComponentSmokeTests {
         ViewHost.render(TaskContextNoteSection(tag: nil, scoutDirectory: vault), size: cardSize)
     }
 
-    @Test("a task card renders compact and with every field flipped")
-    func taskCardRendersDisplayOptions() {
+    @Test("an action item row renders compact and with every field flipped")
+    func rowRendersDisplayOptions() {
         let task = SmokeFixtures.task(
             comments: SmokeFixtures.comments, deepLinks: SmokeFixtures.deepLinks,
             snoozedUntil: SmokeFixtures.day.addingTimeInterval(86_400))
@@ -197,13 +211,8 @@ struct ComponentSmokeTests {
         for (density, fields) in [(ActionItemsDisplay.Density.compact, ActionItemsDisplay.Fields()),
                                   (.comfortable, flipped), (.compact, flipped)] {
             for kind in [ActionSection.Kind.urgent, .todo] {
-                ViewHost.render(
-                    TaskCardView(
-                        task: task, kind: kind, displayedDate: SmokeFixtures.day,
-                        scoutDirectory: URL(fileURLWithPath: "/tmp/scout"),
-                        density: density, fields: fields,
-                        onOp: { _, _ in }),
-                    size: cardSize)
+                ViewHost.render(SmokeFixtures.row(task, kind: kind, density: density, fields: fields),
+                                size: cardSize)
             }
         }
     }
@@ -296,14 +305,18 @@ struct ComponentSmokeTests {
 
     @Test("task actions render")
     func taskActionsRender() {
-        for kind in [ActionSection.Kind.urgent, .done] {
-            ViewHost.render(
-                TaskActionsView(
-                    task: SmokeFixtures.task(), kind: kind,
-                    displayedDate: SmokeFixtures.day,
-                    scoutDirectory: URL(fileURLWithPath: "/tmp/scout"),
-                    onOp: { _ in }),
-                size: CGSize(width: 700, height: 120))
+        // The page's bar: open and done, with and without "Start an agent session", and on an earlier day.
+        for done in [false, true] {
+            for (startAgent, writeControls) in [(true, true), (false, true), (false, false)] {
+                ViewHost.render(
+                    TaskActionsView(
+                        task: SmokeFixtures.task(done: done), kind: done ? .done : .urgent,
+                        displayedDate: SmokeFixtures.day,
+                        scoutDirectory: URL(fileURLWithPath: "/tmp/scout"),
+                        onOp: { _ in }, startAgent: startAgent ? {} : nil, snoozeShown: .constant(false),
+                        writeControls: writeControls),
+                    size: CGSize(width: 900, height: 120))
+            }
         }
     }
 

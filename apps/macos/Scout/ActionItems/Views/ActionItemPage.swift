@@ -33,7 +33,7 @@ struct ActionItemPage: View {
     /// A cross-ref (`#TAG`): its action item's page, or a toast when the shown day has none.
     let openCrossRef: (String) -> Void
     let openOnToday: () -> Void
-    /// The display profile's fields, as the card reads them: whether the `/scout-plan` chip shows.
+    /// The display profile's fields, as a row reads them: whether the `/scout-plan` chip shows.
     var fields: ActionItemsDisplay.Fields = .init()
     /// Changes on each reparse of the day file (`ActionItemsDocumentService.revision`): the workstream names
     /// are read again then, as the Workstreams view reads `topics.md` again on each new set of sections.
@@ -104,7 +104,7 @@ struct ActionItemPage: View {
         "Read only: this is \(PageDates.template("EEEEMMMMd", day, calendar: calendar, locale: locale))."
     }
 
-    /// The header's status chip, from the card's rule (`TaskStatusLabels.trailingStatus`, with the profile's
+    /// The header's status chip, from the shared rule (`TaskStatusLabels.trailingStatus`, with the profile's
     /// `fields`): `.plan("10:00-10:45 · 45m")` for an open action item with a plan, `.done("Done · 1h")` for a
     /// done one with its time logged. A plain `.done("Done")` becomes `.none`: the bar's stamp says that
     /// already. `.snoozed` is passed on; the page draws its own "snoozed until" chip for it.
@@ -382,7 +382,7 @@ struct ActionItemPage: View {
             // Open from the start, as the prototype's box is, on a day that takes writes. On a day that turned
             // read only it stays, disabled, only when it holds a draft, so nothing typed before midnight is lost.
             if CommentRules.canComment(task), Self.showsComposer(dayWritable: dayWritable, keepsDraft: draftPending) {
-                CommentComposerView(task: task, displayedDate: displayedDate, expanded: true) { text in
+                CommentComposerView(task: task, displayedDate: displayedDate) { text in
                     await runOp(.addComment(subject: task.matchableSubject, shortPrefix: task.shortPrefix,
                                             text: text, author: CommentAuthor.configuredName()))
                 }
@@ -397,7 +397,7 @@ struct ActionItemPage: View {
         }
     }
 
-    // Typed properties: the same reason as the card's (Xcode 26.3 can't type-check the ternaries inline).
+    // Typed properties: Xcode 26.3 (CI) can't type-check the `cond ? nil : { … }` ternaries inline.
     private var editComment: ((Int, String) async -> Bool)? {
         guard dayWritable, CommentRules.canChangeComments(task, writesEnabled: writesEnabled) else { return nil }
         return { index, newText in
@@ -477,7 +477,7 @@ struct ActionItemPage: View {
                     DSPill("Done", tone: .ok)
                 }
                 TaskActionsView(task: task, kind: kind, displayedDate: displayedDate,
-                                scoutDirectory: scoutDirectory, doneShortcut: nil,
+                                scoutDirectory: scoutDirectory,
                                 onOp: { op in _ = await runOp(op) },
                                 startAgent: dayWritable ? { asking = true } : nil,
                                 snoozeShown: $snoozeShown,

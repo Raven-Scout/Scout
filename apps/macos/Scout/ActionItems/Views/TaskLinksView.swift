@@ -5,12 +5,6 @@ import AppKit
 /// Editorial style: boxed chip with tinted icon + label + subtle arrow.
 struct TaskLinksView: View {
     let links: [TaskDeepLink]
-    /// The card's header already shows a chip for each of these links (its
-    /// refs field is on): these then aren't Tab stops of their own. With
-    /// Keyboard navigation on, Tab stopped on each link twice, the second
-    /// time here, just under the description, where the hand check saw no
-    /// ring (UI audit T4). Off, these are the only chips, and stay stops.
-    var headerHasChips = false
     /// The action item page's References: one link row per link (`PageLinkRow`), stacked, instead of
     /// chips in a line.
     var asRows = false
@@ -18,9 +12,8 @@ struct TaskLinksView: View {
     /// Rows only: where a cross-ref (`#TAG`) goes. Without it a cross-ref row is inert.
     @Environment(\.revealTaggedTask) private var revealTaggedTask
 
-    /// On a card only links with an external URL open here; in-app refs
-    /// (cross-refs) and plain tokens surface as chips in the collapsed header,
-    /// not this list. The page's rows (`asRows`) list every link.
+    /// As chips (a workstream step's detail) only links with an external URL open here; cross-refs and plain
+    /// tokens are not links there. The page's rows (`asRows`) list every link.
     private var openableLinks: [TaskDeepLink] { links.filter { $0.openURL != nil } }
 
     var body: some View {
@@ -39,7 +32,6 @@ struct TaskLinksView: View {
                             chipBody(for: link, external: false)
                         }
                         .buttonStyle(.plainHit)
-                        .dsSkipsTab(headerHasChips)
                         .help("Open \(link.displayLabel) in the Knowledge Base")
                     } else if let url = link.openURL {
                         Button {
@@ -48,7 +40,6 @@ struct TaskLinksView: View {
                             chipBody(for: link)
                         }
                         .buttonStyle(.plainHit)
-                        .dsSkipsTab(headerHasChips)
                         .help(url.absoluteString)
                     }
                 }

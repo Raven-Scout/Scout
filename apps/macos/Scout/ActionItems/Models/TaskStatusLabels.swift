@@ -1,7 +1,7 @@
 import Foundation
 
 /// What an action item's status line says: "Done" (with the time `/scout-plan` measured), the snooze date,
-/// or the `/scout-plan` block and estimate. Shared by the List's card and the action item page.
+/// or the `/scout-plan` block and estimate. Shared by a List row and the action item page.
 enum TaskStatusLabels {
     enum TrailingStatus: Equatable {
         case done(String)

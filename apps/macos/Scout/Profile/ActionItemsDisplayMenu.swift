@@ -11,13 +11,13 @@ extension DisplayProfileService {
 }
 
 /// The View menu in the Action Items toolbar: sort, grouping, density and the
-/// fields on cards. Every choice is written to `scout-display.json`.
+/// fields on List rows and Board cards. Every choice is written to `scout-display.json`.
 struct ActionItemsDisplayMenu: View {
     enum Option: CaseIterable, Sendable { case sort, group, density, fields }
 
     /// The options that apply in `mode` (Raven-Scout/Scout#347 §2.3). The
     /// Board's columns are its grouping. Topics has its own order, grouping and
-    /// fixed-height rows and doesn't read the card fields yet, so it gets none
+    /// fixed-height rows and doesn't read the display fields yet, so it gets none
     /// and the toolbar leaves the menu out.
     nonisolated static func options(for mode: ActionItemsViewMode) -> [Option] {
         switch mode {
@@ -52,7 +52,7 @@ struct ActionItemsDisplayMenu: View {
                 .pickerStyle(.inline)
             }
             if options.contains(.fields) {
-                Section("Show on cards") {
+                Section(mode == .board ? "Show on cards" : "Show on rows") {
                     Toggle("References", isOn: service.binding(\.fields.refs))
                     Toggle("Snooze date", isOn: service.binding(\.fields.snooze))
                     Toggle("Comment count", isOn: service.binding(\.fields.comments))
@@ -64,6 +64,6 @@ struct ActionItemsDisplayMenu: View {
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
-        .help("Sort, group, density and what cards show")
+        .help(mode == .board ? "Sort, density and what cards show" : "Sort, group, density and what rows show")
     }
 }

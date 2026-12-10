@@ -58,6 +58,27 @@ struct ActionItemRow: View {
         return names
     }
 
+    /// The chips the View menu's fields let a row show. With `refs` off only the "carried" chip stays: it is
+    /// the action item's age, not a reference.
+    static func visibleChips(_ chips: [TaskChip], fields: ActionItemsDisplay.Fields) -> [TaskChip] {
+        fields.refs ? chips : chips.filter { $0.glyph == .carry }
+    }
+
+    /// Where an action item stands going by its own line alone, for the note to Claude: a row has not read
+    /// the rest of the file (a blocker is another line).
+    static func plainState(_ task: ActionTask, kind: ActionSection.Kind) -> BoardState {
+        if task.done || kind == .done { return .done }
+        if task.snoozedUntil != nil { return .hold }
+        switch task.fields.state {
+        case .mine?:    return .mine
+        case .doing?:   return .doing
+        case .waiting?: return .waiting
+        case .blocked?: return .blocked
+        case .hold?:    return .hold
+        case nil:       return kind == .watching ? .waiting : .mine
+        }
+    }
+
     enum Tap: Equatable { case open, toggleSelection }
 
     /// A click on the row opens its page, or in Select mode picks it.
@@ -74,7 +95,9 @@ struct ActionItemRow: View {
     let fields: ActionItemsDisplay.Fields
     /// The workstream's name from `topics.md`, read once for the whole list; nil when it has none.
     let workstreamName: String?
-    /// `@MainActor` for the reason the card gives: the op must not cross an isolation boundary.
+    /// `@MainActor` is load-bearing: with default-MainActor and approachable concurrency, a non-isolated async
+    /// closure would carry the WriteOp across an isolation boundary as a `sending` value, and the thunk
+    /// over-releases its String payloads (EXC_BAD_ACCESS reading the op in the writer).
     let onOp: @MainActor (WriteOp, Int?) async throws -> Void
     let open: () -> Void
 
@@ -236,7 +259,7 @@ struct ActionItemRow: View {
     /// reference as a link. With `refs` off only "carried" stays; the comment count when `comments` is on.
     private var chips: [TaskChip] {
         let carried = task.carriedInFrom.map { Self.shortDate($0) }
-        var chips = TaskCardView.visibleChips(TaskChip.chips(for: task, carriedLabel: carried), fields: fields)
+        var chips = Self.visibleChips(TaskChip.chips(for: task, carriedLabel: carried), fields: fields)
         if fields.comments && !task.comments.isEmpty {
             chips.append(TaskChip(glyph: .comments, label: "\(task.comments.count)"))
         }

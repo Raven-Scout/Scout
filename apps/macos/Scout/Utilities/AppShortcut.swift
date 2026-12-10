@@ -8,8 +8,8 @@ import SwiftUI
 /// guard can't prove a constant is bound: bind the one you show, as every
 /// view here does (`undo` and `settings` are bound by the system).
 nonisolated enum AppShortcut {
-    /// Action Items: mark the keyboard-current card done; in a comment editor,
-    /// send or save the comment. Never both at once (see `TaskCardView`).
+    /// Action Items: mark the cursor row done; in a comment editor,
+    /// send or save the comment. Never both at once (`ActionItemsKeyboardContext.doneShortcut`).
     static let commit = KeyboardShortcut(.return, modifiers: .command)
     /// Find on the current page (Action Items search, find in a KB note).
     static let find = KeyboardShortcut("f", modifiers: .command)
