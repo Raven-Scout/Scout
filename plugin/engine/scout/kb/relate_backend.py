@@ -56,6 +56,15 @@ from scout.kb.privacy import (
     normalize_rel,
     reads_any,
 )
+from scout.kb.ranked_walk import (
+    DEFAULT_LIMIT,
+    WalkEdge,
+    WalkGraph,
+    WalkNode,
+    kb_prefix,
+    resolve_seeds,
+    seed_notes,
+)
 from scout.kb.read import Match, _dec, _enc, _NotJSON, load_graph, policy_hash, resolve, search
 from scout.kb.reader import ELSEWHERE_READER, delegate_id
 
@@ -251,6 +260,8 @@ class RelateBackend:
         # The reader's file graph resolve_entity reads names from: loaded once per backend, so
         # ``kb paths`` resolving both ends reads the files once.
         self._names_graph: KnowledgeGraph | None = None
+        # The ranked walk's adjacency per (snapshot store, typed_walk); a store file is content-addressed.
+        self._walks: dict[tuple[str, bool], WalkGraph] = {}
 
     def __enter__(self) -> RelateBackend:
         self._pin_depth += 1
@@ -538,6 +549,74 @@ class RelateBackend:
             if limit is not None and len(out) >= limit:
                 break
         return out
+
+    def ranked_neighbors(
+        self,
+        names: str | Sequence[str],
+        *,
+        limit: int = DEFAULT_LIMIT,
+        layers: Collection[str] | None = None,
+        typed_walk: bool = False,
+        all_notes: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Pull the snapshot's notes and edges and rank them in Python, like :class:`FilesBackend`.
+
+        The walk's adjacency is kept per snapshot, so later calls on the same snapshot skip the reads.
+        """
+        if limit <= 0 or not reads_any(self._reader):
+            return []
+        walk = self._walk_graph(typed_walk)
+        wanted = [names] if isinstance(names, str) else list(names)
+        seeds = resolve_seeds(self.resolve_entity, self.resolve, wanted, walk)
+        root = kb_prefix(self._vault, self._kb_root)
+        return walk.rank(seeds, limit=limit, layers=layers, within=None if all_notes else root, kb_root=root)
+
+    def ranked_seeds(self, names: Sequence[str]) -> dict[str, list[str]]:
+        if not reads_any(self._reader):
+            return {name: [] for name in names}
+        return seed_notes(self.resolve_entity, self.resolve, names, self._walk_graph(False))
+
+    def _walk_graph(self, typed_walk: bool) -> WalkGraph:
+        """The ranked walk's adjacency for the current snapshot, kept per snapshot store."""
+        with self:  # one pinned snapshot for the three reads
+            if self._pinned_store is None:
+                self._pinned_store, _ = self._ensure_snapshot(force=False)
+            key = (str(self._pinned_store), typed_walk)
+            walk = self._walks.get(key)
+            if walk is None:
+                walk = self._read_walk_graph(typed_walk)
+                self._walks = {k: v for k, v in self._walks.items() if k[0] == key[0]}
+                self._walks[key] = walk
+        return walk
+
+    def _read_walk_graph(self, typed_walk: bool) -> WalkGraph:
+        """The ranked walk's adjacency from the pinned snapshot's notes and edges."""
+        node_rows = self._query_ro(
+            "MATCH (n:Note) RETURN n.key AS key, n.name AS name, n.layer AS layer, n._label_json AS lj"
+        )
+        typed_rows = self._query_ro(
+            "MATCH (s:Note)-[r]->(t:Note) WHERE r.origin = 'frontmatter' "
+            "RETURN s.key AS src, t.key AS dst, r.ontology_type AS rtype"
+        )
+        link_rows = (
+            []
+            if typed_walk
+            else self._query_ro(
+                "MATCH (s:Note)-[l:LINKS_TO]->(t:Note) RETURN s.key AS src, t.key AS dst, l.count AS count"
+            )
+        )
+        nodes = [
+            WalkNode(
+                key=str(r["key"]),
+                name=r.get("name"),
+                layer=str(r.get("layer") or ""),
+                label=_decode_json_field(r.get("lj")),
+            )
+            for r in node_rows
+        ]
+        edges = [WalkEdge(str(r["src"]), str(r["dst"]), rel_type=str(r["rtype"])) for r in typed_rows]
+        edges += [WalkEdge(str(r["src"]), str(r["dst"]), count=int(r.get("count") or 1)) for r in link_rows]
+        return WalkGraph(nodes, edges, typed_walk=typed_walk)
 
     def paths(
         self,

@@ -59,6 +59,17 @@ def _assert_backend_parity(files_b: FilesBackend, relate_b: RelateBackend, vault
             r_nb = {r["entity"]: r["hops"] for r in relate_b.neighbors(name, depth=depth)}
             assert r_nb == f_nb, f"neighbors mismatch for {name} at depth={depth}"
 
+    for name in [*names, "Nonexistent Entity"]:
+        for kwargs in (
+            {},
+            {"limit": 3},
+            {"typed_walk": True},
+            {"all_notes": True},
+            {"layers": ["people", "knowledge"]},
+        ):
+            f_rk = files_b.ranked_neighbors(name, **kwargs)  # type: ignore[arg-type]
+            assert relate_b.ranked_neighbors(name, **kwargs) == f_rk, f"ranked mismatch for {name} {kwargs}"  # type: ignore[arg-type]
+
     for a in names:
         for b in names:
             f_p1 = files_b.paths(a, b, max_hops=6, k=1)

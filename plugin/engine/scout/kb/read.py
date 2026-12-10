@@ -94,7 +94,7 @@ from scout.errors import KBError
 from scout.kb import timing
 from scout.kb.file_walk import Scope, walk
 from scout.kb.lint_config import glob_match
-from scout.kb.name_resolution import AMBIGUOUS, RESOLVED, EntityResolution, resolve_entity_name
+from scout.kb.name_resolution import AMBIGUOUS, NOT_FOUND, RESOLVED, EntityResolution, resolve_entity_name
 from scout.kb.ontology import PARSE_ERROR_KEY, KnowledgeGraph, find_vault, parse_lookup_types
 from scout.kb.privacy import (
     CEILING_LEVELS,
@@ -1400,6 +1400,51 @@ def cmd_neighbors(
         lines.append(f"\n{len(rows)} reachable entit{'ies' if len(rows) != 1 else 'y'}.")
     labels = [r["label"] for r in rows if isinstance(r.get("label"), Mapping)]
     return Output(data=rows, lines=lines, labels=labels, resolution=res.lines())
+
+
+def cmd_neighbors_ranked(
+    vault: Path,
+    reader: str,
+    names: Sequence[str],
+    limit: int = 15,
+    layers: str | None = None,
+    typed_walk: bool = False,
+    all_notes: bool = False,
+    kb_root: str | None = None,
+    schema: str | None = None,
+) -> Output:
+    """``kb neighbors --ranked``: the top notes of any layer around ``names`` (#969).
+
+    Results come from the KB root unless ``all_notes``; ``typed_walk`` walks typed edges only.
+    Every seed name resolves like ``kb neighbors`` (#968): an ambiguous one is a usage error naming
+    the candidates, and a name that became another prints what it became. A name no entity matches
+    may still be a note (its path or slug), which seeds the walk without the "no entity" line.
+    """
+    if limit < 1:
+        raise UsageError("--limit must be 1 or more")
+    backend = _open_cmd_backend(vault, reader, kb_root, schema)
+    layer_list = [s.strip() for s in layers.split(",") if s.strip()] if layers else None
+    resolutions = [backend.resolve_entity(n) for n in names]
+    shown = [resolved_name(r) for r in resolutions]
+    notes: set[str] = set()
+    if any(r.status == NOT_FOUND and r.lines() for r in resolutions):
+        found = backend.ranked_seeds([r.query for r in resolutions if r.status == NOT_FOUND])
+        notes = {name for name, keys in found.items() if keys}
+    said = [line for r in resolutions if r.query not in notes for line in r.lines()]
+    rows = backend.ranked_neighbors(
+        list(names), limit=limit, layers=layer_list, typed_walk=typed_walk, all_notes=all_notes
+    )
+    seeds = ", ".join(shown)
+    if not rows:
+        lines = [f"No ranked neighbors for '{seeds}'."]
+    else:
+        lines = []
+        for r in rows:
+            entity = f" ({r['name']})" if r["name"] else ""
+            lines.append(f"  {_mark(r['label'])}{r['score']:.4f}  {r['path']}{entity} — {r['why']}")
+        lines.append(f"\n{count(len(rows), 'note')}, ranked from {seeds}.")
+    labels = [r["label"] for r in rows if isinstance(r.get("label"), Mapping)]
+    return Output(data=rows, lines=lines, labels=labels, resolution=said)
 
 
 def cmd_paths(

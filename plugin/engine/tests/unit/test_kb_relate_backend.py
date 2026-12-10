@@ -313,6 +313,37 @@ class _FakeConnection:
                     rcounts[rt] = rcounts.get(rt, 0) + 1
             return _FakeResult([{"k": k, "c": c} for k, c in rcounts.items()])
 
+        if q.startswith("MATCH (n:Note) RETURN n.key AS key"):
+            return _FakeResult(
+                [
+                    {
+                        "key": k,
+                        "name": n["props"].get("name"),
+                        "layer": n["props"].get("layer"),
+                        "lj": n["props"].get("_label_json"),
+                    }
+                    for k, n in self.nodes.items()
+                    if "Note" in n["labels"]
+                ]
+            )
+
+        def note_edges(keep: Any) -> list[dict[str, Any]]:
+            return [
+                e
+                for e in self.edges
+                if keep(e) and "Note" in self.nodes[e["src"]]["labels"] and "Note" in self.nodes[e["dst"]]["labels"]
+            ]
+
+        if q.startswith("MATCH (s:Note)-[r]->(t:Note) WHERE r.origin = 'frontmatter'"):
+            typed = note_edges(lambda e: e["props"].get("origin") == "frontmatter")
+            return _FakeResult(
+                [{"src": e["src"], "dst": e["dst"], "rtype": e["props"]["ontology_type"]} for e in typed]
+            )
+
+        if q.startswith("MATCH (s:Note)-[l:LINKS_TO]->(t:Note)"):
+            links = note_edges(lambda e: e["type"] == "LINKS_TO")
+            return _FakeResult([{"src": e["src"], "dst": e["dst"], "count": e["props"].get("count")} for e in links])
+
         if q == "RETURN 42 AS answer":
             return _FakeResult([{"answer": 42}])
 
