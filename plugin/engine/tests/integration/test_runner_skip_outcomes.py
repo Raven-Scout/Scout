@@ -184,6 +184,17 @@ def test_a_skip_reason_that_isnt_a_known_code_is_not_recorded(vault: Path, runne
     assert row["outcome"] == "skipped_budget" and "skip_reason" not in row
 
 
+def test_run_outcome_records_exactly_the_reasons_the_ledger_reads() -> None:
+    """run-outcome.sh writes a skip_reason only from its own allow-list, and the ledger reads only
+    health.BUDGET_SKIP_REASONS: a code added to one and not the other would be dropped silently."""
+    import ast
+    import re
+
+    text = (TEMPLATES / "scripts" / "run-outcome.sh.tmpl").read_text(encoding="utf-8")
+    (allowed,) = re.findall(r'outcome == "skipped_budget" and skip_reason in (\([^)]*\)):', text)
+    assert frozenset(ast.literal_eval(allowed)) == health.BUDGET_SKIP_REASONS
+
+
 @pytest.mark.parametrize("runner", RUNNERS)
 def test_a_manual_skip_is_recorded_under_the_runner_default_mode(vault: Path, runner: str) -> None:
     _over_budget(vault)

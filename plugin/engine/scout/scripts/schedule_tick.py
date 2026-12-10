@@ -173,8 +173,8 @@ class SlotCandidate:
 class Decision:
     """Policy outcome for one slot this tick."""
 
-    action: str  # "fire" | "skip"
-    reason: str = ""  # populated on skip
+    action: str  # "fire" | "skip" | "wait" (a re-offer held while another run is going: _hold_reoffers)
+    reason: str = ""  # populated on skip and wait
     # Extra fields for the skip's ``slot.skipped`` payload (the gap a ``mac-asleep`` skip fell in).
     detail: dict[str, str] = field(default_factory=dict, compare=False)
 
@@ -791,10 +791,16 @@ class _SkipsReported:
     A ``slot.skipped`` event is emitted once per slot, target and reason. A slot past its missed
     window used to be reported stale on every tick until its target moved on (1,384 skip events
     against 284 fires in a month). A new target, or a new reason for the same target, is reported.
+
+    ``held`` keeps the re-offers held back while another run was going (:func:`_hold_reoffers`), as
+    ``{slot key: {"target", "target_local", "slot_type", "closes"}}`` (``target`` and ``closes`` in
+    UTC), until the slot fires, stops being offered, or its missed window closes: then the slot is
+    reported skipped, once, as ``window-closed-while-held`` (:func:`_report_closed_holds`).
     """
 
     path: Path
     reported: dict[str, dict[str, Any]] = field(default_factory=dict)
+    held: dict[str, dict[str, str]] = field(default_factory=dict)
     changed: bool = False
 
     @classmethod
@@ -811,7 +817,13 @@ class _SkipsReported:
                 ):
                     reasons = [r for r in entry["reasons"] if isinstance(r, str)]
                     reported[str(key)] = {"target": entry["target"], "reasons": reasons}
-        return cls(path=path, reported=reported)
+        raw_held = _read_json_object(path).get("held")
+        held: dict[str, dict[str, str]] = {}
+        if isinstance(raw_held, dict):
+            for key, entry in raw_held.items():
+                if isinstance(entry, dict) and all(isinstance(entry.get(f), str) for f in _HELD_FIELDS):
+                    held[str(key)] = {f: entry[f] for f in _HELD_FIELDS}
+        return cls(path=path, reported=reported, held=held)
 
     def seen(self, slot_key: str, target: _dt.datetime | None, reason: str) -> bool:
         """Whether this skip was reported already."""
@@ -835,11 +847,37 @@ class _SkipsReported:
         self.changed = True
         return True
 
+    def hold(self, cand: SlotCandidate) -> None:
+        """Record that this re-offer was held back on this tick."""
+        window = _dt.timedelta(hours=cand.slot.missed_window_hours)
+        entry = {
+            "target": _target_key(cand.target),
+            "target_local": cand.target.isoformat(),
+            "slot_type": cand.slot.type.value,
+            "closes": _utc_iso(cand.target + window),
+        }
+        if self.held.get(cand.slot_key) != entry:
+            self.held[cand.slot_key] = entry
+            self.changed = True
+
+    def release(self, slot_key: str) -> dict[str, str] | None:
+        """Forget a held re-offer; returns its record, or None when it was not held."""
+        entry = self.held.pop(slot_key, None)
+        if entry is not None:
+            self.changed = True
+        return entry
+
     def save(self, schedule: Schedule) -> None:
         """Write the record when it changed, keeping only the schedule's slots."""
         kept = {k: v for k, v in self.reported.items() if k in schedule}
-        if self.changed or kept != self.reported:
-            _write_json_object(self.path, {"reported": kept})
+        held = {k: v for k, v in self.held.items() if k in schedule}
+        if self.changed or kept != self.reported or held != self.held:
+            _write_json_object(self.path, {"reported": kept, "held": held})
+            self.reported, self.held, self.changed = kept, held, False
+
+
+_HELD_FIELDS = ("target", "target_local", "slot_type", "closes")
+WINDOW_CLOSED_WHILE_HELD = "window-closed-while-held"  # slot.skipped reason of a held re-offer that never ran
 
 
 # ----- on_miss / collapse policy ------------------------------------------
@@ -937,6 +975,41 @@ def _hold_reoffers(
     for k in reoffers:
         decisions[k] = Decision(action="wait", reason=REOFFER_WAIT)
     return reoffers
+
+
+def _report_closed_holds(
+    log_dir: Path,
+    reported: _SkipsReported,
+    cand_index: dict[str, SlotCandidate],
+    now: _dt.datetime,
+    result: _TickResult,
+) -> None:
+    """Settle the re-offers held on earlier ticks (``reported.held``).
+
+    One still offered for the same target stays held: this tick fires, defers or holds it again. One
+    no longer offered before its missed window closed was settled some other way (it fired, or its
+    run ended) and is forgotten. One whose window closed while it waited is reported skipped, once,
+    as ``window-closed-while-held``: without that its run would vanish with no event at all.
+    """
+    for key, entry in list(reported.held.items()):
+        cand = cand_index.get(key)
+        if cand is not None and _target_key(cand.target) == entry["target"]:
+            continue
+        reported.release(key)
+        if _utc_iso(now) < entry["closes"]:
+            continue
+        _emit_event(
+            log_dir,
+            kind="slot.skipped",
+            source="cli:schedule_tick",
+            payload={
+                "slot_key": key,
+                "reason": WINDOW_CLOSED_WHILE_HELD,
+                "slot_type": entry["slot_type"],
+                "target_local": entry["target_local"],
+            },
+        )
+        result.skipped.append({"slot_key": key, "reason": WINDOW_CLOSED_WHILE_HELD})
 
 
 def _run_busy(vault: Path, log_dir: Path, now: _dt.datetime) -> bool:
@@ -1484,7 +1557,11 @@ def _do_tick(
 
     result = _TickResult()
     reported = _SkipsReported.read(state_dir)
-    result.deferred.extend(_hold_reoffers(decisions, cand_index, lambda: _run_busy(vault, log_dir, now)))
+    held = _hold_reoffers(decisions, cand_index, lambda: _run_busy(vault, log_dir, now))
+    result.deferred.extend(held)
+    _report_closed_holds(log_dir, reported, cand_index, now, result)
+    for k in held:
+        reported.hold(cand_index[k])
 
     # Pre-spawn network check — only when at least one slot would fire.
     # Use a reduced retry budget (2) so worst-case lock hold is ~10s, not ~48s
@@ -1556,7 +1633,9 @@ def _do_tick(
                 },
             )
             result.fired.append(winner_key)
+            reported.release(winner_key)  # a held re-offer that fired is settled
 
+    reported.save(schedule)
     return _finalize_tick(log_dir, result, started_at=started_at)
 
 

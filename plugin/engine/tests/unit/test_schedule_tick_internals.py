@@ -997,6 +997,78 @@ def test_bad_reasons_in_the_skip_record_are_dropped(tmp_path: Path) -> None:
     assert st._SkipsReported.read(tmp_path).reported == {"b": {"target": "t", "reasons": ["a"]}}
 
 
+def test_a_held_reoffer_round_trips_and_is_released(tmp_path: Path) -> None:
+    sched = Schedule({"b": _slot("b", **MORNING)})
+    log = st._SkipsReported.read(tmp_path)
+    log.hold(_candidate("b", target=TARGET, **MORNING))
+    log.save(sched)
+    held = st._SkipsReported.read(tmp_path).held
+    assert held == {
+        "b": {
+            "target": "2026-05-28T08:30:00Z",
+            "target_local": TARGET.isoformat(),
+            "slot_type": "briefing",
+            "closes": "2026-05-28T14:30:00Z",
+        }
+    }
+    again = st._SkipsReported.read(tmp_path)
+    again.hold(_candidate("b", target=TARGET, **MORNING))
+    assert again.changed is False  # held again on the next tick: nothing to write
+    assert again.release("b") == held["b"] and again.release("b") is None
+    again.save(sched)
+    assert st._SkipsReported.read(tmp_path).held == {}
+
+
+@pytest.mark.parametrize(
+    "held",
+    ['{"held": []}', '{"held": {"b": "x"}}', '{"held": {"b": {"target": "t", "closes": 3}}}'],
+)
+def test_a_malformed_held_record_reads_as_empty(tmp_path: Path, held: str) -> None:
+    (tmp_path / st.SKIPS_REPORTED_FILENAME).write_text(held, encoding="utf-8")
+    assert st._SkipsReported.read(tmp_path).held == {}
+
+
+def _closed_holds(log: st._SkipsReported, cands: list[SlotCandidate], now: _dt.datetime, tmp_path: Path):
+    result = st._TickResult()
+    from unittest.mock import patch
+
+    with patch("scout.scripts.schedule_tick._emit_event") as emit:
+        st._report_closed_holds(tmp_path, log, st.candidates_by_key(cands), now, result)
+    return [c.kwargs["payload"] for c in emit.call_args_list], result.skipped
+
+
+def test_a_held_reoffer_is_kept_while_offered_and_forgotten_when_settled(tmp_path: Path) -> None:
+    log = st._SkipsReported.read(tmp_path)
+    cand = _candidate("b", target=TARGET, **MORNING)
+    log.hold(cand)
+    # Still offered for the same target: kept, even past the window's end.
+    assert _closed_holds(log, [cand], TARGET + _dt.timedelta(hours=7), tmp_path) == ([], [])
+    assert "b" in log.held
+    # No longer offered before the window closed (it fired, or its run ended): forgotten, no event.
+    assert _closed_holds(log, [], TARGET + _dt.timedelta(hours=1), tmp_path) == ([], [])
+    assert log.held == {}
+
+
+def test_a_held_reoffer_past_its_window_is_reported_once(tmp_path: Path) -> None:
+    log = st._SkipsReported.read(tmp_path)
+    log.hold(_candidate("b", target=TARGET, **MORNING))
+    events, skipped = _closed_holds(log, [], TARGET + _dt.timedelta(hours=6), tmp_path)
+    assert events == [
+        {
+            "slot_key": "b",
+            "reason": "window-closed-while-held",
+            "slot_type": "briefing",
+            "target_local": TARGET.isoformat(),
+        }
+    ]
+    assert skipped == [{"slot_key": "b", "reason": "window-closed-while-held"}]
+    assert _closed_holds(log, [], TARGET + _dt.timedelta(hours=7), tmp_path) == ([], [])
+    # Tomorrow's target is not the one held: the held one is settled all the same.
+    log.hold(_candidate("b", target=TARGET, **MORNING))
+    tomorrow = _candidate("b", target=TARGET + _dt.timedelta(days=1), **MORNING)
+    assert len(_closed_holds(log, [tomorrow], TARGET + _dt.timedelta(days=1), tmp_path)[0]) == 1
+
+
 def test_candidates_by_key_indexes_by_slot_key() -> None:
     a = _candidate("a", target=NOW - _dt.timedelta(hours=1))
     b = _candidate("b", target=NOW - _dt.timedelta(hours=2))

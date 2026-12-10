@@ -935,9 +935,10 @@ def test_a_budget_skip_fires_again_after_the_usage_limit_lifts(tmp_path, monkeyp
     assert [p.get("attempt") for p in _tick_at(tmp_path, lifts)] == [None, 2]
 
 
-@pytest.mark.parametrize("extra", [{"skip_reason": "cost_cap"}, {}])
+@pytest.mark.parametrize("extra", [{"skip_reason": "cost_cap"}, {"skip_reason": "token_cap"}, {}])
 def test_a_cost_capped_or_unexplained_budget_skip_never_fires_again(tmp_path, monkeypatch, extra):
-    """The owner chose the cap; a row from an older runner names no reason and counts as a cap."""
+    """The owner chose the cap (the USD window or the token ceiling); a row from an older runner names
+    no reason and counts as a cap."""
     _vault(tmp_path, monkeypatch, _slot_yaml("smoke-slot", "briefing", "08:00", 4, cooldown=60))
     assert len(_tick_at(tmp_path, _FROZEN_NOW)) == 1
     _record_outcome(tmp_path, _FROZEN_NOW + timedelta(minutes=1), "skipped_budget", "", **extra)
@@ -957,6 +958,40 @@ def test_a_reoffer_waits_while_another_run_holds_the_lock(tmp_path, monkeypatch)
     assert completed["deferred"] == ["smoke-slot"] and completed["skipped"] == []
     busy["now"] = False
     assert [p.get("attempt") for p in _tick_at(tmp_path, _FROZEN_NOW + timedelta(minutes=20))] == [None, 2]
+
+
+def test_a_held_reoffer_whose_window_closes_is_reported_once(tmp_path, monkeypatch):
+    """A re-offer held behind another run until its missed window closed: the run never happened, so
+    the slot is reported skipped, once, rather than vanishing with no event."""
+    _vault(tmp_path, monkeypatch, _slot_yaml("smoke-slot", "briefing", "08:00", 1, cooldown=60))
+    assert len(_tick_at(tmp_path, _FROZEN_NOW)) == 1  # 08:05
+    _record_outcome(tmp_path, _FROZEN_NOW + timedelta(minutes=1), "skipped_lock", "")
+    monkeypatch.setattr("scout.scripts.schedule_tick._run_busy", lambda *_a: True)
+    for minutes in (20, 30, 40, 50):  # held: the window closes at 09:00
+        assert len(_tick_at(tmp_path, _FROZEN_NOW + timedelta(minutes=minutes))) == 1
+    assert _events(tmp_path, "slot.skipped") == []
+    for minutes in (60, 65, 120):
+        assert len(_tick_at(tmp_path, _FROZEN_NOW + timedelta(minutes=minutes))) == 1
+    skipped = _events(tmp_path, "slot.skipped")
+    assert [(p["slot_key"], p["reason"]) for p in skipped] == [("smoke-slot", "window-closed-while-held")]
+    assert skipped[0]["slot_type"] == "briefing" and skipped[0]["target_local"].startswith("2026-05-11T08:00")
+    assert [len(p["skipped"]) for p in _events(tmp_path, "schedule.tick.completed")][-3:] == [1, 0, 0]
+
+
+def test_a_held_reoffer_that_then_fires_is_not_reported(tmp_path, monkeypatch):
+    _vault(tmp_path, monkeypatch, _slot_yaml("smoke-slot", "briefing", "08:00", 1, cooldown=60))
+    assert len(_tick_at(tmp_path, _FROZEN_NOW)) == 1
+    _record_outcome(tmp_path, _FROZEN_NOW + timedelta(minutes=1), "skipped_lock", "")
+    busy = {"now": True}
+    monkeypatch.setattr("scout.scripts.schedule_tick._run_busy", lambda *_a: busy["now"])
+    assert len(_tick_at(tmp_path, _FROZEN_NOW + timedelta(minutes=50))) == 1
+    busy["now"] = False
+    assert [p.get("attempt") for p in _tick_at(tmp_path, _FROZEN_NOW + timedelta(minutes=53))] == [None, 2]
+    for minutes in (60, 65):
+        assert len(_tick_at(tmp_path, _FROZEN_NOW + timedelta(minutes=minutes))) == 2
+    assert _events(tmp_path, "slot.skipped") == []
+    record = json.loads((tmp_path / ".scout-state" / "schedule-skips-reported.json").read_text())
+    assert record["held"] == {}
 
 
 def _files(root: Path) -> dict[str, int]:

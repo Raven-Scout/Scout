@@ -415,6 +415,15 @@ def decide(
 
     total_cost = window_cost_of_rows(in_window)
 
+    # The owner's cap comes first: a skip over it is recorded as cost_cap even while a limit or a failure also
+    # holds, so the tick never offers the slot again just to skip it on the cap (#919 review).
+    if total_cost >= config.skip_threshold_usd:
+        return BudgetDecision(
+            EXIT_SKIP_OVER_BUDGET,
+            f"window cost ${total_cost:.2f} >= skip threshold ${config.skip_threshold_usd:.2f}",
+            COST_CAP,
+        )
+
     if limit_lifts_at is not None:
         lifts = limit_lifts_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         who = "Claude" if limit_runtime == DEFAULT_RUNTIME else limit_runtime
@@ -435,13 +444,6 @@ def decide(
                 f"recent failure {minutes_since}m ago (backoff: {config.failure_backoff_min}m)",
                 RECENT_FAILURE,
             )
-
-    if total_cost >= config.skip_threshold_usd:
-        return BudgetDecision(
-            EXIT_SKIP_OVER_BUDGET,
-            f"window cost ${total_cost:.2f} >= skip threshold ${config.skip_threshold_usd:.2f}",
-            COST_CAP,
-        )
 
     return BudgetDecision(
         EXIT_PROCEED,

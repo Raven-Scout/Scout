@@ -329,6 +329,18 @@ def test_outcome_field_is_normalised_from_exit_code_when_absent_or_unknown(tmp_p
     assert [r.outcome for r in health.read_outcomes(v)] == ["ok", "failed", "ok"]
 
 
+@pytest.mark.parametrize("bad", [[], {}, ["usage_limit"], 3])
+@pytest.mark.parametrize("field", ["outcome", "skip_reason", "runner", "trigger", "sign_in", "agent_runtime_fallback"])
+def test_a_non_string_where_a_code_belongs_reads_as_no_code(tmp_path, field, bad):
+    """A hand-edited row with a list or an object in a coded field: membership in a set would raise
+    TypeError and fail every ledger reader (#919 review). It reads as no value instead."""
+    v = _vault(tmp_path)
+    _ledger(v, [_row(NOW, **{"outcome": "skipped_budget", "skip_reason": "usage_limit", field: bad})])
+    (row,) = health.read_outcomes(v)
+    assert getattr(row, field) == ("ok" if field == "outcome" else None)
+    health.evaluate(v, now=NOW)
+
+
 def test_report_to_dict_shape(tmp_path):
     v = _vault(tmp_path)
     _ledger(v, [_row(NOW - timedelta(hours=1), code=1, klass="network")])
