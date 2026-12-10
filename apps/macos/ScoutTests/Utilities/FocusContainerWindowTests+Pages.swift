@@ -1059,21 +1059,30 @@ extension FocusContainerWindowTests {
     /// Done on the page of `tag`, the engine rewriting the day as `after` (as scoutctl does before it
     /// returns), then the page closing by itself (the prototype's `act()`): the cursor row afterwards, by the
     /// text of the row the title marks, or nil when no row is.
-    private func cursorAfterDoneAndBack(_ before: String, _ after: String, tag: String, subject: String)
+    private func cursorAfterDoneAndBack(_ before: String, _ after: String, tag: String, subject: String,
+                                        snooze: Bool = false)
         async throws -> (row: String?, dump: String) {
         let (vault, recorder, box) = try await pageVault(before)
         defer { vault.tearDown() }
         let file = vault.state.actionItemsDirectory
             .appendingPathComponent("action-items-\(ActionItemsDay.stem(for: ActionItemsDay.today())).md")
+        let verb = snooze ? "snooze" : "mark-done"
         recorder.onCall = { call in
-            if call.arguments.contains("mark-done") { try? after.write(to: file, atomically: true, encoding: .utf8) }
+            if call.arguments.contains(verb) { try? after.write(to: file, atomically: true, encoding: .utf8) }
         }
         let window = try await open(pageBriefing(vault, box, route: .item(ActionItemKey(tag: tag, subject: subject))),
                                     width: 1100, height: 700)
         defer { window.close() }
         try await settle(300)
-        WindowEvents.press(Self.d, in: window)
-        _ = try await waitForMarkDone(recorder)
+        if snooze {
+            try #require(try await snoozeTomorrow(from: window), "no Snooze popover")
+            for _ in 0..<20 where await recorder.calls.filter({ $0.arguments.contains("snooze") }).isEmpty {
+                try await settle(100)
+            }
+        } else {
+            WindowEvents.press(Self.d, in: window)
+            _ = try await waitForMarkDone(recorder)
+        }
         try await settle(800)
         let nodes = await AccessibilityTree.nodes(in: try #require(window.contentView))
         let dump = nodes.map(\.description).joined(separator: "\n")
@@ -1463,6 +1472,189 @@ extension FocusContainerWindowTests {
         }
     }
 
+    /// S, then the popover's "Tomorrow", clicked in the popover's own window. False when either is missing.
+    private func snoozeTomorrow(from window: NSWindow) async throws -> Bool {
+        WindowEvents.press(Self.s, in: window)
+        try await settle(500)
+        guard let popover = NSApp.windows.first(where: {
+            $0 !== window && $0.isVisible && String(describing: type(of: $0)).contains("Popover")
+        }), let host = popover.contentView else { return false }
+        let nodes = await AccessibilityTree.nodes(in: host)
+        guard let node = nodes.first(where: { $0.label.hasPrefix("Tomorrow") || $0.value.hasPrefix("Tomorrow") }),
+              node.frame != .zero else {
+            Issue.record("no Tomorrow in the popover:\n\(nodes.map(\.description).joined(separator: "\n"))")
+            return false
+        }
+        WindowEvents.click(popover.convertPoint(fromScreen: NSPoint(x: node.frame.midX, y: node.frame.midY)),
+                           in: popover)
+        try await settle(200)
+        return true
+    }
+
+    @Test("a sent agent prompt is no draft: Back from a note over the page finds the prompt closed")
+    func aSentPromptLeavesNoDraft() async throws {
+        try await KeyWindowGate.run {
+            let (vault, _, box) = try await pageVault(
+                "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n  - Refs: [[people/priya]] · PROJ-1234\n")
+            defer { vault.tearDown() }
+            let sent = SentPrompts()
+            let view = pageBriefing(vault, box, route: .item(Self.replyToPriya))
+                .environment(\.promptSender, { prompt, _, _, _ in sent.prompts.append(prompt); return "Sent to Claude" })
+            let window = try await open(view, width: 1100, height: 700)
+            defer { window.close() }
+            try #require(try await clickButton("Start an agent session", in: window), "no agent button")
+            if !(window.firstResponder is NSText) {
+                try #require(try await clickNode(in: window) { $0.role == "AXTextField" }, "no prompt field")
+            }
+            WindowEvents.type("go", in: window)
+            WindowEvents.press(Self.returnKey, in: window)
+            try await settle(400)
+            try #require(sent.prompts.count == 1, "the prompt was not sent")
+            try #require(try await clickButton("priya", in: window), "no priya reference on the page")
+            try #require(try await clickButton("Back", in: window), "no Back on the note page")
+            try await settle(400)
+            let shown = await AccessibilityTree.nodes(in: try #require(window.contentView))
+            let dump = shown.map(\.description).joined(separator: "\n")
+            #expect(!shown.contains { $0.role == "AXTextField" }, "the sent prompt opened again:\n\(dump)")
+        }
+    }
+
+    @Test("a Done clicked on the bar, then D while it is in flight, sends one Done")
+    func aClickThenDSendsOneDone() async throws {
+        try await KeyWindowGate.run {
+            let (vault, recorder, box) = try await pageVault()
+            defer { vault.tearDown() }
+            recorder.onCall = { call in if call.arguments.contains("mark-done") { Thread.sleep(forTimeInterval: 1) } }
+            let window = try await open(pageBriefing(vault, box, route: .item(Self.replyToPriya)),
+                                        width: 1100, height: 700)
+            defer { window.close() }
+            try #require(try await clickButton("Done", in: window), "no Done on the bar")
+            WindowEvents.press(Self.d, in: window)
+            try await settle(2000)
+            let dones = await markDoneCalls(recorder)
+            #expect(dones == 1, "a click and D sent \(dones) Dones")
+        }
+    }
+
+    @Test("a Snooze from the popover, then D while it is in flight, sends no Done")
+    func aSnoozeThenDSendsNoDone() async throws {
+        try await KeyWindowGate.run {
+            let (vault, recorder, box) = try await pageVault()
+            defer { vault.tearDown() }
+            recorder.onCall = { call in if call.arguments.contains("snooze") { Thread.sleep(forTimeInterval: 1) } }
+            let window = try await open(pageBriefing(vault, box, route: .item(Self.replyToPriya)),
+                                        width: 1100, height: 700)
+            defer { window.close() }
+            try await settle(300)
+            try #require(try await snoozeTomorrow(from: window), "no Snooze popover")
+            WindowEvents.press(Self.d, in: window)
+            try await settle(2000)
+            let snoozes = await recorder.calls.filter { $0.arguments.contains("snooze") }.count
+            let dones = await markDoneCalls(recorder)
+            #expect(snoozes == 1, "\(snoozes) snoozes sent")
+            #expect(dones == 0, "D during a Snooze sent a Done")
+        }
+    }
+
+    @Test("a comment draft left by Back is gone when the page opens again")
+    func aDraftLeftByBackIsGone() async throws {
+        try await KeyWindowGate.run {
+            let (vault, _, box) = try await pageVault()
+            defer { vault.tearDown() }
+            let window = try await open(pageBriefing(vault, box, route: nil), width: 1100, height: 700)
+            defer { window.close() }
+            try await settle(300)
+            // Opened from its row both times: the same route, so the same draft key.
+            try #require(try await clickButton("Open action item: Reply to Priya", in: window), "no row to open")
+            try #require(try await focusCommentBox(in: window) != nil, "no comment box on the page")
+            WindowEvents.type("half", in: window)
+            try await settle()
+            try #require(try await clickButton("Back", in: window), "no Back")
+            try await settle(400)
+            try #require(try await clickButton("Open action item: Reply to Priya", in: window), "no row to open again")
+            try await settle(400)
+            let shown = await AccessibilityTree.nodes(in: try #require(window.contentView))
+            let dump = shown.map(\.description).joined(separator: "\n")
+            try #require(shown.contains { $0.label == "Previous action item" }, "the page did not open:\n\(dump)")
+            #expect(shown.first { $0.role == "AXTextArea" }?.value == "", "the draft came back:\n\(dump)")
+        }
+    }
+
+    @Test("Snooze on a page puts the cursor on the row now in its place, not on the snoozed row")
+    func theCursorLeavesASnoozedRow() async throws {
+        try await KeyWindowGate.run {
+            let three = "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n- [ ] [#IOTA] Book the room\n- [ ] [#NTX] Call Sam back\n"
+            let tomorrow = ActionItemsDay.stem(for: Calendar.current.date(byAdding: .day, value: 1,
+                                                                          to: ActionItemsDay.today())!)
+            // Snoozed: the row stays where it was, with its chip.
+            let result = try await cursorAfterDoneAndBack(three,
+                "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n- [ ] [#IOTA] Book the room\n  - snoozed-until: \(tomorrow) (from-kind: urgent)\n- [ ] [#NTX] Call Sam back\n",
+                tag: "IOTA", subject: "Book the room", snooze: true)
+            #expect(result.row == "Call Sam back", "\(result.dump)")
+        }
+    }
+
+    @Test("Done on a page with the Done section open puts the cursor on the row now in its place, not on the done row")
+    func theCursorLeavesADoneRowStillDrawn() async throws {
+        try await KeyWindowGate.run {
+            let (vault, recorder, box) = try await pageVault(
+                "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n- [ ] [#IOTA] Book the room\n- [ ] [#NTX] Call Sam back\n\n## ✅ Done\n- [x] [#BBBB] Send the agenda\n")
+            defer { vault.tearDown() }
+            let file = vault.state.actionItemsDirectory
+                .appendingPathComponent("action-items-\(ActionItemsDay.stem(for: ActionItemsDay.today())).md")
+            let after = "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n- [ ] [#NTX] Call Sam back\n\n## ✅ Done\n- [x] [#BBBB] Send the agenda\n- [x] [#IOTA] Book the room\n"
+            recorder.onCall = { call in
+                if call.arguments.contains("mark-done") { try? after.write(to: file, atomically: true, encoding: .utf8) }
+            }
+            let window = try await open(pageBriefing(vault, box, route: nil), width: 1100, height: 700)
+            defer { window.close() }
+            try await settle(300)
+            // The status filter shows open action items only, by default; All draws the Done section, folded.
+            try #require(try await clickButton("All", in: window), "no status filter")
+            try #require(try await clickNode(in: window) {
+                // The folded section's header line ("DONE, 1"), not the status filter's "Done".
+                $0.role == "AXButton" && $0.label.hasPrefix("DONE,") && $0.value == "Collapsed"
+            }, "no folded Done section")
+            try #require(try await clickButton("Open action item: Book the room", in: window), "no row to open")
+            try await settle(300)
+            WindowEvents.press(Self.d, in: window)
+            _ = try await waitForMarkDone(recorder)
+            try await settle(800)
+            let nodes = await AccessibilityTree.nodes(in: try #require(window.contentView))
+            let dump = nodes.map(\.description).joined(separator: "\n")
+            try #require(!nodes.contains { $0.label == "Previous action item" }, "the page is still up:\n\(dump)")
+            try #require(nodes.shows("Send the agenda"), "the Done section is folded:\n\(dump)")
+            try #require(nodes.shows("Book the room"), "the done row is not drawn:\n\(dump)")
+            let selected = ["Reply to Priya", "Book the room", "Call Sam back"].first { text in
+                nodes.contains { $0.isSelected && $0.role != "AXButton" && ($0.label.contains(text) || $0.value.contains(text)) }
+            }
+            #expect(selected == "Call Sam back", "\(dump)")
+        }
+    }
+
+    @Test("⌘↵ on a page opened from a row, the page holding the keys, writes nothing")
+    func commandReturnOnThePageItselfWritesNothing() async throws {
+        try await KeyWindowGate.run {
+            let (vault, recorder, box) = try await pageVault()
+            defer { vault.tearDown() }
+            let window = try await open(pageBriefing(vault, box, route: nil), width: 1100, height: 700)
+            defer { window.close() }
+            try #require(window.firstResponder is DSFocusSinkView, "the list didn't take the keys: \(responder(window))")
+            WindowEvents.press(WindowEvents.down, in: window)
+            try await settle(200)
+            WindowEvents.press(Self.returnKey, in: window)
+            try await settle(600)
+            let shown = await AccessibilityTree.nodes(in: try #require(window.contentView))
+            try #require(shown.contains { $0.label == "Previous action item" },
+                         "Return opened no page:\n\(shown.map(\.description).joined(separator: "\n"))")
+            try #require(!(window.firstResponder is NSText), "the comment box has the keys: \(responder(window))")
+            pressCommandReturn(in: window)
+            try await settle(1000)
+            let calls = await recorder.calls.map(\.arguments)
+            #expect(calls.isEmpty, "⌘↵ on the page wrote: \(calls)")
+        }
+    }
+
     @Test("Esc on the page of an action item a run took out of the day goes Back")
     func escOnAGoneActionItemsPageGoesBack() async throws {
         try await KeyWindowGate.run {
@@ -1625,4 +1817,9 @@ private struct RowsProbe: View {
         .onChange(of: editorFocused) { _, focused in log.editorFocused = focused }
         .onChange(of: note) { _, text in log.editorText = text }
     }
+}
+
+/// The prompts a test's sender was given.
+@MainActor private final class SentPrompts {
+    var prompts: [String] = []
 }

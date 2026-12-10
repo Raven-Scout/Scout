@@ -16,6 +16,8 @@ struct PromptBox: View {
     @AppStorage("claudeCLIPath")       private var claudeCLIPath: String = ""
     @AppStorage("cliTerminal")         private var cliTerminal: String = CLITerminal.auto.rawValue
     @AppStorage("customLaunchCommand") private var customLaunchCommand: String = ""
+    /// Where a prompt goes: `BoardPromptSender.send` unless the environment names another (tests).
+    @Environment(\.promptSender) private var promptSender
     @State private var draft = ""
     @State private var note: String?
     @State private var failure: String?
@@ -87,13 +89,11 @@ struct PromptBox: View {
         Task {
             defer { sending = false }
             do {
-                note = try await BoardPromptSender.send(
-                    prompt,
-                    session: session,
-                    scoutDirectory: scoutDirectory,
-                    cli: cli
-                )
+                note = try await (promptSender ?? BoardPromptSender.send)(prompt, session, scoutDirectory, cli)
                 failure = nil
+                // Directly, as `cancel()` does: with the note shown the field is gone, and its `onChange`
+                // would never write the empty text back, so the sent prompt would open again as a draft.
+                savedDraft?.wrappedValue = ""
                 draft = ""
                 try? await Task.sleep(for: .seconds(2.5))
                 isOpen = false
@@ -102,4 +102,9 @@ struct PromptBox: View {
             }
         }
     }
+}
+
+extension EnvironmentValues {
+    /// Sends a prompt and says where it went, as `BoardPromptSender.send` does. Nil: that one.
+    @Entry var promptSender: (@MainActor (String, String?, URL, CLIConfig) async throws -> String)? = nil
 }

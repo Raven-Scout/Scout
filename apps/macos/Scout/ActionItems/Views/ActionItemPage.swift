@@ -249,20 +249,21 @@ struct ActionItemPage: View {
 
     private func run(_ op: WriteOp) {
         writing = true
-        Task {
-            await runOp(op)
-            writing = false
-        }
+        Task { await runOp(op, claimed: true) }
+    /// A key's write. `writing` is set now, in the key's own turn, so a second key in the same turn waits too.
     }
 
     /// Sends `op` and keeps a failure on the page: a comment's under the comments, any other at the bar.
     /// Returns whether it landed, so the composer keeps its text when it did not.
     @discardableResult
-    private func runOp(_ op: WriteOp) async -> Bool {
+    private func runOp(_ op: WriteOp, claimed: Bool = false) async -> Bool {
         let isComment: Bool = {
             switch op {
             case .addComment, .editComment, .deleteComment: return true
             default: return false
+    ///
+    /// Done, Snooze and Reopen go one at a time, however they were asked for (a key, the bar, the Snooze
+    /// popover): one asked for while another is in flight is dropped. `claimed`: `run` already set `writing`.
             }
         }()
         let failure: String?
@@ -271,6 +272,11 @@ struct ActionItemPage: View {
             failure = nil
         } catch let err as ActionItemsWriterError {
             let problem = WriteProblem.from(err, action: "save that change")
+        if !isComment {
+            if writing, !claimed { return false }
+            writing = true
+        }
+        defer { if !isComment { writing = false } }
             failure = "\(problem.title). \(problem.message)"
         } catch {
             failure = error.localizedDescription
