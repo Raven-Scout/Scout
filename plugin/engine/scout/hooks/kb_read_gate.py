@@ -271,6 +271,15 @@ def _deny_built_command(form: str) -> str:
     )
 
 
+def _deny_sqlite_unchecked(form: str) -> str:
+    return (
+        f"{MARK} In a scheduled run, sqlite3 runs only SQL the gate can read on its own command line ({form}): no "
+        "commands piped into it, from a here-document, a here-string or a `<` file, `-init` or `.read`, and no "
+        "`.shell`, `.system`, `edit()` or other dot-command or function that runs a program. Give the database and "
+        "each statement as plain arguments (`sqlite3 db.sqlite 'select …;'`)."
+    )
+
+
 def _deny_python_startup(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't write {form} (Python's user site-packages: a usercustomize.py or .pth file "
@@ -566,7 +575,7 @@ def _deny_path_word(form: str) -> str:
 
 def _deny_skip_form(form: str) -> str:
     from scout.kb import hook_paths as hp
-    from scout.kb.live_run import BUILT_COMMAND, GIT_FORM, PATH_FORM
+    from scout.kb.live_run import BUILT_COMMAND, GIT_FORM, PATH_FORM, SQLITE_UNCHECKED
 
     if form.startswith(GIT_FORM):
         return _deny_git_form(form)
@@ -593,6 +602,7 @@ def _deny_skip_form(form: str) -> str:
         hp.RUNNER_SCRIPTS: _deny_engine,
         hp.INSTALLED_SCRIPTS: _deny_engine,
         BUILT_COMMAND: _deny_built_command,
+        SQLITE_UNCHECKED: _deny_sqlite_unchecked,
         hp.PYTHON_STARTUP: _deny_python_startup,
         hp.STARTUP: _deny_startup,
         hp.HARD_LINK: _deny_hard_link,

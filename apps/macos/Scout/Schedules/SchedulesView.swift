@@ -210,7 +210,7 @@ struct SchedulesView: View {
             let failure = await OneOffRuns.start(
                 kind, runner: appState.runner, scoutctl: appState.scoutctlExecutable,
                 argumentsPrefix: appState.scoutctlArgumentsPrefix, workingDirectory: appState.scoutDirectory)
-            oneOff = failure.map { .failed(kind, details: $0) } ?? .started(kind)
+            oneOff = failure.map { .failed(kind, details: $0.details, reason: $0.reason) } ?? .started(kind)
             // "Started" is news for a minute, not a standing fact.
             try? await Task.sleep(for: .seconds(60))
             if oneOff == .started(kind) { oneOff = .idle }
