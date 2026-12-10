@@ -134,16 +134,22 @@ struct MeetingFileTests {
         return edit?.write(body, into: text)
     }
 
+    /// A Notes session, nil for a file that cannot take notes.
+    private func openNotes(_ text: String) -> MeetingFile.NotesEdit? { MeetingFile.NotesEdit.open(in: text) }
+
     /// One write through a fresh Notes session.
     private func writeNotes(_ notes: String, in text: String) -> String? {
-        var edit = MeetingFile.NotesEdit.open(in: text)
+        guard var edit = openNotes(text) else { return nil }
         return edit.write(notes, into: text)
     }
 
     /// Every prefix of `note` written in turn through one Notes session, then, with `deleting`, every shorter
     /// prefix back to nothing.
     private func typing(_ note: String, into text: String, deleting: Bool = false) -> String? {
-        var edit = MeetingFile.NotesEdit.open(in: text)
+        guard var edit = openNotes(text) else {
+            Issue.record("no Notes session for \(text.debugDescription)")
+            return nil
+        }
         guard !note.isEmpty else { return edit.write("", into: text) }
         var lengths = Array(1...note.count)
         if deleting { lengths += (0..<note.count).reversed() }
@@ -253,14 +259,14 @@ struct MeetingFileTests {
         #expect(writeNotes("", in: bare) == bare)
 
         // The session that added the section keeps writing into it.
-        var edit = MeetingFile.NotesEdit.open(in: bare)
+        var edit = try #require(openNotes(bare))
         let firstWritten = edit.write("A", into: bare)
         let first = try #require(firstWritten)
         let secondWritten = edit.write("A note", into: first)
         let second = try #require(secondWritten)
         #expect(second == added)
         // A section that appeared since the session opened is not added twice.
-        var late = MeetingFile.NotesEdit.open(in: bare)
+        var late = try #require(openNotes(bare))
         let result1 = late.write("B", into: added)
         #expect(result1 == nil)
     }
@@ -303,7 +309,7 @@ struct MeetingFileTests {
         let file = MeetingFile(text: "Moved from Tuesday\n# Weekly\n**Time:** 10:00\n\nAgenda: budget\n\n## Notes")
         #expect(file.title == "Weekly")
         #expect(file.time == "10:00")
-        #expect(file.prep.map(\.body) == ["Moved from Tuesday", "**Time:** 10:00\n\nAgenda: budget"])
+        #expect(file.prep.map(\.body) == ["Moved from Tuesday", "Agenda: budget"])
     }
 
     @Test func aSubheadingInACodeBlockIsNotAHeading() {
@@ -469,7 +475,7 @@ struct MeetingFileTests {
         #expect(MeetingFile.PartEdit(part: file.prep[0], in: changed) == nil)
 
         // Sessions opened on the same text: one grows an earlier part, the later ones are stale.
-        var notes = MeetingFile.NotesEdit.open(in: Self.template)
+        var notes = try #require(openNotes(Self.template))
         var empty = try #require(MeetingFile.PartEdit(part: file.prep[1], in: Self.template))
         var later = try #require(MeetingFile.PartEdit(part: file.prep[2], in: Self.template))
         var first = try #require(MeetingFile.PartEdit(part: file.prep[0], in: Self.template))
@@ -502,6 +508,224 @@ struct MeetingFileTests {
         #expect(result7 == nil)
         let result8 = loose.write("again", into: cleared)
         #expect(result8 == "### A\nx\n\n***\n\nagain\n\n### B")
+    }
+
+    // MARK: - A session is valid for one text
+
+    @Test func twoSessionsOnOneFile() throws {
+        let file = MeetingFile(text: Self.template)
+        for index in file.prep.indices {
+            let body = file.prep[index].body + "\nadd"
+            var part = try #require(MeetingFile.PartEdit(part: file.prep[index], in: Self.template))
+            var notes = try #require(openNotes(Self.template))
+            let notedWritten = notes.write("n1\nn2", into: Self.template)
+            let noted = try #require(notedWritten)
+            // The part's lines sit above Notes and did not move: the session is stale all the same.
+            let stalePart = part.write(body, into: noted)
+            #expect(stalePart == nil, "part \(index) after a notes write")
+            // A refused session still writes to the text it was opened on.
+            let grownWritten = part.write(body, into: Self.template)
+            let grown = try #require(grownWritten)
+            let staleNotes = notes.write("n1", into: grown)
+            #expect(staleNotes == nil, "notes after part \(index) grew")
+            // Reopened on the current text, the write lands.
+            var reopened = try #require(openNotes(grown))
+            let landed = reopened.write("n1", into: grown)
+            #expect(landed.map { MeetingFile(text: $0).notes } == "n1")
+            #expect(landed.map { MeetingFile(text: $0).prep[index].body } == readBack(body))
+        }
+    }
+
+    @Test func aFileChangedUnderneathIsRefused() throws {
+        let file = MeetingFile(text: Self.template)
+        // A run wrote the Synthesis while the editors were open: no edited line moved.
+        let synthesized = Self.template.replacingOccurrences(
+            of: "<!-- Scout fills this after the meeting during consolidation -->", with: "Decided: ship on Friday.")
+        var notes = try #require(openNotes(Self.template))
+        var part = try #require(MeetingFile.PartEdit(part: file.prep[0], in: Self.template))
+        let staleNotes = notes.write("x", into: synthesized)
+        #expect(staleNotes == nil)
+        let stalePart = part.write("x", into: synthesized)
+        #expect(stalePart == nil)
+
+        // The same characters in other bytes are another text.
+        let composed = Self.template + "caf\u{E9}\n", decomposed = Self.template + "cafe\u{301}\n"
+        #expect(composed == decomposed)
+        var exact = try #require(openNotes(composed))
+        let otherBytes = exact.write("x", into: decomposed)
+        #expect(otherBytes == nil)
+        let sameBytes = exact.write("x", into: composed)
+        #expect(sameBytes != nil)
+        var exactPart = try #require(MeetingFile.PartEdit(part: MeetingFile(text: composed).prep[0], in: composed))
+        let otherPartBytes = exactPart.write("x", into: decomposed)
+        #expect(otherPartBytes == nil)
+        let samePartBytes = exactPart.write("x", into: composed)
+        #expect(samePartBytes != nil)
+    }
+
+    @Test func aNoOpWriteKeepsTheSession() throws {
+        var notes = try #require(openNotes(Self.template))
+        let untouched = notes.write("", into: Self.template)
+        #expect(untouched == Self.template)
+        let firstWritten = notes.write("a", into: Self.template)
+        let first = try #require(firstWritten)
+        let again = notes.write("a", into: first)
+        #expect(again == first)
+        let next = notes.write("ab", into: first)
+        #expect(next.map { MeetingFile(text: $0).notes } == "ab")
+
+        let part = MeetingFile(text: Self.template).prep[0]
+        var edit = try #require(MeetingFile.PartEdit(part: part, in: Self.template))
+        let same = edit.write(part.body, into: Self.template)
+        #expect(same == Self.template)
+        let editedWritten = edit.write("x", into: Self.template)
+        let edited = try #require(editedWritten)
+        let sameAgain = edit.write("x", into: edited)
+        #expect(sameAgain == edited)
+        let back = edit.write(part.body, into: edited)
+        #expect(back == Self.template)
+    }
+
+    @Test func theStaleRangesOfTheReviewsAreRefused() throws {
+        // A repeated rule: the cleared last part's range, after the first part grew by two lines.
+        let rules = "## Prep\n### A\na\n***\nL1\n***\nL2\n"
+        let lastPart = try #require(MeetingFile(text: rules).prep.last)
+        var last = try #require(MeetingFile.PartEdit(part: lastPart, in: rules))
+        let clearedWritten = last.write("", into: rules)
+        let cleared = try #require(clearedWritten)
+        var first = try #require(MeetingFile.PartEdit(part: MeetingFile(text: cleared).prep[0], in: cleared))
+        let grownWritten = first.write("a\nG\nG", into: cleared)
+        let grown = try #require(grownWritten)
+        let staleLast = last.write("NEW", into: grown)
+        #expect(staleLast == nil)
+
+        // A duplicated heading: the empty second "A", after "X" grew by two lines.
+        let twins = "## Prep\n### X\nx\n### A\na\n### A\n### B\nb\n"
+        let parts = MeetingFile(text: twins).prep
+        #expect(parts.map(\.heading) == ["X", "A", "A", "B"])
+        var second = try #require(MeetingFile.PartEdit(part: parts[2], in: twins))
+        var top = try #require(MeetingFile.PartEdit(part: parts[0], in: twins))
+        let widerWritten = top.write("x\nG1\nG2", into: twins)
+        let wider = try #require(widerWritten)
+        let staleSecond = second.write("QQ", into: wider)
+        #expect(staleSecond == nil)
+
+        // The template with a comment line in its last part: Notes, after the first part grew by six lines.
+        let commented = Self.template.replacingOccurrences(
+            of: "- On-call rota\n", with: "- On-call rota\n<!-- from inbox -->\n")
+        let opening = MeetingFile(text: commented).prep[0]
+        for growth in 1...8 {
+            var notes = try #require(openNotes(commented))
+            var part = try #require(MeetingFile.PartEdit(part: opening, in: commented))
+            let longerWritten = part.write(opening.body + String(repeating: "\nG", count: growth), into: commented)
+            let longer = try #require(longerWritten)
+            let staleNotes = notes.write("my note", into: longer)
+            #expect(staleNotes == nil, "the first part grew by \(growth)")
+        }
+    }
+
+    // MARK: - Small ones
+
+    @Test func aCRLFFileEndingAtNotesIsRestored() {
+        for text in ["x\r\n## Notes", "x\r\n## Notes\r\n\r\n<!-- ph -->", "x\r\n\r\n## Synthesis\r\ns"] {
+            #expect(typing("a", into: text, deleting: true) == text, "\(text.debugDescription)")
+            #expect(typing("a\nb", into: text, deleting: true) == text, "\(text.debugDescription)")
+        }
+    }
+
+    @Test func aPlaceholderIsAddedOnlyAboveACommentThatWouldReadAsOne() throws {
+        let bare = "# Sync\n\n## Notes\n\n## Synthesis\n"
+        // A first line that is not a whole comment line is text on reload: no placeholder.
+        for note in ["<!-- x --> y\nz", "<!-- open", "<!-- open\nnever closed", "<!-- x --> y"] {
+            let written = try #require(typing(note, into: bare))
+            #expect(!written.contains(Self.placeholder), "\(note.debugDescription)")
+            #expect(MeetingFile(text: written).notes == note, "\(note.debugDescription)")
+        }
+        // A comment over several lines would read as the placeholder too.
+        let several = try #require(typing("<!--\nmine\n-->\nmore", into: bare))
+        #expect(MeetingFile(text: several).notes == "<!--\nmine\n-->\nmore")
+        #expect(several.components(separatedBy: Self.placeholder).count == 2)
+        // Notes that already start with a comment that is text keep growing without one.
+        for text in ["## Notes\n\n<!-- c --> tail\n", "## Notes\n<!-- open\n"] {
+            let notes = MeetingFile(text: text).notes
+            var edit = try #require(openNotes(text))
+            let longerWritten = edit.write(notes + "\nadded", into: text)
+            let longer = try #require(longerWritten)
+            #expect(!longer.contains(Self.placeholder), "\(text.debugDescription)")
+            #expect(MeetingFile(text: longer).notes == notes + "\nadded")
+            let back = edit.write(notes, into: longer)
+            #expect(back == text)
+        }
+        // Deleting back to nothing takes the placeholder the session added away again.
+        for note in ["<!-- x -->", "<!-- x -->\nreal note", "<!--\nmine\n-->"] {
+            #expect(typing(note, into: bare, deleting: true) == bare, "\(note.debugDescription)")
+            var edit = try #require(openNotes("## Notes\n\nfirst\n"))
+            let commentWritten = edit.write(note, into: "## Notes\n\nfirst\n")
+            let comment = try #require(commentWritten)
+            #expect(comment.contains(Self.placeholder))
+            let empty = edit.write("", into: comment)
+            #expect(empty == "## Notes\n", "\(note.debugDescription)")
+        }
+        // A section the session added goes with its last note.
+        let without = "# Sync\n\n## Prep\n\n### Agenda\n- Scope\n"
+        #expect(typing("A note", into: without, deleting: true) == without)
+    }
+
+    @Test func aFileOpeningWithALoneRuleIsReadOnly() throws {
+        // A first line "---" with no second one is a rule. One more "---" anywhere (the copy of the separator a
+        // new Notes section gets, or one typed) would turn everything above it into frontmatter.
+        for text in ["---\n# T\nfoo\n", "---\n\n## Synthesis\ns\n", "---\n# T\nfoo\n\n## Notes\n\nn\n"] {
+            #expect(openNotes(text) == nil, "\(text.debugDescription)")
+            for part in MeetingFile(text: text).prep {
+                #expect(MeetingFile.PartEdit(part: part, in: text) == nil, "\(text.debugDescription)")
+            }
+        }
+        #expect(MeetingFile(text: "---\n# T\nfoo\n").prep.map(\.body) == ["foo"])
+        // Frontmatter that closes is no obstacle.
+        #expect(openNotes(Self.template) != nil)
+        #expect(MeetingFile.PartEdit(part: MeetingFile(text: Self.template).prep[0], in: Self.template) != nil)
+
+        // A part on the file's first line cannot leave a "---" there.
+        let top = "Bring the draft.\n---\nmore\n---\n\n## Notes\n"
+        var edit = try #require(MeetingFile.PartEdit(part: MeetingFile(text: top).prep[0], in: top))
+        let emptied = edit.write("", into: top)
+        #expect(emptied == nil)
+        let ruled = edit.write("---\nx", into: top)
+        #expect(ruled == nil)
+        let fine = edit.write("Bring it.\n---", into: top)
+        #expect(fine == "Bring it.\n---\n---\nmore\n---\n\n## Notes\n")
+    }
+
+    // MARK: - A header line is shown once
+
+    @Test func aHeaderLineIsShownOnce() {
+        let above = MeetingFile(text: "Moved from Tuesday\n# Weekly\n**Time:** 10:00\n\nAgenda: budget\n\n## Notes")
+        #expect(above.title == "Weekly")
+        #expect(above.time == "10:00")
+        #expect(above.prep.map(\.body) == ["Moved from Tuesday", "Agenda: budget"])
+        #expect(above.others.isEmpty)
+
+        let time = MeetingFile(text: "text t1\n**Time:** 9 t2")
+        #expect(time.time == "9 t2")
+        #expect(time.prep.map(\.body) == ["text t1"])
+
+        let title = MeetingFile(text: "### h t1\n# title t2\n## Prep")
+        #expect(title.title == "title t2")
+        #expect(title.prep.isEmpty)
+        #expect(title.others.map(\.body) == ["### h t1"])
+
+        // Between the header lines, and with Prep: each stretch of text is its own part.
+        let between = MeetingFile(
+            text: "one\n# T\ntwo\n**Attendees:** Alex\nthree\n**Time:** 9\nfour\n## Prep\n### A\na\n")
+        #expect(between.attendees == "Alex")
+        #expect(between.time == "9")
+        #expect(between.others.map(\.body) == ["one", "two", "three", "four"])
+        #expect(between.prep.map(\.body) == ["a"])
+
+        // A Time line with no value, and a second one, are not header values: they are text.
+        let empty = MeetingFile(text: "# T\n**Time:**\n**Time:** 9\n**Time:** 10\n\n## Notes")
+        #expect(empty.time == "9")
+        #expect(empty.prep.map(\.body) == ["**Time:**", "**Time:** 10"])
     }
 
     @Test func aMixedLineEndFileWritesBackItself() {
@@ -544,12 +768,17 @@ struct MeetingFileTests {
         #expect(file.time == nil)
         #expect(file.attendees == "Alex")
         #expect(file.notes == "real")
+        #expect(file.prep.map(\.body) == ["**Time:**"])
         #expect(MeetingFile(text: "## Agenda\n- a\n# Later\n").title == nil)
         #expect(MeetingFile(text: "   # Indented title\n").title == "Indented title")
         #expect(MeetingFile(text: "    # Code, not a title\n").title == nil)
         #expect(MeetingFile(text: "# \u{2014} 2026-12-11\n").title == nil)
         #expect(MeetingFile(text: "# - 2026-12-11\n").title == nil)
         #expect(MeetingFile(text: "# Retro-2026-12-11\n").title == "Retro-2026-12-11")
+        #expect(MeetingFile(text: "#  \u{2014}  2026-12-11\n").title == nil)
+        #expect(MeetingFile(text: "#  -  2026-12-11\n").title == nil)
+        #expect(MeetingFile(text: "# Weekly  \u{2014}  2026-12-11\n").title == "Weekly")
+        #expect(MeetingFile(text: "# Weekly \u{2014}2026-12-11\n").title == "Weekly \u{2014}2026-12-11")
     }
 
     @Test func unknownSectionsAreShown() {
@@ -588,7 +817,182 @@ struct MeetingFileTests {
         "text t1\n# title t2\ntext t3\n## Notes",
         "## Prep\n\n### A\n- a\n\n***\n\n## Notes\n\n***\n\nnot a separator\n\n"
             + "## Synthesis\n\n<!-- x -->\n\ns\n\n***\n",
+        "text t1\n**Time:** 9 t2",
+        "### h t1\n# title t2\n## Prep",
+        "one\n# T\ntwo\n**Attendees:** Alex\nthree\n**Time:** 9\nfour\n## Prep\n### A\na\n\n***\n***\n\n## Notes\n",
+        "# T\n**Time:**\n**Time:** 9\n**Time:** 10\n# Again\nx\n\n## Notes\n\n<!-- p -->\nn\n\n---\n"
+            + "## Synthesis\ns\n***\n",
+        "#  \u{2014}  2026-12-11\ntext\n",
     ]
+
+    // An oracle that reads only what the page reads (the public values), with its own idea of Markdown shapes.
+
+    private static func level(_ line: String) -> Int? {
+        let spaces = line.prefix { $0 == " " }.count
+        guard spaces <= 3 else { return nil }
+        let rest = line.dropFirst(spaces)
+        let hashes = rest.prefix { $0 == "#" }.count
+        guard (1...6).contains(hashes) else { return nil }
+        let after = rest.dropFirst(hashes)
+        return after.isEmpty || after.first == " " || after.first == "\t" ? hashes : nil
+    }
+
+    private static func name(_ line: String) -> String {
+        var name = line.trimmingCharacters(in: .whitespaces).drop { $0 == "#" }.trimmingCharacters(in: .whitespaces)
+        if name.allSatisfy({ $0 == "#" }) { return "" }
+        let closing = name.reversed().prefix { $0 == "#" }.count
+        if closing > 0, name.dropLast(closing).last == " " {
+            name = String(name.dropLast(closing)).trimmingCharacters(in: .whitespaces)
+        }
+        return name
+    }
+
+    private static func isRule(_ line: String) -> Bool {
+        guard line.prefix(while: { $0 == " " }).count <= 3 else { return false }
+        let marks = line.filter { $0 != " " && $0 != "\t" }
+        return marks.count >= 3 && Set(marks).count == 1 && "*-_".contains(marks.first!)
+    }
+
+    private static func isBlank(_ line: String) -> Bool { line.allSatisfy(\.isWhitespace) }
+
+    /// The whole-line comments directly under the heading at `heading`.
+    private static func placeholderLines(_ all: [String], under heading: Int) -> [Int] {
+        var index = heading + 1
+        while index < all.count, isBlank(all[index]) { index += 1 }
+        var found: [Int] = []
+        while index < all.count {
+            let first = all[index].trimmingCharacters(in: .whitespaces)
+            guard first.hasPrefix("<!--") else { break }
+            if first.dropFirst(4).contains("-->") {
+                guard first.hasSuffix("-->") else { break }
+                found.append(index)
+                index += 1
+                continue
+            }
+            guard let close = ((index + 1)..<all.count).first(where: { all[$0].contains("-->") }),
+                  all[close].trimmingCharacters(in: .whitespaces).hasSuffix("-->") else { break }
+            found += Array(index...close)
+            index = close + 1
+        }
+        return found
+    }
+
+    private static func isNamed(_ line: String, _ names: [String]) -> Bool {
+        level(line) == 2 && names.contains(name(line).lowercased())
+    }
+
+    /// The title's text as the page shows it, by a pattern rather than the model's code.
+    private static func shownTitle(_ line: String) -> String {
+        name(line).replacingOccurrences(
+            of: #"(^|\s+)(\x{2014}|-)\s+\d{4}-\d{2}-\d{2}$"#, with: "", options: .regularExpression)
+    }
+
+    /// Every non-blank line after the frontmatter is in exactly one of: a prep part's lines, the Notes lines,
+    /// the Synthesis, an `others` section; or it is structure: the title, a header value line the model
+    /// exposes, a heading of something shown, a rule, the placeholder under `## Notes` or `## Synthesis`.
+    private func checkShownOnce(_ text: String, _ label: String) {
+        let file = MeetingFile(text: text)
+        let all = lines(text).map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
+        let bodyStart = all.count - TaskContextNote.splitFrontmatter(text).body.components(separatedBy: "\n").count
+        var shown = [[String]](repeating: [], count: all.count)
+        for (kind, parts) in [("prep", file.prep), ("other", file.others)] {
+            for part in parts {
+                guard part.lines.upperBound <= all.count, all[part.lines].joined(separator: "\n") == part.body else {
+                    Issue.record("\(label): a part's body is not its lines: \(part)")
+                    continue
+                }
+                for line in part.lines { shown[line].append(kind) }
+            }
+        }
+        if let notes = file.notesLines {
+            let held = Array(all[notes]).drop(while: Self.isBlank).reversed().drop(while: Self.isBlank).reversed()
+            if held.joined(separator: "\n") != file.notes { Issue.record("\(label): notes are not the Notes lines") }
+            for line in notes where !Self.isBlank(all[line]) { shown[line].append("notes") }
+        } else if !file.notes.isEmpty {
+            Issue.record("\(label): notes without their lines")
+        }
+        if !file.synthesis.isEmpty {
+            // Synthesis has no line range: it is the first run of its lines right under a `## Synthesis`.
+            let wanted = file.synthesis.components(separatedBy: "\n")
+            let start = (bodyStart..<all.count).first { start in
+                start + wanted.count <= all.count && Array(all[start..<(start + wanted.count)]) == wanted
+                    && (bodyStart..<start).contains { heading in
+                        guard Self.isNamed(all[heading], ["synthesis"]) else { return false }
+                        let placeholder = Set(Self.placeholderLines(all, under: heading))
+                        return !placeholder.contains(start)
+                            && ((heading + 1)..<start).allSatisfy { Self.isBlank(all[$0]) || placeholder.contains($0) }
+                    }
+            }
+            if let start {
+                for line in start..<(start + wanted.count) where !Self.isBlank(all[line]) {
+                    shown[line].append("synthesis")
+                }
+            } else {
+                Issue.record("\(label): the synthesis is not under its heading")
+            }
+        }
+
+        let headings = Set((file.prep + file.others).compactMap(\.heading))
+        var placeholders = Set<Int>()
+        for heading in bodyStart..<all.count where Self.isNamed(all[heading], ["notes", "synthesis"]) {
+            placeholders.formUnion(Self.placeholderLines(all, under: heading))
+        }
+        var titleSeen = false, timeSeen = false, attendeesSeen = false
+        for index in bodyStart..<all.count where !Self.isBlank(all[index]) {
+            let line = all[index].trimmingCharacters(in: .whitespaces)
+            let place = "\(label): line \(index) \(line.debugDescription)"
+            func value(_ name: String) -> String? {
+                line.hasPrefix(name) ? line.dropFirst(name.count).trimmingCharacters(in: .whitespaces) : nil
+            }
+            // A header line is the first line that reads as the value the model exposes.
+            var isHeader = false
+            if !titleSeen, let title = file.title, Self.level(all[index]) == 1, Self.shownTitle(all[index]) == title {
+                titleSeen = true
+                isHeader = true
+            } else if !timeSeen, let time = file.time, value("**Time:**") == time {
+                timeSeen = true
+                isHeader = true
+            } else if !attendeesSeen, let attendees = file.attendees, value("**Attendees:**") == attendees {
+                attendeesSeen = true
+                isHeader = true
+            }
+            if shown[index].count > 1 { Issue.record("\(place) is shown twice: \(shown[index])") }
+            if isHeader {
+                if !shown[index].isEmpty { Issue.record("\(place) is a header line and in \(shown[index])") }
+                continue
+            }
+            guard shown[index].isEmpty else { continue }
+            if placeholders.contains(index) { continue }
+            if let level = Self.level(all[index]) {
+                // A title line with nothing to show but its date.
+                let bareTitle = level == 1 && !titleSeen && file.title == nil && Self.shownTitle(all[index]).isEmpty
+                if bareTitle { titleSeen = true }
+                let known = Self.isNamed(all[index], ["prep", "notes", "synthesis"])
+                    || (level <= 3 && headings.contains(Self.name(all[index])))
+                if !bareTitle, !known { Issue.record("\(place) is a hidden heading") }
+                continue
+            }
+            if Self.isRule(all[index]) {
+                // A rule is structure wherever it shows nowhere, except in front of text a section shows: there
+                // it is that section's own.
+                let next = ((index + 1)..<all.count).first { !Self.isBlank(all[$0]) }
+                if let next, !shown[next].isEmpty, shown[next] != ["prep"] {
+                    Issue.record("\(place) is a hidden rule before \(shown[next])")
+                }
+                continue
+            }
+            Issue.record("\(place) is hidden")
+        }
+        if file.title != nil, !titleSeen { Issue.record("\(label): the title is on no line") }
+        if file.time != nil, !timeSeen { Issue.record("\(label): the time is on no line") }
+        if file.attendees != nil, !attendeesSeen { Issue.record("\(label): the attendees are on no line") }
+    }
+
+    /// Whether the file opens with a `---` line that no later one closes.
+    private func opensWithALoneRule(_ text: String) -> Bool {
+        let all = lines(text).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return all.first == "---" && !all.dropFirst().contains("---")
+    }
 
     /// Every non-blank line after the frontmatter is shown by exactly one part, section, Notes or Synthesis, or
     /// is structure of a kind it looks like.
@@ -621,9 +1025,11 @@ struct MeetingFileTests {
     @Test(arguments: coverageFixtures)
     func everyLineIsShownOrStructure(text: String) {
         checkRoles(text, text.debugDescription)
+        checkShownOnce(text, text.debugDescription)
         let file = MeetingFile(text: text)
-        for index in file.prep.indices { #expect(writePart(index, of: text, file.prep[index].body) == text) }
-        #expect(writeNotes(file.notes, in: text) == text)
+        let expected: String? = opensWithALoneRule(text) ? nil : text
+        for index in file.prep.indices { #expect(writePart(index, of: text, file.prep[index].body) == expected) }
+        #expect(writeNotes(file.notes, in: text) == expected)
     }
 
     /// A small deterministic generator (xorshift) over the lines a meeting file is made of.
@@ -642,7 +1048,7 @@ struct MeetingFileTests {
         for file in 0..<400 {
             var lines: [String] = []
             for token in 0..<(4 + generator.next(24)) {
-                switch generator.next(12) {
+                switch generator.next(16) {
                 case 0, 1: lines.append("text t\(token)")
                 case 2: lines.append("# Title t\(token)")
                 case 3: lines.append("## Prep")
@@ -653,17 +1059,22 @@ struct MeetingFileTests {
                 case 8: lines.append(["***", "---", "* * *"][generator.next(3)])
                 case 9: lines.append("<!-- c t\(token) -->")
                 case 10: lines.append(["```", "~~~", "```sh"][generator.next(3)])
+                case 11: lines.append("**Time:** 9 t\(token)")
+                case 12: lines.append("**Attendees:** A t\(token)")
+                case 13: lines += ["# First t\(token)", "# Second u\(token)"]
                 default: lines.append("")
                 }
             }
             var text = lines.joined(separator: "\n") + (generator.next(2) == 0 ? "\n" : "")
             if generator.next(4) == 0 { text = text.replacingOccurrences(of: "\n", with: "\r\n") }
             checkRoles(text, "file \(file) \(text.debugDescription)")
+            checkShownOnce(text, "file \(file) \(text.debugDescription)")
             let parsed = MeetingFile(text: text)
+            let expected: String? = opensWithALoneRule(text) ? nil : text
             for index in parsed.prep.indices {
-                #expect(writePart(index, of: text, parsed.prep[index].body) == text, "file \(file) part \(index)")
+                #expect(writePart(index, of: text, parsed.prep[index].body) == expected, "file \(file) part \(index)")
             }
-            #expect(writeNotes(parsed.notes, in: text) == text, "file \(file) notes")
+            #expect(writeNotes(parsed.notes, in: text) == expected, "file \(file) notes")
         }
     }
 }

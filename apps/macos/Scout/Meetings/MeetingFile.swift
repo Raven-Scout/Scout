@@ -5,11 +5,23 @@ import Foundation
 /// (`plugin/phases/core/meeting-prep.md`): a title, Time and Attendees, `## Prep` with `###` parts, `## Notes`
 /// and `## Synthesis`, separated by `***` rules.
 ///
-/// Editing goes through an edit session, one per edit: `PartEdit` for a Prep part, `NotesEdit` for the Notes
-/// box. A session locates its lines once, when it opens, and every write moves them with what it wrote; it never
-/// re-locates them by parsing, so a line typed into it (a rule, a heading, a comment, a code fence) cannot move
-/// its bounds. A write that returns nil means the file no longer holds what the session wrote there: stop
-/// writing and reload. When the edit ends, read the file again with `init(text:)`.
+/// Nothing in the file is shown twice or hidden. Every line with text is in exactly one of a Prep part, `others`,
+/// the Notes or the Synthesis, or it is structure the page draws itself: the title line, the Time and Attendees
+/// lines read into `time` and `attendees`, a heading, a rule, and the placeholder comment under `## Notes` or
+/// `## Synthesis`. A rule is structure wherever no part or section holds it, also when nothing follows it (a
+/// rule after a rule, a rule that ends the file).
+///
+/// Editing goes through an edit session: `PartEdit` for a Prep part, `NotesEdit` for the Notes box.
+/// - One session per edit, opened when the editor opens, on the text the page shows.
+/// - Hand every change to `write` with the file's current text. A session is valid for exactly one text, byte
+///   for byte: the one it was opened on, then the one its last write returned. For any other text `write`
+///   returns nil and nothing is written: another session wrote, or a run rewrote the file. Then stop, reload
+///   the file, and open a new session on what it holds now.
+/// - A new session for every keystroke is a misuse. A session finds its lines once and keeps them for the whole
+///   edit, so a rule, a heading, a comment or a code fence typed into it cannot move where it writes. A session
+///   opened on half-typed text finds its lines by reading that text, and what was typed so far can end the
+///   Notes or split the part: the next keystroke would land in the wrong place.
+/// - When the edit ends, read the file again with `init(text:)`.
 nonisolated struct MeetingFile: Equatable, Sendable {
     /// A `###` subsection of `## Prep` (or, in a file without `## Prep`, a headed part of the body before Notes
     /// and Synthesis): the prototype's "section" (`docSections`). `others` uses the same shape.
@@ -24,9 +36,12 @@ nonisolated struct MeetingFile: Equatable, Sendable {
     }
 
     /// The first `# ` heading before any `## ` section, without a trailing " \u{2014} YYYY-MM-DD" (or
-    /// " - YYYY-MM-DD"); nil when there is none or it is empty.
+    /// " - YYYY-MM-DD", any run of spaces around the dash); nil when there is none or nothing else is in it.
     let title: String?
-    /// `**Time:**` and `**Attendees:**` values, trimmed; nil when absent or empty.
+    /// The value of the first `**Time:**` line that has one, and of the first `**Attendees:**` line that has
+    /// one, before the first `##` section, trimmed; nil when there is none. That line and the title line are
+    /// header lines: no part and no `others` section holds one. A header line ends the part above it, and text
+    /// after it starts a new part without a heading. A `**Time:**` line with no value, or a second one, is text.
     let time: String?
     let attendees: String?
     /// Whether the file has a `## Prep` heading.
@@ -34,8 +49,9 @@ nonisolated struct MeetingFile: Equatable, Sendable {
     let prep: [PrepPart]
     /// What the file holds that is none of the above, in file order, for the page to show read only: a `#` or
     /// `##` section the template does not know (`## Agenda` after Synthesis, or a `## ` typed into a Prep part,
-    /// which splits it on the next read), and text between the title and `## Prep` (heading nil). A rule that is
-    /// a section's last line is the separator before the next one and is left out, as for Notes.
+    /// which splits it on the next read), and text before `## Prep` (heading nil, one for each stretch between
+    /// the header lines). A rule that is a section's last line is the separator before the next one and is left
+    /// out, as for Notes.
     let others: [PrepPart]
     /// The `## Notes` body as the Notes box shows it: without the placeholder (the HTML comment lines directly
     /// under the heading) and without the separator rule before `## Synthesis`, blank lines at either end left
@@ -48,36 +64,44 @@ nonisolated struct MeetingFile: Equatable, Sendable {
     /// The `## Synthesis` body without its placeholder (the HTML comment lines directly under the heading, as
     /// for Notes) and without a separator rule before a following section, trimmed; "" when not written.
     let synthesis: String
+    /// Whether the file cannot be edited: its first line is `---` and no later line is, so it is a rule, and
+    /// one more `---` line anywhere (typed into a part or the notes, or the copy of the separator a new Notes
+    /// section gets) would turn everything above it into frontmatter, which the page does not show. `PartEdit`
+    /// and `NotesEdit` do not open on such a file.
+    let isReadOnly: Bool
 
     /// Frontmatter (a leading `---` block) is skipped for parsing, never removed. Lines split on "\n"; a "\r" at a
     /// line's end is ignored when matching and kept when writing. Headings may be indented up to three spaces and
     /// may close with `#`s.
     ///
-    /// Where things end: a Prep part at the next `#`, `##` or `###` heading or a thematic break (`***`, `---`,
-    /// `___`); `####` and deeper stay inside it. Notes runs from its heading to `## Synthesis` or the end of the
-    /// file, nothing else ends it; a rule that is the last non-blank line before `## Synthesis` is the template's
-    /// separator, not a note (so a rule typed as the very last line of Notes reads as that separator). Synthesis
-    /// and the `others` sections run to the next `#` or `##` heading. Inside a fenced code block that closes
-    /// (before `## Prep`, `## Notes` or `## Synthesis`) nothing is a heading or a rule; a fence that does not close
-    /// by then is plain text.
+    /// Where things end: a Prep part at the next `#`, `##` or `###` heading, a thematic break (`***`, `---`,
+    /// `___`) or a header line; `####` and deeper stay inside it. Notes runs from its heading to `## Synthesis`
+    /// or the end of the file, nothing else ends it; a rule that is the last non-blank line before
+    /// `## Synthesis` is the template's separator, not a note (so a rule typed as the very last line of Notes
+    /// reads as that separator). Synthesis and the `others` sections run to the next `#` or `##` heading. Inside
+    /// a fenced code block that closes (before `## Prep`, `## Notes` or `## Synthesis`) nothing is a heading or a
+    /// rule; a fence that does not close by then is plain text.
     init(text: String) {
         let scan = Scan(text)
         title = scan.titleIndex.flatMap { scan.headingText($0) }.map(Self.withoutDate).flatMap { $0.isEmpty ? nil : $0 }
-        time = scan.header.time
-        attendees = scan.header.attendees
+        time = scan.time
+        attendees = scan.attendees
         hasPrep = scan.prepIndex != nil
+        isReadOnly = Self.opensWithALoneRule(text.components(separatedBy: "\n"))
 
         var prep: [PrepPart] = []
         var others: [PrepPart] = []
-        let introStart = scan.header.contentStart
         if let prepIndex = scan.prepIndex {
-            if let intro = scan.part(heading: nil, lines: introStart..<scan.firstSection, keepEmpty: false) {
-                others.append(intro)
+            // The text before the first section, in the stretches the header lines leave. A rule that is its
+            // last line separates it from that section, as a section's does.
+            var start = scan.bodyStart
+            for end in scan.headerLines.sorted() + [scan.introSeparator ?? scan.firstSection] {
+                if let intro = scan.part(heading: nil, lines: start..<end, keepEmpty: false) { others.append(intro) }
+                start = end + 1
             }
             prep = scan.parts(in: scan.partsRegion, from: prepIndex + 1) { scan.level($0) == 3 }
         } else {
-            let region = scan.partsRegion
-            prep = scan.parts(in: region, from: min(max(introStart, region.lowerBound), region.upperBound)) {
+            prep = scan.parts(in: scan.partsRegion, from: scan.partsRegion.lowerBound) {
                 $0 != scan.titleIndex && (scan.level($0).map { $0 <= 3 } ?? false)
             }
         }
@@ -138,138 +162,127 @@ nonisolated struct MeetingFile: Equatable, Sendable {
 
     // MARK: - Editing
 
-    /// One edit of a Prep part: open it on the part as the file was read, then hand every change to `write`
-    /// with the file's current text. One session per edit; when `write` returns nil, stop and reload; when the
-    /// edit ends, read the file again.
+    /// One edit of a Prep part. Open it when the part's editor opens, on the text `part` was read from, then
+    /// hand every change to `write` with the file's current text. See the type's comment for the rules.
     struct PartEdit: Sendable {
-        private var lines: Range<Int>
-        private var expected: [String]
-        /// The first non-blank line above the part (its heading, or the rule an unheaded part follows).
-        private let above: String?
+        /// The file's lines as the session opened on them, and the part's lines among them. Every write is
+        /// made from these, so what a write gives depends on the body alone, not on the writes before it.
+        private let opened: [String]
+        private let lines: Range<Int>
+        /// The one text the next write is for.
+        private var seen: String
 
-        /// Nil when `text` no longer holds `part` where it was read.
+        /// Nil when `part` is not a Prep part of `text` as `init(text:)` reads it, or when the file is read
+        /// only (`MeetingFile.isReadOnly`).
         init?(part: PrepPart, in text: String) {
             let all = text.components(separatedBy: "\n")
-            guard part.lines.upperBound <= all.count,
-                  all[part.lines].map(MeetingFile.withoutCR) == MeetingFile.bodyLines(part.body) else { return nil }
+            guard !MeetingFile.opensWithALoneRule(all), MeetingFile(text: text).prep.contains(part) else { return nil }
+            opened = all
             lines = part.lines
-            expected = MeetingFile.bodyLines(part.body)
-            above = MeetingFile.line(above: part.lines.lowerBound, in: all)
+            seen = text
         }
 
         /// `text` with the part's lines replaced by `body`'s, every other byte kept (the prototype's `editSec`).
-        /// Nil when the lines are past the end, no longer hold what this session wrote last, or no longer sit
-        /// under the line they sat under.
+        /// Writing the body the session opened on gives back the text it opened on. Nil, with nothing written
+        /// and the session as it was, when `text` is not, byte for byte, the text this session saw last; and
+        /// when the part is on the file's first line and the write would leave a `---` line there, which would
+        /// read as the start of frontmatter.
         mutating func write(_ body: String, into text: String) -> String? {
-            let all = text.components(separatedBy: "\n")
-            guard lines.upperBound <= all.count, all[lines].map(MeetingFile.withoutCR) == expected,
-                  MeetingFile.line(above: lines.lowerBound, in: all) == above else { return nil }
-            let new = MeetingFile.bodyLines(body)
-            let written = MeetingFile.splice(new, into: lines, of: all)
-            lines = written.lines
-            expected = new
-            return written.text
+            guard MeetingFile.sameBytes(text, seen) else { return nil }
+            let written = MeetingFile.splice(MeetingFile.bodyLines(body), into: lines, of: opened)
+            if lines.lowerBound == 0, let first = written.components(separatedBy: "\n").first,
+               MeetingFile.isFrontmatterFence(first) { return nil }
+            seen = written
+            return written
         }
     }
 
-    /// One edit of the Notes box: open it on the file as read, then hand every change to `write` with the
-    /// file's current text. One session per edit; when `write` returns nil, stop and reload; when the edit ends,
-    /// read the file again.
+    /// One edit of the Notes box. Open it when the box opens, then hand every change to `write` with the
+    /// file's current text. See the type's comment for the rules.
     struct NotesEdit: Sendable {
-        /// Nil until the file has a `## Notes` section.
-        private var lines: Range<Int>?
-        private var expected: [String]
-        /// The Notes lines as the session found them, put back as they were when the notes return to what they
-        /// were.
-        private var original: (raw: [String], notes: [String])?
+        /// The text the session opened on, its lines, and the lines a write replaces among them. Every write
+        /// is made from these, so what a write gives depends on the notes alone, not on the writes before it.
+        private let opened: String
+        private let all: [String]
+        private let range: Range<Int>
+        /// What a write puts above the notes: the heading and placeholder of a section the file does not have
+        /// yet (with the blank line or rule before them), nothing when it has one.
+        private let lead: [String]
+        /// Whether the file has a `## Notes` with no placeholder under it.
+        private let bare: Bool
+        /// The notes the session opened on.
+        private let notes: [String]
+        /// The one text the next write is for.
+        private var seen: String
 
-        private init(lines: Range<Int>?, expected: [String], original: (raw: [String], notes: [String])?) {
-            self.lines = lines
-            self.expected = expected
-            self.original = original
-        }
-
-        /// Locates the Notes lines, once.
-        static func open(in text: String) -> NotesEdit {
-            let file = MeetingFile(text: text)
-            guard let region = file.notesLines else { return NotesEdit(lines: nil, expected: [], original: nil) }
-            let notes = MeetingFile.bodyLines(file.notes)
-            return NotesEdit(lines: region, expected: notes,
-                             original: (Array(text.components(separatedBy: "\n")[region]), notes))
+        /// Finds the Notes lines, once. Nil when the file is read only (`MeetingFile.isReadOnly`): it cannot
+        /// take notes.
+        static func open(in text: String) -> NotesEdit? {
+            let all = text.components(separatedBy: "\n")
+            guard !MeetingFile.opensWithALoneRule(all) else { return nil }
+            let scan = Scan(text)
+            if let region = scan.notesRegion, let notesIndex = scan.notesIndex {
+                return NotesEdit(opened: text, all: all, range: region, lead: [],
+                                 bare: region.lowerBound == notesIndex + 1,
+                                 notes: Array(scan.plain[scan.trimmed(region)]), seen: text)
+            }
+            let place = MeetingFile.placeForNotes(in: scan)
+            return NotesEdit(opened: text, all: all, range: place.range,
+                             lead: place.lead + ["## Notes", "", MeetingFile.notesPlaceholder], bare: false,
+                             notes: [], seen: text)
         }
 
         /// `text` with the Notes body set to `notes`; only the Notes lines change. The placeholder under
-        /// `## Notes` stays first and the notes follow it; notes that start with a comment line get the
-        /// template's placeholder above them when the section has none, so the comment stays a note. A file
-        /// with no `## Notes` gets one on the first write that has text, with the template's placeholder, before
+        /// `## Notes` stays first and the notes follow it. Writing the notes the session opened on gives back
+        /// the text it opened on, whatever was written in between.
+        ///
+        /// In a section with no placeholder, notes whose first lines are a whole comment (`<!--` first, `-->`
+        /// last, on one line or several) would read as the placeholder on the next read, so the template's
+        /// placeholder goes above them and the comment stays a note. It is there only while such notes are.
+        ///
+        /// A file with no `## Notes` gets one with the first notes, with the template's placeholder, before
         /// `## Synthesis` (after a blank line; preceded by a `***` line when the file separates its parts with
-        /// `***`), or at the end when there is no Synthesis either. Nil when the Notes lines are past the end,
-        /// no longer sit under `## Notes` or its placeholder, no longer hold what this session wrote last, or a
-        /// `## Notes` appeared since the session opened on a file without one.
+        /// `***`), or at the end when there is no Synthesis either; it goes again when the notes are empty.
+        ///
+        /// Nil, with nothing written and the session as it was, when `text` is not, byte for byte, the text
+        /// this session saw last.
         mutating func write(_ notes: String, into text: String) -> String? {
+            guard MeetingFile.sameBytes(text, seen) else { return nil }
             let new = MeetingFile.bodyLines(notes)
-            guard let lines else {
-                let scan = Scan(text)
-                guard scan.notesIndex == nil else { return nil }
-                guard !new.isEmpty else { return text }
-                let added = MeetingFile.addingNotes(new, to: scan)
-                guard let region = MeetingFile(text: added).notesLines else { return nil }
-                self.lines = region
-                expected = new
-                return added
+            if new.count == self.notes.count, zip(new, self.notes).allSatisfy(MeetingFile.sameBytes) {
+                seen = opened
+                return opened
             }
-            var all = text.components(separatedBy: "\n")
-            guard MeetingFile.notesRange(lines, in: all, holds: expected) else { return nil }
-            if new == expected { return text }
-            var range = lines
-            if let original, new == original.notes {
-                all.replaceSubrange(range, with: original.raw)
-                self.lines = range.lowerBound..<(range.lowerBound + original.raw.count)
-                expected = new
-                return all.joined(separator: "\n")
+            var rendered = lead
+            if bare, !new.isEmpty, Scan.commentEnd(new, at: 0, before: new.count) != nil {
+                rendered += ["", MeetingFile.notesPlaceholder]
             }
-            if let first = new.first, first.trimmingCharacters(in: .whitespaces).hasPrefix("<!--"),
-               Scan.opensNotes(MeetingFile.withoutCR(all[range.lowerBound - 1])) {
-                let inserted = MeetingFile.splice(["", MeetingFile.notesPlaceholder],
-                                                  into: range.lowerBound..<range.lowerBound, of: all)
-                all = inserted.text.components(separatedBy: "\n")
-                range = (range.lowerBound + 2)..<(range.upperBound + 2)
-            }
-            let rendered: [String]
-            if new.isEmpty {
-                rendered = range.upperBound == all.count && range.isEmpty ? [] : [""]
-            } else {
-                rendered = [""] + new + [""]
+            if !new.isEmpty {
+                rendered += [""] + new + [""]
+            } else if !(range.isEmpty && range.upperBound == all.count) {
+                rendered += [""]
             }
             let written = MeetingFile.splice(rendered, into: range, of: all)
-            self.lines = written.lines
-            expected = new
-            return written.text
+            seen = written
+            return written
         }
     }
 
     /// The template's Notes placeholder (`plugin/phases/core/meeting-prep.md`).
     private static let notesPlaceholder = "<!-- Write your notes here during or after the meeting -->"
 
-    /// Whether `lines` still sits under `## Notes` or its placeholder, ends at a rule, a `#`/`##` heading or the
-    /// end, and holds `expected` between blank lines.
-    private static func notesRange(_ lines: Range<Int>, in all: [String], holds expected: [String]) -> Bool {
-        guard lines.lowerBound > 0, lines.upperBound <= all.count else { return false }
-        let before = withoutCR(all[lines.lowerBound - 1]).trimmingCharacters(in: .whitespaces)
-        guard Scan.opensNotes(before) || before.hasSuffix("-->") else { return false }
-        if lines.upperBound < all.count {
-            let after = withoutCR(all[lines.upperBound])
-            guard Scan.isThematicBreak(after) || (Scan.headingLevel(after).map { $0 <= 2 } ?? false) else {
-                return false
-            }
-        }
-        return bodyLines(all[lines].joined(separator: "\n")) == expected
+    /// A line that opens or closes frontmatter, as `TaskContextNote.splitFrontmatter` reads it.
+    private static func isFrontmatterFence(_ line: String) -> Bool {
+        line.trimmingCharacters(in: .whitespacesAndNewlines) == "---"
     }
 
-    /// The first non-blank line above `index`, without its "\r".
-    private static func line(above index: Int, in all: [String]) -> String? {
-        (0..<min(index, all.count)).last { !all[$0].allSatisfy(\.isWhitespace) }.map { withoutCR(all[$0]) }
+    private static func opensWithALoneRule(_ all: [String]) -> Bool {
+        guard let first = all.first, isFrontmatterFence(first) else { return false }
+        return !all.dropFirst().contains(where: isFrontmatterFence)
     }
+
+    /// Equal byte for byte (`==` on strings also holds for the same characters in other bytes).
+    private static func sameBytes(_ one: String, _ other: String) -> Bool { one.utf8.elementsEqual(other.utf8) }
 
     /// `body` split into lines, any "\r" dropped, blank lines at either end left out.
     private static func bodyLines(_ body: String) -> [String] {
@@ -281,12 +294,11 @@ nonisolated struct MeetingFile: Equatable, Sendable {
 
     private static func withoutCR(_ line: String) -> String { line.hasSuffix("\r") ? String(line.dropLast()) : line }
 
-    /// `all` (the text's "\n"-separated lines) with `range` replaced by `new` (lines without "\r"), joined; every
+    /// `all` (a text's "\n"-separated lines) with `range` replaced by `new` (lines without "\r"), joined; every
     /// other byte kept. Line endings: replacing as many lines as there were, each keeps its own; otherwise the new
     /// lines take the ending of the line before the range (the file's majority at its start), except a line that
     /// becomes the file's last, which has none.
-    private static func splice(_ new: [String], into range: Range<Int>,
-                               of all: [String]) -> (text: String, lines: Range<Int>) {
+    private static func splice(_ new: [String], into range: Range<Int>, of all: [String]) -> String {
         var all = all
         var lines: [String]
         if new.count == range.count {
@@ -308,46 +320,46 @@ nonisolated struct MeetingFile: Equatable, Sendable {
             }
         }
         all.replaceSubrange(range, with: lines)
-        return (all.joined(separator: "\n"), range.lowerBound..<(range.lowerBound + lines.count))
+        return all.joined(separator: "\n")
     }
 
-    private static func addingNotes(_ noteLines: [String], to scan: Scan) -> String {
-        let all = scan.text.components(separatedBy: "\n")
-        let notes = ["## Notes", "", notesPlaceholder, ""] + noteLines + [""]
+    /// Where a `## Notes` section goes in a file without one: the lines it takes the place of, and what goes
+    /// above its heading.
+    private static func placeForNotes(in scan: Scan) -> (range: Range<Int>, lead: [String]) {
         if let synthesisIndex = scan.synthesisIndex {
             let previous = (scan.bodyStart..<synthesisIndex).last { !scan.isBlank($0) }
             if let previous, scan.isRule(previous) {
                 // A rule of the same kind goes first; the existing one stays between the notes and Synthesis.
-                return splice([scan.plain[previous], ""] + notes, into: previous..<previous, of: all).text
+                return (previous..<previous, [scan.plain[previous], ""])
             }
-            var block = scan.usesStarRules ? ["***", ""] + notes : notes
-            if let previous, previous == synthesisIndex - 1 { block = [""] + block }
-            return splice(block, into: synthesisIndex..<synthesisIndex, of: all).text
+            // No rule above a section that opens the file.
+            var lead = previous != nil && scan.usesStarRules ? ["***", ""] : []
+            if let previous, previous == synthesisIndex - 1 { lead = [""] + lead }
+            return (synthesisIndex..<synthesisIndex, lead)
         }
         let last = scan.count - 1
         if scan.plain[last].isEmpty {
-            // The text ends with a line break: the block takes the empty last line's place.
-            let block = last > 0 && !scan.isBlank(last - 1) ? [""] + notes : notes
-            return splice(block, into: last..<scan.count, of: all).text
+            // The text ends with a line break: the section takes the empty last line's place.
+            return (last..<scan.count, last > 0 && !scan.isBlank(last - 1) ? [""] : [])
         }
-        return splice([""] + notes, into: scan.count..<scan.count, of: all).text
+        return (scan.count..<scan.count, [""])
     }
 
-    /// The title without a trailing " \u{2014} YYYY-MM-DD" or " - YYYY-MM-DD"; "" when it is only that date.
+    /// The title without a trailing date and the dash before it (" \u{2014} YYYY-MM-DD" or " - YYYY-MM-DD", any
+    /// run of spaces around the dash); "" when it is only that.
     private static func withoutDate(_ title: String) -> String {
         let date = title.suffix(10)
         let isDate = date.count == 10 && date.enumerated().allSatisfy { offset, character in
             offset == 4 || offset == 7 ? character == "-" : character.isASCII && character.isNumber
         }
-        guard isDate else { return title }
-        let rest = title.dropLast(10)
-        for separator in ["\u{2014} ", "- "] {
-            if rest == separator { return "" }
-            if rest.hasSuffix(" " + separator) {
-                return String(rest.dropLast(separator.count + 1)).trimmingCharacters(in: .whitespaces)
-            }
-        }
-        return title
+        func isSpace(_ character: Character) -> Bool { character == " " || character == "\t" }
+        var rest = title.dropLast(10)
+        guard isDate, let space = rest.last, isSpace(space) else { return title }
+        while let last = rest.last, isSpace(last) { rest.removeLast() }
+        guard let dash = rest.last, dash == "\u{2014}" || dash == "-" else { return title }
+        rest.removeLast()
+        guard rest.last.map(isSpace) ?? true else { return title }
+        return rest.trimmingCharacters(in: .whitespaces)
     }
 }
 
@@ -372,8 +384,9 @@ private nonisolated struct Scan {
     let sectionStarts: [Int]
     /// The first section start, or the end.
     var firstSection: Int { sectionStarts.first ?? count }
-    let header: (time: String?, attendees: String?, contentStart: Int)
-    /// The title, Time and Attendees lines.
+    let time: String?
+    let attendees: String?
+    /// The title line and the lines `time` and `attendees` are read from.
     let headerLines: Set<Int>
     let notesRegion: Range<Int>?
     /// Synthesis without its placeholder and its separator, trimmed.
@@ -444,26 +457,22 @@ private nonisolated struct Scan {
         let sectionStarts = headings.filter { $0 != titleIndex }
         self.sectionStarts = sectionStarts
 
-        // Time and Attendees sit between the title and the first section.
+        // Time and Attendees sit before the first section: the first line of each that has a value.
         let introEnd = sectionStarts.first ?? count
         var time: String?, attendees: String?
         var headerLines = Set<Int>()
         if let titleIndex { headerLines.insert(titleIndex) }
         for line in bodyStart..<max(bodyStart, introEnd) where !fenced[line] {
-            if let value = Self.value(of: "**Time:**", in: plain[line]), time == nil {
-                time = value.isEmpty ? nil : value
+            if time == nil, let value = Self.value(of: "**Time:**", in: plain[line]), !value.isEmpty {
+                time = value
                 headerLines.insert(line)
-            } else if let value = Self.value(of: "**Attendees:**", in: plain[line]), attendees == nil {
-                attendees = value.isEmpty ? nil : value
+            } else if attendees == nil, let value = Self.value(of: "**Attendees:**", in: plain[line]), !value.isEmpty {
+                attendees = value
                 headerLines.insert(line)
             }
         }
-        // Text above the last header line would be hidden: then the intro starts at the top.
-        var contentStart = (headerLines.max() ?? (bodyStart - 1)) + 1
-        if (bodyStart..<contentStart).contains(where: {
-            !headerLines.contains($0) && !plain[$0].allSatisfy(\.isWhitespace)
-        }) { contentStart = bodyStart }
-        header = (time, attendees, contentStart)
+        self.time = time
+        self.attendees = attendees
         self.headerLines = headerLines
 
         // Notes: after the placeholder, up to the separator rule (the last non-blank line before
@@ -522,9 +531,18 @@ private nonisolated struct Scan {
         end < count ? Self.separator(plain, before: end, from: start) : nil
     }
 
-    /// Every separator rule: before `## Synthesis` after Notes, and at the end of Synthesis and other sections.
+    /// In a file with `## Prep`: the rule that is the last line with text before the first section, after the
+    /// header lines.
+    var introSeparator: Int? {
+        guard prepIndex != nil else { return nil }
+        return separator(before: firstSection, from: (headerLines.max() ?? bodyStart - 1) + 1)
+    }
+
+    /// Every separator rule: before the first section, before `## Synthesis` after Notes, and at the end of
+    /// Synthesis and other sections.
     var separators: Set<Int> {
         var lines = Set<Int>()
+        if let introSeparator { lines.insert(introSeparator) }
         if let notesRegion, notesRegion.upperBound < count, Self.isThematicBreak(plain[notesRegion.upperBound]) {
             lines.insert(notesRegion.upperBound)
         }
@@ -549,11 +567,13 @@ private nonisolated struct Scan {
     }
 
     /// The parts of `region`: a part starts at a line `startsPart` accepts and ends at the next one, a `#`-`###`
-    /// heading or a rule; text from `start` to the first of them, and after a rule or the title, is a part
-    /// without a heading.
+    /// heading, a rule or a header line; text from `start` to the first of them, and after a rule or a header
+    /// line, is a part without a heading.
     func parts(in region: Range<Int>, from start: Int, startsPart: (Int) -> Bool) -> [MeetingFile.PrepPart] {
         var parts: [MeetingFile.PrepPart] = []
-        func ends(_ line: Int) -> Bool { rules[line] || (levels[line].map { $0 <= 3 } ?? false) }
+        func ends(_ line: Int) -> Bool {
+            rules[line] || headerLines.contains(line) || (levels[line].map { $0 <= 3 } ?? false)
+        }
         func end(after line: Int) -> Int { ((line)..<region.upperBound).first(where: ends) ?? region.upperBound }
         if start < region.upperBound,
            let part = part(heading: nil, lines: start..<end(after: start), keepEmpty: false) { parts.append(part) }
@@ -561,7 +581,7 @@ private nonisolated struct Scan {
             if startsPart(line) {
                 if let part = part(heading: headingText(line), lines: (line + 1)..<end(after: line + 1),
                                    keepEmpty: true) { parts.append(part) }
-            } else if rules[line] || line == titleIndex,
+            } else if rules[line] || headerLines.contains(line),
                       let part = part(heading: nil, lines: (line + 1)..<end(after: line + 1), keepEmpty: false) {
                 parts.append(part)
             }
