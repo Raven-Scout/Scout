@@ -6,10 +6,15 @@ reachable, so a missing stub fails loudly instead of signing, notarizing or publ
 
 Stub knobs (env): FAKE_NO_ENGINE, FAKE_ENGINE_VERSION, FAKE_APPCAST, FAKE_NOTARY_EXIT, FAKE_GH_EXIT,
 FAKE_XCODEBUILD_EXIT, and FAKE_LATEST (what `gh api …/releases/latest` reports).
+
+`gh run list` (the CI gate, #920) prints `stubs/runs.json`: every required workflow passed. FAKE_RUNS_DIR
+makes the Nth call print `$FAKE_RUNS_DIR/N.json` (else `last.json`), and FAKE_RUN_LIST_EXIT makes it fail
+the way a signed-out or offline gh does.
 """
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import sys
@@ -25,6 +30,34 @@ _SAFE_TOOLS = (
     "bash sh env git date mkdir rm rmdir cp mv ln ls cat grep sed awk tr head tail dirname basename "
     "mktemp printf echo sort wc uname find xargs readlink chmod touch cut tee true false test expr id"
 ).split()
+# What `gh run list --commit SHA --json …` prints when every workflow release.sh requires passed.
+REQUIRED_CI = ("plugin-test", "contract", "plugin-lint", "app-ci")
+
+
+def ci_runs(**conclusions: str) -> list[dict[str, object]]:
+    """A `gh run list` result: one completed run per required workflow, passed unless named here.
+
+    A conclusion of "in_progress", "queued" or "waiting" gives a run that has not finished; "absent" drops it."""
+    runs: list[dict[str, object]] = []
+    for i, name in enumerate(REQUIRED_CI, start=1):
+        state = conclusions.get(name.replace("-", "_"), "success")
+        if state == "absent":
+            continue
+        done = state not in ("in_progress", "queued", "waiting")
+        runs.append(
+            {
+                "databaseId": 1000 + i,
+                "workflowName": name,
+                "status": "completed" if done else state,
+                "conclusion": state if done else "",
+                "createdAt": "2026-12-10T12:00:00Z",
+                "event": "push",
+                "url": f"https://github.com/Raven-Scout/Scout/actions/runs/{1000 + i}",
+            }
+        )
+    return runs
+
+
 _STUBBED = ("gh", "xcodebuild", "codesign", "xcrun", "spctl", "hdiutil", "ditto", "security", "shellcheck")
 
 _STUB = dedent(
@@ -63,9 +96,23 @@ _STUB = dedent(
           "release create")
             [ -n "${FAKE_GH_EXIT:-}" ] && exit "$FAKE_GH_EXIT"
             for a in "$@"; do case "$a" in *scout-release.json) cp "$a" "$FAKE_LOG.manifest" ;; esac; done
+            prev=""
+            for a in "$@"; do [ "$prev" = "--notes-file" ] && cp "$a" "$FAKE_LOG.notes"; prev="$a"; done
             prerelease=""
             for a in "$@"; do [ "$a" = "--prerelease" ] && prerelease=1; done
             [ -n "$prerelease" ] || echo "$3" > "$FAKE_LOG.latest" ;;
+          "run list")
+            if [ -n "${FAKE_RUN_LIST_EXIT:-}" ]; then
+              echo "error connecting to api.github.com" >&2
+              exit "$FAKE_RUN_LIST_EXIT"
+            fi
+            if [ -n "${FAKE_RUNS_DIR:-}" ]; then
+              n="$(grep -c '^gh run list' "$FAKE_LOG")"
+              [ -f "$FAKE_RUNS_DIR/$n.json" ] || n=last
+              cat "$FAKE_RUNS_DIR/$n.json"
+            else
+              cat "$(dirname "$0")/runs.json"
+            fi ;;
           "api repos/Raven-Scout/Scout/releases/latest")
             if [ -n "${FAKE_LATEST:-}" ]; then echo "$FAKE_LATEST"; else cat "$FAKE_LOG.latest"; fi ;;
         esac ;;
@@ -162,6 +209,7 @@ def make_repo(
     for name in _STUBBED:
         (stubs / name).write_text(_STUB, encoding="utf-8")
         (stubs / name).chmod(0o755)
+    (stubs / "runs.json").write_text(json.dumps(ci_runs()), encoding="utf-8")
     for tool in _SAFE_TOOLS:
         found = shutil.which(tool)
         if found:

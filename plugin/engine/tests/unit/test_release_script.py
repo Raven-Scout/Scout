@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from scout.scripts import release_notes, versioning
-from tests.unit.release_harness import REAL_REPO, make_repo
+from tests.unit.release_harness import REAL_REPO, REQUIRED_CI, ci_runs, make_repo
 
 _DEV_VENV = "(cd plugin/engine && uv venv --python 3.12 && uv pip install -e '.[dev]')"
 
@@ -976,3 +976,196 @@ def test_finalize_after_a_plugin_only_release_links_each_artifacts_own_previous_
     notes = (r.root / ".release" / "v0.16.0" / "release-notes.md").read_text(encoding="utf-8")
     assert "compare/app/v0.14.0...v0.16.0" in notes and "compare/plugin/v0.15.0...v0.16.0" in notes
     assert "an app thing" in notes and "a plugin thing" in notes
+
+
+# --- CI gate (#920): finalize and rc publish only a commit CI passed on ---------------------------------
+
+
+def _ci(r, tmp_path, *results, **env):
+    """Point the stub's `gh run list` at RESULTS in turn (the last repeats); returns the env to run with."""
+    runs = tmp_path / "ci-runs"
+    runs.mkdir(exist_ok=True)
+    for i, result in enumerate(results, start=1):
+        (runs / f"{i}.json").write_text(json.dumps(result), encoding="utf-8")
+    (runs / "last.json").write_text(json.dumps(results[-1]), encoding="utf-8")
+    return {"FAKE_RUNS_DIR": str(runs), "SCOUT_RELEASE_CI_INTERVAL": "0", **env}
+
+
+def _built_or_published(r) -> list[str]:
+    return [c for c in r.calls() if c.startswith(("security", "xcodebuild", "codesign", "xcrun", "gh release"))]
+
+
+def test_finalize_checks_ci_on_the_release_commit_before_building(tmp_path):
+    r = make_repo(tmp_path)
+    sha = _merge_release(r)
+    _git(r.root, "commit", "-q", "--allow-empty", "-m", "feat: merged after the release PR")
+    _git(r.root, "push", "-q", "origin", "main")
+    done = r.run("finalize", "v0.15.0")
+    assert done.returncode == 0, done.stderr
+    calls = r.calls()
+    looks = [i for i, c in enumerate(calls) if c.startswith("gh run list")]
+    assert len(looks) == 1 and f"--repo Raven-Scout/Scout --commit {sha} " in calls[looks[0]]
+    assert looks[0] < min(calls.index(c) for c in _built_or_published(r))
+    assert "every required workflow passed" in done.stdout
+    assert "## CI override" not in (tmp_path / "calls.log.notes").read_text(encoding="utf-8")
+
+
+def test_finalize_refuses_a_release_commit_whose_tests_failed(tmp_path):
+    """v0.18.28: published 27 minutes before plugin-test failed on its commit."""
+    r = make_repo(tmp_path)
+    _merge_release(r)
+    done = r.run("finalize", "v0.15.0", extra_env=_ci(r, tmp_path, ci_runs(plugin_test="failure")))
+    assert done.returncode != 0
+    assert "plugin-test (failure)" in done.stderr and "gh run rerun 1001 --failed" in done.stderr
+    assert 'scripts/release.sh finalize v0.15.0 --allow-failed-ci "<reason>"' in done.stderr
+    assert _built_or_published(r) == []
+    assert _stable(r) == _git(r.root, "rev-parse", "plugin/v0.14.0^{commit}")
+
+
+def test_allow_failed_ci_publishes_and_records_the_reason(tmp_path):
+    r = make_repo(tmp_path)
+    sha = _merge_release(r)
+    reason = "test_cold_start timing flake on the macOS leg\nsee the rerun"
+    env = _ci(r, tmp_path, ci_runs(plugin_test="failure"))
+    done = r.run("finalize", "v0.15.0", "--allow-failed-ci", reason, extra_env=env)
+    assert done.returncode == 0, done.stderr
+    assert f"Reason: {reason}" in done.stdout
+    notes = (tmp_path / "calls.log.notes").read_text(encoding="utf-8")
+    assert f"## CI override\n\nPublished although CI did not pass on `{sha}`" in notes
+    assert "> test_cold_start timing flake on the macOS leg\n> see the rerun\n" in notes
+    assert "- plugin-test: failure (https://github.com/Raven-Scout/Scout/actions/runs/1001)" in notes
+    assert "- app-ci: success" in notes
+    assert sum(c.startswith("gh release create") for c in r.calls()) == 1
+
+
+def test_allow_failed_ci_waits_for_the_other_runs_to_finish(tmp_path):
+    """Without the override a failure refuses at once; with it, nothing publishes over a run in progress."""
+    r = make_repo(tmp_path)
+    _merge_release(r)
+    first = ci_runs(plugin_test="failure", app_ci="in_progress")
+    env = _ci(r, tmp_path, first, ci_runs(plugin_test="failure"))
+    refused = r.run("finalize", "v0.15.0", extra_env=env)
+    assert refused.returncode != 0 and sum(c.startswith("gh run list") for c in r.calls()) == 1
+    r.log.unlink()
+    done = r.run("finalize", "v0.15.0", "--allow-failed-ci=flaky", extra_env=env)
+    assert done.returncode == 0, done.stderr
+    assert sum(c.startswith("gh run list") for c in r.calls()) == 2 and "waiting for CI" in done.stdout
+
+
+@pytest.mark.parametrize("args", [("--allow-failed-ci",), ("--allow-failed-ci", ""), ("--allow-failed-ci=  ",)])
+def test_allow_failed_ci_needs_a_reason(tmp_path, args):
+    r = make_repo(tmp_path)
+    _merge_release(r)
+    done = r.run("finalize", "v0.15.0", *args)
+    assert done.returncode != 0 and "--allow-failed-ci needs a" in done.stderr
+    assert r.calls() == []
+
+
+def test_finalize_refuses_unknown_options_and_a_second_tag(tmp_path):
+    r = make_repo(tmp_path)
+    assert "unknown option '--force'" in r.run("finalize", "v0.15.0", "--force").stderr
+    assert "one tag only" in r.run("finalize", "v0.15.0", "v0.15.1").stderr
+    assert r.calls() == []
+
+
+def test_finalize_waits_while_ci_runs_then_publishes(tmp_path):
+    r = make_repo(tmp_path)
+    _merge_release(r)
+    env = _ci(
+        r, tmp_path, ci_runs(plugin_test="queued", app_ci="absent"), ci_runs(plugin_test="in_progress"), ci_runs()
+    )
+    done = r.run("finalize", "v0.15.0", extra_env=env)
+    assert done.returncode == 0, done.stderr
+    assert "waiting for CI" in done.stdout and "plugin-test queued, app-ci not started" in done.stdout
+    assert sum(c.startswith("gh run list") for c in r.calls()) == 3
+    assert sum(c.startswith("gh release create") for c in r.calls()) == 1
+
+
+@pytest.mark.parametrize("override", [(), ("--allow-failed-ci", "flaky")])
+def test_ci_still_running_at_the_timeout_refuses_even_with_the_override(tmp_path, override):
+    r = make_repo(tmp_path)
+    _merge_release(r)
+    env = _ci(r, tmp_path, ci_runs(app_ci="in_progress"), SCOUT_RELEASE_CI_TIMEOUT="0")
+    done = r.run("finalize", "v0.15.0", *override, extra_env=env)
+    assert done.returncode != 0 and "CI has not finished" in done.stderr
+    assert "re-run: scripts/release.sh finalize v0.15.0" in done.stderr
+    assert _built_or_published(r) == []
+
+
+def test_a_required_workflow_that_never_ran_refuses(tmp_path):
+    r = make_repo(tmp_path)
+    _merge_release(r)
+    env = _ci(r, tmp_path, ci_runs(contract="absent"), SCOUT_RELEASE_CI_TIMEOUT="0")
+    done = r.run("finalize", "v0.15.0", extra_env=env)
+    assert done.returncode != 0 and "no run on" in done.stderr and "contract" in done.stderr
+    assert _built_or_published(r) == []
+
+
+@pytest.mark.parametrize("override", [(), ("--allow-failed-ci", "flaky")])
+def test_finalize_fails_closed_when_github_cannot_be_asked(tmp_path, override):
+    """gh signed out or offline: refuse, never skip the check, and no override gets past it."""
+    r = make_repo(tmp_path)
+    _merge_release(r)
+    done = r.run("finalize", "v0.15.0", *override, extra_env={"FAKE_RUN_LIST_EXIT": "1"})
+    assert done.returncode != 0
+    assert "could not check CI" in done.stderr and "error connecting to api.github.com" in done.stderr
+    assert _built_or_published(r) == []
+
+
+def test_a_dry_run_does_not_ask_github(tmp_path):
+    r = make_repo(tmp_path)
+    _merge_release(r)
+    env = {"SKIP_RELEASE": "1", "SKIP_NOTARIZE": "1", "FAKE_RUN_LIST_EXIT": "1"}
+    done = r.run("finalize", "v0.15.0", extra_env=env)
+    assert done.returncode == 0, done.stderr
+    assert "SKIP_RELEASE=1: not checking CI" in done.stdout
+    assert not any(c.startswith("gh ") for c in r.calls())
+
+
+def test_rc_checks_ci_on_its_own_commit(tmp_path):
+    """An rc is the release PR's head: the PR's runs are on that exact commit."""
+    r = make_repo(tmp_path)
+    assert r.run("prepare", "0.15.0").returncode == 0
+    sha = _git(r.root, "rev-parse", "HEAD")
+    done = r.run("rc", "v0.15.0-rc.1", extra_env=_ci(r, tmp_path, ci_runs(app_ci="failure")))
+    assert done.returncode != 0 and "app-ci (failure)" in done.stderr
+    assert 'scripts/release.sh rc v0.15.0-rc.1 --allow-failed-ci "<reason>"' in done.stderr
+    assert f"--commit {sha} " in next(c for c in r.calls() if c.startswith("gh run list"))
+    assert _built_or_published(r) == []
+    r.log.unlink()
+    done = r.run(
+        "rc", "v0.15.0-rc.1", "--allow-failed-ci", "known flake", extra_env=_ci(r, tmp_path, ci_runs(app_ci="failure"))
+    )
+    assert done.returncode == 0, done.stderr
+    assert "## CI override" in (tmp_path / "calls.log.notes").read_text(encoding="utf-8")
+
+
+def _workflows() -> dict[str, dict]:
+    import yaml
+
+    found = {}
+    for path in sorted((REAL_REPO / ".github" / "workflows").glob("*.yml")):
+        wf = yaml.safe_load(path.read_text(encoding="utf-8"))
+        found[wf["name"]] = wf.get("on", wf.get(True))  # YAML 1.1 reads a bare `on:` key as True
+    return found
+
+
+def test_the_required_workflows_exist_and_run_on_every_release_commit():
+    """REQUIRED_CI names real workflows, and a release commit's push to main starts each one: it changes
+    plugin/.claude-plugin/plugin.json, so each push trigger must run on main for that path. Each must
+    also run on pull requests, which is what an rc's commit has."""
+    text = (REAL_REPO / "scripts" / "release.sh").read_text(encoding="utf-8")
+    m = re.search(r"^REQUIRED_CI=\(([^)]*)\)$", text, re.M)
+    assert m and tuple(m.group(1).split()) == REQUIRED_CI
+    workflows = _workflows()
+    for name in REQUIRED_CI:
+        triggers = workflows[name]
+        assert "pull_request" in triggers, name
+        push = triggers["push"]
+        assert "main" in push["branches"], name
+        paths = push.get("paths")
+        assert paths is None or any(
+            p == "plugin/.claude-plugin/plugin.json"
+            or (p.endswith("/**") and "plugin/.claude-plugin/plugin.json".startswith(p[:-2]))
+            for p in paths
+        ), name

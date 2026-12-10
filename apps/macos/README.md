@@ -143,9 +143,15 @@ bundled from the same commit, signs and notarizes it, and publishes one `vX.Y.Z`
 ```bash
 scripts/release.sh prepare            # opens the release PR (auto-picks patch/minor)
 scripts/release.sh finalize v0.16.0   # after the PR merges
+scripts/release.sh finalize v0.16.0 --allow-failed-ci "<reason>"   # only for a known flaky CI failure
 scripts/release.sh rc v0.16.0-rc.1    # a pre-release, cut from release/v0.16.0 after prepare
 SKIP_NOTARIZE=1 SKIP_RELEASE=1 scripts/release.sh rc v0.16.0-rc.1   # dry run on the local release branch; publishes nothing
 ```
+
+`finalize` and `rc` publish only a commit CI passed on: they wait for `plugin-test`, `contract`,
+`plugin-lint` and `app-ci` to finish on it (up to 60 minutes) and refuse if one failed, never ran,
+or GitHub can't be asked. `--allow-failed-ci` covers a failed run only, and its reason goes into
+the release notes. A dry run (`SKIP_RELEASE=1`) doesn't check.
 
 The script calls [`scripts/sparkle-release.sh`](scripts/sparkle-release.sh) to sign Sparkle's nested helpers and to generate and sign the appcast ([Raven-Scout/Scout#317](https://github.com/Raven-Scout/Scout/pull/317)). The older app-only `scripts/release-app.sh` refuses any build that embeds Sparkle, so use the root script.
 

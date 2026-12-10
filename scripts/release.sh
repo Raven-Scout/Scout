@@ -7,6 +7,12 @@
 #   scripts/release.sh finalize vX.Y.Z                    # after the PR merges: build, sign, notarize, publish
 #   scripts/release.sh rc vX.Y.Z-rc.N                     # release candidate from HEAD: a pre-release, never Latest
 #
+# finalize and rc first require CI to have passed on the exact commit they publish (#920): every workflow in
+# REQUIRED_CI must have completed with success on it. They wait while one is still queued or running (up to
+# SCOUT_RELEASE_CI_TIMEOUT), and refuse when one failed, never ran, or GitHub can't be asked. For a failure
+# known to be flaky, add --allow-failed-ci "<reason>": the reason is printed and goes into the release notes.
+# It never covers runs still in progress, or a lookup that failed.
+#
 # LIVE: finalize and rc sign with the Developer ID, submit to Apple and publish to GitHub.
 # Agents never run them for real unless Jordan asks for that specific run.
 #
@@ -22,6 +28,8 @@
 #                      this at the same path (e.g. ~/Library/Keychains/login.keychain-db) to notarize unattended.
 #   SCOUT_PY           Python with the engine importable (default: the dev venv plugin/engine/.venv/bin/python,
 #                      then plugin/.venv/bin/python). prepare's lint uses the ruff and mypy beside it.
+#   SCOUT_RELEASE_CI_TIMEOUT   finalize/rc: seconds to wait for CI to finish on the commit (default 3600)
+#   SCOUT_RELEASE_CI_INTERVAL  finalize/rc: seconds between looks at CI (default 60)
 #   SCOUT_REPO_SLUG    tests only: skip deriving owner/repo from origin
 #   SCOUT_RELEASE_SKIP_LINT=1  tests only: skip ruff/mypy/shellcheck in prepare
 set -euo pipefail
@@ -32,6 +40,15 @@ EXPECTED_SLUG="Raven-Scout/Scout"
 # git-subdir `ref`. finalize fast-forwards it to the release commit after publishing; nothing else moves it.
 STABLE_BRANCH="stable"
 DEV_VENV_CMD="(cd plugin/engine && uv venv --python 3.12 && uv pip install -e '.[dev]')"
+# The workflows (their `name:`) that must have passed on the commit finalize or rc publishes (#920). These are
+# every workflow that tests or checks the code on a push to main; a release commit changes
+# plugin/.claude-plugin/plugin.json, which all four's push `paths:` include, so its push runs every one of them.
+# They are also the checks a pull request runs, which is what an rc's commit (the release PR's head) has.
+# Not here: e2e-self-update (manual, "not a gate"), workflow-lint (only on workflow changes), and the
+# rerun-unacquired / directory-branch helpers, which test nothing.
+REQUIRED_CI=(plugin-test contract plugin-lint app-ci)
+# Set by parse_publish_args: --allow-failed-ci's reason ("" without one).
+CI_OVERRIDE=""
 
 die() { echo "error: $*" >&2; exit 1; }
 vers() { "$PY" -m scout.scripts.versioning --repo-root "$REPO_ROOT" "$@"; }
@@ -228,7 +245,8 @@ cmd_prepare() {
   {
     printf '%s\n\n%s\n\n---\n\n' "Release prep for Scout v$new. Once the four required checks pass, merge it with \
 **Create a merge commit** (not squash), so the final build's number is above every release candidate's. \
-Then run \`scripts/release.sh finalize v$new\`." \
+Then run \`scripts/release.sh finalize v$new\`: it waits for CI on the merge commit and publishes only \
+once every required workflow has passed there." \
       "- [ ] KB-writing gate (local, **a release gate**): \`plugin/scripts/eval.sh kb-gate\` passed (exit 0) \
 on this branch, on my own Claude login, and I pasted its JSON report here. A fail blocks the merge.
 - [ ] Eval (local, not a gate): ran \`plugin/scripts/eval.sh\` on my own Claude login \
@@ -260,6 +278,73 @@ check_bundled_engine() {
   fi
   got="$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$pin")"
   [ "$got" = "$v" ] || die "bundled engine is $got, the app is $v"
+}
+
+# parse_publish_args ARGS...: finalize's and rc's `TAG [--allow-failed-ci REASON]`. Sets TAG_ARG and CI_OVERRIDE.
+parse_publish_args() {
+  local given=0
+  TAG_ARG=""
+  CI_OVERRIDE=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --allow-failed-ci)
+        [ $# -ge 2 ] || die "--allow-failed-ci needs a reason: --allow-failed-ci \"<why the failure is safe to ship>\""
+        CI_OVERRIDE="$2"; given=1; shift 2 ;;
+      --allow-failed-ci=*) CI_OVERRIDE="${1#*=}"; given=1; shift ;;
+      -*) die "unknown option '$1'" ;;
+      *) [ -z "$TAG_ARG" ] || die "one tag only, got '$TAG_ARG' and '$1'"; TAG_ARG="$1"; shift ;;
+    esac
+  done
+  if [ "$given" = 1 ] && [[ ! $CI_OVERRIDE =~ [^[:space:]] ]]; then
+    die "--allow-failed-ci needs a non-empty reason: it is printed and recorded in the release notes"
+  fi
+}
+
+# ci_gate TAG SHA SLUG KIND NOTES: refuse unless every REQUIRED_CI workflow completed with success on SHA (#920),
+# before anything is signed, built or published. Waits while a run is still queued or running. A failure
+# passes only with --allow-failed-ci, whose reason and the run results are appended to NOTES (the release
+# body). Runs still unfinished, and a lookup that failed (gh signed out, no network), always refuse: the
+# check never skips itself. A dry run (SKIP_RELEASE=1) publishes nothing and may run on an unpushed commit
+# GitHub has never seen, so it doesn't ask.
+ci_gate() {
+  local tag="$1" sha="$2" slug="$3" kind="$4" notes="$5" rc=0 name summary rerun
+  local req=()
+  rerun="scripts/release.sh $([ "$kind" = release ] && echo finalize || echo rc) $tag"
+  if [ "${SKIP_RELEASE:-0}" = 1 ]; then
+    echo "→ SKIP_RELEASE=1: not checking CI on $sha. A real $rerun first requires ${REQUIRED_CI[*]} to have passed on it."
+    return 0
+  fi
+  for name in "${REQUIRED_CI[@]}"; do req+=(--require "$name"); done
+  summary="$(dirname "$notes")/ci-summary.md"
+  echo "→ Checking CI on $sha (${REQUIRED_CI[*]})"
+  "$PY" -m scout.scripts.release_ci --repo "$slug" --sha "$sha" "${req[@]}" \
+    --timeout "${SCOUT_RELEASE_CI_TIMEOUT:-3600}" --interval "${SCOUT_RELEASE_CI_INTERVAL:-60}" \
+    ${CI_OVERRIDE:+--wait-all} --summary-out "$summary" || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    1)
+      if [ -n "$CI_OVERRIDE" ]; then
+        echo "⚠ --allow-failed-ci: publishing $tag although CI did not pass on $sha. Reason: $CI_OVERRIDE"
+        {
+          printf '\n## CI override\n\nPublished although CI did not pass on `%s`. Reason given:\n\n' "$sha"
+          printf '%s\n' "$CI_OVERRIDE" | sed 's/^/> /'
+          printf '\n'
+          cat "$summary"
+        } >>"$notes"
+        return 0
+      fi
+      die "CI did not pass on $sha (above), so $tag is not built. Fix it or re-run the failed jobs, then: $rerun." \
+        "For a failure known to be flaky: $rerun --allow-failed-ci \"<reason>\" (the reason goes into the release notes)."
+      ;;
+    3)
+      die "CI has not finished on $sha (above), so $tag is not built. Once every run has finished, re-run: $rerun." \
+        "--allow-failed-ci does not cover runs that are still going or never started."
+      ;;
+    *)
+      die "could not check CI on $sha (above), so $tag is not built: a release never skips this check." \
+        "Fix gh (gh auth status) or the network, then re-run: $rerun"
+      ;;
+  esac
 }
 
 # build_and_publish TAG APP_VERSION SHA SLUG KIND   (KIND: release | rc)
@@ -310,6 +395,10 @@ build_and_publish() {
   else
     "$PY" -m scout.scripts.release_notes --repo-root "$wt" "$v" --repo "$slug" --out "$notes" --rc "$tag"
   fi
+
+  # CI must have passed on $sha before anything is signed or built (#920). After the cheap checks above, so a
+  # wrong version or changelog doesn't wait on CI first.
+  ci_gate "$tag" "$sha" "$slug" "$kind" "$notes"
 
   idents="$(security find-identity -v -p codesigning)"
   case "$idents" in *"$ident"*) ;; *) die "no codesigning identity matching \"$ident\" in the keychain" ;; esac
@@ -432,8 +521,10 @@ release_commit() {
 }
 
 cmd_finalize() {
-  local tag="${1:-}" v slug sha after pj tip stable hint
+  local tag v slug sha after pj tip stable hint
   slug="$(require_slug)"
+  parse_publish_args "$@"
+  tag="$TAG_ARG"
   if [[ $tag =~ $RC_TAG_RE ]]; then
     die "finalize is for releases; use 'rc' for $tag"
   elif [[ ! $tag =~ $RELEASE_TAG_RE ]]; then
@@ -465,8 +556,10 @@ cmd_finalize() {
 }
 
 cmd_rc() {
-  local tag="${1:-}" v slug sha
+  local tag v slug sha
   slug="$(require_slug)"
+  parse_publish_args "$@"
+  tag="$TAG_ARG"
   [[ $tag =~ $RC_TAG_RE ]] || die "rc needs vX.Y.Z-rc.N, got '$tag'"
   v="${tag#v}"
   v="${v%%-rc.*}"
@@ -489,5 +582,9 @@ case "${1:-}" in
   prepare) shift; cmd_prepare "$@" ;;
   finalize) shift; cmd_finalize "$@" ;;
   rc) shift; cmd_rc "$@" ;;
-  *) echo "usage: scripts/release.sh {prepare [patch|minor|major|X.Y.Z] | finalize vX.Y.Z | rc vX.Y.Z-rc.N}" >&2; exit 2 ;;
+  *)
+    echo "usage: scripts/release.sh {prepare [patch|minor|major|X.Y.Z] | finalize vX.Y.Z | rc vX.Y.Z-rc.N}" \
+      "[--allow-failed-ci REASON]" >&2
+    exit 2
+    ;;
 esac
