@@ -400,6 +400,12 @@ def scratch_tmp(tmp_path: Path) -> Path:
         "python3 -c \"import shutil, tempfile; d = tempfile.mkdtemp(dir='{T}'); shutil.rmtree(d)\"",
         "node -e \"const p = require('path').join('{T}', 'x.json'); require('fs').unlinkSync(p)\"",
         'python3 -c "import os, sys; os.remove(sys.argv[1])" {T}/x.json',
+        # A Path built on the base is no removal of it (round 4, re-review 2).
+        "python3 -c \"import os; from pathlib import Path; os.remove(Path('{T}') / 'x.json')\"",
+        "python3 -c \"import shutil; from pathlib import Path; shutil.rmtree(Path('{T}') / 'scratch')\"",
+        "python3 -c \"import os; from pathlib import Path; os.remove(Path('{T}', 'x.json'))\"",
+        "python3 -c \"import os; from pathlib import Path; os.remove(Path('{T}').joinpath('x.json'))\"",
+        "python3 -c \"import os; os.remove('{T}' + '/x.json')\"",
     ],
 )
 def test_a_program_naming_tmp_only_as_a_base_passes(vault: Path, linked: Path, scratch_tmp: Path, program: str) -> None:

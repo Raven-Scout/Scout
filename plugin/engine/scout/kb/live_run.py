@@ -2297,9 +2297,14 @@ def _program_escape(program: str, cwd: str, depth: int = 0, argv: Sequence[str] 
 
 # A literal a removing call takes itself: its first argument (`shutil.rmtree('code')`, `rename 'C', …`), also as
 # `src=`/`path=` or wrapped in `Path(…)` (review of #985, round 4, 4c), or the path a pathlib call is made on
-# (`Path('code').rename(…)`).
+# (`Path('code').rename(…)`). Only when the argument is that string alone: `Path('/tmp') / 'x'`, `Path('/tmp',
+# 'x')`, `'/tmp' + …` or `Path('/tmp').joinpath('x')` takes something below it, and walking the base finds Claude
+# Code's git-shaped scratch folders in /tmp (review of #985, round 4, re-review 2).
 _TAKEN_LITERAL = re.compile(
-    r"""\s*\(?\s*(?:(?:src|path|source)\s*=\s*)?(?:(?:pathlib\s*\.\s*)?Path\s*\(\s*)?(['"])([^'"\s]+)\1"""
+    r"""\s*\(?\s*(?:(?:src|path|source)\s*=\s*)?
+    (?:(?:pathlib\s*\.\s*)?Path\s*\(\s*(['"])([^'"\s]+)\1\s*\)|(['"])([^'"\s]+)\3)
+    \s*(?=[,);]|$)""",
+    re.VERBOSE,
 )
 _PATH_TAKEN = re.compile(r"""\bPath\s*\(\s*(['"])([^'"\s]+)\1\s*\)\s*\.\s*(?:rename|replace|unlink|rmdir)\s*\(""")
 
@@ -2311,7 +2316,7 @@ def _removal_targets(program: str) -> set[str]:
     for m in _PROGRAM_REMOVES.finditer(program):
         taken = _TAKEN_LITERAL.match(program, m.end())
         if taken is not None:
-            out.add(taken[2].strip())
+            out.add((taken[2] or taken[4]).strip())
     return out
 
 
