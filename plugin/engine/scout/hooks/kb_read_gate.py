@@ -486,6 +486,17 @@ def _deny_credentials(form: str) -> str:
     )
 
 
+def _deny_keychains(form: str) -> str:
+    return (
+        f"{MARK} A scheduled run doesn't read or change {form} (~/Library/Keychains): the owner's saved passwords, "
+        "keys and logins. That covers naming the files, and `security` commands that change a keychain (add-*, "
+        "delete-*, set-*, import, list-keychains -s, default-keychain -s) or print what one holds (dump-keychain, "
+        "export, find-*-password -w|-g). A run never needs them: `gh` reaches its login itself and keeps working. A "
+        "search, archive or recursive read of a folder that holds the keychains (~, ~/Library) reads them too: "
+        "search a narrower folder."
+    )
+
+
 def _deny_credential_config(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't change {form} (~/.aws, ~/.docker, ~/.gnupg, ~/.kube, ~/.config/gcloud, "
@@ -616,6 +627,7 @@ def _deny_skip_form(form: str) -> str:
         hp.SECRETS: _deny_secrets,
         hp.CREDENTIALS: _deny_credentials,
         hp.CREDENTIAL_CONFIG: _deny_credential_config,
+        hp.KEYCHAINS: _deny_keychains,
         hp.DELEGATE_STATE: _deny_delegate_state,
         hp.TELEGRAM_INBOUND: _deny_telegram_inbound,
         hp.TITLE_REWRITES: _deny_title_rewrites,

@@ -418,7 +418,7 @@ def build_rules(
     # its config, known hosts and the public keys, allowed back below (after the carve-outs, with the deny's own
     # operation, as the secrets' are). ~/.config/gh stays readable: every `gh` call reads hosts.yml.
     # Also where a variable in the run's environment moves one ($AWS_CONFIG_FILE, $GNUPGHOME, $KUBECONFIG …).
-    for store, is_tree in hook_paths.credential_stores(env):
+    for store, is_tree in hook_paths.credential_stores(env, vault):
         if not is_tree:
             secrets += [Rule("deny", "file-read-data", "literal", form) for form in _forms(str(store), env)]
             continue

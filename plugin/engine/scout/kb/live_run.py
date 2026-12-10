@@ -1812,6 +1812,54 @@ def _gh_words(words: list[str]) -> list[str] | None:
     return None
 
 
+def _security_words(words: list[str]) -> list[str] | None:
+    """The arguments of the ``security`` call ``words`` makes, directly or by a wrapper (as :func:`_gh_words`)."""
+    for i, word in enumerate(words):
+        if _program(word) == "security":
+            return words[i + 1 :]
+        if i == 0 and _program(word) not in _GIT_WRAPPERS:
+            return None
+    return None
+
+
+# What `security` (macOS's keychain tool) may not do in a run, judged by the hooks only (hook_paths.KEYCHAINS): change
+# a keychain, its search list or its default, or print what a keychain holds. A run's `gh` reads its login itself.
+_SECURITY_WRITES = re.compile(r"(?:add|delete|set|create|remove)-.*|import|change-keychain-password|authorizationdb")
+_SECURITY_DUMPS = re.compile(r"dump-keychain|export|find-[a-z-]*password")
+_SECURITY_SETS = {"list-keychains", "default-keychain", "login-keychain"}  # with -s (or -d), they change the list
+
+
+def _security_form(args: list[str]) -> str | None:
+    """:data:`scout.kb.hook_paths.KEYCHAINS` when a ``security`` call with ``args`` changes a keychain or prints what
+    one holds: :data:`_SECURITY_WRITES`; ``list-keychains``/``default-keychain``/``login-keychain`` with ``-s`` or
+    ``-d``; ``dump-keychain``, ``export``, and a ``find-*-password`` with ``-w`` or ``-g`` (the password itself).
+    Also ``-i`` (commands from stdin) and a command word the shell fills in at run time or expands. Else None."""
+    from scout.kb import hook_paths
+    from scout.kb.raw_read import fold
+
+    rest = list(args)
+    while rest and rest[0].startswith("-") and rest[0] != "-":
+        letters = rest.pop(0).lstrip("-")
+        if "i" in letters or _gh_unread(letters):
+            return hook_paths.KEYCHAINS  # interactive: its commands come from stdin
+        if letters.endswith("p") and rest:
+            rest.pop(0)  # -p's prompt
+    if not rest:
+        return None  # its usage
+    command, options = rest[0], rest[1:]
+    if _gh_unread(command):
+        return hook_paths.KEYCHAINS
+    command = fold(command)
+    flags = "".join(o.lstrip("-") for o in options if o.startswith("-") and not o.startswith("--"))
+    if _SECURITY_WRITES.fullmatch(command):
+        return hook_paths.KEYCHAINS
+    if command in _SECURITY_SETS and ("s" in flags or "d" in flags):
+        return hook_paths.KEYCHAINS
+    if _SECURITY_DUMPS.fullmatch(command) and (not command.startswith("find-") or "w" in flags or "g" in flags):
+        return hook_paths.KEYCHAINS
+    return None
+
+
 def _gh_command_words(args: list[str]) -> tuple[list[str], list[str]]:
     """The words a gh call may take for its command, its group's subcommand next: read as gh reads them (an option
     with no ``=`` and no value of its own spelled in takes the next word, as ``-R repo`` does; gh can't tell a
@@ -2113,15 +2161,24 @@ _TELEGRAM_AFTER = re.compile(r"""^[\s'"/,)+]*(?:telegram-bot-token|telegram-chat
 # Any `.docker` counts: `os.path.join(home, ".docker", "config.json")` spells the file in parts. Only as a path
 # part, though: after a path or string boundary and before none of a host name's characters, so a URL
 # (`docs.aws.amazon.com`, `hub.docker.com`) or a note's prose naming one is no credential read. The words without
-# a dot count only after `.config/` (gcloud's folder, git's credential store), or for gcloud as a string of its own
-# (`os.path.join(home, ".config", "gcloud")`), so prose or a note's folder that names `gcloud` isn't one. A program
-# that writes one of these (hook_paths.credential_config) spells it too, so it is refused here before its write is
-# judged.
+# a dot count only after `.config/` (gcloud's folder, git's credential store). A bare "gcloud" string counts only in
+# a program that also spells `.config` (`os.path.join(home, ".config", "gcloud")`): prose, a note's folder or
+# `subprocess.run(["gcloud", "version"])` naming it is none. A program that writes one of these
+# (hook_paths.credential_config) spells it too, so it is refused here before its write is judged.
 _CREDENTIAL_WORDS = re.compile(
     r"(?:^|(?<=[/\\'\"`\s,(\[{+~=:]))\.(?:ssh|aws|gnupg|netrc|docker|kube|git-credentials)(?![\w.-])"
-    r"|\.config[/\\]+(?:gcloud|git[/\\]+credentials)(?![\w.-])|(?<=['\"])gcloud(?=['\"])",
+    r"|\.config[/\\]+(?:gcloud|git[/\\]+credentials)(?![\w.-])",
     re.IGNORECASE,
 )
+# A string of its own that names a credential folder only beside its parent: "gcloud" with `.config`, "Keychains"
+# with `Library` (a word the program spells anywhere).
+_CREDENTIAL_PARTS: tuple[tuple[re.Pattern[str], re.Pattern[str]], ...] = (
+    (re.compile(r"(?<=['\"])gcloud(?=['\"])", re.IGNORECASE), re.compile(r"\.config(?![\w-])", re.IGNORECASE)),
+)
+# The owner's keychains (hook_paths.keychain_dirs), as an inline program would spell them: `Library/Keychains`, or
+# "Keychains" as a string of its own in a program that also spells `Library`.
+_KEYCHAIN_WORDS = re.compile(r"Library[/\\]+Keychains(?![\w.-])", re.IGNORECASE)
+_KEYCHAIN_PART = (re.compile(r"(?<=['\"])Keychains(?=['\"])", re.IGNORECASE), re.compile(r"Library", re.IGNORECASE))
 _SSH_READABLE_AFTER = re.compile(r"^[/\\]+(?:config|known_hosts[\w.\-]*|[\w.@\-]+\.pub)(?![\w.@\-/\\])", re.IGNORECASE)
 # Commands that only list or test a path, never read what is in it.
 _LISTS_ONLY = {"ls", "stat", "test", "[", "[["}
@@ -2393,6 +2450,10 @@ def _program_escape(program: str, cwd: str, depth: int = 0, argv: Sequence[str] 
         for m in _CREDENTIAL_WORDS.finditer(joined):
             if not (m[0].casefold() == ".ssh" and _SSH_READABLE_AFTER.match(joined[m.end() : m.end() + 256])):
                 return hook_paths.CREDENTIALS
+        if any(part.search(joined) and parent.search(joined) for part, parent in _CREDENTIAL_PARTS):
+            return hook_paths.CREDENTIALS
+        if _KEYCHAIN_WORDS.search(joined) or all(rx.search(joined) for rx in _KEYCHAIN_PART):
+            return hook_paths.KEYCHAINS
     if not _program_writes(joined):
         return None
     if _RUNS_SHELL.search(joined):
@@ -8554,6 +8615,8 @@ def _command_escape(words: list[str], depth: int, gh_config: str | None = None) 
     if found is None and (gh := _gh_words(words)) is not None:  # both: `sudo gh alias set x git` names git too
         # Whatever stands between: `timeout 5 env -u GH_CONFIG_DIR gh`, `sudo gh` (sudo resets the environment)
         found = _gh_form(gh, _chain_gh_config(words[1 : len(words) - len(gh)], gh_config))
+    if found is None and (security := _security_words(words)) is not None:
+        found = _security_form(security)
     return found
 
 
