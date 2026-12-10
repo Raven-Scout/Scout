@@ -222,6 +222,30 @@ struct ActionItemKeyTests {
         #expect(BriefingLinkRoute.route(for: "projects/XI7391", in: day) == .note("projects/XI7391"))
     }
 
+    /// A link on an action item's page to its own context note opens the note, never its own page again.
+    @Test func aLinkToThePagesOwnContextNoteIsANote() throws {
+        let day = try sections(Self.crossRefDay)
+        let own = ActionItemKey(tag: "XI7391", subject: "Reply to Priya")
+        #expect(BriefingLinkRoute.route(for: "action-items/context/XI7391|context", in: day, onPageOf: own)
+                == .note("action-items/context/XI7391|context"))
+        guard case .item(let other) = BriefingLinkRoute.route(for: "action-items/context/IOTA", in: day, onPageOf: own)
+        else {
+            Issue.record("another action item's context note is not its page")
+            return
+        }
+        #expect(other.tag == "IOTA")
+    }
+
+    /// Sub-items have no page: a tag on a sub-line is found by neither a cross-ref nor a context-note link.
+    @Test func aTagOnASubItemFindsNothing() throws {
+        let day = try sections("## 🟡 To Do\n- [ ] Plan the offsite\n  - [ ] [#BBBB] Book the room\n")
+        try #require(try task("Book the room", in: day).indentLevel > 0)
+        #expect(ActionItemKey.tagged("BBBB", in: day) == nil)
+        #expect(ActionItemKey(tag: "BBBB", subject: "Book the room").find(in: day) == nil)
+        #expect(BriefingLinkRoute.route(for: "action-items/context/BBBB", in: day)
+                == .note("action-items/context/BBBB"))
+    }
+
     // MARK: The cursor after Back
 
     @Test func backPutsTheCursorOnTheActionItemsRowWhenItIsShown() {

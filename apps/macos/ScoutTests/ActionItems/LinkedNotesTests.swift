@@ -22,6 +22,19 @@ struct LinkedNotesTests {
         #expect(entries.map(\.target) == ["people/priya", "platform-auth", "people/sam"])
     }
 
+    /// The engine links the action item's own context note from its line; its page shows that note already,
+    /// so it is no linked note. Another action item's context note is.
+    @Test func theActionItemsOwnContextNoteIsLeftOut() {
+        let own = ActionTask(
+            id: UUID(), lineNumber: 1, done: false,
+            subject: "[#XI7391] Reply to Priya → [[action-items/context/XI7391|context]]",
+            plainSubject: "Reply to Priya", body: "", comments: [], deepLinks: [], details: [],
+            snoozedUntil: nil, carriedInFrom: nil, shortPrefix: "XI7391")
+        let entries = LinkedNotes.collect(task: own, contextNote: "See [[action-items/context/xi7391.md]] and "
+                                          + "[[action-items/context/IOTA]].")
+        #expect(entries.map(\.target) == ["action-items/context/IOTA"])
+    }
+
     @Test func aNoteLinkedTwiceIsListedOnce() {
         let entries = LinkedNotes.collect(
             task: task(subject: "Read [[Platform-Auth]]"), contextNote: "Also [[platform-auth]]")

@@ -47,12 +47,10 @@ nonisolated extension ActionItemKey {
 
     /// Every task of the day: each section's tasks and its archive groups' (`collapsed`) tasks, Done
     /// included. Tag first; an untagged key by subject and place among its namesakes, and only while the
-    /// day holds as many namesakes as when the key was made. Never a neighbour: nil instead.
+    /// day holds as many namesakes as when the key was made. Never a neighbour: nil instead. A sub-item
+    /// (`indentLevel > 0`) has no page, so neither way finds one, tagged or not.
     func find(in sections: [ActionSection]) -> (task: ActionTask, section: ActionSection)? {
-        if let tag {
-            return Self.everyTask(in: sections)
-                .first { $0.task.shortPrefix?.caseInsensitiveCompare(tag) == .orderedSame }
-        }
+        if let tag { return Self.firstTopLevel(tagged: tag, in: sections) }
         let namesakes = Self.namesakes(of: subject, done: done, in: sections)
         guard namesakes.count == self.namesakes, place < namesakes.count else { return nil }
         return namesakes[place]
@@ -76,13 +74,18 @@ nonisolated extension ActionItemKey {
 
     /// The key of the action item tagged `tag` anywhere in the day (Done and archive groups included), or nil.
     /// A leading "#" is ignored; the tag is compared case-insensitively.
+    /// A tag on a sub-item finds nothing: sub-items have no page.
     static func tagged(_ tag: String, in sections: [ActionSection]) -> ActionItemKey? {
         let wanted = tag.hasPrefix("#") ? String(tag.dropFirst()) : tag
-        guard !wanted.isEmpty,
-              let found = everyTask(in: sections)
-                  .first(where: { $0.task.shortPrefix?.caseInsensitiveCompare(wanted) == .orderedSame })
-        else { return nil }
+        guard !wanted.isEmpty, let found = firstTopLevel(tagged: wanted, in: sections) else { return nil }
         return ActionItemKey(found.task, in: sections)
+    }
+
+    private static func firstTopLevel(tagged tag: String, in sections: [ActionSection])
+        -> (task: ActionTask, section: ActionSection)? {
+        everyTask(in: sections).first {
+            $0.task.indentLevel == 0 && $0.task.shortPrefix?.caseInsensitiveCompare(tag) == .orderedSame
+        }
     }
 
     /// The day's tasks in file order, each with the section it sits in.
@@ -120,22 +123,28 @@ nonisolated enum BriefingPager {
 }
 
 nonisolated enum BriefingLinkRoute {
-    /// Where context notes live, vault-relative.
-    private static let contextFolder = "action-items/context/"
+    /// Where context notes live, vault-relative, with the trailing slash.
+    private static let contextFolder = VaultLayout.contextNotesDir + "/"
 
     /// Where a note link opened from the Daily Briefing goes. A link to another action item's context note
     /// (`action-items/context/<TAG>`, with or without `.md`, a `|alias` or a `#heading`) is `.item` when the tag
     /// is in the day, else `.note(target)` (the note page then falls back to Obsidian: context notes are
     /// outside the knowledge-base index). Any other target is `.note(target)`.
-    static func route(for target: String, in sections: [ActionSection]) -> BriefingRoute {
-        guard let tag = contextNoteTag(target), let key = ActionItemKey.tagged(tag, in: sections) else {
+    ///
+    /// `onPageOf`: the action item whose page the link is on. A link to its own context note (the engine writes
+    /// one on the action item's line) is `.note(target)`: its page is the one showing.
+    static func route(for target: String, in sections: [ActionSection], onPageOf current: ActionItemKey? = nil)
+        -> BriefingRoute {
+        guard let tag = contextNoteTag(target),
+              current?.tag.map({ $0.caseInsensitiveCompare(tag) != .orderedSame }) ?? true,
+              let key = ActionItemKey.tagged(tag, in: sections) else {
             return .note(target)
         }
         return .item(key)
     }
 
     /// "action-items/context/XI7391.md|why" -> "XI7391"; nil for any other target.
-    private static func contextNoteTag(_ target: String) -> String? {
+    static func contextNoteTag(_ target: String) -> String? {
         var path = Substring(target)
         if let bar = path.firstIndex(of: "|") { path = path[..<bar] }
         if let hash = path.firstIndex(of: "#") { path = path[..<hash] }

@@ -439,6 +439,21 @@ extension FocusContainerWindowTests {
             .environment(\.openKBNote, StableAction { [state = vault.state] in state.requestOpenKBNote($0) })
     }
 
+    /// As `pageBriefing`, with another sidebar page opening the way the window opens it (`MainWindowView`).
+    private func pageBriefingOpeningPages(_ vault: SmokeVault, _ box: ActionItemsWriterBox, route: BriefingRoute?)
+        -> some View {
+        ActionItemsView(scoutDirectory: vault.state.scoutDirectory,
+                        actionItemsDirectory: vault.state.actionItemsDirectory, startingRoute: route,
+                        openPage: { [state = vault.state] in state.requestedSidebar = $0 })
+            .environmentObject(vault.state.actionItemsDocumentService)
+            .environmentObject(box)
+            .environmentObject(vault.state.actionItemsEnvState)
+            .environmentObject(vault.state.displayProfileService)
+            .environmentObject(vault.state.vaultUndo)
+            .environmentObject(vault.state.knowledgeBaseService)
+            .environment(\.openKBNote, StableAction { [state = vault.state] in state.requestOpenKBNote($0) })
+    }
+
     /// Clicks the middle of the first button whose name starts with `name`, found in the window's
     /// accessibility tree. False when there is none.
     private func clickButton(_ name: String, in window: NSWindow) async throws -> Bool {
@@ -797,9 +812,13 @@ extension FocusContainerWindowTests {
             var shown = try await nodes()
             let priya = try #require(shown.first { $0.role == "AXButton" && $0.label.hasPrefix("priya") && $0.frame != .zero },
                                      "no priya reference on the page")
+            let itemPageKeys = window.firstResponder
             WindowEvents.click(window.convertPoint(fromScreen: NSPoint(x: priya.frame.midX, y: priya.frame.midY)),
                                in: window)
-            try await settle(1)
+            // The Esc goes in as soon as the item page has let go of the keys: to the page slot's holder, or to
+            // the note page if its own grab already ran. Back either way.
+            for _ in 0..<200 where window.firstResponder === itemPageKeys { try await settle(1) }
+            #expect(window.firstResponder !== itemPageKeys, "the item page kept the keys after the note opened")
             WindowEvents.press(Self.escape, in: window)
             try await settle(600)
             shown = try await nodes()
@@ -927,6 +946,158 @@ extension FocusContainerWindowTests {
             dump = shown.map(\.description).joined(separator: "\n")
             #expect(shown.contains { $0.role == "AXHeading" && $0.label == "Reply to Priya" },
                     "Back did not return to Reply to Priya's page:\n\(dump)")
+        }
+    }
+
+    private static let digestDay = """
+        # Day
+
+        ## 🔴 Urgent
+        - [ ] [#XI7391] Reply to Priya
+
+        ## 📋 Scout Digest — Dec 9 (14:05)
+
+        ### Files to Review
+        - **[[projects/platform-auth]]** — Alex moved the PROJ-1234 launch
+
+        """
+
+    @Test("the digest's ways out to Health and Changes, on its page and on the rail card, open those pages")
+    func theDigestLinksOpenTheirPages() async throws {
+        try await KeyWindowGate.run {
+            for (route, link, page) in [(BriefingRoute.digest, "Health", SidebarItem.health),
+                                        (.digest, "Changes", .changes),
+                                        (nil, "All runs in Health", .health)] as [(BriefingRoute?, String, SidebarItem)] {
+                let (vault, _, box) = try await pageVault(Self.digestDay)
+                defer { vault.tearDown() }
+                let window = try await open(pageBriefingOpeningPages(vault, box, route: route), width: 1100, height: 700)
+                defer { window.close() }
+                #expect(vault.state.requestedSidebar == nil)
+                try #require(try await clickButton(link, in: window), "no \(link) link")
+                #expect(vault.state.requestedSidebar == page, "\(link) asked for \(String(describing: vault.state.requestedSidebar))")
+            }
+        }
+    }
+
+    /// Polls the window's tree until `done` holds, up to about a second.
+    private func waitForNodes(in window: NSWindow, until done: ([AccessibilityTree.Node]) -> Bool) async throws
+        -> [AccessibilityTree.Node] {
+        var nodes: [AccessibilityTree.Node] = []
+        for _ in 0..<10 {
+            nodes = await AccessibilityTree.nodes(in: try #require(window.contentView))
+            if done(nodes) { break }
+            try await settle(100)
+        }
+        return nodes
+    }
+
+    @Test("a wikilink in a row opens its note on the stack, not in the Knowledge Base",
+          .disabled("a synthetic click does not open a SwiftUI Text link in this harness; the list page's routing is proven by aBoardCardsReferenceOpensOnTheStack (same environment) and checked by hand"))
+    func aRowsWikilinkOpensOnTheStack() async throws {
+        try await KeyWindowGate.run {
+            let (vault, _, box) = try await pageVault(
+                "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n  Waiting on [[people/sam]] for the numbers.\n")
+            defer { vault.tearDown() }
+            let window = try await open(pageBriefing(vault, box, route: nil), width: 1100, height: 700)
+            defer { window.close() }
+            try #require(try await clickNode(in: window) { $0.role == "AXLink" && $0.label == "people/sam" },
+                         "no sam link in the row")
+            let nodes = try await waitForNodes(in: window) { $0.contains { $0.role == "AXButton" && $0.label == "Back" } }
+            let dump = nodes.map(\.description).joined(separator: "\n")
+            #expect(vault.state.requestedSidebar == nil, "the note went to the Knowledge Base")
+            #expect(nodes.contains { $0.role == "AXButton" && $0.label == "Back" }, "no page opened:\n\(dump)")
+        }
+    }
+
+    @Test("a Board card's note reference opens on the stack, not in the Knowledge Base")
+    func aBoardCardsReferenceOpensOnTheStack() async throws {
+        try await KeyWindowGate.run {
+            let (vault, _, box) = try await pageVault(
+                "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n  - Refs: [[people/priya]] · PROJ-1234\n")
+            defer { vault.tearDown() }
+            vault.state.displayProfileService.currentView = .board
+            defer { vault.state.displayProfileService.currentView = .list }
+            let window = try await open(pageBriefing(vault, box, route: nil), width: 1100, height: 700)
+            defer { window.close() }
+            try #require(try await clickButton("Open priya", in: window), "no priya reference on the card")
+            let nodes = try await waitForNodes(in: window) { $0.contains { $0.role == "AXButton" && $0.label == "Back" } }
+            let dump = nodes.map(\.description).joined(separator: "\n")
+            #expect(vault.state.requestedSidebar == nil, "the note went to the Knowledge Base")
+            let back = try #require(nodes.first { $0.role == "AXButton" && $0.label == "Back" }, "no page:\n\(dump)")
+            let onRow = nodes.filter { abs($0.frame.midY - back.frame.midY) < 6 }
+            #expect(onRow.contains { $0.label == "priya" || $0.value == "priya" }, "the crumbs don't end in priya:\n\(dump)")
+        }
+    }
+
+    @Test("Back from a page opened over the Board leaves the List's folds and cursor alone")
+    func backOverTheBoardDoesNoListWork() async throws {
+        try await KeyWindowGate.run {
+            let (vault, _, box) = try await pageVault(
+                "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n\n## 🟢 Watching\n- [ ] [#IOTA] Call Sam back\n")
+            defer { vault.tearDown() }
+            vault.state.displayProfileService.currentView = .board
+            defer { vault.state.displayProfileService.currentView = .list }
+            let key = ActionItemKey(tag: "IOTA", subject: "Call Sam back")
+            let window = try await open(pageBriefing(vault, box, route: .item(key)), width: 1100, height: 700)
+            defer { window.close() }
+            try #require(try await clickButton("Back", in: window), "no Back")
+            vault.state.displayProfileService.currentView = .list
+            try await settle(600)
+            let nodes = await AccessibilityTree.nodes(in: try #require(window.contentView))
+            let dump = nodes.map(\.description).joined(separator: "\n")
+            #expect(nodes.shows("Reply to Priya"), "the List did not come back:\n\(dump)")
+            #expect(!nodes.contains { $0.label.contains("Call Sam back") || $0.value.contains("Call Sam back") },
+                    "Back unfolded Watching for a page opened over the Board:\n\(dump)")
+            #expect(!nodes.contains { $0.isSelected && $0.label.contains("Reply to Priya") }, "\(dump)")
+        }
+    }
+
+    /// Done on the page of `tag`, then the engine's rewrite (`after`), then Esc: the cursor row afterwards, by
+    /// the text of the row the title marks, or nil when no row is.
+    private func cursorAfterDoneAndBack(_ before: String, _ after: String, tag: String, subject: String)
+        async throws -> (row: String?, dump: String) {
+        let (vault, recorder, box) = try await pageVault(before)
+        defer { vault.tearDown() }
+        let window = try await open(pageBriefing(vault, box, route: .item(ActionItemKey(tag: tag, subject: subject))),
+                                    width: 1100, height: 700)
+        defer { window.close() }
+        try await settle(300)
+        WindowEvents.press(Self.d, in: window)
+        _ = try await waitForMarkDone(recorder)
+        let today = ActionItemsDay.today()
+        try after.write(to: vault.state.actionItemsDirectory
+            .appendingPathComponent("action-items-\(ActionItemsDay.stem(for: today)).md"), atomically: true, encoding: .utf8)
+        await vault.state.actionItemsDocumentService.load(date: today)
+        try await settle(300)
+        WindowEvents.press(Self.escape, in: window)
+        try await settle(600)
+        let nodes = await AccessibilityTree.nodes(in: try #require(window.contentView))
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        let rows = ["Reply to Priya", "Book the room", "Call Sam back"]
+        let selected = rows.first { text in nodes.contains { $0.isSelected && ($0.label.contains(text) || $0.value.contains(text)) } }
+        return (selected, dump)
+    }
+
+    @Test("Back from an action item marked Done on its page puts the cursor on the row now in its place")
+    func backAfterDoneLandsOnTheNeighbour() async throws {
+        try await KeyWindowGate.run {
+            let three = "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n- [ ] [#IOTA] Book the room\n- [ ] [#NTX] Call Sam back\n\n## ✅ Done\n"
+            // The middle row: the one below takes its place.
+            var result = try await cursorAfterDoneAndBack(three,
+                "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n- [ ] [#NTX] Call Sam back\n\n## ✅ Done\n- [x] [#IOTA] Book the room\n",
+                tag: "IOTA", subject: "Book the room")
+            #expect(result.row == "Call Sam back", "\(result.dump)")
+            // The last row: the one above.
+            result = try await cursorAfterDoneAndBack(three,
+                "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n- [ ] [#IOTA] Book the room\n\n## ✅ Done\n- [x] [#NTX] Call Sam back\n",
+                tag: "NTX", subject: "Call Sam back")
+            #expect(result.row == "Book the room", "\(result.dump)")
+            // The only row: no row is left to hold the cursor.
+            result = try await cursorAfterDoneAndBack("# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n\n## ✅ Done\n",
+                "# Day\n\n## 🔴 Urgent\n\n## ✅ Done\n- [x] [#XI7391] Reply to Priya\n",
+                tag: "XI7391", subject: "Reply to Priya")
+            #expect(result.row == nil, "\(result.dump)")
+            #expect(!result.dump.contains("Previous action item"), "the page is still up:\n\(result.dump)")
         }
     }
 

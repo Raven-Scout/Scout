@@ -12,14 +12,17 @@ extension ActionItemsView {
         let sections: [ActionSection]? = {
             if case .loaded(let doc) = docService.state { return doc.sections } else { return nil }
         }()
-        let crumbs = BriefingBreadcrumb.crumbs(stack.path) { key in
+        let meetingsTitle = BriefingRail.meetingsTitle(day: displayedDate, today: now(), locale: locale,
+                                                       calendar: .current)
+        let crumbs = BriefingBreadcrumb.crumbs(stack.path, meetingsTitle: meetingsTitle) { key in
             guard let found = sections.flatMap(key.find(in:)) else { return nil }
             return (found.section.title, found.task.plainSubject)
         }
         switch route {
         case .item(let key):
             let found = sections.flatMap(key.find(in:))
-            let pager = stack.showsPager
+            // The pager walks the List's rows: over the Board that order means nothing.
+            let pager = stack.showsPager && viewMode == .list
                 ? found.flatMap { BriefingPager.position(of: $0.task.id, in: navigableRows.map(\.id)) } : nil
             if let found {
                 ActionItemPage(
@@ -46,10 +49,17 @@ extension ActionItemsView {
         case .note(let target), .prep(let target, _):
             BriefingNotePage(target: target, scoutDirectory: scoutDirectory, crumbs: crumbs,
                              onBack: { stack.back() }, onCrumb: crumbTapped, openNote: openNote,
-                             openInKnowledgeBase: { [openKBNote] in openKBNote?($0) })
+                             openInKnowledgeBase: { [openKBNote] in openKBNote?($0) },
+                             onReaderEscape: { [pageSlotHolder] in
+                                 // The key came before this message: WebKit hands it round again soon.
+                                 pageSlotHolder.changeFollowsAnEarlierKey()
+                                 stack.back()
+                             })
         case .digest:
-            DigestPage(content: sections == nil ? nil : railContent.digestContent, loaded: sections != nil,
-                       day: displayedDate, time: railContent.digestTime, crumbs: crumbs,
+            // From this pass's sections, never the rail's copy, which is refreshed a turn after the document.
+            let input = DigestPageInput(sections: sections)
+            DigestPage(content: input.content, loaded: input.loaded, day: displayedDate, time: input.time,
+                       crumbs: crumbs,
                        onBack: { stack.back() }, onCrumb: crumbTapped, openNote: openNote,
                        openPage: openPage)
         }
@@ -80,11 +90,13 @@ extension ActionItemsView {
     /// Every note link opened from the Daily Briefing (linked notes, note references, inline wikilinks, digest
     /// rows, links inside a note page): a link to another action item's context note opens that action item's
     /// page when the shown day has it, anything else the note page (`BriefingLinkRoute`).
+    /// On an action item page, a link to its own context note opens the note page.
     func openNote(_ target: String) {
         let sections: [ActionSection] = {
             if case .loaded(let doc) = docService.state { return doc.sections } else { return [] }
         }()
-        push(BriefingLinkRoute.route(for: target, in: sections))
+        let current: ActionItemKey? = { if case .item(let key)? = stack.top { return key } else { return nil } }()
+        push(BriefingLinkRoute.route(for: target, in: sections, onPageOf: current))
     }
 
     /// Opens `route` over the current page. An action item key that finds the action item on top already
@@ -104,12 +116,14 @@ extension ActionItemsView {
     /// page whose Done took it off the list puts the cursor on the row now in its place.
     private func submitFromPage(_ op: WriteOp, line: Int?, key: ActionItemKey) async throws {
         let place: Int? = {
-            guard case .loaded(let doc) = docService.state, let found = key.find(in: doc.sections) else { return nil }
+            // Only the List has a cursor for Back to put back.
+            guard viewMode == .list, case .loaded(let doc) = docService.state,
+                  let found = key.find(in: doc.sections) else { return nil }
             return navigableRows.firstIndex { $0.id == found.task.id }
         }()
+        // Noted before the write, so a write that throws after the file changed still leaves it.
+        leftRow = place.map { LeftRow(key: key, place: $0) }
         try await writes.submit(op, lineNumber: line)
-        var shown = key
-        defer { leftRow = place.map { LeftRow(key: shown, place: $0) } }
         switch op {
         case .markDone, .reopen: break
         default: return
@@ -117,7 +131,7 @@ extension ActionItemsView {
         guard case .loaded(let doc) = docService.state, stack.top == .item(key),
               let next = key.toggled(in: doc.sections), next != key else { return }
         stack.replaceTop(.item(next))
-        shown = next
+        if let place { leftRow = LeftRow(key: next, place: place) }
     }
 
     private func crumbTapped(_ target: BriefingBreadcrumb.Crumb.Target) {
@@ -145,13 +159,14 @@ extension ActionItemsView {
     /// that replaces another (a note opened from a page, the pager, Back to the page under it) takes them
     /// from the page slot's holder, which gets them now, as the old page goes, and goes Back on Esc too. The
     /// last one closed: the cursor goes to the row of the action item last shown, paged in and scrolled to,
-    /// and the list takes the keys back.
+    /// and the list takes the keys back. Over the Board, none of that: its cards have no cursor, and the
+    /// List keeps its folds, windows and cursor for when it shows again.
     func stackChanged(from old: BriefingStack, to new: BriefingStack) {
         if new.top != nil {
             if old.top != nil, old.top != new.top { pageSlotHolder.take() }
             return
         }
-        guard old.top != nil else { return }
+        guard old.top != nil, viewMode == .list else { return }
         let lastItem = old.path.reversed().lazy.compactMap { route -> ActionItemKey? in
             if case .item(let key) = route { return key } else { return nil }
         }.first
@@ -194,9 +209,10 @@ extension ActionItemsView {
 /// sit on the window and an Esc would be lost. `stackChanged` gives them to this view instead, as the change
 /// lands, and it goes Back on Esc. The new page takes the keys from it as it does from anything.
 ///
-/// Only an Esc pressed after it took the keys goes Back: the Esc that closed a page can come round again once
-/// the page is gone (WebKit hands a key the reader did not use back up the chain a moment later), and it must
-/// not close the page under it too.
+/// Only an Esc pressed after the event that changed the page goes Back: the Esc that closed a page can come
+/// round again once the page is gone (WebKit hands a key the reader did not use back up the chain a moment
+/// later), and it must not close the page under it too. An Esc the reader pressed after that event, queued
+/// while the new page rendered, still goes Back, even if it was pressed before the holder took the keys.
 ///
 /// AppKit, not a `dsFocusContainer`: its sink would be a Tab stop on the list and every page, and `take()`
 /// must give the keys during the update that removes the old page.
@@ -205,11 +221,20 @@ struct PageSlotHolder: NSViewRepresentable {
     @MainActor final class Box {
         fileprivate weak var view: HolderView?
 
-        /// Gives the holder the keys, now.
+        /// Gives the holder the keys, now, noting when the event that changed the page happened (the latest
+        /// noted so far: the events' clock only moves on).
         func take() {
             guard let view, let window = view.window else { return }
-            view.takenAt = ProcessInfo.processInfo.systemUptime
+            view.changedAt = max(view.changedAt,
+                                 NSApp.currentEvent?.timestamp ?? ProcessInfo.processInfo.systemUptime)
             window.makeFirstResponder(view)
+        }
+
+        /// The coming page change answers a key pressed before now that did not reach AppKit as the current
+        /// event (the rendered note's Esc, passed on by its bridge): every key up to now is that one.
+        func changeFollowsAnEarlierKey() {
+            guard let view else { return }
+            view.changedAt = max(view.changedAt, ProcessInfo.processInfo.systemUptime)
         }
     }
 
@@ -230,15 +255,16 @@ struct PageSlotHolder: NSViewRepresentable {
 
     final class HolderView: NSView {
         var onEscape: () -> Void = {}
-        /// When `take()` last gave it the keys, on the events' clock (seconds since boot).
-        var takenAt: TimeInterval = 0
+        /// When the event that changed the page last happened, on the events' clock (seconds since boot).
+        var changedAt: TimeInterval = 0
 
-        /// Whether a key-down is an Esc pressed after the holder took the keys.
+        /// Whether a key-down is an Esc pressed after the event that changed the page. That event itself (the
+        /// Esc that closed the last page, handed round again) is not one.
         nonisolated static func goesBack(keyCode: UInt16, modifiers: NSEvent.ModifierFlags, pressedAt: TimeInterval,
-                                         takenAt: TimeInterval) -> Bool {
+                                         changedAt: TimeInterval) -> Bool {
             let modifiers = modifiers.intersection(.deviceIndependentFlagsMask)
                 .subtracting([.capsLock, .numericPad, .function])
-            return keyCode == 53 && modifiers.isEmpty && pressedAt >= takenAt
+            return keyCode == 53 && modifiers.isEmpty && pressedAt > changedAt
         }
 
         override var acceptsFirstResponder: Bool { true }
@@ -252,7 +278,7 @@ struct PageSlotHolder: NSViewRepresentable {
 
         override func keyDown(with event: NSEvent) {
             if Self.goesBack(keyCode: event.keyCode, modifiers: event.modifierFlags, pressedAt: event.timestamp,
-                             takenAt: takenAt) {
+                             changedAt: changedAt) {
                 onEscape()
             } else {
                 super.keyDown(with: event)

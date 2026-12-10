@@ -155,10 +155,12 @@ struct BoardDayAndPagingTests {
         #expect(window.nextPageCount(total: 40) == 0)
     }
 
-    @Test("the Board says it is read-only and where to act")
+    /// A card opens its action item page, where it is acted on: the hint says so, in the glossary's words.
+    @Test("the Board says it is an overview and where to act")
     func boardHint() {
-        #expect(BoardView.readOnlyHint.contains("List"))
-        #expect(BoardView.readOnlyHint.contains("done"))
+        #expect(BoardView.readOnlyHint
+                == "The board is an overview. Open an action item to mark it done, snooze it or comment on it.")
+        #expect(!BoardView.readOnlyHint.localizedCaseInsensitiveContains("task"))
     }
 
     // MARK: - Helpers

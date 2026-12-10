@@ -120,7 +120,7 @@ struct BoardCardView: View {
         }
     }
 
-    /// A reference that opens: a KB note in the Knowledge Base tab, an
+    /// A reference that opens: a note on the Daily Briefing's page stack, an
     /// external link in its app (audit #49: they were plain text). A ref with
     /// nowhere to go stays text.
     @ViewBuilder
@@ -135,8 +135,8 @@ struct BoardCardView: View {
         if case .entity(let target, _) = link, let openKBNote {
             Button { openKBNote(target) } label: { label.underline(pattern: .dot) }
                 .buttonStyle(.plainHit)
-                .help("Open \(link.displayLabel) in the Knowledge Base")
-                .accessibilityLabel("Open \(link.displayLabel) in the Knowledge Base")
+                .help("Open \(link.displayLabel)")
+                .accessibilityLabel("Open \(link.displayLabel)")
         } else if let url = link.openURL {
             Button { NSWorkspace.shared.open(url) } label: { label.underline(pattern: .dot) }
                 .buttonStyle(.plainHit)

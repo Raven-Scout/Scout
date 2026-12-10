@@ -10,7 +10,7 @@ struct TaskLinksView: View {
     var asRows = false
     @Environment(\.openKBNote) private var openKBNote
     /// Rows only: where a cross-ref (`#TAG`) goes. Without it a cross-ref row is inert.
-    @Environment(\.revealTaggedTask) private var revealTaggedTask
+    @Environment(\.openCrossRef) private var openCrossRef
 
     /// As chips (a workstream step's detail) only links with an external URL open here; cross-refs and plain
     /// tokens are not links there. The page's rows (`asRows`) list every link.
@@ -25,14 +25,14 @@ struct TaskLinksView: View {
             HStack(spacing: 6) {
                 ForEach(openableLinks) { link in
                     if case .entity(let target, _) = link, let openKBNote {
-                        // In the KB tab, not Obsidian (Raven-Scout/Scout#295).
+                        // In the app, not Obsidian (Raven-Scout/Scout#295): on the Daily Briefing's stack.
                         Button {
                             openKBNote(target)
                         } label: {
                             chipBody(for: link, external: false)
                         }
                         .buttonStyle(.plainHit)
-                        .help("Open \(link.displayLabel) in the Knowledge Base")
+                        .help("Open \(link.displayLabel)")
                     } else if let url = link.openURL {
                         Button {
                             NSWorkspace.shared.open(url)
@@ -56,9 +56,9 @@ struct TaskLinksView: View {
                 case .entity(let target, _) where openKBNote != nil:
                     PageLinkRow(title: label(for: link), systemImage: iconName(for: link), opens: .inApp,
                                 help: "Open \(link.displayLabel)") { openKBNote?(target) }
-                case .crossRef(let tag) where revealTaggedTask != nil:
+                case .crossRef(let tag) where openCrossRef != nil:
                     PageLinkRow(title: label(for: link), systemImage: iconName(for: link), opens: .inApp,
-                                help: "Open the action item #\(tag)") { revealTaggedTask?(tag) }
+                                help: "Open the action item #\(tag)") { openCrossRef?(tag) }
                 default:
                     if let url = link.openURL {
                         PageLinkRow(title: label(for: link), systemImage: iconName(for: link), opens: .outside,

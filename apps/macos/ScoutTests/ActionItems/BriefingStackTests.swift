@@ -107,6 +107,14 @@ struct BriefingStackTests {
         #expect(crumbs.map(\.target) == [.list, nil, nil])
     }
 
+    /// On an earlier day the crumb names the meetings as the rail's card does.
+    @Test func prepCrumbsOnAnEarlierDayFollowTheRail() {
+        let crumbs = BriefingBreadcrumb.crumbs(
+            [.prep(note: "platform-standup/2026-12-08", meeting: "Platform standup")],
+            meetingsTitle: "Meetings on 8 Dec", itemTitle: titles)
+        #expect(crumbs.map(\.label) == ["Daily Briefing", "Meetings on 8 Dec", "Platform standup"])
+    }
+
     @Test func noteNames() {
         #expect(BriefingBreadcrumb.noteName("people/priya#Role") == "priya")
         #expect(BriefingBreadcrumb.noteName("Platform auth.md") == "Platform auth")

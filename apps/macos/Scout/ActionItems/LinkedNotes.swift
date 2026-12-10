@@ -15,10 +15,13 @@ nonisolated enum LinkedNotes {
 
     /// `[[...]]` from the subject, body and details (`TaskDetail.text`), then from the context note body;
     /// first seen wins, compared case-insensitively. Left out: targets starting with "#", ticket ids
-    /// (`KBIndex.isTicketID`), and targets already shown as an `.entity` reference in `task.deepLinks`.
+    /// (`KBIndex.isTicketID`), targets already shown as an `.entity` reference in `task.deepLinks`, and the
+    /// action item's own context note (the engine links it from the action item's line; its page shows it in
+    /// the Context note box already).
     static func collect(task: ActionTask, contextNote: String?) -> [Entry] {
         var seen = Set<String>()
         for case .entity(let path, _) in task.deepLinks { seen.insert(noteKey(path)) }
+        if let tag = task.shortPrefix { seen.insert(noteKey("\(VaultLayout.contextNotesDir)/\(tag)")) }
         var entries: [Entry] = []
         // Links inside code spans count, as they do for `Wikilink` everywhere else.
         func add(_ text: String, _ place: Place) {

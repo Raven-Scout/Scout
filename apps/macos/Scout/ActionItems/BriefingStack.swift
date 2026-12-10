@@ -23,7 +23,9 @@ nonisolated struct BriefingStack: Equatable {
         return true
     }
 
-    /// Opens `route` over the current page; nothing when it is the current page already. Two action item
+    /// Opens `route` over the current page; nothing when it is the current page already. Only the top is
+    /// checked: action items A and B that link each other grow the stack A, B, A, and Back walks it in that
+    /// order, as a browser's history does. Two action item
     /// keys are one page when `resolve` finds the same action item for both: a key compares by value, counts
     /// taken when it was made included, so a key made before a reparse differs from a fresh one for the
     /// same action item (review of Task 3).
@@ -66,11 +68,12 @@ nonisolated enum BriefingBreadcrumb {
     }
 
     /// "Daily Briefing", then per route: an item adds its section title, then its title; a note its name;
-    /// a prep note "Meetings today" (not a link), then the meeting's name; the digest "Scout Digest".
+    /// a prep note `meetingsTitle` (the rail card's title, "Meetings today" or "Meetings on 8 Dec"; not a
+    /// link), then the meeting's name; the digest "Scout Digest".
     /// The section and "Meetings today" say where the first page came from, so only the first page adds
     /// them, as the prototype's trail does. The last crumb is never a link.
-    static func crumbs(_ path: [BriefingRoute], itemTitle: (ActionItemKey) -> (section: String, title: String)?)
-        -> [Crumb] {
+    static func crumbs(_ path: [BriefingRoute], meetingsTitle: String = "Meetings today",
+                       itemTitle: (ActionItemKey) -> (section: String, title: String)?) -> [Crumb] {
         var crumbs = [Crumb(label: "Daily Briefing", target: .list)]
         for (depth, route) in path.enumerated() {
             let target: Crumb.Target? = depth == path.count - 1 ? nil : .depth(depth)
@@ -84,7 +87,7 @@ nonisolated enum BriefingBreadcrumb {
             case .note(let note):
                 crumbs.append(Crumb(label: noteName(note), target: target))
             case .prep(_, let meeting):
-                if depth == 0 { crumbs.append(Crumb(label: "Meetings today", target: nil)) }
+                if depth == 0 { crumbs.append(Crumb(label: meetingsTitle, target: nil)) }
                 crumbs.append(Crumb(label: meeting, target: target))
             case .digest:
                 crumbs.append(Crumb(label: "Scout Digest", target: target))

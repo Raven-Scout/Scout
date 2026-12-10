@@ -386,6 +386,8 @@ struct BriefingPageRenderTests {
     /// narrowest page, beside it (nothing stacks).
     @Test func theColumnsFitTheNarrowestPage() async throws {
         #expect(BriefingPageColumns<EmptyView, EmptyView>.sideWidth == 270)
+        // The prototype's `.dcol { gap: 20px }`, on the item page and the digest page alike.
+        #expect(BriefingPageColumns<EmptyView, EmptyView>.mainSpacing == 20)
         #expect(BriefingPageColumns<EmptyView, EmptyView>.mainWidth(pageWidth: Self.minPageWidth) >= 440)
         let vault = try await pageVault(); defer { vault.tearDown() }
         let nodes = await AccessibilityTree.nodes(of: view(vault, route: .item(Self.replyToPriya)),
@@ -454,6 +456,7 @@ struct BriefingPageRenderTests {
             #expect(!nodes.shows(name), "\(name) on the card:\n\(dump)")
         }
         #expect(nodes.contains { $0.role == "AXButton" && $0.label == "Full digest (5)" }, "\(dump)")
+        #expect(nodes.contains { $0.role == "AXButton" && $0.label == "All runs in Health" }, "\(dump)")
         #expect(!nodes.shows("Show all"), "\(dump)")
         #expect(!nodes.shows("116 entities"), "the growth lines stay on the page:\n\(dump)")
     }
@@ -483,6 +486,29 @@ struct BriefingPageRenderTests {
             #expect(nodes.shows(text), "\(text) missing:\n\(dump)")
         }
         #expect(!nodes.shows("Reply to Priya"), "the list shows under the page:\n\(dump)")
+    }
+
+    /// The digest page draws from the sections of the body pass that draws it, never from the rail's copy
+    /// refreshed a turn later: no "no Scout Digest" frame on first load, no old digest after a rewrite.
+    @Test func theDigestPageReadsTheSectionsItIsDrawnWith() throws {
+        func parse(_ text: String) throws -> [ActionSection] {
+            try ActionItemsParser.parse(text: text, sourceURL: URL(fileURLWithPath: "/tmp/action-items-2026-12-09.md"),
+                                        sourceBytes: text.utf8.count).sections
+        }
+        let unread = DigestPageInput(sections: nil)
+        #expect(!unread.loaded && unread.content == nil)
+        let full = DigestPageInput(sections: try parse(Self.digestDay))
+        #expect(full.loaded)
+        #expect(full.content?.files.map(\.name) == Self.digestFiles)
+        // As the rail card reads it.
+        #expect(full.time == BriefingRail.Content(sections: try parse(Self.digestDay)).digestTime)
+        let none = DigestPageInput(sections: try parse(Self.day))
+        #expect(none.loaded && none.content == nil && none.time == nil)
+    }
+
+    @Test func aFileRowsHintIsPlainText() {
+        #expect(DigestFileRow.hint("**Alex** moved the `PROJ-1234` launch, see [[people/sam|Sam]]")
+                == "Alex moved the PROJ-1234 launch, see people/sam")
     }
 
     @Test func aDigestWithoutHeadingsShowsItsLinesAsWritten() async throws {
@@ -558,6 +584,18 @@ struct BriefingPageRenderTests {
         }
         #expect(nodes.first { $0.label == "Previous action item" }?.isEnabled == false, "\(dump)")
         #expect(nodes.first { $0.label == "Next action item" }?.isEnabled == true, "\(dump)")
+    }
+
+    /// The pager walks the List's rows: on a page opened from a Board card that order means nothing.
+    @Test func anItemPageOverTheBoardHasNoPager() async throws {
+        let vault = try await vault(); defer { vault.tearDown() }
+        vault.state.displayProfileService.currentView = .board
+        defer { vault.state.displayProfileService.currentView = .list }
+        let nodes = await nodes(vault, route: .item(Self.replyToPriya))
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        #expect(nodes.shows("Reply to Priya"), "\(dump)")
+        #expect(!nodes.shows("1 of 2"), "a page over the Board shows the List's pager:\n\(dump)")
+        #expect(!nodes.contains { $0.label == "Next action item" }, "\(dump)")
     }
 
     @Test func aPageHidesTheListFromVoiceOver() async throws {

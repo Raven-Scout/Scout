@@ -2,8 +2,8 @@ import Foundation
 import Observation
 
 /// The Daily Briefing's one write path for action items: rows and the action item page call it (a Board
-/// card opens that page), so each write is gated, reparsed and made undoable the same way. The page that owns it sets
-/// `context` once its environment is known; until then every write is refused.
+/// card opens that page), so each write is gated, reparsed and made undoable the same way. The page that
+/// owns it sets `context` once its environment is known; until then every write is refused.
 @MainActor @Observable
 final class ActionItemWrites {
     struct Context {

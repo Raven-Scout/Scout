@@ -52,14 +52,16 @@ struct ActionItemPageKeysTests {
         #expect(action(.escape, .command) == nil)
     }
 
-    /// The page slot's holder goes Back only on a plain Esc pressed after it took the keys: the Esc that
-    /// closed the last page, handed round again, is not one.
-    @Test func theHolderTakesOnlyAnEscPressedAfterItTookTheKeys() {
+    /// The page slot's holder goes Back only on a plain Esc pressed after the event that changed the page: the
+    /// Esc that closed the last page, handed round again by WebKit, is that event and is not one; a real Esc
+    /// pressed while the new page renders, before the holder took the keys, is.
+    @Test func theHolderTakesOnlyAnEscPressedAfterTheEventThatChangedThePage() {
         typealias Holder = PageSlotHolder.HolderView
-        #expect(Holder.goesBack(keyCode: 53, modifiers: [], pressedAt: 10.5, takenAt: 10))
-        #expect(Holder.goesBack(keyCode: 53, modifiers: .capsLock, pressedAt: 10, takenAt: 10))
-        #expect(!Holder.goesBack(keyCode: 53, modifiers: [], pressedAt: 9.9, takenAt: 10))
-        #expect(!Holder.goesBack(keyCode: 53, modifiers: .command, pressedAt: 11, takenAt: 10))
-        #expect(!Holder.goesBack(keyCode: 36, modifiers: [], pressedAt: 11, takenAt: 10))
+        #expect(Holder.goesBack(keyCode: 53, modifiers: [], pressedAt: 10.5, changedAt: 10))
+        #expect(Holder.goesBack(keyCode: 53, modifiers: .capsLock, pressedAt: 10.1, changedAt: 10))
+        #expect(!Holder.goesBack(keyCode: 53, modifiers: [], pressedAt: 10, changedAt: 10))
+        #expect(!Holder.goesBack(keyCode: 53, modifiers: [], pressedAt: 9.9, changedAt: 10))
+        #expect(!Holder.goesBack(keyCode: 53, modifiers: .command, pressedAt: 11, changedAt: 10))
+        #expect(!Holder.goesBack(keyCode: 36, modifiers: [], pressedAt: 11, changedAt: 10))
     }
 }

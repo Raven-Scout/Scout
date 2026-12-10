@@ -186,7 +186,7 @@ struct ActionItemPage: View {
         // One way to open a note from the Daily Briefing: on the stack. A note reference and a wikilink in
         // the action item's text open here exactly like a linked note, and a cross-ref opens its page.
         .environment(\.openKBNote, StableAction(owner: Self.actionOwner) { openNote($0) })
-        .environment(\.revealTaggedTask, StableAction(owner: Self.actionOwner) { openCrossRef($0) })
+        .environment(\.openCrossRef, StableAction(owner: Self.actionOwner) { openCrossRef($0) })
     }
 
     private struct WorkstreamKey: Equatable {
@@ -319,7 +319,7 @@ struct ActionItemPage: View {
     // MARK: - Main column (the prototype's `.dcol`)
 
     private var mainColumn: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        VStack(alignment: .leading, spacing: BriefingPageColumns<EmptyView, EmptyView>.mainSpacing) {
             if !task.body.isEmpty {
                 TaskBodyView(rawBody: task.body)
             }

@@ -1,10 +1,11 @@
 import SwiftUI
 
-/// Read-only status board for Action Items (issue #15). Renders the day's
+/// Status board for Action Items (issue #15), an overview. Renders the day's
 /// sections as columns (Urgent / To Do / Watching / [Personal] / Done) with the
 /// existing status vocabulary mapped 1:1 to columns. The Done column is
-/// collapsed by default. No drag-and-drop — acting on a task happens in the
-/// List view, which sidesteps the markdown-as-source mutation concerns in #10.
+/// collapsed by default. No drag-and-drop, and the board writes nothing: a card
+/// opens its action item page (`openItem`), where it is marked done, snoozed or
+/// commented on. That sidesteps the markdown-as-source mutation concerns in #10.
 struct BoardView: View {
     let columns: [ActionBoardColumn]
     let scoutDirectory: URL
@@ -16,9 +17,9 @@ struct BoardView: View {
     /// Opens a card's action item page on the Daily Briefing's stack. `nil`: the cards do not open.
     var openItem: ((ActionTask) -> Void)?
 
-    /// The hint above the columns (audit #49): the board looked editable but
-    /// nothing on it acts on a task.
-    static let readOnlyHint = "The board is an overview. To mark tasks done, snooze them or add comments, use the List."
+    /// The hint above the columns (audit #49): the board looked editable, but
+    /// acting on an action item happens on its page.
+    static let readOnlyHint = "The board is an overview. Open an action item to mark it done, snooze it or comment on it."
 
     /// Done starts collapsed; toggled per session.
     @State private var doneCollapsed = true

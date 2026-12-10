@@ -42,7 +42,7 @@ private struct OpenKBNoteKey: EnvironmentKey {
 
 /// Opens the page of the action item tagged `[#TAG]` (tag without `#`). Set by
 /// the Daily Briefing; nil elsewhere, where cross-ref chips stay inert.
-private struct RevealTaggedTaskKey: EnvironmentKey {
+private struct OpenCrossRefKey: EnvironmentKey {
     static let defaultValue: StableAction<String>? = nil
 }
 
@@ -58,9 +58,9 @@ extension EnvironmentValues {
         set { self[OpenKBNoteKey.self] = newValue }
     }
 
-    var revealTaggedTask: StableAction<String>? {
-        get { self[RevealTaggedTaskKey.self] }
-        set { self[RevealTaggedTaskKey.self] = newValue }
+    var openCrossRef: StableAction<String>? {
+        get { self[OpenCrossRefKey.self] }
+        set { self[OpenCrossRefKey.self] = newValue }
     }
 
     var taskRowAppeared: StableAction<UUID>? {

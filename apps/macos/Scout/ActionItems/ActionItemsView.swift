@@ -79,7 +79,7 @@ struct ActionItemsView: View {
     @State private var scrollToTopRequest = 0
     /// Where the list last stood, for the fold decided when typing ends (`briefingHeaderFold`).
     @State private var lastScroll = LastScroll()
-    @Environment(\.locale) private var locale
+    @Environment(\.locale) var locale
 
     /// `startingOn` opens the page on another day than today; tests use it to render an earlier day.
     /// `startingRoute` opens it with that page over the list. `writes` lets a test watch the write path's
@@ -228,6 +228,12 @@ struct ActionItemsView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(DS.Paper.base)
+        // One way to open a note from the Daily Briefing (decision 2): every note link under the list page
+        // (rows, the rail, Board cards, Workstreams) opens on the page stack, through `openNote`; only the
+        // note page's "Open in Knowledge Base" goes to that tab.
+        .environment(\.openKBNote, StableAction(owner: "daily briefing") { openNote($0) })
+        // A cross-ref chip (`#TAG`), in Workstreams' step details: that action item's page.
+        .environment(\.openCrossRef, StableAction(owner: "daily briefing") { openCrossRef($0) })
         // ⌘F focuses the header's search field, only while the list shows.
         .background {
             Button("Find") { if stack.top == nil { searchFocused = true } }
@@ -347,7 +353,7 @@ struct ActionItemsView: View {
         return BriefingRail(content: railContent, day: displayedDate, today: today(),
                             openPrep: { push(.prep(note: $0, meeting: $1)) },
                             openDigestNote: openNote,
-                            openDigest: { push(.digest) })
+                            openDigest: { push(.digest) }, openPage: openPage)
     }
 
     /// Works out what the rail draws from the loaded document, once per document rather than per body pass.
@@ -363,7 +369,6 @@ struct ActionItemsView: View {
     private var listContent: some View {
         ScrollViewReader { proxy in
             scrollingList
-                .environment(\.revealTaggedTask, StableAction { openCrossRef($0) })
                 .environment(\.taskRowAppeared, StableAction { id in
                     guard id == pendingScrollID else { return }
                     pendingScrollID = nil
@@ -981,7 +986,7 @@ struct ActionItemsView: View {
 
     /// The session's List/Board choice. The view switch sets it; the tab
     /// opens in the profile's default view.
-    private var viewMode: ActionItemsViewMode { displayProfile.currentView }
+    var viewMode: ActionItemsViewMode { displayProfile.currentView }
 
     /// Rebuild the cached sort and grouping. The default profile keeps no
     /// cache and renders the filtered sections directly, as before.
