@@ -9,9 +9,10 @@
 #
 # finalize and rc first require CI to have passed on the exact commit they publish (#920): every workflow in
 # REQUIRED_CI must have completed with success on it. They wait while one is still queued or running (up to
-# SCOUT_RELEASE_CI_TIMEOUT), and refuse when one failed, never ran, or GitHub can't be asked. For a failure
-# known to be flaky, add --allow-failed-ci "<reason>": the reason is printed and goes into the release notes.
-# It never covers runs still in progress, or a lookup that failed.
+# SCOUT_RELEASE_CI_TIMEOUT), and refuse when one failed, never ran to the end, or GitHub can't be asked. For
+# tests that ran and failed in a way known to be flaky, add --allow-failed-ci "<reason>": the reason is
+# printed and goes into the release notes. It never covers a run still in progress, cancelled or never
+# started, or a lookup that failed.
 #
 # LIVE: finalize and rc sign with the Developer ID, submit to Apple and publish to GitHub.
 # Agents never run them for real unless Jordan asks for that specific run.
@@ -43,7 +44,8 @@ DEV_VENV_CMD="(cd plugin/engine && uv venv --python 3.12 && uv pip install -e '.
 # The workflows (their `name:`) that must have passed on the commit finalize or rc publishes (#920). These are
 # every workflow that tests or checks the code on a push to main; a release commit changes
 # plugin/.claude-plugin/plugin.json, which all four's push `paths:` include, so its push runs every one of them.
-# They are also the checks a pull request runs, which is what an rc's commit (the release PR's head) has.
+# They are also the checks a pull request runs, which is what an rc's commit (the release PR's head) has. Only
+# runs of the matching event count: push for a release, pull_request for an rc.
 # Not here: e2e-self-update (manual, "not a gate"), workflow-lint (only on workflow changes), and the
 # rerun-unacquired / directory-branch helpers, which test nothing.
 REQUIRED_CI=(plugin-test contract plugin-lint app-ci)
@@ -301,15 +303,17 @@ parse_publish_args() {
 }
 
 # ci_gate TAG SHA SLUG KIND NOTES: refuse unless every REQUIRED_CI workflow completed with success on SHA (#920),
-# before anything is signed, built or published. Waits while a run is still queued or running. A failure
-# passes only with --allow-failed-ci, whose reason and the run results are appended to NOTES (the release
-# body). Runs still unfinished, and a lookup that failed (gh signed out, no network), always refuse: the
-# check never skips itself. A dry run (SKIP_RELEASE=1) publishes nothing and may run on an unpushed commit
+# before anything is signed, built or published. Waits while a run is still queued or running. Tests that
+# ran and failed pass only with --allow-failed-ci, whose reason and the run results are appended to NOTES
+# (the release body). A run that never ran to the end (still going, cancelled, never started) and a lookup
+# that failed (gh signed out, no network) always refuse: the check never skips itself. A dry run (SKIP_RELEASE=1) publishes nothing and may run on an unpushed commit
 # GitHub has never seen, so it doesn't ask.
 ci_gate() {
-  local tag="$1" sha="$2" slug="$3" kind="$4" notes="$5" rc=0 name summary rerun
+  local tag="$1" sha="$2" slug="$3" kind="$4" notes="$5" rc=0 name summary rerun event=pull_request
   local req=()
   rerun="scripts/release.sh $([ "$kind" = release ] && echo finalize || echo rc) $tag"
+  # A release commit is tested by its push to main; an rc's commit by the release PR's runs.
+  [ "$kind" != release ] || event=push
   if [ "${SKIP_RELEASE:-0}" = 1 ]; then
     echo "→ SKIP_RELEASE=1: not checking CI on $sha. A real $rerun first requires ${REQUIRED_CI[*]} to have passed on it."
     return 0
@@ -317,7 +321,7 @@ ci_gate() {
   for name in "${REQUIRED_CI[@]}"; do req+=(--require "$name"); done
   summary="$(dirname "$notes")/ci-summary.md"
   echo "→ Checking CI on $sha (${REQUIRED_CI[*]})"
-  "$PY" -m scout.scripts.release_ci --repo "$slug" --sha "$sha" "${req[@]}" \
+  "$PY" -m scout.scripts.release_ci --repo "$slug" --sha "$sha" "${req[@]}" --event "$event" \
     --timeout "${SCOUT_RELEASE_CI_TIMEOUT:-3600}" --interval "${SCOUT_RELEASE_CI_INTERVAL:-60}" \
     ${CI_OVERRIDE:+--wait-all} --summary-out "$summary" || rc=$?
   case "$rc" in
@@ -337,8 +341,9 @@ ci_gate() {
         "For a failure known to be flaky: $rerun --allow-failed-ci \"<reason>\" (the reason goes into the release notes)."
       ;;
     3)
-      die "CI has not finished on $sha (above), so $tag is not built. Once every run has finished, re-run: $rerun." \
-        "--allow-failed-ci does not cover runs that are still going or never started."
+      die "CI did not run to the end on $sha (above: still going, cancelled or never started), so $tag is not" \
+        "built. Once every run has finished (re-run a cancelled one), re-run: $rerun." \
+        "--allow-failed-ci does not cover that: those runs tested nothing."
       ;;
     *)
       die "could not check CI on $sha (above), so $tag is not built: a release never skips this check." \

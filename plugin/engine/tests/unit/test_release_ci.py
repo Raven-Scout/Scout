@@ -29,8 +29,11 @@ class Clock:
         self.now += seconds
 
 
-def _run_check(results, *, timeout=3600.0, interval=60.0, start_grace=300.0, wait_all=False, summary_out=None):
-    """Run check() over a sequence of `gh run list` results (the last repeats). Returns (code, out, err, looks)."""
+def _run_check(
+    results, *, timeout=3600.0, interval=60.0, start_grace=300.0, wait_all=False, summary_out=None, event=None
+):
+    """Run check() over a sequence of `gh run list` results (the last repeats); an exception in it is a failed
+    lookup. Returns (code, out, err, looks)."""
     looks: list[tuple[str, str]] = []
 
     def fetch(repo, sha):
@@ -49,6 +52,7 @@ def _run_check(results, *, timeout=3600.0, interval=60.0, start_grace=300.0, wai
         timeout=timeout,
         interval=interval,
         start_grace=start_grace,
+        event=event,
         wait_all=wait_all,
         summary_out=summary_out,
         out=out,
@@ -76,10 +80,24 @@ def test_a_failed_run_refuses_at_once_and_says_how_to_rerun_it():
     assert "gh run rerun 1001 --failed --repo Raven-Scout/Scout" in err
 
 
-@pytest.mark.parametrize("conclusion", ["cancelled", "timed_out", "skipped", "action_required", "startup_failure"])
-def test_only_success_passes(conclusion):
-    code, _, err, _ = _run_check([ci_runs(contract=conclusion)])
-    assert code == release_ci.FAILED and f"contract ({conclusion})" in err
+def test_timed_out_is_a_failure_too():
+    code, _, err, _ = _run_check([ci_runs(contract="timed_out")])
+    assert code == release_ci.FAILED and "contract (timed_out)" in err
+
+
+@pytest.mark.parametrize(
+    "conclusion", ["cancelled", "startup_failure", "stale", "action_required", "skipped", "neutral"]
+)
+def test_a_run_that_did_not_run_to_the_end_is_not_a_failure_to_override(conclusion):
+    """Its tests never finished on the commit (a merge to main cancels the release commit's app-ci run), so
+    it is exit 3, which no --allow-failed-ci covers, even beside a real failure and even with wait_all."""
+    for wait_all in (False, True):
+        code, _, err, looks = _run_check(
+            [ci_runs(plugin_test="failure", app_ci=conclusion, contract="in_progress")], wait_all=wait_all
+        )
+        assert code == release_ci.NOT_FINISHED and len(looks) == 1
+        assert f"CI did not run to the end on a3c97f8c0000: app-ci ({conclusion})" in err
+        assert "gh run rerun 1004 --repo Raven-Scout/Scout" in err and "1004 --failed" not in err
 
 
 def test_it_waits_while_a_run_is_in_progress_then_passes():
@@ -100,6 +118,16 @@ def test_a_workflow_with_no_run_waits_only_the_start_grace():
     code, _, err, looks = _run_check([ci_runs(app_ci="absent")], timeout=3600, interval=60, start_grace=120)
     assert code == release_ci.NOT_FINISHED and len(looks) == 3
     assert "no run on a3c97f8c0000 for: app-ci" in err
+
+
+def test_only_runs_of_the_given_event_count():
+    """finalize reads push runs: a newer pull_request run (whose suites may have skipped) can't outvote them."""
+    later_pr = [{**run, "createdAt": "2026-12-10T13:00:00Z"} for run in ci_runs("pull_request")]
+    code, _, err, _ = _run_check([ci_runs(plugin_test="failure") + later_pr], event="push")
+    assert code == release_ci.FAILED and "plugin-test (failure)" in err
+    assert _run_check([ci_runs(plugin_test="failure") + later_pr])[0] == release_ci.PASSED  # without the filter
+    code, _, err, _ = _run_check([ci_runs("pull_request")], event="push", timeout=0)
+    assert code == release_ci.NOT_FINISHED and "no push run on a3c97f8c0000 for: plugin-test" in err
 
 
 def test_a_run_that_appears_late_is_waited_for():
@@ -125,13 +153,23 @@ def test_wait_all_with_a_missing_run_is_not_finished():
     assert code == release_ci.NOT_FINISHED and "no run on" in err
 
 
-def test_a_lookup_that_fails_refuses_even_mid_wait():
+def test_a_lookup_that_keeps_failing_refuses_even_mid_wait():
     """Fail closed: losing gh or the network never counts as CI passing."""
     boom = release_ci.CiLookupError("gh: not logged in")
-    code, _, err, _ = _run_check([boom])
-    assert code == release_ci.LOOKUP_FAILED and "could not read the CI runs" in err and "not logged in" in err
+    code, out, err, looks = _run_check([boom])
+    assert code == release_ci.LOOKUP_FAILED and len(looks) == 3
+    assert "could not read the CI runs of" in err and "(3 tries)" in err and "not logged in" in err
+    assert out.count("trying again") == 2
     code, _, _, looks = _run_check([ci_runs(app_ci="in_progress"), boom])
-    assert code == release_ci.LOOKUP_FAILED and len(looks) == 2
+    assert code == release_ci.LOOKUP_FAILED and len(looks) == 4
+
+
+def test_a_passing_blip_does_not_end_the_wait():
+    """Two failed lookups in a row are retried (at most 15 s apart), and a good one resets the count."""
+    boom = release_ci.CiLookupError("connection reset")
+    looks_seq = [ci_runs(app_ci="in_progress"), boom, boom, ci_runs(app_ci="in_progress"), boom, boom, ci_runs()]
+    code, _, _, looks = _run_check(looks_seq)
+    assert code == release_ci.PASSED and len(looks) == 7
 
 
 def test_the_newest_run_of_a_workflow_decides():
@@ -155,13 +193,16 @@ def test_other_workflows_and_odd_fields_are_tolerated():
     contract = got["contract"]
     assert contract is not None and contract.run_id == 0 and contract.describe() == "unknown status"
     done = release_ci.Run("contract", "completed", "", 0, "", "")
-    assert done.describe() == "no conclusion" and not done.passed
+    assert done.describe() == "no conclusion" and not done.passed and done.unfinished and not done.failed
 
 
-def test_a_failure_without_a_run_id_has_no_rerun_hint():
-    runs = [{**r, "databaseId": None} if r["workflowName"] == "contract" else r for r in ci_runs(contract="failure")]
-    code, _, err, _ = _run_check([runs])
-    assert code == release_ci.FAILED and "gh run rerun" not in err
+@pytest.mark.parametrize(
+    ("conclusion", "code"), [("failure", release_ci.FAILED), ("cancelled", release_ci.NOT_FINISHED)]
+)
+def test_a_run_without_a_run_id_has_no_rerun_hint(conclusion, code):
+    runs = [{**r, "databaseId": None} if r["workflowName"] == "contract" else r for r in ci_runs(contract=conclusion)]
+    got, _, err, _ = _run_check([runs])
+    assert got == code and "gh run rerun" not in err
 
 
 def test_the_summary_is_one_markdown_line_per_workflow(tmp_path):
@@ -208,7 +249,8 @@ def test_fetch_runs_fails_closed(runner, message):
 def test_main_runs_the_check_and_writes_the_summary(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(release_ci, "fetch_runs", lambda repo, sha: ci_runs(app_ci="failure"))
     summary = tmp_path / "s.md"
-    argv = ["--repo", "Raven-Scout/Scout", "--sha", SHA, "--timeout", "0", "--summary-out", str(summary)]
+    argv = ["--repo", "Raven-Scout/Scout", "--sha", SHA, "--event", "push", "--timeout", "0"]
+    argv += ["--summary-out", str(summary)]
     argv += [x for name in (*REQUIRED_CI, "contract") for x in ("--require", name)]  # a repeat is harmless
     assert release_ci.main(argv) == release_ci.FAILED
     assert "app-ci (failure)" in capsys.readouterr().err
