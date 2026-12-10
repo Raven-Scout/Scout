@@ -22,7 +22,7 @@ struct ActionItemsView: View {
     /// Done, Snooze, Reopen and comments, for every row and page this view shows, and the page's toast.
     @State private var writes: ActionItemWrites
     /// The pages open over the list (an action item, a note, the digest). The list stays alive under them.
-    @State private var stack: BriefingStack
+    @State var stack: BriefingStack
     /// Bumped by the window when something asks for the Daily Briefing: the pages close.
     let homeRequest: Int
     @State private var isSelecting = false
@@ -36,23 +36,23 @@ struct ActionItemsView: View {
     /// the reparse after an app write, so a write keeps what "Show more"
     /// revealed; it includes the section's position, so an engine rewrite
     /// that adds or drops a section above resets the ones below. Reset per day.
-    @State private var windows: [UUID: TaskWindow] = [:]
+    @State var windows: [UUID: TaskWindow] = [:]
     /// Which sections are open (`ListFolding`). Page state, so the page opens
     /// short on every visit; reset per day like `windows`.
-    @State private var folding = ListFolding()
+    @State var folding = ListFolding()
     /// The row a cross-ref chip just scrolled to, outlined for a moment.
     @State private var highlightedTaskID: UUID?
     @State private var highlightTask: Task<Void, Never>?
     /// A row a cross-ref paged in; scrolled to once it appears.
-    @State private var pendingScrollID: UUID?
+    @State var pendingScrollID: UUID?
     @FocusState private var searchFocused: Bool
     /// The keyboard-current card (#50) and the list's own focus, which the
     /// arrow keys need. See `ActionItemsKeyboardContext`.
-    @State private var cursorTaskID: UUID?
-    @State private var navigableRows: [ActionItemsKeyboardContext.Row] = []
+    @State var cursorTaskID: UUID?
+    @State var navigableRows: [ActionItemsKeyboardContext.Row] = []
     @State private var commentEditorFocused = false
     @State private var toggleRequest: ActionItemsKeyboardContext.ToggleRequest?
-    @FocusState private var listFocused: Bool
+    @FocusState var listFocused: Bool
     /// A click on a card gives the list the keys once its actions have run.
     @State private var clickFocus = CardClickFocus()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -256,98 +256,6 @@ struct ActionItemsView: View {
             reopened: revealReopened)
     }
 
-    // MARK: - Pages
-
-    /// The page for `route`, over the list. An action item is found again by its key on every body pass
-    /// (cheap, and it follows each reparse); the note, prep and digest pages draw only their frame until
-    /// their content lands.
-    @ViewBuilder
-    private func page(for route: BriefingRoute) -> some View {
-        let sections: [ActionSection]? = {
-            if case .loaded(let doc) = docService.state { return doc.sections } else { return nil }
-        }()
-        let crumbs = BriefingBreadcrumb.crumbs(stack.path) { key in
-            guard let found = sections.flatMap(key.find(in:)) else { return nil }
-            return (found.section.title, found.task.plainSubject)
-        }
-        switch route {
-        case .item(let key):
-            let found = sections.flatMap(key.find(in:))
-            frame(crumbs, pager: found.flatMap { BriefingPager.position(of: $0.task.id, in: navigableRows.map(\.id)) }) {
-                if let found {
-                    Text(found.task.plainSubject)
-                        .dsFont(.display, .serif, weight: .medium)
-                        .foregroundStyle(DS.Ink.p1)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: 900, alignment: .leading)
-                        .padding(.horizontal, 40)
-                        .padding(.top, 24)
-                        .padding(.bottom, 16)
-                } else if sections != nil {
-                    Text("This action item is no longer in this day's file.")
-                        .dsFont(.headline, .serif)
-                        .foregroundStyle(DS.Ink.p2)
-                        .padding(.horizontal, 40)
-                        .padding(.top, 28)
-                }
-            }
-        case .note, .prep, .digest:
-            frame(crumbs, pager: nil) { EmptyView() }
-        }
-    }
-
-    private func frame<Content: View>(_ crumbs: [BriefingBreadcrumb.Crumb], pager: BriefingPager.Position?,
-                                      @ViewBuilder content: () -> Content) -> some View {
-        BriefingPageFrame(
-            crumbs: crumbs, pager: pager,
-            onBack: { stack.back() },
-            onCrumb: { target in
-                switch target {
-                case .list: stack.popToList()
-                case .depth(let depth): stack.back(to: depth)
-                }
-            },
-            onPage: { id in
-                guard case .loaded(let doc) = docService.state,
-                      let task = doc.sections.flatMap(\.tasks).first(where: { $0.id == id }) else { return }
-                stack.replaceTop(.item(ActionItemKey(task, in: doc.sections)))
-            },
-            content: content)
-    }
-
-    /// A page opened: the list lets go of the keys (the page's own container takes them). The last one
-    /// closed: the cursor goes to the row of the action item last shown, paged in and scrolled to, and the
-    /// list takes the keys back.
-    private func stackChanged(from old: BriefingStack, to new: BriefingStack) {
-        if new.top != nil {
-            listFocused = false
-            return
-        }
-        guard old.top != nil else { return }
-        let lastItem = old.path.reversed().lazy.compactMap { route -> ActionItemKey? in
-            if case .item(let key) = route { return key } else { return nil }
-        }.first
-        if let lastItem { putCursor(on: lastItem) }
-        // A turn later: the list is enabled again only once this update lands.
-        DispatchQueue.main.async { listFocused = true }
-    }
-
-    /// Makes the row of `key`'s action item the cursor row, paging it in first when its section's window
-    /// has not built it, and scrolls to it.
-    private func putCursor(on key: ActionItemKey) {
-        guard case .loaded(let doc) = docService.state, let found = key.find(in: doc.sections) else { return }
-        if !navigableRows.contains(where: { $0.id == found.task.id }),
-           let target = ActionItemsLayout.revealTarget(in: listSections(doc), subject: found.task.matchableSubject,
-                                                       shortPrefix: found.task.shortPrefix) {
-            folding.open(target.section)
-            windows[target.section, default: TaskWindow()].reveal(target.index)
-            reconcileCursor()
-        }
-        guard navigableRows.contains(where: { $0.id == found.task.id }) else { return }
-        cursorTaskID = found.task.id
-        pendingScrollID = found.task.id
-    }
-
     // MARK: - Content
 
     @ViewBuilder
@@ -498,7 +406,7 @@ struct ActionItemsView: View {
     /// section the current card is in (`lettingGoOfFolded`), no card is
     /// current afterwards: the one "now in its place" would be a card they
     /// never chose.
-    private func reconcileCursor(lettingGoOfFolded: Bool = false) {
+    func reconcileCursor(lettingGoOfFolded: Bool = false) {
         let previous = navigableRows
         guard case .loaded(let doc) = docService.state else {
             navigableRows = []
@@ -1071,7 +979,7 @@ struct ActionItemsView: View {
     }
 
     /// The sections the List draws, sorted and grouped by the profile.
-    private func listSections(_ doc: ActionItemsDocument) -> [ActionSection] {
+    func listSections(_ doc: ActionItemsDocument) -> [ActionSection] {
         ActionItemsLayout.listSections(layout, filtered: Self.listSections(doc.sections, filter: filter))
     }
 

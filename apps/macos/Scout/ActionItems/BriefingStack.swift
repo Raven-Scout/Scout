@@ -16,6 +16,13 @@ nonisolated struct BriefingStack: Equatable {
 
     var top: BriefingRoute? { path.last }
 
+    /// "k of N" with the previous and next action item: only on an action item page opened from the list,
+    /// as the prototype's trail does. An action item reached from a note has no place in the list's order.
+    var showsPager: Bool {
+        guard path.count == 1, case .item = top else { return false }
+        return true
+    }
+
     /// Opens `route` over the current page; nothing when it is the current page already.
     mutating func push(_ route: BriefingRoute) {
         guard route != top else { return }

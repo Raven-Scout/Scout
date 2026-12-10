@@ -34,7 +34,7 @@ struct ActionItemKeyTests {
 
     @Test func aTagMatchesWhateverItsCase() throws {
         let doc = try sections("## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n")
-        let key = ActionItemKey(tag: "xi7391", subject: "Something else", place: 0)
+        let key = ActionItemKey(tag: "xi7391", subject: "Something else")
         #expect(key.find(in: doc)?.task.shortPrefix == "XI7391")
     }
 
@@ -97,5 +97,62 @@ struct ActionItemKeyTests {
                 == .init(index: 0, count: 3, previous: nil, next: b))
         #expect(BriefingPager.position(of: c, in: [a, b, c])?.next == nil)
         #expect(BriefingPager.position(of: UUID(), in: [a, b, c]) == nil)
+    }
+
+    // MARK: Untagged namesakes never resolve to a neighbour (review of Task 3)
+
+    private static let twoNamesakes = "## 🟡 To Do\n- [ ] Follow up with Sam\n- [ ] Follow up with Sam\n\n## ✅ Done\n"
+
+    @Test func aNamesakeMovedToDoneNeverResolvesToTheOther() throws {
+        let before = try sections(Self.twoNamesakes)
+        let first = try task("Follow up with Sam", in: before, nth: 0)
+        let key = ActionItemKey(first, in: before)
+        let after = try sections("## 🟡 To Do\n- [ ] Follow up with Sam\n\n## ✅ Done\n- [x] Follow up with Sam\n")
+        let found = key.find(in: after)
+        // nil, or the same action item (now done); never the one still open.
+        #expect(found == nil || found?.task.done == true, "resolved to the open namesake: \(String(describing: found?.task))")
+    }
+
+    @Test func theKeyedNamesakeDeletedResolvesToNothing() throws {
+        let before = try sections(Self.twoNamesakes)
+        let key = ActionItemKey(try task("Follow up with Sam", in: before, nth: 1), in: before)
+        #expect(key.find(in: try sections("## 🟡 To Do\n- [ ] Follow up with Sam\n\n## ✅ Done\n")) == nil)
+    }
+
+    @Test func anotherNamesakeDeletedResolvesToNothing() throws {
+        let before = try sections(Self.twoNamesakes)
+        let key = ActionItemKey(try task("Follow up with Sam", in: before, nth: 1), in: before)
+        // The first went; the one left is the keyed one or not, the count can't tell, so nothing.
+        #expect(key.find(in: try sections("## 🟡 To Do\n- [ ] Follow up with Sam\n\n## ✅ Done\n")) == nil)
+    }
+
+    @Test func aLineAddedAboveNamesakesChangesNothing() throws {
+        let before = try sections(Self.twoNamesakes)
+        let first = try task("Follow up with Sam", in: before, nth: 0)
+        let key = ActionItemKey(first, in: before)
+        let after = try sections("## 🟡 To Do\n- [ ] Book the room\n- [ ] Follow up with Sam\n- [ ] Follow up with Sam\n\n## ✅ Done\n")
+        #expect(key.find(in: after)?.task.lineNumber == first.lineNumber + 1)
+    }
+
+    @Test func aTaggedActionItemMovedToDoneStillResolves() throws {
+        let before = try sections("## 🔴 Urgent\n- [ ] [#XI7391] Follow up with Sam\n- [ ] [#IOTA] Follow up with Sam\n\n## ✅ Done\n")
+        let key = ActionItemKey(try task("Follow up with Sam", in: before, nth: 0), in: before)
+        let after = try sections("## 🔴 Urgent\n- [ ] [#IOTA] Follow up with Sam\n\n## ✅ Done\n- [x] [#XI7391] Follow up with Sam\n")
+        let found = try #require(key.find(in: after))
+        #expect(found.task.shortPrefix == "XI7391" && found.task.done)
+    }
+
+    /// After the page's own Done or Reopen: the one namesake now in the other state is the one written.
+    @Test func aKeyFollowsItsOwnDone() throws {
+        let before = try sections(Self.twoNamesakes)
+        let key = ActionItemKey(try task("Follow up with Sam", in: before, nth: 0), in: before)
+        let after = try sections("## 🟡 To Do\n- [ ] Follow up with Sam\n\n## ✅ Done\n- [x] Follow up with Sam\n")
+        let next = try #require(key.toggled(in: after))
+        #expect(next.find(in: after)?.task.done == true)
+        // Two done namesakes: which one was written can't be told, so no key.
+        let ambiguous = try sections("## 🟡 To Do\n\n## ✅ Done\n- [x] Follow up with Sam\n- [x] Follow up with Sam\n")
+        #expect(key.toggled(in: ambiguous) == nil)
+        let tagged = ActionItemKey(tag: "XI7391", subject: "Reply to Priya")
+        #expect(tagged.toggled(in: after) == tagged)
     }
 }

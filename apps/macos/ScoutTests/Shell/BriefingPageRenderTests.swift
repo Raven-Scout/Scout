@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import Testing
 @testable import Scout
@@ -95,5 +96,43 @@ struct BriefingPageRenderTests {
             try await Task.sleep(for: .milliseconds(100))
         }
         #expect(watched == nil, "the write path outlived its page")
+    }
+
+    /// What the window bumps when something asks for the Daily Briefing.
+    @MainActor
+    private final class Home: ObservableObject {
+        @Published var request = 0
+    }
+
+    /// The Daily Briefing with its home request driven from outside, as `MainWindowView` passes it.
+    private struct HomeProbe<Page: View>: View {
+        @ObservedObject var home: Home
+        let page: (Int) -> Page
+        var body: some View { page(home.request) }
+    }
+
+    @Test func aHomeRequestClosesThePages() async throws {
+        let vault = try await vault(); defer { vault.tearDown() }
+        let home = Home()
+        let probe = HomeProbe(home: home) { request in
+            ActionItemsView(scoutDirectory: vault.state.scoutDirectory,
+                            actionItemsDirectory: vault.state.actionItemsDirectory,
+                            startingRoute: .item(Self.replyToPriya), homeRequest: request)
+                .environmentObject(vault.state.actionItemsDocumentService)
+                .environmentObject(vault.state.actionItemsWriterBox)
+                .environmentObject(vault.state.actionItemsEnvState)
+                .environmentObject(vault.state.displayProfileService)
+                .environmentObject(vault.state.vaultUndo)
+        }
+        let live = await LiveAccessibilityTree(probe)
+        defer { live.close() }
+        let onPage = await live.nodes { $0.shows("1 of 2") }
+        try #require(onPage.shows("1 of 2") && !onPage.shows("Book the room"),
+                     "the page never showed:\n\(onPage.map(\.description).joined(separator: "\n"))")
+        home.request += 1
+        let listed = await live.nodes { $0.shows("Book the room") }
+        let dump = listed.map(\.description).joined(separator: "\n")
+        #expect(listed.shows("Book the room"), "the list never came back:\n\(dump)")
+        #expect(!listed.contains { $0.label == "Previous action item" }, "the page is still up:\n\(dump)")
     }
 }

@@ -3,35 +3,62 @@ import Foundation
 /// What identifies an action item across rewrites of the day file. Task ids encode a row's position, so a
 /// line added above (a scheduled run, say) renumbers every row below it; a page open on an action item
 /// keeps this key instead and finds the action item again on every reparse.
+///
+/// A tag names one action item. An untagged line is named by its subject among its namesakes (untagged
+/// top-level lines with that subject and the same done state): its place among them, and how many there
+/// were. When that count changes, which one is which can no longer be told, and the key finds nothing
+/// rather than a neighbour (review of Task 3).
 nonisolated struct ActionItemKey: Hashable, Sendable {
     /// The `[#TAG]`, compared case-insensitively.
     let tag: String?
     /// `ActionTask.matchableSubject`.
     let subject: String
-    /// Among the day's untagged top-level lines with this subject, in file order.
+    /// Among the day's untagged top-level lines with this subject and done state, in file order.
     let place: Int
+    /// Whether the action item was done when the key was made. Untagged keys only.
+    let done: Bool
+    /// How many namesakes (same subject, same done state) the day held when the key was made. Untagged
+    /// keys only.
+    let namesakes: Int
+
+    init(tag: String?, subject: String, place: Int = 0, done: Bool = false, namesakes: Int = 1) {
+        self.tag = tag
+        self.subject = subject
+        self.place = place
+        self.done = done
+        self.namesakes = namesakes
+    }
 }
 
 extension ActionItemKey {
     init(_ task: ActionTask, in sections: [ActionSection]) {
-        tag = task.shortPrefix
-        subject = task.matchableSubject
-        place = Self.namesakes(of: task.matchableSubject, in: sections)
-            .prefix { $0.id != task.id }
-            .count
+        let namesakes = Self.namesakes(of: task.matchableSubject, done: task.done, in: sections)
+        self.init(tag: task.shortPrefix, subject: task.matchableSubject,
+                  place: namesakes.prefix { $0.task.id != task.id }.count,
+                  done: task.done, namesakes: namesakes.count)
     }
 
     /// Every task of the day: each section's tasks and its archive groups' (`collapsed`) tasks, Done
-    /// included. Tag first; an untagged key by subject and place, as `ActionItemsKeyboardContext.reconcile`
-    /// does (a place past the last namesake takes the last one).
+    /// included. Tag first; an untagged key by subject and place among its namesakes, and only while the
+    /// day holds as many namesakes as when the key was made. Never a neighbour: nil instead.
     func find(in sections: [ActionSection]) -> (task: ActionTask, section: ActionSection)? {
-        let all = Self.everyTask(in: sections)
         if let tag {
-            return all.first { $0.task.shortPrefix?.caseInsensitiveCompare(tag) == .orderedSame }
+            return Self.everyTask(in: sections)
+                .first { $0.task.shortPrefix?.caseInsensitiveCompare(tag) == .orderedSame }
         }
-        let namesakes = all.filter { Self.isNamesake($0.task, of: subject) }
-        guard !namesakes.isEmpty else { return nil }
-        return namesakes[min(place, namesakes.count - 1)]
+        let namesakes = Self.namesakes(of: subject, done: done, in: sections)
+        guard namesakes.count == self.namesakes, place < namesakes.count else { return nil }
+        return namesakes[place]
+    }
+
+    /// The key after the page's own Done or Reopen of this action item, read from the reparsed day. A tag
+    /// is unchanged. An untagged action item is the one namesake now in the other state; with none or
+    /// several, which one was written can't be told: nil, and the page shows the gone state.
+    func toggled(in sections: [ActionSection]) -> ActionItemKey? {
+        guard tag == nil else { return self }
+        let flipped = Self.namesakes(of: subject, done: !done, in: sections)
+        guard flipped.count == 1 else { return nil }
+        return ActionItemKey(flipped[0].task, in: sections)
     }
 
     /// The day's tasks in file order, each with the section it sits in.
@@ -41,12 +68,12 @@ extension ActionItemKey {
             .sorted { $0.0.lineNumber < $1.0.lineNumber }
     }
 
-    private static func isNamesake(_ task: ActionTask, of subject: String) -> Bool {
-        task.shortPrefix == nil && task.indentLevel == 0 && task.matchableSubject == subject
-    }
-
-    private static func namesakes(of subject: String, in sections: [ActionSection]) -> [ActionTask] {
-        everyTask(in: sections).map(\.task).filter { isNamesake($0, of: subject) }
+    private static func namesakes(of subject: String, done: Bool, in sections: [ActionSection])
+        -> [(task: ActionTask, section: ActionSection)] {
+        everyTask(in: sections).filter {
+            $0.task.shortPrefix == nil && $0.task.indentLevel == 0 && $0.task.done == done
+                && $0.task.matchableSubject == subject
+        }
     }
 }
 

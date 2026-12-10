@@ -5,8 +5,8 @@ import Testing
 /// The pages opened over the Daily Briefing list, and the breadcrumb that names them.
 @Suite("Briefing stack")
 struct BriefingStackTests {
-    private let k = ActionItemKey(tag: "XI7391", subject: "Reply to Priya", place: 0)
-    private let k2 = ActionItemKey(tag: "IOTA", subject: "Book the room", place: 0)
+    private let k = ActionItemKey(tag: "XI7391", subject: "Reply to Priya")
+    private let k2 = ActionItemKey(tag: "IOTA", subject: "Book the room")
 
     private func titles(_ key: ActionItemKey) -> (section: String, title: String)? {
         key == k ? ("To Do", "Reply to Priya") : nil
@@ -91,5 +91,20 @@ struct BriefingStackTests {
         #expect(BriefingBreadcrumb.noteName("people/priya#Role") == "priya")
         #expect(BriefingBreadcrumb.noteName("Platform auth.md") == "Platform auth")
         #expect(BriefingBreadcrumb.noteName("people/sam") == "sam")
+    }
+
+    /// As the prototype: "k of N" and Previous / Next only on an action item page opened from the list.
+    @Test func thePagerShowsOnlyOnAnActionItemOverTheList() {
+        var stack = BriefingStack()
+        #expect(!stack.showsPager)
+        stack.push(.item(k))
+        #expect(stack.showsPager)
+        stack.push(.note("people/priya"))
+        #expect(!stack.showsPager)
+        stack.push(.item(k2))
+        #expect(!stack.showsPager, "an action item opened from a note")
+        stack.popToList()
+        stack.push(.digest)
+        #expect(!stack.showsPager)
     }
 }
