@@ -813,11 +813,16 @@ def _spawn_runner(vault: Path, slot_key: str, slot: Slot, *, trigger: str | None
             f"Edit ~/Scout/.scout-state/schedule.yaml and set runtime: local, "
             f"or delete the slot."
         )
+    return _spawn(vault, slot.runner, slot_key, where=f"slot {slot_key}", trigger=trigger)
+
+
+def _spawn(vault: Path, runner: str, mode: str, *, where: str, trigger: str | None = None) -> int:
+    """Start ``runner`` detached with ``SCOUT_FORCE_MODE=<mode>``. Returns the child PID."""
     from scout.schedule import check_runner
 
-    runner_path = vault / check_runner(slot.runner, f"slot {slot_key}")  # again: a Slot can be built in code
+    runner_path = vault / check_runner(runner, where)  # again: a Slot can be built in code
     env = os.environ.copy()
-    env["SCOUT_FORCE_MODE"] = slot_key
+    env["SCOUT_FORCE_MODE"] = mode
     env["SCOUT_DATA_DIR"] = str(vault)
     # The run reads the vault as the owner's unattended reader (#453, spec §6.2),
     # whatever runner the slot names (a vault-local one may not export it).
@@ -1492,6 +1497,177 @@ def fire_now(slot_key: str) -> Event:
         )
 
 
+_RUN_ONCE_SOURCE = "cli:schedule_run_once"
+_SESSION_LOCK = Path(".scout-logs") / ".scout-session.lock"
+
+
+def _run_once_refused(log_dir: Path, kind: str, reason: str, error: str) -> Event:
+    return _emit_event(
+        log_dir, kind="oneoff.failed", source=_RUN_ONCE_SOURCE, payload={"kind": kind, "reason": reason, "error": error}
+    )
+
+
+def _live_run_mode(vault: Path) -> str | None:
+    """The mode of the run holding the vault's session lock, "" when that can't be told, or None when no live
+    process holds the lock. bootstrap and other scoutctl work take it too, without a run marker: the marker
+    names the mode only when it is the holder's own, since a crashed run can leave its marker behind."""
+    from scout.scripts.bootstrap_lock import _pid_alive, _read_lock_pid
+
+    lock = vault / _SESSION_LOCK
+    holder = _read_lock_pid(lock)
+    if holder is None or not _pid_alive(holder):
+        return None
+    try:
+        parts = lock.with_name(lock.name + ".run").read_text(encoding="utf-8").split()
+    except OSError:
+        return ""
+    if len(parts) != 2 or parts[0] != str(holder) or not parts[1].replace("-", "").isalnum():
+        return ""
+    return parts[1]
+
+
+# A runner is spawned before it takes the session lock (run-scout.sh takes it a few lines in). Until it does,
+# the lock says nothing, so a second start in that gap would spawn a second runner that waits for the first
+# and then runs again: a queued duplicate. The schedule events name every runner the tick, Run now and
+# run-once spawned (`pid_spawned`); one that is still alive inside this window and is still its runner is a
+# run starting. The window covers the runner's own wait for a busy lock (scout-lock.sh, 1800 s) and bounds how
+# far back a reused PID could be mistaken for one.
+_STARTING_WINDOW = _dt.timedelta(minutes=35)
+_STARTED_KINDS = ("slot.fired", "oneoff.started")
+
+
+def _process_command(pid: int) -> str | None:
+    """The command line of ``pid`` (``ps``), or None when it can't be read. A seam for tests."""
+    try:
+        out = subprocess.run(
+            ["/bin/ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=5, check=False
+        )
+    except Exception:  # noqa: BLE001 - can't tell: the caller counts an alive PID
+        return None
+    if out.returncode != 0 or not isinstance(out.stdout, str):
+        return None
+    return out.stdout.strip()
+
+
+def _starting_run(log_dir: Path, now: _dt.datetime) -> str | None:
+    """The mode of a runner spawned in the last ``_STARTING_WINDOW`` that is still running, or None.
+
+    Called once no live process holds the session lock, so such a runner has not taken it yet: it is starting.
+    A PID that is alive but now runs something else (reused) is not one; when ``ps`` can't say, an alive PID
+    counts, since refusing a start is the safe side of a duplicate run.
+    """
+    from scout.scripts.bootstrap_lock import _pid_alive
+
+    since = now - _STARTING_WINDOW
+    found: tuple[_dt.datetime, str] | None = None
+    for log in sorted(log_dir.glob(f"{EVENT_LOG_PREFIX}*.jsonl"))[-2:]:  # UTC-dated: the window spans two at most
+        try:
+            lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                row = json.loads(line)
+                if row.get("kind") not in _STARTED_KINDS:
+                    continue
+                ts = _parse_iso_z(row["ts"])
+                payload = row["payload"]
+                pid = int(payload["pid_spawned"])
+                mode = str(payload.get("mode") or payload.get("slot_key") or "")
+                runner = str(payload.get("runner") or "")
+            except (ValueError, TypeError, KeyError, AttributeError):
+                continue
+            if ts < since or (found is not None and ts <= found[0]) or not _pid_alive(pid):
+                continue
+            command = _process_command(pid)
+            if command is not None and (not runner or runner not in command):
+                continue  # the PID was reused
+            found = (ts, mode)
+    return found[1] if found is not None else None
+
+
+def _usage_hold_until(vault: Path, now: _dt.datetime) -> _dt.datetime | None:
+    """When the Claude usage limit holding the runs lifts, or None when none does (or the ledger can't be read)."""
+    try:
+        from scout.health import read_outcomes, usage_pause
+
+        pause = usage_pause(read_outcomes(vault), now=now)
+    except Exception as exc:  # noqa: BLE001 - a ledger that can't be read holds nothing; the runner checks again
+        print(f"scout: run-once: run ledger not read: {type(exc).__name__}", file=sys.stderr)
+        return None
+    return pause.lifts if pause is not None else None
+
+
+def run_once(kind: str) -> Event:
+    """Start one run of ``kind`` (briefing, consolidation, dreaming or research) that belongs to no schedule.
+
+    Scout.app's one-off buttons call it through ``scoutctl schedule run-once <kind>``. Unlike ``fire_now`` it
+    names no slot and records no fire: no slot's cooldown, next start or last run moves, because neither the
+    usage tracker nor the last-fire cache the tick reads gets a row. The run starts its kind's runner under the
+    kind's reserved mode (``schedule.ONE_OFF_RUNS``: ``briefing-oneoff`` and so on, names no slot may take) with
+    trigger ``manual``, so the run ledger shows a hand-started run of that kind, and the mode, not the clock,
+    makes a briefing or a consolidation of it.
+
+    It takes the tick lock, as ``fire_now`` does, and is refused, never queued, when the run couldn't start now:
+    the tick lock is held, a live process holds the session lock (a run, or scoutctl work such as an upgrade), a
+    runner spawned by a tick, Run now or an earlier run-once has not taken that lock yet (``_starting_run``), or
+    a Claude usage limit holds the runs. Returns ``oneoff.started``, or ``oneoff.failed`` whose ``reason`` is
+    ``unknown_kind``, ``lock_held``, ``run_live``, ``run_starting``, ``usage_limit`` or ``spawn_failed`` and
+    whose ``error`` says it in words. Neither is a ``slot.*`` event: health reads those as the schedule's.
+    """
+    from scout.schedule import ONE_OFF_RUNS
+
+    vault = paths.data_dir()
+    state = paths.state_dir(vault)
+    log_dir = paths.logs_dir(vault)
+    run = ONE_OFF_RUNS.get(kind)
+    if run is None:
+        return _run_once_refused(
+            log_dir, kind, "unknown_kind", f"unknown kind of run {kind!r}: use one of {', '.join(ONE_OFF_RUNS)}"
+        )
+
+    with _try_lock(state / LOCK_FILENAME, log_dir=log_dir) as acquired:
+        if not acquired:
+            return _run_once_refused(
+                log_dir, kind, "lock_held", "the scheduler is starting a run right now; try again in a minute"
+            )
+        live = _live_run_mode(vault)
+        if live is not None:
+            what = f"a {live} run is" if live else "another run is"
+            return _run_once_refused(log_dir, kind, "run_live", f"{what} going; Scout runs one at a time")
+        now = _now()
+        starting = _starting_run(log_dir, now)
+        if starting is not None:
+            what = f"a {starting} run is" if starting else "another run is"
+            return _run_once_refused(log_dir, kind, "run_starting", f"{what} starting; Scout runs one at a time")
+        lifts = _usage_hold_until(vault, now)
+        if lifts is not None:
+            until = lifts.astimezone(now.tzinfo).strftime("%H:%M %Z").strip()
+            return _run_once_refused(
+                log_dir, kind, "usage_limit", f"a Claude usage limit is holding Scout's runs until {until}"
+            )
+        try:
+            pid = _spawn(vault, run.runner, run.mode, where=f"one-off {kind}", trigger="manual")
+        except (FileNotFoundError, OSError, ConfigError) as exc:
+            return _run_once_refused(
+                log_dir, kind, "spawn_failed", f"couldn't start {run.runner}: {type(exc).__name__}: {exc}"
+            )
+        # No _record_fire and no _write_last_fire_cache here, on purpose: either would make this run a slot's.
+        return _emit_event(
+            log_dir,
+            kind="oneoff.started",
+            source=_RUN_ONCE_SOURCE,
+            payload={
+                "kind": kind,
+                "mode": run.mode,
+                "runner": run.runner,
+                "started_local": now.isoformat(),
+                "pid_spawned": pid,
+                "manual": True,
+            },
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point. Returns 0 on success, 1 on unhandled error.
 
@@ -1526,4 +1702,5 @@ __all__ = [
     "fire_now",
     "main",
     "run",
+    "run_once",
 ]

@@ -566,7 +566,10 @@ scout_lock_acquire() {
 # The newest ok ledger row of this runner kind that finished in the last
 # SCOUT_REDUNDANT_WINDOW_MIN minutes, as "<finished_at> <slot> <log>", or
 # nothing. Only rows that name their runner count: a row from an older helper
-# could be any kind, and a wrong witness cancels a run that was needed.
+# could be any kind, and a wrong witness cancels a run that was needed. A
+# one-off run (`scoutctl schedule run-once`, slot `<kind>-oneoff`) is never a
+# witness: it belongs to no schedule, so it must not stand in for a scheduled
+# run that waited behind it (schedule.ONE_OFF_RUNS).
 _scout_witness() {
     local window="${SCOUT_REDUNDANT_WINDOW_MIN:-60}"
     case "$window" in ''|*[!0-9]*) window=60 ;; esac
@@ -574,6 +577,7 @@ _scout_witness() {
     python3 -I - "$LOG_DIR/run-outcomes.jsonl" "$RUNNER_KIND" "$(date +%s)" "$window" <<'PY' 2>/dev/null || true
 import json, sys
 ledger, kind, now, window = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+ONE_OFF = {"briefing-oneoff", "consolidation-oneoff", "dreaming-oneoff", "research-oneoff"}
 best = None
 try:
     lines = open(ledger, encoding="utf-8").read().splitlines()
@@ -587,6 +591,8 @@ for line in lines:
     except (ValueError, TypeError, KeyError, AttributeError):
         continue
     if not isinstance(row, dict) or row.get("runner") != kind:
+        continue
+    if row.get("slot") in ONE_OFF or row.get("mode") in ONE_OFF:
         continue
     if row.get("outcome", "ok" if code == 0 else "failed") != "ok" or code != 0:
         continue
