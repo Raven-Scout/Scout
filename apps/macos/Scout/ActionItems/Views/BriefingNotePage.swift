@@ -31,7 +31,6 @@ struct BriefingNotePage: View {
 
     /// The note's text as last read, and the path it was read from.
     @State private var read: (path: String, text: String)?
-    @State private var sideBeside = true
     @FocusState private var pageFocused: Bool
 
     private var outcome: KBNoteRequest.Outcome {
@@ -46,7 +45,8 @@ struct BriefingNotePage: View {
     }
 
     var body: some View {
-        BriefingPageFrame(crumbs: crumbs, pager: nil, onBack: onBack, onCrumb: onCrumb, onPage: { _ in }) {
+        BriefingPageFrame(crumbs: crumbs, pager: nil, onBack: onBack, onCrumb: onCrumb, onPage: { _ in },
+                          scrollsContent: false) {
             header
         } content: {
             content
@@ -61,6 +61,7 @@ struct BriefingNotePage: View {
             onBack()
             return .handled
         }
+        .pageTakesKeysBackOnClick { BriefingPageKeys.reclaim($pageFocused) }
         .onAppear {
             if loadsIndex { knowledgeBase.load() }
             // A turn later: until then the page's focus sink isn't in its window, and the focus would be dropped.
@@ -72,10 +73,7 @@ struct BriefingNotePage: View {
             read = text.map { (path, $0) }
         }
         // A link in the note opens the next note here, never on the Knowledge Base page.
-        .environment(\.openKBNote, StableAction { push(.note($0)) })
-        // Cleared first: every `StableAction` compares equal, so SwiftUI keeps the window's (which opens the
-        // Knowledge Base) when one is written straight over it.
-        .environment(\.openKBNote, nil)
+        .environment(\.openKBNote, StableAction(owner: "note page") { push(.note($0)) })
     }
 
     private var openPath: String? {
@@ -91,32 +89,13 @@ struct BriefingNotePage: View {
     // MARK: - Header (the prototype's `.mh`)
 
     private var header: some View {
-        VStack(spacing: 0) {
-            HStack(alignment: .top, spacing: 14) {
-                Circle()
-                    .fill(DS.Ink.p3)
-                    .frame(width: 10, height: 10)
-                    .padding(.top, 14)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(BriefingBreadcrumb.noteName(target))
-                        .dsFont(.display, .serif, weight: .medium)
-                        .foregroundStyle(DS.Ink.p1)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: 900, alignment: .leading)
-                        .accessibilityAddTraits(.isHeader)
-                    if let path = openPath {
-                        meta(path)
-                    }
-                }
+        BriefingPageHeader(dot: DS.Ink.p3, ringed: pageFocused) {
+            Text(BriefingBreadcrumb.noteName(target))
+                .foregroundStyle(DS.Ink.p1)
+        } meta: {
+            if let path = openPath {
+                meta(path)
             }
-            .padding(.horizontal, 40)
-            .padding(.top, 24)
-            .padding(.bottom, 16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            // The page's own place for the keyboard cursor, while the page holds the keys.
-            .dsCursorRing(pageFocused, cornerRadius: 10, outset: -4)
-            EditorialRule()
         }
     }
 
@@ -136,7 +115,7 @@ struct BriefingNotePage: View {
     private func updatedDay(_ path: String) -> String? {
         guard let text = text(for: path),
               let updated = NoteFrontmatter(text: text, timeZone: calendar.timeZone).updated else { return nil }
-        return NoteFrontmatter.dayString(updated, calendar: calendar, locale: locale)
+        return PageDates.long(updated, calendar: calendar, locale: locale)
     }
 
     // MARK: - Content
@@ -174,34 +153,9 @@ struct BriefingNotePage: View {
 
     // MARK: - The two columns (the prototype's `.dgrid`)
 
-    /// As tall as the page's visible area: the rendered note scrolls inside its own box, which fills the
-    /// main column.
+    /// The rendered note scrolls inside its own box, which fills the main column; the side column stays put.
     private func grid(_ path: String) -> some View {
-        Group {
-            if sideBeside {
-                HStack(alignment: .top, spacing: 36) {
-                    mainColumn(path)
-                        .frame(maxWidth: 720, alignment: .leading)
-                    sideColumn(path)
-                        .frame(width: BriefingLayout.railWidth)
-                }
-            } else {
-                VStack(alignment: .leading, spacing: 28) {
-                    mainColumn(path)
-                    sideColumn(path)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
-        .padding(.horizontal, 40)
-        .padding(.top, 22)
-        .padding(.bottom, 28)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .containerRelativeFrame(.vertical, alignment: .top)
-        // Only the boolean is kept, read from the page's width, which the columns cannot change.
-        .onGeometryChange(for: Bool.self) {
-            $0.size.width >= BriefingLayout.minListWidth + BriefingLayout.railWidth
-        } action: { sideBeside = $0 }
+        BriefingPageColumns(mainScrolls: false) { mainColumn(path) } side: { sideColumn(path) }
     }
 
     /// The prototype's `.kbfile` line, then the note in its `.kbdoc` box.
@@ -237,12 +191,12 @@ struct BriefingNotePage: View {
             }
             VStack(alignment: .leading, spacing: 6) {
                 PageLinkRow(title: "Open in Knowledge Base", systemImage: "doc.text",
-                            sublabel: "with the file tree, links and graph", external: false, help: path) {
+                            sublabel: "with the file tree, links and graph", opens: .inApp, help: path) {
                     openInKnowledgeBase(path)
                 }
                 if let url = KBEditorView.obsidianURL(forRelativePath: path) {
                     PageLinkRow(title: "Open in Obsidian", systemImage: "arrow.up.forward.app",
-                                external: true, help: url.absoluteString) {
+                                opens: .outside, help: url.absoluteString) {
                         NSWorkspace.shared.open(url)
                     }
                 }

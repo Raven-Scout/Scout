@@ -1,0 +1,377 @@
+import AppKit
+import SwiftUI
+
+// The pieces the Daily Briefing's pages share (the action item page, the note page): the header, the two
+// columns, the section labels, the facts and the link rows, each after the prototype's element of the same
+// role.
+
+/// A page's header (the prototype's `.mh`): a dot, the title in the display serif and a line of meta chips
+/// under it, with a rule below. It stays put above the columns. `ringed`: the page holds the keys itself, so
+/// the header is where its cursor ring goes.
+struct BriefingPageHeader<Title: View, Meta: View>: View {
+    let dot: Color
+    let ringed: Bool
+    let title: Title
+    let meta: Meta
+
+    init(dot: Color, ringed: Bool, @ViewBuilder title: () -> Title, @ViewBuilder meta: () -> Meta) {
+        self.dot = dot
+        self.ringed = ringed
+        self.title = title()
+        self.meta = meta()
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .top, spacing: 14) {
+                Circle()
+                    .fill(dot)
+                    .frame(width: 10, height: 10)
+                    .padding(.top, 14)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 8) {
+                    title
+                        .dsFont(.display, .serif, weight: .medium)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 900, alignment: .leading)
+                        .accessibilityAddTraits(.isHeader)
+                    meta
+                }
+            }
+            .padding(.horizontal, 40)
+            .padding(.top, 24)
+            .padding(.bottom, 16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .dsCursorRing(ringed, cornerRadius: 10, outset: -4)
+            EditorialRule()
+        }
+    }
+}
+
+/// A page's two columns (the prototype's `.dgrid`): the main column (`.dcol`, at most 720 wide) and the side
+/// column (`.drail`) right after it. The side column stays put while the main column scrolls, as the
+/// prototype's `position: sticky; top: 0` keeps it; it scrolls on its own only when it is taller than the
+/// page. The prototype has no breakpoint for the grid: the side column keeps its width and the main column
+/// gives way, down to the narrowest window.
+///
+/// `mainScrolls` false: the main column fills the height and scrolls inside itself (the note page's reader).
+/// Use it in a `BriefingPageFrame` with `scrollsContent: false`.
+struct BriefingPageColumns<Main: View, Side: View>: View {
+    var mainScrolls = true
+    let main: Main
+    let side: Side
+
+    init(mainScrolls: Bool = true, @ViewBuilder main: () -> Main, @ViewBuilder side: () -> Side) {
+        self.mainScrolls = mainScrolls
+        self.main = main()
+        self.side = side()
+    }
+
+    static var mainMaxWidth: CGFloat { 720 }
+    static var gap: CGFloat { 36 }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: Self.gap) {
+            mainArea
+                .frame(maxWidth: Self.mainMaxWidth, maxHeight: .infinity, alignment: .topLeading)
+            ScrollView {
+                side
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .padding(.top, 22)
+                    .padding(.bottom, 28)
+            }
+            .frame(width: BriefingLayout.railWidth)
+            .frame(maxHeight: .infinity, alignment: .top)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 40)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    @ViewBuilder
+    private var mainArea: some View {
+        if mainScrolls {
+            ScrollView {
+                main
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .padding(.top, 22)
+                    .padding(.bottom, 28)
+            }
+        } else {
+            main
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .padding(.top, 22)
+                .padding(.bottom, 28)
+        }
+    }
+}
+
+/// A section label on a page (the prototype's `h3.mh5`): small, uppercase, spaced.
+struct PageSectionLabel: View {
+    let title: String
+
+    init(_ title: String) { self.title = title }
+
+    var body: some View {
+        // Upper case in the string, not `.textCase`: that would upper-case the spoken label too.
+        Text(title.uppercased())
+            .font(DS.font(.caption, weight: .semibold))
+            .tracking(0.7)
+            .foregroundStyle(DS.Ink.p2)
+            .lineLimit(1)
+            .fixedSize()
+            .accessibilityLabel(title)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// The prototype's `.facts` in one column: a label over its value per cell, hairlines between.
+struct PageFactList: View {
+    let facts: [ActionItemPage.Fact]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(facts.enumerated()), id: \.offset) { index, fact in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(fact.label)
+                        .font(DS.font(.caption))
+                        .foregroundStyle(DS.Ink.p3)
+                    Text(fact.value)
+                        .font(DS.font(.body, weight: .medium))
+                        .foregroundStyle(DS.Ink.p1)
+                        .textSelection(.enabled)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .overlay(alignment: .top) { if index > 0 { EditorialRule() } }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .editorialCard(padding: 0, cornerRadius: 10)
+    }
+}
+
+/// One link on a page's side column (the prototype's `.lnk`): an icon, the name with an optional line under
+/// it, and an arrow that says whether it opens in the app (›) or outside it (↗). Without an action it is an
+/// inert row (a plain reference): no arrow, nothing to click.
+struct PageLinkRow: View {
+    enum Opens { case inApp, outside }
+
+    let title: String
+    let systemImage: String
+    var sublabel: String? = nil
+    /// Nil: an inert row.
+    let opens: Opens?
+    let help: String
+    var action: (() -> Void)? = nil
+
+    var body: some View {
+        if let action {
+            Button(action: action) { row }
+                .buttonStyle(.dsCard(cornerRadius: 8))
+                .help(help)
+        } else {
+            row
+                .help(help)
+                .accessibilityElement(children: .combine)
+        }
+    }
+
+    private var row: some View {
+        HStack(spacing: 8) {
+            Image(systemName: systemImage)
+                .font(DS.font(.caption))
+                .foregroundStyle(opens == nil ? DS.Ink.p3 : DS.Accent.ink)
+                .frame(width: 14)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(DS.font(.body))
+                    .foregroundStyle(opens == nil ? DS.Ink.p2 : DS.Ink.p1)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if let sublabel {
+                    Text(sublabel)
+                        .font(DS.font(.caption))
+                        .foregroundStyle(DS.Ink.p3)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 4)
+            if let opens {
+                Image(systemName: opens == .outside ? "arrow.up.right" : "chevron.right")
+                    .font(DS.font(.caption2))
+                    .foregroundStyle(DS.Ink.p3)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .editorialCard(padding: 0, cornerRadius: 8)
+    }
+}
+
+/// Date text on the pages, from formatters made once per locale, zone and form rather than per render.
+enum PageDates {
+    private static var formatters: [String: DateFormatter] = [:]
+
+    /// "December 8, 2026" for en_US: `NoteFrontmatter.dayString`'s form.
+    static func long(_ date: Date, calendar: Calendar, locale: Locale) -> String {
+        formatter("long", calendar, locale) { $0.dateStyle = .long; $0.timeStyle = .none }.string(from: date)
+    }
+
+    /// `template` through `setLocalizedDateFormatFromTemplate`: "MMMd" gives "Dec 8".
+    static func template(_ template: String, _ date: Date, calendar: Calendar, locale: Locale) -> String {
+        formatter("t:" + template, calendar, locale) { $0.setLocalizedDateFormatFromTemplate(template) }
+            .string(from: date)
+    }
+
+    private static func formatter(_ form: String, _ calendar: Calendar, _ locale: Locale,
+                                  _ configure: (DateFormatter) -> Void) -> DateFormatter {
+        let key = "\(form)|\(locale.identifier)|\(calendar.identifier)|\(calendar.timeZone.identifier)"
+        if let made = formatters[key] { return made }
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.locale = locale
+        configure(formatter)
+        formatters[key] = formatter
+        return formatter
+    }
+}
+
+/// A click on a page that leaves the keys nowhere useful gives them back to the page: a click into
+/// selectable text (the note, the facts, a comment) makes that text the first responder, and the page's own
+/// keys (D, S, R, Esc) would do nothing until something else was clicked. Text the click selected keeps the
+/// keys, so ⌘C still copies it, and so does any field or editor the click went into.
+///
+/// Two ways in: the window's first responder changing (watched on the page's window), and every mouse-up in
+/// that window while the page is shown, for a click that leaves the keys where they were (a second click
+/// into text that drops its selection). Either way the check waits for the mouse to be up: a drag that
+/// selects text is still going until then.
+///
+/// `takeKeys` must give the keys even when the page's focus state already says it has them: a click into
+/// text moves the first responder without telling SwiftUI's focus (see `BriefingPageKeys.reclaim`).
+struct PageClickKeys: ViewModifier {
+    let takeKeys: () -> Void
+    @State private var watch = Watch()
+
+    /// Whether the keys sit where nothing types and nothing is selected.
+    static func keysAreIdle(_ responder: NSResponder?) -> Bool {
+        switch responder {
+        case nil:
+            return true
+        case is NSWindow:
+            return true
+        case let text as NSTextView:
+            return !text.isEditable && text.selectedRange().length == 0
+        default:
+            return false
+        }
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .background { WindowReporter { anchor in watch.start(anchor, takeKeys: takeKeys) } }
+            .onDisappear { watch.stop() }
+    }
+
+    /// The page's window, its first responder and its mouse-ups, while the page is shown.
+    @MainActor
+    final class Watch {
+        /// A view of the page's: once it has left its window, the page is gone and nothing is checked.
+        private weak var anchor: NSView?
+        private weak var window: NSWindow?
+        private var observation: NSKeyValueObservation?
+        private var monitor: Any?
+        private var takeKeys: () -> Void = {}
+
+        func start(_ anchor: NSView, takeKeys: @escaping () -> Void) {
+            self.takeKeys = takeKeys
+            guard let window = anchor.window else { stop(); return }
+            self.anchor = anchor
+            guard window !== self.window else { return }
+            stop()
+            self.anchor = anchor
+            self.window = window
+            observation = window.observe(\.firstResponder, options: [.new]) { [weak self] _, _ in
+                DispatchQueue.main.async { self?.check(tries: 40) }
+            }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
+                if event.window === self?.window {
+                    DispatchQueue.main.async { self?.check(tries: 0) }
+                }
+                return event
+            }
+        }
+
+        func stop() {
+            observation?.invalidate()
+            observation = nil
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            window = nil
+            anchor = nil
+        }
+
+        /// Gives the page the keys if they sit idle in its window once no mouse button is down, asking again
+        /// every 50 ms up to `tries` times while one is.
+        private func check(tries: Int) {
+            guard let window, let anchor, anchor.window === window else { return }
+            if NSEvent.pressedMouseButtons != 0 {
+                guard tries > 0 else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.check(tries: tries - 1) }
+                return
+            }
+            guard PageClickKeys.keysAreIdle(window.firstResponder) else { return }
+            takeKeys()
+        }
+    }
+}
+
+/// Hands itself to `found` each time it moves into a window or out of one.
+private struct WindowReporter: NSViewRepresentable {
+    let found: (NSView) -> Void
+
+    func makeNSView(context: Context) -> ReportingView { ReportingView(found: found) }
+    func updateNSView(_ view: ReportingView, context: Context) { view.found = found }
+
+    final class ReportingView: NSView {
+        var found: (NSView) -> Void
+
+        init(found: @escaping (NSView) -> Void) {
+            self.found = found
+            super.init(frame: .zero)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func isAccessibilityElement() -> Bool { false }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            found(self)
+        }
+    }
+}
+
+extension View {
+    /// `PageClickKeys`: a click that leaves the keys idle gives them to the page.
+    func pageTakesKeysBackOnClick(_ takeKeys: @escaping () -> Void) -> some View {
+        modifier(PageClickKeys(takeKeys: takeKeys))
+    }
+}
+
+/// Giving a page its keys back.
+enum BriefingPageKeys {
+    /// Puts the keys on the page's own sink. Its focus state may still read true while selectable text holds
+    /// the first responder (that text is not something SwiftUI focuses), and writing true over true moves
+    /// nothing; so it is cleared first, and set a turn later.
+    @MainActor
+    static func reclaim(_ focus: FocusState<Bool>.Binding) {
+        focus.wrappedValue = false
+        DispatchQueue.main.async { focus.wrappedValue = true }
+    }
+}

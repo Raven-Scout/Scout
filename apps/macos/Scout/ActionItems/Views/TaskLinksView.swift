@@ -15,26 +15,19 @@ struct TaskLinksView: View {
     /// chips in a line.
     var asRows = false
     @Environment(\.openKBNote) private var openKBNote
+    /// Rows only: where a cross-ref (`#TAG`) goes. Without it a cross-ref row is inert.
+    @Environment(\.revealTaggedTask) private var revealTaggedTask
 
-    /// Only links with an external URL open here; in-app refs (cross-refs) and
-    /// plain tokens surface as chips in the collapsed header, not this list.
+    /// On a card only links with an external URL open here; in-app refs
+    /// (cross-refs) and plain tokens surface as chips in the collapsed header,
+    /// not this list. The page's rows (`asRows`) list every link.
     private var openableLinks: [TaskDeepLink] { links.filter { $0.openURL != nil } }
 
     var body: some View {
-        if openableLinks.isEmpty {
+        if asRows ? links.isEmpty : openableLinks.isEmpty {
             EmptyView()
         } else if asRows {
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(openableLinks) { link in
-                    if case .entity(let target, _) = link, let openKBNote {
-                        PageLinkRow(title: label(for: link), systemImage: iconName(for: link), external: false,
-                                    help: "Open \(link.displayLabel)") { openKBNote(target) }
-                    } else if let url = link.openURL {
-                        PageLinkRow(title: label(for: link), systemImage: iconName(for: link), external: true,
-                                    help: url.absoluteString) { NSWorkspace.shared.open(url) }
-                    }
-                }
-            }
+            rows
         } else {
             HStack(spacing: 6) {
                 ForEach(openableLinks) { link in
@@ -57,6 +50,31 @@ struct TaskLinksView: View {
                         .buttonStyle(.plainHit)
                         .dsSkipsTab(headerHasChips)
                         .help(url.absoluteString)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every link, in order, as the prototype's `refLinks` lists them: a note and a cross-ref open in the app,
+    /// a PR, ticket or thread outside it, and a plain reference is an inert row.
+    private var rows: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(links) { link in
+                switch link {
+                case .entity(let target, _) where openKBNote != nil:
+                    PageLinkRow(title: label(for: link), systemImage: iconName(for: link), opens: .inApp,
+                                help: "Open \(link.displayLabel)") { openKBNote?(target) }
+                case .crossRef(let tag) where revealTaggedTask != nil:
+                    PageLinkRow(title: label(for: link), systemImage: iconName(for: link), opens: .inApp,
+                                help: "Open the action item #\(tag)") { revealTaggedTask?(tag) }
+                default:
+                    if let url = link.openURL {
+                        PageLinkRow(title: label(for: link), systemImage: iconName(for: link), opens: .outside,
+                                    help: url.absoluteString) { NSWorkspace.shared.open(url) }
+                    } else {
+                        PageLinkRow(title: label(for: link), systemImage: iconName(for: link), opens: nil,
+                                    help: link.displayLabel)
                     }
                 }
             }
@@ -107,48 +125,3 @@ struct TaskLinksView: View {
     }
 }
 
-/// One link on a page's side column (the prototype's `.lnk`): an icon, the name with an optional line under
-/// it, and an arrow that says whether it opens in the app (›) or outside it (↗).
-struct PageLinkRow: View {
-    let title: String
-    let systemImage: String
-    var sublabel: String? = nil
-    let external: Bool
-    let help: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Image(systemName: systemImage)
-                    .font(DS.font(.caption))
-                    .foregroundStyle(DS.Accent.ink)
-                    .frame(width: 14)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
-                        .font(DS.font(.body))
-                        .foregroundStyle(DS.Ink.p1)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    if let sublabel {
-                        Text(sublabel)
-                            .font(DS.font(.caption))
-                            .foregroundStyle(DS.Ink.p3)
-                            .lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 4)
-                Image(systemName: external ? "arrow.up.right" : "chevron.right")
-                    .font(DS.font(.caption2))
-                    .foregroundStyle(DS.Ink.p3)
-                    .accessibilityHidden(true)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .editorialCard(padding: 0, cornerRadius: 8)
-        }
-        .buttonStyle(.dsCard(cornerRadius: 8))
-        .help(help)
-    }
-}

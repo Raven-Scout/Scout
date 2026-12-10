@@ -23,10 +23,12 @@ extension ActionItemsView {
             if let found {
                 ActionItemPage(
                     task: found.task, section: found.section, displayedDate: displayedDate, today: now(),
-                    scoutDirectory: scoutDirectory, crumbs: crumbs, pager: pager,
+                    scoutDirectory: scoutDirectory, actionItemsDirectory: actionItemsDirectory,
+                    crumbs: crumbs, pager: pager,
                     onOp: { op, line in try await submitFromPage(op, line: line, key: key) },
                     onBack: { stack.back() }, onCrumb: crumbTapped, onPage: pageTo,
                     openNote: { push(.note($0)) },
+                    openCrossRef: openCrossRef,
                     openOnToday: { displayedDate = now() })
             } else {
                 frame(crumbs, pager: nil) {
@@ -56,6 +58,19 @@ extension ActionItemsView {
             return "This action item is no longer in this day's file."
         }
         return key.tag.map { "#\($0) is not in today's file." } ?? "This action item is not in today's file."
+    }
+
+    /// A cross-ref on a page (`#TAG`): the page of the action item with that tag in the shown day, done or
+    /// not; a toast when the day has none.
+    func openCrossRef(_ tag: String) {
+        guard case .loaded(let doc) = docService.state else { return }
+        guard let task = doc.sections.lazy.flatMap(\.tasks).first(where: { $0.shortPrefix?.uppercased() == tag.uppercased() })
+        else {
+            let onToday = Calendar.current.isDate(displayedDate, inSameDayAs: now())
+            writes.showToast("#\(tag) is not in \(onToday ? "today's" : "this day's") file.")
+            return
+        }
+        push(.item(ActionItemKey(task, in: doc.sections)))
     }
 
     /// Opens `route` over the current page. An action item key that finds the action item on top already

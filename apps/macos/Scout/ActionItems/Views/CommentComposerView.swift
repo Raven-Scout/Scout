@@ -21,12 +21,25 @@ nonisolated enum CommentRules {
 /// allocated — LazyVGrid ends up instantiating a ``TextEditor`` (NSTextView
 /// under the hood) per open task, which stalls scroll on a full day. The
 /// button is cheap; only once the user clicks does the editor materialize.
+///
+/// `expanded`: the box is always open (the action item page's, the
+/// prototype's `.cbox`), its button reads "Comment", and Esc only gives the
+/// keys back to the page around it.
 struct CommentComposerView: View {
     let task: ActionTask
     let displayedDate: Date
+    var expanded = false
     /// Writes the comment; returns whether it landed. On false the composer
     /// keeps the text so a failed write never eats what the user typed.
     let onSubmit: (String) async -> Bool
+
+    init(task: ActionTask, displayedDate: Date, expanded: Bool = false,
+         onSubmit: @escaping (String) async -> Bool) {
+        self.task = task
+        self.displayedDate = displayedDate
+        self.expanded = expanded
+        self.onSubmit = onSubmit
+    }
 
     @State private var state = CommentDraftState()
     @FocusState private var editorFocused: Bool
@@ -35,10 +48,8 @@ struct CommentComposerView: View {
     /// Read so the "Set your name" link goes away as soon as one is set.
     @AppStorage(CommentAuthor.defaultsKey) private var authorName: String = ""
 
-    private var expanded: Bool { state.expanded }
-
     var body: some View {
-        if expanded {
+        if expanded || state.expanded {
             expandedEditor
         } else {
             EditorialActionButton("Add comment", systemImage: "text.bubble") {
@@ -53,9 +64,10 @@ struct CommentComposerView: View {
     private var expandedEditor: some View {
         VStack(alignment: .leading, spacing: 6) {
             CommentTextEditor(text: $state.text, focus: $editorFocused, minHeight: 32)
-                // Esc closes the box, as Cancel does, and is not a key for the page around it.
+                // Esc closes the box and keeps the draft for the next time it opens; an always-open box
+                // only lets go of the keys. Either way Esc is not a key for the page around it.
                 .onKeyPress(.escape) {
-                    cancel()
+                    if expanded { editorFocused = false } else { state.close() }
                     return .handled
                 }
             HStack(spacing: 4) {
@@ -69,12 +81,14 @@ struct CommentComposerView: View {
                     .accessibilityHint("Opens Settings at Your name")
                 }
                 Spacer()
-                EditorialActionButton("Cancel") { cancel() }
+                if !expanded || !state.text.isEmpty {
+                    EditorialActionButton("Cancel") { cancel() }
+                }
                 // ⌘↵ sends only while this editor has focus: another card's
                 // composer, or Done on the keyboard-current card, owns it
                 // otherwise (`commentEditorFocused`).
                 EditorialActionButton(
-                    "Send", style: .primary,
+                    expanded ? "Comment" : "Send", style: .primary,
                     keyboardShortcut: editorFocused ? AppShortcut.commit : nil
                 ) { submit() }
                     .disabled(!state.canSubmit)
@@ -128,6 +142,11 @@ struct CommentDraftState: Equatable {
 
     mutating func cancel() {
         text = ""
+        expanded = false
+    }
+
+    /// Closes the box and keeps the text, for the next time it opens (Esc).
+    mutating func close() {
         expanded = false
     }
 }

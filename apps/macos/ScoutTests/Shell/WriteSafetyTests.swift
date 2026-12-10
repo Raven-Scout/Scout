@@ -33,6 +33,17 @@ struct WriteSafetyTests {
         #expect(!state.expanded)
     }
 
+    @Test("Esc closes the composer and keeps the draft; Cancel clears it")
+    func escKeepsTheDraft() {
+        var state = CommentDraftState(text: "Ping Priya", expanded: true)
+        state.close()
+        #expect(!state.expanded)
+        #expect(state.text == "Ping Priya")
+        state.expanded = true
+        state.cancel()
+        #expect(state.text.isEmpty)
+    }
+
     @Test("blank text can't be sent")
     func blankNotSent() {
         var state = CommentDraftState(text: " \n ", expanded: true)

@@ -12,12 +12,16 @@ struct TaskActionsView: View {
     /// card while no comment editor has focus, else nil (UI audit #42).
     var doneShortcut: KeyboardShortcut? = nil
     let onOp: @MainActor (WriteOp) async -> Void
-    /// The action item page's: a "Start an agent session" button, and the launch menu as an icon.
+    /// The action item page's, on a day that takes writes: a "Start an agent session" button. The page shows
+    /// the launch menu as an icon either way.
     var startAgent: (() -> Void)? = nil
     /// The action item page's: whether Snooze's popover is open, so its S key opens the same popover. When
     /// set, Done, Snooze and Reopen show the page's keys (`ActionItemPageKeys`) and Copy sits at the far end,
     /// as the page's bar lays it out.
     var snoozeShown: Binding<Bool>? = nil
+    /// The page's on an earlier day: no write controls, only the agent and Copy, after the page's own
+    /// read-only line (the prototype's `.pastnote`).
+    var writeControls = true
 
     @State private var ownSnoozeShown = false
     @State private var launchError: String?
@@ -30,7 +34,9 @@ struct TaskActionsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 4) {
-                if task.done {
+                if !writeControls {
+                    EmptyView()
+                } else if task.done {
                     EditorialActionButton("Reopen", systemImage: "arrow.uturn.backward",
                                           style: onPage ? .primary : .plain,
                                           keycap: onPage ? AppShortcut.reopen : nil) {
@@ -40,7 +46,8 @@ struct TaskActionsView: View {
                 } else {
                     EditorialActionButton("Done", systemImage: "checkmark", style: .primary,
                                           keyboardShortcut: doneShortcut,
-                                          keycap: onPage ? AppShortcut.markDone : nil, help: "Mark done") {
+                                          keycap: onPage ? AppShortcut.markDone : nil,
+                                          help: onPage ? "Mark done" : nil) {
                         Task { await onOp(.markDone(subject: task.matchableSubject, shortPrefix: task.shortPrefix)) }
                     }
                     .disabled(!writesEnabled)
@@ -68,10 +75,13 @@ struct TaskActionsView: View {
                 }
                 if onPage {
                     Spacer(minLength: 12)
-                    if let startAgent, !task.done {
-                        EditorialActionButton("Start an agent session", systemImage: "sparkles",
-                                              help: "Tell Claude what to do about this action item",
-                                              action: startAgent)
+                    // As on a card: the launch menu for an open action item, on an earlier day too.
+                    if !task.done {
+                        if let startAgent {
+                            EditorialActionButton("Start an agent session", systemImage: "sparkles",
+                                                  help: "Tell Claude what to do about this action item",
+                                                  action: startAgent)
+                        }
                         LaunchClaudeMenu(task: task, scoutDirectory: scoutDirectory, style: .icon,
                                          launchError: $launchError)
                     }

@@ -31,8 +31,7 @@ struct ActionItemPageTests {
         pairs.map { ActionItemPage.Fact(label: $0.0, value: $0.1) }
     }
 
-    /// The workstream is the `- Topic:` tag as the day file writes it; its name lives in `topics.md`, which
-    /// the page does not read.
+    /// Without a name from `topics.md`, the workstream is the `- Topic:` tag as the day file writes it.
     @Test func factsListOnlyWhatTheAppHas() throws {
         let item = try found("## 🟡 To Do\n- [ ] [#XI7391] Reply to Priya\n  - Topic: #BBBB\n", subject: "Reply")
         let note = TaskContextNote.Note(
@@ -50,6 +49,18 @@ struct ActionItemPageTests {
         let got = ActionItemPage.facts(task: item.task, section: item.section, note: nil,
                                        calendar: Self.utc, locale: Self.locale)
         #expect(got == facts([("Priority", "Urgent"), ("Tag", "#XI7391")]))
+    }
+
+    @Test func theWorkstreamIsNamedWhenTopicsNameIt() throws {
+        let item = try found("## 🟡 To Do\n- [ ] [#XI7391] Reply to Priya\n  - Topic: #BBBB\n", subject: "Reply")
+        let topics = TopicsFileParser.parse("# Topics\n\n## [#BBBB] Billing cleanup\n## [#IOTA] Rooms\n")
+        let name = ActionItemPage.workstreamName(item.task.fields.topic, in: topics)
+        #expect(name == "Billing cleanup")
+        #expect(ActionItemPage.workstreamName("NTX", in: topics) == nil)
+        #expect(ActionItemPage.workstreamName(nil, in: topics) == nil)
+        let got = ActionItemPage.facts(task: item.task, section: item.section, note: nil, workstreamName: name,
+                                       calendar: Self.utc, locale: Self.locale)
+        #expect(got == facts([("Priority", "To Do"), ("Workstream", "Billing cleanup"), ("Tag", "#XI7391")]))
     }
 
     @Test func readOnlyLineNamesTheDay() {

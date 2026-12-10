@@ -15,10 +15,14 @@ struct BriefingPageFrame<Header: View, Content: View, Bar: View>: View {
     let header: Header
     let content: Content
     let bar: Bar
+    /// False when the content lays out its own scrolling (`BriefingPageColumns`): it then fills the space
+    /// between the header and the bar.
+    let scrollsContent: Bool
 
     init(crumbs: [BriefingBreadcrumb.Crumb], pager: BriefingPager.Position?, onBack: @escaping () -> Void,
          onCrumb: @escaping (BriefingBreadcrumb.Crumb.Target) -> Void, onPage: @escaping (UUID) -> Void,
-         @ViewBuilder header: () -> Header, @ViewBuilder content: () -> Content, @ViewBuilder bar: () -> Bar) {
+         scrollsContent: Bool = true, @ViewBuilder header: () -> Header, @ViewBuilder content: () -> Content,
+         @ViewBuilder bar: () -> Bar) {
         self.crumbs = crumbs
         self.pager = pager
         self.onBack = onBack
@@ -27,6 +31,7 @@ struct BriefingPageFrame<Header: View, Content: View, Bar: View>: View {
         self.header = header()
         self.content = content()
         self.bar = bar()
+        self.scrollsContent = scrollsContent
     }
 
     var body: some View {
@@ -34,9 +39,14 @@ struct BriefingPageFrame<Header: View, Content: View, Bar: View>: View {
             breadcrumbRow
             EditorialRule()
             header
-            ScrollView {
+            if scrollsContent {
+                ScrollView {
+                    content
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                }
+            } else {
                 content
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
             bar
         }

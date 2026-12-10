@@ -9,7 +9,7 @@ import Testing
 @MainActor
 @Suite("Briefing pages render", .serialized)
 struct BriefingPageRenderTests {
-    private static let day = "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n- [ ] [#IOTA] Book the room\n"
+    private nonisolated static let day = "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n- [ ] [#IOTA] Book the room\n"
     /// Gregorian in the machine's zone: the day files are named in it (`ActionItemsDay`).
     private static let calendar: Calendar = {
         var c = Calendar(identifier: .gregorian)
@@ -101,6 +101,68 @@ struct BriefingPageRenderTests {
         #expect(button("Open on today", in: nodes) != nil, "\(dump)")
         #expect(button("Done", in: nodes) == nil, "an earlier day offers Done:\n\(dump)")
         #expect(button("Snooze", in: nodes) == nil, "an earlier day offers Snooze:\n\(dump)")
+        // Only the write controls go: Copy stays after the read-only line, and so does the launch menu, as on
+        // an earlier day's card.
+        #expect(nodes.contains { $0.role == "AXButton" && $0.label.contains("Copy") }, "no Copy:\n\(dump)")
+        #expect(nodes.contains { $0.label == "Launch in Claude" }, "no launch menu:\n\(dump)")
+        #expect(button("Start an agent session", in: nodes) == nil, "\(dump)")
+    }
+
+    /// An action item with every kind of reference, a named workstream and a `/scout-plan` estimate, and a
+    /// done one with its time logged.
+    private static let richDay = """
+        # Day
+
+        ## 🔴 Urgent
+        - [ ] [#XI7391] Reply to Priya
+          - Topic: #BBBB
+          - Refs: [[people/priya]] · #IOTA · #NTX · the demo
+          - estimate: 45m
+        - [ ] [#IOTA] Book the room
+
+        ## ✅ Done
+        - [x] Send the notes
+          - actual: 1h (2026-12-08)
+
+        """
+
+    private func richVault() async throws -> SmokeVault {
+        let vault = try await vault(Self.richDay)
+        try "# Topics\n\n## [#BBBB] Billing cleanup\n"
+            .write(to: vault.state.actionItemsDirectory.appendingPathComponent("topics.md"),
+                   atomically: true, encoding: .utf8)
+        return vault
+    }
+
+    /// The prototype's `refLinks`: a note and a cross-ref open in the app (a button each), a plain reference
+    /// is an inert row (text, no button).
+    @Test func referencesListEveryKind() async throws {
+        let vault = try await richVault(); defer { vault.tearDown() }
+        let nodes = await nodes(vault, route: .item(Self.replyToPriya))
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        #expect(nodes.shows("References"), "\(dump)")
+        for title in ["priya", "#IOTA", "#NTX"] {
+            #expect(nodes.contains { $0.role == "AXButton" && $0.label.hasPrefix(title) }, "no \(title) row:\n\(dump)")
+        }
+        #expect(nodes.shows("the demo"), "no plain reference row:\n\(dump)")
+        #expect(!nodes.contains { $0.role == "AXButton" && $0.label.hasPrefix("the demo") },
+                "a plain reference is a button:\n\(dump)")
+    }
+
+    /// The workstream by its name from `topics.md`, in the header and the Details; the `/scout-plan` chip as
+    /// the card shows it.
+    @Test func theWorkstreamByNameAndThePlanChip() async throws {
+        let vault = try await richVault(); defer { vault.tearDown() }
+        let nodes = await nodes(vault, route: .item(Self.replyToPriya))
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        #expect(nodes.shows("Workstream Billing cleanup"), "no workstream chip:\n\(dump)")
+        #expect(nodes.shows("Billing cleanup"), "\(dump)")
+        #expect(!nodes.shows("#BBBB"), "the workstream shows as its tag:\n\(dump)")
+        #expect(nodes.shows("45m"), "no plan chip:\n\(dump)")
+
+        let done = await self.nodes(vault, route: .item(ActionItemKey(tag: nil, subject: "Send the notes", place: 0, done: true)))
+        let doneDump = done.map(\.description).joined(separator: "\n")
+        #expect(done.shows("Done · 1h"), "no done-with-actual chip:\n\(doneDump)")
     }
 
     @Test func aDoneItemPageOffersReopen() async throws {

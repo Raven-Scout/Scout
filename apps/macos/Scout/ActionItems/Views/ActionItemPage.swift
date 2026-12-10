@@ -17,6 +17,8 @@ struct ActionItemPage: View {
     let displayedDate: Date
     let today: Date
     let scoutDirectory: URL
+    /// Where `topics.md` and `topic-names.md` name the workstreams.
+    let actionItemsDirectory: URL
     let crumbs: [BriefingBreadcrumb.Crumb]
     let pager: BriefingPager.Position?
     /// The shared write path (`ActionItemWrites.submit`), with the page's own follow-up after a Done or a
@@ -27,53 +29,73 @@ struct ActionItemPage: View {
     let onPage: (UUID) -> Void
     /// Pushes a note page; every note link on this page goes through it.
     let openNote: (String) -> Void
+    /// A cross-ref (`#TAG`): its action item's page, or a toast when the shown day has none.
+    let openCrossRef: (String) -> Void
     let openOnToday: () -> Void
 
-    /// The context note as read in `.task`, never in `body`.
+    /// The context note as read in `.task`, never in `body`, with what is worked out from it there.
     @State private var note: TaskContextNote.Note?
     @State private var noteBlocks: [MarkdownBodyBlock] = []
+    @State private var linked: [LinkedNotes.Entry] = []
     /// Whether the read has run, so the page doesn't say "no context note yet" before it looked.
     @State private var noteRead = false
-    @State private var sideBeside = true
+    /// The workstream's name from `topics.md` (or the user's from `topic-names.md`), read in `.task`.
+    @State private var workstreamName: String?
     @State private var snoozeShown = false
     /// The "Start an agent session" prompt is open.
     @State private var asking = false
     @State private var editorFocused = false
-    @State private var inlineError: String?
+    /// A Done, Snooze or Reopen that did not land, shown at the bar it was pressed in.
+    @State private var barError: String?
+    /// A comment write that did not land, shown under the comments.
+    @State private var commentError: String?
     @FocusState private var pageFocused: Bool
     /// Off while the engine check fails; the page's day decides the rest (`dayWritable`).
     @Environment(\.actionItemsWritesEnabled) private var writesEnabled
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
 
+    /// Who sets the page's own note and cross-ref actions (`StableAction`), over the window's.
+    private static let actionOwner = "action item page"
+
     // MARK: - What the page says
 
-    /// Priority (the section title), Workstream (`fields.topic` as its tag, "#BBBB", when set), Tag ("#XI7391"),
-    /// Note created / Note updated (when the frontmatter has them), in that order.
+    /// Priority (the section title), Workstream (its name from `topics.md`, else its tag, "#BBBB", when set),
+    /// Tag ("#XI7391"), Note created / Note updated (when the frontmatter has them), in that order.
     static func facts(task: ActionTask, section: ActionSection, note: TaskContextNote.Note?,
-                      calendar: Calendar, locale: Locale) -> [Fact] {
+                      workstreamName: String? = nil, calendar: Calendar, locale: Locale) -> [Fact] {
         var facts = [Fact(label: "Priority", value: section.title)]
-        if let topic = task.fields.topic, !topic.isEmpty { facts.append(Fact(label: "Workstream", value: "#\(topic)")) }
+        if let topic = task.fields.topic, !topic.isEmpty {
+            facts.append(Fact(label: "Workstream", value: workstreamName ?? "#\(topic)"))
+        }
         if let tag = task.shortPrefix { facts.append(Fact(label: "Tag", value: "#\(tag)")) }
         if let created = note?.frontmatter.created {
-            facts.append(Fact(label: "Note created",
-                              value: NoteFrontmatter.dayString(created, calendar: calendar, locale: locale)))
+            facts.append(Fact(label: "Note created", value: PageDates.long(created, calendar: calendar, locale: locale)))
         }
         if let updated = note?.frontmatter.updated {
-            facts.append(Fact(label: "Note updated",
-                              value: NoteFrontmatter.dayString(updated, calendar: calendar, locale: locale)))
+            facts.append(Fact(label: "Note updated", value: PageDates.long(updated, calendar: calendar, locale: locale)))
         }
         return facts
     }
 
+    /// The name `topics` gives the workstream `tag`, when one does.
+    static func workstreamName(_ tag: String?, in topics: [TopicMeta]) -> String? {
+        guard let tag, !tag.isEmpty else { return nil }
+        let name = topics.first { $0.tag.uppercased() == tag.uppercased() }?.displayTitle
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return name?.isEmpty == false ? name : nil
+    }
+
     /// "Read only: this is Tuesday, December 8."
     static func readOnlyLine(day: Date, calendar: Calendar, locale: Locale) -> String {
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.locale = locale
-        formatter.setLocalizedDateFormatFromTemplate("EEEEMMMMd")
-        return "Read only: this is \(formatter.string(from: day))."
+        "Read only: this is \(PageDates.template("EEEEMMMMd", day, calendar: calendar, locale: locale))."
+    }
+
+    /// The `/scout-plan` chip's text, as the card shows it (`TaskStatusLabels`): "10:00-10:45 · 45m", or
+    /// "Done · 1h" once the action item is done with its time logged. Nil for a snoozed action item (its own
+    /// chip says so) and when the plan has nothing.
+    static func statusChip(_ task: ActionTask, today: Date) -> TaskStatusLabels.TrailingStatus {
+        TaskStatusLabels.trailingStatus(task, fields: .init(), today: today)
     }
 
     /// The shown day takes writes (`DayWriteRule`); an earlier day is read only.
@@ -87,10 +109,11 @@ struct ActionItemPage: View {
     // MARK: - Body
 
     var body: some View {
-        BriefingPageFrame(crumbs: crumbs, pager: pager, onBack: onBack, onCrumb: onCrumb, onPage: onPage) {
+        BriefingPageFrame(crumbs: crumbs, pager: pager, onBack: onBack, onCrumb: onCrumb, onPage: onPage,
+                          scrollsContent: false) {
             header
         } content: {
-            grid
+            BriefingPageColumns { mainColumn } side: { sideColumn }
         } bar: {
             bar
         }
@@ -103,13 +126,21 @@ struct ActionItemPage: View {
             return .handled
         }
         .onPreferenceChange(CommentEditorFocusedKey.self) { focused in
-            // A comment sent or cancelled, or the prompt closed, takes its field away: the page has the keys
-            // again.
+            // A comment sent or cancelled, the box let go with Esc, or the prompt closed, takes its field away:
+            // the page has the keys again.
             if editorFocused, !focused { pageFocused = true }
             editorFocused = focused
         }
         .onChange(of: asking) { _, open in if !open { pageFocused = true } }
         .onChange(of: snoozeShown) { _, open in if !open { pageFocused = true } }
+        // The day turned read only (midnight, or the page shows an earlier day now): the prompt and the
+        // popover go, and the keys come back to the page. A comment draft stays, in its disabled box.
+        .onChange(of: dayWritable) { _, writable in
+            guard !writable else { return }
+            asking = false
+            snoozeShown = false
+        }
+        .pageTakesKeysBackOnClick { BriefingPageKeys.reclaim($pageFocused) }
         // A turn later: until then the page's focus sink isn't in its window, and the focus would be dropped.
         .onAppear { DispatchQueue.main.async { pageFocused = true } }
         .task(id: task.shortPrefix) {
@@ -119,12 +150,33 @@ struct ActionItemPage: View {
             noteBlocks = read.map { MarkdownBodyBlock.blocks(from: $0.body) } ?? []
             noteRead = true
         }
+        // The action item's own links follow each reparse; the note's, each read.
+        .task(id: LinkedKey(task: task, note: note?.body)) {
+            linked = LinkedNotes.collect(task: task, contextNote: note?.body)
+        }
+        .task(id: task.fields.topic) {
+            workstreamName = Self.workstreamName(task.fields.topic,
+                                                 in: TopicsFileLoader.load(from: actionItemsDirectory))
+        }
         // One way to open a note from the Daily Briefing: on the stack. A note reference and a wikilink in
-        // the action item's text open here exactly like a linked note.
-        .environment(\.openKBNote, StableAction { openNote($0) })
-        // Cleared first: every `StableAction` compares equal, so SwiftUI keeps the window's (which opens the
-        // Knowledge Base) when one is written straight over it.
-        .environment(\.openKBNote, nil)
+        // the action item's text open here exactly like a linked note, and a cross-ref opens its page.
+        .environment(\.openKBNote, StableAction(owner: Self.actionOwner) { openNote($0) })
+        .environment(\.revealTaggedTask, StableAction(owner: Self.actionOwner) { openCrossRef($0) })
+    }
+
+    /// What `LinkedNotes.collect` reads: the action item's text and links, and the note's body.
+    private struct LinkedKey: Equatable {
+        let subject: String
+        let body: String
+        let links: [TaskDeepLink]
+        let note: String?
+
+        init(task: ActionTask, note: String?) {
+            subject = task.subject
+            body = task.body
+            links = task.deepLinks
+            self.note = note
+        }
     }
 
     private func perform(_ action: ActionItemPageKeys.Action) {
@@ -144,63 +196,62 @@ struct ActionItemPage: View {
         Task { await runOp(op) }
     }
 
-    /// Sends `op` and keeps a failure on the page. Returns whether it landed, so the composer keeps its text
-    /// when it did not.
+    /// Sends `op` and keeps a failure on the page: a comment's under the comments, any other at the bar.
+    /// Returns whether it landed, so the composer keeps its text when it did not.
     @discardableResult
     private func runOp(_ op: WriteOp) async -> Bool {
+        let isComment: Bool = {
+            switch op {
+            case .addComment, .editComment, .deleteComment: return true
+            default: return false
+            }
+        }()
+        let failure: String?
         do {
             try await onOp(op, task.lineNumber)
-            inlineError = nil
-            return true
+            failure = nil
         } catch let err as ActionItemsWriterError {
             let problem = WriteProblem.from(err, action: "save that change")
-            inlineError = "\(problem.title). \(problem.message)"
+            failure = "\(problem.title). \(problem.message)"
         } catch {
-            inlineError = error.localizedDescription
+            failure = error.localizedDescription
         }
-        return false
+        if isComment { commentError = failure } else { barError = failure }
+        return failure == nil
     }
 
     // MARK: - Header (the prototype's `.mh`)
 
     private var header: some View {
-        VStack(spacing: 0) {
-            HStack(alignment: .top, spacing: 14) {
-                Circle()
-                    .fill(DS.priorityColor(kind))
-                    .frame(width: 10, height: 10)
-                    .padding(.top, 14)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 8) {
-                    InlineMarkdownText(task.subject)
-                        .dsFont(.display, .serif, weight: .medium)
-                        .foregroundStyle(task.done ? DS.Ink.p3 : DS.Ink.p1)
-                        .strikethrough(task.done, color: DS.Ink.decorative)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: 900, alignment: .leading)
-                        .accessibilityAddTraits(.isHeader)
-                    metaChips
-                }
-            }
-            .padding(.horizontal, 40)
-            .padding(.top, 24)
-            .padding(.bottom, 16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            // The page's own place for the keyboard cursor, while the page holds the keys.
-            .dsCursorRing(pageOwnsKeys, cornerRadius: 10, outset: -4)
-            EditorialRule()
+        BriefingPageHeader(dot: DS.priorityColor(kind), ringed: pageOwnsKeys) {
+            InlineMarkdownText(task.subject)
+                .foregroundStyle(task.done ? DS.Ink.p3 : DS.Ink.p1)
+                .strikethrough(task.done, color: DS.Ink.decorative)
+        } meta: {
+            metaChips
         }
     }
 
-    /// Priority, workstream, tag, then where it came from: carried in, snoozed until.
+    /// Priority, workstream, tag, the `/scout-plan` chip, then where it came from: carried in, snoozed until.
     private var metaChips: some View {
         HStack(spacing: 8) {
             DSPill(section.title, tone: kind == .urgent ? .urgent : .neutral)
             if let topic = task.fields.topic, !topic.isEmpty {
-                Text("#\(topic)").dsTag(.mono)
+                workstreamChip(topic)
             }
             if let tag = task.shortPrefix {
                 Text("#\(tag)").dsTag(.mono)
+            }
+            switch Self.statusChip(task, today: today) {
+            case .done(let label):
+                DSPill(label, tone: .ok)
+            case .plan(let label):
+                Label(label, systemImage: "clock")
+                    .labelStyle(ChipLabelStyle())
+                    .dsTag(.mono)
+                    .help(TaskStatusLabels.planChipHelp(task.plan))
+            case .snoozed, .none:
+                EmptyView()
             }
             if let carried = task.carriedInFrom {
                 Label("carried \(shortDay(carried))", systemImage: "calendar")
@@ -215,43 +266,27 @@ struct ActionItemPage: View {
         }
     }
 
+    /// The prototype's workstream tag: its name in the sans voice with the workstream mark, apart from the
+    /// action item's own mono `#TAG`. Without a name, the tag as the day file writes it.
+    @ViewBuilder
+    private func workstreamChip(_ topic: String) -> some View {
+        if let workstreamName {
+            Label(workstreamName, systemImage: "square.stack.3d.up")
+                .labelStyle(ChipLabelStyle())
+                .dsTag()
+                .help("Workstream #\(topic)")
+                .accessibilityLabel("Workstream \(workstreamName)")
+        } else {
+            Text("#\(topic)").dsTag(.mono)
+        }
+    }
+
     /// "Dec 8".
     private func shortDay(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.locale = locale
-        formatter.setLocalizedDateFormatFromTemplate("MMMd")
-        return formatter.string(from: date)
+        PageDates.template("MMMd", date, calendar: calendar, locale: locale)
     }
 
-    // MARK: - The two columns (the prototype's `.dgrid`)
-
-    private var grid: some View {
-        Group {
-            if sideBeside {
-                HStack(alignment: .top, spacing: 36) {
-                    mainColumn
-                        .frame(maxWidth: 720, alignment: .leading)
-                    sideColumn
-                        .frame(width: BriefingLayout.railWidth)
-                }
-            } else {
-                VStack(alignment: .leading, spacing: 28) {
-                    mainColumn
-                    sideColumn
-                }
-            }
-        }
-        .padding(.horizontal, 40)
-        .padding(.top, 22)
-        .padding(.bottom, 28)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        // Only the boolean is kept, read from the page's width, which the columns cannot change.
-        .onGeometryChange(for: Bool.self) {
-            $0.size.width >= BriefingLayout.minListWidth + BriefingLayout.railWidth
-        } action: { sideBeside = $0 }
-    }
+    // MARK: - Main column (the prototype's `.dcol`)
 
     private var mainColumn: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -297,7 +332,7 @@ struct ActionItemPage: View {
     /// "action-items/context/XI7391.md · updated December 8, 2026".
     private func notePlace(_ note: TaskContextNote.Note) -> String {
         guard let updated = note.frontmatter.updated else { return note.path }
-        return "\(note.path) · updated \(NoteFrontmatter.dayString(updated, calendar: calendar, locale: locale))"
+        return "\(note.path) · updated \(PageDates.long(updated, calendar: calendar, locale: locale))"
     }
 
     private var comments: some View {
@@ -311,15 +346,17 @@ struct ActionItemPage: View {
             if !task.comments.isEmpty {
                 CommentListView(comments: task.comments, onEdit: editComment, onDelete: deleteComment)
             }
-            if CommentRules.canComment(task), dayWritable {
-                CommentComposerView(task: task, displayedDate: displayedDate) { text in
+            // Open from the start, as the prototype's box is. On a day that turned read only it stays, disabled,
+            // so a draft written before midnight is not lost.
+            if CommentRules.canComment(task) {
+                CommentComposerView(task: task, displayedDate: displayedDate, expanded: true) { text in
                     await runOp(.addComment(subject: task.matchableSubject, shortPrefix: task.shortPrefix,
                                             text: text, author: CommentAuthor.configuredName()))
                 }
-                .disabled(!writesEnabled)
+                .disabled(!writable)
             }
-            if let inlineError {
-                Text(inlineError)
+            if let commentError {
+                Text(commentError)
                     .font(DS.font(.caption))
                     .foregroundStyle(DS.Status.err)
                     .textSelection(.enabled)
@@ -349,15 +386,14 @@ struct ActionItemPage: View {
     // MARK: - Side column (the prototype's `.drail`)
 
     private var sideColumn: some View {
-        let facts = Self.facts(task: task, section: section, note: note, calendar: calendar, locale: locale)
-        let links = task.deepLinks.filter { $0.openURL != nil }
-        let linked = LinkedNotes.collect(task: task, contextNote: note?.body)
+        let facts = Self.facts(task: task, section: section, note: note, workstreamName: workstreamName,
+                               calendar: calendar, locale: locale)
         return VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 10) {
                 PageSectionLabel("Details")
                 PageFactList(facts: facts)
             }
-            if !links.isEmpty {
+            if !task.deepLinks.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     PageSectionLabel("References")
                     TaskLinksView(links: task.deepLinks, asRows: true)
@@ -371,7 +407,7 @@ struct ActionItemPage: View {
                             PageLinkRow(title: entry.name, systemImage: "doc.text",
                                         sublabel: entry.place == .actionItem
                                             ? "linked on the action item" : "linked in the context note",
-                                        external: false, help: entry.target) {
+                                        opens: .inApp, help: entry.target) {
                                 openNote(entry.target)
                             }
                         }
@@ -389,24 +425,30 @@ struct ActionItemPage: View {
                 PromptBox(context: agentContext, session: task.fields.session, scoutDirectory: scoutDirectory,
                           isOpen: $asking, leadingInset: 0)
             }
+            if let barError {
+                Text(barError)
+                    .font(DS.font(.caption))
+                    .foregroundStyle(DS.Status.err)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack(spacing: 8) {
-                if dayWritable {
-                    if task.done {
-                        DSPill("Done", tone: .ok)
-                    }
-                    TaskActionsView(task: task, kind: kind, displayedDate: displayedDate,
-                                    scoutDirectory: scoutDirectory, doneShortcut: nil,
-                                    onOp: { op in _ = await runOp(op) },
-                                    startAgent: { asking = true },
-                                    snoozeShown: $snoozeShown)
-                } else {
+                if !dayWritable {
+                    // The prototype's `.pastnote`, then only what does not write: the agent and Copy.
                     Text(Self.readOnlyLine(day: displayedDate, calendar: calendar, locale: locale))
                         .font(DS.font(.body))
                         .foregroundStyle(DS.Ink.p2)
                     Button("Open on today", action: openOnToday)
                         .buttonStyle(.ds(.link, size: .small))
-                    Spacer(minLength: 0)
+                } else if task.done {
+                    DSPill("Done", tone: .ok)
                 }
+                TaskActionsView(task: task, kind: kind, displayedDate: displayedDate,
+                                scoutDirectory: scoutDirectory, doneShortcut: nil,
+                                onOp: { op in _ = await runOp(op) },
+                                startAgent: dayWritable ? { asking = true } : nil,
+                                snoozeShown: $snoozeShown,
+                                writeControls: dayWritable)
             }
         }
         .padding(.horizontal, 40)
@@ -420,53 +462,6 @@ struct ActionItemPage: View {
     private func agentContext() -> String {
         BoardPrompt.step(task, state: TaskCardView.plainState(task, kind: kind),
                          contextNote: TaskContextNote.load(tag: task.shortPrefix, scoutDirectory: scoutDirectory))
-    }
-}
-
-/// A section label on a page (the prototype's `h3.mh5`): small, uppercase, spaced.
-struct PageSectionLabel: View {
-    let title: String
-
-    init(_ title: String) { self.title = title }
-
-    var body: some View {
-        // Upper case in the string, not `.textCase`: that would upper-case the spoken label too.
-        Text(title.uppercased())
-            .font(DS.font(.caption, weight: .semibold))
-            .tracking(0.7)
-            .foregroundStyle(DS.Ink.p2)
-            .lineLimit(1)
-            .fixedSize()
-            .accessibilityLabel(title)
-            .accessibilityAddTraits(.isHeader)
-    }
-}
-
-/// The prototype's `.facts` in one column: a label over its value per cell, hairlines between. Shared by the
-/// Daily Briefing's pages.
-struct PageFactList: View {
-    let facts: [ActionItemPage.Fact]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(facts.enumerated()), id: \.offset) { index, fact in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(fact.label)
-                        .font(DS.font(.caption))
-                        .foregroundStyle(DS.Ink.p3)
-                    Text(fact.value)
-                        .font(DS.font(.body, weight: .medium))
-                        .foregroundStyle(DS.Ink.p1)
-                        .textSelection(.enabled)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .overlay(alignment: .top) { if index > 0 { EditorialRule() } }
-                .accessibilityElement(children: .combine)
-            }
-        }
-        .editorialCard(padding: 0, cornerRadius: 10)
     }
 }
 

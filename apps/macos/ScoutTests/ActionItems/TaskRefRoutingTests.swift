@@ -19,6 +19,17 @@ struct TaskRefRoutingTests {
                       bullets: [], tables: [], subheads: [], collapsed: [])
     }
 
+    // MARK: - Stable actions
+
+    /// One owner's actions compare equal across renders, whatever their closures; an override by another
+    /// owner is a different value, so it reaches the views under it.
+    @Test func aStableActionComparesByItsOwner() {
+        #expect(StableAction<String> { _ in } == StableAction<String> { _ in })
+        #expect(StableAction<String>(owner: "page") { _ in } == StableAction<String>(owner: "page") { _ in })
+        #expect(StableAction<String>(owner: "page") { _ in } != StableAction<String> { _ in })
+        #expect(StableAction<String>(owner: "page") { _ in } != StableAction<String>(owner: "note page") { _ in })
+    }
+
     // MARK: - Chip targets
 
     @Test func entityChipTargetsTheNoteAndKeepsObsidianAsFallback() {

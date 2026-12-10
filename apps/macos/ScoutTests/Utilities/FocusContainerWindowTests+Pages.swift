@@ -349,10 +349,12 @@ extension FocusContainerWindowTests {
             .environmentObject(vault.state.vaultUndo)
     }
 
-    /// The list's keys (its focus sink) or a text control: the header's search, a comment editor. With
-    /// Keyboard navigation off these are all Tab reaches, so under a page none of them may.
-    private func listHolds(_ window: NSWindow) -> Bool {
+    /// The list's keys (its focus sink) or a text control: the header's search (a field, or its field
+    /// editor), a card's comment editor. With Keyboard navigation off these are all Tab reaches, so under a
+    /// page none of them may. `pageEditor`: the page's own comment box, always open, which Tab may reach.
+    private func listHolds(_ window: NSWindow, pageEditor: NSTextView? = nil) -> Bool {
         let responder = window.firstResponder
+        if let pageEditor, responder === pageEditor { return false }
         return responder is DSFocusSinkView || responder is NSText || responder is NSTextField
     }
 
@@ -367,7 +369,14 @@ extension FocusContainerWindowTests {
             // The page holds the keys on its own sink as it opens; that one is the page's, not the list's.
             let pageSink = try #require(window.firstResponder as? DSFocusSinkView,
                                         "the page didn't take the keys: \(responder(window))")
-            @MainActor func listHolds() -> Bool { window.firstResponder !== pageSink && self.listHolds(window) }
+            // The page's comment box is open from the start; find it by clicking into it, then hand the keys back.
+            let pageEditor = try #require(try await focusCommentBox(in: window), "no comment box on the page")
+            WindowEvents.press(Self.escape, in: window)
+            try await settle()
+            try #require(window.firstResponder === pageSink, "Esc didn't give the page its keys back")
+            @MainActor func listHolds() -> Bool {
+                window.firstResponder !== pageSink && self.listHolds(window, pageEditor: pageEditor)
+            }
             var reached: [String] = []
             for press in 1...10 {
                 WindowEvents.press(WindowEvents.tab, in: window)
@@ -437,9 +446,12 @@ extension FocusContainerWindowTests {
 
     /// The Daily Briefing with `route` open, its writes recorded, and notes opening the way the window opens
     /// them (`MainWindowView`): on the Knowledge Base, through `AppState`.
-    private func pageBriefing(_ vault: SmokeVault, _ box: ActionItemsWriterBox, route: BriefingRoute) -> some View {
+    private func pageBriefing(_ vault: SmokeVault, _ box: ActionItemsWriterBox, route: BriefingRoute,
+                              startingOn: Date? = nil, now: @escaping () -> Date = { ActionItemsDay.today() })
+        -> some View {
         ActionItemsView(scoutDirectory: vault.state.scoutDirectory,
-                        actionItemsDirectory: vault.state.actionItemsDirectory, startingRoute: route)
+                        actionItemsDirectory: vault.state.actionItemsDirectory, startingOn: startingOn,
+                        startingRoute: route, now: now)
             .environmentObject(vault.state.actionItemsDocumentService)
             .environmentObject(box)
             .environmentObject(vault.state.actionItemsEnvState)
@@ -452,17 +464,38 @@ extension FocusContainerWindowTests {
     /// Clicks the middle of the first button whose name starts with `name`, found in the window's
     /// accessibility tree. False when there is none.
     private func clickButton(_ name: String, in window: NSWindow) async throws -> Bool {
+        try await clickNode(in: window) { $0.role == "AXButton" && $0.label.hasPrefix(name) }
+    }
+
+    /// Clicks the first node `matches` picks, `x` points in from its left edge (its middle when nil).
+    private func clickNode(in window: NSWindow, x: CGFloat? = nil,
+                           _ matches: (AccessibilityTree.Node) -> Bool) async throws -> Bool {
         let host = try #require(window.contentView)
         let nodes = await AccessibilityTree.nodes(in: host)
-        guard let node = nodes.first(where: { $0.role == "AXButton" && $0.label.hasPrefix(name) }),
-              node.frame != .zero else {
-            Issue.record("no \(name) button:\n\(nodes.map { "\($0.description) \($0.frame)" }.joined(separator: "\n"))")
+        guard let node = nodes.first(where: matches), node.frame != .zero else {
+            Issue.record("no such node:\n\(nodes.map { "\($0.description) \($0.frame)" }.joined(separator: "\n"))")
             return false
         }
-        let point = window.convertPoint(fromScreen: NSPoint(x: node.frame.midX, y: node.frame.midY))
+        let point = window.convertPoint(fromScreen: NSPoint(x: x.map { node.frame.minX + $0 } ?? node.frame.midX,
+                                                            y: node.frame.midY))
         WindowEvents.click(point, in: window)
         try await settle(400)
         return true
+    }
+
+    /// Puts the keys in the page's comment box, which is open from the start. Not by a click: in this
+    /// harness a synthetic click reaches a SwiftUI `TextEditor`'s text view but does not make it first
+    /// responder (one into selectable text does), so this does what the click does, by the text view the
+    /// click would hit.
+    private func focusCommentBox(in window: NSWindow) async throws -> NSTextView? {
+        let host = try #require(window.contentView)
+        let nodes = await AccessibilityTree.nodes(in: host)
+        guard let node = nodes.first(where: { $0.role == "AXTextArea" }), node.frame != .zero else { return nil }
+        let point = window.convertPoint(fromScreen: NSPoint(x: node.frame.midX, y: node.frame.midY))
+        guard let text = host.hitTest(point) as? NSTextView,
+              window.makeFirstResponder(text) else { return nil }
+        try await settle(300)
+        return window.firstResponder === text ? text : nil
     }
 
     private func markDoneCalls(_ recorder: RecordingRunner) async -> Int {
@@ -496,7 +529,7 @@ extension FocusContainerWindowTests {
             let window = try await open(pageBriefing(vault, box, route: .item(Self.replyToPriya)),
                                         width: 1100, height: 700)
             defer { window.close() }
-            try #require(try await clickButton("Add comment", in: window), "no Add comment on the page")
+            try #require(try await focusCommentBox(in: window) != nil, "no comment box on the page")
             WindowEvents.type("ad", in: window)
             try await settle(400)
             let editor = window.firstResponder as? NSTextView
@@ -507,25 +540,35 @@ extension FocusContainerWindowTests {
         }
     }
 
-    @Test("Esc in the page's comment box closes the box, not the page")
-    func escInTheCommentBoxClosesTheBoxNotThePage() async throws {
+    @Test("Esc in the page's comment box gives the page its keys back and keeps the draft")
+    func escInTheCommentBoxKeepsTheDraft() async throws {
         try await KeyWindowGate.run {
-            let (vault, _, box) = try await pageVault()
+            let (vault, recorder, box) = try await pageVault()
             defer { vault.tearDown() }
             let window = try await open(pageBriefing(vault, box, route: .item(Self.replyToPriya)),
                                         width: 1100, height: 700)
             defer { window.close() }
-            try #require(try await clickButton("Add comment", in: window), "no Add comment on the page")
+            let pageSink = try #require(window.firstResponder as? DSFocusSinkView,
+                                        "the page didn't take the keys: \(responder(window))")
+            let editor = try #require(try await focusCommentBox(in: window), "no comment box on the page")
             WindowEvents.type("x", in: window)
             try await settle()
-            try #require(window.firstResponder is NSTextView, "the comment box didn't take the keys")
             WindowEvents.press(Self.escape, in: window)
             try await settle(400)
             let nodes = await AccessibilityTree.nodes(in: try #require(window.contentView))
             let dump = nodes.map(\.description).joined(separator: "\n")
-            #expect(nodes.contains { $0.role == "AXButton" && $0.label == "Add comment" },
-                    "the comment box is still open:\n\(dump)")
             #expect(nodes.contains { $0.label == "Previous action item" }, "Esc closed the page:\n\(dump)")
+            #expect(window.firstResponder === pageSink, "the keys are on \(responder(window))")
+            #expect(editor.string == "x", "Esc changed the draft: \(editor.string)")
+            // The page's own keys work again.
+            WindowEvents.press(Self.d, in: window)
+            var calls = 0
+            for _ in 0..<20 {
+                calls = await markDoneCalls(recorder)
+                if calls > 0 { break }
+                try await settle(100)
+            }
+            #expect(calls == 1, "D after Esc made \(calls) mark-done calls")
         }
     }
 
@@ -568,6 +611,156 @@ extension FocusContainerWindowTests {
             #expect(breadcrumbEnd != nil, "the crumbs don't end in priya:\n\(dump)")
             #expect(nodes.contains { $0.role == "AXButton" && $0.label == "Reply to Priya" },
                     "the action item is not a crumb under the note:\n\(dump)")
+        }
+    }
+
+    private static let s = ("s", UInt16(1))
+
+    /// Polls for the engine's mark-done calls, up to 2 s.
+    private func waitForMarkDone(_ recorder: RecordingRunner) async throws -> Int {
+        var calls = 0
+        for _ in 0..<20 {
+            calls = await markDoneCalls(recorder)
+            if calls > 0 { break }
+            try await settle(100)
+        }
+        return calls
+    }
+
+    @Test("a click into the context note's text leaves the page its keys: D then marks done")
+    func aClickIntoTextKeepsThePageKeys() async throws {
+        try await KeyWindowGate.run {
+            let (vault, recorder, box) = try await pageVault()
+            defer { vault.tearDown() }
+            let context = vault.root.appendingPathComponent("action-items/context")
+            try FileManager.default.createDirectory(at: context, withIntermediateDirectories: true)
+            try "Waiting on Sam for the numbers.\n"
+                .write(to: context.appendingPathComponent("XI7391.md"), atomically: true, encoding: .utf8)
+            let window = try await open(pageBriefing(vault, box, route: .item(Self.replyToPriya)),
+                                        width: 1100, height: 700)
+            defer { window.close() }
+            try #require(try await clickNode(in: window, x: 12) {
+                $0.label.contains("Waiting on Sam") || $0.value.contains("Waiting on Sam")
+            }, "no note text on the page")
+            let afterClick = responder(window)
+            WindowEvents.press(Self.d, in: window)
+            let calls = try await waitForMarkDone(recorder)
+            #expect(calls == 1, "D after a click into the note did nothing; the click left the keys on \(afterClick)")
+        }
+    }
+
+    @Test("S on an action item page opens the Snooze popover")
+    func sOpensTheSnoozePopover() async throws {
+        try await KeyWindowGate.run {
+            let (vault, _, box) = try await pageVault()
+            defer { vault.tearDown() }
+            let window = try await open(pageBriefing(vault, box, route: .item(Self.replyToPriya)),
+                                        width: 1100, height: 700)
+            defer { window.close() }
+            @MainActor func popover() -> NSWindow? {
+                NSApp.windows.first { $0 !== window && $0.isVisible && String(describing: type(of: $0)).contains("Popover") }
+            }
+            try #require(popover() == nil, "a popover is open before S")
+            WindowEvents.press(Self.s, in: window)
+            try await settle(500)
+            let open = popover()
+            #expect(open != nil, "S opened no popover; the keys are on \(responder(window))")
+            open?.close()
+        }
+    }
+
+    @Test("a letter typed into the agent prompt is text, not a page key")
+    func aLetterInTheAgentPromptIsText() async throws {
+        try await KeyWindowGate.run {
+            let (vault, recorder, box) = try await pageVault()
+            defer { vault.tearDown() }
+            let window = try await open(pageBriefing(vault, box, route: .item(Self.replyToPriya)),
+                                        width: 1100, height: 700)
+            defer { window.close() }
+            try #require(try await clickButton("Start an agent session", in: window), "no agent button")
+            if !(window.firstResponder is NSText) {
+                try #require(try await clickNode(in: window) { $0.role == "AXTextField" }, "no prompt field")
+            }
+            WindowEvents.type("d", in: window)
+            try await settle(400)
+            let field = window.firstResponder as? NSTextView
+            #expect(field?.string == "d", "the keys aren't in the prompt: \(responder(window))")
+            #expect(await markDoneCalls(recorder) == 0, "d in the prompt marked the action item done")
+        }
+    }
+
+    @Test("a Done the clock refuses after midnight says so at the bar")
+    func aRefusedDoneSaysSoAtTheBar() async throws {
+        try await KeyWindowGate.run {
+            let (vault, recorder, box) = try await pageVault()
+            defer { vault.tearDown() }
+            final class Clock { var now = ActionItemsDay.today() }
+            let clock = Clock()
+            let window = try await open(pageBriefing(vault, box, route: .item(Self.replyToPriya),
+                                                     now: { clock.now }),
+                                        width: 1100, height: 700)
+            defer { window.close() }
+            clock.now = Calendar.current.date(byAdding: .day, value: 1, to: clock.now)!
+            WindowEvents.press(Self.d, in: window)
+            try await settle(600)
+            #expect(await markDoneCalls(recorder) == 0, "the refused Done reached the engine")
+            let nodes = await AccessibilityTree.nodes(in: try #require(window.contentView))
+            let dump = nodes.map { "\($0.description) \($0.frame)" }.joined(separator: "\n")
+            let message = nodes.first { $0.label.contains("This day is read only") || $0.value.contains("This day is read only") }
+            let found = try #require(message, "no refusal on the page:\n\(dump)")
+            // The bar is the page's last 100-odd points; the comments are far above it.
+            #expect(found.frame.minY - window.frame.minY < 140, "the refusal is not at the bar:\n\(dump)")
+        }
+    }
+
+    @Test("Open on today keeps the page and looks the action item up in today's file")
+    func openOnTodayReResolvesThePage() async throws {
+        try await KeyWindowGate.run {
+            let (vault, _, box) = try await pageVault("# Day\n\n## 🔴 Urgent\n- [ ] [#IOTA] Book the room\n")
+            defer { vault.tearDown() }
+            let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: ActionItemsDay.today())!
+            try "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n"
+                .write(to: vault.state.actionItemsDirectory
+                    .appendingPathComponent("action-items-\(ActionItemsDay.stem(for: yesterday)).md"),
+                       atomically: true, encoding: .utf8)
+            await vault.state.actionItemsDocumentService.load(date: yesterday)
+            let window = try await open(pageBriefing(vault, box, route: .item(Self.replyToPriya),
+                                                     startingOn: yesterday),
+                                        width: 1100, height: 700)
+            defer { window.close() }
+            try #require(try await clickButton("Open on today", in: window), "no Open on today")
+            var nodes: [AccessibilityTree.Node] = []
+            for _ in 0..<10 {
+                nodes = await AccessibilityTree.nodes(in: try #require(window.contentView))
+                if nodes.shows("#XI7391 is not in today's file.") { break }
+                try await settle(200)
+            }
+            let dump = nodes.map(\.description).joined(separator: "\n")
+            #expect(nodes.shows("#XI7391 is not in today's file."), "\(dump)")
+            #expect(!nodes.shows("Read only"), "the page still shows the earlier day:\n\(dump)")
+        }
+    }
+
+    @Test("a cross-ref on the page opens that action item's page; one the day lacks says so")
+    func aCrossRefOpensItsPage() async throws {
+        try await KeyWindowGate.run {
+            let (vault, _, box) = try await pageVault(
+                "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n  - Refs: #IOTA · #NTX\n- [ ] [#IOTA] Book the room\n")
+            defer { vault.tearDown() }
+            let window = try await open(pageBriefing(vault, box, route: .item(Self.replyToPriya)),
+                                        width: 1100, height: 700)
+            defer { window.close() }
+            try #require(try await clickButton("#NTX", in: window), "no #NTX row")
+            let toast = await AccessibilityTree.nodes(in: try #require(window.contentView))
+            #expect(toast.shows("#NTX is not in today's file."),
+                    "no toast for a cross-ref the day lacks:\n\(toast.map(\.description).joined(separator: "\n"))")
+            try #require(try await clickButton("#IOTA", in: window), "no #IOTA row")
+            let nodes = await AccessibilityTree.nodes(in: try #require(window.contentView))
+            let dump = nodes.map(\.description).joined(separator: "\n")
+            #expect(nodes.contains { $0.role == "AXButton" && $0.label == "Reply to Priya" },
+                    "Reply to Priya is not a crumb under the new page:\n\(dump)")
+            #expect(nodes.contains { ($0.role == "AXStaticText" || $0.role == "AXHeading") && $0.value == "Book the room" }
+                    || nodes.shows("Book the room"), "Book the room's page didn't open:\n\(dump)")
         }
     }
 

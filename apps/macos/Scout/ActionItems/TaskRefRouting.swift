@@ -4,19 +4,32 @@ import SwiftUI
 // entity chip opens its note in the Knowledge Base tab, a cross-ref chip
 // scrolls the list to the tagged item.
 
-/// A closure in the environment that compares equal to every other one.
+/// A closure in the environment that compares by its owner, never by the closure.
 /// The views reading these handlers are the Action Items cards (#83/#88 hot
 /// path); a bare closure is a new value on every parent body run, which
 /// would invalidate every card each time `AppState` publishes anything.
-/// Each handler routes to a stable owner, so skipping the update is safe.
+/// Each handler routes to a stable owner, so one owner's actions compare
+/// equal across renders and skipping the update is safe.
+///
+/// A view that overrides an action an ancestor set (a Daily Briefing page
+/// opening notes on its stack instead of the window's Knowledge Base) names
+/// itself as `owner`: a different owner is a different value, so SwiftUI
+/// hands the override down instead of keeping the ancestor's as unchanged.
 struct StableAction<Input>: Equatable {
+    /// Every action made without an owner shares this one.
+    static var sharedOwner: String { "" }
+
+    let owner: String
     let run: (Input) -> Void
 
-    init(_ run: @escaping (Input) -> Void) { self.run = run }
+    init(owner: String = sharedOwner, _ run: @escaping (Input) -> Void) {
+        self.owner = owner
+        self.run = run
+    }
 
     func callAsFunction(_ input: Input) { run(input) }
 
-    static func == (_: Self, _: Self) -> Bool { true }
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.owner == rhs.owner }
 }
 
 /// Opens a KB note by wikilink target (e.g. `people/alex`) in the Knowledge
