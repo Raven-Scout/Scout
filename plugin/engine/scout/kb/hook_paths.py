@@ -1073,16 +1073,17 @@ BARE_REPO_DEPTH = 3
 # reads ~6,000 entries in 25 ms; a folder of 5,000 notes passes.
 MAX_REMOVAL_ENTRIES = 50_000
 REMOVAL_WALK_SECONDS = 2.0
-# One hook call's walks: when it began, entries read so far, and each folder's answer (a path's spellings and
-# repeats cost one walk). begin_removal_walks() starts a call; a caller that never does (a direct call) gets a
-# fresh budget once the last one is older than a hook call can be.
-_WALKS: dict[str, Any] = {"start": None, "entries": 0, "cache": {}}
+# One hook call's walks: when it began, entries read and seconds spent walking so far (the walks' own time only:
+# a call slow for other reasons, a loaded machine, is no reason to refuse a removal: #985's round-3 CI), and each
+# folder's answer (a path's spellings and repeats cost one walk). begin_removal_walks() starts a call; a caller
+# that never does (a direct call) gets a fresh budget once the last one is older than a hook call can be.
+_WALKS: dict[str, Any] = {"start": None, "entries": 0, "spent": 0.0, "cache": {}}
 _WALK_CALL_SECONDS = 15.0
 
 
 def begin_removal_walks() -> None:
     """Start one hook call's budget and cache for :func:`_holds_a_bare_repository`."""
-    _WALKS.update(start=time.monotonic(), entries=0, cache={})
+    _WALKS.update(start=time.monotonic(), entries=0, spent=0.0, cache={})
 
 
 def _holds_a_bare_repository(folder: str) -> str | None:
@@ -1102,7 +1103,16 @@ def _holds_a_bare_repository(folder: str) -> str | None:
     cache: dict[str, str | None] = _WALKS["cache"]
     if folder in cache:
         return cache[folder]
-    deadline = _WALKS["start"] + REMOVAL_WALK_SECONDS
+    began = time.monotonic()
+    try:
+        found = _walk_levels(folder, began + REMOVAL_WALK_SECONDS - _WALKS["spent"])
+    finally:
+        _WALKS["spent"] += time.monotonic() - began
+    cache[folder] = found
+    return found
+
+
+def _walk_levels(folder: str, deadline: float) -> str | None:
     found: str | None = None
     level = [folder]
     for _ in range(BARE_REPO_DEPTH):
@@ -1115,7 +1125,6 @@ def _holds_a_bare_repository(folder: str) -> str | None:
                         if _WALKS["entries"] > MAX_REMOVAL_ENTRIES or (
                             _WALKS["entries"] % 256 == 0 and time.monotonic() > deadline
                         ):
-                            cache[folder] = TOO_MANY
                             return TOO_MANY
                         if _norm(entry.name) == ".git":
                             continue
@@ -1137,7 +1146,6 @@ def _holds_a_bare_repository(folder: str) -> str | None:
         level = below
     if time.monotonic() > deadline:
         found = found or TOO_MANY
-    cache[folder] = found
     return found
 
 

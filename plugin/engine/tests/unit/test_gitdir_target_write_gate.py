@@ -13,6 +13,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -240,6 +241,43 @@ def test_many_spellings_of_one_big_tree_cost_one_walk(
     assert gate.run(stdin=io.StringIO(json.dumps(body)), env={**base, **RUN}) is None
     body["tool_input"]["command"] = f"rm -rf {names}{code}"
     assert ".git" in _denied(gate.run(stdin=io.StringIO(json.dumps(body)), env={**base, **RUN}))
+
+
+def test_only_the_walks_own_time_counts(vault: Path, code: Path) -> None:
+    """#985's round-3 CI: the seconds are the walks' own, not the hook call's, so a call slow for other reasons (a
+    loaded runner, an unknown command word's checks) doesn't refuse a removal it never walked far for."""
+    hook_paths.begin_removal_walks()
+    hook_paths._WALKS["start"] -= hook_paths.REMOVAL_WALK_SECONDS + 1  # the call began long ago
+    assert hook_paths.removes_protected(code / "notes", vault, dict(os.environ)) is None
+    assert hook_paths.removes_protected(code, vault, dict(os.environ)) == hook_paths.GIT_DIR
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'f(){ cmd=$1; shift; $cmd "$@"; }; f git status',
+        'run(){ c=$1; shift; $c "$@"; }; run git status',
+        "trap 'rm -f /tmp/scout-x.$$' EXIT",
+        "c=$(echo unset); $c -m 'TMP_*'",
+        'f(){ "$@[1]" "$@[2]"; }; f cat notes/HEAD',
+        "hash c=/bin/cat; c notes/HEAD",
+    ],
+)
+def test_an_unresolved_command_word_in_a_big_folder_stays_allowed(
+    vault: Path, code: Path, command: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#985's round-3 CI: run where the folder holds more than the walk may read (the CI checkout), these walk only
+    what they may remove (`$@`, `TMP_*`, `/tmp/scout-x.N`), never the folder they run in or /tmp."""
+    walked: list[str] = []
+    real = hook_paths._holds_a_bare_repository
+    monkeypatch.setattr(hook_paths, "_holds_a_bare_repository", lambda f: walked.append(f) or real(f))
+    monkeypatch.setattr(hook_paths, "MAX_REMOVAL_ENTRIES", 3)  # `code` holds more than that
+    body = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(code)}
+    base = {k: v for k, v in os.environ.items() if k not in ("SCOUT_MODE", "SCOUT_READER")}
+    out = gate.run(stdin=io.StringIO(json.dumps(body)), env={**base, **RUN})
+    assert out is None or hook_paths.TOO_MANY not in out["hookSpecificOutput"]["permissionDecisionReason"]
+    tmp = {os.path.realpath(p) for p in ("/tmp", tempfile.gettempdir())}
+    assert not [f for f in walked if os.path.realpath(f) in {str(code), *tmp}]
 
 
 def test_the_broker_commit_check_does_not_walk(vault: Path, code: Path) -> None:
