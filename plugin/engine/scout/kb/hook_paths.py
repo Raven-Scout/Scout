@@ -1029,9 +1029,12 @@ def protected_write(
     return found
 
 
-def removes_protected(target: str | Path, vault: Path | None, env: Mapping[str, str] | None = None) -> str | None:
+def removes_protected(
+    target: str | Path, vault: Path | None, env: Mapping[str, str] | None = None, *, walk: bool = True
+) -> str | None:
     """The form name when removing or moving ``target`` (a folder) takes a protected file or folder with it, or a
-    direct child shaped like a git dir (:func:`_holds_a_bare_repository`)."""
+    git dir up to :data:`BARE_REPO_DEPTH` levels down (:func:`holds_bare_repository`). ``walk=False`` leaves that
+    walk out (the broker's commit check: a commit moves nothing away, review of #985, round 3, F4)."""
     env = os.environ if env is None else env
     direct = protected_write(target, vault, env)
     if direct is not None:
@@ -1040,6 +1043,19 @@ def removes_protected(target: str | Path, vault: Path | None, env: Mapping[str, 
     for root in protected_roots(vault, env):
         if any(_under(root.key, k) and root.key != k for k in keys):
             return root.form
+    return _walk_for_git_dirs(target, env) if walk else None
+
+
+def holds_bare_repository(target: str | Path, env: Mapping[str, str] | None = None) -> str | None:
+    """The form when ``target`` is or is in a git dir, or holds one up to :data:`BARE_REPO_DEPTH` levels down: how a
+    path an inline program names is judged when the program removes or moves something and the gate can't tell
+    what (review of #985, round 3, F2). Unlike :func:`removes_protected` it never asks whether the path holds a
+    protected root, so a program that names the vault's top and removes a file in it passes."""
+    env = os.environ if env is None else env
+    return removes_git_dir(target, env) or _git_dir_write(target, env) or _walk_for_git_dirs(target, env)
+
+
+def _walk_for_git_dirs(target: str | Path, env: Mapping[str, str]) -> str | None:
     expanded = _expand(target, env)
     for folder in dict.fromkeys([os.path.realpath(expanded), os.path.normpath(os.path.abspath(expanded))]):
         found = _holds_a_bare_repository(folder)
@@ -1051,30 +1067,56 @@ def removes_protected(target: str | Path, vault: Path | None, env: Mapping[str, 
 # How many folder levels below a removed or moved folder are looked through for a git dir (_holds_a_bare_repository):
 # children, grandchildren and their children (review of #985, round 2, item 3).
 BARE_REPO_DEPTH = 3
-# How many folders that walk looks at before it refuses the removal as too many to check: folders only, so a
-# folder of thousands of notes passes (round 2, item 4). Its own number, as the extract checks have theirs.
-MAX_REMOVAL_FOLDERS = 4096
+# What those walks may cost in one hook call, all paths together: entries read (files too: a folder of a million
+# files costs its reading whether or not they count) and seconds. Past either the removal is refused as too many
+# to check, well inside the hook's timeout, which would allow the call (review of #985, round 3, F1). A vault
+# reads ~6,000 entries in 25 ms; a folder of 5,000 notes passes.
+MAX_REMOVAL_ENTRIES = 50_000
+REMOVAL_WALK_SECONDS = 2.0
+# One hook call's walks: when it began, entries read so far, and each folder's answer (a path's spellings and
+# repeats cost one walk). begin_removal_walks() starts a call; a caller that never does (a direct call) gets a
+# fresh budget once the last one is older than a hook call can be.
+_WALKS: dict[str, Any] = {"start": None, "entries": 0, "cache": {}}
+_WALK_CALL_SECONDS = 15.0
+
+
+def begin_removal_walks() -> None:
+    """Start one hook call's budget and cache for :func:`_holds_a_bare_repository`."""
+    _WALKS.update(start=time.monotonic(), entries=0, cache={})
 
 
 def _holds_a_bare_repository(folder: str) -> str | None:
     """:data:`GIT_DIR` when a folder up to :data:`BARE_REPO_DEPTH` levels below ``folder`` looks like a git dir and
-    isn't named ``.git``; :data:`TOO_MANY` past :data:`MAX_REMOVAL_FOLDERS` folders looked at; else None.
+    isn't named ``.git``; :data:`TOO_MANY` past the call's budget (:data:`MAX_REMOVAL_ENTRIES`,
+    :data:`REMOVAL_WALK_SECONDS`); else None.
 
     Moving such a folder away and making it again with only some of the repository copied back plants a hook in
     a working repository whose path says nothing of git (``mv C /tmp/x``, ``mkdir -p C/bare.git/hooks``, a hook,
     then the rest copied back: review of #985, item 1; ``G/proj/bare.git`` the same way through ``mv G``: round 2,
-    item 3). A folder named ``.git`` is neither counted nor entered: removing a whole checkout stays allowed
-    (:func:`removes_git_dir`), and a write into a ``.git`` is denied by its name. Only folders count toward the
-    cap, and links aren't followed, so removing a folder of thousands of notes is not refused for its size (round
-    2, item 4). A git dir deeper than :data:`BARE_REPO_DEPTH` levels is not looked for: a known gap."""
+    item 3). A folder named ``.git`` is neither entered nor looked at: removing a whole checkout stays allowed
+    (:func:`removes_git_dir`), and a write into a ``.git`` is denied by its name. Links aren't followed. A git dir
+    deeper than :data:`BARE_REPO_DEPTH` levels is not looked for: a known gap."""
+    now = time.monotonic()
+    if _WALKS["start"] is None or now - _WALKS["start"] > _WALK_CALL_SECONDS:
+        begin_removal_walks()
+    cache: dict[str, str | None] = _WALKS["cache"]
+    if folder in cache:
+        return cache[folder]
+    deadline = _WALKS["start"] + REMOVAL_WALK_SECONDS
+    found: str | None = None
     level = [folder]
-    seen = 0
     for _ in range(BARE_REPO_DEPTH):
         below: list[str] = []
         for parent in level:
             try:
                 with os.scandir(parent) as entries:
                     for entry in entries:
+                        _WALKS["entries"] += 1
+                        if _WALKS["entries"] > MAX_REMOVAL_ENTRIES or (
+                            _WALKS["entries"] % 256 == 0 and time.monotonic() > deadline
+                        ):
+                            cache[folder] = TOO_MANY
+                            return TOO_MANY
                         if _norm(entry.name) == ".git":
                             continue
                         try:
@@ -1082,16 +1124,21 @@ def _holds_a_bare_repository(folder: str) -> str | None:
                                 continue
                         except OSError:
                             continue
-                        seen += 1
-                        if seen > MAX_REMOVAL_FOLDERS:
-                            return TOO_MANY
                         if looks_like_git_dir(entry.path):
-                            return GIT_DIR
+                            found = GIT_DIR
+                            break
                         below.append(entry.path)
             except OSError:
                 continue  # not a folder, or gone: nothing below it to judge
+            if found is not None:
+                break
+        if found is not None:
+            break
         level = below
-    return None
+    if time.monotonic() > deadline:
+        found = found or TOO_MANY
+    cache[folder] = found
+    return found
 
 
 def removes_git_dir(target: str | Path, env: Mapping[str, str] | None = None) -> str | None:

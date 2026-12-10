@@ -209,11 +209,45 @@ def test_a_big_folder_of_files_may_still_be_removed(vault: Path, tmp_path: Path)
     assert _bash(vault, f"mv {big} /tmp/gone") is None
 
 
-def test_too_many_folders_to_look_through_is_refused(vault: Path, tmp_path: Path) -> None:
-    big = tmp_path / "many"
-    for n in range(hook_paths.MAX_REMOVAL_FOLDERS + 1):
-        (big / str(n)).mkdir(parents=True)
+def test_a_tree_too_big_to_look_through_is_refused(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #985, round 3, F1: every entry read counts, files too, across all the paths of one call. Past the
+    budget the removal is refused well before the hook's timeout, which would allow it."""
+    big = tmp_path / "big"
+    (big / "sub").mkdir(parents=True)
+    for n in range(300):
+        (big / f"{n}.md").write_text("")
+    monkeypatch.setattr(hook_paths, "MAX_REMOVAL_ENTRIES", 200)
+    hook_paths.begin_removal_walks()
     assert hook_paths.removes_protected(big, vault, dict(os.environ)) == hook_paths.TOO_MANY
+    assert hook_paths.TOO_MANY in _denied(_bash(vault, f"rm -rf {big}"))
+
+
+def test_many_spellings_of_one_big_tree_cost_one_walk(
+    vault: Path, code: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #985, round 3, F1: each spelling of one folder resolves to one walk, cached for the call, so
+    naming it nine ways costs what naming it once does, and the bare repository beside it is still found."""
+    big = tmp_path / "big"
+    big.mkdir()
+    for n in range(3000):
+        (big / f"{n}.md").write_text("")
+    monkeypatch.setattr(hook_paths, "MAX_REMOVAL_ENTRIES", 4000)
+    names = f"big ./big big/ ./big/ big/. {big} {big}/ {big}/. "
+    body = {"tool_name": "Bash", "tool_input": {"command": f"rm -rf {names}"}, "cwd": str(tmp_path)}
+    base = {k: v for k, v in os.environ.items() if k not in ("SCOUT_MODE", "SCOUT_READER")}
+    assert gate.run(stdin=io.StringIO(json.dumps(body)), env={**base, **RUN}) is None
+    body["tool_input"]["command"] = f"rm -rf {names}{code}"
+    assert ".git" in _denied(gate.run(stdin=io.StringIO(json.dumps(body)), env={**base, **RUN}))
+
+
+def test_the_broker_commit_check_does_not_walk(vault: Path, code: Path) -> None:
+    """Review of #985, round 3, F4: a commit moves nothing away, so the broker's check leaves the walk out (a
+    vault folder with thousands of folders below it is committed as before)."""
+    env = dict(os.environ)
+    assert hook_paths.removes_protected(code, vault, env) == hook_paths.GIT_DIR
+    assert hook_paths.removes_protected(code, vault, env, walk=False) is None
 
 
 @pytest.mark.parametrize(
@@ -226,6 +260,12 @@ def test_too_many_folders_to_look_through_is_refused(vault: Path, tmp_path: Path
         "python3 -c \"from pathlib import Path; Path('code').rename('/tmp/gone')\"",
         "python3 -c \"from pathlib import Path; Path('{C}').replace('/tmp/gone')\"",
         "python3 -c \"import os; d = '{C}'; os.rename(d, '/tmp/gone')\"",  # through a variable
+        "python3 -c \"import os; d = 'code'; os.rename(d, 'gone')\"",  # a bare name through a variable (round 3)
+        # Its argv (round 3, F3): python's, node's process.argv, ruby's and perl's ARGV.
+        "python3 -c \"import os, sys; os.rename(sys.argv[1], 'gone')\" code",
+        "node -e \"require('fs').renameSync(process.argv[1], 'gone')\" code",
+        "ruby -e \"File.rename(ARGV[0], 'gone')\" code",
+        "perl -e \"rename \\$ARGV[0], 'gone'\" code",
         "node -e \"require('fs').renameSync('{C}', '/tmp/gone')\"",
         "node -e \"require('fs').rmSync('code', {{recursive: true}})\"",
         "ruby -e \"File.rename('{C}', '/tmp/gone')\"",
@@ -250,10 +290,16 @@ def test_an_inline_program_that_moves_or_removes_a_folder_holding_one_is_denied(
         "python3 -c \"import shutil; shutil.rmtree('{C}/repo')\"",  # a whole checkout, as rm -rf may
         "python3 -c \"print(open('{C}/notes/HEAD').read().replace('a', 'b'))\"",  # str.replace isn't a move
         "node -e \"require('fs').unlinkSync('{C}/notes/HEAD')\"",
+        # Round 3, F2: naming the vault's top, or a folder of it, while removing a file in it.
+        "python3 -c \"from pathlib import Path; vault = Path('{V}'); (vault / 'x.tmp').unlink()\"",
+        "python3 -c \"import os; os.remove(os.path.join('{V}', 'x.tmp'))\"",
+        "python3 -c \"import os; print(os.listdir('{V}')); os.remove('{T}/scratch/f')\"",
     ],
 )
-def test_an_inline_program_that_removes_something_else_passes(vault: Path, code: Path, program: str) -> None:
-    assert _bash(vault, program.format(C=code)) is None
+def test_an_inline_program_that_removes_something_else_passes(
+    vault: Path, code: Path, tmp_path: Path, program: str
+) -> None:
+    assert _bash(vault, program.format(C=code, V=vault, T=tmp_path)) is None
 
 
 @pytest.mark.parametrize("target", ["{C}/bare.git", "{C}/bare.git/hooks", "{C}", "{V}/.git"])

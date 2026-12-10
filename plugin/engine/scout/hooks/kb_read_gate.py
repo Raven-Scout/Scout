@@ -74,6 +74,7 @@ from scout.kb.live_run import (
     _SUBST_NAME,
     _VAR,
     FOLLOWS,
+    HOLDS,
     MATCH,
     MATCH_FOLDER,
     MATCH_NAME,
@@ -968,6 +969,7 @@ def _decide_bash(
             TREE: hook_paths.tree_write_protected,
             FOLLOWS: hook_paths.follows_links_protected,
             PREFIX: hook_paths.prefix_write_protected,
+            HOLDS: lambda path, _vault, env: hook_paths.holds_bare_repository(path, env),
         }.get(str(removes), removal_of if removes else hook_paths.protected_write)
         # A glob writes (or removes) whatever it matches: judge each match, and the literal spelling.
         targets = _glob_targets(target)
@@ -2210,11 +2212,13 @@ def run(
 
 
 def _run(*, stdin: IO[str] | None, env: Mapping[str, str] | None) -> dict[str, Any] | None:
+    from scout.kb import hook_paths
     from scout.kb.reader import is_scheduled, resolve_reader
 
     env = os.environ if env is None else env
     if not is_scheduled(env):
         return None  # the owner's own session: never gated
+    hook_paths.begin_removal_walks()  # one call's budget for the git-dir walks of removals (#985, round 3, F1)
     src = stdin if stdin is not None else sys.stdin
     try:
         payload = json.load(src)

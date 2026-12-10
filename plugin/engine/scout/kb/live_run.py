@@ -1819,6 +1819,10 @@ def _chain_gh_config(chain: list[str], value: str | None) -> str | None:
 TREE = "tree"
 PREFIX = "prefix"
 FOLLOWS = "follows"
+# HOLDS: a path an inline program that removes or moves something names, when the gate can't tell what it takes:
+# judged only for a git dir in it or at it (scout.kb.hook_paths.holds_bare_repository), never as the removal of a
+# protected folder, so naming the vault's top and removing a file in it passes (review of #985, round 3, F2).
+HOLDS = "holds"
 
 
 @dataclass(frozen=True)
@@ -1941,7 +1945,7 @@ _PROGRAM_REMOVES = re.compile(
     |\b(?:rename|rm|rmdir|unlink)Sync\b|\bfs(?:\.promises)?\.(?:rename|rm|rmdir|unlink)\b
     |\bFile\.(?:rename|delete|unlink)\b|\bFileUtils\.(?:mv|move|rm\w*|remove\w*)\b|\bDir\.(?:rmdir|delete|unlink)\b
     |\bDeno\.(?:remove|rename)\w*\b
-    |\b(?:rename|rmdir|unlink|rmtree|remove_tree)\s*\(|\b(?:rename|rmdir|unlink|rmtree|remove_tree)\s+(?=[$"'@])
+    |\b(?:rename|rmdir|unlink|rmtree|remove_tree)\s*\(|\b(?:rename|rmdir|unlink|rmtree|remove_tree)\s+(?=\\?[$"'@])
     """,
     re.VERBOSE,
 )
@@ -2208,33 +2212,6 @@ def _write_targets(program: str) -> set[str]:
     return out
 
 
-def _remove_targets(program: str) -> list[str]:
-    """The string literals inside a removing or moving call's arguments (:data:`_PROGRAM_REMOVES`), whitespace-free,
-    ``.`` and ``..`` included: what the call may take away, with or without a ``/``."""
-    out: list[str] = []
-    for m in _PROGRAM_REMOVES.finditer(program):
-        start = m.end()
-        while start < len(program) and program[start] in " \t":
-            start += 1
-        if m[0].endswith("(") or program[start : start + 1] == "(":
-            start += 0 if m[0].endswith("(") else 1
-            end = min(_close(program, start, ")"), start + 2000)
-        else:  # Perl's `rename $a, "b";`: to the statement's end
-            stop = re.search(r"[;\n]", program[start : start + 2000])
-            end = start + (stop.start() if stop else min(2000, len(program) - start))
-        spans = [program[start:end], m[0]]  # m[0]: `Path('code').replace(`'s receiver is inside the match
-        if m[0].lstrip().startswith((".", "Path")):  # a method: its receiver, `Path('code').rename(…)`, goes
-            line = max(program.rfind("\n", 0, m.start()), program.rfind(";", 0, m.start()), m.start() - 500)
-            spans.append(program[line + 1 : m.start()])
-        for span in spans:
-            for pattern in _PATH_LITERALS[:2]:
-                for lit in pattern.finditer(span):
-                    text = lit[1].strip()
-                    if text and not any(ch.isspace() for ch in text) and text not in out:
-                        out.append(text)
-    return out
-
-
 def _inline_paths(raw: str) -> list[str]:
     """The string literals in a program's text that could be a path: quoted, no whitespace, with a ``/`` or a
     leading ``~`` (a Perl mode prefix, ``">.git/x"``, dropped). Prose that mentions a path isn't one."""
@@ -2255,7 +2232,7 @@ _RUNS_SHELL = re.compile(
 )
 
 
-def _program_escape(program: str, cwd: str, depth: int = 0) -> str | None:
+def _program_escape(program: str, cwd: str, depth: int = 0, argv: Sequence[str] = ()) -> str | None:
     """Whether an inline program writes what decides which checks run, or reads a secret (a run's call only)."""
     from scout.kb import hook_paths
 
@@ -2296,16 +2273,56 @@ def _program_escape(program: str, cwd: str, depth: int = 0) -> str | None:
         for lit in pattern.finditer(joined):
             if not any(ch.isspace() for ch in lit[1]) and hook_paths.protected_token(lit[1]):
                 return hook_paths.INLINE_WRITE
-    # A program that removes or moves: which literal it removes is a guess (`d = 'C'; shutil.rmtree(d)`), so each
-    # is judged as removed, as `rm -rf`/`mv` of it would be (review of #985, round 2, item 1); and a bare name in
-    # a removing call's own arguments or receiver (`os.rename('code', …)`, `Path('code').rename(…)`), not only a
-    # literal with a `/`. Last, so a write the checks above refuse keeps their wording.
+    # A program that removes or moves: what it takes is a guess (`d = 'code'; os.rename(d, 'gone')`, its argv), so
+    # every string it holds and every argv word is judged for a git dir at it, in it or up to three levels below
+    # it (HOLDS), as `mv`/`rm -rf` of it would be (review of #985, rounds 2 and 3). Not as the removal of a
+    # protected folder: a program that names the vault's top and removes a file in it passes (round 3, F2). A
+    # name without a `/` counts only when it is there in the folder the program runs in. Last, so a write the
+    # checks above refuse keeps their wording.
     if _PROGRAM_REMOVES.search(joined) is not None:
-        for path in [*(p for p in _remove_targets(joined) if not _dynamic(p)), *written]:
-            found = _check(path, True, cwd)
+        for path in _removal_candidates(joined, argv, cwd, written):
+            found = _check(path, HOLDS, cwd)
             if found is not None:
                 return found
     return None
+
+
+def _program_argv(words: list[str], program: str) -> list[str]:
+    """The words an inline program gets as its argv (``python3 -c PROG code``, ``node -e PROG code``, ``ruby -e
+    PROG code``): those after the program's own word in the command. Empty when it came from elsewhere (stdin)."""
+    for i, word in enumerate(words):
+        if word == program or (word.startswith("-") and word.endswith(program) and len(word) > len(program)):
+            return words[i + 1 :]
+    # The word as the command holds it may differ from the program read out of it (`\$ARGV`): after the last
+    # -c/-e value then.
+    after = None
+    for i, word in enumerate(words):
+        if re.fullmatch(r"-[A-Za-z]*[ceEr]|--eval|--print", word):
+            after = i + 2
+        elif re.fullmatch(r"-[ceEr].+", word):
+            after = i + 1
+    return words[after:] if after is not None else []
+
+
+def _removal_candidates(program: str, argv: Sequence[str], cwd: str, written: list[str]) -> list[str]:
+    """What a removing program may take (:func:`_program_escape`): the paths already judged as written, then each
+    whitespace-free string literal and each argv word that isn't an option. One without a ``/`` only when it is
+    there in ``cwd`` (``'code'``, not ``'utf-8'``), so a program's other strings cost no walk."""
+    out = list(dict.fromkeys(written))
+    for text in [
+        *(lit[1].strip() for pattern in _PATH_LITERALS[:2] for lit in pattern.finditer(program)),
+        *(a for a in argv if not a.startswith("-")),
+    ]:
+        if not text or any(ch.isspace() for ch in text) or _dynamic(text) or text in out:
+            continue
+        if "/" in text or text.startswith("~"):
+            out.append(text)
+        elif text not in (".", ".."):
+            # A relative cwd (after a `cd sub`) is below the session's folder, as _PROTECT resolves it.
+            base = cwd if cwd.startswith("/") else os.path.join(_STATE["session_cwd"] or "", cwd)
+            if base.startswith("/") and os.path.lexists(os.path.join(base, text)):
+                out.append(text)
+    return out
 
 
 def _check(path: str, removes: WriteKind, cwd: str) -> str | None:
@@ -9319,7 +9336,7 @@ def _segment_escape(
                     return found
     if found is None and _PROTECT is not None:
         for program in _interpreter_programs(words, segment, strings, fed) or []:
-            found = _program_escape(program, cwd, depth)
+            found = _program_escape(program, cwd, depth, _program_argv(words, program))
             if found is not None:
                 break
     if found is None and _shell_stdin_program(words):
