@@ -96,12 +96,12 @@ struct MarkdownTableView: View {
     }
 
     /// A cell's text without its Markdown marks, as it reads.
-    nonisolated static func plain(_ cell: String) -> String {
+    static func plain(_ cell: String) -> String {
         String(InlineMarkdownText.attributedString(for: cell).characters)
     }
 
     /// The longest word of the cell once its inline Markdown is resolved (a link's label, not its URL).
-    nonisolated static func longestWord(of cell: String) -> String {
+    static func longestWord(of cell: String) -> String {
         plain(cell).components(separatedBy: .whitespacesAndNewlines).max { $0.count < $1.count } ?? ""
     }
 }
