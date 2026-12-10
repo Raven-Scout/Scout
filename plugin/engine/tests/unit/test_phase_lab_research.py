@@ -24,7 +24,7 @@ INTEGRATION = PLUGIN / "phases" / "research" / "knowledge-integration.md"
 COMMIT = PLUGIN / "phases" / "research" / "commit-notify.md"
 INBOX = PLUGIN / "phases" / "core" / "inbox-processing.md"
 RUNNER = PLUGIN / "templates" / "run-research.sh.tmpl"
-SUB_GROUPS = {"question", "understanding", "evidence", "timeline", "experiment", "migration"}  # ruling R1
+SUB_GROUPS = {"question", "understanding", "standing", "evidence", "timeline", "experiment", "migration"}  # ruling R1
 # `scoutctl lab <word>( <word>)?`, and a backticked short form (`lab reply …`) the text uses after naming scoutctl.
 _LAB_COMMAND = re.compile(r"(?:scoutctl |`)lab ([a-z][a-z-]*)(?: ([a-z][a-z-]*))?")
 
@@ -273,6 +273,7 @@ def test_every_lab_command_named_exists() -> None:
     # Step 3d's thread updates, the wrap's gather and the inbox route.
     assert {
         ("understanding", "set"),
+        ("standing", "set"),
         ("question", "answer"),
         ("evidence", "add"),
         ("timeline", "add"),
@@ -342,6 +343,22 @@ def test_step_3d_updates_the_thread_after_the_topic_notes() -> None:
     assert "Do NOT create action items" in step_3c
     assert "research→Scout findings path" in step_3c
     assert "otherwise, its insights line in the wrap" in step_3c
+
+
+def test_step_3d_rewrites_where_it_stands_last_after_the_timeline_entry() -> None:
+    """A run's own timeline entry and answered questions are feed items dated after the stamp, so the run rewrites
+    where-it-stands last: after the `timeline add` bullet, before `lab lint` (2026-12-08 final review)."""
+    step = _text(INTEGRATION).split("## Step 3d: Update the thread", 1)[1].split("\n## ", 1)[0]
+    bullets = [line for line in step.splitlines() if line.startswith("- ")]
+    standing = next(i for i, bullet in enumerate(bullets) if "lab standing set" in bullet)
+    timeline = next(i for i, bullet in enumerate(bullets) if "lab timeline add" in bullet)
+    lint = next(i for i, bullet in enumerate(bullets) if "scoutctl lab lint" in bullet)
+    assert timeline < standing < lint
+    text = bullets[standing]
+    assert "`scripts/scoutctl lab standing set <slug> --file <tmp>`" in text
+    assert "last, after `timeline add`, for every thread this run worked" in text
+    assert "Where it stands" in text and "three to five plain lines" in text
+    assert "at most 800 characters" in text
 
 
 def test_step_3d_tells_a_run_to_read_the_study_lint() -> None:

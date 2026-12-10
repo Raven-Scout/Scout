@@ -1,20 +1,14 @@
-import Combine
 import SwiftUI
 
-/// Header bar for the Schedules tab. Serif title, live subtitle (count
-/// active · type count · current time), view toggle (Table/Cards/Timeline),
-/// and the orange + New button.
+/// Header bar for the Schedules page: the title, one sentence on what runs
+/// next and when, and the button that adds a schedule.
 struct SchedulesHeader: View {
-    let slotCount: Int
-    let typeCount: Int
-    @Binding var viewMode: SchedulesViewMode
+    /// The sentence under the title (`subtitle(…)`); nil shows a blank line.
+    let subtitle: String?
     let onAddSlot: () -> Void
-    /// False until the schedule has loaded: adding a slot to a page that
-    /// failed to load would save a file holding only that slot.
+    /// False until the schedule has loaded: adding a schedule to a page that
+    /// failed to load would save a file holding only that schedule.
     var canAddSlot: Bool = true
-
-    @State private var now: Date = Date()
-    private let timer = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
 
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
@@ -23,50 +17,42 @@ struct SchedulesHeader: View {
                     .dsFont(.display, .serif, weight: .medium)
                     .foregroundStyle(DS.Ink.p1)
                     .glossaryHelp(.schedule)
-                Text(subtitle)
+                // A blank line keeps its height, so the header doesn't jump
+                // when the schedule arrives.
+                Text(subtitle ?? " ")
                     .font(DS.font(.label))
-                    .foregroundStyle(DS.Ink.p3)
+                    .foregroundStyle(DS.Ink.p2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityHidden(subtitle == nil)
+                    .accessibilityIdentifier("schedules-next")
             }
             Spacer()
-            viewToggle
-            addNewButton
+            Button(action: onAddSlot) {
+                HStack(spacing: 4) {
+                    Image(systemName: "plus")
+                    Text("New schedule")
+                }
+            }
+            .buttonStyle(.dsPrimary)
+            .disabled(!canAddSlot)
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 16)
-        .onReceive(timer) { now = $0 }
     }
 
-    private var subtitle: String {
-        "\(slotCount) active · \(typeCount) types · now \(timeString)"
-    }
-
-    private var timeString: String {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "HH:mm"
-        return fmt.string(from: now)
-    }
-
-    private var viewToggle: some View {
-        HStack(spacing: 4) {
-            Text("View")
-                .font(DS.font(.label))
-                .foregroundStyle(DS.Ink.p3)
-                .padding(.trailing, 4)
-            EditorialSegmentedControl(
-                selection: $viewMode,
-                options: SchedulesViewMode.allCases.map { ($0.displayName, $0) }
-            )
-        }
-    }
-
-    private var addNewButton: some View {
-        Button(action: onAddSlot) {
-            HStack(spacing: 4) {
-                Image(systemName: "plus")
-                Text("New")
-            }
-        }
-        .buttonStyle(.dsPrimary)
-        .disabled(!canAddSlot)
+    /// The sentence under the title. nil while the page doesn't know enough
+    /// to say one: the schedule isn't loaded (before the first load, or after
+    /// a failed one), so a line here would read as "Scout has no schedules";
+    /// or the run history isn't read yet, so the page can't tell whether a
+    /// usage limit is holding the runs. A loaded schedule with nothing in it
+    /// says so. Held runs say when they start again (`held`) rather than
+    /// promise a time; otherwise it is the next run (`next`).
+    nonisolated static func subtitle(isLoaded: Bool, slotCount: Int, historyLoaded: Bool, held: String?,
+                                     next: String?) -> String? {
+        guard isLoaded else { return nil }
+        guard slotCount > 0 else { return "Nothing is scheduled yet." }
+        guard historyLoaded else { return nil }
+        if let held { return held }
+        return next ?? "Nothing is scheduled to run."
     }
 }

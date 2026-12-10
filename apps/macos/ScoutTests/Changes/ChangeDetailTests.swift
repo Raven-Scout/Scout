@@ -10,12 +10,6 @@ struct ChangeDetailTests {
     private static let wrongID = "chg-000000000000"   // has a verdict, not marked wrong
     private static let oldID = "chg-000000000006"     // done and already marked wrong
 
-    private var utc: Calendar {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "UTC")!
-        return calendar
-    }
-
     /// The changes fixture with `verified` set, and some rows shown rolled back.
     private func changesJSON(verified: Bool, rolledBack: [String: String] = [:]) throws -> String {
         var object = try #require(JSONSerialization.jsonObject(with: ChangesContractTests.data("changes")) as? [String: Any])
@@ -88,44 +82,7 @@ struct ChangeDetailTests {
         try #require(service.snapshot?.changes.changes.first { $0.id == id })
     }
 
-    private func engagementDays(_ range: ClosedRange<Int>) throws -> [EngagementDay] {
-        let json = "[" + range.map { day in
-            String(format: "{\"date\":\"2026-11-%02d\",\"feedback\":%d,\"reliance\":1,\"noise\":0}", day, day)
-        }.joined(separator: ",") + "]"
-        return try JSONDecoder().decode([EngagementDay].self, from: Data(json.utf8))
-    }
-
     // MARK: - Pure model
-
-    @Test func sparklineSplitsAtTheChange() throws {
-        let days = try engagementDays(1...30)
-        let ts = try #require(ChangesDecoding.time("2026-11-15T12:00:00+00:00"))
-        let spark = DetailModel.sparkline(days: days, around: ts, calendar: utc)
-        // Engagement is feedback + reliance (1 a day). 14 days before the 15th, and 14 from the 15th on.
-        #expect(spark.before == Array(1...14).map { $0 + 1 })
-        #expect(spark.after == Array(15...28).map { $0 + 1 })
-    }
-
-    @Test func sparklineDoesNotInventMissingDays() throws {
-        let days = try engagementDays(10...16)
-        let ts = try #require(ChangesDecoding.time("2026-11-15T12:00:00+00:00"))
-        let spark = DetailModel.sparkline(days: days, around: ts, calendar: utc)
-        #expect(spark.before.count == 5)
-        #expect(spark.after.count == 2)
-        let none = DetailModel.sparkline(days: [], around: ts, calendar: utc)
-        #expect(none.before.isEmpty && none.after.isEmpty)
-    }
-
-    @Test func wouldHaveDoneLinesOnlyWhileCalibrating() {
-        let calibrating = ChangeTest(calibrating: true, wouldHaveDone: ["targeted": true, "one_at_a_time": false])
-        #expect(DetailModel.wouldHaveDoneLines(calibrating) == [
-            "Targeted would have rolled this back.",
-            "One-at-a-time would have left this alone.",
-        ])
-        let settled = ChangeTest(calibrating: false, wouldHaveDone: ["targeted": true, "one_at_a_time": true])
-        #expect(DetailModel.wouldHaveDoneLines(settled).isEmpty)
-        #expect(DetailModel.wouldHaveDoneLines(ChangeTest(calibrating: true)).isEmpty)   // nothing recorded
-    }
 
     @Test func overlapLine() {
         #expect(DetailModel.overlapLine(ChangeTest(overlap: ["a", "b"])) == "2 changes landed in this window; the effect is shared")
@@ -133,32 +90,35 @@ struct ChangeDetailTests {
         #expect(DetailModel.overlapLine(ChangeTest()) == nil)
     }
 
-    @Test func inferredWhyIsMarked() {
+    @Test func aGuessedReasonReadsTheSameAsARecordedOne() {
         let guessed = ChangeWhy(type: "pattern", ref: "pattern-288", gloss: "A mistake that kept recurring", inferred: true)
-        #expect(DetailModel.gloss(guessed) == "A mistake that kept recurring (guessed from the commit)")
         let known = ChangeWhy(type: "pattern", ref: "pattern-288", gloss: "A mistake that kept recurring", inferred: false)
+        #expect(DetailModel.gloss(guessed) == "A mistake that kept recurring")
         #expect(DetailModel.gloss(known) == "A mistake that kept recurring")
-        #expect(VerdictPill.spokenLabel(ChangeTest(), inferred: true).contains("guessed"))
-        #expect(!VerdictPill.spokenLabel(ChangeTest(), inferred: false).contains("guessed"))
     }
 
-    @Test func anEmptyGlossIsNeverReplacedByTheReference() {
+    @Test func anEmptyGlossIsLeftOutNeverReplacedByTheReference() {
         let why = ChangeWhy(type: "pattern", ref: "pattern-288", gloss: "  ", inferred: true)
-        #expect(DetailModel.gloss(why) == "Reason not recorded")
-        #expect(!DetailModel.gloss(why).contains("pattern-288"))
+        #expect(DetailModel.gloss(why) == nil)
+        #expect(DetailModel.gloss(ChangeWhy()) == nil)
     }
 
-    @Test func verdictPillUsesTheTrendTones() {
-        #expect(String(describing: VerdictPill.tone(ChangeTest(state: "done", verdict: "helped"))) == "ok")
-        #expect(String(describing: VerdictPill.tone(ChangeTest(state: "done", verdict: "hurt"))) == "err")
-        #expect(String(describing: VerdictPill.tone(ChangeTest(state: "done", verdict: "rolled back"))) == "err")
-        #expect(String(describing: VerdictPill.tone(ChangeTest(state: "done", verdict: "no clear effect"))) == "neutral")
-        #expect(String(describing: VerdictPill.tone(ChangeTest(state: "done", verdict: "can't tell"))) == "neutral")
-        #expect(String(describing: VerdictPill.tone(ChangeTest(state: "testing"))) == "warn")
-        #expect(String(describing: VerdictPill.tone(ChangeTest())) == "neutral")
-        #expect(VerdictPill.words(ChangeTest(state: "testing")) == "testing")
-        #expect(VerdictPill.words(ChangeTest()) == "not tested")
-        #expect(VerdictPill.words(ChangeTest(state: "done", verdict: "helped")) == "helped")
+    @Test func aPillOnlyForHelpedHarmfulOrUndone() {
+        #expect(VerdictMark.of(ChangeTest(state: "done", verdict: "helped")) == .helped)
+        #expect(VerdictMark.of(ChangeTest(state: "done", verdict: "hurt")) == .harmful)
+        #expect(VerdictMark.of(ChangeTest(state: "done", verdict: "no clear effect", suspect: true)) == .harmful)
+        #expect(VerdictMark.of(ChangeTest(state: "done", verdict: "rolled back")) == .undone)
+        // Undone wins: there is nothing left to act on.
+        #expect(VerdictMark.of(ChangeTest(state: "done", verdict: "hurt", suspect: true, rolledBackBy: "chg-000000000009")) == .undone)
+        // Everything else has no pill at all.
+        #expect(VerdictMark.of(ChangeTest(state: "done", verdict: "no clear effect")) == nil)
+        #expect(VerdictMark.of(ChangeTest(state: "done", verdict: "can't tell")) == nil)
+        #expect(VerdictMark.of(ChangeTest(state: "testing")) == nil)
+        #expect(VerdictMark.of(ChangeTest()) == nil)
+        #expect(VerdictPill.spokenLabel(ChangeTest(state: "testing")) == nil)
+        #expect(VerdictPill.spokenLabel(ChangeTest(state: "done", verdict: "helped")) == "Verdict: Helped")
+        #expect(VerdictMark.allCases.map(\.words) == ["Helped", "Looks harmful", "Undone"])
+        #expect(VerdictMark.allCases.map { String(describing: $0.tone) } == ["ok", "err", "neutral"])
     }
 
     // MARK: - The list
@@ -330,13 +290,42 @@ struct ChangeDetailTests {
         let model = ChangeDetailModel()
         #expect(model.diff == .idle)
         #expect(r.runner.calls(to: "scoutctl").filter { $0.prefix(2) == ["changes", "diff"] }.isEmpty)
+        #expect(model.edit == nil)
         await model.loadDiff(for: try changeRow(Self.undoID, in: r.service), decisions: r.decisions)
         #expect(model.diff == .loaded("--- a/x\n+++ b/x\n-old\n+new\n"))
+        // The same text, read as counts and marked lines for the sentence and "Technical details".
+        let edit = try #require(model.edit)
+        #expect(edit.files.map(\.path) == ["x"])
+        #expect(edit.added == 1 && edit.removed == 1)
         #expect(r.runner.calls(to: "scoutctl").filter { $0.prefix(2) == ["changes", "diff"] }
                 == [["changes", "diff", Self.undoID]])
         // A different change starts clean.
         model.open("chg-000000000002")
         #expect(model.diff == .idle)
+        #expect(model.edit == nil)
+    }
+
+    @Test func theModelSaysWhichChangeItsDiffBelongsTo() async throws {
+        let r = try await rig()
+        let model = ChangeDetailModel()
+        #expect(!model.isShowing(Self.undoID))
+        model.open(Self.undoID)
+        await model.loadDiff(for: try changeRow(Self.undoID, in: r.service), decisions: r.decisions)
+        #expect(model.isShowing(Self.undoID))
+        #expect(model.edit != nil)
+        // The model outlives the sheet: until the next change is opened, what it holds is not that change's.
+        #expect(!model.isShowing("chg-000000000002"))
+        model.open("chg-000000000002")
+        #expect(model.isShowing("chg-000000000002"))
+        #expect(model.edit == nil)
+    }
+
+    @Test func aChangeWithNoDiffHasNoEdit() async throws {
+        let r = try await rig(diff: "\n")
+        let model = ChangeDetailModel()
+        await model.loadDiff(for: try changeRow(Self.undoID, in: r.service), decisions: r.decisions)
+        #expect(model.diff == .loaded(""))
+        #expect(model.edit == nil)
     }
 
     // MARK: - Fix round 1
@@ -400,12 +389,60 @@ struct ChangeDetailTests {
                 #expect(text.range(of: #"^chg-[0-9a-f]{12}$"#, options: .regularExpression) == nil, "bare id: \(text)")
                 #expect(!text.contains("chg-"), "id in: \(text)")
                 #expect(!text.contains("pattern-"), "reference in: \(text)")
+                // The files a change touched are said in plain words, never as paths or file names.
+                for raw in [".md", ".py", ".sh", "scripts/", "knowledge-base/", "docs/"] {
+                    #expect(!text.contains(raw), "a file name in: \(text)")
+                }
+                #expect(!text.contains("Not enough days measured"), "the empty line is back: \(text)")
             }
             #expect(shown.contains { $0.contains(row.summary) }, "summary missing for \(row.summary)")
+            let text = shown.joined(separator: "\n")
+            #expect(text.contains(ChangeDescription.kindLine(row)), "no kind line for \(row.summary): \(text)")
+            // The raw edit stays behind a closed section, and nothing asked the engine for it.
+            #expect(text.contains(EditDetailsView.title), "no technical details for \(row.summary)")
+            #expect(!text.contains(EditDetailsView.caption))
+            // A decision is offered only when it applies to this change.
+            if ChangeDescription.offersUndo(row) {
+                #expect(text.contains("Undo"), "no Undo on \(row.summary)")
+            } else {
+                #expect(!nodes.contains { $0.label == "Undo" }, "Undo on \(row.summary)")
+            }
+            #expect(text.contains(ChangeDetailView.disputeLabel) == ChangeDescription.canDispute(row),
+                    "dispute on \(row.summary)")
+            #expect(text.contains("Close"))
         }
+        #expect(r.runner.calls(to: "scoutctl").filter { $0.prefix(2) == ["changes", "diff"] }.isEmpty)
     }
 
-    @Test func theDetailShowsTheOverlapAndTheCalibrationLines() async throws {
+    @Test func anUpdateSaysWhatItIsAndOffersNoDecision() async throws {
+        let r = try await rig()
+        let row = try #require(r.service.snapshot?.changes.changes.first { $0.kind == "upgrade" })
+        let view = ChangeDetailView(changeID: row.id, vaultDirectory: nil, model: ChangeDetailModel(),
+                                    decisions: r.decisions, service: r.service,
+                                    openNote: { _ in }, openFile: { _ in }, onClose: {})
+        let nodes = await AccessibilityTree.nodes(of: view.frame(width: 700, height: 900), size: CGSize(width: 700, height: 900))
+        let text = nodes.flatMap { [$0.label, $0.value] }.filter { !$0.isEmpty }.joined(separator: "\n")
+        #expect(text.contains("An update of Scout itself."), "\(text)")
+        #expect(text.contains("Updates aren't put on trial, and can't be undone from here."), "\(text)")
+        #expect(text.contains("Changed 1 file: the script \u{201C}Upgrade\u{201D}."), "\(text)")
+        #expect(!nodes.contains { $0.label == "Undo" }, "\(text)")
+        #expect(!text.contains(ChangeDetailView.disputeLabel), "\(text)")
+        #expect(!text.contains("Not enough days measured"), "\(text)")
+    }
+
+    @Test func aChangeThatIsGoneSaysSoAndOffersOnlyClose() async throws {
+        let r = try await rig()
+        let view = ChangeDetailView(changeID: "chg-00000000ffff", vaultDirectory: nil, model: ChangeDetailModel(),
+                                    decisions: r.decisions, service: r.service,
+                                    openNote: { _ in }, openFile: { _ in }, onClose: {})
+        let nodes = await AccessibilityTree.nodes(of: view.frame(width: 700, height: 900), size: CGSize(width: 700, height: 900))
+        let text = nodes.flatMap { [$0.label, $0.value] }.filter { !$0.isEmpty }.joined(separator: "\n")
+        #expect(text.contains(ChangeDetailView.missingMessage), "\(text)")
+        #expect(text.contains("Close"))
+        #expect(!text.contains("Undo") && !text.contains(ChangeDetailView.disputeLabel) && !text.contains(EditDetailsView.title), "\(text)")
+    }
+
+    @Test func theDetailShowsTheOverlapAndNoCalibrationLines() async throws {
         let r = try await rig()
         let row = try changeRow(Self.wrongID, in: r.service)   // overlaps two changes; baseline measured
         let view = ChangeDetailView(changeID: row.id, vaultDirectory: nil, model: ChangeDetailModel(),
@@ -414,26 +451,42 @@ struct ChangeDetailTests {
         let nodes = await AccessibilityTree.nodes(of: view.frame(width: 700, height: 900), size: CGSize(width: 700, height: 900))
         let text = nodes.flatMap { [$0.label, $0.value] }.joined(separator: "\n")
         #expect(text.contains("2 changes landed in this window; the effect is shared"), "\(text)")
-        #expect(text.contains("Targeted would have left this alone."), "\(text)")
+        // The fixture records what both undo modes would have done; neither line is drawn.
+        #expect(row.test.calibrating && !row.test.wouldHaveDone.isEmpty)
+        #expect(!text.contains("would have"), "\(text)")
+        #expect(text.contains("Verdict: Undone"), "\(text)")
         #expect(text.contains("Rolled back by \u{201C}A rollback change\u{201D}."), "\(text)")
         #expect(text.contains("Open the mistake audit"), "\(text)")
-        #expect(text.contains("This verdict is wrong"), "\(text)")
+        #expect(text.contains("A change Scout made to its own instructions, during a dreaming run."), "\(text)")
+        #expect(text.contains("Changed 1 file: the main instructions."), "\(text)")
+        // "Undone" is a fact, not a judgement: there is nothing to dispute and nothing left to undo.
+        #expect(!text.contains(ChangeDetailView.disputeLabel), "\(text)")
+        #expect(!nodes.contains { $0.label == "Undo" }, "\(text)")
     }
 
-    @Test func aCardNeverShowsAnIDAndMarksAGuessedReason() async throws {
+    @Test func aCardNeverShowsAnIDOrAPlaceholderReason() async throws {
         let service = try await LoadedChangesService.make()
         let snapshot = try #require(service.snapshot)
         let rows = snapshot.changes.changes
         let guessed = try #require(rows.first { $0.why.inferred })   // the null-gloss driver change
         for row in rows {
-            let card = ChangeCard(row: row, days: snapshot.engagement.days, onOpen: {})
+            let card = ChangeCard(row: row, onOpen: {})
             let nodes = await AccessibilityTree.nodes(of: card.frame(width: 700), size: CGSize(width: 700, height: 200))
             let shown = nodes.flatMap { [$0.label, $0.value] }.filter { !$0.isEmpty }
-            for text in shown { #expect(!text.contains("chg-"), "id in: \(text)") }
+            for text in shown {
+                #expect(!text.contains("chg-"), "id in: \(text)")
+                #expect(!text.contains("Reason not recorded") && !text.contains("guessed"), "placeholder in: \(text)")
+                #expect(!text.contains("not tested") && !text.contains("testing") && !text.contains("no clear effect"),
+                        "a pill with nothing to say in: \(text)")
+            }
             #expect(shown.contains { $0.contains(row.summary) })
         }
-        #expect(ChangeCard.spokenLabel(guessed).contains("Reason not recorded"))
-        #expect(ChangeCard.spokenLabel(guessed).contains("reason guessed from the commit"))
+        // No recorded reason and still on trial: the card says the summary and nothing else.
+        #expect(ChangeCard.spokenLabel(guessed) == "A driver change")
+        let undone = try #require(rows.first { $0.test.rolledBackBy != nil })
+        #expect(ChangeCard.spokenLabel(undone) == "A brain-edit change. A mistake that kept recurring. Verdict: Undone")
+        let harmful = try #require(rows.first { $0.test.suspect })
+        #expect(ChangeCard.spokenLabel(harmful) == "A wishlist-done change. Red items carried with no reply. Verdict: Looks harmful")
     }
 
     @Test func theChangesTabListsEveryChangeAndOpensNone() async throws {
@@ -446,5 +499,8 @@ struct ChangeDetailTests {
             #expect(text.contains(summary), "\(summary) missing")
         }
         #expect(!text.contains("chg-"))
+        for gone in ["Up next", "shown below", "Calibrating", "Reason not recorded", "guessed from the commit", "would have"] {
+            #expect(!text.contains(gone), "\(gone) is still on the page")
+        }
     }
 }

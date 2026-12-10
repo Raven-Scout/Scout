@@ -172,11 +172,11 @@ struct AccessibilityFoundationTests {
         #expect(ActivityHeatmapView.accessibilityLabel(date: date, successes: 2, failures: 1).hasSuffix(", 3 runs, 1 failed"))
     }
 
-    @Test("a slot's weekday strip reads as day names")
+    @Test("a schedule's days read as day names")
     func weekdayLabels() {
-        #expect(SchedulesTimelineView.weekdaysAccessibilityLabel(["Fri", "Mon", "Wed"]) == "Runs Monday, Wednesday, Friday")
-        #expect(SchedulesTimelineView.weekdaysAccessibilityLabel(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]) == "Runs every day")
-        #expect(SchedulesTimelineView.weekdaysAccessibilityLabel([]) == "No run days")
+        #expect(WeekdaysFormatter.accessibilityLabel(for: ["Fri", "Mon", "Wed"]) == "Runs Monday, Wednesday, Friday")
+        #expect(WeekdaysFormatter.accessibilityLabel(for: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]) == "Runs every day")
+        #expect(WeekdaysFormatter.accessibilityLabel(for: []) == "No run days")
     }
 
     @Test("the link graph lists its notes for VoiceOver, centre first then by links")

@@ -20,26 +20,9 @@ struct ViewModeEnumTests {
         #expect(ActionItemsViewMode.topics.displayName == "Topics")
     }
 
-    @Test("Schedules view modes persist as table/cards/timeline and default to table")
-    func schedulesViewMode_contract() {
-        #expect(SchedulesViewMode.allCases.map(\.rawValue) == ["table", "cards", "timeline"])
-        #expect(SchedulesViewMode.default == .table)
-        #expect(SchedulesViewMode(rawValue: "timeline") == .timeline)
-        #expect(SchedulesViewMode(rawValue: "kanban") == nil)
-        for mode in SchedulesViewMode.allCases {
-            #expect(mode.id == mode.rawValue)
-            #expect(!mode.displayName.isEmpty)
-            #expect(mode.isAvailable, "\(mode) should be selectable")
-        }
-        #expect(SchedulesViewMode.table.displayName == "Table")
-        #expect(SchedulesViewMode.cards.displayName == "Cards")
-        #expect(SchedulesViewMode.timeline.displayName == "Timeline")
-    }
-
     @Test("view modes are hashable so they key scene storage dictionaries")
     func viewModes_areHashable() {
         #expect(Set(ActionItemsViewMode.allCases).count == 3)
-        #expect(Set(SchedulesViewMode.allCases).count == 3)
     }
 }
 

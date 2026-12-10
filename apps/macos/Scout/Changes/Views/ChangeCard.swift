@@ -1,12 +1,11 @@
 import SwiftUI
 
-/// One change in the list: what it did, why (in plain words), how its test reads, and a small
-/// before/after sparkline of the engagement around it. Pressing it opens the change's detail.
+/// One change in the list: what it did, why when the engine recorded a reason, and a pill only when its test
+/// has something to say. Pressing it opens the change's detail; a change whose detail would say no more than the
+/// card (`onOpen` nil) is plain text, not a button.
 struct ChangeCard: View {
     let row: ChangeRow
-    let days: [EngagementDay]
-    var calendar: Calendar = .current
-    let onOpen: () -> Void
+    let onOpen: (() -> Void)?
 
     /// Newest first; ties keep the engine's order.
     static func newestFirst(_ rows: [ChangeRow]) -> [ChangeRow] {
@@ -30,67 +29,63 @@ struct ChangeCard: View {
     }
 
     var body: some View {
-        let spark = DetailModel.sparkline(days: days, around: row.ts, calendar: calendar)
-        Button(action: onOpen) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: Self.symbol(forKind: row.kind))
-                    .foregroundStyle(DS.Ink.p3)
-                    .frame(width: 20)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: row.summary)
-                        .font(DS.font(.label, weight: .semibold))
-                        .foregroundStyle(DS.Ink.p1)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(verbatim: DetailModel.gloss(row.why))
+        if let onOpen {
+            Button(action: onOpen) { content.contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+                .editorialCard()
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(Self.spokenLabel(row))
+                .accessibilityHint("Opens the details")
+        } else {
+            content
+                .editorialCard()
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(Self.spokenLabel(row))
+        }
+    }
+
+    private var content: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: Self.symbol(forKind: row.kind))
+                .foregroundStyle(DS.Ink.p3)
+                .frame(width: 20)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: row.summary)
+                    .font(DS.font(.label, weight: .semibold))
+                    .foregroundStyle(DS.Ink.p1)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let reason = DetailModel.gloss(row.why) {
+                    Text(verbatim: reason)
                         .font(DS.font(.caption))
                         .foregroundStyle(DS.Ink.p3)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(row.ts.formatted(.dateTime.month(.abbreviated).day()))
-                        .font(DS.font(.caption2))
-                        .foregroundStyle(DS.Ink.p4)
                 }
-                Spacer(minLength: 8)
-                VStack(alignment: .trailing, spacing: 6) {
-                    VerdictPill(test: row.test, inferred: row.why.inferred)
-                    if !row.governanceBypass.isEmpty {
-                        DSPill(Self.bypassPill, tone: .warn, symbol: "exclamationmark.shield")
-                    }
-                    sparkline(spark)
+                Text(row.ts.formatted(.dateTime.month(.abbreviated).day()))
+                    .font(DS.font(.caption2))
+                    .foregroundStyle(DS.Ink.p4)
+            }
+            Spacer(minLength: 8)
+            VStack(alignment: .trailing, spacing: 6) {
+                VerdictPill(test: row.test)
+                if !row.governanceBypass.isEmpty {
+                    DSPill(Self.bypassPill, tone: .warn, symbol: "exclamationmark.shield")
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .editorialCard()
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(Self.spokenLabel(row))
-        .accessibilityHint("Opens the details")
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// The pill on a change the engine's governance backstop flagged.
-    static let bypassPill = "Without your OK"
+    /// The pill on a change the engine flagged as changing a rule without asking.
+    static let bypassPill = "Without asking"
 
-    /// What a screen reader says: the summary, the reason and the verdict. Never an id.
+    /// What a screen reader says: the summary, then the reason, the verdict and the flag, each only when there
+    /// is one. Never an id.
     static func spokenLabel(_ row: ChangeRow) -> String {
-        let base = "\(row.summary). \(DetailModel.gloss(row.why)). \(VerdictPill.spokenLabel(row.test, inferred: row.why.inferred))"
-        return row.governanceBypass.isEmpty ? base : "\(base). Changed its own rules without your OK"
-    }
-
-    @ViewBuilder
-    private func sparkline(_ spark: (before: [Int], after: [Int])) -> some View {
-        if spark.before.isEmpty && spark.after.isEmpty {
-            EmptyView()
-        } else {
-            HStack(spacing: 4) {
-                Text(DigestCard.sparkline(spark.before)).foregroundStyle(DS.Ink.p4)
-                Rectangle().fill(DS.Rule.soft).frame(width: 1, height: 10)
-                Text(DigestCard.sparkline(spark.after)).foregroundStyle(DS.Ink.p2)
-            }
-            .dsFont(.caption2, .mono)
-            .accessibilityHidden(true)
-            .help("Engagement over the 14 days before and after this change")
-        }
+        var parts = [row.summary]
+        if let reason = DetailModel.gloss(row.why) { parts.append(reason) }
+        if let verdict = VerdictPill.spokenLabel(row.test) { parts.append(verdict) }
+        if !row.governanceBypass.isEmpty { parts.append(FlaggedEdits.title) }
+        return parts.joined(separator: ". ")
     }
 }

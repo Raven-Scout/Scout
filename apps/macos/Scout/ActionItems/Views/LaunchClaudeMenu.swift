@@ -1,18 +1,14 @@
 import SwiftUI
 
-/// Launch an action item in Claude Code or Claude Desktop. `.split` is the list
-/// card's control: the primary button opens a new Claude Code session in
-/// Claude Desktop and the chevron opens the full menu. `.icon` puts the same
-/// menu behind one icon so it fits on a 280 pt board card.
+/// Launch an action item in Claude Code or Claude Desktop: the primary button
+/// opens a new Claude Code session in Claude Desktop and the chevron opens the
+/// full menu.
 struct LaunchClaudeMenu: View {
-    enum Style { case split, icon }
-
     /// Built only when a launch happens, not on every render. May fetch it (the
     /// engine builds "Resolve with Claude" prompts); a throw launches nothing and
     /// goes to `launchError`.
     let prompt: @MainActor () async throws -> String
     let scoutDirectory: URL
-    var style: Style = .split
     /// The split button's label.
     var title: String = "Launch Claude Code"
     var helpText: String = "Launch this action item in Claude Code or Claude Desktop"
@@ -22,10 +18,9 @@ struct LaunchClaudeMenu: View {
     /// Where the host shows a failed launch.
     @Binding var launchError: String?
 
-    init(prompt: @escaping () -> String, scoutDirectory: URL, style: Style = .split, session: String? = nil, launchError: Binding<String?>) {
+    init(prompt: @escaping () -> String, scoutDirectory: URL, session: String? = nil, launchError: Binding<String?>) {
         self.prompt = { prompt() }
         self.scoutDirectory = scoutDirectory
-        self.style = style
         self.session = session
         _launchError = launchError
     }
@@ -40,7 +35,7 @@ struct LaunchClaudeMenu: View {
         _launchError = launchError
     }
 
-    init(task: ActionTask, scoutDirectory: URL, style: Style = .split, launchError: Binding<String?>) {
+    init(task: ActionTask, scoutDirectory: URL, launchError: Binding<String?>) {
         self.init(
             prompt: {
                 ClaudeLauncher.prompt(
@@ -49,7 +44,6 @@ struct LaunchClaudeMenu: View {
                 )
             },
             scoutDirectory: scoutDirectory,
-            style: style,
             launchError: launchError
         )
     }
@@ -65,13 +59,8 @@ struct LaunchClaudeMenu: View {
     @State private var permissionFailure: LaunchFailure?
 
     var body: some View {
-        Group {
-            switch style {
-            case .split: split
-            case .icon:  icon
-            }
-        }
-        .launchFailureAlert("Couldn't open Claude", failure: $permissionFailure)
+        split
+            .launchFailureAlert("Couldn't open Claude", failure: $permissionFailure)
     }
 
     private var split: some View {
@@ -110,24 +99,6 @@ struct LaunchClaudeMenu: View {
         }
         .disabled(isLaunching)
         .help(helpText)
-        .keyWindowPointingHand()
-    }
-
-    private var icon: some View {
-        Menu {
-            menuItems
-        } label: {
-            Image(systemName: "sparkles")
-                .font(DS.font(.caption))
-                .foregroundStyle(DS.Ink.p3)
-                .frame(width: 24, height: 22)
-                .contentShape(Rectangle())
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help(helpText)
-        .accessibilityLabel("Launch in Claude")
         .keyWindowPointingHand()
     }
 

@@ -153,12 +153,13 @@ struct KBEntityGroupClassificationTests {
 @MainActor
 struct KBOverviewQuickLinksTests {
 
-    @Test("the Lab tile targets lab.md with the sidebar's flask icon")
-    func labTile() throws {
-        let lab = try #require(KBOverviewView.quickLinks.first { $0.stem == "lab" })
-        #expect(lab.fallbackPath == "knowledge-base/lab/lab.md")
-        #expect(lab.label == "Lab")
-        #expect(lab.icon == "flask")
+    @Test("the overview's chips: the index, channels, Lab and ontology ones are gone")
+    func overviewChips() {
+        #expect(KBOverviewView.quickLinks.map(\.label) == ["People", "Projects", "Issues", "Review"])
+        let stems = KBOverviewView.quickLinks.map(\.stem)
+        for gone in ["knowledge-base", "channels", "lab", "schema"] {
+            #expect(!stems.contains(gone), "\(gone)")
+        }
     }
 
     @Test("the research queue no longer has a tile; the review queue keeps one")

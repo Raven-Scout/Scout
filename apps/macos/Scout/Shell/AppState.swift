@@ -168,7 +168,9 @@ final class AppState: ObservableObject {
     /// Backing store for the user's settings. Held so main-actor reads (the
     /// inline-comment byline `refreshUrgentActionCount` hands the parser) use
     /// the same store the rest of the app does, and tests can substitute one.
-    private let defaults: UserDefaults
+    /// Readable by views that keep a small value of their own in it (the
+    /// Today page's last-looked time).
+    let defaults: UserDefaults
 
     // The Lab: Scout's research threads, read and written through `scoutctl lab`.
     let labService: LabService
@@ -515,8 +517,8 @@ final class AppState: ObservableObject {
                 logs?.applyLedger(ledger.entriesByLog)
             }
             .store(in: &cancellables)
-        // Which ledger keys are schedules: the full schedule (loaded with the
-        // Schedules page) and the upcoming list (polled from launch). A
+        // Which ledger keys are schedules: the full schedule (loaded at
+        // launch) and the upcoming list (polled from launch). A
         // schedule the owner named `weekly-manual` is still a schedule in the
         // run list's name, badge and Type filter.
         sched.$upcoming.combineLatest(scheduleEditService.$slots)
@@ -610,6 +612,9 @@ final class AppState: ObservableObject {
         // schedule.yaml edited outside the app reloads the Schedules page
         // (UI audit #61), drafts kept.
         scheduleEditService.startWatching(events)
+        // The schedule itself, once at launch: the Schedules page opens on it
+        // at once, and the run list knows every schedule from the start.
+        Task { await scheduleEditService.reloadIfChangedOnDisk() }
 
         // A finished run adds a runner row to the usage tracker, and the
         // tracker service re-reads the file on every change to it, so re-read
