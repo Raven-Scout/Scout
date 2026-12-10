@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import Testing
 @testable import Scout
@@ -49,5 +50,16 @@ struct ActionItemPageKeysTests {
         #expect(action("d", .command) == nil)
         #expect(action("s", .option) == nil)
         #expect(action(.escape, .command) == nil)
+    }
+
+    /// The page slot's holder goes Back only on a plain Esc pressed after it took the keys: the Esc that
+    /// closed the last page, handed round again, is not one.
+    @Test func theHolderTakesOnlyAnEscPressedAfterItTookTheKeys() {
+        typealias Holder = PageSlotHolder.HolderView
+        #expect(Holder.goesBack(keyCode: 53, modifiers: [], pressedAt: 10.5, takenAt: 10))
+        #expect(Holder.goesBack(keyCode: 53, modifiers: .capsLock, pressedAt: 10, takenAt: 10))
+        #expect(!Holder.goesBack(keyCode: 53, modifiers: [], pressedAt: 9.9, takenAt: 10))
+        #expect(!Holder.goesBack(keyCode: 53, modifiers: .command, pressedAt: 11, takenAt: 10))
+        #expect(!Holder.goesBack(keyCode: 36, modifiers: [], pressedAt: 11, takenAt: 10))
     }
 }

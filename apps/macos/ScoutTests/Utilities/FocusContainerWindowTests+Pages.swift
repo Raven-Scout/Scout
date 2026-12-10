@@ -780,6 +780,42 @@ extension FocusContainerWindowTests {
         }
     }
 
+    /// A page that replaces another (a note opened from the item page) takes the keys a turn later; an Esc in
+    /// that turn reaches the page slot's holder, which goes Back.
+    @Test("Esc pressed right after a note opens from an action item page goes back to that page, then the list")
+    func escRightAfterANoteOpensGoesBack() async throws {
+        try await KeyWindowGate.run {
+            let (vault, _, box) = try await pageVault(
+                "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n  - Refs: [[people/priya]] · PROJ-1234\n")
+            defer { vault.tearDown() }
+            let window = try await open(pageBriefing(vault, box, route: .item(Self.replyToPriya)),
+                                        width: 1100, height: 700)
+            defer { window.close() }
+            @MainActor func nodes() async throws -> [AccessibilityTree.Node] {
+                await AccessibilityTree.nodes(in: try #require(window.contentView))
+            }
+            var shown = try await nodes()
+            let priya = try #require(shown.first { $0.role == "AXButton" && $0.label.hasPrefix("priya") && $0.frame != .zero },
+                                     "no priya reference on the page")
+            WindowEvents.click(window.convertPoint(fromScreen: NSPoint(x: priya.frame.midX, y: priya.frame.midY)),
+                               in: window)
+            try await settle(1)
+            WindowEvents.press(Self.escape, in: window)
+            try await settle(600)
+            shown = try await nodes()
+            var dump = shown.map(\.description).joined(separator: "\n")
+            #expect(shown.contains { $0.label == "Previous action item" }, "not back on the action item page:\n\(dump)")
+            #expect(!shown.contains { $0.role == "AXButton" && $0.label == "Reply to Priya" },
+                    "the note page is still up:\n\(dump)")
+            WindowEvents.press(Self.escape, in: window)
+            try await settle(600)
+            shown = try await nodes()
+            dump = shown.map(\.description).joined(separator: "\n")
+            #expect(!shown.contains { $0.role == "AXButton" && $0.label == "Back" }, "a page is still up:\n\(dump)")
+            #expect(window.firstResponder is DSFocusSinkView, "the keys are on \(responder(window))")
+        }
+    }
+
     @Test("a digest row on the rail opens its note on the stack, not in the Knowledge Base")
     func aRailDigestRowOpensTheNotePage() async throws {
         try await KeyWindowGate.run {

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// The pages the Daily Briefing opens over its list (`BriefingStack`): drawing the one on top, and handing
@@ -121,11 +122,16 @@ extension ActionItemsView {
 
     /// A page opened: the page's own container takes the keys a turn later, once its focus sink is in the
     /// window. Until then the list keeps them, if it has them, and goes Back on Esc, so an Esc right after
-    /// Return is never lost; nothing else on the list answers a key under a page (`listOwnsKeys`). The last
-    /// one closed: the cursor goes to the row of the action item last shown, paged in and scrolled to, and
-    /// the list takes the keys back.
+    /// Return is never lost; nothing else on the list answers a key under a page (`listOwnsKeys`). A page
+    /// that replaces another (a note opened from a page, the pager, Back to the page under it) takes them
+    /// from the page slot's holder, which gets them now, as the old page goes, and goes Back on Esc too. The
+    /// last one closed: the cursor goes to the row of the action item last shown, paged in and scrolled to,
+    /// and the list takes the keys back.
     func stackChanged(from old: BriefingStack, to new: BriefingStack) {
-        if new.top != nil { return }
+        if new.top != nil {
+            if old.top != nil, old.top != new.top { pageSlotHolder.take() }
+            return
+        }
         guard old.top != nil else { return }
         let lastItem = old.path.reversed().lazy.compactMap { route -> ActionItemKey? in
             if case .item(let key) = route { return key } else { return nil }
@@ -149,5 +155,78 @@ extension ActionItemsView {
         guard navigableRows.contains(where: { $0.id == found.task.id }) else { return }
         cursorTaskID = found.task.id
         pendingScrollID = found.task.id
+    }
+}
+
+/// The page slot's key holder: an AppKit view behind the page slot that code alone gives the keys to (not a
+/// Tab stop, no clicks, hidden from VoiceOver). A page that replaces another is a new view (`.id(top)`) and
+/// takes the keys a turn after it appears; the old page's sink is gone at once, so until then the keys would
+/// sit on the window and an Esc would be lost. `stackChanged` gives them to this view instead, as the change
+/// lands, and it goes Back on Esc. The new page takes the keys from it as it does from anything.
+///
+/// Only an Esc pressed after it took the keys goes Back: the Esc that closed a page can come round again once
+/// the page is gone (WebKit hands a key the reader did not use back up the chain a moment later), and it must
+/// not close the page under it too.
+///
+/// AppKit, not a `dsFocusContainer`: its sink would be a Tab stop on the list and every page, and `take()`
+/// must give the keys during the update that removes the old page.
+struct PageSlotHolder: NSViewRepresentable {
+    /// Where the view is, for `stackChanged`.
+    @MainActor final class Box {
+        fileprivate weak var view: HolderView?
+
+        /// Gives the holder the keys, now.
+        func take() {
+            guard let view, let window = view.window else { return }
+            view.takenAt = ProcessInfo.processInfo.systemUptime
+            window.makeFirstResponder(view)
+        }
+    }
+
+    let holder: Box
+    let onEscape: () -> Void
+
+    func makeNSView(context: Context) -> HolderView {
+        let view = HolderView()
+        view.onEscape = onEscape
+        holder.view = view
+        return view
+    }
+
+    func updateNSView(_ view: HolderView, context: Context) {
+        view.onEscape = onEscape
+        holder.view = view
+    }
+
+    final class HolderView: NSView {
+        var onEscape: () -> Void = {}
+        /// When `take()` last gave it the keys, on the events' clock (seconds since boot).
+        var takenAt: TimeInterval = 0
+
+        /// Whether a key-down is an Esc pressed after the holder took the keys.
+        nonisolated static func goesBack(keyCode: UInt16, modifiers: NSEvent.ModifierFlags, pressedAt: TimeInterval,
+                                         takenAt: TimeInterval) -> Bool {
+            let modifiers = modifiers.intersection(.deviceIndependentFlagsMask)
+                .subtracting([.capsLock, .numericPad, .function])
+            return keyCode == 53 && modifiers.isEmpty && pressedAt >= takenAt
+        }
+
+        override var acceptsFirstResponder: Bool { true }
+        override var canBecomeKeyView: Bool { false }
+        override var focusRingType: NSFocusRingType {
+            get { .none }
+            set {}
+        }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func isAccessibilityElement() -> Bool { false }
+
+        override func keyDown(with event: NSEvent) {
+            if Self.goesBack(keyCode: event.keyCode, modifiers: event.modifierFlags, pressedAt: event.timestamp,
+                             takenAt: takenAt) {
+                onEscape()
+            } else {
+                super.keyDown(with: event)
+            }
+        }
     }
 }

@@ -60,6 +60,8 @@ struct ActionItemsView: View {
     /// for the whole list, never per row.
     @State private var workstreamNames: [String: String] = [:]
     @FocusState var listFocused: Bool
+    /// Holds the keys between one page and the next (`stackChanged`).
+    @State var pageSlotHolder = PageSlotHolder.Box()
     /// A click on a card gives the list the keys once its actions have run.
     @State private var clickFocus = CardClickFocus()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -118,6 +120,10 @@ struct ActionItemsView: View {
                                  Self.writesEnabled(envCheck.result, displayed: displayedDate, today: now()))
             }
         }
+        // The page slot's key holder, outside the page and its `.id(top)` (a modifier after `.id` is rebuilt
+        // with the page): when a page replaces another it holds the keys until the new page takes them a
+        // turn later, and an Esc in that turn goes Back (`stackChanged`).
+        .background { PageSlotHolder(holder: pageSlotHolder) { if stack.top != nil { stack.back() } } }
         .overlay(alignment: .top) {
             ZStack {
                 if let t = writes.toast {
