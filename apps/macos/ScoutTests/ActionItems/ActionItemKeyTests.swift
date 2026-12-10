@@ -265,6 +265,21 @@ struct ActionItemKeyTests {
         #expect(BriefingBackCursor.row(for: gone, place: nil, in: [a, c]) == nil)
     }
 
+    /// Done or Snooze on its page closed it: the cursor goes to the row now in its old place, never back onto
+    /// it, even while it is still drawn (snoozed with its chip, or done with the Done section open).
+    @Test func aClosedActionItemStillDrawnGivesTheCursorToTheRowInItsPlace() {
+        let a = UUID(), b = UUID(), c = UUID()
+        // Still where it was.
+        #expect(BriefingBackCursor.row(for: b, place: 1, in: [a, b, c], closed: true) == c)
+        // Moved to the bottom (the Done section).
+        #expect(BriefingBackCursor.row(for: b, place: 1, in: [a, c, b], closed: true) == c)
+        // It was the last row: the one above.
+        #expect(BriefingBackCursor.row(for: c, place: 2, in: [a, b, c], closed: true) == b)
+        #expect(BriefingBackCursor.row(for: a, place: 0, in: [a], closed: true) == nil)
+        // Not closed (Back): its own row.
+        #expect(BriefingBackCursor.row(for: b, place: 1, in: [a, b, c], closed: false) == b)
+    }
+
     // MARK: Final fix wave
 
     /// ⌘Z right after the page's own Reopen of an untagged action item marks it done again: the key made

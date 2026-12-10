@@ -167,8 +167,12 @@ nonisolated enum BriefingBackCursor {
     /// The row of the action item last shown (`item`) when the list shows it; else the row now in its place
     /// (`place`, its index among the shown rows before it left, as Done on its page takes it off the list),
     /// or the last row when the list got shorter. Nil when there is no row, or no place to go by.
-    static func row(for item: UUID?, place: Int?, in rows: [UUID]) -> UUID? {
-        if let item, rows.contains(item) { return item }
+    ///
+    /// `closed`: Done or Snooze on its page closed it, so its own row never takes the cursor, even while it is
+    /// still drawn (snoozed with its chip, or done with the Done section open): the row now in its place does.
+    static func row(for item: UUID?, place: Int?, in rows: [UUID], closed: Bool = false) -> UUID? {
+        if !closed, let item, rows.contains(item) { return item }
+        let rows = closed ? rows.filter { $0 != item } : rows
         guard let place, !rows.isEmpty else { return nil }
         return rows[min(place, rows.count - 1)]
     }

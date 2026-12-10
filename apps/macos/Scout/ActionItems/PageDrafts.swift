@@ -6,6 +6,10 @@ import SwiftUI
 ///
 /// Not observed: a box keeps its own text while it is up and writes each change here, and reads it back only
 /// when it is made. Nothing redraws on a keystroke.
+///
+/// A draft lives only while its page is on the stack: one left by Back, a crumb or the list is dropped
+/// (`prune(keeping:)`, on each stack change), so it never comes back on a later visit or another day, and a
+/// comment whose write lands after its page went is not back in the box.
 @MainActor
 final class PageDrafts {
     enum Field: Hashable {
@@ -36,6 +40,12 @@ final class PageDrafts {
         for key in texts.keys where key.route == old {
             texts[Key(route: new, field: key.field)] = texts.removeValue(forKey: key)
         }
+    }
+
+    /// Drops every draft whose route is not in `routes`, the stack's path.
+    func prune(keeping routes: some Sequence<BriefingRoute>) {
+        let kept = Set(routes)
+        texts = texts.filter { kept.contains($0.key.route) }
     }
 
     /// A binding a box reads once, when it is made, and writes on every change.

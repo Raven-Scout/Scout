@@ -46,7 +46,10 @@ extension ActionItemsView {
                 MissingActionItemPage(
                     crumbs: crumbs,
                     line: sections == nil ? nil : Self.missingLine(key, displayed: displayedDate, today: now()),
-                    onBack: { stack.back() }, onCrumb: crumbTapped)
+                    onBack: { stack.back() }, onCrumb: crumbTapped,
+                    // It replaces the action item's page under the same stack id when a run takes the action
+                    // item out: no stack change hands the keys over, so the page slot's holder takes them here.
+                    holdKeys: { pageSlotHolder.take() })
             }
         case .note(let target), .prep(let target, _):
             BriefingNotePage(target: target, title: route.meeting,
@@ -126,12 +129,15 @@ extension ActionItemsView {
                   let found = key.find(in: doc.sections) else { return nil }
             return navigableRows.firstIndex { $0.id == found.task.id }
         }()
-        // Noted before the write, so a write that throws after the file changed still leaves it.
-        leftRow = place.map { LeftRow(key: key, place: $0) }
+        // Noted before the write, so a write that throws after the file changed still leaves it. A Done or a
+        // Snooze closes the page: the cursor then goes to the row now in its place, never back onto it.
+        leftRow = place.map { LeftRow(key: key, place: $0, closed: Self.closesPages(after: op)) }
+        // The page that sent it, by its identity on the stack: the same route opened again is another page.
+        let page = stack.topID
         try await writes.submit(op)
         if Self.closesPages(after: op) {
             // Only while this page is still the one shown: a note opened during the write stays.
-            if stack.top == .item(key) { stack.popToList() }
+            if stack.topID == page { stack.popToList() }
             return
         }
         guard case .reopen = op else { return }
@@ -188,6 +194,8 @@ extension ActionItemsView {
     /// and the list takes the keys back. Over the Board, none of that: its cards have no cursor, and the
     /// List keeps its folds, windows and cursor for when it shows again.
     func stackChanged(from old: BriefingStack, to new: BriefingStack) {
+        // A page that left the stack takes its drafts with it (`PageDrafts`).
+        drafts.prune(keeping: new.path)
         if new.top != nil {
             if old.top != nil, old.topID != new.topID { pageSlotHolder.take() }
             return
@@ -202,21 +210,23 @@ extension ActionItemsView {
     }
 
     /// Makes the row of `key`'s action item the cursor row, paging it in first when its section's window
-    /// has not built it, and scrolls to it. An action item its page's own write took off the list (Done, with
-    /// the Done section folded) leaves the cursor on the row now in its place (`BriefingBackCursor`).
+    /// has not built it, and scrolls to it. An action item whose page Done or Snooze closed leaves the cursor
+    /// on the row now in its place, whether or not it is still drawn (`BriefingBackCursor`).
     private func putCursor(on key: ActionItemKey) {
         guard case .loaded(let doc) = docService.state else { return }
         let found = key.find(in: doc.sections)
-        if let found, !navigableRows.contains(where: { $0.id == found.task.id }),
+        let left = leftRow?.key == key ? leftRow : nil
+        leftRow = nil
+        // A row its page closed is not paged in or unfolded to be found: the cursor goes past it.
+        if left?.closed != true, let found, !navigableRows.contains(where: { $0.id == found.task.id }),
            let target = ActionItemsLayout.revealTarget(in: listSections(doc), subject: found.task.matchableSubject,
                                                        shortPrefix: found.task.shortPrefix) {
             folding.open(target.section)
             windows[target.section, default: TaskWindow()].reveal(target.index)
             reconcileCursor()
         }
-        let place = leftRow?.key == key ? leftRow?.place : nil
-        leftRow = nil
-        guard let row = BriefingBackCursor.row(for: found?.task.id, place: place, in: navigableRows.map(\.id))
+        guard let row = BriefingBackCursor.row(for: found?.task.id, place: left?.place, in: navigableRows.map(\.id),
+                                               closed: left?.closed ?? false)
         else { return }
         cursorTaskID = row
         pendingScrollID = row
@@ -226,6 +236,8 @@ extension ActionItemsView {
     struct LeftRow: Equatable {
         let key: ActionItemKey
         let place: Int
+        /// Done or Snooze closed its page: its own row does not take the cursor back.
+        var closed = false
     }
 }
 
@@ -237,6 +249,8 @@ private struct MissingActionItemPage: View {
     let line: String?
     let onBack: () -> Void
     let onCrumb: (BriefingBreadcrumb.Crumb.Target) -> Void
+    /// Gives the page slot's holder the keys until this page takes them, a turn after it appears.
+    let holdKeys: () -> Void
 
     @FocusState private var pageFocused: Bool
     @State private var keysByTab = false
@@ -252,6 +266,7 @@ private struct MissingActionItemPage: View {
             }
         }
         .readOnlyPageKeys($pageFocused, byTab: $keysByTab, onBack: onBack)
+        .onAppear(perform: holdKeys)
     }
 }
 

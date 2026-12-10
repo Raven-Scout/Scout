@@ -28,7 +28,8 @@ struct ActionItemPage: View {
     let onBack: () -> Void
     let onCrumb: (BriefingBreadcrumb.Crumb.Target) -> Void
     let onPage: (UUID) -> Void
-    /// Pushes a note page; every note link on this page goes through it.
+    /// Pushes a note page; every note link on this page goes through it, except one to the action item's own
+    /// context note, which scrolls to the Context note box instead (`isOwnContextNote`).
     let openNote: (String) -> Void
     /// A cross-ref chip (`#TAG`): its action item's page over this one, or a toast when the shown day has none.
     let openCrossRef: (String) -> Void
@@ -63,7 +64,7 @@ struct ActionItemPage: View {
     @State private var barError: String?
     /// A comment write that did not land, shown under the comments.
     @State private var commentError: String?
-    /// A Done or Reopen sent from the page's keys has not landed yet.
+    /// A Done, Snooze or Reopen the page sent has not landed yet (`runOp`).
     @State private var writing = false
     @FocusState private var pageFocused: Bool
     /// Tab brought the keys to the page: only then does its header show the ring (`BriefingPageRing`).
@@ -186,10 +187,15 @@ struct ActionItemPage: View {
         }
         // Read again on each reparse too: a run that rewrites the day file rewrites the context note with it.
         .task(id: NoteKey(tag: task.shortPrefix, reload: reloadKey)) {
-            let read = TaskContextNote.read(tag: task.shortPrefix, scoutDirectory: scoutDirectory,
-                                            timeZone: calendar.timeZone)
+            // Off the main actor, as the topics file: the file read and its parse.
+            let (tag, directory, zone) = (task.shortPrefix, scoutDirectory, calendar.timeZone)
+            let (read, blocks) = await Task.detached(priority: .userInitiated) {
+                let read = TaskContextNote.read(tag: tag, scoutDirectory: directory, timeZone: zone)
+                return (read, read.map { MarkdownBodyBlock.blocks(from: $0.body) } ?? [])
+            }.value
+            guard !Task.isCancelled else { return }
             note = read
-            noteBlocks = read.map { MarkdownBodyBlock.blocks(from: $0.body) } ?? []
+            noteBlocks = blocks
             noteRead = true
         }
         // The action item's own links follow each reparse; the note's, each read.
@@ -247,36 +253,36 @@ struct ActionItemPage: View {
         }
     }
 
+    /// A key's write. `writing` is set now, in the key's own turn, so a second key in the same turn waits too.
     private func run(_ op: WriteOp) {
         writing = true
         Task { await runOp(op, claimed: true) }
-    /// A key's write. `writing` is set now, in the key's own turn, so a second key in the same turn waits too.
     }
 
     /// Sends `op` and keeps a failure on the page: a comment's under the comments, any other at the bar.
     /// Returns whether it landed, so the composer keeps its text when it did not.
+    ///
+    /// Done, Snooze and Reopen go one at a time, however they were asked for (a key, the bar, the Snooze
+    /// popover): one asked for while another is in flight is dropped. `claimed`: `run` already set `writing`.
     @discardableResult
     private func runOp(_ op: WriteOp, claimed: Bool = false) async -> Bool {
         let isComment: Bool = {
             switch op {
             case .addComment, .editComment, .deleteComment: return true
             default: return false
-    ///
-    /// Done, Snooze and Reopen go one at a time, however they were asked for (a key, the bar, the Snooze
-    /// popover): one asked for while another is in flight is dropped. `claimed`: `run` already set `writing`.
             }
         }()
+        if !isComment {
+            if writing, !claimed { return false }
+            writing = true
+        }
+        defer { if !isComment { writing = false } }
         let failure: String?
         do {
             try await onOp(op)
             failure = nil
         } catch let err as ActionItemsWriterError {
             let problem = WriteProblem.from(err, action: "save that change")
-        if !isComment {
-            if writing, !claimed { return false }
-            writing = true
-        }
-        defer { if !isComment { writing = false } }
             failure = "\(problem.title). \(problem.message)"
         } catch {
             failure = error.localizedDescription

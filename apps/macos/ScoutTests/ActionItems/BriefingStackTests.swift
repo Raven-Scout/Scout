@@ -47,6 +47,18 @@ struct BriefingStackTests {
         #expect(drafts.text(.comment, on: .item(k2)) == "")
     }
 
+    /// A page that left the stack (Back, a crumb, the list) leaves no draft behind for a later visit.
+    @MainActor @Test func draftsOfRoutesNoLongerOnTheStackAreDropped() {
+        let drafts = PageDrafts()
+        drafts.set("half", .comment, on: .item(k))
+        drafts.set("go", .agentPrompt, on: .item(k2))
+        drafts.prune(keeping: [.item(k2), .note("people/priya")])
+        #expect(drafts.text(.comment, on: .item(k)) == "")
+        #expect(drafts.text(.agentPrompt, on: .item(k2)) == "go")
+        drafts.prune(keeping: [])
+        #expect(drafts.text(.agentPrompt, on: .item(k2)) == "")
+    }
+
     @Test func pushOpensAPageOverTheList() {
         var stack = BriefingStack()
         #expect(stack.top == nil)
