@@ -38,8 +38,11 @@ nonisolated struct EngagementDay: Equatable, Sendable, Decodable {
     let feedback: Int
     let reliance: Int
     let noise: Int
+    /// Each of `feedback`, `reliance` and `noise` split by where it happened (`app`, `slack-dm`, `action-items`, …);
+    /// each field's parts sum to its count. Empty from an engine that doesn't send the split, or a malformed one.
+    let bySurface: [String: [String: Int]]
 
-    private enum CodingKeys: String, CodingKey { case date, feedback, reliance, noise }
+    private enum CodingKeys: String, CodingKey { case date, feedback, reliance, noise, bySurface = "by_surface" }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -47,5 +50,12 @@ nonisolated struct EngagementDay: Equatable, Sendable, Decodable {
         feedback = try c.decodeIfPresent(Int.self, forKey: .feedback) ?? 0
         reliance = try c.decodeIfPresent(Int.self, forKey: .reliance) ?? 0
         noise = try c.decodeIfPresent(Int.self, forKey: .noise) ?? 0
+        bySurface = (try? c.decodeIfPresent([String: [String: Int]].self, forKey: .bySurface)) ?? [:]
+    }
+
+    /// For tests and previews.
+    init(date: String, feedback: Int = 0, reliance: Int = 0, noise: Int = 0, bySurface: [String: [String: Int]] = [:]) {
+        self.date = date; self.feedback = feedback; self.reliance = reliance; self.noise = noise
+        self.bySurface = bySurface
     }
 }

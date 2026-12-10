@@ -176,13 +176,14 @@ struct ShellViewSmokeTests {
                 .environmentObject(vault.updates))
     }
 
-    @Test("every sidebar destination has a status label")
-    func sidebarItemsHaveStatusLabels() {
-        let labels = SidebarItem.allCases.map(\.statusLabel)
+    @Test("the sidebar draws every page once, in two groups, Today first")
+    func sidebarGroupsCoverEveryPage() {
+        let drawn = SidebarItem.groups.flatMap(\.items)
         // Eight pages: Settings is the ⌘, window, not a page (UI audit #10).
-        #expect(labels.count == 8)
-        #expect(Set(labels).count == labels.count)
-        #expect(labels.allSatisfy { !$0.isEmpty })
+        #expect(drawn.count == 8)
+        #expect(Set(drawn) == Set(SidebarItem.allCases))
+        #expect(drawn.first == .controlCenter)
+        #expect(SidebarItem.groups.map(\.title) == [nil, "Scout itself"])
     }
 
     @Test("the sidebar renders for every destination")
@@ -247,7 +248,7 @@ struct ShellViewSmokeTests {
         for status in Self.sampleStatuses {
             vault.state.status = status
             ViewHost.render(
-                StatusBarView(viewLabel: "Control Center").environmentObject(vault.state),
+                StatusBarView().environmentObject(vault.state),
                 size: CGSize(width: 1000, height: 26))
         }
     }

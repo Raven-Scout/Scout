@@ -9,7 +9,8 @@ import Foundation
 struct TodayNeedsYou: Equatable {
     /// The page a row's button opens.
     enum Destination: String, Equatable, CaseIterable {
-        case settings, health, changes, lab, sessions
+        /// `agentProposals` opens the agents' review sheet over the main window, not a page.
+        case settings, health, changes, lab, agentProposals, sessions
 
         var button: String {
             switch self {
@@ -17,9 +18,20 @@ struct TodayNeedsYou: Equatable {
             case .health: "Open Health"
             case .changes: "Open Changes"
             case .lab: "Open Lab"
+            case .agentProposals: "Review"
             case .sessions: "Open Sessions"
             }
         }
+    }
+
+    /// Whether the agents' proposal count is the latest (`AgentInbox`).
+    enum InboxCheck: Equatable {
+        /// The latest read of the inbox worked.
+        case current
+        /// The count is the last one known: the latest read failed or a pull was refused.
+        case lastKnown
+        /// Scout knows there is an inbox and can't tell what waits in it.
+        case cannotTell
     }
 
     struct Row: Equatable, Identifiable {
@@ -45,8 +57,12 @@ struct TodayNeedsYou: Equatable {
     ///     parts of it the engine counts; the rest are unread replies.
     ///   - changes: changes waiting for an OK or a second look (the Changes badge).
     ///   - engineNeedsAttention: the Settings row's mark.
+    ///   - agentProposals: proposals from the owner's own agents waiting for review (`AgentInbox.badge`).
+    ///   - agentInboxCheck: whether that count is the latest; `.cannotTell` draws a row even at zero, so
+    ///     the page never implies nothing waits when it doesn't know.
     static func rows(healthFindings: [String] = [], sessions: Int = 0, lab: Int = 0, labProposals: Int = 0,
-                     labCloseProposals: Int = 0, changes: Int = 0, engineNeedsAttention: Bool = false) -> [Row] {
+                     labCloseProposals: Int = 0, changes: Int = 0, engineNeedsAttention: Bool = false,
+                     agentProposals: Int = 0, agentInboxCheck: InboxCheck = .current) -> [Row] {
         var rows: [Row] = []
         if engineNeedsAttention {
             rows.append(Row(destination: .settings, count: 1, sentence: "Scout's engine needs your attention"))
@@ -59,13 +75,16 @@ struct TodayNeedsYou: Equatable {
         }
         if changes > 0 {
             let sentence = changes == 1
-                ? "1 change to how Scout works is waiting for your OK or a second look"
-                : "\(changes) changes to how Scout works are waiting for your OK or a second look"
+                ? "1 thing on the Changes page needs your OK or a second look"
+                : "\(changes) things on the Changes page need your OK or a second look"
             rows.append(Row(destination: .changes, count: changes, sentence: sentence))
         }
         if lab > 0 {
             rows.append(Row(destination: .lab, count: lab,
                             sentence: labSentence(total: lab, proposals: labProposals, closeProposals: labCloseProposals)))
+        }
+        if let sentence = agentSentence(agentProposals, check: agentInboxCheck) {
+            rows.append(Row(destination: .agentProposals, count: max(0, agentProposals), sentence: sentence))
         }
         if sessions > 0 {
             let sentence = sessions == 1 ? "1 Claude session is waiting for your answer"
@@ -73,6 +92,18 @@ struct TodayNeedsYou: Equatable {
             rows.append(Row(destination: .sessions, count: sessions, sentence: sentence))
         }
         return Array(rows.prefix(maxRows))
+    }
+
+    /// "N proposals from your agents are waiting for your review", and what is known about how current
+    /// that is; nil when there is nothing to say (none waiting, and Scout is sure of it).
+    static func agentSentence(_ count: Int, check: InboxCheck) -> String? {
+        if check == .cannotTell || (check == .lastKnown && count <= 0) {
+            return "Scout can't tell whether your agents proposed anything: its last check of their inbox didn't work"
+        }
+        guard count > 0 else { return nil }
+        let sentence = count == 1 ? "1 proposal from your agents is waiting for your review"
+                                  : "\(count) proposals from your agents are waiting for your review"
+        return check == .lastKnown ? sentence + ", as of Scout's last check that worked" : sentence
     }
 
     /// One known thing is named; anything else is counted, and the Health
@@ -142,6 +173,13 @@ struct TodayNeedsYou: Equatable {
     }
 
     /// `slot.stale:<key>` → `slot.stale`.
+    /// Whether a change to Scout's own code waits on the Health page: one waiting for review, or one
+    /// that was stopped before it was sent. The Changes page names it, so it never says nothing needs
+    /// the owner while Scout's own code does.
+    static func ownCodeWaiting(_ ids: [String]) -> Bool {
+        ids.contains { ["engine.review_pending", "engine.push_refused"].contains(kind($0)) }
+    }
+
     private static func kind(_ id: String) -> String {
         id.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? id
     }

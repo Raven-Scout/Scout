@@ -65,6 +65,14 @@ final class DelegateStatusService: ObservableObject {
         await perform(.checking) { _ in }
     }
 
+    /// A read nobody clicked for (launch, a folder change): skipped while a Preview or Sync now is running,
+    /// which re-reads the status itself when it ends. Without the skip, the newer read would take over
+    /// `work` and enable the card's buttons before that action finished.
+    func refreshInBackground() async {
+        if let work, work != .checking { return }
+        await refresh()
+    }
+
     /// `scoutctl delegate preview <id> --json`: what a sync would put in the copy. Writes nothing; no network.
     func preview(_ id: String) async {
         guard DelegateStatus.isDelegateID(id), canPreview(id) else { return }

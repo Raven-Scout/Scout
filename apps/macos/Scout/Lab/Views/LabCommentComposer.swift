@@ -1,31 +1,85 @@
 import SwiftUI
 
-/// The Lab's comment composer, on the thread, a question or an experiment. Collapsed
-/// behind **Comment** until clicked, like Action Items' "Add comment"; it says who the
-/// comment is signed as while no name is set, and sends with ⌘↵ while it has focus.
-/// A thread-level comment that starts `Q:` asks Scout a new question.
+/// What the composer is writing: a comment, or a new question for the thread.
+nonisolated enum LabComposerMode: Equatable, Sendable {
+    case comment, question
+}
+
+/// One thing a comment can be about: the whole thread, an open question, or an experiment.
+nonisolated struct LabCommentChoice: Equatable, Identifiable, Sendable {
+    let target: LabCommentTarget
+    let label: String
+    var id: String { target.flag }
+}
+
+/// The thread's one composer, at its foot. Collapsed behind **Comment** and **Ask a new
+/// question** until one is clicked, like Action Items' "Add comment". A comment can be about
+/// the whole thread, an open question or an experiment; a new question is sent the way the
+/// engine reads one (a thread comment starting `Q:`), so the owner never has to type the prefix.
+/// It says who the comment is signed as while no name is set, and sends with ⌘↵ while it has
+/// focus.
 ///
 /// `CommentComposerView` is typed to `ActionTask` and stays untouched (ruling P3-f);
 /// this reuses its draft state and text field.
 struct LabCommentComposer: View {
-    let target: LabCommentTarget
+    /// What a comment can be about; the first is the whole thread (`choices(for:)`).
+    let choices: [LabCommentChoice]
     /// Another write (a verb or a comment) is in flight: Send waits, as the verb buttons do.
     var writing: Bool = false
-    /// Writes the comment; returns whether it landed. On false the editor keeps the text.
-    let onSubmit: (String) async -> Bool
+    /// Writes the comment on its target; returns whether it landed. On false the editor
+    /// keeps the text.
+    let onSubmit: (LabCommentTarget, String) async -> Bool
+
+    nonisolated static let commentButton = "Comment"
+    nonisolated static let questionButton = "Ask a new question"
+    nonisolated static let aboutLabel = "About"
 
     nonisolated static func canSend(canSubmit: Bool, writing: Bool) -> Bool {
         canSubmit && !writing
     }
 
     @State private var state = CommentDraftState()
+    @State private var mode: LabComposerMode = .comment
+    @State private var aboutID = LabCommentTarget.thread.flag
     @FocusState private var editorFocused: Bool
     @Environment(\.openSettings) private var openSettings
     /// Read so the "Set your name" link goes away as soon as one is set.
     @AppStorage(CommentAuthor.defaultsKey) private var authorName: String = ""
 
-    nonisolated static func placeholder(for target: LabCommentTarget) -> String? {
-        target == .thread ? "Comment, or start with Q: to ask a new question" : nil
+    // MARK: - Rules
+
+    /// The whole thread, then each open question, then each experiment still planned or running.
+    nonisolated static func choices(for doc: LabThreadDocument) -> [LabCommentChoice] {
+        var choices = [LabCommentChoice(target: .thread, label: "The whole thread")]
+        for q in doc.open {
+            choices.append(LabCommentChoice(target: .question(q.qid), label: "\(q.qid): \(short(q.text))"))
+        }
+        for e in doc.experiments where e.status == "planned" || e.status == "running" {
+            choices.append(LabCommentChoice(target: .experiment(e.eid), label: "\(e.eid): \(short(e.title))"))
+        }
+        return choices
+    }
+
+    /// What is sent, and on what. A new question goes on the thread as a comment starting
+    /// `Q:`, which the engine reads as a question to add; one already starting so is sent as
+    /// written.
+    nonisolated static func outgoing(mode: LabComposerMode, about: LabCommentTarget,
+                                     text: String) -> (target: LabCommentTarget, text: String) {
+        switch mode {
+        case .comment:
+            return (about, text)
+        case .question:
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.lowercased().hasPrefix("q:") { return (.thread, trimmed) }
+            return (.thread, "Q: \(trimmed)")
+        }
+    }
+
+    nonisolated static func placeholder(for mode: LabComposerMode) -> String {
+        switch mode {
+        case .comment: return "Write to Scout. It answers in its next research run."
+        case .question: return "Ask Scout a new question to work on in this thread."
+        }
     }
 
     nonisolated static func accessibilityLabel(for target: LabCommentTarget) -> String {
@@ -36,30 +90,52 @@ struct LabCommentComposer: View {
         }
     }
 
-    /// "comment on Q3", for "Send comment on Q3".
-    private var inSentence: String {
-        let label = Self.accessibilityLabel(for: target)
-        return label.prefix(1).lowercased() + label.dropFirst()
+    /// A question or title cut to fit a menu item.
+    private nonisolated static func short(_ text: String) -> String {
+        let plain = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return plain.count > 60 ? String(plain.prefix(59)) + "…" : plain
     }
+
+    private var about: LabCommentTarget {
+        choices.first { $0.id == aboutID }?.target ?? .thread
+    }
+
+    // MARK: - View
 
     var body: some View {
         if state.expanded {
             editor
         } else {
-            EditorialActionButton("Comment", systemImage: "text.bubble") {
-                state.expanded = true
-                DispatchQueue.main.async { editorFocused = true }
+            HStack(spacing: 8) {
+                EditorialActionButton(Self.commentButton, systemImage: "text.bubble") { open(.comment) }
+                    .accessibilityLabel(Self.accessibilityLabel(for: .thread))
+                EditorialActionButton(Self.questionButton, systemImage: "questionmark.bubble") { open(.question) }
             }
-            .accessibilityLabel(Self.accessibilityLabel(for: target))
         }
+    }
+
+    private func open(_ next: LabComposerMode) {
+        mode = next
+        aboutID = LabCommentTarget.thread.flag
+        state.expanded = true
+        DispatchQueue.main.async { editorFocused = true }
     }
 
     private var editor: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if mode == .comment && choices.count > 1 {
+                Picker(Self.aboutLabel, selection: $aboutID) {
+                    ForEach(choices) { choice in
+                        Text(choice.label).tag(choice.id)
+                    }
+                }
+                .pickerStyle(.menu)
+                .fixedSize()
+            }
             CommentTextEditor(text: $state.text, focus: $editorFocused, minHeight: 32)
                 .overlay(alignment: .topLeading) {
-                    if let placeholder = Self.placeholder(for: target), state.text.isEmpty {
-                        Text(placeholder)
+                    if state.text.isEmpty {
+                        Text(Self.placeholder(for: mode))
                             .dsFont(.body, .serif)
                             .foregroundStyle(DS.Ink.p4)
                             .padding(.horizontal, 11)
@@ -68,7 +144,7 @@ struct LabCommentComposer: View {
                             .accessibilityHidden(true)
                     }
                 }
-                .accessibilityLabel(Self.accessibilityLabel(for: target))
+                .accessibilityLabel(mode == .question ? Self.questionButton : Self.accessibilityLabel(for: about))
             HStack(spacing: 4) {
                 if !CommentAuthor.isNameSet(authorName: authorName) {
                     Button("Signed \u{201C}\(CommentAuthor.fallback)\u{201D} · Set your name…") {
@@ -79,21 +155,20 @@ struct LabCommentComposer: View {
                 }
                 Spacer()
                 EditorialActionButton("Cancel") { state.cancel() }
-                    .accessibilityLabel("Cancel \(inSentence)")
                 EditorialActionButton(
-                    "Send", style: .primary,
+                    mode == .question ? "Ask" : "Send", style: .primary,
                     keyboardShortcut: editorFocused ? AppShortcut.commit : nil
                 ) { submit() }
                     .disabled(!Self.canSend(canSubmit: state.canSubmit, writing: writing))
-                    .accessibilityLabel("Send \(inSentence)")
             }
         }
     }
 
     private func submit() {
         guard !writing, let text = state.beginSubmit() else { return }
+        let sent = Self.outgoing(mode: mode, about: about, text: text)
         Task { @MainActor in
-            let landed = await onSubmit(text)
+            let landed = await onSubmit(sent.target, sent.text)
             state.finishSubmit(succeeded: landed)
         }
     }

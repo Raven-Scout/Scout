@@ -42,9 +42,10 @@ struct HealthPanelModelTests {
     }
 
     @Test func linesSpeakPlainly() throws {
-        let model = HealthPanelModel(ledger: try RunLedgerContractTests.fixture())
-        #expect(model.runs.count == 16)
-        let gates = try #require(model.runs.first)
+        // A day's runs are worded when the day is opened, one line each.
+        let runs = try RunLedgerContractTests.fixture().runs.map(HealthPanelModel.line)
+        #expect(runs.count == 16)
+        let gates = try #require(runs.first)
         #expect(gates.title == "Morning briefing")
         #expect(gates.outcome == DisplayName.runStatus("skipped_gates"))
         // C4's advice for this cause (`gates_unsafe_endpoint`), via Problem(failureClass:).
@@ -53,14 +54,14 @@ struct HealthPanelModelTests {
         #expect(gates.length == nil)
         #expect(gates.tone == .warning)
 
-        let off = try #require(model.runs.first { $0.protection != nil && $0.outcome == "Finished" })
+        let off = try #require(runs.first { $0.protection != nil && $0.outcome == "Finished" })
         #expect(off.protection == "Write protection turned off in Settings")
         #expect(off.tone == .warning)
 
-        let restored = try #require(model.runs.first { $0.integrity != nil })
+        let restored = try #require(runs.first { $0.integrity != nil })
         #expect(restored.integrity == "Scout put a protected file back")
 
-        let timeout = try #require(model.runs.first { $0.outcome == "Stopped: took too long" })
+        let timeout = try #require(runs.first { $0.outcome == "Stopped: took too long" })
         #expect(timeout.length == "1 h 30 min")
         #expect(timeout.agent == "Claude Code · opus")
         #expect(timeout.tone == .problem)
@@ -68,28 +69,20 @@ struct HealthPanelModelTests {
         #expect(timeout.fix != nil)
 
         // The sign-in race explains itself, never as "an error Scout doesn't recognise".
-        let race = try #require(model.runs.first { $0.reason == DisplayName.failureClass("auth_race").why })
+        let race = try #require(runs.first { $0.reason == DisplayName.failureClass("auth_race").why })
         #expect(race.fix == DisplayName.failureClass("auth_race").fix)
 
-        let limited = try #require(model.runs.first { $0.resetsAt != nil })
+        let limited = try #require(runs.first { $0.resetsAt != nil })
         #expect(limited.outcome == "Paused: usage limit")
 
-        let lock = try #require(model.runs.first { $0.outcome == "Skipped: another run was going" })
+        let lock = try #require(runs.first { $0.outcome == "Skipped: another run was going" })
         #expect(lock.tone == .skipped)
-    }
-
-    @Test func problemsOnlyHidesRoutineRuns() throws {
-        let model = HealthPanelModel(ledger: try RunLedgerContractTests.fixture(), filter: .problems)
-        // gates, sandbox-off ok, sandbox skip, runtime skip, network failure, rate limit, sign-in race,
-        // integrity restore, timeout.
-        #expect(model.runs.count == 9)
-        #expect(!model.runs.contains { $0.tone == .ok || $0.tone == .skipped })
     }
 
     @Test func emptyLedger() {
         let model = HealthPanelModel(ledger: nil)
         #expect(model.headline == "Run health unknown")
-        #expect(model.groups.isEmpty && model.runs.isEmpty && model.everythingElse.isEmpty)
+        #expect(model.groups.isEmpty && model.everythingElse.isEmpty)
     }
 
     @Test(arguments: [(nil, nil), (0, nil), (30, "1 min"), (360, "6 min"), (3600, "1 h"), (5400, "1 h 30 min")] as [(Int?, String?)])
@@ -151,7 +144,9 @@ struct HealthViewSmokeTests {
         ViewHost.render(
             HealthView(logsDirectory: vault.root.appendingPathComponent(".scout-logs"))
                 .environmentObject(svc)
-                .environmentObject(vault.state.engineHealth),
+                .environmentObject(vault.state.engineHealth)
+                // Connectors, usage and the run list read the app's services.
+                .environmentObject(vault.state),
             size: CGSize(width: width, height: 860))
     }
 
@@ -178,15 +173,40 @@ struct HealthViewSmokeTests {
 
     @Test("a run row renders every tone")
     func rendersRows() throws {
-        let model = HealthPanelModel(ledger: try RunLedgerContractTests.fixture())
-        ViewHost.render(VStack { ForEach(model.runs) { RunLedgerRow(line: $0, logsDirectory: nil) } },
+        let lines = try RunLedgerContractTests.fixture().runs.map(HealthPanelModel.line)
+        ViewHost.render(VStack { ForEach(lines) { RunLedgerRow(line: $0, logsDirectory: nil) {} } },
                         size: CGSize(width: 800, height: 1200))
+    }
+
+    @Test("every history row renders, opened and closed")
+    func rendersHistoryRows() throws {
+        let ledger = try RunLedgerContractTests.fixture()
+        let history = RunHistory.build(runs: ledger.runs, since: nil, truncated: false,
+                                       now: try #require(ledger.runs.map(\.finishedAt).max()))
+        #expect(!history.rows.isEmpty)
+        for open in [false, true] {
+            ViewHost.render(VStack {
+                ForEach(history.rows) { row in
+                    RunHistoryRowView(row: row, isOpen: .constant(open), logsDirectory: nil) { _ in }
+                }
+            }, size: CGSize(width: 800, height: 1600))
+        }
+    }
+
+    @Test("Health's every-run view renders, with and without a run to open")
+    func rendersEveryRun() throws {
+        let vault = try SmokeVault(); defer { vault.tearDown() }
+        for focus in [HealthEveryRunView.Focus(), HealthEveryRunView.Focus(day: Date(), log: "missing.log")] {
+            for width in LayoutSize.windowWidths {
+                ViewHost.render(HealthEveryRunView(focus: focus) {}.environmentObject(vault.state),
+                                size: CGSize(width: width, height: 860))
+            }
+        }
     }
 
     @Test("the main window routes the Health row")
     func sidebarHasHealth() {
         #expect(SidebarItem.allCases.contains(.health))
-        #expect(SidebarItem.health.statusLabel == "health")
         #expect(MainWindowView.showsOnboarding(state: .notInstalled, onboardingActive: false))
     }
 }
