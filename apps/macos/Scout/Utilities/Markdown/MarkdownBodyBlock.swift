@@ -15,6 +15,12 @@ nonisolated struct MarkdownListItem: Equatable, Sendable {
     let marker: String?
     let text: String
     var depth: Int = 0
+
+    /// A bullet, or a numbered item at 1 (`1.`, `1)`): the only items that may interrupt a paragraph.
+    var startsAtOneOrIsBullet: Bool {
+        guard let marker else { return true }
+        return Int(marker.dropLast()) == 1
+    }
 }
 
 /// A structural block of a markdown body: headings, task lists, plain lists, quotes,
@@ -64,6 +70,9 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
         var listBuffer: [MarkdownListItem] = []
         /// The line before was blank: an indented line then is not a continuation of the item above.
         var afterBlank = false
+        /// The indent widths of the open items above, through the list and task blocks of one run, so a task
+        /// under a bullet (or a bullet under a task) keeps its nesting across the two blocks.
+        var openIndents: [Int] = []
         var quoteBuffer: [String] = []
         var codeLanguage: String?
         var inCode = false
@@ -74,12 +83,31 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
             proseBuffer.removeAll(keepingCapacity: true)
         }
         func flushTasks() {
-            if !taskBuffer.isEmpty { blocks.append(.tasks(nested(taskBuffer))) }
+            if !taskBuffer.isEmpty { blocks.append(.tasks(taskBuffer)) }
             taskBuffer.removeAll(keepingCapacity: true)
         }
         func flushList() {
-            if !listBuffer.isEmpty { blocks.append(.list(nestedItems(listBuffer))) }
+            if !listBuffer.isEmpty { blocks.append(.list(listBuffer)) }
             listBuffer.removeAll(keepingCapacity: true)
+        }
+        /// The run of lists and tasks is over: what comes next nests from the top again.
+        func endListRun() {
+            flushTasks()
+            flushList()
+            openIndents.removeAll(keepingCapacity: true)
+        }
+        /// An item's nesting level from its indent width: one under the nearest open item indented less, so a
+        /// list indented by 2 spaces, 4 spaces or tabs nests one level per step, even when branches of the
+        /// same list use different widths.
+        func level(indent: Int) -> Int {
+            while let last = openIndents.last, last >= indent { openIndents.removeLast() }
+            let level = openIndents.count
+            openIndents.append(indent)
+            return level
+        }
+        /// A paragraph is running: the last prose line is text, not blank.
+        func paragraphRuns() -> Bool {
+            proseBuffer.last.map { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? false
         }
         func flushQuote() {
             if !quoteBuffer.isEmpty, let q = quote(from: quoteBuffer) { blocks.append(q) }
@@ -96,8 +124,7 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
                     inCode = false
                 } else {
                     flushQuote()
-                    flushTasks()
-                    flushList()
+                    endListRun()
                     flushProse()
                     let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
                     codeLanguage = lang.isEmpty ? nil : lang
@@ -107,8 +134,7 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
             }
             if inCode { codeBuffer.append(line); continue }
             if let inner = quoteContent(of: line) {
-                flushTasks()
-                flushList()
+                endListRun()
                 flushProse()
                 quoteBuffer.append(inner)
                 continue
@@ -118,30 +144,31 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
             if let task = task(in: line) {
                 flushList()
                 flushProse()
-                taskBuffer.append(task)
+                taskBuffer.append(MarkdownTask(checked: task.checked, text: task.text, depth: level(indent: task.depth)))
                 continue
             }
-            if let item = listItem(in: line) {
+            // Inside a running paragraph only a bullet or a list starting at 1 begins a list: a hard-wrapped
+            // line that starts "2026. We" is more of the paragraph.
+            if let item = listItem(in: line), !paragraphRuns() || item.startsAtOneOrIsBullet {
                 flushTasks()
                 flushProse()
-                listBuffer.append(item)
+                listBuffer.append(MarkdownListItem(marker: item.marker, text: item.text, depth: level(indent: item.depth)))
                 afterBlank = false
                 continue
             }
-            // A blank line inside a list doesn't end it; anything else does, but an indented line right under
-            // an item is more of that item's text.
+            // A blank line inside a list doesn't end it; anything else does, but a line right under an item,
+            // indented or not (a lazy continuation), is more of that item's text: not a heading or a rule.
             if trimmed.isEmpty && !(taskBuffer.isEmpty && listBuffer.isEmpty) {
                 afterBlank = true
                 continue
             }
-            if !listBuffer.isEmpty, !afterBlank, line.first == " " || line.first == "\t", let last = listBuffer.last {
+            if !listBuffer.isEmpty, !afterBlank, !isRule(trimmed), heading(in: line) == nil, let last = listBuffer.last {
                 listBuffer[listBuffer.count - 1] = MarkdownListItem(
                     marker: last.marker, text: last.text + " " + InlineMarkupCleanup.clean(trimmed), depth: last.depth)
                 continue
             }
             afterBlank = false
-            flushTasks()
-            flushList()
+            endListRun()
             if let heading = heading(in: line) {
                 flushProse()
                 blocks.append(heading)
@@ -152,8 +179,7 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
 
         if inCode { blocks.append(.code(language: codeLanguage, code: codeBuffer.joined(separator: "\n"))) }
         flushQuote()
-        flushTasks()
-        flushList()
+        endListRun()
         flushProse()
         return blocks
     }
@@ -242,10 +268,14 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
         guard let m = taskRe.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) else {
             return nil
         }
-        // `depth` holds the indent width (a tab counts 4) until `nested` ranks it.
+        // `depth` holds the indent width (a tab counts 4) until `blocks` ranks it.
         let indent = ns.substring(with: m.range(at: 1)).reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
         let text = InlineMarkupCleanup.clean(ns.substring(with: m.range(at: 3)).trimmingCharacters(in: .whitespaces))
         return MarkdownTask(checked: ns.substring(with: m.range(at: 2)) != " ", text: text, depth: indent)
+    }
+
+    private static func isRule(_ text: String) -> Bool {
+        ruleRe.firstMatch(in: text, range: NSRange(location: 0, length: (text as NSString).length)) != nil
     }
 
     private static func listItem(in line: String) -> MarkdownListItem? {
@@ -253,7 +283,7 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
         let whole = NSRange(location: 0, length: ns.length)
         guard ruleRe.firstMatch(in: line, range: whole) == nil,
               let m = listRe.firstMatch(in: line, range: whole) else { return nil }
-        // `depth` holds the indent width (a tab counts 4) until `nestedItems` ranks it.
+        // `depth` holds the indent width (a tab counts 4) until `blocks` ranks it.
         let indent = ns.substring(with: m.range(at: 1)).reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
         let marker = ns.substring(with: m.range(at: 2))
         let raw = ns.substring(with: m.range(at: 3)).trimmingCharacters(in: .whitespaces)
@@ -300,31 +330,6 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
             .joined(separator: "\n\n")
         if text.isEmpty && title == nil { return nil }
         return .quote(kind: kind, title: title, text: text)
-    }
-
-    /// Turn indent widths into nesting levels: a task is one level under the
-    /// nearest earlier task indented less than it, so a list indented by 2
-    /// spaces, 4 spaces or tabs nests one level per step, even when branches
-    /// of the same list use different widths.
-    private static func nested(_ tasks: [MarkdownTask]) -> [MarkdownTask] {
-        var open: [Int] = []  // indent widths of the current ancestors
-        return tasks.map { t in
-            while let last = open.last, last >= t.depth { open.removeLast() }
-            let level = open.count
-            open.append(t.depth)
-            return MarkdownTask(checked: t.checked, text: t.text, depth: level)
-        }
-    }
-
-    /// Indent widths to nesting levels, as `nested` ranks tasks.
-    private static func nestedItems(_ items: [MarkdownListItem]) -> [MarkdownListItem] {
-        var open: [Int] = []
-        return items.map { item in
-            while let last = open.last, last >= item.depth { open.removeLast() }
-            let level = open.count
-            open.append(item.depth)
-            return MarkdownListItem(marker: item.marker, text: item.text, depth: level)
-        }
     }
 
     private static func paragraphs(in text: String) -> [String] {

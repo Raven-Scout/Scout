@@ -13,11 +13,14 @@ struct MarkdownBodyView: View {
         let fullInk: Bool
         /// Headings of level 1 and 2; deeper ones take `text`.
         let heading: DS.TextStyle
+        /// The space between two items of a list.
+        let itemSpacing: CGFloat
 
         /// A body in a smaller place: a workstream step's context note.
-        static let standard = Reading(text: .body, lineHeight: nil, fullInk: false, heading: .headline)
-        /// The action item page's context note, the prototype's `.te p`: 15px/1.55 serif in full ink.
-        static let page = Reading(text: .headline, lineHeight: 1.55, fullInk: true, heading: .title)
+        static let standard = Reading(text: .body, lineHeight: nil, fullInk: false, heading: .headline, itemSpacing: 4)
+        /// The action item page's context note, the prototype's `.te p`: 15px/1.55 serif in full ink, its
+        /// paragraphs and list items 6 apart (`.te p+p`).
+        static let page = Reading(text: .headline, lineHeight: 1.55, fullInk: true, heading: .title, itemSpacing: 6)
 
         var ink: Color { fullInk ? DS.Ink.p1 : DS.Ink.p2 }
     }
@@ -64,7 +67,7 @@ struct MarkdownBodyView: View {
     /// Read-only checkboxes: the file is the source of truth, and the engine
     /// or the owner ticks a sub-task by editing it.
     private func taskList(_ tasks: [MarkdownTask]) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: reading.itemSpacing) {
             ForEach(Array(tasks.enumerated()), id: \.offset) { _, task in
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
                     Image(systemName: task.checked ? "checkmark.square.fill" : "square")
@@ -87,14 +90,11 @@ struct MarkdownBodyView: View {
     /// A plain list: each item a row with its marker (a bullet by depth, or the number as written) and its
     /// text beside it, so a wrapped line hangs under the text, not the marker. Nested by depth.
     private func list(_ items: [MarkdownListItem]) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let widest = Self.widestMarker(in: items)
+        return VStack(alignment: .leading, spacing: reading.itemSpacing) {
             ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(item.marker ?? Self.bullet(depth: item.depth))
-                        .dsReading(reading.text, lineHeight: reading.lineHeight)
-                        .monospacedDigit()
-                        .foregroundStyle(DS.Ink.p3)
-                        .frame(minWidth: item.marker == nil ? 10 : 18, alignment: .trailing)
+                    marker(item, widest: widest)
                         // A bullet says nothing; a number says where the item is.
                         .accessibilityHidden(item.marker == nil)
                     InlineMarkdownText(item.text)
@@ -108,6 +108,27 @@ struct MarkdownBodyView: View {
                 .accessibilityElement(children: .combine)
             }
         }
+    }
+
+    /// The longest numbered marker of a list ("10." over "9."): the width its number column takes, so items
+    /// 10 and on line up with 1 to 9. Nil for a list of bullets.
+    nonisolated static func widestMarker(in items: [MarkdownListItem]) -> String? {
+        items.compactMap(\.marker).max { $0.count < $1.count }
+    }
+
+    /// An item's marker, right-aligned in its column: a number in a column as wide as the list's widest
+    /// number (drawn hidden under it), a bullet in a narrow one.
+    private func marker(_ item: MarkdownListItem, widest: String?) -> some View {
+        ZStack(alignment: .trailing) {
+            if item.marker != nil, let widest {
+                Text(widest).hidden()
+            }
+            Text(item.marker ?? Self.bullet(depth: item.depth))
+        }
+        .dsReading(reading.text, lineHeight: reading.lineHeight)
+        .monospacedDigit()
+        .foregroundStyle(DS.Ink.p3)
+        .frame(minWidth: item.marker == nil ? 10 : 18, alignment: .trailing)
     }
 
     /// "•" at the top, "◦" one level in, "▪" deeper.

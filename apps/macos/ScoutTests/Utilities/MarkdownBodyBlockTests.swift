@@ -300,7 +300,7 @@ struct MarkdownBodyBlockListTests {
     }
 
     @Test func anIndentedLineContinuesTheItemAboveAndABlankLineKeepsTheListTogether() {
-        let body = "- Sam sends the numbers\n  by Thursday\n\n- Priya reviews\nAfter the list."
+        let body = "- Sam sends the numbers\n  by Thursday\n\n- Priya reviews\n\nAfter the list."
         #expect(MarkdownBodyBlock.blocks(from: body) == [
             .list([bullet("Sam sends the numbers by Thursday"), bullet("Priya reviews")]),
             .prose("After the list."),
@@ -321,6 +321,56 @@ struct MarkdownBodyBlockListTests {
             .tasks([MarkdownTask(checked: false, text: "Book the room")]),
             .list([bullet("Bring the slides")]),
         ])
+    }
+
+    /// A hard-wrapped paragraph whose next line starts with a year and a full stop stays prose: only `1.`,
+    /// `1)` or a bullet starts a list inside a running paragraph. Any number starts one after a blank line.
+    @Test func onlyAOneOrABulletInterruptsAParagraph() {
+        #expect(MarkdownBodyBlock.blocks(from: "Priya moved the launch to the end of\n2026. We wait for Sam.")
+                == [.prose("Priya moved the launch to the end of\n2026. We wait for Sam.")])
+        #expect(MarkdownBodyBlock.blocks(from: "Steps:\n1. Draft\n2. Send") == [
+            .prose("Steps:"),
+            .list([MarkdownListItem(marker: "1.", text: "Draft"), MarkdownListItem(marker: "2.", text: "Send")]),
+        ])
+        #expect(MarkdownBodyBlock.blocks(from: "Waiting on:\n- Sam") == [.prose("Waiting on:"), .list([bullet("Sam")])])
+        #expect(MarkdownBodyBlock.blocks(from: "Before.\n\n3. Third") == [
+            .prose("Before."), .list([MarkdownListItem(marker: "3.", text: "Third")]),
+        ])
+    }
+
+    /// An unindented line right under an item is more of that item's text (a lazy continuation); a heading
+    /// there still starts its own block.
+    @Test func anUnindentedLineUnderAnItemContinuesIt() {
+        #expect(MarkdownBodyBlock.blocks(from: "- Sam sends the numbers\nby Thursday\n- Priya reviews") == [
+            .list([bullet("Sam sends the numbers by Thursday"), bullet("Priya reviews")]),
+        ])
+        #expect(MarkdownBodyBlock.blocks(from: "- Sam\n## Notes") == [
+            .list([bullet("Sam")]), .heading(level: 2, text: "Notes"),
+        ])
+    }
+
+    /// A task indented under a bullet is one level under it, and a bullet after it under the same parent too.
+    @Test func aTaskUnderABulletKeepsItsNesting() {
+        #expect(MarkdownBodyBlock.blocks(from: "- Rollout\n  - [ ] Book the room\n  - Staging\n- Follow-up") == [
+            .list([bullet("Rollout")]),
+            .tasks([MarkdownTask(checked: false, text: "Book the room", depth: 1)]),
+            .list([bullet("Staging", 1), bullet("Follow-up")]),
+        ])
+    }
+
+    /// An indented thematic break under an item is not the item's text.
+    @Test func anIndentedRuleIsNotAnItemsText() {
+        let blocks = MarkdownBodyBlock.blocks(from: "- Sam sends the numbers\n  ---\nAfter.")
+        #expect(blocks.first == .list([bullet("Sam sends the numbers")]))
+        #expect(!blocks.contains(.list([bullet("Sam sends the numbers ---")])))
+    }
+
+    /// Numbered markers line up: the column is as wide as the widest marker of the list.
+    @Test func theMarkerColumnFitsTheWidestNumber() {
+        let items = (1...10).map { MarkdownListItem(marker: "\($0).", text: "Step \($0)") }
+        #expect(MarkdownBodyView.widestMarker(in: items) == "10.")
+        #expect(MarkdownBodyView.widestMarker(in: [bullet("Sam")]) == nil)
+        #expect(MarkdownBodyView.widestMarker(in: [MarkdownListItem(marker: "2)", text: "Two"), bullet("Sam")]) == "2)")
     }
 
     @Test func aListIsCutWithinItsBudget() {
