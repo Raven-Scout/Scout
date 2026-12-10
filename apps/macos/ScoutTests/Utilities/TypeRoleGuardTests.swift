@@ -19,7 +19,7 @@ struct TypeRoleGuardTests {
 
     /// `DS.symbol` is for pictures: each use sits on an `Image(systemName:)`,
     /// except these, which size a glyph to the shape around it.
-    static let symbolWithoutImage: Set<String> = ["Schedules/DayCircleStrip.swift"]
+    static let symbolWithoutImage: Set<String> = []
 
     static let sized = try! NSRegularExpression(pattern: #"\bDS\.(sans|serif|mono)\("#)
     static let symbol = try! NSRegularExpression(pattern: #"\bDS\.symbol\("#)

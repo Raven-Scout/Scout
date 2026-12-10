@@ -1,0 +1,166 @@
+import AppKit
+import SwiftUI
+
+/// The page's list: up to three short sections of rows, "Needs you" first.
+/// "Needs you" is always there and says so when it is empty; "Working now"
+/// and "Waiting on GitHub" are drawn only when they hold something.
+///
+/// Rows keep their identity across refreshes, so a session that changes
+/// state moves to its new section in place: the scroll position and the open
+/// detail pane stay where they were.
+struct SessionsSectionsView: View {
+    let page: SessionsPage
+    let now: Date
+    @Binding var selectedID: String?
+    let onOpenInClaude: () -> Void
+
+    /// The list's own width: below `SessionRowView.stacksBelow` a row puts
+    /// its buttons under its text instead of beside it.
+    @State private var width: CGFloat?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                ForEach(page.sections) { section in
+                    self.section(section)
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .motionAnimation(.easeInOut(duration: 0.2), value: page.sections.map { page.rows(in: $0).map(\.id) })
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    }
+
+    private func section(_ section: SessionsSection) -> some View {
+        let rows = page.rows(in: section)
+        return VStack(alignment: .leading, spacing: 6) {
+            TodaySectionHeader(title: section.title, note: page.headingNote(for: section))
+                .padding(.horizontal, SessionRowView.inset)
+            if rows.isEmpty {
+                Text("Nothing needs you.")
+                    .dsFont(.body, .serif)
+                    .foregroundStyle(DS.Ink.p3)
+                    .padding(.horizontal, SessionRowView.inset)
+                    .padding(.vertical, 6)
+            }
+            ForEach(rows) { row in
+                SessionRowView(
+                    row: row,
+                    now: now,
+                    isSelected: selectedID == row.id,
+                    stacked: (width ?? .infinity) < SessionRowView.stacksBelow,
+                    onSelect: { selectedID = row.id },
+                    onOpenInClaude: onOpenInClaude)
+                if row.id != rows.last?.id {
+                    EditorialRule(color: DS.Rule.soft)
+                        .padding(.horizontal, SessionRowView.inset)
+                }
+            }
+        }
+    }
+}
+
+/// One session: its title, where it is from and how long ago, then one plain
+/// line saying why it is on the page. Clicking the text opens the detail
+/// pane. A row that needs you carries "Open in Claude"; a row about a pull
+/// request offers to open it; a working row has no button, because there is
+/// nothing to do.
+struct SessionRowView: View {
+    let row: SessionsPageRow
+    let now: Date
+    var isSelected = false
+    /// Buttons under the text, for a narrow list.
+    var stacked = false
+    let onSelect: () -> Void
+    let onOpenInClaude: () -> Void
+
+    @State private var hovering = false
+
+    /// What a row keeps clear on each side, so its highlight has a margin.
+    static let inset: CGFloat = 10
+    static let stacksBelow: CGFloat = 620
+
+    var body: some View {
+        let layout = stacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+        layout {
+            Button(action: onSelect) { text }
+                .buttonStyle(.plainHit) // ds-guard: hit area — the row's text opens its details
+                .accessibilityHint("Shows this session's details")
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            if hasActions {
+                HStack(spacing: 8) { actions }
+                    .fixedSize()
+            }
+        }
+        .padding(.horizontal, Self.inset)
+        .padding(.vertical, 10)
+        .background {
+            RoundedRectangle(cornerRadius: 6)
+                .fill(DS.Paper.sunk.opacity(isSelected ? 1 : hovering ? 0.5 : 0))
+        }
+        .onHover { hovering = $0 }
+    }
+
+    private var text: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(row.session.displayTitle)
+                .dsFont(.body, .serif, weight: .medium)
+                .foregroundStyle(DS.Ink.p1)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(SessionsWording.meta(for: row, now: now))
+                .font(DS.font(.caption))
+                .foregroundStyle(DS.Ink.p3)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if let why {
+                Text(why)
+                    .font(DS.font(.label))
+                    .foregroundStyle(DS.Ink.p2)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let note = SessionsWording.outOfDateNote(row.session, now: now) {
+                Text(note)
+                    .font(DS.font(.caption))
+                    .foregroundStyle(DS.Ink.p3)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// The sentence under the title. A working row says nothing more: the
+    /// section it is in already does.
+    private var why: String? {
+        row.section == .working ? nil : SessionsWording.why(row.session, now: now)
+    }
+
+    private var pullRequestURL: URL? {
+        guard row.section != .working, SessionsWording.isAboutPullRequest(row.session, now: now) else { return nil }
+        return row.session.livePR?.webURL
+    }
+
+    private var hasActions: Bool { row.section == .needsYou || pullRequestURL != nil }
+
+    @ViewBuilder
+    private var actions: some View {
+        if let url = pullRequestURL {
+            Button("Open pull request") { NSWorkspace.shared.open(url) }
+                .buttonStyle(.ds(.secondary, size: .small))
+        }
+        if row.section == .needsYou {
+            if row.session.isInClaudeApp {
+                Button("Open in Claude", action: onOpenInClaude)
+                    .buttonStyle(.ds(.primary, size: .small))
+                    .help(SessionOpenInClaude.help)
+            } else {
+                SessionResumeButton(session: row.session, role: .primary)
+            }
+        }
+    }
+}

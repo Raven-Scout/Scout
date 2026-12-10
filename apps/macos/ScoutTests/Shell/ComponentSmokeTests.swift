@@ -261,10 +261,6 @@ struct ComponentSmokeTests {
                     onOp: { _, _ in }),
                 size: cardSize)
         }
-        ViewHost.render(
-            BoardView(sections: [SmokeFixtures.section(kind: .todo, tasks: tasks)],
-                      scoutDirectory: URL(fileURLWithPath: "/tmp/scout")),
-            size: cardSize)
     }
 
     @Test("a section renders bullets and tables")
@@ -348,34 +344,13 @@ struct ComponentSmokeTests {
 
     // MARK: - Schedules
 
-    @Test("the schedules timeline renders a full day of slots")
-    func schedulesTimelineRenders() {
-        var selected: String? = "morning-briefing"
-        let binding = Binding(get: { selected }, set: { selected = $0 })
-        ViewHost.render(
-            SchedulesTimelineView(slots: SmokeFixtures.slots, selectedSlotKey: binding),
-            size: CGSize(width: 900, height: 900))
-    }
-
-    @Test("the schedules timeline renders with no slots and with one slot")
-    func schedulesTimelineRendersDegenerateCases() {
-        var selected: String? = nil
-        let binding = Binding(get: { selected }, set: { selected = $0 })
-        ViewHost.render(
-            SchedulesTimelineView(slots: [], selectedSlotKey: binding),
-            size: CGSize(width: 900, height: 500))
-        ViewHost.render(
-            SchedulesTimelineView(slots: [SmokeFixtures.slot()], selectedSlotKey: binding),
-            size: CGSize(width: 900, height: 500))
-    }
-
     @Test("the slot edit form renders for an existing slot and a new draft")
     func slotEditFormRenders() {
         for isNew in [false, true] {
             ViewHost.render(
                 SlotEditForm(
                     liveSlot: SmokeFixtures.slot(), isNewDraft: isNew,
-                    onSave: { _, _ in }, onDelete: {}, onFireNow: { _ in },
+                    onSave: { _, _ in }, onDelete: {},
                     onRevertNewDraft: isNew ? {} : nil),
                 size: CGSize(width: 520, height: 900))
         }
@@ -387,7 +362,7 @@ struct ComponentSmokeTests {
             ViewHost.render(
                 SlotEditForm(
                     liveSlot: SmokeFixtures.slot(type: type), isNewDraft: false,
-                    onSave: { _, _ in }, onDelete: {}, onFireNow: { _ in },
+                    onSave: { _, _ in }, onDelete: {},
                     onRevertNewDraft: nil),
                 size: CGSize(width: 520, height: 900))
         }

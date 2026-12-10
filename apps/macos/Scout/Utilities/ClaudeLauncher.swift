@@ -704,7 +704,7 @@ enum ClaudeLauncher {
 
     // MARK: - Claude Desktop
 
-    private static let claudeDesktopBundleID = "com.anthropic.claudefordesktop"
+    static let claudeDesktopBundleID = "com.anthropic.claudefordesktop"
 
     private static func launchClaudeDesktop(prompt: String, mode: DesktopMode) throws {
         guard NSWorkspace.shared.urlForApplication(
