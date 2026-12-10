@@ -57,5 +57,6 @@ struct VaultLayoutContractTests {
         let spacePaths = try #require(doc["space_paths"] as? [String: String])
         let projects = try #require(spacePaths["projects"]).replacingOccurrences(of: "{space}", with: VaultLayout.defaultSpace)
         #expect(VaultLayout.defaultProjectsIndex == projects + "/projects.md")
+        #expect(spacePaths["meetings"] == VaultLayout.spaceMeetingsDir)
     }
 }

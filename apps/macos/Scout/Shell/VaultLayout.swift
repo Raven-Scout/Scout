@@ -27,6 +27,8 @@ nonisolated enum VaultLayout {
     /// hub link points at this space's index.
     static let defaultSpace = "work"
     static let defaultProjectsIndex = "knowledge-base/work/projects/projects.md"
+    /// A space's meetings folder; "{space}" is the space key. Pinned to `space_paths.meetings` in the layout fixture.
+    static let spaceMeetingsDir = "knowledge-base/{space}/meetings"
 
     // Generated and user input
     static let actionItemsDir = "action-items"
