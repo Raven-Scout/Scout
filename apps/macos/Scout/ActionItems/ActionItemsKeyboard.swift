@@ -14,7 +14,8 @@ struct ActionItemsKeyboardContext: Equatable {
     /// one, else the first, where ↓ starts (`KeyboardListNavigation.ringed`).
     var ringID: UUID?
     /// False while a comment editor has focus (⌘↵ is then its Send or Save,
-    /// so Done doesn't bind it too) or the search field does.
+    /// so Done doesn't bind it too), the search field does, or a page is over
+    /// the list (its comment box owns ⌘↵).
     var commitKeyFree = true
     /// The last Return or Space; the page of the row it names opens.
     var openRequest: OpenRequest?

@@ -70,7 +70,7 @@ struct ActionItemWritesTests {
                             clock: Clock(Self.date(Self.prague, 9, 12, 0)))
         defer { f.vault.tearDown() }
         await #expect(throws: ActionItemsWritesOffError(reason: .earlierDay)) {
-            try await f.writes.submit(Self.done, lineNumber: nil)
+            try await f.writes.submit(Self.done)
         }
         #expect(await f.recorder.calls.isEmpty)
     }
@@ -82,7 +82,7 @@ struct ActionItemWritesTests {
         f.environment.result = .init(ok: false, message: "x")
         #expect(!f.writes.writesEnabled(displayed: day))
         await #expect(throws: ActionItemsWritesOffError(reason: .engine)) {
-            try await f.writes.submit(Self.done, lineNumber: nil)
+            try await f.writes.submit(Self.done)
         }
         #expect(await f.recorder.calls.isEmpty)
     }
@@ -94,13 +94,13 @@ struct ActionItemWritesTests {
         defer { f.vault.tearDown() }
 
         #expect(f.writes.writesEnabled(displayed: displayed))
-        try await f.writes.submit(Self.done, lineNumber: nil)
+        try await f.writes.submit(Self.done)
         #expect(await f.recorder.calls.count == 1)
 
         clock.now = Self.date(Self.local, 9, 0, 1)
         #expect(!f.writes.writesEnabled(displayed: displayed))
         await #expect(throws: ActionItemsWritesOffError(reason: .earlierDay)) {
-            try await f.writes.submit(Self.done, lineNumber: nil)
+            try await f.writes.submit(Self.done)
         }
         #expect(await f.recorder.calls.count == 1)
     }
@@ -111,14 +111,14 @@ struct ActionItemWritesTests {
         let f = try fixture(displayed: day, clock: Clock(day), undoManager: undoManager)
         defer { f.vault.tearDown() }
         #expect(!undoManager.canUndo)
-        try await f.writes.submit(Self.done, lineNumber: nil)
+        try await f.writes.submit(Self.done)
         #expect(undoManager.canUndo)
     }
 
     @Test func noContextRefusesTheWrite() async {
         let writes = ActionItemWrites()
         await #expect(throws: ActionItemsWritesOffError.self) {
-            try await writes.submit(Self.done, lineNumber: nil)
+            try await writes.submit(Self.done)
         }
         #expect(!writes.writesEnabled(displayed: ActionItemsDay.today()))
     }

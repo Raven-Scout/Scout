@@ -43,7 +43,7 @@ struct DoneTaskCommentsTests {
         for done in [false, true] {
             ViewHost.render(
                 SmokeFixtures.page(Self.task(done: done, prefix: "XI7391"), kind: done ? .done : .todo,
-                                   onOp: { _, _ in Issue.record("a write ran with writes off") })
+                                   onOp: { _ in Issue.record("a write ran with writes off") })
                     .environment(\.actionItemsWritesEnabled, false),
                 size: CGSize(width: 1100, height: 700))
         }

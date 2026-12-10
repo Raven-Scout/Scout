@@ -126,7 +126,7 @@ enum SmokeFixtures {
     /// A List row for `task`, with no write path behind it unless `onOp` gives one.
     static func row(_ task: ActionTask, kind: ActionSection.Kind = .urgent,
                     density: ActionItemsDisplay.Density = .comfortable, fields: ActionItemsDisplay.Fields = .init(),
-                    onOp: @escaping @MainActor (WriteOp, Int?) async throws -> Void = { _, _ in }) -> ActionItemRow {
+                    onOp: @escaping @MainActor (WriteOp) async throws -> Void = { _ in }) -> ActionItemRow {
         ActionItemRow(task: task, kind: kind, displayedDate: day, scoutDirectory: URL(fileURLWithPath: "/tmp/scout"),
                       selection: nil, density: density, fields: fields, onOp: onOp, open: {})
     }
@@ -134,7 +134,7 @@ enum SmokeFixtures {
     /// The action item page for `task`, alone in a section of `kind`, on `day` with today being `day`.
     static func page(_ task: ActionTask, kind: ActionSection.Kind = .urgent,
                      scoutDirectory: URL = URL(fileURLWithPath: "/tmp/scout"),
-                     onOp: @escaping @MainActor (WriteOp, Int?) async throws -> Void = { _, _ in }) -> ActionItemPage {
+                     onOp: @escaping @MainActor (WriteOp) async throws -> Void = { _ in }) -> ActionItemPage {
         ActionItemPage(
             task: task, section: section(kind: kind, tasks: [task]), displayedDate: day, today: day,
             scoutDirectory: scoutDirectory, actionItemsDirectory: scoutDirectory.appendingPathComponent("action-items"),
@@ -246,7 +246,7 @@ struct ComponentSmokeTests {
                     scoutDirectory: URL(fileURLWithPath: "/tmp/scout"),
                     selection: nil,
                     window: TaskWindow(), onShowMore: {},
-                    onOp: { _, _ in }),
+                    onOp: { _ in }),
                 size: cardSize)
         }
     }
@@ -267,7 +267,7 @@ struct ComponentSmokeTests {
                     scoutDirectory: URL(fileURLWithPath: "/tmp/scout"),
                     selection: nil,
                     window: window, onShowMore: {},
-                    onOp: { _, _ in }),
+                    onOp: { _ in }),
                 size: cardSize)
         }
         ViewHost.render(
@@ -288,7 +288,7 @@ struct ComponentSmokeTests {
                 scoutDirectory: URL(fileURLWithPath: "/tmp/scout"),
                 selection: nil,
                 window: TaskWindow(), onShowMore: {},
-                onOp: { _, _ in }),
+                onOp: { _ in }),
             size: cardSize)
 
         ViewHost.render(
@@ -299,7 +299,7 @@ struct ComponentSmokeTests {
                 scoutDirectory: URL(fileURLWithPath: "/tmp/scout"),
                 selection: nil,
                 window: TaskWindow(), onShowMore: {},
-                onOp: { _, _ in }),
+                onOp: { _ in }),
             size: cardSize)
     }
 

@@ -9,6 +9,9 @@ struct PromptBox: View {
     @Binding var isOpen: Bool
     /// Where the box starts from the left edge: a board row's text column by default, a list row passes its own.
     var leadingInset: CGFloat = 20
+    /// Where the typed text lives while the page around the box is away (`PageDrafts`): the box starts from
+    /// it, writes each change back, and clears it once sent or cancelled. Nil: the box keeps its own.
+    var savedDraft: Binding<String>? = nil
 
     @AppStorage("claudeCLIPath")       private var claudeCLIPath: String = ""
     @AppStorage("cliTerminal")         private var cliTerminal: String = CLITerminal.auto.rawValue
@@ -32,17 +35,19 @@ struct PromptBox: View {
                     .focused($focused)
                     .onSubmit(send)
                     .onKeyPress(.escape) {
-                        isOpen = false
+                        cancel()
                         return .handled
                     }
                     .task {
                         try? await Task.sleep(for: .milliseconds(50))
                         focused = true
                     }
+                    .onAppear { if let savedDraft, draft.isEmpty { draft = savedDraft.wrappedValue } }
+                    .onChange(of: draft) { _, text in savedDraft?.wrappedValue = text }
                 Button("Send", action: send)
                     .buttonStyle(.dsPrimary)
                     .disabled(sending || draft.trimmingCharacters(in: .whitespaces).isEmpty)
-                Button("Cancel") { isOpen = false }
+                Button("Cancel") { cancel() }
                     .buttonStyle(.dsSecondary)
                 if let failure {
                     Text(failure)
@@ -61,6 +66,12 @@ struct PromptBox: View {
         // While the field has the keys they are its own: the List must not
         // read ⌘↵ as Done on the current card, or Return as "open the card".
         .preference(key: CommentEditorFocusedKey.self, value: focused)
+    }
+
+    /// Closes the box; what was typed goes with it.
+    private func cancel() {
+        savedDraft?.wrappedValue = ""
+        isOpen = false
     }
 
     private func send() {

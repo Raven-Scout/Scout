@@ -12,15 +12,20 @@ extension ActionItemsView {
         let sections: [ActionSection]? = {
             if case .loaded(let doc) = docService.state { return doc.sections } else { return nil }
         }()
-        let meetingsTitle = BriefingRail.meetingsTitle(day: displayedDate, today: now(), locale: locale,
-                                                       calendar: .current)
+        // The rail card's title, only under a prep page: no other crumb names it.
+        let meetingsTitle = stack.path.contains { $0.meeting != nil }
+            ? BriefingRail.meetingsTitle(day: displayedDate, today: now(), locale: locale, calendar: .current)
+            : ""
+        // The action item on top is looked up once, for its crumb and its page.
+        let topKey: ActionItemKey? = { if case .item(let key) = route { return key } else { return nil } }()
+        let topFound = topKey.flatMap { key in sections.flatMap(key.find(in:)) }
         let crumbs = BriefingBreadcrumb.crumbs(stack.path, meetingsTitle: meetingsTitle) { key in
-            guard let found = sections.flatMap(key.find(in:)) else { return nil }
+            guard let found = key == topKey ? topFound : sections.flatMap(key.find(in:)) else { return nil }
             return (found.section.title, found.task.plainSubject)
         }
         switch route {
         case .item(let key):
-            let found = sections.flatMap(key.find(in:))
+            let found = topFound
             // The pager walks the List's rows: over the Board that order means nothing.
             let pager = stack.showsPager && viewMode == .list
                 ? found.flatMap { BriefingPager.position(of: $0.task.id, in: navigableRows.map(\.id)) } : nil
@@ -29,25 +34,23 @@ extension ActionItemsView {
                     task: found.task, section: found.section, displayedDate: displayedDate, today: now(),
                     scoutDirectory: scoutDirectory, actionItemsDirectory: actionItemsDirectory,
                     crumbs: crumbs, pager: pager,
-                    onOp: { op, line in try await submitFromPage(op, line: line, key: key) },
+                    onOp: { op in try await submitFromPage(op, key: key) },
                     onBack: { stack.back() }, onCrumb: crumbTapped, onPage: pageTo,
                     openNote: openNote,
                     openCrossRef: openCrossRef,
                     openOnToday: { displayedDate = now() },
-                    fields: display.fields, reloadKey: docService.revision)
+                    fields: display.fields, reloadKey: docService.revision,
+                    commentDraft: drafts.binding(.comment, on: route),
+                    promptDraft: drafts.binding(.agentPrompt, on: route))
             } else {
-                frame(crumbs, pager: nil) {
-                    if sections != nil {
-                        Text(Self.missingLine(key, displayed: displayedDate, today: now()))
-                            .dsFont(.headline, .serif)
-                            .foregroundStyle(DS.Ink.p2)
-                            .padding(.horizontal, 40)
-                            .padding(.top, 28)
-                    }
-                }
+                MissingActionItemPage(
+                    crumbs: crumbs,
+                    line: sections == nil ? nil : Self.missingLine(key, displayed: displayedDate, today: now()),
+                    onBack: { stack.back() }, onCrumb: crumbTapped)
             }
         case .note(let target), .prep(let target, _):
-            BriefingNotePage(target: target, scoutDirectory: scoutDirectory, crumbs: crumbs,
+            BriefingNotePage(target: target, title: route.meeting,
+                             scoutDirectory: scoutDirectory, crumbs: crumbs,
                              onBack: { stack.back() }, onCrumb: crumbTapped, openNote: openNote,
                              openInKnowledgeBase: { [openKBNote] in openKBNote?($0) },
                              onReaderEscape: { [pageSlotHolder] in
@@ -108,13 +111,15 @@ extension ActionItemsView {
         stack.push(route) { key in sections.flatMap(key.find(in:))?.task.id }
     }
 
-    /// The page's write, through the shared write path. After its own Done or Reopen of an untagged action
-    /// item the key is made again from the reparsed day (`ActionItemKey.toggled(in:)`), so the page stays
-    /// on it; when that can't be told, the key stays, and the page shows what it finds.
+    /// The page's write, through the shared write path. A Done or a Snooze that landed closes the pages, back
+    /// to the List or the Board they were opened over (the prototype's `act()`); the Undo toast says what
+    /// happened. After its own Reopen of an untagged action item the key is made again from the reparsed day
+    /// (`ActionItemKey.toggled(in:)`), so the page stays on it; when that can't be told, the key stays, and the
+    /// page shows what it finds.
     ///
-    /// The action item's place among the list's rows before the write is kept (`leftRow`), so Back from a
-    /// page whose Done took it off the list puts the cursor on the row now in its place.
-    private func submitFromPage(_ op: WriteOp, line: Int?, key: ActionItemKey) async throws {
+    /// The action item's place among the list's rows before the write is kept (`leftRow`), so the cursor
+    /// lands on the row now in its place when Done took it off the list.
+    private func submitFromPage(_ op: WriteOp, key: ActionItemKey) async throws {
         let place: Int? = {
             // Only the List has a cursor for Back to put back.
             guard viewMode == .list, case .loaded(let doc) = docService.state,
@@ -123,15 +128,42 @@ extension ActionItemsView {
         }()
         // Noted before the write, so a write that throws after the file changed still leaves it.
         leftRow = place.map { LeftRow(key: key, place: $0) }
-        try await writes.submit(op, lineNumber: line)
-        switch op {
-        case .markDone, .reopen: break
-        default: return
+        try await writes.submit(op)
+        if Self.closesPages(after: op) {
+            // Only while this page is still the one shown: a note opened during the write stays.
+            if stack.top == .item(key) { stack.popToList() }
+            return
         }
+        guard case .reopen = op else { return }
         guard case .loaded(let doc) = docService.state, stack.top == .item(key),
               let next = key.toggled(in: doc.sections), next != key else { return }
-        stack.replaceTop(.item(next))
+        follow(key, to: next)
         if let place { leftRow = LeftRow(key: next, place: place) }
+    }
+
+    /// An untagged action item's page whose key no longer finds it, after a reparse: when the day plainly
+    /// shows the same action item done or reopened (⌘Z after the page's Reopen, a Done from elsewhere),
+    /// the page follows it (`ActionItemKey.toggled(in:)`), as the page's own write does.
+    func followToggledPage() {
+        guard case .item(let key)? = stack.top, key.tag == nil, case .loaded(let doc) = docService.state,
+              key.find(in: doc.sections) == nil,
+              let next = key.toggled(in: doc.sections), next != key else { return }
+        follow(key, to: next)
+    }
+
+    /// The page on top shows `next` now, the same action item as `key`: the drawn page and its drafts stay.
+    private func follow(_ key: ActionItemKey, to next: ActionItemKey) {
+        stack.replaceTop(.item(next), samePage: true)
+        drafts.move(from: .item(key), to: .item(next))
+    }
+
+    /// Whether a write from an action item page that landed closes the pages: Done and Snooze, which take
+    /// the action item off the list, as the prototype's `act()` closes its page. A Reopen or a comment stays.
+    nonisolated static func closesPages(after op: WriteOp) -> Bool {
+        switch op {
+        case .markDone, .snooze: return true
+        case .reopen, .addComment, .editComment, .deleteComment: return false
+        }
     }
 
     private func crumbTapped(_ target: BriefingBreadcrumb.Crumb.Target) {
@@ -147,12 +179,6 @@ extension ActionItemsView {
         stack.replaceTop(.item(ActionItemKey(task, in: doc.sections)))
     }
 
-    private func frame<Content: View>(_ crumbs: [BriefingBreadcrumb.Crumb], pager: BriefingPager.Position?,
-                                      @ViewBuilder content: () -> Content) -> some View {
-        BriefingPageFrame(crumbs: crumbs, pager: pager, onBack: { stack.back() }, onCrumb: crumbTapped,
-                          onPage: pageTo, content: content)
-    }
-
     /// A page opened: the page's own container takes the keys a turn later, once its focus sink is in the
     /// window. Until then the list keeps them, if it has them, and goes Back on Esc, so an Esc right after
     /// Return is never lost; nothing else on the list answers a key under a page (`listOwnsKeys`). A page
@@ -163,7 +189,7 @@ extension ActionItemsView {
     /// List keeps its folds, windows and cursor for when it shows again.
     func stackChanged(from old: BriefingStack, to new: BriefingStack) {
         if new.top != nil {
-            if old.top != nil, old.top != new.top { pageSlotHolder.take() }
+            if old.top != nil, old.topID != new.topID { pageSlotHolder.take() }
             return
         }
         guard old.top != nil, viewMode == .list else { return }
@@ -200,6 +226,32 @@ extension ActionItemsView {
     struct LeftRow: Equatable {
         let key: ActionItemKey
         let place: Int
+    }
+}
+
+/// The page of an action item the day no longer holds (a run took it out, or an earlier day's page opened
+/// on today): what happened, under its breadcrumb, and Esc as Back, as on every page.
+private struct MissingActionItemPage: View {
+    let crumbs: [BriefingBreadcrumb.Crumb]
+    /// Nil until the day's file is read.
+    let line: String?
+    let onBack: () -> Void
+    let onCrumb: (BriefingBreadcrumb.Crumb.Target) -> Void
+
+    @FocusState private var pageFocused: Bool
+    @State private var keysByTab = false
+
+    var body: some View {
+        BriefingPageFrame(crumbs: crumbs, pager: nil, onBack: onBack, onCrumb: onCrumb, onPage: { _ in }) {
+            if let line {
+                Text(line)
+                    .dsFont(.headline, .serif)
+                    .foregroundStyle(DS.Ink.p2)
+                    .padding(.horizontal, 40)
+                    .padding(.top, 28)
+            }
+        }
+        .readOnlyPageKeys($pageFocused, byTab: $keysByTab, onBack: onBack)
     }
 }
 

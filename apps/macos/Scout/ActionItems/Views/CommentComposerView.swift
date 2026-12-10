@@ -25,37 +25,40 @@ struct CommentComposerView: View {
     /// Writes the comment; returns whether it landed. On false the composer
     /// keeps the text so a failed write never eats what the user typed.
     let onSubmit: (String) async -> Bool
+    /// Where the draft lives while the page is away (`PageDrafts`): the box starts from it and writes each
+    /// change back, so a page drawn again on Back has what was typed. Nil: the box keeps its own.
+    let draft: Binding<String>?
 
-    @State private var state = CommentDraftState()
+    @State private var state: CommentDraftState
     @FocusState private var editorFocused: Bool
     @Environment(\.openSettings) private var openSettings
     /// Read so the "Set your name" link goes away as soon as one is set.
     @AppStorage(CommentAuthor.defaultsKey) private var authorName: String = ""
 
+    init(task: ActionTask, displayedDate: Date, draft: Binding<String>? = nil,
+         onSubmit: @escaping (String) async -> Bool) {
+        self.task = task
+        self.displayedDate = displayedDate
+        self.draft = draft
+        self.onSubmit = onSubmit
+        _state = State(initialValue: CommentDraftState(text: draft?.wrappedValue ?? ""))
+    }
+
+    /// The prototype's `.cbox`: the box and, beside it at its top, Comment with its ⌘↵. Under them, only when
+    /// there is something to say: who the comment is signed as, and Cancel for a draft.
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            CommentTextEditor(text: $state.text, focus: $editorFocused, minHeight: 32)
-                .preference(key: CommentDraftPendingKey.self,
-                            value: !state.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                // Esc is not a key for the page around it: it only lets go of the keys.
-                .onKeyPress(.escape) {
-                    editorFocused = false
-                    return .handled
-                }
-            HStack(spacing: 4) {
-                if !CommentAuthor.isNameSet(authorName: authorName) {
-                    // UI audit #85: say who the comment will be signed as, and
-                    // where to change it, while Scout doesn't know the name.
-                    Button("Signed \u{201C}\(CommentAuthor.fallback)\u{201D} · Set your name…") {
-                        HelpActions.showSettings(openSettings, at: SettingsAnchor.authorship)
+            HStack(alignment: .top, spacing: 8) {
+                CommentTextEditor(text: $state.text, focus: $editorFocused, minHeight: 32)
+                    .preference(key: CommentDraftPendingKey.self,
+                                value: !state.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    // Sent or cancelled, the text is cleared here and there.
+                    .onChange(of: state.text) { _, text in draft?.wrappedValue = text }
+                    // Esc is not a key for the page around it: it only lets go of the keys.
+                    .onKeyPress(.escape) {
+                        editorFocused = false
+                        return .handled
                     }
-                    .buttonStyle(.ds(.link, size: .small))
-                    .accessibilityHint("Opens Settings at Your name")
-                }
-                Spacer()
-                if !state.text.isEmpty {
-                    EditorialActionButton("Cancel") { cancel() }
-                }
                 // ⌘↵ sends only while this editor has focus: Done on the cursor row owns it otherwise
                 // (`commentEditorFocused`).
                 EditorialActionButton(
@@ -63,6 +66,25 @@ struct CommentComposerView: View {
                     keyboardShortcut: editorFocused ? AppShortcut.commit : nil
                 ) { submit() }
                     .disabled(!state.canSubmit)
+                    .padding(.top, 4)
+            }
+            let unsigned = !CommentAuthor.isNameSet(authorName: authorName)
+            if unsigned || !state.text.isEmpty {
+                HStack(spacing: 4) {
+                    if unsigned {
+                        // UI audit #85: say who the comment will be signed as, and
+                        // where to change it, while Scout doesn't know the name.
+                        Button("Signed \u{201C}\(CommentAuthor.fallback)\u{201D} · Set your name…") {
+                            HelpActions.showSettings(openSettings, at: SettingsAnchor.authorship)
+                        }
+                        .buttonStyle(.ds(.link, size: .small))
+                        .accessibilityHint("Opens Settings at Your name")
+                    }
+                    Spacer()
+                    if !state.text.isEmpty {
+                        EditorialActionButton("Cancel") { cancel() }
+                    }
+                }
             }
         }
     }

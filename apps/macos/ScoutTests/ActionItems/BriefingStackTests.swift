@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Scout
 
@@ -10,6 +11,40 @@ struct BriefingStackTests {
 
     private func titles(_ key: ActionItemKey) -> (section: String, title: String)? {
         key == k ? ("To Do", "Reply to Priya") : nil
+    }
+
+    /// The drawn page (`topID`) is new for each page opened or paged to; following the same action item
+    /// under a new key keeps it, so the page is not drawn again.
+    @Test func aPageKeepsItsIdentityOnlyWhenItFollowsTheSameActionItem() {
+        var stack = BriefingStack()
+        stack.push(.item(k))
+        let first = stack.topID
+        stack.replaceTop(.item(k2), samePage: true)
+        #expect(stack.topID == first)
+        stack.replaceTop(.item(k))
+        #expect(stack.topID != first)
+        let paged = stack.topID
+        stack.push(.digest)
+        #expect(stack.topID != paged)
+        stack.back()
+        #expect(stack.topID == paged)
+        stack.popToList()
+        #expect(stack.topID == nil)
+    }
+
+    /// Drafts on a page outlive it, follow its key, and go once emptied.
+    @MainActor
+    @Test func pageDraftsAreKeptByRouteAndField() {
+        let drafts = PageDrafts()
+        drafts.set("half", .comment, on: .item(k))
+        drafts.set("go", .agentPrompt, on: .item(k))
+        #expect(drafts.text(.comment, on: .item(k2)) == "")
+        drafts.move(from: .item(k), to: .item(k2))
+        #expect(drafts.text(.comment, on: .item(k)) == "")
+        #expect(drafts.text(.comment, on: .item(k2)) == "half")
+        #expect(drafts.binding(.agentPrompt, on: .item(k2)).wrappedValue == "go")
+        drafts.binding(.comment, on: .item(k2)).wrappedValue = ""
+        #expect(drafts.text(.comment, on: .item(k2)) == "")
     }
 
     @Test func pushOpensAPageOverTheList() {

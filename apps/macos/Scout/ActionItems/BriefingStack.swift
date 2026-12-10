@@ -8,13 +8,26 @@ nonisolated enum BriefingRoute: Hashable, Sendable {
     /// A rail meeting row's prep note, drawn by the note page.
     case prep(note: String, meeting: String)
     case digest
+
+    /// A prep note's meeting, which its page is titled with.
+    var meeting: String? {
+        if case .prep(_, let meeting) = self { return meeting }
+        return nil
+    }
 }
 
 /// The pages open over the Daily Briefing list, bottom first. Empty: the list shows.
 nonisolated struct BriefingStack: Equatable {
     private(set) var path: [BriefingRoute] = []
+    /// One per page of `path`: which drawn page it is. A new page gets a new one; a route that only follows
+    /// the same action item (an untagged key made again after its own Reopen) keeps it, so the page is not
+    /// drawn again and keeps its scroll, its keys and its open boxes.
+    private(set) var pageIDs: [Int] = []
+    private var lastID = 0
 
     var top: BriefingRoute? { path.last }
+    /// The drawn page on top (`.id` of the page slot).
+    var topID: Int? { pageIDs.last }
 
     /// "k of N" with the previous and next action item: only on an action item page opened from the list,
     /// as the prototype's trail does. An action item reached from a note has no place in the list's order.
@@ -25,10 +38,9 @@ nonisolated struct BriefingStack: Equatable {
 
     /// Opens `route` over the current page; nothing when it is the current page already. Only the top is
     /// checked: action items A and B that link each other grow the stack A, B, A, and Back walks it in that
-    /// order, as a browser's history does. Two action item
-    /// keys are one page when `resolve` finds the same action item for both: a key compares by value, counts
-    /// taken when it was made included, so a key made before a reparse differs from a fresh one for the
-    /// same action item (review of Task 3).
+    /// order, as a browser's history does. Two action item keys are one page when `resolve` finds the same
+    /// action item for both: a key compares by value, counts taken when it was made included, so a key made
+    /// before a reparse differs from a fresh one for the same action item (review of Task 3).
     mutating func push(_ route: BriefingRoute, resolve: (ActionItemKey) -> UUID? = { _ in nil }) {
         guard route != top else { return }
         if case .item(let new) = route, case .item(let current)? = top,
@@ -36,25 +48,43 @@ nonisolated struct BriefingStack: Equatable {
             return
         }
         path.append(route)
+        pageIDs.append(nextID())
     }
 
-    /// Swaps the current page for `route` (the pager); on an empty stack, opens it.
-    mutating func replaceTop(_ route: BriefingRoute) {
-        if path.isEmpty { path = [route] } else { path[path.count - 1] = route }
+    /// Swaps the current page for `route` (the pager); on an empty stack, opens it. `samePage`: `route` names
+    /// the action item already shown, so its drawn page stays.
+    mutating func replaceTop(_ route: BriefingRoute, samePage: Bool = false) {
+        if path.isEmpty {
+            path = [route]
+            pageIDs = [nextID()]
+        } else {
+            path[path.count - 1] = route
+            if !samePage { pageIDs[pageIDs.count - 1] = nextID() }
+        }
     }
 
     mutating func back() {
-        if !path.isEmpty { path.removeLast() }
+        if !path.isEmpty {
+            path.removeLast()
+            pageIDs.removeLast()
+        }
     }
 
     /// Keeps `path[0...depth]`.
     mutating func back(to depth: Int) {
         guard depth >= 0, depth < path.count else { return }
         path.removeSubrange((depth + 1)...)
+        pageIDs.removeSubrange((depth + 1)...)
     }
 
     mutating func popToList() {
         path = []
+        pageIDs = []
+    }
+
+    private mutating func nextID() -> Int {
+        lastID += 1
+        return lastID
     }
 }
 

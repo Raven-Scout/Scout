@@ -99,7 +99,7 @@ struct PerfHarnessTests {
         url: URL,
         window: (ActionSection) -> TaskWindow
     ) -> (constructMS: Double, layoutMS: Double, height: CGFloat) {
-        let noop: @MainActor (WriteOp, Int?) async throws -> Void = { _, _ in }
+        let noop: @MainActor (WriteOp) async throws -> Void = { _ in }
         let scoutDir = url.deletingLastPathComponent().deletingLastPathComponent()
         let windows = Dictionary(uniqueKeysWithValues: doc.sections.map { ($0.id, window($0)) })
 

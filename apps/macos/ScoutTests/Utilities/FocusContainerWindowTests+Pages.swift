@@ -759,9 +759,11 @@ extension FocusContainerWindowTests {
             #expect(!shown.shows("Previous action item"), "a click in the prompt box opened the page:\n\(dump)")
             #expect(shown.contains { $0.role == "AXTextField" }, "the prompt box closed:\n\(dump)")
             // The second row's chevron opens that row's page.
-            let chevrons = shown.filter { $0.role == "AXButton" && $0.label == "Open action item" }
-            let second = try #require(chevrons.count == 2 ? chevrons.min { $0.frame.minY < $1.frame.minY } : nil,
-                                      "two rows, two chevrons:\n\(dump)")
+            // Each chevron names its action item for VoiceOver.
+            let chevrons = shown.filter { $0.role == "AXButton" && $0.label.hasPrefix("Open action item: ") }
+            #expect(chevrons.count == 2, "two rows, two chevrons:\n\(dump)")
+            let second = try #require(chevrons.first { $0.label == "Open action item: Book the room" },
+                                      "no chevron for Book the room:\n\(dump)")
             WindowEvents.click(window.convertPoint(fromScreen: NSPoint(x: second.frame.midX, y: second.frame.midY)),
                                in: window)
             for _ in 0..<10 where !shown.shows("Previous action item") {
@@ -1048,37 +1050,42 @@ extension FocusContainerWindowTests {
             #expect(nodes.shows("Reply to Priya"), "the List did not come back:\n\(dump)")
             #expect(!nodes.contains { $0.label.contains("Call Sam back") || $0.value.contains("Call Sam back") },
                     "Back unfolded Watching for a page opened over the Board:\n\(dump)")
-            #expect(!nodes.contains { $0.isSelected && $0.label.contains("Reply to Priya") }, "\(dump)")
+            // The row's title carries the cursor; its buttons name the action item too, for VoiceOver.
+            #expect(!nodes.contains { $0.isSelected && $0.role != "AXButton" && $0.label.contains("Reply to Priya") },
+                    "\(dump)")
         }
     }
 
-    /// Done on the page of `tag`, then the engine's rewrite (`after`), then Esc: the cursor row afterwards, by
-    /// the text of the row the title marks, or nil when no row is.
+    /// Done on the page of `tag`, the engine rewriting the day as `after` (as scoutctl does before it
+    /// returns), then the page closing by itself (the prototype's `act()`): the cursor row afterwards, by the
+    /// text of the row the title marks, or nil when no row is.
     private func cursorAfterDoneAndBack(_ before: String, _ after: String, tag: String, subject: String)
         async throws -> (row: String?, dump: String) {
         let (vault, recorder, box) = try await pageVault(before)
         defer { vault.tearDown() }
+        let file = vault.state.actionItemsDirectory
+            .appendingPathComponent("action-items-\(ActionItemsDay.stem(for: ActionItemsDay.today())).md")
+        recorder.onCall = { call in
+            if call.arguments.contains("mark-done") { try? after.write(to: file, atomically: true, encoding: .utf8) }
+        }
         let window = try await open(pageBriefing(vault, box, route: .item(ActionItemKey(tag: tag, subject: subject))),
                                     width: 1100, height: 700)
         defer { window.close() }
         try await settle(300)
         WindowEvents.press(Self.d, in: window)
         _ = try await waitForMarkDone(recorder)
-        let today = ActionItemsDay.today()
-        try after.write(to: vault.state.actionItemsDirectory
-            .appendingPathComponent("action-items-\(ActionItemsDay.stem(for: today)).md"), atomically: true, encoding: .utf8)
-        await vault.state.actionItemsDocumentService.load(date: today)
-        try await settle(300)
-        WindowEvents.press(Self.escape, in: window)
-        try await settle(600)
+        try await settle(800)
         let nodes = await AccessibilityTree.nodes(in: try #require(window.contentView))
         let dump = nodes.map(\.description).joined(separator: "\n")
         let rows = ["Reply to Priya", "Book the room", "Call Sam back"]
-        let selected = rows.first { text in nodes.contains { $0.isSelected && ($0.label.contains(text) || $0.value.contains(text)) } }
+        // The row's title carries the cursor; its buttons name the action item too, for VoiceOver.
+        let selected = rows.first { text in
+            nodes.contains { $0.isSelected && $0.role != "AXButton" && ($0.label.contains(text) || $0.value.contains(text)) }
+        }
         return (selected, dump)
     }
 
-    @Test("Back from an action item marked Done on its page puts the cursor on the row now in its place")
+    @Test("Done on an action item's page goes back to the list, the cursor on the row now in its place")
     func backAfterDoneLandsOnTheNeighbour() async throws {
         try await KeyWindowGate.run {
             let three = "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n- [ ] [#IOTA] Book the room\n- [ ] [#NTX] Call Sam back\n\n## ✅ Done\n"
@@ -1367,6 +1374,179 @@ extension FocusContainerWindowTests {
             #expect(!nodes.contains { $0.role == "AXButton" && $0.label.hasPrefix("Open in Knowledge Base") },
                     "Esc left the note page up:\n\(dump)")
             #expect(nodes.shows("Context note"), "Esc did not land on the action item page:\n\(dump)")
+        }
+    }
+}
+
+// MARK: - Final fix wave: drafts, ⌘↵ under a page, a page whose action item left the day, Done goes Back
+
+extension FocusContainerWindowTests {
+    private func commentCalls(_ recorder: RecordingRunner) async -> Int {
+        await recorder.calls.filter { $0.arguments.contains("add-comment") }.count
+    }
+
+    /// ⌘↵ as AppKit hands a key equivalent round: to the window before the first responder's keyDown.
+    /// (`WindowEvents.press` sends a key down to the first responder, and a text view takes ⌘↵ itself.)
+    private func pressCommandReturn(in window: NSWindow) {
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                           timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: window.windowNumber, context: nil, characters: "\r",
+                                           charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)
+        else { return }
+        _ = window.performKeyEquivalent(with: event)
+    }
+
+    /// The page under a note is drawn again on Back: what was typed in its comment box and its agent prompt
+    /// is kept outside it (`PageDrafts`).
+    @Test("a comment draft and an agent prompt outlive a note opened over the page: Back finds them")
+    func draftsOutliveANoteOpenedOver() async throws {
+        try await KeyWindowGate.run {
+            let (vault, _, box) = try await pageVault(
+                "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n  - Refs: [[people/priya]] · PROJ-1234\n")
+            defer { vault.tearDown() }
+            let window = try await open(pageBriefing(vault, box, route: .item(Self.replyToPriya)),
+                                        width: 1100, height: 700)
+            defer { window.close() }
+            try #require(try await focusCommentBox(in: window) != nil, "no comment box on the page")
+            WindowEvents.type("half", in: window)
+            try await settle()
+            try #require(try await clickButton("Start an agent session", in: window), "no agent button")
+            if !(window.firstResponder is NSText) {
+                try #require(try await clickNode(in: window) { $0.role == "AXTextField" }, "no prompt field")
+            }
+            WindowEvents.type("go", in: window)
+            try await settle()
+            try #require(try await clickButton("priya", in: window), "no priya reference on the page")
+            var shown = await AccessibilityTree.nodes(in: try #require(window.contentView))
+            try #require(!shown.contains { $0.role == "AXTextArea" },
+                         "the note page did not open:\n\(shown.map(\.description).joined(separator: "\n"))")
+            try #require(try await clickButton("Back", in: window), "no Back on the note page")
+            try await settle(400)
+            shown = await AccessibilityTree.nodes(in: try #require(window.contentView))
+            let dump = shown.map(\.description).joined(separator: "\n")
+            #expect(shown.first { $0.role == "AXTextArea" }?.value == "half", "the comment draft is gone:\n\(dump)")
+            #expect(shown.first { $0.role == "AXTextField" }?.value == "go", "the agent prompt is gone:\n\(dump)")
+        }
+    }
+
+    /// The list under a page keeps its cursor row, whose Done binds ⌘↵: while a page is up it must not, or
+    /// two buttons hold one key and the comment box's ⌘↵ could mark the row done instead.
+    @Test("⌘↵ in the comment box of a page opened from a row posts the comment and leaves the row open")
+    func commandReturnOnAPageOpenedFromARowComments() async throws {
+        try await KeyWindowGate.run {
+            let (vault, recorder, box) = try await pageVault()
+            defer { vault.tearDown() }
+            let window = try await open(pageBriefing(vault, box, route: nil), width: 1100, height: 700)
+            defer { window.close() }
+            try #require(window.firstResponder is DSFocusSinkView, "the list didn't take the keys: \(responder(window))")
+            for _ in 0..<2 {
+                WindowEvents.press(WindowEvents.down, in: window)
+                try await settle(200)
+            }
+            WindowEvents.press(Self.returnKey, in: window)
+            try await settle(600)
+            let shown = await AccessibilityTree.nodes(in: try #require(window.contentView))
+            try #require(shown.contains { $0.label == "Previous action item" },
+                         "Return opened no page:\n\(shown.map(\.description).joined(separator: "\n"))")
+            try #require(try await focusCommentBox(in: window) != nil, "no comment box on the page")
+            WindowEvents.type("ok", in: window)
+            try await settle()
+            pressCommandReturn(in: window)
+            var comments = 0
+            for _ in 0..<20 {
+                comments = await commentCalls(recorder)
+                if comments > 0 { break }
+                try await settle(100)
+            }
+            #expect(comments == 1, "⌘↵ in the comment box made \(comments) comment calls")
+            #expect(await markDoneCalls(recorder) == 0, "⌘↵ in the comment box marked the list's cursor row done")
+        }
+    }
+
+    @Test("Esc on the page of an action item a run took out of the day goes Back")
+    func escOnAGoneActionItemsPageGoesBack() async throws {
+        try await KeyWindowGate.run {
+            let (vault, _, box) = try await pageVault()
+            defer { vault.tearDown() }
+            let window = try await open(pageBriefing(vault, box, route: .item(Self.replyToPriya)),
+                                        width: 1100, height: 700)
+            defer { window.close() }
+            try await settle(300)
+            let today = ActionItemsDay.today()
+            try "# Day\n\n## 🔴 Urgent\n- [ ] [#IOTA] Book the room\n"
+                .write(to: vault.state.actionItemsDirectory
+                    .appendingPathComponent("action-items-\(ActionItemsDay.stem(for: today)).md"),
+                       atomically: true, encoding: .utf8)
+            await vault.state.actionItemsDocumentService.load(date: today)
+            try await settle(500)
+            var shown = await AccessibilityTree.nodes(in: try #require(window.contentView))
+            try #require(shown.shows("#XI7391 is not in today's file."),
+                         "the page does not say the action item left:\n\(shown.map(\.description).joined(separator: "\n"))")
+            WindowEvents.press(Self.escape, in: window)
+            try await settle(600)
+            shown = await AccessibilityTree.nodes(in: try #require(window.contentView))
+            let dump = shown.map(\.description).joined(separator: "\n")
+            #expect(!shown.shows("#XI7391 is not in today's file."), "Esc did nothing; keys on \(responder(window)):\n\(dump)")
+            #expect(shown.shows("Book the room"), "the list did not come back:\n\(dump)")
+        }
+    }
+
+    /// The prototype's `act()`: Done on the page closes it, back to whatever it was opened over.
+    @Test("D on a page opened over the Board goes back to the Board")
+    func doneOverTheBoardGoesBackToTheBoard() async throws {
+        try await KeyWindowGate.run {
+            let (vault, recorder, box) = try await pageVault()
+            defer { vault.tearDown() }
+            vault.state.displayProfileService.currentView = .board
+            defer { vault.state.displayProfileService.currentView = .list }
+            let window = try await open(pageBriefing(vault, box, route: .item(Self.replyToPriya)),
+                                        width: 1100, height: 700)
+            defer { window.close() }
+            try await settle(300)
+            WindowEvents.press(Self.d, in: window)
+            #expect(try await waitForMarkDone(recorder) == 1, "D made no mark-done call")
+            var shown: [AccessibilityTree.Node] = []
+            for _ in 0..<20 {
+                shown = await AccessibilityTree.nodes(in: try #require(window.contentView))
+                if !shown.contains(where: { $0.role == "AXButton" && $0.label == "Back" }) { break }
+                try await settle(100)
+            }
+            let dump = shown.map(\.description).joined(separator: "\n")
+            #expect(!shown.contains { $0.role == "AXButton" && $0.label == "Back" }, "the page is still up:\n\(dump)")
+            #expect(shown.shows(BoardView.readOnlyHint), "not back on the Board:\n\(dump)")
+        }
+    }
+
+    /// A run rewrites the context note with the day file: the open page reads the note again.
+    @Test("the context note on an open page follows a run's rewrite")
+    func theContextNoteFollowsARewrite() async throws {
+        try await KeyWindowGate.run {
+            let (vault, _, box) = try await pageVault()
+            defer { vault.tearDown() }
+            let context = vault.root.appendingPathComponent("action-items/context")
+            try FileManager.default.createDirectory(at: context, withIntermediateDirectories: true)
+            let note = context.appendingPathComponent("XI7391.md")
+            try "Waiting on Sam for the numbers.\n".write(to: note, atomically: true, encoding: .utf8)
+            let window = try await open(pageBriefing(vault, box, route: .item(Self.replyToPriya)),
+                                        width: 1100, height: 700)
+            defer { window.close() }
+            try await settle(300)
+            var shown = await AccessibilityTree.nodes(in: try #require(window.contentView))
+            try #require(shown.shows("Waiting on Sam"), "\(shown.map(\.description).joined(separator: "\n"))")
+            try "Sam sent the numbers.\n".write(to: note, atomically: true, encoding: .utf8)
+            let today = ActionItemsDay.today()
+            try "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n  - Sam sent them\n- [ ] [#IOTA] Book the room\n"
+                .write(to: vault.state.actionItemsDirectory
+                    .appendingPathComponent("action-items-\(ActionItemsDay.stem(for: today)).md"),
+                       atomically: true, encoding: .utf8)
+            await vault.state.actionItemsDocumentService.load(date: today)
+            for _ in 0..<20 {
+                shown = await AccessibilityTree.nodes(in: try #require(window.contentView))
+                if shown.shows("Sam sent the numbers") { break }
+                try await settle(100)
+            }
+            #expect(shown.shows("Sam sent the numbers"),
+                    "the page kept the old note:\n\(shown.map(\.description).joined(separator: "\n"))")
         }
     }
 }

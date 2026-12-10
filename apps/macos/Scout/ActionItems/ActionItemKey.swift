@@ -38,11 +38,12 @@ nonisolated struct ActionItemKey: Hashable, Sendable {
 
 nonisolated extension ActionItemKey {
     init(_ task: ActionTask, in sections: [ActionSection]) {
-        let namesakes = Self.namesakes(of: task.matchableSubject, done: task.done, in: sections)
+        let all = Self.everyTask(in: sections)
+        let namesakes = Self.namesakes(of: task.matchableSubject, done: task.done, in: all)
         self.init(tag: task.shortPrefix, subject: task.matchableSubject,
                   place: namesakes.prefix { $0.task.id != task.id }.count,
                   done: task.done, namesakes: namesakes.count,
-                  others: Self.namesakes(of: task.matchableSubject, done: !task.done, in: sections).count)
+                  others: Self.namesakes(of: task.matchableSubject, done: !task.done, in: all).count)
     }
 
     /// Every task of the day: each section's tasks and its archive groups' (`collapsed`) tasks, Done
@@ -51,7 +52,7 @@ nonisolated extension ActionItemKey {
     /// (`indentLevel > 0`) has no page, so neither way finds one, tagged or not.
     func find(in sections: [ActionSection]) -> (task: ActionTask, section: ActionSection)? {
         if let tag { return Self.firstTopLevel(tagged: tag, in: sections) }
-        let namesakes = Self.namesakes(of: subject, done: done, in: sections)
+        let namesakes = Self.namesakes(of: subject, done: done, in: Self.everyTask(in: sections))
         guard namesakes.count == self.namesakes, place < namesakes.count else { return nil }
         return namesakes[place]
     }
@@ -66,8 +67,9 @@ nonisolated extension ActionItemKey {
     /// gone state when the key no longer finds it; never a namesake.
     func toggled(in sections: [ActionSection]) -> ActionItemKey? {
         guard tag == nil else { return self }
-        let own = Self.namesakes(of: subject, done: done, in: sections)
-        let flipped = Self.namesakes(of: subject, done: !done, in: sections)
+        let all = Self.everyTask(in: sections)
+        let own = Self.namesakes(of: subject, done: done, in: all)
+        let flipped = Self.namesakes(of: subject, done: !done, in: all)
         guard own.count == namesakes - 1, others == 0, flipped.count == 1 else { return nil }
         return ActionItemKey(flipped[0].task, in: sections)
     }
@@ -88,16 +90,19 @@ nonisolated extension ActionItemKey {
         }
     }
 
-    /// The day's tasks in file order, each with the section it sits in.
+    /// The day's tasks in file order, each with the section it sits in. Sorted only when the sections are
+    /// not in file order already (an archive group's lines can sit apart from its section's).
     private static func everyTask(in sections: [ActionSection]) -> [(task: ActionTask, section: ActionSection)] {
-        sections
-            .flatMap { section in (section.tasks + section.collapsed.flatMap(\.tasks)).map { ($0, section) } }
-            .sorted { $0.0.lineNumber < $1.0.lineNumber }
+        let all: [(task: ActionTask, section: ActionSection)] = sections
+            .flatMap { section in (section.tasks + section.collapsed.flatMap(\.tasks)).map { (task: $0, section: section) } }
+        let inOrder = zip(all, all.dropFirst()).allSatisfy { $0.0.task.lineNumber <= $0.1.task.lineNumber }
+        return inOrder ? all : all.sorted { $0.task.lineNumber < $1.task.lineNumber }
     }
 
-    private static func namesakes(of subject: String, done: Bool, in sections: [ActionSection])
+    /// `all` is `everyTask(in:)`, worked out once per call by the caller.
+    private static func namesakes(of subject: String, done: Bool, in all: [(task: ActionTask, section: ActionSection)])
         -> [(task: ActionTask, section: ActionSection)] {
-        everyTask(in: sections).filter {
+        all.filter {
             $0.task.shortPrefix == nil && $0.task.indentLevel == 0 && $0.task.done == done
                 && $0.task.matchableSubject == subject
         }

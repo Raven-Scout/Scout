@@ -264,4 +264,34 @@ struct ActionItemKeyTests {
         // No place known (never on the list): nothing to land on.
         #expect(BriefingBackCursor.row(for: gone, place: nil, in: [a, c]) == nil)
     }
+
+    // MARK: Final fix wave
+
+    /// ⌘Z right after the page's own Reopen of an untagged action item marks it done again: the key made
+    /// after the Reopen finds nothing, and `toggled` follows the action item back (`followToggledPage`).
+    @Test func anUndoneReopenIsFollowedBack() throws {
+        let reopened = try sections("## 🟡 To Do\n- [ ] Follow up with Sam\n\n## ✅ Done\n")
+        let key = ActionItemKey(try task("Follow up with Sam", in: reopened), in: reopened)
+        let undone = try sections("## 🟡 To Do\n\n## ✅ Done\n- [x] Follow up with Sam\n")
+        #expect(key.find(in: undone) == nil)
+        let next = try #require(key.toggled(in: undone))
+        #expect(next.find(in: undone)?.task.done == true)
+    }
+
+    /// A Done or a Snooze that landed closes the pages, as the prototype's `act()` does; the rest stays.
+    @Test func doneAndSnoozeClosePagesReopenAndCommentsStay() {
+        #expect(ActionItemsView.closesPages(after: .markDone(subject: "s", shortPrefix: nil)))
+        #expect(ActionItemsView.closesPages(after: .snooze(subject: "s", shortPrefix: nil, until: Date(), fromKind: nil)))
+        #expect(!ActionItemsView.closesPages(after: .reopen(subject: "s", shortPrefix: nil)))
+        #expect(!ActionItemsView.closesPages(after: .addComment(subject: "s", shortPrefix: nil, text: "t", author: "alex")))
+    }
+
+    /// A link to the page's own context note goes to its Context note box, not a note page.
+    @Test func theOwnContextNoteIsTold() {
+        #expect(ActionItemPage.isOwnContextNote("action-items/context/XI7391.md|why", tag: "xi7391"))
+        #expect(ActionItemPage.isOwnContextNote("action-items/context/XI7391#Status", tag: "XI7391"))
+        #expect(!ActionItemPage.isOwnContextNote("action-items/context/IOTA", tag: "XI7391"))
+        #expect(!ActionItemPage.isOwnContextNote("action-items/context/XI7391", tag: nil))
+        #expect(!ActionItemPage.isOwnContextNote("people/priya", tag: "XI7391"))
+    }
 }

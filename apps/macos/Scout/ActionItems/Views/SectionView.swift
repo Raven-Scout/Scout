@@ -11,7 +11,7 @@ struct SectionView: View {
     let onShowMore: () -> Void
     /// Builds every remaining row; offered only for a small remainder.
     var onShowAll: () -> Void = {}
-    let onOp: @MainActor (WriteOp, Int?) async throws -> Void
+    let onOp: @MainActor (WriteOp) async throws -> Void
     /// Opens the action item's page: a click on its row, or on its line under Recently completed.
     var openItem: (ActionTask) -> Void = { _ in }
     /// Display options from the profile (#52). Defaults draw today's rows.

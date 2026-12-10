@@ -35,7 +35,7 @@ final class ActionItemWrites {
 
     /// Runs `op` against the displayed day, reparses, and registers its undo. Refused with
     /// `ActionItemsWritesOffError` while writes are off or before `context` is set.
-    func submit(_ op: WriteOp, lineNumber: Int?) async throws {
+    func submit(_ op: WriteOp) async throws {
         guard let context else { throw ActionItemsWritesOffError() }
         // The rows' controls are off already; this catches any path that still reaches a write while
         // the check fails. `today` is read now, so a Done that arrives after midnight on a day that has

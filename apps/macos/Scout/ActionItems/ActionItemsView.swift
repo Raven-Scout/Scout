@@ -61,6 +61,8 @@ struct ActionItemsView: View {
     @FocusState var listFocused: Bool
     /// Holds the keys between one page and the next (`stackChanged`).
     @State var pageSlotHolder = PageSlotHolder.Box()
+    /// What was typed on a page and not sent, kept while another page is over it (`PageDrafts`).
+    @State var drafts = PageDrafts()
     /// A click on a row gives the list the keys once its actions have run.
     @State private var clickFocus = CardClickFocus()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -113,7 +115,8 @@ struct ActionItemsView: View {
                 .allowsHitTesting(stack.top == nil)
             if let top = stack.top {
                 page(for: top)
-                    .id(top)
+                    // One drawn page per page of the stack: a key that only follows the same action item keeps it.
+                    .id(stack.topID)
                     .background(DS.Paper.base)
                     .environment(\.actionItemsWritesEnabled,
                                  Self.writesEnabled(envCheck.result, displayed: displayedDate, today: now()))
@@ -172,6 +175,7 @@ struct ActionItemsView: View {
             refreshRail()
             reconcileSelection()
             reconcileCursor()
+            followToggledPage()
         }
         .onChange(of: filter) { _, _ in
             relayout()
@@ -199,7 +203,9 @@ struct ActionItemsView: View {
         .onChange(of: homeRequest) { _, _ in stack.popToList() }
         // On each reparse, as the action item page and the Workstreams view read them.
         .task(id: docService.revision) {
-            workstreamNames = ActionItemRow.workstreamNames(TopicsFileLoader.load(from: actionItemsDirectory))
+            let topics = await TopicsFileLoader.loadInBackground(from: actionItemsDirectory)
+            guard !Task.isCancelled else { return }
+            workstreamNames = ActionItemRow.workstreamNames(topics)
         }
     }
 
@@ -232,8 +238,6 @@ struct ActionItemsView: View {
         // (rows, the rail, Board cards, Workstreams) opens on the page stack, through `openNote`; only the
         // note page's "Open in Knowledge Base" goes to that tab.
         .environment(\.openKBNote, StableAction(owner: "daily briefing") { openNote($0) })
-        // A cross-ref chip (`#TAG`), in Workstreams' step details: that action item's page.
-        .environment(\.openCrossRef, StableAction(owner: "daily briefing") { openCrossRef($0) })
         // ⌘F focuses the header's search field, only while the list shows.
         .background {
             Button("Find") { if stack.top == nil { searchFocused = true } }
@@ -311,7 +315,6 @@ struct ActionItemsView: View {
                 scoutDirectory: scoutDirectory,
                 density: display.density,
                 fields: display.fields,
-                openList: { displayProfile.currentView = .list },
                 openItem: { openItem(id: $0.id) }
             )
         } else if case .loaded(let doc) = docService.state, viewMode == .topics {
@@ -448,7 +451,8 @@ struct ActionItemsView: View {
         ActionItemsKeyboardContext(
             cursorID: cursorTaskID,
             ringID: KeyboardListNavigation.ringed(cursorTaskID, in: navigableRows.map(\.id)),
-            commitKeyFree: !commentEditorFocused && !searchFocused,
+            // Under a page the list's cursor row keeps its Done, but not ⌘↵: that is the page's comment box's.
+            commitKeyFree: stack.top == nil && !commentEditorFocused && !searchFocused,
             openRequest: openRequest,
             focusCard: StableAction { id in
                 clickFocus.clicked(id, setCursor: { cursorTaskID = $0 }, focusList: { listFocused = true })

@@ -24,7 +24,7 @@ struct ActionItemPage: View {
     let pager: BriefingPager.Position?
     /// The shared write path (`ActionItemWrites.submit`), with the page's own follow-up after a Done or a
     /// Reopen. Throws when the write did not land.
-    let onOp: @MainActor (WriteOp, Int?) async throws -> Void
+    let onOp: @MainActor (WriteOp) async throws -> Void
     let onBack: () -> Void
     let onCrumb: (BriefingBreadcrumb.Crumb.Target) -> Void
     let onPage: (UUID) -> Void
@@ -38,6 +38,9 @@ struct ActionItemPage: View {
     /// Changes on each reparse of the day file (`ActionItemsDocumentService.revision`): the workstream names
     /// are read again then, as the Workstreams view reads `topics.md` again on each new set of sections.
     var reloadKey: Int = 0
+    /// The comment box's and the agent prompt's text while the page is away under another (`PageDrafts`).
+    var commentDraft: Binding<String>? = nil
+    var promptDraft: Binding<String>? = nil
 
     /// The context note as read in `.task`, never in `body`, with what is worked out from it there.
     @State private var note: TaskContextNote.Note?
@@ -60,6 +63,8 @@ struct ActionItemPage: View {
     @State private var barError: String?
     /// A comment write that did not land, shown under the comments.
     @State private var commentError: String?
+    /// A Done or Reopen sent from the page's keys has not landed yet.
+    @State private var writing = false
     @FocusState private var pageFocused: Bool
     /// Tab brought the keys to the page: only then does its header show the ring (`BriefingPageRing`).
     @State private var keysByTab = false
@@ -67,6 +72,13 @@ struct ActionItemPage: View {
     @Environment(\.actionItemsWritesEnabled) private var writesEnabled
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
+
+    /// The Context note box is marked for a moment: a link to this action item's own context note was
+    /// followed, and the box is where that note is.
+    @State private var noteMarked = false
+    @State private var markTask: Task<Void, Never>?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private static let contextNoteID = "context-note"
 
     /// Who sets the page's own note and cross-ref actions (`StableAction`), over the window's.
     private static let actionOwner = "action item page"
@@ -157,18 +169,23 @@ struct ActionItemPage: View {
         }
         .onChange(of: asking) { _, open in if !open { pageFocused = true } }
         .onChange(of: snoozeShown) { _, open in if !open { pageFocused = true } }
-        // The day turned read only (midnight, or the page shows an earlier day now): the prompt and the
-        // popover go, and the keys come back to the page. A comment draft stays, in its disabled box.
+        // The day turned read only (midnight, or the page shows an earlier day now): the Snooze popover goes,
+        // and the keys come back to the page. A comment draft stays, in its disabled box; the agent prompt,
+        // which writes no file, stays open.
         .onPreferenceChange(CommentDraftPendingKey.self) { draftPending = $0 }
         .onChange(of: dayWritable) { _, writable in
             guard !writable else { return }
-            asking = false
             snoozeShown = false
         }
         .pageTakesKeysBackOnClick { BriefingPageKeys.reclaim($pageFocused) }
         // A turn later: until then the page's focus sink isn't in its window, and the focus would be dropped.
-        .onAppear { DispatchQueue.main.async { pageFocused = true } }
-        .task(id: task.shortPrefix) {
+        .onAppear {
+            // A prompt left half typed when a note opened over the page is open again on Back.
+            if promptDraft?.wrappedValue.isEmpty == false { asking = true }
+            DispatchQueue.main.async { pageFocused = true }
+        }
+        // Read again on each reparse too: a run that rewrites the day file rewrites the context note with it.
+        .task(id: NoteKey(tag: task.shortPrefix, reload: reloadKey)) {
             let read = TaskContextNote.read(tag: task.shortPrefix, scoutDirectory: scoutDirectory,
                                             timeZone: calendar.timeZone)
             note = read
@@ -180,13 +197,19 @@ struct ActionItemPage: View {
             linked = LinkedNotes.collect(task: task, contextNote: note?.body)
         }
         .task(id: WorkstreamKey(topic: task.fields.topic, reload: reloadKey)) {
-            workstreamName = Self.workstreamName(task.fields.topic,
-                                                 in: TopicsFileLoader.load(from: actionItemsDirectory))
+            let topics = await TopicsFileLoader.loadInBackground(from: actionItemsDirectory)
+            guard !Task.isCancelled else { return }
+            workstreamName = Self.workstreamName(task.fields.topic, in: topics)
         }
         // One way to open a note from the Daily Briefing: on the stack. A note reference and a wikilink in
         // the action item's text open here exactly like a linked note, and a cross-ref opens its page.
         .environment(\.openKBNote, StableAction(owner: Self.actionOwner) { openNote($0) })
         .environment(\.openCrossRef, StableAction(owner: Self.actionOwner) { openCrossRef($0) })
+    }
+
+    private struct NoteKey: Equatable {
+        let tag: String?
+        let reload: Int
     }
 
     private struct WorkstreamKey: Equatable {
@@ -210,6 +233,8 @@ struct ActionItemPage: View {
     }
 
     private func perform(_ action: ActionItemPageKeys.Action) {
+        // D, S and R wait for a write the page sent to land: a second D is not a second Done.
+        if writing, action != .back { return }
         switch action {
         case .done:
             run(.markDone(subject: task.matchableSubject, shortPrefix: task.shortPrefix))
@@ -223,7 +248,11 @@ struct ActionItemPage: View {
     }
 
     private func run(_ op: WriteOp) {
-        Task { await runOp(op) }
+        writing = true
+        Task {
+            await runOp(op)
+            writing = false
+        }
     }
 
     /// Sends `op` and keeps a failure on the page: a comment's under the comments, any other at the bar.
@@ -238,7 +267,7 @@ struct ActionItemPage: View {
         }()
         let failure: String?
         do {
-            try await onOp(op, task.lineNumber)
+            try await onOp(op)
             failure = nil
         } catch let err as ActionItemsWriterError {
             let problem = WriteProblem.from(err, action: "save that change")
@@ -264,7 +293,8 @@ struct ActionItemPage: View {
 
     /// Priority, workstream, tag, the `/scout-plan` chip, then where it came from: carried in, snoozed until.
     private var metaChips: some View {
-        HStack(spacing: 8) {
+        // The prototype's `.mh .tags` wrap: a long workstream name or plan never pushes chips off the page.
+        FlowLayout(spacing: 8, lineSpacing: 4) {
             DSPill(section.title, tone: kind == .urgent ? .urgent : .neutral)
             if let topic = task.fields.topic, !topic.isEmpty {
                 workstreamChip(topic)
@@ -319,17 +349,51 @@ struct ActionItemPage: View {
     // MARK: - Main column (the prototype's `.dcol`)
 
     private var mainColumn: some View {
-        VStack(alignment: .leading, spacing: BriefingPageColumns<EmptyView, EmptyView>.mainSpacing) {
-            if !task.body.isEmpty {
-                TaskBodyView(rawBody: task.body)
+        ScrollViewReader { proxy in
+            VStack(alignment: .leading, spacing: BriefingPageColumns<EmptyView, EmptyView>.mainSpacing) {
+                if !task.body.isEmpty {
+                    TaskBodyView(rawBody: task.body)
+                }
+                if !task.details.isEmpty {
+                    TaskDetailsView(details: task.details)
+                }
+                contextNoteBox
+                comments
             }
-            if !task.details.isEmpty {
-                TaskDetailsView(details: task.details)
-            }
-            contextNoteBox
-            comments
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // One way to open a note from the Daily Briefing: on the stack. A note reference and a wikilink in
+            // the action item's text open here exactly like a linked note; a link to this action item's own
+            // context note goes to its box on this page.
+            .environment(\.openKBNote, StableAction(owner: Self.actionOwner + ", main column") { target in
+                if Self.isOwnContextNote(target, tag: task.shortPrefix) {
+                    showContextNote(proxy)
+                } else {
+                    openNote(target)
+                }
+            })
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Whether `target` links this action item's own context note (`action-items/context/<TAG>`).
+    static func isOwnContextNote(_ target: String, tag: String?) -> Bool {
+        guard let tag, let linked = BriefingLinkRoute.contextNoteTag(target) else { return false }
+        return linked.caseInsensitiveCompare(tag) == .orderedSame
+    }
+
+    /// Scrolls the Context note box into view and marks it for a moment.
+    private func showContextNote(_ proxy: ScrollViewProxy) {
+        if reduceMotion {
+            proxy.scrollTo(Self.contextNoteID, anchor: .top)
+        } else {
+            withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(Self.contextNoteID, anchor: .top) }
+        }
+        noteMarked = true
+        markTask?.cancel()
+        markTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.2))
+            guard !Task.isCancelled else { return }
+            if reduceMotion { noteMarked = false } else { withAnimation(.easeOut(duration: 0.3)) { noteMarked = false } }
+        }
     }
 
     /// The prototype's `.notebox`: a card headed "Context note" with the note's path and updated day.
@@ -366,7 +430,10 @@ struct ActionItemPage: View {
                     .foregroundStyle(DS.Ink.p2)
             }
         }
-        .editorialCard(padding: 18, cornerRadius: 12)
+        // The prototype's `.notebox { padding: 16px 18px }`.
+        .padding(.horizontal, 2)
+        .editorialCard(padding: 16, cornerRadius: 12, marked: noteMarked)
+        .id(Self.contextNoteID)
     }
 
     private var comments: some View {
@@ -383,7 +450,7 @@ struct ActionItemPage: View {
             // Open from the start, as the prototype's box is, on a day that takes writes. On a day that turned
             // read only it stays, disabled, only when it holds a draft, so nothing typed before midnight is lost.
             if CommentRules.canComment(task), Self.showsComposer(dayWritable: dayWritable, keepsDraft: draftPending) {
-                CommentComposerView(task: task, displayedDate: displayedDate) { text in
+                CommentComposerView(task: task, displayedDate: displayedDate, draft: commentDraft) { text in
                     await runOp(.addComment(subject: task.matchableSubject, shortPrefix: task.shortPrefix,
                                             text: text, author: CommentAuthor.configuredName()))
                 }
@@ -455,9 +522,9 @@ struct ActionItemPage: View {
 
     private var bar: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if asking, dayWritable {
+            if asking {
                 PromptBox(context: agentContext, session: task.fields.session, scoutDirectory: scoutDirectory,
-                          isOpen: $asking, leadingInset: 0)
+                          isOpen: $asking, leadingInset: 0, savedDraft: promptDraft)
             }
             if let barError {
                 Text(barError)
@@ -475,12 +542,15 @@ struct ActionItemPage: View {
                     Button("Open on today", action: openOnToday)
                         .buttonStyle(.ds(.link, size: .small))
                 } else if task.done {
-                    DSPill("Done", tone: .ok)
+                    // The row's rotated stamp, as the prototype's bar draws a done action item.
+                    RowStamp(done: true, inline: true)
+                        .padding(.trailing, 6)
                 }
                 TaskActionsView(task: task, kind: kind, displayedDate: displayedDate,
                                 scoutDirectory: scoutDirectory,
                                 onOp: { op in _ = await runOp(op) },
-                                startAgent: dayWritable ? { asking = true } : nil,
+                                // It writes no file: offered on an earlier day too, as on the row.
+                                startAgent: { asking = true },
                                 snoozeShown: $snoozeShown,
                                 writeControls: dayWritable)
             }

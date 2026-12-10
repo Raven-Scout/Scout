@@ -11,9 +11,6 @@ struct BoardView: View {
     let scoutDirectory: URL
     let density: ActionItemsDisplay.Density
     let fields: ActionItemsDisplay.Fields
-    /// Switches the page to the List view, offered by the read-only hint.
-    /// `nil` leaves the button out.
-    var openList: (() -> Void)?
     /// Opens a card's action item page on the Daily Briefing's stack. `nil`: the cards do not open.
     var openItem: ((ActionTask) -> Void)?
 
@@ -34,14 +31,12 @@ struct BoardView: View {
         scoutDirectory: URL,
         density: ActionItemsDisplay.Density = .comfortable,
         fields: ActionItemsDisplay.Fields = .init(),
-        openList: (() -> Void)? = nil,
         openItem: ((ActionTask) -> Void)? = nil
     ) {
         self.columns = columns
         self.scoutDirectory = scoutDirectory
         self.density = density
         self.fields = fields
-        self.openList = openList
         self.openItem = openItem
     }
 
@@ -81,10 +76,6 @@ struct BoardView: View {
             Text(Self.readOnlyHint)
                 .foregroundStyle(DS.Ink.p3)
                 .fixedSize(horizontal: false, vertical: true)
-            if let openList {
-                Button("Open List", action: openList)
-                    .buttonStyle(.ds(.link, size: .small))
-            }
             Spacer(minLength: 0)
         }
         .font(DS.font(.caption))
