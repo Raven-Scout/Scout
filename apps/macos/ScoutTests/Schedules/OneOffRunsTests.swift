@@ -115,6 +115,21 @@ struct OneOffRunsTests {
                                        workingDirectory: nil) == nil)
     }
 
+    // Every start is a paid run: only the engine's refusal of --json itself is asked again.
+    @Test("any other failure asks the engine once", arguments: [
+        (Int32(2), "Error: Missing argument 'KIND'.\n"),
+        (Int32(2), "Error: No such option: --verbose\n"),
+        (Int32(1), "failed: couldn't start run-scout.sh: No such option: --json\n"),
+        (Int32(1), "failed: a nightly-dreaming run is going; Scout runs one at a time\n"),
+    ])
+    func noRetry(exitCode: Int32, stderr: String) async {
+        let runner = OneOffRecordingRunner(exitCode: exitCode, stderr: stderr)
+        let failure = await OneOffRuns.start(.briefing, runner: runner, scoutctl: Self.scoutctl,
+                                             argumentsPrefix: [], workingDirectory: nil)
+        #expect(failure != nil)
+        #expect(await runner.calls.count == 1)
+    }
+
     @Test("the reason code decides, whatever the words; a code this app doesn't know falls back to the words")
     func theCodeDecides() {
         let odd = "failed: words the app has never seen"
@@ -149,6 +164,7 @@ struct OneOffRunsTests {
         let silent = OneOffRecordingRunner(exitCode: 2)
         #expect(await OneOffRuns.start(.briefing, runner: silent, scoutctl: Self.scoutctl, argumentsPrefix: [],
                                        workingDirectory: nil)?.details == "The engine stopped with code 2.")
+        #expect(await silent.calls.count == 1)
         let missing = OneOffRecordingRunner(launchFails: true)
         let failure = await OneOffRuns.start(.dreaming, runner: missing, scoutctl: Self.scoutctl, argumentsPrefix: [],
                                              workingDirectory: nil)

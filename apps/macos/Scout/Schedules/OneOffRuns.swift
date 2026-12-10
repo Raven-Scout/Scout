@@ -178,7 +178,8 @@ nonisolated enum OneOffRuns {
     /// Ask the engine to start a one-off run. nil when it started; otherwise
     /// the engine's own words for why not, and its reason code if it gave
     /// one. An engine older than `--json` refuses the option (typer's usage
-    /// error, exit 2): it is asked once more without it.
+    /// error, exit 2, "No such option: --json"): it is asked once more
+    /// without it. Nothing else is asked twice: each start is a paid run.
     static func start(_ kind: OneOffRunKind, runner: any ProcessRunner, scoutctl: URL, argumentsPrefix: [String],
                       workingDirectory: URL?) async -> Failure? {
         do {
@@ -187,7 +188,7 @@ nonisolated enum OneOffRuns {
                 arguments: arguments(argumentsPrefix: argumentsPrefix, kind: kind),
                 environment: [:],
                 workingDirectory: workingDirectory)
-            if result.exitCode == 2, words(result.stderr).contains("No such option") {
+            if result.exitCode == 2, words(result.stderr).contains("No such option: --json") {
                 result = try await runner.run(
                     executable: scoutctl,
                     arguments: arguments(argumentsPrefix: argumentsPrefix, kind: kind, json: false),
