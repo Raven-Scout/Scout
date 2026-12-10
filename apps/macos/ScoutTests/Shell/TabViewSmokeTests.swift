@@ -80,7 +80,8 @@ struct TabViewSmokeTests {
             let goToToday = nodes.contains { $0.label == "Go to today" }
             #expect(banner == isEarlier, "banner (earlier=\(isEarlier)):\n\(dump)")
             #expect(goToToday == isEarlier, "Go to today (earlier=\(isEarlier)):\n\(dump)")
-            let markDone = nodes.first { $0.label == "Mark done" }
+            // VoiceOver hears which action item a row's button acts on.
+            let markDone = nodes.first { $0.label == "Mark done: Review the tracing job for Priya" }
             #expect(markDone != nil, "Mark done missing:\n\(dump)")
             #expect(markDone?.isEnabled == !isEarlier, "Mark done (earlier=\(isEarlier)):\n\(dump)")
             // The agent writes nothing to the day file: it stays on on an earlier day. A done action item
@@ -88,7 +89,7 @@ struct TabViewSmokeTests {
             let agent = nodes.filter { $0.label == "Start an agent session" }
             #expect(agent.count == 1, "only the open action item has one:\n\(dump)")
             #expect(agent.first?.isEnabled == true, "the agent button stays on (earlier=\(isEarlier)):\n\(dump)")
-            #expect(nodes.contains { $0.label == "Open action item" }, "the row's Open is missing:\n\(dump)")
+            #expect(nodes.contains { $0.label == "Open action item: Review the tracing job for Priya" }, "the row's Open is missing:\n\(dump)")
             #expect(ActionItemsView.writesEnabled(.okResult, displayed: day, today: today) == !isEarlier)
         }
     }

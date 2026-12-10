@@ -98,13 +98,13 @@ struct ActionItemRow: View {
     /// `@MainActor` is load-bearing: with default-MainActor and approachable concurrency, a non-isolated async
     /// closure would carry the WriteOp across an isolation boundary as a `sending` value, and the thunk
     /// over-releases its String payloads (EXC_BAD_ACCESS reading the op in the writer).
-    let onOp: @MainActor (WriteOp, Int?) async throws -> Void
+    let onOp: @MainActor (WriteOp) async throws -> Void
     let open: () -> Void
 
     init(task: ActionTask, kind: ActionSection.Kind, displayedDate: Date, scoutDirectory: URL,
          selection: Binding<Set<UUID>>?, density: ActionItemsDisplay.Density = .comfortable,
          fields: ActionItemsDisplay.Fields = .init(), workstreamName: String? = nil,
-         onOp: @escaping @MainActor (WriteOp, Int?) async throws -> Void, open: @escaping () -> Void) {
+         onOp: @escaping @MainActor (WriteOp) async throws -> Void, open: @escaping () -> Void) {
         self.task = task
         self.kind = kind
         self.displayedDate = displayedDate
@@ -127,6 +127,8 @@ struct ActionItemRow: View {
     @Environment(\.actionItemsWritesEnabled) private var writesEnabled
     @Environment(\.actionItemsKeyboard) private var keyboard
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.calendar) private var calendar
+    @Environment(\.locale) private var locale
 
     var body: some View {
         if task.indentLevel > 0 {
@@ -258,7 +260,7 @@ struct ActionItemRow: View {
     /// The reference chips the View menu's fields let the row show, as a summary: the page lists each
     /// reference as a link. With `refs` off only "carried" stays; the comment count when `comments` is on.
     private var chips: [TaskChip] {
-        let carried = task.carriedInFrom.map { Self.shortDate($0) }
+        let carried = task.carriedInFrom.map { shortDate($0) }
         var chips = Self.visibleChips(TaskChip.chips(for: task, carriedLabel: carried), fields: fields)
         if fields.comments && !task.comments.isEmpty {
             chips.append(TaskChip(glyph: .comments, label: "\(task.comments.count)"))
@@ -308,7 +310,7 @@ struct ActionItemRow: View {
         case .done(let label):
             DSPill(label, tone: .ok)
         case .snoozed(let until):
-            Label(Self.shortDate(until), systemImage: "moon.zzz.fill")
+            Label(shortDate(until), systemImage: "moon.zzz.fill")
                 .labelStyle(RowChipLabelStyle())
                 .dsTag(.mono)
         case .plan(let label):
@@ -368,12 +370,13 @@ struct ActionItemRow: View {
     private func quickButton(_ action: QuickAction) -> some View {
         switch action {
         case .done:
-            iconButton(action.systemImage ?? "", label: "Mark done", shortcut: keyboard.doneShortcut(for: task.id)) {
+            iconButton(action.systemImage ?? "", label: "Mark done", namesSubject: true,
+                       shortcut: keyboard.doneShortcut(for: task.id)) {
                 run(TaskActionsView.markDone(task))
             }
             .writeControl(writesEnabled)
         case .snooze:
-            iconButton(action.systemImage ?? "", label: "Snooze") { showingSnooze = true }
+            iconButton(action.systemImage ?? "", label: "Snooze", namesSubject: true) { showingSnooze = true }
                 .writeControl(writesEnabled)
                 .popover(isPresented: $showingSnooze) {
                     SnoozePopoverView(sourceDate: displayedDate) { target in
@@ -396,7 +399,9 @@ struct ActionItemRow: View {
         }
     }
 
-    private func iconButton(_ systemImage: String, label: String, help: String? = nil,
+    /// `namesSubject`: VoiceOver hears which action item the button acts on ("Mark done: Reply to Priya"),
+    /// as it moves from row to row without reading each title.
+    private func iconButton(_ systemImage: String, label: String, help: String? = nil, namesSubject: Bool = false,
                             shortcut: KeyboardShortcut? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: systemImage)
@@ -409,7 +414,7 @@ struct ActionItemRow: View {
         .buttonStyle(.plainHit) // ds-guard: hit area, an icon button
         .keyboardShortcut(shortcut)
         .help(ShortcutLabel.help(help ?? label, shortcut))
-        .accessibilityLabel(label)
+        .accessibilityLabel(namesSubject ? "\(label): \(task.plainSubject)" : label)
     }
 
     /// Opens the box that sends a note about this action item to Claude. Its field takes the keys, so the
@@ -450,7 +455,7 @@ struct ActionItemRow: View {
         }
         .buttonStyle(.plainHit) // ds-guard: hit area, the row's chevron
         .help("Open action item")
-        .accessibilityLabel("Open action item")
+        .accessibilityLabel("Open action item: \(task.plainSubject)")
         .padding(.top, 2)
     }
 
@@ -500,7 +505,7 @@ struct ActionItemRow: View {
     /// Sends `op` through the List's write path and keeps a failure under the row, in the shared wording.
     private func runOp(_ op: WriteOp) async {
         do {
-            try await onOp(op, task.lineNumber)
+            try await onOp(op)
             inlineError = nil
         } catch let err as ActionItemsWriterError {
             let problem = WriteProblem.from(err, action: "save that change")
@@ -510,16 +515,10 @@ struct ActionItemRow: View {
         }
     }
 
-    /// "Dec 8". One shared formatter: a row with a snooze date or a carried chip formats per body pass.
-    private static let shortDateFormatter: DateFormatter = {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "MMM d"
-        fmt.timeZone = .current
-        return fmt
-    }()
-
-    static func shortDate(_ date: Date) -> String {
-        shortDateFormatter.string(from: date)
+    /// "Dec 8", in the reader's locale: the same template as the action item page's chips (`PageDates`, whose
+    /// formatters are made once per locale and calendar).
+    private func shortDate(_ date: Date) -> String {
+        PageDates.template("MMMd", date, calendar: calendar, locale: locale)
     }
 }
 
@@ -563,8 +562,10 @@ private struct QuickActionsPicture: View {
 }
 
 /// The prototype's `.stamp`: "DONE" or "SNOOZED", rotated a little, in the place of the chevron.
-private struct RowStamp: View {
+struct RowStamp: View {
     let done: Bool
+    /// In a line of buttons (the action item page's bar), not at the top of a row.
+    var inline = false
 
     var body: some View {
         let tint = done ? DS.Status.ok : DS.Accent.ink
@@ -576,7 +577,7 @@ private struct RowStamp: View {
             .padding(.vertical, 1)
             .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(tint, lineWidth: 1.5))
             .rotationEffect(.degrees(-3))
-            .padding(.top, 4)
+            .padding(.top, inline ? 0 : 4)
     }
 }
 
