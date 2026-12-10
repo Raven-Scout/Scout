@@ -209,7 +209,7 @@ struct RunDetailView: View {
         if !run.startedBySchedule {
             return "An event trigger started this run, not a schedule, so there's none to run again."
         }
-        if let key = run.slotKey, key == "manual" || key.hasSuffix("-manual") {
+        if let key = run.slotKey, DisplayName.isHandRunKey(key) {
             return "This run wasn't started by a schedule, so there's none to run again. Use Run now on the Schedules page."
         }
         return "Scout doesn't know which schedule started this run. Use Run now on the Schedules page."

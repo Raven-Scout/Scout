@@ -2,9 +2,8 @@ import Foundation
 import Testing
 @testable import Scout
 
-/// One-off runs: one button per kind of run, belonging to no schedule. The
-/// buttons stay hidden until the engine has a command that starts such a run
-/// (`OneOffRuns.engineCanStartThem`); these pin what they do once it has.
+/// One-off runs: one button per kind of run, belonging to no schedule, started
+/// with the engine's `schedule run-once`.
 
 /// Records what it was asked to run and answers as told. Never starts a process.
 private actor OneOffRecordingRunner: ProcessRunner {
@@ -41,11 +40,13 @@ struct OneOffRunsTests {
     static let scoutctl = URL(fileURLWithPath: "/usr/bin/env")
     static let folder = URL(fileURLWithPath: "/tmp/example-notes")
 
-    @Test("the buttons are hidden: the engine has no command that starts a run without a schedule")
-    func hiddenUntilTheEngineCan() {
-        #expect(!OneOffRuns.engineCanStartThem)
+    @Test("the buttons are on: the engine's run-once starts a run that belongs to no schedule")
+    func onNowTheEngineCan() {
+        #expect(OneOffRuns.engineCanStartThem)
     }
 
+    // The engine's kinds, pinned on its side too
+    // (plugin/engine/tests/unit/test_run_once_app_contract.py).
     @Test("four kinds of run, each a plain word")
     func kinds() {
         #expect(OneOffRunKind.allCases.map(\.title) == ["Briefing", "Consolidation", "Dreaming", "Research"])
@@ -108,6 +109,11 @@ struct OneOffRunsTests {
         #expect(OneOffRuns.statusText(.started(.research), blockedReason: running) == running)
         #expect(OneOffRuns.statusText(.failed(.dreaming, details: "boom")) == nil)
         #expect(OneOffRuns.Phase.starting(.briefing).isStarting)
+        // Off from the click until the run shows as going: a second click is no second run.
+        #expect(OneOffRuns.Phase.starting(.briefing).holdsTheButtons)
+        #expect(OneOffRuns.Phase.started(.briefing).holdsTheButtons)
+        #expect(!OneOffRuns.Phase.idle.holdsTheButtons)
+        #expect(!OneOffRuns.Phase.failed(.briefing, details: "x").holdsTheButtons)
         #expect(!OneOffRuns.Phase.started(.briefing).isStarting)
         #expect(!OneOffRuns.Phase.idle.isStarting)
     }
@@ -124,5 +130,95 @@ struct OneOffRunsTests {
         #expect(!(problem.impact ?? "").contains("Traceback"))
         #expect(!(problem.fix ?? "").contains("Traceback"))
         #expect((problem.impact ?? "").contains("schedules are unchanged"))
+    }
+
+    // The engine's own refusals (`scoutctl schedule run-once`), word for word.
+    static let busyRefusals = [
+        "failed: a nightly-dreaming run is going; Scout runs one at a time",
+        "failed: another run is going; Scout runs one at a time",
+        "failed: a briefing-oneoff run is starting; Scout runs one at a time",
+        "failed: another run is starting; Scout runs one at a time",
+    ]
+
+    @Test("a run going or starting is no error, and never says to try again in a minute", arguments: busyRefusals)
+    func busyRefusal(_ said: String) throws {
+        #expect(OneOffRuns.Refusal(engineSaid: said) == .busy)
+        let problem = try #require(OneOffRuns.failedProblem(.failed(.research, details: said)))
+        #expect(problem.severity == .info)
+        #expect((problem.impact ?? "").contains("one at a time"))
+        #expect(!(problem.fix ?? "").contains("minute"))
+        #expect(problem.details == said)
+    }
+
+    @Test("a usage limit says until when, on the engine's clock, and is no error")
+    func usageLimitRefusal() throws {
+        let said = "failed: a Claude usage limit is holding Scout's runs until 10:05 EDT"
+        #expect(OneOffRuns.Refusal(engineSaid: said) == .usageLimit(until: "10:05 EDT"))
+        let problem = try #require(OneOffRuns.failedProblem(.failed(.briefing, details: said)))
+        #expect(problem.severity == .info)
+        #expect(problem.impact == "A Claude usage limit is holding Scout's runs until 10:05 EDT.")
+        #expect(problem.fix == "Start it after 10:05 EDT.")
+        #expect(OneOffRuns.Refusal(engineSaid: "failed: a Claude usage limit is holding Scout's runs")
+                == .usageLimit(until: nil))
+    }
+
+    @Test("the scheduler starting a run this moment is the one case that says to try again in a minute")
+    func schedulerStartingRefusal() throws {
+        let said = "failed: the scheduler is starting a run right now; try again in a minute"
+        #expect(OneOffRuns.Refusal(engineSaid: said) == .schedulerStarting)
+        let problem = try #require(OneOffRuns.failedProblem(.failed(.dreaming, details: said)))
+        #expect(problem.severity == .info)
+        #expect(problem.fix == "Try again in a minute.")
+    }
+
+    @Test("a start the engine couldn't make stays an error", arguments: [
+        "failed: couldn't start dreaming: FileNotFoundError: run-dreaming.sh",
+        "failed: unknown kind of run 'x': use one of briefing, consolidation, dreaming, research",
+        "The engine stopped with code 2.",
+    ])
+    func otherRefusal(_ said: String) throws {
+        #expect(OneOffRuns.Refusal(engineSaid: said) == .other)
+        #expect(try #require(OneOffRuns.failedProblem(.failed(.dreaming, details: said))).severity == .error)
+    }
+}
+
+/// How a one-off run is named and filed once it has run.
+@Suite("Runs — one-off runs")
+struct OneOffRunNamesTests {
+    @Test("each one-off key names its kind and says one-off", arguments: OneOffRunKind.allCases)
+    func names(_ kind: OneOffRunKind) {
+        let key = "\(kind.rawValue)-oneoff"
+        #expect(DisplayName.oneOffKind(key) == kind)
+        #expect(DisplayName.isHandRunKey(key))
+        #expect(DisplayName.ledgerRun(slot: key, mode: key, runner: "scout") == "\(kind.title) (one-off)")
+    }
+
+    @Test("only the engine's four one-off keys count")
+    func onlyTheFourKeys() {
+        #expect(DisplayName.oneOffKind("weekly-oneoff") == nil)
+        #expect(DisplayName.oneOffKind("briefing") == nil)
+        #expect(DisplayName.oneOffKind("dreaming-manual") == nil)
+        #expect(!DisplayName.isHandRunKey("weekly-oneoff"))
+    }
+
+    @Test("a schedule the owner named like a one-off keeps its schedule's name")
+    func aScheduleWins() {
+        #expect(DisplayName.ledgerRun(slot: "briefing-oneoff", mode: nil, schedules: ["briefing-oneoff"])
+                == DisplayName.slotKey("briefing-oneoff"))
+    }
+
+    @Test("a one-off run has no Run again, no extra manual mark, and files under its own kind")
+    func asARun() {
+        // run-scout.sh, at an hour the log-name guess calls a briefing.
+        let consolidation = Run.make(type: .morningBriefing, status: .success, slotKey: "consolidation-oneoff",
+                                     trigger: "manual", ledgerName: "Consolidation (one-off)",
+                                     ledgerKey: "consolidation-oneoff")
+        #expect(consolidation.rerunSlotKey == nil)
+        #expect(!consolidation.showsManualBadge)
+        #expect(consolidation.listType() == .consolidation)
+        #expect(consolidation.displayName == "Consolidation (one-off)")
+        let dreaming = Run.make(type: .dreaming, status: .success, slotKey: "dreaming-oneoff", trigger: "manual",
+                                ledgerKey: "dreaming-oneoff")
+        #expect(dreaming.listType() == .dreaming)
     }
 }
