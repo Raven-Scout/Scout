@@ -56,9 +56,9 @@ nonisolated struct MeetingFile: Equatable, Sendable {
     /// `___`); `####` and deeper stay inside it. Notes runs from its heading to `## Synthesis` or the end of the
     /// file, nothing else ends it; a rule that is the last non-blank line before `## Synthesis` is the template's
     /// separator, not a note (so a rule typed as the very last line of Notes reads as that separator). Synthesis
-    /// and the `others` sections run to the next `#` or `##` heading. Inside a fenced code block nothing is a
-    /// heading or a rule, except that a `#` or `##` heading always closes the block; a fence that never closes is
-    /// plain text.
+    /// and the `others` sections run to the next `#` or `##` heading. Inside a fenced code block that closes
+    /// (before `## Prep`, `## Notes` or `## Synthesis`) nothing is a heading or a rule; a fence that does not close
+    /// by then is plain text.
     init(text: String) {
         let scan = Scan(text)
         title = scan.titleIndex.flatMap { scan.headingText($0) }.map(Self.withoutDate).flatMap { $0.isEmpty ? nil : $0 }
@@ -108,13 +108,19 @@ nonisolated struct MeetingFile: Equatable, Sendable {
 
     /// `text` with `lines` replaced by `body`'s lines, and the range those lines now take, so an open editor
     /// can keep replacing its own lines while the part grows or shrinks (the prototype's `editSec`). Nil when
-    /// `lines` reaches past the end of `text` or does not hold `expected` (the body the editor last wrote or
-    /// opened with): the file changed under the editor.
-    static func replacing(lines: Range<Int>, in text: String, with body: String,
-                          expected: String) -> (text: String, lines: Range<Int>)? {
+    /// `lines` reaches past the end of `text`, does not hold `expected` (the body the editor last wrote or
+    /// opened with), or, for a part with a `heading` (the part's own), is no longer under that heading: the file
+    /// changed under the editor.
+    static func replacing(lines: Range<Int>, in text: String, with body: String, expected: String,
+                          heading: String?) -> (text: String, lines: Range<Int>)? {
         let all = text.components(separatedBy: "\n")
         guard lines.upperBound <= all.count,
               all[lines].map(Self.withoutCR) == bodyLines(expected) else { return nil }
+        if let heading {
+            // The part's heading must still be the first non-blank line above it.
+            let above = (0..<lines.lowerBound).last { !all[$0].allSatisfy(\.isWhitespace) }.map { withoutCR(all[$0]) }
+            guard let above, Scan.headingLevel(above) != nil, Scan.headingName(above) == heading else { return nil }
+        }
         return splice(bodyLines(body), into: lines, of: all)
     }
 
@@ -284,29 +290,25 @@ private nonisolated struct Scan {
         let bodyStart = count - TaskContextNote.splitFrontmatter(text).body.components(separatedBy: "\n").count
         self.bodyStart = bodyStart
 
-        // Fenced code: an opener, then a closer with at least as many of its characters and nothing else, or a
-        // `#`/`##` heading, which closes it too. An opener that never closes is plain text.
+        // Fenced code: an opener, then a closer with at least as many of its characters and nothing else. A
+        // structural heading (`## Prep`, `## Notes`, `## Synthesis`) comes first: the opener is plain text, and
+        // what follows it is read as usual. Any other heading inside a closed fence is code.
         var fenced = [Bool](repeating: false, count: count)
         var index = bodyStart
         while index < count {
             guard let opener = Self.fence(plain[index]) else { index += 1; continue }
             var end: Int?
-            var closedByHeading = false
             for next in (index + 1)..<max(index + 1, count) {
+                if Self.isStructural(plain[next]) { break }
                 if let closer = Self.fence(plain[next]), closer.marker == opener.marker,
                    closer.length >= opener.length, closer.info.isEmpty {
                     end = next
                     break
                 }
-                if let level = Self.headingLevel(plain[next]), level <= 2 {
-                    end = next
-                    closedByHeading = true
-                    break
-                }
             }
             guard let end else { index += 1; continue }
-            for line in index..<(closedByHeading ? end : end + 1) { fenced[line] = true }
-            index = closedByHeading ? end : end + 1
+            for line in index...end { fenced[line] = true }
+            index = end + 1
         }
         var levels = [Int?](repeating: nil, count: count)
         var rules = [Bool](repeating: false, count: count)
@@ -456,6 +458,13 @@ private nonisolated struct Scan {
             return nil
         }
         return plain[close].trimmingCharacters(in: .whitespaces).hasSuffix("-->") ? close : nil
+    }
+
+    /// Whether the line is a `## Prep`, `## Notes` or `## Synthesis` heading.
+    static func isStructural(_ line: String) -> Bool {
+        guard headingLevel(line) == 2 else { return false }
+        let name = headingName(line)
+        return ["Prep", "Notes", "Synthesis"].contains { name.caseInsensitiveCompare($0) == .orderedSame }
     }
 
     /// The value after `label` when the line starts with it.

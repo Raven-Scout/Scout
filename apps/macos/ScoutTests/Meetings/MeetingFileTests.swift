@@ -130,7 +130,7 @@ struct MeetingFileTests {
         let original = lines(Self.template)
         let part = MeetingFile(text: Self.template).prep[0]
         let edited = MeetingFile.replacing(lines: part.lines, in: Self.template, with: "- One\n- Two",
-                                              expected: part.body)!
+                                              expected: part.body, heading: part.heading)!
         let after = lines(edited.text)
         #expect(Array(after[..<part.lines.lowerBound]) == Array(original[..<part.lines.lowerBound]))
         #expect(Array(after[edited.lines.upperBound...]) == Array(original[part.lines.upperBound...]))
@@ -141,7 +141,7 @@ struct MeetingFileTests {
     @Test func anEmptyPartTakesTextAfterItsHeading() {
         let part = MeetingFile(text: Self.template).prep[1]
         let edited = MeetingFile.replacing(lines: part.lines, in: Self.template, with: "- Book the room",
-                                              expected: "")!.text
+                                              expected: "", heading: part.heading)!.text
         let after = lines(edited)
         let heading = after.firstIndex(of: "### Open Action Items from Last Session")!
         #expect(after[heading + 1] == "- Book the room")
@@ -154,10 +154,10 @@ struct MeetingFileTests {
         let part = MeetingFile(text: text).prep[0]
         #expect(part.lines.count == 1)
         let grown = MeetingFile.replacing(lines: part.lines, in: text, with: "- One\n- Two\n- Three",
-                                           expected: "- One")!
+                                           expected: "- One", heading: "Agenda")!
         #expect(grown.lines.count == 3)
         let shrunk = MeetingFile.replacing(lines: grown.lines, in: grown.text, with: "x",
-                                            expected: "- One\n- Two\n- Three")!
+                                            expected: "- One\n- Two\n- Three", heading: "Agenda")!
         #expect(shrunk.lines.count == 1)
         let file = MeetingFile(text: shrunk.text)
         #expect(file.prep[0].body == "x")
@@ -256,7 +256,7 @@ struct MeetingFileTests {
         #expect(file.prep[0].body == "- PROJ-1234 moved to review.\n- Sam shipped the retry fix.")
 
         let edited = MeetingFile.replacing(lines: file.prep[0].lines, in: crlf, with: "- One\n- Two",
-                                           expected: file.prep[0].body)!
+                                           expected: file.prep[0].body, heading: file.prep[0].heading)!
         #expect(edited.text.hasPrefix("---\r\ntype: meeting-occurrence\r\ndate: 2026-12-08\r\n---\r\n"))
         let all = lines(edited.text)
         #expect(all.dropLast().allSatisfy { $0.hasSuffix("\r") })
@@ -364,18 +364,31 @@ struct MeetingFileTests {
     }
 
     @Test func anUnclosedFenceInAPartKeepsTheFile() throws {
-        let fenced = Self.template.replacingOccurrences(of: "- On-call rota\n", with: "- On-call rota\n```\n")
         let original = MeetingFile(text: Self.template)
-        let file = MeetingFile(text: fenced)
-        #expect(file.prep.map(\.heading) == original.prep.map(\.heading))
-        #expect(file.notes == "")
-        #expect(file.synthesis == "")
-        let notes = try #require(file.notesLines)
-        let written = MeetingFile.replacingNotes(in: fenced, with: "A note")
-        #expect(written.lines == notes.lowerBound..<(notes.lowerBound + 3))
-        #expect(written.text.components(separatedBy: "## Notes").count == 2)
-        #expect(MeetingFile(text: written.text).notes == "A note")
-        #expect(MeetingFile(text: written.text).prep.map(\.heading) == original.prep.map(\.heading))
+        for (after, part) in [("- On-call rota\n", 3), ("- Sam shipped the retry fix.\n", 0)] {
+            let fenced = Self.template.replacingOccurrences(of: after, with: after + "```\n")
+            let file = MeetingFile(text: fenced)
+            #expect(file.prep.map(\.heading) == original.prep.map(\.heading), "fence in part \(part)")
+            #expect(file.prep[part].body.hasSuffix("```"))
+            #expect(file.notes == "")
+            #expect(file.synthesis == "")
+            let notes = try #require(file.notesLines)
+            let written = MeetingFile.replacingNotes(in: fenced, with: "A note")
+            #expect(written.lines == notes.lowerBound..<(notes.lowerBound + 3))
+            #expect(written.text.components(separatedBy: "## Notes").count == 2)
+            #expect(MeetingFile(text: written.text).notes == "A note")
+            #expect(MeetingFile(text: written.text).prep.map(\.heading) == original.prep.map(\.heading))
+        }
+    }
+
+    @Test func aShellBlockInAPartStaysOnePart() {
+        let block = "```sh\n# comment\n## not a heading\n### nor this\n***\necho hi\n```"
+        let text = Self.template.replacingOccurrences(of: "- On-call rota\n", with: "- On-call rota\n" + block + "\n")
+        let file = MeetingFile(text: text)
+        #expect(file.prep.map(\.heading) == MeetingFile(text: Self.template).prep.map(\.heading))
+        #expect(file.prep[3].body == "- Release plan\n- On-call rota\n" + block)
+        #expect(file.others.isEmpty)
+        #expect(file.title == "Platform standup")
     }
 
     @Test func aFenceThatNeverClosesIsText() {
@@ -383,19 +396,30 @@ struct MeetingFileTests {
         #expect(file.synthesis == "```\n### Decisions\n- Ship it")
         let closed = MeetingFile(text: "## Prep\n\n### A\n````\n```\n### B\n````\n### C\n- c\n")
         #expect(closed.prep.map(\.heading) == ["A", "C"])
+        let open = MeetingFile(text: "## Prep\n\n### A\n```\n### B\n- b\n\n## Notes\n\n```\nn\n")
+        #expect(open.prep.map(\.heading) == ["A", "B"])
+        #expect(open.notes == "```\nn")
     }
 
     @Test func aStaleRangeIsRefused() throws {
         let file = MeetingFile(text: Self.template)
         let part = file.prep[0]
-        #expect(MeetingFile.replacing(lines: part.lines, in: Self.template, with: "x", expected: "- Other") == nil)
+        #expect(MeetingFile.replacing(lines: part.lines, in: Self.template, with: "x", expected: "- Other",
+                                      heading: part.heading) == nil)
         let all = lines(Self.template).count
-        #expect(MeetingFile.replacing(lines: all..<(all + 1), in: Self.template, with: "x", expected: "") == nil)
+        #expect(MeetingFile.replacing(lines: all..<(all + 1), in: Self.template, with: "x", expected: "",
+                                      heading: nil) == nil)
 
         let grown = try #require(MeetingFile.replacing(lines: part.lines, in: Self.template,
-                                                       with: "- One\n- Two\n- Three\n- Four", expected: part.body))
+                                                       with: "- One\n- Two\n- Three\n- Four", expected: part.body,
+                                                       heading: part.heading))
         #expect(MeetingFile.replacing(lines: file.prep[2].lines, in: grown.text, with: "x",
-                                      expected: file.prep[2].body) == nil)
+                                      expected: file.prep[2].body, heading: file.prep[2].heading) == nil)
+        // An empty part's range after an earlier part grew: nothing to compare, its heading is not above it.
+        #expect(MeetingFile.replacing(lines: file.prep[1].lines, in: grown.text, with: "x", expected: "",
+                                      heading: file.prep[1].heading) == nil)
+        #expect(MeetingFile.replacing(lines: file.prep[1].lines, in: Self.template, with: "x", expected: "",
+                                      heading: file.prep[1].heading) != nil)
         let notes = try #require(file.notesLines)
         #expect(MeetingFile.replacingNotes(lines: notes, in: grown.text, with: "x", expected: "") == nil)
         #expect(MeetingFile.replacingNotes(lines: notes, in: Self.template, with: "x", expected: "y") == nil)
@@ -409,7 +433,8 @@ struct MeetingFileTests {
         let file = MeetingFile(text: text)
         #expect(file.prep.count == 4)
         for part in file.prep {
-            #expect(MeetingFile.replacing(lines: part.lines, in: text, with: part.body, expected: part.body)?.text
+            #expect(MeetingFile.replacing(lines: part.lines, in: text, with: part.body, expected: part.body,
+                                          heading: part.heading)?.text
                 == text)
         }
         #expect(MeetingFile.replacingNotes(in: text, with: file.notes).text == text)
@@ -460,7 +485,8 @@ struct MeetingFileTests {
     @Test func aSectionHeadingTypedIntoAPartSplitsIt() throws {
         let part = MeetingFile(text: Self.template).prep[3]
         let edited = try #require(MeetingFile.replacing(lines: part.lines, in: Self.template,
-                                                        with: "- Release plan\n## Risks\n- Late", expected: part.body))
+                                                        with: "- Release plan\n## Risks\n- Late", expected: part.body,
+                                                        heading: part.heading))
         let file = MeetingFile(text: edited.text)
         #expect(file.prep.last?.heading == "Suggested Talking Points")
         #expect(file.prep.last?.body == "- Release plan")
