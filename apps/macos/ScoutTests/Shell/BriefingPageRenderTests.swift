@@ -45,6 +45,7 @@ struct BriefingPageRenderTests {
             .environmentObject(vault.state.actionItemsEnvState)
             .environmentObject(vault.state.displayProfileService)
             .environmentObject(vault.state.vaultUndo)
+            .environmentObject(vault.state.knowledgeBaseService)
     }
 
     private func nodes(_ vault: SmokeVault, route: BriefingRoute?, startingOn: Date? = nil,
@@ -130,6 +131,86 @@ struct BriefingPageRenderTests {
         let dump = later.map(\.description).joined(separator: "\n")
         #expect(later.shows("Read only: this is "), "\(dump)")
         #expect(button("Done", in: later) == nil, "\(dump)")
+    }
+
+    // MARK: The note page
+
+    /// The day file plus `knowledge-base/people/priya.md`, indexed.
+    private func noteVault() async throws -> SmokeVault {
+        let vault = try await vault()
+        try "---\ntype: person\nupdated: 2026-12-08\n---\nPriya owns the tracing job. See [[people/sam]].\n"
+            .write(to: vault.root.appendingPathComponent("knowledge-base/people/priya.md"),
+                   atomically: true, encoding: .utf8)
+        await vault.state.knowledgeBaseService.reparseAndWait()
+        return vault
+    }
+
+    /// A link row by its title: VoiceOver reads the title, then its sublabel after a comma.
+    private func linkRow(_ title: String, in nodes: [AccessibilityTree.Node]) -> AccessibilityTree.Node? {
+        nodes.first { $0.role == "AXButton" && ($0.label == title || $0.label.hasPrefix(title + ",")) }
+    }
+
+    @Test func aKnownNoteShowsItsPage() async throws {
+        let vault = try await noteVault(); defer { vault.tearDown() }
+        let nodes = await nodes(vault, route: .note("people/priya"))
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        let crumbs = nodes.filter { $0.role == "AXStaticText" || $0.role == "AXButton" }
+            .map { $0.label.isEmpty ? $0.value : $0.label }
+        let daily = try #require(crumbs.firstIndex(of: "Daily Briefing"), "\(dump)")
+        #expect(crumbs[daily...].contains("priya"), "\(dump)")
+        for title in ["Open in Knowledge Base", "Open in Obsidian"] {
+            #expect(linkRow(title, in: nodes) != nil, "\(title) missing:\n\(dump)")
+        }
+        for text in ["knowledge-base/people/priya.md", "updated December 8, 2026", "person note", "Details"] {
+            #expect(nodes.shows(text), "\(text) missing:\n\(dump)")
+        }
+        #expect(nodes.contains { $0.label == "Note" }, "no rendered note:\n\(dump)")
+        #expect(!nodes.shows("This note is not in the knowledge base."), "\(dump)")
+    }
+
+    @Test func anUnknownNoteFallsBackToObsidian() async throws {
+        let vault = try await noteVault(); defer { vault.tearDown() }
+        let nodes = await nodes(vault, route: .note("people/nobody"))
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        #expect(nodes.shows("This note is not in the knowledge base."), "\(dump)")
+        #expect(button("Open in Obsidian", in: nodes) != nil, "\(dump)")
+        #expect(linkRow("Open in Knowledge Base", in: nodes) == nil, "\(dump)")
+        #expect(!nodes.contains { $0.label == "Note" }, "\(dump)")
+    }
+
+    @Test func aVaultWithoutAKnowledgeBaseFallsBack() async throws {
+        let vault = try await vault(); defer { vault.tearDown() }
+        try FileManager.default.removeItem(at: vault.root.appendingPathComponent("knowledge-base"))
+        await vault.state.knowledgeBaseService.reparseAndWait()
+        if case .missing = vault.state.knowledgeBaseService.state {} else {
+            Issue.record("the service is \(vault.state.knowledgeBaseService.state), not missing")
+        }
+        let nodes = await nodes(vault, route: .note("people/priya"))
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        #expect(nodes.shows("This note is not in the knowledge base."), "\(dump)")
+        #expect(button("Open in Obsidian", in: nodes) != nil, "\(dump)")
+        #expect(!nodes.contains { $0.label == "Note" }, "\(dump)")
+    }
+
+    /// The index is not built yet: the page waits rather than say the note is missing. The page is hosted
+    /// with its index load held back, so the first scan cannot land during the read.
+    @Test func aLoadingIndexWaits() async throws {
+        let vault = try await noteVault(); defer { vault.tearDown() }
+        let fresh = KnowledgeBaseService(scoutDirectory: vault.root, fileEvents: NoopFS())
+        #expect(fresh.state == .idle)
+        let page = BriefingNotePage(target: "people/priya", scoutDirectory: vault.root,
+                                    crumbs: [.init(label: "Daily Briefing", target: .list),
+                                             .init(label: "priya", target: nil)],
+                                    onBack: {}, onCrumb: { _ in }, push: { _ in }, openInKnowledgeBase: { _ in },
+                                    loadsIndex: false)
+            .environment(\.locale, Locale(identifier: "en_US"))
+            .environment(\.calendar, Self.calendar)
+            .environmentObject(fresh)
+        let nodes = await AccessibilityTree.nodes(of: page, size: CGSize(width: 1280, height: 860))
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        #expect(nodes.contains { $0.role == "AXBusyIndicator" }, "\(dump)")
+        #expect(!nodes.shows("This note is not in the knowledge base."), "\(dump)")
+        #expect(!nodes.contains { $0.label == "Note" }, "\(dump)")
     }
 
     // MARK: The breadcrumb in a narrow window

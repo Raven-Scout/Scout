@@ -4,8 +4,8 @@ import SwiftUI
 /// the keys between a page and the list.
 extension ActionItemsView {
     /// The page for `route`, over the list. An action item is found again by its key on every body pass
-    /// (cheap, and it follows each reparse); the note, prep and digest pages draw only their frame until
-    /// their content lands.
+    /// (cheap, and it follows each reparse); a note and a prep note open as the read-only note page; the
+    /// digest page draws only its frame until its content lands.
     @ViewBuilder
     func page(for route: BriefingRoute) -> some View {
         let sections: [ActionSection]? = {
@@ -39,7 +39,11 @@ extension ActionItemsView {
                     }
                 }
             }
-        case .note, .prep, .digest:
+        case .note(let target), .prep(let target, _):
+            BriefingNotePage(target: target, scoutDirectory: scoutDirectory, crumbs: crumbs,
+                             onBack: { stack.back() }, onCrumb: crumbTapped, push: push,
+                             openInKnowledgeBase: { [openKBNote] in openKBNote?($0) })
+        case .digest:
             frame(crumbs, pager: nil) { EmptyView() }
         }
     }

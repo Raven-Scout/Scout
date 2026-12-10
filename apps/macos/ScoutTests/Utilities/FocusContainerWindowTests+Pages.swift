@@ -445,6 +445,7 @@ extension FocusContainerWindowTests {
             .environmentObject(vault.state.actionItemsEnvState)
             .environmentObject(vault.state.displayProfileService)
             .environmentObject(vault.state.vaultUndo)
+            .environmentObject(vault.state.knowledgeBaseService)
             .environment(\.openKBNote, StableAction { [state = vault.state] in state.requestOpenKBNote($0) })
     }
 
@@ -567,6 +568,35 @@ extension FocusContainerWindowTests {
             #expect(breadcrumbEnd != nil, "the crumbs don't end in priya:\n\(dump)")
             #expect(nodes.contains { $0.role == "AXButton" && $0.label == "Reply to Priya" },
                     "the action item is not a crumb under the note:\n\(dump)")
+        }
+    }
+
+    @Test("Esc on a note page goes back one level, to the action item page")
+    func escOnANotePageGoesBackOneLevel() async throws {
+        try await KeyWindowGate.run {
+            let (vault, _, box) = try await pageVault(
+                "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n  - Refs: [[people/priya]] · PROJ-1234\n")
+            defer { vault.tearDown() }
+            try "Priya owns the tracing job.\n"
+                .write(to: vault.root.appendingPathComponent("knowledge-base/people/priya.md"),
+                       atomically: true, encoding: .utf8)
+            await vault.state.knowledgeBaseService.reparseAndWait()
+            let window = try await open(pageBriefing(vault, box, route: .item(Self.replyToPriya)),
+                                        width: 1100, height: 700)
+            defer { window.close() }
+            try #require(try await clickButton("priya", in: window), "no priya reference on the page")
+            try await settle(400)
+            let onNote = await AccessibilityTree.nodes(in: try #require(window.contentView))
+            try #require(onNote.contains { $0.role == "AXButton" && $0.label.hasPrefix("Open in Knowledge Base") },
+                         "the note page never showed:\n\(onNote.map(\.description).joined(separator: "\n"))")
+            #expect(window.firstResponder is DSFocusSinkView, "the keys are on \(responder(window))")
+            WindowEvents.press(Self.escape, in: window)
+            try await settle(600)
+            let nodes = await AccessibilityTree.nodes(in: try #require(window.contentView))
+            let dump = nodes.map(\.description).joined(separator: "\n")
+            #expect(!nodes.contains { $0.role == "AXButton" && $0.label.hasPrefix("Open in Knowledge Base") },
+                    "Esc left the note page up:\n\(dump)")
+            #expect(nodes.shows("Context note"), "Esc did not land on the action item page:\n\(dump)")
         }
     }
 }

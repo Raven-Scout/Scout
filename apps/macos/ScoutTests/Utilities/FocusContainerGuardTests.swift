@@ -16,6 +16,7 @@ struct FocusContainerGuardTests {
     static let cursorRings: [String: String] = [
         "ActionItems/ActionItemsView.swift": "ActionItems/Views/TaskCardView.swift",
         "ActionItems/Views/ActionItemPage.swift": "ActionItems/Views/ActionItemPage.swift",
+        "ActionItems/Views/BriefingNotePage.swift": "ActionItems/Views/BriefingNotePage.swift",
         "Schedules/SchedulesList.swift": "Schedules/SchedulesList.swift",
         "Sessions/Views/SessionsSectionsView.swift": "Sessions/Views/SessionsSectionsView.swift",
         "KnowledgeBase/Views/KBTreeView.swift": "KnowledgeBase/Views/KBTreeView.swift",

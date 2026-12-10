@@ -355,7 +355,7 @@ struct ActionItemPage: View {
         return VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 10) {
                 PageSectionLabel("Details")
-                factList(facts)
+                PageFactList(facts: facts)
             }
             if !links.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
@@ -379,29 +379,6 @@ struct ActionItemPage: View {
                 }
             }
         }
-    }
-
-    /// The prototype's `.facts` in one column: a label over its value per cell, hairlines between.
-    private func factList(_ facts: [Fact]) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(facts.enumerated()), id: \.offset) { index, fact in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(fact.label)
-                        .font(DS.font(.caption))
-                        .foregroundStyle(DS.Ink.p3)
-                    Text(fact.value)
-                        .font(DS.font(.body, weight: .medium))
-                        .foregroundStyle(DS.Ink.p1)
-                        .textSelection(.enabled)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .overlay(alignment: .top) { if index > 0 { EditorialRule() } }
-                .accessibilityElement(children: .combine)
-            }
-        }
-        .editorialCard(padding: 0, cornerRadius: 10)
     }
 
     // MARK: - Bar (the prototype's `.mf .bar`)
@@ -462,6 +439,34 @@ struct PageSectionLabel: View {
             .fixedSize()
             .accessibilityLabel(title)
             .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// The prototype's `.facts` in one column: a label over its value per cell, hairlines between. Shared by the
+/// Daily Briefing's pages.
+struct PageFactList: View {
+    let facts: [ActionItemPage.Fact]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(facts.enumerated()), id: \.offset) { index, fact in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(fact.label)
+                        .font(DS.font(.caption))
+                        .foregroundStyle(DS.Ink.p3)
+                    Text(fact.value)
+                        .font(DS.font(.body, weight: .medium))
+                        .foregroundStyle(DS.Ink.p1)
+                        .textSelection(.enabled)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .overlay(alignment: .top) { if index > 0 { EditorialRule() } }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .editorialCard(padding: 0, cornerRadius: 10)
     }
 }
 

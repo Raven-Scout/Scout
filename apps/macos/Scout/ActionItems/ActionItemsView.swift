@@ -59,7 +59,8 @@ struct ActionItemsView: View {
     @State private var clickFocus = CardClickFocus()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openSettings) private var openSettings
-    @Environment(\.openKBNote) private var openKBNote
+    /// The window's: opens a note on the Knowledge Base page.
+    @Environment(\.openKBNote) var openKBNote
     /// Whether the meetings and digest rail sits beside the list (`BriefingLayout`). Only this boolean
     /// is kept, read from the page's own width, which the rail cannot change (#83).
     @State private var railBeside = false
