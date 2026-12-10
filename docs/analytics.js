@@ -6,7 +6,14 @@
    when you go (so PostHog can tell how long a visit lasted). Each holds the
    page's address without its query string or #fragment, any utm_* campaign
    tags, the linking site's domain (never its full URL), the page title, the
-   screen width and the browser's user-agent string.
+   screen width, the browser's user-agent string, and the browser name,
+   operating system name and device type (Desktop, Mobile or Tablet) read from
+   that string here in the browser. Names only, no version numbers.
+
+   Why read them here: PostHog deletes the user-agent string during cookieless
+   processing, before its own parser would run, so without these three fields
+   its Browsers / OS / Devices panels stay empty. The names match the ones
+   posthog-js uses, so PostHog groups and labels them the usual way.
 
    Who's who is worked out on PostHog's server, not here. This file stores
    nothing in the browser (no cookies, no localStorage) and sends no ID of its
@@ -40,6 +47,43 @@
   if (nav.doNotTrack === '1' || window.doNotTrack === '1' || nav.globalPrivacyControl === true) return;
   if (!window.fetch) return;
 
+  /* Coarse browser / OS / device type from the user agent, following
+     posthog-js's names and check order (user-agent-utils.ts) for the common
+     cases. Anything unrecognised is 'Other'. An iPad asking for desktop sites
+     says "Macintosh", so a Mac with a touch screen counts as an iPad. */
+  function client(ua, touch) {
+    function has(s) { return ua.indexOf(s) !== -1; }
+    var browser =
+      has(' OPR/') ? 'Opera' :
+      has('SamsungBrowser') ? 'Samsung Internet' :
+      has('Edg/') || has('Edge') ? 'Microsoft Edge' :
+      has('Vivaldi/') ? 'Vivaldi' :
+      has('YaBrowser/') ? 'Yandex' :
+      has('DuckDuckGo/') || has('Ddg/') ? 'DuckDuckGo' :
+      has('CriOS') ? 'Chrome iOS' :
+      has('Chrome') ? 'Chrome' :
+      has('Android') && has('Safari') ? 'Android Mobile' :
+      has('FxiOS') ? 'Firefox iOS' :
+      has('Brave/') ? 'Brave' :
+      has('Safari') && has('Version/') ? (has('Mobile') ? 'Mobile Safari' : 'Safari') :
+      has('Firefox') ? 'Firefox' :
+      'Other';
+    var ipad = has('iPad') || (has('Macintosh') && touch > 1);
+    var os =
+      has('Windows') ? 'Windows' :
+      ipad || has('iPhone') || has('iPod') ? 'iOS' :
+      has('Android') ? 'Android' :
+      has('CrOS') ? 'Chrome OS' :
+      has('Mac OS X') ? 'Mac OS X' :
+      has('Linux') ? 'Linux' :
+      'Other';
+    var device =
+      ipad || (has('Android') && !has('Mobile')) ? 'Tablet' :
+      has('iPhone') || has('iPod') || has('Android') || has('Mobile') ? 'Mobile' :
+      'Desktop';
+    return { $browser: browser, $os: os, $device_type: device };
+  }
+
   var props = {
     $current_url: loc.origin + loc.pathname,
     $host: loc.host,
@@ -52,6 +96,11 @@
     $geoip_disable: true,
     $process_person_profile: false
   };
+
+  var c = client(nav.userAgent || '', nav.maxTouchPoints || 0);
+  props.$browser = c.$browser;
+  props.$os = c.$os;
+  props.$device_type = c.$device_type;
 
   var ref = '';
   try { ref = document.referrer ? new URL(document.referrer).hostname : ''; } catch (e) {}

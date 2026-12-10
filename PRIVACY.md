@@ -177,6 +177,9 @@ than GitHub. Each event holds:
 - the domain of the site that linked you here, if any (never the full address);
 - the page's title, your screen's width, and your browser's user-agent string (its name and
   version, as every browser sends to every site).
+- the name of your browser and of your operating system, and whether you're on a computer,
+  phone or tablet, worked out from that string in your browser (names only, no version numbers).
+  Unlike the user-agent string, these three are kept with the counts.
 
 The site stores nothing in your browser for this and sends no identifier of its own. To count
 visitors without one, PostHog's server mixes your IP address, your browser's user-agent string
