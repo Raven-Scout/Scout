@@ -13,10 +13,13 @@
    own: every event carries PostHog's placeholder ID '$posthog_cookieless'.
    PostHog's ingestion then hashes the day's secret salt + IP address + site
    domain + user agent into an anonymous ID and a session ID, and deletes the IP
-   and user agent before storing the event. The salt is thrown away every day,
-   so the same browser gets a new ID tomorrow: we can count unique visitors per
-   day and follow one visit from page to page, but never recognise a returning
-   visitor or link one day to the next.
+   and user agent before storing the event ($geoip_disable also stops it looking
+   up a location from the IP). A new salt is made every calendar day and the old
+   one deleted a few days later, so the same browser gets a new ID tomorrow: we
+   can count unique visitors per day and follow one visit from page to page, but
+   never recognise a returning visitor or link one day to the next. No
+   timestamp is sent: PostHog dates each event when it arrives, so a wrong
+   client clock can't misdate it or pick the wrong day's salt.
 
    This needs "Cookieless tracking" on in the PostHog project (Settings > Web
    analytics). With it off, PostHog drops these events at ingestion: they show
@@ -46,6 +49,7 @@
     $raw_user_agent: nav.userAgent || '',
     $lib: 'scout-site',
     $cookieless_mode: true,
+    $geoip_disable: true,
     $process_person_profile: false
   };
 
@@ -70,7 +74,6 @@
           api_key: POSTHOG_KEY,
           event: event,
           distinct_id: '$posthog_cookieless',
-          timestamp: new Date().toISOString(),
           properties: props
         }),
         keepalive: true,

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <title>Privacy Policy — Scout</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Scout is local-first: no account, no server, and the plugin and apps send no analytics or telemetry. Your data stays on your machine. This website counts page views anonymously, without cookies.">
+<meta name="description" content="Scout is local-first: no account, no server, and the plugin and apps send no analytics or telemetry. Your data stays on your machine. This website counts visits and sessions without cookies, using a daily-rotating anonymous code.">
 <meta name="robots" content="index, follow">
 <meta name="theme-color" content="#f3f4f1" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0f1112" media="(prefers-color-scheme: dark)">
@@ -190,11 +190,19 @@
   </ul>
   <p>The site stores nothing in your browser for this and sends no identifier of its own. To count visitors
   without one, PostHog's server mixes your IP address, your browser's user-agent string and the site's domain with
-  a secret that changes every day, and turns them into an anonymous code (a one-way hash). It then deletes your IP
-  address and user-agent string, so the counts we can see contain neither. The daily secret is thrown away, so
-  tomorrow the same browser gets a different code. This lets us count unique visitors in a day and see which
-  pages one visit went through and for how long, but never recognise you when you come back on another day, and
-  never link the code back to you.</p>
+  a secret made fresh for each calendar day, and turns them into a visitor code and a visit (session) code (a
+  one-way hash). In the same step, before anything is stored, it deletes your IP address and user-agent string, so
+  the counts we can see contain neither. We also tell PostHog not to look up a location from your IP address. This
+  lets us count unique visitors in a day and see which pages one visit went through and for how long, but not
+  recognise you when you come back on another day.</p>
+  <p>PostHog deletes each day's secret a few days later (it keeps it briefly to accept late-arriving events). Until
+  then, someone holding that secret together with your IP address and browser could in principle work out which
+  code is yours, so data-protection law treats the code as <b>pseudonymous</b> personal data rather than anonymous
+  data. After the secret is deleted, nobody can link the code to you.</p>
+  <p>For these website counts we (the Raven Scout project) decide what is collected, and PostHog processes it for
+  us on its servers in the <b>United States</b> (<code>us.i.posthog.com</code>). PostHog keeps the events for
+  <b>one year</b>, the retention period of the plan we use, and then deletes them. Our reason for counting is our
+  legitimate interest in knowing how the site is used, kept to the minimum above.</p>
   <p>It uses no cookie and no fingerprinting script. If your browser sends a <b>Do Not Track</b> or
   <b>Global Privacy Control</b> signal, the site sends nothing at all.</p>
   <p>As with any website, the host (GitHub) may automatically log technical request data such as IP addresses to
@@ -205,12 +213,17 @@
   <h2>Your rights (GDPR, UK GDPR, CCPA/CPRA, and similar laws)</h2>
   <p>Privacy laws such as the EU/UK GDPR and the California Consumer Privacy Act give you rights over your personal
   data &mdash; including the rights to access, correct, delete, port, and object to the processing of it.</p>
-  <p>Because <b>we do not collect or hold any of your personal data</b>, there is nothing in our possession to
-  access, correct, export, or delete, and:</p>
+  <p><b>The plugin and apps never send us any of your personal data.</b> The only personal data the project
+  handles is the website's pseudonymous visit counts described under <a href="#website">&ldquo;This
+  website&rdquo;</a>. Those hold no name, account, IP address or other detail we could use to find your events,
+  so in practice we can't single out your counts to show, correct or delete them; you can object to them, and stop
+  them in future, with a Do Not Track or Global Privacy Control signal. Beyond that:</p>
   <ul>
     <li><b>We do not sell or share your personal information</b>, and we never have.</li>
     <li>We do not use your data for advertising or profiling.</li>
-    <li>We do not transfer your data internationally, because we do not receive it.</li>
+    <li>The website counts are processed by PostHog in the United States. If you are in the EU or UK, that is an
+    international transfer, made under PostHog's data-processing terms. Nothing else is transferred, because we
+    receive nothing else.</li>
   </ul>
   <p>The data Scout works with lives in <i>your</i> files, <i>your</i> accounts, and <i>your</i> connected services.
   You exercise your rights there directly &mdash; by editing or deleting your local files and git history, and by
@@ -218,9 +231,9 @@
   you can <a href="#contact">contact us</a>.</p>
 
   <h2>Children's privacy</h2>
-  <p>Scout is a productivity tool intended for adults in a work context. It is not directed to children, and we do
-  not knowingly collect personal data from anyone, including children under 16 (or under 13 where that is the
-  applicable threshold).</p>
+  <p>Scout is a productivity tool intended for adults in a work context. It is not directed to children, and apart from the
+  website's pseudonymous visit counts we do not collect personal data from anyone, including children under 16 (or
+  under 13 where that is the applicable threshold).</p>
 
   <h2>Changes to this policy</h2>
   <p>If Scout's architecture ever changes in a way that affects privacy &mdash; for example, if a future hosted or
