@@ -670,7 +670,7 @@ def test_sqlite3s_input_is_read_as_process_input_reads_it(lines: list[str], part
         ("explain create trigger t after insert on x begin select 1; end;", True),
         ("explain create trigger t after insert on x begin select 1;", False),
         ("create table t(a); select 1;", True), ("CREATE TRIGGER t AFTER INSERT ON x BEGIN SELECT 1; END;", True),
-        (" end; -- x", True), ("select é;", True),
+        (" end; -- x", True), ("select é;", True), ("select 1; -- x\n", True), ("select 'a;", False),
         ("create trigger t after insert on x begin select 'end;'; end;", True),
         ("create trigger t begin select 1; end; -- c", True), ("explain select 1;", True),
         ("create temp table t(a);", True), ("end trigger;", True),
