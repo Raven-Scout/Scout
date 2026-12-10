@@ -979,7 +979,11 @@ def _decide_bash(
             TREE: hook_paths.tree_write_protected,
             FOLLOWS: hook_paths.follows_links_protected,
             PREFIX: hook_paths.prefix_write_protected,
-            HOLDS: lambda path, _vault, env: hook_paths.holds_bare_repository(path, env),
+            # A removing call's own literal: the walk (three levels), and a linked git dir at any depth below it, as
+            # NAMES finds (review of #985, round 4, 4b).
+            HOLDS: lambda path, vault, env: (
+                hook_paths.holds_bare_repository(path, env) or hook_paths.names_linked_git_dir(path, env, vault)
+            ),
             NAMES: lambda path, vault, env: hook_paths.names_linked_git_dir(path, env, vault),
         }.get(str(removes), removal_of if removes else hook_paths.protected_write)
         # A glob writes (or removes) whatever it matches: judge each match, and the literal spelling.

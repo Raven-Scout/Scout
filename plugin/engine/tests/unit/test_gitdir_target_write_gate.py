@@ -314,6 +314,9 @@ def test_the_broker_commit_check_does_not_walk(vault: Path, code: Path) -> None:
         "python3 -c \"from pathlib import Path; Path('code').rename('/tmp/gone')\"",
         "python3 -c \"from pathlib import Path; Path('{C}').replace('/tmp/gone')\"",
         "node -e \"require('fs').renameSync('{C}', '/tmp/gone')\"",
+        # Round 4, 4c: a keyword argument, and a path wrapped in Path(…), are what the call takes too.
+        "python3 -c \"import shutil; from pathlib import Path; shutil.rmtree(Path('{C}'))\"",
+        "python3 -c \"import os; os.rename(src='{C}', dst='/tmp/gone')\"",
         "node -e \"require('fs').rmSync('code', {{recursive: true}})\"",
         "ruby -e \"File.rename('{C}', '/tmp/gone')\"",
         "ruby -e \"require 'fileutils'; FileUtils.rm_rf('code')\"",
@@ -342,6 +345,13 @@ def test_an_inline_program_that_moves_or_removes_a_folder_holding_one_is_denied(
         "node -e \"require('fs').renameSync(process.argv[1], 'gone')\" elsewhere",
         "ruby -e \"File.rename(ARGV[0], 'gone')\" elsewhere",
         "perl -e \"rename \\$ARGV[0], 'gone'\" elsewhere",
+        # Spelled in another case (round 4, 4a; #818's class): the disk may ignore it, the gate never does.
+        "python3 -c \"import shutil; d = '{T}/ELSEWHERE'; shutil.rmtree(d)\"",
+        "python3 -c \"import os; os.rename(src='{T}/ELSEWHERE', dst='/tmp/gone')\"",
+        "python3 -c \"from pathlib import Path; x = '{T}/ELSEWHERE'; Path(x).rename('/tmp/gone')\"",
+        "python3 -c \"import os, sys; os.rename(sys.argv[1], 'gone')\" {T}/ELSEWHERE",
+        "node -e \"require('fs').rmSync(process.argv[1], {{recursive: true}})\" {T}/ELSEWHERE",
+        "python3 -c \"import shutil; shutil.rmtree('{T}/ElseWhere')\"",
     ],
 )
 def test_a_program_naming_a_folder_that_holds_a_linked_git_dir_is_denied(
@@ -354,6 +364,21 @@ def test_a_program_naming_a_folder_that_holds_a_linked_git_dir_is_denied(
     body = {"tool_name": "Bash", "tool_input": {"command": program.format(E=linked.parent, T=top)}, "cwd": str(top)}
     base = {k: v for k, v in os.environ.items() if k not in ("SCOUT_MODE", "SCOUT_READER")}
     assert ".git" in _denied(gate.run(stdin=io.StringIO(json.dumps(body)), env={**base, **RUN}))
+
+
+def test_a_removing_calls_literal_finds_a_linked_git_dir_past_the_walk(
+    vault: Path, linked: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #985, round 4, 4b: what a call takes as a literal is walked only so deep, but a git dir a `.git`
+    file names below it is found at any depth, as when the same folder is named through a variable."""
+    monkeypatch.setattr(hook_paths, "BARE_REPO_DEPTH", 1)  # main.repo is two levels below `top`
+    top = linked.parent.parent
+    assert hook_paths.holds_bare_repository(top) is None
+    for program in (
+        f"python3 -c \"import shutil; shutil.rmtree('{top}')\"",
+        f"python3 -c \"import shutil; d = '{top}'; shutil.rmtree(d)\"",
+    ):
+        assert ".git" in _denied(_bash(vault, program))
 
 
 @pytest.fixture

@@ -1069,14 +1069,16 @@ def names_linked_git_dir(
     found = removes_git_dir(target, env) or _git_dir_write(target, env)
     if found is not None:
         return found
+    # Compared canonical (resolved or as spelled, case-folded): the disk may ignore case, so `par/CODE` names
+    # `par/code` (review of #985, round 4, 4a; the same class as #818).
     linked: dict[str, list[str]] = _this_calls_walks()["linked"]
     key = str(vault)
     if key not in linked:
-        linked[key] = [os.path.realpath(p) for p in linked_git_dirs(env, vault)]
-    expanded = _expand(target, env)
-    for folder in dict.fromkeys([os.path.realpath(expanded), os.path.normpath(os.path.abspath(expanded))]):
-        top = folder.rstrip("/") + "/"
-        if any(d == folder or d.startswith(top) for d in linked[key]):
+        linked[key] = list(
+            dict.fromkeys(k for p in linked_git_dirs(env, vault) for k in (canon(p, env), spelled(p, env)))
+        )
+    for folder in dict.fromkeys([canon(target, env), spelled(target, env)]):
+        if any(_under(d, folder) for d in linked[key]):
             return GIT_DIR
     return None
 
