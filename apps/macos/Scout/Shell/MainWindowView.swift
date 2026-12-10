@@ -54,6 +54,11 @@ struct MainWindowView: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 AppUpdateBanner(updates: updates)
             }
+            // Nothing in the column, the page or the banner above it, may set
+            // its minimum height: either made the split view taller than the
+            // window, and the top of both columns slid under the title bar
+            // (`pageFitsWindowHeight`). After the banner's inset, so it counts.
+            .pageFitsWindowHeight()
             .background(PaperBackdrop())
             .environmentObject(appState.vaultUndo)
             .overlay(alignment: .bottomTrailing) {
@@ -69,11 +74,24 @@ struct MainWindowView: View {
                     retry: { Task { await appState.runEngineUpgrade() } },
                     dismiss: { appState.dismissEngineUpgrade() })
             }
-            // "Sign in with Claude" from the health banner, the Health page or a failed run (#894).
+            // A sign-in from the health banner, the Health page, a failed run or the notification (#894).
             .sheet(isPresented: $appState.showsClaudeSignIn) {
-                ClaudeSignInSheet(service: appState.claudeSignIn, close: { appState.showsClaudeSignIn = false })
+                ClaudeSignInSheet(service: appState.claudeSignIn, flow: appState.claudeSignInFlow,
+                                  close: { appState.showsClaudeSignIn = false })
             }
-            .environment(\.signInToClaude, StableAction { [appState] (_: Void) in appState.requestClaudeSignIn() })
+            .environment(\.signInToClaude, StableAction { [appState] (flow: ClaudeSignIn.Flow) in
+                appState.requestClaudeSignIn(flow)
+            })
+            .environment(\.claudeSignInMode, appState.claudeSignInMode)
+            .environment(\.useClaudeLogin, StableAction { [appState] (_: Void) in
+                appState.confirmsUseClaudeLogin = true
+            })
+            .confirmationDialog(ClaudeSignIn.signOutQuestion, isPresented: $appState.confirmsUseClaudeLogin) {
+                Button(ClaudeSignIn.signOutTitle) { Task { await appState.claudeSignIn.signOut() } }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(ClaudeSignIn.signOutConfirmation)
+            }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             StatusBarView(viewLabel: selection.statusLabel)

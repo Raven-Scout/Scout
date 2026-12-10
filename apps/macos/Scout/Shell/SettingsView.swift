@@ -204,7 +204,7 @@ struct SettingsView: View {
         }
         .id(SettingsAnchor.engine)
 
-        // How scheduled runs sign in to Claude, and "Sign in with Claude" (#894). Labels itself.
+        // How scheduled runs sign in to Claude: the login and "Sign in to Claude again", then the fallback (#894). Labels itself.
         if !appState.engineGatesTabs {
             ClaudeSignInSection(service: appState.claudeSignIn)
         }

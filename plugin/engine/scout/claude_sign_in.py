@@ -49,7 +49,7 @@ SIGN_IN_TIMEOUT_SECONDS = 15 * 60
 _DRAIN_SECONDS = 2.0
 # A CLI that printed its token and then draws nothing for this long is done, even if it hasn't exited.
 _SETTLED_SECONDS = 3.0
-# The headless check: one short answer, no tools, no MCP servers, nothing saved.
+# The headless check: one short answer, no tools, no local MCP servers, nothing saved.
 VERIFY_TIMEOUT_SECONDS = 120
 VERIFY_PROMPT = "Reply with the single word OK."
 # The cheapest model every Claude plan has: the check is about the sign-in, not the answer.
@@ -179,16 +179,56 @@ _NETWORK_RE = re.compile(
 
 
 @dataclass(frozen=True)
+class ClaudeAIConnectors:
+    """The claude.ai connectors a check's sign-in was offered, from the call's ``init`` message.
+
+    ``servers``: the ``claude.ai <Name>`` MCP servers it listed, in any state (connected, still
+    connecting, needing auth); ``tools``: the ``mcp__claude_ai_*`` tools. A token from
+    ``claude setup-token`` gets none (Claude Code loads them only for a subscription login), and
+    scheduled runs that sign in with it get none either (``scout.claude_ai_offer``).
+    """
+
+    servers: int
+    tools: int
+
+    @property
+    def loaded(self) -> bool:
+        return self.servers > 0 or self.tools > 0
+
+    def to_dict(self) -> dict:
+        return {"loaded": self.loaded, "servers": self.servers, "tools": self.tools}
+
+    def describe(self) -> str:
+        if self.loaded:
+            return f"This sign-in loads your claude.ai connectors ({self.servers} offered)."
+        return (
+            "This sign-in loads none of your claude.ai connectors (Granola, Slack, Gmail…): "
+            "scheduled runs that use it can't reach them."
+        )
+
+
+@dataclass(frozen=True)
 class VerifyResult:
-    """How one headless ``claude -p`` call went. Never carries the token."""
+    """How one headless ``claude -p`` call went. Never carries the token.
+
+    ``connectors`` is what the call's sign-in was offered of the user's claude.ai connectors; None
+    when it wasn't counted: the call failed, or it checked the interactive login, which runs with
+    no MCP servers at all.
+    """
 
     ok: bool
     # ok | rejected (Claude refused the sign-in) | network | timed_out | no_claude | failed
     reason: str
     message: str
+    connectors: ClaudeAIConnectors | None = None
 
     def to_dict(self) -> dict:
-        return {"ok": self.ok, "reason": self.reason, "message": self.message}
+        return {
+            "ok": self.ok,
+            "reason": self.reason,
+            "message": self.message,
+            "claude_ai_connectors": self.connectors.to_dict() if self.connectors is not None else None,
+        }
 
 
 # Variables that change which credential Claude Code uses or where its requests go. With any of them
@@ -234,6 +274,10 @@ def _clean_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if not _rerouting(k)}
 
 
+# How long any MCP server may take to start inside the token check (ms; Claude Code's MCP_TIMEOUT).
+VERIFY_MCP_TIMEOUT_MS = "5000"
+
+
 def _check_env(token: str | None, *, config_dir: str | None = None) -> dict[str, str]:
     """The environment for the check: the token (when given) and nothing that reroutes or replaces it.
 
@@ -247,19 +291,33 @@ def _check_env(token: str | None, *, config_dir: str | None = None) -> dict[str,
         env[claude_auth.ENV_VAR] = token
     if config_dir:
         env["CLAUDE_CONFIG_DIR"] = config_dir
+    if token:
+        # The token check runs without --strict-mcp-config (``verify_argv``), so an MCP server an
+        # administrator manages for the whole Mac could start in it: give each one 5 s, not the
+        # check's whole 120 s.
+        env["MCP_TIMEOUT"] = VERIFY_MCP_TIMEOUT_MS
     return env
 
 
-def verify_argv(claude_bin: str) -> list[str]:
+def verify_argv(claude_bin: str, *, count_connectors: bool = False) -> list[str]:
+    """The check's command line. ``stream-json`` so its ``init`` message says what it was offered.
+
+    ``count_connectors`` leaves out ``--strict-mcp-config``: it also hides claude.ai connectors
+    (measured 2026-12-08: a subscription login under it lists none of its 53), and no flag keeps
+    the one without the other. Only for the token check: its config folder and cwd are empty, so
+    no MCP server of the user's can start; one an administrator manages for the whole Mac still
+    could, and ``_check_env`` caps its start at ``VERIFY_MCP_TIMEOUT_MS``.
+    """
     return [
         claude_bin,
         "-p",
         VERIFY_PROMPT,
         "--output-format",
-        "text",
+        "stream-json",
+        "--verbose",
         "--tools",
         "",
-        "--strict-mcp-config",
+        *([] if count_connectors else ["--strict-mcp-config"]),
         "--setting-sources",
         "project",
         "--no-session-persistence",
@@ -267,6 +325,65 @@ def verify_argv(claude_bin: str) -> list[str]:
         "--model",
         VERIFY_MODEL,
     ]
+
+
+@dataclass
+class _CallOutput:
+    """The check's stream-json output, read: its text lines, its init counts and its result."""
+
+    lines: list[str]
+    connectors: ClaudeAIConnectors | None
+    result_error: bool
+
+
+def _message_text(row: dict) -> list[str]:
+    msg = row.get("message")
+    content = msg.get("content") if isinstance(msg, dict) else None
+    if not isinstance(content, list):
+        return []
+    return [str(b.get("text")) for b in content if isinstance(b, dict) and b.get("type") == "text" and b.get("text")]
+
+
+def read_call_output(stdout: str, stderr: str) -> _CallOutput:
+    """The text a person would have seen, the claude.ai connectors in ``init``, and whether the
+    ``result`` message reports an error. A line that isn't stream-json is kept as text."""
+    import json
+
+    from scout import claude_ai_offer
+
+    lines: list[str] = []
+    connectors: ClaudeAIConnectors | None = None
+    result_error = False
+    for raw in strip_ansi(f"{stdout}\n{stderr}").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            row = None
+        if not isinstance(row, dict):
+            lines.append(line)
+            continue
+        kind = row.get("type")
+        if kind == "system" and row.get("subtype") == "init":
+            servers = row.get("mcp_servers")
+            tools = row.get("tools")
+            server_names = (
+                [str(x.get("name", "")) for x in servers if isinstance(x, dict)] if isinstance(servers, list) else []
+            )
+            tool_names = [x for x in tools if isinstance(x, str)] if isinstance(tools, list) else []
+            connectors = ClaudeAIConnectors(
+                servers=sum(1 for n in server_names if n.startswith(claude_ai_offer.SERVER_PREFIX)),
+                tools=sum(1 for n in tool_names if n.startswith(claude_ai_offer.TOOL_PREFIX)),
+            )
+        elif kind == "assistant":
+            lines.extend(_message_text(row))
+        elif kind == "result":
+            result_error = row.get("is_error") is True
+            if isinstance(row.get("result"), str) and row["result"].strip():
+                lines.append(row["result"].strip())
+    return _CallOutput(lines, connectors, result_error)
 
 
 def verify_token(
@@ -278,11 +395,14 @@ def verify_token(
 ) -> VerifyResult:
     """One headless call that signs in with ``token`` (or, with None, the interactive login).
 
-    It runs in an empty temporary folder with no MCP servers, tools or user settings, so it
-    tests the sign-in and nothing else. With a token it also gets an empty config folder of its
-    own (removed afterwards): no API key or apiKeyHelper saved in the usual one can answer in the
-    token's place, and the check writes nothing there. Managed settings, which only an administrator can install,
-    still apply. Its output is read for the outcome and never passed on unredacted.
+    It runs in an empty temporary folder with no tools or user settings, so it tests the sign-in
+    and nothing else. With a token it also gets an empty config folder of its own (removed
+    afterwards): no API key or apiKeyHelper saved in the usual one can answer in the token's place,
+    and the check writes nothing there. That folder holds no MCP server either, so the token's
+    check runs without ``--strict-mcp-config`` and counts the claude.ai connectors the token is
+    offered (``VerifyResult.connectors``); the login's check keeps it and runs with no MCP server.
+    Managed settings, which only an administrator can install, still apply. Its output is read for
+    the outcome and never passed on unredacted.
     """
     from scout.health import CLI_AUTH_FAILURE_ERE
 
@@ -296,7 +416,7 @@ def verify_token(
         )
         try:
             proc = run(
-                verify_argv(claude_bin),
+                verify_argv(claude_bin, count_connectors=bool(token)),
                 cwd=cwd,
                 env=_check_env(token, config_dir=config),
                 stdin=subprocess.DEVNULL,
@@ -309,10 +429,13 @@ def verify_token(
             return VerifyResult(False, "timed_out", f"Claude didn't answer within {int(timeout)} seconds.")
         except OSError as e:
             return VerifyResult(False, "no_claude", f"Couldn't start {claude_bin}: {e.strerror or e}")
-    out = f"{proc.stdout or ''}\n{proc.stderr or ''}"
-    lines = [ln.strip() for ln in strip_ansi(out).splitlines() if ln.strip()]
-    if proc.returncode == 0:
-        return VerifyResult(True, "ok", "Claude answered a test question with this sign-in.")
+    out = read_call_output(proc.stdout or "", proc.stderr or "")
+    lines = out.lines
+    if proc.returncode == 0 and not out.result_error:
+        # Counted only for a token: the login's check runs with --strict-mcp-config (no MCP at all).
+        return VerifyResult(
+            True, "ok", "Claude answered a test question with this sign-in.", out.connectors if token else None
+        )
     auth = re.compile(CLI_AUTH_FAILURE_ERE)
     rejected = next((ln for ln in lines if auth.search(ln)), None)
     if rejected:
@@ -404,7 +527,7 @@ def _cancel_held() -> Iterator[None]:
     """A stop signal that arrives in this block cancels at its end instead of inside it.
 
     For starting the CLI: a Cancel raised between the fork and Scout taking charge of the new
-    process would leave ``claude setup-token`` running with nobody to stop it.
+    process would leave the CLI (``claude setup-token``, ``claude auth login``) running with nobody to stop it.
     """
     _GATE.holding = True
     try:
@@ -536,7 +659,8 @@ def _end(proc: subprocess.Popen[bytes], watch: _ExitWatch) -> int | None:
 
 
 class CliStuck(Exception):
-    """``claude setup-token`` was told to stop and couldn't be reaped within a few seconds."""
+    """The CLI (``claude setup-token``, ``claude auth login``) was told to stop and couldn't be reaped within a few
+    seconds."""
 
 
 def run_setup_token_on_pty(
@@ -547,15 +671,41 @@ def run_setup_token_on_pty(
     timeout: float = SIGN_IN_TIMEOUT_SECONDS,
     clock: Callable[[], float] = time.monotonic,
 ) -> tuple[int | None, str]:
-    """Run ``claude setup-token`` on a new pseudo-terminal until it exits.
+    """Run ``claude setup-token`` on a new pseudo-terminal until it exits (:func:`run_cli_on_pty`).
+
+    Settled once it has printed its success line and a whole token: the token is complete, and
+    the check decides whether it works.
+    """
+    return run_cli_on_pty(
+        [claude_bin, "setup-token"],
+        on_event=on_event,
+        settled=_token_settled,
+        code_fd=code_fd,
+        timeout=timeout,
+        clock=clock,
+    )
+
+
+def run_cli_on_pty(
+    argv: list[str],
+    *,
+    on_event: Callable[[SignInEvent], None],
+    settled: Callable[[str], bool],
+    reply: tuple[str, bytes] | None = None,
+    code_fd: int | None = None,
+    timeout: float = SIGN_IN_TIMEOUT_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
+) -> tuple[int | None, str]:
+    """Run a browser sign-in CLI (``argv``) on a new pseudo-terminal until it exits.
 
     Returns ``(exit code, everything it drew)``; the exit code is None when it was stopped on
-    the time limit. A CLI that has printed its success line and a whole token and then drawn
-    nothing for ``_SETTLED_SECONDS`` is stopped and counted as done (0): the token is complete,
-    and the check decides whether it works. Lines read from ``code_fd`` (a code the sign-in page
-    showed) are typed into the CLI. Raises OSError when the CLI can't start, Cancelled when a
-    signal arrives. Nothing the CLI started outlives the run: its process group is killed at the
-    end, however the run ends.
+    the time limit. A CLI whose screen is ``settled`` (its success is on screen, all Scout needs)
+    and that then draws nothing for ``_SETTLED_SECONDS`` is stopped and counted as done (0).
+    ``reply = (marker, data)``: the first time ``marker`` shows on the screen, ``data`` is typed
+    into the CLI once (``claude auth login`` waits for Enter after its success line). Lines read
+    from ``code_fd`` (a code the sign-in page showed) are typed into the CLI. Raises OSError when
+    the CLI can't start, Cancelled when a signal arrives. Nothing the CLI started outlives the run:
+    its process group is killed at the end, however the run ends.
 
     This process keeps its own handle on the terminal's CLI side until the CLI has exited: macOS
     throws away output not yet read once the last handle on that side closes, and the CLI prints
@@ -571,7 +721,7 @@ def run_setup_token_on_pty(
         _set_winsize(slave)
         with _cancel_held():  # a Cancel now waits until the CLI is one this function will stop
             proc = subprocess.Popen(
-                [claude_bin, "setup-token"],
+                argv,
                 stdin=slave,
                 stdout=slave,
                 stderr=slave,
@@ -584,6 +734,7 @@ def run_setup_token_on_pty(
         deadline = clock() + timeout
         last_drawn = clock()
         code_buf = b""
+        replied = reply is None
         on_event(SignInEvent("waiting_for_browser"))
         while True:
             if clock() > deadline:
@@ -591,8 +742,8 @@ def run_setup_token_on_pty(
                 # limit is what ended it. A Cancel likewise stays "cancelled" (the except below).
                 _end(proc, exited)
                 return None, screen.raw
-            if clock() - last_drawn >= _SETTLED_SECONDS and _settled(screen):
-                # It printed its token and then sat there: done, whatever stopping it made it exit with.
+            if clock() - last_drawn >= _SETTLED_SECONDS and settled(screen.raw):
+                # It said it succeeded and then sat there: done, whatever stopping it made it exit with.
                 _ended(_end(proc, exited))
                 return 0, screen.raw
             watch = [master] + ([code_fd] if code_fd is not None else [])
@@ -612,6 +763,10 @@ def run_setup_token_on_pty(
                     last_drawn = clock()
                 screen.raw += chunk.decode("utf-8", errors="replace")
                 _report(screen, on_event)
+                if not replied and reply is not None and reply[0] in strip_ansi(screen.raw[-20000:]):
+                    replied = True
+                    with contextlib.suppress(OSError):  # it already exited: the exit check below sees it
+                        os.write(master, reply[1])
             if code_fd is not None and code_fd in ready:
                 data = os.read(code_fd, 4096)
                 if not data:
@@ -653,9 +808,9 @@ def _ended(code: int | None) -> int:
     return code
 
 
-def _settled(screen: _Screen) -> bool:
-    """The CLI has said it made the token and Scout can read all of it."""
-    return _SUCCESS_LINE in strip_ansi(screen.raw[-20000:]) and find_token(screen.raw) is not None
+def _token_settled(raw: str) -> bool:
+    """``claude setup-token`` has said it made the token and Scout can read all of it."""
+    return _SUCCESS_LINE in strip_ansi(raw[-20000:]) and find_token(raw) is not None
 
 
 def _drain(

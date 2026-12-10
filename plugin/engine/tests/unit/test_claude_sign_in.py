@@ -47,7 +47,16 @@ FAKE_CLAUDE = textwrap.dedent(
     if sys.argv[1:2] == ["-p"]:
         verify = os.environ.get("FAKE_VERIFY", "ok")
         if verify == "ok" and os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") == "{token}":
-            print("OK"); sys.exit(0)
+            if "stream-json" in sys.argv:  # what the check asks for: init, then the result
+                import json
+                servers = [s for s in os.environ.get("FAKE_SERVERS", "").split(",") if s]
+                tools = ["mcp__" + s.replace(" ", "_").replace(".", "_") + "__x" for s in servers]
+                listed = [{{"name": s, "status": "connected"}} for s in servers]
+                print(json.dumps({{"type": "system", "subtype": "init", "tools": tools, "mcp_servers": listed}}))
+                print(json.dumps({{"type": "result", "subtype": "success", "is_error": False, "result": "OK"}}))
+            else:
+                print("OK")
+            sys.exit(0)
         if verify == "network":
             print("Error: connect ECONNREFUSED 127.0.0.1:443", file=sys.stderr); sys.exit(1)
         if verify == "weird":
@@ -58,7 +67,19 @@ FAKE_CLAUDE = textwrap.dedent(
         print("Raw mode is not supported on the current process.stdin", file=sys.stderr); sys.exit(3)
     out = sys.stdout
     if mode == "query":
-        out.write("\\x1b[6n\\x1b[c"); out.flush()  # Ink asks where the cursor is
+        # As Ink does it: raw mode first, then the questions (where the cursor is, what the terminal is),
+        # then it reads the answers. In raw mode the terminal doesn't echo what is typed into it. Left
+        # cooked, it drew Scout's answers on the screen as `^[[1;1R`, now and then between the token's
+        # header and the token (#921).
+        import select, tty
+        tty.setraw(0)
+        out.write("\\x1b[6n\\x1b[c"); out.flush()
+        answers = b""
+        while not (b"R" in answers and b"c" in answers):  # the last byte of each answer
+            if not select.select([0], [], [], 20)[0]:
+                out.write("\\r\\nOAuth error: no answer to the terminal queries, got " + repr(answers) + "\\r\\n")
+                out.flush(); sys.exit(1)
+            answers += os.read(0, 64)
     out.write("\\x1b[?25l\\x1b[2mOpening browser to sign in\\u2026\\x1b[22m\\r\\n"); out.flush()
     if mode == "hang":
         time.sleep(60)
@@ -804,6 +825,102 @@ def test_verify_token_argv_has_no_tools_servers_or_saved_session() -> None:
     assert argv[argv.index("--tools") + 1] == ""
     assert "--bare" not in argv  # --bare never reads an OAuth sign-in
     assert argv[argv.index("--model") + 1] == "haiku"
+    assert argv[argv.index("--output-format") + 1] == "stream-json" and "--verbose" in argv
+    # Counting claude.ai connectors needs them loadable: --strict-mcp-config hides them too.
+    counting = si.verify_argv("claude", count_connectors=True)
+    assert "--strict-mcp-config" not in counting
+    assert [a for a in argv if a != "--strict-mcp-config"] == counting
+
+
+def _stream(
+    *,
+    servers: tuple[str, ...] = (),
+    tools: tuple[str, ...] = (),
+    text: str = "",
+    result: str = "OK",
+    is_error: bool = False,
+) -> str:
+    rows: list[dict] = [
+        {
+            "type": "system",
+            "subtype": "init",
+            "tools": list(tools),
+            "mcp_servers": [{"name": n, "status": "needs-auth"} for n in servers],
+        },
+    ]
+    if text:
+        rows.append({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}})
+    rows.append({"type": "result", "subtype": "success", "is_error": is_error, "result": result})
+    return "\n".join(json.dumps(r) for r in rows) + "\n"
+
+
+def _answering(stdout: str, code: int = 0, seen: list[list[str]] | None = None):
+    def run(argv: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+        if seen is not None:
+            seen.append(argv)
+        return subprocess.CompletedProcess(argv, code, stdout, "")
+
+    return run
+
+
+def test_the_token_check_counts_the_claude_ai_connectors_it_is_offered() -> None:
+    seen: list[list[str]] = []
+    out = _stream(
+        servers=("claude.ai Granola", "claude.ai Slack", "local-server"),
+        tools=("mcp__claude_ai_Granola__list", "mcp__claude_ai_Slack__read", "mcp__claude_ai_Slack__send", "Read"),
+    )
+    result = si.verify_token(FAKE, claude_bin="claude", run=_answering(out, seen=seen))
+    assert result.ok and result.connectors == si.ClaudeAIConnectors(servers=2, tools=3)
+    assert result.connectors.loaded and "loads your claude.ai connectors (2 offered)" in result.connectors.describe()
+    assert result.to_dict()["claude_ai_connectors"] == {"loaded": True, "servers": 2, "tools": 3}
+    assert "--strict-mcp-config" not in seen[0]
+
+
+def test_a_token_offered_no_claude_ai_connectors_says_so() -> None:
+    result = si.verify_token(FAKE, claude_bin="claude", run=_answering(_stream()))
+    assert result.ok and result.connectors == si.ClaudeAIConnectors(servers=0, tools=0)
+    assert not result.connectors.loaded
+    assert "none of your claude.ai connectors" in result.connectors.describe()
+
+
+def test_the_login_check_counts_nothing_and_keeps_strict_mcp() -> None:
+    seen: list[list[str]] = []
+    out = _stream(servers=("claude.ai Granola",))
+    result = si.verify_token(None, claude_bin="claude", run=_answering(out, seen=seen))
+    assert result.ok and result.connectors is None
+    assert result.to_dict()["claude_ai_connectors"] is None
+    assert "--strict-mcp-config" in seen[0]
+
+
+def test_a_stream_json_sign_in_failure_is_read_from_its_messages() -> None:
+    out = _stream(text="Not logged in · Please run /login", result="Not logged in · Please run /login", is_error=True)
+    result = si.verify_token(FAKE, claude_bin="claude", run=_answering(out, code=1))
+    assert (result.ok, result.reason) == (False, "rejected")
+    assert result.message == "Not logged in · Please run /login" and result.connectors is None
+
+
+def test_an_error_result_fails_the_check_even_with_exit_0() -> None:
+    result = si.verify_token(FAKE, claude_bin="claude", run=_answering(_stream(result="odd", is_error=True)))
+    assert (result.ok, result.reason) == (False, "failed")
+    assert result.message == "claude -p exited 0: odd"
+
+
+def test_read_call_output_tolerates_odd_rows() -> None:
+    odd = "\n".join(
+        [
+            json.dumps({"type": "system", "subtype": "init", "mcp_servers": "x", "tools": None}),
+            json.dumps([1, 2]),
+            json.dumps({"type": "assistant", "message": "not a dict"}),
+            json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": ""}, "x"]}}),
+            json.dumps({"type": "result", "is_error": False, "result": 3}),
+            json.dumps({"type": "user", "message": {"content": "a row of another kind says nothing"}}),
+            "plain text line",
+            "",
+        ]
+    )
+    out = si.read_call_output(odd, "stderr line")
+    assert out.connectors == si.ClaudeAIConnectors(servers=0, tools=0)
+    assert out.lines == ["[1, 2]", "plain text line", "stderr line"] and out.result_error is False
 
 
 REROUTING_ENV = {
@@ -943,6 +1060,34 @@ def test_cli_verify_json_without_a_token_checks_the_login(home: Path, claude: Pa
     assert doc["mode"] == "login" and doc["ok"] is False and res.exit_code == 1
 
 
+def test_cli_verify_says_whether_the_token_loads_claude_ai_connectors(
+    home: Path, claude: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claude_auth.save_token(_store(home), FAKE, now=NOW)
+    doc = json.loads(runner.invoke(app, ["auth", "verify", "--json", "--claude-bin", str(claude)]).output)
+    assert doc["claude_ai_connectors"] == {"loaded": False, "servers": 0, "tools": 0}
+    res = runner.invoke(app, ["auth", "verify", "--claude-bin", str(claude)])
+    assert res.exit_code == 0 and "none of your claude.ai connectors" in res.output
+    monkeypatch.setenv("FAKE_SERVERS", "claude.ai Granola")
+    res = runner.invoke(app, ["auth", "verify", "--claude-bin", str(claude)])
+    assert "loads your claude.ai connectors (1 offered)" in res.output
+
+
+def test_cli_verify_of_the_login_says_it_didnt_count(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(si, "verify_token", lambda token, **_k: si.VerifyResult(True, "ok", "fine"))
+    res = runner.invoke(app, ["auth", "verify", "--claude-bin", "claude"])
+    assert res.exit_code == 0 and "claude.ai connectors: not counted" in res.output
+
+
+def test_cli_sign_in_text_warns_first_and_reports_the_connectors(home: Path, claude: Path) -> None:
+    res = runner.invoke(app, ["auth", "sign-in", "--claude-bin", str(claude)])
+    assert res.exit_code == 0, res.output
+    assert res.output.startswith(claude_auth.CONNECTORS_WARNING)
+    assert "none of your claude.ai connectors" in res.output.split(claude_auth.CONNECTORS_WARNING, 1)[1]
+    json_out = runner.invoke(app, ["auth", "sign-in", "--json", "--claude-bin", str(claude)]).output
+    assert claude_auth.CONNECTORS_WARNING not in json_out  # the app shows its own
+
+
 def test_cli_clear_json(home: Path) -> None:
     claude_auth.save_token(_store(home), FAKE, now=NOW)
     first = json.loads(runner.invoke(app, ["auth", "clear", "--json"]).output)
@@ -1017,3 +1162,11 @@ def test_tracebacks_never_show_local_variables() -> None:
 def test_cli_status_json_is_versioned(home: Path) -> None:
     doc = json.loads(runner.invoke(app, ["auth", "status", "--json"]).output)
     assert doc["schema_version"] == claude_auth.STATUS_SCHEMA_VERSION and doc["mode"] == "login"
+
+
+def test_only_the_token_check_caps_mcp_server_start() -> None:
+    """The token check runs without --strict-mcp-config, so a server an administrator manages could start in it."""
+    from scout import claude_sign_in
+
+    assert claude_sign_in._check_env("t", config_dir="/c")["MCP_TIMEOUT"] == claude_sign_in.VERIFY_MCP_TIMEOUT_MS
+    assert claude_sign_in._check_env(None).get("MCP_TIMEOUT") == os.environ.get("MCP_TIMEOUT")

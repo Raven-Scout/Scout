@@ -13,18 +13,18 @@ nonisolated enum LabListCopy {
     }
     /// The chip on a row the engine couldn't read cleanly.
     static let broken = "Doesn't match the lab format"
-    static let noSelection = "Choose a thread to read it."
-    // The first-visit walkthrough (`LabWalkthroughPanel`).
+    // The walkthrough behind the header link (`LabWalkthroughPanel`).
     static let howItWorks = "How the Lab works"
-    static let dontShowAgain = "Don't show again"
+    static let close = "Close"
     static let back = "Back"
     static let next = "Next"
     static let done = "Done"
 }
 
 /// The Lab tab: Scout's research threads, grouped (`LabListModel.groups`), on
-/// the left, and the chosen thread on the right. Everything it shows comes
-/// from `scoutctl lab list` through `LabService`; it never reads a lab file.
+/// the left, and the chosen thread on the right. With no thread chosen the right
+/// side shows the newest findings (`LabFindingsPane`). Everything it shows comes
+/// from `scoutctl lab` through `LabService`; it never reads a lab file.
 struct LabListView: View {
     @EnvironmentObject var lab: LabService
     @EnvironmentObject var appState: AppState
@@ -33,12 +33,10 @@ struct LabListView: View {
     @State private var collapsed: Set<LabGroup> = Set(LabGroup.allCases.filter(Self.startsCollapsed))
     /// Keyboard focus on the list: Tab onto it, or a click on a row (see `rowButton`).
     @FocusState private var listFocused: Bool
-    /// "Done" or "Don't show again" on the walkthrough: it stops showing on its own.
-    @AppStorage(LabWalkthrough.dismissedKey) private var walkthroughDismissed = false
     /// The walkthrough's current step, from 0.
     @State private var walkthroughStep = 0
-    /// "How the Lab works" was clicked: the panel shows even once dismissed, until a
-    /// thread is chosen or the panel is closed.
+    /// "How the Lab works" was clicked: the walkthrough shows in the right pane until a
+    /// thread is chosen or the panel is closed. It never shows on its own.
     @State private var walkthroughRequested = false
 
     /// `initialSelection` lets tests render the page with a thread open.
@@ -68,10 +66,29 @@ struct LabListView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(DS.Paper.base)
-        // Choosing a thread ends a "How the Lab works" request; it isn't a dismissal.
+        // Choosing a thread closes the walkthrough.
         .onChange(of: selection) { _, chosen in
             if chosen != nil { walkthroughRequested = false }
         }
+        // The list carries one sentence of each finding and no proposal's day, so the newest
+        // finding's page and each proposal's are read once each (`LabService` keeps them).
+        .task(id: Self.newestFinding(front)?.key) {
+            if let newest = Self.newestFinding(front) { await lab.loadFindingDetail(newest) }
+        }
+        .task(id: proposalSlugs) { await lab.loadProposedDays(proposalSlugs) }
+    }
+
+    /// What the right pane shows with no thread chosen.
+    private var front: LabFindingsFront { LabFindings.front(lab.list) }
+
+    private var proposalSlugs: [String] {
+        lab.list.map(LabListModel.proposalSlugs) ?? []
+    }
+
+    /// The finding the pane shows whole, if it shows any.
+    nonisolated static func newestFinding(_ front: LabFindingsFront) -> LabFinding? {
+        if case .findings(let newest, _) = front { return newest }
+        return nil
     }
 
     // MARK: - Header
@@ -86,15 +103,14 @@ struct LabListView: View {
                     .font(DS.font(.body))
                     .foregroundStyle(DS.Ink.p3)
                 Spacer(minLength: 0)
-                // Spec §8: the header gains the link once the walkthrough is dismissed.
-                if walkthroughDismissed { howItWorksLink }
+                howItWorksLink
             }
         }
     }
 
     // MARK: - Walkthrough
 
-    /// Brings the walkthrough back from step 1, in place of any open thread.
+    /// Opens the walkthrough at step 1, in place of the findings or any open thread.
     private var howItWorksLink: some View {
         Button(LabListCopy.howItWorks) {
             selection = nil
@@ -105,13 +121,11 @@ struct LabListView: View {
     }
 
     private var showsWalkthrough: Bool {
-        LabWalkthrough.showsPanel(selection: selection, dismissed: walkthroughDismissed,
-                                  requested: walkthroughRequested)
+        LabWalkthrough.showsPanel(selection: selection, requested: walkthroughRequested)
     }
 
-    /// "Done" and "Don't show again": dismissed for good, until "How the Lab works".
+    /// "Done" and "Close": back to the findings, until "How the Lab works" is clicked again.
     private func closeWalkthrough() {
-        walkthroughDismissed = true
         walkthroughRequested = false
         walkthroughStep = 0
     }
@@ -121,7 +135,7 @@ struct LabListView: View {
     /// The rows as drawn: the groups in order, the collapsed ones left out.
     private var groups: [(LabGroup, [LabRow])] {
         guard let list = lab.list else { return [] }
-        return LabListModel.groups(list, seen: appState.labSeen)
+        return LabListModel.groups(list, seen: appState.labSeen, proposedDays: lab.proposedDays)
     }
 
     private var listColumn: some View {
@@ -175,7 +189,7 @@ struct LabListView: View {
                 DSBanner(tone: .warning, title: LabListCopy.failed(m), actions: [Self.retry(lab)])
             }
             if let list = lab.list, !list.threads.isEmpty {
-                let groups = LabListModel.groups(list, seen: appState.labSeen)
+                let groups = LabListModel.groups(list, seen: appState.labSeen, proposedDays: lab.proposedDays)
                 // The row a focused list rings: the open thread while it's drawn, else the
                 // first, the one ↓ picks from nothing (`KeyboardListNavigation.ringed`).
                 let ringed = KeyboardListNavigation.ringed(selection, in: Self.keyboardOrder(groups, collapsed: collapsed))
@@ -285,29 +299,33 @@ struct LabListView: View {
             }
             .scrollIndicators(.automatic)
         } else {
-            VStack(spacing: 10) {
-                if let text = Self.placeholderText(threadCount: lab.list?.threads.count) {
-                    Text(text)
-                        .dsFont(.headline, .serif)
-                        .foregroundStyle(DS.Ink.p3)
-                }
-                howItWorksLink
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            let front = front
+            LabFindingsPane(front: front,
+                            newestDetail: Self.newestFinding(front).flatMap { lab.detail(for: $0) },
+                            open: openFromFindings)
         }
     }
 
-    /// The right pane's text with no thread chosen and no walkthrough: none for a read Lab
-    /// with no threads (the list column already says so, so the pane shows only the link);
-    /// otherwise (threads, or a list not read yet) it asks for a thread.
-    nonisolated static func placeholderText(threadCount: Int?) -> String? {
-        threadCount == 0 ? nil : LabListCopy.noSelection
+    /// Opens a finding's thread. Its row may sit in a collapsed group, which opens so the
+    /// chosen row is on screen.
+    private func openFromFindings(_ slug: String) {
+        if let group = Self.group(of: slug, in: groups) { collapsed.remove(group) }
+        selection = slug
     }
 
-    /// A row's third line: its newest result, else progress and last run.
-    nonisolated static func thirdLine(_ row: LabRow) -> String {
-        row.latestLine ?? "\(row.progress) · \(lastRunText(row.lastRun))"
+    /// The group `slug`'s row is drawn in; nil for a thread that has left the list.
+    nonisolated static func group(of slug: String, in groups: [(LabGroup, [LabRow])]) -> LabGroup? {
+        groups.first { $0.1.contains { $0.id == slug } }?.0
     }
+
+    /// A row's third line: its newest result, day first; a proposal's status line; else
+    /// progress and last run.
+    nonisolated static func thirdLine(_ row: LabRow) -> String {
+        row.latestLine ?? row.proposalLine ?? "\(row.progress) · \(lastRunText(row.lastRun))"
+    }
+
+    /// A finding wraps to this many lines in its row before it is cut.
+    nonisolated static let thirdLineLimit = 3
 
     // MARK: - Dates
 
@@ -339,10 +357,10 @@ struct LabPrivatePill: View {
     }
 }
 
-/// The Lab's first-visit walkthrough (spec §8): one step at a time, with a small static
-/// sketch of the part it explains, page dots, Back and Next. "Done" on the last step and
-/// "Don't show again" call `onDismiss`. Keys: ⌘[ is Back, ⌘] is Next. Return is not bound: in a
-/// main-window pane it would fire from anywhere, and on the last step close the panel for good.
+/// The Lab's walkthrough, opened from the header's "How the Lab works": one step at a time,
+/// with a small static sketch of the part it explains, page dots, Back and Next. "Done" on the
+/// last step and "Close" call `onDismiss`. Keys: ⌘[ is Back, ⌘] is Next. Return is not bound: in
+/// a main-window pane it would fire from anywhere, and on the last step close the panel.
 struct LabWalkthroughPanel: View {
     let steps: [LabWalkthroughStep]
     /// The current step, from 0; kept by the list so "How the Lab works" can reset it.
@@ -414,7 +432,7 @@ struct LabWalkthroughPanel: View {
             }
             HStack {
                 Spacer(minLength: 0)
-                Button(LabListCopy.dontShowAgain, action: onDismiss)
+                Button(LabListCopy.close, action: onDismiss)
                     .buttonStyle(.ds(.link, size: .small))
             }
         }
@@ -543,8 +561,8 @@ private struct LabWalkthroughSketch: View {
     }
 }
 
-/// One thread in the list: its title, its question on one line, its progress
-/// and last run, and its markers.
+/// One thread in the list: its title, its question on one line, its newest result
+/// on up to three lines (else its status line), and its markers.
 private struct LabRowView: View {
     let row: LabRow
 
@@ -575,7 +593,9 @@ private struct LabRowView: View {
             Text(LabListView.thirdLine(row))
                 .font(DS.font(.caption))
                 .foregroundStyle(DS.Ink.p3)
-                .lineLimit(1)
+                .multilineTextAlignment(.leading)
+                .lineLimit(LabListView.thirdLineLimit)
+                .fixedSize(horizontal: false, vertical: true)
             if row.needsYouReason != nil || row.isBroken || row.isPrivate {
                 HStack(spacing: 6) {
                     if let reason = row.needsYouReason {

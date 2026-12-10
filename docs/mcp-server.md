@@ -204,6 +204,21 @@ claude mcp add --transport http scout https://<host>/mcp --header "Authorization
   and `https://claude.com` always are; add more with `--allow-origin`. A request without one, which is
   what a connector's backend sends, is checked by token alone.
 - `GET /healthz` needs no token and says only `{"ok": true}`.
-- Calls run one at a time. Bodies over 1 MB are refused.
+- Reads run side by side, four at a time; proposals take turns. Bodies over 1 MB are refused.
+- A call still running after 40 seconds gets a tool error telling the client to ask again. The call keeps
+  running, and its answer goes to the same call from the same agent if it comes within five minutes. The
+  same call asked twice at once runs once. A call that never got a worker in time is refused as busy and
+  isn't run.
+- `search` stops after 20 seconds with the best matches it has so far, marked `partial: true`, with
+  `searched_notes` out of `notes_in_scope`. It reads project, person and topic notes first and the daily
+  `action-items/` lists last.
+- Search uses `rg` (ripgrep) when it is on the server's PATH and reads files in Python otherwise, which is
+  much slower on a large vault. The server says at startup when `rg` is missing.
+- The server's log has one line per call: tool, agent, a few safe arguments (scope, limit), outcome, and
+  where the time went, for example
+  `call search duet scope=all limit=10: ok in 2140ms (labels 1650ms, grep 410ms, read 30ms; files=3204 reread=3204 index=other-engine:0.18.26 grep=rg searched=3204; results=10)`.
+  `reread` near `files` means the privacy index was thrown away; `index` says why (`missing`,
+  `other-engine:<version>` when scheduled runs and the server are different engine versions, `other-policy`
+  after a privacy change). It never logs the words searched for or a note's path.
 - Revoke a client by deleting its line from the tokens and restarting (`fly secrets set` restarts on
   Fly).

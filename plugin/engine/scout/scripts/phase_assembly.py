@@ -74,6 +74,25 @@ class PhaseSection:
 
 _FRONTMATTER_FENCE = "---"
 
+# `scoutctl phases backport --apply` puts this line first in each section body it
+# writes (#170), so a fragment shows which sections came from a vault and when.
+# It is provenance for people reading phases/, not run guidance: the parser drops
+# it (first body line only), so assembly, the brain-size pins, `bootstrap drift`
+# and the upgrade's 3-way merge never see it.
+BACKPORT_MARKER_PATTERN = r"<!--[ \t]*backported[ \t]+(\d{4}-\d{2}-\d{2})[ \t]*-->[ \t]*"
+BACKPORT_MARKER_RE = re.compile(f"^{BACKPORT_MARKER_PATTERN}$")
+
+
+def backport_marker(date: str) -> str:
+    """The marker line for a back-port on ``date`` (``YYYY-MM-DD``)."""
+    return f"<!-- backported {date} -->"
+
+
+def _strip_backport_marker(body: str) -> str:
+    """``body`` (already stripped of surrounding newlines) without a leading marker line."""
+    first, _sep, rest = body.partition("\n")
+    return rest.strip("\n") if BACKPORT_MARKER_RE.match(first) else body
+
 
 def parse_phase_file(path: Path) -> list[PhaseSection]:
     """Return all sections in a phase file (single or multi).
@@ -144,7 +163,7 @@ def parse_phase_file(path: Path) -> list[PhaseSection]:
                 slot=str(fm.get("slot", "")),
                 mode=mode,
                 requires=requires,
-                body=body.strip("\n"),
+                body=_strip_backport_marker(body.strip("\n")),
             )
         )
     return sections

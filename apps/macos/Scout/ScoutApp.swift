@@ -32,6 +32,11 @@ struct ScoutApp: App {
         // A clicked run notification opens that run (card C3).
         AppDelegate.openRun = { [weak state] id in state?.openRun(id: id) }
         AppDelegate.retrySlot = { [weak state] slot in state?.retryFromNotification(slotKey: slot) }
+        // A clicked "Claude sign-in ends" notice opens the "Sign in to Claude again" sheet.
+        AppDelegate.signInToClaude = { [weak state] in
+            state?.showMainWindow()
+            state?.requestClaudeSignIn(.login)
+        }
         // A Dock-icon click with no main window on screen opens it, also
         // after "Start in menu bar" suppressed it at launch.
         AppDelegate.showMainWindow = { [weak state] in state?.showMainWindow() }

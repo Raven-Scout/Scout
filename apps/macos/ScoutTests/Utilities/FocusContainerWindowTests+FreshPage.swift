@@ -165,15 +165,15 @@ extension FocusContainerWindowTests {
         try await wait(400)
     }
 
-    @Test("a freshly shown Schedules list, the sidebar holding the keys: a click on an item gives the list the keys",
-          arguments: [false, true])
-    func freshScheduleClickTakesTheKeys(cards: Bool) async throws {
+    @Test("a freshly shown Schedules list, the sidebar holding the keys: a click on an item gives the list the keys")
+    func freshScheduleClickTakesTheKeys() async throws {
         try await KeyWindowGate.run {
             let log = FreshLog()
             let selection = Binding<String?>(get: { log.selection }, set: { log.selection = $0 })
+            let now = Date(timeIntervalSince1970: 0)
             let page = FreshPage(log: log) {
-                SchedulesMasterList(cards: cards, slots: SmokeFixtures.slots, newDraftSlot: nil,
-                                    selectedSlotKey: selection)
+                SchedulesList(agenda: SchedulesAgenda.compose(slots: SmokeFixtures.slots, now: now), newDraftSlot: nil,
+                              selectedSlotKey: selection, now: now)
             }
             let window = try await openFresh(page, width: FreshPage<EmptyView>.sidebarWidth + 1000)
             defer { window.close() }

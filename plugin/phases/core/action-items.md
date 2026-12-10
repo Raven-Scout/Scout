@@ -138,12 +138,7 @@ All action items files must include `[[wikilinks]]` to any KB files referenced b
 
 **Every new task line you write MUST start with a stable `[#TAG]` identifier** — 2–8 uppercase letters/digits with at least one letter (e.g. `[#PLANREV]`, `[#XI7391]`, `[#NTX]`). The tag is the structural identifier scout-app uses to mark tasks done, snooze them, and attach comments — without it, the app falls back to brittle markdown-substring matching that fails on emoji, italics, em-dashes, embedded links, or any non-ASCII drift. Issue #10 of scout-app catalogs the failure modes.
 
-**Prefer a short, meaningful mnemonic** that hints at the task and is easy to cross-reference from other lines (e.g. `[#PLANREV]`, `[#IOTA]`, `[#XI7391]`). When nothing meaningful fits, mint a random one:
-
-```bash
-PFX=$(scripts/scoutctl action-items new-prefix)   # random 4-char fallback id
-echo "- [ ] [#${PFX}] **${SUBJECT}** ${BODY}" >> "$DAILY_FILE"
-```
+**Prefer a short, meaningful mnemonic** that hints at the task and is easy to cross-reference from other lines (e.g. `[#PLANREV]`, `[#IOTA]`, `[#XI7391]`). When nothing meaningful fits, `scripts/scoutctl action-items new-prefix` prints a random 4-character one; write the line with Edit.
 
 **Canonical task line shape:**
 ```
@@ -298,25 +293,7 @@ To apply the rule to a file that already exists (e.g. after a manual cleanup), r
 
 **Compose-time count-guard (run before commit):** count the unique open `[#XXXX]` tags in today's file and the working `backlog.md`. That count MUST be ≥ the unique open tags in the prior day's file and the committed backlog (`git show HEAD:action-items/backlog.md`), minus any items closed this run (`- [x]`), auto-archived as stale today, or dropped on an explicit {{USER_NAME}} directive. If today's count is lower, items were collapsed/omitted — expand them back into individual rows before committing.
 
-```bash
-# Compose-time count-guard
-PREV=$(ls -t {{SCOUT_DIR}}/action-items/action-items-*.md | sed -n 2p)
-TODAY=$(basename "$DAILY_FILE" .md | sed 's/^action-items-//')
-# Unique open tags; the backlog counts on both sides (*The Backlog and the Budget*).
-open_tags() { grep -oE '^[[:space:]]*- \[ \] \[#[A-Z0-9]{2,8}\]' | sed -E 's/.*\[#([A-Z0-9]+)\]$/\1/' | sort -u; }
-prev_tags=$({ cat "$PREV"; git -C {{SCOUT_DIR}} show HEAD:action-items/backlog.md 2>/dev/null; } | open_tags)
-today_tags=$({ cat "$DAILY_FILE"; cat {{SCOUT_DIR}}/action-items/backlog.md 2>/dev/null; } | open_tags)
-prev_open=$(printf '%s\n' "$prev_tags" | grep -c .)
-today_open=$(printf '%s\n' "$today_tags" | grep -c .)
-closed_today=$(grep -cE '^\s*- \[x\] ' "$DAILY_FILE")
-# Open rows (nested ones included) under today's heading in the stale-items archive.
-archived_today=$(cat {{SCOUT_DIR}}/action-items/archive/stale-items-*.md 2>/dev/null | \
-    awk -v d="## $TODAY " 'index($0, d) == 1 { on = 1; next } /^## / { on = 0 } on && /^[ \t]*- \[ \] / { n++ } END { print n + 0 }')
-[ "$today_open" -lt $((prev_open - closed_today - archived_today)) ] && \
-    echo "ERROR: open-row count dropped ($prev_open→$today_open, only $closed_today closed + $archived_today auto-archived) — items were collapsed; expand them before commit" >&2
-# The ids the dropoff audit below must account for:
-comm -23 <(printf '%s\n' "$prev_tags") <(printf '%s\n' "$today_tags")
-```
+Run `scripts/scoutctl action-items check-continuity --data-dir {{SCOUT_DIR}}`: exit 1 means the count dropped. Its last line lists the ids the dropoff audit below must account for.
 
 ### Hard Rule — Continuity-Dropoff Audit (ID-level, pre-commit)
 

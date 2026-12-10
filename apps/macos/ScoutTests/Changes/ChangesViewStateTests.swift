@@ -52,18 +52,21 @@ struct ChangesViewStateTests {
 
         let shown = try await Self.shownText(verified: false, calibrating: false)
         #expect(shown.contains(ChangesView.unverifiedBanner), "unverified banner missing:\n\(shown)")
-        #expect(!shown.contains(ChangesView.calibratingBanner))
+        #expect(!shown.contains("Calibrating"))
     }
 
-    @Test("a confirmed, settled history shows no banner; a calibrating one shows only that banner")
-    func calibratingBanner() async throws {
-        let settled = try await Self.shownText(verified: true, calibrating: false)
-        #expect(!settled.contains(ChangesView.unverifiedBanner))
-        #expect(!settled.contains(ChangesView.calibratingBanner))
-
-        let calibrating = try await Self.shownText(verified: true, calibrating: true)
-        #expect(calibrating.contains(ChangesView.calibratingBanner), "calibrating banner missing:\n\(calibrating)")
-        #expect(!calibrating.contains(ChangesView.unverifiedBanner))
+    @Test("a confirmed history shows no banner, calibrating or not")
+    func aConfirmedHistoryShowsNoBanner() async throws {
+        for calibrating in [false, true] {
+            let shown = try await Self.shownText(verified: true, calibrating: calibrating)
+            // The page did draw: the card at its top is there.
+            #expect(shown.contains("What Scout is working on"), "page not drawn:\n\(shown)")
+            #expect(!shown.contains(ChangesView.unverifiedBanner))
+            #expect(!shown.contains("Calibrating"), "calibrating banner shown:\n\(shown)")
+        }
+        let json = try Self.fixtureJSON(verified: true, calibrating: true)
+        let changes = try ChangesDocument.parse(Data(json.utf8)).get()
+        #expect(changes.calibrating && ChangesView.bannerTitles(for: changes).isEmpty)
     }
 
     @Test("a governance change or an untested one can never be undone")

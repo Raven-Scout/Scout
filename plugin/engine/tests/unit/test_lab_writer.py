@@ -19,6 +19,8 @@ from scout.lab.writer import (
     prepend_timeline,
     set_experiment_line,
     set_frontmatter,
+    set_frontmatter_list,
+    set_standing,
     set_understanding,
 )
 
@@ -333,3 +335,107 @@ def test_trailing_newline_is_refused_in_author_key_and_stamp() -> None:
         set_frontmatter(_front(), **{"status\n": "paused"})
     with pytest.raises(LabError, match="stamp"):
         prepend_timeline(new_timeline("m", "M"), TimelineEntry("2026-11-21 01:11\n", "owner", ["x"]))
+
+
+def _without_standing() -> str:
+    text = _front()
+    start, end = text.index("## Where it stands"), text.index("## Current understanding")
+    return text[:start] + text[end:]
+
+
+def test_set_standing_inserts_before_current_understanding() -> None:
+    out = set_standing(_without_standing(), "Hashing looks promising.\nNot yet tried on real pages.")
+    t = _parse(out)
+    assert t.problems == []
+    assert t.standing == "Hashing looks promising.\nNot yet tried on real pages."
+    assert "\n\n## Where it stands\nHashing" in out
+    assert "pages.\n\n## Current understanding" in out
+    assert t.question == _parse(_front()).question
+    assert t.understanding == _parse(_front()).understanding
+
+
+def test_set_standing_replaces_the_existing_section() -> None:
+    out = set_standing(_front(), "A newer view.")
+    t = _parse(out)
+    assert t.problems == [] and t.standing == "A newer view."
+    assert out.count("## Where it stands") == 1
+    assert "A newer view.\n\n## Current understanding" in out
+    assert out.split("## Current understanding")[1] == _front().split("## Current understanding")[1]
+
+
+def test_set_standing_refuses_six_lines_and_too_many_characters() -> None:
+    before = _front()
+    with pytest.raises(LabError, match=r"where it stands has 6 lines; the limit is 5"):
+        set_standing(before, "\n".join(f"line {n}" for n in range(6)))
+    with pytest.raises(LabError, match=r"where it stands is 801 characters; the limit is 800"):
+        set_standing(before, "x" * 801)
+    assert len(set_standing(before, "x" * 800)) > len(before) - 100  # exactly 800 is fine
+    set_standing(before, "a\n\nb\nc\nd\ne")  # blank lines do not count toward the five
+    with pytest.raises(LabError, match="heading"):
+        set_standing(before, "ok\n## Evidence\nbad")
+    with pytest.raises(LabError, match="empty"):
+        set_standing(before, "  ")
+
+
+def test_set_standing_counts_crlf_prose_as_its_visible_text() -> None:
+    lines = ["x" * 159] * 4 + ["x" * 160]  # 796 characters + 4 line breaks = 800
+    assert len("\n".join(lines)) == 800
+    for sep in ("\r\n", "\r"):
+        out = set_standing(_front(), sep.join(lines))  # the carriage returns do not count toward 800
+        assert _parse(out).standing == "\n".join(lines) and "\r" not in out
+    with pytest.raises(LabError, match=r"has 6 lines; the limit is 5"):
+        set_standing(_front(), "\r".join(["a"] * 6))  # a lone CR is a line break too
+
+
+def test_set_standing_keeps_crlf_pages_crlf() -> None:
+    out = set_standing(_front().replace("\n", "\r\n"), "One.\nTwo.")
+    assert "\r\n" in out and "\n" not in out.replace("\r\n", "")
+
+
+def test_set_frontmatter_list_replaces_or_appends_a_json_flow_list() -> None:
+    out = set_frontmatter_list(_front(), "standing_covers", ["study:T1", "run:2026-11-21T01:11"])
+    assert 'standing_covers: ["study:T1", "run:2026-11-21T01:11"]\n' in out
+    assert out.count("standing_covers") == 1
+    assert _parse(out).frontmatter["standing_covers"] == ["study:T1", "run:2026-11-21T01:11"]
+    again = set_frontmatter_list(out, "standing_covers", [])
+    assert "standing_covers: []\n" in again
+    added = set_frontmatter_list(_front(), "extra_list", ["a"])
+    assert 'extra_list: ["a"]\n---' in added
+    with pytest.raises(LabError, match="bad frontmatter key"):
+        set_frontmatter_list(_front(), "bad key", [])
+
+
+def _block_lists() -> str:
+    """The fixture as Obsidian's Properties panel re-saves it: lists in block style, one above and one below."""
+    text = _front().replace("type: lab-thread\n", "tags:\n  - lab\n  - drift\ntype: lab-thread\n", 1)
+    text = text.replace("standing_covers: []\n", "standing_covers:\n  - study:T1\n  - question:Q2\naliases:\n- sd\n", 1)
+    assert _parse(text).problems == []
+    return text
+
+
+def test_set_frontmatter_list_replaces_a_block_style_list_whole() -> None:
+    before = _block_lists()
+    out = set_frontmatter_list(before, "standing_covers", ["run:2026-11-21T01:11"])
+    t = _parse(out)
+    assert t.problems == []
+    assert t.frontmatter["standing_covers"] == ["run:2026-11-21T01:11"]
+    assert "  - study:T1" not in out and "  - question:Q2" not in out
+    assert t.frontmatter["tags"] == ["lab", "drift"]  # the block list above is untouched
+    assert t.frontmatter["aliases"] == ["sd"]  # and so is the one below, unindented dashes and all
+    assert t.status == "active" and t.frontmatter["next_q"] == 8
+    assert out.split("\n---\n", 1)[1] == before.split("\n---\n", 1)[1]  # the body is byte-for-byte the same
+
+
+def test_set_frontmatter_replaces_a_multi_line_value_whole() -> None:
+    before = _block_lists()
+    out = set_frontmatter(before, standing_covers="none", tags="one")
+    t = _parse(out)
+    assert t.problems == []
+    assert t.frontmatter["standing_covers"] == "none" and t.frontmatter["tags"] == "one"
+    assert t.frontmatter["aliases"] == ["sd"]
+    folded = _front().replace(
+        "title: Keeping cached summaries honest\n", "title: >\n  Keeping cached\n  summaries honest\n"
+    )
+    assert _parse(folded).frontmatter["title"] == "Keeping cached summaries honest\n"
+    again = _parse(set_frontmatter(folded, title="Plain"))
+    assert again.problems == [] and again.frontmatter["title"] == "Plain" and again.status == "active"

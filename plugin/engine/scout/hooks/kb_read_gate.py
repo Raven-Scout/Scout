@@ -311,9 +311,10 @@ def _deny_gh(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't change {form} (~/.config/gh or $GH_CONFIG_DIR: the owner's aliases and "
         "accounts; ~/.local/share/gh: extensions; or the ~/.config or ~/.local/share folder holding them): what's "
-        "there runs on the owner's next `gh`. `gh` still reads them, so `gh pr list`, `gh api` and the rest work as "
-        "usual; a run doesn't use `gh alias`, `gh config set`, `gh auth` or `gh extension install`. If one needs a "
-        "change, say so in the run notes for the owner."
+        "there runs on the owner's next `gh`. `gh` still reads them, so `gh pr list`, `gh api`, `gh alias list`, "
+        "`gh config get`, `gh auth status` and the rest work as usual; a run doesn't change them with `gh alias "
+        "set|delete|import`, `gh config set`, `gh auth login|logout|refresh|switch|setup-git` or `gh extension "
+        "install|upgrade|remove|uninstall|create|browse`. If one needs a change, say so in the run notes for the owner."
     )
 
 

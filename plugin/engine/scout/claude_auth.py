@@ -32,7 +32,7 @@ import stat
 import subprocess
 import tempfile
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Protocol, runtime_checkable
@@ -47,6 +47,17 @@ TOKEN_LIFETIME = timedelta(days=365)
 # Inside this window doctor and run health warn (yellow) that the token is about to lapse.
 EXPIRY_WARNING = timedelta(days=30)
 SETUP_COMMAND = "scoutctl auth setup-token"
+# Claude Code loads claude.ai connectors only for a subscription login, never for a token from
+# `claude setup-token` (Claude Code docs). Said before every switch to a token, until scheduled
+# runs can keep them another way; `scout.claude_ai_offer` measures it on each run.
+CONNECTORS_WARNING = (
+    "Heads up: scheduled runs that sign in with a long-lived token get none of your claude.ai "
+    "connectors (Granola, Slack, Gmail…). Claude Code loads those only for your interactive Claude "
+    "login. MCP servers you added yourself (claude mcp add) still work."
+)
+CONNECTORS_NOTE = (
+    "Runs that use this token get none of your claude.ai connectors; to get them back: scoutctl auth clear"
+)
 # `scoutctl auth status --json` and the `status` inside `auth sign-in` / `verify` / `clear --json` (#894).
 STATUS_SCHEMA_VERSION = 1
 KEYCHAIN_SERVICE = "scout-claude-oauth-token"
@@ -268,6 +279,153 @@ def _read_created_at(path: Path) -> datetime | None:
     return created if created.tzinfo else created.replace(tzinfo=UTC)
 
 
+def parse_utc(raw: object) -> datetime | None:
+    """An ISO 8601 time with a zone (``…Z`` or an offset) as UTC; None for anything else, a time without a zone too."""
+    if not isinstance(raw, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.astimezone(UTC) if parsed.tzinfo else None
+
+
+# --- the interactive Claude login ("Sign in to Claude again") -------------------------
+
+LOGIN_METHOD_UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True)
+class LoginState:
+    """The interactive Claude login as ``claude auth status --json`` described it (scout.claude_login).
+
+    ``method`` is the CLI's ``authMethod`` (``claude.ai``, ``oauth_token``, ``api_key``, ``none`` …) or ``unknown``
+    when the CLI couldn't be read, with ``problem`` saying why. ``org_id`` is only for comparing accounts inside the
+    engine: no document carries it.
+    """
+
+    checked_at: datetime
+    method: str
+    logged_in: bool
+    ends_at: datetime | None
+    email: str | None
+    problem: str | None
+    org_id: str | None = field(default=None, repr=False)
+
+    @property
+    def known(self) -> bool:
+        return self.method != LOGIN_METHOD_UNKNOWN
+
+    def days_left(self, now: datetime) -> int | None:
+        """Whole days until the login ends (negative once it has), or None when the end is unknown."""
+        return (self.ends_at - now).days if self.ends_at else None
+
+    def to_dict(self, now: datetime | None = None) -> dict:
+        """The ``login`` block of ``auth status --json``; ``days_left`` counted from ``now``, else from the read."""
+        return {
+            "method": self.method,
+            "logged_in": self.logged_in,
+            "ends_at": iso_z(self.ends_at) if self.ends_at else None,
+            "days_left": self.days_left(now or self.checked_at),
+            "checked_at": iso_z(self.checked_at),
+            "email": self.email,
+            "problem": self.problem,
+        }
+
+
+# ~/.local/state/scout/<LOGIN_STATE_NAME>, an owner store (hook_paths.CLAUDE_LOGIN_NAME): health's warning before
+# the login lapses reads it, so no run may write it. Holds no email, no organization, nothing secret.
+LOGIN_STATE_NAME = "scout-claude-login.json"
+LOGIN_RECORD_SCHEMA_VERSION = 1
+LOGIN_RECORD_SOURCES = ("auth-status", "auth-login", "prepare-run")
+
+
+@dataclass(frozen=True)
+class LoginRecord:
+    schema_version: int
+    checked_at: datetime
+    method: str
+    ends_at: datetime | None
+    source: str
+
+
+def login_state_path(home: Path | None = None) -> Path:
+    """The record's path under ``home``, else under the account's home (never ``$HOME``: a run sets its own)."""
+    if home is None:
+        from scout.kb import hook_paths
+
+        home = hook_paths.account_home()
+    return home / ".local" / "state" / "scout" / LOGIN_STATE_NAME
+
+
+def _not_the_owner() -> str | None:
+    """Why this process isn't shown to be the owner's, or None. A check that fails is not the owner."""
+    from scout import paths
+    from scout.sandbox import broker
+
+    try:
+        return broker.scheduled_caller(broker.owner_env(os.environ), paths.data_dir())
+    except Exception as e:  # noqa: BLE001 - can't tell is not the owner
+        return f"the owner check failed ({type(e).__name__})"
+
+
+def record_login_state(
+    state: LoginState, *, source: str, home: Path | None = None, owner_checked: bool = False
+) -> bool:
+    """Write ``state`` to the record (atomic, 0600). An unknown state is never written; False when nothing was
+    (unknown, a caller that isn't the owner, or the store can't be written: a run's sandbox, an account with no
+    home). ValueError on an unknown ``source``.
+
+    Only the owner writes it (``broker.scheduled_caller``, as ``auth_cache.record`` asks): a scheduled run reads
+    its own login, not the owner's, and a fake ``claude`` must not be able to push the end date out.
+    ``owner_checked``: the caller has just shown it is the owner, so the check (a ``ps``) isn't run twice."""
+    if source not in LOGIN_RECORD_SOURCES:
+        raise ValueError(f"unknown login record source: {source!r}")
+    if not state.known or (not owner_checked and _not_the_owner()):
+        return False
+    from scout import safe_write
+
+    path = login_state_path(home)
+    doc = {
+        "schema_version": LOGIN_RECORD_SCHEMA_VERSION,
+        "checked_at": iso_z(state.checked_at),
+        "method": state.method,
+        "ends_at": iso_z(state.ends_at) if state.ends_at else None,
+        "source": source,
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        safe_write.atomic_write_text(path, json.dumps(doc, indent=2) + "\n", mode=0o600)
+    except OSError:
+        return False
+    return True
+
+
+def read_login_record(home: Path | None = None) -> LoginRecord | None:
+    """The record, or None when it is missing or malformed."""
+    try:
+        raw = json.loads(login_state_path(home).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    version, method, source = raw.get("schema_version"), raw.get("method"), raw.get("source")
+    checked = parse_utc(raw.get("checked_at"))
+    ends_raw = raw.get("ends_at")
+    ends = parse_utc(ends_raw)
+    if (
+        type(version) is not int
+        or version != LOGIN_RECORD_SCHEMA_VERSION
+        or not isinstance(method, str)
+        or not method
+        or source not in LOGIN_RECORD_SOURCES
+        or checked is None
+        or (ends_raw is not None and ends is None)
+    ):
+        return None
+    return LoginRecord(version, checked, method, ends, source)
+
+
 @dataclass(frozen=True)
 class AuthStatus:
     """How scheduled runs authenticate. Never carries the token."""
@@ -279,6 +437,8 @@ class AuthStatus:
     expires_at: datetime | None
     days_left: int | None
     problems: tuple[str, ...]
+    # The interactive login, when the caller read it (``auth status``, ``auth login``); None otherwise.
+    login: LoginState | None = None
 
     @property
     def expiring(self) -> bool:
@@ -318,6 +478,7 @@ class AuthStatus:
             "days_left": self.days_left,
             "expiring": self.expiring,
             "problems": list(self.problems),
+            "login": self.login.to_dict() if self.login else None,
         }
 
 
@@ -418,6 +579,7 @@ def store_pasted(store: TokenStore, pasted: str, *, say: Callable[[str], None], 
         return 2
     say(status(store, now=now).describe())
     say("Scheduled runs use it from the next run on. Go back to your Claude login with: scoutctl auth clear")
+    say(CONNECTORS_NOTE)
     return 0
 
 
@@ -429,9 +591,13 @@ def setup_token(
     run: Callable[[list[str]], int],
     read_secret: Callable[[str], str],
     say: Callable[[str], None],
+    confirm: Callable[[str], bool] | None = None,
     now: datetime | None = None,
 ) -> int:
-    """Run `claude setup-token`, then store the token the user pastes back. Returns the CLI's exit code."""
+    """Run `claude setup-token`, then store the token the user pastes back. Returns the CLI's exit code.
+
+    Says first that token runs lose the claude.ai connectors, and with ``confirm`` asks before going on.
+    """
     if not interactive:
         say(
             "scoutctl auth setup-token needs a terminal: `claude setup-token` signs you in through your browser. "
@@ -444,6 +610,10 @@ def setup_token(
         "your browser and prints a token that lasts a year."
     )
     say(f"Scout keeps it in {store.location}, outside your vault, for scheduled runs.")
+    say(CONNECTORS_WARNING)
+    if confirm is not None and not confirm("Switch scheduled runs to a long-lived token anyway?"):
+        say("Nothing changed; scheduled runs keep their current sign-in.")
+        return 1
     try:
         code = run([claude_bin, "setup-token"])
     except OSError as e:

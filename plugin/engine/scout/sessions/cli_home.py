@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -96,6 +97,12 @@ def transcript_paths(claude_home: Path) -> dict[str, Path]:
     return out
 
 
+def encode_dirname(path: str) -> str:
+    """Claude Code's project-dir encoding: every non-alphanumeric character (``/``, ``.``,
+    ``_``, space, …) becomes ``-``. Lossy, so it is only ever compared, never decoded."""
+    return re.sub(r"[^A-Za-z0-9]", "-", path)
+
+
 def project_path_from_dirname(dirname: str) -> str:
     """Decode Claude Code's project-dir naming back into a filesystem path.
 
@@ -111,6 +118,7 @@ def project_path_from_dirname(dirname: str) -> str:
 __all__ = [
     "LiveProcess",
     "default_claude_home",
+    "encode_dirname",
     "load_live_processes",
     "pid_alive",
     "project_path_from_dirname",

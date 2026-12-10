@@ -32,11 +32,15 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from contextlib import contextmanager
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -45,6 +49,7 @@ from typing import Any
 from urllib.parse import unquote
 
 from scout.kb import agent_query as aq
+from scout.kb import timing
 from scout.kb.reader import is_delegate_id
 from scout.plural import noun
 
@@ -54,13 +59,32 @@ HEALTH = "/healthz"
 # Newest first. A client that asks for one of these gets it; any other gets the newest.
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 MAX_BODY = 1 << 20
-# How long a call waits for the one before it. Calls run one at a time, and an
-# HTTP client that gives up doesn't stop the call it sent: without a limit, one
-# slow call (or a client retrying it) left every later call hanging with no answer.
+# How many read calls run at once. Reads run side by side, so one slow search no longer
+# holds up an `info` or a `get` behind it; a call beyond these waits for a free one.
+WORKERS = 4
+# How long a read may take before its client gets an answer anyway: well inside the time a
+# connector waits. An HTTP client that gives up doesn't stop the call it sent, so a call
+# that runs past this keeps running and its answer is kept for the retry (LATE_KEEP_S).
+CALL_TIMEOUT_S = 40.0
+# How long, from the start of the call, a search scans before it ranks what it found
+# (canonical notes first): a partial answer in time beats a whole one after the client left.
+SEARCH_BUDGET_S = 20.0
+# How long an answer that came after its client stopped waiting is kept for the same call.
+LATE_KEEP_S = 300.0
+# Proposals write the inbox clone and push: one at a time, and one waits this long for its turn.
 BUSY_WAIT_S = 45.0
 # How long a proposal's push to its inbox may take in all. It runs outside the lock, so other calls answer
 # meanwhile; a proposal that doesn't get out in time stays committed in the clone for the next push.
 PUSH_WITHIN_S = 60.0
+# The arguments a call's log line may show: counts and choices, never a name, a path or words.
+# Each is shown only once it has the shape the verb accepts (:func:`_logged_arg`), else as ``?``.
+_LOGGED_ARGS = ("scope", "limit", "hops", "since", "max_bytes")
+# The ``since`` forms ``changes`` takes (scout.kb.delta): a duration, a date, or a full commit sha.
+_SINCE_SHAPES = (
+    re.compile(r"\d{1,6}[hdw]", re.ASCII),
+    re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?", re.ASCII),
+    re.compile(r"[0-9a-f]{40}"),
+)
 # Browser origins allowed to call (a request with no Origin header, as a connector's backend sends, always is).
 DEFAULT_ORIGINS = ("https://claude.ai", "https://claude.com")
 
@@ -212,7 +236,10 @@ TOOLS: tuple[dict[str, Any], ...] = (
         "title": "Search Scout",
         "description": "Find the notes in the owner's Scout knowledge base that best match some plain words "
         "(not a regex), best first: canonical project, person and topic notes outrank logs and archives. Each "
-        "result has its path, title, freshness and up to three matching lines. Follow up with `get`.",
+        "result has its path, title, freshness and up to three matching lines. Follow up with `get`. A search "
+        "that runs out of time answers with what it found so far: `partial` is then true and `searched_notes` "
+        "says how many of `notes_in_scope` it read (canonical notes first), so the answer isn't exhaustive; "
+        "narrow the scope or ask again.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -417,8 +444,11 @@ def _arg(args: Mapping[str, Any], key: str, kind: type, default: Any = None) -> 
     return value
 
 
-def _verb(name: str, args: Mapping[str, Any]) -> Callable[[Path, str, str], aq.QueryResult]:
-    """The call ``name`` with ``args`` makes: ``body(vault, reader, agent)``. ``QueryError`` (2) on bad args."""
+def _verb(
+    name: str, args: Mapping[str, Any], deadline: float | None = None
+) -> Callable[[Path, str, str], aq.QueryResult]:
+    """The call ``name`` with ``args`` makes: ``body(vault, reader, agent)``. ``QueryError`` (2) on bad args.
+    ``deadline`` (a :func:`time.monotonic` value) is when a search stops scanning and ranks what it found."""
     allowed = set(next(t for t in TOOLS if t["name"] == name)["inputSchema"]["properties"])
     extra = sorted(set(args) - allowed)
     if extra:
@@ -427,7 +457,7 @@ def _verb(name: str, args: Mapping[str, Any]) -> Callable[[Path, str, str], aq.Q
         return lambda v, who, agent: aq.info(v, who, agent)
     if name == "search":
         words, scope, limit = _arg(args, "query", str), _arg(args, "scope", str, "kb"), _arg(args, "limit", int, 10)
-        return lambda v, who, _a: aq.search(v, who, words, scope, limit)
+        return lambda v, who, _a: aq.search(v, who, words, scope, limit, deadline=deadline)
     if name == "get":
         ref, max_bytes = _arg(args, "ref", str), _arg(args, "max_bytes", int, aq.DEFAULT_MAX_BYTES)
         return lambda v, who, _a: aq.get(v, who, ref, max_bytes)
@@ -538,6 +568,38 @@ class _Busy(Exception):
     """The call before this one held the lock for longer than the server waits."""
 
 
+def _stderr(line: str) -> None:
+    print(line, file=sys.stderr, flush=True)
+
+
+# (agent, tool, arguments, reader, policy): a kept or shared answer goes only to the same call made by the
+# same agent, reading as the same reader under the same privacy policy (:func:`_policy_fingerprint`).
+CallKey = tuple[str, str, str, str, str]
+
+
+def _policy_fingerprint(vault: Path) -> str:
+    """What the reader a call gets, and what it may see, depend on: the privacy policy (``scout-config.yaml``'s
+    ``privacy:``) and which ``profile: owner`` delegates the owner has trusted. Read afresh on every call, as
+    :func:`scout.kb.agent_query.reader_for` reads it."""
+    from scout.kb.privacy import load_policy
+    from scout.kb.read import policy_hash
+
+    policy = load_policy(vault)
+    trusted = ",".join(sorted(d.id for d in policy.delegates if d.trusted))
+    return hashlib.sha256(f"{policy_hash(policy)}\n{trusted}".encode()).hexdigest()
+
+
+def _logged_arg(key: str, value: Any) -> str:
+    """``value`` as a call's log line may show it: only in a shape the verb accepts, else ``?``. Never
+    a client's free text, so never a word it searched for or a line break that would forge a log line."""
+    if key == "scope":
+        return value if isinstance(value, str) and value in aq.SCOPES else "?"
+    if key == "since":
+        ok = isinstance(value, str) and any(p.fullmatch(value.strip()) for p in _SINCE_SHAPES)
+        return value.strip() if ok else "?"
+    return str(value) if isinstance(value, int) and not isinstance(value, bool) else "?"
+
+
 class ScoutMCP:
     """The MCP server's logic, without the socket: :meth:`handle` takes one HTTP request's parts."""
 
@@ -548,6 +610,9 @@ class ScoutMCP:
         env: Mapping[str, str],
         origins: Iterable[str] = DEFAULT_ORIGINS,
         inboxes: Mapping[str, Path] | None = None,
+        *,
+        workers: int = WORKERS,
+        log: Callable[[str], None] | None = None,
     ) -> None:
         self.vault = vault
         self.tokens = tokens
@@ -555,12 +620,25 @@ class ScoutMCP:
         self.origins = frozenset(o.rstrip("/").lower() for o in origins)
         # agent -> its inbox clone: that agent may propose (a delegate's agent only; see propose()).
         self.inboxes = dict(inboxes or {})
-        # One call at a time: the reads share caches and the audit log is appended line by line.
+        # Where each call's timing line goes (make_server points it at the server's log).
+        self.log: Callable[[str], None] | None = log
+        # Reads run side by side on a few workers: they write nothing but the audit log (one
+        # O_APPEND write per line) and the privacy index (replaced atomically, and labelled by
+        # one caller at a time: scout.kb.read.all_labels). The same call asked again while it
+        # runs (a client retrying) waits for that run instead of starting another.
+        self.call_timeout = CALL_TIMEOUT_S
+        self.search_budget = SEARCH_BUDGET_S
+        self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="scout-mcp-call")
+        self._calls = threading.Lock()  # guards the three maps below
+        self._running: dict[CallKey, Future[tuple[dict[str, Any], int]]] = {}
+        self._waiting: dict[CallKey, int] = {}
+        self._late: dict[CallKey, tuple[float, tuple[dict[str, Any], int]]] = {}
+        # Proposals one at a time: each writes the inbox clone and pushes it.
         self._lock = threading.Lock()
         self.busy_wait = BUSY_WAIT_S
         self.push_within = PUSH_WITHIN_S
         # One writer per inbox clone: a push rebases the clone, so the next proposal waits for it (only that
-        # agent's proposals wait; the reads take the main lock alone). Taken before the main lock, always.
+        # agent's proposals wait; reads run on the pool and take neither lock). Taken before the main lock, always.
         self._clone_locks = {a: threading.Lock() for a in self.inboxes}
 
     # -- HTTP -----------------------------------------------------------------------
@@ -680,7 +758,136 @@ class ScoutMCP:
             self._lock.release()
 
     def call(self, agent: str, name: str, args: Mapping[str, Any]) -> tuple[dict[str, Any], int]:
-        """Run one verb as ``agent``: ``(envelope, exit code)``, audited like ``scoutctl query``."""
+        """Run one read verb as ``agent``: ``(envelope, exit code)``, audited like ``scoutctl query``.
+
+        It runs on a worker, beside other calls. Past :attr:`call_timeout` the client gets a
+        ``timed_out`` error instead of no answer; the call goes on, and the same call asked
+        again gets its answer (waiting for it if it is still running). A call that never got a
+        worker in that time gets ``busy`` and doesn't run, unless another caller still waits for it.
+
+        The reader is resolved here, before the call is keyed, and the key holds it and the privacy
+        policy's fingerprint: an answer built under one view never goes to a call made under another
+        (the owner narrowed the policy, or dropped the agent from ``privacy.delegates``, meanwhile).
+        """
+        who: str | None
+        try:
+            who = aq.reader_for(agent, self.vault, self.env)
+        except aq.QueryError:
+            who = None  # refused: _read resolves it again and answers with the refusal, as it always has
+        policy = _policy_fingerprint(self.vault)
+        key: CallKey = (agent, name, json.dumps(args, sort_keys=True, default=str), who or "", policy)
+        with self._calls:
+            now = time.monotonic()
+            for k in [k for k, (at, _) in self._late.items() if now - at > LATE_KEEP_S]:
+                del self._late[k]
+            kept = self._late.pop(key, None)
+            if kept is not None:
+                self._log(f"call {name} {agent}: the answer kept from an earlier call that ran long")
+                return kept[1]
+            future = self._running.get(key)
+            if future is None:
+                future = self._pool.submit(self._run, key, agent, name, dict(args), now, who)
+                self._running[key] = future
+            self._waiting[key] = self._waiting.get(key, 0) + 1
+        try:
+            return future.result(timeout=self.call_timeout)
+        except FutureTimeout:
+            if future.done():  # finished as the wait ran out
+                return future.result()
+            with self._calls:  # never got a worker: nothing ran, nothing to keep, unless another caller waits on
+                cancelled = self._waiting.get(key, 1) <= 1 and future.cancel()
+                if cancelled and self._running.get(key) is future:
+                    del self._running[key]
+            if cancelled:
+                return self._refusal(name, agent, "busy", "Scout is answering other calls")
+            return self._refusal(
+                name, agent, "timed_out",
+                f"Scout is still working on this {name}; ask again in a minute and the answer will be ready",
+            )  # fmt: skip
+        except CancelledError:  # another caller's wait for the same call cancelled it
+            return self._refusal(name, agent, "busy", "Scout is answering other calls")
+        finally:
+            with self._calls:
+                left = self._waiting.get(key, 1) - 1
+                if left:
+                    self._waiting[key] = left
+                else:
+                    self._waiting.pop(key, None)
+
+    @staticmethod
+    def _refusal(name: str, agent: str, kind: str, why: str) -> tuple[dict[str, Any], int]:
+        if kind == "busy":
+            why += f"; try {name} again in a minute"
+        err = aq.QueryError(kind, why, 2)
+        return aq.envelope(name, agent, None, error=err), err.code
+
+    def _log(self, line: str) -> None:
+        (self.log or _stderr)(line)
+
+    def _run(
+        self, key: CallKey, agent: str, name: str, args: dict[str, Any], started: float, who: str | None
+    ) -> tuple[dict[str, Any], int]:
+        """One call on a worker: the verb, its audit line and its timing line. Its answer is kept
+        for a retry when nobody is waiting for it any more (not an "ask again": the retry runs afresh)."""
+        queued = time.monotonic() - started
+        begun = time.monotonic()
+        answer: tuple[dict[str, Any], int] | None = None
+        with timing.recording() as spent:
+            try:
+                answer = self._read(agent, name, args, started, who)
+            finally:
+                with self._calls:
+                    if self._running.get(key) is not None:
+                        del self._running[key]
+                    kept = (
+                        answer is not None
+                        and self._waiting.get(key, 0) == 0
+                        and answer[0].get("error", {}).get("kind") != "timed_out"
+                    )
+                    if answer is not None and kept:
+                        self._late[key] = (time.monotonic(), answer)
+                self._log_call(name, agent, args, answer, time.monotonic() - begun, queued, kept, spent)
+        assert answer is not None  # an exception has left above, after its log line
+        return answer
+
+    def _log_call(
+        self,
+        name: str,
+        agent: str,
+        args: Mapping[str, Any],
+        answer: tuple[dict[str, Any], int] | None,
+        took: float,
+        queued: float,
+        kept: bool,
+        spent: timing.Timings,
+    ) -> None:
+        """``call search duet scope=all limit=10: ok in 1234ms (labels 900ms, grep 300ms; ...; results=10)``"""
+        envelope = answer[0] if answer is not None else {}
+        if answer is None:
+            state = "failed"
+        elif answer[1] < 2:
+            state = "ok"
+        else:
+            state = f"error {envelope.get('error', {}).get('kind')}"
+        results = envelope.get("results")
+        counts = [f"results={len(results)}"] if isinstance(results, list) else []
+        if envelope.get("partial"):
+            counts.append(f"partial: searched {envelope.get('searched_notes')} of {envelope.get('notes_in_scope')}")
+        shown = "".join(f" {k}={_logged_arg(k, args[k])}" for k in _LOGGED_ARGS if k in args)
+        line = f"call {name} {agent}{shown}: {state} in {round(took * 1000)}ms"
+        if queued >= 0.05:
+            line += f", after {round(queued * 1000)}ms waiting for a worker"
+        detail = "; ".join(p for p in (spent.summary(), " ".join(counts)) if p)
+        if detail:
+            line += f" ({detail})"
+        if kept:
+            line += "; the client had stopped waiting, so the answer is kept for its retry"
+        self._log(line)
+
+    def _read(
+        self, agent: str, name: str, args: Mapping[str, Any], started: float, reader: str | None = None
+    ) -> tuple[dict[str, Any], int]:
+        """The call, read as ``reader`` (the one :meth:`call` keyed it by), else as the reader resolved now."""
         from scout.errors import KBError
         from scout.kb.read import Output, audit
         from scout.kb.reader import resolve_reader
@@ -688,30 +895,29 @@ class ScoutMCP:
         command = f"mcp-{name}"
         audit_args = [command, *(f"{k}={args[k]}" for k in sorted(args))]
         who: str | None = None
-        with self._turn():
-            try:
-                body = _verb(name, args)
-                who = aq.reader_for(agent, self.vault, self.env)
-                result = body(self.vault, who, agent)
-            except (aq.QueryError, KBError) as e:
-                err = e if isinstance(e, aq.QueryError) else aq.QueryError("kb_error", str(e), 2)
-                audit(
-                    self.vault,
-                    who or resolve_reader(None, self.env),
-                    command,
-                    audit_args,
-                    Output(data=None, denied=1 if err.code == 3 else 0),
-                    agent=agent,
-                )
-                return aq.envelope(name, agent, who, error=err), err.code
+        try:
+            body = _verb(name, args, deadline=started + self.search_budget)
+            who = reader if reader is not None else aq.reader_for(agent, self.vault, self.env)
+            result = body(self.vault, who, agent)
+        except (aq.QueryError, KBError) as e:
+            err = e if isinstance(e, aq.QueryError) else aq.QueryError("kb_error", str(e), 2)
             audit(
                 self.vault,
-                who,
+                who or resolve_reader(None, self.env),
                 command,
                 audit_args,
-                Output(data=None, labels=result.labels, denied=result.denied),
+                Output(data=None, denied=1 if err.code == 3 else 0),
                 agent=agent,
             )
+            return aq.envelope(name, agent, who, error=err), err.code
+        audit(
+            self.vault,
+            who,
+            command,
+            audit_args,
+            Output(data=None, labels=result.labels, denied=result.denied),
+            agent=agent,
+        )
         # through JSON once, so dates and paths come out as the strings the text form shows
         envelope = json.loads(json.dumps(aq.envelope(name, agent, who, result), default=str))
         return envelope, result.code
@@ -829,8 +1035,11 @@ def _handler(app: ScoutMCP, log: Callable[[str], None]) -> type[BaseHTTPRequestH
 
 
 def make_server(app: ScoutMCP, host: str, port: int, log: Callable[[str], None] | None = None) -> ThreadingHTTPServer:
-    """A bound, not yet serving, HTTP server for ``app``. ``port=0`` picks a free port."""
-    out = log or (lambda line: print(line, file=sys.stderr, flush=True))
+    """A bound, not yet serving, HTTP server for ``app``. ``port=0`` picks a free port. ``log`` gets
+    one line per request and, unless ``app`` has its own, one per tool call with where its time went."""
+    out = log or _stderr
+    if app.log is None:
+        app.log = out
     server = ThreadingHTTPServer((host, port), _handler(app, out))
     server.daemon_threads = True
     return server

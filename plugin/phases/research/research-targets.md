@@ -77,7 +77,7 @@ With no `active` thread, a run answers comments (Step 1b) and proposes (Step 1f)
 
 ## Step 1f: Propose threads
 
-Propose when a source below applies, or when fewer threads are `active` than `lab.target_threads` (default 5). Make at most 2 proposals per run (`lab.max_proposals_per_run`). At most 5 may be open at once (`lab.max_open_proposals`): `lab propose` refuses beyond that.
+Propose when a source below applies, or when fewer threads are `active` than `lab.target_threads` (default 5). Make at most 2 proposals per run (`lab.max_proposals_per_run`). At most 10 may be open at once (`lab.max_open_proposals`, default 10): `lab propose` refuses beyond that.
 
 ```bash
 scripts/scoutctl lab propose --slug <slug> --title "…" --question "…" --open "…" --open "…" [--evidence <note>=<why>] [--visibility private]

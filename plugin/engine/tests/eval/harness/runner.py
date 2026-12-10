@@ -132,6 +132,10 @@ def allowed_tools(vault: Path, servers: set[str]) -> list[str]:
     root = f"/{vault}"  # the "//abs/path" form is absolute (spec §4.3)
     tools = [f"Read({root}/**)", f"Edit({root}/**)", f"Write({root}/**)", "Glob", "Grep", "ToolSearch"]
     tools += [f"Bash({t} *)" for t in _BASH_TOOLS]
+    # A leading `cd <vault>` (#615): the session already runs there, so it is a no-op, and Claude Code checks
+    # each part of a compound command on its own, so `cd <vault> && git log` needs only this beside `git *`.
+    # Exactly the vault, never `cd *`: a cd elsewhere would move where a later part's relative paths land.
+    tools += [f"Bash(cd {q}{p}{q})" for p in dict.fromkeys((str(vault), str(vault.resolve()))) for q in ("", '"')]
     tools += [
         f"Bash({vault}/scripts/*)",
         "Bash(scripts/*)",
