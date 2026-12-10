@@ -286,9 +286,18 @@ def _deny_sqlite(form: str) -> str:
 
 
 def _deny_shield_chars(form: str) -> str:
+    what, _, char = form.partition(": ")
     return (
-        f"{MARK} In a scheduled run, a command can't hold {form}: the gate marks quoted text with them, so it can't "
-        "read one as written. Use another character."
+        f"{MARK} In a scheduled run, a command can't hold {char or 'it'}, {what}: the gate marks quoted text with "
+        "U+E000 to U+E006, so it can't read one as written. Some icon fonts use them; write it another way."
+    )
+
+
+def _deny_heredoc_unended(form: str) -> str:
+    return (
+        f"{MARK} In a scheduled run, every here-document needs an end line the gate can find ({form}). Write its "
+        "word plainly or quote all of it (`<<EOF`, `<<'EOF'`), and end the body with a line that is that word. "
+        "An arithmetic shift `<<` in `$((…))` reads as one too: multiply by a power of two instead."
     )
 
 
@@ -580,10 +589,12 @@ def _deny_path_word(form: str) -> str:
 
 def _deny_skip_form(form: str) -> str:
     from scout.kb import hook_paths as hp
-    from scout.kb.live_run import BUILT_COMMAND, GIT_FORM, PATH_FORM, SHIELD_CHARS, SQLITE_UNCHECKED
+    from scout.kb.live_run import BUILT_COMMAND, GIT_FORM, HEREDOC_UNENDED, PATH_FORM, SHIELD_CHARS, SQLITE_UNCHECKED
 
     if form.startswith(GIT_FORM):
         return _deny_git_form(form)
+    if form.startswith(SHIELD_CHARS):
+        return _deny_shield_chars(form)
     if form == PATH_FORM:
         return _deny_path_word(form)
     if form.startswith(hp.UNPACKED):
@@ -607,7 +618,7 @@ def _deny_skip_form(form: str) -> str:
         hp.INSTALLED_SCRIPTS: _deny_engine,
         BUILT_COMMAND: _deny_built_command,
         SQLITE_UNCHECKED: _deny_sqlite,
-        SHIELD_CHARS: _deny_shield_chars,
+        HEREDOC_UNENDED: _deny_heredoc_unended,
         hp.PYTHON_STARTUP: _deny_python_startup,
         hp.STARTUP: _deny_startup,
         hp.HARD_LINK: _deny_hard_link,

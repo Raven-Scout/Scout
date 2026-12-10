@@ -457,7 +457,6 @@ _ARITH_OPS = {"=", "+=", "-=", "*=", "/=", "%=", "<<=", ">>=", "&=", "|=", "^=",
 _SEGMENTS = re.compile(r"&&|\|\||(?<!\\)[;\n`]|(?<!>&)(?<![>\\])\|&?|\$\(|(?<!\\)\(|(?<!\\)\)")
 # An "&" that isn't the first half of "&&" or "&>". Whether it backgrounds is _backgrounds' call.
 _AMPERSAND = re.compile(r"&(?![&>])")
-_HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)\s*(?:'([^']+)'|\"([^\"]+)\"|\\?([A-Za-z_][\w.-]*))")
 _ASSIGN = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=")
 _DETACH = {
     "nohup", "setsid", "disown", "launchctl", "osascript", "open", "tmux", "screen", "script", "at", "batch",
@@ -822,6 +821,8 @@ SQLITE_UNCHECKED = "a sqlite3 command the gate can't check"
 # The characters the gate marks quoted text with (_SHIELD, UNSHIELD): one written in a command would read as a quote
 # mark that isn't there (`select 1 as \ue002, readfile(…)` hid the call in a bracketed name: #911 review, round 7).
 SHIELD_CHARS = "a character the gate keeps for itself (U+E000 to U+E006)"
+# A here-document whose end the gate can't find (_unended_heredoc): #911 review, round 8.
+HEREDOC_UNENDED = "a here-document the gate can't find the end of"
 _SHIELD_CHARS = re.compile("[\ue000-\ue006]")
 SCRIPT_PLAIN = "script_plain"  # the same, for a run that isn't bare (_bare_run): never trusted
 # An operand handed to a script that isn't Scout's own: a KB note there is recorded (the gate: script_kb_operand),
@@ -924,7 +925,73 @@ def _one_name_output(body: str) -> str | None:
     return ANY_NAME if iso and not formats else None
 
 
-_HEREDOC_AT = re.compile(r"<<(-?)\s*(?:'([^']+)'|\"([^\"]+)\"|\\?([A-Za-z_][\w.-]*))")
+_WORD_END = " \t\n;&|()<>"
+
+
+def heredoc_op(s: str, i: int) -> tuple[int, bool, str | None, bool] | None:
+    """The here-document operator ``<<`` or ``<<-`` at ``s[i]`` and its word, as the shell reads them: where the
+    word ends, whether tabs are stripped, the delimiter (None where the gate can't be sure of it), and whether any of
+    the word is quoted (then the body doesn't expand). None when no word follows.
+
+    The delimiter is the whole word with its quotes taken off, every piece joined, as bash and zsh read it
+    (measured): ``E'O'F``, ``"E"OF``, ``E\\OF``, ``$'EOF'`` and ``EOF''`` are all ``EOF``, and ``E$X`` is itself.
+    Reading only the first piece (``E``) found no end line, so the body's lines were read as commands and the
+    command it feeds got none (#911 review, round 8, D1). The shells disagree on ``$"…"`` (bash drops the ``$``),
+    and a backslash in ``$'…'``, a backquote or an unclosed quote is past what the gate reads: no delimiter."""
+    n, j = len(s), i + 2
+    strip = s.startswith("-", j)
+    j += strip
+    while j < n and s[j] in " \t":
+        j += 1
+    start, out, quoted, sure = j, [], False, True
+    while j < n and s[j] not in _WORD_END:
+        c = s[j]
+        if c == "'" or s.startswith("$'", j) or c == '"' or s.startswith('$"', j):
+            ansi, q = c == "$", s[j + 1] if c == "$" else c
+            k = j + 1 + ansi
+            while k < n and s[k] != q:
+                k += 2 if s[k] == "\\" and (q == '"' or ansi) else 1
+            if k >= n:
+                return None
+            inner = s[j + 1 + ansi : k]
+            if q == '"':
+                sure = sure and not ansi and "$" not in inner and "`" not in inner
+                inner = re.sub(r'\\([\\"$`])', r"\1", inner).replace("\\\n", "")
+            elif ansi and "\\" in inner:
+                sure = False
+            out.append(inner)
+            quoted, j = True, k + 1
+        elif c == "\\":
+            out.append(s[j + 1 : j + 2].replace("\n", ""))
+            quoted, j = True, j + 2
+        else:
+            sure = sure and c != "`"
+            out.append(c)
+            j += 1
+    if j == start:
+        return None
+    sure = sure and "$$" not in s[start:j]  # `$$'…'`: the shells split its quotes differently (_quoted_spans)
+    return j, strip, "".join(out) if sure else None, quoted
+
+
+def _unended_heredoc(command: str) -> bool:
+    """Whether a here-document in ``command`` has no delimiter line the gate can find, in either reading of
+    ``$$'`` (or the two readings find different ones). The shell would read its body to the end of the input, but
+    the gate would read those lines as commands and give the command it feeds no input, so it is refused (#911
+    review, round 8). A marker left where a body was cut out already is not one."""
+    if "<<" not in command:
+        return False
+    readings = [_heredocs(command, even_dollars_escape=False)]
+    if "$" in command and "'" in command:
+        readings.append(_heredocs(command, even_dollars_escape=True))
+        if set(readings[0]) != set(readings[1]):
+            return True
+    for docs in readings:
+        for at, _end, _expands, body, _body_end, _after in docs:
+            op = heredoc_op(command, at)
+            if body < 0 and not (op and op[2] and _HD_MARK.fullmatch(op[2])):
+                return True
+    return False
 
 
 def _quoted_spans(text: str, *, even_dollars_escape: bool = False) -> list[tuple[int, int]]:
@@ -973,7 +1040,7 @@ def _mask_quoted(text: str, *, even_dollars_escape: bool = False) -> str:
     return "".join(out)
 
 
-_Pending = list[tuple[int, str, bool]]  # here-document operators waiting for their line to end
+_Pending = list[tuple[int, str | None, bool]]  # here-document operators waiting for their line to end
 # A here-document: its operator's start and end, whether its body expands, and the body's start, its end and
 # the index after its delimiter line (all -1 when it has no body).
 _HereDoc = tuple[int, int, bool, int, int, int]
@@ -1073,10 +1140,16 @@ def _heredocs(command: str, *, even_dollars_escape: bool) -> list[_HereDoc]:
             elif c == "#" and (i == 0 or command[i - 1] in " \t\n;&|("):
                 j = command.find("\n", i, end)
                 i = end if j < 0 else j
-            elif c == "<" and (m := _HEREDOC.match(command, i)) and m.end() <= end:
-                pending.append((len(ops), m[2] or m[3] or m[4], bool(m[1])))
-                ops.append((i, m.end(), m[4] is not None and "\\" + m[4] not in m[0]))
-                i = m.end()
+            elif (
+                command.startswith("<<", i)
+                and not command.startswith("<<<", i)
+                and (i == 0 or command[i - 1] != "<")
+                and (op := heredoc_op(command, i))
+                and op[0] <= end
+            ):
+                pending.append((len(ops), op[2], op[1]))
+                ops.append((i, op[0], not op[3]))
+                i = op[0]
             else:
                 dollars = before + 1 if c == "$" else 0
                 last = c
@@ -1096,7 +1169,7 @@ def heredoc_text(command: str, at: int, body: int, body_end: int) -> str:
     return text
 
 
-def _heredoc_body(s: str, i: int, end: int, word: str, strip_tabs: bool) -> tuple[int, int] | None:
+def _heredoc_body(s: str, i: int, end: int, word: str | None, strip_tabs: bool) -> tuple[int, int] | None:
     """Where the here-document body that starts at ``i`` ends, and the index after its delimiter line; None
     when no line before ``end`` is the delimiter."""
     at = i
@@ -1121,7 +1194,7 @@ def _close(s: str, i: int, kind: str) -> int:
         while i < n and s[i] != "`":
             i += 2 if s[i] == "\\" else 1
         return min(i, n)
-    pending: list[tuple[str, bool]] = []
+    pending: list[tuple[str | None, bool]] = []
     while i < n:
         c = s[i]
         if c == "\\":
@@ -1151,10 +1224,10 @@ def _close(s: str, i: int, kind: str) -> int:
         elif c == "#" and (i == 0 or s[i - 1] in " \t\n;&|("):
             j = s.find("\n", i)
             i = n if j < 0 else j
-        elif s.startswith("<<", i) and not s.startswith("<<<", i) and (m := _HEREDOC_AT.match(s, i)):
-            if not _HD_MARK.fullmatch(m[4] or ""):  # a marker's body is cut out already: no lines to skip
-                pending.append((m[2] or m[3] or m[4], bool(m[1])))
-            i = m.end()
+        elif s.startswith("<<", i) and not s.startswith("<<<", i) and (op := heredoc_op(s, i)):
+            if not _HD_MARK.fullmatch(op[2] or ""):  # a marker's body is cut out already: no lines to skip
+                pending.append((op[2], op[1]))
+            i = op[0]
         elif c == "\n" and pending:
             i = _skip_bodies(s, i + 1, pending)
             pending = []
@@ -1163,7 +1236,7 @@ def _close(s: str, i: int, kind: str) -> int:
     return n
 
 
-def _skip_bodies(s: str, i: int, pending: list[tuple[str, bool]]) -> int:
+def _skip_bodies(s: str, i: int, pending: list[tuple[str | None, bool]]) -> int:
     for word, strip_tabs in pending:
         while i < len(s):
             end = s.find("\n", i)
@@ -8775,8 +8848,8 @@ def run_escape(
         )
         RESOLVED.clear()
     try:
-        if outer and (kb_read is not None or protect is not None) and _SHIELD_CHARS.search(command):
-            return SHIELD_CHARS  # before any reader runs: none can tell one from the marks it makes
+        if outer and (kb_read is not None or protect is not None) and (m := _SHIELD_CHARS.search(command)):
+            return f"{SHIELD_CHARS}: U+{ord(m[0]):04X}"  # before any reader runs: none can tell one from its marks
         found = _run_escape(command, depth)
         if found is None and outer:
             # zsh joins `\<newline>` (`ca\<NL>t …` is cat): judge the joined command too. The written one stays
@@ -8976,6 +9049,8 @@ def _run_escape_walk(command: str, depth: int, *, split: bool = True, arith: boo
         return TOO_MANY if _PROTECT is not None else None
     bodies: list[tuple[str, bool]] = []
     if split:
+        if (_KB_READ is not None or _PROTECT is not None) and _unended_heredoc(command):
+            return HEREDOC_UNENDED
         command, bodies = _split_heredocs(command, start=len(_STATE["bodies"]))
         _STATE["bodies"].extend(bodies)
     # Comments first, each to its raw newline (a backslash in one continues nothing: `true # \\<NL>cat x` runs

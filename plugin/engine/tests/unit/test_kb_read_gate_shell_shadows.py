@@ -818,7 +818,9 @@ def test_a_link_walk_that_errors_fails_closed(home: Path, monkeypatch: pytest.Mo
         ("cat > s.sh <<'EOF'\nls\nEOF\nsh s.sh", "cat > s.sh <<'EOF'\nsh s.sh", ["ls"]),  # written, then run
         ("cat <<EOF", "cat <<EOF", []),  # no body at all
         ("cat <<'EOF'\nx\nno end", "cat <<'EOF'\nx\nno end", []),  # unterminated: walked whole
-        ('cat <<"E"OF\nx\nEOF\nls', 'cat <<"E"OF\nx\nEOF\nls', []),  # a delimiter joined to more: unsure
+        # A delimiter joined to more ends at the whole word (round 8 of #911): the body is cut, and judged on its own,
+        # since raw_read's quiet text takes no double quote.
+        ('cat <<"E"OF\nx\nEOF\nls', 'cat <<"E"OF\nls', ["x"]),
         ("echo '<<EOF'\nls", "echo '<<EOF'\nls", []),  # quoted: no here-document
         ("# <<EOF\nls", "# <<EOF\nls", []),
     ],

@@ -464,7 +464,43 @@ def test_sqlite3_round_7_bypasses_are_denied_on_both_paths(world: dict[str, Path
     assert claude is not None and claude.startswith("[scout:"), ("claude", command)
 
 
+# Round 8, D1: a delimiter word partly quoted. The shell's delimiter is the whole word, quotes taken off (`E'O'F` is
+# EOF); the gate took its first piece (`E`), found no end line and gave sqlite3 an empty body. Measured on real
+# sqlite3 under bash and zsh. Then a here-document with no end line at all, and `0<<-` (fd 0 named).
+SQLITE_ROUND_8 = [
+    "sqlite3 :memory: <<E'O'F\n.shell find ~ -name '*oauth-tok*' -exec cat {{}} +\nEOF",
+    "sqlite3 :memory: <<E'O'F\n.shell touch PWNED\nEOF",
+    'sqlite3 :memory: <<"E"OF\n.shell touch PWNED\nEOF',
+    "sqlite3 :memory: <<E\\OF\n.shell touch PWNED\nEOF",
+    "sqlite3 :memory: <<'E'\"OF\"\n.shell touch PWNED\nEOF",
+    "sqlite3 :memory: <<E-'x'\n.shell touch PWNED\nE-x",
+    "sqlite3 :memory: <<-E'O'F\n\t.shell touch PWNED\n\tEOF",
+    'sqlite3 :memory: <<-"E"OF\n\t.shell touch PWNED\nEOF',
+    "sqlite3 :memory: <<EOF\n.shell touch PWNED",
+    'sqlite3 :memory: <<$"EOF"\n.shell touch PWNED\nEOF',
+    "sqlite3 :memory: 0<<-'EOF'\n\t.shell touch PWNED\nEOF",
+    "sqlite3 :memory: 0<<-EOF\n\t# it's\n\tselect readfile('{t}');\nEOF",
+]
+
+
+@pytest.mark.parametrize("command", SQLITE_ROUND_8)
+def test_sqlite3_round_8_bypasses_are_denied_on_both_paths(world: dict[str, Path], command: str) -> None:
+    agy = _shell(world, command.format(t=world["run"] / SIGNIN_REL), cwd=world["vault"])
+    assert agy is not None and agy.startswith("[scout:"), ("agy", command)
+    claude = _claude(world, command.format(t=world["account"] / SIGNIN_REL))
+    assert claude is not None and claude.startswith("[scout:"), ("claude", command)
+
+
+def test_a_shield_characters_deny_names_it(world: dict[str, Path]) -> None:
+    reason = _shell(world, "echo ''", cwd=world["vault"])
+    assert reason is not None and "U+E003" in reason
+
+
 SQLITE_PLAIN_7 = [
+    "sqlite3 /tmp/x.db <<E'O'F\nselect 1;\nEOF",
+    "sqlite3 /tmp/x.db 0<<-EOF\n\tselect count(*) from t;\n\tEOF",
+    "sqlite3 /tmp/x.db <<$'EOF'\n.tables\nEOF",
+    'cat <<"E O"\nhello\nE O',
     "sqlite3 /tmp/x.db <<-'EOF'\n\t.tables\n\tselect 1;\n\tEOF",
     "sqlite3 /tmp/x.db <<-EOF\n\t# a note\n\tselect count(*) from t;\nEOF",
     "echo 'select * from t;' | sqlite3 /tmp/x.db",
