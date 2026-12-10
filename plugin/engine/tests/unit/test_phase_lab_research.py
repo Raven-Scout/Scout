@@ -400,7 +400,8 @@ def test_step_3d_says_how_a_found_line_is_written() -> None:
     assert first_sentence(good) == good.split(". ", 1)[0] + "." and "…" not in first_sentence(good)
     assert ";" not in good and "→" not in good and not re.search(r"\b[QE]\d+\b", good)
     # What `scoutctl lab lint` says about a thin one, and that no command rewrites an entry.
-    assert "A `lab-writing` warning names a newest `--found` too thin to read alone" in step
+    warning = "A `lab-writing` warning names a newest `--found` too thin to read alone, or whose first sentence"
+    assert f"{warning} the page cuts" in step
     assert "no command rewrites an entry, so write the next one properly" in step
     # The experiment's timeline entry and one-line point at the same rule.
     finish = _flat(EXPERIMENTS).split("- **Timeline:**", 1)[1].split("- **Commit**", 1)[0]

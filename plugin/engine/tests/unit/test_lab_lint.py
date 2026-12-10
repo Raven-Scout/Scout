@@ -698,6 +698,26 @@ def test_a_found_line_at_the_word_limit_is_not_thin(vault: Path) -> None:
     assert len(writing_findings(vault)) == 1
 
 
+def test_a_first_sentence_the_page_would_cut_is_a_warning(vault: Path) -> None:
+    from scout.lab.studies import HEADLINE_MAX
+
+    words = "The fingerprint check caught most changed pages in the export and missed a few of them"
+    long_first = (words + " again" * 40)[: HEADLINE_MAX + 1].rstrip() + "."
+    _set_found(vault, f"{long_first} So the question stays open.")
+    [f] = writing_findings(vault)
+    assert f.check == WRITING_CHECK and f.blocking is False and f.line == 5
+    assert f.message == (
+        f"the newest Found line's first sentence is {len(long_first)} characters, and the Lab page cuts its "
+        f"headline at {HEADLINE_MAX}; put the main finding in a shorter first sentence"
+    )
+    # At the limit the page shows it whole, and a long line of short sentences is fine.
+    at_limit = long_first[: HEADLINE_MAX - 1].rstrip() + "."
+    _set_found(vault, f"{at_limit} So the question stays open.")
+    assert len(at_limit) <= HEADLINE_MAX and writing_findings(vault) == []
+    _set_found(vault, " ".join([PLAIN_FOUND] * 3))
+    assert writing_findings(vault) == []
+
+
 def test_only_the_newest_run_or_experiment_entry_is_judged(vault: Path) -> None:
     timeline = vault / TIMELINE
     old = timeline.read_text(encoding="utf-8").replace(FIXTURE_FOUND, "- **Found:** None do.")

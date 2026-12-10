@@ -31,7 +31,7 @@ After the topic notes, per thread worked:
 - `lab evidence add <slug> --target <note> --why "…"` for each topic note used.
 - One `lab timeline add <slug> --tag "research run" --did "…" --found "…" --questions "…" [--steers "…"]` per thread worked. Each field is a sentence a cold reader understands, never a commit subject or a file list; `--found` follows **Plain findings** below; `--steers`: the owner comments handled.
 - `scripts/scoutctl lab standing set <slug> --file <tmp>`: last, after `timeline add`, for every thread this run worked: rewrite Where it stands: three to five plain lines on what the thread now believes, for a reader with a minute (at most 800 characters).
-- `scripts/scoutctl lab lint`: fix the `lab-studies` warnings for the threads you worked, such as a study note whose `thread:` names no thread or a done study with no date. A `lab-writing` warning names a newest `--found` too thin to read alone: no command rewrites an entry, so write the next one properly.
+- `scripts/scoutctl lab lint`: fix the `lab-studies` warnings for the threads you worked, such as a study note whose `thread:` names no thread or a done study with no date. A `lab-writing` warning names a newest `--found` too thin to read alone, or whose first sentence the page cuts: no command rewrites an entry, so write the next one properly.
 
 **Plain findings.** {{USER_NAME}} reads these on the Lab page days later, without the thread in mind, and the first sentence of `--found` is shown alone as the entry's headline, cut at 200 characters. So a `--found`:
 

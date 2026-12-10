@@ -496,23 +496,34 @@ _FOUND_BULLET = "- **Found:**"
 _OPENS_WITH_NONE = re.compile(r"\W*none\b", re.IGNORECASE)
 
 
-def _thin_found(found: str) -> str | None:
-    """Why a Found line can't be read on its own, or None when it can."""
-    from scout.lab.studies import plain
+_REWRITE = "say in full sentences what was asked, then what was found and what it means for the thread's question"
+
+
+def _found_problem(found: str) -> str | None:
+    """What keeps a Found line from reading well as the Lab page's headline, or None when nothing does."""
+    from scout.lab.studies import HEADLINE_MAX, first_sentence, plain
 
     text = plain(found).strip()
     if _OPENS_WITH_NONE.match(text):
-        return "opens with 'None', which answers a question the reader was never given"
+        never_given = "which answers a question the reader was never given"
+        return f"the newest Found line opens with 'None', {never_given}; {_REWRITE}"
     words = len(text.split())
     if words < FOUND_MIN_WORDS:
-        return f"is {plural.count(words, 'word')} long"
+        return f"the newest Found line is {plural.count(words, 'word')} long; {_REWRITE}"
+    first = len(first_sentence(text, limit=len(text) + 1))
+    if first > HEADLINE_MAX:
+        return (
+            f"the newest Found line's first sentence is {first} characters, and the Lab page cuts its headline at "
+            f"{HEADLINE_MAX}; put the main finding in a shorter first sentence"
+        )
     return None
 
 
 def writing_findings(vault: Path) -> list[Finding]:
-    """A warning for each active thread whose newest run or experiment entry has a Found line too thin to read
-    alone: under :data:`FOUND_MIN_WORDS` words, or opening with "None". Only the newest entry is judged, since
-    the Lab page shows it first and older entries are history. Never blocking."""
+    """A warning for each active thread whose newest run or experiment entry has a Found line that reads badly as
+    the Lab page's headline: under :data:`FOUND_MIN_WORDS` words, opening with "None", or a first sentence the page
+    cuts (over ``studies.HEADLINE_MAX`` characters). Only the newest entry is judged, since the Lab page shows it
+    first and older entries are history. Never blocking."""
     from scout.lab import ops
 
     out: list[Finding] = []
@@ -534,18 +545,9 @@ def writing_findings(vault: Path) -> list[Finding]:
                     break
                 newest = heading.group("tag").rstrip() in _FOUND_TAGS
             elif newest and raw.startswith(_FOUND_BULLET):
-                why = _thin_found(raw[len(_FOUND_BULLET) :])
-                if why:
-                    out.append(
-                        Finding(
-                            path.relative_to(vault).as_posix(),
-                            WRITING_CHECK,
-                            False,
-                            f"the newest Found line {why}; say in full sentences what was asked, then what was "
-                            "found and what it means for the thread's question",
-                            n,
-                        )
-                    )
+                problem = _found_problem(raw[len(_FOUND_BULLET) :])
+                if problem:
+                    out.append(Finding(path.relative_to(vault).as_posix(), WRITING_CHECK, False, problem, n))
                 break
     return out
 
