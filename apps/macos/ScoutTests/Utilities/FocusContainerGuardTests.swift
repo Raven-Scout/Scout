@@ -18,6 +18,7 @@ struct FocusContainerGuardTests {
         // The pages' header (`BriefingPageHeader`) draws their ring.
         "ActionItems/Views/ActionItemPage.swift": "ActionItems/Views/BriefingPageComponents.swift",
         "ActionItems/Views/BriefingNotePage.swift": "ActionItems/Views/BriefingPageComponents.swift",
+        "ActionItems/Views/DigestPage.swift": "ActionItems/Views/BriefingPageComponents.swift",
         "Schedules/SchedulesList.swift": "Schedules/SchedulesList.swift",
         "Sessions/Views/SessionsSectionsView.swift": "Sessions/Views/SessionsSectionsView.swift",
         "KnowledgeBase/Views/KBTreeView.swift": "KnowledgeBase/Views/KBTreeView.swift",

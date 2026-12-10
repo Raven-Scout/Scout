@@ -52,20 +52,30 @@ struct BriefingRail: View {
     /// The day on screen and today, for the meetings card's title.
     var day: Date = Date()
     var today: Date = Date()
+    /// A meeting's prep note.
     let openNote: (String) -> Void
+    /// A digest row's note: opens on the Daily Briefing's page stack.
+    let openDigestNote: (String) -> Void
+    /// The digest page.
+    let openDigest: () -> Void
 
     @Environment(\.locale) private var locale
 
-    init(content: Content, day: Date = Date(), today: Date = Date(), openNote: @escaping (String) -> Void) {
+    init(content: Content, day: Date = Date(), today: Date = Date(), openNote: @escaping (String) -> Void,
+         openDigestNote: @escaping (String) -> Void, openDigest: @escaping () -> Void) {
         self.content = content
         self.day = day
         self.today = today
         self.openNote = openNote
+        self.openDigestNote = openDigestNote
+        self.openDigest = openDigest
     }
 
     init(meetings: ActionSection?, digest: ActionSection?, day: Date = Date(), today: Date = Date(),
-         openNote: @escaping (String) -> Void) {
-        self.init(content: Content(meetings: meetings, digest: digest), day: day, today: today, openNote: openNote)
+         openNote: @escaping (String) -> Void, openDigestNote: @escaping (String) -> Void,
+         openDigest: @escaping () -> Void) {
+        self.init(content: Content(meetings: meetings, digest: digest), day: day, today: today, openNote: openNote,
+                  openDigestNote: openDigestNote, openDigest: openDigest)
     }
 
     var body: some View {
@@ -79,7 +89,8 @@ struct BriefingRail: View {
             }
             if let digest = content.digest, let digestContent = content.digestContent,
                Self.showsDigest(digest, content: digestContent) {
-                DigestCard(section: digest, content: digestContent, time: content.digestTime, openNote: openNote)
+                DigestCard(section: digest, content: digestContent, time: content.digestTime,
+                           openNote: openDigestNote, openDigest: openDigest)
             }
         }
     }
@@ -221,27 +232,26 @@ extension BriefingRail {
         }
     }
 
-    /// What Scout did: the digest's summary, the files that need the reader's attention, and the rest
-    /// behind "Show all".
+    /// What Scout did: the digest's summary, the first files that need the reader's attention, and a link to
+    /// the whole digest on its own page (`DigestPage`). A digest without files shows its lines here.
     struct DigestCard: View {
         let section: ActionSection
         let content: DigestContent
         /// The clock time in the digest's title (`Content.digestTime`).
         let time: String?
+        /// A file row's note.
         let openNote: (String) -> Void
+        let openDigest: () -> Void
 
-        /// How many files show before "Show all".
+        /// How many files the card shows; the rest are on the digest page.
         static let filesShown = 3
 
-        @State private var showsAll = false
+        /// "Full digest (5)" when the card leaves files out, else "Full digest".
+        static func moreLabel(fileCount: Int) -> String {
+            fileCount > filesShown ? "Full digest (\(fileCount))" : "Full digest"
+        }
 
         var body: some View {
-            let hasFiles = !content.files.isEmpty
-            // What "Show all" reveals: the files past the first three, then the KB growth and other lines.
-            // Without files nothing leads the card, so every line shows directly.
-            let hidden = hasFiles
-                ? max(0, content.files.count - Self.filesShown) + content.growth.count + content.other.count
-                : 0
             VStack(alignment: .leading, spacing: 0) {
                 RailCardTitle(title: "What Scout did",
                               note: time.map { "digest of \($0)" })
@@ -253,7 +263,7 @@ extension BriefingRail {
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.bottom, 6)
                 }
-                if hasFiles {
+                if !content.files.isEmpty {
                     Text("Needs your attention".uppercased())
                         .font(DS.font(.caption, weight: .medium))
                         .tracking(0.06 * 11)
@@ -261,57 +271,33 @@ extension BriefingRail {
                         .padding(.top, 6)
                         .padding(.bottom, 2)
                         .accessibilityLabel("Needs your attention")
-                    ForEach(showsAll ? content.files : Array(content.files.prefix(Self.filesShown))) { file in
-                        fileRow(file)
+                    ForEach(content.files.prefix(Self.filesShown)) { file in
+                        DigestFileRow(file: file, lineLimit: 2, open: openNote)
                             .overlay(alignment: .top) { if file.id > 0 { EditorialRule() } }
                     }
                 } else {
+                    // Nothing leads the card: its lines show here, as well as on the page.
                     lines(content.other)
                     if !content.growth.isEmpty {
                         lines(content.growth).padding(.top, content.other.isEmpty ? 0 : 8)
                     }
                 }
-                if hasFiles, showsAll {
-                    if !content.growth.isEmpty {
-                        lines(content.growth).padding(.top, 8)
-                    }
-                    if !content.other.isEmpty {
-                        lines(content.other).padding(.top, 8)
+                Button(action: openDigest) {
+                    HStack(spacing: 4) {
+                        Text(Self.moreLabel(fileCount: content.files.count))
+                        Image(systemName: "chevron.right")
+                            .font(DS.font(.caption2, weight: .semibold))
+                            .accessibilityHidden(true)
                     }
                 }
-                if hidden > 0 {
-                    Button(showsAll ? "Show less" : "Show all (\(hidden))") {
-                        withMotion(.easeInOut(duration: 0.15)) { showsAll.toggle() }
-                    }
-                    .buttonStyle(.ds(.link, size: .small))
-                    .padding(.top, 8)
-                }
+                .buttonStyle(.ds(.link, size: .small))
+                .accessibilityLabel(Self.moreLabel(fileCount: content.files.count))
+                .help("Open the whole Scout Digest")
+                .padding(.top, 10)
                 RailArchive(groups: section.collapsed)
             }
             .editorialCard(padding: 16)
             .accessibilityElement(children: .contain)
-        }
-
-        private func fileRow(_ file: DigestContent.FileLine) -> some View {
-            VStack(alignment: .leading, spacing: 2) {
-                if let note = file.note {
-                    Button(file.name) { openNote(note) }
-                        .buttonStyle(.ds(.link, size: .small))
-                        .help("Open \(file.name)")
-                } else {
-                    Text(file.name)
-                        .font(DS.font(.label, weight: .medium))
-                        .foregroundStyle(DS.Ink.p1)
-                }
-                if !file.reason.isEmpty {
-                    InlineMarkdownText(file.reason)
-                        .font(DS.font(.caption))
-                        .foregroundStyle(DS.Ink.p3)
-                        .lineLimit(2)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 8)
         }
 
         private func lines(_ lines: [String]) -> some View {

@@ -195,7 +195,8 @@ struct MainWindowView: View {
             ActionItemsView(
                 scoutDirectory: appState.scoutDirectory,
                 actionItemsDirectory: appState.actionItemsDirectory,
-                homeRequest: briefingHome
+                homeRequest: briefingHome,
+                openPage: { [appState] in appState.requestedSidebar = $0 }
             )
             .environmentObject(appState.actionItemsDocumentService)
             .environmentObject(appState.actionItemsWriterBox)

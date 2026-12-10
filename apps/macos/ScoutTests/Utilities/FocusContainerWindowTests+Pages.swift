@@ -780,6 +780,42 @@ extension FocusContainerWindowTests {
         }
     }
 
+    @Test("a digest row on the rail opens its note on the stack, not in the Knowledge Base")
+    func aRailDigestRowOpensTheNotePage() async throws {
+        try await KeyWindowGate.run {
+            let (vault, _, box) = try await pageVault("""
+                # Day
+
+                ## 🔴 Urgent
+                - [ ] [#XI7391] Reply to Priya
+
+                ## 📋 Scout Digest — Dec 9 (14:05)
+
+                ### Files to Review
+                - **[[projects/platform-auth]]** — Alex moved the PROJ-1234 launch
+
+                """)
+            defer { vault.tearDown() }
+            let window = try await open(pageBriefing(vault, box, route: nil), width: 1100, height: 700)
+            defer { window.close() }
+            try #require(try await clickNode(in: window) { $0.role == "AXButton" && $0.label == "platform-auth" },
+                         "no digest row on the rail")
+            var nodes: [AccessibilityTree.Node] = []
+            for _ in 0..<10 {
+                nodes = await AccessibilityTree.nodes(in: try #require(window.contentView))
+                if nodes.contains(where: { $0.role == "AXButton" && $0.label == "Back" }) { break }
+                try await settle(100)
+            }
+            let dump = nodes.map(\.description).joined(separator: "\n")
+            #expect(vault.state.requestedSidebar == nil, "the note went to the Knowledge Base")
+            let back = try #require(nodes.first { $0.role == "AXButton" && $0.label == "Back" }, "no page:\n\(dump)")
+            let onRow = nodes.filter { abs($0.frame.midY - back.frame.midY) < 6 }
+            #expect(onRow.contains { $0.role == "AXButton" && $0.label == "Daily Briefing" }, "no root crumb:\n\(dump)")
+            #expect(onRow.contains { $0.label == "platform-auth" || $0.value == "platform-auth" },
+                    "the crumbs don't end in platform-auth:\n\(dump)")
+        }
+    }
+
     private static let s = ("s", UInt16(1))
 
     /// Polls for the engine's mark-done calls, up to 2 s.

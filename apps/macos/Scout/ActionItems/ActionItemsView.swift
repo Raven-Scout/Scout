@@ -27,6 +27,8 @@ struct ActionItemsView: View {
     @State var stack: BriefingStack
     /// Bumped by the window when something asks for the Daily Briefing: the pages close.
     let homeRequest: Int
+    /// Opens another page of the window (the digest page's Health and Changes links).
+    let openPage: (SidebarItem) -> Void
     @State private var isSelecting = false
     @State private var selectedTaskIDs: Set<UUID> = []
     /// Cached IDs the bulk bar's Select all / "all selected" check operate
@@ -68,7 +70,7 @@ struct ActionItemsView: View {
     /// is kept, read from the page's own width, which the rail cannot change (#83).
     @State private var railBeside = false
     /// The rail's meetings and digest, rebuilt only when the document changes (`refreshRail`).
-    @State private var railContent = BriefingRail.Content.empty
+    @State var railContent = BriefingRail.Content.empty
     /// Whether the header is folded to one row: set only from the list's scroll offset, as a boolean
     /// (`BriefingHeaderModel.isCollapsed`), so scrolling redraws the page once per fold and not per pixel.
     @State private var headerCollapsed = false
@@ -83,8 +85,10 @@ struct ActionItemsView: View {
     /// lifetime; the app passes none. `now` is today's start (`ActionItemsDay.today()`); tests fix it.
     init(scoutDirectory: URL, actionItemsDirectory: URL, startingOn: Date? = nil,
          startingRoute: BriefingRoute? = nil, homeRequest: Int = 0, writes: ActionItemWrites? = nil,
+         openPage: @escaping (SidebarItem) -> Void = { _ in },
          now: @escaping () -> Date = { ActionItemsDay.today() }) {
         self.scoutDirectory = scoutDirectory
+        self.openPage = openPage
         self.actionItemsDirectory = actionItemsDirectory
         self.homeRequest = homeRequest
         self.now = now
@@ -335,7 +339,9 @@ struct ActionItemsView: View {
     private func rail(_ doc: ActionItemsDocument) -> BriefingRail? {
         guard railContent.hasContent else { return nil }
         return BriefingRail(content: railContent, day: displayedDate, today: today(),
-                            openNote: { [openKBNote] in openKBNote?($0) })
+                            openNote: { [openKBNote] in openKBNote?($0) },
+                            openDigestNote: { push(.note($0)) },
+                            openDigest: { push(.digest) })
     }
 
     /// Works out what the rail draws from the loaded document, once per document rather than per body pass.

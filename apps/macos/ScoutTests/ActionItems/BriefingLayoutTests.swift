@@ -76,6 +76,15 @@ struct BriefingLayoutTests {
         #expect(BriefingRail.digestTime(title: "Scout Digest") == nil)
     }
 
+    /// The card's link to the digest page names how many files there are only when the card hides some.
+    @Test func fullDigestNamesTheCountOnlyWhenRowsAreHidden() {
+        #expect(BriefingRail.DigestCard.moreLabel(fileCount: 0) == "Full digest")
+        #expect(BriefingRail.DigestCard.moreLabel(fileCount: 2) == "Full digest")
+        #expect(BriefingRail.DigestCard.moreLabel(fileCount: 3) == "Full digest")
+        #expect(BriefingRail.DigestCard.moreLabel(fileCount: 4) == "Full digest (4)")
+        #expect(BriefingRail.DigestCard.moreLabel(fileCount: 5) == "Full digest (5)")
+    }
+
     @Test func theMeetingsTitleNamesAnotherDay() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
@@ -93,7 +102,8 @@ struct BriefingLayoutTests {
     }
 
     private static func rail(meetings: ActionSection?, digest: ActionSection?) -> BriefingRail {
-        BriefingRail(meetings: meetings, digest: digest, openNote: { _ in })
+        BriefingRail(meetings: meetings, digest: digest, openNote: { _ in }, openDigestNote: { _ in },
+                     openDigest: {})
     }
 
     /// The page works the rail out once per document: the meeting rows, the digest split and its time.

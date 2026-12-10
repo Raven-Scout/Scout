@@ -5,7 +5,7 @@ import SwiftUI
 extension ActionItemsView {
     /// The page for `route`, over the list. An action item is found again by its key on every body pass
     /// (cheap, and it follows each reparse); a note and a prep note open as the read-only note page; the
-    /// digest page draws only its frame until its content lands.
+    /// digest page draws only its frame until the day's file is read.
     @ViewBuilder
     func page(for route: BriefingRoute) -> some View {
         let sections: [ActionSection]? = {
@@ -47,7 +47,10 @@ extension ActionItemsView {
                              onBack: { stack.back() }, onCrumb: crumbTapped, push: push,
                              openInKnowledgeBase: { [openKBNote] in openKBNote?($0) })
         case .digest:
-            frame(crumbs, pager: nil) { EmptyView() }
+            DigestPage(content: sections == nil ? nil : railContent.digestContent, loaded: sections != nil,
+                       day: displayedDate, time: railContent.digestTime, crumbs: crumbs,
+                       onBack: { stack.back() }, onCrumb: crumbTapped, openNote: { push(.note($0)) },
+                       openPage: openPage)
         }
     }
 

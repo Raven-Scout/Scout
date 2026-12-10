@@ -389,6 +389,93 @@ struct BriefingPageRenderTests {
         #expect(note.frame.height >= BriefingNotePage.minNoteHeight - 1, "\(note.frame)")
     }
 
+    // MARK: The digest page
+
+    /// A day whose digest has a summary, five files to review and a KB growth line.
+    private static let digestDay = """
+        # Day
+
+        ## 🔴 Urgent
+        - [ ] [#XI7391] Reply to Priya
+
+        ## 📋 Scout Digest — Dec 9 (14:05)
+
+        **Scout ran 2 sessions today** (briefing, consolidation). Here is what needs your attention:
+
+        ### Files to Review
+        - **[[projects/platform-auth]]** — Alex moved the PROJ-1234 launch
+        - **[[projects/the-demo]]** — the demo date is set
+        - **[[projects/launch-plan]]** — Priya asked for a second review
+        - **[[projects/tracing-job]]** — Sam took over the tracing job
+        - **[[projects/billing-cleanup]]** — a risk flagged on the invoices
+
+        ### KB Growth Today
+        - 116 entities
+
+        """
+    private static let digestFiles = ["platform-auth", "the-demo", "launch-plan", "tracing-job", "billing-cleanup"]
+
+    @Test func theRailCardShowsThreeRowsAndALinkToTheDigest() async throws {
+        let vault = try await vault(Self.digestDay); defer { vault.tearDown() }
+        let nodes = await nodes(vault, route: nil)
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        for name in Self.digestFiles.prefix(3) {
+            #expect(nodes.shows(name), "\(name) missing from the card:\n\(dump)")
+        }
+        for name in Self.digestFiles.dropFirst(3) {
+            #expect(!nodes.shows(name), "\(name) on the card:\n\(dump)")
+        }
+        #expect(nodes.contains { $0.role == "AXButton" && $0.label == "Full digest (5)" }, "\(dump)")
+        #expect(!nodes.shows("Show all"), "\(dump)")
+        #expect(!nodes.shows("116 entities"), "the growth lines stay on the page:\n\(dump)")
+    }
+
+    @Test func theRailsFirstRowsAreButtonsToTheNotePage() async throws {
+        let vault = try await vault(Self.digestDay); defer { vault.tearDown() }
+        let nodes = await nodes(vault, route: nil)
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        for name in Self.digestFiles.prefix(3) {
+            #expect(nodes.contains { $0.role == "AXButton" && $0.label == name }, "\(name) is no button:\n\(dump)")
+        }
+    }
+
+    @Test func theDigestPageShowsEveryRow() async throws {
+        let vault = try await vault(Self.digestDay); defer { vault.tearDown() }
+        let nodes = await nodes(vault, route: .digest)
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        #expect(nodes.contains { $0.role == "AXButton" && $0.label == "Daily Briefing" }, "no root crumb:\n\(dump)")
+        // Once as the last crumb, once as the page's title.
+        let named = nodes.filter { $0.label == "Scout Digest" || $0.value == "Scout Digest" }
+        #expect(named.count >= 2, "the crumb or the title is missing:\n\(dump)")
+        for name in Self.digestFiles {
+            #expect(nodes.contains { $0.role == "AXButton" && $0.label == name }, "\(name) missing:\n\(dump)")
+        }
+        for text in ["Scout ran 2 sessions today", "Files to Review", "Knowledge base growth", "116 entities",
+                     "Health", "Changes"] {
+            #expect(nodes.shows(text), "\(text) missing:\n\(dump)")
+        }
+        #expect(!nodes.shows("Reply to Priya"), "the list shows under the page:\n\(dump)")
+    }
+
+    @Test func aDigestWithoutHeadingsShowsItsLinesAsWritten() async throws {
+        let day = "# Day\n\n## 📋 Scout Digest — Dec 9 (14:05)\n\n- Ran the briefing for Alex\n- Two notes merged\n"
+        let vault = try await vault(day); defer { vault.tearDown() }
+        let nodes = await nodes(vault, route: .digest)
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        for text in ["Ran the briefing for Alex", "Two notes merged"] {
+            #expect(nodes.shows(text), "\(text) missing:\n\(dump)")
+        }
+        #expect(!nodes.shows("Files to Review"), "\(dump)")
+    }
+
+    @Test func aDayWithoutADigestSaysSo() async throws {
+        let vault = try await vault(); defer { vault.tearDown() }
+        let nodes = await nodes(vault, route: .digest)
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        #expect(nodes.shows("This day's file has no Scout Digest."), "\(dump)")
+        #expect(nodes.contains { $0.role == "AXButton" && $0.label == "Back" }, "\(dump)")
+    }
+
     // MARK: The breadcrumb in a narrow window
 
     /// About the narrowest page the window allows (`MainWindowSize.minWidth`) beside the sidebar.
