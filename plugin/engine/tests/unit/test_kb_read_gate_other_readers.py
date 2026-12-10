@@ -747,6 +747,8 @@ def test_sqlite3s_writes_are_the_write_gates() -> None:
         (".once /tmp/o", "/tmp/o"),
         ("select writefile('/tmp/o', 'x')", "/tmp/o"),
         ("VACUUM INTO '/tmp/o'", "/tmp/o"),
+        # A quoted `*[{~` arrives marked (live_run's _SHIELD): judged as sqlite3 writes it (round 7, nit).
+        (".once '/tmp/o\ue000\ue002x]\ue003\ue004'", "/tmp/o*[x]{~"),
     ):
         found = copy_writes("sqlite3", ["-readonly", "db", sql])
         assert found is not None and found.files == [written], sql

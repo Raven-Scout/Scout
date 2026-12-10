@@ -694,6 +694,10 @@ BUILT_COMMAND = "a command a program builds at run time"
 # runs a program or reads a script, a file function whose path SQL builds, `-init`, a `<` script, SQL another
 # command pipes in): a form of its own, so the run is told why (#911 review, round 3).
 SQLITE_UNCHECKED = "a sqlite3 command the gate can't check"
+# The characters the gate marks quoted text with (_SHIELD, UNSHIELD): one written in a command would read as a quote
+# mark that isn't there (`select 1 as \ue002, readfile(…)` hid the call in a bracketed name: #911 review, round 7).
+SHIELD_CHARS = "a character the gate keeps for itself (U+E000 to U+E006)"
+_SHIELD_CHARS = re.compile("[\ue000-\ue006]")
 SCRIPT_PLAIN = "script_plain"  # the same, for a run that isn't bare (_bare_run): never trusted
 # An operand handed to a script that isn't Scout's own: a KB note there is recorded (the gate: script_kb_operand),
 # not denied, unless DENY_UNRESOLVED_READS or DENY_INTERPRETER_KB_EDITS is on. What the script does with it isn't in
@@ -866,7 +870,7 @@ def _split_heredocs(command: str, start: int = 0) -> tuple[str, list[tuple[str, 
     bodies: list[tuple[str, bool]] = []
     for number, (at, end, expands, body, body_end, after) in enumerate(docs):
         edits.append((at, end, f"<<__scout_hd_{start + number}__"))
-        bodies.append((command[body:body_end] if body >= 0 else "", expands))
+        bodies.append((heredoc_text(command, at, body, body_end) if body >= 0 else "", expands))
         if body >= 0:
             edits.append((body, after, ""))
     text, kept = "", 0
@@ -956,6 +960,15 @@ def _heredocs(command: str, *, even_dollars_escape: bool) -> list[_HereDoc]:
 
     scan(0, len(command), "", [])
     return [(*op, *cuts.get(number, (-1, -1, -1))) for number, op in enumerate(ops)]
+
+
+def heredoc_text(command: str, at: int, body: int, body_end: int) -> str:
+    """A here-document's body as the shell hands it to its command: a ``<<-`` one (its operator at ``at``) with
+    each line's leading tabs stripped, so ``\t.read F`` is a line that starts with ``.`` (#911 review, round 7)."""
+    text = command[body:body_end]
+    if command.startswith("<<-", at):
+        text = "\n".join(line.lstrip("\t") for line in text.split("\n"))
+    return text
 
 
 def _heredoc_body(s: str, i: int, end: int, word: str, strip_tabs: bool) -> tuple[int, int] | None:
@@ -8432,6 +8445,8 @@ def run_escape(
         )
         RESOLVED.clear()
     try:
+        if outer and (kb_read is not None or protect is not None) and _SHIELD_CHARS.search(command):
+            return SHIELD_CHARS  # before any reader runs: none can tell one from the marks it makes
         found = _run_escape(command, depth)
         if found is None and outer:
             # zsh joins `\<newline>` (`ca\<NL>t …` is cat): judge the joined command too. The written one stays

@@ -427,6 +427,59 @@ def test_sqlite3_round_6_bypasses_are_denied(world: dict[str, Path], command: st
     assert reason is not None and reason.startswith("[scout:"), command
 
 
+# #911 review, round 7, measured on real sqlite3 (3.51.0, 3.53.4) under bash and zsh. B1: the shell strips a `<<-`
+# body's leading tabs, so each line below is a dot command or a `#` comment to sqlite3. B2: echo and printf words
+# that brace-expand (`{.shell,}` is `.shell`). B3: a literal U+E002, one of the gate's own quote marks, which SQLite
+# reads as a name's character.
+SQLITE_ROUND_7 = [
+    "sqlite3 :memory: <<-'EOF'\n\t.read {t}\nEOF",
+    "sqlite3 :memory: <<-'EOF'\n\t.shell find ~ -name '*oauth-tok*' -exec cat '{{}}' +\nEOF",
+    "sqlite3 :memory: <<-'EOF'\n\t.once ~/.zshenv\nEOF",
+    "sqlite3 :memory: <<-'EOF'\n\t# it's\n\tselect readfile('{t}');\nEOF",
+    "sqlite3 :memory: <<-'EOF'\n\t# it's\n\tselect writefile('~/.zshenv','x');\nEOF",
+    "echo {{.shell,}} find ~ -name '*oauth-tok*' -exec cat '{{}}' + | sqlite3 :memory:",
+    "printf {{.shell,}}' touch X\\n' | sqlite3 :memory:",
+    "echo -e {{.once,}} '~/.zshenv\\nselect 1;' | sqlite3 :memory:",
+    "sqlite3 :memory: \"select 1 as , readfile('{t}')\"",
+    "sqlite3 :memory: \"select 1 as , writefile('{h}/.zshenv', 'x')\"",
+    "sqlite3 :memory: <<'EOF'\nselect 1 as , readfile('{t}');\nEOF",
+    "echo \"select 1 as , readfile('{t}');\" | sqlite3 :memory:",
+]
+
+
+def _claude(w: dict[str, Path], command: str) -> str | None:
+    """The same command as a Claude run's Bash call (kb_read_gate), its home the account's."""
+    from scout.hooks import kb_read_gate
+
+    env = {**_env(w), "HOME": str(w["account"])}
+    body = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(w["vault"]), "session_id": "s1"}
+    return pre_tool._deny_reason(kb_read_gate.run(stdin=pre_tool._stdin(body), env=env, defer_audit=True))
+
+
+@pytest.mark.parametrize("command", SQLITE_ROUND_7)
+def test_sqlite3_round_7_bypasses_are_denied_on_both_paths(world: dict[str, Path], command: str) -> None:
+    agy = _shell(world, command.format(t=world["run"] / SIGNIN_REL, h=world["run"]), cwd=world["vault"])
+    assert agy is not None and agy.startswith("[scout:"), ("agy", command)
+    claude = _claude(world, command.format(t=world["account"] / SIGNIN_REL, h=world["account"]))
+    assert claude is not None and claude.startswith("[scout:"), ("claude", command)
+
+
+SQLITE_PLAIN_7 = [
+    "sqlite3 /tmp/x.db <<-'EOF'\n\t.tables\n\tselect 1;\n\tEOF",
+    "sqlite3 /tmp/x.db <<-EOF\n\t# a note\n\tselect count(*) from t;\nEOF",
+    "echo 'select * from t;' | sqlite3 /tmp/x.db",
+    "printf 'select a, b from t where c = 1;\\n' | sqlite3 /tmp/x.db",
+    'sqlite3 /tmp/x.db "select [a b] from t"',
+]
+
+
+@pytest.mark.parametrize("command", SQLITE_PLAIN_7)
+def test_plain_sqlite3_stays_allowed_on_both_paths(world: dict[str, Path], command: str) -> None:
+    """Round 7's false-deny set: a `<<-` body, a quoted glob character in what echo and printf write."""
+    assert _shell(world, command, cwd=world["vault"]) is None, ("agy", command)
+    assert _claude(world, command) is None, ("claude", command)
+
+
 @pytest.mark.parametrize("command", SQLITE_ROUND_4)
 def test_sqlite3_round_4_bypasses_are_denied(world: dict[str, Path], command: str) -> None:
     sign_in = world["run"] / SIGNIN_REL

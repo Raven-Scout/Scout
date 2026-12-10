@@ -285,6 +285,13 @@ def _deny_sqlite(form: str) -> str:
     )
 
 
+def _deny_shield_chars(form: str) -> str:
+    return (
+        f"{MARK} In a scheduled run, a command can't hold {form}: the gate marks quoted text with them, so it can't "
+        "read one as written. Use another character."
+    )
+
+
 def _deny_python_startup(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't write {form} (Python's user site-packages: a usercustomize.py or .pth file "
@@ -572,7 +579,7 @@ def _deny_path_word(form: str) -> str:
 
 def _deny_skip_form(form: str) -> str:
     from scout.kb import hook_paths as hp
-    from scout.kb.live_run import BUILT_COMMAND, GIT_FORM, PATH_FORM, SQLITE_UNCHECKED
+    from scout.kb.live_run import BUILT_COMMAND, GIT_FORM, PATH_FORM, SHIELD_CHARS, SQLITE_UNCHECKED
 
     if form.startswith(GIT_FORM):
         return _deny_git_form(form)
@@ -599,6 +606,7 @@ def _deny_skip_form(form: str) -> str:
         hp.INSTALLED_SCRIPTS: _deny_engine,
         BUILT_COMMAND: _deny_built_command,
         SQLITE_UNCHECKED: _deny_sqlite,
+        SHIELD_CHARS: _deny_shield_chars,
         hp.PYTHON_STARTUP: _deny_python_startup,
         hp.STARTUP: _deny_startup,
         hp.HARD_LINK: _deny_hard_link,

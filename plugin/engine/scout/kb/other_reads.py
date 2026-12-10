@@ -2127,6 +2127,26 @@ def _sqlite_operand(text: str, out: SqliteCall, db: str | None) -> None:
     out.text += "\n" + text
 
 
+def _sqlite_expands(command: str) -> bool:
+    """Whether an echo or printf command line has a character outside quotes that the shell expands into other
+    words or a path: ``{`` (brace expansion), ``*``, ``?``, ``[`` (globs) or ``~`` (a home folder). Its words are then
+    not what the gate reads (#911 review, round 7, B2)."""
+    quote, i = "", 0
+    while i < len(command):
+        c = command[i]
+        if c == "\\" and quote != "'":
+            i += 2
+            continue
+        if quote:
+            quote = "" if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        elif c in "{*?[~":
+            return True
+        i += 1
+    return False
+
+
 def _sqlite_text(text: str, out: SqliteCall, db: str | None, *, fed: bool = False) -> None:
     """What sqlite3 reads on stdin (a here-document, a here-string, what echo or printf pipes in), each way the shell
     may write it (:func:`_sqlite_lines`), line by line as shell.c reads it (:func:`_sqlite_input`): its dot commands
@@ -2180,10 +2200,14 @@ def sqlite_call(args: list[str], stdin: Sequence[str] | None = ()) -> SqliteCall
     seen.readonly = out.readonly
     for text in stdin:
         printf = re.match(r"\s*printf\s", text) is not None
+        fed = re.match(r"\s*(?:echo|printf)\s", text) is not None
         if text.startswith(PIPED) or _SQLITE_FILLED.search(text) or (printf and "%" in text):
             out.refused = True  # unseen, or text the shell or printf may change (`%s%s` of `.` and `shell …`)
             continue
-        _sqlite_text(text, seen, db, fed=re.match(r"\s*(?:echo|printf)\s", text) is not None)
+        if fed and _sqlite_expands(text):
+            out.refused = True  # `echo {.shell,} …` writes `.shell …` (round 7, B2)
+            continue
+        _sqlite_text(text, seen, db, fed=fed)
     # A write in what stdin holds is nowhere the write gate looks (it reads the command line).
     out.refused = out.refused or seen.refused or bool(seen.writes)
     out.reads += seen.reads
@@ -2209,8 +2233,9 @@ def _sqlite(args: list[str], stdin: Sequence[str]) -> OtherReads:
 def _sqlite_writes(args: list[str]) -> CopyWrites | None:
     """Where sqlite3's command line writes (:func:`sqlite_call`): its database and ATTACH's (unless read-only),
     ``.output F``/``.once F``, ``writefile('F', …)``, ``VACUUM INTO 'F'``, an archive it makes."""
-    writes = sqlite_call(args, None).writes
-    return CopyWrites(files=list(writes)) if writes else None
+    # As sqlite3 writes them: a quoted `*?[{~` the gate marked (_JQ_UNSHIELD) is that character (round 7, nit).
+    writes = [w.translate(_JQ_UNSHIELD) for w in sqlite_call(args, None).writes]
+    return CopyWrites(files=writes) if writes else None
 
 
 # ----- aa, hdiutil ---------------------------------------------------------------------------------------------

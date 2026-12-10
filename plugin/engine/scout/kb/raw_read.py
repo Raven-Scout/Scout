@@ -2533,7 +2533,7 @@ def _heredoc_parts(command: str) -> tuple[str, list[str]]:
     arithmetic, its delimiter the whole word after it, the delimiter line found, and both readings of `$$'`
     agreeing (live_run's reader); otherwise the command stays whole, every line walked as a command. A data body
     under an unquoted delimiter keeps its substitutions, which the shell runs, each as a statement."""
-    from scout.kb.live_run import _heredocs
+    from scout.kb.live_run import _heredocs, heredoc_text
 
     docs = _heredocs(command, even_dollars_escape=False)
     if "$" in command and "'" in command:
@@ -2561,10 +2561,10 @@ def _heredoc_parts(command: str) -> tuple[str, list[str]]:
     quiet = _runs_nothing(outer, message_takers=all(c in _MESSAGE_TAKERS for c in consumers))
     run_bodies: list[str] = []
     text, kept = "", 0
-    for (_at, body, body_end, after, expands), consumer in zip(cut, consumers, strict=True):
+    for (at, body, body_end, after, expands), consumer in zip(cut, consumers, strict=True):
         text += command[kept:body]
         kept = after
-        content = command[body:body_end]
+        content = heredoc_text(command, at, body, body_end)
         if not quiet or consumer not in _HEREDOC_DATA:
             run_bodies.append(content)
         elif expands:
