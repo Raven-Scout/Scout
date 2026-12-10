@@ -10,7 +10,8 @@ import SwiftUI
 /// (`KnowledgeBaseService.load()`, a no-op once it is loaded and watched). Until the index is built the page
 /// waits; a note the index does not know, or a vault without a knowledge base, offers Obsidian instead.
 ///
-/// A link inside the note opens the next note on the stack. Esc goes back one level.
+/// A link inside the note opens the next note on the stack. Esc goes back one level, from the page or from
+/// inside the rendered note (`KBReaderWebView.onEscape`).
 struct BriefingNotePage: View {
     /// The wikilink target, as linked ("people/priya"); for a prep page, its note.
     let target: String
@@ -29,19 +30,33 @@ struct BriefingNotePage: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
 
-    /// The note's text as last read, and the path it was read from.
-    @State private var read: (path: String, text: String)?
+    /// The last read: what it was for, and the file's text (nil: the read failed).
+    @State private var read: (key: ReadKey, text: String?)?
+    /// The height the note's box has to fill (`mainColumn`).
+    @State private var noteRoom: CGFloat = 0
     @FocusState private var pageFocused: Bool
+
+    /// The note box never gets shorter than this: in a short window the main column scrolls instead.
+    static let minNoteHeight: CGFloat = 200
 
     private var outcome: KBNoteRequest.Outcome {
         KBNoteRequest.outcome(target: target, state: knowledgeBase.state) { knowledgeBase.resolveWikilink($0) }
     }
 
-    /// What to read, and when to read it again: the path, and the index's copy of the note, which the
-    /// Knowledge Base's watcher keeps current.
+    /// What to read, and when to read it again: the path, and the index's generation, which moves on every
+    /// scan the Knowledge Base's watcher runs (cheap to compare, unlike the note's text).
     private struct ReadKey: Equatable {
         let path: String
-        let indexed: String?
+        let generation: Int
+    }
+
+    /// The note's text for the page: the file as read, else the index's copy of it.
+    private enum NoteText {
+        /// The read has not landed yet.
+        case pending
+        case text(String)
+        /// Neither the file nor the index has it (unreadable, not UTF-8).
+        case unreadable
     }
 
     var body: some View {
@@ -67,10 +82,9 @@ struct BriefingNotePage: View {
             // A turn later: until then the page's focus sink isn't in its window, and the focus would be dropped.
             DispatchQueue.main.async { pageFocused = true }
         }
-        .task(id: openPath.map { ReadKey(path: $0, indexed: knowledgeBase.index.textByFile[$0]) }) {
-            guard let path = openPath else { read = nil; return }
-            let text = knowledgeBase.readFile(scoutDirectory.appendingPathComponent(path))
-            read = text.map { (path, $0) }
+        .task(id: readKey) {
+            guard let key = readKey else { read = nil; return }
+            read = (key, knowledgeBase.readFile(scoutDirectory.appendingPathComponent(key.path)))
         }
         // A link in the note opens the next note here, never on the Knowledge Base page.
         .environment(\.openKBNote, StableAction(owner: "note page") { push(.note($0)) })
@@ -80,10 +94,16 @@ struct BriefingNotePage: View {
         if case .open(let path) = outcome { return path } else { return nil }
     }
 
-    /// The text read for `path`, once it has been read.
-    private func text(for path: String) -> String? {
-        guard let read, read.path == path else { return nil }
-        return read.text
+    private var readKey: ReadKey? {
+        openPath.map { ReadKey(path: $0, generation: knowledgeBase.indexGeneration) }
+    }
+
+    /// The text for `path`. A read for an older generation still counts, so a rescan does not flash the
+    /// spinner; a failed read falls back to the index's copy.
+    private func noteText(_ path: String) -> NoteText {
+        guard let read, read.key.path == path else { return .pending }
+        if let text = read.text ?? knowledgeBase.index.textByFile[path] { return .text(text) }
+        return .unreadable
     }
 
     // MARK: - Header (the prototype's `.mh`)
@@ -99,7 +119,7 @@ struct BriefingNotePage: View {
         }
     }
 
-    /// "person note", "updated December 8, 2026": what the index and the frontmatter say.
+    /// "person note", "updated December 8, 2026": both from the index, so they appear together.
     private func meta(_ path: String) -> some View {
         let updated = updatedDay(path)
         return HStack(spacing: 8) {
@@ -113,7 +133,7 @@ struct BriefingNotePage: View {
     }
 
     private func updatedDay(_ path: String) -> String? {
-        guard let text = text(for: path),
+        guard let text = knowledgeBase.index.textByFile[path],
               let updated = NoteFrontmatter(text: text, timeZone: calendar.timeZone).updated else { return nil }
         return PageDates.long(updated, calendar: calendar, locale: locale)
     }
@@ -132,11 +152,16 @@ struct BriefingNotePage: View {
         case .fallback:
             fallback
         case .open(let path):
-            grid(path)
+            if case .unreadable = noteText(path) {
+                fallback
+            } else {
+                grid(path)
+            }
         }
     }
 
-    /// "This note is not in the knowledge base." and a way to open it in Obsidian.
+    /// "This note is not in the knowledge base." and a way to open it in Obsidian. Also for a note the
+    /// index lists but nobody can read: the page has nothing to show either way.
     private var fallback: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("This note is not in the knowledge base.")
@@ -158,7 +183,9 @@ struct BriefingNotePage: View {
         BriefingPageColumns(mainScrolls: false) { mainColumn(path) } side: { sideColumn(path) }
     }
 
-    /// The prototype's `.kbfile` line, then the note in its `.kbdoc` box.
+    /// The prototype's `.kbfile` line, then the note in its `.kbdoc` box, which fills the rest of the column
+    /// and scrolls inside itself. Under `minNoteHeight` of room the box keeps that height and the column
+    /// scrolls instead, so the page still fits a short window.
     private func mainColumn(_ path: String) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(path)
@@ -167,15 +194,33 @@ struct BriefingNotePage: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .textSelection(.enabled)
-            if let text = text(for: path) {
-                KBReaderWebView(source: .constant(text), resolve: { knowledgeBase.resolveWikilink($0) },
-                                editable: false)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .editorialCard(padding: 0, cornerRadius: 12)
+            ScrollView {
+                noteBox(path)
+                    .frame(height: max(noteRoom, Self.minNoteHeight), alignment: .top)
             }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { noteRoom = $0 }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    @ViewBuilder
+    private func noteBox(_ path: String) -> some View {
+        switch noteText(path) {
+        case .text(let text):
+            // A `#tag` click in the note does nothing here: no tag handler is set outside the Knowledge Base.
+            KBReaderWebView(source: .constant(text), resolve: { knowledgeBase.resolveWikilink($0) },
+                            editable: false, onEscape: onBack)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .editorialCard(padding: 0, cornerRadius: 12)
+        case .pending, .unreadable:
+            ProgressView()
+                .controlSize(.small)
+                .accessibilityLabel("Reading the note")
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     // MARK: - Side column (the prototype's `.drail`)

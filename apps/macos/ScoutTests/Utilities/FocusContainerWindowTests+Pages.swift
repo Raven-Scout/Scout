@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Testing
+import WebKit
 @testable import Scout
 
 /// What a probe page reports from outside the list under test.
@@ -766,6 +767,17 @@ extension FocusContainerWindowTests {
 
     @Test("Esc on a note page goes back one level, to the action item page")
     func escOnANotePageGoesBackOneLevel() async throws {
+        try await notePageEsc(clickingIntoTheNote: false)
+    }
+
+    /// A click into the rendered note gives the web view the keys (so a selection there can be copied); Esc
+    /// still goes back, from the page inside it.
+    @Test("Esc after a click into the rendered note still goes back one level")
+    func escAfterAClickIntoTheNoteGoesBack() async throws {
+        try await notePageEsc(clickingIntoTheNote: true)
+    }
+
+    private func notePageEsc(clickingIntoTheNote: Bool) async throws {
         try await KeyWindowGate.run {
             let (vault, _, box) = try await pageVault(
                 "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n  - Refs: [[people/priya]] · PROJ-1234\n")
@@ -778,13 +790,31 @@ extension FocusContainerWindowTests {
                                         width: 1100, height: 700)
             defer { window.close() }
             try #require(try await clickButton("priya", in: window), "no priya reference on the page")
-            try await settle(400)
+            // The reader's page loads and renders the note.
+            try await settle(1500)
             let onNote = await AccessibilityTree.nodes(in: try #require(window.contentView))
+            let noteDump = onNote.map { "\($0.description) \($0.frame)" }.joined(separator: "\n")
             try #require(onNote.contains { $0.role == "AXButton" && $0.label.hasPrefix("Open in Knowledge Base") },
-                         "the note page never showed:\n\(onNote.map(\.description).joined(separator: "\n"))")
+                         "the note page never showed:\n\(noteDump)")
             #expect(window.firstResponder is DSFocusSinkView, "the keys are on \(responder(window))")
+            if clickingIntoTheNote {
+                let note = try #require(onNote.first { $0.label == "Note" && $0.frame != .zero }, "\(noteDump)")
+                let point = window.convertPoint(fromScreen: NSPoint(x: note.frame.midX, y: note.frame.maxY - 40))
+                let host = try #require(window.contentView)
+                let webView = try #require(host.hitTest(host.convert(point, from: nil)) as? WKWebView,
+                                           "the click point is not on the reader")
+                WindowEvents.click(point, in: window)
+                try await settle(300)
+                // In this process WebKit does not take the keys from a synthetic click (the window's first
+                // responder stays put), where a real click gives them to the web view. Put them there as the
+                // real click does; the page's click watcher sees that change.
+                if window.firstResponder !== webView { window.makeFirstResponder(webView) }
+                try await settle(600)
+                #expect(window.firstResponder is WKWebView,
+                        "the click left the keys on \(responder(window)), so a selection could not be copied")
+            }
             WindowEvents.press(Self.escape, in: window)
-            try await settle(600)
+            try await settle(800)
             let nodes = await AccessibilityTree.nodes(in: try #require(window.contentView))
             let dump = nodes.map(\.description).joined(separator: "\n")
             #expect(!nodes.contains { $0.role == "AXButton" && $0.label.hasPrefix("Open in Knowledge Base") },

@@ -260,19 +260,84 @@ struct BriefingPageRenderTests {
         let vault = try await noteVault(); defer { vault.tearDown() }
         let fresh = KnowledgeBaseService(scoutDirectory: vault.root, fileEvents: NoopFS())
         #expect(fresh.state == .idle)
-        let page = BriefingNotePage(target: "people/priya", scoutDirectory: vault.root,
-                                    crumbs: [.init(label: "Daily Briefing", target: .list),
-                                             .init(label: "priya", target: nil)],
-                                    onBack: {}, onCrumb: { _ in }, push: { _ in }, openInKnowledgeBase: { _ in },
-                                    loadsIndex: false)
-            .environment(\.locale, Locale(identifier: "en_US"))
-            .environment(\.calendar, Self.calendar)
-            .environmentObject(fresh)
+        let page = notePage(vault, fresh, loadsIndex: false)
         let nodes = await AccessibilityTree.nodes(of: page, size: CGSize(width: 1280, height: 860))
         let dump = nodes.map(\.description).joined(separator: "\n")
         #expect(nodes.contains { $0.role == "AXBusyIndicator" }, "\(dump)")
         #expect(!nodes.shows("This note is not in the knowledge base."), "\(dump)")
         #expect(!nodes.contains { $0.label == "Note" }, "\(dump)")
+    }
+
+    /// The page as `ActionItemsView` mounts it (`loadsIndex` on), over `service`.
+    private func notePage(_ vault: SmokeVault, _ service: KnowledgeBaseService, target: String = "people/priya",
+                          loadsIndex: Bool = true) -> some View {
+        BriefingNotePage(target: target, scoutDirectory: vault.root,
+                         crumbs: [.init(label: "Daily Briefing", target: .list),
+                                  .init(label: BriefingBreadcrumb.noteName(target), target: nil)],
+                         onBack: {}, onCrumb: { _ in }, push: { _ in }, openInKnowledgeBase: { _ in },
+                         loadsIndex: loadsIndex)
+            .environment(\.locale, Locale(identifier: "en_US"))
+            .environment(\.calendar, Self.calendar)
+            .environmentObject(service)
+    }
+
+    /// The production path: a service nobody has loaded yet, and the page asking for the index itself.
+    @Test func theFirstNoteOpenedLoadsTheIndex() async throws {
+        let vault = try await noteVault(); defer { vault.tearDown() }
+        let fresh = KnowledgeBaseService(scoutDirectory: vault.root, fileEvents: NoopFS())
+        #expect(fresh.state == .idle)
+        let live = await LiveAccessibilityTree(notePage(vault, fresh))
+        defer { live.close() }
+        let nodes = await live.nodes { $0.contains { $0.label == "Note" } }
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        #expect(fresh.state == .loaded)
+        #expect(nodes.contains { $0.label == "Note" }, "the page never showed the note:\n\(dump)")
+        #expect(nodes.shows("updated December 8, 2026"), "\(dump)")
+    }
+
+    /// The file cannot be read once indexed: the page shows the index's copy rather than an empty column.
+    @Test func anUnreadableFileShowsTheIndexedText() async throws {
+        let vault = try await noteVault(); defer { vault.tearDown() }
+        let file = vault.root.appendingPathComponent("knowledge-base/people/priya.md")
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path) }
+        // The index as it was before the file turned unreadable: a load here would scan it again.
+        let nodes = await AccessibilityTree.nodes(of: notePage(vault, vault.state.knowledgeBaseService,
+                                                               loadsIndex: false),
+                                                  size: CGSize(width: 1280, height: 860))
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        #expect(nodes.contains { $0.label == "Note" }, "no rendered note:\n\(dump)")
+        #expect(!nodes.shows("This note is not in the knowledge base."), "\(dump)")
+    }
+
+    /// Indexed by name, but neither the file nor the index has its text: the fallback, not an empty column.
+    @Test func aNoteNobodyCanReadFallsBack() async throws {
+        let vault = try await vault(); defer { vault.tearDown() }
+        let file = vault.root.appendingPathComponent("knowledge-base/people/priya.md")
+        try "Priya owns the tracing job.\n".write(to: file, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path) }
+        await vault.state.knowledgeBaseService.reparseAndWait()
+        try #require(vault.state.knowledgeBaseService.resolveWikilink("people/priya") != nil,
+                     "the index does not list the unreadable note")
+        let nodes = await nodes(vault, route: .note("people/priya"))
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        #expect(nodes.shows("This note is not in the knowledge base."), "\(dump)")
+        #expect(!nodes.contains { $0.label == "Note" }, "\(dump)")
+    }
+
+    /// In a short window the note box keeps its minimum height (the column scrolls), and in a tall one it
+    /// fills the column.
+    @Test func theNoteBoxNeverCollapses() async throws {
+        let vault = try await noteVault(); defer { vault.tearDown() }
+        let service = vault.state.knowledgeBaseService
+        let short = await AccessibilityTree.nodes(of: notePage(vault, service), size: CGSize(width: 1280, height: 260))
+        let shortNote = try #require(short.first { $0.label == "Note" },
+                                     "\(short.map(\.description).joined(separator: "\n"))")
+        #expect(shortNote.frame.height >= BriefingNotePage.minNoteHeight - 1, "\(shortNote.frame)")
+        let tall = await AccessibilityTree.nodes(of: notePage(vault, service), size: CGSize(width: 1280, height: 860))
+        let tallNote = try #require(tall.first { $0.label == "Note" })
+        #expect(tallNote.frame.height > 400, "the box does not fill the column: \(tallNote.frame)")
     }
 
     // MARK: The breadcrumb in a narrow window
