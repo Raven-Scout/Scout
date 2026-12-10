@@ -5,10 +5,104 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 this project adheres to [Semantic Versioning](https://semver.org/).
 
 Don't edit this file in a PR: add a fragment under [`changelog.d/`](changelog.d/README.md).
-`scripts/release.sh prepare` writes the fragments into each release's section. `## [Unreleased]` only holds
-entries from PRs opened before fragments existed; prepare moves them too.
+`scripts/release.sh prepare` writes them into each release's section.
 
-## [Unreleased]
+## [0.18.31] - 2026-12-10
+
+### Added
+- **`scoutctl kb via` answers set questions from typed relationship chains** (`engine/scout/kb/chain.py`,
+  #970). It follows a chain of relationship types from a start entity and returns every entity at the
+  end, each with its hop count, the nodes that connect it and up to five paths: `kb via "<project>"
+  any:person any:project --status open --exclude-hubs` lists the other open projects that share a person
+  with it, `--and "<other>" any:person` intersects two chains (people on both), and
+  `dependency_of,blocks+ --max-depth 4` is the blast radius of a slip. A step is
+  `REL[,REL...][+][:TYPE]`, with `any` for every type and the inverse types the graph materialises.
+  `--exclude-hubs[=N]` neither passes through nor returns a non-project entity linked to more than N
+  open projects (default a quarter of them, at least 4) and lists what it left out; `--status` (`open`
+  for anything not done) and `--type` filter the end set. `--limit N` (default 50, `0` for all) caps the
+  members, fewest hops first, and the output says when it cut; each member names up to 20 connecting
+  nodes and counts the rest. Start names resolve like every graph verb's (#968). Both
+  backends implement it (`FilesBackend` over `KnowledgeGraph.relationships`, `RelateBackend` with one
+  Cypher match per hop over `r.ontology_type`), see only what the reader sees, and agree on every case
+  in the tests.
+- **The graph verbs accept a slug, a path, a wikilink target, an alias or part of a name** (#968,
+  `engine/scout/kb/name_resolution.py`). `kb neighbors`, `kb paths`, `kb related`, `kb entity`,
+  `kb traverse` and `kb path` resolve their name arguments through the backend's new `resolve_entity()`,
+  the same on the files and RelateDB backends. They try, in order: the exact name; what a note's
+  `[[...]]` link of that text points to (a file stem or path before an alias, as the graph's own edges
+  resolve); a name or alias in any case and without accents; a vault path (with or without
+  `knowledge-base/` and `.md`, also through a symlinked folder; a project folder names its front page);
+  a `[[wikilink]]` target or note stem; and whole words of one entity's name. A trailing `#heading` is
+  ignored. When the input wasn't the exact name, the verb prints one line first, such as
+  `resolved "jane" → Jane Doe` (to stderr under `--json`). Input that fits more than one entity fails
+  with exit 2 and names the candidates. Input that fits none lists the closest names the reader can see,
+  then the verb's usual "not found" line. An exact name, and a relationship target no note defines,
+  work as before.
+- **`scoutctl kb neighbors --ranked` returns the notes that matter around a name, of any layer** (`engine/scout/kb/ranked_walk.py`, #969). It runs a personalised PageRank from the seed notes over typed frontmatter edges (weight 3) and body `[[wikilinks]]` (weight 1, presence not count), both directions, with restart 0.3 and 40 iterations: the Track S prototype's settings (#967). It returns the top `--limit` notes (default 15) under the KB root, each with its score and one line of why, such as `typed works_on → Atlas` or `links to Atlas ×3`. Source notes, `knowledge/` notes and topics now come back too, not just entities; `--all-notes` also returns notes outside the KB root, such as action items. `--seed` adds seeds, `--layer people,sources` keeps some layers or KB folders, and `--typed-walk` walks typed edges only. `--typed-only` keeps today's typed walk, with or without `--ranked`, so ranked can become the default later. A flag the chosen mode would ignore (`--seed` or `--layer` without `--ranked`; `--depth`, `--rels` or `--node-types` with it) is a usage error. Each seed resolves like `kb neighbors` (#968): a slug, path, wikilink, alias or partial name finds its entity and says what it became, and an ambiguous one is a usage error naming the candidates; a name no entity matches still seeds a plain note by its path or slug. Hidden notes never appear, in a row or in a why line. Both backends implement it as `KBBackend.ranked_neighbors`, return the same rows, and keep the walk's adjacency per compiled graph or snapshot for repeat calls.
+- **`scoutctl schedule run-once --json`** prints the result as one JSON object on stdout. When the run started, the object is `{"ok": true, "kind", "mode", "runner", "pid"}`. When it was refused, it is `{"ok": false, "kind", "reason", "error"}`, and `reason` is a stable code: `unknown_kind`, `lock_held`, `run_live`, `run_starting`, `usage_limit` or `spawn_failed`. A caller such as the app can switch on the code instead of the wording of the `failed: …` line. Without `--json` nothing changes, and with it the exit code and the `failed: …` line on stderr stay the same.
+- **One-off runs that belong to no schedule: `scoutctl schedule run-once <briefing|consolidation|dreaming|research>`** (`engine/scout/scripts/schedule_tick.py`, `engine/scout/cli.py`). It starts one run of that kind now, under a mode no slot may take (`briefing-oneoff`, `consolidation-oneoff`, `dreaming-oneoff`, `research-oneoff`), with trigger `manual`. Unlike `fire-now` it records no fire, so no schedule's wait between runs, next start or last run changes; the run ledger and the event log (`oneoff.started`, `oneoff.failed`) show it as a hand-started run of its kind. It takes the tick lock and is refused, never queued, while a run is going, while a run that a tick, Run now or an earlier `run-once` just started has not yet taken the session lock, or while a Claude usage limit holds the runs: exit 1 and `failed: <why>` on stderr. The caller, not the clock, picks a briefing or a consolidation (`phases/core/00-run-modes.md` has rows for both one-off modes). Run `/scout-update` before using it: that puts those rows into the vault's `SKILL.md`, without which a `briefing-oneoff` or `consolidation-oneoff` run matches no row.
+- **A scheduled run no longer skips itself because of a one-off run** (`templates/scripts/scout-lock.sh.tmpl`). The redundant-run check skips a dreaming or research run that waited behind a run of its own kind; a one-off is no longer counted as that run, so the schedule runs as planned. Run `/scout-update` to take the new lock library into the vault.
+- **Schedule keys equal to the one-off modes are refused** when the schedule loads (`engine/scout/schedule.py`).
+
+### Changed
+- **The CHANGELOGs no longer have a `## [Unreleased]` section** (`CHANGELOG.md`, `changelog.d/README.md`, `engine/scout/scripts/changelog.py`). It was kept only for PRs opened before changelog fragments; one still open must move its entry into a fragment. `python -m scout.scripts.changelog check` (the `contract` job, on every run) and `scripts/release.sh prepare` now refuse a CHANGELOG that has the heading again, since its entries would never be released, and `prepare` assembles a release from the `changelog.d/` fragments alone.
+- **The Lab now holds up to 10 proposed threads awaiting you, not 5** (`lab.max_open_proposals`, default 10).
+  Research runs keep proposing until ten wait for your answer, and the heartbeat's "Scout may propose another"
+  check uses the same figure. A vault that sets `lab.max_open_proposals` keeps its own value.
+- **`/scout-briefing`, `/scout-consolidation`, `/scout-dream` and `/scout-research` start a one-off run** (`skills/`). They call `scripts/scoutctl schedule run-once <kind>` instead of starting the runner with `nohup bash`, so they take the tick lock and are recorded as one-off runs. A briefing is now a full briefing and a consolidation a delta scan whatever the hour (before, both picked one from the clock). While a run is going they report why nothing started instead of waiting up to 30 minutes for the lock. With an older engine that has no `run-once`, they fall back to the old command.
+- **A schedule set to Skip now skips a run the Mac was asleep or off for** (`engine/scout/scripts/schedule_tick.py`).
+  This changes what Skip (`on_miss: skip`) does. Until now it ran a missed run late, inside the catch-up window,
+  exactly like Run late. Now, when the Mac was asleep or off at the schedule's time, that run is dropped for the
+  day and the schedule waits for its next time. Vaults set up before Skip was retired from the default schedule
+  still have it on their dreaming schedules (and sometimes research): on those, a dreaming run the Mac sleeps
+  through no longer runs hours late the same evening or night. Set a schedule to Run late to keep the old behaviour.
+  - How the tick tells: every tick writes the time it ran to `.scout-state/schedule-tick-seen.json`, the ticks that
+    find the tick lock held included. Ticks are five minutes apart while the Mac is awake, so more than 15 minutes
+    between two of them is time the Mac was asleep or off (or the schedule-tick job was not loaded). A Skip schedule
+    whose time fell in that gap is dropped, unless the tick reaches it within 15 minutes of its time.
+  - A run that is late only because Scout was busy still runs: an afternoon run that overran, a run waiting for the
+    session lock, a higher-priority schedule that went first, a usage-limit pause. The tick keeps running through
+    all of these, so there is no gap.
+  - Nothing is dropped on the first tick after an install or upgrade (no earlier time recorded), on a change of
+    time zone (the times are UTC), or when the clock is set back.
+  - A dropped run is recorded once, as a `slot.skipped` event with reason `mac-asleep` and the gap it fell in, and
+    in `.scout-state/schedule-asleep-skips.json` so it does not run late on a later tick. `scoutctl health` lists it
+    as a note (`slot.asleep_skipped:<slot>`, for a day), not a warning, and a Skip schedule that goes stale this
+    way says its runs were skipped because the Mac was asleep.
+  - Run late (`fire`) and Latest only (`collapse`) are unchanged.
+
+### Fixed
+- **`scoutctl schedule run-once` reads "a run is starting" more exactly** (`engine/scout/scripts/schedule_tick.py`, `engine/scout/triggers/engine.py`). A runner that exits while it is looked at no longer counts as starting. A run that an event trigger's `run_skill` started now counts too: its `trigger.fired` event names the runner it spawned (`pid_spawned`, `runner`, `mode`), as `slot.fired` does. How far back a started runner counts follows its wait for a busy lock (`SCOUT_LOCK_WAIT_SECS`, 30 minutes by default) plus five minutes, instead of a fixed 35 minutes.
+
+### Security
+- **A scheduled run can't write the git dir a `.git` file points to, or a bare repository**
+  (`engine/scout/kb/hook_paths.py`). A linked worktree's `.git` is a file (`gitdir: <path>`) that names a git
+  dir somewhere else: a bare repository, or `<main>/.git/worktrees/<name>`, whose `commondir` names the main
+  git dir. Nothing in such a path need say `.git`, so a run could plant `bare.git/hooks/pre-commit` (with `cp`,
+  `split`'s output prefix or `tar -C`) or rewrite `bare.git/HEAD` and `bare.git/config` (security review of #842,
+  round 3). The git dir and common dir behind each `.git` file of the engine's checkout and of the folders in
+  `~/.scout-worktrees` are protected paths now, for the run gate and for the OS write sandbox, which denies
+  them whole; a `.git` file counts only when it names a folder shaped like a git dir, and never the vault, a
+  home or a folder holding either. So a `git fetch`, `pull` or commit during a run fails in any repository a
+  folder in `~/.scout-worktrees` is a linked worktree of (`status`, `diff` and `log` still work). The run gate
+  also refuses a write to any folder that looks like a git dir (a `HEAD` beside `objects` and `refs`, or beside
+  a `commondir` file), or to anything below one, wherever it is; an extract into a folder that holds one; and
+  moving or removing a folder that holds one up to three levels down, which could make it again with a hook
+  planted (a whole checkout, whose git dir is its `.git`, may still be removed). That look is capped per call
+  at 50,000 entries read and 2 seconds, past which the removal is refused as a folder too big to look through
+  (name a narrower one), so a folder of a few thousand notes may still be moved. That goes for `mv`, `rm`,
+  macOS `trash` and for what an inline program that renames or removes anything takes as a literal (Python's
+  `os.rename`/`shutil.rmtree`, Node's `renameSync`/`rmSync`, Ruby's `File.rename`/`FileUtils`, Perl's
+  `rename`). Its other strings that could be a path, and each word passed to it, are refused only when they are
+  or are in a git dir, or hold one a `.git` file names, so a program that removes a file it builds from `/tmp`
+  still runs. The engine-change flow is unchanged: its clones have their own `.git` folder, which git itself
+  writes in.
+
+### Performance
+- **Compiling the KB's link graph is faster** (`norm_target` in `engine/scout/kb/export_jsonl.py`, #969): each link target and file stem is normalised once per process, not every time it appears. `kb backlinks`, `kb link-gaps` and `kb neighbors --ranked` all compile it.
+
+### Documentation
+- New Field notes article on the website: 240 claims from Scout's knowledge base, each checked against its original source. It covers how many are right, what goes wrong, how accuracy changes with age, and what predicts a wrong detail.
 
 ## [0.18.30] - 2026-12-09
 

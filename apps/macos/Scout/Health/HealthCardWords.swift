@@ -442,7 +442,8 @@ nonisolated enum HealthPlainWords {
         case "stale":
             let title = since.map { "\(name) hasn't run for \(RunOutcomeDisplay.age(context.now.timeIntervalSince($0)))" }
                 ?? "\(name) hasn't run lately"
-            return HealthCardWords(title: title, line: awake, action: .checkAgain)
+            let line = RunOutcomeDisplay.becauseAsleep(finding) ? RunOutcomeDisplay.skipAsleepFix : awake
+            return HealthCardWords(title: title, line: line, action: .checkAgain)
         case "never_fired":
             return HealthCardWords(title: "\(name) hasn't run yet", line: awake, action: .checkAgain)
         case "fired_silent":

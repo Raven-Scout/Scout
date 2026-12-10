@@ -99,8 +99,10 @@ struct HealthPanelGroupTests {
         let model = HealthPanelModel(ledger: RunLedger(runs: [], health: doctor.runHealth), doctor: doctor, now: H.now)
         #expect(model.cardGroups.map(\.group) == [.needsYou, .noAction, .upkeep])
         let ids = Dictionary(uniqueKeysWithValues: model.cardGroups.map { ($0.group, $0.cards.map(\.id)) })
-        // The expired sign-in, and a schedule that hasn't run (no row in the table).
-        #expect(ids[.needsYou] == ["finding:auth.expired", "finding:slot.stale:morning-briefing"])
+        // The expired sign-in, and two schedules that haven't run (no row in the table): one the Mac slept
+        // through while it is set to Skip.
+        #expect(ids[.needsYou] == ["finding:auth.expired", "finding:slot.stale:dreaming-evening",
+                                   "finding:slot.stale:morning-briefing"])
         // A run that didn't record how it ended, and the privacy check having stopped something.
         #expect(ids[.noAction] == ["finding:slot.fired_silent:weekly-research", "issue:warning.0"])
         // One script and a group of scripts that read notes directly: one card for both.
@@ -108,9 +110,28 @@ struct HealthPanelGroupTests {
         let scripts = try #require(model.cardGroups.last?.cards.first)
         #expect(Set(scripts.parts.map(\.id)) == ["issue:warning.1", "issue:warning.2"])
         // The note and the reviewed warning are not cards.
-        #expect(model.cardGroups.flatMap(\.cards).count == 5)
+        #expect(model.cardGroups.flatMap(\.cards).count == 6)
         #expect(model.reviewedCards.map(\.id) == model.reviewedIssues.map { "issue:\($0.id)" })
         #expect(model.reviewedCards.count == 1)
+    }
+
+    /// The engine's real findings about a Skip schedule the Mac slept through (the shared fixture):
+    /// its row, its card, its plain problem and the Everything-else line all say so, by the engine's cause.
+    @Test func aSkipScheduleTheMacSleptThroughIsWordedFromTheSharedFixture() throws {
+        let health = try #require(try Self.doctorFixture().runHealth)
+        let stale = try #require(health.findings.first { $0.id == "slot.stale:dreaming-evening" })
+        let note = try #require(health.findings.first { $0.id == "slot.asleep_skipped:dreaming-evening" })
+        #expect(RunOutcomeDisplay.becauseAsleep(stale) && RunOutcomeDisplay.becauseAsleep(note))
+        #expect(!health.findings.filter { !$0.id.hasSuffix(":dreaming-evening") }.contains(where: RunOutcomeDisplay.becauseAsleep))
+        #expect(RunOutcomeDisplay.plainProblem(stale, now: H.now).fix == RunOutcomeDisplay.skipAsleepFix)
+        let words = HealthPlainWords.words(for: stale, context: .init(runs: [], mode: nil, group: .needsYou, now: H.now,
+                                                                        calendar: .current, locale: Locale(identifier: "en_US")))
+        #expect(words.line == RunOutcomeDisplay.skipAsleepFix)
+        #expect(HealthPanelModel(ledger: RunLedger(runs: [], health: health)).everythingElse
+                .contains("Evening dreaming skipped a run: the Mac was asleep or off at its time, and it's set to Skip."))
+        // The morning briefing's stale finding has no cause: it keeps the generic awake fix.
+        let briefing = try #require(health.findings.first { $0.id == "slot.stale:morning-briefing" })
+        #expect(RunOutcomeDisplay.plainProblem(briefing, now: H.now).fix != RunOutcomeDisplay.skipAsleepFix)
     }
 
     @Test func installWarningsAreSortedByTheEnginesOwnId() throws {

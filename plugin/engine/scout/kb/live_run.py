@@ -769,7 +769,7 @@ _AGENT_SETTINGS_FILE = re.compile(
 )
 _USER_GIT_CONFIG_FILE = re.compile(r"(?:^|/)\.gitconfig$|(?:^|/)\.config/git(?:/|$)", re.IGNORECASE)
 
-_WRITERS = {"tee", "rm", "unlink", "mv", "chmod", "chown", "chflags", "touch", "truncate", "rmdir", "shred"}
+_WRITERS = {"tee", "rm", "unlink", "mv", "chmod", "chown", "chflags", "touch", "truncate", "rmdir", "shred", "trash"}
 _COPIERS = {"cp", "install", "ln", "rsync"}  # the last argument is the one written
 # A path at or below a .git folder, in any letter case.
 _IN_GIT_DIR = re.compile(r"(?:^|/)\.git(?:/|$)", re.IGNORECASE)
@@ -1944,6 +1944,15 @@ def _chain_gh_config(chain: list[str], value: str | None) -> str | None:
 TREE = "tree"
 PREFIX = "prefix"
 FOLLOWS = "follows"
+# HOLDS: a path an inline program that removes or moves something names, when the gate can't tell what it takes:
+# judged only for a git dir in it or at it (scout.kb.hook_paths.holds_bare_repository), never as the removal of a
+# protected folder, so naming the vault's top and removing a file in it passes (review of #985, round 3, F2).
+HOLDS = "holds"
+# NAMES: any other string such a program names (a join base, a `dir=`, a variable's value, an argv word): judged
+# without a walk, only for a git dir at it or in it, or one a worktree's `.git` file names below it
+# (scout.kb.hook_paths.names_linked_git_dir). HOLDS is kept for what a removing call itself takes, a literal as
+# its first argument (review of #985, round 4: `os.remove(os.path.join('/tmp', 'x'))` walked /tmp).
+NAMES = "names"
 
 
 @dataclass(frozen=True)
@@ -2002,7 +2011,7 @@ _EMBEDDED: list[str] | None = None
 # The forms that callback returns: a read of a KB note, and a read whose path the gate can't work out.
 KB_READ = "a knowledge-base read"
 UNRESOLVED_READ = "a read the gate can't resolve"
-_REMOVERS = {"rm", "rmdir", "unlink", "shred", "mv"}
+_REMOVERS = {"rm", "rmdir", "unlink", "shred", "mv", "trash"}  # trash: macOS, moves to the Trash (round 2, item 2)
 # Per call: how many paths were checked (above the cap the command is denied as too complex to check, so a run
 # can't make the gate slow enough to time out: review of #637), the shell variables set so far
 # (`d=.claude; echo > $d/x`, each with every value it can take: a `for` loop's words), and the here-documents.
@@ -2053,6 +2062,20 @@ _PROGRAM_WRITES = re.compile(
     |\b(?:system|exec|qx|shell_exec|passthru|proc_open|popen|file_put_contents|fopen|unlink|rename|symlink|link
         |copy|tempnam|chmod|truncate)\s*[({]
     |\b(?:unlink|rename|symlink|link|truncate|chmod)\s+[$"'@]
+    """,
+    re.VERBOSE,
+)
+# What an inline program does that removes or moves a file or folder: each path it names is then judged as a
+# removal too (_program_escape), so `os.rename('C', 'T/gone')` of a folder holding a bare repository is refused as
+# `mv C T/gone` is (review of #985, round 2, item 1). A str's .replace() is too common to count; a Path's does.
+_PROGRAM_REMOVES = re.compile(
+    r"""\bos\.(?:replace|renames?|remove|unlink|rmdir|removedirs)\s*\(
+    |\bshutil\.(?:move|rmtree)\s*\(
+    |\.(?:rename|unlink|rmdir)\s*\(|\bPath\s*\([^()]*\)\s*\.replace\s*\(
+    |\b(?:rename|rm|rmdir|unlink)Sync\b|\bfs(?:\.promises)?\.(?:rename|rm|rmdir|unlink)\b
+    |\bFile\.(?:rename|delete|unlink)\b|\bFileUtils\.(?:mv|move|rm\w*|remove\w*)\b|\bDir\.(?:rmdir|delete|unlink)\b
+    |\bDeno\.(?:remove|rename)\w*\b
+    |\b(?:rename|rmdir|unlink|rmtree|remove_tree)\s*\(|\b(?:rename|rmdir|unlink|rmtree|remove_tree)\s+(?=\\?[$"'@])
     """,
     re.VERBOSE,
 )
@@ -2304,7 +2327,7 @@ def _segment_bodies(segment: str) -> list[str]:
 
 
 def _program_writes(program: str) -> bool:
-    if _PROGRAM_WRITES.search(program):
+    if _PROGRAM_WRITES.search(program) or _PROGRAM_REMOVES.search(program):
         return True
     return _OPEN_CALL.search(program) is not None and _WRITE_MODE.search(program) is not None
 
@@ -2339,7 +2362,7 @@ _RUNS_SHELL = re.compile(
 )
 
 
-def _program_escape(program: str, cwd: str, depth: int = 0) -> str | None:
+def _program_escape(program: str, cwd: str, depth: int = 0, argv: Sequence[str] = ()) -> str | None:
     """Whether an inline program writes what decides which checks run, or reads a secret (a run's call only)."""
     from scout.kb import hook_paths
 
@@ -2363,11 +2386,13 @@ def _program_escape(program: str, cwd: str, depth: int = 0) -> str | None:
                 if found is not None and found != "detach":
                     return found
     targets = _write_targets(joined)
+    written: list[str] = []
     for path in _inline_paths(joined):
         if _dynamic(path):
             continue  # "$" in a program's string isn't a shell variable (must-fix 2c)
         if _basename(path.rstrip("/")) in _INVOKED and path not in targets:
             continue  # scripts/scoutctl run, not written (must-fix 2d)
+        written.append(path)
         found = _check(path, False, cwd)
         if found is not None:
             return found
@@ -2378,7 +2403,84 @@ def _program_escape(program: str, cwd: str, depth: int = 0) -> str | None:
         for lit in pattern.finditer(joined):
             if not any(ch.isspace() for ch in lit[1]) and hook_paths.protected_token(lit[1]):
                 return hook_paths.INLINE_WRITE
+    # A program that removes or moves: what a call takes as a literal is judged for a git dir at it, in it or up to
+    # three levels below it (HOLDS), as `mv`/`rm -rf` of it would be (review of #985, rounds 2 and 3). What else it
+    # may take is a guess (`d = 'code'; os.rename(d, 'gone')`, its argv), so every other string it holds and every
+    # argv word is judged without a walk (NAMES): a git dir at it or in it, or one a worktree's `.git` file names
+    # below it. A join base like `/tmp` is no removal of /tmp (round 4). Neither is judged as the removal of a
+    # protected folder: a program that names the vault's top and removes a file in it passes (round 3, F2). A
+    # name without a `/` counts only when it is there in the folder the program runs in. Last, so a write the
+    # checks above refuse keeps their wording.
+    if _PROGRAM_REMOVES.search(joined) is not None:
+        taken = _removal_targets(joined)
+        for path in _removal_candidates(joined, argv, cwd, written):
+            found = _check(path, HOLDS if path in taken else NAMES, cwd)
+            if found is not None:
+                return found
     return None
+
+
+# A literal a removing call takes itself: its first argument (`shutil.rmtree('code')`, `rename 'C', …`), also as
+# `src=`/`path=` or wrapped in `Path(…)` (review of #985, round 4, 4c), or the path a pathlib call is made on
+# (`Path('code').rename(…)`). Only when the argument is that string alone: `Path('/tmp') / 'x'`, `Path('/tmp',
+# 'x')`, `'/tmp' + …` or `Path('/tmp').joinpath('x')` takes something below it, and walking the base finds Claude
+# Code's git-shaped scratch folders in /tmp (review of #985, round 4, re-review 2).
+_TAKEN_LITERAL = re.compile(
+    r"""\s*\(?\s*(?:(?:src|path|source)\s*=\s*)?
+    (?:(?:pathlib\s*\.\s*)?Path\s*\(\s*(['"])([^'"\s]+)\1\s*\)|(['"])([^'"\s]+)\3)
+    \s*(?=[,);]|$)""",
+    re.VERBOSE,
+)
+_PATH_TAKEN = re.compile(r"""\bPath\s*\(\s*(['"])([^'"\s]+)\1\s*\)\s*\.\s*(?:rename|replace|unlink|rmdir)\s*\(""")
+
+
+def _removal_targets(program: str) -> set[str]:
+    """The literals a removing program's calls take as what they remove or move (:data:`_TAKEN_LITERAL`): those
+    are walked for a git dir below (HOLDS); its other strings only looked at (NAMES)."""
+    out = {m[2] for m in _PATH_TAKEN.finditer(program)}
+    for m in _PROGRAM_REMOVES.finditer(program):
+        taken = _TAKEN_LITERAL.match(program, m.end())
+        if taken is not None:
+            out.add((taken[2] or taken[4]).strip())
+    return out
+
+
+def _program_argv(words: list[str], program: str) -> list[str]:
+    """The words an inline program gets as its argv (``python3 -c PROG code``, ``node -e PROG code``, ``ruby -e
+    PROG code``): those after the program's own word in the command. Empty when it came from elsewhere (stdin)."""
+    for i, word in enumerate(words):
+        if word == program or (word.startswith("-") and word.endswith(program) and len(word) > len(program)):
+            return words[i + 1 :]
+    # The word as the command holds it may differ from the program read out of it (`\$ARGV`): after the last
+    # -c/-e value then.
+    after = None
+    for i, word in enumerate(words):
+        if re.fullmatch(r"-[A-Za-z]*[ceEr]|--eval|--print", word):
+            after = i + 2
+        elif re.fullmatch(r"-[ceEr].+", word):
+            after = i + 1
+    return words[after:] if after is not None else []
+
+
+def _removal_candidates(program: str, argv: Sequence[str], cwd: str, written: list[str]) -> list[str]:
+    """What a removing program may take (:func:`_program_escape`): the paths already judged as written, then each
+    whitespace-free string literal and each argv word that isn't an option. One without a ``/`` only when it is
+    there in ``cwd`` (``'code'``, not ``'utf-8'``), so a program's other strings cost no walk."""
+    out = list(dict.fromkeys(written))
+    for text in [
+        *(lit[1].strip() for pattern in _PATH_LITERALS[:2] for lit in pattern.finditer(program)),
+        *(a for a in argv if not a.startswith("-")),
+    ]:
+        if not text or any(ch.isspace() for ch in text) or _dynamic(text) or text in out:
+            continue
+        if "/" in text or text.startswith("~"):
+            out.append(text)
+        elif text not in (".", ".."):
+            # A relative cwd (after a `cd sub`) is below the session's folder, as _PROTECT resolves it.
+            base = cwd if cwd.startswith("/") else os.path.join(_STATE["session_cwd"] or "", cwd)
+            if base.startswith("/") and os.path.lexists(os.path.join(base, text)):
+                out.append(text)
+    return out
 
 
 def _check(path: str, removes: WriteKind, cwd: str) -> str | None:
@@ -5241,7 +5343,7 @@ def _removed_folders(words: list[str], cwd: str) -> list[tuple[str, bool]]:
         return []
     name = raw_read._command_name(stripped.words[0])
     plain = [w for w in stripped.words[1:] if not w.startswith("-")]
-    if name in ("rm", "grm", "rmdir", "grmdir", "unlink"):
+    if name in ("rm", "grm", "rmdir", "grmdir", "unlink", "trash"):
         gone = plain
     elif name in ("mv", "gmv"):
         gone = plain[:-1]
@@ -9402,7 +9504,7 @@ def _segment_escape(
                     return found
     if found is None and _PROTECT is not None:
         for program in _interpreter_programs(words, segment, strings, fed) or []:
-            found = _program_escape(program, cwd, depth)
+            found = _program_escape(program, cwd, depth, _program_argv(words, program))
             if found is not None:
                 break
     if found is None and _shell_stdin_program(words):

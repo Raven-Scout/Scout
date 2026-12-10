@@ -1,24 +1,12 @@
 import Foundation
 
-/// Sort and grouping for the Action Items list and board (spec section 6).
-/// Runs after done-task consolidation and the filters, so List and Board keep
-/// showing the same task set. `ActionItemsView` caches the result.
+/// The sort the display profile asks for, applied inside each section of the
+/// Action Items page (`ActionItemsPage.build`).
 nonisolated enum ActionItemsArrangement {
-    struct Arranged: Equatable, Sendable {
-        var sections: [ActionSection]
-        /// Source kind of every task moved into the merged section. Cards need
-        /// it for the priority stripe and for snooze's `--from-kind`.
-        var kinds: [UUID: ActionSection.Kind]
-    }
-
-    /// The sections "One list" merges.
-    static let mergedKinds: Set<ActionSection.Kind> = [.urgent, .todo, .watching, .personal]
-    static let mergedSectionID = ActionItemsParser.stableID("section|arranged-open")
-
     /// Each sub-task's parent in the source file: the nearest task above it, in
     /// the same section or archive group, with a smaller indent. Built from the
-    /// parsed document before consolidation and filters, so a later filter
-    /// cannot change who a sub-task belongs to.
+    /// parsed document before rows are moved or searched, so neither can
+    /// change who a sub-task belongs to.
     static func parents(in sections: [ActionSection]) -> [UUID: UUID] {
         var out: [UUID: UUID] = [:]
         for section in sections {
@@ -32,18 +20,6 @@ nonisolated enum ActionItemsArrangement {
             }
         }
         return out
-    }
-
-    static func arrange(
-        _ sections: [ActionSection],
-        parents: [UUID: UUID],
-        sort: ActionItemsDisplay.Sort,
-        grouping: ActionItemsDisplay.Grouping
-    ) -> Arranged {
-        if sort == .fileOrder && grouping == .section { return Arranged(sections: sections, kinds: [:]) }
-        let sorted = sections.map { replacing(tasks: Self.sorted($0.tasks, by: sort, parents: parents), in: $0) }
-        guard grouping == .none else { return Arranged(sections: sorted, kinds: [:]) }
-        return merged(sorted, sort: sort, parents: parents)
     }
 
     /// Stable sort that moves a top-level task together with its sub-tasks.
@@ -79,45 +55,5 @@ nonisolated enum ActionItemsArrangement {
         case .fileOrder:    return .orderedSame
         case .alphabetical: return a.plainSubject.localizedStandardCompare(b.plainSubject)
         }
-    }
-
-    private static func merged(
-        _ sections: [ActionSection], sort: ActionItemsDisplay.Sort, parents: [UUID: UUID]
-    ) -> Arranged {
-        var out: [ActionSection] = []
-        var insertAt: Int?
-        var kinds: [UUID: ActionSection.Kind] = [:]
-        var tasks: [ActionTask] = []
-        var bullets: [String] = []
-        var tables: [ActionSection.Table] = []
-        var subheads: [String] = []
-        var collapsed: [ActionSection.CollapsedGroup] = []
-        for section in sections {
-            guard mergedKinds.contains(section.kind) else {
-                out.append(section)
-                continue
-            }
-            if insertAt == nil { insertAt = out.count }
-            for task in section.tasks + section.collapsed.flatMap(\.tasks) { kinds[task.id] = section.kind }
-            tasks += section.tasks
-            bullets += section.bullets
-            tables += section.tables
-            subheads += section.subheads
-            collapsed += section.collapsed
-        }
-        guard let insertAt else { return Arranged(sections: sections, kinds: [:]) }
-        out.insert(ActionSection(
-            id: mergedSectionID, emoji: "", title: "Open", kind: .neutral,
-            tasks: Self.sorted(tasks, by: sort, parents: parents), bullets: bullets, tables: tables,
-            subheads: subheads, collapsed: collapsed
-        ), at: insertAt)
-        return Arranged(sections: out, kinds: kinds)
-    }
-
-    private static func replacing(tasks: [ActionTask], in s: ActionSection) -> ActionSection {
-        ActionSection(
-            id: s.id, emoji: s.emoji, title: s.title, kind: s.kind, tasks: tasks,
-            bullets: s.bullets, tables: s.tables, subheads: s.subheads, collapsed: s.collapsed
-        )
     }
 }

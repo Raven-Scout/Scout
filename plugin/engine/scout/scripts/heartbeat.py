@@ -389,7 +389,7 @@ def research_wanted(vault: Path) -> bool:
         from scout.lab import ops, summary
 
         doc = summary.lab_list(vault, None, full=True)
-        limit = int(ops._lab_settings(vault).get("max_open_proposals", 5))
+        limit = int(ops._lab_settings(vault).get("max_open_proposals", ops.DEFAULT_MAX_OPEN_PROPOSALS))
     except Exception as exc:  # noqa: BLE001 - any failure reading the lab allows research
         print(f"heartbeat: lab unreadable ({type(exc).__name__}); research allowed", file=sys.stderr)
         return True

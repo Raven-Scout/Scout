@@ -161,7 +161,7 @@ action_items:
 lab:
   target_threads: 5
   max_proposals_per_run: 2
-  max_open_proposals: 5
+  max_open_proposals: 10
   stale_runs: 6
   experiment_notice_hours: 6
   experiment_cost_cap_usd: 1.00
