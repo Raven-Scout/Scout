@@ -29,14 +29,28 @@ nonisolated enum TaskContextNote {
             .appendingPathComponent("\(tag).md", isDirectory: false)
     }
 
+    /// A context note read once: where it lives, its body without frontmatter, and its dates.
+    struct Note: Equatable, Sendable {
+        let path: String
+        let body: String
+        let frontmatter: NoteFrontmatter
+    }
+
     /// The note body without frontmatter, trimmed; nil when there's no tag,
     /// no file, it isn't UTF-8, or nothing is left after the frontmatter.
     static func load(tag: String?, scoutDirectory: URL) -> String? {
+        read(tag: tag, scoutDirectory: scoutDirectory)?.body
+    }
+
+    /// `path` is vault-relative ("action-items/context/XI7391.md"). Nil as `load` is nil.
+    static func read(tag: String?, scoutDirectory: URL, timeZone: TimeZone = .current) -> Note? {
         guard let tag, let url = url(for: tag, scoutDirectory: scoutDirectory),
               let data = try? Data(contentsOf: url),
               let text = String(data: data, encoding: .utf8) else { return nil }
         let body = stripFrontmatter(text).trimmingCharacters(in: .whitespacesAndNewlines)
-        return body.isEmpty ? nil : body
+        guard !body.isEmpty else { return nil }
+        return Note(path: "\(VaultLayout.contextNotesDir)/\(tag).md", body: body,
+                    frontmatter: NoteFrontmatter(text: text, timeZone: timeZone))
     }
 
     static func stripFrontmatter(_ text: String) -> String {
