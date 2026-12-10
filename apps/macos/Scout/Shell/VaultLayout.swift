@@ -28,9 +28,10 @@ nonisolated enum VaultLayout {
     /// The folders a space keeps its notes in, `knowledge-base/<space>/<kind>/`.
     static let spaceKinds: Set<String> = ["projects", "topics", "sources", "meetings", "people", "organizations"]
     /// Knowledge-base folder names that are never a space: the Scout-wide folders and the v1 folder names.
+    /// The user-input folder's name is one of them (`inboxDir`, below: see the note there on the literal).
     static let reservedSpaceKeys: Set<String> = [
         "people", "organizations", "ontology", "decisions-log", "review-queue", "research-queue",
-        "recurring-tasks", "from-agents", "lab", "projects", "topics", "sources", "meetings", "inbox",
+        "recurring-tasks", "from-agents", "lab", "projects", "topics", "sources", "meetings", inboxDir,
     ]
 
     // Generated and user input
