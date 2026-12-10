@@ -91,6 +91,30 @@ struct SessionsPageTests {
         #expect(page.summary == "1 needs you · 2 working · 1 waiting on GitHub")
     }
 
+    // MARK: The keyboard
+
+    @MainActor @Test func theArrowsWalkTheRowsAsDrawn() throws {
+        let page = try page()
+        #expect(SessionsSectionsView.keyboardOrder(page) == ["local_A", "local_R", "local_W"])
+        #expect(SessionsSectionsView.name(of: "local_W", in: page)
+                == page.waiting.first?.session.displayTitle)
+        #expect(SessionsSectionsView.name(of: "gone", in: page) == nil)
+    }
+
+    /// local_A needs you and its helper works, so it is drawn twice. The
+    /// arrows stop on it once, and its first copy is the one the keyboard
+    /// rings and scrolls to.
+    @MainActor @Test func aSessionDrawnTwiceIsOneStopForTheArrows() throws {
+        let page = try page(["local_C": running])
+        #expect(ids(page.needsYou) == ["local_A"])
+        #expect(ids(page.working) == ["local_A", "local_R"])
+        #expect(SessionsSectionsView.keyboardOrder(page) == ["local_A", "local_R", "local_W"])
+        #expect(SessionsSectionsView.keyboardSection(of: "local_A", in: page) == .needsYou)
+        #expect(SessionsSectionsView.keyboardSection(of: "local_R", in: page) == .working)
+        #expect(SessionsSectionsView.keyboardSection(of: "gone", in: page) == nil)
+        #expect(SessionsSectionsView.name(of: "local_A", in: page) == page.needsYou.first?.session.displayTitle)
+    }
+
     @Test func theHeadingCountsSessionsAndRowsWhenTheyDiffer() throws {
         var second = running
         second["parent_session_id"] = "local_A"

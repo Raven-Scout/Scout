@@ -30,6 +30,12 @@ struct SessionsSectionsView: View {
         return page.sections.flatMap { page.rows(in: $0) }.map(\.id).filter { seen.insert($0).inserted }
     }
 
+    /// The section whose copy of `id` the arrows stop on, ring and scroll to:
+    /// the first one drawn. The other copy is still selected with it.
+    static func keyboardSection(of id: String, in page: SessionsPage) -> SessionsSection? {
+        page.sections.first { section in page.rows(in: section).contains { $0.id == id } }
+    }
+
     /// The session VoiceOver names as the arrow keys reach `id`.
     static func name(of id: String, in page: SessionsPage) -> String? {
         page.sections.lazy.flatMap { page.rows(in: $0) }.first { $0.id == id }?.session.displayTitle
@@ -77,12 +83,15 @@ struct SessionsSectionsView: View {
                     .padding(.vertical, 6)
             }
             ForEach(rows) { row in
+                // A session in two sections: only its first copy is the
+                // keyboard's, so one ring shows and scrolling goes to one place.
+                let isKeyboardCopy = Self.keyboardSection(of: row.id, in: page) == section
                 SessionRowView(
                     row: row,
                     now: now,
                     isSelected: selectedID == row.id,
                     stacked: (width ?? .infinity) < SessionRowView.stacksBelow,
-                    isRinged: ringed == row.id,
+                    isRinged: isKeyboardCopy && ringed == row.id,
                     onSelect: {
                         selectedID = row.id
                         // In the click's own action: set a turn later, a
@@ -90,7 +99,7 @@ struct SessionsSectionsView: View {
                         listFocused = true
                     },
                     onOpenInClaude: onOpenInClaude)
-                    .id(row.id)
+                    .id(isKeyboardCopy ? row.id : "\(section.rawValue)/\(row.id)")
                 if row.id != rows.last?.id {
                     EditorialRule(color: DS.Rule.soft)
                         .padding(.horizontal, SessionRowView.inset)
