@@ -35,7 +35,6 @@ nonisolated struct DetailMultiple: Equatable, Sendable {
 
 /// The words and numbers behind the change list and the change detail. Pure.
 nonisolated enum DetailModel {
-    static let mistakeAuditPath = VaultLayout.mistakeAudit
     static let undoQueuedMessage = "Undo queued: the next dreaming run takes back the lines this change made."
     static let wrongRecordedMessage = "Noted: this verdict is marked wrong."
     static let invalidMessage = "Scout can't do that for this change."
@@ -134,21 +133,46 @@ nonisolated enum DetailModel {
         return alnum(bytes[0]) && bytes.dropFirst().allSatisfy { alnum($0) || $0 == UInt8(ascii: "-") }
     }
 
-    /// `<VaultLayout.wishlistDir>/<slug>.md` under the vault, when the slug is well formed and the file is really
-    /// inside the vault's wishlist folder once symlinks are followed. The slug is engine input.
+    /// `<folder>/<name>` under the vault, when the file exists and is really inside that folder once symlinks
+    /// are followed. `folder` is vault-relative.
+    private static func file(_ name: String, in folder: String, vault: URL, exists: (URL) -> Bool) -> URL? {
+        let root = vault.resolvingSymlinksInPath().standardizedFileURL
+        let file = root.appendingPathComponent("\(folder)/\(name)").resolvingSymlinksInPath().standardizedFileURL
+        guard file.path.hasPrefix(root.path + "/\(folder)/"), exists(file) else { return nil }
+        return file
+    }
+
+    /// `<wishlist folder>/<slug>.md` under the vault, when the slug is well formed and the file is really inside
+    /// the vault's wishlist folder once symlinks are followed: `scout/records/wishlist/` on layout v2, else
+    /// `docs/wishlist/` (a vault that hasn't moved). The slug is engine input.
     static func wishlistURL(slug: String, vault: URL?, exists: (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path) }) -> URL? {
         guard isWishlistSlug(slug), let vault else { return nil }
-        let root = vault.resolvingSymlinksInPath().standardizedFileURL
-        let file = root.appendingPathComponent("\(VaultLayout.wishlistDir)/\(slug).md").resolvingSymlinksInPath().standardizedFileURL
-        guard file.path.hasPrefix(root.path + "/\(VaultLayout.wishlistDir)/"), exists(file) else { return nil }
-        return file
+        return file("\(slug).md", in: VaultLayout.wishlistDir, vault: vault, exists: exists)
+            ?? file("\(slug).md", in: VaultLayout.V1.wishlistDir, vault: vault, exists: exists)
+    }
+
+    /// Where the mistake audit opens. On layout v2 it is one of Scout's records, outside the knowledge base,
+    /// so the Knowledge Base tab can't show it: it opens with the system, like a wishlist entry. On layout v1
+    /// it is a knowledge-base note. Nil when the vault has neither (no link is better than a dead one).
+    static func mistakeAuditLink(vault: URL?, exists: (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path) }) -> DetailLink? {
+        guard let vault else { return nil }
+        let label = "Open the mistake audit"
+        let v2 = VaultLayout.mistakeAudit as NSString
+        if let url = file(v2.lastPathComponent, in: v2.deletingLastPathComponent, vault: vault, exists: exists) {
+            return .file(label: label, url: url)
+        }
+        let v1 = VaultLayout.V1.mistakeAudit as NSString
+        if file(v1.lastPathComponent, in: v1.deletingLastPathComponent, vault: vault, exists: exists) != nil {
+            return .note(label: label, path: VaultLayout.V1.mistakeAudit)
+        }
+        return nil
     }
 
     /// What the reason links to: a pattern opens the mistake audit; a wishlist reason opens its file.
     static func links(for why: ChangeWhy, vault: URL?, exists: (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path) }) -> [DetailLink] {
         switch why.type {
         case "pattern":
-            return [.note(label: "Open the mistake audit", path: mistakeAuditPath)]
+            return mistakeAuditLink(vault: vault, exists: exists).map { [$0] } ?? []
         case "wishlist":
             return wishlistURL(slug: why.ref, vault: vault, exists: exists)
                 .map { [.file(label: "Open the wishlist entry", url: $0)] } ?? []

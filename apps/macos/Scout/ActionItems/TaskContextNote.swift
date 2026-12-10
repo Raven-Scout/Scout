@@ -24,8 +24,7 @@ nonisolated enum TaskContextNote {
     static func url(for tag: String, scoutDirectory: URL) -> URL? {
         guard isValidTag(tag) else { return nil }
         return scoutDirectory
-            .appendingPathComponent("action-items", isDirectory: true)
-            .appendingPathComponent("context", isDirectory: true)
+            .appendingPathComponent(VaultLayout.contextNotesDir, isDirectory: true)
             .appendingPathComponent("\(tag).md", isDirectory: false)
     }
 

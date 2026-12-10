@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from scout import layout
 from scout.errors import LabError
 from scout.lab.model import SLUG_RE
 
@@ -17,7 +18,7 @@ def check_slug(slug: str) -> str:
 
 
 def lab_dir(vault: Path) -> Path:
-    return vault / "knowledge-base" / "lab"
+    return vault / layout.V2.paths["lab_dir"]
 
 
 def index_path(vault: Path) -> Path:

@@ -150,7 +150,11 @@ final class KBChangesService: ObservableObject {
                 executable: scoutctl, arguments: arguments, environment: [:], workingDirectory: vault)
             if result.exitCode == 0 {
                 if let commits = try? KBDeltaCommit.decodeList(result.stdout) {
-                    outcome = .success(KBChanges.entries(from: commits))
+                    // Which folders are spaces is read from disk (layout v2): a note in one is the owner's,
+                    // not one of Scout's own pages.
+                    let vault = vault
+                    let spaces = await Task.detached { VaultLayout.spaces(of: vault) }.value
+                    outcome = .success(KBChanges.entries(from: commits, spaces: spaces))
                 } else {
                     Self.log.error("kb delta printed something that isn't its list")
                     outcome = .failure(.unreadableAnswer)

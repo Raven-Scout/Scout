@@ -191,6 +191,11 @@ struct ChangeDescriptionTests {
         #expect(ChangeDescription.filesPhrase(["scout/brain/SKILL.md"]) == "the main instructions")
         #expect(ChangeDescription.filesPhrase(["scout/scripts/check-clock.py"]) == "the script \u{201C}Check clock\u{201D}")
         #expect(ChangeDescription.filesPhrase(["scout/records/wishlist/red-carry.md"]) == "the wish-list item \u{201C}Red carry\u{201D}")
+        // Scout's records are named as that, not counted as "other files" (on v1 they were notes).
+        #expect(ChangeDescription.filesPhrase(["scout/records/session-log/2031-03.md", "scout/records/scout-mistake-audit.md"])
+                == "Scout's own records")
+        #expect(ChangeDescription.filesPhrase(["knowledge-base/work/topics/a.md", "scout/records/connector-health.md"])
+                == "the note \u{201C}a\u{201D} and Scout's own records")
         #expect(ChangeDescription.filesPhrase(["knowledge-base/topics/a.md"]) == "the note \u{201C}a\u{201D}")
         #expect(ChangeDescription.filesPhrase(["knowledge-base/topics/a.md", "knowledge-base/topics/b.md", "knowledge-base/people/c.md"]) == "3 notes")
         #expect(ChangeDescription.filesPhrase(["scout-config.yaml", "action-items/action-items-2026-11-16.md", "README.md", "SKILL.md"])
