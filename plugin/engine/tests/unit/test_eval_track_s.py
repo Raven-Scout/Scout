@@ -283,6 +283,24 @@ def test_prompt_carries_the_arm_overlay_and_oracle_hint() -> None:
     p_o = build_track_s_prompt(item, KNOWN_ARMS["o"])
     assert "- `knowledge-base/x.md`" in p_o
     assert "knowledge-base/x.md" not in build_track_s_prompt(item, KNOWN_ARMS["a"])
+    p_g = build_track_s_prompt(item, KNOWN_ARMS["g"])
+    assert "kb neighbors" in p_g and "--ranked" in p_g and "kb via" in p_g and "--exclude-hubs" in p_g
+    assert KNOWN_ARMS["graph-ranked"].backend_kind == "files"
+
+
+def test_arm_g_names_only_flags_the_engine_has() -> None:
+    """Every ``--flag`` Arm G's overlay tells the model to pass exists on ``kb neighbors`` or ``kb via``."""
+    import re
+
+    from typer.testing import CliRunner
+
+    from scout.cli import app
+
+    overlay = KNOWN_ARMS["g"].brain_overlay or ""
+    flags = set(re.findall(r"(?<![\w-])(--[a-z][a-z-]+)", overlay))
+    runner = CliRunner()
+    helps = "".join(runner.invoke(app, ["kb", verb, "--help"]).output for verb in ("neighbors", "via"))
+    assert flags and all(f in helps for f in flags), sorted(f for f in flags if f not in helps)
 
 
 def test_graph_verb_and_context_metrics() -> None:

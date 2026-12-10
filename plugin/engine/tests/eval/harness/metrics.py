@@ -299,8 +299,21 @@ def verb_uptake_rate(samples_calls: Sequence[Sequence[ToolCall]]) -> float:
 
 # One name per verb, so a report can tell ranked search (which needs no graph engine) apart
 # from the traversal verbs. ``path`` is the older spelling of ``paths``.
-_VERB_NAME_RE = re.compile(r"\bscoutctl\s+kb\s+(neighbors|paths|path|traverse|related|backlinks|link-gaps|search)\b")
-GRAPH_VERB_NAMES = ("search-ranked", "neighbors", "paths", "traverse", "related", "backlinks", "link-gaps")
+_VERB_NAME_RE = re.compile(
+    r"\bscoutctl\s+kb\s+(neighbors|paths|path|traverse|related|via|backlinks|link-gaps|search)\b"
+)
+GRAPH_VERB_NAMES = (
+    "search-ranked",
+    "neighbors",
+    "neighbors-ranked",
+    "paths",
+    "traverse",
+    "related",
+    "via",
+    "backlinks",
+    "link-gaps",
+)
+_RANKED_FLAG_RE = re.compile(r"(?<![\w-])--ranked\b")
 _SESSION_CONTEXT = "session-context.json"
 _GRAPH_CONTEXT_KEY = re.compile(r"graph_context")
 
@@ -319,6 +332,8 @@ def graph_verb_breakdown(calls: Sequence[ToolCall]) -> dict[str, int]:
             verb = "search-ranked"
         elif verb == "path":
             verb = "paths"
+        elif verb == "neighbors" and _RANKED_FLAG_RE.search(str(c.input.get("command", ""))):
+            verb = "neighbors-ranked"
         out[verb] += 1
     return out
 

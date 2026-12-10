@@ -19,6 +19,13 @@ Three more arms separate "the model didn't use the graph" from "the graph didn't
   before any other KB read: the ceiling when uptake is not the limit.
 - **Arm O (``o`` / ``files-oracle``):** ``FilesBackend`` with the item's gold notes named in the
   prompt: if even this doesn't beat Arm A, retrieval is not the bottleneck.
+
+After the offline ceiling test (2026-12-09) put the bottleneck in the engine's graph verbs, not in the
+model's uptake, the engine gained two of them (#972-#974). One more arm tests them:
+
+- **Arm G (``g`` / ``graph-ranked``):** ``FilesBackend`` plus ``kb neighbors --ranked`` (a personalised
+  PageRank over typed edges and body links) and ``kb via`` (exact sets from typed relationship chains).
+  Both read the same graph on either backend, so this arm needs no ``relate-db``.
 """
 
 from __future__ import annotations
@@ -88,6 +95,26 @@ ARM_C_BRAIN_OVERLAY = (
     "links or conflicting claims, and start from the notes it lists.\n"
 )
 
+ARM_G_BRAIN_OVERLAY = (
+    "## Graph KB Lookup\n\n"
+    "Two `scripts/scoutctl kb` verbs walk the knowledge graph (typed frontmatter edges and body links) "
+    "and return what a search would miss:\n\n"
+    '- `scripts/scoutctl kb neighbors "<entity>" --ranked` (repeat `--seed "<another>"`, '
+    "`--limit 30`) ranks the notes of any layer around one or more seeds by how strongly the graph "
+    "connects them, with a reason for each.\n"
+    '- `scripts/scoutctl kb via "<start>" STEP...` returns the exact set at the end of a chain of '
+    "relationship types, with the nodes that connect each member. `--and` intersects a second chain, "
+    "`--exclude-hubs` skips people linked to most open projects, `--status open` keeps open members, "
+    "`--limit 0` returns all.\n\n"
+    "Use them at the step that needs them:\n\n"
+    '- Meeting prep: `kb neighbors "<meeting series, attendee or project>" --ranked` with the other '
+    "attendees and projects as `--seed`s, then read the top notes.\n"
+    '- "Which other projects share a person with X": `kb via "X" any:person any:project --status open '
+    "--exclude-hubs`.\n"
+    '- "Who worked on both X and Y": `kb via "X" any:person --and "Y" any:person --exclude-hubs`.\n'
+    '- "What does a slip of X affect": `kb via "X" dependency_of,blocks+ --max-depth 4`.\n'
+)
+
 ARM_A = ArmSpec(
     id="a",
     slug="files",
@@ -133,6 +160,15 @@ ARM_BF = ArmSpec(
     brain_overlay=ARM_BF_BRAIN_OVERLAY,
 )
 
+ARM_G = ArmSpec(
+    id="g",
+    slug="graph-ranked",
+    description="FilesBackend + kb neighbors --ranked and kb via (the reworked graph verbs)",
+    backend_kind="files",
+    precompute_graph_context=False,
+    brain_overlay=ARM_G_BRAIN_OVERLAY,
+)
+
 ARM_O = ArmSpec(
     id="o",
     slug="files-oracle",
@@ -154,6 +190,8 @@ KNOWN_ARMS: dict[str, ArmSpec] = {
     "files-ranked": ARM_R,
     "bf": ARM_BF,
     "relate-verbs-forced": ARM_BF,
+    "g": ARM_G,
+    "graph-ranked": ARM_G,
     "o": ARM_O,
     "files-oracle": ARM_O,
 }
