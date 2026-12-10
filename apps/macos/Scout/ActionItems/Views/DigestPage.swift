@@ -1,5 +1,24 @@
 import SwiftUI
 
+/// What the digest page draws, from the sections of the body pass that draws it (never the rail's copy,
+/// which is refreshed a turn after the document changes).
+nonisolated struct DigestPageInput: Equatable {
+    /// The digest split by its headings; nil when the day has none, or is not read yet.
+    let content: DigestContent?
+    /// The clock time in the digest's title (`BriefingRail.digestTime`).
+    let time: String?
+    /// Whether the day's file is read.
+    let loaded: Bool
+
+    /// `sections`: the day as parsed; nil until it is read.
+    init(sections: [ActionSection]?) {
+        let digest = sections.flatMap { BriefingLayout.railSections($0).digest }
+        content = digest.map(DigestContent.init(section:))
+        time = digest.flatMap { BriefingRail.digestTime(title: $0.title) }
+        loaded = sections != nil
+    }
+}
+
 /// The whole Scout Digest, on the Daily Briefing's page stack (the prototype's `openDigest`), opened from
 /// "Full digest" on the rail card. A header with "Scout Digest", the day and the digest's time; a main
 /// column with the summary as its lede, every file to review, the knowledge base's growth and any other
@@ -46,18 +65,7 @@ struct DigestPage: View {
         } bar: {
             EmptyView()
         }
-        .dsFocusContainer($pageFocused, showsCursor: pageFocused)
-        .briefingPageTracksTab(pageFocused, byTab: $keysByTab)
-        .onKeyPress(phases: .down) { press in
-            // The action item page's rule with nothing to write: only Esc, and only while the page has the keys.
-            guard ActionItemPageKeys.action(for: press.key, modifiers: press.modifiers, done: false,
-                                            writable: false, ownsKeys: pageFocused) == .back else { return .ignored }
-            onBack()
-            return .handled
-        }
-        .pageTakesKeysBackOnClick { BriefingPageKeys.reclaim($pageFocused) }
-        // A turn later: until then the page's focus sink isn't in its window, and the focus would be dropped.
-        .onAppear { DispatchQueue.main.async { pageFocused = true } }
+        .readOnlyPageKeys($pageFocused, byTab: $keysByTab, onBack: onBack)
         // A wikilink in a reason or a line opens its note here, as a file row does, never on the Knowledge Base.
         .environment(\.openKBNote, StableAction(owner: "digest page") { openNote($0) })
     }
@@ -81,7 +89,7 @@ struct DigestPage: View {
     // MARK: - Main column (the prototype's `.dcol`)
 
     private func mainColumn(_ content: DigestContent) -> some View {
-        VStack(alignment: .leading, spacing: 22) {
+        VStack(alignment: .leading, spacing: BriefingPageColumns<EmptyView, EmptyView>.mainSpacing) {
             if let summary = content.summary, !summary.isEmpty {
                 // The prototype's `.lede`, as the action item page sets its summary.
                 InlineMarkdownText(summary)

@@ -19,11 +19,16 @@ struct DigestFileRow: View {
             .buttonStyle(.plainHit)
             .help("Open \(file.name)")
             .accessibilityLabel(file.name)
-            .accessibilityHint(file.reason)
+            .accessibilityHint(Self.hint(file.reason))
         } else {
             row(opens: false)
                 .accessibilityElement(children: .combine)
         }
+    }
+
+    /// What VoiceOver reads after the name: the reason as plain text, its Markdown marks dropped.
+    static func hint(_ reason: String) -> String {
+        ActionItemsParser.plainSubject(reason)
     }
 
     private func row(opens: Bool) -> some View {

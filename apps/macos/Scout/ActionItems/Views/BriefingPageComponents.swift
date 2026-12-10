@@ -96,6 +96,8 @@ struct BriefingPageColumns<Main: View, Side: View>: View {
     }
 
     static var mainMaxWidth: CGFloat { 720 }
+    /// The prototype's `.dcol { gap: 20px }`: between the blocks of a page's main column.
+    static var mainSpacing: CGFloat { 20 }
     static var gap: CGFloat { 36 }
     /// The prototype's `.drail { width: 270px }`. Its own constant: the list's rail
     /// (`BriefingLayout.railWidth`) is wider, and at the minimum window the main column would be left under
@@ -411,6 +413,25 @@ extension View {
     /// `PageClickKeys`: a click that leaves the keys idle gives them to the page.
     func pageTakesKeysBackOnClick(_ takeKeys: @escaping () -> Void) -> some View {
         modifier(PageClickKeys(takeKeys: takeKeys))
+    }
+
+    /// The keys of a page with nothing to write (the note page, the digest page): a focus container whose
+    /// header rings only when Tab brought the keys (`byTab`), Esc as Back while the page holds them (the
+    /// action item page's rule, `ActionItemPageKeys`), the keys back on a click that leaves them idle, and
+    /// the keys taken a turn after the page appears, once its focus sink is in the window.
+    func readOnlyPageKeys(_ focus: FocusState<Bool>.Binding, byTab: Binding<Bool>,
+                          onBack: @escaping () -> Void) -> some View {
+        self.dsFocusContainer(focus, showsCursor: focus.wrappedValue)
+            .briefingPageTracksTab(focus.wrappedValue, byTab: byTab)
+            .onKeyPress(phases: .down) { press in
+                guard ActionItemPageKeys.action(for: press.key, modifiers: press.modifiers, done: false,
+                                                writable: false, ownsKeys: focus.wrappedValue) == .back
+                else { return .ignored }
+                onBack()
+                return .handled
+            }
+            .pageTakesKeysBackOnClick { BriefingPageKeys.reclaim(focus) }
+            .onAppear { DispatchQueue.main.async { focus.wrappedValue = true } }
     }
 }
 

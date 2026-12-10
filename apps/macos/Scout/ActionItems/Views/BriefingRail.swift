@@ -58,18 +58,22 @@ struct BriefingRail: View {
     let openDigestNote: (String) -> Void
     /// The digest page.
     let openDigest: () -> Void
+    /// Another page of the window (the digest card's "All runs in Health").
+    var openPage: (SidebarItem) -> Void = { _ in }
 
     @Environment(\.locale) private var locale
 
     init(content: Content, day: Date = Date(), today: Date = Date(),
          openPrep: @escaping (_ note: String, _ meeting: String) -> Void,
-         openDigestNote: @escaping (String) -> Void, openDigest: @escaping () -> Void) {
+         openDigestNote: @escaping (String) -> Void, openDigest: @escaping () -> Void,
+         openPage: @escaping (SidebarItem) -> Void = { _ in }) {
         self.content = content
         self.day = day
         self.today = today
         self.openPrep = openPrep
         self.openDigestNote = openDigestNote
         self.openDigest = openDigest
+        self.openPage = openPage
     }
 
     init(meetings: ActionSection?, digest: ActionSection?, day: Date = Date(), today: Date = Date(),
@@ -91,7 +95,7 @@ struct BriefingRail: View {
             if let digest = content.digest, let digestContent = content.digestContent,
                Self.showsDigest(digest, content: digestContent) {
                 DigestCard(section: digest, content: digestContent, time: content.digestTime,
-                           openNote: openDigestNote, openDigest: openDigest)
+                           openNote: openDigestNote, openDigest: openDigest, openPage: openPage)
             }
         }
     }
@@ -243,6 +247,8 @@ extension BriefingRail {
         /// A file row's note.
         let openNote: (String) -> Void
         let openDigest: () -> Void
+        /// "All runs in Health".
+        let openPage: (SidebarItem) -> Void
 
         /// How many files the card shows; the rest are on the digest page.
         static let filesShown = 3
@@ -283,22 +289,32 @@ extension BriefingRail {
                         lines(content.growth).padding(.top, content.other.isEmpty ? 0 : 8)
                     }
                 }
-                Button(action: openDigest) {
-                    HStack(spacing: 4) {
-                        Text(Self.moreLabel(fileCount: content.files.count))
-                        Image(systemName: "chevron.right")
-                            .font(DS.font(.caption2, weight: .semibold))
-                            .accessibilityHidden(true)
-                    }
+                // The prototype's two links under the card, 14 apart.
+                HStack(spacing: 14) {
+                    link(Self.moreLabel(fileCount: content.files.count), help: "Open the whole Scout Digest",
+                         action: openDigest)
+                    link("All runs in Health", help: "Open Health") { openPage(.health) }
                 }
-                .buttonStyle(.ds(.link, size: .small))
-                .accessibilityLabel(Self.moreLabel(fileCount: content.files.count))
-                .help("Open the whole Scout Digest")
                 .padding(.top, 10)
                 RailArchive(groups: section.collapsed)
             }
             .editorialCard(padding: 16)
             .accessibilityElement(children: .contain)
+        }
+
+        /// A link with the prototype's trailing "›".
+        private func link(_ title: String, help: String, action: @escaping () -> Void) -> some View {
+            Button(action: action) {
+                HStack(spacing: 4) {
+                    Text(title)
+                    Image(systemName: "chevron.right")
+                        .font(DS.font(.caption2, weight: .semibold))
+                        .accessibilityHidden(true)
+                }
+            }
+            .buttonStyle(.ds(.link, size: .small))
+            .accessibilityLabel(title)
+            .help(help)
         }
 
         private func lines(_ lines: [String]) -> some View {

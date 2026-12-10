@@ -24,6 +24,8 @@ struct BriefingNotePage: View {
     let openNote: (String) -> Void
     /// Opens the note on the Knowledge Base page, by its vault-relative path.
     let openInKnowledgeBase: (String) -> Void
+    /// Back on an Esc the rendered note passed on (through its bridge, a moment after the key). Nil: `onBack`.
+    var onReaderEscape: (() -> Void)?
     /// Off only in tests that hold the index in its first state.
     var loadsIndex = true
 
@@ -71,21 +73,8 @@ struct BriefingNotePage: View {
         } bar: {
             EmptyView()
         }
-        .dsFocusContainer($pageFocused, showsCursor: pageFocused)
-        .briefingPageTracksTab(pageFocused, byTab: $keysByTab)
-        .onKeyPress(phases: .down) { press in
-            // The action item page's rule with nothing to write: only Esc, and only while the page has the keys.
-            guard ActionItemPageKeys.action(for: press.key, modifiers: press.modifiers, done: false,
-                                            writable: false, ownsKeys: pageFocused) == .back else { return .ignored }
-            onBack()
-            return .handled
-        }
-        .pageTakesKeysBackOnClick { BriefingPageKeys.reclaim($pageFocused) }
-        .onAppear {
-            if loadsIndex { knowledgeBase.load() }
-            // A turn later: until then the page's focus sink isn't in its window, and the focus would be dropped.
-            DispatchQueue.main.async { pageFocused = true }
-        }
+        .readOnlyPageKeys($pageFocused, byTab: $keysByTab, onBack: onBack)
+        .onAppear { if loadsIndex { knowledgeBase.load() } }
         .task(id: readKey) {
             guard let key = readKey else { read = nil; return }
             read = (key, knowledgeBase.readFile(scoutDirectory.appendingPathComponent(key.path)))
@@ -215,7 +204,7 @@ struct BriefingNotePage: View {
         case .text(let text):
             // A `#tag` click in the note does nothing here: no tag handler is set outside the Knowledge Base.
             KBReaderWebView(source: .constant(text), resolve: { knowledgeBase.resolveWikilink($0) },
-                            editable: false, onEscape: onBack)
+                            editable: false, onEscape: onReaderEscape ?? onBack)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .editorialCard(padding: 0, cornerRadius: 12)
