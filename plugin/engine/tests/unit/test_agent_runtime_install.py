@@ -170,8 +170,8 @@ def test_no_cli_no_first_start(base: Path) -> None:
 def test_only_a_run_home_runtime_installs(base: Path) -> None:
     for call in (
         lambda: install.install("claude-code", binary=None, base=base),
-        lambda: install.gate_drift("codex", base=base),
-        lambda: install.translator("gemini"),
+        lambda: install.gate_drift("claude-code", base=base),
+        lambda: install.translator("grok-build"),
     ):
         with pytest.raises(install.InstallError, match="nothing to install"):
             call()
@@ -473,7 +473,7 @@ def test_account_config_env_points_git_and_gh_at_the_owners_config(base: Path, m
     (base / ".gitconfig").write_text("[user]\n")  # git's own first choice wins
     assert run_home.account_config_env(RID, base)["GIT_CONFIG_GLOBAL"] == str(base / ".gitconfig")
     assert run_home.account_config_env("claude-code", base) == {}  # its HOME is the owner's own
-    assert run_home.ACCOUNT_CONFIG == {RID: ("git", "gh")}  # never ssh, npm or uv
+    assert run_home.ACCOUNT_CONFIG == {rid: ("git", "gh") for rid in (RID, "codex", "gemini")}  # never ssh, npm or uv
 
 
 def test_account_config_env_follows_the_owners_xdg_config_home(base: Path) -> None:

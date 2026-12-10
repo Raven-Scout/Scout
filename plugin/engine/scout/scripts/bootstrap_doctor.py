@@ -627,6 +627,13 @@ def _check_runtime_auth(*, runtime: str, slots: list[str]) -> tuple[list[str], l
     # check read (#904 review). Not on every run: the app runs the doctor every 10 minutes (#904 re-review, N2).
     auth = auth_cache.status(adapter, binary)
 
+    if auth.signed_in is False and (how := run_home.SIGN_IN.get(runtime)):
+        # Each run gets its own HOME, cloned from a template the owner signs in once (#889).
+        return [
+            f"{name} runs each scheduled run in a HOME of its own, cloned from Scout's template, and that template "
+            f"isn't signed in ({auth.detail}); the runs of {noun(len(slots), 'slot')} {_slot_list(slots)} on it are "
+            f"refused until it is. Signing in to your own {name} doesn't reach it. Fix: {how}."
+        ], []
     if auth.signed_in is False and run_home.uses_run_home(runtime):
         # Each run gets its own HOME (findings §7.4.5): signing in to the owner's own CLI doesn't reach a run.
         return [

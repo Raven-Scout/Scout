@@ -133,7 +133,13 @@ AGENT_DATA_DIRS: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini/antig
 # What a per-run-home runtime's runs can't read under the account's own home, by registered id: all of the account's
 # ~/.gemini, not only agy's data folder (#900 review, N1). The IDE keeps its conversations in ~/.gemini/antigravity,
 # and agy itself reads only its run home's ~/.gemini ($HOME), never the account's.
-ACCOUNT_READ_DENY: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini",)}
+ACCOUNT_READ_DENY: Mapping[str, tuple[str, ...]] = {
+    "antigravity": (".gemini",),
+    # Codex and Gemini CLI runs read only their run home's .codex or .gemini, never the account's: its sign-in, its
+    # sessions and its transcripts (#889).
+    "codex": (".codex",),
+    "gemini": (".gemini",),
+}
 # A runtime that runs in a per-run HOME (scout.agent_runtimes.run_home) gets its data-folder carve-out under that
 # home only, never under the account's: a profile built with HOME set to anything else carves out nothing, so the
 # adapter's writable path is refused and the run is skipped (findings §7.4.5). Its runs also can't read the

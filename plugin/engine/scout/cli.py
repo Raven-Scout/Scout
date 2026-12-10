@@ -5178,16 +5178,17 @@ def _register_agent_runtime() -> None:
 
     @agent_runtime_app.command("install")
     def cli_agent_runtime_install(
-        runtime: str = typer.Argument(..., help="The runtime id (antigravity)."),
+        runtime: str = typer.Argument(..., help="The runtime id (antigravity, codex or gemini)."),
         check: bool = typer.Option(False, "--check", help="Write nothing; list how the template differs (exit 1)."),
         binary: str = typer.Option("", "--bin", help="The CLI for the first start (default: the adapter finds it)."),
         as_json: bool = typer.Option(False, "--json", help="Print the report as JSON."),
     ) -> None:
-        """Make the per-run HOME template for RUNTIME (agy): its first start, outside the sandbox, then Scout's hooks.
+        """Make the per-run HOME template for RUNTIME: agy's first start, outside the sandbox, then Scout's hooks.
 
         Every scheduled run's HOME is cloned from it. The owner only, never a run (exit 4). Writes only under
-        ~/.scout-agent-homes/RUNTIME/template, never the owner's own ~/.gemini. --check writes nothing in the
-        template and exits 1 when it isn't as Scout writes it: a run refuses to start on that too. With the CLI
+        ~/.scout-agent-homes/RUNTIME/template, never the owner's own ~/.gemini or ~/.codex. Codex and Gemini CLI
+        need no first start: their template holds Scout's hooks until the owner signs it in. --check writes nothing
+        in the template and exits 1 when it isn't as Scout writes it: a run refuses to start on that too. With the CLI
         installed, --check also checks whether a clone of the template is signed in and records the answer, which
         health and the runners' check read. Hook files in the vault that an agent CLI would load are reported as
         warnings: Scout writes none there.

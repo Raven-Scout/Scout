@@ -12,8 +12,8 @@ One row per runtime. A cell holds a result and a date, a version, or "not yet".
 |---|---|---|---|---|---|---|---|---|
 | Claude Code (`claude-code`) | 2.1.318 | F | passed, 2026-11-16 | not yet built | not yet run through the new path | not yet | paid Claude plan | v0.18.15 |
 | Antigravity CLI (`antigravity`) | 1.5.25 (fake model, not in CI) | D: `check` refuses `tier_too_low` until plan 2E's probe proves its hooks; L at best | fake-model hook probe passed, 2026-12-07, agy 1.5.25 (#899); skipped in CI | not yet (plan 2E) | not yet (no real-model run before the isolation OK, plan decision 11) | not yet | Google AI Pro login; how a run's own home signs in is #911 (draft) | not yet: adapter registered in v0.18.28, every run refused |
-| Codex CLI (`codex`) | 0.172.0 (fake model, not in CI) | D: `check` refuses `tier_too_low` until a probe proves its hooks; L at best (no post-tool hook) | fake-model hook probe passed, 2026-11-28, codex 0.172.0 (findings §8.4); skipped in CI | not yet | not yet | not yet | `codex login` (ChatGPT sign-in or API key) | not yet: registered as preview (#889), every run refused |
-| Gemini CLI (`gemini`) | 0.71.1 (fake model, not in CI) | D: `check` refuses `tier_too_low` until a probe proves its hooks; L at best (no post-tool hook) | fake-model hook probe passed, 2026-11-28, gemini 0.71.1 (findings §8.4); skipped in CI | not yet | not yet | not yet | paid Gemini API key, Vertex AI or Code Assist Standard/Enterprise | not yet: registered as preview (#889), every run refused |
+| Codex CLI (`codex`) | 0.172.0 (fake model, not in CI) | D: `check` refuses `tier_too_low` until a probe proves its hooks; L at best (no post-tool hook) | fake-model hook probe passed, 2026-11-28, codex 0.172.0 (findings §8.4); skipped in CI | not yet | not yet | not yet | `codex login` into the run template, an API key preferred (see below) | not yet: preview (#889), run home and `install` in place, every run refused |
+| Gemini CLI (`gemini`) | 0.71.1 (fake model, not in CI) | D: `check` refuses `tier_too_low` until a probe proves its hooks; L at best (no post-tool hook) | fake-model hook probe passed, 2026-11-28, gemini 0.71.1 (findings §8.4); skipped in CI | not yet | not yet | not yet | paid Gemini API key, Vertex AI or Code Assist Standard/Enterprise, set in the run template (see below) | not yet: preview (#889), run home and `install` in place, every run refused |
 
 ### Default models
 
@@ -28,7 +28,7 @@ One row per runtime. A cell holds a result and a date, a version, or "not yet".
 
 ### Where each row's evidence is
 
-A row may only claim what `main` shows. As of 2026-12-09:
+A row may only claim what `main` shows. As of 2026-12-10:
 
 - **Antigravity CLI:** the adapter, its gate translation, the fake-model probe and `agent-runtime install`
   are merged (#898, #899, #900, #903, #904, #909). The probe's live run is recorded in #899 and in plan
@@ -38,8 +38,21 @@ A row may only claim what `main` shows. As of 2026-12-09:
   codex 0.172.0 and gemini 0.71.1 is findings §8.4
   ([findings](./superpowers/specs/2026-11-16-runtime-agnostic-phase0-findings.md)). Both are in
   `registry._FACTORIES` as preview (#889), so `agent-runtime list` shows them and a slot can name them, but
-  `capabilities()` is still the declared set, so `check` refuses every run (`tier_too_low`). Scout installs no
-  hook for them yet: `agent-runtime install` makes only agy's run template.
+  `capabilities()` is still the declared set, so `check` refuses every run (`tier_too_low`). Like agy, each
+  runs in its own HOME cloned from a template under `~/.scout-agent-homes/<runtime>/template`, which
+  `scoutctl agent-runtime install codex|gemini` makes with Scout's hooks (`.codex/hooks.json`,
+  `.gemini/settings.json`); it never writes the owner's own `~/.codex` or `~/.gemini`, and a run's sandbox
+  can't read them. Neither needs a first start. A codex run also gets `CODEX_HOME` pointed at its own home.
+  `install --check` reports the template's hooks and, for codex, whether a clone of it is signed in
+  (`codex login status`); `check` refuses a run whose template reads signed out (`signed_out`). Gemini CLI
+  has no sign-in status command, so its check reads only the template's chosen sign-in method.
+  Still open: the macOS sandbox carve-outs for each CLI's own state folders (no `AGENT_DATA_DIRS` entry yet,
+  so a sandboxed run fails closed where it writes them), and a probe-backed `capabilities()`.
+- **Signing in a run template:** codex, with `CODEX_HOME=~/.scout-agent-homes/codex/template/.codex codex
+  login`. An API key is the safer pick: every run gets a fresh clone and is thrown away, and whether a ChatGPT
+  sign-in's refresh token survives that is untested. Gemini CLI, with a sign-in method in the template's
+  `.gemini/settings.json` (`security.auth.selectedType`) and its key in that folder's `.env`. Then
+  `scoutctl agent-runtime install <runtime> --check`.
 - **Not on main yet:** #911 (agy's run template signs in). A row changes when it merges, in the same PR, as
   below.
 
