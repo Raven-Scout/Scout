@@ -136,7 +136,7 @@ struct CardClickFocusTests {
         #expect(cursor == id, "the row isn't current at once")
         #expect(listFocused, "the list didn't get the keys in the tap")
 
-        // Add comment's action ran first: the editor's control has the keys.
+        // A claimer's action ran first (a comment's Edit, a row's agent prompt): its field has the keys.
         listFocused = false
         focus.mouseDown(in: nil, at: .zero)
         focus.claimKeys()

@@ -15,7 +15,7 @@ struct ActionItemsView: View {
 
     @State var displayedDate: Date
     /// Redraws the page at midnight: the day it shows may have just become an earlier one, and its banner
-    /// and read-only controls follow. The page stays on that day, so nothing typed in a card is lost.
+    /// and read-only controls follow. The page stays on that day, so nothing typed in a row or a page is lost.
     @ObservedObject private var dayTick = DayTick.shared
     @State private var filter = ActionItemsFilter.default
     /// Sort and grouping for the current document, filter and profile, rebuilt
@@ -50,7 +50,7 @@ struct ActionItemsView: View {
     /// A row a cross-ref paged in; scrolled to once it appears.
     @State var pendingScrollID: UUID?
     @FocusState private var searchFocused: Bool
-    /// The keyboard-current card (#50) and the list's own focus, which the
+    /// The keyboard-current row (#50) and the list's own focus, which the
     /// arrow keys need. See `ActionItemsKeyboardContext`.
     @State var cursorTaskID: UUID?
     @State var navigableRows: [ActionItemsKeyboardContext.Row] = []
@@ -62,7 +62,7 @@ struct ActionItemsView: View {
     @FocusState var listFocused: Bool
     /// Holds the keys between one page and the next (`stackChanged`).
     @State var pageSlotHolder = PageSlotHolder.Box()
-    /// A click on a card gives the list the keys once its actions have run.
+    /// A click on a row gives the list the keys once its actions have run.
     @State private var clickFocus = CardClickFocus()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openSettings) private var openSettings
@@ -186,7 +186,7 @@ struct ActionItemsView: View {
         }
         .onChange(of: windows) { _, _ in reconcileCursor() }
         // A folded section's rows are off screen: they leave the copy
-        // selection, and the keyboard's current card lets go if it was one.
+        // selection, and the keyboard's current row lets go if it was one.
         .onChange(of: folding) { _, _ in
             reconcileSelection()
             reconcileCursor(lettingGoOfFolded: true)
@@ -390,9 +390,9 @@ struct ActionItemsView: View {
                     if commentEditorFocused, !focused, !searchFocused { listFocused = true }
                     commentEditorFocused = focused
                 }
-                // The list takes keyboard focus (a click on a card, or opening
-                // the page) so the arrows move the current card rather than
-                // scroll; the current card rings while it has the keys (T4).
+                // The list takes keyboard focus (a click on a row, or opening
+                // the page) so the arrows move the current row rather than
+                // scroll; the current row rings while it has the keys (T4).
                 .dsFocusContainer($listFocused, showsCursor: listOwnsKeys)
                 // Each handler acts only while the list itself has focus, never
                 // for keys typed into a comment editor or left over by a
@@ -451,12 +451,12 @@ struct ActionItemsView: View {
             })
     }
 
-    /// Keep the current card on screen after a write or a filter change: the
-    /// same card if it's still drawn, else the one now in its place.
+    /// Keep the current row on screen after a write or a filter change: the
+    /// same row if it's still drawn, else the one now in its place.
     ///
     /// The arrow keys walk the open sections only. When the reader folds the
-    /// section the current card is in (`lettingGoOfFolded`), no card is
-    /// current afterwards: the one "now in its place" would be a card they
+    /// section the current row is in (`lettingGoOfFolded`), no row is
+    /// current afterwards: the one "now in its place" would be a row they
     /// never chose.
     func reconcileCursor(lettingGoOfFolded: Bool = false) {
         let previous = navigableRows
@@ -757,7 +757,7 @@ struct ActionItemsView: View {
         return problem
     }
 
-    /// Whether the card controls that save (Done, Snooze, Reopen, comments)
+    /// Whether the controls that save (Done, Snooze, Reopen, comments)
     /// are on: the engine check passed and the displayed day is today or
     /// later (`DayWriteRule`). Off for the engine check exactly when the
     /// banner above says so; off for an earlier day when its own banner does.
