@@ -415,22 +415,66 @@ struct ComponentSmokeTests {
         let blocks = MarkdownBodyBlock.blocks(from:
             "| Decision | Owner |\n|---|---|\n| Keep the current supplier | Alex |\n| Ask [[people/priya|Priya]] | Sam |")
         let nodes = await AccessibilityTree.nodes(of: MarkdownBodyView(blocks: blocks).frame(width: 600))
-        let text = nodes.map { $0.label + " " + $0.value }
-        // The header is drawn in capitals, so it reads in them.
-        for word in ["Decision", "Owner", "Keep the current supplier", "Alex", "Priya", "Sam"] {
-            #expect(text.contains { $0.localizedCaseInsensitiveContains(word) }, "\(word) missing:\n\(nodes.map(\.description).joined(separator: "\n"))")
-        }
-        // A row reads its cells in order.
-        let order = ["Keep the current supplier", "Alex"].compactMap { w in text.firstIndex { $0.contains(w) } }
-        #expect(order == order.sorted() && order.count == 2)
+        let dump = nodes.map(\.description).joined(separator: "\n")
+        let texts = nodes.map { $0.label + " " + $0.value }
+        // No pipe syntax reaches the screen.
+        #expect(!texts.contains { $0.contains("|---") || $0.contains("| Decision") }, "\(dump)")
+        // Each cell is its own element, the header cells carry the header trait, and a row reads in order.
+        func index(_ word: String) -> Int? { texts.firstIndex { $0.localizedCaseInsensitiveContains(word) } }
+        let decision = index("Decision"), owner = index("Owner"), keep = index("Keep the current supplier"), alex = index("Alex")
+        #expect(decision != nil && owner != nil && keep != nil && alex != nil, "\(dump)")
+        #expect(Set([decision, owner, keep, alex].compactMap { $0 }).count == 4, "cells share an element:\n\(dump)")
+        #expect(nodes.filter { $0.role == "AXHeading" }.count == 2, "\(dump)")
+        if let keep, let alex { #expect(keep < alex, "\(dump)") }
+        #expect(texts.contains { $0.contains("Priya") } && texts.contains { $0.contains("Sam") }, "\(dump)")
     }
 
-    @Test("a wide table in a narrow column still draws every cell")
-    func wideTableInANarrowColumn() async {
-        let blocks = MarkdownBodyBlock.blocks(from:
-            "| One | Two | Three | Four |\n|---|---|---|---|\n| aaaaaaaaaaaaaaaaaaaaaaaa | bbbbbbbbbbbbbbbbbbbbbbbb | cccccccccccccccccccccccc | dddddddddddddddddddddddd |")
-        let nodes = await AccessibilityTree.nodes(of: MarkdownBodyView(blocks: blocks).frame(width: 200))
-        let text = nodes.map { $0.label + " " + $0.value }
-        #expect(text.contains { $0.contains("dddddddddddddddddddddddd") }, "\(nodes.map(\.description))")
+    @Test("a table's header cells render inline Markdown and read as typed")
+    func tableHeaderReadsAsAuthored() async {
+        let blocks = MarkdownBodyBlock.blocks(from: "| **Owner** | `Due` |\n|---|---|\n| Alex | Friday |")
+        let nodes = await AccessibilityTree.nodes(of: MarkdownBodyView(blocks: blocks).frame(width: 600))
+        let headings = nodes.filter { $0.role == "AXHeading" }.map(\.label)
+        #expect(headings == ["Owner", "Due"], "\(nodes.map(\.description).joined(separator: "\n"))")
+    }
+
+    private static let threeColumnTable = MarkdownBodyBlock.blocks(from: """
+        | Decision | Rationale | Owner |
+        |---|---|---|
+        | Keep the current supplier for another quarter | The renewal terms are better than any quote we collected in the spring review | Alex and Priya |
+        | Move the review to Thursday | Two people are away on the usual day and the numbers are not final before then | Sam |
+        """)
+
+    /// The horizontal extent of the cells of a table hosted in a column `width` wide.
+    private func tableExtent(_ blocks: [MarkdownBodyBlock], width: CGFloat) async -> (extent: CGFloat, dump: String) {
+        let nodes = await AccessibilityTree.nodes(of: MarkdownBodyView(blocks: blocks).frame(width: width),
+                                                  size: CGSize(width: width, height: 700))
+        let cells = nodes.filter { ($0.role == "AXStaticText" || $0.role == "AXHeading") && $0.frame.width > 0 }
+        let extent = (cells.map(\.frame.maxX).max() ?? 0) - (cells.map(\.frame.minX).min() ?? 0)
+        return (extent, nodes.map(\.description).joined(separator: "\n"))
+    }
+
+    @Test("a table whose columns can wrap lays out inside a 420 pt column")
+    func tableWrapsToItsColumn() async {
+        let (extent, dump) = await tableExtent(Self.threeColumnTable, width: 420)
+        #expect(extent > 0 && extent <= 420, "extent \(extent):\n\(dump)")
+    }
+
+    @Test("a table with a word that cannot wrap scrolls and still draws every cell")
+    func tableWithAnUnbreakableWordScrolls() async {
+        let word = String(repeating: "w", count: 80)
+        let blocks = MarkdownBodyBlock.blocks(from: "| One | Two |\n|---|---|\n| \(word) | b |")
+        let (extent, dump) = await tableExtent(blocks, width: 200)
+        #expect(extent > 200, "extent \(extent):\n\(dump)")
+        #expect(dump.contains(word), "\(dump)")
+    }
+
+    @Test("a 200-row table measures each cell a bounded number of times per pass")
+    func tableMeasuresEachCellOnce() async {
+        let rows = (1...200).map { "| Row \($0) | The reason for row \($0) runs on a little | Alex |" }
+        let blocks = MarkdownBodyBlock.blocks(from: "| A | B | C |\n|---|---|---|\n" + rows.joined(separator: "\n"))
+        MarkdownTableLayout.measureCount = 0
+        _ = await tableExtent(blocks, width: 600)
+        let cells = 3 * 201
+        #expect(MarkdownTableLayout.measureCount <= cells * 4, "\(MarkdownTableLayout.measureCount) measurements for \(cells) cells")
     }
 }

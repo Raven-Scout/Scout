@@ -42,9 +42,12 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
     /// kind, lowercased, and its title (the kind, capitalised, when the line
     /// gives none). A plain quote has neither.
     case quote(kind: String?, title: String?, text: String)
-    /// A pipe table: a `|` line, a delimiter line (`|---|:---:|`), then `|` lines until one that is not.
-    /// Cells are trimmed, a `\|` is a literal `|`, and every row has as many cells as the header (a short
-    /// row is padded with empty cells, extra cells are dropped). Alignment colons are accepted and ignored.
+    /// A pipe table: a line with a pipe, a delimiter row of the same width (`|---|:---:|`; outer pipes are
+    /// optional, but without them it needs two cells, so `---` under a line with a pipe is a rule), then lines
+    /// with a pipe until one without. Cells are trimmed and a `\|` is a literal `|`; a pipe in inline code
+    /// still splits the cell, as on GitHub. Every row has as many cells as the header (a short row is padded
+    /// with empty cells, extra cells are dropped). Alignment colons are accepted and ignored. A table is not
+    /// read inside a list item, a quote or a code fence.
     case table(headers: [String], rows: [[String]])
 
     /// `## Status`, `### Done`: up to six `#`, then a space, then the text. An
@@ -159,9 +162,11 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
             }
             // A quote ends at the first line without a `>`, blank or not.
             flushQuote()
-            // A table starts at a `|` line followed by a delimiter line. Right under a list item (no blank
-            // line between) a `|` line is more of that item's text, as it was before tables.
-            if trimmed.hasPrefix("|"), afterBlank || (taskBuffer.isEmpty && listBuffer.isEmpty),
+            // A table starts at a line with a pipe followed by a delimiter row (outer pipes optional). Right
+            // under a list item (no blank line between) it is more of that item's text, as it was before
+            // tables; under a task line it is a table, since a task has no continuation lines.
+            if trimmed.contains("|"), afterBlank || listBuffer.isEmpty,
+               listItem(in: line) == nil, heading(in: line) == nil,
                let (parsed, end) = parseTable(in: lines, at: index) {
                 afterBlank = false
                 endListRun()
@@ -316,12 +321,12 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
     /// The cells of one table line: the outer pipes dropped, split on `|` with the daily-file parser's rule
     /// (`splitTableCells`: a pipe inside `[[note|alias]]` stays), `\|` a literal pipe, each cell trimmed.
     private static func tableCells(of line: String) -> [String] {
-        var inner = line.trimmingCharacters(in: .whitespaces)
+        var inner = line.trimmingCharacters(in: .whitespacesAndNewlines)
         if inner.hasPrefix("|") { inner.removeFirst() }
         if inner.hasSuffix("|"), !inner.hasSuffix("\\|") { inner.removeLast() }
         let escaped = "\u{1}"
         return splitTableCells(inner.replacingOccurrences(of: "\\|", with: escaped)).map {
-            $0.replacingOccurrences(of: escaped, with: "|").trimmingCharacters(in: .whitespaces)
+            $0.replacingOccurrences(of: escaped, with: "|").trimmingCharacters(in: .whitespacesAndNewlines)
         }
     }
 
@@ -333,15 +338,16 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
     private static func parseTable(in lines: [String], at start: Int) -> (MarkdownBodyBlock, Int)? {
         guard start + 1 < lines.count else { return nil }
         let headers = tableCells(of: lines[start])
-        let delimiter = lines[start + 1].trimmingCharacters(in: .whitespaces)
-        guard delimiter.hasPrefix("|") else { return nil }
+        let delimiter = lines[start + 1].trimmingCharacters(in: .whitespacesAndNewlines)
         let marks = tableCells(of: delimiter)
-        guard marks.count == headers.count,
+        // The delimiter row has the header's cell count, and either outer pipes or two cells: `---` under a
+        // line with a pipe is a rule, not a one-column table.
+        guard marks.count == headers.count, delimiter.hasPrefix("|") || marks.count >= 2,
               marks.allSatisfy({ delimiterCellRe.firstMatch(in: $0, range: NSRange(location: 0, length: ($0 as NSString).length)) != nil })
         else { return nil }
         var rows: [[String]] = []
         var end = start + 2
-        while end < lines.count, lines[end].trimmingCharacters(in: .whitespaces).hasPrefix("|") {
+        while end < lines.count, lines[end].contains("|") {
             var cells = tableCells(of: lines[end])
             if cells.count > headers.count { cells.removeLast(cells.count - headers.count) }
             while cells.count < headers.count { cells.append("") }

@@ -414,9 +414,10 @@ struct MarkdownBodyBlockListTests {
         #expect(shown.blocks == [.list([bullet("abc")])])
         #expect(shown.truncated)
     }
+}
 
-    // MARK: Tables
-
+@Suite("MarkdownBodyBlock tables")
+struct MarkdownBodyBlockTableTests {
     @Test func aPipeTableIsATable() {
         let body = "| Decision | Owner |\n|---|---|\n| Keep the current supplier | Alex |"
         #expect(MarkdownBodyBlock.blocks(from: body) == [
@@ -496,6 +497,57 @@ struct MarkdownBodyBlockListTests {
         #expect(MarkdownBodyBlock.blocks(from: body) == [
             .list([MarkdownListItem(marker: nil, text: "item")]),
             .table(headers: ["A"], rows: [["1"]]),
+        ])
+    }
+
+    @Test func aTableInCRLFTextIsATable() {
+        let body = "| A | B |\r\n|---|---|\r\n| 1 | 2 |\r\n"
+        #expect(MarkdownBodyBlock.blocks(from: body) == [.table(headers: ["A", "B"], rows: [["1", "2"]])])
+    }
+
+    @Test func aTableWithoutOuterPipesIsATable() {
+        let body = "a | b\n--- | ---\n1 | 2\n3 | 4"
+        #expect(MarkdownBodyBlock.blocks(from: body) == [.table(headers: ["a", "b"], rows: [["1", "2"], ["3", "4"]])])
+    }
+
+    @Test func aPipeLineWithoutADelimiterRowStaysProseWithoutOuterPipes() {
+        #expect(MarkdownBodyBlock.blocks(from: "Use a | b here\nand then more") == [.prose("Use a | b here\nand then more")])
+    }
+
+    @Test func aRuleUnderALineWithAPipeIsStillARule() {
+        // Not a table: the delimiter row needs the header's cell count, and two cells without outer pipes.
+        #expect(MarkdownBodyBlock.blocks(from: "a | b\n---") == [.prose("a | b\n---")])
+        #expect(MarkdownBodyBlock.blocks(from: "| a |\n---") == [.prose("| a |\n---")])
+    }
+
+    @Test func aPipeLineInACodeFenceOrAQuoteIsNotATable() {
+        let fenced = MarkdownBodyBlock.blocks(from: "```\n| A |\n|---|\n| 1 |\n```")
+        #expect(fenced == [.code(language: nil, code: "| A |\n|---|\n| 1 |")])
+        let quoted = MarkdownBodyBlock.blocks(from: "> | A |\n> |---|\n> | 1 |")
+        #expect(!quoted.contains { if case .table = $0 { true } else { false } }, "\(quoted)")
+    }
+
+    @Test func aTaskLineDirectlyAboveATableLeavesTheTableATable() {
+        let body = "- [ ] check the numbers\n| A |\n|---|\n| 1 |"
+        #expect(MarkdownBodyBlock.blocks(from: body) == [
+            .tasks([MarkdownTask(checked: false, text: "check the numbers")]),
+            .table(headers: ["A"], rows: [["1"]]),
+        ])
+    }
+
+    @Test func aPipeInsideInlineCodeStillSplitsTheCell() {
+        // As GitHub reads it: only `\|` keeps a pipe in a cell, backticks or not.
+        let body = "| A | B |\n|---|---|\n| `a | b` | c |"
+        #expect(MarkdownBodyBlock.blocks(from: body) == [.table(headers: ["A", "B"], rows: [["`a", "b`"]])])
+        let escaped = "| A | B |\n|---|---|\n| `a \\| b` | c |"
+        #expect(MarkdownBodyBlock.blocks(from: escaped) == [.table(headers: ["A", "B"], rows: [["`a | b`", "c"]])])
+    }
+
+    @Test func twoTablesWithABlankLineBetweenAreTwoTables() {
+        let body = "| A |\n|---|\n| 1 |\n\n| B |\n|---|\n| 2 |"
+        #expect(MarkdownBodyBlock.blocks(from: body) == [
+            .table(headers: ["A"], rows: [["1"]]),
+            .table(headers: ["B"], rows: [["2"]]),
         ])
     }
 }
