@@ -94,6 +94,7 @@ from scout.errors import KBError
 from scout.kb import timing
 from scout.kb.file_walk import Scope, walk
 from scout.kb.lint_config import glob_match
+from scout.kb.name_resolution import AMBIGUOUS, RESOLVED, EntityResolution, resolve_entity_name
 from scout.kb.ontology import PARSE_ERROR_KEY, KnowledgeGraph, find_vault, parse_lookup_types
 from scout.kb.privacy import (
     CEILING_LEVELS,
@@ -937,6 +938,9 @@ class Output:
     surface and verdict, for the audit log (a blocked check is logged for every
     reader, ``owner`` included). ``notice`` is what the result left out: already
     the last of ``lines``; ``kb search --json`` writes it to stderr.
+    ``resolution`` is what a graph verb's name argument resolved to, or the
+    closest names when it matched none (#968): printed before ``lines``, and
+    to stderr under ``--json`` so the JSON stays the verb's own.
     """
 
     data: Any
@@ -948,6 +952,7 @@ class Output:
     surface: str | None = None
     blocked: bool = False
     notice: list[str] = field(default_factory=list)
+    resolution: list[str] = field(default_factory=list)
 
 
 def _labels_json(labels: Sequence[Label]) -> list[Mapping[str, Any]]:
@@ -1258,7 +1263,37 @@ def _node_labels(graph: KnowledgeGraph, names: Sequence[str]) -> list[Mapping[st
     return list(seen.values())
 
 
+def resolved_name(res: EntityResolution) -> str:
+    """The name a graph verb queries with; an ambiguous input is a usage error naming the candidates."""
+    if res.status == AMBIGUOUS:
+        raise UsageError(res.error())
+    return res.target()
+
+
+def _resolving(graph: KnowledgeGraph, names: Sequence[str]) -> tuple[list[str], list[str]]:
+    """``names`` resolved against ``graph`` (:func:`resolved_name`), and the lines saying so.
+
+    A name with edges of its own is kept as typed, as before #968: a relationship target no note
+    defines (``works_on: Globex``) still has its edges, and a partial match must not hide them.
+    """
+    linked: set[str] = set()
+    if any(n not in graph.entities for n in names):
+        linked = {end for r in graph.relationships for end in (r["source"], r["target"])}
+    results = [
+        EntityResolution(n, RESOLVED, name=n, matched="exact") if n in linked else resolve_entity_name(graph, n)
+        for n in names
+    ]
+    return [resolved_name(r) for r in results], [line for r in results for line in r.lines()]
+
+
 def cmd_related(graph: KnowledgeGraph, name: str) -> Output:
+    (name,), said = _resolving(graph, [name])
+    out = _cmd_related(graph, name)
+    out.resolution = said
+    return out
+
+
+def _cmd_related(graph: KnowledgeGraph, name: str) -> Output:
     rels = graph.related(name)
     rows: list[dict[str, Any]] = [{**r, "label": graph.label_of(r["target"])} for r in rels]
     if rows:
@@ -1269,6 +1304,13 @@ def cmd_related(graph: KnowledgeGraph, name: str) -> Output:
 
 
 def cmd_traverse(graph: KnowledgeGraph, name: str, hops: int | None, rels: str | None) -> Output:
+    (name,), said = _resolving(graph, [name])
+    out = _cmd_traverse(graph, name, hops, rels)
+    out.resolution = said
+    return out
+
+
+def _cmd_traverse(graph: KnowledgeGraph, name: str, hops: int | None, rels: str | None) -> Output:
     rel_types = [s.strip() for s in rels.split(",")] if rels else None
     results = graph.traverse(name, max_hops=hops or 2, rel_types=rel_types)
     rows = [{**{k: v for k, v in r.items() if k != "_label"}, "label": r["_label"]} for r in results]
@@ -1284,6 +1326,13 @@ def cmd_traverse(graph: KnowledgeGraph, name: str, hops: int | None, rels: str |
 
 
 def cmd_path(graph: KnowledgeGraph, source: str, target: str, hops: int | None) -> Output:
+    (source, target), said = _resolving(graph, [source, target])
+    out = _cmd_path(graph, source, target, hops)
+    out.resolution = said
+    return out
+
+
+def _cmd_path(graph: KnowledgeGraph, source: str, target: str, hops: int | None) -> Output:
     steps = graph.path(source, target, max_hops=hops or 6)
     if steps is None:
         return Output(data=None, lines=[f"No path from '{source}' to '{target}'."])
@@ -1328,7 +1377,9 @@ def cmd_neighbors(
     backend = _open_cmd_backend(vault, reader, kb_root, schema)
     rel_list = [s.strip() for s in rels.split(",") if s.strip()] if rels else None
     type_list = [s.strip() for s in node_types.split(",") if s.strip()] if node_types else None
-    results = backend.neighbors(name, depth=depth, rel_types=rel_list, node_types=type_list, limit=limit)
+    res = backend.resolve_entity(name)
+    seed = resolved_name(res)
+    results = backend.neighbors(seed, depth=depth, rel_types=rel_list, node_types=type_list, limit=limit)
     rows = [
         {
             "entity": r["entity"],
@@ -1340,7 +1391,7 @@ def cmd_neighbors(
         for r in results
     ]
     if not rows:
-        lines = [f"No neighbors found for '{name}'."]
+        lines = [f"No neighbors found for '{seed}'."]
     else:
         lines = [
             f"  {_mark(r['label'])}[{r['hops']} hop{'s' if r['hops'] != 1 else ''}] {r['entity']} (via {r['via']})"
@@ -1348,7 +1399,7 @@ def cmd_neighbors(
         ]
         lines.append(f"\n{len(rows)} reachable entit{'ies' if len(rows) != 1 else 'y'}.")
     labels = [r["label"] for r in rows if isinstance(r.get("label"), Mapping)]
-    return Output(data=rows, lines=lines, labels=labels)
+    return Output(data=rows, lines=lines, labels=labels, resolution=res.lines())
 
 
 def cmd_paths(
@@ -1368,7 +1419,15 @@ def cmd_paths(
         raise UsageError("--k must be 1 or more")
     backend = _open_cmd_backend(vault, reader, kb_root, schema)
     rel_list = [s.strip() for s in rels.split(",") if s.strip()] if rels else None
-    found = backend.paths(source, target, max_hops=hops, rel_types=rel_list, k=k)
+    ends = [backend.resolve_entity(source), backend.resolve_entity(target)]
+    source, target = (resolved_name(r) for r in ends)
+    said = [line for r in ends for line in r.lines()]
+    out = _paths_output(backend, source, target, backend.paths(source, target, max_hops=hops, rel_types=rel_list, k=k))
+    out.resolution = said
+    return out
+
+
+def _paths_output(backend: Any, source: str, target: str, found: list[list[tuple[str, str]]]) -> Output:
     if not found:
         return Output(data=None, lines=[f"No path from '{source}' to '{target}'."])
 
@@ -1382,7 +1441,9 @@ def cmd_paths(
         return label_cache[ename]
 
     src_label = label_for(source)
-    path_rows = [[{"type": t, "node": n, "label": label_for(n)} for t, n in steps] for steps in found]
+    path_rows: list[list[dict[str, Any]]] = [
+        [{"type": t, "node": n, "label": label_for(n)} for t, n in steps] for steps in found
+    ]
     data = {
         "source": source,
         "target": target,
@@ -1489,6 +1550,13 @@ def cmd_ranked_search(
 
 
 def cmd_entity(graph: KnowledgeGraph, name: str) -> Output:
+    (name,), said = _resolving(graph, [name])
+    out = _cmd_entity(graph, name)
+    out.resolution = said
+    return out
+
+
+def _cmd_entity(graph: KnowledgeGraph, name: str) -> Output:
     entity = graph.entity(name)
     if not entity:
         return Output(data=None, lines=[f"Entity '{name}' not found."])

@@ -624,6 +624,20 @@ class KnowledgeGraph:
             return found or right or left
         return self._lookup(self._slug_index, text) or self._lookup(self._alias_index, text) or text
 
+    def link_target(self, raw: str, *, aliases: bool = True) -> str | None:
+        """The entity a link ``raw`` (``[[...]]`` or bare) resolves to by :meth:`_resolve_target`, else None.
+
+        With ``aliases=False`` only a display name, file stem or path counts. ``kb`` graph verbs resolve
+        what an agent typed with this first (:mod:`scout.kb.name_resolution`), so ``[[x]]`` there names
+        the entity a note's ``[[x]]`` links to.
+        """
+        if aliases:
+            found = self._resolve_target(raw)
+            return found if found in self.entities else None
+        text = self._resolve_wikilink(raw).partition("|")[0].strip()
+        stem = text if text in self.entities else self._lookup(self._slug_index, text)
+        return stem if stem in self.entities else None
+
     def entity(self, name: str) -> dict[str, Any] | None:
         """Get an entity by name. Returns None if not found."""
         return self.entities.get(name)
