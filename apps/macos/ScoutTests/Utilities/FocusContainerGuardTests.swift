@@ -26,6 +26,8 @@ struct FocusContainerGuardTests {
     static let allowlist: [String: String] = [
         // The sink behind every container.
         "Utilities/DSButtonStyle.swift": "dsFocusContainer itself, and dsContainerItem / dsSkipsTab (focusable(false))",
+        // The focus sits on the disclosure chevron itself, which holds no buttons.
+        "ActionItems/TopicBoard/DisclosureRow.swift": "chevron, not a container",
     ]
 
     static let focusable = try! NSRegularExpression(pattern: #"\.focusable\("#)

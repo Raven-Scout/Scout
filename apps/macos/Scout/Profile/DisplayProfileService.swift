@@ -1,5 +1,4 @@
 import Combine
-import SwiftUI
 import Foundation
 import OSLog
 
@@ -182,15 +181,5 @@ final class DisplayProfileService: ObservableObject {
         case .unsupportedSchema(let found):
             Self.log.error("\(name, privacy: .public) has schema \(found, privacy: .public), newer than this app; it is ignored and won't be rewritten")
         }
-    }
-}
-
-extension DisplayProfileService {
-    /// A binding into the Action Items options that writes through `update`.
-    func binding<V>(_ keyPath: WritableKeyPath<ActionItemsDisplay, V>) -> Binding<V> {
-        Binding(
-            get: { self.profile.actionItems[keyPath: keyPath] },
-            set: { value in self.update { $0[keyPath: keyPath] = value } }
-        )
     }
 }
