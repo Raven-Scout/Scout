@@ -271,21 +271,65 @@ def test_an_alive_pid_ps_can_t_read_counts_as_starting(vault: Path) -> None:
     popen.assert_not_called()
 
 
-def test_a_start_older_than_the_window_is_not_starting(vault: Path) -> None:
-    old = (_NOW - timedelta(minutes=40)).astimezone(ZoneInfo("UTC"))
+def _started_event(vault: Path, *, minutes_ago: int, kind: str = "oneoff.started", **payload: object) -> None:
+    """A spawn event ``minutes_ago`` before ``_NOW`` naming this (live) process as its runner."""
+    at = (_NOW - timedelta(minutes=minutes_ago)).astimezone(ZoneInfo("UTC"))
     row = {
         "id": "x",
-        "ts": old.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
-        "kind": "oneoff.started",
-        "source": "cli:schedule_run_once",
-        "payload": {"mode": "research-oneoff", "runner": "run-research.sh", "pid_spawned": os.getpid()},
+        "ts": at.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+        "kind": kind,
+        "source": "test",
+        "payload": {"mode": "research-oneoff", "runner": "run-research.sh", "pid_spawned": os.getpid(), **payload},
     }
-    log = vault / ".scout-logs" / f"schedule-events-{old:%Y-%m-%d}.jsonl"
-    log.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    with (vault / ".scout-logs" / f"schedule-events-{at:%Y-%m-%d}.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps(row) + "\n")
+
+
+def test_a_start_older_than_the_window_is_not_starting(vault: Path) -> None:
+    _started_event(vault, minutes_ago=40)  # the default window: a 1800 s lock wait plus 5 minutes
     with _ps_says(f"/bin/bash {vault}/run-research.sh"):
         ev, popen = _start("research")
     assert ev.kind == "oneoff.started"
     popen.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("wait", "minutes_ago", "starting"),
+    [
+        ("1800", 30, True),
+        ("60", 10, False),  # a 1-minute lock wait: a runner 10 minutes on is past its wait
+        ("60", 5, True),
+        ("7200", 100, True),
+        ("soon", 30, True),  # unreadable: the default, as scout-lock.sh reads it
+        ("soon", 40, False),
+    ],
+)
+def test_the_window_follows_the_runner_s_lock_wait(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, wait: str, minutes_ago: int, starting: bool
+) -> None:
+    monkeypatch.setenv("SCOUT_LOCK_WAIT_SECS", wait)
+    _started_event(vault, minutes_ago=minutes_ago)
+    with _ps_says(f"/bin/bash {vault}/run-research.sh"):
+        ev, _ = _start("research")
+    assert (ev.kind == "oneoff.failed") is starting, ev.payload
+
+
+def test_a_runner_that_exits_while_it_is_looked_at_is_not_starting(vault: Path) -> None:
+    """Alive at the first look, gone before ps reads it: ps finds nothing, and the second look says it exited."""
+    _started_event(vault, minutes_ago=1)
+    with _ps_says(None), patch("scout.scripts.bootstrap_lock._pid_alive", side_effect=[True, False]):
+        ev, popen = _start("research")
+    assert ev.kind == "oneoff.started"
+    popen.assert_called_once()
+
+
+def test_a_run_a_trigger_just_started_refuses_a_run_once(vault: Path) -> None:
+    _started_event(vault, minutes_ago=1, kind="trigger.fired", mode="scout-respond", runner="run-respond.sh")
+    with _ps_says(f"/bin/bash {vault}/run-respond.sh"):
+        ev, popen = _start("briefing")
+    assert (ev.kind, ev.payload["reason"]) == ("oneoff.failed", "run_starting")
+    assert "a scout-respond run is starting" in ev.payload["error"]
+    popen.assert_not_called()
 
 
 def test_refused_while_the_tick_lock_is_held(vault: Path) -> None:

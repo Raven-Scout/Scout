@@ -1528,12 +1528,23 @@ def _live_run_mode(vault: Path) -> str | None:
 
 # A runner is spawned before it takes the session lock (run-scout.sh takes it a few lines in). Until it does,
 # the lock says nothing, so a second start in that gap would spawn a second runner that waits for the first
-# and then runs again: a queued duplicate. The schedule events name every runner the tick, Run now and
-# run-once spawned (`pid_spawned`); one that is still alive inside this window and is still its runner is a
-# run starting. The window covers the runner's own wait for a busy lock (scout-lock.sh, 1800 s) and bounds how
-# far back a reused PID could be mistaken for one.
-_STARTING_WINDOW = _dt.timedelta(minutes=35)
-_STARTED_KINDS = ("slot.fired", "oneoff.started")
+# and then runs again: a queued duplicate. The schedule events name every runner the tick, Run now, run-once
+# and a trigger's run_skill spawned (`pid_spawned`); one that is still alive inside the window and is still its
+# runner is a run starting. The window covers the runner's own wait for a busy lock (scout-lock.sh's
+# SCOUT_LOCK_WAIT_SECS) and bounds how far back a reused PID could be mistaken for one.
+_LOCK_WAIT_DEFAULT_S = 1800  # scout-lock.sh's LOCK_WAIT_SECS default
+_STARTING_MARGIN = _dt.timedelta(minutes=5)
+# Every event that names a runner it spawned: the tick and Run now, run-once, and a trigger's run_skill action.
+_STARTED_KINDS = ("slot.fired", "oneoff.started", "trigger.fired")
+
+
+def _starting_window() -> _dt.timedelta:
+    """How far back a spawned runner can still be starting: its wait for a busy lock plus a margin. The wait is
+    ``SCOUT_LOCK_WAIT_SECS``, read as scout-lock.sh reads it (digits, else 1800); a runner inherits the
+    environment of whatever started it, the same one this reads."""
+    raw = os.environ.get("SCOUT_LOCK_WAIT_SECS", "")
+    wait = int(raw) if raw.isdigit() else _LOCK_WAIT_DEFAULT_S
+    return _dt.timedelta(seconds=wait) + _STARTING_MARGIN
 
 
 def _process_command(pid: int) -> str | None:
@@ -1550,15 +1561,15 @@ def _process_command(pid: int) -> str | None:
 
 
 def _starting_run(log_dir: Path, now: _dt.datetime) -> str | None:
-    """The mode of a runner spawned in the last ``_STARTING_WINDOW`` that is still running, or None.
+    """The mode of a runner spawned in the last ``_starting_window()`` that is still running, or None.
 
     Called once no live process holds the session lock, so such a runner has not taken it yet: it is starting.
-    A PID that is alive but now runs something else (reused) is not one; when ``ps`` can't say, an alive PID
-    counts, since refusing a start is the safe side of a duplicate run.
+    A PID that is alive but now runs something else (reused) is not one; when ``ps`` can't say, a PID still
+    alive after it counts, since refusing a start is the safe side of a duplicate run.
     """
     from scout.scripts.bootstrap_lock import _pid_alive
 
-    since = now - _STARTING_WINDOW
+    since = now - _starting_window()
     found: tuple[_dt.datetime, str] | None = None
     for log in sorted(log_dir.glob(f"{EVENT_LOG_PREFIX}*.jsonl"))[-2:]:  # UTC-dated: the window spans two at most
         try:
@@ -1580,6 +1591,8 @@ def _starting_run(log_dir: Path, now: _dt.datetime) -> str | None:
             if ts < since or (found is not None and ts <= found[0]) or not _pid_alive(pid):
                 continue
             command = _process_command(pid)
+            if command is None and not _pid_alive(pid):
+                continue  # it exited between the two looks: ps found nothing
             if command is not None and (not runner or runner not in command):
                 continue  # the PID was reused
             found = (ts, mode)
