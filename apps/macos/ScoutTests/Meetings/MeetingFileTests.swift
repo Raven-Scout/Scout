@@ -126,22 +126,51 @@ struct MeetingFileTests {
         #expect(MeetingFile(text: "## Notes\nreal\n").title == nil)
     }
 
-    @Test func editingAPartChangesOnlyItsLines() {
-        let original = lines(Self.template)
-        let part = MeetingFile(text: Self.template).prep[0]
-        let edited = MeetingFile.replacing(lines: part.lines, in: Self.template, with: "- One\n- Two",
-                                              expected: part.body, heading: part.heading)!
-        let after = lines(edited.text)
-        #expect(Array(after[..<part.lines.lowerBound]) == Array(original[..<part.lines.lowerBound]))
-        #expect(Array(after[edited.lines.upperBound...]) == Array(original[part.lines.upperBound...]))
-        #expect(Array(after[edited.lines]) == ["- One", "- Two"])
-        #expect(MeetingFile(text: edited.text).prep[0].body == "- One\n- Two")
+    // MARK: - Edit sessions
+
+    /// One write through a fresh part session.
+    private func writePart(_ index: Int, of text: String, _ body: String) -> String? {
+        var edit = MeetingFile.PartEdit(part: MeetingFile(text: text).prep[index], in: text)
+        return edit?.write(body, into: text)
     }
 
-    @Test func anEmptyPartTakesTextAfterItsHeading() {
-        let part = MeetingFile(text: Self.template).prep[1]
-        let edited = MeetingFile.replacing(lines: part.lines, in: Self.template, with: "- Book the room",
-                                              expected: "", heading: part.heading)!.text
+    /// One write through a fresh Notes session.
+    private func writeNotes(_ notes: String, in text: String) -> String? {
+        var edit = MeetingFile.NotesEdit.open(in: text)
+        return edit.write(notes, into: text)
+    }
+
+    /// Every prefix of `note` written in turn through one Notes session, then, with `deleting`, every shorter
+    /// prefix back to nothing.
+    private func typing(_ note: String, into text: String, deleting: Bool = false) -> String? {
+        var edit = MeetingFile.NotesEdit.open(in: text)
+        guard !note.isEmpty else { return edit.write("", into: text) }
+        var lengths = Array(1...note.count)
+        if deleting { lengths += (0..<note.count).reversed() }
+        var current = text
+        for length in lengths {
+            let prefix = String(note.prefix(length))
+            guard let next = edit.write(prefix, into: current) else {
+                Issue.record("a write of \(prefix.debugDescription) was refused")
+                return nil
+            }
+            current = next
+        }
+        return current
+    }
+
+    @Test func editingAPartChangesOnlyItsLines() throws {
+        let original = lines(Self.template)
+        let part = MeetingFile(text: Self.template).prep[0]
+        let edited = try #require(writePart(0, of: Self.template, "- One\n- Two"))
+        let after = lines(edited)
+        #expect(Array(after[..<part.lines.lowerBound]) == Array(original[..<part.lines.lowerBound]))
+        #expect(Array(after[(part.lines.lowerBound + 2)...]) == Array(original[part.lines.upperBound...]))
+        #expect(MeetingFile(text: edited).prep[0].body == "- One\n- Two")
+    }
+
+    @Test func anEmptyPartTakesTextAfterItsHeading() throws {
+        let edited = try #require(writePart(1, of: Self.template, "- Book the room"))
         let after = lines(edited)
         let heading = after.firstIndex(of: "### Open Action Items from Last Session")!
         #expect(after[heading + 1] == "- Book the room")
@@ -149,25 +178,25 @@ struct MeetingFileTests {
         #expect(MeetingFile(text: edited).prep.map(\.heading) == MeetingFile(text: Self.template).prep.map(\.heading))
     }
 
-    @Test func theRangeFollowsAGrowingEdit() {
+    @Test func theRangeFollowsAGrowingEdit() throws {
         let text = "## Prep\n\n### Agenda\n- One\n\n### Next\n- Keep\n"
-        let part = MeetingFile(text: text).prep[0]
-        #expect(part.lines.count == 1)
-        let grown = MeetingFile.replacing(lines: part.lines, in: text, with: "- One\n- Two\n- Three",
-                                           expected: "- One", heading: "Agenda")!
-        #expect(grown.lines.count == 3)
-        let shrunk = MeetingFile.replacing(lines: grown.lines, in: grown.text, with: "x",
-                                            expected: "- One\n- Two\n- Three", heading: "Agenda")!
-        #expect(shrunk.lines.count == 1)
-        let file = MeetingFile(text: shrunk.text)
-        #expect(file.prep[0].body == "x")
-        #expect(file.prep[1].heading == "Next")
+        var edit = try #require(MeetingFile.PartEdit(part: MeetingFile(text: text).prep[0], in: text))
+        let grownWritten = edit.write("- One\n- Two\n- Three", into: text)
+        let grown = try #require(grownWritten)
+        #expect(grown == "## Prep\n\n### Agenda\n- One\n- Two\n- Three\n\n### Next\n- Keep\n")
+        // A heading typed into the part does not move its bounds while the edit lasts.
+        let typedWritten = edit.write("- One\n### Not yet a part\n- Three", into: grown)
+        let typed = try #require(typedWritten)
+        let shrunkWritten = edit.write("x", into: typed)
+        let shrunk = try #require(shrunkWritten)
+        #expect(shrunk == "## Prep\n\n### Agenda\nx\n\n### Next\n- Keep\n")
+        let file = MeetingFile(text: shrunk)
+        #expect(file.prep.map(\.heading) == ["Agenda", "Next"])
         #expect(file.prep[1].body == "- Keep")
-        #expect(shrunk.text == "## Prep\n\n### Agenda\nx\n\n### Next\n- Keep\n")
     }
 
-    @Test func notesAreWrittenUnderTheirPlaceholder() {
-        let edited = MeetingFile.replacingNotes(in: Self.template, with: "Tomas needs two more days.").text
+    @Test func notesAreWrittenUnderTheirPlaceholder() throws {
+        let edited = try #require(writeNotes("Tomas needs two more days.", in: Self.template))
         #expect(section("## Notes", in: edited) == [
             "", "<!-- Write your notes here during or after the meeting -->", "", "Tomas needs two more days.", "",
             "***", "",
@@ -178,18 +207,20 @@ struct MeetingFileTests {
         #expect(edited[..<edited.range(of: "## Notes")!.lowerBound]
             == Self.template[..<Self.template.range(of: "## Notes")!.lowerBound])
 
-        // A second edit replaces the notes, the placeholder stays once.
-        let again = MeetingFile.replacingNotes(in: edited, with: "Tomas needs three more days.\nPriya agrees.").text
+        // A later session replaces the notes, the placeholder stays once.
+        let again = try #require(writeNotes("Tomas needs three more days.\nPriya agrees.", in: edited))
         #expect(section("## Notes", in: again) == [
             "", "<!-- Write your notes here during or after the meeting -->", "",
             "Tomas needs three more days.", "Priya agrees.", "", "***", "",
         ])
         #expect(MeetingFile(text: again).noteCount == 2)
         // Clearing them leaves the placeholder as the template had it.
-        #expect(MeetingFile.replacingNotes(in: again, with: "").text == Self.template)
+        #expect(writeNotes("", in: again) == Self.template)
     }
 
-    @Test func aFileWithoutNotesGetsThem() {
+    static let placeholder = "<!-- Write your notes here during or after the meeting -->"
+
+    @Test func aFileWithoutNotesGetsThem() throws {
         let withoutNotes = """
             # Sync
 
@@ -205,24 +236,50 @@ struct MeetingFileTests {
             Done.
 
             """
-        let edited = MeetingFile.replacingNotes(in: withoutNotes, with: "A note").text
-        #expect(edited.contains("***\n\n## Notes\n\nA note\n\n***\n\n## Synthesis"))
+        let notes = "## Notes\n\n\(Self.placeholder)\n\nA note\n\n"
+        let edited = try #require(writeNotes("A note", in: withoutNotes))
         #expect(edited == withoutNotes.replacingOccurrences(
-            of: "***\n\n## Synthesis", with: "***\n\n## Notes\n\nA note\n\n***\n\n## Synthesis"))
+            of: "***\n\n## Synthesis", with: "***\n\n" + notes + "***\n\n## Synthesis"))
         #expect(MeetingFile(text: edited).notes == "A note")
         #expect(MeetingFile(text: edited).synthesis == "Done.")
 
         let bare = "# Sync\n\n## Prep\n\n### Agenda\n- Scope\n"
-        let added = MeetingFile.replacingNotes(in: bare, with: "A note").text
-        #expect(added == bare + "\n## Notes\n\nA note\n")
+        let added = try #require(writeNotes("A note", in: bare))
+        #expect(added == bare + "\n" + notes.dropLast())
         #expect(MeetingFile(text: added).prep[0].body == "- Scope")
 
         let noNewline = "# Sync\n- Scope"
-        #expect(MeetingFile.replacingNotes(in: noNewline, with: "A note").text
-            == noNewline + "\n\n## Notes\n\nA note\n")
-        let unchanged = MeetingFile.replacingNotes(in: bare, with: "")
-        #expect(unchanged.text == bare)
-        #expect(unchanged.lines == nil)
+        #expect(writeNotes("A note", in: noNewline) == noNewline + "\n\n" + notes.dropLast())
+        #expect(writeNotes("", in: bare) == bare)
+
+        // The session that added the section keeps writing into it.
+        var edit = MeetingFile.NotesEdit.open(in: bare)
+        let firstWritten = edit.write("A", into: bare)
+        let first = try #require(firstWritten)
+        let secondWritten = edit.write("A note", into: first)
+        let second = try #require(secondWritten)
+        #expect(second == added)
+        // A section that appeared since the session opened is not added twice.
+        var late = MeetingFile.NotesEdit.open(in: bare)
+        let result1 = late.write("B", into: added)
+        #expect(result1 == nil)
+    }
+
+    @Test func aCommentTypedAsTheFirstNoteStaysANote() throws {
+        let text = "# Sync\n\n## Notes\n\n## Synthesis\n"
+        let typed = try #require(typing("<!-- x -->", into: text))
+        #expect(MeetingFile(text: typed).notes == "<!-- x -->")
+        #expect(typed == "# Sync\n\n## Notes\n\n\(Self.placeholder)\n\n<!-- x -->\n\n## Synthesis\n")
+        #expect(typed.components(separatedBy: Self.placeholder).count == 2)
+        #expect(writeNotes("<!-- x -->", in: text) == typed)
+    }
+
+    @Test func typingThenDeletingRestoresTheFile() throws {
+        let notesLast = "# Sync\n\n## Notes\n\n\(Self.placeholder)\n\n"
+        #expect(typing("abc", into: notesLast, deleting: true) == notesLast)
+        for template in Self.templates {
+            #expect(typing("a\n---\nb", into: template, deleting: true) == template)
+        }
     }
 
     @Test func aFileOutsideTheTemplate() {
@@ -242,41 +299,48 @@ struct MeetingFileTests {
         #expect(file.prep[0].body == "Bring the draft.")
     }
 
+    @Test func textAboveTheTitleKeepsTheTextBelowIt() {
+        let file = MeetingFile(text: "Moved from Tuesday\n# Weekly\n**Time:** 10:00\n\nAgenda: budget\n\n## Notes")
+        #expect(file.title == "Weekly")
+        #expect(file.time == "10:00")
+        #expect(file.prep.map(\.body) == ["Moved from Tuesday", "**Time:** 10:00\n\nAgenda: budget"])
+    }
+
     @Test func aSubheadingInACodeBlockIsNotAHeading() {
         let file = MeetingFile(text: "## Prep\n\n### Agenda\n```sh\n### run this\n***\n```\n\n### Next\n- Keep\n")
         #expect(file.prep.map(\.heading) == ["Agenda", "Next"])
         #expect(file.prep[0].body == "```sh\n### run this\n***\n```")
     }
 
-    @Test func frontmatterAndCRLFStayAsTheyWere() {
+    @Test func frontmatterAndCRLFStayAsTheyWere() throws {
         let crlf = Self.template.replacingOccurrences(of: "\n", with: "\r\n")
         let file = MeetingFile(text: crlf)
         #expect(file.title == "Platform standup")
         #expect(file.time == "09:30")
         #expect(file.prep[0].body == "- PROJ-1234 moved to review.\n- Sam shipped the retry fix.")
 
-        let edited = MeetingFile.replacing(lines: file.prep[0].lines, in: crlf, with: "- One\n- Two",
-                                           expected: file.prep[0].body, heading: file.prep[0].heading)!
-        #expect(edited.text.hasPrefix("---\r\ntype: meeting-occurrence\r\ndate: 2026-12-08\r\n---\r\n"))
-        let all = lines(edited.text)
+        let edited = try #require(writePart(0, of: crlf, "- One\n- Two"))
+        #expect(edited.hasPrefix("---\r\ntype: meeting-occurrence\r\ndate: 2026-12-08\r\n---\r\n"))
+        let all = lines(edited)
         #expect(all.dropLast().allSatisfy { $0.hasSuffix("\r") })
         #expect(all.last == "")
-        #expect(edited.text == crlf.replacingOccurrences(
+        #expect(edited == crlf.replacingOccurrences(
             of: "- PROJ-1234 moved to review.\r\n- Sam shipped the retry fix.", with: "- One\r\n- Two"))
-        #expect(MeetingFile(text: edited.text).prep[0].body == "- One\n- Two")
+        #expect(MeetingFile(text: edited).prep[0].body == "- One\n- Two")
 
-        let noted = MeetingFile.replacingNotes(in: crlf, with: "A note").text
+        let noted = try #require(writeNotes("A note", in: crlf))
         #expect(noted.contains("-->\r\n\r\nA note\r\n\r\n***\r\n"))
         #expect(lines(noted).dropLast().allSatisfy { $0.hasSuffix("\r") })
         #expect(MeetingFile(text: noted).notes == "A note")
     }
 
-    // MARK: - Writes driven as an editor drives them
+    // MARK: - Notes typed as an editor types them
 
-    /// What a person might type into Notes: rules, headings, a comment with text after it, an unclosed fence.
+    /// What a person might type into Notes: rules, headings, a comment with text after it, an unclosed fence,
+    /// and a `## Synthesis` line (the documented exception, pinned in `aTypedSynthesisHeadingEndsTheNotes`).
     static let typed = [
         "a\n---\nb", "a\n***\nb", "* * *", "#", "# X", "#XI7391", "## X", "<!-- x --> y\nz", "```\ncode",
-        "~~~\ncode", "***bold***", "",
+        "~~~\ncode", "***bold***", "", "## Synthesis\nb",
     ]
 
     /// The template with LF line ends, with CRLF, and without a final line break.
@@ -284,30 +348,12 @@ struct MeetingFileTests {
         template, template.replacingOccurrences(of: "\n", with: "\r\n"), String(template.dropLast()),
     ]
 
-    private func trimmedNote(_ note: String) -> String {
-        note.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    /// Every prefix of `note` written in turn, each with the range the previous write returned.
-    private func typing(_ note: String, into text: String) -> (text: String, lines: Range<Int>?) {
-        guard !note.isEmpty else { return MeetingFile.replacingNotes(in: text, with: note) }
-        var written = ""
-        var state: (text: String, lines: Range<Int>?) = (text, nil)
-        for length in 1...note.count {
-            let prefix = String(note.prefix(length))
-            if let range = state.lines {
-                guard let next = MeetingFile.replacingNotes(lines: range, in: state.text, with: prefix,
-                                                            expected: written) else {
-                    Issue.record("a write of \(prefix.debugDescription) was refused")
-                    return state
-                }
-                state = (next.text, next.lines)
-            } else {
-                state = MeetingFile.replacingNotes(in: state.text, with: prefix)
-            }
-            written = prefix
-        }
-        return state
+    /// The notes as the API reads them back: whitespace-only lines at either end left out, nothing else.
+    private func readBack(_ note: String) -> String {
+        var all = note.components(separatedBy: "\n")
+        while let first = all.first, first.allSatisfy(\.isWhitespace) { all.removeFirst() }
+        while let last = all.last, last.allSatisfy(\.isWhitespace) { all.removeLast() }
+        return all.joined(separator: "\n")
     }
 
     /// `after` equals `before` outside `old` (in `before`) and `new` (in `after`), line ends included.
@@ -317,48 +363,65 @@ struct MeetingFileTests {
             && Array(original[old.upperBound...]) == Array(edited[new.upperBound...])
     }
 
-    @Test(arguments: typed)
+    private static func hasSynthesisLine(_ note: String) -> Bool {
+        note.components(separatedBy: "\n").contains("## Synthesis")
+    }
+
+    @Test(arguments: typed.filter { !hasSynthesisLine($0) })
     func aNoteReadsBackAndNothingElseMoves(note: String) throws {
         for template in Self.templates {
             let region = try #require(MeetingFile(text: template).notesLines)
-            let written = MeetingFile.replacingNotes(in: template, with: note)
-            let range = try #require(written.lines)
-            let file = MeetingFile(text: written.text)
-            #expect(file.notes == trimmedNote(note), "\(note.debugDescription)")
-            #expect(file.notesLines == range)
-            #expect(onlyChanged(region, range, before: template, after: written.text), "\(note.debugDescription)")
+            let written = try #require(writeNotes(note, in: template))
+            let file = MeetingFile(text: written)
+            let range = try #require(file.notesLines)
+            #expect(file.notes == readBack(note), "\(note.debugDescription)")
+            #expect(onlyChanged(region, range, before: template, after: written), "\(note.debugDescription)")
         }
     }
 
     @Test(arguments: typed)
     func typingANoteWritesWhatOneWriteDoes(note: String) {
         for template in Self.templates {
-            let once = MeetingFile.replacingNotes(in: template, with: note)
-            let typed = typing(note, into: template)
-            #expect(typed.text == once.text, "\(note.debugDescription)")
-            #expect(typed.lines == once.lines)
+            #expect(typing(note, into: template) == writeNotes(note, in: template), "\(note.debugDescription)")
         }
     }
 
     @Test(arguments: typed)
-    func typingANoteLeavesPrepAndSynthesisAlone(note: String) {
+    func typingANoteLeavesPrepAndSynthesisAlone(note: String) throws {
         for template in Self.templates {
             let original = MeetingFile(text: template)
-            let typed = typing(note, into: template).text
+            let typed = try #require(typing(note, into: template))
             let file = MeetingFile(text: typed)
             #expect(file.prep == original.prep, "\(note.debugDescription)")
-            #expect(file.synthesis == original.synthesis)
-            #expect(file.others == original.others)
-            let synthesis = { (text: String) in text[text.range(of: "## Synthesis")!.lowerBound...] }
+            let synthesis = { (text: String) in
+                text[text.range(of: "## Synthesis", options: .backwards)!.lowerBound...]
+            }
             #expect(synthesis(typed) == synthesis(template))
             #expect(typed.components(separatedBy: "## Notes").count == 2)
+            if !Self.hasSynthesisLine(note) {
+                #expect(file.synthesis == original.synthesis)
+                #expect(file.others == original.others)
+            }
         }
     }
 
-    @Test func aWriteAfterTheSeparatorIsAlsoTyped() {
+    @Test func aTypedSynthesisHeadingEndsTheNotes() throws {
+        // The documented exception: a "## Synthesis" line typed into Notes is the Synthesis heading on the next
+        // read. Every byte of the real Synthesis stays; it reads as an extra section.
+        for template in Self.templates {
+            let typed = try #require(typing("## Synthesis\nb", into: template))
+            let file = MeetingFile(text: typed)
+            #expect(file.notes == "")
+            #expect(file.synthesis == "b")
+            #expect(file.others.map(\.heading) == ["Synthesis"])
+            #expect(file.others.map(\.body) == ["<!-- Scout fills this after the meeting during consolidation -->"])
+        }
+    }
+
+    @Test func aWriteAfterTheSeparatorIsAlsoTyped() throws {
         // A Notes section that already holds every kind of line keeps them through another typed note.
-        let busy = MeetingFile.replacingNotes(in: Self.template, with: "## X\n```\n<!-- y -->\n---").text
-        let typed = typing("more", into: busy).text
+        let busy = try #require(writeNotes("## X\n```\n<!-- y -->\n---", in: Self.template))
+        let typed = try #require(typing("more", into: busy))
         #expect(MeetingFile(text: typed).notes == "more")
         #expect(MeetingFile(text: typed).synthesis == "")
     }
@@ -372,12 +435,10 @@ struct MeetingFileTests {
             #expect(file.prep[part].body.hasSuffix("```"))
             #expect(file.notes == "")
             #expect(file.synthesis == "")
-            let notes = try #require(file.notesLines)
-            let written = MeetingFile.replacingNotes(in: fenced, with: "A note")
-            #expect(written.lines == notes.lowerBound..<(notes.lowerBound + 3))
-            #expect(written.text.components(separatedBy: "## Notes").count == 2)
-            #expect(MeetingFile(text: written.text).notes == "A note")
-            #expect(MeetingFile(text: written.text).prep.map(\.heading) == original.prep.map(\.heading))
+            let written = try #require(writeNotes("A note", in: fenced))
+            #expect(written.components(separatedBy: "## Notes").count == 2)
+            #expect(MeetingFile(text: written).notes == "A note")
+            #expect(MeetingFile(text: written).prep.map(\.heading) == original.prep.map(\.heading))
         }
     }
 
@@ -401,29 +462,46 @@ struct MeetingFileTests {
         #expect(open.notes == "```\nn")
     }
 
-    @Test func aStaleRangeIsRefused() throws {
+    @Test func aStaleSessionIsRefused() throws {
         let file = MeetingFile(text: Self.template)
-        let part = file.prep[0]
-        #expect(MeetingFile.replacing(lines: part.lines, in: Self.template, with: "x", expected: "- Other",
-                                      heading: part.heading) == nil)
-        let all = lines(Self.template).count
-        #expect(MeetingFile.replacing(lines: all..<(all + 1), in: Self.template, with: "x", expected: "",
-                                      heading: nil) == nil)
+        // A part that no longer holds what was read is not opened.
+        let changed = Self.template.replacingOccurrences(of: "- Sam shipped", with: "- Priya shipped")
+        #expect(MeetingFile.PartEdit(part: file.prep[0], in: changed) == nil)
 
-        let grown = try #require(MeetingFile.replacing(lines: part.lines, in: Self.template,
-                                                       with: "- One\n- Two\n- Three\n- Four", expected: part.body,
-                                                       heading: part.heading))
-        #expect(MeetingFile.replacing(lines: file.prep[2].lines, in: grown.text, with: "x",
-                                      expected: file.prep[2].body, heading: file.prep[2].heading) == nil)
-        // An empty part's range after an earlier part grew: nothing to compare, its heading is not above it.
-        #expect(MeetingFile.replacing(lines: file.prep[1].lines, in: grown.text, with: "x", expected: "",
-                                      heading: file.prep[1].heading) == nil)
-        #expect(MeetingFile.replacing(lines: file.prep[1].lines, in: Self.template, with: "x", expected: "",
-                                      heading: file.prep[1].heading) != nil)
-        let notes = try #require(file.notesLines)
-        #expect(MeetingFile.replacingNotes(lines: notes, in: grown.text, with: "x", expected: "") == nil)
-        #expect(MeetingFile.replacingNotes(lines: notes, in: Self.template, with: "x", expected: "y") == nil)
-        #expect(MeetingFile.replacingNotes(lines: all..<all, in: Self.template, with: "x", expected: "") == nil)
+        // Sessions opened on the same text: one grows an earlier part, the later ones are stale.
+        var notes = MeetingFile.NotesEdit.open(in: Self.template)
+        var empty = try #require(MeetingFile.PartEdit(part: file.prep[1], in: Self.template))
+        var later = try #require(MeetingFile.PartEdit(part: file.prep[2], in: Self.template))
+        var first = try #require(MeetingFile.PartEdit(part: file.prep[0], in: Self.template))
+        let grownWritten = first.write("- One\n- Two\n- Three\n- Four", into: Self.template)
+        let grown = try #require(grownWritten)
+        let result2 = later.write("x", into: grown)
+        #expect(result2 == nil)
+        let result3 = empty.write("x", into: grown)
+        #expect(result3 == nil)
+        let result4 = notes.write("x", into: grown)
+        #expect(result4 == nil)
+        // A refused write leaves the session as it was.
+        let result5 = empty.write("x", into: Self.template)
+        #expect(result5 != nil)
+        let result6 = notes.write("x", into: Self.template)
+        #expect(result6 != nil)
+    }
+
+    @Test func aStaleUnheadedPartIsRefused() throws {
+        let text = "### A\nx\n\n***\n\nloose text\n\n### B"
+        let file = MeetingFile(text: text)
+        #expect(file.prep.map(\.heading) == ["A", nil, "B"])
+        var loose = try #require(MeetingFile.PartEdit(part: file.prep[1], in: text))
+        let clearedWritten = loose.write("", into: text)
+        let cleared = try #require(clearedWritten)
+        var first = try #require(MeetingFile.PartEdit(part: MeetingFile(text: cleared).prep[0], in: cleared))
+        let grownWritten = first.write("x\ny\nz", into: cleared)
+        let grown = try #require(grownWritten)
+        let result7 = loose.write("again", into: grown)
+        #expect(result7 == nil)
+        let result8 = loose.write("again", into: cleared)
+        #expect(result8 == "### A\nx\n\n***\n\nagain\n\n### B")
     }
 
     @Test func aMixedLineEndFileWritesBackItself() {
@@ -432,29 +510,26 @@ struct MeetingFileTests {
         let text = mixed.joined(separator: "\n")
         let file = MeetingFile(text: text)
         #expect(file.prep.count == 4)
-        for part in file.prep {
-            #expect(MeetingFile.replacing(lines: part.lines, in: text, with: part.body, expected: part.body,
-                                          heading: part.heading)?.text
-                == text)
+        for index in file.prep.indices {
+            #expect(writePart(index, of: text, file.prep[index].body) == text)
         }
-        #expect(MeetingFile.replacingNotes(in: text, with: file.notes).text == text)
+        #expect(writeNotes(file.notes, in: text) == text)
     }
 
     @Test func aCommentTypedAmongTheNotesIsANote() {
         let text = Self.template.replacingOccurrences(
-            of: "<!-- Write your notes here during or after the meeting -->\n",
-            with: "<!-- Write your notes here during or after the meeting -->\n\nreal\n<!-- mine -->\nmore\n")
+            of: "\(Self.placeholder)\n", with: "\(Self.placeholder)\n\nreal\n<!-- mine -->\nmore\n")
         let file = MeetingFile(text: text)
         #expect(file.notes == "real\n<!-- mine -->\nmore")
         #expect(file.noteCount == 3)
-        #expect(MeetingFile.replacingNotes(in: text, with: file.notes).text == text)
+        #expect(writeNotes(file.notes, in: text) == text)
     }
 
     @Test func notesBeforeTheirPlaceholderStayWhereTheyAre() {
         let text = "# Sync\n\n## Notes\n\nfirst\n\n<!-- Write here -->\n\n## Synthesis\n"
         let file = MeetingFile(text: text)
         #expect(file.notes == "first\n\n<!-- Write here -->")
-        #expect(MeetingFile.replacingNotes(in: text, with: file.notes).text == text)
+        #expect(writeNotes(file.notes, in: text) == text)
     }
 
     @Test func aRuleTypedLastBeforeSynthesisIsTheSeparator() {
@@ -472,6 +547,9 @@ struct MeetingFileTests {
         #expect(MeetingFile(text: "## Agenda\n- a\n# Later\n").title == nil)
         #expect(MeetingFile(text: "   # Indented title\n").title == "Indented title")
         #expect(MeetingFile(text: "    # Code, not a title\n").title == nil)
+        #expect(MeetingFile(text: "# \u{2014} 2026-12-11\n").title == nil)
+        #expect(MeetingFile(text: "# - 2026-12-11\n").title == nil)
+        #expect(MeetingFile(text: "# Retro-2026-12-11\n").title == "Retro-2026-12-11")
     }
 
     @Test func unknownSectionsAreShown() {
@@ -482,17 +560,21 @@ struct MeetingFileTests {
         #expect(file.synthesis == "")
     }
 
+    @Test func aCommentInSynthesisAfterItsPlaceholderIsShown() {
+        let text = Self.template + "- Ship it\n<!-- check with Sam -->\n"
+        #expect(MeetingFile(text: text).synthesis == "- Ship it\n<!-- check with Sam -->")
+    }
+
     @Test func aSectionHeadingTypedIntoAPartSplitsIt() throws {
-        let part = MeetingFile(text: Self.template).prep[3]
-        let edited = try #require(MeetingFile.replacing(lines: part.lines, in: Self.template,
-                                                        with: "- Release plan\n## Risks\n- Late", expected: part.body,
-                                                        heading: part.heading))
-        let file = MeetingFile(text: edited.text)
+        let edited = try #require(writePart(3, of: Self.template, "- Release plan\n## Risks\n- Late"))
+        let file = MeetingFile(text: edited)
         #expect(file.prep.last?.heading == "Suggested Talking Points")
         #expect(file.prep.last?.body == "- Release plan")
         #expect(file.others.map(\.heading) == ["Risks"])
         #expect(file.others.first?.body == "- Late")
     }
+
+    // MARK: - Nothing hidden
 
     static let coverageFixtures = [
         template,
@@ -500,27 +582,88 @@ struct MeetingFileTests {
             + "## Agenda\n- Scope\n\n# Appendix\nraw\n",
         "# Kickoff\n\nBring the draft.\n\n## Agenda\n- Scope\n\n## Decisions\n- Ship it\n\n## Notes\n\nreal\n",
         "# Sync\nIntro line\n\n## Prep\n\n### A\n- a\n\n## Notes\n\nn\n\n## Synthesis\n\ns\n\n## Extra\nx\n",
+        "<!-- created by hand -->\n# Weekly \u{2014} 2026-12-11\n\nAgenda: budget, hiring\nSecond line\n\n## Notes",
+        "Moved from Tuesday\n# Weekly\n**Time:** 10:00\n\nAgenda: budget\n\n## Notes",
+        "---\n# T\nfoo\n## Notes",
+        "text t1\n# title t2\ntext t3\n## Notes",
+        "## Prep\n\n### A\n- a\n\n***\n\n## Notes\n\n***\n\nnot a separator\n\n"
+            + "## Synthesis\n\n<!-- x -->\n\ns\n\n***\n",
     ]
+
+    /// Every non-blank line after the frontmatter is shown by exactly one part, section, Notes or Synthesis, or
+    /// is structure of a kind it looks like.
+    private func checkRoles(_ text: String, _ label: String) {
+        let all = lines(text).map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
+        let bodyStart = all.count - TaskContextNote.splitFrontmatter(text).body.components(separatedBy: "\n").count
+        let roles = MeetingFile.lineRoles(in: text)
+        for index in bodyStart..<all.count where !all[index].allSatisfy(\.isWhitespace) {
+            let line = all[index].trimmingCharacters(in: .whitespaces)
+            guard roles[index].count == 1, let role = roles[index].first else {
+                Issue.record("\(label): line \(index) \(line.debugDescription) has roles \(roles[index])")
+                continue
+            }
+            let marks = line.filter { $0 != " " }
+            let isRule = marks.count >= 3 && Set(marks).count == 1 && "*-_".contains(marks.first!)
+            let next = all[(index + 1)...].first { !$0.allSatisfy(\.isWhitespace) }
+            let ok: Bool
+            switch role {
+            case .title, .heading: ok = line.hasPrefix("#")
+            case .header: ok = line.hasPrefix("**Time:**") || line.hasPrefix("**Attendees:**")
+            case .partBreak: ok = isRule
+            case .separator: ok = isRule && next?.trimmingCharacters(in: .whitespaces).hasPrefix("#") == true
+            case .placeholder: ok = line.hasPrefix("<!--") && line.hasSuffix("-->")
+            case .prep, .other, .notes, .synthesis: ok = true
+            }
+            if !ok { Issue.record("\(label): line \(index) \(line.debugDescription) is not a \(role)") }
+        }
+    }
 
     @Test(arguments: coverageFixtures)
     func everyLineIsShownOrStructure(text: String) {
+        checkRoles(text, text.debugDescription)
         let file = MeetingFile(text: text)
-        var shown = Set<String>()
-        for body in file.prep.map(\.body) + file.others.map(\.body) + [file.notes, file.synthesis] {
-            shown.formUnion(body.components(separatedBy: "\n"))
+        for index in file.prep.indices { #expect(writePart(index, of: text, file.prep[index].body) == text) }
+        #expect(writeNotes(file.notes, in: text) == text)
+    }
+
+    /// A small deterministic generator (xorshift) over the lines a meeting file is made of.
+    private struct Generator {
+        var state: UInt64
+        mutating func next(_ bound: Int) -> Int {
+            state ^= state << 13
+            state ^= state >> 7
+            state ^= state << 17
+            return Int(state % UInt64(bound))
         }
-        let headings = Set(file.prep.compactMap(\.heading) + file.others.compactMap(\.heading)
-            + ["Prep", "Notes", "Synthesis"])
-        let bodyStart = text.hasPrefix("---") ? lines(text).dropFirst().firstIndex(of: "---")! + 1 : 0
-        for line in lines(text)[bodyStart...] where !line.allSatisfy(\.isWhitespace) {
-            let heading = line.drop { $0 == "#" }.trimmingCharacters(in: .whitespaces)
-            let covered = shown.contains(line)
-                || (line.hasPrefix("#") && headings.contains(heading))
-                || (line.hasPrefix("# ") && file.title.map { heading.hasPrefix($0) } == true)
-                || line.hasPrefix("**Time:**") || line.hasPrefix("**Attendees:**")
-                || line == "***"
-                || (line.hasPrefix("<!--") && line.hasSuffix("-->"))
-            #expect(covered, "\(line.debugDescription) is not shown")
+    }
+
+    @Test func generatedFilesHideNothingAndWriteBackThemselves() {
+        var generator = Generator(state: 0x5EED_2026_1211)
+        for file in 0..<400 {
+            var lines: [String] = []
+            for token in 0..<(4 + generator.next(24)) {
+                switch generator.next(12) {
+                case 0, 1: lines.append("text t\(token)")
+                case 2: lines.append("# Title t\(token)")
+                case 3: lines.append("## Prep")
+                case 4: lines.append("### part t\(token)")
+                case 5: lines.append("## Notes")
+                case 6: lines.append("## Synthesis")
+                case 7: lines.append("## Other t\(token)")
+                case 8: lines.append(["***", "---", "* * *"][generator.next(3)])
+                case 9: lines.append("<!-- c t\(token) -->")
+                case 10: lines.append(["```", "~~~", "```sh"][generator.next(3)])
+                default: lines.append("")
+                }
+            }
+            var text = lines.joined(separator: "\n") + (generator.next(2) == 0 ? "\n" : "")
+            if generator.next(4) == 0 { text = text.replacingOccurrences(of: "\n", with: "\r\n") }
+            checkRoles(text, "file \(file) \(text.debugDescription)")
+            let parsed = MeetingFile(text: text)
+            for index in parsed.prep.indices {
+                #expect(writePart(index, of: text, parsed.prep[index].body) == text, "file \(file) part \(index)")
+            }
+            #expect(writeNotes(parsed.notes, in: text) == text, "file \(file) notes")
         }
     }
 }

@@ -5,11 +5,11 @@ import Foundation
 /// (`plugin/phases/core/meeting-prep.md`): a title, Time and Attendees, `## Prep` with `###` parts, `## Notes`
 /// and `## Synthesis`, separated by `***` rules.
 ///
-/// Editing: an editor opens on a range (a part's `lines`, or `notesLines`), and every write while it is open
-/// goes through the range-taking writer with the range the previous write returned and the body it wrote as
-/// `expected`. Nothing re-locates a part by parsing in the middle of an edit, so a line typed into it (a rule, a
-/// heading, a comment, a code fence) cannot move its bounds. A nil result means the file no longer holds what
-/// the editor wrote there: stop writing and reload. When the edit ends, read the file again with `init(text:)`.
+/// Editing goes through an edit session, one per edit: `PartEdit` for a Prep part, `NotesEdit` for the Notes
+/// box. A session locates its lines once, when it opens, and every write moves them with what it wrote; it never
+/// re-locates them by parsing, so a line typed into it (a rule, a heading, a comment, a code fence) cannot move
+/// its bounds. A write that returns nil means the file no longer holds what the session wrote there: stop
+/// writing and reload. When the edit ends, read the file again with `init(text:)`.
 nonisolated struct MeetingFile: Equatable, Sendable {
     /// A `###` subsection of `## Prep` (or, in a file without `## Prep`, a headed part of the body before Notes
     /// and Synthesis): the prototype's "section" (`docSections`). `others` uses the same shape.
@@ -45,7 +45,8 @@ nonisolated struct MeetingFile: Equatable, Sendable {
     let noteCount: Int
     /// The lines a Notes write replaces (the notes and the blank lines around them); nil without `## Notes`.
     let notesLines: Range<Int>?
-    /// The `## Synthesis` body without HTML comment lines, trimmed; "" when not written.
+    /// The `## Synthesis` body without its placeholder (the HTML comment lines directly under the heading, as
+    /// for Notes) and without a separator rule before a following section, trimmed; "" when not written.
     let synthesis: String
 
     /// Frontmatter (a leading `---` block) is skipped for parsing, never removed. Lines split on "\n"; a "\r" at a
@@ -73,23 +74,17 @@ nonisolated struct MeetingFile: Equatable, Sendable {
             if let intro = scan.part(heading: nil, lines: introStart..<scan.firstSection, keepEmpty: false) {
                 others.append(intro)
             }
-            prep = scan.parts(in: (prepIndex + 1)..<scan.sectionEnd(prepIndex), from: prepIndex + 1) {
-                scan.level($0) == 3
-            }
+            prep = scan.parts(in: scan.partsRegion, from: prepIndex + 1) { scan.level($0) == 3 }
         } else {
-            let end = [scan.notesIndex, scan.synthesisIndex].compactMap { $0 }.min() ?? scan.count
-            let region = scan.bodyStart..<max(scan.bodyStart, end)
+            let region = scan.partsRegion
             prep = scan.parts(in: region, from: min(max(introStart, region.lowerBound), region.upperBound)) {
                 $0 != scan.titleIndex && (scan.level($0).map { $0 <= 3 } ?? false)
             }
         }
-        let prepEnd = scan.prepIndex.map { scan.sectionEnd($0) }
-            ?? [scan.notesIndex, scan.synthesisIndex].compactMap { $0 }.min() ?? scan.count
         for start in scan.sectionStarts where start != scan.prepIndex && start != scan.notesIndex
-            && start != scan.synthesisIndex && (scan.prepIndex != nil || start >= prepEnd) {
+            && start != scan.synthesisIndex && (scan.prepIndex != nil || start >= scan.partsRegion.upperBound) {
             // A rule that is the section's last line separates it from the next one, as in the template.
-            var end = scan.sectionEnd(start)
-            if let last = ((start + 1)..<end).last(where: { !scan.isBlank($0) }), scan.isRule(last) { end = last }
+            let end = scan.separator(before: scan.sectionEnd(start), from: start + 1) ?? scan.sectionEnd(start)
             if let other = scan.part(heading: scan.headingText(start), lines: (start + 1)..<end, keepEmpty: true) {
                 others.append(other)
             }
@@ -101,80 +96,179 @@ nonisolated struct MeetingFile: Equatable, Sendable {
         let shown = scan.notesRegion.map { scan.plain[scan.trimmed($0)] } ?? []
         notes = shown.joined(separator: "\n")
         noteCount = shown.filter { !$0.allSatisfy(\.isWhitespace) }.count
-        synthesis = scan.synthesisIndex.map { scan.uncommented((($0 + 1)..<scan.sectionEnd($0))) } ?? ""
+        synthesis = scan.synthesisContent.map { scan.plain[$0].joined(separator: "\n") } ?? ""
     }
 
-    // MARK: - Writing
+    // MARK: - Line roles
 
-    /// `text` with `lines` replaced by `body`'s lines, and the range those lines now take, so an open editor
-    /// can keep replacing its own lines while the part grows or shrinks (the prototype's `editSec`). Nil when
-    /// `lines` reaches past the end of `text`, does not hold `expected` (the body the editor last wrote or
-    /// opened with), or, for a part with a `heading` (the part's own), is no longer under that heading: the file
-    /// changed under the editor.
-    static func replacing(lines: Range<Int>, in text: String, with body: String, expected: String,
-                          heading: String?) -> (text: String, lines: Range<Int>)? {
-        let all = text.components(separatedBy: "\n")
-        guard lines.upperBound <= all.count,
-              all[lines].map(Self.withoutCR) == bodyLines(expected) else { return nil }
-        if let heading {
-            // The part's heading must still be the first non-blank line above it.
-            let above = (0..<lines.lowerBound).last { !all[$0].allSatisfy(\.isWhitespace) }.map { withoutCR(all[$0]) }
-            guard let above, Scan.headingLevel(above) != nil, Scan.headingName(above) == heading else { return nil }
-        }
-        return splice(bodyLines(body), into: lines, of: all)
+    /// What a line is to the page: shown by a part, a section, Notes or Synthesis, or structure the page draws
+    /// itself (the title, Time and Attendees, a heading, a rule between parts, a separator rule, a placeholder).
+    enum LineRole: Equatable, Sendable {
+        case prep(Int), other(Int), notes, synthesis
+        case title, header, heading, partBreak, separator, placeholder
     }
 
-    /// `text` with the Notes body set to `notes`, and the range to pass to the range-taking writer for the rest
-    /// of the edit. The placeholder comment under `## Notes` stays first and the notes follow it. With no
-    /// `## Notes`, one is added before `## Synthesis` (after a blank line; preceded by a `***` line when the file
-    /// separates its parts with `***`), or at the end when there is no Synthesis either; when `notes` is empty
-    /// too, the text is returned as it is and the range is nil. Writing the notes the file already shows returns
-    /// the text unchanged.
-    static func replacingNotes(in text: String, with notes: String) -> (text: String, lines: Range<Int>?) {
+    /// Every line's roles, empty for a blank line or frontmatter. Each other line has exactly one: nothing in a
+    /// meeting file is hidden from the page or shown twice.
+    static func lineRoles(in text: String) -> [[LineRole]] {
         let file = MeetingFile(text: text)
-        guard let region = file.notesLines else {
-            let noteLines = bodyLines(notes)
-            guard !noteLines.isEmpty else { return (text, nil) }
-            let added = addingNotes(noteLines, to: Scan(text))
-            return (added, MeetingFile(text: added).notesLines)
+        let scan = Scan(text)
+        var roles = [[LineRole]](repeating: [], count: scan.count)
+        for (index, part) in file.prep.enumerated() { for line in part.lines { roles[line].append(.prep(index)) } }
+        for (index, part) in file.others.enumerated() { for line in part.lines { roles[line].append(.other(index)) } }
+        if let notes = file.notesLines { for line in scan.trimmed(notes) { roles[line].append(.notes) } }
+        if let synthesis = scan.synthesisContent { for line in synthesis { roles[line].append(.synthesis) } }
+        for line in scan.bodyStart..<scan.count where roles[line].isEmpty && !scan.isBlank(line) {
+            if line == scan.titleIndex {
+                roles[line].append(.title)
+            } else if scan.headerLines.contains(line) {
+                roles[line].append(.header)
+            } else if scan.placeholderLines.contains(line) {
+                roles[line].append(.placeholder)
+            } else if let level = scan.level(line), level <= 3 {
+                roles[line].append(.heading)
+            } else if scan.isRule(line), scan.partsRegion.contains(line) {
+                roles[line].append(.partBreak)
+            } else if scan.separators.contains(line) {
+                roles[line].append(.separator)
+            }
         }
-        guard let written = replacingNotes(lines: region, in: text, with: notes, expected: file.notes) else {
-            return (text, region)
-        }
-        return (written.text, written.lines)
+        return roles
     }
 
-    /// The Notes write an open Notes box makes on each change: `lines` is the range the previous write returned
-    /// (or `notesLines` when the box opened), `expected` the notes it wrote then. Only those lines change. Nil
-    /// when the range is past the end, is no longer under `## Notes` or its placeholder, or does not hold
-    /// `expected`.
-    static func replacingNotes(lines: Range<Int>, in text: String, with notes: String,
-                               expected: String) -> (text: String, lines: Range<Int>)? {
-        let all = text.components(separatedBy: "\n")
-        let plain = all.map(Self.withoutCR)
-        guard lines.upperBound <= all.count, lines.lowerBound > 0 else { return nil }
-        let before = plain[lines.lowerBound - 1].trimmingCharacters(in: .whitespaces)
-        let opensNotes = Scan.headingLevel(before) == 2 && Scan.headingName(before).caseInsensitiveCompare("Notes")
-            == .orderedSame
-        guard opensNotes || before.hasSuffix("-->") else { return nil }
-        if lines.upperBound < all.count {
-            let after = plain[lines.upperBound]
-            guard Scan.isThematicBreak(after) || (Scan.headingLevel(after).map { $0 <= 2 } ?? false) else { return nil }
-        }
-        var current = Array(plain[lines])
-        while let first = current.first, first.allSatisfy(\.isWhitespace) { current.removeFirst() }
-        while let last = current.last, last.allSatisfy(\.isWhitespace) { current.removeLast() }
-        guard current == bodyLines(expected) else { return nil }
+    // MARK: - Editing
 
-        let noteLines = bodyLines(notes)
-        if noteLines == current { return (text, lines) }
-        let rendered: [String]
-        if !noteLines.isEmpty {
-            rendered = [""] + noteLines + [""]
-        } else {
-            rendered = lines.upperBound == all.count && lines.isEmpty ? [] : [""]
+    /// One edit of a Prep part: open it on the part as the file was read, then hand every change to `write`
+    /// with the file's current text. One session per edit; when `write` returns nil, stop and reload; when the
+    /// edit ends, read the file again.
+    struct PartEdit: Sendable {
+        private var lines: Range<Int>
+        private var expected: [String]
+        /// The first non-blank line above the part (its heading, or the rule an unheaded part follows).
+        private let above: String?
+
+        /// Nil when `text` no longer holds `part` where it was read.
+        init?(part: PrepPart, in text: String) {
+            let all = text.components(separatedBy: "\n")
+            guard part.lines.upperBound <= all.count,
+                  all[part.lines].map(MeetingFile.withoutCR) == MeetingFile.bodyLines(part.body) else { return nil }
+            lines = part.lines
+            expected = MeetingFile.bodyLines(part.body)
+            above = MeetingFile.line(above: part.lines.lowerBound, in: all)
         }
-        return splice(rendered, into: lines, of: all)
+
+        /// `text` with the part's lines replaced by `body`'s, every other byte kept (the prototype's `editSec`).
+        /// Nil when the lines are past the end, no longer hold what this session wrote last, or no longer sit
+        /// under the line they sat under.
+        mutating func write(_ body: String, into text: String) -> String? {
+            let all = text.components(separatedBy: "\n")
+            guard lines.upperBound <= all.count, all[lines].map(MeetingFile.withoutCR) == expected,
+                  MeetingFile.line(above: lines.lowerBound, in: all) == above else { return nil }
+            let new = MeetingFile.bodyLines(body)
+            let written = MeetingFile.splice(new, into: lines, of: all)
+            lines = written.lines
+            expected = new
+            return written.text
+        }
+    }
+
+    /// One edit of the Notes box: open it on the file as read, then hand every change to `write` with the
+    /// file's current text. One session per edit; when `write` returns nil, stop and reload; when the edit ends,
+    /// read the file again.
+    struct NotesEdit: Sendable {
+        /// Nil until the file has a `## Notes` section.
+        private var lines: Range<Int>?
+        private var expected: [String]
+        /// The Notes lines as the session found them, put back as they were when the notes return to what they
+        /// were.
+        private var original: (raw: [String], notes: [String])?
+
+        private init(lines: Range<Int>?, expected: [String], original: (raw: [String], notes: [String])?) {
+            self.lines = lines
+            self.expected = expected
+            self.original = original
+        }
+
+        /// Locates the Notes lines, once.
+        static func open(in text: String) -> NotesEdit {
+            let file = MeetingFile(text: text)
+            guard let region = file.notesLines else { return NotesEdit(lines: nil, expected: [], original: nil) }
+            let notes = MeetingFile.bodyLines(file.notes)
+            return NotesEdit(lines: region, expected: notes,
+                             original: (Array(text.components(separatedBy: "\n")[region]), notes))
+        }
+
+        /// `text` with the Notes body set to `notes`; only the Notes lines change. The placeholder under
+        /// `## Notes` stays first and the notes follow it; notes that start with a comment line get the
+        /// template's placeholder above them when the section has none, so the comment stays a note. A file
+        /// with no `## Notes` gets one on the first write that has text, with the template's placeholder, before
+        /// `## Synthesis` (after a blank line; preceded by a `***` line when the file separates its parts with
+        /// `***`), or at the end when there is no Synthesis either. Nil when the Notes lines are past the end,
+        /// no longer sit under `## Notes` or its placeholder, no longer hold what this session wrote last, or a
+        /// `## Notes` appeared since the session opened on a file without one.
+        mutating func write(_ notes: String, into text: String) -> String? {
+            let new = MeetingFile.bodyLines(notes)
+            guard let lines else {
+                let scan = Scan(text)
+                guard scan.notesIndex == nil else { return nil }
+                guard !new.isEmpty else { return text }
+                let added = MeetingFile.addingNotes(new, to: scan)
+                guard let region = MeetingFile(text: added).notesLines else { return nil }
+                self.lines = region
+                expected = new
+                return added
+            }
+            var all = text.components(separatedBy: "\n")
+            guard MeetingFile.notesRange(lines, in: all, holds: expected) else { return nil }
+            if new == expected { return text }
+            var range = lines
+            if let original, new == original.notes {
+                all.replaceSubrange(range, with: original.raw)
+                self.lines = range.lowerBound..<(range.lowerBound + original.raw.count)
+                expected = new
+                return all.joined(separator: "\n")
+            }
+            if let first = new.first, first.trimmingCharacters(in: .whitespaces).hasPrefix("<!--"),
+               Scan.opensNotes(MeetingFile.withoutCR(all[range.lowerBound - 1])) {
+                let inserted = MeetingFile.splice(["", MeetingFile.notesPlaceholder],
+                                                  into: range.lowerBound..<range.lowerBound, of: all)
+                all = inserted.text.components(separatedBy: "\n")
+                range = (range.lowerBound + 2)..<(range.upperBound + 2)
+            }
+            let rendered: [String]
+            if new.isEmpty {
+                rendered = range.upperBound == all.count && range.isEmpty ? [] : [""]
+            } else {
+                rendered = [""] + new + [""]
+            }
+            let written = MeetingFile.splice(rendered, into: range, of: all)
+            self.lines = written.lines
+            expected = new
+            return written.text
+        }
+    }
+
+    /// The template's Notes placeholder (`plugin/phases/core/meeting-prep.md`).
+    private static let notesPlaceholder = "<!-- Write your notes here during or after the meeting -->"
+
+    /// Whether `lines` still sits under `## Notes` or its placeholder, ends at a rule, a `#`/`##` heading or the
+    /// end, and holds `expected` between blank lines.
+    private static func notesRange(_ lines: Range<Int>, in all: [String], holds expected: [String]) -> Bool {
+        guard lines.lowerBound > 0, lines.upperBound <= all.count else { return false }
+        let before = withoutCR(all[lines.lowerBound - 1]).trimmingCharacters(in: .whitespaces)
+        guard Scan.opensNotes(before) || before.hasSuffix("-->") else { return false }
+        if lines.upperBound < all.count {
+            let after = withoutCR(all[lines.upperBound])
+            guard Scan.isThematicBreak(after) || (Scan.headingLevel(after).map { $0 <= 2 } ?? false) else {
+                return false
+            }
+        }
+        return bodyLines(all[lines].joined(separator: "\n")) == expected
+    }
+
+    /// The first non-blank line above `index`, without its "\r".
+    private static func line(above index: Int, in all: [String]) -> String? {
+        (0..<min(index, all.count)).last { !all[$0].allSatisfy(\.isWhitespace) }.map { withoutCR(all[$0]) }
     }
 
     /// `body` split into lines, any "\r" dropped, blank lines at either end left out.
@@ -219,7 +313,7 @@ nonisolated struct MeetingFile: Equatable, Sendable {
 
     private static func addingNotes(_ noteLines: [String], to scan: Scan) -> String {
         let all = scan.text.components(separatedBy: "\n")
-        let notes = ["## Notes", ""] + noteLines + [""]
+        let notes = ["## Notes", "", notesPlaceholder, ""] + noteLines + [""]
         if let synthesisIndex = scan.synthesisIndex {
             let previous = (scan.bodyStart..<synthesisIndex).last { !scan.isBlank($0) }
             if let previous, scan.isRule(previous) {
@@ -239,15 +333,19 @@ nonisolated struct MeetingFile: Equatable, Sendable {
         return splice([""] + notes, into: scan.count..<scan.count, of: all).text
     }
 
-    /// The title without a trailing " \u{2014} YYYY-MM-DD" or " - YYYY-MM-DD".
+    /// The title without a trailing " \u{2014} YYYY-MM-DD" or " - YYYY-MM-DD"; "" when it is only that date.
     private static func withoutDate(_ title: String) -> String {
-        for separator in [" \u{2014} ", " - "] {
-            guard let range = title.range(of: separator, options: .backwards) else { continue }
-            let date = title[range.upperBound...]
-            let shape = date.count == 10 && date.enumerated().allSatisfy { offset, character in
-                offset == 4 || offset == 7 ? character == "-" : character.isASCII && character.isNumber
+        let date = title.suffix(10)
+        let isDate = date.count == 10 && date.enumerated().allSatisfy { offset, character in
+            offset == 4 || offset == 7 ? character == "-" : character.isASCII && character.isNumber
+        }
+        guard isDate else { return title }
+        let rest = title.dropLast(10)
+        for separator in ["\u{2014} ", "- "] {
+            if rest == separator { return "" }
+            if rest.hasSuffix(" " + separator) {
+                return String(rest.dropLast(separator.count + 1)).trimmingCharacters(in: .whitespaces)
             }
-            if shape { return String(title[..<range.lowerBound]).trimmingCharacters(in: .whitespaces) }
         }
         return title
     }
@@ -275,7 +373,15 @@ private nonisolated struct Scan {
     /// The first section start, or the end.
     var firstSection: Int { sectionStarts.first ?? count }
     let header: (time: String?, attendees: String?, contentStart: Int)
+    /// The title, Time and Attendees lines.
+    let headerLines: Set<Int>
     let notesRegion: Range<Int>?
+    /// Synthesis without its placeholder and its separator, trimmed.
+    let synthesisContent: Range<Int>?
+    /// The comment lines directly under `## Notes` and `## Synthesis`.
+    let placeholderLines: Set<Int>
+    /// Where parts are read: `## Prep`'s section, or the body before Notes and Synthesis when there is none.
+    let partsRegion: Range<Int>
 
     var count: Int { plain.count }
     var usesStarRules: Bool {
@@ -358,30 +464,78 @@ private nonisolated struct Scan {
             !headerLines.contains($0) && !plain[$0].allSatisfy(\.isWhitespace)
         }) { contentStart = bodyStart }
         header = (time, attendees, contentStart)
+        self.headerLines = headerLines
 
-        // Notes: after the placeholder (comment lines directly under the heading), up to the separator rule
-        // (the last non-blank line before `## Synthesis`) or Synthesis or the end.
+        // Notes: after the placeholder, up to the separator rule (the last non-blank line before
+        // `## Synthesis`) or Synthesis or the end.
+        var placeholderLines = Set<Int>()
         if let notesIndex, let notesEnd {
-            var start = notesIndex + 1
-            var line = start
-            while line < notesEnd, plain[line].allSatisfy(\.isWhitespace) { line += 1 }
-            var sawComment = false
-            while line < notesEnd {
-                guard let close = Self.commentEnd(plain, at: line, before: notesEnd) else { break }
-                line = close + 1
-                start = line
-                sawComment = true
-            }
-            if !sawComment { start = notesIndex + 1 }
-            var end = notesEnd
-            if notesEnd < count, let last = (start..<notesEnd).last(where: { !plain[$0].allSatisfy(\.isWhitespace) }),
-               Self.isThematicBreak(plain[last]) {
-                end = last
-            }
+            let placeholder = Self.placeholder(plain, after: notesIndex, before: notesEnd)
+            placeholderLines.formUnion(placeholder)
+            let start = placeholder.upperBound
+            let end = notesEnd < count ? Self.separator(plain, before: notesEnd, from: start) ?? notesEnd : notesEnd
             notesRegion = start..<max(start, end)
         } else {
             notesRegion = nil
         }
+        func sectionEnd(_ index: Int) -> Int { sectionStarts.first { $0 > index } ?? count }
+        if let synthesisIndex {
+            let end = sectionEnd(synthesisIndex)
+            let placeholder = Self.placeholder(plain, after: synthesisIndex, before: end)
+            placeholderLines.formUnion(placeholder)
+            let start = placeholder.upperBound
+            let content = start..<max(start, end < count ? Self.separator(plain, before: end, from: start) ?? end : end)
+            var lower = content.lowerBound, upper = content.upperBound
+            while lower < upper, plain[lower].allSatisfy(\.isWhitespace) { lower += 1 }
+            while upper > lower, plain[upper - 1].allSatisfy(\.isWhitespace) { upper -= 1 }
+            synthesisContent = lower..<upper
+        } else {
+            synthesisContent = nil
+        }
+        self.placeholderLines = placeholderLines
+        if let prepIndex {
+            partsRegion = (prepIndex + 1)..<sectionEnd(prepIndex)
+        } else {
+            let end = [notesIndex, synthesisIndex].compactMap { $0 }.min() ?? count
+            partsRegion = bodyStart..<max(bodyStart, end)
+        }
+    }
+
+    /// The comment lines directly under the heading at `heading` (blank lines before them allowed, no blank line
+    /// between them), before `end`: an empty range after the heading when there are none.
+    static func placeholder(_ plain: [String], after heading: Int, before end: Int) -> Range<Int> {
+        var line = heading + 1
+        while line < end, plain[line].allSatisfy(\.isWhitespace) { line += 1 }
+        let first = line
+        while line < end, let close = commentEnd(plain, at: line, before: end) { line = close + 1 }
+        return line == first ? (heading + 1)..<(heading + 1) : first..<line
+    }
+
+    /// The last non-blank line in `start..<end` when it is a rule: the separator before the heading at `end`.
+    static func separator(_ plain: [String], before end: Int, from start: Int) -> Int? {
+        guard start < end, let last = (start..<end).last(where: { !plain[$0].allSatisfy(\.isWhitespace) }),
+              isThematicBreak(plain[last]) else { return nil }
+        return last
+    }
+
+    func separator(before end: Int, from start: Int) -> Int? {
+        end < count ? Self.separator(plain, before: end, from: start) : nil
+    }
+
+    /// Every separator rule: before `## Synthesis` after Notes, and at the end of Synthesis and other sections.
+    var separators: Set<Int> {
+        var lines = Set<Int>()
+        if let notesRegion, notesRegion.upperBound < count, Self.isThematicBreak(plain[notesRegion.upperBound]) {
+            lines.insert(notesRegion.upperBound)
+        }
+        for start in sectionStarts where start != notesIndex {
+            if let rule = separator(before: sectionEnd(start), from: start + 1) { lines.insert(rule) }
+        }
+        return lines
+    }
+
+    static func opensNotes(_ line: String) -> Bool {
+        headingLevel(line) == 2 && headingName(line).caseInsensitiveCompare("Notes") == .orderedSame
     }
 
     func level(_ index: Int) -> Int? { levels[index] }
@@ -395,7 +549,8 @@ private nonisolated struct Scan {
     }
 
     /// The parts of `region`: a part starts at a line `startsPart` accepts and ends at the next one, a `#`-`###`
-    /// heading or a rule; text from `start` to the first of them, and after a rule, is a part without a heading.
+    /// heading or a rule; text from `start` to the first of them, and after a rule or the title, is a part
+    /// without a heading.
     func parts(in region: Range<Int>, from start: Int, startsPart: (Int) -> Bool) -> [MeetingFile.PrepPart] {
         var parts: [MeetingFile.PrepPart] = []
         func ends(_ line: Int) -> Bool { rules[line] || (levels[line].map { $0 <= 3 } ?? false) }
@@ -406,7 +561,7 @@ private nonisolated struct Scan {
             if startsPart(line) {
                 if let part = part(heading: headingText(line), lines: (line + 1)..<end(after: line + 1),
                                    keepEmpty: true) { parts.append(part) }
-            } else if rules[line],
+            } else if rules[line] || line == titleIndex,
                       let part = part(heading: nil, lines: (line + 1)..<end(after: line + 1), keepEmpty: false) {
                 parts.append(part)
             }
@@ -427,24 +582,6 @@ private nonisolated struct Scan {
         while lower < upper, isBlank(lower) { lower += 1 }
         while upper > lower, isBlank(upper - 1) { upper -= 1 }
         return lower < upper ? lower..<upper : range.lowerBound..<range.lowerBound
-    }
-
-    /// The lines of `range` without HTML comment lines (see `commentEnd`), blank lines at either end left out,
-    /// joined.
-    func uncommented(_ range: Range<Int>) -> String {
-        var kept: [String] = []
-        var line = range.lowerBound
-        while line < range.upperBound {
-            if let close = Self.commentEnd(plain, at: line, before: range.upperBound) {
-                line = close + 1
-                continue
-            }
-            kept.append(plain[line])
-            line += 1
-        }
-        while let first = kept.first, first.allSatisfy(\.isWhitespace) { kept.removeFirst() }
-        while let last = kept.last, last.allSatisfy(\.isWhitespace) { kept.removeLast() }
-        return kept.joined(separator: "\n")
     }
 
     /// The last line of an HTML comment that starts at `line` and fills its lines: `<!--` at the start, `-->` at
