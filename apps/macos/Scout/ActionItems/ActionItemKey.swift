@@ -7,7 +7,8 @@ import Foundation
 /// A tag names one action item. An untagged line is named by its subject among its namesakes (untagged
 /// top-level lines with that subject and the same done state): its place among them, and how many there
 /// were. When that count changes, which one is which can no longer be told, and the key finds nothing
-/// rather than a neighbour (review of Task 3).
+/// rather than a neighbour (review of Task 3). An untagged indented sub-line has no page of its own: its
+/// key counts no namesakes, so it finds nothing.
 nonisolated struct ActionItemKey: Hashable, Sendable {
     /// The `[#TAG]`, compared case-insensitively.
     let tag: String?
@@ -20,13 +21,18 @@ nonisolated struct ActionItemKey: Hashable, Sendable {
     /// How many namesakes (same subject, same done state) the day held when the key was made. Untagged
     /// keys only.
     let namesakes: Int
+    /// How many lines with this subject the day held in the other done state when the key was made, so
+    /// `toggled(in:)` can tell its own Done or Reopen from a namesake that was there already. Untagged keys
+    /// only.
+    let others: Int
 
-    init(tag: String?, subject: String, place: Int = 0, done: Bool = false, namesakes: Int = 1) {
+    init(tag: String?, subject: String, place: Int = 0, done: Bool = false, namesakes: Int = 1, others: Int = 0) {
         self.tag = tag
         self.subject = subject
         self.place = place
         self.done = done
         self.namesakes = namesakes
+        self.others = others
     }
 }
 
@@ -35,7 +41,8 @@ extension ActionItemKey {
         let namesakes = Self.namesakes(of: task.matchableSubject, done: task.done, in: sections)
         self.init(tag: task.shortPrefix, subject: task.matchableSubject,
                   place: namesakes.prefix { $0.task.id != task.id }.count,
-                  done: task.done, namesakes: namesakes.count)
+                  done: task.done, namesakes: namesakes.count,
+                  others: Self.namesakes(of: task.matchableSubject, done: !task.done, in: sections).count)
     }
 
     /// Every task of the day: each section's tasks and its archive groups' (`collapsed`) tasks, Done
@@ -51,13 +58,19 @@ extension ActionItemKey {
         return namesakes[place]
     }
 
-    /// The key after the page's own Done or Reopen of this action item, read from the reparsed day. A tag
-    /// is unchanged. An untagged action item is the one namesake now in the other state; with none or
-    /// several, which one was written can't be told: nil, and the page shows the gone state.
+    /// The key after the page's own Done or Reopen of this action item, read from the day as reparsed.
+    /// Call it only after that write was submitted successfully. A tag is unchanged.
+    ///
+    /// An untagged action item is followed only when the write plainly landed: its own state lost exactly
+    /// one namesake and the other state gained one, which had none before, so the new one is this action
+    /// item. Otherwise nil: the write did not land (the key still finds the action item), or which line it
+    /// moved can't be told. On nil the caller keeps its key, and the page shows the action item, or the
+    /// gone state when the key no longer finds it; never a namesake.
     func toggled(in sections: [ActionSection]) -> ActionItemKey? {
         guard tag == nil else { return self }
+        let own = Self.namesakes(of: subject, done: done, in: sections)
         let flipped = Self.namesakes(of: subject, done: !done, in: sections)
-        guard flipped.count == 1 else { return nil }
+        guard own.count == namesakes - 1, others == 0, flipped.count == 1 else { return nil }
         return ActionItemKey(flipped[0].task, in: sections)
     }
 

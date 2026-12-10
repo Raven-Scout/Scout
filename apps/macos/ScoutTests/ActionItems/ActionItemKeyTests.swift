@@ -109,8 +109,7 @@ struct ActionItemKeyTests {
         let key = ActionItemKey(first, in: before)
         let after = try sections("## 🟡 To Do\n- [ ] Follow up with Sam\n\n## ✅ Done\n- [x] Follow up with Sam\n")
         let found = key.find(in: after)
-        // nil, or the same action item (now done); never the one still open.
-        #expect(found == nil || found?.task.done == true, "resolved to the open namesake: \(String(describing: found?.task))")
+        #expect(found == nil, "resolved to a namesake: \(String(describing: found?.task))")
     }
 
     @Test func theKeyedNamesakeDeletedResolvesToNothing() throws {
@@ -121,8 +120,8 @@ struct ActionItemKeyTests {
 
     @Test func anotherNamesakeDeletedResolvesToNothing() throws {
         let before = try sections(Self.twoNamesakes)
-        let key = ActionItemKey(try task("Follow up with Sam", in: before, nth: 1), in: before)
-        // The first went; the one left is the keyed one or not, the count can't tell, so nothing.
+        let key = ActionItemKey(try task("Follow up with Sam", in: before, nth: 0), in: before)
+        // The second went: the one left is at the keyed place, but the count can't tell it is the keyed one.
         #expect(key.find(in: try sections("## 🟡 To Do\n- [ ] Follow up with Sam\n\n## ✅ Done\n")) == nil)
     }
 
@@ -154,5 +153,22 @@ struct ActionItemKeyTests {
         #expect(key.toggled(in: ambiguous) == nil)
         let tagged = ActionItemKey(tag: "XI7391", subject: "Reply to Priya")
         #expect(tagged.toggled(in: after) == tagged)
+    }
+
+    /// A Done that did not land (failed, changed nothing, or the file was rewritten first) leaves an
+    /// already-done namesake alone on the done side: it is not the keyed action item.
+    @Test func aToggleThatDidNotLandFollowsNoNamesake() throws {
+        let day = try sections("## 🟡 To Do\n- [ ] Follow up with Sam\n\n## ✅ Done\n- [x] Follow up with Sam\n")
+        let key = ActionItemKey(try task("Follow up with Sam", in: day, nth: 0), in: day)
+        try #require(key.find(in: day)?.task.done == false)
+        #expect(key.toggled(in: day) == nil, "re-keyed onto the done namesake")
+    }
+
+    /// An indented sub-line has no page of its own: its key finds nothing.
+    @Test func anUntaggedSubLineFindsNothing() throws {
+        let day = try sections("## 🟡 To Do\n- [ ] Plan the offsite\n  - [ ] Follow up with Sam\n")
+        let sub = try task("Follow up with Sam", in: day)
+        try #require(sub.indentLevel > 0)
+        #expect(ActionItemKey(sub, in: day).find(in: day) == nil)
     }
 }
