@@ -650,7 +650,8 @@ extension FocusContainerWindowTests {
             let (vault, _, _) = try await pageVault()
             defer { vault.tearDown() }
             // The window as the app builds it: the status bar is the split view's bottom inset.
-            let main = MainWindowView(initialSelection: .actionItems)
+            var inherited: [CGFloat] = []
+            let main = MainWindowView(initialSelection: .actionItems, inheritedInsetProbe: { inherited.append($0) })
                 .environmentObject(vault.state)
                 .environmentObject(vault.updates)
             let window = try await open(main, width: MainWindowSize.minWidth, height: MainWindowSize.minHeight)
@@ -674,6 +675,12 @@ extension FocusContainerWindowTests {
             // Screen coordinates, y up: Done's bottom edge is at or above the strip's top edge.
             #expect(done.frame.minY >= status.frame.maxY - 0.5,
                     "Done \(done.frame) runs under the status bar \(status.frame):\n\(dump)")
+            // macOS 26 does not pass the split view's bottom inset (the status bar) to the detail column, so
+            // the column clears the strip by its whole height (`statusBarClearance`). If a macOS release
+            // starts passing it, this says so: the clearance then shrinks by it, and the window should be
+            // looked at again.
+            #expect(!inherited.isEmpty && inherited.allSatisfy { $0 == 0 },
+                    "the detail column now inherits a bottom inset: \(inherited)")
             // The Undo toast, after a write, clears the strip too: its capsule (the Undo button and 9 pt of
             // padding under it) ends at or above the strip's top edge.
             vault.state.vaultUndo.register(UndoStep(actionName: "Mark Done", undo: {}, redo: {}), with: nil) {}

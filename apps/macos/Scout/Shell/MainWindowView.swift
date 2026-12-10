@@ -16,10 +16,15 @@ struct MainWindowView: View {
     /// The page the app opens on.
     nonisolated static let defaultPage: SidebarItem = .actionItems
 
+    /// Told each bottom inset the detail column inherits, for the window test that pins it at 0 on macOS 26.
+    private let inheritedInsetProbe: ((CGFloat) -> Void)?
+
     /// `initialSelection` lets the layout tests render the whole window on
     /// any page; the app always opens on the Daily Briefing.
-    init(initialSelection: SidebarItem = MainWindowView.defaultPage) {
+    init(initialSelection: SidebarItem = MainWindowView.defaultPage,
+         inheritedInsetProbe: ((CGFloat) -> Void)? = nil) {
         _selection = State(initialValue: initialSelection)
+        self.inheritedInsetProbe = inheritedInsetProbe
     }
 
     /// What the detail column adds at its bottom so its pages end above the status bar: the strip's height
@@ -74,7 +79,10 @@ struct MainWindowView: View {
             // the strip at the minimum window. So the column clears it itself, by whatever the inset it
             // inherits leaves uncovered. Scroll views still scroll under the strip, their ends above it.
             .safeAreaPadding(.bottom, Self.statusBarClearance(bar: statusBarHeight, inherited: inheritedBottomInset))
-            .onGeometryChange(for: CGFloat.self, of: { $0.safeAreaInsets.bottom }) { inheritedBottomInset = $0 }
+            .onGeometryChange(for: CGFloat.self, of: { $0.safeAreaInsets.bottom }) { inset in
+                inheritedBottomInset = inset
+                inheritedInsetProbe?(inset)
+            }
             // Nothing in the column, the page or the banner above it, may set
             // its minimum height: either made the split view taller than the
             // window, and the top of both columns slid under the title bar
