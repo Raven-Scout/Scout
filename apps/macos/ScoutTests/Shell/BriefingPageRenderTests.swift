@@ -81,6 +81,8 @@ struct BriefingPageRenderTests {
         let nodes = await nodes(vault, route: .item(Self.replyToPriya))
         let dump = nodes.map(\.description).joined(separator: "\n")
         #expect(button("Done", in: nodes)?.isEnabled == true, "\(dump)")
+        // The twin of the earlier day's: today's page has its comment box, in the same harness.
+        #expect(nodes.contains { $0.role == "AXTextArea" }, "today's page has no comment box:\n\(dump)")
         for title in ["Snooze", "Start an agent session"] {
             #expect(button(title, in: nodes) != nil, "\(title) missing:\n\(dump)")
         }
@@ -304,9 +306,9 @@ struct BriefingPageRenderTests {
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path) }
         // The index as it was before the file turned unreadable: a load here would scan it again.
-        let nodes = await AccessibilityTree.nodes(of: notePage(vault, vault.state.knowledgeBaseService,
-                                                               loadsIndex: false),
-                                                  size: CGSize(width: 1280, height: 860))
+        let live = await LiveAccessibilityTree(notePage(vault, vault.state.knowledgeBaseService, loadsIndex: false))
+        defer { live.close() }
+        let nodes = await live.nodes(until: { $0.contains { $0.label == "Note" } }, timeout: .seconds(30))
         let dump = nodes.map(\.description).joined(separator: "\n")
         #expect(nodes.contains { $0.label == "Note" }, "no rendered note:\n\(dump)")
         #expect(!nodes.shows("This note is not in the knowledge base."), "\(dump)")
@@ -322,7 +324,12 @@ struct BriefingPageRenderTests {
         await vault.state.knowledgeBaseService.reparseAndWait()
         try #require(vault.state.knowledgeBaseService.resolveWikilink("people/priya") != nil,
                      "the index does not list the unreadable note")
-        let nodes = await nodes(vault, route: .note("people/priya"))
+        // Read live until the page has settled: under a parallel run the read can still be in flight.
+        let live = await LiveAccessibilityTree(view(vault, route: .note("people/priya")))
+        defer { live.close() }
+        let nodes = await live.nodes(until: { !$0.contains { $0.role == "AXBusyIndicator" }
+                                              && $0.shows("This note is not in the knowledge base.") },
+                                     timeout: .seconds(30))
         let dump = nodes.map(\.description).joined(separator: "\n")
         #expect(nodes.shows("This note is not in the knowledge base."), "\(dump)")
         #expect(!nodes.contains { $0.label == "Note" }, "\(dump)")

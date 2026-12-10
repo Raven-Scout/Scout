@@ -727,6 +727,9 @@ extension FocusContainerWindowTests {
         let window = try await open(pageBriefing(vault, box, route: .item(Self.replyToPriya), now: { clock.now }),
                                     width: 1100, height: 700)
         defer { window.close() }
+        let before = await AccessibilityTree.nodes(in: try #require(window.contentView))
+        try #require(before.contains { $0.role == "AXTextArea" },
+                     "no comment box before midnight:\n\(before.map(\.description).joined(separator: "\n"))")
         if let draft {
             try #require(try await focusCommentBox(in: window) != nil, "no comment box on the page")
             WindowEvents.type(draft, in: window)

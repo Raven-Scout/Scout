@@ -30,7 +30,7 @@ extension ActionItemsView {
                     openNote: { push(.note($0)) },
                     openCrossRef: openCrossRef,
                     openOnToday: { displayedDate = now() },
-                    fields: display.fields, reloadKey: sections?.hashValue ?? 0)
+                    fields: display.fields, reloadKey: docService.revision)
             } else {
                 frame(crumbs, pager: nil) {
                     if sections != nil {

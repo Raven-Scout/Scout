@@ -55,6 +55,10 @@ final class ActionItemsDocumentService: ObservableObject {
 
     @Published private(set) var state: State = .idle
 
+    /// Counts what `state` has published: one more per new document or failure, so a view can key work on
+    /// a reparse without comparing or hashing the whole day. Not published itself; it changes with `state`.
+    private(set) var revision = 0
+
     /// When the day file on screen was last written, for the header's "updated HH:mm"; nil whenever no
     /// document is shown. Read with the file's bytes in the parse task, never on the main actor.
     @Published private(set) var fileModified: Date?
@@ -257,10 +261,12 @@ final class ActionItemsDocumentService: ObservableObject {
         // swallowed here and the first error's text would stay on screen.
         // Failures are cheap to republish; always let them through.
         if case .failed = next {
+            revision &+= 1
             state = next
             return
         }
         guard state != next else { return }
+        revision &+= 1
         state = next
     }
 

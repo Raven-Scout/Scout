@@ -69,8 +69,9 @@ struct BriefingPageColumns<Main: View, Side: View>: View {
 
     static var mainMaxWidth: CGFloat { 720 }
     static var gap: CGFloat { 36 }
-    /// The prototype's `.drail { width: 270px }`. Its own constant: the list's rail (`BriefingLayout.railWidth`)
-    /// is wider, and at the minimum window the main column would be left under 400.
+    /// The prototype's `.drail { width: 270px }`. Its own constant: the list's rail
+    /// (`BriefingLayout.railWidth`) is wider, and at the minimum window the main column would be left under
+    /// 400.
     static var sideWidth: CGFloat { 270 }
     static var sidePadding: CGFloat { 40 }
 
@@ -298,9 +299,7 @@ struct PageClickKeys: ViewModifier {
         nonisolated(unsafe) private var observation: NSKeyValueObservation?
         nonisolated(unsafe) private var monitor: Any?
         private var takeKeys: () -> Void = {}
-        /// A reclaim has just run: the focus it clears moves the first responder to the window for a moment,
-        /// which must not count as one more idle click.
-        private var reclaiming = false
+        private var gate = PageReclaimGate()
 
         deinit {
             observation?.invalidate()
@@ -315,7 +314,10 @@ struct PageClickKeys: ViewModifier {
             stop()
             self.anchor = anchor
             self.window = window
-            observation = window.observe(\.firstResponder, options: [.new]) { [weak self] _, _ in
+            observation = window.observe(\.firstResponder, options: [.new]) { [weak self] window, _ in
+                MainActor.assumeIsolated {
+                    self?.gate.responderChanged(toWindowOrNothing: PageReclaimGate.isWindowOrNothing(window.firstResponder))
+                }
                 DispatchQueue.main.async { self?.check(tries: 40) }
             }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
@@ -344,11 +346,8 @@ struct PageClickKeys: ViewModifier {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.check(tries: tries - 1) }
                 return
             }
-            guard !reclaiming, PageClickKeys.keysAreIdle(window.firstResponder) else { return }
-            reclaiming = true
+            guard gate.shouldReclaim(idle: PageClickKeys.keysAreIdle(window.firstResponder)) else { return }
             takeKeys()
-            // Past the reclaim's own two turns, so the next click is checked again.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.reclaiming = false }
         }
     }
 }
@@ -396,5 +395,30 @@ enum BriefingPageKeys {
     static func reclaim(_ focus: FocusState<Bool>.Binding) {
         focus.wrappedValue = false
         DispatchQueue.main.async { focus.wrappedValue = true }
+    }
+}
+
+/// When `PageClickKeys` may give the page its keys back. A reclaim clears the page's focus and sets it again a
+/// turn later, and in between the first responder is the window, which looks idle; that turn must not count
+/// as one more idle click. So a reclaim holds the gate shut until the first responder next becomes something
+/// other than the window (the page's sink taking over, or the next click's text). No timer: a second click
+/// into text right after the first is a responder change too, and is checked.
+struct PageReclaimGate: Equatable {
+    private(set) var reclaiming = false
+
+    /// Whether to reclaim now, keys `idle`; when it says yes, the gate shuts until `responderChanged`.
+    mutating func shouldReclaim(idle: Bool) -> Bool {
+        guard idle, !reclaiming else { return false }
+        reclaiming = true
+        return true
+    }
+
+    /// The window's first responder changed. Only the window itself (or nothing) keeps the gate shut.
+    mutating func responderChanged(toWindowOrNothing: Bool) {
+        if !toWindowOrNothing { reclaiming = false }
+    }
+
+    static func isWindowOrNothing(_ responder: NSResponder?) -> Bool {
+        responder == nil || responder is NSWindow
     }
 }

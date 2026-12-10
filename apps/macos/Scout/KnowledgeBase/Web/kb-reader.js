@@ -664,7 +664,7 @@
       if (selectionInDoc()) { e.preventDefault(); openComposer(); }
     }
     // An Esc no edit or composer took (they prevent its default): the view around the reader may want it.
-    if (e.key === 'Escape' && !e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+    if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
       scout.post('escape');
     }
   });

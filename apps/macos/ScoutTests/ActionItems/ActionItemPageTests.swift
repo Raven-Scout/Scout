@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import Scout
@@ -80,6 +81,26 @@ struct ActionItemPageTests {
         #expect(ActionItemPage.showsComposer(dayWritable: true, keepsDraft: false))
         #expect(ActionItemPage.showsComposer(dayWritable: false, keepsDraft: true))
         #expect(!ActionItemPage.showsComposer(dayWritable: false, keepsDraft: false))
+    }
+
+    /// One click, one reclaim: the window's turn as first responder between the reclaim's two focus writes
+    /// is not a second idle click, but the next click into text (a responder change) is checked at once.
+    @Test func theReclaimGateSkipsOnlyItsOwnWindowTurn() {
+        var gate = PageReclaimGate()
+        var steps: [Bool] = []
+        steps.append(gate.shouldReclaim(idle: true))   // a click into text: reclaim
+        gate.responderChanged(toWindowOrNothing: true)  // the reclaim clears the focus: the window
+        steps.append(gate.shouldReclaim(idle: true))   // that turn is the reclaim's own
+        gate.responderChanged(toWindowOrNothing: false) // the page's sink takes the keys
+        gate.responderChanged(toWindowOrNothing: false) // a second click into text, right away
+        steps.append(gate.shouldReclaim(idle: true))   // reclaimed again, no timer in the way
+        gate.responderChanged(toWindowOrNothing: false)
+        steps.append(gate.shouldReclaim(idle: false))  // keys in an editor: never
+        steps.append(gate.shouldReclaim(idle: true))
+        #expect(steps == [true, false, true, false, true])
+        #expect(PageReclaimGate.isWindowOrNothing(nil))
+        #expect(PageReclaimGate.isWindowOrNothing(NSWindow()))
+        #expect(!PageReclaimGate.isWindowOrNothing(NSView()))
     }
 
     @Test func readOnlyLineNamesTheDay() {

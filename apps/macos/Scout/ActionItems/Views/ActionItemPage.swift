@@ -34,8 +34,8 @@ struct ActionItemPage: View {
     let openOnToday: () -> Void
     /// The display profile's fields, as the card reads them: whether the `/scout-plan` chip shows.
     var fields: ActionItemsDisplay.Fields = .init()
-    /// Changes on each reparse of the day file: the workstream names are read again then, as the
-    /// Workstreams view reads `topics.md` again on each new set of sections.
+    /// Changes on each reparse of the day file (`ActionItemsDocumentService.revision`): the workstream names
+    /// are read again then, as the Workstreams view reads `topics.md` again on each new set of sections.
     var reloadKey: Int = 0
 
     /// The context note as read in `.task`, never in `body`, with what is worked out from it there.
