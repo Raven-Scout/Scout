@@ -102,12 +102,13 @@ REOFFER_MAX = 2  # times a slot is offered again for one target: three runs at m
 REOFFER_GAP = _dt.timedelta(minutes=10)  # from the end of the run that did not happen
 _DAY = _dt.timedelta(days=1)
 
-# `on_miss: skip` drops a run the Mac slept through (or was off for). Every tick, even one that finds the lock
-# held, stamps the time it ran in TICK_SEEN_FILENAME; the tick runs every five minutes while the Mac is awake,
-# whatever Scout is doing. So a gap of more than ASLEEP_GAP between two stamps is time the Mac was asleep or off
-# (or Scout's tick job was not loaded), and a `skip` slot whose time fell inside that gap is dropped for that
-# target. ON_TIME is the lateness that still counts as on time: the tick is five minutes apart and the first one
-# after a wake can land a few minutes past the slot's time (#193), so a slot reached within it runs.
+# `on_miss: skip` drops a run the Mac slept through (or was off for). Every tick stamps TICK_SEEN_FILENAME when
+# it starts and again when it ends. The tick runs every five minutes while the Mac is awake, whatever Scout is
+# doing; launchd starts the next tick only once the last has ended, so a long tick delays the next one and never
+# overlaps it. So a gap of more than ASLEEP_GAP between two stamps is time the Mac was asleep or off (or Scout's
+# tick job was not loaded), and a `skip` slot whose time fell inside that gap is dropped for that target.
+# ON_TIME is the lateness that still counts as on time: the tick is five minutes apart and the first one after a
+# wake can land a few minutes past the slot's time (#193), so a slot reached within it runs.
 # A slot busy work delayed (another run, the wait between runs, a usage pause) never sits in a gap, so it runs
 # late inside its missed window exactly as before.
 TICK_SEEN_FILENAME = "schedule-tick-seen.json"
@@ -585,9 +586,10 @@ def _read_tick_seen(state_dir: Path) -> _dt.datetime | None:
 def _stamp_tick_seen(state_dir: Path, now: _dt.datetime) -> _dt.datetime | None:
     """Record that a tick ran at ``now`` and return the stamp it replaces.
 
-    Called first thing by every tick, the ones that find the lock held included, so a tick that runs long
-    (or hangs in a sync step) does not turn into a gap for the next one. Wall-clock UTC: a change of time
-    zone moves no stamp.
+    ``run`` calls it when a tick starts and again when it ends. launchd never runs two ticks of one job at
+    once: it starts the next tick only after this one ends. So without the second stamp, a tick that ran
+    longer than ``ASLEEP_GAP`` (a slow sync step) would leave a gap behind it, and the next tick would read
+    that awake time as sleep. Wall-clock UTC: a change of time zone moves no stamp.
     """
     previous = _read_tick_seen(state_dir)
     _write_json_object(state_dir / TICK_SEEN_FILENAME, {"seen": _utc_iso(now)})
@@ -968,26 +970,30 @@ def run() -> Event:
     log_dir = paths.logs_dir(vault)
     lock_path = state / LOCK_FILENAME
     tracker_path = log_dir / TRACKER_FILENAME
-    # Before the lock: a tick that finds it held still proves the Mac was awake.
+    # Before the lock: a tick that finds it held (a `fire-now`, or a cron install) still proves the Mac was awake.
     tick_start = _now()
     previous_seen = _stamp_tick_seen(state, tick_start)
 
-    with _try_lock(lock_path, log_dir=log_dir) as acquired:
-        if not acquired:
-            return _emit_event(
-                log_dir,
-                kind="schedule.tick.skipped",
-                source="cli:schedule_tick",
-                payload={"reason": "lock_held"},
+    try:
+        with _try_lock(lock_path, log_dir=log_dir) as acquired:
+            if not acquired:
+                return _emit_event(
+                    log_dir,
+                    kind="schedule.tick.skipped",
+                    source="cli:schedule_tick",
+                    payload={"reason": "lock_held"},
+                )
+            return _do_tick(
+                vault=vault,
+                state_dir=state,
+                log_dir=log_dir,
+                tracker_path=tracker_path,
+                started_at=started_at,
+                gap=_asleep_gap(previous_seen, tick_start),
             )
-        return _do_tick(
-            vault=vault,
-            state_dir=state,
-            log_dir=log_dir,
-            tracker_path=tracker_path,
-            started_at=started_at,
-            gap=_asleep_gap(previous_seen, tick_start),
-        )
+    finally:
+        # The Mac was awake for all of this tick, however long it ran.
+        _stamp_tick_seen(state, _now())
 
 
 # Delegate mirrors (#550 V2c): only a vault with this file imports scout.delegate_mirror on a tick.
