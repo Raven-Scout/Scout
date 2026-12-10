@@ -208,7 +208,8 @@ struct Run: Identifiable, Equatable, Hashable, Sendable {
 
     /// The slot "Run again" fires: this run's own, or nil when there isn't one
     /// to fire. A run started outside the schedule (`manual`,
-    /// `dreaming-manual`, `research-manual`, or any `event` run, whose slot is
+    /// `dreaming-manual`, `research-manual`, a one-off such as
+    /// `briefing-oneoff`, or any `event` run, whose slot is
     /// a skill name that `fire-now` doesn't know or, worse, that a schedule
     /// shares) or one the ledger couldn't name (`unknown`) has none. Neither
     /// has a Telegram reply: started by hand its ledger slot is `respond`,
@@ -216,7 +217,7 @@ struct Run: Identifiable, Equatable, Hashable, Sendable {
     var rerunSlotKey: String? {
         guard startedBySchedule, runnerScript != "run-respond.sh",
               let key = slotKey?.trimmingCharacters(in: .whitespaces), !key.isEmpty,
-              key != "unknown", key != "manual", !key.hasSuffix("-manual")
+              key != "unknown", !DisplayName.isHandRunKey(key)
         else { return nil }
         return key
     }
@@ -304,6 +305,14 @@ struct Run: Identifiable, Equatable, Hashable, Sendable {
     func listType(scheduleTypes: [String: RunType] = [:]) -> RunType {
         guard let key = ledgerKey else { return type }
         if let schedule = RunType(slotKey: key) ?? scheduleTypes[key] { return schedule }
+        // A one-off names its kind, so the hour's guess doesn't decide it.
+        switch DisplayName.oneOffKind(key) {
+        case .briefing: return type == .weekendBriefing ? .weekendBriefing : .morningBriefing
+        case .consolidation: return .consolidation
+        case .dreaming: return .dreaming
+        case .research: return .research
+        case nil: break
+        }
         if DisplayName.isHandRunKey(key) {
             switch runnerScript {
             case "run-dreaming.sh": return .dreaming

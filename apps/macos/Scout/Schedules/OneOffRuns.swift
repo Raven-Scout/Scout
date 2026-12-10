@@ -33,12 +33,10 @@ nonisolated enum OneOffRunKind: String, CaseIterable, Identifiable, Sendable {
 /// runs and stands in for no scheduled run. It still obeys the spending limit
 /// and "one run at a time".
 nonisolated enum OneOffRuns {
-    /// Whether the Schedules page shows the buttons. Off, because Scout's
-    /// engine can't do this yet: its one "start now" command takes a schedule
-    /// and records the run as that schedule's own, which is exactly what
-    /// these buttons must not do. Turn it on once the engine has the command
-    /// `arguments(argumentsPrefix:kind:)` builds.
-    static let engineCanStartThem = false
+    /// Whether the Schedules page shows the buttons. The engine's
+    /// `schedule run-once` starts a run that no schedule owns: it records no
+    /// schedule's last run and restarts no schedule's wait.
+    static let engineCanStartThem = true
 
     /// The engine command that starts a one-off run of `kind`. The first
     /// arguments are the resolved prefix, never a hardcoded program name.
@@ -80,13 +78,64 @@ nonisolated enum OneOffRuns {
         }
     }
 
-    /// A start that failed, in plain words, the engine's output under Details.
+    /// Why the engine said no, read from its `failed: …` line
+    /// (`scoutctl schedule run-once`): the words it uses for each reason.
+    enum Refusal: Equatable, Sendable {
+        /// Another run is going or about to start. Scout runs one at a time.
+        case busy
+        /// The scheduler is starting a run this moment.
+        case schedulerStarting
+        /// A Claude usage limit holds the runs; `until` is the engine's time
+        /// ("10:05 EDT"), or nil when it gave none.
+        case usageLimit(until: String?)
+        /// Anything else: the engine couldn't start it.
+        case other
+
+        init(engineSaid said: String) {
+            let text = said.lowercased()
+            if text.contains("usage limit") {
+                let until = said.range(of: "until ", options: [.caseInsensitive, .backwards])
+                    .map { said[$0.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines.union(.init(charactersIn: "."))) }
+                self = .usageLimit(until: until?.isEmpty == false ? until : nil)
+            } else if text.contains("one at a time") {
+                self = .busy
+            } else if text.contains("scheduler is starting a run") {
+                self = .schedulerStarting
+            } else {
+                self = .other
+            }
+        }
+    }
+
+    /// A start that failed, in plain words for its reason, the engine's
+    /// output under Details. Only a failure the engine couldn't explain is an
+    /// error; a run going, or a limit holding runs, is Scout working as meant.
     static func failedProblem(_ phase: Phase) -> Problem? {
         guard case .failed(let kind, let details) = phase else { return nil }
-        return Problem(severity: .error, title: "Couldn't start \(kind.phrase)",
-                       impact: "Scout's engine didn't start the run. Your schedules are unchanged.",
-                       fix: "Try again in a minute. If it keeps failing, open Settings ▸ Engine and choose Check now.",
-                       details: details)
+        let title = "Couldn't start \(kind.phrase)"
+        switch Refusal(engineSaid: details) {
+        case .busy:
+            return Problem(severity: .info, title: title,
+                           impact: "Another run is going or about to start, and Scout runs one at a time.",
+                           fix: "Start it again once that run has finished. It shows on the Today page.",
+                           details: details)
+        case .schedulerStarting:
+            return Problem(severity: .info, title: title,
+                           impact: "A scheduled run was starting at that moment.",
+                           fix: "Try again in a minute.",
+                           details: details)
+        case .usageLimit(let until):
+            return Problem(severity: .info, title: title,
+                           impact: "A Claude usage limit is holding Scout's runs"
+                               + (until.map { " until \($0)" } ?? "") + ".",
+                           fix: until.map { "Start it after \($0)." } ?? "Start it once the limit lifts.",
+                           details: details)
+        case .other:
+            return Problem(severity: .error, title: title,
+                           impact: "Scout's engine didn't start the run. Your schedules are unchanged.",
+                           fix: "Try again. If it keeps failing, open Settings ▸ Engine and choose Check now.",
+                           details: details)
+        }
     }
 
     /// Ask the engine to start a one-off run. nil when it started; otherwise
