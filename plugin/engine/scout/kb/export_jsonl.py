@@ -43,6 +43,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -75,8 +76,12 @@ class PropertyGraph:
     entity_keys: dict[str, str]
 
 
+@lru_cache(maxsize=65536)
 def norm_target(value: str) -> str:
-    """Normalized lookup key matching Scout's dangling-link convention."""
+    """Normalized lookup key matching Scout's dangling-link convention.
+
+    Cached: a compile asks for the same link targets and stems tens of thousands of times.
+    """
     decomposed = unicodedata.normalize("NFKD", value.strip().lower())
     stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
     return _NON_ALNUM_RE.sub("-", stripped).strip("-")

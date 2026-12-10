@@ -1,7 +1,7 @@
 import Foundation
 
-/// Pure helper that turns a slot's `weekdays` array into a human-readable label
-/// shown beneath the day-circle strip in the Schedules table view.
+/// Pure helper that turns a schedule's `weekdays` array into the word the
+/// Schedules list shows for it ("weekdays", "Sat, Sun").
 ///
 /// Resolution order (first match wins):
 ///   - Empty → "" (caller handles)
@@ -11,7 +11,7 @@ import Foundation
 ///   - Single day → day name
 ///   - Contiguous block → "Mon-Wed" style
 ///   - Otherwise → comma-list, in canonical Mon→Sun order
-enum WeekdaysFormatter {
+nonisolated enum WeekdaysFormatter {
 
     private static let canonical = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
     private static let weekdays = Set(["Mon", "Tue", "Wed", "Thu", "Fri"])
@@ -30,6 +30,18 @@ enum WeekdaysFormatter {
         if sorted.count == 1                    { return sorted[0] }
         if isContiguous(sorted)                 { return "\(sorted.first!)-\(sorted.last!)" }
         return sorted.joined(separator: ", ")
+    }
+
+    /// The days in full, for VoiceOver: "Runs Monday, Wednesday, Friday",
+    /// "Runs every day", "No run days".
+    static func accessibilityLabel(for days: [String]) -> String {
+        let full = ["Mon": "Monday", "Tue": "Tuesday", "Wed": "Wednesday", "Thu": "Thursday",
+                    "Fri": "Friday", "Sat": "Saturday", "Sun": "Sunday"]
+        let set = Set(days)
+        let sorted = canonical.filter { set.contains($0) }
+        if sorted.isEmpty { return "No run days" }
+        if sorted.count == 7 { return "Runs every day" }
+        return "Runs " + sorted.compactMap { full[$0] }.joined(separator: ", ")
     }
 
     /// True when the input is a contiguous slice of the canonical Mon→Sun order.

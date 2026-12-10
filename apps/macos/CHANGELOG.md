@@ -3,10 +3,80 @@
 Scout's app and plugin share one version and one release (`vX.Y.Z`), cut with `scripts/release.sh`. Each
 release's notes combine this file's section with [`plugin/CHANGELOG.md`](../../plugin/CHANGELOG.md).
 Don't edit this file in a PR: add a fragment under [`changelog.d/`](changelog.d/README.md).
-`scripts/release.sh prepare` writes the fragments into each release's section. `## [Unreleased]` only holds
-entries from PRs opened before fragments existed; prepare moves them too.
+`scripts/release.sh prepare` writes them into each release's section.
 
-## [Unreleased]
+## [0.18.32] - 2026-12-10
+
+### Changed
+- **One-off runs read the engine's reason for a refusal** (`Scout/Schedules/OneOffRuns.swift`): the app asks `scoutctl schedule run-once --json` and words a refusal by its fixed reason code, so rewording the engine's message no longer loses the reason. An engine older than `--json` is asked again without it, and the app reads its words as before.
+
+## [0.18.31] - 2026-12-10
+
+### Added
+- **One-off runs on the Schedules page** (`Scout/Schedules/OneOffRuns.swift`): "Start a one-off run" has a button each for a briefing, a consolidation, a dreaming run and a research run. Such a run belongs to no schedule, so every schedule's next start and wait stay as they were. It uses the engine's `scoutctl schedule run-once`. A refusal says why in plain words: a run is going or starting, a Claude usage limit holds runs until a given time, or the scheduler was starting a run that moment. A one-off briefing or consolidation needs the vault brought up to date first (`/scout-update`).
+- **One-off runs are named for what they were** (`Scout/Utilities/PlainLanguage/DisplayName.swift`): Today, Health and the run list call them "Briefing (one-off)", "Dreaming (one-off)" and so on. They are filed under their own kind, carry no "Run again" and get no extra "Started by you" mark.
+- **A new schedule can't take a one-off run's name** (`Scout/Schedules/SlotDraft.swift`): `briefing-oneoff` and the other three are refused while you type, as the engine would refuse them on load.
+
+### Changed
+- **A run a Skip schedule skipped because the Mac was asleep is shown, in plain words.** The schedule's row on the
+  Schedules page says "Skipped its last run: the Mac was asleep or off then", as information, not a warning. Health's
+  "Everything else" list names the schedule instead of repeating the engine's sentence. When a Skip schedule hasn't
+  run for days because the Mac keeps sleeping through its time, its Health card says it's set to Skip and suggests
+  keeping the Mac awake then or setting it to Run late.
+- **Skip's description says what Skip now does.** A schedule set to Skip runs only on time: when the Mac was asleep
+  or off at its time, that run is skipped and the schedule waits for its next time; a run that is late only because
+  Scout was busy still runs. The old sentence saying Skip works the same as Run late is gone (it was true until the
+  engine change in this release).
+- **The new Sessions list works from the keyboard** (`Scout/Sessions/Views/SessionsSectionsView.swift`): it is one Tab stop, ↑ ↓ Home End move between sessions and open each one's pane, and VoiceOver names the session the keys reach. A session listed twice (it needs you and its helpers are working) is one stop.
+- **A schedule's row carries its needs-a-look action** (`Scout/Schedules/SlotWarningLink.swift`): VoiceOver's "See what happened" opens Health from the row the arrow keys are on.
+- **Sessions shows only the sessions that are live** (`Scout/Sessions/`): "Needs you", "Working now" and "Waiting on GitHub", each session one row with a plain sentence saying why it is there. A session that needs you has "Open in Claude", which brings Claude's desktop app to the front; "Resume in a terminal" is under "Details" in the session's pane. Paused, idle and finished sessions are no longer listed.
+- **Action Items is one view** (`Scout/ActionItems/`). Scout's focus picks are drawn as item rows, at most five; the other urgent items fold under "Also urgent"; every other section is one line with its count. A row is one line with its next step or "Waiting" / "Blocked" under it, and opens to the full card in place. Inbox, Loose ends and Set aside offer "Review the oldest 10", one item at a time. Snoozed items are gathered under one "Snoozed" line.
+- **Schedules is one list of what is still to come** (`Scout/Schedules/`), grouped by day with the next run marked. A schedule opens for editing from its row, and the less-used settings are under "More". While runs are paused the list says when they start again and promises no times. A new schedule takes an ordinary name.
+
+### Fixed
+- **The window's top no longer slides under the title bar** (`Shell/PageFitsWindowHeight.swift`). While
+  "Scout X is ready" showed above the page, or on a page with a line of text held to its full height
+  outside its scroll view, the main window's split view grew taller than the window, which then showed
+  its middle: the page title sat under the window's "Scout", the sidebar's first rows under its close,
+  minimise and zoom buttons, and the status bar was gone. The detail column, banner included, now asks
+  for no minimum height, so every page lays out inside the window.
+
+### Removed
+- **The Action Items View menu's code** (`Scout/Profile/ActionItemsDisplayMenu.swift`): nothing showed it once Action Items became one view.
+- **The Sessions table, search, project filter and state chips are gone**, with the Board/Table switch and the "other sessions" line (`Scout/Sessions/`).
+- **The Action Items Board and Topics views are gone**, with the List/Board/Topics switch, the status tabs, the section chips and the View menu (`Scout/ActionItems/`). Settings > Action Items no longer has "Default view", "Group" or "Done range".
+- **The Schedules table, cards and timeline views and the filter chips are gone** (`Scout/Schedules/`). "Run now" is no longer on a schedule's edit form; Today and the menu bar still have it.
+
+## [0.18.30] - 2026-12-09
+
+### Added
+- **Sign in to Claude again.** When the Claude login scheduled runs use ends, or is about to, the health banner, the Health page and a failed run offer "Sign in to Claude again": the app opens your browser, waits for the approval and says when the login now ends. No Terminal, `claude` or `/login`.
+- **A notification five days before the Claude login ends**, at most once a day, with a "Sign in again" button that opens the sign-in. It follows the "notify on failure" setting, is taken back once it no longer applies (renewed, signed out, runs moved to the fallback, or notifications turned off), and never names the account.
+- **Settings shows your Claude login first**: when it ends, or that you're signed out, with "Sign in to Claude again".
+- **Runs that lose their claude.ai connectors to the fallback sign-in** say so in plain words and offer "Use my Claude login instead", which asks first and then removes the fallback.
+
+### Changed
+- **The long-lived sign-in is now the fallback.** Its button reads "Set up the fallback sign-in", and Settings and the setup flow's last step file it under "Fallback sign-in (no connectors)", since scheduled runs that use it get no claude.ai connectors.
+- **Runs that failed because a login couldn't be refreshed no longer offer a sign-in.** Signing in again doesn't fix that failure, and the fallback would cost every run its connectors; the run's row says a fix is coming in an update.
+- **The first page is now "Today"** (`Scout/ControlCenter/`). It replaces the Control Center's banners, tiles and cards with one screen: a one-sentence status line, "Needs you" (at most five rows, each with one button to the page where the decision is made), what Scout's runs saved since you last looked, today's five focus items, and the next run with a single "Run now" menu. The schedule card, heatmap, runs list, usage and connector cards follow under "Runs, usage and connectors", open until you close them.
+- **Health says what needs you in plain words** (`Scout/Health/`). The page opens with a one-sentence verdict and sorts its cards into "Needs you", "No action needed" and "Upkeep". Each card is a plain title, at most one line on what to do, and one button; the engine's own sentence, commands, paths and ids are behind "Technical details". Cards about one event are merged, for example a usage-limit pause and the runs that limit stopped.
+- **Sessions leads with the sessions that are live** (`Scout/Sessions/`). Sessions that need you, are working or are waiting show as cards; the rest fold into one line with a count and "Show". Branch and model lines are off the cards.
+- **Action Items opens shorter** (`Scout/ActionItems/`). Urgent cards start closed, and every section except Focus and Urgent folds to a header line with its count. Empty sections aren't drawn.
+- **Schedules are listed by time of day**, and the page no longer shows a spinner or "0 active" before the schedule has been read (`Scout/Schedules/`).
+- **Changes explains each change in words** (`Scout/Changes/`). The detail sheet is as tall as its content and says what kind of change it is, whether it is on trial, and which files it touched; the exact edit is behind "Technical details", with added and removed lines tinted. Rules Scout changed without asking more than two weeks ago are one line with "Show", not a card. A change with nothing more to say than its row no longer opens a sheet.
+- **The Lab opens on findings, not on its manual** (`Scout/Lab/`). With no thread chosen, the right pane shows the newest finding under the question it answers, what it changed, and up to three more. The manual is behind "How the Lab works". A proposal's row says when it was proposed and how many questions it starts with.
+- **The Knowledge Base opens on "New and changed"** (`Scout/KnowledgeBase/`): the notes saved since you last looked, grouped by the run or session that saved them. The map and note health are one click away and the map is only drawn when asked for. The tree shows the knowledge folders first and groups the rest under "Scout's records". Returning to the page no longer rescans the vault.
+- **A note is read in the app and edited in Obsidian.** The note header has "Open in Obsidian" in place of the Read/Rich/Source switch, Save and Reload. In-place fixes and ticked tasks save themselves.
+
+### Fixed
+- **The newest week's bar in the Changes engagement chart no longer runs past the chart's edge** (`Scout/Changes/TrendModel.swift`). The time axis now ends at the end of the current week in all four ranges.
+- **"This verdict is wrong" no longer shows on a change that has no verdict** (`Scout/Changes/Views/ChangeDetailView.swift`).
+- **"Testing now" on the Changes page shows the real count** when only the soonest-ending trials are listed.
+
+### Removed
+- **New note, Rename and Delete are gone from the Knowledge Base**, with the Rich and Source editors' controls (`Scout/KnowledgeBase/`). Notes are created, renamed and deleted in Obsidian. The editor code is still in the app and is no longer reachable.
+- **The Control Center's "Repo state" and "Keyboard" cards, its Now/Today/Next tiles and its Signals card are no longer shown** (`Scout/ControlCenter/ControlCenterView.swift`).
+- **The Knowledge Base overview's Index, Channels, Lab and Ontology chips are removed**, with the Map/Health switch (`Scout/KnowledgeBase/Views/KBOverviewView.swift`).
 
 ## [0.18.29] - 2026-12-08
 

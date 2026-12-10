@@ -138,8 +138,8 @@ CASE_RULES = (
     _W + r"ls[^;&|]* -[A-Za-z]*R",
     r"(^|[^A-Za-z0-9_./-]|\\[nt])(env|nohup|setsid|disown|launchctl|osascript|open|tmux|screen|script|at|batch|ssh"
     r"|mosh|systemd-run)([^A-Za-z0-9_./-]|$)",
-    _W + r"g?(tee|rm|rmdir|unlink|mv|cp|ln|install|rsync|split|csplit|touch|truncate|chmod|chown|chflags|shred|dd"
-    r"|sed|perl|curl"
+    _W + r"g?(tee|rm|rmdir|unlink|trash|mv|cp|ln|install|rsync|split|csplit|touch|truncate|chmod|chown|chflags"
+    r"|shred|dd|sed|perl|curl"
     r"|wget|tar|python[0-9.]*|pypy[0-9.]*|node|nodejs|ruby|php|deno|bun)([^A-Za-z0-9_.-]|$)",
     _W + r"((ba|z|da|k)?sh)([^A-Za-z0-9_.-]|$)",
     _W + r"git[^;&|]* (grep|-c )",
@@ -158,6 +158,8 @@ CASE_RULES = (
     _W + r"g?diff[^;&|]* (-[A-Za-z]*r|--recursive)",
     # a gh call that may change the GitHub CLI's own settings: its writers spell no path (GH_FORMS)
     _W + r"gh[^A-Za-z0-9_.-].*(alias|config|auth|ext)",
+    # sqlite3, any call: the gate refuses one fed commands on its stdin or running a program (SQLITE_FORMS)
+    _W + r"sqlite3?([^A-Za-z0-9_.-]|$)",
     # Anything outside printable ASCII, or a JSON \u escape: the disk folds case the Unicode way (ﬁnd, xargſ, ßh).
     r"[^ -~]",
     r"\\u[0-9A-Fa-f]{4}",
@@ -341,6 +343,7 @@ GNU_REASON = (
     "GNU coreutils as Homebrew names them (gcp, gmv, ginstall, gsed), split and csplit write files too"
     " (copy-extract writes)"
 )
+TRASH_REASON = "macOS trash moves files to the Trash, as mv does: a remover (review of #985, round 2, item 2)"
 PATTERN_EDITS: tuple[tuple[str, str, str], ...] = (
     (
         "(rg|find|tree|du|ag|ack|fd|ugrep)",
@@ -357,7 +360,10 @@ PATTERN_EDITS: tuple[tuple[str, str, str], ...] = (
         "g?(tee|rm|rmdir|unlink|mv|cp|ln|install|rsync|split|csplit|",
         GNU_REASON,
     ),
+    ("|unlink|mv|cp|", "|unlink|trash|mv|cp|", TRASH_REASON),
 )
+# A command that runs trash.
+TRASH_WORD = re.compile(r"(^|[^A-Za-z0-9_.-]|\\[nt])trash([^A-Za-z0-9_.-]|$)")
 # A command that names one of those aliases where the word list looks for a program.
 ALIAS_WORD = re.compile(r"(^|[^A-Za-z0-9_.-]|\\[nt])(ack-grep|fdfind|ug)([^A-Za-z0-9_./-]|$)")
 # A command with a grep in it: every one goes to Python now.
@@ -399,6 +405,8 @@ def _intended(case: Case) -> str | None:
         return GREP_REASON
     if case.entry == "kb-read-gate" and GNU_WORD.search(case.payload):
         return GNU_REASON
+    if case.entry == "kb-read-gate" and TRASH_WORD.search(case.payload):
+        return TRASH_REASON
     if case.entry in PAYLOAD_CWD and not case.payload.lstrip().startswith("{"):
         return NO_CWD_TO_READ
     return None
@@ -1282,7 +1290,7 @@ def test_bash_corpus_matches_the_old_pattern_plus_the_expansions_exactly() -> No
     assert old < new  # the widening widened
     # The intended edits move a line only towards Python, and only for a command they are about.
     assert old <= edited, sorted(corpus[n - 1] for n in old - edited)
-    about = (ALIAS_WORD, GREP_WORD, GNU_WORD)
+    about = (ALIAS_WORD, GREP_WORD, GNU_WORD, TRASH_WORD)
     assert [corpus[n - 1] for n in edited - old if not any(w.search(values[n - 1]) for w in about)] == []
     assert edited - old  # the corpus does hold the aliases
     # The corpus exercises both answers, or the comparison above proves little.
@@ -1711,6 +1719,14 @@ def test_a_program_in_any_letter_case_reaches_python_in_a_run(world: World, shel
 @pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
 def test_every_gh_settings_form_reaches_python_in_a_run(world: World, shell: str) -> None:
     assert [c for c in GH_FORMS if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_sqlite3_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """Every sqlite3 call the gate must refuse (test_kb_read_gate_sqlite3_stdin), most of which name no KB path."""
+    from tests.unit.test_kb_read_gate_sqlite3_stdin import MUST_DENY
+
+    assert [c for c in MUST_DENY if not _judged(world, c, shell)] == []
 
 
 def test_the_old_filter_let_gh_settings_writes_through() -> None:

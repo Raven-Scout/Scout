@@ -501,24 +501,41 @@ LAB_OWNER_FORM = "scoutctl lab owner verb"
 _LAB_OWNER_VERBS = {"approve", "reject", "pause", "resume", "close", "reopen", "veto"}
 
 
-def _python_module(args: list[str]) -> tuple[str, list[str]] | None:
-    """The module ``python [options] -m MODULE ARGS`` runs, and its arguments; None when it runs no module.
+# Python's own long options (3.12 and up): those that take no value, and the one that takes one. Any other long
+# option before ``-c``/``-m`` is one this parse doesn't know, so the launch is judged unknown (review of #976, round 3).
+_PYTHON_LONG_FLAGS = {"--help", "--help-env", "--help-xoptions", "--help-all", "--version"}
+_PYTHON_LONG_VALUED = "--check-hash-based-pycs"
+
+
+def _python_launch(args: list[str]) -> tuple[str, str, list[str]] | None:
+    """What ``python [options] -m MODULE ARGS``, ``-c CODE ARGS`` or ``- ARGS`` runs: ``("m", MODULE, ARGS)``,
+    ``("c", CODE, ARGS)`` or ``("-", "", ARGS)`` (its program on stdin); ``("?", OPTION, ARGS)`` for a long option
+    this parse doesn't know, before any of those (fail closed); None for a script or neither.
 
     Short options are read as Python reads them: ``-Pm scout``, ``-IPm scout``, ``-mscout``, ``-W ignore -m scout``.
-    A letter that takes a value (``c``, ``m``, ``W``, ``X``) takes the rest of its cluster, else the next word.
+    A letter that takes a value (``c``, ``m``, ``W``, ``X``) takes the rest of its cluster, else the next word. Long
+    options: ``--check-hash-based-pycs never`` (or ``=never``) takes a value, :data:`_PYTHON_LONG_FLAGS` none.
     """
     i = 0
     while i < len(args):
         a = args[i]
-        if a == "--" or not a.startswith("-") or a.startswith("--") or a == "-":
-            return None  # a script, stdin, or the end of python's own options
+        if a == "-":
+            return "-", "", args[i + 1 :]  # its program on stdin
+        if a == "--" or not a.startswith("-"):
+            return None  # a script, or the end of python's own options
+        if a.startswith("--"):
+            if a in _PYTHON_LONG_FLAGS or a.startswith(_PYTHON_LONG_VALUED + "="):
+                i += 1
+            elif a == _PYTHON_LONG_VALUED:
+                i += 2
+            else:
+                return "?", a, args[i + 1 :]
+            continue
         for at, letter in enumerate(a[1:], 1):
             if letter in "cmWX":
                 value, used = (a[at + 1 :], 1) if at + 1 < len(a) else (args[i + 1] if i + 1 < len(args) else "", 2)
-                if letter == "m":
-                    return value, args[i + used :]
-                if letter == "c":
-                    return None  # an inline program, not a module
+                if letter in "cm":
+                    return letter, value, args[i + used :]
                 i += used
                 break
         else:
@@ -526,17 +543,135 @@ def _python_module(args: list[str]) -> tuple[str, list[str]] | None:
     return None
 
 
+def _python_module(args: list[str]) -> tuple[str, list[str]] | None:
+    """The module ``python [options] -m MODULE ARGS`` runs, and its arguments; None when it runs no module
+    (:func:`_python_launch`)."""
+    launch = _python_launch(args)
+    return (launch[1], launch[2]) if launch is not None and launch[0] == "m" else None
+
+
+# A Python program that may start Scout's engine: it names `scout` where a module name can stand (`import sys,
+# scout.cli`, `"scout.cli"`, `'scout'`), not inside a path or word (`.scout-cache/`, `scout-plugin`, `/scout/`: a
+# dreaming run's `python3 - <<EOF` helper reading `.scout-cache/` is no launcher, replay of #976 round 2), or it runs
+# code it builds or loads at run time (exec, eval, compile, __import__, importlib, runpy, pkgutil), which can name
+# it in pieces (`import_module('sc'+'out.cli')`). Its argv may be scoutctl's (review of #976, round 2).
+_MAY_RUN_SCOUT = re.compile(
+    r"(?<![\w.\-/~])scout(?![\w\-])|(?<![\w.])(?:exec|eval|compile|__import__|getattr)\s*\("
+    r"|\b(?:importlib|import_module|runpy|run_path|run_module|pkgutil|resolve_name|builtins)\b|__builtins__"
+)
+
+
+def _may_run_scout(code: str) -> bool:
+    """Whether a ``python -c`` or stdin program may start Scout's engine (:data:`_MAY_RUN_SCOUT`): one the gate
+    can't read whole (a variable it can't fill in, a program piped from a command) counts."""
+    from scout.kb.program_reads import PIPED
+
+    return _MAY_RUN_SCOUT.search(code) is not None or "$" in code or PIPED in code
+
+
 def _scoutctl_args(name: str, args: list[str]) -> list[str] | None:
-    """The arguments a command gives scoutctl, by any path to scoutctl or as ``python -m scout``; else None."""
+    """The arguments a command gives scoutctl, by any path to scoutctl, as ``python -m`` any of Scout's modules
+    (``scout``, ``scout.cli``, ``scout.__main__``: what :mod:`scout.kb.program_reads` trusts as Scout's own, review
+    of #976), or as any ``python -c`` or ``python -`` program: one may load a helper that starts Scout's engine
+    (``sys.path.insert(0, 'tmp'); import h``, a ``sitecustomize`` on ``PYTHONPATH``, a link to Scout's package under
+    another name), which its text doesn't show (review of #976, round 3); else None."""
     if name == "scoutctl":
         return args
-    if (
-        name.startswith("python")
-        and (module := _python_module(args)) is not None
-        and module[0] in ("scout", "scout.cli")
-    ):
-        return module[1]
-    return None
+    if not name.startswith("python"):
+        return None
+    launch = _python_launch(args)
+    if launch is None:
+        return None
+    kind, value, rest = launch
+    if kind == "m":
+        return rest if value.split(".")[0] == "scout" else None
+    return rest if kind in ("c", "-") else None  # "?": python refuses the option, and _kb_read denies it
+
+
+def _unquoted_code(code: str) -> str:
+    """A ``-c`` program as the word the shell hands over spells it, its outer quotes gone."""
+    if len(code) >= 2 and code[0] == code[-1] and code[0] in "'\"":
+        return code[1:-1]
+    return code
+
+
+_LITERAL = re.compile(r"""(['"])((?:\\.|(?!\1).)*?)\1""")
+
+
+def _joined_literals(code: str) -> list[str]:
+    """A program's string literals, those written side by side or joined with ``+`` as one (``'knowledge-' +
+    'base/x.md'``)."""
+    out: list[str] = []
+    current: str | None = None
+    last = 0
+    for m in _LITERAL.finditer(code):
+        if current is not None and re.fullmatch(r"\s*(?:\+\s*)?", code[last : m.start()]):
+            current += m[2]
+        else:
+            if current:
+                out.append(current)
+            current = m[2]
+        last = m.end()
+    if current:
+        out.append(current)
+    return out
+
+
+# A string literal that may be a file's name: a path, or a note's or data file's name (`'people/p.md'`). Other
+# literals (`d.get('scout')`, `r'x$'`) aren't judged: in a run whose cwd is inside the KB every word would resolve
+# there (review of #976, round 3).
+_PATH_LIKE = re.compile(r"/|\.(?:md|txt|json|ya?ml)$", re.IGNORECASE)
+
+
+def _argv_files(rest: list[str]) -> list[str]:
+    """The words of a program's argv judged as files: every word, and the value of an ``--option=value``; an
+    option word on its own isn't a file's name."""
+    out: list[str] = []
+    for word in rest:
+        if not word.startswith("-"):
+            out.append(word)
+        elif word.startswith("--") and "=" in word:
+            out.append(word.split("=", 1)[1])
+    return out
+
+
+def _python_scout_reads(name: str, args: list[str], stdin: list[str]) -> list[str] | None:
+    """What a ``python -c`` or ``python -`` program may hand Scout's engine as a file.
+
+    Any such program: the value after a ``--file`` literal in its text (``sys.argv=[…, '--file', 'p.md']``), as a
+    helper it loads may start Scout (``sys.path.insert(0, 'tmp'); import h``, a ``sitecustomize``) where its text
+    doesn't show it (review of #976, round 4); _kb_read judges the ``--file`` options of its argv the same way
+    (:func:`_scoutctl_args`). Its other operands keep the generic rules: a KB note handed to it is recorded, and an
+    edit of one is a recorded edit.
+
+    One whose text may start Scout itself (:func:`_may_run_scout`), besides: every word of its argv (``… main()" lab
+    standing set t --file knowledge-base/x.md``, or a note it reads into an argv it builds from ``sys.argv[1]``; the
+    value of an ``--option=value`` too), and every string literal of it that may be a file's name (:data:`_PATH_LIKE`).
+
+    ``stdin``: the program a ``python -`` reads (here-documents, a pipe's text). None for any other command, and when
+    there is nothing to judge."""
+    if not name.startswith("python"):
+        return None
+    launch = _python_launch(args)
+    if launch is None or launch[0] not in ("c", "-"):
+        return None  # a script, a module (_scoutctl_args reads Scout's own), or an unknown option (_kb_read denies)
+    kind, value, rest = launch
+    if kind == "c":
+        codes = [_unquoted_code(v) for v in _substitute(value)]  # `C='…'; python3 -c "$C"`
+    else:
+        from scout.kb.program_reads import PIPED
+
+        codes = stdin or [PIPED]  # `python3 - … <<EOF`; nothing the gate can see is a program it can't read
+    from scout.kb.other_reads import scoutctl_reads
+
+    literals = [lit for code in codes for lit in _joined_literals(code)]
+    # An argv it builds for a helper that starts Scout (`import h; sys.argv=[…, '--file', 'p.md']; h.main()`): the
+    # value after a `--file` literal is judged whatever the text says, as the --file options of its argv are.
+    paths = [lit for lit in scoutctl_reads(literals) if lit != "-"]
+    if not any(_may_run_scout(code) for code in codes):
+        return [_shield_single(lit) for lit in paths] or None
+    paths += [lit for lit in literals if _PATH_LIKE.search(lit)]
+    return [*_argv_files(rest), *(_shield_single(lit) for lit in paths)]
 
 
 def _lab_owner_verb(name: str, args: list[str]) -> bool:
@@ -580,20 +715,10 @@ _ENGINE_OWNER = {"promote", "discard", "list", "inspect"}
 
 
 def _scoutctl_words(name: str, args: list[str]) -> list[str] | None:
-    """A scoutctl call's words (no options), by any path to scoutctl or as ``python -m scout`` / ``-m scout.cli``;
-    else None. Other launchers (``-c``, runpy, a copied scoutctl) are left to the write sandbox and the commands'
-    own owner check."""
-    if name == "scoutctl":
-        rest = args
-    elif (
-        name.startswith("python")
-        and (module := _python_module(args)) is not None
-        and module[0] in ("scout", "scout.cli")
-    ):
-        rest = module[1]
-    else:
-        return None
-    return [a for a in rest if not a.startswith("-")]
+    """A scoutctl call's words (no options), launched as :func:`_scoutctl_args` reads it; else None. Other launchers
+    (a script file, a copied scoutctl) are left to the write sandbox and the commands' own owner check."""
+    rest = _scoutctl_args(name, args)
+    return None if rest is None else [a for a in rest if not a.startswith("-")]
 
 
 def _engine_owner(name: str, args: list[str]) -> bool:
@@ -644,7 +769,7 @@ _AGENT_SETTINGS_FILE = re.compile(
 )
 _USER_GIT_CONFIG_FILE = re.compile(r"(?:^|/)\.gitconfig$|(?:^|/)\.config/git(?:/|$)", re.IGNORECASE)
 
-_WRITERS = {"tee", "rm", "unlink", "mv", "chmod", "chown", "chflags", "touch", "truncate", "rmdir", "shred"}
+_WRITERS = {"tee", "rm", "unlink", "mv", "chmod", "chown", "chflags", "touch", "truncate", "rmdir", "shred", "trash"}
 _COPIERS = {"cp", "install", "ln", "rsync"}  # the last argument is the one written
 # A path at or below a .git folder, in any letter case.
 _IN_GIT_DIR = re.compile(r"(?:^|/)\.git(?:/|$)", re.IGNORECASE)
@@ -690,6 +815,9 @@ PLANTED = "planted"
 # A process a program starts from an argument list it builds at run time (`subprocess.run([x, "push"])`), when the
 # command names git, a KB path or a protected file: a form of its own (kb_read_gate denies it); else it's recorded.
 BUILT_COMMAND = "a command a program builds at run time"
+# A sqlite3 call in a scheduled run that takes commands the gate can't check (:func:`_sqlite_form`): from its
+# stdin, from a file, or a dot-command or SQL function that runs a program. kb_read_gate denies it.
+SQLITE_UNCHECKED = "a sqlite3 command the gate can't check"
 SCRIPT_PLAIN = "script_plain"  # the same, for a run that isn't bare (_bare_run): never trusted
 # An operand handed to a script that isn't Scout's own: a KB note there is recorded (the gate: script_kb_operand),
 # not denied, unless DENY_UNRESOLVED_READS or DENY_INTERPRETER_KB_EDITS is on. What the script does with it isn't in
@@ -1819,6 +1947,15 @@ def _chain_gh_config(chain: list[str], value: str | None) -> str | None:
 TREE = "tree"
 PREFIX = "prefix"
 FOLLOWS = "follows"
+# HOLDS: a path an inline program that removes or moves something names, when the gate can't tell what it takes:
+# judged only for a git dir in it or at it (scout.kb.hook_paths.holds_bare_repository), never as the removal of a
+# protected folder, so naming the vault's top and removing a file in it passes (review of #985, round 3, F2).
+HOLDS = "holds"
+# NAMES: any other string such a program names (a join base, a `dir=`, a variable's value, an argv word): judged
+# without a walk, only for a git dir at it or in it, or one a worktree's `.git` file names below it
+# (scout.kb.hook_paths.names_linked_git_dir). HOLDS is kept for what a removing call itself takes, a literal as
+# its first argument (review of #985, round 4: `os.remove(os.path.join('/tmp', 'x'))` walked /tmp).
+NAMES = "names"
 
 
 @dataclass(frozen=True)
@@ -1877,7 +2014,7 @@ _EMBEDDED: list[str] | None = None
 # The forms that callback returns: a read of a KB note, and a read whose path the gate can't work out.
 KB_READ = "a knowledge-base read"
 UNRESOLVED_READ = "a read the gate can't resolve"
-_REMOVERS = {"rm", "rmdir", "unlink", "shred", "mv"}
+_REMOVERS = {"rm", "rmdir", "unlink", "shred", "mv", "trash"}  # trash: macOS, moves to the Trash (round 2, item 2)
 # Per call: how many paths were checked (above the cap the command is denied as too complex to check, so a run
 # can't make the gate slow enough to time out: review of #637), the shell variables set so far
 # (`d=.claude; echo > $d/x`, each with every value it can take: a `for` loop's words), and the here-documents.
@@ -1928,6 +2065,20 @@ _PROGRAM_WRITES = re.compile(
     |\b(?:system|exec|qx|shell_exec|passthru|proc_open|popen|file_put_contents|fopen|unlink|rename|symlink|link
         |copy|tempnam|chmod|truncate)\s*[({]
     |\b(?:unlink|rename|symlink|link|truncate|chmod)\s+[$"'@]
+    """,
+    re.VERBOSE,
+)
+# What an inline program does that removes or moves a file or folder: each path it names is then judged as a
+# removal too (_program_escape), so `os.rename('C', 'T/gone')` of a folder holding a bare repository is refused as
+# `mv C T/gone` is (review of #985, round 2, item 1). A str's .replace() is too common to count; a Path's does.
+_PROGRAM_REMOVES = re.compile(
+    r"""\bos\.(?:replace|renames?|remove|unlink|rmdir|removedirs)\s*\(
+    |\bshutil\.(?:move|rmtree)\s*\(
+    |\.(?:rename|unlink|rmdir)\s*\(|\bPath\s*\([^()]*\)\s*\.replace\s*\(
+    |\b(?:rename|rm|rmdir|unlink)Sync\b|\bfs(?:\.promises)?\.(?:rename|rm|rmdir|unlink)\b
+    |\bFile\.(?:rename|delete|unlink)\b|\bFileUtils\.(?:mv|move|rm\w*|remove\w*)\b|\bDir\.(?:rmdir|delete|unlink)\b
+    |\bDeno\.(?:remove|rename)\w*\b
+    |\b(?:rename|rmdir|unlink|rmtree|remove_tree)\s*\(|\b(?:rename|rmdir|unlink|rmtree|remove_tree)\s+(?=\\?[$"'@])
     """,
     re.VERBOSE,
 )
@@ -2179,7 +2330,7 @@ def _segment_bodies(segment: str) -> list[str]:
 
 
 def _program_writes(program: str) -> bool:
-    if _PROGRAM_WRITES.search(program):
+    if _PROGRAM_WRITES.search(program) or _PROGRAM_REMOVES.search(program):
         return True
     return _OPEN_CALL.search(program) is not None and _WRITE_MODE.search(program) is not None
 
@@ -2214,7 +2365,7 @@ _RUNS_SHELL = re.compile(
 )
 
 
-def _program_escape(program: str, cwd: str, depth: int = 0) -> str | None:
+def _program_escape(program: str, cwd: str, depth: int = 0, argv: Sequence[str] = ()) -> str | None:
     """Whether an inline program writes what decides which checks run, or reads a secret (a run's call only)."""
     from scout.kb import hook_paths
 
@@ -2238,11 +2389,13 @@ def _program_escape(program: str, cwd: str, depth: int = 0) -> str | None:
                 if found is not None and found != "detach":
                     return found
     targets = _write_targets(joined)
+    written: list[str] = []
     for path in _inline_paths(joined):
         if _dynamic(path):
             continue  # "$" in a program's string isn't a shell variable (must-fix 2c)
         if _basename(path.rstrip("/")) in _INVOKED and path not in targets:
             continue  # scripts/scoutctl run, not written (must-fix 2d)
+        written.append(path)
         found = _check(path, False, cwd)
         if found is not None:
             return found
@@ -2253,7 +2406,84 @@ def _program_escape(program: str, cwd: str, depth: int = 0) -> str | None:
         for lit in pattern.finditer(joined):
             if not any(ch.isspace() for ch in lit[1]) and hook_paths.protected_token(lit[1]):
                 return hook_paths.INLINE_WRITE
+    # A program that removes or moves: what a call takes as a literal is judged for a git dir at it, in it or up to
+    # three levels below it (HOLDS), as `mv`/`rm -rf` of it would be (review of #985, rounds 2 and 3). What else it
+    # may take is a guess (`d = 'code'; os.rename(d, 'gone')`, its argv), so every other string it holds and every
+    # argv word is judged without a walk (NAMES): a git dir at it or in it, or one a worktree's `.git` file names
+    # below it. A join base like `/tmp` is no removal of /tmp (round 4). Neither is judged as the removal of a
+    # protected folder: a program that names the vault's top and removes a file in it passes (round 3, F2). A
+    # name without a `/` counts only when it is there in the folder the program runs in. Last, so a write the
+    # checks above refuse keeps their wording.
+    if _PROGRAM_REMOVES.search(joined) is not None:
+        taken = _removal_targets(joined)
+        for path in _removal_candidates(joined, argv, cwd, written):
+            found = _check(path, HOLDS if path in taken else NAMES, cwd)
+            if found is not None:
+                return found
     return None
+
+
+# A literal a removing call takes itself: its first argument (`shutil.rmtree('code')`, `rename 'C', …`), also as
+# `src=`/`path=` or wrapped in `Path(…)` (review of #985, round 4, 4c), or the path a pathlib call is made on
+# (`Path('code').rename(…)`). Only when the argument is that string alone: `Path('/tmp') / 'x'`, `Path('/tmp',
+# 'x')`, `'/tmp' + …` or `Path('/tmp').joinpath('x')` takes something below it, and walking the base finds Claude
+# Code's git-shaped scratch folders in /tmp (review of #985, round 4, re-review 2).
+_TAKEN_LITERAL = re.compile(
+    r"""\s*\(?\s*(?:(?:src|path|source)\s*=\s*)?
+    (?:(?:pathlib\s*\.\s*)?Path\s*\(\s*(['"])([^'"\s]+)\1\s*\)|(['"])([^'"\s]+)\3)
+    \s*(?=[,);]|$)""",
+    re.VERBOSE,
+)
+_PATH_TAKEN = re.compile(r"""\bPath\s*\(\s*(['"])([^'"\s]+)\1\s*\)\s*\.\s*(?:rename|replace|unlink|rmdir)\s*\(""")
+
+
+def _removal_targets(program: str) -> set[str]:
+    """The literals a removing program's calls take as what they remove or move (:data:`_TAKEN_LITERAL`): those
+    are walked for a git dir below (HOLDS); its other strings only looked at (NAMES)."""
+    out = {m[2] for m in _PATH_TAKEN.finditer(program)}
+    for m in _PROGRAM_REMOVES.finditer(program):
+        taken = _TAKEN_LITERAL.match(program, m.end())
+        if taken is not None:
+            out.add((taken[2] or taken[4]).strip())
+    return out
+
+
+def _program_argv(words: list[str], program: str) -> list[str]:
+    """The words an inline program gets as its argv (``python3 -c PROG code``, ``node -e PROG code``, ``ruby -e
+    PROG code``): those after the program's own word in the command. Empty when it came from elsewhere (stdin)."""
+    for i, word in enumerate(words):
+        if word == program or (word.startswith("-") and word.endswith(program) and len(word) > len(program)):
+            return words[i + 1 :]
+    # The word as the command holds it may differ from the program read out of it (`\$ARGV`): after the last
+    # -c/-e value then.
+    after = None
+    for i, word in enumerate(words):
+        if re.fullmatch(r"-[A-Za-z]*[ceEr]|--eval|--print", word):
+            after = i + 2
+        elif re.fullmatch(r"-[ceEr].+", word):
+            after = i + 1
+    return words[after:] if after is not None else []
+
+
+def _removal_candidates(program: str, argv: Sequence[str], cwd: str, written: list[str]) -> list[str]:
+    """What a removing program may take (:func:`_program_escape`): the paths already judged as written, then each
+    whitespace-free string literal and each argv word that isn't an option. One without a ``/`` only when it is
+    there in ``cwd`` (``'code'``, not ``'utf-8'``), so a program's other strings cost no walk."""
+    out = list(dict.fromkeys(written))
+    for text in [
+        *(lit[1].strip() for pattern in _PATH_LITERALS[:2] for lit in pattern.finditer(program)),
+        *(a for a in argv if not a.startswith("-")),
+    ]:
+        if not text or any(ch.isspace() for ch in text) or _dynamic(text) or text in out:
+            continue
+        if "/" in text or text.startswith("~"):
+            out.append(text)
+        elif text not in (".", ".."):
+            # A relative cwd (after a `cd sub`) is below the session's folder, as _PROTECT resolves it.
+            base = cwd if cwd.startswith("/") else os.path.join(_STATE["session_cwd"] or "", cwd)
+            if base.startswith("/") and os.path.lexists(os.path.join(base, text)):
+                out.append(text)
+    return out
 
 
 def _check(path: str, removes: WriteKind, cwd: str) -> str | None:
@@ -2384,6 +2614,16 @@ def _kb_read(
             where = cwd if stripped.chdir is None else _into(cwd, _substitute(stripped.chdir)[0])
             inputs, _lists = raw_read._archive_inputs(name, stripped.words[1:])
             targets += [(word, where, "covers") for word in inputs if word != raw_read._UNSEEN]
+        if name.startswith("python") and (_python_launch(stripped.words[1:]) or ("",))[0] == "?":
+            targets.append(("", cwd, "deny"))  # a long option the launch parse doesn't know (fail closed)
+        scoutctl = _scoutctl_args(name, stripped.words[1:])
+        loads = _python_scout_reads(name, stripped.words[1:], programs or [])
+        if scoutctl is not None or loads is not None:  # `scoutctl lab standing set t --file knowledge-base/x.md`
+            from scout.kb.other_reads import scoutctl_reads
+
+            where = cwd if stripped.chdir is None else _into(cwd, _substitute(stripped.chdir)[0])
+            words = [*scoutctl_reads(scoutctl or []), *(loads or [])]
+            targets += [(word, where, "file") for word in words]
     for word, where, how in [*targets, *roots]:
         if how == "deny":
             return KB_READ  # a program naming the KB where the scan can't judge it (_other_targets)
@@ -3251,6 +3491,86 @@ def _sender_stdin_read(
             inner = _run_escape(f"cd {shlex.quote(cwd)} && {program}" if cwd else program, depth + 1)
             if inner is not None and inner != "detach":
                 return inner
+    return None
+
+
+_SQLITE_NAMES = ("sqlite3", "sqlite")
+# sqlite3's options that take values, and how many words each takes (its shell.c). `--x` is `-x`.
+_SQLITE_TAKES = {"-init": 1, "-cmd": 1, "-separator": 1, "-newline": 1, "-nullvalue": 1, "-vfs": 1, "-mmap": 1,
+                 "-heap": 1, "-maxsize": 1, "-nonce": 1, "-escape": 1, "-pagecache": 2, "-lookaside": 2}  # fmt: skip
+_SQLITE_EXITS = ("-version", "-help")  # it prints and exits before it would read its stdin
+# Dot-commands that run a program (`.shell`, `.system`, `.excel`), read commands from a file (`.read`) or load code
+# (`.load`). sqlite3 takes any unique prefix (`.sh` runs `.shell`), so a dot-command whose name starts one of these
+# is one.
+_SQLITE_RUNS = ("shell", "system", "read", "load", "excel")
+# `.once`, `.output`, `.import`, `.trace` and `.log` run a program when their file starts with `|`; `.once -e` and
+# `-x` open one. Only `.separator`, `.mode` and `.nullvalue` take a `|` that is text.
+_SQLITE_PIPE_TEXT = ("se", "mo", "nu")
+_SQLITE_CALLS = re.compile(r"\b(?:edit|load_extension)\b", re.I)  # SQL functions that run a program or load code
+
+
+def _sqlite_runs(text: str, *, sql: bool = True) -> bool:
+    """Whether sqlite3 text (an operand, a ``-cmd`` value) may run a program or read commands from a file: a
+    dot-command line in :data:`_SQLITE_RUNS`, a ``|`` or ``-e``/``-x`` in another, or (``sql``: not the database's
+    own name) ``edit()``/``load_extension()``. Read loosely, failing closed: any line, any letter case, a
+    dot-command name with a quote or backslash."""
+    if sql and _SQLITE_CALLS.search(text):
+        return True
+    for line in re.split(r"[\r\n]", text):
+        rest = line.lstrip()
+        if not rest.startswith("."):
+            continue
+        words = rest[1:].split(None, 1)  # sqlite3 skips blanks after the dot: `. shell x` is `.shell x`
+        token = words[0] if words else ""
+        if re.search(r"[\"'\\]", token):
+            return True  # `."sh" x`: sqlite3 takes quotes off a dot-command's name too
+        name = token.casefold()
+        if name and any(full.startswith(name) for full in _SQLITE_RUNS):
+            return True
+        if "|" in rest and not name.startswith(_SQLITE_PIPE_TEXT):
+            return True
+        if name.startswith("o") and re.search(r"(?:^|\s)--?[ex](?:\s|$)", rest[1 + len(token) :]):
+            return True
+    return False
+
+
+def _sqlite_form(words: list[str], reads: list[str], segment: str, strings: list[str], fed: str | None) -> str | None:
+    """:data:`SQLITE_UNCHECKED` for a sqlite3 call in a scheduled run that takes commands the gate can't check: on its
+    stdin (no SQL operand, so it reads whatever it is handed; a pipe, a here-document, a here-string or an input
+    redirect), from a file (``-init``, ``.read``), in text the shell fills in (a ``$`` or backtick), or one that
+    runs a program (:func:`_sqlite_runs`). Its plain SQL operands are judged as before (other_reads' ``_sqlite``).
+    A stopgap that fails closed: no SQL parser."""
+    from scout.kb import raw_read
+
+    stripped = raw_read._strip(words)
+    if not stripped.words or raw_read._command_name(stripped.words[0]) not in _SQLITE_NAMES:
+        return None
+    if any(c in w for w in stripped.words[1:] for c in "$`"):
+        return SQLITE_UNCHECKED  # a word the shell fills in (or splits) at run time
+    args = [_unshield(w) for w in stripped.words[1:]]
+    plain: list[str] = []
+    texts: list[str] = []
+    exits = False
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if not a.startswith("-"):
+            plain.append(a)
+            continue
+        flag = a[1:] if a.startswith("--") else a
+        if flag == "-init":
+            return SQLITE_UNCHECKED  # its commands are in a file
+        if flag == "-cmd":
+            texts += args[i : i + 1]
+        exits = exits or flag in _SQLITE_EXITS
+        i += _SQLITE_TAKES.get(flag, 0)
+    # The database's name is judged too: an option sqlite3 reads otherwise may make it an operand.
+    if any(_sqlite_runs(t) for t in [*plain[1:], *texts]) or any(_sqlite_runs(t, sql=False) for t in plain[:1]):
+        return SQLITE_UNCHECKED
+    handed = fed is not None or bool(strings) or bool(reads) or _HD_MARK.search(segment) is not None
+    if not exits and (len(plain) < 2 or handed):
+        return SQLITE_UNCHECKED  # it reads commands from its stdin
     return None
 
 
@@ -5106,7 +5426,7 @@ def _removed_folders(words: list[str], cwd: str) -> list[tuple[str, bool]]:
         return []
     name = raw_read._command_name(stripped.words[0])
     plain = [w for w in stripped.words[1:] if not w.startswith("-")]
-    if name in ("rm", "grm", "rmdir", "grmdir", "unlink"):
+    if name in ("rm", "grm", "rmdir", "grmdir", "unlink", "trash"):
         gone = plain
     elif name in ("mv", "gmv"):
         gone = plain[:-1]
@@ -9267,7 +9587,7 @@ def _segment_escape(
                     return found
     if found is None and _PROTECT is not None:
         for program in _interpreter_programs(words, segment, strings, fed) or []:
-            found = _program_escape(program, cwd, depth)
+            found = _program_escape(program, cwd, depth, _program_argv(words, program))
             if found is not None:
                 break
     if found is None and _shell_stdin_program(words):
@@ -9292,6 +9612,8 @@ def _segment_escape(
             )
         if found is None and _KB_READ is not None:
             found = _sender_stdin_read(literal_words, segment, strings, fed, cwd, oldpwd, depth)
+        if found is None and _KB_READ is not None:
+            found = _sqlite_form(literal_words, literal_reads, segment, strings, fed)
         if found is None and _GIT_READ is not None and _KB_READ is not None:
             found = _git_read(literal_words, cwd, oldpwd)
         if found is None and _GIT_READ is not None and _KB_READ is not None:

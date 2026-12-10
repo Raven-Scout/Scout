@@ -2074,6 +2074,8 @@ def _kb_run(
         raise
     assert isinstance(out, Output)
     audit(vault, who, args[0], args, out)
+    for line in out.resolution:  # what a graph verb's name resolved to (#968): stderr keeps --json parseable
+        print(line, file=sys.stderr if as_json else sys.stdout)
     if as_json:
         print(json.dumps(out.data, indent=2, default=str))
     elif out.raw is not None:
@@ -2591,27 +2593,66 @@ def kb_path(
 def kb_neighbors(
     name: str | None = typer.Argument(None, help="Seed entity name."),
     name_opt: str | None = typer.Option(None, "--name", help="Seed entity name."),
-    depth: int = typer.Option(2, "--depth", help="Max hop depth (default 2)."),
+    depth: int | None = typer.Option(None, "--depth", help="Max hop depth (default 2)."),
     rels: str | None = typer.Option(
         None, "--rels", "--rel-types", help="Comma-separated relationship types to follow."
     ),
     node_types: str | None = typer.Option(None, "--node-types", help="Comma-separated target entity types to keep."),
-    limit: int | None = typer.Option(None, "--limit", help="Maximum neighbors to return."),
+    limit: int | None = typer.Option(None, "--limit", help="Maximum neighbors to return (--ranked: default 15)."),
+    ranked: bool = typer.Option(
+        False,
+        "--ranked",
+        help="Rank notes of any layer by a walk over typed edges and body links, instead of the typed BFS.",
+    ),
+    seeds: list[str] | None = typer.Option(None, "--seed", help="--ranked: another seed name (repeatable)."),
+    layer: str | None = typer.Option(
+        None, "--layer", help="--ranked: comma-separated layers or knowledge-base folders to keep (people,sources)."
+    ),
+    typed_only: bool = typer.Option(
+        False, "--typed-only", help="Today's typed BFS, even with --ranked (what ranked will default over)."
+    ),
+    typed_walk: bool = typer.Option(False, "--typed-walk", help="--ranked: walk typed edges only, no body links."),
+    all_notes: bool = typer.Option(
+        False, "--all-notes", help="--ranked: return notes from the whole vault, not only the KB root."
+    ),
     reader: str | None = _R,
     as_json: bool = _J,
     repo: Path | None = _REPO,
     kb_root: str | None = _KBR,
     schema: str | None = _SCH,
 ) -> None:
-    """Multi-hop typed neighbourhood around an entity via the active KBBackend, labelled."""
+    """Multi-hop typed neighbourhood around an entity via the active KBBackend, labelled.
+
+    With --ranked: the top notes of any layer under the KB root around the seeds, by a personalised
+    PageRank over typed edges and body links, each with its score and why. --typed-only keeps
+    today's typed BFS, with or without --ranked.
+    """
     args = _kb_args("neighbors", dict(locals()))
-    from scout.kb.read import cmd_neighbors
+    from scout.kb.read import UsageError, cmd_neighbors, cmd_neighbors_ranked
 
     seed = name_opt or name
+    walk = ranked and not typed_only
+    walk_flags = {
+        "--seed": bool(seeds),
+        "--layer": layer is not None,
+        "--typed-walk": typed_walk,
+        "--all-notes": all_notes,
+    }
+    bfs_flags = {"--depth": depth is not None, "--rels": rels is not None, "--node-types": node_types is not None}
 
     def body(who: str, vault: Path) -> object:
         _need(seed, "NAME")
-        return cmd_neighbors(vault, who, str(seed), depth, rels, node_types, limit, kb_root, schema)
+        if walk:
+            if used := [f for f, on in bfs_flags.items() if on]:
+                raise UsageError(f"{', '.join(used)} only apply to the typed BFS, not --ranked (add --typed-only)")
+            names = [str(seed), *(seeds or [])]
+            budget = 15 if limit is None else limit
+            return cmd_neighbors_ranked(vault, who, names, budget, layer, typed_walk, all_notes, kb_root, schema)
+        if used := [f for f, on in walk_flags.items() if on]:
+            why = "--typed-only runs the typed BFS" if ranked else "they need --ranked"
+            raise UsageError(f"{', '.join(used)} only apply to the ranked walk: {why}")
+        hops = 2 if depth is None else depth
+        return cmd_neighbors(vault, who, str(seed), hops, rels, node_types, limit, kb_root, schema)
 
     _kb_run(args, reader, repo, as_json, body, kb_root)
 
@@ -2643,6 +2684,73 @@ def kb_paths(
         _need(src, "SOURCE")
         _need(dst, "TARGET")
         return cmd_paths(vault, who, str(src), str(dst), hops, rels, k, kb_root, schema)
+
+    _kb_run(args, reader, repo, as_json, body, kb_root)
+
+
+@kb_app.command("via", context_settings={"ignore_unknown_options": True})
+def kb_via(
+    chain: list[str] | None = typer.Argument(
+        None,
+        metavar="START STEP... [--and START STEP...] [--exclude-hubs[=N]]",
+        help="A start entity (a name, alias, path, wikilink or partial name), then one or more steps.",
+        show_default=False,
+    ),
+    max_depth: int = typer.Option(4, "--max-depth", help="Most hops a STEP+ closure takes (default 4)."),
+    status: str | None = typer.Option(
+        None, "--status", help="Keep members with these statuses (comma-separated); 'open' = not done/archived/closed."
+    ),
+    type_: str | None = typer.Option(None, "--type", help="Keep members of these entity types (comma-separated)."),
+    limit: int = typer.Option(
+        50, "--limit", help="Most members returned, fewest hops first (default 50; 0 = all). Says when it cut."
+    ),
+    reader: str | None = _R,
+    as_json: bool = _J,
+    repo: Path | None = _REPO,
+    kb_root: str | None = _KBR,
+    schema: str | None = _SCH,
+) -> None:
+    """Shared people, people on both, blast radius.
+
+    Exact sets from typed relationship chains, with evidence. Use it for "which projects share a
+    person with X", "who worked on both X and Y" and "what does a slip of X affect": it follows a
+    chain of relationship types from START and returns every entity at the end, each with its hop
+    count and the nodes that connect it (no ranking; --limit caps how many come back).
+
+    \b
+    STEP is REL[,REL...][+][:TYPE[,TYPE...]]:
+      REL     a relationship type as frontmatter writes it (works_on), or 'any';
+              inverses count too (worked_on_by is works_on read backwards)
+      +       follow the step 1 to --max-depth times (a transitive closure)
+      :TYPE   keep only entities of these types at the end of the step
+
+    \b
+    Examples:
+      kb via "Project A" any:person any:project --status open --exclude-hubs
+          other open projects that share a person with Project A, and who connects them
+      kb via "Project A" any:person --and "Project B" any:person --exclude-hubs
+          people linked to both projects (--and intersects two chains)
+      kb via "Project A" dependency_of,blocks+ --max-depth 4 --status open
+          everything a slip of Project A reaches through dependencies, with hop counts
+
+    --exclude-hubs[=N] never passes through or returns a non-project entity linked to more than N open
+    projects (default: a quarter of them, at least 4), such as the vault's owner, and lists what it left out.
+    """
+    args = _kb_args("via", dict(locals()))
+    from scout.kb.read import cmd_via
+
+    def body(who: str, vault: Path) -> object:
+        return cmd_via(
+            vault,
+            who,
+            chain or [],
+            max_depth=max_depth,
+            status=status,
+            types=type_,
+            limit=limit,
+            kb_root=kb_root,
+            schema=schema,
+        )
 
     _kb_run(args, reader, repo, as_json, body, kb_root)
 
@@ -4262,6 +4370,52 @@ def _register_schedule() -> None:
             typer.echo(f"failed: {(ev.payload or {}).get('error', 'unknown')}", err=True)
             raise typer.Exit(code=1)
         typer.echo(f"fired: {slot_key}")
+
+    @schedule_app.command("run-once")
+    def cli_schedule_run_once(
+        kind: str = typer.Argument(..., help="briefing, consolidation, dreaming or research."),
+        as_json: bool = typer.Option(
+            False,
+            "--json",
+            help="Also print the result as one JSON object on stdout, with a stable `reason` code when refused.",
+        ),
+    ) -> None:
+        """Start one run of KIND now that belongs to no schedule: no schedule's timing changes.
+
+        Refused, not queued, while a run is going or a usage limit holds the runs.
+
+        With --json, stdout is one object: {"ok": true, "kind", "mode", "runner", "pid"} when it started, or
+        {"ok": false, "kind", "reason", "error"} when refused. `reason` is one of unknown_kind, lock_held,
+        run_live, run_starting, usage_limit or spawn_failed, a code to switch on where `error` is words that can
+        change. The exit code and the `failed: …` line on stderr are the same with or without it.
+        """
+        import json as _json
+
+        from scout.scripts.schedule_tick import run_once as _run_once
+
+        ev = _run_once(kind)
+        payload = ev.payload or {}
+        if ev.kind == "oneoff.failed":
+            error = payload.get("error", "unknown")
+            if as_json:
+                record = {"ok": False, "kind": kind, "reason": payload.get("reason", "unknown"), "error": error}
+                typer.echo(_json.dumps(record))
+            typer.echo(f"failed: {error}", err=True)
+            raise typer.Exit(code=1)
+        if as_json:
+            typer.echo(
+                _json.dumps(
+                    {
+                        "ok": True,
+                        "kind": kind,
+                        "mode": payload.get("mode"),
+                        "runner": payload.get("runner"),
+                        "pid": payload.get("pid_spawned"),
+                    }
+                )
+            )
+            return
+        typer.echo(f"started: {payload.get('mode', kind)} (pid {payload.get('pid_spawned', '?')})")
 
     @schedule_app.command("install-plist")
     def cli_schedule_install_plist(
@@ -8970,6 +9124,7 @@ _DELEGATE_COMMANDS = frozenset(
                 "path",
                 "paths",
                 "neighbors",
+                "via",
                 "backlinks",
                 "link-gaps",
                 "name-lookup",

@@ -108,39 +108,6 @@ struct PageLayoutTests {
         }
     }
 
-    // MARK: - Action Items filter row
-
-    @Test("the Action Items filter row fits beside its controls at every width")
-    func actionItemsFilterRowFits() {
-        var filter = ActionItemsFilter(kinds: [.urgent, .watching, .digest], status: .snoozed, searchText: "")
-        let binding = Binding(get: { filter }, set: { filter = $0 })
-        let minimum = LayoutHarness.minimumWidth(of: FilterChipsView(filter: binding), height: 40)
-        // The view switch, View menu and Select beside it, plus the row's
-        // padding: what the filters can never have.
-        let besideIt: CGFloat = 400
-        for window in LayoutSize.windowWidths {
-            let available = LayoutSize.pageWidth(window: window) - besideIt
-            #expect(minimum <= available, "filters need \(minimum) pt; \(available) pt left at a \(window) pt window")
-        }
-    }
-
-    @Test("the compact menus name what is chosen")
-    func filterMenuTitles() {
-        #expect(FilterChipsView.kindMenuTitle(for: []) == "Sections: All")
-        #expect(FilterChipsView.kindMenuTitle(for: [.watching]) == "Sections: Watching")
-        // Listed in chip order, not set order.
-        #expect(FilterChipsView.kindMenuTitle(for: [.digest, .urgent, .todo]) == "Sections: Urgent + 2")
-        #expect(FilterChipsView.statusTitle(.snoozed) == "Snoozed")
-    }
-
-    /// UI audit T4: "Done" was both a status filter and a section chip. The status owns the word.
-    @Test("Done names one control: the status filter, not a section chip too")
-    func doneIsOnlyAStatus() {
-        #expect(ActionItemsFilter.Status.allCases.map(FilterChipsView.statusTitle).contains("Done"))
-        #expect(!FilterChipsView.kindOptions.map(\.label).contains("Done"))
-        #expect(!FilterChipsView.kindOptions.map(\.kind).contains(.done))
-    }
-
     // MARK: - Sessions header and detail pane
 
     @Test("the Sessions header never wraps its title and fits the board's width")
@@ -148,14 +115,8 @@ struct PageLayoutTests {
         let vault = try await Self.loadedVault(); defer { vault.tearDown() }
         let service = vault.state.sessionIndexService
         let index = try #require(service.index)
-        var mode = SessionsViewMode.board
-        // The longest project name chosen: the menu label is at its widest.
-        var filter = SessionsFilter()
-        filter.projectKey = index.projects.max { $0.name.count < $1.name.count }?.key
-        let header = SessionsHeader(
-            viewMode: Binding(get: { mode }, set: { mode = $0 }),
-            filter: Binding(get: { filter }, set: { filter = $0 }),
-            counts: [:], projects: SessionsLayout.menuProjects(index: index), service: service)
+        // The counts line at its longest: every section has sessions.
+        let header = SessionsHeader(summary: SessionsPage(index: index).summary, service: service)
 
         let minimum = LayoutHarness.minimumWidth(of: header, height: 400)
         let title = LayoutHarness.size(of: Text("Sessions").font(DS.font(.display, .serif, weight: .medium)),

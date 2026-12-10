@@ -25,9 +25,9 @@ private enum W {
     }
 
     static func finding(_ id: String, _ severity: String = "yellow", summary: String = engineSummary,
-                        since: String? = nil, until: String? = nil) -> RunHealth.Finding {
+                        since: String? = nil, until: String? = nil, cause: String? = nil) -> RunHealth.Finding {
         .init(id: id, severity: severity, since: since, summary: summary, fix: engineFix, source: "ledger",
-              detail: "ENGINE-DETAIL exit 1", log: ".scout-logs/example.log", until: until)
+              detail: "ENGINE-DETAIL exit 1", log: ".scout-logs/example.log", until: until, cause: cause)
     }
 
     static func run(_ slot: String = "morning-briefing", outcome: String = "ok", failureClass: String? = "ok",
@@ -225,6 +225,15 @@ struct HealthCardWordsTests {
                                            context: W.context())
         #expect(stale.title == "Evening dreaming hasn't run for 5 hours")
         #expect(stale.action == .checkAgain)
+        #expect(stale.line == "Make sure this Mac is awake at its scheduled time, then check again.")
+        // A Skip schedule whose runs the engine dropped because the Mac was asleep: the hint is Skip's own,
+        // known by the engine's cause, never by its wording (the shared fixture holds the real finding).
+        let asleep = HealthPlainWords.words(
+            for: W.finding("slot.stale:dreaming-evening", since: "2026-11-16T10:30:00Z", cause: "asleep_skip"),
+            context: W.context())
+        #expect(asleep.title == "Evening dreaming hasn't run for 5 hours")
+        #expect(asleep.line == RunOutcomeDisplay.skipAsleepFix)
+        #expect(asleep.line?.contains("Run late") == true)
         let never = HealthPlainWords.words(for: W.finding("slot.never_fired:dreaming-evening"), context: W.context())
         #expect(never.title == "Evening dreaming hasn't run yet" && never.action == .checkAgain)
 

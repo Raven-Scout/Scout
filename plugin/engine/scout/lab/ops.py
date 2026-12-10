@@ -413,8 +413,10 @@ def understanding_set(vault: Path, slug: str, prose: str) -> None:
 
 
 def standing_set(vault: Path, slug: str, prose: str, now: _dt.datetime | None = None) -> None:
-    """Write ``## Where it stands`` and stamp it: ``standing_as_of`` is now, ``standing_covers`` the keys of the
-    items dated today (read as a full reader), so a result landing later the same day still reads as newer."""
+    """Write ``## Where it stands`` and stamp it: ``standing_as_of`` is now, ``standing_covers`` the items dated
+    today (read as a full reader), so a result landing later the same day still reads as newer. Each is recorded
+    as :func:`scout.lab.feed.cover_digest` (keyed by its title), never its key: the page may be ``normal`` and
+    the item a private study."""
     from scout.lab import feed, studies
     from scout.lab.summary import _timeline_entries
 
@@ -422,7 +424,7 @@ def standing_set(vault: Path, slug: str, prose: str, now: _dt.datetime | None = 
 
     def fn(text: str, thread: Thread) -> str:
         items = feed.build(vault, thread, _timeline_entries(vault, slug), studies.scan(vault), lambda _rel: True).items
-        covers = [item.key for item in items if item.date and item.date[:10] == when[:10]]
+        covers = [feed.cover_digest(slug, i) for i in items if i.date and i.date[:10] == when[:10]]
         out = writer.set_standing(text, prose)
         out = writer.set_frontmatter(out, standing_as_of=when.replace(" ", "T"))
         return writer.set_frontmatter_list(out, "standing_covers", covers)
@@ -472,6 +474,10 @@ def timeline_add(
 # --- proposals -------------------------------------------------------------------------
 
 
+# Proposed threads that may await the owner before `lab propose` refuses more (`lab.max_open_proposals`).
+DEFAULT_MAX_OPEN_PROPOSALS = 10
+
+
 def _lab_settings(vault: Path) -> dict[str, Any]:
     raw = config.load_config(vault).get("lab")
     return raw if isinstance(raw, dict) else {}
@@ -516,7 +522,7 @@ def propose(
     parsed = parse_front_page(slug, page)
     entry = TimelineEntry(when, "proposal", [f"**Proposed:** {question}"])
     timeline_text = writer.prepend_timeline(writer.new_timeline(slug, title, parsed.visibility), entry)
-    limit = int(_lab_settings(vault).get("max_open_proposals", 5))
+    limit = int(_lab_settings(vault).get("max_open_proposals", DEFAULT_MAX_OPEN_PROPOSALS))
     folder = paths.thread_dir(vault, slug)
     if migration:
         from scout.lab import migration as lab_migration

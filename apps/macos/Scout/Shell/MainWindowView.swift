@@ -54,6 +54,11 @@ struct MainWindowView: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 AppUpdateBanner(updates: updates)
             }
+            // Nothing in the column, the page or the banner above it, may set
+            // its minimum height: either made the split view taller than the
+            // window, and the top of both columns slid under the title bar
+            // (`pageFitsWindowHeight`). After the banner's inset, so it counts.
+            .pageFitsWindowHeight()
             .background(PaperBackdrop())
             .environmentObject(appState.vaultUndo)
             .overlay(alignment: .bottomTrailing) {

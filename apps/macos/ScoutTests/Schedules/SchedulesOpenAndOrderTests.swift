@@ -2,8 +2,9 @@ import Foundation
 import Testing
 @testable import Scout
 
-/// The Schedules page lists schedules by time of day, opens on the schedule
-/// the app already holds, and counts nothing it hasn't loaded.
+/// The Schedules page orders schedules that share a moment by time of day and
+/// name, opens on the schedule the app already holds, and says nothing about
+/// a schedule it hasn't loaded.
 
 private func slot(_ key: String, at time: String, type: SlotType = .consolidation) -> Slot {
     Slot(key: key, type: type, runner: "run-scout.sh", firesAtLocal: time,
@@ -50,19 +51,6 @@ struct SchedulesOrderTests {
         #expect(SchedulesOrder.byTimeOfDay([]).isEmpty)
     }
 
-    @Test("every view and the arrow keys get the filtered list in time order")
-    func listedSlotsAreFilteredThenOrdered() {
-        let listed = [slot("evening-consolidation", at: "19:40"), slot("research", at: "15:10", type: .research),
-                      slot("midday-consolidation", at: "12:20"), slot("morning-briefing", at: "06:50", type: .briefing)]
-        let all = SchedulesView.listedSlots(listed, filter: .all)
-        #expect(all.map(\.key) == ["morning-briefing", "midday-consolidation", "research", "evening-consolidation"])
-        #expect(SchedulesView.listedSlots(listed, filter: .type(.consolidation)).map(\.key)
-                == ["midday-consolidation", "evening-consolidation"])
-        // The arrow keys walk the rows as drawn: a new, unsaved one first.
-        let draft = SchedulesView.makeNewDraftSlot(key: "new-slot-1")
-        #expect(SchedulesMasterTable.keyboardOrder(slots: all, newDraftSlot: draft)
-                == ["new-slot-1", "morning-briefing", "midday-consolidation", "research", "evening-consolidation"])
-    }
 }
 
 // MARK: - Opening the page on a held schedule
@@ -244,38 +232,57 @@ struct SchedulesHeldScheduleTests {
     }
 }
 
-// MARK: - Header and chips before the schedule is known
+// MARK: - The header's sentence before the page knows enough to say one
 
 @Suite("Schedules — header before and after the first load")
 @MainActor
 struct SchedulesHeaderTextTests {
-    @Test("before the first load the header counts nothing")
-    func noCountsBeforeFirstLoad() {
-        #expect(SchedulesHeader.subtitle(isLoaded: false, slotCount: 0, typeCount: 0, time: "10:00") == nil)
-        // A failed reload leaves the old list in the service: still no counts.
-        #expect(SchedulesHeader.subtitle(isLoaded: false, slotCount: 3, typeCount: 2, time: "10:00") == nil)
+    static let next = "Next: Morning briefing at 08:00, in 20 minutes."
+    static let held = "Paused: runs start again at 15:00."
+
+    @Test("before the schedule is read the header says nothing, least of all that there are no schedules")
+    func nothingBeforeFirstLoad() {
+        #expect(SchedulesHeader.subtitle(isLoaded: false, slotCount: 0, historyLoaded: true, held: nil, next: nil) == nil)
+        // A failed reload leaves the old list in the service: still nothing.
+        #expect(SchedulesHeader.subtitle(isLoaded: false, slotCount: 3, historyLoaded: true, held: nil,
+                                         next: Self.next) == nil)
     }
 
     @Test("a loaded schedule with nothing in it says so in words, with no zero")
     func emptyScheduleSaysSo() throws {
-        let text = try #require(SchedulesHeader.subtitle(isLoaded: true, slotCount: 0, typeCount: 0, time: "10:00"))
+        let text = try #require(SchedulesHeader.subtitle(isLoaded: true, slotCount: 0, historyLoaded: false,
+                                                         held: nil, next: nil))
         #expect(text == "Nothing is scheduled yet.")
         #expect(!text.contains("0"))
     }
 
-    @Test("a loaded schedule shows its counts")
-    func loadedCounts() {
-        #expect(SchedulesHeader.subtitle(isLoaded: true, slotCount: 3, typeCount: 2, time: "10:00")
-                == "3 active · 2 types · now 10:00")
-        #expect(SchedulesHeader.subtitle(isLoaded: true, slotCount: 1, typeCount: 1, time: "10:00")
-                == "1 active · 1 type · now 10:00")
+    @Test("no start is promised until the run history says whether runs are paused")
+    func waitsForTheRunHistory() {
+        #expect(SchedulesHeader.subtitle(isLoaded: true, slotCount: 3, historyLoaded: false, held: nil,
+                                         next: Self.next) == nil)
+        #expect(SchedulesHeader.subtitle(isLoaded: true, slotCount: 3, historyLoaded: true, held: nil,
+                                         next: Self.next) == Self.next)
     }
 
-    @Test("the filter chips wait for a loaded schedule with something in it")
-    func chipsNeedALoadedSchedule() {
-        #expect(!SchedulesView.showsFilterChips(loadState: .notLoaded, slotCount: 0))
-        #expect(!SchedulesView.showsFilterChips(loadState: .failed("no engine"), slotCount: 3))
-        #expect(!SchedulesView.showsFilterChips(loadState: .loaded, slotCount: 0))
-        #expect(SchedulesView.showsFilterChips(loadState: .loaded, slotCount: 3))
+    @Test("while runs are paused the header says when they start again, not what is next")
+    func pausedSaysWhenRunsResume() {
+        #expect(SchedulesHeader.subtitle(isLoaded: true, slotCount: 3, historyLoaded: true, held: Self.held,
+                                         next: Self.next) == Self.held)
+    }
+
+    @Test("schedules that can never start say so")
+    func nothingToRun() {
+        #expect(SchedulesHeader.subtitle(isLoaded: true, slotCount: 2, historyLoaded: true, held: nil, next: nil)
+                == "Nothing is scheduled to run.")
+    }
+
+    @Test("the one-off run buttons show on a loaded schedule, and only once the engine can start such a run")
+    func oneOffRunsAreGated() {
+        #expect(OneOffRuns.engineCanStartThem)
+        #expect(SchedulesView.showsOneOffRuns(loadState: .loaded))
+        #expect(!SchedulesView.showsOneOffRuns(loadState: .loaded, engineCanStartThem: false))
+        #expect(SchedulesView.showsOneOffRuns(loadState: .loaded, engineCanStartThem: true))
+        #expect(!SchedulesView.showsOneOffRuns(loadState: .notLoaded, engineCanStartThem: true))
+        #expect(!SchedulesView.showsOneOffRuns(loadState: .failed("no engine"), engineCanStartThem: true))
     }
 }

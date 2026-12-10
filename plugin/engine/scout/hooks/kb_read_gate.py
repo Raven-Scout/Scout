@@ -74,9 +74,11 @@ from scout.kb.live_run import (
     _SUBST_NAME,
     _VAR,
     FOLLOWS,
+    HOLDS,
     MATCH,
     MATCH_FOLDER,
     MATCH_NAME,
+    NAMES,
     PREFIX,
     TREE,
     FoundWrite,
@@ -254,9 +256,10 @@ def _deny_engine(form: str) -> str:
 
 def _deny_git_dir(form: str) -> str:
     return (
-        f"{MARK} A scheduled run doesn't write into the vault's git folder or git's own files ({form}) with a file "
-        "tool or the shell: git's hooks and config live there. Use git commands, and commit with "
-        "`scripts/git-safe-commit.sh`."
+        f"{MARK} A scheduled run doesn't write into a git folder or git's own files ({form}) with a file tool or "
+        "the shell: the vault's, another repository's, or any folder shaped like one (a `HEAD` beside `objects/` "
+        "and `refs/`). git's hooks and config live there. Use git commands, and in the vault commit with "
+        "`scripts/git-safe-commit.sh`; if this folder isn't a repository, write somewhere else."
     )
 
 
@@ -265,6 +268,15 @@ def _deny_built_command(form: str) -> str:
         f"{MARK} In a scheduled run, a program doesn't start {form} (an argument list from variables, joins or its "
         "operands) when the command names git, a knowledge-base/ path or a file that decides Scout's checks: the gate "
         "can't tell what it runs. Spell the command out as a list of literals, or run it from the shell."
+    )
+
+
+def _deny_sqlite_unchecked(form: str) -> str:
+    return (
+        f"{MARK} In a scheduled run, sqlite3 runs only SQL the gate can read on its own command line ({form}): no "
+        "commands piped into it, from a here-document, a here-string or a `<` file, `-init` or `.read`, and no "
+        "`.shell`, `.system`, `edit()` or other dot-command or function that runs a program. Give the database and "
+        "each statement as plain arguments (`sqlite3 db.sqlite 'select …;'`)."
     )
 
 
@@ -305,6 +317,14 @@ def _deny_too_many(form: str) -> str:
     return (
         f"{MARK} This shell command names more files than Scout's gate checks in one call ({form}). Split it into "
         "smaller commands."
+    )
+
+
+def _deny_too_big(form: str) -> str:
+    return (
+        f"{MARK} This command removes or moves a folder with more below it than Scout's gate can look through for "
+        f"a git repository in one call ({form}). Splitting the command doesn't help: name a narrower folder, the "
+        "files or subfolders you mean to remove or move."
     )
 
 
@@ -555,7 +575,7 @@ def _deny_path_word(form: str) -> str:
 
 def _deny_skip_form(form: str) -> str:
     from scout.kb import hook_paths as hp
-    from scout.kb.live_run import BUILT_COMMAND, GIT_FORM, PATH_FORM
+    from scout.kb.live_run import BUILT_COMMAND, GIT_FORM, PATH_FORM, SQLITE_UNCHECKED
 
     if form.startswith(GIT_FORM):
         return _deny_git_form(form)
@@ -566,6 +586,7 @@ def _deny_skip_form(form: str) -> str:
 
     by_form = {
         hp.TOO_MANY: _deny_too_many,
+        hp.TOO_BIG: _deny_too_big,
         hp.UNRESOLVED: _deny_unresolved,
         hp.LINKS_UNSEEN: _deny_links_unseen,
         hp.INLINE_WRITE: _deny_inline_write,
@@ -581,6 +602,7 @@ def _deny_skip_form(form: str) -> str:
         hp.RUNNER_SCRIPTS: _deny_engine,
         hp.INSTALLED_SCRIPTS: _deny_engine,
         BUILT_COMMAND: _deny_built_command,
+        SQLITE_UNCHECKED: _deny_sqlite_unchecked,
         hp.PYTHON_STARTUP: _deny_python_startup,
         hp.STARTUP: _deny_startup,
         hp.HARD_LINK: _deny_hard_link,
@@ -967,6 +989,12 @@ def _decide_bash(
             TREE: hook_paths.tree_write_protected,
             FOLLOWS: hook_paths.follows_links_protected,
             PREFIX: hook_paths.prefix_write_protected,
+            # A removing call's own literal: the walk (three levels), and a linked git dir at any depth below it, as
+            # NAMES finds (review of #985, round 4, 4b).
+            HOLDS: lambda path, vault, env: (
+                hook_paths.holds_bare_repository(path, env) or hook_paths.names_linked_git_dir(path, env, vault)
+            ),
+            NAMES: lambda path, vault, env: hook_paths.names_linked_git_dir(path, env, vault),
         }.get(str(removes), removal_of if removes else hook_paths.protected_write)
         # A glob writes (or removes) whatever it matches: judge each match, and the literal spelling.
         targets = _glob_targets(target)
@@ -2209,11 +2237,13 @@ def run(
 
 
 def _run(*, stdin: IO[str] | None, env: Mapping[str, str] | None) -> dict[str, Any] | None:
+    from scout.kb import hook_paths
     from scout.kb.reader import is_scheduled, resolve_reader
 
     env = os.environ if env is None else env
     if not is_scheduled(env):
         return None  # the owner's own session: never gated
+    hook_paths.begin_removal_walks()  # one call's budget for the git-dir walks of removals (#985, round 3, F1)
     src = stdin if stdin is not None else sys.stdin
     try:
         payload = json.load(src)
