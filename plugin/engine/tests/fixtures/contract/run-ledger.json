@@ -4,6 +4,7 @@
     "evaluated_at": "2026-11-16T12:00:00Z",
     "findings": [
       {
+        "cause": null,
         "detail": null,
         "fix": "Run `scoutctl gates probe` to see which setting, and remove or rename it in your Claude settings' env, or run Scout where the check's network sandbox is available (macOS). Runs resume on their own once `scoutctl gates probe` passes.",
         "id": "gates.probe_unsafe",
@@ -15,6 +16,7 @@
         "until": null
       },
       {
+        "cause": null,
         "detail": null,
         "fix": "Read that run's log (the `integrity check:` lines name the files and the restoring commit) and its session, to see what made it change them.",
         "id": "run.integrity_restored",
@@ -26,6 +28,7 @@
         "until": null
       },
       {
+        "cause": null,
         "detail": null,
         "fix": "Look in the run's log for the denied calls. If a phase keeps needing something the gate refuses, run `scoutctl agent-runtime check --slot evening-consolidation`; if the denials kept private files private, there is nothing to do.",
         "id": "agent_runtime.denied_calls",
@@ -37,6 +40,7 @@
         "until": null
       },
       {
+        "cause": null,
         "detail": null,
         "fix": "Read the failed run's log (.scout-logs/research-2026-11-16_04-58.log). This clears when that schedule next finishes a run, or run it again now.",
         "id": "runs.failed_today",
@@ -48,6 +52,7 @@
         "until": null
       },
       {
+        "cause": null,
         "detail": null,
         "fix": "Nothing to fix if Agnes runs that work. To stop the overlap, give each slot one place to run.",
         "id": "lease.held",

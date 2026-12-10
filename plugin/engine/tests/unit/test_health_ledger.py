@@ -346,6 +346,7 @@ def test_report_to_dict_shape(tmp_path):
             "detail": None,
             "log": None,
             "until": None,
+            "cause": None,
         }
     ]
     assert set(d) == {"severity", "evaluated_at", "last_ok_at", "findings", "slots"}

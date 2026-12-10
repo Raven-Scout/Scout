@@ -387,6 +387,7 @@ def test_a_run_dropped_because_the_mac_was_asleep_is_a_note_not_a_warning(vault)
         "and the schedule is set to Skip."
     )
     assert "Run late" in note.fix
+    assert note.cause == "asleep_skip" and note.to_dict()["cause"] == "asleep_skip"
 
 
 def test_the_asleep_note_clears_once_the_slot_runs_again_or_a_day_passes(vault):
@@ -409,6 +410,8 @@ def test_a_stale_skip_slot_says_its_runs_were_dropped_because_the_mac_was_asleep
         "the Mac was asleep or off at their time, and it is set to Skip."
     )
     assert "Run late" in stale.fix
+    assert stale.cause == "asleep_skip"
+    assert all(x.cause is None for i, x in f.items() if not i.endswith(":weekly-research"))
     # Older than a day: no separate note.
     assert "slot.asleep_skipped:weekly-research" not in f
 
