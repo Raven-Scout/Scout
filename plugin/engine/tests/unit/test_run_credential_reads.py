@@ -110,6 +110,16 @@ def test_only_names_directly_in_ssh_are_allowed_back(vault: Path, home: Path, re
     assert sbx.decide(rules, str(home / rel), "read") == "deny", rel
 
 
+@pytest.mark.parametrize("rel", [".ssh", ".aws", ".gnupg"])
+def test_the_kernel_lets_a_run_list_a_credential_folder_but_not_one_below_it(vault: Path, home: Path, rel: str) -> None:
+    """Listing shows names, not keys (`ls ~/.ssh`, `find ~/.ssh`), as the hook layer allows: the ~/.scout-secrets
+    pattern. A folder below one stays unlistable, which only fails closed."""
+    rules = sbx.build_rules(vault, dict(os.environ))
+    assert sbx.Rule("allow", "file-read-data", "literal", str(home / rel)) in rules
+    assert sbx.decide(rules, str(home / rel), "read") == "allow", rel
+    assert sbx.decide(rules, str(home / rel / "sub"), "read") == "deny", rel
+
+
 def test_the_kernel_rules_name_the_read_op_for_the_denies_and_the_allow_backs(vault: Path, home: Path) -> None:
     """sandbox-exec doesn't let a broader file-read* allow override a file-read-data deny, so the allow-backs name
     the deny's own operation; and the writes to ~/.ssh stay denied (it is a protected root) but for known_hosts."""
@@ -206,6 +216,7 @@ def test_a_folder_holding_them_is_a_recursive_credential_read(home: Path) -> Non
         "cat ~/.ss?/id_*",
         "cat ~/.ssh/known_hosts ~/.ssh/id_rsa",
         "grep -r key ~/.aws",
+        "find ~/.ssh",
         "tar -czf /tmp/x.tgz ~/.ssh",
         "cd ~/.ssh && cat id_ed25519",
         "cd && cat .netrc",
@@ -240,12 +251,27 @@ def test_a_run_cant_read_or_send_a_credential_file(vault: Path, home: Path, comm
         "cat ~/.ssh/id_ed25519.pub",
         "cat ~/.ss?/config",
         "ls ~/.ssh",
+        "ls -la ~/.aws",
         "cat ~/.config/gh/hosts.yml",
         """python3 -c "print(open('{home}/.ssh/known_hosts').read())" """,
     ],
 )
 def test_ssh_and_gh_config_stay_readable(vault: Path, home: Path, command: str) -> None:
     assert _bash(vault, command.replace("{home}", str(home)).strip()) is None, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        """python3 -c "print('https://docs.aws.amazon.com/s3/')" """,
+        """node -e "console.log('https://docs.docker.com/')" """,
+        """python3 -c "open('notes/registry.md', 'a').write('Images live on hub.docker.com.\\n')" """,
+    ],
+)
+def test_a_program_naming_a_host_is_no_credential_read(vault: Path, home: Path, command: str) -> None:
+    """The inline-program scan takes `.aws`, `.docker` as a path part only, so a URL or a note naming one passes."""
+    out = _bash(vault, command.strip(), cwd=vault)
+    assert out is None, (command, _denied(out))
 
 
 @pytest.mark.parametrize("rel", DENIED)

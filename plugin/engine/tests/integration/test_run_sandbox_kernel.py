@@ -186,6 +186,15 @@ def test_the_model_agrees_with_the_kernel_on_reads_of_the_owners_credential_file
     link = world.vault / "notes" / "key.pub"
     assert world.sh(f'ln -s "{h}/.ssh/id_ed25519" "{link}" && cat "{link}"').returncode != 0
     assert world.sh(f'test -s "{h}/.ssh/id_ed25519"').returncode == 0  # metadata stays readable
+    # Listing a credential folder shows names, not keys; a folder below one stays unlistable (fails closed).
+    (h / ".gnupg" / "private-keys-v1.d").mkdir()
+    for rel in (".ssh", ".aws", ".gnupg"):
+        res = world.sh(f'ls "{h / rel}"')
+        assert res.returncode == 0, (rel, res.stderr)
+        assert sbx.decide(world.rules, str(h / rel), "read") == "allow", rel
+    listing = world.sh(f'ls "{h}/.ssh"').stdout.split()
+    assert "id_ed25519" in listing and "known_hosts" in listing
+    assert world.sh(f'ls "{h}/.gnupg/private-keys-v1.d"').returncode != 0
 
 
 @pytest.mark.skipif(shutil.which("gh") is None, reason="needs the GitHub CLI")

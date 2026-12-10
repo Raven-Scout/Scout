@@ -420,6 +420,10 @@ def build_rules(
     for home in hook_paths.homes(env):
         for rel in hook_paths.CREDENTIAL_TREES:
             secrets += [Rule("deny", "file-read-data", "subpath", form) for form in _forms(str(home / rel), env)]
+            # Listing the folder itself shows names, not keys, as the hook layer allows (`ls ~/.ssh`, `find ~/.ssh`
+            # without -exec): the ~/.scout-secrets pattern. A folder below it (~/.gnupg/private-keys-v1.d) stays
+            # unlistable, which only fails closed.
+            readable += [Rule("allow", "file-read-data", "literal", form) for form in _forms(str(home / rel), env)]
         for rel in hook_paths.CREDENTIAL_FILES:
             secrets += [Rule("deny", "file-read-data", "literal", form) for form in _forms(str(home / rel), env)]
     for ssh in hook_paths.ssh_dirs(env):
