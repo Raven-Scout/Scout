@@ -409,4 +409,28 @@ struct ComponentSmokeTests {
             #expect(nodes.contains { $0.label == "Send" })
         }
     }
+
+    @Test("a Markdown body draws a table's header and cells")
+    func markdownBodyDrawsATable() async {
+        let blocks = MarkdownBodyBlock.blocks(from:
+            "| Decision | Owner |\n|---|---|\n| Keep the current supplier | Alex |\n| Ask [[people/priya|Priya]] | Sam |")
+        let nodes = await AccessibilityTree.nodes(of: MarkdownBodyView(blocks: blocks).frame(width: 600))
+        let text = nodes.map { $0.label + " " + $0.value }
+        // The header is drawn in capitals, so it reads in them.
+        for word in ["Decision", "Owner", "Keep the current supplier", "Alex", "Priya", "Sam"] {
+            #expect(text.contains { $0.localizedCaseInsensitiveContains(word) }, "\(word) missing:\n\(nodes.map(\.description).joined(separator: "\n"))")
+        }
+        // A row reads its cells in order.
+        let order = ["Keep the current supplier", "Alex"].compactMap { w in text.firstIndex { $0.contains(w) } }
+        #expect(order == order.sorted() && order.count == 2)
+    }
+
+    @Test("a wide table in a narrow column still draws every cell")
+    func wideTableInANarrowColumn() async {
+        let blocks = MarkdownBodyBlock.blocks(from:
+            "| One | Two | Three | Four |\n|---|---|---|---|\n| aaaaaaaaaaaaaaaaaaaaaaaa | bbbbbbbbbbbbbbbbbbbbbbbb | cccccccccccccccccccccccc | dddddddddddddddddddddddd |")
+        let nodes = await AccessibilityTree.nodes(of: MarkdownBodyView(blocks: blocks).frame(width: 200))
+        let text = nodes.map { $0.label + " " + $0.value }
+        #expect(text.contains { $0.contains("dddddddddddddddddddddddd") }, "\(nodes.map(\.description))")
+    }
 }

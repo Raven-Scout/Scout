@@ -49,6 +49,8 @@ struct MarkdownBodyView: View {
                     list(items)
                 case .quote(let kind, let title, let text):
                     quote(kind: kind, title: title, text: text)
+                case .table(let headers, let rows):
+                    table(headers: headers, rows: rows)
                 }
             }
         }
@@ -198,6 +200,44 @@ struct MarkdownBodyView: View {
         return kind.prefix(1).uppercased() + kind.dropFirst()
     }
 
+    /// A pipe table, drawn like `MeetingsTableView`: the header in the label style over a hairline, cells as
+    /// inline Markdown, a hairline under each row. Cells wrap to the column; only a word that cannot wrap
+    /// makes the table scroll sideways.
+    private func table(headers: [String], rows: [[String]]) -> some View {
+        ViewThatFits(in: .horizontal) {
+            tableGrid(headers: headers, rows: rows)
+            ScrollView(.horizontal) {
+                tableGrid(headers: headers, rows: rows)
+            }
+            .scrollIndicators(.automatic)
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private func tableGrid(headers: [String], rows: [[String]]) -> some View {
+        MarkdownTableLayout(columns: headers.count) {
+            ForEach(Array(([headers] + rows).enumerated()), id: \.offset) { rowIndex, row in
+                ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
+                    if rowIndex == 0 {
+                        Text(cell)
+                            .textCase(.uppercase)
+                            .font(DS.font(.caption, weight: .medium))
+                            .tracking(0.05 * 11)
+                            .foregroundStyle(DS.Ink.p4)
+                            .accessibilityAddTraits(.isHeader)
+                    } else {
+                        InlineMarkdownText(cell)
+                            .dsReading(reading.text, lineHeight: reading.lineHeight)
+                            .foregroundStyle(reading.ink)
+                            .textSelection(.enabled)
+                    }
+                }
+                EditorialRule()
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
     private func codePanel(_ code: String) -> some View {
         Text(code)
             .font(DS.font(.label, .mono))
@@ -208,5 +248,102 @@ struct MarkdownBodyView: View {
             .padding(.vertical, 10)
             .neumorphicPressed(cornerRadius: 6)
             .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// The grid of a Markdown table. Its subviews are, row by row, the cells of the header and of each body row
+/// followed by that row's hairline. Each column is as wide as its longest word at the least and its longest
+/// cell at the most; given a width, the columns share it by how much wrapping each can still give up. When
+/// even the longest words need more than the width, the layout reports that width, so `ViewThatFits` picks
+/// the scrolling copy, which lays the columns out at their natural width (a long cell capped at 320 points).
+struct MarkdownTableLayout: Layout {
+    let columns: Int
+    private let gap: CGFloat = 16
+    private let rowPadding: CGFloat = 10
+    private let widestNatural: CGFloat = 320
+
+    struct Metrics {
+        var mins: [CGFloat]
+        var ideals: [CGFloat]
+    }
+
+    private func cellsPerRow() -> Int { columns + 1 }
+
+    private func metrics(_ subviews: Subviews) -> Metrics {
+        var mins = [CGFloat](repeating: 0, count: columns)
+        var ideals = [CGFloat](repeating: 0, count: columns)
+        for (i, view) in subviews.enumerated() where i % cellsPerRow() < columns {
+            let c = i % cellsPerRow()
+            mins[c] = max(mins[c], view.sizeThatFits(ProposedViewSize(width: 0, height: nil)).width)
+            ideals[c] = max(ideals[c], view.sizeThatFits(.unspecified).width)
+        }
+        // A long cell wraps at 320 points in the scrolling copy, never lying out as one line.
+        ideals = zip(ideals, mins).map { max(min($0, widestNatural), $1) }
+        return Metrics(mins: mins, ideals: ideals)
+    }
+
+    private func columnWidths(_ m: Metrics, width: CGFloat?) -> [CGFloat] {
+        let gaps = gap * CGFloat(max(columns - 1, 0))
+        guard let width else { return m.ideals }
+        let room = width - gaps
+        let minTotal = m.mins.reduce(0, +)
+        if room <= minTotal { return m.mins }
+        let idealTotal = m.ideals.reduce(0, +)
+        if room >= idealTotal {
+            // Spare room goes to the columns by their natural width.
+            let extra = idealTotal > 0 ? (room - idealTotal) / idealTotal : 0
+            return m.ideals.map { $0 * (1 + extra) }
+        }
+        let wanted = zip(m.ideals, m.mins).map { $0 - $1 }.reduce(0, +)
+        let share = wanted > 0 ? (room - minTotal) / wanted : 0
+        return zip(m.ideals, m.mins).map { $1 + ($0 - $1) * share }
+    }
+
+    private func rowHeights(_ subviews: Subviews, widths: [CGFloat]) -> [CGFloat] {
+        let perRow = cellsPerRow()
+        return (0..<(subviews.count / perRow)).map { r in
+            let tallest = (0..<columns).map { c in
+                subviews[r * perRow + c].sizeThatFits(ProposedViewSize(width: widths[c], height: nil)).height
+            }.max() ?? 0
+            return tallest + rowPadding * 2
+        }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard columns > 0, !subviews.isEmpty else { return .zero }
+        let m = metrics(subviews)
+        let gaps = gap * CGFloat(columns - 1)
+        let needed = m.mins.reduce(0, +) + gaps
+        if let width = proposal.width, width.isFinite, needed > width {
+            // Too wide for the column: say so, at the width the words need.
+            let widths = m.mins
+            return CGSize(width: needed, height: rowHeights(subviews, widths: widths).reduce(0, +))
+        }
+        let finite = proposal.width.flatMap { $0.isFinite ? $0 : nil }
+        let widths = columnWidths(m, width: finite)
+        let total = finite ?? (widths.reduce(0, +) + gaps)
+        return CGSize(width: total, height: rowHeights(subviews, widths: widths).reduce(0, +))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard columns > 0, !subviews.isEmpty else { return }
+        let m = metrics(subviews)
+        let widths = columnWidths(m, width: bounds.width)
+        let heights = rowHeights(subviews, widths: widths)
+        let perRow = cellsPerRow()
+        var y = bounds.minY
+        for r in 0..<heights.count {
+            var x = bounds.minX
+            for c in 0..<columns {
+                subviews[r * perRow + c].place(
+                    at: CGPoint(x: x, y: y + rowPadding), anchor: .topLeading,
+                    proposal: ProposedViewSize(width: widths[c], height: nil))
+                x += widths[c] + gap
+            }
+            subviews[r * perRow + columns].place(
+                at: CGPoint(x: bounds.minX, y: y + heights[r] - 0.5), anchor: .topLeading,
+                proposal: ProposedViewSize(width: bounds.width, height: nil))
+            y += heights[r]
+        }
     }
 }

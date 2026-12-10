@@ -42,6 +42,10 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
     /// kind, lowercased, and its title (the kind, capitalised, when the line
     /// gives none). A plain quote has neither.
     case quote(kind: String?, title: String?, text: String)
+    /// A pipe table: a `|` line, a delimiter line (`|---|:---:|`), then `|` lines until one that is not.
+    /// Cells are trimmed, a `\|` is a literal `|`, and every row has as many cells as the header (a short
+    /// row is padded with empty cells, extra cells are dropped). Alignment colons are accepted and ignored.
+    case table(headers: [String], rows: [[String]])
 
     /// `## Status`, `### Done`: up to six `#`, then a space, then the text. An
     /// optional closing run of `#` needs a space before it, so `## C#` keeps its `#`.
@@ -124,7 +128,11 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
             quoteBuffer.removeAll(keepingCapacity: true)
         }
 
-        for line in lines {
+        /// The lines before this index were read as part of a table.
+        var tableEnd = 0
+
+        for (index, line) in lines.enumerated() {
+            if index < tableEnd { continue }
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("```") {
                 if inCode {
@@ -151,6 +159,17 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
             }
             // A quote ends at the first line without a `>`, blank or not.
             flushQuote()
+            // A table starts at a `|` line followed by a delimiter line. Right under a list item (no blank
+            // line between) a `|` line is more of that item's text, as it was before tables.
+            if trimmed.hasPrefix("|"), afterBlank || (taskBuffer.isEmpty && listBuffer.isEmpty),
+               let (parsed, end) = parseTable(in: lines, at: index) {
+                afterBlank = false
+                endListRun()
+                flushProse()
+                blocks.append(parsed)
+                tableEnd = end
+                continue
+            }
             if let task = task(in: line) {
                 flushList()
                 flushProse()
@@ -246,6 +265,8 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
         case .tasks(let tasks): return tasks.reduce(0) { $0 + $1.text.count }
         case .list(let items): return items.reduce(0) { $0 + $1.text.count }
         case .quote(_, let title, let text): return (title?.count ?? 0) + text.count
+        case .table(let headers, let rows):
+            return headers.reduce(0) { $0 + $1.count } + rows.reduce(0) { $0 + $1.reduce(0) { $0 + $1.count } }
         }
     }
 
@@ -279,7 +300,55 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
             let room = limit - (title?.count ?? 0)
             guard room > 0 else { return nil }
             return .quote(kind: kind, title: title, text: String(text.prefix(room)) + "…")
+        case .table(let headers, let rows):
+            var kept: [[String]] = []
+            var used = headers.reduce(0) { $0 + $1.count }
+            guard used <= limit else { return nil }
+            for row in rows {
+                used += row.reduce(0) { $0 + $1.count }
+                if used > limit { break }
+                kept.append(row)
+            }
+            return .table(headers: headers, rows: kept)
         }
+    }
+
+    /// The cells of one table line: the outer pipes dropped, split on `|` with the daily-file parser's rule
+    /// (`splitTableCells`: a pipe inside `[[note|alias]]` stays), `\|` a literal pipe, each cell trimmed.
+    private static func tableCells(of line: String) -> [String] {
+        var inner = line.trimmingCharacters(in: .whitespaces)
+        if inner.hasPrefix("|") { inner.removeFirst() }
+        if inner.hasSuffix("|"), !inner.hasSuffix("\\|") { inner.removeLast() }
+        let escaped = "\u{1}"
+        return splitTableCells(inner.replacingOccurrences(of: "\\|", with: escaped)).map {
+            $0.replacingOccurrences(of: escaped, with: "|").trimmingCharacters(in: .whitespaces)
+        }
+    }
+
+    /// `---`, `:---`, `:---:`, `---:`: one cell of a delimiter row.
+    private static let delimiterCellRe = try! NSRegularExpression(pattern: #"^:?-+:?$"#)
+
+    /// The table starting at `lines[start]` and the index of the first line after it, or nil when the next
+    /// line is not a delimiter row of the header's width (the `|` line is then prose).
+    private static func parseTable(in lines: [String], at start: Int) -> (MarkdownBodyBlock, Int)? {
+        guard start + 1 < lines.count else { return nil }
+        let headers = tableCells(of: lines[start])
+        let delimiter = lines[start + 1].trimmingCharacters(in: .whitespaces)
+        guard delimiter.hasPrefix("|") else { return nil }
+        let marks = tableCells(of: delimiter)
+        guard marks.count == headers.count,
+              marks.allSatisfy({ delimiterCellRe.firstMatch(in: $0, range: NSRange(location: 0, length: ($0 as NSString).length)) != nil })
+        else { return nil }
+        var rows: [[String]] = []
+        var end = start + 2
+        while end < lines.count, lines[end].trimmingCharacters(in: .whitespaces).hasPrefix("|") {
+            var cells = tableCells(of: lines[end])
+            if cells.count > headers.count { cells.removeLast(cells.count - headers.count) }
+            while cells.count < headers.count { cells.append("") }
+            rows.append(cells.map(InlineMarkupCleanup.clean))
+            end += 1
+        }
+        return (.table(headers: headers.map(InlineMarkupCleanup.clean), rows: rows), end)
     }
 
     private static func heading(in line: String) -> MarkdownBodyBlock? {

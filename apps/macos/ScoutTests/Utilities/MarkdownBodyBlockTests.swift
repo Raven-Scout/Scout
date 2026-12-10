@@ -414,4 +414,88 @@ struct MarkdownBodyBlockListTests {
         #expect(shown.blocks == [.list([bullet("abc")])])
         #expect(shown.truncated)
     }
+
+    // MARK: Tables
+
+    @Test func aPipeTableIsATable() {
+        let body = "| Decision | Owner |\n|---|---|\n| Keep the current supplier | Alex |"
+        #expect(MarkdownBodyBlock.blocks(from: body) == [
+            .table(headers: ["Decision", "Owner"], rows: [["Keep the current supplier", "Alex"]]),
+        ])
+    }
+
+    @Test func aPipeLineWithoutADelimiterIsProse() {
+        #expect(MarkdownBodyBlock.blocks(from: "| not a table |") == [.prose("| not a table |")])
+        #expect(MarkdownBodyBlock.blocks(from: "| a | b |\n| c | d |") == [.prose("| a | b |\n| c | d |")])
+    }
+
+    @Test func anEscapedPipeStaysInItsCell() {
+        let body = "| H | I |\n|---|---|\n| a \\| b | c |"
+        #expect(MarkdownBodyBlock.blocks(from: body) == [.table(headers: ["H", "I"], rows: [["a | b", "c"]])])
+    }
+
+    @Test func aWikilinkAliasPipeIsNotAColumnSeparator() {
+        let body = "| Who | Note |\n|---|---|\n| [[people/priya|Priya]] | ok |"
+        #expect(MarkdownBodyBlock.blocks(from: body) == [
+            .table(headers: ["Who", "Note"], rows: [["[[people/priya|Priya]]", "ok"]]),
+        ])
+    }
+
+    @Test func aTableEndsAtTheFirstOtherLine() {
+        let body = "| A | B |\n|---|---|\n| 1 | 2 |\n- next"
+        #expect(MarkdownBodyBlock.blocks(from: body) == [
+            .table(headers: ["A", "B"], rows: [["1", "2"]]),
+            .list([MarkdownListItem(marker: nil, text: "next")]),
+        ])
+        #expect(MarkdownBodyBlock.blocks(from: "| A |\n|---|\n| 1 |\n\n| 2 |") == [
+            .table(headers: ["A"], rows: [["1"]]),
+            .prose("| 2 |"),
+        ])
+    }
+
+    @Test func aHeaderWithNoBodyRowsIsATable() {
+        #expect(MarkdownBodyBlock.blocks(from: "| A | B |\n|---|---|") == [.table(headers: ["A", "B"], rows: [])])
+    }
+
+    @Test func aRowIsPaddedOrCutToTheHeaderWidth() {
+        let body = "| A | B |\n|---|---|\n| 1 |\n| 1 | 2 | 3 |"
+        #expect(MarkdownBodyBlock.blocks(from: body) == [
+            .table(headers: ["A", "B"], rows: [["1", ""], ["1", "2"]]),
+        ])
+    }
+
+    @Test func alignmentColonsInTheDelimiterRowAreAccepted() {
+        let body = "| A | B | C |\n|:---|:---:|---:|\n| 1 | 2 | 3 |"
+        #expect(MarkdownBodyBlock.blocks(from: body) == [
+            .table(headers: ["A", "B", "C"], rows: [["1", "2", "3"]]),
+        ])
+    }
+
+    @Test func aDelimiterRowOfAnotherWidthIsNotATable() {
+        #expect(MarkdownBodyBlock.blocks(from: "| A | B |\n|---|\n| 1 | 2 |")
+            == [.prose("| A | B |\n|---|\n| 1 | 2 |")])
+    }
+
+    @Test func aTableRightAfterAParagraphNeedsNoBlankLine() {
+        let body = "Decisions so far:\n| A |\n|---|\n| 1 |"
+        #expect(MarkdownBodyBlock.blocks(from: body) == [
+            .prose("Decisions so far:"),
+            .table(headers: ["A"], rows: [["1"]]),
+        ])
+    }
+
+    @Test func aTableLineRightUnderAListItemStaysThatItemsText() {
+        // Out of scope: a table inside a list item parses as it did before tables (a continuation line).
+        let body = "- item\n| A |\n|---|\n| 1 |"
+        let blocks = MarkdownBodyBlock.blocks(from: body)
+        #expect(!blocks.contains { if case .table = $0 { true } else { false } }, "\(blocks)")
+    }
+
+    @Test func aTableAfterABlankLineUnderAListIsATable() {
+        let body = "- item\n\n| A |\n|---|\n| 1 |"
+        #expect(MarkdownBodyBlock.blocks(from: body) == [
+            .list([MarkdownListItem(marker: nil, text: "item")]),
+            .table(headers: ["A"], rows: [["1"]]),
+        ])
+    }
 }
