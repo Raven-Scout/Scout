@@ -15,8 +15,7 @@ struct FocusContainerGuardTests {
     /// Each container, and the file that rings its current item.
     static let cursorRings: [String: String] = [
         "ActionItems/ActionItemsView.swift": "ActionItems/Views/TaskCardView.swift",
-        "Schedules/SchedulesMasterTable.swift": "Schedules/SchedulesMasterTable.swift",
-        "Schedules/SchedulesMasterCards.swift": "Schedules/SchedulesMasterCards.swift",
+        "Schedules/SchedulesList.swift": "Schedules/SchedulesList.swift",
         "KnowledgeBase/Views/KBTreeView.swift": "KnowledgeBase/Views/KBTreeView.swift",
         "Changes/Views/ChangesView.swift": "Changes/Views/ChangesView.swift",
         "Lab/Views/LabListView.swift": "Lab/Views/LabListView.swift",
@@ -26,8 +25,6 @@ struct FocusContainerGuardTests {
     static let allowlist: [String: String] = [
         // The sink behind every container.
         "Utilities/DSButtonStyle.swift": "dsFocusContainer itself, and dsContainerItem / dsSkipsTab (focusable(false))",
-        // The focus sits on the disclosure chevron itself, which holds no buttons.
-        "ActionItems/TopicBoard/DisclosureRow.swift": "chevron, not a container",
     ]
 
     static let focusable = try! NSRegularExpression(pattern: #"\.focusable\("#)

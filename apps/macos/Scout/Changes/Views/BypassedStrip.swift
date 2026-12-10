@@ -1,22 +1,30 @@
 import SwiftUI
 
-/// "Changed its own rules without your OK": run commits the engine's governance backstop flagged (a rule about what
-/// Scout may do, or one of those settings, changed directly instead of waiting in "Needs your OK"). Each shows what it
-/// touched in plain words; one that is a change on the map opens its detail, where Undo is. Hidden when there are
-/// none. When the engine couldn't say (`items` nil) it says so: unknown is never shown as "none".
+/// "Changed a rule without asking": run commits the engine flagged as changing a rule about what Scout may do, or
+/// one of those settings, directly instead of waiting in "Needs your OK". Only the ones from the last two weeks
+/// are shown as rows, each with what it touched in plain words; one that is a change in the list opens its detail,
+/// where Undo is. Anything older is one grey line with its count, opened with one click and ten rows at a time.
+/// With nothing flagged the strip draws nothing. When the engine couldn't say (`items` nil) it says so: unknown is
+/// never shown as "none". The strip reports; it asks nothing, so it is drawn in the page's plain ink.
 struct BypassedStrip: View {
     let items: [GovernanceBypass]?
+    /// Passed in so the split by age is deterministic under test.
+    let now: Date
+    /// Whether a change id has a detail to open: "Open" is offered only then.
+    var canOpen: (String) -> Bool = { _ in true }
     let onOpen: (String) -> Void
 
-    static let maxShown = 5
-    static func title(_ count: Int) -> String { "Changed its own rules without your OK (\(count))" }
-    static let settingsNote = "A settings change: it can't be undone here. Change the setting back by hand."
-    static let unknownNote = "Couldn't check whether Scout changed its own rules without your OK."
+    /// The recent rows past the first five, shown after "Show N more".
+    @State private var showsAllRecent = false
+    /// The older rows behind the grey line.
+    @State private var showsOlder = false
+    /// How many of the older rows are on screen while the grey line is open.
+    @State private var olderLimit = FlaggedEdits.olderPage
 
-    /// Newest first, leaving out the ones the engine says were already undone (the digest card counts the same).
-    static func open(_ items: [GovernanceBypass]) -> [GovernanceBypass] {
-        items.filter { !$0.undone }.sorted { $0.ts > $1.ts }
-    }
+    static let unknownNote = "Couldn't check whether Scout changed a rule without asking."
+
+    /// Newest first, leaving out the ones the engine says were already undone.
+    static func open(_ items: [GovernanceBypass]) -> [GovernanceBypass] { FlaggedEdits.open(items) }
 
     /// "Changed privacy rules and who approves what": built from the reasons, never from the run's own summary of
     /// its commit, which can name files or say anything.
@@ -29,36 +37,64 @@ struct BypassedStrip: View {
         }
     }
 
+    static func showMoreLabel(_ count: Int) -> String { "Show \(count) more" }
+
     var body: some View {
         if let items {
-            listed(Self.open(items))
+            listed(FlaggedEdits(items, now: now))
         } else {
             Text(Self.unknownNote)
-                .font(DS.font(.label))
+                .font(DS.font(.caption))
                 .foregroundStyle(DS.Ink.p3)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .editorialCard()
         }
     }
 
     @ViewBuilder
-    private func listed(_ shown: [GovernanceBypass]) -> some View {
-        if !shown.isEmpty {
+    private func listed(_ flagged: FlaggedEdits) -> some View {
+        if flagged.showsCard {
             VStack(alignment: .leading, spacing: 10) {
-                Text(Self.title(shown.count))
+                Text(FlaggedEdits.title)
                     .dsFont(.body, .serif, weight: .semibold)
-                    .foregroundStyle(DS.Attention.you)
-                ForEach(shown.prefix(Self.maxShown)) { item in row(item) }
-                if shown.count > Self.maxShown {
-                    Text("and \(shown.count - Self.maxShown) more in the list below")
-                        .font(DS.font(.caption))
-                        .foregroundStyle(DS.Ink.p3)
+                    .foregroundStyle(DS.Ink.p1)
+                ForEach(showsAllRecent ? flagged.recent : flagged.rows) { item in row(item) }
+                if flagged.foldedRecentCount > 0 {
+                    Button(showsAllRecent ? "Show fewer" : Self.showMoreLabel(flagged.foldedRecentCount)) {
+                        showsAllRecent.toggle()
+                    }
+                    .buttonStyle(.ds(.secondary, size: .small))
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .editorialCard()
             .accessibilityElement(children: .contain)
-            .accessibilityLabel(Self.title(shown.count))
+            .accessibilityLabel(FlaggedEdits.title)
+        }
+        if let line = flagged.olderLine(now: now) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(line)
+                        .font(DS.font(.caption))
+                        .foregroundStyle(DS.Ink.p3)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button(showsOlder ? "Hide" : "Show") {
+                        showsOlder.toggle()
+                        olderLimit = FlaggedEdits.olderPage
+                    }
+                        .buttonStyle(.ds(.secondary, size: .small))
+                        .accessibilityLabel(showsOlder ? "Hide the older ones" : "Show the older ones")
+                    Spacer(minLength: 0)
+                }
+                if showsOlder {
+                    ForEach(flagged.olderRows(limit: olderLimit)) { item in row(item) }
+                    let more = flagged.nextOlderCount(limit: olderLimit)
+                    if more > 0 {
+                        Button(Self.showMoreLabel(more)) { olderLimit += FlaggedEdits.olderPage }
+                            .buttonStyle(.ds(.secondary, size: .small))
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -69,14 +105,12 @@ struct BypassedStrip: View {
                     .font(DS.font(.label, weight: .semibold))
                     .foregroundStyle(DS.Ink.p1)
                     .fixedSize(horizontal: false, vertical: true)
-                if item.change == nil {
-                    Text(Self.settingsNote)
-                        .font(DS.font(.caption))
-                        .foregroundStyle(DS.Ink.p3)
-                }
+                Text(verbatim: FlaggedEdits.day(item.ts, now: now))
+                    .font(DS.font(.caption))
+                    .foregroundStyle(DS.Ink.p3)
             }
             Spacer(minLength: 8)
-            if let change = item.change {
+            if let change = item.change, canOpen(change) {
                 Button("Open") { onOpen(change) }
                     .buttonStyle(.ds(.secondary, size: .small))
                     .accessibilityLabel("Open: \(Self.touchedLine(item))")

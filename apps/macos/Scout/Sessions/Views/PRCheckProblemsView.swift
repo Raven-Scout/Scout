@@ -1,8 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// What "PR check: 2 problems" opens: one line per pull request Scout
-/// couldn't check through `gh`, with Check again and Copy details.
+/// What the page's line about unchecked pull requests opens: one line per
+/// pull request Scout couldn't check through `gh`, in the engine's own words,
+/// with Check again and Copy details.
 struct PRCheckProblemsView: View {
     let errors: [SessionSourceError]
     let finishedAt: Date?
@@ -13,7 +14,7 @@ struct PRCheckProblemsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(errors.count == 1 ? "PR check problem" : "PR check problems")
+            Text(errors.count == 1 ? "A pull request couldn't be checked" : "Pull requests couldn't be checked")
                 .dsFont(.headline, .serif, weight: .medium)
                 .foregroundStyle(DS.Ink.p1)
             Text(SessionsFormat.prProblemsSummary(count: errors.count))
@@ -40,7 +41,7 @@ struct PRCheckProblemsView: View {
             }
             .frame(maxHeight: 220)
             if let finishedAt {
-                Text("Last checked \(SessionsFormat.ago(finishedAt, now: now))")
+                Text("Last checked \(SessionsFormat.age(finishedAt, now: now) ?? "just now")")
                     .font(DS.font(.caption))
                     .foregroundStyle(DS.Ink.p4)
             }

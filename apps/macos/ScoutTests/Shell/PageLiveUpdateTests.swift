@@ -117,28 +117,30 @@ struct PageLiveUpdateTests {
 
     // MARK: - Pages
 
-    @Test("Control Center shows the run-health banner once the ledger turns red")
-    func controlCenterRunHealthBanner() async throws {
+    @Test("Control Center's status line gives no verdict until the ledger is read, then says the problem")
+    func controlCenterStatusLineProblem() async throws {
         let vault = try LiveVault(); defer { vault.tearDown() }
         let tree = await LiveAccessibilityTree(vault.window(.controlCenter)); defer { tree.close() }
-        // By identifier: "Open Health" is also a Signals action and the status bar's fix.
-        let banner = RunHealthBanner.accessibilityIdentifier
-        let before = await tree.nodes { $0.element(SidebarItem.controlCenter.accessibilityIdentifier) != nil }
-        #expect(before.element(banner) == nil)
+        let loading = ControlCenterStatus.loadingSentence
+        let before = await tree.nodes { $0.shows(loading) }
+        #expect(before.shows(loading))
 
         vault.script.ledger = try LiveVault.fixture("run-ledger")
         await vault.state.runLedgerService.refresh()
-        let service = vault.state.runLedgerService
-        try #require(RunOutcomeDisplay.bannerProblem(service.health, firstSeen: service.firstSeen, now: Date()) != nil,
-                     "the fixture must raise the banner for this test to mean anything")
+        let status = ControlCenterStatusLine.status(vault.state)
+        try #require(status.level == .problem, "the fixture's run health is red: \(status.sentence)")
+        #expect(status.needsAction)
 
-        let after = await tree.nodes { $0.element(banner) != nil }
-        #expect(after.element(banner) != nil)
+        let after = await tree.nodes { $0.shows(status.sentence) }
+        #expect(after.shows(status.sentence), "no \"\(status.sentence)\" on screen")
+        #expect(!after.shows(loading))
     }
 
     @Test("Control Center's usage card follows the usage summary")
     func controlCenterUsageCard() async throws {
         let vault = try LiveVault(); defer { vault.tearDown() }
+        // The card is under "Runs, usage and connectors", opened here as the owner's click leaves it.
+        vault.state.defaults.set(true, forKey: ControlCenterView.machineryKey)
         let tree = await LiveAccessibilityTree(vault.window(.controlCenter)); defer { tree.close() }
 
         vault.script.usage = try LiveVault.fixture("usage-summary")
@@ -153,34 +155,31 @@ struct PageLiveUpdateTests {
         #expect(after.shows(tokens), "no \"\(tokens)\" on screen")
     }
 
-    @Test("Control Center's Today tile follows the runs and today's usage")
-    func controlCenterTodayTile() async throws {
+    @Test("Control Center's status line follows the run list and run health")
+    func controlCenterStatusLineAllWell() async throws {
         let vault = try LiveVault(); defer { vault.tearDown() }
         let tree = await LiveAccessibilityTree(vault.window(.controlCenter)); defer { tree.close() }
-        let quiet = NowStripView.todayHeadline([])
-        let noCost = NowStripView.costLine(today: nil, dailyBudgetUSD: nil)
-        let before = await tree.nodes { $0.shows(quiet) }
-        #expect(before.shows(quiet))
-        #expect(before.shows(noCost))
+        let loading = ControlCenterStatus.loadingSentence
+        let before = await tree.nodes { $0.shows(loading) }
+        #expect(before.shows(loading))
 
         try vault.writeTodayRunLog()
         _ = try await vault.state.sessionLogService.loadInitial()
-        vault.script.usage = try LiveVault.usageForToday()
-        await vault.state.scoutUsageService.refresh()
-        let summary = try #require(vault.state.scoutUsageService.summary)
-        let period = try #require(summary.today.ifCurrent(at: Date()), "the usage summary must cover today")
-        let headline = NowStripView.todayHeadline(NowStripView.todayRuns(vault.state.sessionLogService.runs, today: period))
-        let cost = NowStripView.costLine(today: period, dailyBudgetUSD: nil)
-        #expect(headline != quiet, "the run log must count as today's run")
+        vault.script.ledger = LiveVault.healthyLedger
+        await vault.state.runLedgerService.refresh()
+        let status = ControlCenterStatusLine.status(vault.state)
+        try #require(status.level == .ok, "a finished run and green run health: \(status.sentence)")
 
-        let after = await tree.nodes { $0.shows(headline) && $0.shows(cost) }
-        #expect(after.shows(headline), "no \"\(headline)\" on screen")
-        #expect(after.shows(cost), "no \"\(cost)\" on screen")
+        let after = await tree.nodes { $0.shows(status.sentence) }
+        #expect(after.shows(status.sentence), "no \"\(status.sentence)\" on screen")
+        #expect(!after.shows(loading))
     }
 
     @Test("Control Center's run list shows a run that lands")
     func controlCenterRunsList() async throws {
         let vault = try LiveVault(); defer { vault.tearDown() }
+        // The list is under "Runs, usage and connectors", opened here as the owner's click leaves it.
+        vault.state.defaults.set(true, forKey: ControlCenterView.machineryKey)
         let tree = await LiveAccessibilityTree(vault.window(.controlCenter)); defer { tree.close() }
         let before = await tree.nodes { $0.shows(SessionsListView.emptyText) }
         #expect(before.shows(SessionsListView.emptyText))
@@ -196,6 +195,61 @@ struct PageLiveUpdateTests {
         #expect(!after.shows(SessionsListView.emptyText))
     }
 
+    @Test("Today shows the runs list, usage and connectors until the owner closes them, and remembers that")
+    func todayFoldsTheMachinery() async throws {
+        let link = ControlCenterView.machineryTitle
+
+        // Never set: open.
+        let open = try LiveVault(); defer { open.tearDown() }
+        #expect(ControlCenterView.machineryShown(open.state.defaults))
+        let openTree = await LiveAccessibilityTree(open.window(.controlCenter)); defer { openTree.close() }
+        let shown = await openTree.nodes { $0.shows(SessionsListView.emptyText) }
+        #expect(shown.shows(link), "no \"\(link)\" on screen")
+        #expect(shown.shows(SessionsListView.emptyText), "the runs list isn't drawn on a first visit")
+
+        // Closed by the owner: stays closed on the next visit.
+        let closed = try LiveVault(); defer { closed.tearDown() }
+        closed.state.defaults.set(false, forKey: ControlCenterView.machineryKey)
+        #expect(!ControlCenterView.machineryShown(closed.state.defaults))
+        let closedTree = await LiveAccessibilityTree(closed.window(.controlCenter)); defer { closedTree.close() }
+        let hidden = await closedTree.nodes { $0.shows(link) }
+        #expect(hidden.shows(link), "no \"\(link)\" on screen")
+        #expect(!hidden.shows(SessionsListView.emptyText), "the runs list is drawn although the owner closed it")
+    }
+
+    @Test("Today's Needs you section isn't drawn until something waits, then names the page that takes it")
+    func todayNeedsYou() async throws {
+        let vault = try LiveVault(); defer { vault.tearDown() }
+        let tree = await LiveAccessibilityTree(vault.window(.controlCenter)); defer { tree.close() }
+        let button = TodayNeedsYou.Destination.lab.button
+        let before = await tree.nodes { $0.shows(ControlCenterView.machineryTitle) }
+        #expect(TodayNeedsYouSection.rows(vault.state).first { $0.destination == .lab } == nil)
+        #expect(!before.shows(button))
+
+        vault.script.lab = true
+        await vault.state.labService.refresh()
+        let row = try #require(TodayNeedsYouSection.rows(vault.state).first { $0.destination == .lab },
+                               "the lab fixture must hold something that needs you")
+        #expect(row.count > 0)
+
+        let after = await tree.nodes { $0.shows(row.sentence) }
+        #expect(after.shows(row.sentence), "no \"\(row.sentence)\" on screen")
+        #expect(after.shows(button))
+    }
+
+    @Test("Today shows the focus lines of today's action items")
+    func todayFocus() async throws {
+        let vault = try LiveVault(); defer { vault.tearDown() }
+        let line = "Sign the vendor contract."
+        let text = "# Action items\n\n## 💡 Today's Focus\n\n1. \(line)\n\n## 🟡 To do\n\n- [ ] Book the flight\n"
+        try text.write(to: vault.state.actionItemsDocumentService.url(for: Date()), atomically: true, encoding: .utf8)
+        let tree = await LiveAccessibilityTree(vault.window(.controlCenter)); defer { tree.close() }
+
+        let nodes = await tree.nodes { $0.shows(line) }
+        #expect(nodes.shows(line), "no \"\(line)\" on screen")
+        #expect(!nodes.shows(TodayBriefing.loadingText))
+    }
+
     @Test("Health shows the run ledger once it loads")
     func healthPageLedger() async throws {
         let vault = try LiveVault(); defer { vault.tearDown() }
@@ -206,11 +260,12 @@ struct PageLiveUpdateTests {
 
         vault.script.ledger = try LiveVault.fixture("run-ledger")
         await vault.state.runLedgerService.refresh()
-        let headline = HealthPanelModel(ledger: vault.state.runLedgerService.ledger,
-                                        doctor: vault.state.engineHealth.doctor).headline
+        // The run totals come from the ledger alone, so they don't move when the engine's own check answers.
+        let summary = HealthPanelModel(ledger: vault.state.runLedgerService.ledger,
+                                       doctor: vault.state.engineHealth.doctor).summary
 
-        let after = await tree.nodes { $0.shows(headline) }
-        #expect(after.shows(headline), "no \"\(headline)\" on screen")
+        let after = await tree.nodes { $0.shows(summary) }
+        #expect(after.shows(summary), "no \"\(summary)\" on screen")
     }
 
     @Test("Schedules shows a slot added to the schedule")
@@ -220,7 +275,7 @@ struct PageLiveUpdateTests {
         vault.script.slots = LiveVault.slotList(["morning-briefing"])
         let tree = await LiveAccessibilityTree(vault.window(.schedules)); defer { tree.close() }
         try await service.loadAll()
-        // The name the list draws, in its table rows and its stacked cards alike.
+        // The name the list draws.
         let morning = try #require(service.slots.first { $0.key == "morning-briefing" }).displayName
         let first = await tree.nodes { $0.shows(morning) }
         #expect(first.shows(morning),
@@ -235,9 +290,8 @@ struct PageLiveUpdateTests {
         #expect(after.shows(evening), "no \"\(evening)\" on screen")
     }
 
-    @Test("Schedules shows a slot's run-health warning, in the table and in cards",
-          arguments: [(width: 2600.0, table: true), (width: 1280.0, table: false)])
-    func schedulesSlotWarning(_ layout: (width: Double, table: Bool)) async throws {
+    @Test("Schedules shows a slot's run-health warning, wide and narrow", arguments: [2600.0, 1280.0])
+    func schedulesSlotWarning(_ width: Double) async throws {
         let vault = try LiveVault(); defer { vault.tearDown() }
         let ledger = try LiveVault.ledgerWithSlotFinding("slot.never_fired:weekly-research")
         let health = try RunLedger.parse(Data(ledger.utf8)).get().health
@@ -246,15 +300,13 @@ struct PageLiveUpdateTests {
         let warning = try #require(warnings.first).text
         vault.script.slots = LiveVault.slotList([key])
         let tree = await LiveAccessibilityTree(vault.window(.schedules),
-                                               size: CGSize(width: layout.width, height: 900))
+                                               size: CGSize(width: width, height: 900))
         defer { tree.close() }
         try await vault.state.scheduleEditService.loadAll()
         let name = try #require(vault.state.scheduleEditService.slots.first).displayName
         let before = await tree.nodes { $0.shows(name) }
         #expect(before.shows(name))
-        // Table rows carry an identifier; stacked cards don't.
-        #expect((before.element("schedules-row-\(key)") != nil) == layout.table,
-                "expected the \(layout.table ? "table" : "cards") at \(layout.width) pt")
+        #expect(before.element("schedules-row-\(key)") != nil, "no row for \(key) at \(width) pt")
         #expect(!before.shows(warning))
 
         vault.script.ledger = ledger
@@ -271,15 +323,17 @@ struct PageLiveUpdateTests {
         try vault.writeActionItems(tasks: ["Reply to Priya about the RFC"])
         let tree = await LiveAccessibilityTree(vault.window(.actionItems)); defer { tree.close() }
         await service.load(date: Date())
-        let first = await tree.nodes { $0.shows("Reply to Priya about the RFC") }
-        #expect(first.shows("Reply to Priya about the RFC"))
-        #expect(!first.shows("Water the office plants"))
+        // The page opens short: To Do is one folded line carrying its count,
+        // so the count is what shows the file was read again.
+        let first = await tree.nodes { $0.shows("TO DO, 1") }
+        #expect(first.shows("TO DO, 1"))
+        #expect(!first.shows("TO DO, 2"))
 
         try vault.writeActionItems(tasks: ["Reply to Priya about the RFC", "Water the office plants"])
         await service.load(date: Date())
 
-        let after = await tree.nodes { $0.shows("Water the office plants") }
-        #expect(after.shows("Water the office plants"))
+        let after = await tree.nodes { $0.shows("TO DO, 2") }
+        #expect(after.shows("TO DO, 2"))
     }
 
     @Test("Knowledge Base shows a note added to the vault")
@@ -434,6 +488,13 @@ private struct LiveVault {
         try log.write(to: root.appendingPathComponent(".scout-logs/scout-\(name.string(from: started)).log"),
                       atomically: true, encoding: .utf8)
     }
+
+    /// A ledger with no rows and green run health: nothing wrong, nothing paused.
+    static let healthyLedger = """
+    {"schema_version": 1, "truncated": false, "runs": [],
+     "health": {"severity": "green", "evaluated_at": "2026-11-16T12:00:00Z", "last_ok_at": null,
+                "findings": [], "slots": []}}
+    """
 
     /// The ledger fixture plus one `slot.*` finding (the contract fixture has
     /// none): the kind of finding the Schedules page shows under its slot.

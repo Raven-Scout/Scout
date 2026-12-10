@@ -47,7 +47,7 @@ struct EngagementTrendView: View {
     // MARK: - Chart
 
     private func chart(weeks: [WeekBucket], markers: [ChangeMarker]) -> some View {
-        let window = TrendModel.window(range: range, today: today, calendar: calendar)
+        let domain = TrendModel.chartDomain(range: range, today: today, calendar: calendar)
         let engagementMax = Double(max(1, weeks.map { $0.feedback + $0.reliance }.max() ?? 1))
         let noiseMax = Double(weeks.map(\.noise).max() ?? 0)
         // One y scale: the noise line is drawn scaled to the bars' height, and the trailing axis
@@ -70,7 +70,7 @@ struct EngagementTrendView: View {
         }
         .chartForegroundStyleScale(["Feedback": DS.Ink.p2, "Reliance": DS.Ink.p4])
         .chartLegend(.hidden)
-        .chartXScale(domain: window.lowerBound...window.upperBound)
+        .chartXScale(domain: domain)
         .chartYScale(domain: 0...engagementMax)
         .chartYAxis {
             AxisMarks(position: .leading)
@@ -94,12 +94,22 @@ struct EngagementTrendView: View {
                 let plot = geometry[plotFrame]
                 ForEach(markers) { marker in
                     if let x = proxy.position(forX: marker.date) {
-                        let label = rowsByID[marker.id].map(TrendModel.markerLabel) ?? "A change"
-                        Button { onSelect(marker.id) } label: { markerShape(marker) }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(label)
-                            .help(label)
-                            .position(x: plot.minX + x, y: plot.maxY)
+                        let row = rowsByID[marker.id]
+                        let label = row.map(TrendModel.markerLabel) ?? "A change"
+                        // A dot is a button only when its change has a detail to open.
+                        if let row, ChangeDescription.hasMoreThanItsRow(row) {
+                            Button { onSelect(marker.id) } label: { markerShape(marker) }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(label)
+                                .help(label)
+                                .position(x: plot.minX + x, y: plot.maxY)
+                        } else {
+                            markerShape(marker)
+                                .accessibilityElement()
+                                .accessibilityLabel(label)
+                                .help(label)
+                                .position(x: plot.minX + x, y: plot.maxY)
+                        }
                     }
                 }
             }
@@ -107,14 +117,10 @@ struct EngagementTrendView: View {
     }
 
     private func markerShape(_ marker: ChangeMarker) -> some View {
-        let color = Self.color(marker.tone)
-        return ZStack {
-            Circle().fill(marker.hollow ? DS.Paper.raised : color)
-            Circle().strokeBorder(color, lineWidth: 2)
-        }
-        .frame(width: 10, height: 10)
-        .padding(4)
-        .contentShape(Rectangle())
+        Circle().fill(Self.color(marker.tone))
+            .frame(width: 10, height: 10)
+            .padding(4)
+            .contentShape(Rectangle())
     }
 
     /// The design system's own status tones: helped green, testing amber, hurt and rolled back red,
@@ -129,7 +135,7 @@ struct EngagementTrendView: View {
     }
 
     private var legend: some View {
-        Text("Bars: your feedback and reliance each week. Dashed line: noise (right axis). Dots: changes, green helped, amber testing, red hurt, grey no clear effect; hollow means the reason was inferred.")
+        Text("Bars: your feedback and reliance each week. Dashed line: noise (right axis). Dots: changes, green helped, amber testing, red hurt, grey no clear effect.")
             .font(DS.font(.caption))
             .foregroundStyle(DS.Ink.p3)
             .fixedSize(horizontal: false, vertical: true)

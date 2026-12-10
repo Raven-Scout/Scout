@@ -22,12 +22,14 @@ from scout.lab.model import HANDLE_RE, RESERVED_HANDLE
 app = typer.Typer(help="The Lab: research threads, questions and experiments.", no_args_is_help=True)
 question_app = typer.Typer(help="Questions on a thread.", no_args_is_help=True)
 understanding_app = typer.Typer(help="A thread's current understanding.", no_args_is_help=True)
+standing_app = typer.Typer(help="Where a thread stands, in a few lines.", no_args_is_help=True)
 evidence_app = typer.Typer(help="A thread's evidence list.", no_args_is_help=True)
 timeline_app = typer.Typer(help="A thread's timeline.", no_args_is_help=True)
 experiment_app = typer.Typer(help="Experiments on a thread.", no_args_is_help=True)
 migration_app = typer.Typer(help="The one-time move from the research queue onto the Lab.", no_args_is_help=True)
 app.add_typer(question_app, name="question")
 app.add_typer(understanding_app, name="understanding")
+app.add_typer(standing_app, name="standing")
 app.add_typer(evidence_app, name="evidence")
 app.add_typer(timeline_app, name="timeline")
 app.add_typer(experiment_app, name="experiment")
@@ -509,6 +511,19 @@ def cli_understanding_set(
 
     ops.understanding_set(_vault(ctx), slug, _read_text(file))
     _ok(slug, "understanding")
+
+
+@standing_app.command("set")
+def cli_standing_set(
+    ctx: typer.Context,
+    slug: str = typer.Argument(...),
+    file: Path = typer.Option(..., "--file", help="UTF-8 text file with the new prose."),
+) -> None:
+    """Replace '## Where it stands' (at most 5 lines, 800 characters)."""
+    from scout.lab import ops
+
+    ops.standing_set(_vault(ctx), slug, _read_text(file))
+    _ok(slug, "standing")
 
 
 @evidence_app.command("add")
