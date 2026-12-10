@@ -1,6 +1,6 @@
 # Privacy Policy
 
-**Last updated: December 9, 2026**
+**Last updated: December 10, 2026**
 
 This Privacy Policy explains how the **Scout** project ("Scout", "we", "us", or "the
 project" — the maintainers who publish the [Raven Scout](https://github.com/Raven-Scout)
@@ -167,22 +167,28 @@ It does **not** use cookies, tracking pixels, advertising, third-party scripts, 
 fonts — fonts, styles and scripts are served from the site itself. The only thing it saves in
 your browser is your light or dark theme, if you pick one.
 
-To learn how often the site is visited, each page you open sends one anonymous page-view count
-to [PostHog](https://posthog.com/privacy), the analytics service we use. That is the site's
-only request to anyone other than GitHub. The count holds:
+To learn how often the site is visited and how people move through it, each page you open sends
+two anonymous events to [PostHog](https://posthog.com/privacy), the analytics service we use: one
+when the page loads and one when you leave it. That is the site's only request to anyone other
+than GitHub. Each event holds:
 
 - the page's address, without any query string or `#` part, and any `utm_` campaign tags in
   the link you followed;
 - the domain of the site that linked you here, if any (never the full address);
-- the page's title and your screen's width;
-- a random ID made fresh for every page you open, so two page views can't be tied together or
-  to you.
+- the page's title, your screen's width, and your browser's user-agent string (its name and
+  version, as every browser sends to every site).
 
-It holds no cookie, no stored identifier and no fingerprint, and it doesn't follow you between
-pages or visits. PostHog receives your IP address when the count arrives, as any server you
-connect to does; we have set PostHog to discard it, so the counts we can see contain no IP
-address. If your browser sends a **Do Not Track** or **Global Privacy Control** signal, the
-site sends no count at all.
+The site stores nothing in your browser for this and sends no identifier of its own. To count
+visitors without one, PostHog's server mixes your IP address, your browser's user-agent string
+and the site's domain with a secret that changes every day, and turns them into an anonymous
+code (a one-way hash). It then deletes your IP address and user-agent string, so the counts we
+can see contain neither. The daily secret is thrown away, so tomorrow the same browser gets a
+different code. This lets us count unique visitors in a day and see which pages one visit went
+through and for how long, but never recognise you when you come back on another day, and never
+link the code back to you.
+
+It uses no cookie and no fingerprinting script. If your browser sends a **Do Not Track** or
+**Global Privacy Control** signal, the site sends nothing at all.
 
 As with any website, the host (GitHub) may automatically log technical request data such as IP
 addresses to operate and secure the service. That processing is performed by GitHub under
