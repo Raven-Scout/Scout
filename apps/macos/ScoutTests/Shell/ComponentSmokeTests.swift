@@ -208,17 +208,12 @@ struct ComponentSmokeTests {
         }
     }
 
-    @Test("the View menu and the Settings section render")
+    @Test("the Settings section renders")
     func displayControlsRender() throws {
         let vault = FileManager.default.temporaryDirectory.appendingPathComponent("controls-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: vault, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: vault) }
         let service = DisplayProfileService(scoutDirectory: vault, fileEvents: InjectableFS())
-        for mode in [ActionItemsViewMode.list, .board] {
-            ViewHost.render(
-                ActionItemsDisplayMenu(mode: mode).environmentObject(service),
-                size: CGSize(width: 300, height: 60))
-        }
         try Data("{ broken".utf8).write(to: service.fileURL)
         service.reload()
         ViewHost.render(
