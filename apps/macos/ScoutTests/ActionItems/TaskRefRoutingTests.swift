@@ -80,4 +80,19 @@ struct TaskRefRoutingTests {
         a("XREF")
         #expect(seen == ["XREF"])
     }
+
+    /// An inline wikilink in the Daily Briefing goes to the note action the page sets (the stack), with
+    /// what was linked; a Knowledge Base handler that resolves it first keeps it.
+    @MainActor
+    @Test func anInlineWikilinkGoesToTheNoteAction() {
+        var opened: [String] = []
+        let action = StableAction<String> { opened.append($0) }
+        #expect(InlineMarkdownText.openWikilink(target: "people/priya", kbHandler: nil, openKBNote: action))
+        #expect(opened == ["people/priya"])
+        #expect(InlineMarkdownText.openWikilink(target: "action-items/context/XI7391", kbHandler: { _ in false },
+                                                openKBNote: action))
+        #expect(opened == ["people/priya", "action-items/context/XI7391"])
+        #expect(InlineMarkdownText.openWikilink(target: "people/sam", kbHandler: { _ in true }, openKBNote: action))
+        #expect(opened == ["people/priya", "action-items/context/XI7391"], "the handler's link went on to the action")
+    }
 }

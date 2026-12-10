@@ -385,6 +385,22 @@ struct MarkdownBodyBlockListTests {
                 == [.list([bullet("Book the room"), MarkdownListItem(marker: "3.", text: "Send the invite")])])
     }
 
+    /// "2026. We wait" right under a task is more of the task's text, as under a bullet: a number not at 1
+    /// starts no list there. A list at 1, and a number after a blank line, still do.
+    @Test func aYearUnderATaskIsMoreOfItsText() {
+        #expect(MarkdownBodyBlock.blocks(from: "- [ ] Book the room\n2026. We wait")
+                == [.tasks([MarkdownTask(checked: false, text: "Book the room 2026. We wait")])])
+        #expect(MarkdownBodyBlock.blocks(from: "- [ ] One\n\n- [ ] Two\n2026. We wait")
+                == [.tasks([MarkdownTask(checked: false, text: "One"),
+                            MarkdownTask(checked: false, text: "Two 2026. We wait")])])
+        #expect(MarkdownBodyBlock.blocks(from: "- [ ] Book the room\n1. Send the invite")
+                == [.tasks([MarkdownTask(checked: false, text: "Book the room")]),
+                    .list([MarkdownListItem(marker: "1.", text: "Send the invite")])])
+        #expect(MarkdownBodyBlock.blocks(from: "- [ ] Book the room\n\n3. Send the invite")
+                == [.tasks([MarkdownTask(checked: false, text: "Book the room")]),
+                    .list([MarkdownListItem(marker: "3.", text: "Send the invite")])])
+    }
+
     /// Numbered markers line up: the column is as wide as the widest marker of the list.
     @Test func theMarkerColumnFitsTheWidestNumber() {
         let items = (1...10).map { MarkdownListItem(marker: "\($0).", text: "Step \($0)") }

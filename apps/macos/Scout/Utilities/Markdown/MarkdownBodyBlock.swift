@@ -110,7 +110,9 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
         /// open at its indent, or else it is more of that item's text, as CommonMark reads it: "2026. We wait"
         /// under a bullet does not start a list.
         func continuesTheItemAbove(_ item: MarkdownListItem) -> Bool {
-            guard !listBuffer.isEmpty, !afterBlank, !item.startsAtOneOrIsBullet else { return false }
+            guard !(listBuffer.isEmpty && taskBuffer.isEmpty), !afterBlank, !item.startsAtOneOrIsBullet else {
+                return false
+            }
             return !openIndents.contains { $0.indent == item.depth && $0.numbered }
         }
         /// A paragraph is running: the last prose line is text, not blank.
@@ -153,10 +155,19 @@ nonisolated enum MarkdownBodyBlock: Equatable, Sendable {
                 flushList()
                 flushProse()
                 taskBuffer.append(MarkdownTask(checked: task.checked, text: task.text, depth: level(indent: task.depth)))
+                afterBlank = false
                 continue
             }
             // Inside a running paragraph only a bullet or a list starting at 1 begins a list: a hard-wrapped
             // line that starts "2026. We" is more of the paragraph.
+            // "2026. We wait" right under a task is more of the task's text, as under a bullet. (Any other
+            // unindented line ends a task list: see `aBlankLineInsideAListKeepsItTogetherAndProseEndsIt`.)
+            if let item = listItem(in: line), !taskBuffer.isEmpty, continuesTheItemAbove(item),
+               let last = taskBuffer.last {
+                taskBuffer[taskBuffer.count - 1] = MarkdownTask(
+                    checked: last.checked, text: last.text + " " + InlineMarkupCleanup.clean(trimmed), depth: last.depth)
+                continue
+            }
             if let item = listItem(in: line), !paragraphRuns() || item.startsAtOneOrIsBullet,
                !continuesTheItemAbove(item) {
                 flushTasks()
