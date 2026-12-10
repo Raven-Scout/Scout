@@ -625,9 +625,16 @@ extension FocusContainerWindowTests {
                     "the page isn't Book the room's:\n\(dump)")
             #expect(!shown.contains { $0.value.contains("Reply to Priya") || $0.label.contains("Reply to Priya") },
                     "the list shows under the page:\n\(dump)")
-            // Back on the list, the cursor row is Book the room's; ⌘↵ marks it done, once.
+            // Back on the list, the cursor row is Book the room's; ⌘↵ marks it done, once. Esc goes once the
+            // page holds the keys (it takes them a turn after it opens), and the page may take a moment to go.
+            for _ in 0..<20 where !(window.firstResponder is DSFocusSinkView) { try await settle(100) }
             WindowEvents.press(Self.escape, in: window)
-            try await settle(600)
+            for _ in 0..<20 {
+                try await settle(100)
+                shown = try await nodes()
+                if !shown.contains(where: { $0.label == "Previous action item" }) { break }
+            }
+            try await settle(300)
             shown = try await nodes()
             dump = shown.map(\.description).joined(separator: "\n")
             try #require(!shown.contains { $0.label == "Previous action item" }, "Esc left the page up:\n\(dump)")
