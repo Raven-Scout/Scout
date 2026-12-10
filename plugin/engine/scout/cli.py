@@ -4374,18 +4374,47 @@ def _register_schedule() -> None:
     @schedule_app.command("run-once")
     def cli_schedule_run_once(
         kind: str = typer.Argument(..., help="briefing, consolidation, dreaming or research."),
+        as_json: bool = typer.Option(
+            False,
+            "--json",
+            help="Also print the result as one JSON object on stdout, with a stable `reason` code when refused.",
+        ),
     ) -> None:
         """Start one run of KIND now that belongs to no schedule: no schedule's timing changes.
 
         Refused, not queued, while a run is going or a usage limit holds the runs.
+
+        With --json, stdout is one object: {"ok": true, "kind", "mode", "runner", "pid"} when it started, or
+        {"ok": false, "kind", "reason", "error"} when refused. `reason` is one of unknown_kind, lock_held,
+        run_live, run_starting, usage_limit or spawn_failed, a code to switch on where `error` is words that can
+        change. The exit code and the `failed: …` line on stderr are the same with or without it.
         """
+        import json as _json
+
         from scout.scripts.schedule_tick import run_once as _run_once
 
         ev = _run_once(kind)
-        if ev.kind == "oneoff.failed":
-            typer.echo(f"failed: {(ev.payload or {}).get('error', 'unknown')}", err=True)
-            raise typer.Exit(code=1)
         payload = ev.payload or {}
+        if ev.kind == "oneoff.failed":
+            error = payload.get("error", "unknown")
+            if as_json:
+                record = {"ok": False, "kind": kind, "reason": payload.get("reason", "unknown"), "error": error}
+                typer.echo(_json.dumps(record))
+            typer.echo(f"failed: {error}", err=True)
+            raise typer.Exit(code=1)
+        if as_json:
+            typer.echo(
+                _json.dumps(
+                    {
+                        "ok": True,
+                        "kind": kind,
+                        "mode": payload.get("mode"),
+                        "runner": payload.get("runner"),
+                        "pid": payload.get("pid_spawned"),
+                    }
+                )
+            )
+            return
         typer.echo(f"started: {payload.get('mode', kind)} (pid {payload.get('pid_spawned', '?')})")
 
     @schedule_app.command("install-plist")
