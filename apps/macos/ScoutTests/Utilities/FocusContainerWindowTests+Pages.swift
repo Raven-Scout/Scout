@@ -601,18 +601,9 @@ extension FocusContainerWindowTests {
                     "the page isn't Book the room's:\n\(dump)")
             #expect(!shown.contains { $0.value.contains("Reply to Priya") || $0.label.contains("Reply to Priya") },
                     "the list shows under the page:\n\(dump)")
-            // Back on the list, the cursor row is Book the room's; ⌘↵ marks it done, once. The page takes the
-            // keys a turn after it opens, and on a busy runner an Esc before that reaches nothing: press it
-            // again, only while the page is still up, until it goes.
-            for _ in 0..<5 {
-                WindowEvents.press(Self.escape, in: window)
-                for _ in 0..<10 {
-                    try await settle(100)
-                    shown = try await nodes()
-                    if !shown.contains(where: { $0.label == "Previous action item" }) { break }
-                }
-                if !shown.contains(where: { $0.label == "Previous action item" }) { break }
-            }
+            // Back on the list, the cursor row is Book the room's; ⌘↵ marks it done, once. One Esc: it goes
+            // Back whoever holds the keys, the list or the page.
+            WindowEvents.press(Self.escape, in: window)
             try await settle(300)
             shown = try await nodes()
             dump = shown.map(\.description).joined(separator: "\n")
@@ -623,6 +614,33 @@ extension FocusContainerWindowTests {
             let call = await recorder.calls.first { $0.arguments.contains("mark-done") }
             #expect(call?.arguments.contains { $0.contains("IOTA") } == true,
                     "⌘↵ marked another action item done: \(String(describing: call?.arguments))")
+        }
+    }
+
+    /// The page takes the keys a turn after it opens; an Esc in that turn reaches the list, which goes Back
+    /// while a page is up.
+    @Test("Esc pressed right after Return closes the page Return opened")
+    func escRightAfterReturnGoesBack() async throws {
+        try await KeyWindowGate.run {
+            let (vault, _, box) = try await pageVault()
+            defer { vault.tearDown() }
+            let window = try await open(pageBriefing(vault, box, route: nil), width: 1100, height: 700)
+            defer { window.close() }
+            try #require(window.firstResponder is DSFocusSinkView, "the list didn't take the keys: \(responder(window))")
+            for _ in 0..<2 {
+                WindowEvents.press(WindowEvents.down, in: window)
+                try await settle(200)
+            }
+            WindowEvents.press(Self.returnKey, in: window)
+            try await settle(1)
+            WindowEvents.press(Self.escape, in: window)
+            try await settle(600)
+            let shown = await AccessibilityTree.nodes(in: try #require(window.contentView))
+            let dump = shown.map(\.description).joined(separator: "\n")
+            #expect(!shown.contains { $0.label == "Previous action item" }, "the Esc was lost, the page is up:\n\(dump)")
+            #expect(window.firstResponder is DSFocusSinkView, "the keys are on \(responder(window))")
+            #expect(shown.first { $0.label.contains("Book the room") || $0.value.contains("Book the room") }?.isSelected == true,
+                    "Book the room isn't the cursor row:\n\(dump)")
         }
     }
 

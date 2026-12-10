@@ -182,7 +182,8 @@ struct ActionItemsView: View {
             reconcileCursor(lettingGoOfFolded: true)
         }
         .onChange(of: stack) { old, new in stackChanged(from: old, to: new) }
-        // The list never holds the keys under a page, even when it asked for them as the view appeared.
+        // The list never takes the keys under a page, even when it asked for them as the view appeared. (It
+        // keeps them, when it has them, until the page takes them: `stackChanged`.)
         .onChange(of: listFocused) { _, focused in
             if focused, stack.top != nil { listFocused = false }
         }
@@ -404,6 +405,13 @@ struct ActionItemsView: View {
                     if let request { openItem(id: request.id) }
                 }
                 .onKeyPress(.escape) {
+                    // A page just opened from here: the list keeps the keys until the page takes them, a turn
+                    // later (its focus sink must be in the window first). An Esc in that turn goes Back.
+                    if stack.top != nil {
+                        guard listFocused else { return .ignored }
+                        stack.back()
+                        return .handled
+                    }
                     guard listOwnsKeys, cursorTaskID != nil else { return .ignored }
                     cursorTaskID = nil
                     return .handled
@@ -414,8 +422,10 @@ struct ActionItemsView: View {
         }
     }
 
+    /// Never under a page: the list may still hold the keys for the turn before the page takes them.
     private var listOwnsKeys: Bool {
-        ActionItemsKeyboardContext.listOwnsKeys(listFocused: listFocused, commentEditorFocused: commentEditorFocused)
+        stack.top == nil
+            && ActionItemsKeyboardContext.listOwnsKeys(listFocused: listFocused, commentEditorFocused: commentEditorFocused)
     }
 
     private var keyboardContext: ActionItemsKeyboardContext {

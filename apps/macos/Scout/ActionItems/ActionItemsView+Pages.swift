@@ -116,14 +116,13 @@ extension ActionItemsView {
                           onPage: pageTo, content: content)
     }
 
-    /// A page opened: the list lets go of the keys (the page's own container takes them). The last one
-    /// closed: the cursor goes to the row of the action item last shown, paged in and scrolled to, and the
-    /// list takes the keys back.
+    /// A page opened: the page's own container takes the keys a turn later, once its focus sink is in the
+    /// window. Until then the list keeps them, if it has them, and goes Back on Esc, so an Esc right after
+    /// Return is never lost; nothing else on the list answers a key under a page (`listOwnsKeys`). The last
+    /// one closed: the cursor goes to the row of the action item last shown, paged in and scrolled to, and
+    /// the list takes the keys back.
     func stackChanged(from old: BriefingStack, to new: BriefingStack) {
-        if new.top != nil {
-            listFocused = false
-            return
-        }
+        if new.top != nil { return }
         guard old.top != nil else { return }
         let lastItem = old.path.reversed().lazy.compactMap { route -> ActionItemKey? in
             if case .item(let key) = route { return key } else { return nil }
