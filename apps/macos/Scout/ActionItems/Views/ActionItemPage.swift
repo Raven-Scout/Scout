@@ -189,10 +189,13 @@ struct ActionItemPage: View {
         .task(id: NoteKey(tag: task.shortPrefix, reload: reloadKey)) {
             // Off the main actor, as the topics file: the file read and its parse.
             let (tag, directory, zone) = (task.shortPrefix, scoutDirectory, calendar.timeZone)
-            let (read, blocks) = await Task.detached(priority: .userInitiated) {
+            let work = Task.detached(priority: .userInitiated) { () -> (TaskContextNote.Note?, [MarkdownBodyBlock]) in
                 let read = TaskContextNote.read(tag: tag, scoutDirectory: directory, timeZone: zone)
+                guard !Task.isCancelled else { return (nil, []) }
                 return (read, read.map { MarkdownBodyBlock.blocks(from: $0.body) } ?? [])
-            }.value
+            }
+            // A detached task is not this task's child: cancel it with this one (a new reload, the page gone).
+            let (read, blocks) = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
             guard !Task.isCancelled else { return }
             note = read
             noteBlocks = blocks
@@ -561,6 +564,8 @@ struct ActionItemPage: View {
                 TaskActionsView(task: task, kind: kind, displayedDate: displayedDate,
                                 scoutDirectory: scoutDirectory,
                                 onOp: { op in _ = await runOp(op) },
+                                // Off while a write is in flight: a click then would be dropped (`runOp`).
+                                busy: writing,
                                 // It writes no file: offered on an earlier day too, as on the row.
                                 startAgent: { asking = true },
                                 snoozeShown: $snoozeShown,

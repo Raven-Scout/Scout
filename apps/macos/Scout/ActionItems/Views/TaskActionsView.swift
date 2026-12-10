@@ -8,6 +8,8 @@ struct TaskActionsView: View {
     let displayedDate: Date
     let scoutDirectory: URL
     let onOp: @MainActor (WriteOp) async -> Void
+    /// A write the page sent is in flight: Done, Reopen and Snooze are off until it lands.
+    var busy = false
     /// A "Start an agent session" button, on an earlier day too (it writes no file). The launch menu shows
     /// as an icon either way.
     var startAgent: (() -> Void)? = nil
@@ -35,17 +37,17 @@ struct TaskActionsView: View {
                                           keycap: AppShortcut.reopen) {
                         Task { await onOp(Self.reopen(task)) }
                     }
-                    .disabled(!writesEnabled)
+                    .disabled(!writesEnabled || busy)
                 } else {
                     EditorialActionButton("Done", systemImage: "checkmark", style: .primary,
                                           keycap: AppShortcut.markDone, help: "Mark done") {
                         Task { await onOp(Self.markDone(task)) }
                     }
-                    .disabled(!writesEnabled)
+                    .disabled(!writesEnabled || busy)
                     EditorialActionButton("Snooze", systemImage: "moon.zzz", keycap: AppShortcut.snooze) {
                         snoozeShown.wrappedValue = true
                     }
-                    .disabled(!writesEnabled)
+                    .disabled(!writesEnabled || busy)
                     .popover(isPresented: snoozeShown) {
                         SnoozePopoverView(sourceDate: displayedDate) { target in
                             await onOp(Self.snooze(task, until: target, kind: kind))

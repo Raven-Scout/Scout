@@ -129,13 +129,15 @@ extension ActionItemsView {
                   let found = key.find(in: doc.sections) else { return nil }
             return navigableRows.firstIndex { $0.id == found.task.id }
         }()
-        // Noted before the write, so a write that throws after the file changed still leaves it. A Done or a
-        // Snooze closes the page: the cursor then goes to the row now in its place, never back onto it.
-        leftRow = place.map { LeftRow(key: key, place: $0, closed: Self.closesPages(after: op)) }
+        // Noted before the write, so a write that throws after the file changed still leaves it.
+        leftRow = place.map { LeftRow(key: key, place: $0) }
         // The page that sent it, by its identity on the stack: the same route opened again is another page.
         let page = stack.topID
         try await writes.submit(op)
         if Self.closesPages(after: op) {
+            // Only once it landed: a Done or Snooze that failed closes nothing, and Back finds the row. One that
+            // landed sends the cursor to the row now in its place, never back onto it.
+            if leftRow?.key == key { leftRow?.closed = true }
             // Only while this page is still the one shown: a note opened during the write stays.
             if stack.topID == page { stack.popToList() }
             return

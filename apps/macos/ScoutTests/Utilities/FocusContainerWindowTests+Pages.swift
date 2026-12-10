@@ -1655,6 +1655,55 @@ extension FocusContainerWindowTests {
         }
     }
 
+    @Test("a Done that failed closes nothing: Back puts the cursor on the action item's own row")
+    func backAfterAFailedDoneLandsOnItsOwnRow() async throws {
+        try await KeyWindowGate.run {
+            let (vault, recorder, box) = try await pageVault(
+                "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Reply to Priya\n- [ ] [#IOTA] Book the room\n- [ ] [#NTX] Call Sam back\n")
+            defer { vault.tearDown() }
+            recorder.scripted = [ProcessResult(exitCode: 1, stdout: Data(), stderr: Data("no such action item".utf8))]
+            let window = try await open(pageBriefing(vault, box, route: nil), width: 1100, height: 700)
+            defer { window.close() }
+            try await settle(300)
+            try #require(try await clickButton("Open action item: Book the room", in: window), "no row to open")
+            try await settle(300)
+            WindowEvents.press(Self.d, in: window)
+            _ = try await waitForMarkDone(recorder)
+            try await settle(600)
+            var nodes = await AccessibilityTree.nodes(in: try #require(window.contentView))
+            try #require(nodes.contains { $0.label == "Previous action item" },
+                         "the failed Done closed the page:\n\(nodes.map(\.description).joined(separator: "\n"))")
+            try #require(try await clickButton("Back", in: window), "no Back")
+            try await settle(600)
+            nodes = await AccessibilityTree.nodes(in: try #require(window.contentView))
+            let dump = nodes.map(\.description).joined(separator: "\n")
+            let selected = ["Reply to Priya", "Book the room", "Call Sam back"].first { text in
+                nodes.contains { $0.isSelected && $0.role != "AXButton" && ($0.label.contains(text) || $0.value.contains(text)) }
+            }
+            #expect(selected == "Book the room", "\(dump)")
+        }
+    }
+
+    @Test("the bar's Done and Snooze are off while a Done is in flight")
+    func theBarIsOffWhileAWriteIsInFlight() async throws {
+        try await KeyWindowGate.run {
+            let (vault, recorder, box) = try await pageVault()
+            defer { vault.tearDown() }
+            recorder.onCall = { call in if call.arguments.contains("mark-done") { Thread.sleep(forTimeInterval: 1.5) } }
+            let window = try await open(pageBriefing(vault, box, route: .item(Self.replyToPriya)),
+                                        width: 1100, height: 700)
+            defer { window.close() }
+            try await settle(300)
+            WindowEvents.press(Self.d, in: window)
+            try await settle(300)
+            let nodes = await AccessibilityTree.nodes(in: try #require(window.contentView))
+            let dump = nodes.map(\.description).joined(separator: "\n")
+            #expect(nodes.first { $0.role == "AXButton" && $0.label == "Done" }?.isEnabled == false, "Done is on:\n\(dump)")
+            #expect(nodes.first { $0.role == "AXButton" && $0.label == "Snooze" }?.isEnabled == false, "Snooze is on:\n\(dump)")
+            try await settle(1800)
+        }
+    }
+
     @Test("Esc on the page of an action item a run took out of the day goes Back")
     func escOnAGoneActionItemsPageGoesBack() async throws {
         try await KeyWindowGate.run {
