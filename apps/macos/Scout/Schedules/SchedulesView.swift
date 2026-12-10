@@ -204,7 +204,7 @@ struct SchedulesView: View {
     }
 
     private func startOneOff(_ kind: OneOffRunKind) {
-        guard OneOffRuns.engineCanStartThem, !oneOff.isStarting else { return }
+        guard OneOffRuns.engineCanStartThem, !oneOff.holdsTheButtons else { return }
         oneOff = .starting(kind)
         Task {
             let failure = await OneOffRuns.start(

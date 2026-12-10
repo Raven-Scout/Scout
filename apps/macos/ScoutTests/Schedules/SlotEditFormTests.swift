@@ -107,6 +107,12 @@ struct SlotEditFormTests {
                 == SlotValidationMessage.duplicateName("research"))
         #expect(SlotEditForm.nameError(name: "Yes", key: "yes", takenKeys: []) == SlotValidationMessage.reservedName("yes"))
         #expect(SlotEditForm.nameError(name: "Evening research", key: "evening-research", takenKeys: ["research"]) == nil)
+        // The engine keeps these for one-off runs and won't load a schedule so named.
+        #expect(SlotEditForm.nameError(name: "Briefing oneoff", key: "briefing-oneoff", takenKeys: [])
+                == SlotValidationMessage.oneOffName("briefing-oneoff"))
+        #expect(SlotValidationMessage.oneOffName("briefing-oneoff")
+                == "“briefing-oneoff” is the name of Scout's one-off briefing run. Pick another name.")
+        #expect(SlotEditForm.nameError(name: "Weekly oneoff", key: "weekly-oneoff", takenKeys: []) == nil)
         for message in [SlotValidationMessage.badName, SlotValidationMessage.unusableName] {
             for jargon in ["lowercase", "dash", "kebab", "key"] {
                 #expect(!message.contains(jargon), "\(message) still says \(jargon)")

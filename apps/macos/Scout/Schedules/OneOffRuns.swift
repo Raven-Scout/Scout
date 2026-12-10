@@ -56,6 +56,16 @@ nonisolated enum OneOffRuns {
             if case .starting = self { return true }
             return false
         }
+
+        /// The buttons stay off from the click until the run shows as going
+        /// (then the run that is going keeps them off) or a minute passes: a
+        /// second click in between would only be refused by the engine.
+        var holdsTheButtons: Bool {
+            switch self {
+            case .starting, .started: true
+            case .idle, .failed: false
+            }
+        }
     }
 
     /// Why the buttons are off, or nil when a run can be started: a usage
@@ -182,7 +192,7 @@ struct OneOffRunBar: View {
                 }
             }
             .buttonStyle(.ds(.secondary, size: .small))
-            .disabled(phase.isStarting || blockedReason != nil)
+            .disabled(phase.holdsTheButtons || blockedReason != nil)
             if let line = OneOffRuns.statusText(phase, blockedReason: blockedReason) {
                 Text(line)
                     .font(DS.font(.caption))

@@ -45,6 +45,8 @@ struct OneOffRunsTests {
         #expect(OneOffRuns.engineCanStartThem)
     }
 
+    // The engine's kinds, pinned on its side too
+    // (plugin/engine/tests/unit/test_run_once_app_contract.py).
     @Test("four kinds of run, each a plain word")
     func kinds() {
         #expect(OneOffRunKind.allCases.map(\.title) == ["Briefing", "Consolidation", "Dreaming", "Research"])
@@ -107,6 +109,11 @@ struct OneOffRunsTests {
         #expect(OneOffRuns.statusText(.started(.research), blockedReason: running) == running)
         #expect(OneOffRuns.statusText(.failed(.dreaming, details: "boom")) == nil)
         #expect(OneOffRuns.Phase.starting(.briefing).isStarting)
+        // Off from the click until the run shows as going: a second click is no second run.
+        #expect(OneOffRuns.Phase.starting(.briefing).holdsTheButtons)
+        #expect(OneOffRuns.Phase.started(.briefing).holdsTheButtons)
+        #expect(!OneOffRuns.Phase.idle.holdsTheButtons)
+        #expect(!OneOffRuns.Phase.failed(.briefing, details: "x").holdsTheButtons)
         #expect(!OneOffRuns.Phase.started(.briefing).isStarting)
         #expect(!OneOffRuns.Phase.idle.isStarting)
     }
