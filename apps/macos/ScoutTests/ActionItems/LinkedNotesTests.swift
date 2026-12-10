@@ -4,10 +4,11 @@ import Foundation
 
 @Suite("Linked notes")
 struct LinkedNotesTests {
-    private func task(subject: String, details: [String] = [], links: [TaskDeepLink] = []) -> ActionTask {
+    private func task(subject: String, body: String = "", details: [String] = [],
+                      links: [TaskDeepLink] = []) -> ActionTask {
         ActionTask(
             id: UUID(), lineNumber: 1, done: false, subject: subject, plainSubject: subject,
-            body: "", comments: [], deepLinks: links,
+            body: body, comments: [], deepLinks: links,
             details: details.map { TaskDetail(depth: 0, text: $0) },
             snoozedUntil: nil, carriedInFrom: nil)
     }
@@ -40,5 +41,48 @@ struct LinkedNotesTests {
                        links: [.entity(path: "people/priya", label: nil)]),
             contextNote: "[[people/priya]] and [[people/sam]]")
         #expect(entries.map(\.target) == ["people/sam"])
+    }
+
+    @Test func aLinkOnlyInTheBodyIsFound() {
+        let entries = LinkedNotes.collect(task: task(subject: "Ask", body: "check [[platform-auth]]"), contextNote: nil)
+        #expect(entries.map(\.target) == ["platform-auth"])
+        #expect(entries.first?.place == .actionItem)
+    }
+
+    @Test func targetsAndAliasesAreTrimmed() {
+        let entries = LinkedNotes.collect(task: task(subject: "[[ people/sam | Sam S ]]"), contextNote: nil)
+        #expect(entries.map(\.target) == ["people/sam"])
+        #expect(entries.map(\.name) == ["Sam S"])
+    }
+
+    @Test func aHeadingLinkAndTheNoteItselfAreOneEntry() {
+        let entries = LinkedNotes.collect(
+            task: task(subject: "[[people/priya#Role]]"), contextNote: "[[people/priya]] [[people/priya.md]]")
+        #expect(entries.count == 1)
+        #expect(entries.first?.target == "people/priya#Role")
+        #expect(entries.first?.name == "priya")
+    }
+
+    @Test func aShownReferenceMatchesOnTheNotePart() {
+        let entries = LinkedNotes.collect(
+            task: task(subject: "[[people/priya#Role]]", links: [.entity(path: " People/Priya ", label: nil)]),
+            contextNote: nil)
+        #expect(entries.isEmpty)
+    }
+
+    @Test func embedsAndFilesAreNotNotes() {
+        let entries = LinkedNotes.collect(
+            task: task(subject: "![[Platform-auth]] [[diagram.png]] [[spec.pdf]] [[Notes.md]]"), contextNote: nil)
+        #expect(entries.map(\.target) == ["Notes.md"])
+    }
+
+    @Test func aFolderLinkKeepsItsFolderInTheTarget() {
+        let entries = LinkedNotes.collect(task: task(subject: "[[folder/Note]]"), contextNote: nil)
+        #expect(entries.map(\.target) == ["folder/Note"])
+        #expect(entries.map(\.name) == ["Note"])
+    }
+
+    @Test func aHeadingOnlyTargetIsNotANote() {
+        #expect(LinkedNotes.collect(task: task(subject: "[[#Role]]"), contextNote: nil).isEmpty)
     }
 }

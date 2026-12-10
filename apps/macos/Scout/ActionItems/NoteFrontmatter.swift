@@ -9,21 +9,15 @@ nonisolated struct NoteFrontmatter: Equatable, Sendable {
     init(text: String, timeZone: TimeZone = .current) {
         var created: Date?
         var updated: Date?
-        let lines = text.components(separatedBy: "\n")
-        if lines.first?.trimmingCharacters(in: .whitespaces) == "---",
-           let end = lines.indices.dropFirst().first(where: {
-               lines[$0].trimmingCharacters(in: .whitespaces) == "---"
-           }) {
-            for line in lines[1..<end] {
-                guard let colon = line.firstIndex(of: ":") else { continue }
-                let key = line[..<colon].trimmingCharacters(in: .whitespaces)
-                let value = line[line.index(after: colon)...]
-                    .trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "\"'")))
-                switch key {
-                case "created": created = Self.date(value, timeZone: timeZone)
-                case "updated": updated = Self.date(value, timeZone: timeZone)
-                default: break
-                }
+        for line in TaskContextNote.splitFrontmatter(text).frontmatter {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let key = line[..<colon].trimmingCharacters(in: .whitespacesAndNewlines)
+            let value = line[line.index(after: colon)...]
+                .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'")))
+            switch key {
+            case "created": created = Self.date(value, timeZone: timeZone)
+            case "updated": updated = Self.date(value, timeZone: timeZone)
+            default: break
             }
         }
         self.created = created

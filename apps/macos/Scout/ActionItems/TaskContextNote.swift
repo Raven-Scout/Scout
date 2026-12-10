@@ -53,13 +53,18 @@ nonisolated enum TaskContextNote {
                     frontmatter: NoteFrontmatter(text: text, timeZone: timeZone))
     }
 
-    static func stripFrontmatter(_ text: String) -> String {
+    /// A leading `---` fence, the lines up to the next `---`, and what follows. A fence line may end in `\r`.
+    /// With no opening fence or no closing one, there is no frontmatter and the whole text is the body.
+    static func splitFrontmatter(_ text: String) -> (frontmatter: [String], body: String) {
         let lines = text.components(separatedBy: "\n")
-        guard lines.first?.trimmingCharacters(in: .whitespaces) == "---",
-              let end = lines.indices.dropFirst().first(where: {
-                  lines[$0].trimmingCharacters(in: .whitespaces) == "---"
-              })
-        else { return text }
-        return lines[(end + 1)...].joined(separator: "\n")
+        func isFence(_ line: String) -> Bool { line.trimmingCharacters(in: .whitespacesAndNewlines) == "---" }
+        guard let first = lines.first, isFence(first),
+              let end = lines.indices.dropFirst().first(where: { isFence(lines[$0]) })
+        else { return ([], text) }
+        return (Array(lines[1..<end]), lines[(end + 1)...].joined(separator: "\n"))
+    }
+
+    static func stripFrontmatter(_ text: String) -> String {
+        splitFrontmatter(text).body
     }
 }

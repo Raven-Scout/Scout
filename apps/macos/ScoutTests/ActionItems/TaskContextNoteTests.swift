@@ -68,4 +68,18 @@ struct TaskContextNoteTests {
                 == "December 8, 2026")
         #expect(TaskContextNote.read(tag: "NESTX", scoutDirectory: v) == nil)
     }
+
+    @Test func loadStripsCRLFFrontmatter() throws {
+        let v = try vault()
+        try write("---\r\ntag: DETX\r\n---\r\nWaiting on Priya.\r\n", tag: "DETX", in: v)
+        #expect(TaskContextNote.load(tag: "DETX", scoutDirectory: v) == "Waiting on Priya.")
+    }
+
+    @Test func aFenceInTheBodyAndAnUnclosedFenceStayBody() throws {
+        let v = try vault()
+        try write("Intro\n---\nmore\n---\n", tag: "PLN", in: v)
+        #expect(TaskContextNote.load(tag: "PLN", scoutDirectory: v) == "Intro\n---\nmore\n---")
+        try write("---\ntag: PLN\nBody", tag: "PLN", in: v)
+        #expect(TaskContextNote.load(tag: "PLN", scoutDirectory: v) == "---\ntag: PLN\nBody")
+    }
 }
