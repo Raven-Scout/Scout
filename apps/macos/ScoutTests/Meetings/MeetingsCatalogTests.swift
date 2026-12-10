@@ -316,7 +316,6 @@ struct MeetingsCatalogTests {
         #expect(vault.resolve("platform-standup/notes") == nil)
         #expect(vault.resolve("platform-standup/platform-standup") == nil)
         #expect(vault.resolve("knowledge-base/people/x.md") == nil)
-        #expect(vault.resolve("work/meetings/priya-1-1/2026-12-08") == nil)
     }
 
     @Test func resolveStripsAnAliasAndAHeading() throws {
@@ -362,6 +361,34 @@ struct MeetingsCatalogTests {
                             to: "knowledge-base/work/meetings/\(slug)/2026-12-08.md")
         }
         #expect(vault.load().today.map(\.slug) == ["am-call", "noon", "lunch", "pm-call", "midnight", "nonsense", "untimed"])
+    }
+
+    // MARK: - Fix round 2
+
+    @Test func resolvesAKnowledgeBaseRelativePath() throws {
+        let vault = try MeetingsVault.standard()
+        let expected = "knowledge-base/personal/meetings/priya-1-1/2026-12-08.md"
+        #expect(vault.resolve("personal/meetings/priya-1-1/2026-12-08") == expected)
+        #expect(vault.resolve("Personal/Meetings/Priya-1-1/2026-12-08.md|Prep") == expected)
+        #expect(vault.resolve("work/meetings/priya-1-1/2026-12-08") == nil)
+    }
+
+    @Test func aFourPartPathOutsideAMeetingsFolderIsNil() throws {
+        let vault = try MeetingsVault.standard()
+        try vault.write("x\n", to: "knowledge-base/work/projects/x/2026-12-08.md")
+        try vault.write("x\n", to: "knowledge-base/svj/notes/board-call/2026-12-08.md")
+        #expect(vault.resolve("work/projects/x/2026-12-08") == nil)
+        #expect(vault.resolve("svj/meetings/board-call/2026-12-08") == nil)
+        #expect(vault.resolve("knowledge-base/svj/meetings/board-call/2026-12-08.md") == nil)
+    }
+
+    @Test func aTimeWithSecondsIsReadAsItsMinutes() throws {
+        let vault = try MeetingsVault()
+        for (slug, time) in [("late", "10:00"), ("early", "9:30:00"), ("middle", "09:45:30 AM")] {
+            try vault.write(MeetingsVault.meeting(slug, date: "2026-12-08", time: time),
+                            to: "knowledge-base/work/meetings/\(slug)/2026-12-08.md")
+        }
+        #expect(vault.load().today.map(\.slug) == ["early", "middle", "late"])
     }
 
     @Test func theAsyncLoadReadsTheCatalog() async throws {

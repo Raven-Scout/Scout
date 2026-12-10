@@ -68,7 +68,7 @@ nonisolated struct MeetingsCatalog: Equatable, Sendable {
     // Literal patterns, so the force tries cannot fail.
     private static let datedName = try! NSRegularExpression(pattern: #"^(\d{4})-(\d{2})-(\d{2})$"#)
     private static let clockTime = try! NSRegularExpression(
-        pattern: #"^(\d{1,2}):(\d{2})(?:\s*([AaPp])\.?[Mm]\.?)?(?![\d:])"#
+        pattern: #"^(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([AaPp])\.?[Mm]\.?)?(?![\d:])"#
     )
 
     /// Reads the catalog on a detached task, never on the caller's actor. Nil when the calling task is cancelled
@@ -98,7 +98,8 @@ nonisolated struct MeetingsCatalog: Equatable, Sendable {
             let name = registered ?? folder.flatMap { homeTitle($0, scoutDirectory: scoutDirectory) } ?? slug
             let meetings = (folder?.dates ?? []).enumerated().map { index, date in
                 let path = (folder?.path ?? "") + "/" + date + ".md"
-                let read = index < readPerSeries || date == today
+                // A cancelled scan stops reading; the loops below return nil.
+                let read = !Task.isCancelled && (index < readPerSeries || date == today)
                 let fileSummary = read ? summary(at: path, scoutDirectory: scoutDirectory) : nil
                 return Meeting(path: path, space: space, slug: slug, date: date, summary: fileSummary)
             }
@@ -125,6 +126,7 @@ nonisolated struct MeetingsCatalog: Equatable, Sendable {
         }
         series[unregisteredStart...].sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
 
+        if Task.isCancelled { return nil }
         guard !series.isEmpty else { return .empty }
         var spaces: [String] = []
         for item in series where !spaces.contains(item.space) { spaces.append(item.space) }
@@ -183,8 +185,9 @@ nonisolated struct MeetingsCatalog: Equatable, Sendable {
         return rows
     }
 
-    /// A prep link's target ("platform-standup/2026-12-08", with or without ".md", a `#heading` or a `|alias`) or
-    /// a vault-relative `knowledge-base/<space>/meetings/<slug>/<YYYY-MM-DD>.md` path to that dated file's
+    /// A prep link's target ("platform-standup/2026-12-08", with or without ".md", a `#heading` or a `|alias`), a
+    /// knowledge-base-relative `<space>/meetings/<slug>/<YYYY-MM-DD>` (the form the engine cites) or a
+    /// vault-relative `knowledge-base/<space>/meetings/<slug>/<YYYY-MM-DD>.md` path to that dated file's
     /// vault-relative path, built from the names on disk (case as there). Pass a wikilink's target, not its raw
     /// `[[...]]` text. Anything else is nil: another shape, a `:` (a URL), `.` or `..`, a date that is not a
     /// real calendar date, a missing file, or a symbolic link on the way. A slug in several spaces, given
@@ -199,7 +202,10 @@ nonisolated struct MeetingsCatalog: Equatable, Sendable {
             }
             return nil
         }
-        guard let shaped = shapedPath(parts) else { return nil }
+        // The knowledge-base-relative form is the vault-relative one without its first component.
+        let prefix = VaultLayout.spaceMeetingsDir.split(separator: "/").map(String.init).first ?? ""
+        let full = parts.count == VaultLayout.spaceMeetingsDir.split(separator: "/").count + 1 ? [prefix] + parts : parts
+        guard let shaped = shapedPath(full) else { return nil }
         return datedFilePath(space: shaped.space, slug: shaped.slug, date: shaped.date, scoutDirectory: scoutDirectory)
     }
 
@@ -359,15 +365,17 @@ nonisolated struct MeetingsCatalog: Equatable, Sendable {
         return title?.isEmpty == false ? title : nil
     }
 
-    /// Minutes after midnight: "9:30" and "09:30" -> 570, "2:30 PM" -> 870, "12:00 AM" -> 0. Nil for no time or
+    /// Minutes after midnight, seconds ignored: "9:30", "09:30" and "9:30:00" -> 570, "2:30 PM" -> 870, "12:00 AM" -> 0. Nil for no time or
     /// one out of range ("24:00", "99:99", "13:00 PM").
     private static func minutes(_ time: String?) -> Int? {
         guard let time = time?.trimmingCharacters(in: .whitespaces),
               let m = clockTime.firstMatch(in: time, range: NSRange(time.startIndex..., in: time)),
               let hour = Range(m.range(at: 1), in: time).flatMap({ Int(time[$0]) }),
               let minute = Range(m.range(at: 2), in: time).flatMap({ Int(time[$0]) }),
-              minute < 60 else { return nil }
-        guard let marker = Range(m.range(at: 3), in: time).map({ time[$0].lowercased() }) else {
+              minute < 60,
+              Range(m.range(at: 3), in: time).flatMap({ Int(time[$0]) }).map({ $0 < 60 }) ?? true
+        else { return nil }
+        guard let marker = Range(m.range(at: 4), in: time).map({ time[$0].lowercased() }) else {
             return hour < 24 ? hour * 60 + minute : nil
         }
         guard (1...12).contains(hour) else { return nil }
