@@ -47,18 +47,41 @@ struct MainWindowFitsWindowTests {
         }
     }
 
-    /// The window's own split view, as `MainWindowView` builds it.
-    private struct Window<Page: View>: View {
-        let page: Page
-        let fitted: Bool
+    /// A sidebar with the same shape: a line held to its full height outside
+    /// the list. The real sidebar has none today; this stands in for one.
+    struct TallAtZeroWidthSidebar: View {
         var body: some View {
-            NavigationSplitView {
+            VStack(alignment: .leading, spacing: 0) {
                 List {
                     Section("Scout") { ForEach(SidebarItem.allCases, id: \.self) { Text($0.title) } }
                     Section("App") { Text("Settings…") }
                 }
                 .listStyle(.sidebar)
-                .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 240)
+                Text("Scout's engine needs your attention. Open Settings to fix it.")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    /// The real sidebar's shape: a plain list, nothing outside it.
+    struct ListSidebar: View {
+        var body: some View {
+            List {
+                Section("Scout") { ForEach(SidebarItem.allCases, id: \.self) { Text($0.title) } }
+                Section("App") { Text("Settings…") }
+            }
+            .listStyle(.sidebar)
+        }
+    }
+
+    /// The window's own split view, as `MainWindowView` builds it.
+    private struct Window<Page: View, Sidebar: View>: View {
+        let page: Page
+        let fitted: Bool
+        let sidebar: Sidebar
+        var body: some View {
+            NavigationSplitView {
+                sidebar.navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 240)
             } detail: {
                 if fitted { page.pageFitsWindowHeight() } else { page }
             }
@@ -110,14 +133,26 @@ struct MainWindowFitsWindowTests {
 
     /// The bug, reproduced: without the fit the split view outgrows the window.
     @Test func anUnfittedPageMakesTheSplitViewOutgrowTheWindow() {
-        let measured = splitHeight(Window(page: TallAtZeroWidthPage(), fitted: false))
+        let measured = splitHeight(Window(page: TallAtZeroWidthPage(), fitted: false, sidebar: ListSidebar()))
         #expect(measured.split > measured.content + 1)
+    }
+
+    /// Why only the detail column is fitted: the same tall line in the
+    /// sidebar, unfitted, does not make the split view outgrow the window (the
+    /// sidebar column doesn't hand its minimum height up as the detail column
+    /// does), so `MainWindowView` needs no guard there. If AppKit ever starts
+    /// to, this fails, and the sidebar wants `pageFitsWindowHeight` too.
+    @Test func aTallSidebarStaysInsideTheWindowUnfitted() {
+        let measured = splitHeight(Window(page: TallAtZeroWidthPage(), fitted: true,
+                                          sidebar: TallAtZeroWidthSidebar()))
+        #expect(abs(measured.content - Self.window.height) <= 1)
+        #expect(measured.split <= measured.content + 1)
     }
 
     /// The fix: the split view is exactly the window's height, so the title
     /// bar's inset sits above the page and the sidebar.
     @Test func aFittedPageKeepsTheSplitViewInsideTheWindow() {
-        let measured = splitHeight(Window(page: TallAtZeroWidthPage(), fitted: true))
+        let measured = splitHeight(Window(page: TallAtZeroWidthPage(), fitted: true, sidebar: ListSidebar()))
         #expect(abs(measured.content - Self.window.height) <= 1)
         #expect(abs(measured.split - measured.content) <= 1)
     }
@@ -126,7 +161,7 @@ struct MainWindowFitsWindowTests {
     /// "Scout X is ready" above the page: the banner is held to its full
     /// height, so it is the trigger every page shares while an update waits.
     @Test("the real window stays inside its frame with the update banner up",
-          arguments: [SidebarItem.controlCenter, .sessions, .actionItems, .schedules, .lab])
+          arguments: SidebarItem.allCases)
     func theRealWindowFitsWithTheUpdateBanner(_ item: SidebarItem) async throws {
         let vault = try await PageLayoutTests.loadedVault(); defer { vault.tearDown() }
         vault.updates.applyAppEvent(.found(version: "99.0.0"))
