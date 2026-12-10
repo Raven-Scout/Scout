@@ -1,1 +1,0 @@
-- **One-off runs read the engine's reason for a refusal** (`Scout/Schedules/OneOffRuns.swift`): the app asks `scoutctl schedule run-once --json` and words a refusal by its fixed reason code, so rewording the engine's message no longer loses the reason. An engine older than `--json` is asked again without it, and the app reads its words as before.
