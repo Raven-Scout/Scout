@@ -1,1 +1,0 @@
-- **Compiling the KB's link graph is faster** (`norm_target` in `engine/scout/kb/export_jsonl.py`, #969): each link target and file stem is normalised once per process, not every time it appears. `kb backlinks`, `kb link-gaps` and `kb neighbors --ranked` all compile it.
