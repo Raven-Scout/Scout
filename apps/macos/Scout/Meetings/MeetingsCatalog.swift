@@ -4,7 +4,7 @@ import Foundation
 /// `knowledge-base/<space>/meetings/<slug>/` folders, with each folder's dated files
 /// (`YYYY-MM-DD.md`). No engine command lists meetings; the folder shape is the meeting-prep phase's and the
 /// layout fixture's `space_paths.meetings`. It reads the filesystem only, so it works before the knowledge-base
-/// index is built.
+/// index is built. Symbolic links are never followed: a linked space, series folder or dated file is skipped.
 nonisolated struct MeetingsCatalog: Equatable, Sendable {
     /// What a meetings row shows of a dated file, read from it.
     struct Summary: Equatable, Sendable {
@@ -38,8 +38,11 @@ nonisolated struct MeetingsCatalog: Equatable, Sendable {
         let space: String
         /// The registry link's alias, else the home file's `# ` title, else the slug.
         let name: String
-        /// The registry row's Calendar match cell; nil for a folder with no registry row.
+        /// The registry row's Calendar match cell; nil when the row has none or there is no row
+        /// (`isRegistered` tells the two apart).
         let match: String?
+        /// Whether a registry row names this series.
+        let isRegistered: Bool
         /// Newest first; every dated file counted, only the newest read.
         let meetings: [Meeting]
         var id: String { space + "/" + slug }
@@ -55,24 +58,33 @@ nonisolated struct MeetingsCatalog: Equatable, Sendable {
     static let readPerSeries = 10
     /// Registry order, then folders without a row by name.
     let series: [Series]
-    /// Files named `today`, by `**Time:**` (no time last, then by name).
+    /// Files named `today`, by `**Time:**` (no or unreadable time last, then by name).
     let today: [Meeting]
     /// Space keys that have a series, in first-seen order.
     let spaces: [String]
 
     static let empty = MeetingsCatalog(series: [], today: [], spaces: [])
 
-    // A literal pattern, so the force try cannot fail.
-    private static let datedFile = try! NSRegularExpression(pattern: #"^\d{4}-\d{2}-\d{2}\.md$"#)
-    private static let clockTime = try! NSRegularExpression(pattern: #"^(\d{1,2}):(\d{2})"#)
+    // Literal patterns, so the force tries cannot fail.
+    private static let datedName = try! NSRegularExpression(pattern: #"^(\d{4})-(\d{2})-(\d{2})$"#)
+    private static let clockTime = try! NSRegularExpression(
+        pattern: #"^(\d{1,2}):(\d{2})(?:\s*([AaPp])\.?[Mm]\.?)?(?![\d:])"#
+    )
 
-    /// Blocking file reads: call it off the main actor. A missing knowledge base or registry gives what the
-    /// folders give; nothing at all gives `empty`. A cancelled task gets `empty`.
-    static func load(scoutDirectory: URL, today: String) -> MeetingsCatalog {
+    /// Reads the catalog on a detached task, never on the caller's actor. Nil when the calling task is cancelled
+    /// (before, during or after the read), so a cancelled load is never taken for "no meetings".
+    static func load(scoutDirectory: URL, today: String) async -> MeetingsCatalog? {
+        let work = Task.detached(priority: .userInitiated) { scan(scoutDirectory: scoutDirectory, today: today) }
+        let result = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        return Task.isCancelled ? nil : result
+    }
+
+    /// The synchronous core of `load`: blocking file reads, for `load` and tests. A missing knowledge base or
+    /// registry gives what the folders give; nothing at all gives `empty`. Nil when the task is cancelled.
+    static func scan(scoutDirectory: URL, today: String) -> MeetingsCatalog? {
         let registryURL = scoutDirectory.appendingPathComponent(VaultLayout.meetingsRegistry)
         let rows = (try? String(contentsOf: registryURL, encoding: .utf8)).map(registry) ?? []
-        var folders = seriesFolders(scoutDirectory: scoutDirectory)
-        if Task.isCancelled { return .empty }
+        guard var folders = seriesFolders(scoutDirectory: scoutDirectory) else { return nil }
 
         func take(space: String?, slug: String) -> Folder? {
             guard let index = folders.firstIndex(where: { $0.slug == slug && (space == nil || $0.space == space) })
@@ -82,7 +94,7 @@ nonisolated struct MeetingsCatalog: Equatable, Sendable {
 
         var series: [Series] = []
         var todays: [(meeting: Meeting, name: String)] = []
-        func add(slug: String, space: String, registered: String?, match: String?, folder: Folder?) {
+        func add(slug: String, space: String, registered: String?, row: RegistryRow?, folder: Folder?) {
             let name = registered ?? folder.flatMap { homeTitle($0, scoutDirectory: scoutDirectory) } ?? slug
             let meetings = (folder?.dates ?? []).enumerated().map { index, date in
                 let path = (folder?.path ?? "") + "/" + date + ".md"
@@ -91,21 +103,25 @@ nonisolated struct MeetingsCatalog: Equatable, Sendable {
                 return Meeting(path: path, space: space, slug: slug, date: date, summary: fileSummary)
             }
             todays += meetings.filter { $0.date == today }.map { ($0, name) }
-            series.append(Series(slug: slug, space: space, name: name, match: match, meetings: meetings))
+            series.append(Series(slug: slug, space: space, name: name, match: row?.match,
+                                 isRegistered: row != nil, meetings: meetings))
         }
 
         for row in rows {
-            if Task.isCancelled { return .empty }
+            if Task.isCancelled { return nil }
             // A row filed under another space than its folder still finds the folder.
             let folder = take(space: row.space, slug: row.slug) ?? take(space: nil, slug: row.slug)
+            let space = folder?.space ?? row.space
+            // A second row for the same series adds nothing: the first one names it.
+            if series.contains(where: { $0.space == space && $0.slug == row.slug }) { continue }
             // A row without an alias is named like a folder: by its home file, else its slug.
             let registered = row.name == row.slug ? nil : row.name
-            add(slug: row.slug, space: folder?.space ?? row.space, registered: registered, match: row.match, folder: folder)
+            add(slug: row.slug, space: space, registered: registered, row: row, folder: folder)
         }
         let unregisteredStart = series.count
         for folder in folders {
-            if Task.isCancelled { return .empty }
-            add(slug: folder.slug, space: folder.space, registered: nil, match: nil, folder: folder)
+            if Task.isCancelled { return nil }
+            add(slug: folder.slug, space: folder.space, registered: nil, row: nil, folder: folder)
         }
         series[unregisteredStart...].sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
 
@@ -122,7 +138,8 @@ nonisolated struct MeetingsCatalog: Equatable, Sendable {
 
     /// "## Active Recurring Meetings" rows of `knowledge-base/meetings.md`: Meeting | Space | Calendar match.
     /// The slug is the Meeting cell's first wikilink's last path component (`noteName`), else the cell's text
-    /// lowercased with runs of non-alphanumerics as "-"; the name is the link's alias, else its text.
+    /// lowercased with runs of non-alphanumerics as "-"; the name is the link's alias, else its text. A row with
+    /// an empty or missing Space cell is filed under `VaultLayout.defaultSpace`.
     static func registry(_ text: String) -> [RegistryRow] {
         var inSection = false
         var headers: [String]?
@@ -159,37 +176,42 @@ nonisolated struct MeetingsCatalog: Equatable, Sendable {
                 name = meeting
             }
             guard !slug.isEmpty else { continue }
-            rows.append(RegistryRow(slug: slug, name: name, space: cell("space")?.lowercased() ?? "",
+            rows.append(RegistryRow(slug: slug, name: name,
+                                    space: cell("space")?.lowercased() ?? VaultLayout.defaultSpace,
                                     match: cell("calendar match")))
         }
         return rows
     }
 
-    /// A prep link ("platform-standup/2026-12-08", with or without ".md") or a vault-relative path to the dated
-    /// file's vault-relative path, by the filesystem (one `fileExists` per space); nil when there is no file.
+    /// A prep link's target ("platform-standup/2026-12-08", with or without ".md", a `#heading` or a `|alias`) or
+    /// a vault-relative `knowledge-base/<space>/meetings/<slug>/<YYYY-MM-DD>.md` path to that dated file's
+    /// vault-relative path, built from the names on disk (case as there). Pass a wikilink's target, not its raw
+    /// `[[...]]` text. Anything else is nil: another shape, a `:` (a URL), `.` or `..`, a date that is not a
+    /// real calendar date, a missing file, or a symbolic link on the way. A slug in several spaces, given
+    /// without a space, resolves to the alphabetically first space that has the file.
     static func resolve(_ target: String, scoutDirectory: URL) -> String? {
-        let fm = FileManager.default
-        var link = target.trimmingCharacters(in: .whitespaces)
-        if let hash = link.firstIndex(of: "#") { link = String(link[..<hash]) }
-        while link.hasPrefix("/") { link.removeFirst() }
-        if !link.lowercased().hasSuffix(".md") { link += ".md" }
-        let parts = link.split(separator: "/").map(String.init)
-        guard parts.count >= 2, !parts.contains(".."), !parts.contains(".") else { return nil }
-
-        if parts.first == VaultLayout.knowledgeBase, isFile(link, scoutDirectory: scoutDirectory) { return link }
-        let tail = parts.suffix(2).joined(separator: "/")
-        for space in spaceKeys(scoutDirectory: scoutDirectory) {
-            let path = meetingsDir(space) + "/" + tail
-            if fm.fileExists(atPath: scoutDirectory.appendingPathComponent(path).path) { return path }
+        guard let parts = linkParts(target) else { return nil }
+        if parts.count == 2 {
+            for space in spaceKeys(scoutDirectory: scoutDirectory) ?? [] {
+                if let path = datedFilePath(space: space, slug: parts[0], date: parts[1], scoutDirectory: scoutDirectory) {
+                    return path
+                }
+            }
+            return nil
         }
-        return nil
+        guard let shaped = shapedPath(parts) else { return nil }
+        return datedFilePath(space: shaped.space, slug: shaped.slug, date: shaped.date, scoutDirectory: scoutDirectory)
     }
 
-    /// The date of the dated file before `path` in its folder ("Last meeting"); nil for the first.
+    /// The date of the dated file before `path` in its folder ("Last meeting"); nil for the first, and for a path
+    /// `resolve` would not give.
     static func lastMeeting(before path: String, scoutDirectory: URL) -> String? {
-        let url = scoutDirectory.appendingPathComponent(path)
-        let date = url.deletingPathExtension().lastPathComponent
-        return datedFiles(in: url.deletingLastPathComponent()).first { $0 < date }
+        guard let parts = linkParts(path), let shaped = shapedPath(parts),
+              let real = datedFilePath(space: shaped.space, slug: shaped.slug, date: shaped.date,
+                                       scoutDirectory: scoutDirectory)
+        else { return nil }
+        let folder = scoutDirectory.appendingPathComponent(real).deletingLastPathComponent()
+        return datedFiles(in: folder)?.first { $0 < shaped.date }
     }
 
     /// "work" -> "Work", "personal" -> "Personal", "svj" -> "Svj".
@@ -197,7 +219,7 @@ nonisolated struct MeetingsCatalog: Equatable, Sendable {
         key.prefix(1).uppercased() + key.dropFirst()
     }
 
-    // MARK: - Reading the folders
+    // MARK: - Paths
 
     private struct Folder {
         let space: String
@@ -212,50 +234,113 @@ nonisolated struct MeetingsCatalog: Equatable, Sendable {
         VaultLayout.spaceMeetingsDir.replacingOccurrences(of: "{space}", with: space)
     }
 
-    private static func subfolders(of url: URL) -> [String] {
-        let fm = FileManager.default
-        let names = (try? fm.contentsOfDirectory(atPath: url.path)) ?? []
-        return names.filter { name in
-            var isDir: ObjCBool = false
-            return !name.hasPrefix(".")
-                && fm.fileExists(atPath: url.appendingPathComponent(name).path, isDirectory: &isDir) && isDir.boolValue
-        }.sorted()
+    /// A target's path components, its `|alias`, `#heading` and trailing ".md" stripped; nil for a URL, an
+    /// absolute path, or an empty, `.` or `..` component.
+    private static func linkParts(_ target: String) -> [String]? {
+        var link = target.trimmingCharacters(in: .whitespaces)
+        if let bar = link.firstIndex(of: "|") { link = String(link[..<bar]) }
+        if let hash = link.firstIndex(of: "#") { link = String(link[..<hash]) }
+        link = link.trimmingCharacters(in: .whitespaces)
+        if link.lowercased().hasSuffix(".md") { link = String(link.dropLast(3)) }
+        guard !link.contains(":"), !link.contains("\\"), !link.hasPrefix("/") else { return nil }
+        let parts = link.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { return nil }
+        return parts
     }
 
-    /// `knowledge-base/<key>/` folders that hold a meetings folder, by name.
-    private static func spaceKeys(scoutDirectory: URL) -> [String] {
-        subfolders(of: scoutDirectory.appendingPathComponent(VaultLayout.knowledgeBase)).filter { key in
-            var isDir: ObjCBool = false
-            let url = scoutDirectory.appendingPathComponent(meetingsDir(key))
-            return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
+    /// The space, slug and date of components shaped `spaceMeetingsDir` + slug + date.
+    private static func shapedPath(_ parts: [String]) -> (space: String, slug: String, date: String)? {
+        let template = VaultLayout.spaceMeetingsDir.split(separator: "/").map(String.init)
+        guard parts.count == template.count + 2 else { return nil }
+        var space: String?
+        for (part, expected) in zip(parts, template) {
+            if expected == "{space}" { space = part } else if part.caseInsensitiveCompare(expected) != .orderedSame { return nil }
         }
+        guard let space else { return nil }
+        return (space, parts[parts.count - 2], parts[parts.count - 1])
     }
 
-    private static func seriesFolders(scoutDirectory: URL) -> [Folder] {
-        spaceKeys(scoutDirectory: scoutDirectory).flatMap { space in
+    /// `knowledge-base/<space>/meetings/<slug>/<date>.md` with the names as on disk, when every folder on the way
+    /// and the file are real (not links) and the date is a real calendar date.
+    private static func datedFilePath(space: String, slug: String, date: String, scoutDirectory: URL) -> String? {
+        guard isDate(date), !slug.contains("."), !slug.contains("/"),
+              let realSpace = spaceKeys(scoutDirectory: scoutDirectory)?
+                .first(where: { $0.caseInsensitiveCompare(space) == .orderedSame })
+        else { return nil }
+        let dir = meetingsDir(realSpace)
+        guard let realSlug = entries(in: scoutDirectory.appendingPathComponent(dir), directories: true)?
+                .first(where: { $0.caseInsensitiveCompare(slug) == .orderedSame }),
+              datedFiles(in: scoutDirectory.appendingPathComponent(dir + "/" + realSlug))?.contains(date) == true
+        else { return nil }
+        return dir + "/" + realSlug + "/" + date + ".md"
+    }
+
+    // MARK: - Reading the folders
+
+    /// Names in `url` that are directories (or regular files), never hidden, never symbolic links; sorted.
+    /// Nil when the task is cancelled.
+    private static func entries(in url: URL, directories: Bool) -> [String]? {
+        let keys: [URLResourceKey] = [.isSymbolicLinkKey, .isDirectoryKey, .isRegularFileKey]
+        let items = (try? FileManager.default.contentsOfDirectory(
+            at: url, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]
+        )) ?? []
+        var names: [String] = []
+        for item in items {
+            if Task.isCancelled { return nil }
+            guard let values = try? item.resourceValues(forKeys: Set(keys)),
+                  values.isSymbolicLink != true,
+                  directories ? values.isDirectory == true : values.isRegularFile == true
+            else { continue }
+            names.append(item.lastPathComponent)
+        }
+        return names.sorted()
+    }
+
+    /// `knowledge-base/<key>/` folders that hold a meetings folder, by name. Nil when the task is cancelled.
+    private static func spaceKeys(scoutDirectory: URL) -> [String]? {
+        guard let keys = entries(in: scoutDirectory.appendingPathComponent(VaultLayout.knowledgeBase), directories: true)
+        else { return nil }
+        var spaces: [String] = []
+        for key in keys {
+            let meetings = scoutDirectory.appendingPathComponent(meetingsDir(key))
+            guard let values = try? meetings.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey]),
+                  values.isSymbolicLink != true, values.isDirectory == true else { continue }
+            spaces.append(key)
+        }
+        return spaces
+    }
+
+    /// Every series folder of every space. Nil when the task is cancelled.
+    private static func seriesFolders(scoutDirectory: URL) -> [Folder]? {
+        guard let spaces = spaceKeys(scoutDirectory: scoutDirectory) else { return nil }
+        var folders: [Folder] = []
+        for space in spaces {
             let dir = meetingsDir(space)
-            return subfolders(of: scoutDirectory.appendingPathComponent(dir)).map { slug in
+            guard let slugs = entries(in: scoutDirectory.appendingPathComponent(dir), directories: true) else { return nil }
+            for slug in slugs {
                 let path = dir + "/" + slug
-                return Folder(space: space, slug: slug, path: path,
-                              dates: datedFiles(in: scoutDirectory.appendingPathComponent(path)))
+                guard let dates = datedFiles(in: scoutDirectory.appendingPathComponent(path)) else { return nil }
+                folders.append(Folder(space: space, slug: slug, path: path, dates: dates))
             }
         }
+        return folders
     }
 
-    /// Dated file names in `folder` without ".md", newest first.
-    private static func datedFiles(in folder: URL) -> [String] {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-        return names.filter { name in
-            datedFile.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil
-        }.map { String($0.dropLast(3)) }.sorted(by: >)
+    /// Dated file names in `folder` without ".md", newest first: regular files (not links, not folders) whose
+    /// name is a real calendar date. Nil when the task is cancelled.
+    private static func datedFiles(in folder: URL) -> [String]? {
+        guard let names = entries(in: folder, directories: false) else { return nil }
+        return names.filter { $0.hasSuffix(".md") }.map { String($0.dropLast(3)) }.filter(isDate).sorted(by: >)
     }
 
-    private static func isFile(_ path: String, scoutDirectory: URL) -> Bool {
-        var isDir: ObjCBool = false
-        let exists = FileManager.default.fileExists(
-            atPath: scoutDirectory.appendingPathComponent(path).path, isDirectory: &isDir
-        )
-        return exists && !isDir.boolValue
+    /// "2026-12-08" is a date; "2026-99-99" and "2026-02-30" are not.
+    private static func isDate(_ text: String) -> Bool {
+        guard let m = datedName.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return false }
+        let numbers = (1...3).compactMap { Range(m.range(at: $0), in: text).flatMap { Int(text[$0]) } }
+        guard numbers.count == 3 else { return false }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        return DateComponents(calendar: calendar, year: numbers[0], month: numbers[1], day: numbers[2]).isValidDate
     }
 
     private static func summary(at path: String, scoutDirectory: URL) -> Summary? {
@@ -264,21 +349,29 @@ nonisolated struct MeetingsCatalog: Equatable, Sendable {
         return Summary(MeetingFile(text: text))
     }
 
-    /// The home file's (`<slug>/<slug>.md`) `# ` title.
+    /// The home file's (`<slug>/<slug>.md`) `# ` title, when the home file is a regular file.
     private static func homeTitle(_ folder: Folder, scoutDirectory: URL) -> String? {
         let url = scoutDirectory.appendingPathComponent(folder.path + "/" + folder.slug + ".md")
-        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        guard let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey]),
+              values.isSymbolicLink != true, values.isRegularFile == true,
+              let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
         let title = MeetingFile(text: text).title?.trimmingCharacters(in: .whitespaces)
         return title?.isEmpty == false ? title : nil
     }
 
-    /// "9:30" and "09:30" -> 570; nil when the time does not start with H:MM.
+    /// Minutes after midnight: "9:30" and "09:30" -> 570, "2:30 PM" -> 870, "12:00 AM" -> 0. Nil for no time or
+    /// one out of range ("24:00", "99:99", "13:00 PM").
     private static func minutes(_ time: String?) -> Int? {
-        guard let time,
+        guard let time = time?.trimmingCharacters(in: .whitespaces),
               let m = clockTime.firstMatch(in: time, range: NSRange(time.startIndex..., in: time)),
-              let h = Range(m.range(at: 1), in: time).flatMap({ Int(time[$0]) }),
-              let mm = Range(m.range(at: 2), in: time).flatMap({ Int(time[$0]) }) else { return nil }
-        return h * 60 + mm
+              let hour = Range(m.range(at: 1), in: time).flatMap({ Int(time[$0]) }),
+              let minute = Range(m.range(at: 2), in: time).flatMap({ Int(time[$0]) }),
+              minute < 60 else { return nil }
+        guard let marker = Range(m.range(at: 3), in: time).map({ time[$0].lowercased() }) else {
+            return hour < 24 ? hour * 60 + minute : nil
+        }
+        guard (1...12).contains(hour) else { return nil }
+        return (hour % 12 + (marker == "p" ? 12 : 0)) * 60 + minute
     }
 
     /// "Release review" -> "release-review".

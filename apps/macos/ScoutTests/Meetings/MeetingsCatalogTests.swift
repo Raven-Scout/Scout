@@ -31,6 +31,7 @@ private final class MeetingsVault {
         | [[offsite]] | work | 2026-11-20 |
         """
 
+    /// The title line mirrors the engine's template (`plugin/phases/core/meeting-prep.md`): "# Name \u{2014} YYYY-MM-DD".
     static func meeting(_ title: String, date: String, time: String?) -> String {
         var text = "# \(title) \u{2014} \(date)\n\n"
         if let time { text += "**Time:** \(time)\n" }
@@ -58,7 +59,21 @@ private final class MeetingsVault {
     }
 
     func load(today: String = "2026-12-08") -> MeetingsCatalog {
-        MeetingsCatalog.load(scoutDirectory: root, today: today)
+        MeetingsCatalog.scan(scoutDirectory: root, today: today) ?? .empty
+    }
+
+    func resolve(_ target: String) -> String? {
+        MeetingsCatalog.resolve(target, scoutDirectory: root)
+    }
+
+    func makeDirectory(_ path: String) throws {
+        try FileManager.default.createDirectory(at: root.appendingPathComponent(path), withIntermediateDirectories: true)
+    }
+
+    func link(_ path: String, to destination: URL) throws {
+        let url = root.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: url, withDestinationURL: destination)
     }
 }
 
@@ -71,6 +86,7 @@ struct MeetingsCatalogTests {
         #expect(first.space == "work")
         #expect(first.name == "Platform standup")
         #expect(first.match == "platform standup")
+        #expect(first.isRegistered)
     }
 
     @Test func registryRowsAreReadFromTheRecurringTableOnly() {
@@ -102,6 +118,7 @@ struct MeetingsCatalogTests {
         let priya = try #require(catalog.series.last)
         #expect(priya.space == "personal")
         #expect(priya.match == nil)
+        #expect(!priya.isRegistered)
         #expect(priya.name == "priya-1-1")
         #expect(catalog.spaces == ["work", "svj", "personal"])
     }
@@ -214,5 +231,153 @@ struct MeetingsCatalogTests {
         #expect(MeetingsCatalog.spaceLabel("work") == "Work")
         #expect(MeetingsCatalog.spaceLabel("personal") == "Personal")
         #expect(MeetingsCatalog.spaceLabel("svj") == "Svj")
+    }
+
+    // MARK: - Fix round 1
+
+    @Test func aRegisteredRowWithoutACalendarMatchIsStillRegistered() throws {
+        let vault = try MeetingsVault(registry: """
+            ## Active Recurring Meetings
+
+            | Meeting | Space |
+            |---------|-------|
+            | [[platform-standup\\|Platform standup]] | work |
+            """)
+        try vault.write(MeetingsVault.meeting("Platform standup", date: "2026-12-08", time: "09:30"),
+                        to: "knowledge-base/work/meetings/platform-standup/2026-12-08.md")
+        let standup = try #require(vault.load().series.first)
+        #expect(standup.isRegistered)
+        #expect(standup.match == nil)
+    }
+
+    @Test func duplicateRegistryRowsGiveOneSeries() throws {
+        let vault = try MeetingsVault(registry: nil)
+        try vault.write("""
+            ## Active Recurring Meetings
+
+            | Meeting | Space | Calendar match |
+            |---------|-------|----------------|
+            | [[platform-standup\\|Platform standup]] | work | platform standup |
+            | [[platform-standup\\|Standup again]] | work | standup |
+            """, to: "knowledge-base/meetings.md")
+        try vault.write(MeetingsVault.meeting("Platform standup", date: "2026-12-08", time: "09:30"),
+                        to: "knowledge-base/work/meetings/platform-standup/2026-12-08.md")
+        let catalog = vault.load()
+        #expect(catalog.series.map(\.id) == ["work/platform-standup"])
+        #expect(catalog.series.first?.name == "Platform standup")
+    }
+
+    @Test func aRowWithoutASpaceUsesTheDefaultSpace() {
+        let rows = MeetingsCatalog.registry("""
+            ## Active Recurring Meetings
+
+            | Meeting | Space | Calendar match |
+            |---------|-------|----------------|
+            | [[platform-standup]] |  | standup |
+            """)
+        #expect(rows.map(\.space) == [VaultLayout.defaultSpace])
+    }
+
+    @Test func onlyRealDatedFilesAreMeetings() throws {
+        let vault = try MeetingsVault.standard()
+        let dir = "knowledge-base/work/meetings/platform-standup/"
+        try vault.makeDirectory(dir + "2026-12-05.md")
+        try vault.write("bad\n", to: dir + "2026-99-99.md")
+        try vault.write("bad\n", to: dir + "2026-02-30.md")
+        let standup = try #require(vault.load().series.first)
+        #expect(standup.meetings.map(\.date) == ["2026-12-08", "2026-12-01"])
+    }
+
+    @Test func symlinksAreNeverFollowed() throws {
+        let vault = try MeetingsVault.standard()
+        let outside = try MeetingsVault(registry: nil)
+        try outside.write(MeetingsVault.meeting("Outside", date: "2026-12-08", time: "10:00"), to: "series/2026-12-08.md")
+        try vault.link("knowledge-base/work/meetings/outside-series", to: outside.root.appendingPathComponent("series"))
+        try vault.link("knowledge-base/work/meetings/platform-standup/2026-12-03.md",
+                       to: outside.root.appendingPathComponent("series/2026-12-08.md"))
+        let catalog = vault.load()
+        #expect(!catalog.series.contains { $0.slug == "outside-series" })
+        #expect(catalog.series.first?.meetings.map(\.date) == ["2026-12-08", "2026-12-01"])
+        #expect(vault.resolve("outside-series/2026-12-08") == nil)
+        #expect(vault.resolve("knowledge-base/work/meetings/outside-series/2026-12-08.md") == nil)
+        #expect(vault.resolve("platform-standup/2026-12-03") == nil)
+    }
+
+    @Test func resolveTakesOnlyTheDatedFileShape() throws {
+        let vault = try MeetingsVault.standard()
+        try vault.write("# Priya\n", to: "knowledge-base/people/x.md")
+        try vault.write("stray\n", to: "knowledge-base/work/meetings/platform-standup/notes.md")
+        let absolute = vault.root.appendingPathComponent("knowledge-base/personal/meetings/priya-1-1/2026-12-08.md").path
+        #expect(vault.resolve(absolute) == nil)
+        #expect(vault.resolve("../priya-1-1/2026-12-08") == nil)
+        #expect(vault.resolve("knowledge-base/work/meetings/../../personal/meetings/priya-1-1/2026-12-08.md") == nil)
+        #expect(vault.resolve("file:///knowledge-base/personal/meetings/priya-1-1/2026-12-08.md") == nil)
+        #expect(vault.resolve("obsidian://open?file=priya-1-1/2026-12-08") == nil)
+        #expect(vault.resolve("platform-standup/notes") == nil)
+        #expect(vault.resolve("platform-standup/platform-standup") == nil)
+        #expect(vault.resolve("knowledge-base/people/x.md") == nil)
+        #expect(vault.resolve("work/meetings/priya-1-1/2026-12-08") == nil)
+    }
+
+    @Test func resolveStripsAnAliasAndAHeading() throws {
+        let vault = try MeetingsVault.standard()
+        let expected = "knowledge-base/personal/meetings/priya-1-1/2026-12-08.md"
+        #expect(vault.resolve("priya-1-1/2026-12-08|Prep") == expected)
+        #expect(vault.resolve("priya-1-1/2026-12-08#Prep") == expected)
+        #expect(vault.resolve("priya-1-1/2026-12-08.md#Prep|Prep") == expected)
+    }
+
+    @Test func resolveGivesTheNamesAsOnDisk() throws {
+        let vault = try MeetingsVault.standard()
+        let expected = "knowledge-base/personal/meetings/priya-1-1/2026-12-08.md"
+        #expect(vault.resolve("Priya-1-1/2026-12-08") == expected)
+        #expect(vault.resolve("knowledge-base/Personal/meetings/PRIYA-1-1/2026-12-08.MD") == expected)
+    }
+
+    @Test func aSlugInTwoSpacesResolvesToTheAlphabeticallyFirstSpace() throws {
+        let vault = try MeetingsVault.standard()
+        try vault.write(MeetingsVault.meeting("Priya 1:1", date: "2026-12-08", time: "11:00"),
+                        to: "knowledge-base/work/meetings/priya-1-1/2026-12-08.md")
+        #expect(vault.resolve("priya-1-1/2026-12-08") == "knowledge-base/personal/meetings/priya-1-1/2026-12-08.md")
+    }
+
+    @Test func lastMeetingRejectsAPathOutsideTheShape() throws {
+        let vault = try MeetingsVault.standard()
+        #expect(MeetingsCatalog.lastMeeting(before: "../outside/2026-12-08.md", scoutDirectory: vault.root) == nil)
+        #expect(MeetingsCatalog.lastMeeting(before: "knowledge-base/people/2026-12-08.md", scoutDirectory: vault.root) == nil)
+        #expect(MeetingsCatalog.lastMeeting(
+            before: "knowledge-base/work/meetings/platform-standup/../platform-standup/2026-12-08.md",
+            scoutDirectory: vault.root
+        ) == nil)
+    }
+
+    @Test func twelveHourAndInvalidTimesSort() throws {
+        let vault = try MeetingsVault()
+        let times: [(String, String?)] = [
+            ("pm-call", "2:30 PM"), ("am-call", "9:30 AM"), ("midnight", "24:00"), ("nonsense", "99:99"),
+            ("lunch", "13:00"), ("untimed", nil), ("noon", "12:00 PM"),
+        ]
+        for (slug, time) in times {
+            try vault.write(MeetingsVault.meeting(slug, date: "2026-12-08", time: time),
+                            to: "knowledge-base/work/meetings/\(slug)/2026-12-08.md")
+        }
+        #expect(vault.load().today.map(\.slug) == ["am-call", "noon", "lunch", "pm-call", "midnight", "nonsense", "untimed"])
+    }
+
+    @Test func theAsyncLoadReadsTheCatalog() async throws {
+        let vault = try MeetingsVault.standard()
+        let catalog = await MeetingsCatalog.load(scoutDirectory: vault.root, today: "2026-12-08")
+        #expect(catalog == vault.load())
+        #expect(catalog?.series.isEmpty == false)
+    }
+
+    @Test func aCancelledLoadGivesNil() async throws {
+        let vault = try MeetingsVault.standard()
+        let root = vault.root
+        let task = Task { await MeetingsCatalog.load(scoutDirectory: root, today: "2026-12-08") }
+        task.cancel()
+        let result = await task.value
+        #expect(result == nil)
+        _ = vault
     }
 }
