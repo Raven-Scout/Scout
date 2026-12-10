@@ -342,6 +342,11 @@ GNU_REASON = (
     " (copy-extract writes)"
 )
 TRASH_REASON = "macOS trash moves files to the Trash, as mv does: a remover (review of #985, round 2, item 2)"
+CREDENTIALS_REASON = (
+    "the owner's credential files (~/.ssh, ~/.aws, ~/.gnupg, ~/.netrc, ~/.docker) are read-gated in runs: a command"
+    " or Read that names one goes to Python, spelled from ~ too (`cd; cat .ssh/id_rsa`)"
+)
+CREDENTIALS_ALT = r"\.([Ss][Ss][Hh]|[Aa][Ww][Ss]|[Gg][Nn][Uu][Pp][Gg]|[Nn][Ee][Tt][Rr][Cc]|[Dd][Oo][Cc][Kk][Ee][Rr])"
 PATTERN_EDITS: tuple[tuple[str, str, str], ...] = (
     (
         "(rg|find|tree|du|ag|ack|fd|ugrep)",
@@ -359,9 +364,12 @@ PATTERN_EDITS: tuple[tuple[str, str, str], ...] = (
         GNU_REASON,
     ),
     ("|unlink|mv|cp|", "|unlink|trash|mv|cp|", TRASH_REASON),
+    ("|SCOUT_SECRETS|", "|SCOUT_SECRETS|" + CREDENTIALS_ALT + "|", CREDENTIALS_REASON),
 )
 # A command that runs trash.
 TRASH_WORD = re.compile(r"(^|[^A-Za-z0-9_.-]|\\[nt])trash([^A-Za-z0-9_.-]|$)")
+# A payload that names one of the owner's credential folders or files, in any case (quotes and backslashes gone too).
+CREDENTIALS_WORD = re.compile(r"\.(ssh|aws|gnupg|netrc|docker)", re.IGNORECASE)
 # A command that names one of those aliases where the word list looks for a program.
 ALIAS_WORD = re.compile(r"(^|[^A-Za-z0-9_.-]|\\[nt])(ack-grep|fdfind|ug)([^A-Za-z0-9_./-]|$)")
 # A command with a grep in it: every one goes to Python now.
@@ -405,6 +413,10 @@ def _intended(case: Case) -> str | None:
         return GNU_REASON
     if case.entry == "kb-read-gate" and TRASH_WORD.search(case.payload):
         return TRASH_REASON
+    if case.entry in ("kb-read-gate", "kb-read-gate-read") and CREDENTIALS_WORD.search(
+        re.sub(r"[\'\"\\\\]", "", case.payload)
+    ):
+        return CREDENTIALS_REASON
     if case.entry in PAYLOAD_CWD and not case.payload.lstrip().startswith("{"):
         return NO_CWD_TO_READ
     return None

@@ -466,6 +466,16 @@ def _deny_secrets(form: str) -> str:
     )
 
 
+def _deny_credentials(form: str) -> str:
+    return (
+        f"{MARK} A scheduled run can't read credential files ({form}: ~/.ssh's private keys, ~/.aws, ~/.gnupg, "
+        "~/.netrc, ~/.docker/config.json), or send them anywhere. A run never needs them: the run broker pushes "
+        "and clones for it, and `gh` keeps working. ~/.ssh's config, known_hosts and *.pub files stay readable. A "
+        "search, archive or recursive read of a folder that holds them (~, /) reads them too: search a narrower "
+        "folder."
+    )
+
+
 def _deny_delegate_state(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't change {form} (.scout-state/delegate-mirrors.json, "
@@ -583,6 +593,7 @@ def _deny_skip_form(form: str) -> str:
         hp.INLINE_WRITE: _deny_inline_write,
         hp.ANYWHERE: _deny_anywhere,
         hp.SECRETS: _deny_secrets,
+        hp.CREDENTIALS: _deny_credentials,
         hp.DELEGATE_STATE: _deny_delegate_state,
         hp.TELEGRAM_INBOUND: _deny_telegram_inbound,
         hp.TITLE_REWRITES: _deny_title_rewrites,
@@ -1008,8 +1019,8 @@ def _decide_bash(
             return hook_paths.TOO_MANY  # fail closed: a hook that times out allows the call
         for one in targets:
             found = hook_paths.secret_read(one, env) or hook_paths.agent_text_read(one, vault, env)
-            if found is None and covers and hook_paths.holds_secrets(one, env):
-                found = hook_paths.SECRETS
+            if found is None and covers:
+                found = hook_paths.held_secrets(one, env)
             if found is not None:
                 return found
         # And as a pattern: a secret the disk doesn't have yet, or a bracket Python's glob reads otherwise than the
@@ -2000,7 +2011,8 @@ def _env_value(m: re.Match[str], env: Mapping[str, str]) -> str:
 
 
 def _secret_tool_read(tool: str, tool_input: Mapping[str, Any], cwd: Path, env: Mapping[str, str]) -> str | None:
-    """A run's Read of one of Scout's secrets, or a Grep/Glob that searches them (the Telegram two excepted)."""
+    """A run's Read of one of Scout's secrets or the owner's credential files, or a Grep/Glob that searches them (the
+    Telegram two and ~/.ssh's public files excepted)."""
     from scout.kb import hook_paths
 
     def full(raw: str) -> str:
@@ -2012,15 +2024,16 @@ def _secret_tool_read(tool: str, tool_input: Mapping[str, Any], cwd: Path, env: 
         return hook_paths.secret_read(full(raw), env) if isinstance(raw, str) and raw else None
     raw = tool_input.get("path")
     root = full(raw) if isinstance(raw, str) and raw else str(cwd)
-    if hook_paths.secret_read(root, env) is not None:
-        return hook_paths.SECRETS
+    found = hook_paths.secret_read(root, env)
+    if found is not None:
+        return found
     # The filter, matched as a pattern against every secrets path (not by its spelling: `~/.scout-secr*/**`).
     # Grep reads every file its filter lets through; Glob lists names, which a pattern naming the secrets folder,
     # or anything below it, lists. Either may match a leading `.`: Claude Code's search takes in dot files.
     text = str(tool_input.get("pattern" if tool == "Glob" else "glob") or "").strip()
     included = [g for g in _filter_pieces(text) if not g.startswith("!")]
     if not included:  # no filter, or only exclusions: every file below the path
-        return hook_paths.SECRETS if hook_paths.holds_secrets(root, env) else None
+        return hook_paths.held_secrets(root, env)
     for one in included:
         for form in _filter_forms(one, root):
             found = hook_paths.secret_pattern(form, env, options=True, covers=tool == "Grep")
