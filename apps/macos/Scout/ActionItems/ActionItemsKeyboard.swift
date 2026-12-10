@@ -1,10 +1,10 @@
 import AppKit
 import SwiftUI
 
-/// The Action Items List's keyboard model (UI audit #50). One card at a time
-/// is keyboard-current: ↑ ↓ Home End move it, Return or Space opens and closes
-/// it, ⌘↵ marks it done, Esc lets go of it, and a click on a card makes it
-/// current. Every card also has a context menu with the same actions.
+/// The Action Items List's keyboard model (UI audit #50). One row at a time
+/// is keyboard-current: ↑ ↓ Home End move it, Return or Space opens its
+/// action item's page, ⌘↵ marks it done, Esc lets go of it, and a click on a
+/// row makes it current. Every row also has a context menu with the same actions.
 ///
 /// It is separate from Select mode's copy selection, which can hold many cards.
 struct ActionItemsKeyboardContext: Equatable {
@@ -16,8 +16,8 @@ struct ActionItemsKeyboardContext: Equatable {
     /// False while a comment editor has focus (⌘↵ is then its Send or Save,
     /// so Done doesn't bind it too) or the search field does.
     var commitKeyFree = true
-    /// The last Return or Space; the card it names opens or closes.
-    var toggleRequest: ToggleRequest?
+    /// The last Return or Space; the page of the row it names opens.
+    var openRequest: OpenRequest?
     /// Makes a card current and gives the list keyboard focus, so the arrows
     /// work next: a click anywhere on the card, unless the click left the keys
     /// with text (`CardClickFocus`, `clickTakesListFocus`). A click that only made the card
@@ -25,9 +25,9 @@ struct ActionItemsKeyboardContext: Equatable {
     /// sidebar say: gold, no ring, and ↓ did nothing (UI audit T4).
     var focusCard: StableAction<UUID>?
 
-    struct ToggleRequest: Equatable {
+    struct OpenRequest: Equatable {
         let id: UUID
-        /// Tells two presses on the same card apart.
+        /// Tells two presses on the same row apart.
         let serial: Int
     }
 

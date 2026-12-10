@@ -12,11 +12,13 @@ struct SectionView: View {
     /// Builds every remaining row; offered only for a small remainder.
     var onShowAll: () -> Void = {}
     let onOp: @MainActor (WriteOp, Int?) async throws -> Void
-    /// Display options from the profile (#52). Defaults draw today's cards.
+    /// Opens the action item's page: a click on its row, or on its line under Recently completed.
+    var openItem: (ActionTask) -> Void = { _ in }
+    /// Display options from the profile (#52). Defaults draw today's rows.
     var density: ActionItemsDisplay.Density = .comfortable
     var fields = ActionItemsDisplay.Fields()
-    /// Source kind of tasks merged into a "One list" section, so each card
-    /// keeps its priority stripe and snooze's `--from-kind`.
+    /// Source kind of tasks merged into a "One list" section, so each row
+    /// keeps its priority dot and snooze's `--from-kind`.
     var kinds: [UUID: ActionSection.Kind] = [:]
     /// Whether what is under the header is drawn. A folded section is its
     /// header line alone. Owned by `ActionItemsView` (`ListFolding`), which
@@ -28,14 +30,12 @@ struct SectionView: View {
     /// The search and section chips in force, which open an archive block
     /// holding a match.
     var ask = ListFolding.Ask()
+    /// Workstream names by upper-cased tag (`ActionItemRow.workstreamNames`), read once for the list.
+    var workstreamNames: [String: String] = [:]
 
     /// Per-archive windows. Local: archive rows are never selectable, so
     /// nothing outside this view needs to know how many are shown.
     @State private var archiveWindows: [UUID: TaskWindow] = [:]
-    /// Done rows opened into a full card, where comments can be read and added
-    /// (#52). Task ids survive the reparse after a write, so a card stays open
-    /// while its new comment saves.
-    @State private var openDoneIDs: Set<UUID> = []
     /// Archive groups that are open, by group id (stable across reparses).
     /// Held here, not by the DisclosureGroup, so the whole line toggles it: on
     /// macOS a DisclosureGroup label does not react to clicks, only its small
@@ -82,8 +82,22 @@ struct SectionView: View {
             // them is built — see `TaskWindow`.
             VStack(alignment: .leading, spacing: 0) {
                 WindowSummaryRow(window: window, tasks: section.tasks, action: onShowMore, showAll: onShowAll)
-                ForEach(window.visible(section.tasks)) { task in
-                    TaskCardView(
+                rowList(window.visible(section.tasks), selection: selection)
+                ShowMoreRow(window: window, tasks: section.tasks, action: onShowMore, showAll: onShowAll)
+            }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+        }
+    }
+
+    /// The rows on one list surface, a hairline between two (the prototype's `.list`), never a card each.
+    /// A sub-item sits under its parent with no rule between them.
+    @ViewBuilder
+    private func rowList(_ tasks: ArraySlice<ActionTask>, selection: Binding<Set<UUID>>?) -> some View {
+        if !tasks.isEmpty {
+            let first = tasks.first?.id
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(tasks) { task in
+                    ActionItemRow(
                         task: task,
                         kind: kinds[task.id] ?? section.kind,
                         displayedDate: displayedDate,
@@ -91,26 +105,29 @@ struct SectionView: View {
                         selection: selection,
                         density: density,
                         fields: fields,
-                        onOp: onOp
+                        workstreamName: task.fields.topic.flatMap { workstreamNames[$0.uppercased()] },
+                        onOp: onOp,
+                        open: { openItem(task) }
                     )
-                    // A cross-ref chip scrolls here by id and outlines the
-                    // row for a moment (Raven-Scout/Scout#295).
+                    // A cross-ref scrolls here by id and outlines the row for
+                    // a moment (Raven-Scout/Scout#295).
                     .id(task.id)
                     .onAppear { taskRowAppeared?(task.id) }
+                    .overlay(alignment: .top) {
+                        if task.id != first, task.indentLevel == 0 { EditorialRule() }
+                    }
                     .overlay {
                         if highlightedTaskID == task.id {
-                            // The task card's own radius (it was 8 on a 10 card).
-                            RoundedRectangle(cornerRadius: 10)
+                            RoundedRectangle(cornerRadius: 8)
                                 .strokeBorder(DS.Accent.fill, lineWidth: 1.5)
-                                .padding(.bottom, 10)
+                                .padding(2)
                                 .allowsHitTesting(false)
                         }
                     }
                 }
-                ShowMoreRow(window: window, tasks: section.tasks, action: onShowMore, showAll: onShowAll)
             }
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-            .padding(.top, 12)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .editorialCard(padding: 0, cornerRadius: 12)
         }
     }
 
@@ -145,25 +162,13 @@ struct SectionView: View {
         )
         return DisclosureGroup(isExpanded: isOpen) {
             VStack(alignment: .leading, spacing: 0) {
-                ForEach(groupWindow.visible(group.tasks)) { task in
-                    TaskCardView(
-                        task: task,
-                        kind: kinds[task.id] ?? section.kind,
-                        displayedDate: displayedDate,
-                        scoutDirectory: scoutDirectory,
-                        // Deliberately not selectable. `ActionItemsView`
-                        // derives the selectable set from `section.tasks`, so a
-                        // checked archive row would be reconciled away on the
-                        // next reparse and silently skipped by Copy — and
-                        // "Select all" sweeping a 124-row parked block into a
-                        // copy isn't what the button means. Every other action
-                        // on the card still works.
-                        selection: nil,
-                        density: density,
-                        fields: fields,
-                        onOp: onOp
-                    )
-                }
+                // Deliberately not selectable. `ActionItemsView` derives the
+                // selectable set from `section.tasks`, so a checked archive row
+                // would be reconciled away on the next reparse and silently
+                // skipped by Copy, and "Select all" sweeping a 124-row parked
+                // block into a copy isn't what the button means. Every other
+                // action on the row still works.
+                rowList(groupWindow.visible(group.tasks), selection: nil)
                 ShowMoreRow(
                     window: groupWindow,
                     tasks: group.tasks,
@@ -229,12 +234,11 @@ struct SectionView: View {
 
     private func headerLine(folds: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            KindMarker(kind: section.kind, size: 14)
-                .frame(width: 15, alignment: .leading)
+            marker
                 .alignmentGuide(.firstTextBaseline) { d in d[VerticalAlignment.center] + 4 }
             Text(section.title.uppercased())
-                .font(DS.font(.label, weight: .medium))
-                .tracking(0.05 * 12)   // letter-spacing: 0.04em → 0.48
+                .font(DS.font(.label, weight: .semibold))
+                .tracking(0.06 * 12)   // the prototype's `h2.sh`: letter-spacing 0.06em
                 .foregroundStyle(DS.Ink.p2)
                 .glossaryHelp(ifAny: Self.glossaryTerm(for: section))
             if let count = ListFolding.count(in: section) {
@@ -261,8 +265,33 @@ struct SectionView: View {
         .padding(.top, isOpen ? 28 : 12)
         .padding(.bottom, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
+        // An open section of rows has its own list surface under the header, as the prototype's `h2.sh`
+        // sits over `.list`; a folded line and the other sections keep the rule.
         .overlay(alignment: .bottom) {
-            EditorialRule()
+            if !(isOpen && Self.drawsRows(section.kind)) { EditorialRule() }
+        }
+    }
+
+    /// The prototype's section dot for a priority section; the kind's symbol for the others.
+    @ViewBuilder
+    private var marker: some View {
+        if DS.kindSymbol(section.kind) == nil {
+            Circle()
+                .fill(DS.priorityColor(section.kind))
+                .frame(width: 8, height: 8)
+                .frame(width: 15, height: 15, alignment: .leading)
+                .accessibilityHidden(true)
+        } else {
+            KindMarker(kind: section.kind, size: 14)
+                .frame(width: 15, alignment: .leading)
+        }
+    }
+
+    /// Whether the section's open content is action item rows (`rowList`), not a list of its own.
+    nonisolated static func drawsRows(_ kind: ActionSection.Kind) -> Bool {
+        switch kind {
+        case .focus, .meetings, .done, .digest: return false
+        case .urgent, .todo, .watching, .personal, .neutral: return true
         }
     }
 
@@ -360,34 +389,21 @@ struct SectionView: View {
     private var completedList: some View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(section.tasks) { t in
-                if openDoneIDs.contains(t.id) {
-                    TaskCardView(
-                        task: t,
-                        kind: section.kind,
-                        displayedDate: displayedDate,
-                        scoutDirectory: scoutDirectory,
-                        selection: selection,
-                        startsExpanded: true,
-                        onCollapse: { openDoneIDs.remove(t.id) },
-                        density: density,
-                        fields: fields,
-                        onOp: onOp
-                    )
-                } else if selection != nil {
+                if selection != nil {
                     completedRow(t)
                         .padding(.vertical, 4)
                 } else {
-                    // A Button, not a tap gesture, so the row also opens
+                    // A Button, not a tap gesture, so the line also opens
                     // from the keyboard and VoiceOver.
                     Button {
-                        openDoneIDs.insert(t.id)
+                        openItem(t)
                     } label: {
                         completedRow(t)
                             .padding(.vertical, 4)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plainHit)
-                    .help("Open to read and add comments")
+                    .help("Open action item")
                 }
             }
         }

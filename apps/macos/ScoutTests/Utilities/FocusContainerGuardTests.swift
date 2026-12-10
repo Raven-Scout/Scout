@@ -14,7 +14,7 @@ struct FocusContainerGuardTests {
 
     /// Each container, and the file that rings its current item.
     static let cursorRings: [String: String] = [
-        "ActionItems/ActionItemsView.swift": "ActionItems/Views/TaskCardView.swift",
+        "ActionItems/ActionItemsView.swift": "ActionItems/Views/ActionItemRow.swift",
         // The pages' header (`BriefingPageHeader`) draws their ring.
         "ActionItems/Views/ActionItemPage.swift": "ActionItems/Views/BriefingPageComponents.swift",
         "ActionItems/Views/BriefingNotePage.swift": "ActionItems/Views/BriefingPageComponents.swift",

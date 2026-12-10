@@ -140,9 +140,6 @@ struct TaskCardView: View {
         .contextMenu { contextMenuItems }
         .padding(.bottom, 10)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: isSelected)
-        .onChange(of: keyboard.toggleRequest) { _, request in
-            if request?.id == task.id { toggle() }
-        }
         // `initial`: a row built by the jump itself (its section was folded,
         // or the row was past the window) opens as it appears.
         .onChange(of: highlightedTaskID, initial: true) { _, highlighted in
@@ -533,35 +530,7 @@ struct TaskCardView: View {
     // MARK: - Nested sub-task row
 
     private var nestedRow: some View {
-        HStack(alignment: .top, spacing: 10) {
-            if selection != nil {
-                selectionButton
-            }
-            Circle()
-                .fill(DS.priorityColor(effectiveKind))
-                .frame(width: 5, height: 5)
-                .opacity(task.done ? 0.5 : 0.8)
-                .padding(.top, 7)
-            VStack(alignment: .leading, spacing: 4) {
-                InlineMarkdownText(task.subject)
-                    .dsFont(.body, .serif)
-                    .foregroundStyle(task.done ? DS.Ink.p3 : DS.Ink.p2)
-                    .strikethrough(task.done, color: DS.Ink.decorative)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if !task.summary.isEmpty {
-                    InlineMarkdownText(task.summary)
-                        .dsFont(.label, .serif)
-                        .foregroundStyle(DS.Ink.p3)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-            .textSelection(.enabled)
-        }
-        .padding(.vertical, 6)
-        .padding(.leading, CGFloat(task.indentLevel) * 24 + 16)
-        .padding(.trailing, 14)
+        ActionItemNestedRow(task: task, kind: effectiveKind, selection: selection)
     }
 
     // MARK: - Keyboard and context menu (#50)

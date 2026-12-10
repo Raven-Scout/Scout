@@ -448,7 +448,7 @@ extension FocusContainerWindowTests {
 
     /// The Daily Briefing with `route` open, its writes recorded, and notes opening the way the window opens
     /// them (`MainWindowView`): on the Knowledge Base, through `AppState`.
-    private func pageBriefing(_ vault: SmokeVault, _ box: ActionItemsWriterBox, route: BriefingRoute,
+    private func pageBriefing(_ vault: SmokeVault, _ box: ActionItemsWriterBox, route: BriefingRoute?,
                               startingOn: Date? = nil, now: @escaping () -> Date = { ActionItemsDay.today() })
         -> some View {
         ActionItemsView(scoutDirectory: vault.state.scoutDirectory,
@@ -592,6 +592,51 @@ extension FocusContainerWindowTests {
             #expect(!nodes.shows("Previous action item"), "Esc left the page up:\n\(dump)")
             #expect(window.firstResponder is DSFocusSinkView, "the keys are on \(responder(window))")
             #expect(row("Book the room")?.isSelected == true, "Book the room isn't the cursor row:\n\(dump)")
+        }
+    }
+
+    private static let returnKey = ("\r", UInt16(36))
+
+    @Test("Return on the cursor row opens its page; ⌘↵ on a cursor row still marks it done")
+    func returnOnTheCursorRowOpensItsPage() async throws {
+        try await KeyWindowGate.run {
+            let (vault, recorder, box) = try await pageVault()
+            defer { vault.tearDown() }
+            let window = try await open(pageBriefing(vault, box, route: nil), width: 1100, height: 700)
+            defer { window.close() }
+            try #require(window.firstResponder is DSFocusSinkView, "the list didn't take the keys: \(responder(window))")
+            @MainActor func nodes() async throws -> [AccessibilityTree.Node] {
+                await AccessibilityTree.nodes(in: try #require(window.contentView))
+            }
+            // ↓ starts on the first row; the second ↓ is the second row.
+            for _ in 0..<2 {
+                WindowEvents.press(WindowEvents.down, in: window)
+                try await settle(200)
+            }
+            var shown = try await nodes()
+            try #require(shown.first { $0.label.contains("Book the room") || $0.value.contains("Book the room") }?.isSelected == true,
+                         "Book the room isn't the cursor row:\n\(shown.map(\.description).joined(separator: "\n"))")
+            WindowEvents.press(Self.returnKey, in: window)
+            try await settle(500)
+            shown = try await nodes()
+            var dump = shown.map(\.description).joined(separator: "\n")
+            #expect(shown.contains { $0.label == "Previous action item" }, "Return opened no page:\n\(dump)")
+            #expect(shown.contains { $0.role == "AXStaticText" && $0.value.contains("Book the room") },
+                    "the page isn't Book the room's:\n\(dump)")
+            #expect(!shown.contains { $0.value.contains("Reply to Priya") || $0.label.contains("Reply to Priya") },
+                    "the list shows under the page:\n\(dump)")
+            // Back on the list, the cursor row is Book the room's; ⌘↵ marks it done, once.
+            WindowEvents.press(Self.escape, in: window)
+            try await settle(600)
+            shown = try await nodes()
+            dump = shown.map(\.description).joined(separator: "\n")
+            try #require(!shown.contains { $0.label == "Previous action item" }, "Esc left the page up:\n\(dump)")
+            WindowEvents.press(Self.returnKey, modifiers: .command, in: window)
+            let calls = try await waitForMarkDone(recorder)
+            #expect(calls == 1, "⌘↵ made \(calls) mark-done calls; the keys are on \(responder(window))")
+            let call = await recorder.calls.first { $0.arguments.contains("mark-done") }
+            #expect(call?.arguments.contains { $0.contains("IOTA") } == true,
+                    "⌘↵ marked another action item done: \(String(describing: call?.arguments))")
         }
     }
 

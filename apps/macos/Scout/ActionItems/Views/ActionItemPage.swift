@@ -486,8 +486,7 @@ struct ActionItemPage: View {
 
     /// What the agent is told about this action item, as a row's prompt builds it.
     private func agentContext() -> String {
-        BoardPrompt.step(task, state: TaskCardView.plainState(task, kind: kind),
-                         contextNote: TaskContextNote.load(tag: task.shortPrefix, scoutDirectory: scoutDirectory))
+        TaskActionsView.agentContext(task, kind: kind, scoutDirectory: scoutDirectory)
     }
 }
 

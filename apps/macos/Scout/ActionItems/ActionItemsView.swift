@@ -53,7 +53,10 @@ struct ActionItemsView: View {
     @State var cursorTaskID: UUID?
     @State var navigableRows: [ActionItemsKeyboardContext.Row] = []
     @State private var commentEditorFocused = false
-    @State private var toggleRequest: ActionItemsKeyboardContext.ToggleRequest?
+    @State private var openRequest: ActionItemsKeyboardContext.OpenRequest?
+    /// Workstream names by tag (upper-cased), from `topics.md` and `topic-names.md`: read once per reparse
+    /// for the whole list, never per row.
+    @State private var workstreamNames: [String: String] = [:]
     @FocusState var listFocused: Bool
     /// A click on a card gives the list the keys once its actions have run.
     @State private var clickFocus = CardClickFocus()
@@ -184,6 +187,17 @@ struct ActionItemsView: View {
             if focused, stack.top != nil { listFocused = false }
         }
         .onChange(of: homeRequest) { _, _ in stack.popToList() }
+        // On each reparse, as the action item page and the Workstreams view read them.
+        .task(id: docService.revision) {
+            workstreamNames = ActionItemRow.workstreamNames(TopicsFileLoader.load(from: actionItemsDirectory))
+        }
+    }
+
+    /// Opens the page of the action item `id` names in the shown day: a row's click, Return or Space.
+    private func openItem(id: UUID) {
+        guard case .loaded(let doc) = docService.state,
+              let task = doc.sections.lazy.flatMap(\.tasks).first(where: { $0.id == id }) else { return }
+        push(.item(ActionItemKey(task, in: doc.sections)))
     }
 
     /// The Daily Briefing's own page: banner, header, filters, the list and the bulk bar.
@@ -378,10 +392,14 @@ struct ActionItemsView: View {
                 ) { id in
                     scroll(to: id, proxy: proxy, anchor: nil)
                 }
+                // Return or Space opens the cursor row's page.
                 .onKeyPress(keys: [.return, .space], phases: .down) { press in
                     guard listOwnsKeys, press.modifiers.isEmpty, let id = cursorTaskID else { return .ignored }
-                    toggleRequest = .init(id: id, serial: (toggleRequest?.serial ?? 0) + 1)
+                    openRequest = .init(id: id, serial: (openRequest?.serial ?? 0) + 1)
                     return .handled
+                }
+                .onChange(of: openRequest) { _, request in
+                    if let request { openItem(id: request.id) }
                 }
                 .onKeyPress(.escape) {
                     guard listOwnsKeys, cursorTaskID != nil else { return .ignored }
@@ -403,7 +421,7 @@ struct ActionItemsView: View {
             cursorID: cursorTaskID,
             ringID: KeyboardListNavigation.ringed(cursorTaskID, in: navigableRows.map(\.id)),
             commitKeyFree: !commentEditorFocused && !searchFocused,
-            toggleRequest: toggleRequest,
+            openRequest: openRequest,
             focusCard: StableAction { id in
                 clickFocus.clicked(id, setCursor: { cursorTaskID = $0 }, focusList: { listFocused = true })
             })
@@ -515,12 +533,14 @@ struct ActionItemsView: View {
                 onShowMore: { showMore(in: section) },
                 onShowAll: { showAll(in: filtered(section)) },
                 onOp: writes.submit,
+                openItem: { push(.item(ActionItemKey($0, in: doc.sections))) },
                 density: display.density,
                 fields: display.fields,
                 kinds: arranged.kinds,
                 isOpen: folding.isOpen(section, ask: ask),
                 onToggle: ListFolding.neverFolds(section) ? nil : { folding.toggle(section, ask: ask) },
-                ask: ask
+                ask: ask,
+                workstreamNames: workstreamNames
             )
         }
         if ask.isSearching, !ListFolding.holdsTasks(drawn) {
@@ -580,10 +600,9 @@ struct ActionItemsView: View {
 
     /// A cross-ref chip (`#TAG`): open the tagged row's section if it is
     /// folded, page the row in if the section's window hasn't built it yet,
-    /// scroll to it, and outline it for a moment (Raven-Scout/Scout#295); the
-    /// card opens too (`TaskCardView`). A row the List doesn't show — done,
-    /// archived, hidden by the filter or search, or not in today's file —
-    /// gets a toast.
+    /// scroll to it, and outline it for a moment (Raven-Scout/Scout#295). A row
+    /// the List doesn't show (done, archived, hidden by the filter or search,
+    /// or not in today's file) gets a toast.
     private func revealTagged(_ tag: String, proxy: ScrollViewProxy) {
         guard case .loaded(let doc) = docService.state,
               let found = CrossRefLocator.locate(tag: tag, in: listSections(doc)) else {

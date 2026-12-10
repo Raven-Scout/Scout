@@ -53,7 +53,8 @@ struct TabViewSmokeTests {
         let vault = try SmokeVault(); defer { vault.tearDown() }
         let today = ActionItemsDay.today()
         let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: today)!
-        let body = "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Review the tracing job for Priya\n"
+        let body = "# Day\n\n## 🔴 Urgent\n- [ ] [#XI7391] Review the tracing job for Priya\n\n"
+            + "## ✅ Recently Completed\n- [x] [#IOTA] Book the room\n"
         for day in [today, yesterday] {
             try body.write(to: vault.state.actionItemsDirectory
                 .appendingPathComponent("action-items-\(ActionItemsDay.stem(for: day)).md"),
@@ -82,6 +83,12 @@ struct TabViewSmokeTests {
             let markDone = nodes.first { $0.label == "Mark done" }
             #expect(markDone != nil, "Mark done missing:\n\(dump)")
             #expect(markDone?.isEnabled == !isEarlier, "Mark done (earlier=\(isEarlier)):\n\(dump)")
+            // The agent writes nothing to the day file: it stays on on an earlier day. A done action item
+            // has none.
+            let agent = nodes.filter { $0.label == "Start an agent session" }
+            #expect(agent.count == 1, "only the open action item has one:\n\(dump)")
+            #expect(agent.first?.isEnabled == true, "the agent button stays on (earlier=\(isEarlier)):\n\(dump)")
+            #expect(nodes.contains { $0.label == "Open action item" }, "the row's Open is missing:\n\(dump)")
             #expect(ActionItemsView.writesEnabled(.okResult, displayed: day, today: today) == !isEarlier)
         }
     }

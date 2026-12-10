@@ -40,7 +40,7 @@ struct TaskActionsView: View {
                     EditorialActionButton("Reopen", systemImage: "arrow.uturn.backward",
                                           style: onPage ? .primary : .plain,
                                           keycap: onPage ? AppShortcut.reopen : nil) {
-                        Task { await onOp(.reopen(subject: task.matchableSubject, shortPrefix: task.shortPrefix)) }
+                        Task { await onOp(Self.reopen(task)) }
                     }
                     .disabled(!writesEnabled)
                 } else {
@@ -48,7 +48,7 @@ struct TaskActionsView: View {
                                           keyboardShortcut: doneShortcut,
                                           keycap: onPage ? AppShortcut.markDone : nil,
                                           help: onPage ? "Mark done" : nil) {
-                        Task { await onOp(.markDone(subject: task.matchableSubject, shortPrefix: task.shortPrefix)) }
+                        Task { await onOp(Self.markDone(task)) }
                     }
                     .disabled(!writesEnabled)
                     EditorialActionButton("Snooze", systemImage: "moon.zzz",
@@ -58,12 +58,7 @@ struct TaskActionsView: View {
                     .disabled(!writesEnabled)
                     .popover(isPresented: showingSnooze) {
                         SnoozePopoverView(sourceDate: displayedDate) { target in
-                            await onOp(.snooze(
-                                subject: task.matchableSubject,
-                                shortPrefix: task.shortPrefix,
-                                until: target,
-                                fromKind: kind.rawValue
-                            ))
+                            await onOp(Self.snooze(task, until: target, kind: kind))
                             showingSnooze.wrappedValue = false
                         } onCancel: {
                             showingSnooze.wrappedValue = false
@@ -150,6 +145,28 @@ struct TaskActionsView: View {
             .help("Choose a copy format")
         }
         .keyWindowPointingHand()
+    }
+
+    // MARK: - What each action does, shared by the page's bar, a card and a List row
+
+    static func markDone(_ task: ActionTask) -> WriteOp {
+        .markDone(subject: task.matchableSubject, shortPrefix: task.shortPrefix)
+    }
+
+    static func reopen(_ task: ActionTask) -> WriteOp {
+        .reopen(subject: task.matchableSubject, shortPrefix: task.shortPrefix)
+    }
+
+    /// `kind` is where the action item sits, so the engine's marker keeps its priority (`--from-kind`).
+    static func snooze(_ task: ActionTask, until: Date, kind: ActionSection.Kind) -> WriteOp {
+        .snooze(subject: task.matchableSubject, shortPrefix: task.shortPrefix, until: until, fromKind: kind.rawValue)
+    }
+
+    /// What "Start an agent session" tells Claude about the action item: its row, where it stands, and its
+    /// context note. Read when the note is sent, not when the row is drawn.
+    static func agentContext(_ task: ActionTask, kind: ActionSection.Kind, scoutDirectory: URL) -> String {
+        BoardPrompt.step(task, state: TaskCardView.plainState(task, kind: kind),
+                         contextNote: TaskContextNote.load(tag: task.shortPrefix, scoutDirectory: scoutDirectory))
     }
 
     /// Puts one action item on the clipboard in `format`. Also the card's
