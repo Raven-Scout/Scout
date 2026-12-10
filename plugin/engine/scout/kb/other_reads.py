@@ -1578,16 +1578,17 @@ _SQLITE_FLAGS = {"-append", "-ascii", "-bail", "-batch", "-box", "-column", "-cs
                  "-nofollow", "-noinit", "-no-rowid-in-view", "-pcachetrace", "-quote", "-readonly", "-safe", "-stats",
                  "-table", "-tabs", "-version", "-vfstrace", "-zip", "-header", "-noheader", "-singlethread",
                  "-multithread", "-serialized", "-utf8", "-no-utf8", "-multiplex"}  # fmt: skip
-# Every dot command sqlite3's shell has (3.41's `.help`, and the aliases and later ones): a word names each command it
-# is a prefix of, as shell.c matches them (`.rea` is `.read`).
+# Every dot command sqlite3's shell has (3.41's `.help`, and the aliases and later ones; `.crlf`, and macOS's
+# `.rekey`, `.hex-rekey` and `.text-rekey`: #911 review, round 6): a word names each command it is a prefix of, as
+# shell.c matches them (`.rea` is `.read`, `.he` may be `.hex-rekey`). None of those four is one a run may use.
 _SQLITE_DOTS = ("archive", "ar", "auth", "backup", "bail", "binary", "cd", "changes", "check", "clone", "connection",
-                "crnl", "databases", "dbconfig", "dbinfo", "dbtotxt", "dump", "echo", "eqp", "excel", "exit", "expert",
-                "explain", "filectrl", "fullschema", "headers", "help", "import", "imposter", "indexes", "indices",
-                "intck", "iotrace", "limit", "lint", "load", "log", "mode", "nonce", "nullvalue", "once", "open",
-                "output", "parameter", "print", "progress", "prompt", "quit", "read", "recover", "restore", "save",
-                "scanstats", "schema", "selftest", "separator", "session", "sha3sum", "shell", "show", "stats",
-                "system", "tables", "testcase", "testctrl", "timeout", "timer", "trace", "unmodule", "user", "version",
-                "vfsinfo", "vfslist", "vfsname", "width", "www")  # fmt: skip
+                "crlf", "crnl", "databases", "dbconfig", "dbinfo", "dbtotxt", "dump", "echo", "eqp", "excel", "exit",
+                "expert", "explain", "filectrl", "fullschema", "headers", "help", "hex-rekey", "import", "imposter",
+                "indexes", "indices", "intck", "iotrace", "limit", "lint", "load", "log", "mode", "nonce", "nullvalue",
+                "once", "open", "output", "parameter", "print", "progress", "prompt", "quit", "read", "recover",
+                "rekey", "restore", "save", "scanstats", "schema", "selftest", "separator", "session", "sha3sum",
+                "shell", "show", "stats", "system", "tables", "testcase", "testctrl", "text-rekey", "timeout", "timer",
+                "trace", "unmodule", "user", "version", "vfsinfo", "vfslist", "vfsname", "width", "www")  # fmt: skip
 # The ones a run may use: they touch no file, or one the gate judges (_sqlite_dot). Any other (`.shell`, `.read`,
 # `.load`, `.cd`, `.backup`, …), and an abbreviation that could be one, is refused (#911 review, round 3).
 _SQLITE_HARMLESS = frozenset({"tables", "schema", "fullschema", "dump", "mode", "headers", "separator", "nullvalue",
@@ -1618,15 +1619,17 @@ _SQLITE_AR = (("create", "c", False), ("extract", "x", False), ("insert", "i", F
 # SQL functions and statements that touch files or run code (the shell's own: readfile, writefile, edit, fsdir,
 # zipfile, sha3_query; SQLite's load_extension and fts3_tokenizer).
 _SQLITE_READ_FUNCS = {"readfile": FILE, "fsdir": COVERS, "zipfile": FILE}
-_SQLITE_REFUSED_FUNCS = frozenset({"edit", "load_extension", "fts3_tokenizer", "sha3_query", "eval"})
+# Any function whose name ends in `_query` is refused too: sha3_query and sha1_query run the SQL in their string
+# (#911 review, round 6, F2), and a later shell may add another.
+_SQLITE_REFUSED_FUNCS = frozenset({"edit", "load_extension", "fts3_tokenizer", "sha3_query", "sha1_query", "eval"})
+# C's isspace(), which shell.c and SQLite's tokenizer split at (str.isspace() takes U+00A0, U+2028, \x1c, …).
+_SQLITE_SPACE = " \t\n\v\f\r"
 # The table-valued ones: named anywhere but as `name('literal')` (`from fsdir where path='F'`), refused.
 _SQLITE_TABLES = frozenset({"fsdir", "zipfile"})
 # Text on stdin the shell may change before sqlite3 reads it (#911 review, round 4: B4, B5): an expansion anywhere
 # (`$X`, `$(…)`, a backquote, shielded or not), or an escape echo or printf turns into other characters (`\056` is
 # `.`). A `\n` is split at, so it stays.
 _SQLITE_FILLED = re.compile("[$`\ue005\ue006]|\\\\(?!n)")
-# A newline as echo -e and printf write one, besides a real one.
-_SQLITE_NEWLINE = re.compile(r"\n|\\n|\\0?12|\\x0[aA]|\\r")
 
 
 @dataclass
@@ -1671,21 +1674,183 @@ def _sqlite_options(args: list[str]) -> tuple[list[tuple[str, str | None]], list
     return opts, plain, None
 
 
-def _sqlite_lines(text: str, fed: bool) -> list[str]:
-    """The lines sqlite3 reads from one piece of input. ``fed``: text an ``echo``/``printf`` pipes in, as that
-    command line: each word it prints, split at the newlines it writes (``\\n`` too), may start a line."""
+def _sqlite_lines(text: str, fed: bool) -> list[list[str]] | None:
+    """The lines sqlite3 may read from one piece of input, for each way the shell may write it. A here-document's
+    text as it is. ``fed``: text an ``echo`` or ``printf`` pipes in, as that command line: echo's words after its
+    flags (and zsh's ``-``), joined by spaces; printf's format, which may be any one of its words, or all of them; each
+    with ``\\n`` a newline (zsh's echo, ``echo -e``, printf) and as written (bash's echo). Only ``\\n`` gets here: any
+    other escape is refused first (:data:`_SQLITE_FILLED`). Each word is no line of its own (#911 review, round 6):
+    ``echo "select 1;" "# x"`` is one line. None: a command line it can't split into words."""
     if not fed:
-        return text.split("\n")
-    try:
-        words = shlex.split(text)[1:]
-    except ValueError:
-        words = text.split()[1:]
-    return [line for word in words if not re.fullmatch(r"-[neE]+", word) for line in _SQLITE_NEWLINE.split(word)]
+        outputs = [text]
+    else:
+        try:
+            words = shlex.split(text)
+        except ValueError:
+            return None
+        program, words = words[:1], words[1:]
+        if program == ["printf"]:
+            outputs = [*words, " ".join(words)]
+        else:
+            while words and re.fullmatch(r"-[neE]+", words[0]):
+                words = words[1:]
+            outputs = [" ".join(words), " ".join(words[1:] if words[:1] == ["-"] else words)]
+        outputs = [form for output in outputs for form in (output.replace("\\n", "\n"), output)]
+    return [output.split("\n") for output in dict.fromkeys(outputs)]
+
+
+# shell.c's quickscan() state after a line, carried while SQL is pending: the quote or comment it waits to close
+# ("" none, "*" a /* comment), whether it has seen anything but space and comments, whether it ends with `;`.
+_SQLITE_START = ("", False, False)
+# sqlite3_complete()'s state machine (complete.c): state × token (; space other EXPLAIN CREATE TEMP TRIGGER END),
+# state 1 is a statement's end. Its keywords, as tokens.
+_SQLITE_COMPLETE = ((1, 0, 2, 3, 4, 2, 2, 2), (1, 1, 2, 3, 4, 2, 2, 2), (1, 2, 2, 2, 2, 2, 2, 2),
+                    (1, 3, 3, 2, 4, 2, 2, 2), (1, 4, 2, 2, 2, 4, 5, 2), (6, 5, 5, 5, 5, 5, 5, 5),
+                    (6, 6, 5, 5, 5, 5, 5, 7), (1, 7, 5, 5, 5, 5, 5, 5))  # fmt: skip
+_SQLITE_COMPLETE_WORDS = {"explain": 3, "create": 4, "temp": 5, "temporary": 5, "trigger": 6, "end": 7}
+
+
+def _sqlite_scan(line: str, state: tuple[str, bool, bool]) -> tuple[str, bool, bool]:
+    """shell.c's ``quickscan()``: the state (:data:`_SQLITE_START`) after ``line``, from ``state``."""
+    wait, dark, semi = state
+    i, n = 0, len(line)
+    while i < n:
+        c, i = line[i], i + 1
+        if wait == "*":
+            if c == "*" and line.startswith("/", i):
+                wait, i = "", i + 1
+        elif wait:
+            if c == wait and wait != "]" and line.startswith(wait, i):
+                i += 1  # a doubled quote
+            elif c == wait:
+                wait = ""
+        elif c in _SQLITE_SPACE:
+            continue
+        elif c == "-" and line.startswith("-", i):
+            break  # a comment, to the end of the line
+        elif c == ";":
+            semi = True
+        elif c == "/" and line.startswith("*", i):
+            wait, i = "*", i + 1
+        elif c in "[`'\"":
+            wait, dark, semi = "]" if c == "[" else c, True, False
+        else:
+            dark, semi = True, False
+    return wait, dark, semi
+
+
+def _sqlite_complete(sql: str) -> bool:
+    """SQLite's ``sqlite3_complete()``: whether ``sql`` ends a statement, a ``;`` past any string, comment or CREATE
+    TRIGGER body."""
+    state, i, n = 0, 0, len(sql)
+    while i < n:
+        c = sql[i]
+        if c == ";":
+            token = 0
+        elif c in " \r\t\n\f":
+            token = 1
+        elif c == "/" and sql.startswith("*", i + 1):
+            i = sql.find("*/", i + 2) + 1
+            if i == 0:
+                return False
+            token = 1
+        elif c == "-" and sql.startswith("-", i + 1):
+            i = sql.find("\n", i)
+            if i < 0:
+                return state == 1
+            token = 1
+        elif c in "[`'\"":
+            i = sql.find("]" if c == "[" else c, i + 1)
+            if i < 0:
+                return False
+            token = 2
+        elif _sqlite_idchar(c):
+            j = i
+            while j < n and _sqlite_idchar(sql[j]):
+                j += 1
+            word = sql[i:j]
+            token = _SQLITE_COMPLETE_WORDS.get(word.lower(), 2) if word.isascii() else 2
+            i = j - 1
+        else:
+            token = 2
+        state = _SQLITE_COMPLETE[state][token]
+        i += 1
+    return state == 1
+
+
+def _sqlite_terminator(line: str) -> bool:
+    """shell.c's ``line_is_command_terminator()``: a line that is only ``go`` or ``/``, space and comments aside."""
+    rest = line.lstrip(_SQLITE_SPACE)
+    if rest.startswith("/"):
+        rest = rest[1:]
+    elif rest[:1] in ("g", "G") and rest[1:2] in ("o", "O"):
+        rest = rest[2:]
+    else:
+        return False
+    return _sqlite_scan(rest, _SQLITE_START) == _SQLITE_START
+
+
+def _sqlite_input(lines: list[str]) -> list[tuple[bool, str]]:
+    """What sqlite3 makes of the lines it reads, as shell.c's ``process_input()`` does (#911 review, round 6): ``(True,
+    line)`` a dot command, its ``.`` dropped; ``(False, sql)`` SQL it runs. A line starting with ``.`` is a dot command
+    and one starting with ``#`` a comment only while no SQL is pending; any other line, those included, adds to the
+    SQL, which runs once a line ends it with ``;`` (:func:`_sqlite_complete`) or a ``go`` or ``/`` line does. SQL
+    left at the end, which sqlite3 may run, is judged too."""
+    out: list[tuple[bool, str]] = []
+    pending: str | None = None
+    state = _SQLITE_START
+    for line in lines:
+        if not state[0] and _sqlite_terminator(line) and _sqlite_complete((pending or "") + ";"):
+            line = ";"
+        state = _sqlite_scan(line, state)
+        if pending is None and not state[0] and not state[1]:
+            state = _SQLITE_START  # only space and comments
+            continue
+        if pending is None and line[:1] in (".", "#"):
+            if line[0] == ".":
+                out.append((True, line[1:]))
+            state = _SQLITE_START
+            continue
+        pending = line.lstrip(_SQLITE_SPACE) if pending is None else pending + "\n" + line
+        if state[2] and not state[0] and _sqlite_complete(pending):
+            out.append((False, pending))
+            pending, state = None, _SQLITE_START
+        elif not state[0] and not state[1]:
+            pending, state = None, _SQLITE_START  # space and comments that closed
+    if pending is not None:
+        out.append((False, pending))
+    return out
+
+
+def _sqlite_idchar(c: str) -> bool:
+    """A character SQLite's tokenizer takes in a name: an ASCII letter or digit, ``_``, ``$``, any non-ASCII one."""
+    return (c.isascii() and (c.isalnum() or c in "_$")) or ord(c) > 127
+
+
+def _sqlite_variable(sql: str, i: int) -> int:
+    """Where a variable that starts at ``sql[i]`` (``$``, ``@``, ``#`` or ``:``) ends, as SQLite's tokenizer reads
+    one: its name, each ``::`` in it, and after the name a ``(`` and everything up to a ``)`` or a space, quotes
+    included (Tcl's ``$a(x)``, which SQLite takes after any of the four). ``i + 1``: none, the character is itself."""
+    j, named, n = i + 1, False, len(sql)
+    while j < n:
+        if _sqlite_idchar(sql[j]):
+            named, j = True, j + 1
+        elif sql[j] == "(" and named:
+            j += 1
+            while j < n and sql[j] not in _SQLITE_SPACE and sql[j] != ")":
+                j += 1
+            return j + 1 if j < n and sql[j] == ")" else j
+        elif sql[j] == ":" and sql.startswith("::", j):
+            j += 2
+        else:
+            break
+    return j if named else i + 1
 
 
 def _sqlite_tokens(sql: str) -> list[tuple[str, str]]:
     """SQL as sqlite reads it, comments dropped: ``("str", v)`` a '…' string, ``("qid", v)`` a "…" name (a string
-    where no column has it), ``("id", v)`` a bare, [bracketed] or `backquoted` name, ``("op", c)`` anything else.
+    where no column has it), ``("id", v)`` a bare, [bracketed] or `backquoted` name, ``("var", v)`` a parameter
+    (:func:`_sqlite_variable`), ``("op", c)`` anything else.
     The gate's quoted words shield a quoted ``*``, ``$``, …: read as the characters they are (``/**/``), the values
     keep them."""
     out: list[tuple[str, str]] = []
@@ -1693,7 +1858,7 @@ def _sqlite_tokens(sql: str) -> list[tuple[str, str]]:
     i, n = 0, len(sql)
     while i < n:
         c = sql[i]
-        if c.isspace():
+        if c in _SQLITE_SPACE:
             i += 1
         elif sql.startswith("--", i):
             j = sql.find("\n", i)
@@ -1715,9 +1880,13 @@ def _sqlite_tokens(sql: str) -> list[tuple[str, str]]:
                 j += 1
             out.append(({"'": "str", '"': "qid"}.get(c, "id"), "".join(value)))
             i = j + 1
-        elif c.isalnum() or c in "_$" or ord(c) > 127:
+        elif c in "$@#:" and _sqlite_variable(sql, i) > i + 1:
+            j = _sqlite_variable(sql, i)
+            out.append(("var", raw[i:j]))  # `@x(')` is one token: its quote opens no string (#911 review, round 6)
+            i = j
+        elif _sqlite_idchar(c):
             j = i
-            while j < n and (sql[j].isalnum() or sql[j] in "_$" or ord(sql[j]) > 127):
+            while j < n and _sqlite_idchar(sql[j]):
                 j += 1
             out.append(("id", raw[i:j]))
             i = j
@@ -1759,7 +1928,8 @@ def _sqlite_sql(sql: str, out: SqliteCall) -> None:
     a string (whatever comments or quotes name the function: ``"readfile"/**/('F')``), ``ATTACH 'F'`` and
     ``VACUUM INTO 'F'`` (ATTACH's database is written too, unless read-only). ``fsdir``/``zipfile`` named any other
     way than that call (a table, ``USING``), a path SQL builds, and ``edit()``, ``load_extension()``,
-    ``fts3_tokenizer()``, ``sha3_query()`` (SQL in a string) or ``eval()``, are refused."""
+    ``fts3_tokenizer()``, ``sha3_query()``, ``sha1_query()`` or any other ``…_query()`` (SQL in a string) or
+    ``eval()``, are refused."""
     tokens = _sqlite_tokens(sql)
 
     def at(k: int) -> tuple[str, str]:
@@ -1781,7 +1951,7 @@ def _sqlite_sql(sql: str, out: SqliteCall) -> None:
             continue
         first = k == 0 or at(k - 1) == ("op", ";")
         if called:
-            if word in _SQLITE_REFUSED_FUNCS:
+            if word in _SQLITE_REFUSED_FUNCS or word.endswith("_query"):
                 out.refused = True
             elif word in _SQLITE_READ_FUNCS or word == "writefile":
                 found = path(k + 2)
@@ -1872,7 +2042,7 @@ def _sqlite_dot_words(line: str) -> list[str] | None:
     words: list[str] = []
     h, n = 0, len(line)
     while True:
-        while h < n and line[h].isspace():
+        while h < n and line[h] in _SQLITE_SPACE:
             h += 1
         if h >= n:
             return words
@@ -1885,7 +2055,7 @@ def _sqlite_dot_words(line: str) -> list[str] | None:
             h = end + 1
         else:
             start = h
-            while h < n and not line[h].isspace():
+            while h < n and line[h] not in _SQLITE_SPACE:
                 h += 1
             words.append(line[start:h])
 
@@ -1958,16 +2128,19 @@ def _sqlite_operand(text: str, out: SqliteCall, db: str | None) -> None:
 
 
 def _sqlite_text(text: str, out: SqliteCall, db: str | None, *, fed: bool = False) -> None:
-    """What sqlite3 reads on stdin (a here-document, a here-string, what echo or printf pipes in): each line that
-    starts with ``.`` is a dot command, the rest SQL. Text the shell or printf may change is refused before this
-    (:data:`_SQLITE_FILLED`, :func:`sqlite_call`)."""
-    sql: list[str] = []
-    for line in _sqlite_lines(text, fed):
-        if re.match(r"\s*\.", line):
-            _sqlite_dot(line.lstrip()[1:], out, db)
-        else:
-            sql.append(line)
-    _sqlite_sql("\n".join(sql), out)
+    """What sqlite3 reads on stdin (a here-document, a here-string, what echo or printf pipes in), each way the shell
+    may write it (:func:`_sqlite_lines`), line by line as shell.c reads it (:func:`_sqlite_input`): its dot commands
+    and its SQL. Text the shell or printf may change is refused before this (:data:`_SQLITE_FILLED`,
+    :func:`sqlite_call`)."""
+    variants = _sqlite_lines(text, fed)
+    if variants is None:
+        out.refused = True
+    for lines in variants or []:
+        for dot, chunk in _sqlite_input(lines):
+            if dot:
+                _sqlite_dot(chunk, out, db)
+            else:
+                _sqlite_sql(chunk, out)
     out.text += "\n" + text
 
 

@@ -474,6 +474,21 @@ SQLITE_REFUSED = [
     (["-key", "k", "db", "select 1"], ()),
     (["--nosuch", "db", "select 1"], ()),
     (["db"], ()),
+    # round 6: a `#` line hides nothing (F1), any `…_query()` (F2), a `.` line in pending SQL is SQL, a variable that
+    # swallows a quote, `go` ending SQL, bash's echo leaving `\n` as it is, and macOS's dot commands
+    ([":memory:"], ("# it's\nselect edit('', 'x');\n",)),
+    ([":memory:", "select sha1_query('select 1')"], ()),
+    ([":memory:", "select SHA1_Query('select 1')"], ()),
+    ([":memory:", "select md5_query('select 1')"], ()),
+    ([":memory:"], ("select 'a\n.tables ', edit('', 'x');\n",)),
+    ([":memory:", "select @x('), edit('', 'x')"], ()),
+    ([":memory:", "select $x::y('), edit('', 'x')"], ()),
+    ([":memory:"], ("select 1\ngo\n.shell cat f\n",)),
+    ([":memory:"], ("select 1\n /\n.shell cat f\n",)),
+    ([":memory:"], ("echo \"select 1;\\n# it's\\nx';\n.shell cat f\"",)),
+    (["db", ".he x"], ()),  # .headers, .help or macOS's .hex-rekey
+    (["db", ".crlf on"], ()),
+    (["db", ".rekey a b c"], ()),
 ]
 
 
@@ -513,6 +528,13 @@ SQLITE_ALLOWED = [
     (["db"], (".tables\n.schema\nselect count(*) from t;\n",)),
     (["-json", "-header", "-readonly", "db", "select 1"], ()),
     (["--", "-db", "select 1"], ()),  # `--` ends its options
+    # round 6: a `#` comment line, named parameters, `go`, one echo line, sha3(), a quote in pending SQL
+    (["db"], ("# it's a note\nselect 1;\n",)),
+    (["db", "select :a, @b, $c, #d, ?1"], ()),
+    (["db"], ("select 1\ngo\n.tables\n",)),
+    (["db"], ("echo 'select 1;' '.tables'",)),
+    (["db", "select sha3('x'), sha3_agg(a) from t"], ()),
+    (["db"], ("select 'a\n.b';\n.tables\n",)),
 ]
 
 
@@ -579,6 +601,10 @@ def test_sqlite3_allows_what_the_gate_can_check(args: list[str], stdin: tuple[st
         (["-sorterref", "1", "db", "select 1"], [("db", FILE)], ["db"], False),
         (["-lookaside", "1", "2", "db", "select 1"], [("db", FILE)], ["db"], False),
         (["file:x\ue001mode=ro", "select 1"], [("x", FILE)], [], False),  # a quoted `?`, which the gate shields
+        # round 6: a variable swallows the quote that follows it, up to `)` or a space
+        (["db", "select @x('), readfile('f')"], [("db", FILE), ("f", FILE)], ["db"], False),
+        (["db", "select @x( '), readfile('f')"], [("db", FILE)], ["db"], False),
+        (["db", "select :x::y('), writefile('w', 1)"], [("db", FILE)], ["db", "w"], False),
     ],
 )
 def test_sqlite_call_reads_writes_and_refusals(
@@ -588,6 +614,92 @@ def test_sqlite_call_reads_writes_and_refusals(
 
     call = sqlite_call(args, ())
     assert (list(dict.fromkeys(call.reads)), list(dict.fromkeys(call.writes)), call.refused) == (reads, writes, refused)
+
+
+@pytest.mark.parametrize(
+    ("stdin", "read"),
+    [
+        ("# it's\nselect readfile('f');\n", "f"),
+        ("select 'a\n.tables ', readfile('f');\n", "f"),
+        ("select #x('), readfile('f');\n", "f"),
+        ("printf \"select 'a\\n.tables ', readfile('f');\\n\"", "f"),
+        ("create trigger t after insert on x begin select 1;\n.print readfile('f');\nend;\n", "f"),
+    ],
+)
+def test_sqlite3_reads_stdin_line_by_line_as_shell_c_does(stdin: str, read: str) -> None:
+    """#911 review, round 6: a `#` or `.` line is a comment or a dot command only while no SQL is pending."""
+    from scout.kb.other_reads import sqlite_call
+
+    assert (read, FILE) in sqlite_call([":memory:"], (stdin,)).reads
+
+
+@pytest.mark.parametrize(
+    ("lines", "parts"),
+    [
+        (["# it's", "select 1;"], [(False, "select 1;")]),
+        (["  .tables", "select 1;"], [(False, ".tables\nselect 1;")]),
+        (["select 'a", ".x '", "  ;"], [(False, "select 'a\n.x '\n  ;")]),
+        (["select 1", "GO -- done", ".tables"], [(False, "select 1\n;"), (True, "tables")]),
+        (["select 1", "/", "#x", ".schema"], [(False, "select 1\n;"), (True, "schema")]),
+        (["/* it's", "*/", ".tables"], [(True, "tables")]),
+        (["-- c", "", "   ", ".tables"], [(True, "tables")]),
+        (["select 1; -- c", ".tables"], [(False, "select 1; -- c"), (True, "tables")]),
+        (["select 'x;'", ".tables"], [(False, "select 'x;'\n.tables")]),
+        (["select 'it''s", "x';", ".tables"], [(False, "select 'it''s\nx';"), (True, "tables")]),
+        (["select [a;]", "];"], [(False, "select [a;]\n];")]),
+        (["create trigger t after insert on x begin select 1;", ".x", "end;"],
+         [(False, "create trigger t after insert on x begin select 1;\n.x\nend;")]),
+    ],
+)  # fmt: skip
+def test_sqlite3s_input_is_read_as_process_input_reads_it(lines: list[str], parts: list[tuple[bool, str]]) -> None:
+    from scout.kb.other_reads import _sqlite_input
+
+    assert _sqlite_input(lines) == parts
+
+
+def test_sqlite3_complete_is_sqlites() -> None:
+    """The port of complete.c agrees with SQLite's own sqlite3_complete() (Python's sqlite3.complete_statement)."""
+    import random
+    import sqlite3
+
+    from scout.kb.other_reads import _sqlite_complete
+
+    pieces = [";", " ", "\n", "\t", "\v", "'", '"', "`", "[", "]", "/*", "*/", "--", "-", "/", "create", "CREATE",
+              "temp", "temporary", "trigger", "end", "explain", "x", "begin", "é", "end;", "_x"]  # fmt: skip
+    rng = random.Random(911)
+    for _ in range(4000):
+        sql = (
+            " ".join(rng.choice(pieces) for _ in range(rng.randint(0, 9)))
+            if rng.random() < 0.5
+            else "".join(rng.choice(pieces) for _ in range(rng.randint(0, 9)))
+        )
+        assert _sqlite_complete(sql) is sqlite3.complete_statement(sql), repr(sql)
+
+
+@pytest.mark.parametrize(
+    ("sql", "end"),
+    [("@x(')", 5), ("@x( ')", 3), ("$a::b(c) d", 8), (":x", 2), ("#", 1), ("@ x", 1), ("$x(y", 4), ("#9ab", 4)],
+)
+def test_a_sqlite_variable_ends_where_sqlites_tokenizer_ends_it(sql: str, end: int) -> None:
+    from scout.kb.other_reads import _sqlite_variable
+
+    assert _sqlite_variable(sql, 0) == end
+
+
+@pytest.mark.parametrize(
+    ("fed", "outputs"),
+    [
+        ("echo 'select 1;' '.tables'", [["select 1; .tables"]]),
+        ("echo -n -e 'a\\nb'", [["a", "b"], ["a\\nb"]]),
+        ("echo - '.x'", [["- .x"], [".x"]]),
+        ("printf 'a\\n' b", [["a", ""], ["a\\n"], ["b"], ["a", " b"], ["a\\n b"]]),
+    ],
+)
+def test_what_an_echo_or_printf_writes(fed: str, outputs: list[list[str]]) -> None:
+    """#911 review, round 6: echo's words make one line; `\\n` is a newline in zsh's echo, as written in bash's."""
+    from scout.kb.other_reads import _sqlite_lines
+
+    assert _sqlite_lines(fed, True) == outputs
 
 
 def test_sqlite3_reads_an_echo_it_cant_split_word_by_word() -> None:

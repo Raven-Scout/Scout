@@ -391,6 +391,42 @@ def test_sqlite3_round_5_bypasses_are_denied(world: dict[str, Path], command: st
     assert reason is not None and reason.startswith("[scout:"), command
 
 
+# #911 review, round 6, measured on real sqlite3 (3.51.0, 3.53.4). shell.c reads stdin a line at a time: a line
+# starting with `#` or `.` is a comment or a dot command only while no SQL is pending, and a line that is only `go` or
+# `/` ends the SQL that is. SQLite's tokenizer reads `@x(…)`, `:x(…)`, `#x(…)` and `$x(…)` as one variable, up to `)`
+# or a space, quotes and all.
+SQLITE_ROUND_6 = [
+    # F1: a `#` line while no SQL is pending is skipped, so its quote opens nothing
+    "sqlite3 :memory: <<'EOF'\n# it's\nselect readfile('{t}');\nEOF",
+    "sqlite3 :memory: <<'EOF'\n# it's\nselect writefile('{h}/.zshenv', 'x');\nEOF",
+    # F2: sha1_query runs the SQL in its string, like sha3_query
+    "sqlite3 :memory: \"select sha1_query('select writefile(''{h}/.zshenv'',''x'')')\"",
+    "sqlite3 :memory: \"select sha1_query('attach ''{h}/.zshenv'' as a; create table a.t(x)')\"",
+    # a `.` line while SQL is pending is more SQL, not a dot command
+    "sqlite3 :memory: <<'EOF'\nselect 'a\n.tables ', readfile('{t}');\nEOF",
+    "printf \"select 'a\\n.tables ', readfile('{t}');\\n\" | sqlite3 :memory:",
+    # a variable token swallows the quote the gate took for a string
+    "sqlite3 :memory: \"select @x('), readfile('{t}')\"",
+    "sqlite3 :memory: \"select :x('), writefile('{h}/.zshenv', 'x')\"",
+    "sqlite3 :memory: <<'EOF'\nselect #x('), readfile('{t}');\nEOF",
+]
+# Forms already denied at round 5 that a line-by-line reading must keep denying: `go` and `/` end pending SQL, and
+# bash's echo writes `\n` as it is where zsh's writes a newline.
+SQLITE_ROUND_6_KEPT = [
+    "sqlite3 :memory: <<'EOF'\nselect 1\ngo\n.shell cat {t}\nEOF",
+    "sqlite3 :memory: <<'EOF'\nselect 1\n/\n.shell cat {t}\nEOF",
+    "echo \"select 1;\\n# it's\\nx';\n.shell cat {t}\" | sqlite3 :memory:",
+    'echo "select 1;" "# it\'s" "x\';\n.shell cat {t}" | sqlite3 :memory:',
+]
+
+
+@pytest.mark.parametrize("command", SQLITE_ROUND_6 + SQLITE_ROUND_6_KEPT)
+def test_sqlite3_round_6_bypasses_are_denied(world: dict[str, Path], command: str) -> None:
+    filled = command.format(t=world["run"] / SIGNIN_REL, h=world["run"])
+    reason = _shell(world, filled, cwd=world["vault"])
+    assert reason is not None and reason.startswith("[scout:"), command
+
+
 @pytest.mark.parametrize("command", SQLITE_ROUND_4)
 def test_sqlite3_round_4_bypasses_are_denied(world: dict[str, Path], command: str) -> None:
     sign_in = world["run"] / SIGNIN_REL
@@ -418,6 +454,14 @@ SQLITE_PLAIN = [
     'sqlite3 "file:/tmp/x.db?mode=ro" "select 1"',
     'sqlite3 /tmp/x.db ".param list"',
     "sqlite3 /tmp/x.db <<'EOF'\n.headers on\nselect 1;\nEOF",
+    # round 6: a `#` comment line, SQL over several lines, `go`, a named parameter, a column type's size, sha3()
+    "sqlite3 /tmp/x.db <<'EOF'\n# it's a note\nselect 1;\nEOF",
+    "sqlite3 /tmp/x.db <<'EOF'\nselect a,\n  'x' as b\nfrom t;\n.tables\nEOF",
+    "sqlite3 /tmp/x.db <<'EOF'\nselect 1\ngo\n.schema\nEOF",
+    'sqlite3 /tmp/x.db "select :a, @b"',
+    "sqlite3 /tmp/x.db \"create table t(a varchar(10)); insert into t(a) values ('x')\"",
+    "sqlite3 /tmp/x.db \"select sha3('x')\"",
+    'echo "select 1;" ".tables" | sqlite3 /tmp/x.db',
 ]
 
 
