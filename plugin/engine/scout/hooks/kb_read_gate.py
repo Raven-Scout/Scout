@@ -254,9 +254,10 @@ def _deny_engine(form: str) -> str:
 
 def _deny_git_dir(form: str) -> str:
     return (
-        f"{MARK} A scheduled run doesn't write into the vault's git folder or git's own files ({form}) with a file "
-        "tool or the shell: git's hooks and config live there. Use git commands, and commit with "
-        "`scripts/git-safe-commit.sh`."
+        f"{MARK} A scheduled run doesn't write into a git folder or git's own files ({form}) with a file tool or "
+        "the shell: the vault's, another repository's, or any folder shaped like one (a `HEAD` beside `objects/` "
+        "and `refs/`). git's hooks and config live there. Use git commands, and in the vault commit with "
+        "`scripts/git-safe-commit.sh`; if this folder isn't a repository, write somewhere else."
     )
 
 

@@ -5,7 +5,11 @@
   `split`'s output prefix or `tar -C`) or rewrite `bare.git/HEAD` and `bare.git/config` (security review of #842,
   round 3). The git dir and common dir behind each `.git` file of the engine's checkout and of the folders in
   `~/.scout-worktrees` are protected paths now, for the run gate and for the OS write sandbox, which denies
-  them whole. The run gate also refuses a write to any folder that looks like a git dir (a `HEAD` beside
-  `objects` and `refs`, or beside a `commondir` file), or to anything below one, wherever it is, and an extract
-  into a folder that holds one. The engine-change flow is unchanged: its clones have their own `.git` folder,
-  which git itself writes in.
+  them whole; a `.git` file counts only when it names a folder shaped like a git dir, and never the vault, a
+  home or a folder holding either. So a `git fetch`, `pull` or commit during a run fails in any repository a
+  folder in `~/.scout-worktrees` is a linked worktree of (`status`, `diff` and `log` still work). The run gate
+  also refuses a write to any folder that looks like a git dir (a `HEAD` beside `objects` and `refs`, or beside
+  a `commondir` file), or to anything below one, wherever it is; an extract into a folder that holds one; and
+  moving or removing a folder that holds one, which could make it again with a hook planted (a whole checkout,
+  whose git dir is its `.git`, may still be removed). The engine-change flow is unchanged: its clones have
+  their own `.git` folder, which git itself writes in.

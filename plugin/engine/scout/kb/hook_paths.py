@@ -311,18 +311,24 @@ def git_dirs(vault: Path) -> list[Path]:
 WORKTREES_DIRNAME = ".scout-worktrees"
 
 
+def _engine_checkout_top() -> Path | None:
+    """The checkout the running engine is in: the plugin folder or up to two above it (``plugin/`` sits one below
+    the monorepo's top), the first with a ``.git``; None for an install that is no checkout."""
+    import scout
+
+    plugin = Path(scout.__file__).resolve().parents[2]
+    for folder in (plugin, *list(plugin.parents)[:2]):
+        if os.path.lexists(folder / ".git"):
+            return folder
+    return None
+
+
 def checkout_tops(env: Mapping[str, str]) -> list[Path]:
     """The checkouts, besides the vault, whose git dirs no run writes: the one the running engine is in (the
     plugin folder or up to two above it: ``plugin/`` sits one below the monorepo's top) and each folder in
     ``~/.scout-worktrees`` under each of :func:`homes`, the first :data:`MAX_TREE_ENTRIES` of them."""
-    import scout
-
-    tops: list[Path] = []
-    plugin = Path(scout.__file__).resolve().parents[2]
-    for folder in (plugin, *list(plugin.parents)[:2]):
-        if os.path.lexists(folder / ".git"):
-            tops.append(folder)
-            break
+    engine = _engine_checkout_top()
+    tops: list[Path] = [engine] if engine is not None else []
     for home in homes(env):
         try:
             with os.scandir(home / WORKTREES_DIRNAME) as entries:
@@ -332,21 +338,33 @@ def checkout_tops(env: Mapping[str, str]) -> list[Path]:
     return tops
 
 
-def linked_git_dirs(env: Mapping[str, str]) -> list[Path]:
+def linked_git_dirs(env: Mapping[str, str], vault: Path | None = None) -> list[Path]:
     """The git dir each of :func:`checkout_tops`' ``.git`` *files* names, and that git dir's common dir.
 
     A linked worktree's ``.git`` is a file (``gitdir: <path>``) naming a git dir somewhere else: a bare
     repository, or ``<main>/.git/worktrees/<name>`` whose ``commondir`` names ``<main>/.git``. A write there
     plants a hook or a config for the checkout as surely as one in a ``.git`` folder, and nothing in the path
     need say ``.git`` (security review of #842, round 3). A checkout with its own ``.git`` folder adds nothing
-    here: the engine-change flow's clones are those, and git itself writes in them."""
+    here: the engine-change flow's clones are those, and git itself writes in them.
+
+    Each one is a whole protected tree for both layers, so a stale or hand-made ``.git`` file must not name a
+    broad folder (review of #985, item 3): a target counts only when it :func:`looks_like_git_dir`, and never
+    when it is the vault, a home, or a folder holding either. Each is listed once, by its resolved path (a
+    ``commondir`` of ``../..`` spells the same folder many ways: review of #985, item 6)."""
+    avoid = [os.path.realpath(p) for p in [*homes(env), *([vault] if vault is not None else [])]]
     out: list[Path] = []
+    seen: set[str] = set()
     for top in checkout_tops(env):
         if (top / ".git").is_dir():
             continue
         for gitdir in git_dirs(top):
-            if gitdir not in out:
-                out.append(gitdir)
+            real = os.path.realpath(gitdir)
+            if real in seen or not looks_like_git_dir(real):
+                continue
+            if any(a == real or a.startswith(real.rstrip("/") + "/") for a in avoid):
+                continue
+            seen.add(real)
+            out.append(Path(os.path.normpath(os.path.abspath(gitdir))))
     return out
 
 
@@ -719,7 +737,7 @@ def protected_specs(
         if engine is not None:
             add(engine, ENGINE, tree=True)
     # A linked worktree's git dir is somewhere else (linked_git_dirs): the engine checkout's, ~/.scout-worktrees'.
-    for gitdir in linked_git_dirs(env):
+    for gitdir in linked_git_dirs(env, vault):
         add(gitdir, GIT_DIR, tree=True)
     # Each per-user path under every home (homes): $HOME's, and the account's when a run starts with another HOME.
     user_homes = homes(env)
@@ -1012,7 +1030,8 @@ def protected_write(
 
 
 def removes_protected(target: str | Path, vault: Path | None, env: Mapping[str, str] | None = None) -> str | None:
-    """The form name when removing or moving ``target`` (a folder) takes a protected file or folder with it."""
+    """The form name when removing or moving ``target`` (a folder) takes a protected file or folder with it, or a
+    direct child shaped like a git dir (:func:`_holds_a_bare_repository`)."""
     env = os.environ if env is None else env
     direct = protected_write(target, vault, env)
     if direct is not None:
@@ -1021,6 +1040,36 @@ def removes_protected(target: str | Path, vault: Path | None, env: Mapping[str, 
     for root in protected_roots(vault, env):
         if any(_under(root.key, k) and root.key != k for k in keys):
             return root.form
+    expanded = _expand(target, env)
+    for folder in dict.fromkeys([os.path.realpath(expanded), os.path.normpath(os.path.abspath(expanded))]):
+        found = _holds_a_bare_repository(folder)
+        if found is not None:
+            return found
+    return None
+
+
+def _holds_a_bare_repository(folder: str) -> str | None:
+    """:data:`GIT_DIR` when a direct child of ``folder`` looks like a git dir and isn't named ``.git``,
+    :data:`TOO_MANY` past :data:`MAX_TREE_ENTRIES` entries, else None.
+
+    Moving such a folder away and making it again with only some of the repository copied back plants a hook in
+    a working repository whose path says nothing of git (``mv C /tmp/x``, ``mkdir -p C/bare.git/hooks``, a hook,
+    then the rest copied back: review of #985, item 1). A child named ``.git`` is left out: removing a whole
+    checkout stays allowed (:func:`removes_git_dir`), and a write into a ``.git`` is denied by its name. A git dir
+    deeper down (``C/a/bare.git``) is not looked for, as :func:`tree_write_protected` doesn't."""
+    try:
+        with os.scandir(folder) as entries:
+            for n, entry in enumerate(entries):
+                if n >= MAX_TREE_ENTRIES:
+                    return TOO_MANY
+                if (
+                    _norm(entry.name) != ".git"
+                    and entry.is_dir(follow_symlinks=False)
+                    and looks_like_git_dir(entry.path)
+                ):
+                    return GIT_DIR
+    except OSError:
+        pass  # not a folder, or gone: nothing below it to judge
     return None
 
 

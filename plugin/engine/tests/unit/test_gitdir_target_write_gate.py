@@ -32,6 +32,10 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for var in ("XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "CLAUDE_CONFIG_DIR"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(hook_paths, "_ROOTS_CACHE", {})
+    # Only this test's folders: not the real account's ~/.scout-worktrees, nor the checkout these tests run from
+    # (a linked worktree on a dev machine, whose git dirs linked_git_dirs would otherwise add).
+    monkeypatch.setattr(hook_paths, "account_home", lambda: hook_paths.NO_ACCOUNT_HOME)
+    monkeypatch.setattr(hook_paths, "_engine_checkout_top", lambda: None)
     return h.resolve()
 
 
@@ -69,11 +73,12 @@ def code(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def linked(tmp_path: Path, home: Path) -> Path:
-    """~/.scout-worktrees/wt, a linked worktree of ``main``: its git dir (``G``) and common dir (``M``) are
-    elsewhere and, half-made, look like nothing (no HEAD), so only the ``.git`` file leads to them."""
-    main = tmp_path / "elsewhere" / "main.repo"
+    """~/.scout-worktrees/wt, a linked worktree of ``main``: its git dir and common dir (returned) are elsewhere,
+    in a folder whose name says nothing of git, so only the ``.git`` file leads to them."""
+    main = _git_dir(tmp_path / "elsewhere" / "main.repo")
     gitdir = main / "worktrees" / "wt"
     gitdir.mkdir(parents=True)
+    (gitdir / "HEAD").write_text("ref: refs/heads/wt\n")
     (gitdir / "commondir").write_text("../..\n")
     wt = home / ".scout-worktrees" / "wt"
     wt.mkdir(parents=True)
@@ -108,6 +113,11 @@ def _denied(out) -> str:
         ("cp /tmp/x {C}/BARE.GIT/HOOKS/pre-commit", ".git"),  # a case-insensitive disk's spelling
         ("mv {C}/bare.git {C}/gone", ".git"),
         ("rm -rf {C}/bare.git", ".git"),
+        # A folder holding one (review of #985, item 1): moved away and made again with a hook planted before
+        # the rest is copied back, it is a working repository whose path says nothing of git.
+        ("mv {C} /tmp/gone", ".git"),
+        ("rm -rf {C}", ".git"),
+        ("mv {C}/../code /tmp/gone", ".git"),
         ("tar -xf /tmp/a.tar -C {C}", ".git"),  # a direct child is a bare repository
         ("cp /tmp/x {C}/repo/.git/HEAD", ".git"),  # a checkout's own .git is a git dir too
     ],
@@ -129,6 +139,7 @@ def test_a_write_into_a_bare_repository_is_denied(vault: Path, code: Path, form:
         "cp /tmp/x {M}/config",
         "rm -rf {M}",
         "mv {M}/.. /tmp/gone",  # a folder that holds one
+        "rm -rf {M}/..",
     ],
 )
 def test_a_write_into_the_git_dir_a_git_file_names_is_denied(vault: Path, linked: Path, form: str) -> None:
@@ -157,6 +168,36 @@ def test_an_ordinary_write_beside_a_repository_passes(vault: Path, code: Path, l
     assert _bash(vault, form.format(C=code)) is None
 
 
+@pytest.mark.parametrize(
+    "form",
+    [
+        "rm -rf {C}/repo",  # a whole checkout: its .git goes with it, and a new one is denied by name
+        "mv {C}/repo /tmp/gone",
+        "rm -rf {C}/notes",
+        "mv {C}/notes /tmp/gone",
+    ],
+)
+def test_removing_a_checkout_or_a_plain_folder_passes(vault: Path, code: Path, form: str) -> None:
+    assert _bash(vault, form.format(C=code)) is None
+
+
+def test_a_bare_repository_two_levels_down_is_a_documented_gap(vault: Path, code: Path) -> None:
+    """Only direct children are looked at, as for an extract's folder: a walk of every folder a removal takes
+    would refuse big removals for the time it takes."""
+    deeper = code.parent / "outer"
+    (deeper / "mid").mkdir(parents=True)
+    (code / "bare.git").rename(deeper / "mid" / "bare.git")
+    assert hook_paths.removes_protected(deeper, vault, dict(os.environ)) is None
+    assert hook_paths.removes_protected(deeper / "mid", vault, dict(os.environ)) == hook_paths.GIT_DIR
+
+
+def test_the_deny_names_any_folder_shaped_like_a_git_dir(vault: Path, code: Path) -> None:
+    """Review of #985, nit 4: a refusal outside the vault doesn't call the folder the vault's."""
+    reason = _denied(_bash(vault, f"cp /tmp/x {code}/bare.git/HEAD"))
+    assert "vault's git folder" not in reason
+    assert "shaped like one" in reason
+
+
 def test_looks_like_git_dir(tmp_path: Path, code: Path) -> None:
     assert hook_paths.looks_like_git_dir(code / "bare.git")
     assert hook_paths.looks_like_git_dir(code / "repo" / ".git")
@@ -178,11 +219,62 @@ def test_linked_git_dirs_follow_git_files_only(home: Path, linked: Path) -> None
     relative = home / ".scout-worktrees" / "rel"
     relative.mkdir()
     (relative / ".git").write_text("gitdir: ../../store.git\n")
+    _git_dir(home / "store.git")
     found = hook_paths.linked_git_dirs({"HOME": str(home)})
     assert linked / "worktrees" / "wt" in [p.resolve() for p in found]
     assert linked in [p.resolve() for p in found]
     assert (home / "store.git").resolve() in [p.resolve() for p in found]
     assert not any(clone in (p, *p.parents) for p in found)
+
+
+def test_each_linked_git_dir_is_listed_once(home: Path, linked: Path) -> None:
+    """A `commondir` of `../..` spells the common dir a different way from each worktree: one entry each
+    (review of #985, item 6)."""
+    for name in ("wt2", "wt3"):
+        gitdir = linked / "worktrees" / name
+        gitdir.mkdir()
+        (gitdir / "HEAD").write_text("ref: refs/heads/x\n")
+        (gitdir / "commondir").write_text("../..\n")
+        wt = home / ".scout-worktrees" / name
+        wt.mkdir()
+        (wt / ".git").write_text(f"gitdir: {gitdir}\n")
+    found = hook_paths.linked_git_dirs({"HOME": str(home)})
+    assert len(found) == len({os.path.realpath(p) for p in found}) == 4  # wt, wt2, wt3 and their common dir
+    assert all(".." not in p.parts for p in found)
+
+
+@pytest.mark.parametrize("names", ["home", "vault", "above", "missing", "not-a-git-dir"])
+def test_a_git_file_naming_a_broad_or_odd_folder_adds_nothing(
+    tmp_path: Path, home: Path, vault: Path, names: str
+) -> None:
+    """A stale or hand-made `.git` file must not make a whole home, the vault or a folder above them a protected
+    tree on both layers (review of #985, item 3): only a folder shaped like a git dir counts, and never one that
+    is or holds the vault or a home."""
+    target = {
+        "home": home,
+        "vault": vault,
+        "above": tmp_path,
+        "missing": tmp_path / "gone.git",
+        "not-a-git-dir": tmp_path / "notes",
+    }[names]
+    if names in ("home", "vault", "above"):  # shaped like a git dir, so only where it sits keeps it out
+        for name in ("objects", "refs"):
+            (target / name).mkdir(exist_ok=True)
+        (target / "HEAD").write_text("ref: refs/heads/main\n")
+    if names == "not-a-git-dir":
+        target.mkdir()
+    wt = home / ".scout-worktrees" / "stale"
+    wt.mkdir(parents=True)
+    (wt / ".git").write_text(f"gitdir: {target}\n")
+    env = {**os.environ, "HOME": str(home)}
+    assert hook_paths.linked_git_dirs(env, vault) == []
+    assert not any(
+        Path(s.path).resolve() == target.resolve() and s.tree for s in hook_paths.protected_specs(vault, env)
+    )
+    if names in ("missing", "not-a-git-dir"):
+        # The shape cases stay refused by the hook's own shape check of the target's folders, which no `.git` file
+        # decides; this case is only about what a `.git` file adds to the protected roots.
+        assert _bash(vault, f"echo x > {vault / 'knowledge-base' / 'today.md'}") is None
 
 
 def test_the_sandbox_profile_denies_them_too(vault: Path, home: Path, linked: Path) -> None:
