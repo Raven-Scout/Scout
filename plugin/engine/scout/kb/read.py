@@ -1513,6 +1513,127 @@ def _paths_output(backend: Any, source: str, target: str, found: list[list[tuple
     return Output(data=data, lines=lines, labels=labels)
 
 
+def split_via_args(tokens: Sequence[str]) -> tuple[list[list[str]], int | bool | None]:
+    """``START STEP... [--and START STEP...]`` and ``--exclude-hubs[=N]`` from ``kb via``'s free arguments."""
+    chains: list[list[str]] = [[]]
+    hubs: int | bool | None = None
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--and":
+            chains.append([])
+        elif tok == "--exclude-hubs" or tok.startswith("--exclude-hubs="):
+            value = tok.partition("=")[2]
+            if not value and i + 1 < len(tokens) and tokens[i + 1].isdigit():
+                i += 1
+                value = tokens[i]
+            if value and not value.isdigit():
+                raise UsageError("--exclude-hubs=N needs a whole number N")
+            hubs = int(value) if value else True
+        elif tok.startswith("-"):  # a step or entity never starts with -, so this is a mistyped option
+            raise UsageError(f"no such option: {tok}")
+        else:
+            chains[-1].append(tok)
+        i += 1
+    for chain in chains:
+        if len(chain) < 2:
+            raise UsageError("each chain is a start entity and at least one step: START STEP [STEP...]")
+    return chains, hubs
+
+
+VIA_TEXT_NAMES = 6  # connecting names one text line shows before "and N more"
+
+
+def _via_names(names: Sequence[str], total: int) -> str:
+    shown = ", ".join(names[:VIA_TEXT_NAMES])
+    rest = total - min(len(names), VIA_TEXT_NAMES)
+    return f"{shown} and {rest} more" if rest > 0 else shown
+
+
+def _via_evidence(ev: Mapping[str, Any]) -> str:
+    if ev["via"]:
+        return f"{ev['start']}: via {_via_names(ev['via'], ev['via_total'])}"
+    rels = sorted({p[-1]["type"] for p in ev["paths"] if p})
+    return f"{ev['start']}: {', '.join(rels)}"
+
+
+def cmd_via(
+    vault: Path,
+    reader: str,
+    tokens: Sequence[str],
+    *,
+    max_depth: int = 4,
+    status: str | None = None,
+    types: str | None = None,
+    limit: int = 50,
+    kb_root: str | None = None,
+    schema: str | None = None,
+) -> Output:
+    from scout.kb.chain import Chain, ChainError, parse_steps
+
+    raw_chains, hubs = split_via_args(tokens)
+    backend = _open_cmd_backend(vault, reader, kb_root, schema)
+    try:
+        steps = [tuple(parse_steps(c[1:])) for c in raw_chains]
+        # Starts resolve like every graph verb's name (#968); an ambiguous one is a usage error.
+        ends = [backend.resolve_entity(c[0]) for c in raw_chains]
+        starts = [resolved_name(r) for r in ends]
+        result = backend.via(
+            [Chain(start=name, steps=s) for name, s in zip(starts, steps, strict=True)],
+            max_depth=max_depth,
+            exclude_hubs=hubs,
+            statuses=status.split(",") if status else None,
+            types=types.split(",") if types else None,
+            limit=limit,
+        )
+    except ChainError as e:
+        raise UsageError(str(e)) from e
+    label_map: Mapping[str, Any] = result.pop("labels")
+    members = [
+        {
+            **{k: v for k, v in m.items() if k != "evidence"},
+            "evidence": [
+                {**ev, "paths": [[{"type": t, "node": n} for t, n in p] for p in ev["paths"]]} for ev in m["evidence"]
+            ],
+        }
+        for m in result["members"]
+    ]
+    data = {**result, "members": members, "resolved": [r.to_json() for r in ends]}
+    lines: list[str] = []
+    for m in members:
+        facts = ", ".join(x for x in (m["type"], m["status"]) if x)
+        lines.append(f"  {_mark(m['label'])}[{count(m['hops'], 'hop')}] {m['entity']} ({facts})")
+        for ev in m["evidence"]:
+            more = " (more paths)" if ev["more_paths"] else ""
+            lines.append(f"      {_via_evidence(ev)}{more}")
+    what = " and ".join(f"{' '.join(c)} from '{s}'" for c, s in zip(data["chains"], data["starts"], strict=True))
+    lines.append(f"\n{count(data['total'], 'entity', 'entities')} at the end of {what}.")
+    if data["truncated"]:
+        lines.append(f"Showing the first {len(members)} (fewest hops first); --limit N shows more, --limit 0 all.")
+    hub_note = data["hubs"]
+    if hub_note is not None:
+        dropped = hub_note["dropped"]
+        if dropped:
+            names = ", ".join(f"{_mark(h['label'])}{h['entity']} ({h['open_projects']})" for h in dropped)
+            lines.append(
+                f"Left out {count(len(dropped), 'hub')} linked to more than {hub_note['cutoff']} "
+                f"of {hub_note['open_projects']} open projects: {names}."
+            )
+        else:
+            lines.append(f"No hub (more than {hub_note['cutoff']} open projects) was in the way.")
+    if data["unknown_rel_types"]:
+        lines.append(
+            "No relationship in this vault has the type "
+            + ", ".join(data["unknown_rel_types"])
+            + ": check the spelling (kb stats lists the types)."
+        )
+    seen: dict[str, Mapping[str, Any]] = {}
+    for lbl in [*(m["label"] for m in members), *label_map.values()]:
+        if isinstance(lbl, Mapping) and lbl.get("path"):
+            seen.setdefault(str(lbl["path"]), lbl)
+    return Output(data=data, lines=lines, labels=list(seen.values()), resolution=[x for r in ends for x in r.lines()])
+
+
 def cmd_backlinks(
     vault: Path,
     reader: str,

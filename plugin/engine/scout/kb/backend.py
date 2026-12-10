@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from scout.errors import ConfigError
+from scout.kb.chain import DEFAULT_MAX_DEPTH, Chain, NodeInfo, run_chains, status_text
 from scout.kb.export_jsonl import HEADING_RE, PropertyGraph, build_property_graph, layer_of
 from scout.kb.lint_config import glob_match
 from scout.kb.name_resolution import EntityResolution, resolve_entity_name
@@ -180,6 +181,19 @@ class KBBackend(Protocol):
         Every name-taking graph verb resolves its argument through this first (#968); see
         :mod:`scout.kb.name_resolution`. Only the reader's own entities are candidates or suggestions.
         """
+        ...
+
+    def via(
+        self,
+        chains: Sequence[Chain],
+        *,
+        max_depth: int = DEFAULT_MAX_DEPTH,
+        exclude_hubs: int | bool | None = None,
+        statuses: Collection[str] | None = None,
+        types: Collection[str] | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """The entities at the end of typed relationship chains, intersected, with evidence (:mod:`scout.kb.chain`)."""
         ...
 
     def name_lookup(
@@ -662,6 +676,27 @@ class FilesBackend:
     def resolve_entity(self, name: str) -> EntityResolution:
         return resolve_entity_name(self._ensure_graph(), name)
 
+    def via(
+        self,
+        chains: Sequence[Chain],
+        *,
+        max_depth: int = DEFAULT_MAX_DEPTH,
+        exclude_hubs: int | bool | None = None,
+        statuses: Collection[str] | None = None,
+        types: Collection[str] | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """:func:`~scout.kb.chain.run_chains` over :attr:`KnowledgeGraph.relationships` (inverses included)."""
+        return run_chains(
+            _FilesChainGraph(self._ensure_graph()),
+            chains,
+            max_depth=max_depth,
+            exclude_hubs=exclude_hubs,
+            statuses=statuses,
+            types=types,
+            limit=limit,
+        )
+
     def name_lookup(
         self,
         token: str,
@@ -692,6 +727,38 @@ class FilesBackend:
         g = self._ensure_graph()
         errors = g.validate()
         return errors, list(g.known_gaps)
+
+
+def _entity_facts(ent: Mapping[str, Any]) -> NodeInfo:
+    """An entity's type, status and label as both backends report them (:func:`~scout.kb.chain.status_text`)."""
+    label = ent.get("_label")
+    return NodeInfo(
+        type=str(ent.get("type", "")).strip(),
+        status=status_text(ent.get("status")),
+        label=label if isinstance(label, Mapping) else None,
+    )
+
+
+class _FilesChainGraph:
+    """:class:`~scout.kb.chain.ChainGraph` over one reader's :class:`KnowledgeGraph`."""
+
+    def __init__(self, graph: KnowledgeGraph) -> None:
+        self._g = graph
+
+    def expand(self, nodes: Collection[str], rels: frozenset[str] | None) -> dict[str, list[tuple[str, str]]]:
+        adj = self._g._adjacency()
+        return {n: [(t, d) for t, d in adj.get(n, ()) if rels is None or t in rels] for n in nodes}
+
+    def info(self, names: Collection[str]) -> dict[str, NodeInfo]:
+        ents = self._g.entities
+        return {n: _entity_facts(ents[n]) for n in names if n in ents}
+
+    def projects(self) -> dict[str, NodeInfo]:
+        facts = {n: _entity_facts(e) for n, e in self._g.entities.items()}
+        return {n: f for n, f in facts.items() if f.type.lower() == "project"}
+
+    def rel_types(self) -> set[str]:
+        return {r["type"] for r in self._g.relationships}
 
 
 def resolve_backend_kind(

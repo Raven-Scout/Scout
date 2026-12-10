@@ -44,6 +44,7 @@ from typing import Any
 from scout import __version__, safe_write
 from scout.errors import ConfigError
 from scout.kb.backend import Capabilities, _matches_scope, check_snapshot_sha
+from scout.kb.chain import DEFAULT_MAX_DEPTH, Chain, NodeInfo, run_chains, status_text
 from scout.kb.export_jsonl import PropertyGraph, build_property_graph
 from scout.kb.file_walk import Scope, walk
 from scout.kb.name_resolution import NOT_FOUND, RESOLVED, EntityResolution, resolve_entity_name
@@ -786,6 +787,28 @@ class RelateBackend:
             self._names_graph = load_graph(self._vault, self._reader, self._kb_root, self._schema)
         return resolve_entity_name(self._names_graph, name)
 
+    def via(
+        self,
+        chains: Sequence[Chain],
+        *,
+        max_depth: int = DEFAULT_MAX_DEPTH,
+        exclude_hubs: int | bool | None = None,
+        statuses: Collection[str] | None = None,
+        types: Collection[str] | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """:func:`~scout.kb.chain.run_chains` with each hop a Cypher match over ``r.ontology_type``."""
+        with self:  # one snapshot and one connection for every hop of the walk
+            return run_chains(
+                _RelateChainGraph(self),
+                chains,
+                max_depth=max_depth,
+                exclude_hubs=exclude_hubs,
+                statuses=statuses,
+                types=types,
+                limit=limit,
+            )
+
     def name_lookup(
         self,
         token: str,
@@ -830,3 +853,61 @@ class RelateBackend:
         if self._reader != "owner":
             raise PermissionError("raw_cypher is restricted to reader='owner' interactive sessions")
         return self._query_ro(query, params)
+
+
+_CHAIN_EXPAND_CYPHER = (
+    "MATCH (s)-[r]->(t) "
+    "WHERE r.origin = 'frontmatter' "
+    "  AND ((s:Entity AND s.name IN $names) OR (s:Unresolved AND s.target IN $names)) "
+    "  AND ($rels IS NULL OR r.ontology_type IN $rels) "
+    "RETURN coalesce(s.name, s.target) AS source, r.ontology_type AS type, coalesce(t.name, t.target) AS target"
+)
+_CHAIN_INFO_CYPHER = (
+    "MATCH (e:Entity) WHERE e.name IN $names "
+    "RETURN e.name AS name, e.entity_type AS type, e.status AS status, e._label_json AS lj"
+)
+_CHAIN_PROJECTS_CYPHER = (
+    "MATCH (e:Entity) WHERE toLower(coalesce(e.entity_type, '')) = 'project' "
+    "RETURN e.name AS name, e.entity_type AS type, e.status AS status, e._label_json AS lj"
+)
+
+
+class _RelateChainGraph:
+    """:class:`~scout.kb.chain.ChainGraph` over one reader's RelateDB snapshot."""
+
+    def __init__(self, backend: RelateBackend) -> None:
+        self._b = backend
+        self._reads = reads_any(backend.reader)
+
+    def _facts(self, rows: list[dict[str, Any]]) -> dict[str, NodeInfo]:
+        out: dict[str, NodeInfo] = {}
+        for r in rows:
+            label = _decode_json_field(r.get("lj"))
+            out[str(r["name"])] = NodeInfo(
+                type=str(r.get("type") or ""),
+                status=status_text(r.get("status")),
+                label=label if isinstance(label, Mapping) else None,
+            )
+        return out
+
+    def expand(self, nodes: Collection[str], rels: frozenset[str] | None) -> dict[str, list[tuple[str, str]]]:
+        out: dict[str, list[tuple[str, str]]] = {n: [] for n in nodes}
+        if not self._reads or not nodes:
+            return out
+        params = {"names": sorted(nodes), "rels": sorted(rels) if rels is not None else None}
+        for r in self._b._query_ro(_CHAIN_EXPAND_CYPHER, params):
+            out.setdefault(str(r["source"]), []).append((str(r["type"]), str(r["target"])))
+        return out
+
+    def info(self, names: Collection[str]) -> dict[str, NodeInfo]:
+        if not self._reads or not names:
+            return {}
+        return self._facts(self._b._query_ro(_CHAIN_INFO_CYPHER, {"names": sorted(names)}))
+
+    def projects(self) -> dict[str, NodeInfo]:
+        if not self._reads:
+            return {}
+        return self._facts(self._b._query_ro(_CHAIN_PROJECTS_CYPHER))
+
+    def rel_types(self) -> set[str]:
+        return set(self._b.stats()["by_rel_type"])
