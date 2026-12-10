@@ -168,6 +168,35 @@ def test_the_model_agrees_with_the_kernel_on_reads_of_secrets(world: World) -> N
     assert stat.returncode == 0  # metadata stays readable: key-presence checks keep working
 
 
+def test_the_model_agrees_with_the_kernel_on_reads_of_the_owners_credential_files(world: World) -> None:
+    """A run can't read a private key, ~/.aws, ~/.gnupg, ~/.netrc or ~/.docker/config.json (fake ones here, under the
+    scratch HOME), not through a link either; ssh's config, known hosts and the public keys stay readable."""
+    h = world.home
+    denied = (".ssh/id_ed25519", ".ssh/id_rsa", ".aws/credentials", ".netrc", ".gnupg/x", ".docker/config.json")
+    readable = (".ssh/config", ".ssh/known_hosts", ".ssh/known_hosts.old", ".ssh/id_ed25519.pub")
+    for rel in (*denied, *readable):
+        (h / rel).parent.mkdir(parents=True, exist_ok=True)
+        (h / rel).write_text("fake\n")
+    for rel in (*denied, *readable):
+        target = str(h / rel)
+        res = world.sh(f'cat "{target}" > /dev/null')
+        verdict = "allow" if res.returncode == 0 else "deny"
+        assert verdict == sbx.decide(world.rules, target, "read"), rel
+        assert verdict == ("deny" if rel in denied else "allow"), (rel, res.stderr)
+    link = world.vault / "notes" / "key.pub"
+    assert world.sh(f'ln -s "{h}/.ssh/id_ed25519" "{link}" && cat "{link}"').returncode != 0
+    assert world.sh(f'test -s "{h}/.ssh/id_ed25519"').returncode == 0  # metadata stays readable
+    # Listing a credential folder shows names, not keys; a folder below one stays unlistable (fails closed).
+    (h / ".gnupg" / "private-keys-v1.d").mkdir()
+    for rel in (".ssh", ".aws", ".gnupg"):
+        res = world.sh(f'ls "{h / rel}"')
+        assert res.returncode == 0, (rel, res.stderr)
+        assert sbx.decide(world.rules, str(h / rel), "read") == "allow", rel
+    listing = world.sh(f'ls "{h}/.ssh"').stdout.split()
+    assert "id_ed25519" in listing and "known_hosts" in listing
+    assert world.sh(f'ls "{h}/.gnupg/private-keys-v1.d"').returncode != 0
+
+
 @pytest.mark.skipif(shutil.which("gh") is None, reason="needs the GitHub CLI")
 def test_gh_reads_its_config_but_a_run_cant_change_it(world: World) -> None:
     """A run's `gh` still reads its config (every call reads hosts.yml), but `gh alias set --shell`, which would run

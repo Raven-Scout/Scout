@@ -2107,6 +2107,16 @@ _SECRET_WORDS = re.compile(
     r"\.scout-secrets|SCOUT_SECRETS_DIR|huggingface[/\\]+(?:token|stored_tokens)\b|HF_TOKEN_PATH", re.IGNORECASE
 )
 _TELEGRAM_AFTER = re.compile(r"""^[\s'"/,)+]*(?:telegram-bot-token|telegram-chat-id)\b""")
+# The owner's credential files (scout.kb.hook_paths.credential_paths), as an inline program would spell them. Only
+# ~/.ssh's config, known hosts and public keys, spelled whole right after `.ssh/` and ending the path, stay readable
+# (hook_paths.SSH_READABLE): `os.path.join(home, ".ssh", "config")` is denied too, as the gate can't follow it.
+# Any `.docker` counts: `os.path.join(home, ".docker", "config.json")` spells the file in parts. Only as a path
+# part, though: after a path or string boundary and before none of a host name's characters, so a URL
+# (`docs.aws.amazon.com`, `hub.docker.com`) or a note's prose naming one is no credential read.
+_CREDENTIAL_WORDS = re.compile(
+    r"(?:^|(?<=[/\\'\"`\s,(\[{+~=:]))\.(?:ssh|aws|gnupg|netrc|docker)(?![\w.-])", re.IGNORECASE
+)
+_SSH_READABLE_AFTER = re.compile(r"^[/\\]+(?:config|known_hosts[\w.\-]*|[\w.@\-]+\.pub)(?![\w.@\-/\\])", re.IGNORECASE)
 # Commands that only list or test a path, never read what is in it.
 _LISTS_ONLY = {"ls", "stat", "test", "[", "[["}
 # Parameters that only ever hold digits: a path built from one can't name a protected file.
@@ -2374,6 +2384,9 @@ def _program_escape(program: str, cwd: str, depth: int = 0, argv: Sequence[str] 
         for m in _SECRET_WORDS.finditer(joined):
             if not _TELEGRAM_AFTER.match(joined[m.end() : m.end() + 64]):
                 return hook_paths.SECRETS
+        for m in _CREDENTIAL_WORDS.finditer(joined):
+            if not (m[0].casefold() == ".ssh" and _SSH_READABLE_AFTER.match(joined[m.end() : m.end() + 256])):
+                return hook_paths.CREDENTIALS
     if not _program_writes(joined):
         return None
     if _RUNS_SHELL.search(joined):
@@ -3703,8 +3716,11 @@ def _judge_read(word: str, where: str, how: str, oldpwd: str | None = None, *, w
                 found = _KB_READ(path, {"recursive": "folder", MOVED: "covers"}.get(how, how))
                 if found is not None:
                     return found
-            if how in _SECRET_COVERS and _SECRET is not None:
-                found = _SECRET(path, True)  # `grep -r x ~`: a folder that holds the secrets
+            if (how in _SECRET_COVERS or how == "file") and _SECRET is not None:
+                # `grep -r x ~`: a folder that holds the secrets. And a file a program reads that the command
+                # doesn't spell as a word of its own: a sender's (`curl -F f=@~/.ssh/id_rsa`, `gh api -F f=@x`,
+                # `curl --data-urlencode k@x`), a copy's source, an interpreter's open().
+                found = _SECRET(path, how in _SECRET_COVERS)
                 if found is not None:
                     return found
     return None

@@ -413,6 +413,24 @@ def build_rules(
         # Writes are denied above (a protected spec); this adds the kernel's read deny.
         for form in _forms(str(token), env):
             secrets.append(Rule("deny", "file-read-data", "literal", form))
+    # The owner's credential files (hook_paths.credential_paths): no reads. A run has network access, so a key it
+    # could read it could send; its pushes and clones go through the broker, outside the sandbox. ssh still reads
+    # its config, known hosts and the public keys, allowed back below (after the carve-outs, with the deny's own
+    # operation, as the secrets' are). ~/.config/gh stays readable: every `gh` call reads hosts.yml.
+    for home in hook_paths.homes(env):
+        for rel in hook_paths.CREDENTIAL_TREES:
+            secrets += [Rule("deny", "file-read-data", "subpath", form) for form in _forms(str(home / rel), env)]
+            # Listing the folder itself shows names, not keys, as the hook layer allows (`ls ~/.ssh`, `find ~/.ssh`
+            # without -exec): the ~/.scout-secrets pattern. A folder below it (~/.gnupg/private-keys-v1.d) stays
+            # unlistable, which only fails closed.
+            readable += [Rule("allow", "file-read-data", "literal", form) for form in _forms(str(home / rel), env)]
+        for rel in hook_paths.CREDENTIAL_FILES:
+            secrets += [Rule("deny", "file-read-data", "literal", form) for form in _forms(str(home / rel), env)]
+    for ssh in hook_paths.ssh_dirs(env):
+        readable += [
+            Rule("allow", "file-read-data", "regex", f"^{_rx_escape(form)}/({hook_paths.SSH_READABLE.pattern})$")
+            for form in _forms(str(ssh), env)
+        ]
     if vault is not None:
         # What the owner's agents proposed (#550 V4b): untrusted text a run never reads (spec §7.1b). Writes are
         # already denied above (hook_paths.AGENT_TEXT is a protected tree); this adds the kernel's read deny.
