@@ -5,6 +5,11 @@ release's notes combine this file's section with [`plugin/CHANGELOG.md`](../../p
 Don't edit this file in a PR: add a fragment under [`changelog.d/`](changelog.d/README.md).
 `scripts/release.sh prepare` writes them into each release's section.
 
+## [0.18.32] - 2026-12-10
+
+### Changed
+- **One-off runs read the engine's reason for a refusal** (`Scout/Schedules/OneOffRuns.swift`): the app asks `scoutctl schedule run-once --json` and words a refusal by its fixed reason code, so rewording the engine's message no longer loses the reason. An engine older than `--json` is asked again without it, and the app reads its words as before.
+
 ## [0.18.31] - 2026-12-10
 
 ### Added
